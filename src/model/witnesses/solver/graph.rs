@@ -161,6 +161,62 @@ pub enum Arm {
     Loc { hash: bool, cell: Slot },
 }
 
+/// What the engine answers of a value the solver holds whole (an opaque
+/// atom, `ty::Opaque`): the rules the solver shares with the engine for
+/// those values, read off the value itself, never off its spelling.
+pub trait EngineRules: Sync {
+    /// The objects `new` builds on the value (`InferredType::new_object`):
+    /// each a class or a value held whole, and whether the value stays
+    /// open. `None` where the value names no class.
+    fn new_object(&self, v: &super::ty::OpaqueValue) -> Option<(Vec<Made>, bool)>;
+    /// The string `ref` makes of a value of the arms `arms` (`top`: it may
+    /// be anything; `open`: it may also be a value nothing types), by the
+    /// step's own fields (`InferredType::ref_tag`). `None` where the tag
+    /// names nothing the solver holds whole.
+    fn ref_tag(&self, arms: &[TagArm<'_>], top: bool, open: bool, step: &super::ty::Opaque) -> Option<super::ty::Opaque>;
+    /// The code reference nothing names the body of.
+    fn code_ref(&self) -> super::ty::Opaque;
+    /// Which uses may hold the value (`Admits`): a code reference, a
+    /// string, an object, or anything.
+    fn kind(&self, v: &super::ty::OpaqueValue) -> WholeKind;
+    /// The class a method invocant (`FirstParam`) settles to when no
+    /// receiver is asking (`registry::settle_invocant`).
+    fn invocant_class(&self, v: &super::ty::OpaqueValue) -> Option<String>;
+    /// Whether the value is a right side nobody has typed yet.
+    fn is_lazy(&self, v: &super::ty::OpaqueValue) -> bool;
+    /// A lab document's atom read from its spelling.
+    fn read_spelled(&self, text: &str) -> Option<super::ty::OpaqueValue>;
+}
+
+/// One object `EngineRules::new_object` builds.
+pub enum Made {
+    Class(String),
+    Whole(super::ty::Opaque),
+}
+
+/// Which uses may hold a value held whole (`EngineRules::kind`).
+pub enum WholeKind {
+    Code,
+    String,
+    Object,
+    Other,
+}
+
+/// One arm of the value `EngineRules::ref_tag` is asked of.
+pub enum TagArm<'a> {
+    Class(&'a str),
+    Whole(&'a super::ty::OpaqueValue),
+    /// An arm the engine holds no object for (a shape, a reference, a unit).
+    NoObject,
+}
+
+/// The engine's rules for the values it hands the solver whole.
+// TODO(solver-layer): the model registers its rules when the solver is its
+// own layer; until then the solver names them. Owner: the unification stack.
+pub(super) fn rules() -> &'static dyn EngineRules {
+    &crate::model::file_analysis::SOLVER_RULES
+}
+
 impl Arm {
     /// The arm's shape with no node ids: two arms of one value never share
     /// it, so it orders a value's arms canonically.
@@ -277,11 +333,6 @@ impl Arm {
         }
     }
 
-    /// A lazy right side's atom (`Val::lazy_opened`).
-    fn is_lazy(&self) -> bool {
-        matches!(self, Arm::Atom(x) if x.starts_with("{\"Lazy\""))
-    }
-
     fn is_hash_shaped(&self) -> bool {
         matches!(self, Arm::Hash { .. }) || matches!(self, Arm::Atom(a) if a == "HashRef")
     }
@@ -318,17 +369,6 @@ impl Val {
     /// absent and nothing else (a key that is never there)
     pub fn is_absent_only(&self) -> bool {
         !self.open && self.abs == Abs::Unproven && self.arms.is_empty()
-    }
-    /// A lazy right side (`LazyRhs`, spelled as an opaque atom) is a value
-    /// nobody has typed yet: carried as it is, but anything to whatever
-    /// looks into it, so a value holding one reads, narrows and takes
-    /// writes as an open one does. The term stays among the arms for the
-    /// read that opens its slot to type.
-    fn lazy_opened(&self) -> std::borrow::Cow<'_, Val> {
-        match !self.open && self.arms.iter().any(Arm::is_lazy) {
-            true => std::borrow::Cow::Owned(Val { open: true, ..self.clone() }),
-            false => std::borrow::Cow::Borrowed(self),
-        }
     }
 }
 
@@ -408,9 +448,9 @@ pub enum PStep {
     /// `ProjectionStep::Constructed`: per arm, a new object of the class
     /// it names (`InferredType::new_object`); an arm naming none, the top.
     Constructed,
-    /// `ProjectionStep::RefTag`, its fields as their JSON: the string `ref`
-    /// makes of the base (`InferredType::ref_tag`).
-    RefTag(String),
+    /// `ProjectionStep::RefTag`, held whole: the string `ref` makes of the
+    /// base (`InferredType::ref_tag`).
+    RefTag(super::ty::Opaque),
     /// `ProjectionStep::List`: a list op over the base
     /// (`InferredType::list_op`); for `map` the base is `[list, pass]`.
     List(crate::model::file_analysis::ListOp),
@@ -717,6 +757,10 @@ pub struct Core {
     ext_memo: HashMap<(N, Vec<Step>, N), N>,
     when_memo: HashMap<(N, Guard, N), N>,
     atom_memo: HashMap<String, N>,
+    /// Each opaque atom's value, by its spelling (`ty::Opaque`).
+    opaque: HashMap<Name, Option<super::ty::OpaqueValue>>,
+    /// The opaque atoms that are right sides nobody has typed yet.
+    lazy: HashSet<Name>,
     /// Every constant by its value (`done_keyed`).
     const_memo: HashMap<Val, N>,
     /// Each recursive group's holes by its defs and the binders around it:
@@ -1514,6 +1558,8 @@ impl Core {
             ext_memo: HashMap::default(),
             when_memo: HashMap::default(),
             atom_memo: HashMap::default(),
+            opaque: HashMap::default(),
+            lazy: HashSet::default(),
             const_memo: HashMap::default(),
             rec_memo: HashMap::default(),
             class_memo: HashMap::default(),
@@ -1826,6 +1872,58 @@ impl Core {
         };
         self.atom_memo.insert(a.to_string(), n);
         n
+    }
+
+    /// A value held whole: its atom, its value kept by its spelling. A lab
+    /// document's atom, which has only its spelling, is read by the rules.
+    pub fn opaque(&mut self, o: &super::ty::Opaque) -> N {
+        self.keep_opaque(o);
+        self.atom(&o.text)
+    }
+
+    /// `opaque`, the value made only where the spelling is not kept yet.
+    pub fn opaque_with(&mut self, text: &str, value: impl FnOnce() -> super::ty::OpaqueValue) -> N {
+        if !matches!(self.opaque.get(text), Some(Some(_))) {
+            self.keep_opaque(&super::ty::Opaque::of(text.to_string(), value()));
+        }
+        self.atom(text)
+    }
+
+    fn keep_opaque(&mut self, o: &super::ty::Opaque) {
+        // A spelling held with no value takes one when it comes.
+        if matches!(self.opaque.get(o.text.as_str()), Some(Some(_))) || (o.value.is_none() && self.opaque.contains_key(o.text.as_str())) {
+            return;
+        }
+        // A lab atom the rules cannot read is still held whole, by its
+        // spelling alone: no rule answers anything of it.
+        let v = o.value.clone().or_else(|| rules().read_spelled(&o.text));
+        let name: Name = o.text.as_str().into();
+        if v.as_ref().is_some_and(|v| rules().is_lazy(v)) {
+            self.lazy.insert(name.clone());
+        }
+        self.opaque.insert(name, v);
+    }
+
+    /// Whether the atom is a value held whole (not a unit's name).
+    fn is_whole(&self, x: &Name) -> bool {
+        self.opaque.contains_key(&**x)
+    }
+
+    /// Whether a value holds a right side nobody has typed yet.
+    fn holds_lazy(&self, v: &Val) -> bool {
+        v.arms.iter().any(|a| matches!(a, Arm::Atom(x) if self.lazy.contains(&**x)))
+    }
+
+    /// A lazy right side (`LazyRhs`, held as an opaque atom) is a value
+    /// nobody has typed yet: carried as it is, but anything to whatever
+    /// looks into it, so a value holding one reads, narrows and takes
+    /// writes as an open one does. The term stays among the arms for the
+    /// read that opens its slot to type.
+    fn lazy_opened<'v>(&self, v: &'v Val) -> std::borrow::Cow<'v, Val> {
+        match !v.open && self.holds_lazy(v) {
+            true => std::borrow::Cow::Owned(Val { open: true, ..v.clone() }),
+            false => std::borrow::Cow::Borrowed(v),
+        }
     }
 
     pub fn class(&mut self, c: &str) -> N {
@@ -2533,7 +2631,7 @@ impl Core {
             return true;
         }
         // a value nobody typed yet may be anything a guard asks for
-        if v.arms.iter().any(Arm::is_lazy) {
+        if self.holds_lazy(v) {
             return true;
         }
         match g {
@@ -2785,7 +2883,7 @@ impl Core {
             let arms = v.arms.iter().filter(|a| !matches!(a, Arm::Seq { form: 1, .. })).cloned().collect();
             return (self.norm(Val { arms, ..v.clone() }), vec![]);
         }
-        let v = &*v.lazy_opened();
+        let v = &*self.lazy_opened(v);
         let mut out = Parts::default();
         if v.top {
             out.top();
@@ -2801,7 +2899,7 @@ impl Core {
         // stands above shapes whose parts may be absent, so a part read off
         // it may be absent too. `ArrayRef` names its parts: it is the list of
         // anything (`read_arms`), read as that list
-        if st.reads_part() && (v.open || v.arms.iter().any(|a| matches!(a, Arm::Class(_)) || matches!(a, Arm::Atom(x) if x == "HashRef" || x.starts_with('{')))) {
+        if st.reads_part() && (v.open || v.arms.iter().any(|a| matches!(a, Arm::Class(_)) || matches!(a, Arm::Atom(x) if x == "HashRef" || self.is_whole(x)))) {
             out.hope();
         }
         if let Step::P(ps) = st {
@@ -2920,7 +3018,7 @@ impl Core {
                 (Arm::Hash { form: 0, keys, rest }, Step::Deref) => out.arm(Arm::Hash { form: 1, keys: keys.clone(), rest: *rest }),
                 (Arm::Seq { form: 0, slots, rest, suffix }, Step::Deref) => out.arm(Arm::Seq { form: 1, slots: slots.clone(), rest: *rest, suffix: *suffix }),
                 // Reads a drill cannot open answer what nothing names.
-                (Arm::Atom(x), _) if x == "HashRef" || x.starts_with('{') => out.unknown(),
+                (Arm::Atom(x), _) if x == "HashRef" || self.is_whole(x) => out.unknown(),
                 (Arm::Class(_), _) => out.unknown(),
                 // A drill that dies on the arm adds nothing.
                 _ => {}
@@ -2968,7 +3066,7 @@ impl Core {
     }
 
     fn project_val(&mut self, v: &Val, ps: &PStep, base: N) -> (Val, Vec<N>) {
-        let v = &*v.lazy_opened();
+        let v = &*self.lazy_opened(v);
         let mut out = Parts::default();
         if matches!(ps, PStep::HashKey(_) | PStep::ArrayIndex(_)) {
             if v.abs.undef() {
@@ -3134,45 +3232,33 @@ impl Core {
     }
 
     /// `ProjectionStep::Constructed`: each arm's new object, one rule with
-    /// the engine (`InferredType::new_object`, read off the opaque atom's
-    /// JSON); an arm naming no class, undef included, opens the value.
+    /// the engine (`EngineRules::new_object`, asked of the value an opaque
+    /// atom holds); an arm naming no class, undef included, opens the value.
     fn constructed(&mut self, v: &Val) -> Val {
         if v.top {
             return v.clone();
         }
         let mut out = Val { open: v.open || v.abs.undef() || v.abs.absent(), abs: Abs::Proven, arms: vec![], never: false, top: false };
-        // One built object as arms: a tag naming several classes builds one
-        // of each, and one naming them open builds them open.
-        fn made_arms(t: &super::ty::Ty, open: &mut bool) -> Option<Vec<Arm>> {
-            use super::ty::Ty;
-            match t {
-                Ty::Class(c) => Some(vec![Arm::Class(c.as_str().into())]),
-                Ty::Other(s) => Some(vec![Arm::Atom(s.as_str().into())]),
-                Ty::Union(arms) => arms.iter().map(|a| made_arms(a, open)).collect::<Option<Vec<_>>>().map(|v| v.concat()),
-                Ty::Open(inner) => {
-                    *open = true;
-                    made_arms(inner, open)
-                }
-                _ => None,
-            }
-        }
         for a in &v.arms {
             let made = match a {
-                Arm::Class(c) => Some(vec![Arm::Class(c.clone())]),
-                Arm::Atom(x) if x.starts_with('{') => serde_json::from_str::<crate::model::file_analysis::InferredType>(x)
-                    .ok()
-                    .and_then(crate::model::file_analysis::InferredType::new_object)
-                    .and_then(|t| serde_json::to_value(&t).ok())
-                    .and_then(|j| made_arms(&super::ty::Ty::from_json(&j).ok()?, &mut out.open)),
+                Arm::Class(c) => Some((vec![Made::Class(c.to_string())], false)),
+                Arm::Atom(x) => self.opaque.get(&**x).and_then(Option::as_ref).and_then(|value| rules().new_object(value)),
                 _ => None,
             };
-            match made {
-                Some(m) => {
-                    for arm in m {
-                        self.insert_arm(&mut out.arms, arm);
+            let Some((made, open)) = made else {
+                out.open = true;
+                continue;
+            };
+            out.open |= open;
+            for m in made {
+                let arm = match m {
+                    Made::Class(c) => Arm::Class(c.as_str().into()),
+                    Made::Whole(o) => {
+                        self.keep_opaque(&o);
+                        Arm::Atom(o.text.as_str().into())
                     }
-                }
-                None => out.open = true,
+                };
+                self.insert_arm(&mut out.arms, arm);
             }
         }
         if out.arms.len() > self.cfg.width_cap {
@@ -3183,7 +3269,7 @@ impl Core {
     }
 
     /// `ProjectionStep::RefTag`: the string `ref` makes of the value, one
-    /// rule with the engine (`InferredType::ref_tag`) — the class of each
+    /// rule with the engine (`EngineRules::ref_tag`) — the class of each
     /// arm, or a bare tag where an arm is no object; no value where the
     /// base has none. Absence and undef are not the defined part, as in
     /// `receiver_arms`; the open mark keeps the classes open.
@@ -3192,37 +3278,27 @@ impl Core {
     // class), so a cycle through `ref` may settle above its least value;
     // a tag naming the classes of its object arms would be monotone, once
     // guards on a tag read such a partial spelling.
-    fn ref_tag(&mut self, v: &Val, step: &str) -> Val {
-        use crate::model::file_analysis::{join, join_all, InferredType, Unordered};
+    fn ref_tag(&mut self, v: &Val, step: &super::ty::Opaque) -> Val {
         if v.is_bottom() {
             return v.clone();
         }
-        let Ok(crate::model::witnesses::ProjectionStep::RefTag { via, site, subject }) = serde_json::from_str(step) else {
-            return Val { top: true, ..Val::default() };
+        let tag = {
+            let arms: Vec<TagArm<'_>> = v
+                .arms
+                .iter()
+                .map(|a| match a {
+                    Arm::Class(c) => TagArm::Class(c),
+                    Arm::Atom(x) => self.opaque.get(&**x).and_then(Option::as_ref).map_or(TagArm::NoObject, TagArm::Whole),
+                    _ => TagArm::NoObject,
+                })
+                .collect();
+            rules().ref_tag(&arms, v.top, v.open, step)
         };
-        // An arm the engine has no value for (a shape, a reference, a unit)
-        // is no object, so the tag names nothing.
-        let arms: Option<Vec<InferredType>> = v
-            .arms
-            .iter()
-            .map(|a| match a {
-                Arm::Class(c) => Some(InferredType::ClassName(c.to_string())),
-                Arm::Atom(x) if x.starts_with('{') => serde_json::from_str(x).ok(),
-                _ => None,
-            })
-            .collect();
-        let one = match (v.top, arms.and_then(|arms| join_all(&arms, &Unordered))) {
-            (false, Some(t)) if v.open => join(&t, &InferredType::Unknown, &Unordered),
-            (false, Some(t)) => t,
-            _ => InferredType::Unknown,
-        };
-        let tag = one.ref_tag(via, site, subject);
-        let arm = serde_json::to_value(&tag).ok().and_then(|j| match super::ty::Ty::from_json(&j).ok()? {
-            super::ty::Ty::Other(s) => Some(Arm::Atom(s.as_str().into())),
-            _ => None,
-        });
-        match arm {
-            Some(a) => Val { arms: vec![a], ..Val::default() },
+        match tag {
+            Some(o) => {
+                self.keep_opaque(&o);
+                Val { arms: vec![Arm::Atom(o.text.as_str().into())], ..Val::default() }
+            }
             None => Val { top: true, ..Val::default() },
         }
     }
@@ -3364,11 +3440,14 @@ impl Core {
         if v.top {
             return v.clone();
         }
-        let code = || serde_json::json!({ "CodeRef": { "return_edge": null } }).to_string();
         let bare = match n.rep {
             NeedRep::Hash => Arm::Atom("HashRef".into()),
             NeedRep::Array => Arm::Atom("ArrayRef".into()),
-            NeedRep::Code => Arm::Atom(code().as_str().into()),
+            NeedRep::Code => {
+                let code = rules().code_ref();
+                self.keep_opaque(&code);
+                Arm::Atom(code.text.as_str().into())
+            }
         };
         let mut out = Val { open: false, abs: Abs::Proven, arms: vec![], never: false, top: false };
         if v.abs.undef() || v.abs.absent() {
@@ -3385,7 +3464,6 @@ impl Core {
                 false => out.arms.push(bare),
             }
         }
-        let opaque = |a: &str, kinds: &[&str]| kinds.iter().any(|k| a.starts_with(&format!("{{\"{k}\"")));
         for a in &v.arms {
             let kept = match a {
                 Arm::Hash { form: 0, .. } => n.rep == NeedRep::Hash,
@@ -3394,15 +3472,20 @@ impl Core {
                 Arm::Hash { .. } | Arm::Seq { .. } => true,
                 Arm::Loc { hash, .. } => n.rep == if *hash { NeedRep::Hash } else { NeedRep::Array },
                 Arm::Class(_) => n.objects,
-                Arm::Atom(x) => match &**x {
-                    "HashRef" => n.rep == NeedRep::Hash,
-                    "ArrayRef" => n.rep == NeedRep::Array,
-                    "String" | "Numeric" | "Bool" => n.strings,
-                    "Regexp" => false,
-                    x if opaque(x, &["CodeRef"]) => n.rep == NeedRep::Code,
-                    x if opaque(x, &["RefTagOf"]) => n.strings,
-                    x if opaque(x, &["FirstParam", "Parametric", "TypeConstraintOf"]) => n.objects,
-                    _ => true,
+                Arm::Atom(x) => match self.opaque.get(&**x) {
+                    Some(value) => match value.as_ref().map_or(WholeKind::Other, |v| rules().kind(v)) {
+                        WholeKind::Code => n.rep == NeedRep::Code,
+                        WholeKind::String => n.strings,
+                        WholeKind::Object => n.objects,
+                        WholeKind::Other => true,
+                    },
+                    None => match &**x {
+                        "HashRef" => n.rep == NeedRep::Hash,
+                        "ArrayRef" => n.rep == NeedRep::Array,
+                        "String" | "Numeric" | "Bool" => n.strings,
+                        "Regexp" => false,
+                        _ => true,
+                    },
                 },
             };
             if kept {
@@ -3557,7 +3640,7 @@ impl Core {
     }
 
     fn write_val(&mut self, vals: &[Val], v: &Val, hops: &[Hop], vt: Option<N>, replaces: bool, site: &Site) -> Val {
-        let v = &*v.lazy_opened();
+        let v = &*self.lazy_opened(v);
         // the place is what a use of it as a reference leaves: what stands
         // when it is that container, the empty one where nothing does
         if let [Hop::Admits(n)] = hops {
@@ -4231,7 +4314,7 @@ impl Core {
             // a method invocant (`FirstParam`) stays itself: which class it
             // is is the asker's to settle (`registry::settle_invocant`), and
             // a frame keyed by its receiver's class hands it on unsettled
-            Ty::Other(o) => self.atom(o),
+            Ty::Other(o) => self.opaque(o),
             Ty::Class(c) => self.class(c),
             Ty::Hash { form, keys, rest } => {
                 for (k, _) in keys {
@@ -4316,7 +4399,7 @@ impl Core {
             };
         };
         if m.len() != 1 {
-            return self.from_ty_in(&Ty::Other(v.to_string()), env);
+            return self.from_ty_in(&Ty::Other(super::ty::Opaque::spelled(v.to_string())), env);
         }
         let (k, x) = m.iter().next().unwrap();
         match k.as_str() {
@@ -4536,7 +4619,7 @@ impl Store {
     /// names for the roots whose value they are (`tags[i]` for `roots[i]`).
     pub fn finalize_tagged(&mut self, roots: &[N], tags: &[Option<u32>]) -> Vec<Option<Ty>> {
         let (rep, cls, never_roots) = self.minimised(roots, true);
-        let mut w = Writer::new(&rep, self.cfg.print_budget);
+        let mut w = Writer::new(&rep, self.cfg.print_budget, &self.opaque);
         for (&c, tag) in cls.iter().zip(tags) {
             if let Some(x) = tag {
                 let t = w.tags.entry(c).or_default();
@@ -4546,6 +4629,7 @@ impl Store {
                 }
             }
         }
+        let mut cut = vec![];
         let out: Vec<Option<Ty>> = cls
             .iter()
             .zip(never_roots)
@@ -4553,12 +4637,13 @@ impl Store {
             .map(|(i, (&c, never))| {
                 let t = w.top(c).or_else(|| never.then(|| Ty::Unit("Never".into())));
                 if w.cut.get() {
-                    self.stats.print_cut += 1;
-                    self.stats.cut_roots.push(i);
+                    cut.push(i);
                 }
                 t
             })
             .collect();
+        self.stats.print_cut += cut.len() as u64;
+        self.stats.cut_roots.extend(cut);
         out
     }
 
@@ -4809,10 +4894,12 @@ struct Writer<'a> {
     members: Vec<Vec<usize>>,
     /// Per class, the unknowns whose value it is (`Ty::Rec`'s `of`).
     tags: HashMap<usize, Vec<u32>>,
+    /// The values the opaque atoms hold, by spelling.
+    opaque: &'a HashMap<Name, Option<super::ty::OpaqueValue>>,
 }
 
 impl<'a> Writer<'a> {
-    fn new(g: &'a [Val], budget: usize) -> Writer<'a> {
+    fn new(g: &'a [Val], budget: usize, opaque: &'a HashMap<Name, Option<super::ty::OpaqueValue>>) -> Writer<'a> {
         let n = g.len();
         let succ = |v: usize| -> Vec<usize> { g[v].arms.iter().flat_map(|a| a.slots()).map(|s| s.n as usize).collect() };
         // Tarjan, iterative.
@@ -4872,7 +4959,7 @@ impl<'a> Writer<'a> {
             members[scc[v]].push(v);
         }
         let cyclic = (0..n).map(|v| members[scc[v]].len() > 1 || succ(v).contains(&v)).collect();
-        Writer { left: std::cell::Cell::new(0), cut: std::cell::Cell::new(false), budget, g, scc, cyclic, members, tags: HashMap::default() }
+        Writer { left: std::cell::Cell::new(0), cut: std::cell::Cell::new(false), budget, g, scc, cyclic, members, tags: HashMap::default(), opaque }
     }
 
     fn top(&self, c: usize) -> Option<Ty> {
@@ -4968,7 +5055,7 @@ impl<'a> Writer<'a> {
 
     fn arm(&self, a: &Arm, ctx: Option<&Vec<usize>>) -> Ty {
         match a {
-            Arm::Atom(x) if x.starts_with('{') => Ty::Other(x.to_string()),
+            Arm::Atom(x) if let Some(value) = self.opaque.get(&**x) => Ty::Other(super::ty::Opaque { text: x.to_string(), value: value.clone() }),
             Arm::Atom(x) => Ty::Unit(x.to_string()),
             Arm::Class(c) => Ty::Class(c.to_string()),
             Arm::Hash { form, keys, rest } => Ty::Hash {

@@ -725,7 +725,7 @@ fn proj_step(v: &Value) -> PStep {
         return PStep::List(op);
     }
     if v.get("RefTag").is_some() {
-        return PStep::RefTag(v.to_string());
+        return PStep::RefTag(super::ty::Opaque::spelled(v.to_string()));
     }
     if let Some(d) = v.get("Deref") {
         return PStep::Deref(d.get("hash").and_then(|h| h.as_bool()).unwrap_or(false));

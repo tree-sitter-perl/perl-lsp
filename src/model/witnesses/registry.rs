@@ -2639,11 +2639,11 @@ impl QueryState {
         if sends.iter().any(|(_, c)| c.bag != here) {
             return Err(SendGap::Why("send_foreign_bag"));
         }
-        let mut cases: Vec<std::collections::BTreeMap<String, Option<InferredType>>> = vec![Default::default(); sends.len()];
+        let mut cases: Vec<std::collections::BTreeMap<eng::Receiver, Option<InferredType>>> = vec![Default::default(); sends.len()];
         loop {
             let mut grew = false;
             for (i, (_, call)) in sends.iter().enumerate() {
-                let todo: Vec<(String, InferredType)> = receivers.iter().filter(|(k, _)| !cases[i].contains_key(*k)).map(|(k, t)| (k.clone(), t.clone())).collect();
+                let todo: Vec<(eng::Receiver, InferredType)> = receivers.iter().filter(|(k, _)| !cases[i].contains_key(*k)).map(|(k, t)| (k.clone(), t.clone())).collect();
                 for (key, receiver) in todo {
                     if receivers.len() > CLASS_CAP {
                         return Err(SendGap::Why("send_classes"));

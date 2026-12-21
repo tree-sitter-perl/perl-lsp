@@ -8,6 +8,8 @@ use super::types::{Held, InferredType, NodeMark, ParametricType, SharedKeys, Sha
 use crate::model::stack::with_stack_headroom;
 use crate::model::witnesses::solver::graph::{Guard, Hop, NeedRep, NeedUndef, Needs, PStep, SlotAt, Slot, Step, Store, N};
 use crate::model::witnesses::solver::term::{self, Term, T};
+use crate::model::witnesses::solver::ty::Opaque;
+use std::sync::Arc;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -337,7 +339,7 @@ impl<'s> Lower<'s> {
             t => match unit_name(t) {
                 Some(u) => self.store.atom(u),
                 None => match opaque_text(t) {
-                    Some(a) => self.store.atom(&a),
+                    Some(a) => self.store.opaque_with(&a, || Arc::new(t.clone())),
                     None => {
                         self.refused = true;
                         self.store.unknown
@@ -486,9 +488,6 @@ fn unit_name(t: &InferredType) -> Option<&'static str> {
 
 /// A variant the solver holds as an atom, named by its whole serde form
 /// with its shared lists written out, so two equal values name one atom.
-// TODO(typed-opaque-atoms): an atom carries a typed value with a cached
-// sort key instead of text the solver parses back (`graph.rs`
-// `constructed`, `ref_tag`, `is_lazy`). Owner: the unification stack.
 /// `None` where the value has no serde form here (a lazy right side
 /// outside a query).
 pub fn opaque_text(t: &InferredType) -> Option<String> {
@@ -542,10 +541,9 @@ pub fn projection_step(s: &crate::model::witnesses::ProjectionStep) -> PStep {
         P::Admits(Use::Ref(n)) => PStep::Admits(needs(n)),
         P::Deref { hash } => PStep::Deref(*hash),
         P::List(op) => PStep::List(*op),
-        // TODO(typed-opaque-atoms): the step carries its own fields, and the
-        // solver asks the engine for the tag instead of parsing them back
-        // (`graph.rs` `ref_tag`). Owner: the unification stack.
-        P::RefTag { .. } => PStep::RefTag(serde_json::to_string(s).unwrap_or_default()),
+        // The step rides whole for the rules to read (`EngineRules::ref_tag`);
+        // its spelling is only its identity in a system's key.
+        P::RefTag { .. } => PStep::RefTag(Opaque::of(serde_json::to_string(s).expect("a ref tag step has a spelling"), Arc::new(s.clone()))),
         P::Element => PStep::Element,
         P::Values => PStep::Values,
         P::Defined => PStep::Defined,

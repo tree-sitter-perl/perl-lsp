@@ -136,7 +136,7 @@ pub struct SendCall {
     /// The bag the call was met in (its address): only a system solved
     /// over that bag can dispatch it.
     pub bag: usize,
-    pub cases: Vec<(String, Option<InferredType>)>,
+    pub cases: Vec<(Receiver, Option<InferredType>)>,
 }
 
 /// Aux names live above every frame name a query hands out.
@@ -698,11 +698,43 @@ pub fn system_sends(name: u32, body: &InferredType) -> (Vec<(u32, SendCall)>, Re
     (sends, receivers, inside)
 }
 
-/// Each value a call can be dispatched on, by its case key: a class by its
-/// name (the solver's `isa`), any other value that names a class to
-/// dispatch on (an invocant, a parametric type, a branded value) by its
-/// spelling (the solver's opaque atom, `atom`).
-pub type Receivers = std::collections::BTreeMap<String, InferredType>;
+/// Each value a call can be dispatched on, by its case key.
+pub type Receivers = std::collections::BTreeMap<Receiver, InferredType>;
+
+/// A call's case key: what the solver tells the receiver apart by. Keys
+/// order by their text alone, whichever kind they are, so a system's cases
+/// (and so its memo key) stand in one order however its receivers are read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Receiver {
+    /// A class, by its name (the solver's `isa`).
+    Class(String),
+    /// Any other value that names a class to dispatch on (an invocant, a
+    /// parametric type, a branded value), held whole: the solver's opaque
+    /// atom, by its spelling.
+    Whole(String),
+}
+
+impl Receiver {
+    fn text(&self) -> &str {
+        match self {
+            Receiver::Class(t) | Receiver::Whole(t) => t,
+        }
+    }
+}
+
+impl Ord for Receiver {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        // A class name and a spelling never coincide (a spelling is a JSON
+        // object), so the text alone is a total order.
+        self.text().cmp(other.text()).then_with(|| matches!(self, Receiver::Whole(_)).cmp(&matches!(other, Receiver::Whole(_))))
+    }
+}
+
+impl PartialOrd for Receiver {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
 
 /// Every receiver `t` names (`invocants::dispatch_class_of` dispatches on
 /// each of these kinds).
@@ -710,11 +742,11 @@ pub fn receivers_in(t: &InferredType, out: &mut Receivers) {
     t.any_node(&mut |n| {
         match n {
             InferredType::ClassName(c) => {
-                out.entry(c.clone()).or_insert_with(|| n.clone());
+                out.entry(Receiver::Class(c.clone())).or_insert_with(|| n.clone());
             }
             InferredType::FirstParam { .. } | InferredType::Parametric(_) | InferredType::Branded { .. } => {
                 if let Some(atom) = crate::model::file_analysis::opaque_text(n) {
-                    out.entry(atom).or_insert_with(|| n.clone());
+                    out.entry(Receiver::Whole(atom)).or_insert_with(|| n.clone());
                 }
             }
             _ => {}
@@ -724,7 +756,7 @@ pub fn receivers_in(t: &InferredType, out: &mut Receivers) {
 }
 
 /// Fill the cases of the call `name`.
-pub fn set_send_cases(name: u32, cases: Vec<(String, Option<InferredType>)>) {
+pub fn set_send_cases(name: u32, cases: Vec<(Receiver, Option<InferredType>)>) {
     AUX.with(|a| {
         a.borrow_mut().edit(name, |aux| {
             if let AuxOp::Send(call) = &mut aux.op {
@@ -1148,9 +1180,9 @@ impl SysKey {
                                 // A call the engine answers nothing for may
                                 // answer anything: the top, never the bottom.
                                 let then = k.term(ret.as_ref().unwrap_or(&InferredType::Unknown))?;
-                                let guard = match on.starts_with('{') {
-                                    true => Guard::Atom(on.clone()),
-                                    false => Guard::Isa(on.clone()),
+                                let guard = match on {
+                                    Receiver::Whole(atom) => Guard::Atom(atom.clone()),
+                                    Receiver::Class(class) => Guard::Isa(class.clone()),
                                 };
                                 arms.push(KTerm::When(Box::new(base.clone()), guard, Box::new(then)));
                             }

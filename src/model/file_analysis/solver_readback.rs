@@ -63,7 +63,7 @@ impl InferredType {
                 ))
             }
             Ty::Back(i) => InferredType::RecVar(DefIndex::from_wire(*i)),
-            Ty::Other(s) => serde_json::from_str(s).ok()?,
+            Ty::Other(o) => o.value.as_ref()?.downcast_ref::<InferredType>()?.clone(),
         })
     }
 }
