@@ -4,7 +4,8 @@
 //!
 //! Only the variants the solver reasons about get their own arm; every other
 //! variant (`Parametric`, `CodeRef`, `FirstParam`, `Branded`, `RefTagOf`,
-//! `TypeConstraintOf`, `Pending`) is an opaque atom compared by its JSON.
+//! `TypeConstraintOf`, `Pending`) is an opaque atom ([`Opaque`]) compared by
+//! its JSON and carrying the value itself.
 
 use serde_json::{json, Map, Value};
 
@@ -26,8 +27,62 @@ pub enum Ty {
     /// what names the def in a label).
     Rec { defs: Vec<Ty>, root: u32, of: Tags },
     Back(u32),
-    /// Any other variant, verbatim (canonical JSON text, so it orders).
-    Other(String),
+    /// Any other variant, held whole ([`Opaque`]).
+    Other(Opaque),
+}
+
+/// A value the solver holds whole, as an atom: named by its canonical
+/// spelling, which it compares, orders and prints by, and carrying the
+/// value itself for the rules to read (`graph::EngineRules`). A lab
+/// document's atom has only its spelling until the rules read it.
+#[derive(Clone)]
+pub struct Opaque {
+    pub text: String,
+    pub value: Option<OpaqueValue>,
+}
+
+pub type OpaqueValue = std::sync::Arc<dyn std::any::Any + Send + Sync>;
+
+impl Opaque {
+    pub fn spelled(text: String) -> Opaque {
+        Opaque { text, value: None }
+    }
+
+    pub fn of(text: String, value: OpaqueValue) -> Opaque {
+        Opaque { text, value: Some(value) }
+    }
+}
+
+impl std::fmt::Debug for Opaque {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&self.text, f)
+    }
+}
+
+impl PartialEq for Opaque {
+    fn eq(&self, other: &Self) -> bool {
+        self.text == other.text
+    }
+}
+
+impl Eq for Opaque {}
+
+impl PartialOrd for Opaque {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Opaque {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.text.cmp(&other.text)
+    }
+}
+
+impl std::hash::Hash for Opaque {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        self.text.hash(h)
+    }
 }
 
 /// Which unknowns each def of a recursion is the value of. Presentation
@@ -186,10 +241,10 @@ impl Ty {
                         Ok(Ty::Rec { defs, root: x["root"].as_u64().unwrap_or(0) as u32, of: Tags::default() })
                     }
                     "RecVar" => Ok(Ty::Back(x.as_u64().unwrap_or(0) as u32)),
-                    _ => Ok(Ty::Other(v.to_string())),
+                    _ => Ok(Ty::Other(Opaque::spelled(v.to_string()))),
                 }
             }
-            _ => Ok(Ty::Other(v.to_string())),
+            _ => Ok(Ty::Other(Opaque::spelled(v.to_string()))),
         }
     }
 
@@ -242,7 +297,7 @@ impl Ty {
                 json!({ "Rec": { "defs": { "Def": defs.iter().map(|t| t.to_json_named(names)).collect::<Vec<_>>() }, "names": names_json, "root": root } })
             }
             Ty::Back(i) => json!({ "RecVar": i }),
-            Ty::Other(s) => serde_json::from_str(s).unwrap_or(Value::Null),
+            Ty::Other(s) => serde_json::from_str(&s.text).unwrap_or(Value::Null),
         }
     }
 }
@@ -306,7 +361,7 @@ impl std::fmt::Display for Ty {
                 write!(f, ">")
             }
             Ty::Back(i) => write!(f, "T{i}"),
-            Ty::Other(s) => write!(f, "{s}"),
+            Ty::Other(s) => write!(f, "{}", s.text),
         }
     }
 }
@@ -427,9 +482,10 @@ impl Ty {
     /// receiver): each method invocant `FirstParam { package }` is the class
     /// `package`, and a union whose arms that makes equal holds one of them.
     pub fn settled(self) -> Ty {
-        fn fp(s: &str) -> Option<String> {
-            let v: Value = serde_json::from_str(s).ok()?;
-            Some(v.get("FirstParam")?.get("package")?.as_str()?.to_string())
+        fn fp(s: &Opaque) -> Option<String> {
+            let rules = super::graph::rules();
+            let v = s.value.clone().or_else(|| rules.read_spelled(&s.text))?;
+            rules.invocant_class(&v)
         }
         let b = |t: Box<Ty>| Box::new(t.settled());
         match self {

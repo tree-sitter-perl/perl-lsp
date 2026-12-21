@@ -1,0 +1,142 @@
+//! The engine's rules for the values the solver holds whole (an opaque
+//! atom carries the `InferredType` it stands for beside its spelling, which
+//! is its identity): what `new` builds on one, the string `ref` makes of
+//! one, which uses may hold one. The solver asks these of the value it
+//! carries; only a lab document's atom, which has nothing but its
+//! spelling, is read from it (`read_spelled`, and a lab `ref` step).
+
+use std::sync::Arc;
+
+use crate::model::witnesses::solver::graph::{EngineRules, Made, TagArm, WholeKind};
+use crate::model::witnesses::solver::ty::{Opaque, OpaqueValue};
+use crate::model::witnesses::ProjectionStep;
+
+use super::{join, join_all, opaque_text, InferredType, Unordered};
+
+pub struct SolverRules;
+
+pub static SOLVER_RULES: SolverRules = SolverRules;
+
+fn value_of(v: &OpaqueValue) -> Option<&InferredType> {
+    v.downcast_ref::<InferredType>()
+}
+
+/// The value as an atom the solver holds whole, or `None` where the solver
+/// has a shape or a unit of its own for it (`solver_lower::Lower`).
+fn whole(t: InferredType) -> Option<Opaque> {
+    use InferredType as I;
+    match &t {
+        I::ClassName(_)
+        | I::HashWithKeys { .. }
+        | I::Sequence(_)
+        | I::Optional(_)
+        | I::Hopefully(_)
+        | I::Open(_)
+        | I::Union(_)
+        | I::Rec(_)
+        | I::RecVar(_)
+        | I::HashRef
+        | I::ArrayRef
+        | I::Regexp
+        | I::Numeric
+        | I::String
+        | I::Undef
+        | I::Bool
+        | I::Unknown
+        | I::Never => None,
+        _ => Some(Opaque::of(opaque_text(&t)?, Arc::new(t))),
+    }
+}
+
+/// One built object as the solver's arms: a value naming several classes
+/// builds one of each, and one naming them open builds them open.
+fn made(t: InferredType, out: &mut Vec<Made>, open: &mut bool) -> Option<()> {
+    use InferredType as I;
+    match t {
+        I::ClassName(c) => out.push(Made::Class(c)),
+        I::Union(arms) => {
+            for a in arms.iter() {
+                made(a.clone(), out, open)?;
+            }
+        }
+        I::Open(inner) => {
+            *open = true;
+            made(*inner, out, open)?;
+        }
+        t => out.push(Made::Whole(whole(t)?)),
+    }
+    Some(())
+}
+
+impl EngineRules for SolverRules {
+    fn new_object(&self, v: &OpaqueValue) -> Option<(Vec<Made>, bool)> {
+        let built = value_of(v)?.clone().new_object()?;
+        let (mut out, mut open) = (vec![], false);
+        made(built, &mut out, &mut open)?;
+        Some((out, open))
+    }
+
+    fn ref_tag(&self, arms: &[TagArm<'_>], top: bool, open: bool, step: &Opaque) -> Option<Opaque> {
+        let read;
+        let step = match step.value.as_ref().and_then(|v| v.downcast_ref::<ProjectionStep>()) {
+            Some(s) => s,
+            // a lab document's step has only its spelling
+            None => {
+                read = serde_json::from_str::<ProjectionStep>(&step.text).ok()?;
+                &read
+            }
+        };
+        let ProjectionStep::RefTag { via, site, subject } = step else { return None };
+        // An arm the engine holds no object for (a shape, a reference, a
+        // unit) makes the tag name nothing.
+        let arms: Option<Vec<InferredType>> = arms
+            .iter()
+            .map(|a| match a {
+                TagArm::Class(c) => Some(InferredType::ClassName(c.to_string())),
+                TagArm::Whole(v) => value_of(v).cloned(),
+                TagArm::NoObject => None,
+            })
+            .collect();
+        let one = match (top, arms.and_then(|arms| join_all(&arms, &Unordered))) {
+            (false, Some(t)) if open => join(&t, &InferredType::Unknown, &Unordered),
+            (false, Some(t)) => t,
+            _ => InferredType::Unknown,
+        };
+        whole(one.ref_tag(*via, *site, subject.clone()))
+    }
+
+    fn code_ref(&self) -> Opaque {
+        static CODE: std::sync::OnceLock<Opaque> = std::sync::OnceLock::new();
+        CODE.get_or_init(|| {
+            let code = InferredType::CodeRef { return_edge: None };
+            let text = opaque_text(&code).expect("a code reference has a spelling");
+            Opaque::of(text, Arc::new(code))
+        })
+        .clone()
+    }
+
+    fn kind(&self, v: &OpaqueValue) -> WholeKind {
+        match value_of(v) {
+            Some(InferredType::CodeRef { .. }) => WholeKind::Code,
+            Some(InferredType::RefTagOf { .. }) => WholeKind::String,
+            Some(InferredType::FirstParam { .. } | InferredType::Parametric(_) | InferredType::TypeConstraintOf(_)) => WholeKind::Object,
+            _ => WholeKind::Other,
+        }
+    }
+
+    fn invocant_class(&self, v: &OpaqueValue) -> Option<String> {
+        match value_of(v) {
+            Some(InferredType::FirstParam { package }) => Some(package.clone()),
+            _ => None,
+        }
+    }
+
+    fn is_lazy(&self, v: &OpaqueValue) -> bool {
+        matches!(value_of(v), Some(InferredType::Lazy(_)))
+    }
+
+    fn read_spelled(&self, text: &str) -> Option<OpaqueValue> {
+        let t: InferredType = serde_json::from_str(text).ok()?;
+        Some(Arc::new(t))
+    }
+}

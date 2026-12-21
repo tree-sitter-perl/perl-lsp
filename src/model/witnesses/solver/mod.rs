@@ -58,10 +58,12 @@ impl ty::Ty {
         }
     }
 
-    /// `to_inferred`, each recursion's defs named by `names` (`ty::NameOf`).
-    pub fn to_inferred_named(&self, names: Option<ty::NameOf<'_>>) -> Option<InferredType> {
-        let v = self.clone().hope_outermost().engine_top().to_json_named(names);
-        serde_json::from_value(v).ok()
+    /// `to_inferred`, each recursion's defs named by `names`: the one
+    /// readback (`InferredType::from_solver`), absence and the top spelled
+    /// as the engine spells them.
+    pub fn to_inferred_named(&self, names: Option<crate::model::file_analysis::DefNameOf<'_>>) -> Option<InferredType> {
+        let t = self.clone().hope_outermost().engine_top();
+        InferredType::from_solver(&t, names)
     }
 }
 

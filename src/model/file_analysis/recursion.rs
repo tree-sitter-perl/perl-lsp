@@ -23,6 +23,14 @@ pub struct Recursion {
     names: DefNames,
 }
 
+impl Recursion {
+    /// A recursion as its wire form spells it: built as it stands, as its
+    /// serde form is.
+    pub(super) fn from_wire_parts(defs: Vec<InferredType>, root: u32, names: Vec<Option<DefName>>) -> Recursion {
+        Recursion { defs: Shared::new(defs), root, names: DefNames::of(names) }
+    }
+}
+
 impl std::fmt::Debug for Recursion {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Recursion").field("defs", &self.defs).field("root", &self.root).finish()
@@ -309,6 +317,11 @@ impl InferredType {
 pub struct DefIndex(u32);
 
 impl DefIndex {
+    /// The index as its wire form spells it.
+    pub(super) fn from_wire(i: u32) -> DefIndex {
+        DefIndex(i)
+    }
+
     pub(super) fn get(self) -> u32 {
         self.0
     }

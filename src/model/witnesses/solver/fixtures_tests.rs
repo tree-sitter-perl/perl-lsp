@@ -270,7 +270,20 @@ fn values_of_a_list_holding_its_own_first_value_close() {
 fn a_lazy_term_is_carried_and_reads_anything() {
     use graph::Step;
     let mut s = graph::Store::new();
-    let lazy = s.from_ty(&answer_ty(&serde_json::json!({ "type": { "Lazy": 0 } })).unwrap());
+    // A lazy right side is never spelled outside the query that laid it, so
+    // the solver holds it only as the engine hands it over, value and all.
+    let term = crate::model::witnesses::LazyRhs {
+        bag: (0, 0),
+        expr: crate::model::witnesses::WitnessAttachment::Expression(crate::model::witnesses::RefIdx(0)),
+        slot: None,
+        point: None,
+        arity: None,
+        demand: None,
+        receiver: None,
+        args: Default::default(),
+    };
+    let value = crate::model::file_analysis::InferredType::Lazy(Box::new(term));
+    let lazy = s.opaque(&ty::Opaque::of(r#"{"Lazy":0}"#.to_string(), std::sync::Arc::new(value)));
     let num = s.atom("Numeric");
     let j = s.join(&[lazy, num]);
     let key = s.read(lazy, &[Step::Key("a".into())]);

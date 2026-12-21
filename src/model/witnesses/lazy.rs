@@ -68,7 +68,7 @@ impl Ord for LazyRhs {
 }
 
 // A term never leaves the registry, so it is never stored. Inside a query
-// the solver spells it (`ty::Ty::of_inferred` reads the serde form) as an
+// the solver spells it (`file_analysis::opaque_text` reads the serde form) as an
 // opaque atom: the term's number in this thread's table, which lives while
 // a query does (`engine::Scope`), so a solved system hands the same term
 // back. Anywhere else serializing one is a bug the encoder reports.
