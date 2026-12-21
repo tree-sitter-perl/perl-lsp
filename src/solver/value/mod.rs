@@ -21,6 +21,15 @@ pub trait Kinds: Serialize + Clone + std::fmt::Debug + PartialEq + Eq + std::has
     /// Whether `name` is a free unknown: one a caller supplies at the
     /// system's edge.
     fn is_free(name: u32) -> bool;
+
+    /// The rules the solver reads off the values of these kinds it holds
+    /// whole (opaque atoms).
+    fn engine() -> &'static dyn crate::solver::graph::EngineRules;
+
+    /// `f` on the value stores the asker's scope keeps: a join or a write
+    /// lowers into them, so what a scope's questions share is lowered and
+    /// joined once.
+    fn with_value_stores<R>(f: impl FnOnce(&mut store::ValueStores<Self>) -> R) -> R;
 }
 
 /// Values as written, past the canonical constructors: tests build them to

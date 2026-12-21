@@ -49,10 +49,10 @@ fn a_negative_index_reads_the_suffix_and_hopes_past_it() {
     // open list is a prefix and one repeated slot, so the String joins the
     // rest. `[-1]` is any of the rest or the Numeric before none of it.
     let seq = Seq::new(vec![Held::new(N)], vec![Held::new(InferredType::Bool)], vec![Held::new(S)], ListForm::Values);
-    assert_eq!(format_type_shape(&InferredType::Sequence(seq.clone())), "Sequence<Numeric, String|Bool…>");
-    assert_eq!(format_type_shape(&seq.element_at(-1, &Unordered)), "Hopefully<Numeric|String|Bool>");
+    assert_eq!(format_type_shape(&InferredType::Sequence(seq.clone())), "Sequence<Numeric, Bool|String…>");
+    assert_eq!(format_type_shape(&seq.element_at(-1, &Unordered)), "Hopefully<Bool|Numeric|String>");
     assert_eq!(seq.element_at(0, &Unordered), N);
-    assert_eq!(format_type_shape(&seq.element_at(1, &Unordered)), "Hopefully<String|Bool>");
+    assert_eq!(format_type_shape(&seq.element_at(1, &Unordered)), "Hopefully<Bool|String>");
 }
 
 #[test]
@@ -215,7 +215,7 @@ my $n = @p;
 ";
     let fa = build_fa(src);
     let got: Vec<String> = ["$port", "$host", "$t0", "$u", "$q1", "$p0", "@p"].iter().map(|v| at(&fa, v, 23)).collect();
-    assert_eq!(got, ["Hopefully<Numeric>", "User|String", "User|Numeric", "User|String", "Hopefully<User>", "String", "Sequence<String>"]);
+    assert_eq!(got, ["Hopefully<Numeric>", "String|User", "Numeric|User", "String|User", "Hopefully<User>", "String", "Sequence<String>"]);
 }
 
 
