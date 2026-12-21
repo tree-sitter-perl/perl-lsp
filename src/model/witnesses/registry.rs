@@ -992,8 +992,7 @@ pub(crate) struct FoldMemoScope<'a> {
 }
 
 impl FoldMemoScope<'static> {
-    /// `PERL_LSP_NO_FOLD_MEMO=1` leaves the scope closed: the A/B control,
-    /// and the check that the memo changes no answer.
+    /// A build's scope: its queries ask no module index.
     pub(crate) fn enter() -> Self {
         Self::open(None)
     }
@@ -1030,12 +1029,11 @@ impl<'a> FoldMemoScope<'a> {
     }
 }
 
-/// `PERL_LSP_NO_FOLD_MEMO=1` (or `without_fold_memo` in tests) turns off
-/// every memo that shares answers across a build's queries, as one switch.
+/// True only inside `without_fold_memo`, the control arm of an equivalence
+/// net. There is no switch that runs the binary without the memos: a
+/// measurement taken off the path production runs measures nothing.
 pub(crate) fn build_memos_disabled() -> bool {
-    static DISABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let disabled = *DISABLED.get_or_init(|| std::env::var_os("PERL_LSP_NO_FOLD_MEMO").is_some());
-    disabled || FOLD_MEMO_FORCED_OFF.with(|c| c.get())
+    FOLD_MEMO_FORCED_OFF.with(|c| c.get())
 }
 
 thread_local! {
