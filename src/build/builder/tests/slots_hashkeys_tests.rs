@@ -1498,7 +1498,7 @@ sub f {
 fn array_destructure_types_each_slot() {
     // `my @arr=(…); my ($x,$y)=@arr` — the array types as a Sequence and each
     // destructured slot projects `element_at`.
-    use crate::model::file_analysis::InferredType::{Numeric, Sequence};
+    use crate::solver::value::Value::{Numeric, Sequence};
     let fa = build_fa("package T;
 sub f {
   my @list = (1, 2, 3);

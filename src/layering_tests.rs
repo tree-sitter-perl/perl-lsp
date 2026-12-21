@@ -435,21 +435,22 @@ fn inferred_type_has_no_production_caller() {
 
 /// A recursion is read by opening it (`Held::open`, the drills): its
 /// equations and back-references mean nothing outside the recursion that
-/// binds them, so nothing outside the type's own module names them. The
-/// compiler holds the reads (`Held::term` and `Recursion`'s accessors are
-/// module-private); this holds the patterns
-/// (`docs/adr/structural-shapes.md`).
+/// binds them, so nothing outside the type's own modules (`solver/value/`,
+/// and `model/file_analysis/` which lowers and reads it) names them. The
+/// compiler keeps the fields private to `solver::value`; `Held::term` and
+/// `Recursion`'s accessors are crate-visible for those readers, so this
+/// holds the patterns (`docs/adr/structural-shapes.md`).
 #[test]
 fn a_recursion_is_named_only_by_the_type_module() {
     let files: Vec<(String, String)> = source_files()
         .into_iter()
         .map(|(path, _, _)| (path.to_string_lossy().to_string(), fs::read_to_string(&path).unwrap()))
-        .filter(|(rel, _)| !rel.contains("model/file_analysis/") && !rel.ends_with("layering_tests.rs"))
+        .filter(|(rel, _)| !rel.contains("model/file_analysis/") && !rel.contains("solver/value/") && !rel.ends_with("layering_tests.rs"))
         .collect();
     let seen = count_lines(&files, &|l| {
         ["::Rec(", "::RecVar(", "RecVar(", "DefIndex", "Recursion {"].iter().any(|n| l.contains(n))
     });
-    assert!(seen.is_empty(), "a recursion's internals named outside model/file_analysis: {seen:?}");
+    assert!(seen.is_empty(), "a recursion's internals named outside its type's modules: {seen:?}");
 }
 
 /// A type query is answered with the index the asker holds: a chain
@@ -1806,10 +1807,10 @@ fn qualified_names_split_through_the_spellings() {
              `NameSpellings` needs an owner-operator field (PHP's static `::`, none for Python)",
         ),
         (
-            "model/file_analysis/types.rs",
+            "solver/value/join.rs",
             1,
             "retire: `ParametricType::instance_from_spelling` parses a C++ template \
-             spelling in the model; it is text → structure the cpp pack should own (rule #15)",
+             spelling in the solver's value; it is text → structure the cpp pack should own (rule #15)",
         ),
     ];
     let drift = allowlist_drift("separator literals", &seen, allow);
@@ -1991,7 +1992,7 @@ fn rendered_strings_are_not_reparsed() {
     let seen = count_lines(&files, &|l| fns.iter().any(|f| l.contains(f)));
     let allow: &[(&str, usize, &str)] = &[
         ("model/conventions.rs", 6, "source text: a name split on its language's declared separator, class-token segments, Perl method tokens, a `use VERSION` number, and an iteration document's comments and `key=N` words"),
-        ("model/file_analysis/types.rs", 1, "canonical_template_spelling — a C++ instance as written in source"),
+        ("solver/value/join.rs", 1, "canonical_template_spelling — a C++ instance as written in source"),
         ("model/file_analysis/use_map.rs", 2, "a WRITTEN spelling's leaf and its qualifier's head segment"),
         ("model/witnesses/safe_cuts.rs", 1, "the `PERL_LSP_SAFE_CUTS` list as the user typed it"),
         ("lsp/cli/positions.rs", 1, "a `file:line:col` CLI argument: what the user typed, not what we rendered"),

@@ -1,7 +1,7 @@
 //! The one lowering from the engine's `InferredType` into the solver: a
 //! closed value straight into the solver's store, a value holding passes
 //! still being solved into an equation term over the system's unknowns. The
-//! inverse of `solver_readback`, with no text in between.
+//! inverse of `solver::value::readback`, with no text in between.
 
 use super::recursion::Read;
 use super::types::{Held, InferredType, NodeMark, ParametricType, SharedKeys, SharedSeq};
