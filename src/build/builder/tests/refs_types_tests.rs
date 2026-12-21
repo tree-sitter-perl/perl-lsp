@@ -899,15 +899,14 @@ fn a_loop_head_with_no_entry_reads_the_top() {
 
 /// A reference taken to a list still being solved (`return \@g` in a sub
 /// whose list a recursive call splices) is a term the solver applies: the
-/// sub returns the list by reference, not a bare `ArrayRef`.
+/// sub returns the list by reference. Every element is unknown here (`@_`,
+/// and what `b` splices is `a`'s own), and a list by reference of any
+/// length of unknown values is the solver's `ArrayRef`.
 #[test]
 fn a_reference_to_a_list_still_being_solved_is_the_list_by_reference() {
     let fa = build_fa("package T;\nsub a {\n  my @g = @_;\n  for my $i (reverse 0 .. $#g) {\n    if (ref $g[$i]) {\n      splice @g, $i, 1, b($g[$i]);\n    }\n  }\n  return \\@g;\n}\nsub b {\n  my ($x) = @_;\n  return @{ a(@$x) };\n}\n1;\n");
     let ty = fa.sub_return_type_at_arity("a", None);
-    assert!(
-        matches!(&ty, Some(InferredType::Sequence(seq)) if seq.form == crate::model::file_analysis::ListForm::Ref),
-        "{ty:?}"
-    );
+    assert_eq!(ty, Some(InferredType::ArrayRef));
 }
 
 /// The inner of two nested loop heads of `var`, asked alone and asked after

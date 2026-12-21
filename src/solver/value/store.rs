@@ -142,6 +142,121 @@ impl<K: Kinds> ValueStore<K> {
     }
 }
 
+/// A close's answer (`ValueStore::close`).
+pub enum Closed<K: Kinds> {
+    /// Each pass's value, then each holder's; `None` for one that is
+    /// nothing at all (a pass that answered nothing but itself).
+    Values(Vec<Option<Value<K>>>, Vec<Option<Value<K>>>),
+    /// A value had no spelling, or a hold the system cannot read (a
+    /// reader's copy of a pass it closes).
+    Refused,
+    /// The answer prints past the budget.
+    Cut,
+    /// As `Joined::Reordered`.
+    Reordered,
+}
+
+impl<K: Kinds> ValueStore<K> {
+    /// Close `passes` (each over its body; `None`: it answered nothing) and
+    /// read every holder with them closed: one system, each pass an
+    /// unknown equal to its body and each holder an unknown equal to
+    /// itself, solved to its least fixed point. A pass a value holds and
+    /// the system does not close stays a name, the value's own atom.
+    /// `names` name what a pass's value and a holder's are the values of,
+    /// in that order.
+    pub fn close(
+        &mut self,
+        passes: &[(u32, Option<&Value<K>>)],
+        holders: &[&Value<K>],
+        names: &[Option<super::DefName<K>>],
+        order: &dyn crate::solver::order::TypeOrder,
+        budget: usize,
+    ) -> Closed<K> {
+        use crate::solver::solve::{solve_system, Solver, System};
+        let mut classes: Vec<String> = Vec::new();
+        for v in passes.iter().filter_map(|p| p.1).chain(holders.iter().copied()) {
+            v.for_each_class_name(&mut |c| {
+                if !classes.iter().any(|x| x == c) {
+                    classes.push(c.to_string());
+                }
+            });
+        }
+        if classes.len() > 1 && !self.store.order_classes(&classes, &mut |x, y| order.isa(x, y)) {
+            return Closed::Reordered;
+        }
+        let unknowns: HashMap<u32, u32> = passes.iter().enumerate().map(|(i, (p, _))| (*p, i as u32)).collect();
+        let mut keyer = super::lower::Keyer::<K>::leaving_free(&unknowns, (passes.len() + holders.len()) as u32);
+        keyer.count_lists(&passes.iter().filter_map(|p| p.1).chain(holders.iter().copied()).collect::<Vec<_>>());
+        let mut terms = Vec::with_capacity(passes.len() + holders.len());
+        for v in passes.iter().map(|p| p.1).chain(holders.iter().map(|h| Some(*h))) {
+            terms.push(match v {
+                Some(v) => match keyer.term(v) {
+                    Ok(t) => Some(t),
+                    Err(_) => return Closed::Refused,
+                },
+                None => None,
+            });
+        }
+        let terms: Vec<Option<super::lower::KTerm<K>>> = terms.into_iter().chain(keyer.shared_eqs().into_iter().map(Some)).collect();
+        let roots_len = passes.len() + holders.len();
+        let mut sys = System::default();
+        let mut lower = Lower::with_memo(&mut self.store, std::mem::take(&mut self.memo));
+        for (i, t) in terms.iter().enumerate() {
+            let i = i as u32;
+            sys.unknowns.push(i);
+            sys.rank.insert(i, i as usize);
+            sys.eqs.insert(i, match t {
+                Some(t) => lower.term(t),
+                None => crate::solver::term::val(lower.store.bottom),
+            });
+        }
+        let refused = lower.refused;
+        self.memo = lower.into_memo();
+        if refused {
+            return Closed::Refused;
+        }
+        let sol = solve_system(&mut Solver::new(&mut self.store), &sys, None);
+        let roots: Vec<N> = (0..roots_len as u32).map(|i| sol.get(&i).copied().unwrap_or(self.store.unknown)).collect();
+        self.store.cfg.print_budget = budget;
+        let cut_before = self.store.stats.print_cut;
+        let base = self.memo.names.len() as u32;
+        let mut cell_tags: Vec<(N, u32)> = self.memo.names.iter().enumerate().map(|(i, (c, _))| (*c, i as u32)).collect();
+        let mut tags = vec![None; roots.len()];
+        for (i, name) in names.iter().enumerate().take(roots.len()) {
+            if name.is_some() {
+                tags[i] = Some(base + i as u32);
+                cell_tags.push((roots[i], base + i as u32));
+            }
+        }
+        let held = &self.memo.names;
+        // a cell two different names name is the value of neither: the
+        // name is no part of the type, so it prints as the μ
+        let name = |t: &[u32]| {
+            let mut all = t.iter().map(|&t| match t.checked_sub(base) {
+                None => held.get(t as usize).map(|(_, n)| n.clone()),
+                Some(i) => names.get(i as usize).cloned().flatten(),
+            });
+            let first = all.next().flatten()?;
+            all.all(|n| n.as_ref() == Some(&first)).then_some(first)
+        };
+        let mut read = self.store.read_back::<K>(&roots, &tags, &cell_tags, Some(&name));
+        if self.store.stats.print_cut > cut_before {
+            return Closed::Cut;
+        }
+        // A recursion holds no pass (the engine's invariant: a pass is
+        // substituted through shapes, never through a binder), so a cycle
+        // through a pass this system leaves free is not the store's to close.
+        let rec_holds_pass = |v: &Value<K>| {
+            v.any_node(&mut |n| matches!(n, Value::Rec(r) if r.defs().iter().any(|d| d.any_node(&mut |m| matches!(m, Value::Pending { .. })))))
+        };
+        if read.iter().flatten().any(rec_holds_pass) {
+            return Closed::Refused;
+        }
+        let holders = read.split_off(passes.len());
+        Closed::Values(read, holders)
+    }
+}
+
 /// The join of `values` in a store of its own, with every widening its
 /// rounds made (`Core::widen_log`): a memo would answer a join it held
 /// without widening again, so a trace never reads a shared store.
@@ -208,6 +323,30 @@ impl<K: Kinds> ValueStores<K> {
                 Joined::Value(v) => return Some(v),
                 Joined::Refused | Joined::Cut => return None,
                 Joined::Reordered => {
+                    crate::util::ghost_stats::count("value_store.order_reset");
+                    self.by.remove(&(cfg.rules, cfg.width_cap));
+                }
+            }
+        }
+        None
+    }
+
+    /// `ValueStore::close` in the store for the asker's lattice; `None`
+    /// where the store cannot hold, read or print the answer.
+    pub fn close(
+        &mut self,
+        passes: &[(u32, Option<&Value<K>>)],
+        holders: &[&Value<K>],
+        names: &[Option<super::DefName<K>>],
+        order: &dyn crate::solver::order::TypeOrder,
+        budget: usize,
+    ) -> Option<(Vec<Option<Value<K>>>, Vec<Option<Value<K>>>)> {
+        let cfg = SolveConfig { rules: crate::solver::graph::LangRules::of(order), ..SolveConfig::new(K::engine()) };
+        for _ in 0..2 {
+            match self.with(cfg.clone(), |store| store.close(passes, holders, names, order, budget)) {
+                Closed::Values(b, h) => return Some((b, h)),
+                Closed::Refused | Closed::Cut => return None,
+                Closed::Reordered => {
                     crate::util::ghost_stats::count("value_store.order_reset");
                     self.by.remove(&(cfg.rules, cfg.width_cap));
                 }
