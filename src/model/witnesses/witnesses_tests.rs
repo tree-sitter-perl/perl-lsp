@@ -651,7 +651,7 @@ fn return_expr_arg_substitutes_nth_from_query() {
         .with_args(CallArgs::passed(vec![
             InferredType::ClassName("Gadget".into()),
             InferredType::ClassName("Widget".into()),
-        ]));
+        ], Some(2)));
     assert_eq!(
         reg.query(&bag, &q_with),
         ReducedValue::Type(InferredType::ClassName("Widget".into())),
@@ -1370,7 +1370,7 @@ fn call_args_bind_to_the_callee_the_call_reaches_and_no_other() {
     use crate::model::file_analysis::SymbolId;
     let bag = WitnessBag::new();
     let cart = InferredType::ClassName("Cart".into());
-    let passed = CallArgs::passed(vec![cart.clone()]);
+    let passed = CallArgs::passed(vec![cart.clone()], Some(1));
     assert!(!passed.binds(&bag, SymbolId(1)), "a call's arguments bind nothing until it reaches its callee");
 
     let at_callee = passed.entering(&bag, SymbolId(1), false).expect("the callee binds them");
@@ -1387,19 +1387,19 @@ fn call_args_bind_to_the_callee_the_call_reaches_and_no_other() {
     // A question that is no call binds nothing anywhere.
     assert!(CallArgs::default().entering(&bag, SymbolId(1), true).is_none());
     // A call passing nothing, with no receiver, leaves no frame to key.
-    assert_eq!(CallArgs::passed(Vec::new()).entering(&bag, SymbolId(1), false), Some(CallArgs::default()));
+    assert_eq!(CallArgs::passed(Vec::new(), None).entering(&bag, SymbolId(1), false), Some(CallArgs::default()));
 }
 
 #[test]
 fn call_args_key_by_value() {
-    let a = CallArgs::passed(vec![InferredType::ClassName("Cart".into())]);
-    let b = CallArgs::passed(vec![InferredType::ClassName("Cart".into())]);
-    let c = CallArgs::passed(vec![InferredType::ClassName("Box".into())]);
+    let a = CallArgs::passed(vec![InferredType::ClassName("Cart".into())], Some(1));
+    let b = CallArgs::passed(vec![InferredType::ClassName("Cart".into())], Some(1));
+    let c = CallArgs::passed(vec![InferredType::ClassName("Box".into())], Some(1));
     assert_eq!(a.key(false), b.key(false));
     assert_ne!(a.key(false), c.key(false));
     assert_eq!(a.types_key(false), b.types_key(false));
     assert_eq!(CallArgs::default().key(true), None);
-    let bare = CallArgs::passed(Vec::new());
+    let bare = CallArgs::passed(Vec::new(), None);
     assert_eq!(bare.types_key(false), None);
     // Beside a receiver the bare call binds a window: another question
     // than what the body states.

@@ -43,7 +43,7 @@ fn traced(fa: &FileAnalysis, class: &str, name: &str, ask: Ask) -> (ReducedValue
     let att = WitnessAttachment::returns_of(class.to_string(), name.to_string());
     let q = ReducerQuery::new(&att, Some(&ctx)).with_receiver(ask.receiver).with_arity(ask.arity).with_demand(ask.demand);
     let q = match ask.args {
-        Some(args) => q.with_args(CallArgs::passed(args)),
+        Some(args) => q.with_args({ let n = args.len() as u32; CallArgs::passed(args, Some(n)) }),
         None => q,
     };
     let (value, _, effect) = ReducerRegistry::with_defaults().query_traced(&fa.witnesses, &q);
@@ -116,7 +116,7 @@ fn naming_a_pass_is_a_read_of_the_binder_that_names_it() {
     assert_eq!(passes_named_by_binders(&by_receiver), vec![3]);
     assert_eq!(by_receiver.take_reads(), Binders::RECEIVER);
 
-    let by_args = ReducerQuery::new(&att, None).with_args(CallArgs::passed(vec![pending]));
+    let by_args = ReducerQuery::new(&att, None).with_args(CallArgs::passed(vec![pending], Some(1)));
     assert_eq!(passes_named_by_binders(&by_args), vec![3]);
     assert_eq!(by_args.take_reads(), Binders::ARGS);
 
