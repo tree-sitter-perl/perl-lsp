@@ -8,7 +8,7 @@
 # (`.github/workflows/nightly.yml`). A case one finds becomes a named
 # regression test in the default run.
 [profile.default]
-slow-timeout = { period = "10s", terminate-after = 2 }
+slow-timeout = { period = "5s", terminate-after = 1 }
 fail-fast = false
 default-filter = "not test(/::fuzz_/)"
 
