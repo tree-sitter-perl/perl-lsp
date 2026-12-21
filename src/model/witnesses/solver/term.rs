@@ -699,7 +699,7 @@ fn needs(a: &Value) -> Option<super::graph::Needs> {
 }
 
 /// `types.rs::ProjectionStep`, serde JSON.
-fn proj_step(v: &Value) -> PStep {
+pub(super) fn proj_step(v: &Value) -> PStep {
     if let Some(k) = v.get("HashKey").and_then(|k| k.as_str()) {
         return PStep::HashKey(k.to_string());
     }

@@ -1632,6 +1632,12 @@ impl Core {
         self.ops.is_empty()
     }
 
+    /// The id the next cell made gets: where a recursion's holes start,
+    /// for `seal`.
+    pub fn next_node(&self) -> N {
+        self.ops.len() as N
+    }
+
     pub fn hole(&mut self) -> N {
         self.push(Op::Hole, Val::default(), false)
     }

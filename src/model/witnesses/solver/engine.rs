@@ -11,8 +11,8 @@
 pub use super::graph::LangRules;
 use super::ir;
 use super::ty::Ty;
-use crate::model::file_analysis::{DefName, InferredType};
-use serde_json::{json, Map, Value};
+use super::graph::N;
+use crate::model::file_analysis::{DefName, InferredType, KTerm, Keyer, Lower, Unlowered};
 use std::collections::HashMap;
 
 /// Why a system could not be spelled as the solver's terms.
@@ -713,9 +713,7 @@ pub fn receivers_in(t: &InferredType, out: &mut Receivers) {
                 out.entry(c.clone()).or_insert_with(|| n.clone());
             }
             InferredType::FirstParam { .. } | InferredType::Parametric(_) | InferredType::Branded { .. } => {
-                if let Some(Ty::Other(atom)) = Ty::of_inferred(n) {
-                    out.entry(atom).or_insert_with(|| n.clone());
-                }
+                out.entry(crate::model::file_analysis::opaque_text(n)).or_insert_with(|| n.clone());
             }
             _ => {}
         }
@@ -1062,139 +1060,167 @@ pub fn forget_aux(names: &[u32]) {
     });
 }
 
-struct Spell<'a> {
-    names: &'a HashMap<u32, usize>,
+/// A system as a value: each equation's term with its closed parts held as
+/// the engine's values, its unknowns numbered by position. A pure function
+/// of the equations, so two systems that lower alike are one key, under
+/// whatever names the engine gave their passes.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SysKey {
+    rules: LangRules,
+    /// Each equation's term, and whether it is an aux unknown's.
+    eqs: Vec<(KTerm, bool)>,
+    /// The equations a recursion holding a pass adds.
+    extra: Vec<(u32, KTerm)>,
 }
 
-fn holds_pending(v: &Value) -> bool {
-    match v {
-        Value::Object(m) => (m.len() == 1 && m.contains_key("Pending")) || m.values().any(holds_pending),
-        Value::Array(a) => a.iter().any(holds_pending),
-        _ => false,
+impl From<Unlowered> for Unspelled {
+    fn from(u: Unlowered) -> Unspelled {
+        match u {
+            Unlowered::Copy => Unspelled::Copy,
+            Unlowered::Foreign(p) => Unspelled::Foreign(p),
+        }
     }
 }
 
-impl Spell<'_> {
-    fn hold(&self, p: &Value) -> Result<Value, Unspelled> {
-        if p.get("so_far").is_some_and(|s| !s.is_null()) {
-            return Err(Unspelled::Copy);
-        }
-        let pass = p.get("pass").and_then(Value::as_u64).unwrap_or(0) as u32;
-        let x = *self.names.get(&pass).ok_or(Unspelled::Foreign(pass))?;
-        Ok(match p.get("part").and_then(Value::as_array).filter(|a| !a.is_empty()) {
-            Some(part) => json!({ "read": [{ "x": x }, part] }),
-            None => json!({ "x": x }),
-        })
-    }
+/// Fresh unknowns for a recursion's defs start above every position.
+const FRESH_BASE: u32 = 1 << 30;
 
-    /// A TYPE's serde form as a term: names become unknowns, the join and
-    /// the wrappers operators, any other constructor holding a name a
-    /// template with holes.
-    fn term(&self, v: &Value) -> Result<Value, Unspelled> {
-        if !holds_pending(v) {
-            return Ok(json!({ "ty": v }));
-        }
-        if let Some((k, inner)) = v.as_object().filter(|m| m.len() == 1).and_then(|m| m.iter().next()) {
-            match k.as_str() {
-                "Pending" => return self.hold(inner),
-                "Union" => {
-                    let arms = inner.as_array().into_iter().flatten().map(|a| self.term(a)).collect::<Result<Vec<_>, _>>()?;
-                    return Ok(json!({ "join": arms }));
+/// An engine write's hops as the solver lays them (`replaces` closing the
+/// path, as `lay_closed` reads one).
+// TODO(typed-opaque-atoms): a hop and a projection step map typed, with
+// no JSON between (`term.rs` `write_hop`, `proj_step`). Owner: the
+// unification stack.
+fn write_path(hops: &[crate::model::file_analysis::WriteKey], replaces: bool) -> Result<Vec<super::graph::Step>, Unspelled> {
+    write_path_spelled(hops, replaces).map(|(path, _)| path)
+}
+
+/// `write_path`, and whether every hop has a spelling of its own (one the
+/// solver has none for is laid as a write of anything).
+fn write_path_spelled(hops: &[crate::model::file_analysis::WriteKey], replaces: bool) -> Result<(Vec<super::graph::Step>, bool), Unspelled> {
+    let mut unspelled = std::collections::BTreeMap::new();
+    let mut path = Vec::with_capacity(hops.len() + 1);
+    for h in hops {
+        let v = serde_json::to_value(h).map_err(|err| Unspelled::Refused(err.to_string()))?;
+        path.push(super::graph::Step::W(super::term::write_hop(&v, &mut unspelled)));
+    }
+    if replaces {
+        path.push(super::graph::Step::W(super::graph::Hop::Replaces));
+    }
+    Ok((path, unspelled.is_empty()))
+}
+
+impl SysKey {
+    /// The system of `eqs` (`lab/IR.md`: one SCC of every equation).
+    pub fn of(eqs: &[Equation<'_>], rules: LangRules) -> Result<SysKey, Unspelled> {
+        use crate::model::file_analysis::SolverConst as C;
+        use super::graph::{Guard, PStep, Step};
+        let names: HashMap<u32, u32> = eqs.iter().enumerate().map(|(i, e)| (e.name, i as u32)).collect();
+        let mut k = Keyer::new(&names, FRESH_BASE);
+        let mut out = Vec::with_capacity(eqs.len());
+        for e in eqs {
+            let (term, aux) = match e.term {
+                EqTerm::Body(t) => (k.term(t)?, false),
+                EqTerm::Aux(a) => {
+                    let base = k.term(&a.base)?;
+                    let term = match &a.op {
+                        AuxOp::Extend { hops, value, replaces } => {
+                            let path = write_path(hops, *replaces)?;
+                            let value = match value {
+                                Some(v) => k.term(v)?,
+                                None => KTerm::Const(C::NoValue),
+                            };
+                            KTerm::Extend(Box::new(base), path, Box::new(value))
+                        }
+                        AuxOp::Project(step) => {
+                            let v = serde_json::to_value(step).map_err(|err| Unspelled::Refused(err.to_string()))?;
+                            KTerm::Read(Box::new(base), vec![Step::P(super::term::proj_step(&v))])
+                        }
+                        AuxOp::Relay { writes } => {
+                            let me = k.term(&InferredType::pending(e.name, None))?;
+                            let mut arms = vec![base];
+                            for (hops, value) in writes {
+                                let value = match value {
+                                    Some(v) => k.term(v)?,
+                                    None => KTerm::Const(C::NoValue),
+                                };
+                                arms.push(KTerm::Extend(Box::new(me.clone()), write_path(hops, false)?, Box::new(value)));
+                            }
+                            KTerm::Join(arms)
+                        }
+                        AuxOp::Reference { hash } => KTerm::Read(Box::new(base), vec![Step::P(PStep::Reference(*hash))]),
+                        AuxOp::Send(call) => {
+                            let mut arms = Vec::new();
+                            for (on, ret) in &call.cases {
+                                // A call the engine answers nothing for may
+                                // answer anything: the top, never the bottom.
+                                let then = k.term(ret.as_ref().unwrap_or(&InferredType::Unknown))?;
+                                let guard = match on.starts_with('{') {
+                                    true => Guard::Atom(on.clone()),
+                                    false => Guard::Isa(on.clone()),
+                                };
+                                arms.push(KTerm::When(Box::new(base.clone()), guard, Box::new(then)));
+                            }
+                            arms.push(KTerm::When(Box::new(base), Guard::Open, Box::new(KTerm::Value(InferredType::Unknown))));
+                            KTerm::Join(arms)
+                        }
+                        // A question nobody answered yet may answer anything.
+                        AuxOp::Ask(ask) => k.term(ask.answer.as_ref().unwrap_or(&InferredType::Unknown))?,
+                    };
+                    (term, true)
                 }
-                "Open" => return Ok(json!({ "open": self.term(inner)? })),
-                "Hopefully" => return Ok(json!({ "hope": self.term(inner)? })),
-                "Optional" => return Ok(json!({ "optional": self.term(inner)? })),
-                _ => {}
+            };
+            out.push((term, aux));
+        }
+        Ok(SysKey { rules, eqs: out, extra: k.extra })
+    }
+
+    /// Type nodes the key holds.
+    fn nodes(&self) -> u64 {
+        self.eqs.iter().map(|(t, _)| t.nodes()).chain(self.extra.iter().map(|(_, t)| t.nodes())).sum()
+    }
+
+    /// The system solved: every unknown's answer by its position (a fresh
+    /// def's by its own id), each cell the store makes charged to `meter`.
+    fn run(&self, meter: super::graph::CellMeter) -> Result<Vec<(u32, Option<Ty>)>, ir::Refusal> {
+        use super::solve::{solve_system, Solver, System};
+        let cfg = super::graph::SolveConfig { rules: self.rules, ..Default::default() };
+        let mut store = super::graph::Store::with_config(cfg).metered(meter);
+        let mut sys = System::default();
+        let mut labels = HashMap::new();
+        {
+            let mut lower = Lower::new(&mut store);
+            for (i, (t, aux)) in self.eqs.iter().enumerate() {
+                let i = i as u32;
+                sys.unknowns.push(i);
+                sys.rank.insert(i, i as usize);
+                labels.insert(i, if *aux { format!("aux{i}") } else { format!("frame{i}") });
+                sys.eqs.insert(i, lower.term(t));
+            }
+            for (id, t) in &self.extra {
+                sys.unknowns.push(*id);
+                sys.eqs.insert(*id, lower.term(t));
             }
         }
-        Ok(json!({ "tmpl": self.holes(v)? }))
+        sys.unknowns.sort();
+        let mut solver = Solver::new(&mut store);
+        solver.labels = labels;
+        let sol = solve_system(&mut solver, &sys, None);
+        drop(solver);
+        if store.spent() {
+            return Err(ir::Refusal::Spent);
+        }
+        // Each equation is asked, then every unknown printed as the value
+        // of its own root (what names a def of a recursion it is).
+        let n = self.eqs.len();
+        let root = |x: u32| sol.get(&x).copied().unwrap_or(store.unknown);
+        let mut roots: Vec<N> = (0..n as u32).map(root).collect();
+        roots.extend(sys.unknowns.iter().map(|&x| root(x)));
+        let mut tags: Vec<Option<u32>> = vec![None; n];
+        tags.extend(sys.unknowns.iter().map(|&x| Some(x)));
+        let mut tys = store.finalize_tagged(&roots, &tags);
+        let every = tys.split_off(n);
+        Ok(sys.unknowns.iter().copied().zip(every).collect())
     }
-
-    fn holes(&self, v: &Value) -> Result<Value, Unspelled> {
-        Ok(match v {
-            Value::Object(m) if m.len() == 1 && m.contains_key("Pending") => json!({ "$t": self.term(v)? }),
-            Value::Object(m) => Value::Object(m.iter().map(|(k, x)| Ok((k.clone(), self.holes(x)?))).collect::<Result<Map<String, Value>, Unspelled>>()?),
-            Value::Array(a) => Value::Array(a.iter().map(|x| self.holes(x)).collect::<Result<_, _>>()?),
-            x => x.clone(),
-        })
-    }
-}
-
-/// The system's document (`lab/IR.md`): one SCC of every equation.
-pub fn document(eqs: &[Equation<'_>], rules: LangRules) -> Result<Value, Unspelled> {
-    let names: HashMap<u32, usize> = eqs.iter().enumerate().map(|(i, e)| (e.name, i)).collect();
-    let spell = Spell { names: &names };
-    let mut unknowns = Vec::new();
-    let mut equations = Vec::new();
-    let mut asks = Vec::new();
-    let ty = |t: &InferredType| serde_json::to_value(t).map_err(|err| Unspelled::Refused(err.to_string()));
-    for (i, e) in eqs.iter().enumerate() {
-        let (label, term) = match e.term {
-            EqTerm::Body(t) => (format!("frame{i}"), spell.term(&ty(t)?)?),
-            EqTerm::Aux(a) => {
-                let base = spell.term(&ty(&a.base)?)?;
-                let term = match &a.op {
-                    AuxOp::Extend { hops, value, replaces } => json!({ "extend": {
-                        "base": base,
-                        "hops": serde_json::to_value(hops).map_err(|err| Unspelled::Refused(err.to_string()))?,
-                        "value": match value { Some(v) => spell.term(&ty(v)?)?, None => Value::Null },
-                        "replaces": replaces,
-                    }}),
-                    AuxOp::Project(step) => json!({ "project": {
-                        "base": base,
-                        "step": serde_json::to_value(step).map_err(|err| Unspelled::Refused(err.to_string()))?,
-                    }}),
-                    AuxOp::Relay { writes } => {
-                        let me = spell.term(&ty(&InferredType::pending(e.name, None))?)?;
-                        let mut arms = vec![base];
-                        for (hops, value) in writes {
-                            arms.push(json!({ "extend": {
-                                "base": me.clone(),
-                                "hops": serde_json::to_value(hops).map_err(|err| Unspelled::Refused(err.to_string()))?,
-                                "value": match value { Some(v) => spell.term(&ty(v)?)?, None => Value::Null },
-                                "replaces": false,
-                            }}));
-                        }
-                        json!({ "join": arms })
-                    }
-                    AuxOp::Reference { hash } => json!({ "project": {
-                        "base": base,
-                        "step": { "Reference": { "hash": hash } },
-                    }}),
-                    AuxOp::Send(call) => {
-                        let mut arms = Vec::new();
-                        for (on, ret) in &call.cases {
-                            // A call the engine answers nothing for may
-                            // answer anything: the top, never the bottom.
-                            let then = spell.term(&ty(ret.as_ref().unwrap_or(&InferredType::Unknown))?)?;
-                            arms.push(match on.starts_with('{') {
-                                true => json!({ "on": base, "atom": on, "then": then }),
-                                false => json!({ "on": base, "isa": on, "then": then }),
-                            });
-                        }
-                        arms.push(json!({ "on": base, "open": true, "then": spell.term(&ty(&InferredType::Unknown)?)? }));
-                        json!({ "case": arms })
-                    }
-                    // A question nobody answered yet may answer anything.
-                    AuxOp::Ask(ask) => spell.term(&ty(ask.answer.as_ref().unwrap_or(&InferredType::Unknown))?)?,
-                };
-                (format!("aux{i}"), term)
-            }
-        };
-        unknowns.push(json!({ "id": i, "scc": 0, "label": label, "engine_known": false, "engine": null }));
-        equations.push(json!({ "x": i, "term": term }));
-        asks.push(json!({ "key": label, "x": i, "engine": null }));
-    }
-    let ids: Vec<usize> = (0..eqs.len()).collect();
-    Ok(json!({
-        "ir_version": 2,
-        "path": "engine",
-        "rules": rules.to_json(),
-        "unknowns": unknowns,
-        "sccs": [{ "id": 0, "unknowns": ids, "canonical_order": ids, "heads": [] }],
-        "equations": equations,
-        "asks": asks,
-    }))
 }
 
 /// A write on a value no unknown names, laid by the solver's write
@@ -1261,16 +1287,7 @@ pub fn write_closed(
     // solve memo keeps the answer by the inputs themselves, so a write laid
     // before costs a hash of them, never the wire.
     let key = solve_memo::WriteInputs { base, hops, value, replaces, rules };
-    solve_memo::written(&key, size, || {
-        let wire = |t: &InferredType| serde_json::to_value(t).ok();
-        let bw = wire(base)?;
-        let vw = match value {
-            Some(v) => Some(wire(v)?),
-            None => None,
-        };
-        let hw = serde_json::to_value(hops).ok()?;
-        lay_closed(&bw, vw.as_ref(), &hw, replaces, rules)
-    })
+    solve_memo::written(&key, size, || lay_closed(base, value, hops, replaces, rules))
 }
 
 /// The asker's language rules as the solver reads them: the one
@@ -1280,40 +1297,35 @@ pub fn lang_rules(order: &dyn crate::model::file_analysis::TypeOrder) -> LangRul
     LangRules { bool_into_numeric: order.holds(Subsumption::BoolIntoNumeric), list_into_map: order.holds(Subsumption::ListIntoMap) }
 }
 
-/// `write_closed` on the wire: the base, the value and the hops as JSON.
-fn lay_closed(bw: &Value, vw: Option<&Value>, hw: &Value, replaces: bool, rules: LangRules) -> Option<InferredType> {
-    let b = Ty::parse(bw).ok()?;
-    let v = match vw {
-        Some(v) => Some(Ty::parse(v).ok()?),
-        None => None,
-    };
-    let mut unspelled: std::collections::BTreeMap<String, u64> = Default::default();
-    let mut path: Vec<super::graph::Step> =
-        hw.as_array()?.iter().map(|h| super::graph::Step::W(super::term::write_hop(h, &mut unspelled))).collect();
+/// `write_closed`'s write, laid by the solver.
+fn lay_closed(base: &InferredType, value: Option<&InferredType>, hops: &[crate::model::file_analysis::WriteKey], replaces: bool, rules: LangRules) -> Option<InferredType> {
+    let (path, spelled) = write_path_spelled(hops, replaces).ok()?;
     // The solver lays a write it has no hop for (`Extend`, `Merge`,
     // `Default`, `Reorder`, `AnyEntry`) as a write of anything; the registry
     // keeps its own rule there until the solver spells it.
     // TODO(solver-write-hops): spell those writes in `graph.rs` `Hop` (as the
     // registry's `extend_in_place` lays them) so the solver's systems lay
     // them exactly too. Owner: the solver port thread.
-    if !unspelled.is_empty() {
+    if !spelled {
         crate::util::ghost_stats::count("extend.native_unspelled");
         return None;
-    }
-    if replaces {
-        path.push(super::graph::Step::W(super::graph::Hop::Replaces));
     }
     // The write widens nothing: the registry's join folds the answer
     // (`in_registry_spelling`) and widens it by its own rule and mode. A
     // print the budget cuts would lose what the registry holds whole, so that
     // write stays the registry's.
-    let budget = b.size() + v.as_ref().map_or(0, Ty::size) + path.len() + super::graph::PRINT_BUDGET;
+    use crate::model::file_analysis::printed_size;
+    let budget = printed_size(base) + value.map_or(0, printed_size) + path.len() + super::graph::PRINT_BUDGET;
     let cfg = super::graph::SolveConfig { width_cap: usize::MAX, print_budget: budget, rules, ..Default::default() };
     let mut store = super::graph::Store::with_config(cfg).metered(query_meter());
-    let bn = store.from_ty(&b);
-    let vn = match &v {
-        Some(v) => store.from_ty(v),
-        None => store.novalue,
+    let (bn, vn) = {
+        let mut lower = Lower::new(&mut store);
+        let bn = lower.closed(base);
+        let vn = match value {
+            Some(v) => lower.closed(v),
+            None => lower.store.novalue,
+        };
+        (bn, vn)
     };
     let n = store.extend(bn, path, vn);
     store.settle();
@@ -1375,19 +1387,19 @@ fn agreed_name(of: &[u32], eqs: &[Equation<'_>], names: &dyn Fn(u32) -> Option<D
 }
 
 pub fn solve_frames_named(eqs: &[Equation<'_>], rules: LangRules, names: &dyn Fn(u32) -> Option<DefName>) -> Result<Vec<(u32, Option<InferredType>)>, Unspelled> {
-    let doc = crate::util::ghost_stats::timed("solver.document", || document(eqs, rules))?;
+    let key = crate::util::ghost_stats::timed("solver.document", || SysKey::of(eqs, rules))?;
     if crate::util::ghost_stats::enabled() {
         // the same system solved again (a memo the queries miss)
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        std::hash::Hash::hash(&doc.to_string(), &mut h);
+        std::hash::Hash::hash(&key, &mut h);
         crate::util::ghost_stats::count_distinct("solver.systems_distinct", &std::hash::Hasher::finish(&h).to_string());
         crate::util::ghost_stats::count_by("solver.system_equations", eqs.len() as u64);
     }
     // Charged whether or not the memo holds the answer: a hit costs what
     // the solve it stands for did, as every shared answer charges.
     crate::util::query_budget::charge_work(eqs.len() as u64);
-    let every = solve_memo::solved(eqs.len(), &doc, || {
-        crate::util::ghost_stats::timed("solver.run", || ir::run_metered(&doc, query_meter())).map(|o| o.every).map_err(|r| match r {
+    let every = solve_memo::solved(eqs.len(), &key, || {
+        crate::util::ghost_stats::timed("solver.run", || key.run(query_meter())).map_err(|r| match r {
             ir::Refusal::Refused(m) => Unspelled::Refused(m),
             ir::Refusal::Spent => {
                 crate::util::ghost_stats::count("solver.spent");
@@ -1407,7 +1419,7 @@ pub fn solve_frames_named(eqs: &[Equation<'_>], rules: LangRules, names: &dyn Fn
 }
 
 /// Systems solved by their equations alone. A system is a pure function of
-/// its document, which names its unknowns by position, never by the
+/// its key (`SysKey`), which names its unknowns by position, never by the
 /// engine's names for them; the same body asked under keys it does not read is the same system under
 /// other names (openfoodfacts: one 187-unknown hash system solved 8 times).
 /// Only systems big enough to cost more than the key does are kept; the
@@ -1429,7 +1441,7 @@ mod solve_memo {
 
     #[derive(Default)]
     struct Memo {
-        solved: HashMap<String, (Every, Charged)>,
+        solved: HashMap<SysKey, (Every, Charged)>,
         written: HashMap<u64, Vec<(OwnedWrite, Option<InferredType>, Charged)>>,
         bytes: usize,
     }
@@ -1458,16 +1470,9 @@ mod solve_memo {
         ON.get_or_init(|| (std::env::var("PERL_LSP_SOLVE_MEMO").as_deref() != Ok("0")).then(Mutex::default)).as_ref()
     }
 
-    /// A document's labels are its positions (`document`), so the whole
-    /// text is the key.
-    fn key(doc: &Value) -> String {
-        doc.to_string()
-    }
-
-    pub(super) fn solved(equations: usize, doc: &Value, solve: impl FnOnce() -> Result<Vec<(u32, Option<Ty>)>, Unspelled>) -> Result<Every, Unspelled> {
+    pub(super) fn solved(equations: usize, k: &SysKey, solve: impl FnOnce() -> Result<Vec<(u32, Option<Ty>)>, Unspelled>) -> Result<Every, Unspelled> {
         let Some(m) = memo().filter(|_| equations >= MIN_EQUATIONS) else { return solve().map(Arc::new) };
-        let k = key(doc);
-        let hit = m.lock().unwrap_or_else(|e| e.into_inner()).solved.get(&k).cloned();
+        let hit = m.lock().unwrap_or_else(|e| e.into_inner()).solved.get(k).cloned();
         if let Some((e, _)) = hit.filter(|(_, bytes)| replay(*bytes)) {
             crate::util::ghost_stats::count("solver.memo.hit");
             return Ok(e);
@@ -1479,12 +1484,14 @@ mod solve_memo {
         if !crate::util::query_budget::metering() {
             return Ok(e);
         }
+        // A type node held in a key: about a key string and a slot.
+        let held = (k.nodes() as usize).saturating_mul(48);
         let mut g = m.lock().unwrap_or_else(|e| e.into_inner());
-        if g.bytes + k.len() > MAX_KEY_BYTES {
+        if g.bytes + held > MAX_KEY_BYTES {
             *g = Memo::default();
         }
-        g.bytes += k.len();
-        g.solved.insert(k, (Arc::clone(&e), bytes));
+        g.bytes += held;
+        g.solved.insert(k.clone(), (Arc::clone(&e), bytes));
         Ok(e)
     }
 
@@ -1564,15 +1571,15 @@ pub enum Compared {
     Wider,
     Narrower,
     Apart,
-    /// One side has no spelling in the solver's types.
-    Unspelled,
 }
 
 /// `a` against `b`: `Wider` when `a` sits above `b`.
 pub fn compare(a: &InferredType, b: &InferredType) -> Compared {
-    let (Some(ta), Some(tb)) = (Ty::of_inferred(a), Ty::of_inferred(b)) else { return Compared::Unspelled };
     let mut s = super::graph::Store::new();
-    let (x, y) = (s.from_ty(&ta), s.from_ty(&tb));
+    let (x, y) = {
+        let mut lower = Lower::new(&mut s);
+        (lower.closed(a), lower.closed(b))
+    };
     match (s.le(x, y), s.le(y, x)) {
         (true, true) => Compared::Same,
         (false, true) => Compared::Wider,
@@ -1584,6 +1591,7 @@ pub fn compare(a: &InferredType, b: &InferredType) -> Compared {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{json, Value};
 
     fn ty(v: Value) -> InferredType {
         serde_json::from_value(v).expect("an engine type")
