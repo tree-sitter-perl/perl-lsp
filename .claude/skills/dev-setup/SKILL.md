@@ -10,7 +10,7 @@ artifacts that live outside the repo and are absent on every new machine:
 
 | Suite | Needs | Symptom when missing |
 |---|---|---|
-| `cargo nextest run` | `cargo install cargo-nextest --locked` | `cargo test` runs, but with no per-test budget |
+| `cargo nextest run` | `cargo install cargo-nextest --locked` | test binaries refuse to start without it (`src/util/nextest_only.rs`) |
 | `gold-corpus/run.pl` | `gold-corpus/local/` (CPAN substrate) | mass **lang-skips**, not failures — the summary lies healthy |
 | `./e2e/run.sh` | `nvim` **0.11+** | harness aborts on `vim.lsp.get_clients` |
 

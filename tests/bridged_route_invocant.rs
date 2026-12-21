@@ -14,6 +14,9 @@
 //! CLI (the same `resolve_symbol` → `refs_to` path the heatmap counts),
 //! treating "a reference in the app file" as one unit of fan-in.
 
+#[path = "../src/util/nextest_only.rs"]
+mod nextest_only;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 

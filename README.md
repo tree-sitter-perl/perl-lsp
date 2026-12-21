@@ -329,7 +329,7 @@ cargo build --release --features cpp   # + C/C++ (beta)
 ## Testing
 
 ```bash
-cargo test --features cpp                     # 1,704 unit tests
+cargo nextest run --features cpp              # unit tests, each under a budget (cargo test refuses)
 cargo build --release --features cpp
 ./e2e/run.sh                                  # 11 nvim-driven Perl suites (121 tests)
 ./e2e/run-cpp.sh                              # 8 pack-language suites (24 tests)

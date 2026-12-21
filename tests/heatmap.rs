@@ -3,6 +3,9 @@
 //! sound over-approximation — exported / constructor / dynamic-dispatch
 //! symbols are treated as reachable and never flagged.
 
+#[path = "../src/util/nextest_only.rs"]
+mod nextest_only;
+
 use std::process::Command;
 
 const BIN: &str = env!("CARGO_BIN_EXE_perl-lsp");

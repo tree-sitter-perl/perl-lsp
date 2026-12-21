@@ -51,10 +51,10 @@ php = ["dep:tree-sitter-php", "pack-langs"]
 pack-langs = []
 # Compile the workspace-scale `refs_to` perf bench
 # (`bench_refs_to_invocant_resolution`). Off by default so the
-# regular `cargo test` doesn't carry a long-running synthetic
+# regular test run doesn't carry a long-running synthetic
 # workload — and so we never ship `#[ignore]`d tests as
 # perpetual yellow output. Run with:
-#   cargo test --release --features perf_bench bench_refs_to
+#   cargo nextest run --release --profile nightly --features perf_bench bench_refs_to
 perf_bench = []
 
 [dependencies]
@@ -120,6 +120,8 @@ ts-parser-perl = "2.1.4"
 ts-parser-pod = "1"
 
 [dev-dependencies]
+# Test binaries refuse to start outside nextest (src/util/nextest_only.rs).
+ctor = "1"
 tree-sitter-python = "0.25"
 tree-sitter-r = "1.2"
 tree-sitter-cmake = "0.7"

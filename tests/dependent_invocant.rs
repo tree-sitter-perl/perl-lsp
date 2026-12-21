@@ -6,6 +6,9 @@
 //! $self`), or it comes from a call on the invocant that a subclass
 //! overrides (`$self->thing`).
 
+#[path = "../src/util/nextest_only.rs"]
+mod nextest_only;
+
 use std::process::Command;
 
 const BIN: &str = env!("CARGO_BIN_EXE_perl-lsp");

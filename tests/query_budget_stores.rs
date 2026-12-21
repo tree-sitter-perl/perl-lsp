@@ -3,6 +3,9 @@
 //! answers as it does on a cache of its own (`docs/adr/answer-memo.md`
 //! §Query budgets).
 
+#[path = "../src/util/nextest_only.rs"]
+mod nextest_only;
+
 use std::process::Command;
 
 const BIN: &str = env!("CARGO_BIN_EXE_perl-lsp");

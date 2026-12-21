@@ -8,6 +8,9 @@
 //! next query's `--at`. The fixtures deliberately put a call site after a
 //! unicode string literal so byte≠char is exercised on the multibyte line.
 
+#[path = "../src/util/nextest_only.rs"]
+mod nextest_only;
+
 use std::process::Command;
 
 const BIN: &str = env!("CARGO_BIN_EXE_perl-lsp");
