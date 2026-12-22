@@ -38,7 +38,7 @@ step on it. The fill loop runs solve → fill until nothing new
 
 ### The key
 
-`StoredKey` = `(ConclusionKey, receiver passed?, nargs, lists_from, arity
+`StoredKey` = `(ConclusionKey, receiver passed?, nargs, gives, arity
 band, demand)`: the shape of what the reader passes, never its values, so
 one row answers every caller with that shape.
 

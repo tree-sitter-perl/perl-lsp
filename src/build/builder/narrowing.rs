@@ -1483,8 +1483,14 @@ impl<'a> Builder<'a> {
                 if let Some(slots) = self.lhs_list_slots(lhs_node) {
                     // List/destructuring: each slot edges to its literal element
                     // (Whole) or a Positional projection; an element target
-                    // records its write with the same value.
-                    let elem_nodes = self.list_element_nodes(src);
+                    // records its write with the same value. An element stands
+                    // at the slot it is written at only while it and those
+                    // before it are one value each: from one that may give a
+                    // list on, a slot is read off the list they all give.
+                    use crate::model::witnesses::{WitnessAttachment, WrittenValue};
+                    let elem_nodes: Option<Vec<_>> = self.list_element_nodes(src).map(|nodes| {
+                        nodes.into_iter().take_while(|n| self.entry_gives(*n) == crate::model::file_analysis::EntryGives::One).collect()
+                    });
                     let at = write_at.unwrap_or_else(|| lhs_node.start_position());
                     let reassigns = !lhs_node.is(Kind::VariableDeclaration);
                     let plain = self
@@ -1497,15 +1503,12 @@ impl<'a> Builder<'a> {
                             ListSlot::Var(vt, extraction) => (vt, extraction),
                             ListSlot::Element(elem, n) => {
                                 let scope = self.scope_of(elem);
-                                match (n.filter(|_| plain), &elem_nodes) {
-                                    (Some(n), Some(nodes)) => {
-                                        self.record_key_write(elem, nodes.get(n).copied(), None, true, scope)
-                                    }
-                                    (Some(n), None) => {
-                                        self.record_key_write(elem, Some(src), Some(n as i32), true, scope)
-                                    }
-                                    (None, _) => self.record_key_write(elem, None, None, false, scope),
-                                }
+                                let n = n.filter(|_| plain);
+                                let value = n.map(|n| match elem_nodes.as_ref().and_then(|nodes| nodes.get(n)) {
+                                    Some(node) => WrittenValue::Of(WitnessAttachment::Expr(node_to_span(*node))),
+                                    None => WrittenValue::Slot { list: WitnessAttachment::Expr(node_to_span(src)), slot: n as u32 },
+                                });
+                                self.record_key_write(elem, value, n.is_some(), scope);
                                 continue;
                             }
                         };

@@ -242,7 +242,6 @@ impl<'a> Builder<'a> {
             scope: self.escape_scope(node),
             span: Span { start: at, end: at },
             rhs: None,
-            rhs_slot: None,
             replaces: false,
             written_by: None,
         });
@@ -649,7 +648,6 @@ impl<'a> Builder<'a> {
             scope: self.escape_scope(node),
             span,
             rhs: None,
-            rhs_slot: None,
             replaces: false,
             written_by: None,
         });
@@ -705,10 +703,10 @@ impl<'a> Builder<'a> {
             // way, which vivifies it.
             Some(ElementWrite::Reset) if self.deleted(elem) => {
                 self.record_read_vivify(elem);
-                self.record_key_write_through(elem, None, None, false, self.current_scope(), Some(crate::model::file_analysis::WriteKey::Remove), None);
+                self.record_key_write_through(elem, None, false, self.current_scope(), Some(crate::model::file_analysis::WriteKey::Remove), None);
             }
             // Stores no value, as `$h{k} = undef` stores none a type names.
-            Some(ElementWrite::Reset) => self.record_key_write(elem, None, None, true, self.current_scope()),
+            Some(ElementWrite::Reset) => self.record_key_write(elem, None, true, self.current_scope()),
             Some(ElementWrite::Plain | ElementWrite::Compound) => return false,
             None => {
                 self.record_read_vivify(elem);
@@ -791,7 +789,6 @@ impl<'a> Builder<'a> {
             scope,
             span: Span { start: lands, end: lands },
             rhs: None,
-            rhs_slot: None,
             replaces: false,
             written_by: None,
         });
@@ -855,7 +852,7 @@ impl<'a> Builder<'a> {
     /// exists and nothing below it is closed. The place-scoped form of
     /// `record_escape_write`, whose place is the whole root.
     pub(super) fn record_place_escape(&mut self, elem: Node<'a>) {
-        self.record_key_write(elem, None, None, false, self.current_scope());
+        self.record_key_write(elem, None, false, self.current_scope());
     }
 
     /// An element written in place. A list-assignment target's write is the
@@ -863,19 +860,18 @@ impl<'a> Builder<'a> {
     /// value the way it does a variable target's.
     pub(super) fn record_in_place_write(&mut self, elem: Node<'a>) {
         if crate::cst::list_assignment_target_of(self.syntax, elem).is_none() && !self.edited_at_an_end(elem) {
-            self.record_key_write(elem, None, None, false, self.current_scope());
+            self.record_key_write(elem, None, false, self.current_scope());
         }
     }
 
     pub(super) fn record_key_write(
         &mut self,
         left: Node<'a>,
-        rhs: Option<Node<'a>>,
-        rhs_slot: Option<i32>,
+        rhs: Option<crate::model::witnesses::WrittenValue>,
         replaces: bool,
         scope: crate::model::file_analysis::ScopeId,
     ) {
-        self.record_key_write_through(left, rhs, rhs_slot, replaces, scope, None, None);
+        self.record_key_write_through(left, rhs, replaces, scope, None, None);
     }
 
     /// [`Self::record_key_write`] with one more hop past the element (`push
@@ -885,8 +881,7 @@ impl<'a> Builder<'a> {
     pub(super) fn record_key_write_through(
         &mut self,
         left: Node<'a>,
-        rhs: Option<Node<'a>>,
-        rhs_slot: Option<i32>,
+        rhs: Option<crate::model::witnesses::WrittenValue>,
         replaces: bool,
         scope: crate::model::file_analysis::ScopeId,
         tail: Option<crate::model::file_analysis::WriteKey>,
@@ -902,7 +897,7 @@ impl<'a> Builder<'a> {
         let (var_text, key, mut path, typed) = match self.element_place(left) {
             ElementPlace::Variable { var_text, key, path, typed } => (var_text, key, path, typed),
             ElementPlace::Store => {
-                self.record_write_through_store(left, rhs, rhs_slot, replaces, tail, lands);
+                self.record_write_through_store(left, rhs, replaces, tail, lands);
                 return;
             }
             ElementPlace::Unknown => return,
@@ -916,8 +911,7 @@ impl<'a> Builder<'a> {
             path,
             scope,
             span: lands,
-            rhs: if typed { rhs.map(|r| crate::model::witnesses::WitnessAttachment::Expr(node_to_span(r))) } else { None },
-            rhs_slot,
+            rhs: rhs.filter(|_| typed),
             replaces: replaces && typed,
             written_by: None,
         });
@@ -1069,8 +1063,7 @@ impl<'a> Builder<'a> {
     fn record_write_through_store(
         &mut self,
         left: Node<'a>,
-        rhs: Option<Node<'a>>,
-        rhs_slot: Option<i32>,
+        rhs: Option<crate::model::witnesses::WrittenValue>,
         replaces: bool,
         tail: Option<crate::model::file_analysis::WriteKey>,
         lands: Span,
@@ -1080,7 +1073,7 @@ impl<'a> Builder<'a> {
         if root.hops.is_empty() && below.is_empty() {
             return;
         }
-        self.record_stored_write(root, below, rhs, rhs_slot, replaces, lands);
+        self.record_stored_write(root, below, rhs, replaces, lands);
     }
 
     /// File a write landing `below` the hops of a value read out of
@@ -1089,16 +1082,11 @@ impl<'a> Builder<'a> {
         &mut self,
         mut root: super::StoredRoot,
         below: Vec<crate::model::file_analysis::WriteKey>,
-        value: Option<Node<'a>>,
-        rhs_slot: Option<i32>,
+        value: Option<crate::model::witnesses::WrittenValue>,
         replaces: bool,
         span: Span,
     ) {
         root.hops.extend(below);
-        let value = value.map(|v| crate::model::witnesses::WrittenValue {
-            expr: crate::model::witnesses::WitnessAttachment::Expr(node_to_span(v)),
-            slot: rhs_slot,
-        });
         let ext = crate::model::witnesses::KeyExtension { hops: std::mem::take(&mut root.hops), value, replaces, weak: false, written_by: None };
         self.stored_writes.push(super::StoredWrite { root, ext, span });
     }

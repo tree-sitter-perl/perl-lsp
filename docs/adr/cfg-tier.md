@@ -367,9 +367,13 @@ bitflags! { pub struct Ends: u8 { const COMPLETES = 1; const UNWINDS = 2; const 
   paths out carry it (§Try).
 - **Cycles.** A callable already on the path is assumed to have no way of
   ending; since "comes back" is inductive, the frame that asked first gets
-  the exact least fixed point. An answer worked out under that assumption
-  is forgotten when the assuming frame closes, so the same question asked
-  later in the query is asked again.
+  the exact least fixed point. A cut says whether its reader went on from
+  the assumption (`CutRead::assumed`) or holds the frame's name, which the
+  frame closes. An answer under an assumption is forgotten when the assumed
+  frame closes (`forget_assumed`) and enters no memo that outlives the
+  query, so no later question reads it. An expression met again along its
+  own walk adds nothing to the join; met again through a callee, it is
+  walked there, and the callable on the path is where the cycle is cut.
 - It rides the Surface (`MethodSurface.ends`, what the file alone can tell:
   `None` where a path runs through a callee elsewhere), so a callee edit
   that changes how it ends dirties its consumers and nothing else.

@@ -1816,8 +1816,9 @@ fn an_untyped_arm_keeps_a_join_open() {
 
 /// An untyped entry whose syntax can give a list — of a list written out or
 /// of a call's arguments — leaves the positions after it unknown, so no
-/// index past it reads a proven `undef`; one whose syntax gives one value
-/// keeps the list's length.
+/// index past it reads a proven `undef`, nor does an `undef` placed by the
+/// guess that a call before it gives one value; one whose syntax gives one
+/// value keeps the list's length.
 #[test]
 fn d1_no_undef_deref_past_an_untyped_list_entry() {
     let src = r#"
@@ -1838,6 +1839,9 @@ sub third { my ($a, $b, $c) = @_; return $c }
 sub t15 { my ($o) = @_; my $r = third($o->list, User->new); $r->name }
 sub t16 { my $r = third(ext_fn(), User->new); $r->name }
 sub t17 { my ($s) = @_; my $r = third($s, User->new); $r->name }
+sub t18 { my @d = (ext_fn(), undef); my $x = $d[1]; $x->name }
+sub t19 { my ($a, $b) = (ext_fn(), undef); $b->name }
+sub t20 { my $r = third(ext_fn(), 1, undef); $r->name }
 "#;
     let lines: Vec<u32> = undef_deref_diags(src).iter().map(|d| d.range.start.line).collect();
     assert_eq!(lines, [13, 17], "only the reads past `($s, User->new)` are undef");

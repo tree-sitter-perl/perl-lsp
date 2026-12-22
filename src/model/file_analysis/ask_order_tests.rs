@@ -112,3 +112,98 @@ fn a_call_handed_an_object_and_its_part_does_not_make_the_part_the_object() {
     let returned = fa.symbol_return_type_stated(f.id, None).expect("an answer");
     assert!(!format!("{returned:?}").contains("Hash"), "the part reads as its object: {returned:?}");
 }
+
+/// A recursion goes by the name of the variable it is the value of, and
+/// keeps it where the answer holds a copy of that value. From Net::Ping.
+#[test]
+fn a_recursion_keeps_its_name_in_a_copy() {
+    same_from_either_end(r#"sub new {
+    my ($this) = @_;
+    my $class = ref($this) || $this;
+    bless($self, $class);
+    my $host = $self->{'host'};
+    my $ip = $self->_resolv($host) or carp("could not resolve host $host");
+    $self->{host} = $ip;
+}
+sub _resolv {
+    my ($self, $name) = @_;
+    if ($name =~ /^\[.*\]:\d{1,5}$/) {
+        $h{host} = $name
+    }
+    return \%h;
+}
+1;
+"#);
+}
+
+/// A reference to a list that may hold more is one to a list, whether the
+/// list was typed before the reference or is still being solved. From
+/// ExtUtils::MM_VMS.
+#[test]
+fn a_reference_to_an_open_list_reads_one_way() {
+    same_from_either_end(r#"sub init {
+    my($self) = @_;
+    for my $macro (qw/ C O_FILES H /) {
+        next unless defined $self->{$macro};
+        for my $val (@{$self->{$macro}}) {
+            push(@tmp,$self->fixpath($val,0));
+        }
+        $self->{$macro} = \@tmp;
+    }
+}
+1;
+"#);
+}
+
+/// Whether a sub comes back is worked out while the subs on the path are
+/// assumed never to. An answer built on that assumption is no answer once
+/// they have closed. From IO::Socket::IP.
+#[test]
+fn an_answer_built_on_a_sub_never_ending_is_not_kept() {
+    same_from_either_end(r#"package IO::Socket::IP;
+sub configure
+{
+   bless $self, "IO::Socket::IP";
+   $self->configure( { %$arg, Family => Socket::AF_INET() } );
+}
+package # hide from indexer
+   IO::Socket::IP::_ForINET6;
+use base qw( IO::Socket::IP );
+sub configure
+{
+   $self->configure( { %$arg, Family => Socket::AF_INET6() } );
+}
+1;
+"#);
+}
+
+/// A variable whose write says nothing holds anything: an answer remembered
+/// while that was being worked out reads the same. Read as no value, `$g`
+/// was `undef` for one order. From English.
+#[test]
+fn a_write_nothing_types_is_not_a_missing_one() {
+    let src = "my $g;\nsub i { $g ||= f(); }\n1;\n";
+    let fa = same_from_either_end(src);
+    let g = fa.inferred_type_via_bag_ctx("$g", crate::model::witnesses::ReadPoint::position(at(src, "$g ||=")), None);
+    assert!(!matches!(g, Some(InferredType::Undef)), "{g:?}");
+}
+
+/// A call that answers nothing hands on nothing: the variable it is written
+/// to reads no better for being remembered while the call was worked out.
+/// From Test::Builder.
+#[test]
+fn a_call_that_answers_nothing_types_no_variable() {
+    same_from_either_end(r#"sub parent {
+    my $self = shift;
+    my $ctx = $self->ctx;
+    my $chub = $self->{Hub} || $ctx->hub;
+    my $meta = $chub->meta(__PACKAGE__, {});
+    my $parent = $meta->{parent};
+    return bless {
+        Stack => $self->{Stack},
+        Hub => $parent,
+    }, blessed($self);
+}
+1;
+"#);
+}

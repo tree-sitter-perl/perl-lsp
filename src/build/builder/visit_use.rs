@@ -1684,7 +1684,8 @@ impl<'a> Builder<'a> {
             target.kind_of(),
             Kind::HashElementExpression | Kind::ArrayElementExpression
         ) {
-            self.record_key_write(target, Some(stored), None, true, self.current_scope());
+            use crate::model::witnesses::{WitnessAttachment, WrittenValue};
+            self.record_key_write(target, Some(WrittenValue::Of(WitnessAttachment::Expr(node_to_span(stored)))), true, self.current_scope());
         }
         // Slice / keyval writes (`@h{qw(a b)} = …`, `%h{k} = …`,
         // `@$h{…}`) land several keys at once: a write of any key of
@@ -1747,7 +1748,6 @@ impl<'a> Builder<'a> {
                             .unwrap_or(crate::model::file_analysis::ScopeId(0)),
                         span,
                         rhs: None,
-                        rhs_slot: None,
                         replaces: false,
                         written_by: None,
                     });
