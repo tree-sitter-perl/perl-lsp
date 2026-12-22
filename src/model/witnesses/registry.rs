@@ -4976,16 +4976,13 @@ impl ReducerRegistry {
             None => {
                 if ctx.index.holds_exits() {
                     // The exit is a question the reader asks its own index,
-                    // held as an unknown of the system: a call when the
-                    // member is a callable's return, else the read itself.
-                    let question = match q.attachment {
-                        WitnessAttachment::Member { owner, name, aspect: MemberAspect::Returns, .. } => {
-                            super::solver::engine::Question::Call(super::Callee::Method { name: name.clone(), lookup: super::Lookup::Named(owner.clone()), constructs: false })
-                        }
-                        att => super::solver::engine::Question::Read(att.clone()),
-                    };
-                    let demand = super::reducers::Handed { demand: q.keyed().demand, forwarded: true };
-                    return Some(ReducedValue::Type(hold_exit(question, q.receiver().clone(), q.args().passed_values(), demand, otherwise)));
+                    // held as an unknown of the system: this read, with the
+                    // binders it carries. Never a call respelled from it: a
+                    // method call supplies a receiver where none was passed,
+                    // so a plain sub's first argument read as its class.
+                    let question = super::solver::engine::Question::Read(q.attachment.clone());
+                    let demand = super::reducers::Handed { demand: q.demand(), forwarded: true };
+                    return Some(ReducedValue::Type(hold_exit(question, q.receiver().clone(), q.args().passed_values(), q.arity_hint(), demand, otherwise)));
                 }
                 // Index-less (a Surface projection, a hand-built FA): the
                 // candidates are an exit of the chase, nameable iff a key
@@ -7755,8 +7752,9 @@ impl ReducerRegistry {
         });
         // SUPER walks the writer's parents in MRO order: the first that
         // answers is the method Perl would run.
-        let found = lookups.into_iter().find_map(|att| {
-            let sub_q = q.derive(&att)
+        let looked_up = lookups;
+        let found = looked_up.iter().find_map(|att| {
+            let sub_q = q.derive(att)
                 .with_arity(arity)
                 .handed(demand)
                 .with_receiver(self_receiver(recv.clone()))
@@ -7774,11 +7772,11 @@ impl ReducerRegistry {
             let exit = part.is_empty()
                 && q.context.is_some_and(|c| c.index.holds_exits())
                 && super::solver::engine::aux_of(*pass).is_some_and(|a| matches!(&a.op, super::solver::engine::AuxOp::Ask(ask) if matches!(&ask.question,
-                    super::solver::engine::Question::Call(_) | super::solver::engine::Question::Read(WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Returns, .. }))));
+                    super::solver::engine::Question::Read(att) if looked_up.contains(att))));
             if exit {
                 super::solver::engine::forget_aux(&[*pass]);
                 let question = super::solver::engine::Question::Call(callee.clone());
-                return Some(hold_exit(question, recv, arg_types, demand, None));
+                return Some(hold_exit(question, recv, arg_types, arity, demand, None));
             }
         }
         let found = match callee {
@@ -7884,7 +7882,7 @@ impl ReducerRegistry {
                 let question = super::solver::engine::Question::Call(super::Callee::Function {
                     name: name.to_string(), local: None, member_of: None, constructs: None, fallback: fallback.map(Into::into),
                 });
-                return Some(hold_exit(question, receiver, args.clone(), demand, None));
+                return Some(hold_exit(question, receiver, args.clone(), arity_hint, demand, None));
             }
             state.note_exit(super::Exit::Free {
                 name: name.to_string(),
@@ -9106,18 +9104,17 @@ impl ReducerRegistry {
                     eng::AuxOp::Ask(ask) if ask.args.iter().chain(&ask.otherwise).all(|a| a.passes_named().is_empty()) => {
                         let recv = ask.on_receiver.then(|| a.base.clone());
                         let answer = match &ask.question {
-                            eng::Question::Call(callee) => self.dispatch_invoke(bag, q, state, Point::new(0, 0), callee, recv, ask.args.clone(), ask.exact, ask.demand),
+                            eng::Question::Call(callee) => self.dispatch_invoke(bag, q, state, Point::new(0, 0), callee, recv, ask.args.clone(), ask.arity.is_some(), ask.demand),
                             // The contract of the callee this row's key
                             // dispatched to, applied to what the reader
                             // passes: what decoding the file would answer.
                             eng::Question::Stated(re) => {
-                                let rq = q.derive(q.attachment).at(None).with_receiver(recv).with_args(CallArgs::passed_args(ask.args.clone(), None));
-                                super::reducers::eval_return_expr(re, &rq)
+                                super::reducers::eval_return_expr(re, &ask.asked(q.derive(q.attachment)).with_receiver(recv))
                             }
                             eng::Question::Read(att) => {
-                                let rq = q.derive(att).at(None).with_receiver(recv).with_args(CallArgs::passed_args(ask.args.clone(), None));
+                                let rq = ask.asked(q.derive(att)).with_receiver(self_receiver(recv.clone()));
                                 match &*self.query_rec(bag, &rq, state) {
-                                    ReducedValue::Type(t) => Some(t.clone()),
+                                    ReducedValue::Type(t) => Some(settle_invocant(t.clone(), &recv)),
                                     ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
                                 }
                             }
@@ -9526,10 +9523,11 @@ fn hold_exit(
     question: super::solver::engine::Question,
     receiver: Option<InferredType>,
     args: super::reducers::PassedArgs,
+    arity: Option<u32>,
     demand: super::reducers::Handed,
     otherwise: Option<InferredType>,
 ) -> InferredType {
-    let call = super::solver::engine::AskCall { question, args, exact: true, demand, on_receiver: receiver.is_some(), answer: None, otherwise };
+    let call = super::solver::engine::AskCall { question, args, arity, demand, on_receiver: receiver.is_some(), answer: None, otherwise };
     super::solver::engine::mint_aux(receiver.unwrap_or(InferredType::Unknown), super::solver::engine::AuxOp::Ask(Box::new(call)))
 }
 
