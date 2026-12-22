@@ -98,10 +98,9 @@ impl FileAnalysis {
     /// file's own module name (DateTime::PP), so a class-keyed method
     /// lookup must ask by package, not by module-name match.
     pub fn has_sub_in_package(&self, name: &str, package: &str) -> bool {
-        self.symbols.iter().any(|s| {
-            s.name == name
-                && matches!(s.kind, SymKind::Sub | SymKind::Method)
-                && s.package.as_deref() == Some(package)
+        self.symbols_named(name).iter().any(|id| {
+            let s = self.symbol(*id);
+            matches!(s.kind, SymKind::Sub | SymKind::Method) && s.package.as_deref() == Some(package)
         })
     }
 
