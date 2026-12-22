@@ -115,6 +115,8 @@ pub enum Refusal {
     Refused(String),
     /// The asker's query budget ran out before the system settled.
     Spent,
+    /// The solve looked into right sides nobody has typed (their spelling).
+    Lazy(Vec<String>),
 }
 
 impl From<String> for Refusal {

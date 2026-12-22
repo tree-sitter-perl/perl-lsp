@@ -266,19 +266,13 @@ edit writes below. What a delta does to the list it lands on
 A bare `my @a` / `my %h` declares the empty list or map, and an empty
 literal (`[]`, `{}`, PHP's `[]`, Python's `[]` and `{}`) is one, so the
 writes after it grow from nothing; an escape opens it. Whether a write ran is the CFG's: past a
-branch or loop holding it a join folds the arms. At a loop head, list
-arms merge structurally (`merge_list_arms`, pick 25) instead of staying
-union arms, so `my @q; for (…) { push @q, User->new }` settles on a list
-of `User` in two passes. An arm that is itself a union of lists is each of
-them (`my @u = $c ? (1) : (1, 2)` ahead of the loop): the join is
-associative, so the head merges what it was entered with and what each
-pass appends as it would those lists side by side, where taking the union
-whole would add an arm a pass until the cap widened it; a read under a write whose base is the head
-still being solved is untyped until the head's passes say what stands
-there (`LoopPass`). A member's slot has no order of writes: its methods run
-in any order, any number of times, so its writes are laid over the
-slot's value again until they add nothing, and the lists a push
-lengthens merge as at a loop head (`lower_extensions`).
+branch or loop holding it a join folds the arms. A loop head
+joins as any other place does: `my @q; for (…) { push @q, User->new }` is
+`x = () | push(x, User)`, solved whole, so the head settles on a list of
+`User` and two exact lists of other lengths (`@best = ($r, 1, $i, {})` over
+`my @best = (1, 2)`) stay two arms. A member's slot has no order of writes:
+its methods run in any order, any number of times, so the slot is one
+unknown over its own writes, solved the same way.
 
 A pack states the same deltas in its query document. A subscript write
 is a `@flow.place` (a removal also `@flow.remove`) whose `@expr.drill` names the hop: a literal key or

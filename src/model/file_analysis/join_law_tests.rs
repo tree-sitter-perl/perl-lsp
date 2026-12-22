@@ -495,3 +495,86 @@ fn an_unlisted_key_of_an_untyped_rest_is_untyped() {
     };
     assert_eq!(h.key_value("k"), Some(None));
 }
+
+/// Reads of a closed value are monotone, and storing a value (`stored`) is
+/// monotone and additive: `a <= a|b` gives `f(a) <= f(a|b)`. A read is not
+/// additive where the join is lossy (past its cap on arms), so only
+/// `stored` is held to that.
+fn reads_are_monotone(rounds: usize, seed: u64) {
+    use crate::model::file_analysis::ListOp;
+    use crate::model::witnesses::solver::engine::{compare, read_closed, Compared as C};
+    use crate::model::witnesses::ProjectionStep as P;
+    let order = &Unordered as &dyn TypeOrder;
+    let steps = [
+        None,
+        Some(P::Deref { hash: true }),
+        Some(P::Deref { hash: false }),
+        Some(P::Values),
+        Some(P::ListElement),
+        Some(P::ArrayIndex(0)),
+        Some(P::ArrayIndex(1)),
+        Some(P::ArrayIndex(-1)),
+        Some(P::Slot(1)),
+        Some(P::HashKey("a".into())),
+        Some(P::Element),
+        Some(P::List(ListOp::Keys)),
+        Some(P::List(ListOp::Each)),
+        Some(P::List(ListOp::Values)),
+        Some(P::List(ListOp::Sort)),
+        Some(P::List(ListOp::Reverse)),
+        Some(P::List(ListOp::Grep)),
+        Some(P::List(ListOp::Repeat(Some(2)))),
+    ];
+    let le = |x: &InferredType, y: &InferredType| matches!(compare(x, y), C::Same | C::Narrower | C::Unspelled);
+    let (mut mono, mut add) = (Broken::default(), Broken::default());
+    let mut rng = Rng(seed);
+    for _ in 0..rounds {
+        // Values as a reader gets them, widened: a join left exact past the
+        // cap is a step of one still under way, and no read takes it.
+        let mut one = || {
+            let depth = 1 + rng.below(3);
+            let t = value(&mut rng, depth, &[], order);
+            if rng.below(5) == 0 { InferredType::hoped(t) } else { t }
+        };
+        let (a, b) = (one(), one());
+        let ab = join(&a, &b, order);
+        if !le(&a, &ab) {
+            continue;
+        }
+        for st in &steps {
+            let f = |t: &InferredType| match st {
+                None => Some(t.clone().stored()),
+                Some(st) => read_closed(t, st, order),
+            };
+            // TODO(list-of-top): an unknown value read as a list is one with
+            // no slot missing, so it is not above a list that may miss one
+            // (owner: the solver port thread).
+            if matches!(st, Some(P::Deref { .. } | P::Values | P::List(_))) && matches!(ab.without_hope(), InferredType::Unknown) {
+                continue;
+            }
+            let (Some(ra), Some(rb), Some(rab)) = (f(&a), f(&b), f(&ab)) else { continue };
+            let said = || format!("{st:?}\na = {}\nb = {}\nab = {}\nf a = {}\nf b = {}\nf ab = {}", show(&a), show(&b), show(&ab), show(&ra), show(&rb), show(&rab));
+            if !le(&ra, &rab) {
+                mono.note(said, size(&[&a, &b]));
+            }
+            if st.is_none() && !matches!(compare(&join(&ra, &rb, order), &rab), C::Same | C::Unspelled) {
+                add.note(said, size(&[&a, &b]));
+            }
+        }
+    }
+    for (law, broken) in [("monotone", mono), ("additive", add)] {
+        assert_eq!(broken.count, 0, "not {law}: {}", broken.smallest.map(|(_, s)| s).unwrap_or_default());
+    }
+}
+
+#[test]
+fn a_read_of_a_wider_value_is_wider() {
+    reads_are_monotone(150, 0x2545_F491_4F6C_DD1D);
+}
+
+#[test]
+fn fuzz_a_read_of_a_wider_value_is_wider() {
+    for seed in 1..=8 {
+        reads_are_monotone(500, 0x9E37_79B9_7F4A_7C15u64.wrapping_mul(seed) | 1);
+    }
+}

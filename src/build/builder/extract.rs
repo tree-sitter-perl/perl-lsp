@@ -496,6 +496,9 @@ impl<'a> Builder<'a> {
     /// it held at `read` joined with `written`. The join is the call's own
     /// (`of`), so a `written` that answers nothing leaves it the value read
     /// alone.
+    /// A write that lands where an assignment around it stores the same
+    /// place is none: the store runs last there (`$t = clean($t)`), and
+    /// nothing reads the place between the two.
     /// The write stands as an assignment's does, to the end of the scope it
     /// runs in when the variable lives further out, so the arm around it
     /// bounds it and the branch joins carry it on.
@@ -508,6 +511,9 @@ impl<'a> Builder<'a> {
         written: &crate::model::witnesses::WitnessPayload,
     ) {
         use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        if self.stored_over_at(&binding, of, lands) {
+            return;
+        }
         let at = |p: Point| Span { start: p, end: p };
         let runs_in = self.scope_of(of);
         let of = node_to_span(of);

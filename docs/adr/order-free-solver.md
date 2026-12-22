@@ -61,6 +61,12 @@ proof that no value arrives, and it spreads: a write of it, the object
 written into and every caller's result are bottom with it, so one unopened
 read makes a constructor in another file never come back.
 
+A call's case holds where some arm of the receiver is the case's receiver or
+took it in (`Core::stands_over`). The join drops an arm for one above it (a
+string `ref` gave for `String`), so a case read by its own arm alone would
+hold or not by which arm came first. Which arm takes in which is one function
+(`Core::name_under`), read by the join, the comparison and the cases.
+
 ## The switch
 
 A cyclic group is answered by the solver alone; there are no rounds.

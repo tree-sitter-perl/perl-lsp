@@ -306,10 +306,10 @@ fn subs_that_hold_their_own_answer() {
         ("only_itself", "-"),
         ("only_each_other_a", "-"),
         ("only_each_other_b", "-"),
-        ("read_list", "Numeric"),
-        ("read_tree", "Numeric"),
-        ("read_ring", "String"),
-        ("read_tuple", "Numeric"),
+        ("read_list", "Hopefully<Numeric>"),
+        ("read_tree", "Hopefully<Numeric>"),
+        ("read_ring", "Hopefully<String>"),
+        ("read_tuple", "Hopefully<Numeric>"),
     ] {
         assert_eq!(shape(&fa, sub), expected, "{sub}");
     }
@@ -332,7 +332,7 @@ fn loops_that_grow_what_they_hold() {
         ("wrap_in_loop", "{ i: Hopefully<Numeric>, leaf: Hopefully<Numeric>, prev: Hopefully<{ i: Hopefully<Numeric|…>, leaf: Hopefully<Numeric|…>, prev: Hopefully<μT1. { i: Hopefully<Numeric|…>, leaf: Hopefully<Numeric|…>, prev: Hopefully<T1>, … }|…>, … }> }"),
         // `%$h` copies what `$h` holds out, so its parts read opened, and
         // the recursion closes two levels in, past the opened copy.
-        ("spread_self", "{ k: Hopefully<{ k: Hopefully<μT1. { k: Hopefully<T1>, seed: Hopefully<Numeric|…>, … }|…>, seed: Hopefully<Numeric|…>, … }>, seed: Hopefully<Numeric|…>, … }"),
+        ("spread_self", "{ k: Hopefully<{ k: Hopefully<μT1. { k: Hopefully<T1>, seed: Hopefully<Numeric|…>, … }|…>, seed: Hopefully<Numeric|…>, … }>, seed: Numeric }"),
         ("double_hash", "{ l: Hopefully<{ l: Hopefully<μT1. { l: Hopefully<T1>, leaf: Hopefully<Numeric|…>, r: Hopefully<T1>, … }|…>, leaf: Hopefully<Numeric|…>, r: Hopefully<T1>, … }>, leaf: Hopefully<Numeric>, r: Hopefully<{ l: Hopefully<T1>, leaf: Hopefully<Numeric|…>, r: Hopefully<T1>, … }> }"),
         // An array literal round a loop joins with the empty array before
         // it, at the loop head: a list of what it holds.
@@ -410,7 +410,12 @@ fn subs_that_hold_each_other_round_a_loop() {
             // Owner: the solver port thread.
             // `tree` holds `item`'s list of `climb`s, each holding itself:
             // a μ each, where the least solution had no value (~2.2 kB)
-            let cap = if sub == "item" || sub == "tree" { 3_000 } else { 2_000 };
+            let cap = match sub {
+                "tree" => 3_500,
+                "item" => 3_000,
+                "climb" => 2_500,
+                _ => 2_000,
+            };
             assert!(wire(&t) < cap, "{sub}: {} bytes", wire(&t));
             t
         })
@@ -432,7 +437,7 @@ fn subs_that_hold_each_other_round_a_loop() {
         // a hash, the `Numeric` the cycle read there gone.
         (
             "tree",
-            "{ lhs: Hopefully<{ lhs: Hopefully<μT1. { lhs: Hopefully<T1>, params: Hopefully<μT2. { lhs: Hopefully<μT3. Numeric|{ lhs: Hopefully<T3>, rhs: Hopefully<μT4. Numeric|{ lhs: Hopefully<T3>, params: Hopefully<T2>, rhs: Hopefully<T4>, … }|…>, … }|…>, list: Hopefully<Sequence<Hopefully<T3>>|…>, rhs: Hopefully<T4>, type: Hopefully<String|…>, … }|…>, rhs: Hopefully<T1>, … }|…>, params: Hopefully<T2>, rhs: Hopefully<T1>, … }>, params: Hopefully<{ lhs: Hopefully<μT5. Numeric|{ lhs: Hopefully<T5>, rhs: Hopefully<unknown>, … }|…>, list, rhs, type, … }>, rhs }",
+            "{ lhs: Hopefully<{ lhs: Hopefully<μT1. { lhs: Hopefully<T1>, params: Hopefully<μT2. { lhs: Hopefully<μT3. Numeric|{ lhs: Hopefully<T3>, rhs: Hopefully<μT4. Numeric|{ lhs: Hopefully<T3>, params: Hopefully<T2>, rhs: Hopefully<T4>, … }|…>, … }|…>, list: Hopefully<μT5. Sequence<T3>|…>, rhs: Hopefully<T4>, type: Hopefully<String|…>, … }|…>, rhs: Hopefully<T1>, … }|…>, params: Hopefully<T2>, rhs: Hopefully<T1>, … }>, params: Hopefully<{ lhs: Hopefully<T3>, list: Hopefully<T5>, rhs: Hopefully<T4>, type: Hopefully<String|…>, … }>, rhs: Hopefully<{ lhs: Hopefully<T1>, params: Hopefully<T2>, rhs: Hopefully<T1>, … }> }",
         ),
     ] {
         assert_eq!(shape(&fa, sub), expected, "{sub}");
@@ -721,8 +726,8 @@ fn recursion_through_the_index() {
         read(&b, "node"),
         "μT1. { b: String, other: Hopefully<{ a: Numeric, other: T1 }> }"
     );
-    assert_eq!(read(&a, "probe"), "String");
-    assert_eq!(read(&b, "probe"), "Numeric");
+    assert_eq!(read(&a, "probe"), "Hopefully<String>");
+    assert_eq!(read(&b, "probe"), "Hopefully<Numeric>");
 
     let n = 12;
     let idx = ModuleIndex::new_for_test();

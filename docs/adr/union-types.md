@@ -168,6 +168,10 @@ kind at the cap and merge to `String` past it, and they print as one
 `String`. A string that names a class is taken in by that class and by its
 ancestors.
 
+A class takes in another only where the order goes one way
+(`TypeOrder::takes_in`): two classes that inherit from each other stay two
+arms, or the join would keep whichever it met last.
+
 Inside one outermost join, a pair of shared parts is joined once: two
 keyed shapes or two lists that meet the same pair of shared part lists
 again take the first answer (`SharedJoins`). A recursion's values share

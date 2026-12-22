@@ -633,9 +633,10 @@ impl ReadPoint {
         site <= self.at && !self.skips_site(site)
     }
 
-    /// Is `site` inside the statement this read is evaluated before?
+    /// Is `site` made by the statement this read is evaluated before: inside
+    /// it, or just past it, where the joins of a construct ending it land?
     pub fn skips_site(&self, site: Point) -> bool {
-        self.skips.is_some_and(|s| s.start <= site && site <= s.end)
+        self.skips.is_some_and(|s| s.start <= site && site <= crate::model::file_analysis::control::past(s))
     }
 }
 
@@ -1267,16 +1268,10 @@ impl WitnessReducer for JoinFold {
     }
 }
 
-/// The arms of a join folded: at a loop head, list arms merge structurally
-/// (pick 25), so the value coming in and each pass's appends are one list
-/// and the passes settle; anywhere else, the lattice join.
+/// The arms of a join folded by the lattice join, opened where the join
+/// says its writes are not all in sight.
 pub(super) fn join_arms_at(att: &WitnessAttachment, arms: &[InferredType], order: &dyn crate::model::file_analysis::TypeOrder) -> Option<InferredType> {
     match att {
-        WitnessAttachment::Join { role: super::JoinRole::Head, .. } => {
-            if let Some(t) = crate::model::file_analysis::merge_list_arms(arms, order) {
-                return Some(t);
-            }
-        }
         WitnessAttachment::Join { role: super::JoinRole::EntryOpen | super::JoinRole::WritesOpen, .. } => {
             return crate::model::file_analysis::join_all(arms, order).map(|t| super::mutation_extension::opened(t, order));
         }

@@ -12,11 +12,11 @@ impl InferredType {
     /// entry splices or is one value as its solved value says.
     pub fn listed(entries: Vec<InferredType>, form: ListForm, order: &dyn TypeOrder) -> InferredType {
         let Some(first) = entries.iter().position(InferredType::holds_solver_name) else {
-            return InferredType::Sequence(Seq::measured(entries, form, order));
+            return Seq::measured(entries, form, order).into_value();
         };
         let mut entries = entries;
         let pushed = entries.split_off(first);
-        let mut list = InferredType::Sequence(Seq::measured(entries, form, order));
+        let mut list = Seq::measured(entries, form, order).into_value();
         for e in pushed {
             list = crate::model::witnesses::solver::engine::mint_aux(
                 list,

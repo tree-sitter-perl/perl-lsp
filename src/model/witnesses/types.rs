@@ -427,6 +427,13 @@ impl WitnessAttachment {
         )
     }
 
+    /// Does this ask what an expression or a place holds, where a value is
+    /// there by the asking, rather than whether anything is there at all (a
+    /// member, a parameter)?
+    pub fn reads_a_value(&self) -> bool {
+        matches!(self, WitnessAttachment::Expr(_) | WitnessAttachment::Expression(_) | WitnessAttachment::Join { .. }) || self.is_temporal()
+    }
+
     /// Does this attachment ask how something ends rather than what it
     /// holds? Its answer is `ReducedValue::Effects`, and an edge to it
     /// carries an effect, never a type.
@@ -1246,7 +1253,7 @@ pub enum Composite {
     /// `grep`, `sort`, `reverse`, `keys`, `values`, `each`); `pass` is what
     /// one pass of a `map` gives. Kept at the END for bincode variant-index
     /// stability (bump `EXTRACT_VERSION`).
-    Transform { source: WitnessAttachment, op: crate::model::file_analysis::ListOp, pass: Option<WitnessAttachment> },
+    Transform { source: ListEntry, op: crate::model::file_analysis::ListOp, pass: Option<ListEntry> },
     /// A comprehension (`[f(x) for x in xs]`, `{k: v for …}`): a list of
     /// any length each of whose values is `value`, or a map each of whose
     /// keys is `key` and values `value`. Kept at the END for bincode
@@ -1300,9 +1307,9 @@ impl Composite {
                 f(value);
             }
             Composite::Transform { source, pass, .. } => {
-                f(source);
+                f(&mut source.value);
                 if let Some(pass) = pass {
-                    f(pass);
+                    f(&mut pass.value);
                 }
             }
             Composite::Bitwise { left, right } => {
@@ -1725,6 +1732,11 @@ pub enum ProjectionStep {
     /// by name. Kept at the END for bincode variant-index stability (bump
     /// `EXTRACT_VERSION`).
     List(crate::model::file_analysis::ListOp),
+    /// Any of the values a list takes the base for (`Values`): what a loop
+    /// over it binds, where `for my $x (f())` over one plain value runs once
+    /// on that value. Kept at the END for bincode variant-index stability
+    /// (bump `EXTRACT_VERSION`).
+    ListElement,
 }
 
 /// A use of a value ([`ProjectionStep::Admits`], `WitnessPayload::Used`).
@@ -1815,21 +1827,51 @@ impl ProjectionStep {
                 | ProjectionStep::Slot(_)
                 | ProjectionStep::Deref { .. }
                 | ProjectionStep::Element
+                | ProjectionStep::ListElement
                 | ProjectionStep::Values
                 | ProjectionStep::Defined
                 | ProjectionStep::Admits(_)
                 | ProjectionStep::Constructed
+                | ProjectionStep::List(_)
         )
+    }
+
+    /// A step the solver reads that an object answers through its class's
+    /// members (its slots, what iterating it gives), which only the
+    /// registry can look up.
+    pub fn asks_the_class(&self) -> bool {
+        matches!(self, ProjectionStep::HashKey(_) | ProjectionStep::Element)
+    }
+
+    /// What the step reads off an object whose class says nothing of it: a
+    /// key nobody writes is no answer, but what iterating the object gives
+    /// is never the class's alone to say (it may hold a list, or overload
+    /// one), so that may be anything.
+    pub fn class_untold(&self) -> Option<crate::model::file_analysis::InferredType> {
+        matches!(self, ProjectionStep::Element).then_some(crate::model::file_analysis::InferredType::Unknown)
     }
 
     /// Whether the step reads a part of the value rather than the value
     /// itself, as a guard's proof does (`Defined`, `Admits`, a constraint's
     /// inner type). Only a part may have been written out of sight.
-    pub(super) fn reads_a_part(&self) -> bool {
+    pub(in crate::model::witnesses) fn reads_a_part(&self) -> bool {
         !matches!(
             self,
             ProjectionStep::Defined | ProjectionStep::Admits(_) | ProjectionStep::ConstrainedInner | ProjectionStep::Constructed | ProjectionStep::RefTag { .. } | ProjectionStep::List(_)
         )
+    }
+
+    /// Whether the part the step reads is missing from `t`: a key a closed
+    /// hash does not name, an index past an exact list's end.
+    pub(super) fn finds_nothing_in(&self, t: &InferredType) -> bool {
+        match (self, t.without_hope()) {
+            (ProjectionStep::HashKey(k), InferredType::HashWithKeys { keys, rest: None, .. }) => !keys.iter().any(|(name, _)| name == k),
+            (ProjectionStep::ArrayIndex(i), InferredType::Sequence(seq)) if seq.is_exact() => {
+                let n = seq.slots().len() as i64;
+                !(-n..n).contains(&i64::from(*i))
+            }
+            _ => false,
+        }
     }
 
     /// Whether the step reads a part `t` holds and nothing types: a key

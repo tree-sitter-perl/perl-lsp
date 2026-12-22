@@ -30,7 +30,7 @@ fn a_pair_list_and_a_hash_convert_both_ways() {
 sub to_list { my %h = (a => 1); my @l = %h; return @l }
 sub to_hash { my @l = (a => 1, b => 'x'); my %h = @l; my $v = $h{zz}; return $v }
 sub one { my @l = 'x'; return @l }";
-    assert_eq!(returns(src, "to_list"), "Sequence<String, Numeric>");
+    assert_eq!(returns(src, "to_list"), "Sequence<String, Numeric…>");
     // The pairs' keys and values, by name unknown.
     assert_eq!(returns(src, "to_hash"), "Hopefully<Numeric|String>");
     assert_eq!(returns(src, "one"), "Sequence<String>");
@@ -100,7 +100,7 @@ fn a_computed_list_past_its_room_folds_into_a_rest() {
     assert_eq!(returns(&joined, "g"), "ArrayRef[Numeric|String]");
     let xs = (0..40).map(|_| "1").collect::<Vec<_>>().join(", ");
     let src = format!("sub f {{ my @xs = ({xs}); my @m = map {{ ($_, 'a') }} @xs; return @m }}");
-    assert_eq!(returns(&src, "f"), "ArrayRef[Numeric|String]");
+    assert_eq!(returns(&src, "f"), "Sequence<Numeric, String…>");
 }
 
 /// A hash written in a branch stores the hash the list makes, so the join

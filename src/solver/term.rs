@@ -715,6 +715,7 @@ pub(super) fn write_hop(h: &Value, other: &mut BTreeMap<String, u64>) -> Hop {
         Some("Shift") => Hop::Shift,
         Some("Pop") => Hop::Pop,
         Some("Insert") => Hop::Insert,
+        Some("Merge") => Hop::Merge,
         Some("Clear") => Hop::Clear,
         Some("Remove") => Hop::Remove,
         _ => {
@@ -777,6 +778,7 @@ fn proj_step(v: &Value) -> PStep {
     }
     match v.as_str() {
         Some("Element") => PStep::Element,
+        Some("ListElement") => PStep::ListElement,
         Some("Values") => PStep::Values,
         Some("Defined") => PStep::Defined,
         Some("Constructed") => PStep::Constructed,
