@@ -207,3 +207,28 @@ fn a_call_that_answers_nothing_types_no_variable() {
 1;
 "#);
 }
+
+/// `ref $x` where `$x` is an object, or a hash by what is read of it: the
+/// string names the object's class whichever of the two was known first.
+/// From Math::BigFloat.
+#[test]
+fn a_ref_of_an_object_that_may_be_a_hash_names_its_class() {
+    let src = r#"sub copy {
+    my ($x, $class);
+    if (ref($_[0])) {
+        $x = shift;
+        $class = ref($x);
+    }
+    my $copy = bless {}, $class;
+    $copy->{_m} = $LIB->_copy($x->{_m});
+    $x->{_m} = $LIB->_lsft($x->{_m}, $x->{_e}, 10);
+    sub bdec {
+        $x->{sign} = "+" if $LIB->_is_zero($x->{_m});
+    }
+}
+1;
+"#;
+    let fa = same_from_either_end(src);
+    let made = fa.inferred_type_via_bag_ctx("$copy", crate::model::witnesses::ReadPoint::position(at(src, "$copy->{_m}")), None);
+    assert!(made.as_ref().is_some_and(|t| t.receiver_arms().iter().any(|a| a.class_name() == Some("main"))), "{made:?}");
+}

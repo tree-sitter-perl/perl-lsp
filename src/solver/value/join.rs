@@ -835,7 +835,7 @@ impl<K: Kinds> Value<K> {
     /// in, or that none runs at all.
     pub(crate) fn says_its_class(&self) -> bool {
         match self.without_hope() {
-            Value::RefTagOf { names, .. } => names.is_some(),
+            Value::RefTagOf { names, .. } => names.as_ref().is_some_and(|c| !c.receiver_is_open()),
             Value::Undef | Value::Never | Value::Parametric(_) | Value::Pending { .. } | Value::Lazy(_) => true,
             t => t.class_name().is_some(),
         }
@@ -1186,18 +1186,19 @@ impl<K: Kinds> Value<K> {
     /// `site`: on each arm of the defined part, the class that arm is (its
     /// marks ride along, so `(ref $self)->new` builds on the class the call
     /// was made on), and the string names them all (`Fixed|Percent`). An
-    /// arm that is no object spells a reftype token or nothing, so the
-    /// string names no class; an open value names its known classes open,
-    /// as the value is. An operand with no value makes none.
+    /// arm that says no class (a shape may still be blessed) leaves the
+    /// others named and the string open (`Fixed|…`), as an open value does:
+    /// one more arm never takes a name away. An operand with no value makes
+    /// none.
     pub fn ref_tag(&self, via: RefTagFn, site: K::Site, subject: Option<String>) -> Value<K> {
         if matches!(self, Value::Never) {
             return self.clone();
         }
         let value = self.so_far();
-        let spelled: Option<Vec<Value<K>>> = value
-            .receiver_arms()
+        let arms = value.receiver_arms();
+        let spelled: Vec<Value<K>> = arms
             .iter()
-            .map(|arm| match arm.without_hope() {
+            .filter_map(|arm| match arm.without_hope() {
                 // The invocant's class is still the invocant's: `ref $self`
                 // names whatever class the call was made on.
                 Value::FirstParam { package } => Some(Value::FirstParam { package: package.clone() }),
@@ -1206,7 +1207,8 @@ impl<K: Kinds> Value<K> {
             .collect();
         // The arms come from one canonical value, so no class is beside an
         // ancestor of its own: the join only dedups two arms of one class.
-        let names = spelled.and_then(|arms| join_all(&arms, &Unordered)).map(|named| match value.receiver_is_open() {
+        let unnamed = spelled.len() < arms.len();
+        let names = join_all(&spelled, &Unordered).map(|named| match unnamed || value.receiver_is_open() {
             true => join(&named, &Value::Unknown, &Unordered),
             false => named,
         });
