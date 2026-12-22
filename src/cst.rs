@@ -552,6 +552,25 @@ pub(crate) fn is_list_literal(node: Node) -> bool {
     literal_shape(node) == Some(LiteralShape::List)
 }
 
+/// The operator a binary expression is written with (`x`, `..`, `or`).
+fn operator_token(node: Node) -> Option<&'static str> {
+    node.field(Field::Operator).map(|o| o.kind())
+}
+
+/// Whether a binary operator makes a list where one is wanted: a range, or
+/// `(LIST) x N` / `qw(…) x N`, which repeats a group of values and not one
+/// string. The paren is what says so, so it is read unpeeled: `('q') x 3` is
+/// three values, `'q' x 3` one.
+pub(crate) fn makes_a_list(node: Node) -> bool {
+    match operator_token(node) {
+        Some(".." | "...") => true,
+        Some("x") => node
+            .field_raw(Field::Left)
+            .is_some_and(|l| matches!(l.kind_of(), Kind::ParenthesizedExpression | Kind::QuotedWordList)),
+        _ => false,
+    }
+}
+
 /// Every kind that hands an argument list to code: the call kinds, and a
 /// `use`/`no` line, which is `Module->import(LIST)` (or `unimport`) run at
 /// compile time.
@@ -2176,7 +2195,7 @@ pub(crate) fn list_count(node: Node) -> ListCount {
         _ if is_list_literal(node) => {
             list_elements(node).into_iter().fold(ListCount::Exactly(0), |n, el| n.then(list_count(el)))
         }
-        _ if is_flattening(node) => ListCount::Unknown,
+        _ if is_flattening(node) || makes_a_list(node) => ListCount::Unknown,
         _ => ListCount::Exactly(1),
     }
 }
@@ -2248,14 +2267,13 @@ pub(crate) fn entry_gives<'a>(
             Some(operand) if is_list_literal(operand) => List,
             _ => One,
         },
-        Kind::BinaryExpression | Kind::LowprecLogicalExpression => match node.field(Field::Operator).map(|o| o.kind()) {
+        Kind::BinaryExpression | Kind::LowprecLogicalExpression => match operator_token(node) {
             // The right side is read where the whole is, so it gives what
             // the whole gives when the left side does not decide.
             Some("||" | "//" | "&&" | "or" | "and") => of(node.field(Field::Right)),
-            // A match gives its captures, a range its values, a repeated
-            // group its values again.
-            Some("=~" | "!~" | ".." | "...") => List,
-            Some("x") if node.field(Field::Left).is_some_and(is_list_literal) => List,
+            // A match gives its captures.
+            Some("=~" | "!~") => List,
+            _ if makes_a_list(node) => List,
             _ => One,
         },
         Kind::ConditionalExpression => {

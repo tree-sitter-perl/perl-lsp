@@ -505,6 +505,18 @@ enum Hold {
 /// computed one this many.
 pub const COMPUTED_SLOTS: usize = 64;
 
+/// How many of `n` positions a computed list keeps before a group of `g`
+/// that repeats past them. Whole groups are dropped, so the group still says
+/// what stands at each position: cut anywhere else, a list would no longer
+/// lie below the ones above it that keep the group in step.
+fn kept_before_group(n: usize, g: usize) -> usize {
+    if n < COMPUTED_SLOTS + g {
+        n
+    } else {
+        COMPUTED_SLOTS + (n - COMPUTED_SLOTS) % g
+    }
+}
+
 /// How many values a list entry's syntax gives where a list is read
 /// (`(f(), $x)`), minted where the entry is written. It decides only the part
 /// of an entry nothing types: a typed entry gives what its value gives.
@@ -3643,7 +3655,7 @@ impl Core {
         // cut_mono).
         let least = sides.iter().map(|s| s.1).min().unwrap_or(0);
         let g = sides.iter().fold(0, |acc, s| gcd(gcd(acc, s.2), s.1 - least));
-        let p = if g == 0 || least < COMPUTED_SLOTS + g { least } else { COMPUTED_SLOTS + (least - COMPUTED_SLOTS) % g };
+        let p = kept_before_group(least, g);
         let prefix: Vec<Slot> = (0..p).map(|i| fold(self, sides.iter().map(|s| s.0[i]).collect())).collect();
         if g == 0 {
             return Arm::Seq { form, slots: prefix, rest: 0, suffix: 0 };
@@ -4330,12 +4342,11 @@ impl Core {
                 let made = match (*rest == 0, slots.len()) {
                     (true, 0) => Arm::Seq { form: 1, slots: vec![], rest: 0, suffix: 0 },
                     (true, k) => {
-                        // the whole passes that fit keep their positions, so
-                        // a longer list never says less at one of them
-                        let kept = n.min(COMPUTED_SLOTS / k);
-                        let more = more || kept < n;
-                        let slots = (0..kept + usize::from(more)).flat_map(|_| slots.iter().copied()).collect();
-                        Arm::Seq { form: 1, slots, rest: if more { k as u32 } else { 0 }, suffix: 0 }
+                        let counted = n.saturating_mul(k);
+                        let exact = !more && counted <= COMPUTED_SLOTS;
+                        let kept = if exact { counted } else { kept_before_group(counted, k) + k };
+                        let slots = slots.iter().copied().cycle().take(kept).collect();
+                        Arm::Seq { form: 1, slots, rest: if exact { 0 } else { k as u32 }, suffix: 0 }
                     }
                     (false, _) => {
                         let ns: Vec<N> = slots.iter().map(|s| s.n).collect();
@@ -4495,10 +4506,17 @@ impl Core {
             }
             starts = next;
         }
-        let p = certain.min(room);
-        if let Some(group) = group.filter(|_| guessed == usize::MAX && certain == p) {
-            return (at.into_iter().map(|ns| Slot { n: self.join(&ns) }).collect(), group);
+        if let Some(group) = group.filter(|_| guessed == usize::MAX) {
+            let g = group.len();
+            let mut group: Vec<Vec<N>> = group.into_iter().map(|s| vec![s.n]).collect();
+            let kept = if room == usize::MAX { certain } else { kept_before_group(certain, g) };
+            for (i, ns) in at.split_off(kept).into_iter().enumerate() {
+                group[i % g].extend(ns);
+            }
+            let slots = |s: &mut Self, of: Vec<Vec<N>>| of.into_iter().map(|ns| Slot { n: s.join(&ns) }).collect();
+            return (slots(self, at), slots(self, group));
         }
+        let p = certain.min(room);
         at.resize(at.len().max(p), Vec::new());
         let mut past: Vec<N> = at.split_off(p).into_iter().flatten().collect();
         let anywhere = (!anywhere.is_empty()).then(|| self.join(&anywhere));

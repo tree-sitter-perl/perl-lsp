@@ -3,7 +3,6 @@
 //! (`docs/adr/sequence-types.md` §Reads).
 
 use super::join::{join, join_all, merge_seqs, ListValues};
-use crate::solver::graph::COMPUTED_SLOTS;
 use super::*;
 use crate::solver::order::{Subsumption, TypeOrder, Unordered};
 use crate::solver::value as v;
@@ -532,18 +531,6 @@ impl<K: Kinds> Value<K> {
             rest: rest.map(|(k, v)| v::KeyRest { key: v::Held::new(k), value: v::Held::new(v) }),
             form,
         }
-    }
-}
-
-impl<K: Kinds> v::Seq<K> {
-    /// A computed list past `COMPUTED_SLOTS` positions, its slots folded
-    /// into one rest.
-    pub fn capped(self, order: &dyn TypeOrder) -> v::Seq<K> {
-        if self.slots().len() <= COMPUTED_SLOTS {
-            return self;
-        }
-        let all: Vec<Value<K>> = self.slots().iter().map(present).collect();
-        v::Seq::new(Vec::new(), vec![v::Held::new(join_all(&all, order).unwrap_or(Value::Unknown))], Vec::new(), self.form)
     }
 }
 
