@@ -2663,37 +2663,9 @@ impl QueryState {
                     // A frame set aside into this system is spelled as every
                     // answer is, whichever frame of the group closed it.
                     let auxes: Vec<_> = auxes.into_iter().map(|(k, v)| (k, if eng::is_aux(k) { v } else { v.map(|v| canonical(&v, q)) })).collect();
-                    // The body with every other unknown read as solved holds
-                    // only the frame's own name: its μ (`recursion::close_pass`)
-                    // spells the answer the way every other recursion is, one
-                    // canonical form per value, where it is the least value.
-                    let own = {
-                        let by: std::collections::HashMap<u32, Option<InferredType>> = auxes.iter().cloned().collect();
-                        let mut sub = |n: &InferredType| match n {
-                            InferredType::Pending { pass, so_far: None, part } if part.is_empty() => by.get(pass).map(|v| v.clone().unwrap_or(InferredType::Never)),
-                            _ => None,
-                        };
-                        t.rewrite(&mut |_| None, &mut sub).unwrap_or_else(|| t.clone())
-                    };
                     // Solved, so no longer set aside: then closed, once.
                     self.solved(auxes, &closing);
-                    let frame = frame.map(|sol| {
-                        let mu = (!own.passes_named().iter().any(|p| *p != name))
-                            .then(|| crate::model::file_analysis::close_pass(name, Some(&own), &[], &Default::default(), class_order(q)).value)
-                            .flatten();
-                        match mu {
-                            // Spelled again off its minimised graph where that keeps the
-                            // value: two equal shapes are then one binder.
-                            Some(mu) if eng::compare(&sol, &mu) == eng::Compared::Same => {
-                                let min = canonical(&mu, q);
-                                match eng::compare(&sol, &min) {
-                                    eng::Compared::Same => min,
-                                    _ => mu,
-                                }
-                            }
-                            _ => canonical(&sol, q),
-                        }
-                    });
+                    let frame = frame.map(|sol| canonical(&sol, q));
                     // A system whose least value is nothing: the frame
                     // never gives one (`sub tree { [1, tree()] }`). Only an
                     // evaluation keeps that `Never` past the query.
