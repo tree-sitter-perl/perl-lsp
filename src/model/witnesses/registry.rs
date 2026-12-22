@@ -1849,6 +1849,9 @@ enum EndsWalk {
     Top,
 }
 
+/// A held call's answers so far, by the receiver each is dispatched on.
+type SendCases = std::collections::BTreeMap<super::solver::engine::Receiver, Option<InferredType>>;
+
 /// Per-top-level-`query` traversal state: the cycle guard plus a result
 /// memo. The bag forms a DAG of edges; without memoization a diamond
 /// (two paths reaching one shared sub-attachment) re-chases the shared
@@ -2718,10 +2721,12 @@ impl QueryState {
         if sends.iter().any(|(_, c)| !c.fills_in(bag)) {
             return Err(SendGap::Why("send_foreign_bag"));
         }
-        // The cases a fill of another system filed stand: a call is one
-        // equation whichever system fills it, and this fill may stop at a
-        // call answering through a frame open above before it reaches them.
-        let mut cases: Vec<std::collections::BTreeMap<eng::Receiver, Option<InferredType>>> = sends.iter().map(|(_, c)| c.cases.iter().cloned().collect()).collect();
+        // What the fill of another system filed: an answer to reuse where
+        // this fill reaches its receiver too. Counted before that, a class
+        // the call can no longer be would feed its answer to every call
+        // below and stay an equation of the system for good.
+        let mut filed: Vec<SendCases> = sends.iter().map(|(_, c)| c.cases.iter().cloned().collect()).collect();
+        let mut cases: Vec<SendCases> = vec![Default::default(); sends.len()];
         // A case names a receiver only for the calls whose receiver its
         // answer reaches: each call's receivers are read afresh, as the
         // cases filled so far stand, until no call has one left to fill.
@@ -2739,7 +2744,10 @@ impl QueryState {
                 let todo: Vec<(eng::Receiver, InferredType)> = receivers.into_iter().filter(|(k, _)| !cases[i].contains_key(k)).collect();
                 for (key, receiver) in todo {
                     grew = true;
-                    let ret = reg.dispatch_invoke(bag, q, self, call.site, &call.callee, Some(receiver), call.args.clone(), call.exact, call.demand);
+                    let ret = match filed[i].remove(&key) {
+                        Some(ret) => self.settled_case(ret, q),
+                        None => reg.dispatch_invoke(bag, q, self, call.site, &call.callee, Some(receiver), call.args.clone(), call.exact, call.demand),
+                    };
                     if ret.as_ref().is_some_and(|t| eng::holds_frame_open_above(name, t)) {
                         // The case is one of the call's terms as it stands:
                         // its equation then names the frame open above, and
@@ -2747,6 +2755,12 @@ impl QueryState {
                         // holding it) in with it. Dropped, nothing would
                         // tie them to any system still to be solved.
                         cases[i].insert(key, ret);
+                        // Stopped short, the fill says nothing of the
+                        // receivers it did not reach: what was filed for
+                        // them stands.
+                        for (cases, filed) in cases.iter_mut().zip(filed) {
+                            cases.extend(filed);
+                        }
                         self.set_send_cases(&sends, cases, q);
                         return Err(SendGap::Open);
                     }
@@ -2780,19 +2794,18 @@ impl QueryState {
     /// dispatch may have closed a name an earlier case held (its system
     /// solved or given up while this one filled): each case is read through
     /// what has settled, as `close_live` read the equations already filed.
-    fn set_send_cases(&self, sends: &[(u32, super::solver::engine::SendCall)], cases: Vec<std::collections::BTreeMap<super::solver::engine::Receiver, Option<InferredType>>>, q: &ReducerQuery) {
+    fn set_send_cases(&self, sends: &[(u32, super::solver::engine::SendCall)], cases: Vec<SendCases>, q: &ReducerQuery) {
         for ((k, _), cases) in sends.iter().zip(cases) {
-            let cases = cases
-                .into_iter()
-                .map(|(key, t)| {
-                    let t = t.and_then(|t| match self.read_settled(ReducedValue::Type(t), q) {
-                        ReducedValue::Type(t) => Some(t),
-                        ReducedValue::None | ReducedValue::FactMap(_) | ReducedValue::Effects(_) => None,
-                    });
-                    (key, t)
-                })
-                .collect();
+            let cases = cases.into_iter().map(|(key, t)| (key, self.settled_case(t, q))).collect();
             super::solver::engine::set_send_cases(*k, cases);
+        }
+    }
+
+    /// A case's answer read through what has settled since it was given.
+    fn settled_case(&self, t: Option<InferredType>, q: &ReducerQuery) -> Option<InferredType> {
+        match self.read_settled(ReducedValue::Type(t?), q) {
+            ReducedValue::Type(t) => Some(t),
+            ReducedValue::None | ReducedValue::FactMap(_) | ReducedValue::Effects(_) => None,
         }
     }
 
