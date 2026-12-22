@@ -2000,33 +2000,35 @@ impl Core {
     /// (`{ next => $n }`) or a sub (`sub tree { [1, tree()] }`) made it,
     /// and it needs no base case. A widening of the least solution, which
     /// has no value for such a cycle.
-    fn holds_itself_at(&mut self, w: N, v: N) -> bool {
-        self.reaches_itself(w, v, Hold::Anywhere)
+    fn holds_itself_at(&mut self, vals: &[Val], w: N, v: N) -> bool {
+        self.reaches_itself(vals, w, v, Hold::Anywhere)
     }
 
     /// Whether the value `v` holds the cell `w` as `hold` says.
-    fn reaches_itself(&mut self, w: N, v: N, hold: Hold) -> bool {
+    fn reaches_itself(&mut self, vals: &[Val], w: N, v: N, hold: Hold) -> bool {
         let w = self.resolve(w);
         if let Some(&b) = self.holds_itself.get(&(w, v, hold)) {
             return b;
         }
         let mut seen: HashSet<N> = HashSet::default();
-        let mut stack = vec![v];
+        // each with whether its values were taken out of it: a reference
+        // met whole is one value, whatever its list holds
+        let mut stack = vec![(v, false)];
         let mut found = false;
         let mut unbuilt = false;
-        while let Some(n) = stack.pop() {
+        while let Some((n, values)) = stack.pop() {
             let n = self.resolve(n);
             if n == w {
                 found = true;
                 break;
             }
             if seen.insert(n) {
-                unbuilt |= matches!(self.ops[n as usize], Op::Hole);
-                match (&self.ops[n as usize], hold) {
-                    (Op::Ctor(_), Hold::Spliced) => {}
-                    (Op::Extend(b, path, x), Hold::Spliced) if matches!(path[..], [Step::W(Hop::Append | Hop::Prepend | Hop::Insert)]) => stack.extend([*b, *x]),
-                    (Op::Read(b, Step::P(PStep::Values | PStep::List(_))), Hold::Spliced) => stack.push(*b),
-                    _ => stack.extend(self.held_in(n)),
+                let op = &self.ops[n as usize];
+                unbuilt |= matches!(op, Op::Hole);
+                let one_value = matches!(op, Op::Ctor(_)) || !values && self.edits_a_reference(vals, n);
+                if hold == Hold::Anywhere || !one_value {
+                    let values = values || matches!(op, Op::Read(_, Step::P(PStep::Values)));
+                    stack.extend(self.held_in(n).into_iter().map(|h| (h, values)));
                 }
             }
         }
@@ -2037,28 +2039,47 @@ impl Core {
         found
     }
 
+    /// Whether `n` is a list held by reference with writes laid on it
+    /// (`[1, f()]`), read down to the literal they started from.
+    fn edits_a_reference(&self, vals: &[Val], n: N) -> bool {
+        let mut n = self.resolve(n);
+        while let Op::Extend(b, _, _) = &self.ops[n as usize] {
+            n = self.resolve(*b);
+        }
+        let form = |a: &Arm| matches!(a, Arm::Seq { form: 0, .. });
+        match &self.ops[n as usize] {
+            Op::Ctor(a) => form(a),
+            Op::Const => !vals[n as usize].arms.is_empty() && vals[n as usize].arms.iter().all(form),
+            _ => false,
+        }
+    }
+
     /// `holds_itself_at` for a slot `v` of the literal `w`: the literal
     /// holds the slot, so the slot holds the literal where the two are on
     /// one cycle. Read off the cycles found once for all the cells below,
     /// so a value nested `n` deep costs `n`, not a walk down per level.
-    fn slot_holds(&mut self, w: N, v: N) -> bool {
+    fn slot_holds(&mut self, vals: &[Val], w: N, v: N) -> bool {
         let (rw, rv) = (self.resolve(w), self.resolve(v));
         match self.holding_cycle(rv) {
             Some(cycle) => rw == rv || self.holding_cycles.get(&rw) == Some(&cycle),
-            None => self.holds_itself_at(w, v),
+            None => self.holds_itself_at(vals, w, v),
         }
     }
 
     /// The cells the value of `n` holds and is one container with: the
     /// members of a join, what a narrowing or a later write is laid on
-    /// (which leaves the same container), and the slots of a literal. A
-    /// part read off a value is another value.
+    /// (which leaves the same container), the lists spliced into it, and the
+    /// slots of a literal. A part read off a value is another value.
     fn held_in(&self, n: N) -> Vec<N> {
         match &self.ops[n as usize] {
             Op::Join(set) => set.iter().copied().collect(),
             Op::Ctor(a) => a.slots().iter().map(|s| s.n).collect(),
             Op::Read(b, Step::P(ps)) if ps.keeps_its_base() => vec![*b],
             Op::Read(b, Step::Single) => vec![*b],
+            // the values a list is given are its own, and a list operator's
+            // are those of the list it reads
+            Op::Extend(b, path, x) if matches!(path[..], [Step::W(Hop::Append | Hop::Prepend | Hop::Insert)]) => vec![*b, *x],
+            Op::Read(b, Step::P(PStep::Values | PStep::List(_))) => vec![*b],
             Op::Extend(b, _, _) => vec![*b],
             Op::Below(site) => vec![self.sites[&site.e].0],
             _ => vec![],
@@ -2622,7 +2643,7 @@ impl Core {
                 let mut kept = Vec::with_capacity(keys.len());
                 for (k, s) in keys {
                     let v = self.cur(vals, s.n);
-                    if v.is_bottom() && !self.slot_holds(c, s.n) {
+                    if v.is_bottom() && !self.slot_holds(vals, c, s.n) {
                         return Val::default();
                     }
                     // a key that can only be missing says nothing a hash
@@ -2640,7 +2661,7 @@ impl Core {
                 let pfx = if r == 0 { n } else { n - r - x };
                 let mut group_ok = true;
                 for (i, s) in slots.iter().enumerate() {
-                    if !self.cur(vals, s.n).is_bottom() || self.slot_holds(c, s.n) {
+                    if !self.cur(vals, s.n).is_bottom() || self.slot_holds(vals, c, s.n) {
                         continue;
                     }
                     if i >= pfx && i < pfx + r {
@@ -2743,11 +2764,11 @@ impl Core {
                 // the write's own result is the container, which exists as
                 // the base does (read before the write lands): laid at once,
                 // and never without its base
-                if v != self.novalue && self.cur(vals, v).is_bottom() && !self.holds_itself_at(c, v) {
+                if v != self.novalue && self.cur(vals, v).is_bottom() && !self.holds_itself_at(vals, c, v) {
                     return Val::default();
                 }
                 let bv = self.cur(vals, b);
-                if bv.is_bottom() && v != self.novalue && self.holds_itself_at(c, v) {
+                if bv.is_bottom() && v != self.novalue && self.holds_itself_at(vals, c, v) {
                     return Val::default();
                 }
                 let bv = self.opened(vals, bv);
@@ -2755,7 +2776,7 @@ impl Core {
             }
             Op::Below(site) => {
                 let (b, path, v) = self.sites[&site.e].clone();
-                if v != self.novalue && self.cur(vals, v).is_bottom() && !self.holds_itself_at(site.e, v) {
+                if v != self.novalue && self.cur(vals, v).is_bottom() && !self.holds_itself_at(vals, site.e, v) {
                     return Val::default();
                 }
                 let bv = self.at(vals, b, &site.pi);
@@ -4577,7 +4598,7 @@ impl Core {
         // itself (`holds_itself_at`): while the list inside is nothing yet,
         // what stands round it is the first round. A reference is one value,
         // so `[1, f()]` holds itself in a slot instead.
-        let given_itself = xv.is_bottom() && self.reaches_itself(site.e, x, Hold::Spliced);
+        let given_itself = xv.is_bottom() && self.reaches_itself(vals, site.e, x, Hold::Spliced);
         let kept;
         let v = match given_itself {
             true => {
