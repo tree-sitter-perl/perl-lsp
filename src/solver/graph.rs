@@ -611,6 +611,12 @@ pub enum Guard {
     /// The value may be one nothing types (open, or the top): a call on it
     /// may run any method.
     Open,
+    /// The value may be one no case of a call names (`Isa`, `Atom`): open,
+    /// or an arm that is no class and no value held whole. The engine finds
+    /// such a receiver no method, which is no answer and so anything: a
+    /// string may name a class (`$self->row_class->new`), a bare `HashRef`
+    /// may be blessed, a list has methods where a list is an object.
+    Uncased,
     Defined,
     RefType(String),
     /// A guard the lab has no rule for: may hold (counted).
@@ -2147,9 +2153,28 @@ impl Core {
         self.opaque.insert(name, v);
     }
 
-    /// Whether the atom is a value held whole (not a unit's name).
-    fn is_whole(&self, x: &Name) -> bool {
-        self.opaque.contains_key(&**x)
+    /// Whether an arm is an object: a class by name, or a value held whole
+    /// that is one (an invocant, a parametric type) or that no rule says is
+    /// anything else. Under either spelling it is the same value, so every
+    /// rule on what an object holds asks this and never the arm's shape.
+    fn is_object(&self, a: &Arm) -> bool {
+        match a {
+            Arm::Class(_) => true,
+            Arm::Atom(x) => self.opaque.get(&**x).is_some_and(|v| match v.as_ref().map_or(WholeKind::Other, |v| self.cfg.engine.kind(v)) {
+                WholeKind::Object | WholeKind::Other => true,
+                // a read of a part dies on it
+                WholeKind::Code | WholeKind::String => false,
+            }),
+            Arm::Hash { .. } | Arm::Seq { .. } | Arm::Loc { .. } => false,
+        }
+    }
+
+    /// Whether an arm has parts that nothing names (an object, `HashRef`):
+    /// it stands above every shape it absorbed, so a part read off it is
+    /// anything, or absent. Read as nothing, a call on the part has no
+    /// value, and neither has any value the call is written into.
+    fn parts_unnamed(&self, a: &Arm) -> bool {
+        matches!(a, Arm::Atom(x) if x == "HashRef") || self.is_object(a)
     }
 
     /// Whether a value holds a right side nobody has typed yet.
@@ -2889,6 +2914,11 @@ impl Core {
             Guard::Isa(c) => v.arms.iter().any(|a| matches!(a, Arm::Class(x) if x == c)),
             Guard::Atom(c) => v.arms.iter().any(|a| matches!(a, Arm::Atom(x) if x == c)),
             Guard::Open => v.open,
+            Guard::Uncased => v.open || v.arms.iter().any(|a| match a {
+                Arm::Class(_) => false,
+                Arm::Atom(x) => !self.opaque.contains_key(&**x),
+                Arm::Hash { .. } | Arm::Seq { .. } | Arm::Loc { .. } => true,
+            }),
             Guard::Defined => v.open || !v.arms.is_empty(),
             Guard::RefType(r) => {
                 v.open
@@ -2896,8 +2926,7 @@ impl Core {
                         ("HASH", a) if a.is_hash_shaped() => true,
                         ("ARRAY", Arm::Seq { form: 0, .. }) => true,
                         ("ARRAY", Arm::Atom(x)) if x == "ArrayRef" => true,
-                        (_, Arm::Class(_)) => true,
-                        _ => false,
+                        (_, a) => self.is_object(a),
                     })
             }
             Guard::Other(_) => {
@@ -3247,7 +3276,7 @@ impl Core {
         // stands above shapes whose parts may be absent, so a part read off
         // it may be absent too. `ArrayRef` names its parts: it is the list of
         // anything (`read_arms`), read as that list
-        if st.reads_part() && (v.open || v.arms.iter().any(|a| matches!(a, Arm::Class(_)) || matches!(a, Arm::Atom(x) if x == "HashRef" || self.is_whole(x)))) {
+        if st.reads_part() && (v.open || v.arms.iter().any(|a| self.parts_unnamed(a))) {
             out.hope();
         }
         if let Step::P(ps) = st {
@@ -3298,8 +3327,9 @@ impl Core {
                     // an arm that absorbs hashes (a class, `HashRef`) or lists
                     // (`ArrayRef`) stands above every shape it absorbed, so
                     // its part is above theirs: anything
-                    (Arm::Class(_), Step::EKey(_) | Step::ERestKey | Step::ERestValue) => out.unknown(),
-                    (Arm::Atom(x), Step::EKey(_) | Step::ERestKey | Step::ERestValue) if x == "HashRef" => out.unknown(),
+                    (a, Step::EKey(_) | Step::ERestKey | Step::ERestValue) if self.parts_unnamed(a) => out.unknown(),
+                    // an object may be a blessed list
+                    (a, Step::ESlot(0, _)) if self.is_object(a) => out.unknown(),
                     _ => {}
                 }
             }
@@ -3366,8 +3396,7 @@ impl Core {
                 (Arm::Hash { form: 0, keys, rest }, Step::Deref) => out.arm(Arm::Hash { form: 1, keys: keys.clone(), rest: *rest }),
                 (Arm::Seq { form: 0, slots, rest, suffix }, Step::Deref) => out.arm(Arm::Seq { form: 1, slots: slots.clone(), rest: *rest, suffix: *suffix }),
                 // Reads a drill cannot open answer what nothing names.
-                (Arm::Atom(x), _) if x == "HashRef" || self.is_whole(x) => out.unknown(),
-                (Arm::Class(_), _) => out.unknown(),
+                (a, _) if self.parts_unnamed(a) => out.unknown(),
                 // A drill that dies on the arm adds nothing.
                 _ => {}
             }
@@ -3405,7 +3434,7 @@ impl Core {
                 }
             }
         }
-        if v.arms.iter().any(|a| matches!(a, Arm::Class(_)) || matches!(a, Arm::Atom(x) if x == "HashRef")) {
+        if v.arms.iter().any(|a| self.parts_unnamed(a)) {
             out.retain(|a| !matches!(a, Arm::Atom(x) if x == "HashRef"));
             let (k, u) = (self.atom("String"), self.unknown);
             out.push(Arm::Hash { form: 0, keys: vec![], rest: Some((Slot { n: k }, Slot { n: u })) });
@@ -3539,9 +3568,9 @@ impl Core {
                         out.undef();
                     }
                 }
-                // A class's part is what its member holds: the lab has no member
-                // table for values (counted); reads as what nothing names.
-                (Arm::Class(_), _) | (Arm::Atom(_), PStep::Other(_)) => {
+                // An object's part is what its member holds: the lab has no
+                // member table for values (counted); reads as what nothing names.
+                (a, _) if matches!((a, ps), (Arm::Atom(_), PStep::Other(_))) || self.parts_unnamed(a) => {
                     self.stats.project_unmodelled += 1;
                     out.unknown()
                 }

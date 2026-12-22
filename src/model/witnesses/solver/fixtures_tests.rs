@@ -535,3 +535,59 @@ fn a_spent_query_stops_the_store() {
     let (exact, _) = under(Budgets { work: spent.work, bytes: spent.bytes });
     assert_eq!(ir::every_json(&exact.unwrap()), whole, "a budget of exactly what it spends");
 }
+
+/// An object reads alike however the solver holds it: every part read off
+/// one held whole (the invocant, a parametric type) is what the same read
+/// answers off a class by name, anything. A string or a code reference held
+/// whole has no part, as the plain string has none.
+#[test]
+fn a_part_of_an_object_held_whole_reads_as_a_class_s_does() {
+    use crate::model::file_analysis::{opaque_text, InferredType, Mark, ParametricType, RefTagFn, Span};
+    use graph::{PStep, Step};
+    let mut s = graph::Store::new(&SOLVER_RULES);
+    let mut held = |s: &mut graph::Store, t: InferredType| {
+        let text = opaque_text(&t).expect("a closed value has a spelling");
+        s.opaque(&ty::Opaque::of(text, std::sync::Arc::new(t)))
+    };
+    let class = s.class("Foo");
+    let objects = [
+        held(&mut s, InferredType::FirstParam { package: "Foo".into() }),
+        held(&mut s, InferredType::branded(InferredType::ClassName("Foo".into()), vec![Mark { ns: "mojo".into(), key: "app".into(), value: "a".into(), scope: Default::default() }])),
+        held(&mut s, InferredType::Parametric(ParametricType::ResultSet { base: "Foo".into(), row: crate::model::file_analysis::RowSource::Class("Bar".into()) })),
+    ];
+    let at = tree_sitter::Point::new(0, 0);
+    let tag = InferredType::ClassName("Foo".into()).ref_tag(RefTagFn::Ref, Span { start: at, end: at }, None);
+    let string = s.atom("String");
+    let not_objects = [held(&mut s, tag), held(&mut s, InferredType::CodeRef { return_edge: None })];
+    let key = || "k".to_string();
+    let steps = [
+        Step::Key(key()),
+        Step::Index(0),
+        Step::Elem,
+        Step::AnyKey,
+        Step::EKey(key()),
+        Step::ERestKey,
+        Step::ERestValue,
+        Step::ESlot(0, graph::SlotAt::Prefix(0)),
+        Step::P(PStep::HashKey(key())),
+        Step::P(PStep::ArrayIndex(0)),
+        Step::P(PStep::Element),
+        Step::P(PStep::Deref(true)),
+    ];
+    for st in &steps {
+        let mut read = |s: &mut graph::Store, n| {
+            let r = s.read(n, std::slice::from_ref(st));
+            s.settle();
+            s.finalize(&[r]).pop().flatten().map(|t| t.to_json().to_string())
+        };
+        let want = read(&mut s, class);
+        assert!(want.as_deref().is_some_and(|t| t.contains("Unknown") || t.contains("Open")), "{st:?} off a class reads an open value: {want:?}");
+        for o in objects {
+            assert_eq!(read(&mut s, o), want, "{st:?}");
+        }
+        let none = read(&mut s, string);
+        for o in not_objects {
+            assert_eq!(read(&mut s, o), none, "{st:?}");
+        }
+    }
+}

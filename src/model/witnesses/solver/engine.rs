@@ -68,7 +68,7 @@ pub enum AuxOp {
     Project(crate::model::witnesses::ProjectionStep),
     /// A method call on the base as receiver: what each class the receiver
     /// may be answers (`SendCall::cases`), and the top where the receiver
-    /// may be a value nothing types.
+    /// may be a value no case names (`Guard::Uncased`).
     Send(Box<SendCall>),
     /// A reference taken to the base (`\@a`, `\%h` when `hash`): the same
     /// container held by reference.
@@ -1369,7 +1369,7 @@ impl SysKey {
                                 };
                                 arms.push(KTerm::When(Box::new(base.clone()), guard, Box::new(then)));
                             }
-                            arms.push(KTerm::When(Box::new(base), Guard::Open, Box::new(KTerm::Value(InferredType::Unknown))));
+                            arms.push(KTerm::When(Box::new(base), Guard::Uncased, Box::new(KTerm::Value(InferredType::Unknown))));
                             KTerm::Join(arms)
                         }
                         // A question nobody answered yet may answer anything.
