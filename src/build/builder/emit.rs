@@ -84,7 +84,7 @@ impl<'a> Builder<'a> {
 
     /// One entry of a list written out: its value's witness, and how many
     /// values its syntax gives where nothing types it.
-    fn list_entry(&mut self, node: Node<'a>) -> crate::model::witnesses::ListEntry {
+    pub(super) fn list_entry(&mut self, node: Node<'a>) -> crate::model::witnesses::ListEntry {
         self.emit_expr_witness(node);
         crate::model::witnesses::ListEntry {
             value: crate::model::witnesses::WitnessAttachment::Expr(node_to_span(node)),
@@ -93,9 +93,13 @@ impl<'a> Builder<'a> {
     }
 
     /// [`crate::cst::entry_gives`], a builtin answered by its table row.
-    fn entry_gives(&self, node: Node<'a>) -> crate::model::file_analysis::EntryGives {
-        let builtin_one = |call: Node<'a>| self.builtin_call_name(call).is_some_and(|n| crate::model::builtins::gives_one_value(&n));
-        crate::cst::entry_gives(node, &builtin_one)
+    pub(super) fn entry_gives(&self, node: Node<'a>) -> crate::model::file_analysis::EntryGives {
+        use crate::model::builtins::{gives_one_value, is_builtin};
+        use crate::model::file_analysis::EntryGives;
+        let builtin = |call: Node<'a>| {
+            self.builtin_call_name(call).filter(|n| is_builtin(n)).map(|n| if gives_one_value(&n) { EntryGives::One } else { EntryGives::List })
+        };
+        crate::cst::entry_gives(node, &builtin)
     }
 
     /// An array literal positionally: `[1, 'x']` reads `Sequence([Numeric,
@@ -672,10 +676,11 @@ impl<'a> Builder<'a> {
                     CallArg::Window { value: att, scope }
                 } else if crate::cst::is_flattening(a) {
                     CallArg::Spread(att)
-                } else if self.entry_gives(a) == crate::model::file_analysis::EntryGives::List {
-                    CallArg::MayGiveList(att)
                 } else {
-                    CallArg::One(att)
+                    match self.entry_gives(a) {
+                        crate::model::file_analysis::EntryGives::One => CallArg::One(att),
+                        gives => CallArg::MayGiveList(crate::model::witnesses::ListEntry { value: att, gives }),
+                    }
                 }
             })
             .collect()

@@ -1,6 +1,7 @@
 //! The reducer vocabulary (`ReducerQuery` / `BagContext` /
 //! `WitnessReducer`) and the built-in reducer implementations.
 
+use crate::model::file_analysis::EntryGives;
 use crate::model::file_analysis::Acquire;
 use super::*;
 
@@ -380,28 +381,28 @@ pub struct Handed {
 /// a rendering. `whole`: they are every value the call passes; otherwise a
 /// spread nothing measured follows them, so the list goes on past them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-pub struct ArgTypes(std::sync::Arc<[InferredType]>, bool, Option<u32>);
+pub struct ArgTypes(std::sync::Arc<[InferredType]>, bool, std::sync::Arc<[EntryGives]>);
 
-/// The values a call passes, one per place as the call counted them: a
-/// place whose syntax gives one value holds one, even a value the solver
-/// still holds by name. `lists_from`: the first place that may give a list
-/// whose length nothing knows yet (`CallArg::MayGiveList` holding a name
-/// the solver holds), from which on the places a window counts are unknown.
+/// The values a call passes, one per place as the call counted them, and
+/// what each place's syntax gives where its value does not say
+/// (`InferredType::gives`): the argument window lists them by it
+/// (`InferredType::listed`). `gives` ends at the last place that is not
+/// `One`, so a call whose every place is one value holds none.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct PassedArgs {
     values: Vec<InferredType>,
-    lists_from: Option<u32>,
+    gives: Vec<EntryGives>,
 }
 
 impl PassedArgs {
     /// Places that each hold one value, or the list their type says.
     pub fn new(values: Vec<InferredType>) -> Self {
-        PassedArgs { values, lists_from: None }
+        PassedArgs { values, gives: Vec::new() }
     }
 
-    /// Places as a stored system spelled them (`solver::stored`).
-    pub fn from_places(values: Vec<InferredType>, lists_from: Option<u32>) -> Self {
-        PassedArgs { values, lists_from }
+    /// Places as counted before (`PassedArgs::gives`), holding `values`.
+    pub fn from_places(values: Vec<InferredType>, gives: &[EntryGives]) -> Self {
+        PassedArgs { values, gives: gives.to_vec() }
     }
 
     pub fn push_one(&mut self, t: InferredType) {
@@ -412,10 +413,12 @@ impl PassedArgs {
         self.values.extend(ts);
     }
 
-    /// A place that may give a list: what its value gives, once solved.
-    pub fn push_list(&mut self, t: InferredType) {
-        if self.lists_from.is_none() && t.holds_solver_name() {
-            self.lists_from = Some(self.values.len() as u32);
+    /// A place whose syntax may give a list.
+    pub fn push_entry(&mut self, t: InferredType, gives: EntryGives) {
+        let gives = t.gives(gives);
+        if gives != EntryGives::One {
+            self.gives.resize(self.values.len(), EntryGives::One);
+            self.gives.push(gives);
         }
         self.values.push(t);
     }
@@ -425,12 +428,15 @@ impl PassedArgs {
         if self.values.is_empty() {
             return None;
         }
-        self.lists_from = self.lists_from.and_then(|n| n.checked_sub(1));
+        if !self.gives.is_empty() {
+            self.gives.remove(0);
+        }
         Some(self.values.remove(0))
     }
 
-    pub fn lists_from(&self) -> Option<u32> {
-        self.lists_from
+    /// What each place gives, up to the last that is not one value.
+    pub fn gives(&self) -> &[EntryGives] {
+        &self.gives
     }
 }
 
@@ -504,23 +510,22 @@ impl CallArgs {
     /// `passed`, each place as the call counted it (`PassedArgs`).
     pub fn passed_args(args: PassedArgs, arity: Option<u32>) -> Self {
         let whole = arity == Some(args.values.len() as u32);
-        CallArgs(Frame::Passed(ArgTypes(args.values.into(), whole, args.lists_from)))
+        CallArgs(Frame::Passed(ArgTypes(args.values.into(), whole, args.gives.into())))
     }
 
     /// The values passed, each place as the call counted it.
     pub(super) fn passed_values(&self) -> PassedArgs {
-        PassedArgs { values: self.types().map_or_else(Vec::new, |t| t.0.to_vec()), lists_from: self.lists_from() }
+        PassedArgs { values: self.types().map_or_else(Vec::new, |t| t.0.to_vec()), gives: self.gives().to_vec() }
     }
 
-    /// The first place that may give a list of a length nothing knows yet
-    /// (`PassedArgs::lists_from`).
-    pub(super) fn lists_from(&self) -> Option<u32> {
-        self.types().and_then(|t| t.2)
+    /// What each place gives (`PassedArgs::gives`).
+    pub(super) fn gives(&self) -> &[EntryGives] {
+        self.types().map_or(&[], |t| &t.2)
     }
 
     /// These arguments, each value as `f` reads it, in the same frame.
     pub(super) fn map_types(&self, mut f: impl FnMut(&InferredType) -> InferredType) -> CallArgs {
-        let map = |t: &ArgTypes, f: &mut dyn FnMut(&InferredType) -> InferredType| ArgTypes(t.0.iter().map(f).collect(), t.1, t.2);
+        let map = |t: &ArgTypes, f: &mut dyn FnMut(&InferredType) -> InferredType| ArgTypes(t.0.iter().map(f).collect(), t.1, t.2.clone());
         CallArgs(match &self.0 {
             Frame::None => Frame::None,
             Frame::Passed(t) => Frame::Passed(map(t, &mut f)),

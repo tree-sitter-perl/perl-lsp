@@ -493,8 +493,7 @@ impl<'a> Builder<'a> {
                     path,
                     scope,
                     span,
-                    rhs: Some(stored),
-                    rhs_slot: None,
+                    rhs: Some(crate::model::witnesses::WrittenValue::Of(stored)),
                     replaces: true,
                     written_by,
                 };

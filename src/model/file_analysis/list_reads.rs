@@ -2,28 +2,88 @@
 //! a value, and a list written out with entries the solver holds (the rest
 //! of reading a list is `solver::value::list`).
 
-use super::{join, InferredType, ListForm, Seq, SharedKeys, TypeOrder};
+use super::{join, join_all, EntryGives, Held, InferredType, ListForm, Seq, SharedKeys, TypeOrder, Unordered};
 use crate::model::witnesses::{RefRep, ScalarUse, UndefAtUse, Use, UseNeeds};
 
 impl InferredType {
-    /// The list `entries` give, read as values (`Seq::measured`). From the
-    /// first entry the solver holds by name on, each entry is a push onto
-    /// the list so far, a term its system solves (an `Extend` aux), so the
-    /// entry splices or is one value as its solved value says.
-    pub fn listed(entries: Vec<InferredType>, form: ListForm, order: &dyn TypeOrder) -> InferredType {
-        let Some(first) = entries.iter().position(InferredType::holds_solver_name) else {
-            return Seq::measured(entries, form, order).into_value();
-        };
-        let mut entries = entries;
-        let pushed = entries.split_off(first);
-        let mut list = Seq::measured(entries, form, order).into_value();
-        for e in pushed {
-            list = crate::model::witnesses::solver::engine::mint_aux(
-                list,
-                crate::model::witnesses::solver::engine::AuxOp::Extend { hops: vec![super::WriteKey::Append], value: Some(e), replaces: false },
-            );
+    /// The list a list written out gives (`[f(), 3]`, `(1, @rows)`, a
+    /// call's arguments, what an end edit leaves), of `form`: the one rule
+    /// every list is built by, whatever its spelling or language. Each entry
+    /// is what its value reads and how many values its syntax gives, which
+    /// decides only the part nothing types. Entries that are one value each
+    /// are the slots as written; for any other the solver lays them out
+    /// (`Core::entries`), as a term of its system where one is held by name.
+    pub fn listed(entries: Vec<(InferredType, EntryGives)>, form: ListForm, order: &dyn TypeOrder) -> InferredType {
+        // Every entry is evaluated: one that never completes leaves the
+        // list unbuilt.
+        if let Some((never, _)) = entries.iter().find(|(t, _)| t.is_never()) {
+            return never.clone();
         }
-        list
+        let list = |slots: Vec<InferredType>, form| InferredType::Sequence(Seq::tuple(slots.into_iter().map(Held::new).collect::<Vec<_>>().into(), form));
+        let (values, gives): (Vec<_>, Vec<_>) = entries.into_iter().map(|(t, g)| { let g = t.gives(g); (t, g) }).unzip();
+        if gives.iter().all(|g| *g == EntryGives::One) {
+            return list(values.into_iter().map(InferredType::stored).collect(), form);
+        }
+        use crate::model::witnesses::solver::engine;
+        let base = list(values, ListForm::Ref);
+        let step = crate::model::witnesses::ProjectionStep::Entries { form, gives };
+        if base.passes_named().into_iter().any(engine::solves) {
+            return engine::mint_aux(base, engine::AuxOp::read(step));
+        }
+        engine::read_closed(&base, &step, order).unwrap_or_else(|| InferredType::list_of(InferredType::Unknown, form))
+    }
+
+    /// The value as an entry no syntax counts (a declared tuple's part, the
+    /// values an edit adds): what it says it gives. Never one the solver
+    /// holds by name, which says nothing yet.
+    pub fn entry(self) -> (InferredType, EntryGives) {
+        let gives = match self.spread(&Unordered) {
+            Some(_) => EntryGives::List,
+            None => EntryGives::One,
+        };
+        (self, gives)
+    }
+
+    /// How many values this gives as an entry whose syntax gives `gives`:
+    /// one where the value is known whole and is one, whatever the syntax.
+    pub fn gives(&self, gives: EntryGives) -> EntryGives {
+        fn one(t: &InferredType) -> bool {
+            use InferredType as T;
+            match t {
+                T::Optional(inner) | T::Hopefully(inner) => one(inner),
+                T::Union(arms) => arms.iter().all(one),
+                T::Sequence(seq) => seq.form == ListForm::Ref,
+                T::HashWithKeys { form, .. } => *form == ListForm::Ref,
+                T::Unknown | T::Open(_) | T::Never | T::Pending { .. } | T::Rec(_) | T::RecVar(_) | T::Lazy(_) | T::Branded { .. } => false,
+                _ => true,
+            }
+        }
+        if one(self) { EntryGives::One } else { gives }
+    }
+
+    /// A tuple as a declaration spells it, entry by entry: a list of
+    /// values among them splices in (`Tuple[Int, Slurpy[ArrayRef[Str]]]`),
+    /// and from the first entry that may be absent (`Optional[Str]`) on, the
+    /// entries are one rest — a slot that may be missing is a rest's.
+    pub fn declared_tuple(entries: Vec<InferredType>, form: ListForm) -> InferredType {
+        let order = &Unordered;
+        let mut entries = entries;
+        if let Some(first_hoped) = entries.iter().position(|t| matches!(t, InferredType::Hopefully(_))) {
+            let optional: Vec<InferredType> = entries
+                .split_off(first_hoped)
+                .into_iter()
+                .map(|t| match t {
+                    InferredType::Hopefully(inner) => *inner,
+                    t => match t.spread(order) {
+                        Some(s) => s.any_element(order).unwrap_or(InferredType::Unknown),
+                        None => t,
+                    },
+                })
+                .collect();
+            let rest = join_all(&optional, order).unwrap_or(InferredType::Unknown);
+            entries.push(InferredType::list_of(rest, ListForm::Values));
+        }
+        InferredType::listed(entries.into_iter().map(InferredType::entry).collect(), form, order)
     }
 }
 

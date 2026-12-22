@@ -150,7 +150,6 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                 scope: cur_scope,
                 span: Span { start: e.start, end: e.start },
                 rhs: None,
-                rhs_slot: None,
                 replaces: false,
                 written_by: None,
             });
@@ -885,15 +884,14 @@ pub(super) fn finish(st: &mut ExtractState) {
                     path,
                     scope: read.scope,
                     span: Span { start: lands, end: lands },
-                    rhs: value.map(WitnessAttachment::Expr),
-                    rhs_slot: None,
+                    rhs: value.map(|s| crate::model::witnesses::WrittenValue::Of(WitnessAttachment::Expr(s))),
                     replaces,
                     written_by: None,
                 });
             }
             PartRoot::Member(receiver, member) => {
                 let hops = std::iter::once(key).chain(path).collect();
-                let value = value.map(|s| crate::model::witnesses::WrittenValue { expr: WitnessAttachment::Expr(s), slot: None });
+                let value = value.map(|s| crate::model::witnesses::WrittenValue::Of(WitnessAttachment::Expr(s)));
                 out.witnesses.push(skeleton_witness(
                     WitnessAttachment::SlotWrites { space: values, name: member },
                     "mutation_extension",

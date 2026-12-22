@@ -2,7 +2,7 @@
 //! it gives where a list is read, and what a list of entries measures to
 //! (`docs/adr/sequence-types.md` §Reads).
 
-use super::join::{join, join_all, merge_seqs, EntryGives, ListValues};
+use super::join::{join, join_all, merge_seqs, ListValues};
 use crate::solver::graph::COMPUTED_SLOTS;
 use super::*;
 use crate::solver::order::{Subsumption, TypeOrder, Unordered};
@@ -81,7 +81,7 @@ impl<K: Kinds> v::Seq<K> {
         if n <= p.len() {
             return v::Seq::new(p[n..].to_vec(), self.rest().to_vec(), self.suffix().to_vec(), self.form);
         }
-        let all: Vec<Value<K>> = self.rest().iter().chain(self.suffix()).map(present).collect();
+        let all: Vec<Value<K>> = self.rest().iter().chain(self.suffix()).map(|h| h.open().into_owned()).collect();
         v::Seq::new(Vec::new(), vec![v::Held::new(join_all(&all, order).unwrap_or(Value::Unknown))], Vec::new(), self.form)
     }
 
@@ -133,73 +133,6 @@ impl<K: Kinds> v::Seq<K> {
         }
     }
 
-    /// The list `entries` give where each is read as the values it gives
-    /// (`return (1, @rows)`, `[$x, f()]`): a list of values splices in, a
-    /// hash its pairs, anything else is one value. After a list of unknown
-    /// length the entries are a suffix; after two, one rest slot holds
-    /// anything between them. A list a spread made is computed, and past
-    /// `COMPUTED_SLOTS` positions its slots fold into a rest. An entry of a
-    /// list written out reaches here through `InferredType::as_entry`, so
-    /// one nothing types counts as one value only where its syntax gives one.
-    pub fn measured(entries: Vec<Value<K>>, form: ListForm, order: &dyn TypeOrder) -> v::Seq<K> {
-        // A free binder (a stored system's receiver or argument n) is one
-        // value: the call measured its places before binding them.
-        let free = |t: &Value<K>| matches!(t, Value::Pending { pass, so_far: None, part } if part.is_empty() && K::is_free(*pass));
-        v::Seq::measure(entries, form, order, &|_, t| !free(t))
-    }
-
-    /// The values a call passes, each entry one place as the call counted
-    /// it: a value the solver still holds by name is one value, since the
-    /// syntax of its place gave one, up to `lists_from`, the first place
-    /// that may give a list nothing has measured yet (`PassedArgs`).
-    pub fn measured_places(entries: Vec<Value<K>>, lists_from: Option<usize>, form: ListForm, order: &dyn TypeOrder) -> v::Seq<K> {
-        v::Seq::measure(entries, form, order, &|i, _| lists_from.is_some_and(|n| i >= n))
-    }
-
-    /// `measured`, a value the solver holds by name taken for a list of any
-    /// length where `held_list` says it may be one, else for one value.
-    fn measure(entries: Vec<Value<K>>, form: ListForm, order: &dyn TypeOrder, held_list: &dyn Fn(usize, &Value<K>) -> bool) -> v::Seq<K> {
-        let mut prefix: Vec<v::Held<K>> = Vec::new();
-        let mut rest: Vec<v::Held<K>> = Vec::new();
-        let mut suffix: Vec<v::Held<K>> = Vec::new();
-        let mut spliced = false;
-        for (i, t) in entries.into_iter().enumerate() {
-            // A value the solver still holds by name may be a list of any
-            // length: a caller that can hold the list as a term builds it
-            // with `InferredType::listed`, every other reads it so.
-            let held = t.holds_solver_name();
-            let t = match held && held_list(i, &t) {
-                true => Value::list_of(Value::Unknown, ListForm::Values),
-                false => t,
-            };
-            let one = held && !matches!(t, Value::Sequence(_));
-            let Some(s) = (!one).then(|| t.spread(order)).flatten() else {
-                (if rest.is_empty() { &mut prefix } else { &mut suffix }).push(v::Held::new(t));
-                continue;
-            };
-            spliced = true;
-            (if rest.is_empty() { &mut prefix } else { &mut suffix }).extend(s.prefix().iter().cloned());
-            if s.is_exact() {
-                continue;
-            }
-            if rest.is_empty() {
-                rest = s.rest().to_vec();
-            } else {
-                let all: Vec<Value<K>> = rest.iter().chain(&suffix).chain(s.rest()).map(present).collect();
-                rest = vec![v::Held::new(join_all(&all, order).unwrap_or(Value::Unknown))];
-                suffix.clear();
-            }
-            suffix.extend(s.suffix().iter().cloned());
-        }
-        // A list made of others is computed: past its room it keeps a rest
-        // (pick 7). A written one keeps every slot.
-        let seq = v::Seq::new(prefix, rest, suffix, form);
-        if spliced {
-            seq.capped(order)
-        } else {
-            seq
-        }
-    }
 }
 
 impl<K: Kinds> Value<K> {
@@ -299,21 +232,6 @@ impl<K: Kinds> Value<K> {
             Value::Union(arms) => arms.iter().any(held),
             Value::Optional(inner) | Value::Open(inner) | Value::Hopefully(inner) => inner.holds_solver_name(),
             t => held(t),
-        }
-    }
-
-
-    /// What an entry of a list written out gives, `self` being what its
-    /// value reads (`Unknown` where nothing types it): an entry whose syntax
-    /// can give a list (`EntryGives::List`) and that nothing types is a list
-    /// of unknown length, so no position after it is known. A typed entry
-    /// gives what its type gives.
-    pub fn as_entry(self, gives: EntryGives) -> Value<K> {
-        match (self.stored(), gives) {
-            (Value::Unknown, EntryGives::List) => {
-                Value::Sequence(v::Seq::new(Vec::new(), vec![v::Held::new(Value::Unknown)], Vec::new(), ListForm::Values))
-            }
-            (t, _) => t,
         }
     }
 
@@ -584,32 +502,6 @@ impl<K: Kinds> Value<K> {
     pub fn tuple_of(slots: Vec<Value<K>>, rest: Option<Value<K>>, form: ListForm) -> Value<K> {
         let rest = rest.into_iter().map(v::Held::new).collect();
         Value::Sequence(v::Seq::new(slots.into_iter().map(v::Held::new).collect(), rest, vec![], form))
-    }
-
-    /// A tuple as a declaration spells it, entry by entry: a list of
-    /// values among them splices in (`Tuple[Int, Slurpy[ArrayRef[Str]]]`),
-    /// and from the first entry that may be absent (`Optional[Str]`) on, the
-    /// entries are one rest — a slot that may be missing is a rest's.
-    pub fn declared_tuple(entries: Vec<Value<K>>, form: ListForm) -> Value<K> {
-        let order = &Unordered;
-        let Some(first_hoped) = entries.iter().position(|t| matches!(t, Value::Hopefully(_))) else {
-            return v::Seq::measured(entries, form, order).into_value();
-        };
-        let mut entries = entries;
-        let optional: Vec<Value<K>> = entries
-            .split_off(first_hoped)
-            .into_iter()
-            .map(|t| match t {
-                Value::Hopefully(inner) => *inner,
-                t => match t.spread(order) {
-                    Some(s) => s.any_element(order).unwrap_or(Value::Unknown),
-                    None => t,
-                },
-            })
-            .collect();
-        let rest = join_all(&optional, order).unwrap_or(Value::Unknown);
-        entries.push(Value::Sequence(v::Seq::new(vec![], vec![v::Held::new(rest)], vec![], ListForm::Values)));
-        v::Seq::measured(entries, form, order).into_value()
     }
 
     /// A map from `key` to `value`, no key named.

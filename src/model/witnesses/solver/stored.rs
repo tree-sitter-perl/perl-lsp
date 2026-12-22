@@ -58,7 +58,7 @@ pub enum StoredOp {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StoredArgs {
     pub values: Vec<InferredType>,
-    pub lists_from: Option<u32>,
+    pub gives: Vec<crate::model::file_analysis::EntryGives>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -110,7 +110,7 @@ pub struct StoredKey {
     pub key: ConclusionKey,
     pub receiver: bool,
     pub nargs: u32,
-    pub lists_from: Option<u32>,
+    pub gives: Vec<crate::model::file_analysis::EntryGives>,
     pub arity: Option<u32>,
     pub demand: Option<CallDemand>,
 }
@@ -181,7 +181,7 @@ fn local_in(x: &InferredType) -> Option<Unstorable> {
 }
 
 fn args_of(a: &PassedArgs) -> StoredArgs {
-    StoredArgs { values: a.to_vec(), lists_from: a.lists_from() }
+    StoredArgs { values: a.to_vec(), gives: a.gives().to_vec() }
 }
 
 fn demand_of(h: Handed) -> StoredDemand {
@@ -269,7 +269,7 @@ pub fn load(s: &StoredSystem) -> Option<InferredType> {
     let names: Vec<u32> = s.eqs.iter().map(|_| engine::adopt_aux(placeholder())).collect();
     let map = |n: u32| n.checked_sub(engine::AUX_BASE).and_then(|i| names.get(i as usize).copied());
     let read = |x: &InferredType| rename(x, &map);
-    let args = |a: &StoredArgs| PassedArgs::from_places(a.values.iter().map(read).collect(), a.lists_from);
+    let args = |a: &StoredArgs| PassedArgs::from_places(a.values.iter().map(read).collect(), &a.gives);
     let handed = |d: StoredDemand| Handed { demand: d.demand, forwarded: d.forwarded };
     for (eq, name) in s.eqs.iter().zip(&names) {
         let op = match &eq.op {

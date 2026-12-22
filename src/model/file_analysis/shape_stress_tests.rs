@@ -428,16 +428,11 @@ fn subs_that_hold_each_other_round_a_loop() {
             "expr",
             "μT1. { lhs: Hopefully<μT2. { lhs: Hopefully<μT3. { lhs: Hopefully<T3>, params: Hopefully<μT4. { lhs: Hopefully<T2>, params: Hopefully<T1>, rhs: Hopefully<μT5. { params: Hopefully<T4>, … }> }|…>, rhs: Hopefully<μT6. { params: Hopefully<T4>, … }|…>, … }|…>, params: Hopefully<T4>, rhs: Hopefully<T6>, … }>, params: Hopefully<T1>, rhs: Hopefully<T5> }",
         ),
-        // TODO(solver-cycle-none): inside `tree`'s ask, `$self->item` meets
-        // the ring with no name the solver holds and answers nothing, so the
-        // argument counts as a list of unknown length and `$lhs` may be the
-        // `0` after it (the inner `Numeric` arms). A read that meets an open
-        // frame should read the frame's name. Owner: the term-algebra thread.
-        // `$params->{type}` vivifies `$params`: past it `item`'s params are
-        // a hash, the `Numeric` the cycle read there gone.
+        // `tree` hands `climb` its `$self->item` as a term of the ring, one
+        // value, so the `0` after it is `$min` and never a `$lhs`.
         (
             "tree",
-            "{ lhs: Hopefully<{ lhs: Hopefully<μT1. { lhs: Hopefully<T1>, params: Hopefully<μT2. { lhs: Hopefully<μT3. Numeric|{ lhs: Hopefully<T3>, rhs: Hopefully<μT4. Numeric|{ lhs: Hopefully<T3>, params: Hopefully<T2>, rhs: Hopefully<T4>, … }|…>, … }|…>, list: Hopefully<μT5. Sequence<T3>|…>, rhs: Hopefully<T4>, type: Hopefully<String|…>, … }|…>, rhs: Hopefully<T1>, … }|…>, params: Hopefully<T2>, rhs: Hopefully<T1>, … }>, params: Hopefully<{ lhs: Hopefully<T3>, list: Hopefully<T5>, rhs: Hopefully<T4>, type: Hopefully<String|…>, … }>, rhs: Hopefully<{ lhs: Hopefully<T1>, params: Hopefully<T2>, rhs: Hopefully<T1>, … }> }",
+            "{ lhs: Hopefully<μT1. { lhs: Hopefully<μT2. { lhs: Hopefully<T2>, params: Hopefully<μT3. { lhs: Hopefully<T1>, list: Hopefully<μT4. Sequence<T1>>, params: Hopefully<μT5. { lhs: Hopefully<T1>, list: Hopefully<T4>, params: Hopefully<T5>, rhs: Hopefully<T1>, type: Hopefully<String> }>, rhs: Hopefully<T1>, type: Hopefully<String> }|…>, rhs: Hopefully<T2>, … }|…>, params: Hopefully<T3>, rhs: Hopefully<T2>, … }>, params: Hopefully<T5>, rhs: Hopefully<T1> }",
         ),
     ] {
         assert_eq!(shape(&fa, sub), expected, "{sub}");

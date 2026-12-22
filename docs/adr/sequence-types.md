@@ -136,38 +136,56 @@ class constants) is written by its declaration alone and stays closed. A
 pack writes an open tuple in its tuple carrier ending in `…`
 (`array{string, string, …}`), as it writes an open shape.
 
-**Measuring.** The build records one entry per written element; the read
-measures them (`Seq::measured`). A list of values (`@a`, `return (1, 2)`,
-`return @rows`) splices its slots in, a hash of values (`%h`) its pairs,
-and a reference (`[…]`, `{…}`, `\@a`) or anything else is one value.
-After an entry of unknown length the rest are a suffix; after two, one
-rest slot holds what lies between. Array literals, paren lists and the
-argument window `@_` (`passed_window`) are all measured, so `f(@pair)`
-places its arguments where Perl does. `list_values` is the same count
-read where a list is read (`list-in-pairs`): a list of values its length,
-a hash twice its keys, one of unknown length `Even` for pairs or `Any`.
+**Measuring.** The build records one entry per written element, with how
+many values its syntax gives (`ListEntry`: the value's edge and an
+`EntryGives`); the read lays them out. One function does it for every
+list and language, `InferredType::listed`: array literals, paren lists,
+list assignment, `return (…)`, what `push`, `unshift` and `splice` add, a
+declared tuple, a concatenation and the argument window `@_`
+(`passed_list`). The rule is the solver's (`Core::entries` and
+`Core::laid_out`, read through `ProjectionStep::Entries`), so a list whose
+entries are still being solved is a term of their system and one whose
+entries are known is the same read run at once.
 
-An entry nothing types counts as one value only where its syntax gives
-one: a scalar variable, an element or key read, a literal, a reference,
-an operator that makes one value. An entry whose syntax can give a list —
-a call of any kind (a function, a method, a coderef `->()`, a builtin
-whose table row does not say it gives one value), an array or hash, a
-dereference (`@$x`, `@{…}`, `$x->@*`, `%$x`), a slice, a match, a range, a
-block's last value — and that nothing types is a list of unknown length,
-so the entries after it are a suffix: `(@$n, User->new)` reads
-`Sequence<unknown…, User>` and its index 2 `Hopefully<User|…>`, never
-`Undef`. The syntax class is a fact the build mints on the entry
-(`ListEntry::gives`, `cst::entry_gives`); the build types nothing, so
-the read decides with the entry's value (`InferredType::as_entry`): a
-typed entry gives what its type gives, whatever its syntax. A call's
-arguments are such a list too: an operand that can give a list and is no
-aggregate is `CallArg::MayGiveList`, so the argument window of
-`third($o->list, User->new)` knows no position past the call and the
-callee's `$_[2]` is no proof of `undef`. The arity an arm is picked by
-still counts the call as written, one value: a guess the window never
-turns into a proof. A pack's list element and call argument are one value by its
-language, and its spread is a `Splice` that reads an untyped value as a
-list of unknown length, as R's `c()` reads each part.
+A typed entry gives what its type gives, whatever its syntax: a list of
+values (`@a`, `return (1, 2)`, `return @rows`) its slots, a hash of values
+(`%h`) some number of pairs, a reference (`[…]`, `{…}`, `\@a`) or
+anything else one value. The syntax decides only the part nothing types
+(`cst::entry_gives`):
+
+- `One`: a scalar variable, an element or key read, a literal, a
+  reference, an operator that makes one value. It counts as one value.
+- `List`: an array or hash, a dereference (`@$x`, `@{…}`, `$x->@*`,
+  `%$x`), a slice, a match, a range, a block's last value, a builtin whose
+  table row says it gives a list. It is a list of unknown length, and what
+  follows may stand anywhere after it.
+- `Call`: a function, a method, a coderef `->()`. It is guessed to be one
+  value, so what follows is shown where it is written, and it may be a list
+  of any length, so each of those positions is open: `(mystery(), 3, 'a')`
+  reads `Numeric|…` at 1 and `String|…` at 2, and `my ($p, $q) =
+  (mystery(), 3)` gives `$q` `Numeric|…`. An open value proves nothing, so
+  the guess never reaches a warning: `(ext_fn(), User->new)` reads
+  `User|…` at 2, never `Undef`.
+
+`laid_out` places entries by the fewest values each may give. A position
+is certain up to the first entry of unknown length; past it, every entry
+that may stand at a position joins there. The kept prefix is the shortest
+length the list may have, and the rest holds what may stand past it. Two
+laws hold it (`join_law_tests::a_written_list_grows_with_its_entries`):
+the list grows with each entry, so the list an unknown call is in lies
+above the list any answer for that call gives; and it does not depend on
+which entry is solved first. A computed list keeps
+`COMPUTED_SLOTS` positions, a written one all of them.
+
+The arity an arm is picked by counts a call as written, one value
+(`->name($self->x)` picks the setter), and `(a => f(), b => 1)` keeps `b`
+a key: both are the same guess, which the window (`CallArg::MayGiveList`)
+never turns into a proof. `list_values` is the count read where a list is
+read (`list-in-pairs`): a list of values its length, a hash twice its
+keys, one of unknown length `Even` for pairs or `Any`. A pack's list
+element and call argument are one value by its language, and its spread is
+a `Splice` that reads an untyped value as a list of unknown length, as R's
+`c()` reads each part.
 
 ### A loop binds an element
 

@@ -2032,7 +2032,7 @@ mod tests {
         AuxOp::Send(Box::new(SendCall {
             site: tree_sitter::Point::default(),
             callee: crate::model::witnesses::Callee::Method { name: "m".into(), lookup: crate::model::witnesses::Lookup::Receiver, constructs: false },
-            args: crate::model::witnesses::reducers::PassedArgs::from_places(args, None),
+            args: crate::model::witnesses::reducers::PassedArgs::new(args),
             exact: true,
             demand: crate::model::witnesses::reducers::Handed { demand: None, forwarded: false },
             home: SendHome::Index,
