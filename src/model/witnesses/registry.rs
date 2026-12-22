@@ -1240,6 +1240,9 @@ impl<'a> FoldMemoScope<'a> {
     fn open(owner: Option<PassOwner>) -> Self {
         let fresh = (!build_memos_disabled()).then(|| FoldMemo { owner, ..FoldMemo::default() });
         let outer = FOLD_MEMO.with(|m| std::mem::replace(&mut *m.borrow_mut(), fresh));
+        // The value stores the scope holds keep atoms that name lazy right
+        // sides, so a term keeps one number for as long as they live.
+        super::lazy::spelling_opens();
         FoldMemoScope { outer, _owner: std::marker::PhantomData }
     }
 }
@@ -1343,6 +1346,7 @@ impl Drop for FoldMemoScope<'_> {
     fn drop(&mut self) {
         let outer = self.outer.take();
         FOLD_MEMO.with(|m| *m.borrow_mut() = outer);
+        super::lazy::spelling_closes();
     }
 }
 

@@ -1939,16 +1939,15 @@ fn insert_arm<K: Kinds>(
     out.push(t);
 }
 
-/// How many arms count against [`UNION_WIDTH_CAP`]. An arm that is the
-/// value's own name (a pass's seed, a callable's cycle on itself) is no arm
-/// of its own once the pass closes: it adds no width.
+/// How many arms count against [`UNION_WIDTH_CAP`]: one that stands for a
+/// value still to come adds none (`Value::is_to_come`).
 /// Each list form counts once (its lists merge only past the cap, L8).
 fn width<K: Kinds>(arms: &[Value<K>]) -> usize {
     let forms = [ListForm::Ref, ListForm::Values]
         .iter()
         .filter(|f| arms.iter().any(|t| matches!(t, Value::Sequence(s) if s.form == **f)))
         .count();
-    forms + arms.iter().filter(|t| !t.is_pending() && !matches!(t, Value::Sequence(_))).count()
+    forms + arms.iter().filter(|t| !t.is_to_come() && !matches!(t, Value::Sequence(_))).count()
 }
 
 /// The canonical type over `arms` (none a union, `Optional`, `Hopefully`,
@@ -2011,7 +2010,7 @@ fn capped<K: Kinds>(
 /// More arms than [`UNION_WIDTH_CAP`], counting each list: a value
 /// [`capped`] has work to do on.
 fn over_cap<K: Kinds>(arms: &[Value<K>]) -> bool {
-    arms.iter().filter(|t| !t.is_pending()).count() > UNION_WIDTH_CAP
+    arms.iter().filter(|t| !t.is_to_come()).count() > UNION_WIDTH_CAP
 }
 
 /// The merged values [`Value::widened`] is widening on this thread,
