@@ -1611,8 +1611,9 @@ fn refines<K: Kinds>(value: &Value<K>, bound: &Value<K>, order: &dyn TypeOrder) 
 pub enum Widening<K: Kinds> {
     /// Too many arms and no single common class: the join is `Unknown`.
     Top { members: Vec<Value<K>> },
-    /// Too many arms; the sequences among them merged into one.
-    Sequences {
+    /// Too many arms of one kind (lists of a form, strings naming a
+    /// subject), made one.
+    Merged {
         members: Vec<Value<K>>,
         to: Value<K>,
     },
@@ -1982,13 +1983,15 @@ fn insert_arm<K: Kinds>(
 
 /// How many arms count against [`UNION_WIDTH_CAP`]: one that stands for a
 /// value still to come adds none (`Value::is_to_come`).
-/// Each list form counts once (its lists merge only past the cap, L8).
+/// Each list form counts once (its lists merge only past the cap, L8), and
+/// so do the strings that name a subject.
 fn width<K: Kinds>(arms: &[Value<K>]) -> usize {
     let forms = [ListForm::Ref, ListForm::Values]
         .iter()
         .filter(|f| arms.iter().any(|t| matches!(t, Value::Sequence(s) if s.form == **f)))
         .count();
-    forms + arms.iter().filter(|t| !t.is_to_come() && !matches!(t, Value::Sequence(_))).count()
+    let tag = |t: &Value<K>| matches!(t, Value::RefTagOf { .. });
+    forms + arms.iter().any(tag) as usize + arms.iter().filter(|t| !t.is_to_come() && !tag(t) && !matches!(t, Value::Sequence(_))).count()
 }
 
 /// The canonical type over `arms` (none a union, `Optional`, `Hopefully`,
@@ -2041,6 +2044,13 @@ fn capped<K: Kinds>(
         return Value::Unknown;
     }
     merge_sequence_arms(&mut out, order, trace);
+    let tag = |t: &Value<K>| matches!(t, Value::RefTagOf { .. });
+    if out.iter().filter(|t| tag(t)).count() > UNION_WIDTH_CAP {
+        let (members, others) = out.into_iter().partition(tag);
+        trace(&|| Widening::Merged { members: Vec::clone(&members), to: Value::String });
+        out = others;
+        out.push(Value::String);
+    }
     out.sort();
     match out.len() {
         1 => out.pop().expect("one arm"),
@@ -2147,7 +2157,7 @@ fn merge_sequence_arms<K: Kinds>(
                     })
                     .collect();
                 let to = merge_seqs(&refs, order, trace);
-                trace(&|| Widening::Sequences {
+                trace(&|| Widening::Merged {
                     members: seqs.clone(),
                     to: to.clone(),
                 });
@@ -2183,7 +2193,7 @@ fn join_precise<K: Kinds>(
     if order.holds(Subsumption::ClassNameIsClass) {
         match (a, b) {
             (T::RefTagOf { names: Some(c), .. }, other) | (other, T::RefTagOf { names: Some(c), .. })
-                if other.class_name().is_some() && other.class_name() == c.class_name() =>
+                if other.class_name().zip(c.class_name()).is_some_and(|(o, n)| o == n || order.isa(n, o)) =>
             {
                 return Some(other.clone());
             }
@@ -2308,9 +2318,9 @@ fn join_precise<K: Kinds>(
         (T::Bool, T::Numeric) | (T::Numeric, T::Bool) if order.holds(Subsumption::BoolIntoNumeric) => {
             Some(T::Numeric)
         }
-        // Tags naming different subjects (or a tag and a literal) are all
-        // strings; what one arm's tag says about its subject the join can't keep.
-        _ if a.is_string() && b.is_string() => Some(T::String),
+        // `String` takes in every string; two that name different subjects
+        // stay apart (the solver's `precise` says why).
+        (T::String, T::RefTagOf { .. }) | (T::RefTagOf { .. }, T::String) => Some(T::String),
         _ => None,
     }
 }

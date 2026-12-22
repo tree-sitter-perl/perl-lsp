@@ -9571,7 +9571,7 @@ impl ReducerRegistry {
                 if step.solver_reads() && step.reads_a_part() {
                     if let Some(read) = super::solver::engine::read_closed(&base_ty, step, class_order(q)) {
                         let members = match step.asks_the_class() {
-                            true => base_ty.join_over_arms(class_order(q), |t| t.class_name().and_then(|_| project(t, state))),
+                            true => base_ty.join_over_arms(class_order(q), |t| t.class_name().and_then(|_| project(t, state).or_else(|| step.class_untold()))),
                             false => None,
                         };
                         return Some(match members {

@@ -20,15 +20,25 @@ pub const VALUE_STORE_BYTES: u64 = 64 << 20;
 pub struct ValueStore<K: Kinds> {
     store: Store,
     memo: LowerMemo<K>,
-    /// Each node read back, with the nodes it printed: a read is served
-    /// again only under a budget it fits.
-    read: HashMap<N, (Option<Value<K>>, usize)>,
+    /// Each node read back whole, with the least budget it was and the
+    /// names it was read by. A read is served again under that budget or
+    /// more: the walk that cuts costs more than what it prints, so what was
+    /// printed does not say which smaller ones would (Lean:
+    /// `Afresh.least_exact`, `printed_wrong`).
+    read: HashMap<N, Kept<K>>,
     /// Each node whose read was cut, with the largest budget that cut it:
     /// a read under no more is cut again, without printing it again.
     cut: HashMap<N, usize>,
     /// Bytes `read` and `cut` hold, an estimate: a value by the nodes it
     /// holds, so a list two reads share is counted at both.
     read_bytes: u64,
+}
+
+/// A value read back (`ValueStore::read`).
+struct Kept<K: Kinds> {
+    value: Option<Value<K>>,
+    budget: usize,
+    names: Vec<(N, super::DefName<K>)>,
 }
 
 /// A closed write's answer (`ValueStore::write`).
@@ -90,10 +100,10 @@ impl<K: Kinds> ValueStore<K> {
     /// The value of `n`, or `None` where it prints past `budget` nodes.
     fn read(&mut self, n: N, budget: usize) -> Option<Option<Value<K>>> {
         let n = self.store.resolve(n);
-        if let Some((v, printed)) = self.read.get(&n) {
-            if *printed <= budget {
+        if let Some(kept) = self.read.get(&n) {
+            if kept.budget <= budget && kept.names == self.memo.names() {
                 crate::util::ghost_stats::count("value_store.read_hit");
-                return Some(v.clone());
+                return Some(kept.value.clone());
             }
         }
         if self.cut.get(&n).is_some_and(|b| budget <= *b) {
@@ -105,7 +115,7 @@ impl<K: Kinds> ValueStore<K> {
         let cut_before = self.store.stats.print_cut;
         let names = self.memo.names();
         let cell_tags: Vec<(N, u32)> = names.iter().enumerate().map(|(i, (c, _))| (*c, i as u32)).collect();
-        let name = |tags: &[u32]| tags.first().and_then(|t| names.get(*t as usize)).map(|(_, n)| n.clone());
+        let name = |tags: &[u32]| agreed(tags.iter().map(|&t| names.get(t as usize).map(|(_, n)| n.clone())));
         let v = self.store.read_back::<K>(&[n], &[None], &cell_tags, Some(&name)).pop().flatten();
         if self.store.stats.print_cut > cut_before {
             let cuts = self.cut.len();
@@ -116,14 +126,24 @@ impl<K: Kinds> ValueStore<K> {
             }
             return None;
         }
-        let printed = v.as_ref().map_or(0, printed_size);
-        let holds = |v: &Option<Value<K>>| (std::mem::size_of::<(N, Option<Value<K>>, usize)>() + v.as_ref().map_or(0, held_size) * std::mem::size_of::<Value<K>>()) as u64;
-        self.read_bytes = self.read_bytes.saturating_add(holds(&v));
-        if let Some((old, _)) = self.read.insert(n, (v.clone(), printed)) {
+        let kept = Kept { value: v.clone(), budget, names: names.to_vec() };
+        let holds = |k: &Kept<K>| {
+            use std::mem::size_of;
+            (size_of::<(N, Kept<K>)>() + size_of_val(&k.names[..]) + k.value.as_ref().map_or(0, held_size) * size_of::<Value<K>>()) as u64
+        };
+        self.read_bytes = self.read_bytes.saturating_add(holds(&kept));
+        if let Some(old) = self.read.insert(n, kept) {
             self.read_bytes = self.read_bytes.saturating_sub(holds(&old));
         }
         Some(v)
     }
+}
+
+/// The one name `all` give a cell. A cell two different names name is the
+/// value of neither: the name is no part of the type, so it prints as the μ.
+fn agreed<K: Kinds>(mut all: impl Iterator<Item = Option<super::DefName<K>>>) -> Option<super::DefName<K>> {
+    let first = all.next().flatten()?;
+    all.all(|n| n.as_ref() == Some(&first)).then_some(first)
 }
 
 /// A join's answer (`ValueStore::join`).
@@ -289,15 +309,11 @@ impl<K: Kinds> ValueStore<K> {
             }
         }
         let held = self.memo.names();
-        // a cell two different names name is the value of neither: the
-        // name is no part of the type, so it prints as the μ
         let name = |t: &[u32]| {
-            let mut all = t.iter().map(|&t| match t.checked_sub(base) {
+            agreed(t.iter().map(|&t| match t.checked_sub(base) {
                 None => held.get(t as usize).map(|(_, n)| n.clone()),
                 Some(i) => names.get(i as usize).cloned().flatten(),
-            });
-            let first = all.next().flatten()?;
-            all.all(|n| n.as_ref() == Some(&first)).then_some(first)
+            }))
         };
         let mut read = self.store.read_back::<K>(&roots, &tags, &cell_tags, Some(&name));
         if self.store.stats.print_cut > cut_before {
@@ -343,7 +359,7 @@ pub fn join_traced<K: Kinds>(values: &[&Value<K>], order: &dyn crate::solver::or
     for w in log {
         steps.push(match w {
             Widened::Top(arms) => super::join::Widening::Top { members: read(arms)? },
-            Widened::Seqs(arms, to) => super::join::Widening::Sequences { members: read(arms)?, to: read(vec![to])?.pop()? },
+            Widened::Merged(arms, to) => super::join::Widening::Merged { members: read(arms)?, to: read(vec![to])?.pop()? },
         });
     }
     Some((v, steps))

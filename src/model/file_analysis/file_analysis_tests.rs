@@ -436,7 +436,7 @@ fn past_the_cap_sequences_merge_to_a_prefix_and_a_rest() {
             ListForm::Values
         ))
     );
-    assert!(matches!(&steps[..], [Widening::Sequences { members, .. }] if members.len() == 5));
+    assert!(matches!(&steps[..], [Widening::Merged { members, .. }] if members.len() == 5));
     let mut rev = arms.clone();
     rev.reverse();
     assert_eq!(join_all(&rev, &Unordered), Some(t));

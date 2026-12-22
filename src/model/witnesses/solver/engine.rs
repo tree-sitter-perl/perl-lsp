@@ -1516,10 +1516,11 @@ impl SysKey {
                         // answers for its own; a receiver answering nothing
                         // is no arm, as the registry's read drops it.
                         AuxOp::Member(read) => {
+                            let untold = read.step.class_untold();
                             let step = crate::model::file_analysis::projection_step(&read.step);
                             let mut arms = vec![KTerm::Read(Box::new(base.clone()), vec![Step::P(PStep::Unblessed), Step::P(step)])];
                             for (on, part) in &read.cases {
-                                if let Some(part) = part {
+                                if let Some(part) = part.as_ref().or(untold.as_ref()) {
                                     arms.push(KTerm::When(Box::new(base.clone()), on.guard(), Box::new(k.term(part)?)));
                                 }
                             }
