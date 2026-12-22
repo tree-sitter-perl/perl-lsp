@@ -146,7 +146,7 @@ impl<'a, 't, 's> Adorned<'a, 't, 's> {
     }
 
     /// Match `mid`'s declared type and the extent its capture states.
-    fn annot_in_match(&self, mid: usize) -> Option<(&Event, crate::model::witnesses::Extent, Collects)> {
+    fn annot_in_match(&self, mid: usize) -> Option<(&Event<'_>, crate::model::witnesses::Extent, Collects)> {
         self.of_match_ixs(mid).find_map(|ix| match self.events()[ix].cap {
             Capture::TypeAnnot(extent, collects) => Some((&self.events()[ix], extent, collects)),
             _ => None,
@@ -184,7 +184,7 @@ impl<'a, 't, 's> Adorned<'a, 't, 's> {
     /// whose own match states its list belongs to that list wherever it
     /// sits: a construction tagged a list on its own node (php's `new A(new
     /// B)`) is an item of the list around it, not of itself.
-    fn list_items<'e>(&'e self, list: &'e Event) -> impl Iterator<Item = &'e Event> + 'e {
+    fn list_items<'e>(&'e self, list: &'e Event<'e>) -> impl Iterator<Item = &'e Event<'e>> + 'e {
         let mut nested_end = 0;
         self.within(list).filter_map(move |ix| {
             let t = &self.events()[ix];
