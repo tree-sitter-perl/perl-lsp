@@ -647,21 +647,9 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("build/builder/visit_bless.rs", 1, "minted payloads and literal types: layer 4 (the bag speaks it)"),
         ("build/builder/visit_decl.rs", 9, "minted payloads and literal types: layer 4 (the bag speaks it)"),
         ("build/builder/visit_method.rs", 2, "minted payloads and literal types: layer 4 (the bag speaks it)"),
-        ("build/cpp_reparse/defs.rs", 6, "(c) packs and the plugin API's declarations"),
         ("build/cursor_sentinel.rs", 6, "(a) receivers and dispatch: the pack cursor's receiver; the domain slot is (d) completion by expected type"),
-        ("build/language_driver.rs", 2, "(c) packs and the plugin API's declarations"),
-        ("build/packs/cpp.rs", 3, "(c) packs and the plugin API's declarations"),
-        ("build/packs/php.rs", 11, "(c) packs and the plugin API's declarations"),
-        ("build/packs/python.rs", 17, "(c) packs and the plugin API's declarations"),
         ("build/plugin/mod.rs", 12, "(c) packs and the plugin API's declarations"),
         ("build/plugin/rhai_host.rs", 33, "(c) packs and the plugin API's declarations: the type constructors the plugin engine registers"),
-        ("build/query_extract/extract/flow.rs", 7, "(c) packs and the plugin API's declarations"),
-        ("build/query_extract/extract/mod.rs", 5, "(c) packs and the plugin API's declarations"),
-        ("build/query_extract/extract/narrowing.rs", 6, "(c) packs and the plugin API's declarations"),
-        ("build/query_extract/mod.rs", 1, "(c) packs and the plugin API's declarations"),
-        ("build/query_extract/packs.rs", 5, "(c) packs and the plugin API's declarations"),
-        ("build/query_extract/skeleton.rs", 12, "(c) packs and the plugin API's declarations; the slot owner read is (a) receivers and dispatch, TODO(slot-owner-deferred)"),
-        ("build/query_extract/vocab.rs", 10, "(c) packs and the plugin API's declarations"),
         ("index/module_index/lookup.rs", 1, "(c) packs and the plugin API's declarations: loader shapes"),
         ("index/module_index/mod.rs", 2, "(c) packs and the plugin API's declarations: loader shapes"),
         ("index/module_index/queries.rs", 1, "(a) receivers and dispatch: a cached sub return"),
@@ -702,7 +690,8 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/witnesses/solver/engine.rs", 73, "the typed bridge: deleted at layer 6 (+2 `Closed::Lazy`: which right sides a write looks into)"),
         ("model/witnesses/solver/mod.rs", 5, "the typed bridge: deleted at layer 6"),
         ("model/witnesses/solver/stored.rs", 20, "the stored form: layer 6"),
-        ("model/witnesses/types.rs", 28, "minted payloads and literal types: layer 4 (the bag speaks it) (the payload enum)"),
+        ("model/witnesses/stated.rs", 4, "the one exit of a type a source site states (`only_the_model_opens_a_stated_type`): layer 6"),
+        ("model/witnesses/types.rs", 26, "minted payloads and literal types: layer 4 (the bag speaks it) (the payload enum)"),
     ];
 
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -753,6 +742,27 @@ fn only_the_solver_and_presentation_destructure_types() {
     }
     drift.extend(allowlist_drift("types destructured outside the solver and presentation", &seen, SITES));
     assert!(drift.is_empty(), "{}", drift.join("\n"));
+}
+
+/// A type a source site states (`Stated`) is minted closed: a pack or an
+/// extractor picks a constructor and never sees a variant. The model opens
+/// it, in one file, to make the payload, bound or deferred return the bag
+/// holds. A second opener would hand its caller the solver's value to match
+/// on, which is what the seal is for. Tests open one to compare it.
+#[test]
+fn only_the_model_opens_a_stated_type() {
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut opens: Vec<String> = Vec::new();
+    for (path, layer, stem) in source_files() {
+        let rel = path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
+        if layer == Layer::Solver || stem == "tests" || rel.contains("/tests/") || rel == "layering_tests.rs" {
+            continue;
+        }
+        if without_test_modules(&code_only(&fs::read_to_string(&path).unwrap())).contains("into_bag_value") {
+            opens.push(rel);
+        }
+    }
+    assert_eq!(opens, ["model/witnesses/stated.rs"], "a stated type is opened outside the model's one exit");
 }
 
 /// `Never` is a projection of the effect lane, made where the registry
