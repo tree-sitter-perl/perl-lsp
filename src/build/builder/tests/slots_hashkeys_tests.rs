@@ -2158,7 +2158,7 @@ fn a_hint_label_names_its_declarations() {
     // The store escapes `$n`, so the cycle runs through the escaped copy
     // (`$n` opened), which no name holds: the back-reference is `T1`.
     assert_eq!(labels[1].parts(), [text("→ Sequence<μT1. { head, tail, … }|…, T1>")]);
-    let class = LabelTarget::Class(InferredType::ClassName("Shop::Item".into()));
+    let class = LabelTarget::Class("Shop::Item".into());
     assert_eq!(labels[3].parts(), [text("→ "), named("Shop::Item", class)]);
 
     // An analysis that does not know its file names no site: the same

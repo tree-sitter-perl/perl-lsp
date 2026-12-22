@@ -68,7 +68,7 @@ pub(crate) use invocants::dbic_row_class;
 mod hover;
 mod type_hints;
 pub use type_hints::ReturnRelation;
-pub(crate) use hover::{callable_hover_tail, formal_line, markdown_prose};
+pub(crate) use hover::markdown_prose;
 mod sym_index;
 mod completion;
 mod callee;

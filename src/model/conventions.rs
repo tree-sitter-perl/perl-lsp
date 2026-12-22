@@ -762,17 +762,16 @@ impl Sigil {
     }
 }
 
-/// Whether a variable's sigil alone already says it holds `ty`: an array
-/// or hash whose type knows nothing past its container.
-pub fn sigil_states(sigil: char, ty: &crate::model::file_analysis::InferredType) -> bool {
-    use crate::model::file_analysis::InferredType;
-    match ty {
-        // A known key set isn't shown in the hint, so it adds nothing.
-        InferredType::HashRef | InferredType::HashWithKeys { .. } => sigil == Sigil::Hash.char(),
-        InferredType::ArrayRef => sigil == Sigil::Array.char(),
-        InferredType::Sequence(seq) => sigil == Sigil::Array.char() && seq.slots().is_empty(),
-        _ => false,
-    }
+/// Whether a variable's sigil alone already says it holds a `container` of
+/// which nothing more would be written.
+pub fn sigil_states(sigil: char, container: crate::model::file_analysis::BareContainer) -> bool {
+    use crate::model::file_analysis::BareContainer;
+    sigil
+        == match container {
+            BareContainer::Hash => Sigil::Hash,
+            BareContainer::Array => Sigil::Array,
+        }
+        .char()
 }
 
 /// How an `@_` unpack's variable takes its arguments: an array collects the

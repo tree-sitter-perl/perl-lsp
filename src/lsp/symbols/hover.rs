@@ -1,6 +1,6 @@
 //! Hover rendering for Perl and pack languages.
 
-use crate::model::file_analysis::Acquire;
+use crate::model::file_analysis::{Acquire, Shown};
 use super::*;
 
 /// Hover for pack languages: a presentation of the CandidateSet's hover
@@ -132,7 +132,7 @@ fn value_point(analysis: &FileAnalysis, point: Point) -> Point {
 /// gives there (a receiver-relative or template-substituted one).
 struct CallView<'a> {
     class: &'a str,
-    returns: Option<InferredType>,
+    returns: Option<Shown>,
 }
 
 /// The callable `member` of class `defining`, declared in another file,
@@ -294,7 +294,7 @@ fn render_symbol_hover(
     if matches!(sym.kind, FaSymKind::Variable | FaSymKind::Field | FaSymKind::Enumerator) {
         if let Some(ty) = analysis
             .declared_value_type(sym.id, type_point, module_index)
-            .filter(InferredType::is_known)
+            .and_then(Shown::known)
         {
             // Config-variant macro type → display the concrete leaf recovered
             // from the config-active variant's alias chain, not the join
@@ -318,7 +318,7 @@ fn render_symbol_hover(
                 "```{}\n{}: {}{}\n```\n\n*{}*",
                 language, sym.listed_name(), display, overlay, hover_kind_label(sym)
             );
-            out.push_str(&crate::model::file_analysis::formal_line(analysis.render_type_formal(&ty).as_deref()));
+            out.push_str(&analysis.formal_line(&ty));
             doc(&mut out);
             return out;
         }
@@ -345,18 +345,14 @@ fn render_symbol_hover(
         (None, d) => d.map(str::to_string),
     };
     let word = if via.is_some() || sym.kind == FaSymKind::Method { "class" } else { "namespace" };
-    let returns_ty = match via {
+    let returns = match via {
         Some(v) => v.returns.clone(),
-        None => analysis.symbol_return_type_via_bag_ctx(sym.id, None, module_index),
-    }
-    .filter(InferredType::is_known);
-    let returns = returns_ty.as_ref().map(|rt| analysis.render_type(rt));
-    let formal = returns_ty.as_ref().and_then(|rt| analysis.render_type_formal(rt));
+        None => analysis.symbol_return_type_via_bag_ctx(sym.id, None, module_index).and_then(Shown::known),
+    };
     let relation = returns.as_ref().and_then(|_| analysis.return_relation(sym, module_index));
-    out.push_str(&crate::model::file_analysis::callable_hover_tail(
+    out.push_str(&analysis.callable_hover_tail(
         owner.as_deref().map(|o| (word, o)),
-        returns.as_deref(),
-        formal.as_deref(),
+        returns.as_ref(),
         relation.as_ref(),
         sym.doc(),
     ));
@@ -546,7 +542,7 @@ fn member_hover_on(
     // the receiver's template arguments where they change it.
     let call_returns = || {
         let raw = analysis.find_method_return_type(cn, field, Some(midx), None);
-        substituted(raw.clone()).or(raw)
+        substituted(raw.clone()).or(raw).and_then(Shown::known)
     };
     let resolution = analysis.resolve_member_in_ancestors(cn, field, Some(midx), want);
     if let Some(crate::model::file_analysis::MethodResolution::Local { sym_id, .. }) = resolution {

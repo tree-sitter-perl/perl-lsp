@@ -582,9 +582,9 @@ fn the_build_reads_no_type() {
 /// and plugin declarations — asks a question the solver answers (a method on
 /// its value) instead of destructuring the engine's type, and only
 /// presentation (hover, inlay, labels, diagnostic wording) reads the closed
-/// answer. This counts the lines outside `src/solver/` that name the type
-/// (`InferredType`, the solver's `Value` spelled with the engine's kinds) or
-/// destructure it, per file, so each port group shrinks its entries and none
+/// answer, as a `Shown` that names no type outside `shown.rs`. This counts
+/// the lines outside `src/solver/` that name the type (`InferredType`, the
+/// solver's `Value` spelled with the engine's kinds) or destructure it, per file, so each port group shrinks its entries and none
 /// grows. Asking the registry for an answer is not counted: the bag speaking
 /// the solver's form is its own layer, and counting the asks would push a
 /// reader past the registry. The groups are in
@@ -592,48 +592,10 @@ fn the_build_reads_no_type() {
 /// Count-exact, shrink-only.
 #[test]
 fn only_the_solver_and_presentation_destructure_types() {
-    // The engine's own vocabulary: the lattice the solver absorbs.
-    const OWNED: &[&str] = &["model/file_analysis/types.rs", "model/file_analysis/list_reads.rs"];
-    // Presentation items, exempt: every item whose header is spelled here
-    // (`fn name`, `impl …`, `struct …`) is blanked before counting.
-    const PRESENTATION: &[(&str, &str, &str)] = &[
-        ("model/file_analysis/shown.rs", "fn format_inferred_type", "type label"),
-        ("model/file_analysis/shown.rs", "fn format_type_with", "type label"),
-        ("model/file_analysis/shown.rs", "fn format_type_in", "type label"),
-        ("model/file_analysis/shown.rs", "fn type_label_in", "type label"),
-        ("model/file_analysis/shown.rs", "fn format_type_shape", "type label"),
-        ("model/file_analysis/shown.rs", "fn format_type_root", "type label"),
-        ("model/file_analysis/shown.rs", "fn open_tuple", "type label"),
-        ("model/file_analysis/shown.rs", "fn holds_list", "type label"),
-        ("model/file_analysis/shown.rs", "enum LabelTarget", "a label part's click target"),
-        ("model/file_analysis/shown.rs", "impl TypeLabel", "type label"),
-        ("model/file_analysis/shown.rs", "struct TypeRender<'v>", "the label renderer"),
-        ("model/file_analysis/shown.rs", "impl<'v> TypeRender<'v>", "the label renderer"),
-        ("model/file_analysis/shown.rs", "fn parametric_label", "type label"),
-        ("model/file_analysis/core_types.rs", "fn display_type", "type label"),
-        ("model/file_analysis/core_types.rs", "fn display_type_with", "type label"),
-        ("model/file_analysis/core_types.rs", "fn display_type_in", "type label"),
-        ("model/file_analysis/core_types.rs", "fn sigil_states", "inlay: whether the sigil already says the type"),
-        ("model/conventions.rs", "fn sigil_states", "inlay: whether the sigil already says the type"),
-        ("model/file_analysis/hover.rs", "fn render_type_formal", "hover"),
-        ("model/file_analysis/hover.rs", "fn render_type", "hover"),
-        ("model/file_analysis/hover.rs", "fn render_type_brief", "hover"),
-        ("model/file_analysis/hover.rs", "fn display_type_brief_of", "hover"),
-        ("model/file_analysis/hover.rs", "fn display_type_of", "hover"),
-        ("model/file_analysis/hover.rs", "fn native_type_spelling", "hover"),
-        ("model/file_analysis/hover.rs", "fn method_hover_on", "hover"),
-        ("model/file_analysis/type_hints.rs", "fn variable_hint", "inlay"),
-        ("model/file_analysis/type_hints.rs", "fn return_hint", "inlay"),
-        ("model/file_analysis/type_hints.rs", "fn return_relation", "inlay"),
-        ("model/file_analysis/type_hints.rs", "fn return_relation_with", "inlay"),
-        ("lsp/symbols/hover.rs", "struct CallView", "hover"),
-        ("lsp/symbols/hover.rs", "fn render_symbol_hover", "hover"),
-        ("lsp/symbols/signature.rs", "fn native_signature_help", "signature label"),
-        ("lsp/symbols/completion.rs", "fn format_imported_signature", "completion detail"),
-        ("index/resolve/imports.rs", "fn completion_detail_for_import", "completion detail"),
-        ("lsp/cli/query.rs", "fn cli_dump_package", "--dump-package output"),
-        ("lsp/plugin_cli.rs", "fn diff_emissions", "plugin CLI output"),
-    ];
+    // The engine's own vocabulary (the lattice the solver absorbs), and the one
+    // file that reads an answer back to write it (`Shown`).
+    const OWNED: &[&str] =
+        &["model/file_analysis/types.rs", "model/file_analysis/list_reads.rs", "model/file_analysis/shown.rs"];
     const SITES: &[(&str, usize, &str)] = &[
         ("build/builder/aliases.rs", 5, "minted payloads and literal types: layer 4 (the bag speaks it)"),
         ("build/builder/emit.rs", 36, "minted payloads and literal types: layer 4 (the bag speaks it)"),
@@ -669,10 +631,11 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("index/module_resolver/thread.rs", 2, "(a) receivers and dispatch: descent asks for the classes a gated emission names"),
         ("index/resolve/definitions.rs", 1, "(a) receivers and dispatch: goto-def dispatch on a parametric receiver"),
         ("index/resolve/hierarchy.rs", 1, "(a) receivers and dispatch"),
-        ("index/resolve/imports.rs", 1, "a `→ T` label built inside the candidate list: presentation, inline"),
         ("lsp/backend/completion.rs", 1, "(d) completion by expected type: an enum-typed slot"),
         ("lsp/cursor_context.rs", 12, "(a) receivers and dispatch: completion's receiver"),
         ("lsp/cursor_slot.rs", 6, "(d) completion by expected type"),
+        ("lsp/cli/query.rs", 1, "minted payloads: layer 4 (the bag speaks it) (`--dump-package` lists the writes whose payload is a type)"),
+        ("lsp/plugin_cli.rs", 2, "minted payloads: layer 4 (the bag speaks it) (`--plugin-run` prints the payloads a plugin added)"),
         ("lsp/symbols/completion.rs", 7, "(d) completion by expected type; member completion on a receiver is (a) receivers and dispatch"),
         ("lsp/symbols/diagnostics.rs", 4, "(b) key owners, narrowing and the lints they decide: the adapter decides the lint by the variant (rule #3)"),
         ("lsp/symbols/hover.rs", 4, "(a) receivers and dispatch: hover picks the receiver's arm and substitutes a template"),
@@ -685,7 +648,7 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/file_analysis/cross_file.rs", 5, "(a) receivers and dispatch: a cross-file sub's return; loader shapes are (c) packs and the plugin API's declarations"),
         ("model/file_analysis/dispatch.rs", 7, "(b) key owners, narrowing and the lints they decide: deref verdicts and guard predicates; receiver owners are (a) receivers and dispatch"),
         ("model/file_analysis/enrichment.rs", 11, "(b) key owners, narrowing and the lints they decide: guard redundancy, deref verdicts; loader config params are (c) packs and the plugin API's declarations"),
-        ("model/file_analysis/hover.rs", 3, "hover applies the use to the read (`used`): (b) key owners, narrowing and the lints they decide"),
+        ("model/file_analysis/hover.rs", 1, "hover applies the use to the read (`used`): (b) key owners, narrowing and the lints they decide"),
         ("model/file_analysis/invocants.rs", 42, "(a) receivers and dispatch: the invocant ladder and dispatch projections"),
         ("model/file_analysis/mod.rs", 10, "the `DefNameOf`, `KTerm`, `Keyer` and `Lower` aliases, the resolve memo ((a) receivers and dispatch) and plugin loader config ((c) packs and the plugin API's declarations)"),
         ("model/file_analysis/queries.rs", 26, "(a) receivers and dispatch: the query front doors shape their answers"),
@@ -707,31 +670,13 @@ fn only_the_solver_and_presentation_destructure_types() {
     ];
 
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
-    let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
-    let mut drift = Vec::new();
     let mut seen: HashMap<String, usize> = HashMap::new();
-    let mut found_items: Vec<(&str, &str)> = Vec::new();
     for (path, layer, stem) in source_files() {
         let rel = path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
         if layer == Layer::Solver || OWNED.contains(&rel.as_str()) || stem == "tests" || rel.contains("/tests/") {
             continue;
         }
-        let mut code = without_test_modules(&code_only(&fs::read_to_string(&path).unwrap()));
-        for (file, header, _) in PRESENTATION.iter().filter(|(f, _, _)| *f == rel) {
-            let mut from = 0;
-            while let Some(at) = code[from..].find(header).map(|n| from + n) {
-                from = at + header.len();
-                let whole = !code[..at].bytes().next_back().is_some_and(ident)
-                    && !code.as_bytes().get(from).copied().is_some_and(ident);
-                let Some(open) = code[from..].find(['{', ';']).map(|n| from + n) else { break };
-                if !whole || code.as_bytes()[open] == b';' {
-                    continue;
-                }
-                let end = balanced_from(&code, open, b'{', b'}');
-                code.replace_range(at..end, &" ".repeat(end - at));
-                found_items.push((file, header));
-            }
-        }
+        let code = without_test_modules(&code_only(&fs::read_to_string(&path).unwrap()));
         // The solver's value is told from serde's by what the file imports.
         let names_value = code.contains("solver::value::") || code.contains("solver::Value");
         let n = code
@@ -747,13 +692,40 @@ fn only_the_solver_and_presentation_destructure_types() {
             seen.insert(rel, n);
         }
     }
-    for (file, header, _) in PRESENTATION {
-        if !found_items.contains(&(*file, *header)) {
-            drift.push(format!("{file}: presentation item `{header}` not found — drop the entry"));
+    let drift = allowlist_drift("types destructured outside the solver and presentation", &seen, SITES);
+    assert!(drift.is_empty(), "{}", drift.join("\n"));
+}
+
+/// A label is the end of the line: `Shown` keeps the answer it was read from
+/// to itself, so nothing that prints a type can hand one back to a query, a
+/// dispatch or the solver. Privacy holds the field; this holds the file, the
+/// one place that could write a way out: no signature there answers a type, no
+/// conversion or dereference leads back to one, and no field exposes it.
+#[test]
+fn a_shown_type_has_no_way_back() {
+    const TYPES: &[&str] = &["InferredType", "ParametricType", "Value", "Held", "Seq", "Recursion", "EngineKinds"];
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/model/file_analysis/shown.rs");
+    let code = without_test_modules(&code_only(&fs::read_to_string(path).unwrap()));
+    let names = |text: &str| text.split(|c: char| !(c.is_alphanumeric() || c == '_')).any(|w| TYPES.contains(&w));
+    let mut out: Vec<String> = Vec::new();
+    // What a function answers, a closure handed in included.
+    for (at, _) in code.match_indices("->") {
+        let answer = code[at..].split(['{', ';']).next().unwrap();
+        if names(answer.split("where").next().unwrap()) {
+            out.push(answer.trim().to_string());
         }
     }
-    drift.extend(allowlist_drift("types destructured outside the solver and presentation", &seen, SITES));
-    assert!(drift.is_empty(), "{}", drift.join("\n"));
+    for line in code.lines().map(str::trim) {
+        let leaves = line.starts_with("impl")
+            && line.split_once(" for ").is_some_and(|(what, whom)| {
+                names(whom) || ["Deref", "AsRef", "Borrow", "Into", "Serialize"].iter().any(|t| what.contains(t))
+            });
+        let exposes = (line.starts_with("pub") && !line.contains("fn ") && !line.starts_with("pub use")) && names(line);
+        if (leaves || exposes) && line != "pub struct Shown(InferredType);" {
+            out.push(line.to_string());
+        }
+    }
+    assert!(out.is_empty(), "a type leaves the display form: {out:#?}");
 }
 
 /// `Never` is a projection of the effect lane, made where the registry
