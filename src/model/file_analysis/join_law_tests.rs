@@ -594,7 +594,6 @@ fn a_written_list_grows_with_its_entries(rounds: usize, seed: u64) {
     let mut compared = 0;
     let mut rng = Rng(seed);
     for _ in 0..rounds {
-        let _exact = Exact::enter();
         // A shape holding a value that never comes is spelled some other way
         // by whoever builds one (the never itself, or no such key).
         let missing = |t: &InferredType| !t.is_never() && format!("{t:?}").contains("Never");
