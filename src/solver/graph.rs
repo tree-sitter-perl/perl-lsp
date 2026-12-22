@@ -604,9 +604,11 @@ pub fn slot_at<X: Clone>(slots: &[X], rest: u32, suffix: u32, at: SlotAt) -> Vec
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Guard {
+    /// The value has the class as an arm, or an arm that took it in
+    /// (`Core::stands_over`): a call dispatched on it.
     Isa(String),
-    /// The value has the opaque arm spelled so (an invocant, a parametric
-    /// type, a branded value): a call dispatched on it.
+    /// The same for the opaque arm spelled so (an invocant, a parametric
+    /// type, a branded value, a string `ref` gave).
     Atom(String),
     /// The value may be one nothing types (open, or the top): a call on it
     /// may run any method.
@@ -2427,6 +2429,14 @@ impl Core {
         if let Some(n) = self.when_memo.get(&key) {
             return *n;
         }
+        // what stands above the atom is asked of its value (`name_under`)
+        if let Guard::Atom(text) = &key.1 {
+            if !self.opaque.contains_key(text.as_str()) {
+                if let Some(v) = self.cfg.engine.read_spelled(text) {
+                    self.keep_opaque(&super::ty::Opaque::of(text.clone(), v));
+                }
+            }
+        }
         let n = self.thunk(Op::When(key.0, key.1.clone(), key.2));
         self.when_memo.insert(key, n);
         n
@@ -2951,8 +2961,8 @@ impl Core {
             return true;
         }
         match g {
-            Guard::Isa(c) => v.arms.iter().any(|a| matches!(a, Arm::Class(x) if x == c)),
-            Guard::Atom(c) => v.arms.iter().any(|a| matches!(a, Arm::Atom(x) if x == c)),
+            Guard::Isa(c) => self.stands_over(v, &Arm::Class(c.as_str().into())),
+            Guard::Atom(c) => self.stands_over(v, &Arm::Atom(c.as_str().into())),
             Guard::Open => v.open,
             Guard::Uncased => v.open || v.arms.iter().any(|a| match a {
                 Arm::Class(_) => false,
@@ -3123,6 +3133,41 @@ impl Core {
         matches!(a, Arm::Hash { form: 0, keys, rest: Some((k, v)) } if keys.is_empty() && k.n == self.unknown && v.n == self.unknown)
     }
 
+    /// Whether `y` takes `x` in, for two different arms with no parts: the
+    /// one order the join absorbs by (`precise`), values compare by
+    /// (`arm_le`) and a call's case holds by (`guard_may_hold`).
+    ///
+    /// One class spelled two ways (a parametric flavor, a mark) stays two
+    /// arms, as in `types.rs::join_precise` (TODO(brand-join)). So do two
+    /// strings that name different subjects: a class takes in the one that
+    /// names it, so making `String` of the two would leave a string beside
+    /// the class or none by which pair met first.
+    fn name_under(&mut self, x: &Arm, y: &Arm) -> bool {
+        if !matches!((x, y), (Arm::Atom(_) | Arm::Class(_), Arm::Atom(_) | Arm::Class(_))) || x == y {
+            return false;
+        }
+        match (self.class_of(x), self.class_of(y)) {
+            (Some(c), Some(d)) => c != d && self.isa.contains(&(c, d)),
+            // a string stands under the class it names, and so under that
+            // class's ancestors
+            (None, Some(d)) => self.cfg.rules.class_name_is_class && self.names_class(x).is_some_and(|c| c == d || self.isa.contains(&(c, d))),
+            (Some(_), None) => false,
+            (None, None) => match y {
+                Arm::Atom(q) if &**q == "String" => self.is_string_arm(x),
+                Arm::Atom(q) if &**q == "Numeric" => self.cfg.rules.bool_into_numeric && matches!(x, Arm::Atom(p) if &**p == "Bool"),
+                _ => false,
+            },
+        }
+    }
+
+    /// Whether some arm of `v` is `on`, or took it in. A receiver that grows
+    /// from `on` to an arm above it still runs the methods `on` had, so a
+    /// case read by `on` alone would be lost by which arm came first (Lean:
+    /// `Uncased.lost_case`, `Uncased.above_mono`).
+    fn stands_over(&mut self, v: &Val, on: &Arm) -> bool {
+        v.arms.contains(on) || v.arms.iter().any(|a| self.name_under(on, a))
+    }
+
     /// `types.rs::join_precise` for the language's rules
     /// (`LangRules::bool_into_numeric`), with no class graph (a class is
     /// only itself).
@@ -3131,32 +3176,13 @@ impl Core {
         if a == b {
             return Some(a.clone());
         }
-        if self.cfg.rules.class_name_is_class {
-            for (tag, other) in [(a, b), (b, a)] {
-                if let (Some(named), Some(class)) = (self.names_class(tag), self.class_of(other)) {
-                    // under the class it names, so under that class's
-                    // ancestors too
-                    if named == class || self.isa.contains(&(named, class)) {
-                        return Some(other.clone());
-                    }
-                }
+        for (x, y) in [(a, b), (b, a)] {
+            if self.name_under(x, y) {
+                return Some(y.clone());
             }
         }
-        // One class spelled two ways (a parametric flavor, a mark) stays two
-        // arms, as in `types.rs::join_precise` (TODO(brand-join)).
-        match (self.class_of(a), self.class_of(b)) {
-            (Some(x), Some(y)) if x == y => return None,
-            (Some(x), Some(y)) if self.isa.contains(&(x.clone(), y.clone())) => return Some(b.clone()),
-            (Some(x), Some(y)) if self.isa.contains(&(y.clone(), x.clone())) => return Some(a.clone()),
-            (Some(_), Some(_)) | (Some(_), None) | (None, Some(_)) => return None,
-            (None, None) => {}
-        }
-        // `String` takes in every string. Two that name different subjects
-        // stay apart: a class takes in the one that names it, so making
-        // `String` of the two would leave a string beside the class or none
-        // by which pair met first.
-        if self.is_string_arm(a) && self.is_string_arm(b) && !(self.is_tag(a) && self.is_tag(b)) {
-            return Some(Atom("String".into()));
+        if self.class_of(a).is_some() || self.class_of(b).is_some() {
+            return None;
         }
         match (a, b) {
             // one location is itself; two are two containers
@@ -3234,9 +3260,6 @@ impl Core {
             (Atom(x), Seq { form: 0, slots, rest, suffix }) | (Seq { form: 0, slots, rest, suffix }, Atom(x)) if x == "ArrayRef" => {
                 let any = (vec![Slot { n: self.unknown }], 1, 0);
                 Some(self.merge_seqs(0, &[any, (slots.clone(), *rest, *suffix)]))
-            }
-            (Atom(x), Atom(y)) if self.cfg.rules.bool_into_numeric && ((x == "Bool" && y == "Numeric") || (x == "Numeric" && y == "Bool")) => {
-                Some(Atom("Numeric".into()))
             }
             _ => None,
         }
@@ -6017,17 +6040,7 @@ impl Store {
         }
         match (x, y) {
             _ if x == y => true,
-            // the join's own absorptions, read as order: a tag naming a
-            // class under that class's objects, a class under its ancestor,
-            // every string under `String`
-            (Arm::Atom(_), _) if self.cfg.rules.class_name_is_class && self.names_class(x).is_some_and(|c| self.class_of(y).is_some_and(|d| c == d || self.isa.contains(&(c, d)))) => true,
-            (Arm::Atom(_) | Arm::Class(_), Arm::Atom(_) | Arm::Class(_)) if self.class_of(x).is_some() || self.class_of(y).is_some() => match (self.class_of(x), self.class_of(y)) {
-                (Some(p), Some(q)) => p != q && self.isa.contains(&(p, q)),
-                _ => false,
-            },
-            (Arm::Atom(_), Arm::Atom(q)) if q == "String" && self.is_string_arm(x) => true,
-            (Arm::Atom(p), Arm::Atom(q)) => self.cfg.rules.bool_into_numeric && p == "Bool" && q == "Numeric",
-            (Arm::Class(_), Arm::Class(_)) => false,
+            (Arm::Atom(_) | Arm::Class(_), Arm::Atom(_) | Arm::Class(_)) => self.name_under(x, y),
             // the join's own absorptions, read as order: `ArrayRef` is a
             // list of anything. A class and a hash overlap, neither under
             // the other (an object may be no hash, a hash ref any class's)
