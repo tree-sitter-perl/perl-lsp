@@ -100,7 +100,7 @@ fn a_computed_list_past_its_room_folds_into_a_rest() {
     assert_eq!(returns(&joined, "g"), "Sequence<Numeric, Numeric, Numeric, Numeric, 61 more…>");
     let xs = (0..40).map(|_| "1").collect::<Vec<_>>().join(", ");
     let src = format!("sub f {{ my @xs = ({xs}); my @m = map {{ ($_, 'a') }} @xs; return @m }}");
-    assert_eq!(returns(&src, "f"), "Sequence<Numeric, String…>");
+    assert_eq!(returns(&src, "f"), "Sequence<Numeric, String, Numeric, String, 62 more…>");
 }
 
 /// A hash written in a branch stores the hash the list makes, so the join

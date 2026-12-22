@@ -7734,13 +7734,19 @@ impl ReducerRegistry {
                         },
                     }
                 }
-                // Counted as written, one place, as the arity an arm is
-                // picked by; the window lists the values it gives
-                // (`passed_list`).
-                CallArg::MayGiveList(e) => arg_types.push_entry(
-                    self.operand_type(bag, q, state, site, &e.value).unwrap_or(InferredType::Unknown),
-                    e.gives,
-                ),
+                // A call counts as written, one place, as the arity an arm
+                // is picked by; so does a list nothing measures, and the
+                // window lists the values it gives (`passed_list`). One that
+                // is measured (`qw(a b)`, `1..3`) gives its values in their
+                // places, as a spread does.
+                CallArg::MayGiveList(e) => {
+                    let t = self.operand_type(bag, q, state, site, &e.value).unwrap_or(InferredType::Unknown);
+                    let values = (e.gives == crate::model::file_analysis::EntryGives::List).then(|| measured_spread(&t, class_order(q))).flatten();
+                    match values {
+                        Some(values) => arg_types.extend(values),
+                        None => arg_types.push_entry(t, e.gives),
+                    }
+                }
                 CallArg::Named { .. } => {}
             }
         }

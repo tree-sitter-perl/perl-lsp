@@ -923,13 +923,7 @@ impl<'a> Builder<'a> {
         if self.call_demand(node) == Some(SiteDemand::Is(CallDemand::Scalar)) {
             return false;
         }
-        match self.get_operator_text(node).as_deref() {
-            Some(".." | "...") => true,
-            Some("x") => node
-                .field_raw(Field::Left)
-                .is_some_and(|l| matches!(l.kind_of(), Kind::ParenthesizedExpression | Kind::QuotedWordList)),
-            _ => false,
-        }
+        crate::cst::makes_a_list(node)
     }
 
     #[inline(never)]
