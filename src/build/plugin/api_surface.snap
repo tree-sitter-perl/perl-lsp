@@ -263,6 +263,7 @@ pub bind_args: Option<ArgBinding>,
 pub expect: Vec<PatternExpect>,
 }
 
+#[serde(rename_all = "snake_case")]
 pub enum Projection {
 Str,
 Strs,
@@ -315,6 +316,7 @@ pub call_name: Option<String>,
 pub isa: Option<InferredType>,
 }
 
+#[serde(untagged)]
 pub enum CaptureValue {
 Many(Vec<CaptureData>),
 One(Box<CaptureData>),
@@ -389,6 +391,7 @@ pub reason: String,
 pub ends: Option<Vec<OverrideEnds>>,
 }
 
+#[serde(rename_all = "snake_case")]
 pub enum OverrideEnds {
 Completes,
 Unwinds,
@@ -403,6 +406,7 @@ Type(InferredType),
 Expr(crate::model::witnesses::ReturnExpr),
 }
 
+#[serde(deny_unknown_fields)]
 pub struct DemandArms {
 #[serde(default)]
 pub list: Option<crate::model::witnesses::ReturnExpr>,
@@ -468,6 +472,7 @@ pub runs: Runs,
 pub catches: bool,
 }
 
+#[serde(rename_all = "snake_case")]
 pub enum Runs {
 #[default]
 Later,
@@ -576,5 +581,246 @@ Keyword,
 Task,
 Helper,
 Route,
+}
+
+pub enum AccessKind {
+Read,
+Write,
+Declaration,
+WriteIfUnset,
+}
+
+pub enum Bridge {
+Class(String),
+}
+
+#[serde(rename_all = "lowercase")]
+pub enum BridgedMatch {
+#[default]
+Exact,
+Tail,
+}
+
+pub enum DeclKind {
+My,
+Our,
+State,
+Field,
+Param,
+ForVar,
+Implicit,
+Mention,
+}
+
+pub struct FieldDetail {
+pub name: String,
+pub sigil: char,
+pub attributes: Vec<String>,
+}
+
+pub enum HandlerDisplay {
+Event,
+Method,
+Function,
+Field,
+Property,
+Constant,
+Helper,
+Route,
+Action,
+Task,
+}
+
+pub enum HandlerOwner {
+Class(String),
+Rail(String),
+Receiver(Box<ReceiverOwner>),
+}
+
+pub struct HandlerQualifier {
+pub plugin: String,
+pub at: Span,
+pub key: String,
+pub sep: String,
+}
+
+pub enum HashKeyOwner {
+Class(String),
+Bridged { class: String },
+Variable { name: String, def_scope: ScopeId },
+Sub { package: Option<String>, name: String },
+Input { package: Option<Box<str>>, name: Box<str>, slot: InputSlot },
+AnonInput { callable: SymbolId, slot: InputSlot },
+Handler {
+owner: Box<HandlerOwner>,
+name: Box<str>,
+#[serde(default)]
+slot: InputSlot,
+},
+Held { holder: Box<HashKeyOwner>, key: Box<str> },
+}
+
+pub struct ImportedSymbol {
+pub local_name: String,
+#[serde(default)]
+pub remote_name: Option<String>,
+#[serde(default)]
+pub keyword: bool,
+#[serde(default)]
+pub names_at: Option<u32>,
+}
+
+pub enum Initializer {
+#[default]
+Opaque,
+Literal,
+NamedClassCall(String),
+}
+
+pub enum InputSlot {
+#[default]
+Named,
+At(u16),
+}
+
+pub struct KeysOf {
+pub input: Option<HashKeyOwner>,
+pub returned: Option<HashKeyOwner>,
+}
+
+pub enum LexicalHint {
+RequireDeclaration,
+NoVivify(VivifyAccess),
+VivifyStrict,
+SymbolicRefs,
+}
+
+#[serde(rename_all = "snake_case")]
+pub enum LintSeverity {
+Error,
+Warning,
+Info,
+Hint,
+}
+
+pub struct ParamInfo {
+pub name: String,
+pub default: Option<String>,
+pub pass: ParamPass,
+#[serde(default)]
+pub key: Option<String>,
+#[serde(default)]
+pub is_invocant: bool,
+#[serde(default, with = "point_opt_serde")]
+pub binding_site: Option<Point>,
+}
+
+pub enum ParamPass {
+#[default]
+Positional,
+Either,
+Named,
+RestPositional,
+RestNamed,
+Rest,
+}
+
+pub struct ReceiverOwner {
+pub at: Span,
+#[serde(default)]
+pub class: Option<String>,
+}
+
+pub enum RefTagFn {
+Ref,
+RefType,
+Blessed,
+}
+
+pub struct ScopeId(pub u32);
+
+#[serde(rename_all = "snake_case")]
+pub enum SlotPlace {
+FromStart(u32),
+FromEnd(u32),
+Any(bool),
+NamesAfter(u32),
+}
+
+pub struct Span {
+#[serde(with = "PointDef")]
+pub start: Point,
+#[serde(with = "PointDef")]
+pub end: Point,
+}
+
+pub enum SymKind {
+Variable,
+Sub,
+Method,
+Package,
+Class,
+Module,
+Field,
+Enumerator,
+HashKeyDef,
+Handler,
+Namespace,
+}
+
+pub enum SymbolDetail {
+Variable {
+sigil: char,
+decl_kind: DeclKind,
+#[serde(default)]
+initializer: Initializer,
+#[serde(default)]
+keys_of: Option<Box<KeysOf>>,
+},
+Sub {
+params: Vec<ParamInfo>,
+is_method: bool,
+doc: Option<String>,
+#[serde(default)]
+opaque_return: bool,
+#[serde(default)]
+is_constant: bool,
+#[serde(default)]
+lexical: bool,
+#[serde(default)]
+returns_own_keys: bool,
+},
+Class {
+parent: Option<String>,
+roles: Vec<String>,
+fields: Vec<FieldDetail>,
+},
+Field {
+sigil: char,
+attributes: Vec<String>,
+},
+HashKeyDef {
+owner: HashKeyOwner,
+is_dynamic: bool,
+},
+Handler {
+owner: HandlerOwner,
+dispatchers: Box<[String]>,
+params: Vec<ParamInfo>,
+#[serde(default)]
+runs: Option<Box<HashKeyOwner>>,
+#[serde(default)]
+qualifier: Option<Box<HandlerQualifier>>,
+},
+None,
+}
+
+pub struct SymbolId(pub u32);
+
+pub enum VivifyAccess {
+Fetch,
+Store,
+Exists,
+Delete,
 }
 
