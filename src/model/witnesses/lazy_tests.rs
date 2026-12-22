@@ -63,3 +63,43 @@ fn a_held_store_reads_each_query_its_own_term() {
         assert_eq!(joined, InferredType::Optional(Box::new(written)), "query {row}");
     }
 }
+
+fn wide_hash(tag: usize, keys: usize) -> InferredType {
+    InferredType::HashWithKeys {
+        keys: SharedKeys::in_order((0..keys).map(|k| (format!("k{tag}_{k}"), Some(Held::new(InferredType::Undef)))).collect()),
+        rest: None,
+        form: crate::model::file_analysis::ListForm::Ref,
+    }
+}
+
+/// FHEM's `10_CUL_HM.pm`: the lists a store had lowered stayed alive in
+/// its memo, uncounted, and one file's run held 1.3 GB of them.
+#[test]
+fn a_store_counts_the_lists_its_memo_keeps() {
+    let order = Unordered;
+    let cfg = SolveConfig { rules: LangRules::of(&order), ..SolveConfig::new(EngineKinds::engine()) };
+    let mut store = ValueStore::<EngineKinds>::new(cfg);
+    let before = store.held();
+    let keys = 1000;
+    let Joined::Value(_) = store.join(&[&wide_hash(0, keys), &InferredType::Undef], &order, usize::MAX) else { panic!("the store holds both") };
+    let list = keys * std::mem::size_of::<(String, Option<Held>)>();
+    assert!(store.held() - before >= list as u64, "held {} of a {list}-byte list", store.held() - before);
+}
+
+#[test]
+fn stores_past_the_cap_start_afresh() {
+    use crate::solver::value::store::ValueStores;
+    let cap = 1 << 20;
+    let order = Unordered;
+    let mut stores = ValueStores::<EngineKinds>::capped_at(cap);
+    let (mut most, mut last, mut afresh) = (0, 0, 0);
+    for tag in 0..40 {
+        assert!(stores.join(&[&wide_hash(tag, 1000), &InferredType::Undef], &order, usize::MAX).is_some());
+        let held = stores.held();
+        afresh += usize::from(held < last);
+        most = most.max(held);
+        last = held;
+    }
+    assert!(afresh > 0, "the run never passed the cap: {most}");
+    assert!(most <= cap, "held {most} between questions");
+}
