@@ -772,8 +772,10 @@ struct FoldMemo {
     lanes_refused: std::collections::HashSet<u64>,
     /// What a caller keeps for the scope's life (`with_scope_held`), one
     /// per type.
-    held: std::collections::HashMap<std::any::TypeId, Box<dyn std::any::Any>>,
+    held: HeldByType,
 }
+
+type HeldByType = std::collections::HashMap<std::any::TypeId, Box<dyn std::any::Any>>;
 
 /// What a cold walk of a shared answer costs (`query_budget::CostNode`), and
 /// whether its query's own budget cut it. A hit charges the questions in it
@@ -1242,24 +1244,50 @@ impl<'a> FoldMemoScope<'a> {
     }
 }
 
-/// `f` on the `T` the open scope keeps for its life, made on first use;
-/// outside a scope `f` gets a `T` of its own. The memo epoch resets the
-/// scope, so what is kept never outlives the index it was made against.
+thread_local! {
+    /// What `with_scope_held` keeps for the top-level query being answered
+    /// where no `FoldMemoScope` is open. `None` outside every query.
+    static QUERY_HELD: std::cell::RefCell<Option<HeldByType>> = const { std::cell::RefCell::new(None) };
+}
+
+/// One top-level query's own `QUERY_HELD`; the asking query's, if any, comes
+/// back when it drops.
+struct QueryHeld {
+    outer: Option<HeldByType>,
+}
+
+impl QueryHeld {
+    fn open() -> Self {
+        QueryHeld { outer: QUERY_HELD.with(|h| h.borrow_mut().replace(HeldByType::default())) }
+    }
+}
+
+impl Drop for QueryHeld {
+    fn drop(&mut self) {
+        QUERY_HELD.with(|h| *h.borrow_mut() = self.outer.take());
+    }
+}
+
+/// `f` on the `T` the open scope keeps for its life, made on first use; with
+/// no scope open, on the one the top-level query keeps for its own, and
+/// outside every query on a `T` of its own. The memo epoch resets the scope,
+/// so what is kept never outlives the index it was made against.
 pub(crate) fn with_scope_held<T: Default + 'static, R>(f: impl FnOnce(&mut T) -> R) -> R {
+    fn held<X>(x: impl FnOnce(Option<&mut HeldByType>) -> X) -> X {
+        FOLD_MEMO.with(|m| match m.borrow_mut().as_mut() {
+            Some(memo) => x(Some(&mut memo.held)),
+            None => QUERY_HELD.with(|q| x(q.borrow_mut().as_mut())),
+        })
+    }
     let id = std::any::TypeId::of::<T>();
-    // Out of the memo while `f` runs: a question it asks may open a scope.
-    let taken = FOLD_MEMO.with(|m| m.borrow_mut().as_mut().map(|memo| memo.held.remove(&id)));
-    let Some(taken) = taken else {
+    // Out of its keeper while `f` runs: a question it asks may open a scope.
+    let Some(taken) = held(|h| h.map(|h| h.remove(&id))) else {
         crate::util::ghost_stats::count("scope_held.unscoped");
         return f(&mut T::default());
     };
-    let mut held: Box<T> = taken.and_then(|b| b.downcast().ok()).unwrap_or_default();
-    let r = f(&mut held);
-    FOLD_MEMO.with(|m| {
-        if let Some(memo) = m.borrow_mut().as_mut() {
-            memo.held.insert(id, held);
-        }
-    });
+    let mut kept: Box<T> = taken.and_then(|b| b.downcast().ok()).unwrap_or_default();
+    let r = f(&mut kept);
+    held(|h| h.map(|h| h.insert(id, kept)));
     r
 }
 
@@ -4122,6 +4150,7 @@ impl ReducerRegistry {
             && FOLD_MEMO.with(|m| m.borrow().as_ref().is_none_or(FoldMemo::pins_no_bag))
             && !build_memos_disabled())
         .then(FoldMemoScope::enter);
+        let _held = QueryHeld::open();
         let mut state = QueryState::for_query(q);
         // Does the answer to the shape that dominates cross-file traffic
         // read an `Expr(span)` witness? Measured at the top-level query

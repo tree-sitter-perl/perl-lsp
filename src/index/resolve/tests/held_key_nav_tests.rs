@@ -118,6 +118,8 @@ fn goto_def_reaches_the_file_that_returns_the_hash() {
 #[test]
 fn references_reach_every_drill() {
     let f = fixture();
+    // One request, as the server answers a verb (`Backend::run_query`).
+    let _request = crate::model::witnesses::FoldMemoScope::for_request(&f.idx);
     let fa = f.idx.workspace_file_for_test(&f.queue).unwrap();
     // From the declaration and from the deepest read alike.
     for (row, nth) in [(2, 0), (3, 0)] {
@@ -140,6 +142,7 @@ fn references_reach_every_drill() {
 #[test]
 fn references_reach_every_drill_of_a_loop_built_list() {
     let f = fixture();
+    let _request = crate::model::witnesses::FoldMemoScope::for_request(&f.idx);
     let fa = f.idx.workspace_file_for_test(&f.queue).unwrap();
     // The sub that returns the list, read by a caller.
     let refs = at(&f, &fa, &f.queue, QUEUE, 6, "job", 1).references();
@@ -153,6 +156,7 @@ fn references_reach_every_drill_of_a_loop_built_list() {
 #[test]
 fn highlights_and_rename_follow_the_same_drills() {
     let f = fixture();
+    let _request = crate::model::witnesses::FoldMemoScope::for_request(&f.idx);
     let fa = f.idx.workspace_file_for_test(&f.queue).unwrap();
     let set = at(&f, &fa, &f.queue, QUEUE, 3, "job", 0);
     let wanted = vec![(2, col(QUEUE, 2, "job", 0)), (3, col(QUEUE, 3, "job", 0)), (4, col(QUEUE, 4, "job", 0))];
