@@ -463,3 +463,7 @@ impl<K: Kinds> ValueStores<K> {
         r
     }
 }
+
+#[cfg(test)]
+#[path = "send_tests.rs"]
+mod send_tests;
