@@ -1557,9 +1557,9 @@ fn refines<K: Kinds>(value: &Value<K>, bound: &Value<K>, order: &dyn TypeOrder) 
             let elem = b.rest()[0].open();
             s.slots().iter().all(|v| fits(&v.open(), &elem))
         }
-        // A shaped hash is a hash: it sits under a bare `HashRef` though the
-        // join keeps it beside one (its keys stay readable). So is a list
-        // where every list is a map.
+        // A shaped hash is a hash: it sits under a bare `HashRef` though a
+        // join of the two keeps its keys readable. So is a list where every
+        // list is a map.
         (Value::HashWithKeys { .. }, Value::HashRef) => true,
         (Value::Sequence(_) | Value::ArrayRef, Value::HashRef) => order.holds(Subsumption::ListIntoMap),
         // An instance of the class a generic bound names, its arguments
@@ -2240,11 +2240,13 @@ fn join_precise<K: Kinds>(
                 form: *form,
             })
         }
-        // `HashRef` beside a shaped hash: the shape's keys stay readable,
-        // the bare hash's part answers anything.
-        // A shape with no keys whose rest takes anything is `HashRef`, spelled
-        // the other way.
-        (T::HashRef, h) | (h, T::HashRef) if h.is_any_hash() => Some(T::HashRef),
+        // `HashRef` is the shape with no keys whose rest takes anything: it
+        // joins a hash as that shape does (the solver's `precise`), or a
+        // join would hang on which spelling a shape met first
+        (T::HashRef, h @ T::HashWithKeys { form: ListForm::Ref, .. }) | (h @ T::HashWithKeys { form: ListForm::Ref, .. }, T::HashRef) => {
+            let joined = join_precise(&Value::map_of(T::Unknown, T::Unknown, ListForm::Ref), h, order, trace)?;
+            Some(if joined.is_any_hash() { T::HashRef } else { joined })
+        }
         (T::HashRef, T::HashWithKeys { .. }) | (T::HashWithKeys { .. }, T::HashRef) => None,
         // Tuples of two lengths stay arms with their lengths intact
         // (`(A, B) | (A, B, C)`); past the union cap [`from_arms`] merges

@@ -472,16 +472,12 @@ fn an_escape_in_a_branch_stays_out_of_its_sibling() {
     use crate::model::file_analysis::format_type_shape;
     let fa = build_fa("sub t { my ($c) = @_; my $v = $c ? [] : {}; if (ref $v eq 'ARRAY') { for (@$v) { $_ = 1 } } elsif (ref $v eq 'HASH') { my $k = $v; return $k } return $v }\n");
     let k = fa.inferred_type_via_bag("$k", Point::new(0, 138)).expect("the hash arm reads");
-    // the hash arm: `{}`, or any hash beside it (`HashRef|{}`)
-    let hashes = |t: &InferredType| match t {
-        InferredType::Union(arms) => arms.iter().all(|a| a.is_hash_shaped()),
-        t => t.is_hash_shaped(),
-    };
-    assert!(hashes(&k), "{}", format_type_shape(&k));
+    assert!(k.is_hash_shaped(), "{}", format_type_shape(&k));
     let t = fa.sub_return_type_at_arity("t", None).expect("typed");
     let t = format_type_shape(&t);
-    // An array the loop writes reads `Sequence<…>` or, opened, `ArrayRef`.
-    assert!((t.contains("Sequence") || t.contains("ArrayRef")) && t.contains('{'), "both arms come back: {t}");
+    // An array the loop writes reads `Sequence<…>` or, opened, `ArrayRef`;
+    // the hash, opened, `HashRef`.
+    assert!((t.contains("Sequence") || t.contains("ArrayRef")) && (t.contains('{') || t.contains("HashRef")), "both arms come back: {t}");
 }
 
 /// A write in an inner branch's test runs before both its arms, so neither

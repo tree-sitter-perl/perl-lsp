@@ -475,7 +475,7 @@ fn openness_travels_with_the_value_read_out() {
     let fa = build_fa(STORED);
     // `$db` and `$h->{db}` hold one hash and nothing else takes it: what
     // `db` holds stays as written, open only as the slot's value is.
-    assert_eq!(at(&fa, "$h", 13), "HashRef|{ a: Hopefully<Numeric|…>, db: Hopefully<{ x: Numeric }|…>, … }");
+    assert_eq!(at(&fa, "$h", 13), "{ a: Hopefully<Numeric|…>, db: Hopefully<{ x: Numeric }|…>, … }");
     // A part of an open value is opened where it is read.
     assert_eq!(at(&fa, "$db", 13), "Hopefully<{ x: Hopefully<Numeric|…>, … }|…>");
     // A package variable is open past the sub's entry, as well as inside.

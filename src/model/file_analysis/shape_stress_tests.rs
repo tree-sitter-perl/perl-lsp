@@ -363,7 +363,7 @@ fn loops_that_grow_what_they_hold() {
         // `$n = $n->{prev}` copies each level out, so the levels read opened.
         // The loop leaves past its condition's use of `$n` as a hash, so what
         // comes back is one: the opened rest a hash ref, the absence gone.
-        ("walk_down", "HashRef|{ i: Hopefully<Numeric|…>, leaf: Hopefully<Numeric|…>, prev: Hopefully<μT1. { i: Hopefully<Numeric|…>, leaf: Hopefully<Numeric|…>, prev: Hopefully<T1>, … }|…>, … }"),
+        ("walk_down", "{ i: Hopefully<Numeric|…>, leaf: Hopefully<Numeric|…>, prev: Hopefully<μT1. { i: Hopefully<Numeric|…>, leaf: Hopefully<Numeric|…>, prev: Hopefully<T1>, … }|…>, … }"),
         // `\@stack` is moved into the returned hash: no escape opens it.
         (
             "combos",
@@ -432,7 +432,7 @@ fn subs_that_hold_each_other_round_a_loop() {
         // a hash, the `Numeric` the cycle read there gone.
         (
             "tree",
-            "{ lhs: Hopefully<{ lhs: Hopefully<μT1. { lhs: Hopefully<T1>, params: Hopefully<μT2. HashRef|{ lhs: Hopefully<μT3. Numeric|{ lhs: Hopefully<T3>, rhs: Hopefully<μT4. Numeric|{ lhs: Hopefully<T3>, params: Hopefully<T2>, rhs: Hopefully<T4>, … }|…>, … }|…>, list: Hopefully<Sequence<Hopefully<T3>>>, rhs: Hopefully<T4>, type: Hopefully<String> }|…>, rhs: Hopefully<T1>, … }|…>, params: Hopefully<T2>, rhs: Hopefully<T1>, … }>, params: Hopefully<HashRef|{ lhs: Hopefully<T3>, list: Hopefully<Sequence<Hopefully<μT5. Numeric|{ lhs: Hopefully<T5>, rhs: Hopefully<unknown>, … }|…>>>, rhs, type }>, rhs }",
+            "{ lhs: Hopefully<{ lhs: Hopefully<μT1. { lhs: Hopefully<T1>, params: Hopefully<μT2. { lhs: Hopefully<μT3. Numeric|{ lhs: Hopefully<T3>, rhs: Hopefully<μT4. Numeric|{ lhs: Hopefully<T3>, params: Hopefully<T2>, rhs: Hopefully<T4>, … }|…>, … }|…>, list: Hopefully<Sequence<Hopefully<T3>>|…>, rhs: Hopefully<T4>, type: Hopefully<String|…>, … }|…>, rhs: Hopefully<T1>, … }|…>, params: Hopefully<T2>, rhs: Hopefully<T1>, … }>, params: Hopefully<{ lhs: Hopefully<μT5. Numeric|{ lhs: Hopefully<T5>, rhs: Hopefully<unknown>, … }|…>, list, rhs, type, … }>, rhs }",
         ),
     ] {
         assert_eq!(shape(&fa, sub), expected, "{sub}");
@@ -814,7 +814,14 @@ sub match {{
                 crate::model::witnesses::extend_in_place(&mut t, &hops, None, false, &Unordered);
                 t
             });
-            assert_eq!(met, reads[1], "tail {tail:?}, one memo {scoped}");
+            // The second read is at least what the first leaves past its
+            // use: the same keys, `children` a hash. The registry meets the
+            // use after the vivify it lays, so the open part, taken as a
+            // hash there, may still lack `children`.
+            let names = |t: &Option<InferredType>| t.as_ref().and_then(|t| t.spread_keys(&Unordered)).map(|(keys, _)| keys.into_iter().map(|(k, _)| k).filter(|k| k != "*").collect::<Vec<_>>());
+            assert_eq!(names(&met), names(&reads[1]), "tail {tail:?}, one memo {scoped}");
+            let children = reads[1].as_ref().and_then(|t| t.key_value("children")).flatten().expect("children is read");
+            assert!(children.admitted(hash_use, &Unordered).is_hash_shaped(), "tail {tail:?}, one memo {scoped}: {children:?}");
             let typos: Vec<String> = fa.projected_key_typos(None).into_iter().map(|t| t.key).collect();
             assert!(typos.is_empty(), "tail {tail:?}, one memo {scoped}: reads {typos:?} as misspelt");
             let got = ask(&fa, "match", 2_000).expect("the entering node is known");
