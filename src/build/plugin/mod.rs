@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::conventions::PERL_LANGUAGE;
 use crate::model::file_analysis::{
-    AccessKind, Bridge, HandlerDisplay, HandlerOwner, HashKeyOwner, InferredType, ParamInfo, ParamPass, Span,
-    SymKind, SymbolDetail,
+    AccessKind, Bridge, HandlerDisplay, HandlerOwner, HashKeyOwner, InferredType, LintSeverity, ParamInfo, ParamPass,
+    Span, SymKind, SymbolDetail,
 };
 
 pub mod rhai_host;
@@ -651,14 +651,13 @@ pub enum EmitAction {
     /// diagnostic rides `FileAnalysis.plugin.diagnostics` into the
     /// same publish path as native diagnostics (cache-durable, so
     /// workspace `--check` sees plugin lints on cached files too).
-    /// `severity`: `"error"` / `"warning"` / `"info"`, anything else
-    /// renders as hint. `code` is the editor-visible diagnostic code;
+    /// `severity`: `"error"` / `"warning"` / `"info"` / `"hint"`. `code` is the editor-visible diagnostic code;
     /// the emitting plugin's id becomes the diagnostic source.
     Diagnostic {
         message: String,
         span: Span,
         #[serde(default = "default_diag_severity")]
-        severity: String,
+        severity: LintSeverity,
         code: String,
     },
     /// Full control: emit an arbitrary Symbol.
@@ -877,9 +876,9 @@ pub struct PatternSpec {
     /// their `not-` forms) by the dispatcher; `#receiver-isa?` is deferred
     /// to query time. Any other predicate fails the compile.
     pub query: String,
-    /// capture name → projection names (see `CaptureData` fields).
+    /// capture name → the views of it to compute.
     #[serde(default)]
-    pub projections: std::collections::HashMap<String, Vec<String>>,
+    pub projections: std::collections::HashMap<String, Vec<Projection>>,
     /// The capture holding the receiver of the call the pattern matches. A
     /// pattern that names one says what its match emits belongs to the
     /// receiver's class: where the plugin's triggers do not fire for the
@@ -898,6 +897,27 @@ pub struct PatternSpec {
     pub expect: Vec<PatternExpect>,
 }
 
+/// A view of a captured node, computed because a pattern asked for it. Each
+/// fills the `CaptureData` field of the same name, which says what it holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Projection {
+    Str,
+    Strs,
+    ContentSpan,
+    Shape,
+    SubParams,
+    CallableEdge,
+    List,
+    IsPackageReceiver,
+    Args,
+    Elements,
+    CallArgs,
+    RefSubName,
+    CallName,
+    Isa,
+}
+
 /// `names[i]` becomes a capture holding the call's `i`-th argument, with
 /// the projections declared for that name. An argument the call does not
 /// have leaves its capture absent, like an optional capture that did not
@@ -909,8 +929,8 @@ pub struct ArgBinding {
     pub names: Vec<String>,
 }
 
-fn default_diag_severity() -> String {
-    "warning".to_string()
+fn default_diag_severity() -> LintSeverity {
+    LintSeverity::Warning
 }
 
 /// One captured node, projected. `text` + `span` are always present;

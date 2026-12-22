@@ -296,35 +296,32 @@ pub fn make_engine() -> Engine {
 }
 
 /// Read an optional list-shaped manifest hook: a missing fn is empty, a
-/// failed call or a bad element logs and skips.
+/// failed call or a bad element refuses the plugin, naming the entry: a
+/// misspelt word in one would otherwise leave the rule off and say so only
+/// in a log.
 ///
-/// Every manifest family shares this contract because a broken plugin must
-/// not break the build — and because one transcription per family is how the
-/// families drift apart. `topic_route_dsl` is deliberately not here: it reads
-/// a single map, not an array.
+/// Every manifest family shares this contract, because one transcription per
+/// family is how the families drift apart. `topic_route_dsl` is deliberately
+/// not here: it reads a single map, not an array.
 fn read_manifest_list<T: serde::de::DeserializeOwned>(
     engine: &Engine,
     ast: &AST,
     signatures: &[String],
     id: &str,
     fn_name: &str,
-) -> Vec<T> {
-    let mut out = Vec::new();
+) -> Result<Vec<T>, String> {
     if !signatures.iter().any(|n| n == fn_name) {
-        return out;
+        return Ok(Vec::new());
     }
-    match engine.call_fn::<Array>(&mut rhai::Scope::new(), ast, fn_name, ()) {
-        Ok(arr) => {
-            for d in arr {
-                match from_dynamic::<T>(&d) {
-                    Ok(v) => out.push(v),
-                    Err(e) => log::error!("plugin `{}` {}() bad entry: {}", id, fn_name, e),
-                }
-            }
-        }
-        Err(e) => log::error!("plugin `{}` {}() failed: {}", id, fn_name, e),
-    }
-    out
+    engine
+        .call_fn::<Array>(&mut rhai::Scope::new(), ast, fn_name, ())
+        .map_err(|e| format!("plugin `{id}` {fn_name}(): {e}"))?
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            from_dynamic::<T>(d).map_err(|e| format!("plugin `{id}` {fn_name}() entry {}: {e}", i + 1))
+        })
+        .collect()
 }
 
 /// A script compiled as far as saying what it is: its `id()`, `api()` and
@@ -459,48 +456,47 @@ impl RhaiPlugin {
             .iter_functions()
             .map(|f| f.name.to_string())
             .collect();
-        // Every list-shaped manifest hook shares ONE optional, fail-safe
-        // contract — see `read_manifest_list`. Adding a manifest family is a
-        // line here plus a field; the per-family transcription this replaced
-        // is how a family silently acquired a different failure mode.
+        // Every list-shaped manifest hook shares ONE contract — see
+        // `read_manifest_list`. Adding a manifest family is a line here plus
+        // a field.
         let overrides: Vec<TypeOverride> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "overrides");
+            read_manifest_list(&engine, &ast, &signatures, &id, "overrides")?;
         let dispatch_verbs: Vec<DispatchVerb> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "dispatch_verbs");
+            read_manifest_list(&engine, &ast, &signatures, &id, "dispatch_verbs")?;
         let attribute_macros: Vec<AttributeMacro> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "attribute_macros");
+            read_manifest_list(&engine, &ast, &signatures, &id, "attribute_macros")?;
         let load_verbs: Vec<crate::build::plugin::LoadVerb> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "load_verbs");
+            read_manifest_list(&engine, &ast, &signatures, &id, "load_verbs")?;
         let param_types: Vec<ParamType> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "param_types");
+            read_manifest_list(&engine, &ast, &signatures, &id, "param_types")?;
         let type_constraint_names: Vec<String> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "type_constraint_names");
+            read_manifest_list(&engine, &ast, &signatures, &id, "type_constraint_names")?;
         let app_surface_consumers: Vec<String> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "app_surface_consumers");
+            read_manifest_list(&engine, &ast, &signatures, &id, "app_surface_consumers")?;
         let role_makers: Vec<String> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "role_makers");
+            read_manifest_list(&engine, &ast, &signatures, &id, "role_makers")?;
         let framework_mode_makers: Vec<FrameworkModeMaker> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "framework_mode_makers");
+            read_manifest_list(&engine, &ast, &signatures, &id, "framework_mode_makers")?;
         let ref_tag_functions: Vec<RefTagFunction> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "ref_tag_functions");
+            read_manifest_list(&engine, &ast, &signatures, &id, "ref_tag_functions")?;
         let prototypes: Vec<crate::build::plugin::ModulePrototypes> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "prototypes");
+            read_manifest_list(&engine, &ast, &signatures, &id, "prototypes")?;
         let type_check_functions: Vec<TypeCheckFunction> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "type_check_functions");
+            read_manifest_list(&engine, &ast, &signatures, &id, "type_check_functions")?;
         let type_check_methods: Vec<TypeCheckMethod> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "type_check_methods");
+            read_manifest_list(&engine, &ast, &signatures, &id, "type_check_methods")?;
         let constraint_libraries: Vec<String> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "constraint_libraries");
+            read_manifest_list(&engine, &ast, &signatures, &id, "constraint_libraries")?;
         let column_keyed_verbs: Vec<String> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "column_keyed_verbs");
+            read_manifest_list(&engine, &ast, &signatures, &id, "column_keyed_verbs")?;
         let input_keys: Vec<crate::build::plugin::InputKeys> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "input_keys");
+            read_manifest_list(&engine, &ast, &signatures, &id, "input_keys")?;
         let callback_contracts: Vec<crate::build::plugin::CallbackContract> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "callback_contracts");
+            read_manifest_list(&engine, &ast, &signatures, &id, "callback_contracts")?;
         let meta_methods: Vec<String> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "meta_methods");
+            read_manifest_list(&engine, &ast, &signatures, &id, "meta_methods")?;
         let patterns: Vec<crate::build::plugin::PatternSpec> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "patterns");
+            read_manifest_list(&engine, &ast, &signatures, &id, "patterns")?;
         if language != PERL_LANGUAGE && !patterns.is_empty() {
             return Err(format!(
                 "plugin `{id}` declares patterns(), which only Perl files are matched against, \
@@ -508,18 +504,16 @@ impl RhaiPlugin {
             ));
         }
 
-        // `topic_route_dsl()` — optional manifest map; bad shapes log
-        // and disable rather than fail the plugin.
-        let mut topic_route_dsl: Option<crate::build::plugin::TopicRouteDsl> = None;
-        if signatures.iter().any(|n| n == "topic_route_dsl") {
-            match engine.call_fn::<Dynamic>(&mut rhai::Scope::new(), &ast, "topic_route_dsl", ()) {
-                Ok(d) => match from_dynamic::<crate::build::plugin::TopicRouteDsl>(&d) {
-                    Ok(t) => topic_route_dsl = Some(t),
-                    Err(e) => log::error!("plugin `{}` topic_route_dsl() bad shape: {}", id, e),
-                },
-                Err(e) => log::error!("plugin `{}` topic_route_dsl() failed: {}", id, e),
-            }
-        }
+        // `topic_route_dsl()` — optional manifest map.
+        let topic_route_dsl: Option<crate::build::plugin::TopicRouteDsl> =
+            if signatures.iter().any(|n| n == "topic_route_dsl") {
+                let map = engine
+                    .call_fn::<Dynamic>(&mut rhai::Scope::new(), &ast, "topic_route_dsl", ())
+                    .map_err(|e| format!("plugin `{id}` topic_route_dsl(): {e}"))?;
+                Some(from_dynamic(&map).map_err(|e| format!("plugin `{id}` topic_route_dsl(): {e}"))?)
+            } else {
+                None
+            };
 
         Ok(Self {
             has_on_match: signatures.iter().any(|n| n == "on_match"),

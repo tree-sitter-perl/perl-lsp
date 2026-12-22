@@ -309,7 +309,14 @@ with reserved keywords use bracket access: `ctx["call"]`. Map literals with
 reserved keys use bracket-insert: `m["package"] = …`. `--plugin-check`
 warns on `ctx.call`; other collisions surface as cryptic Rhai parse errors.
 
-### Failure mode: silent drop
+### Failure mode: refused at load, dropped at run
+
+What a plugin declares is read once, at load, and an entry that does not
+parse refuses the whole plugin with the entry named: half a plugin is harder
+to notice than none. Words with a fixed vocabulary (`projections`, a
+diagnostic's `severity`) are enums on the API type, so a misspelling is a
+parse failure; a word whose vocabulary belongs to plugins (an attribute
+macro's `signal`) stays a string.
 
 `RhaiPlugin::dispatch` logs failures at `log::error!` and returns empty
 results. A plugin bug (bad emission shape, parse error, kill-switch trigger)

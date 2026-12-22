@@ -167,7 +167,7 @@ fn too_deep_analysis(tree: &Tree, depth: usize) -> FileAnalysis {
                     start: Point { row: 0, column: 0 },
                     end: Point { row: 1, column: 0 },
                 },
-                severity: "warning".to_string(),
+                severity: crate::model::file_analysis::LintSeverity::Warning,
                 code: "cst-too-deep".to_string(),
                 plugin_id: "core".to_string(),
             }],
