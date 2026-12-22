@@ -11,9 +11,7 @@ use crate::solver::value::{lower::printed_size, DefName, Kinds, RecName};
 use tree_sitter::Point;
 
 /// `Kid1 .. Kid5` and `Leaf` under `Base`, `Twig` under `Leaf`.
-struct Order {
-    merges_lists: bool,
-}
+struct Order;
 
 impl TypeOrder for Order {
     fn isa(&self, class: &str, ancestor: &str) -> bool {
@@ -27,13 +25,10 @@ impl TypeOrder for Order {
     fn holds(&self, r: Subsumption) -> bool {
         matches!(r, Subsumption::BoolIntoNumeric | Subsumption::ClassNameIsClass)
     }
-    fn merges_lists(&self) -> bool {
-        self.merges_lists
-    }
 }
 
 enum Question {
-    Join { values: Vec<T>, merges_lists: bool, budget: usize },
+    Join { values: Vec<T>, budget: usize },
     Write { base: T, path: Vec<Step>, value: T, budget: usize },
     Close { body: T, holder: T, names: Vec<Option<DefName<EngineKinds>>>, budget: usize },
 }
@@ -41,15 +36,15 @@ enum Question {
 const WIDE: usize = 1 << 20;
 
 fn join(values: Vec<T>) -> Question {
-    Question::Join { values, merges_lists: false, budget: WIDE }
+    Question::Join { values, budget: WIDE }
 }
 
 /// The answer as the wire writes it, names included; `None` for no answer.
 fn ask(stores: &mut ValueStores<EngineKinds>, q: &Question) -> Option<String> {
-    let flat = Order { merges_lists: false };
+    let flat = Order;
     let answer: Vec<Option<T>> = match q {
-        Question::Join { values, merges_lists, budget } => {
-            vec![Some(stores.join(&values.iter().collect::<Vec<_>>(), &Order { merges_lists: *merges_lists }, *budget)?)]
+        Question::Join { values, budget } => {
+            vec![Some(stores.join(&values.iter().collect::<Vec<_>>(), &Order, *budget)?)]
         }
         Question::Write { base, path, value, budget } => {
             let rules = crate::solver::graph::LangRules::of(&flat);
@@ -134,7 +129,7 @@ fn variable(name: &str) -> Option<DefName<EngineKinds>> {
 fn linked_list(name: &str) -> T {
     let body = hash(vec![("next".into(), T::pending(PASS, None)), ("v".into(), T::Numeric)]);
     let holder = T::pending(PASS, None);
-    let order = Order { merges_lists: false };
+    let order = Order;
     let (passes, _) = ValueStores::default().close(&[(PASS, Some(&body))], &[&holder], &[variable(name), None], &order, WIDE).expect("closed");
     passes[0].clone().expect("a value")
 }
@@ -145,9 +140,9 @@ fn a_kept_read_is_served_only_under_a_budget_it_was_read_whole_by() {
     for n in [100, 140, 300] {
         let at = |values: Vec<T>| {
             let budget = values.iter().map(printed_size).sum::<usize>() + 128;
-            Question::Join { values, merges_lists: false, budget }
+            Question::Join { values, budget }
         };
-        let either = ValueStores::default().join(&[&keys(n), &T::String], &Order { merges_lists: false }, WIDE).expect("joined");
+        let either = ValueStores::default().join(&[&keys(n), &T::String], &Order, WIDE).expect("joined");
         same_after(&[at(vec![keys(n), either])], at(vec![keys(n), T::String]));
     }
 }
@@ -182,7 +177,7 @@ fn strings_that_name_different_subjects_stay_apart() {
     assert_eq!(one_answer_in_every_order(&[named.clone(), class("Base")]), afresh(&join(vec![class("Base")])).unwrap());
     // joined two at a time it is the same join
     let mut stores = ValueStores::default();
-    let order = Order { merges_lists: false };
+    let order = Order;
     let two = stores.join(&[&named, &other], &order, WIDE).expect("joined");
     assert_eq!(afresh(&join(vec![two, class("Leaf")])), Some(class_and_other));
     // `String` takes in every one
@@ -240,7 +235,7 @@ fn value(rng: &mut Rng, pool: &[T], depth: u32, holds_pass: bool) -> T {
         }
         _ => {
             let (a, b) = (value(rng, pool, depth - 1, holds_pass), value(rng, pool, depth - 1, holds_pass));
-            ValueStores::default().join(&[&a, &b], &Order { merges_lists: false }, WIDE).unwrap_or(a)
+            ValueStores::default().join(&[&a, &b], &Order, WIDE).unwrap_or(a)
         }
     }
 }
@@ -252,7 +247,7 @@ fn question(rng: &mut Rng, pool: &[T]) -> Question {
             let n = 2 + below(rng, 3);
             let values: Vec<T> = (0..n).map(|_| value(rng, pool, 3, false)).collect();
             let budget = values.iter().map(size).sum::<usize>() + 128;
-            Question::Join { values, merges_lists: below(rng, 4) == 0, budget }
+            Question::Join { values, budget }
         }
         2 | 3 => {
             let base = value(rng, pool, 3, false);
