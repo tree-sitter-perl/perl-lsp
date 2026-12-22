@@ -76,7 +76,10 @@ fn column_keyed_verbs() {
                  "count", "single"];
     let out = [];
     // A result class answers its resultset's verbs too (`User->search(...)`).
-    for class in ["DBIx::Class::ResultSet", "DBIx::Class::Core"] {
+    // It is a `Row`, through `Core` or by loading the component; `Core` is
+    // named as well for a project whose DBIC is not installed, where nothing
+    // says that `Core` is one.
+    for class in ["DBIx::Class::ResultSet", "DBIx::Class::Row", "DBIx::Class::Core"] {
         for verb in verbs {
             out += #{ target: #{ Method: #{ class: class, name: verb } }, place: #{ from_start: 0 } };
         }

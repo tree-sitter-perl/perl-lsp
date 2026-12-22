@@ -1107,6 +1107,9 @@ fn a_verb_name_on_another_class_is_not_column_keyed() {
         fa.key_owner(&key, None).any(|o| matches!(o, crate::model::file_analysis::HashKeyOwner::Bridged { .. } | crate::model::file_analysis::HashKeyOwner::Class(_)))
     };
     assert!(row("DBIx::Class::Core", "add_columns(qw/id name/)"));
+    // A result class built from the row component itself, without `Core`.
+    assert!(row("DBIx::Class::Row", "add_columns(qw/id name/)"));
+    assert!(row("DBIx::Class", "load_components(qw/Row Table/);\n__PACKAGE__->add_columns(qw/id name/)"));
     assert!(!row("Class::Accessor::Grouped", "mk_group_accessors(simple => qw/id name/)"));
 }
 
