@@ -173,6 +173,12 @@ pub fn index_workspace_with_index(
                     return;
                 }
                 let path_str = path.to_string_lossy();
+                // What the bag says of the file is read off the surface the
+                // cold lane stored: this copy comes without its bag. A row
+                // that can't say is stale, and the file is parsed again below.
+                let Some(surface) = module_cache::workspace_surface(conn, &path_str) else {
+                    return;
+                };
                 // Refs strip ONLY when their rows are known present — an
                 // evicted copy without rows is invisible to the backward
                 // walk (rows name candidates; the blob rehydrates).
@@ -194,12 +200,7 @@ pub fn index_workspace_with_index(
                     path.clone(),
                     fa,
                     level,
-                    // The cold lane's projection, when the store holds one
-                    // at this projection version. Without it the warm lane
-                    // records a bag-less twin and every cross-boundary
-                    // comparison asks a different question than the cold
-                    // run answered.
-                    module_cache::load_surface(conn, &path_str),
+                    surface,
                 );
                 count.fetch_add(1, Ordering::Relaxed);
                 warmed.insert(path);

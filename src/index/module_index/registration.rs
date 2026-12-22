@@ -538,10 +538,7 @@ impl ModuleIndex {
         // candidate paths through `cached_by_path`, and packageless files
         // (Mojolicious::Lite entrypoints) exist ONLY here.
         self.core.all_files.insert(cached.path.clone(), cached.clone());
-        if !names.is_empty() {
-            // Whole copy: the feed inside the rebuild records the name list.
-            self.core.edges.record_names(&cached.path, &analysis);
-        }
+        // A whole copy: the feed inside the rebuild records its name list.
         self.adopt_workspace_candidate(cached, names, prev);
         sd
     }
@@ -1185,11 +1182,12 @@ impl ModuleIndex {
         &self,
         path: &std::path::Path,
         fa: &FileAnalysis,
+        surface: &crate::model::surface::Surface,
     ) -> Vec<(String, bool)> {
         let names = package_names(fa);
         if !names.is_empty() {
             let canon = crate::util::canonical_path::CanonicalPath::resolve(path).into_path_buf();
-            self.core.edges.record_names(&canon, fa);
+            self.core.edges.record_names(&canon, fa, surface);
         }
         names
     }
@@ -1223,27 +1221,17 @@ impl ModuleIndex {
     /// arc for the caller's OpenDocs mirror. Synchronous-persistence
     /// callers only (the warm path — the blob already exists on disk);
     /// the bulk fresh path splits the halves around the writer's COMMIT.
-    /// `persisted` is the surface the COLD lane recorded for this file, when
-    /// the store has one at the current projection version. A warm caller
-    /// passes it because its own analysis is bag-evicted and `Surface::project`
-    /// reads the bag — re-projecting there records a degraded twin of what the
-    /// cold lane recorded, for identical bytes
-    /// (`docs/adr/storage-engine.md`). `None` keeps the
-    /// projection this token already carries.
+    /// `surface` is the one the COLD lane recorded for this file: a warm
+    /// caller's own analysis is bag-evicted, and `Surface::project` reads the
+    /// bag (`docs/adr/storage-engine.md`).
     pub fn register_workspace_stripping(
         &self,
         path: std::path::PathBuf,
         fa: FileAnalysis,
         level: crate::model::file_analysis::Residency,
-        persisted: Option<crate::model::surface::Surface>,
+        surface: crate::model::surface::Surface,
     ) -> Arc<FileAnalysis> {
-        let mut parts = self.prepare_workspace_parts(&path, fa, level);
-        if let Some(s) = persisted {
-            crate::util::ghost_stats::count("surface.adopted_persisted");
-            parts.adopt_surface(s);
-        } else {
-            crate::util::ghost_stats::count("surface.reprojected");
-        }
+        let mut parts = self.workspace_parts(&path, fa, level, surface);
         parts.record_surface(self, &path);
         let arc = Arc::clone(parts.arc());
         self.register_workspace_residency(path, parts);
@@ -1669,11 +1657,22 @@ impl ModuleIndex {
     pub(crate) fn prepare_workspace_parts(
         &self,
         path: &std::path::Path,
-        mut fa: FileAnalysis,
+        fa: FileAnalysis,
         level: crate::model::file_analysis::Residency,
     ) -> WorkspaceRegistrationParts {
-        let names = self.workspace_feed_prestrip(path, &fa);
         let surface = crate::model::surface::Surface::project(&fa);
+        self.workspace_parts(path, fa, level, surface)
+    }
+
+    /// `prepare_workspace_parts` with the file's surface in hand.
+    fn workspace_parts(
+        &self,
+        path: &std::path::Path,
+        mut fa: FileAnalysis,
+        level: crate::model::file_analysis::Residency,
+        surface: crate::model::surface::Surface,
+    ) -> WorkspaceRegistrationParts {
+        let names = self.workspace_feed_prestrip(path, &fa, &surface);
         fa.evict_to(level);
         WorkspaceRegistrationParts { arc: Arc::new(fa), names, surface: Some(surface) }
     }

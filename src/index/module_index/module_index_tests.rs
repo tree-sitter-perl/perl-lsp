@@ -1577,6 +1577,11 @@ fn same_package_two_files_is_order_independent() {
     assert_eq!(winners[0], crate::util::canonical_path::CanonicalPath::resolve(&pa), "smallest-path tie-break");
 }
 
+fn register_stripped(idx: &ModuleIndex, path: PathBuf, fa: crate::model::file_analysis::FileAnalysis) {
+    let surface = crate::model::surface::Surface::project(&fa);
+    let _ = idx.register_workspace_stripping(path, fa, crate::model::file_analysis::Residency::Skeleton, surface);
+}
+
 /// Re-registering one file must not wipe a same-named sibling's edges
 /// (`purge_module` used to drop the loser's contributions with no replay).
 /// The sibling here is SYMBOL-EVICTED, so the re-feed exercises the
@@ -1590,7 +1595,7 @@ fn reregistering_one_file_keeps_evicted_sibling_edges() {
     let pb = PathBuf::from("/fake/pkgid/Beta.pm");
     // The sibling registers through the stripping door: its resident copy
     // has NO symbols, only the pre-strip name record.
-    let _ = idx.register_workspace_stripping(pb.clone(), build_fa(src_b), crate::model::file_analysis::Residency::Skeleton, None);
+    register_stripped(&idx, pb.clone(), build_fa(src_b));
     let _ = idx.register_workspace_resident(pa.clone(), Arc::new(build_fa(src_a)));
     assert!(!idx.modules_with_symbol("from_beta").is_empty(), "sibling edges fed");
     // Re-register the whole file; the evicted sibling's names must replay.
@@ -2336,12 +2341,7 @@ fn typeglob_fallback_keeps_its_provider_ordering_across_the_overlap() {
 fn provider_edges_replay_for_a_symbol_evicted_copy() {
     let idx = ModuleIndex::new_for_test();
     let pp = PathBuf::from("/fake/globstrip/PP.pm");
-    let _ = idx.register_workspace_stripping(
-        pp,
-        build_fa("package DateTime::PP;\n*{ 'DateTime::_ymd2rd' } = sub { 42 };\n1;\n"),
-        crate::model::file_analysis::Residency::Skeleton,
-        None,
-    );
+    register_stripped(&idx, pp, build_fa("package DateTime::PP;\n*{ 'DateTime::_ymd2rd' } = sub { 42 };\n1;\n"));
     assert_eq!(
         idx.modules_providing_package("DateTime"),
         vec!["DateTime::PP".to_string()],
@@ -2649,10 +2649,13 @@ fn a_module_s_row_says_which_of_its_subs_write_their_arguments() {
     edges.feed("Pkg", &path, &fa);
     assert!(writes(&edges, "bump"), "the stripped replay lost the write");
     assert!(!writes(&edges, "pure"));
-    // A copy whose bag is gone (a warm start's) still spells it.
+    // A copy whose bag is gone (a warm start's) spells it from its surface.
     let mut fa = build_fa("package Pkg;\nsub bump { $_[0] = 5 }\nsub pure { my ($v) = @_; 1 }\n1;\n");
+    let surface = crate::model::surface::Surface::project(&fa);
     fa.evict_to(crate::model::file_analysis::Residency::RowsOnly);
     let edges = ModuleEdgeIndexes::new();
+    edges.record_names(&path, &fa, &surface);
+    fa.evict_to(crate::model::file_analysis::Residency::Skeleton);
     edges.feed("Pkg", &path, &fa);
     assert!(writes(&edges, "bump"), "a bag-less copy lost the write");
     assert!(!writes(&edges, "pure"));
@@ -3092,7 +3095,7 @@ fn a_claimed_landing_keeps_the_feed_its_stripped_copy_replays() {
 
     // The split workspace registration: names recorded from the whole copy,
     // then the stripped copy registered once its blob commits.
-    let names = idx.workspace_feed_prestrip(&whole.path, &whole.analysis);
+    let names = idx.workspace_feed_prestrip(&whole.path, &whole.analysis, &crate::model::surface::Surface::project(&whole.analysis));
     let mut stripped = (*whole.analysis).clone();
     stripped.evict_to(crate::model::file_analysis::Residency::Skeleton);
     let parts = super::WorkspaceRegistrationParts { arc: Arc::new(stripped), names, surface: None };
@@ -3137,7 +3140,6 @@ fn a_settled_gated_copy_serves_unsettled_readers() {
 #[test]
 fn defining_module_skips_candidates_whose_rows_prove_absence() {
     use crate::index::pack_bag_cache::PackBagCache;
-    use crate::model::file_analysis::Residency;
     let other = "/fake/defprefilter/A.pm";
     let wanted = "/fake/defprefilter/B.pm";
     let sources = [(other, "package main;\nsub elsewhere { 1 }\n1;\n"), (wanted, "package main;\nsub hw_mapping { return { a => 1 } }\n1;\n")];
@@ -3165,7 +3167,7 @@ fn defining_module_skips_candidates_whose_rows_prove_absence() {
         }));
         let idx = ModuleIndex::new_for_test().with_bag_cache(cache);
         for (p, src) in sources {
-            let _ = idx.register_workspace_stripping(PathBuf::from(p), build_fa(src), Residency::Skeleton, None);
+            register_stripped(&idx, PathBuf::from(p), build_fa(src));
         }
         if let Some(db) = rows {
             idx.set_ref_rows_opener(Arc::new(move || rusqlite::Connection::open(&db).ok()));
