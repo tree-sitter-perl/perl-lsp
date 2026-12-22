@@ -3241,7 +3241,7 @@ impl QueryState {
     /// its key computes, and the fold memo shares it. Without this, every
     /// question entering a recursion at another member solves it again.
     /// An answer computed beneath a pass that ended short is left out.
-    fn promote_solved(&mut self, q: &ReducerQuery, taint: u32, mark: usize) {
+    fn promote_solved(&mut self, q: &ReducerQuery, taint: u32, mark: usize, closed: &Paid) {
         if self.solved_inside.len() <= mark {
             return;
         }
@@ -3265,6 +3265,9 @@ impl QueryState {
                 }
                 let Some((settled, ..)) = self.memo.get(key) else { continue };
                 solved.value = std::sync::Arc::clone(settled);
+                // Its own walk ended at a name; what settled it is the solve
+                // of the frame closing here, and its askers pay for that.
+                solved.paid = closed.clone();
             }
             if taint != Taint::CLEAN || matches!(&*solved.value, ReducedValue::Type(t) if t.names_a_pass()) {
                 continue;
@@ -4620,7 +4623,7 @@ impl ReducerRegistry {
         let fold_key = fold_key.filter(|_| !re_asked);
         // A cycle closed at this frame or beneath it is part of this key's
         // own answer: a fresh query of the key cuts in the same place.
-        state.promote_solved(q, taint, solved_mark);
+        state.promote_solved(q, taint, solved_mark, &paid);
         if let Some(pending) = fold_key.as_ref().filter(|pending| pending.audited.is_some()) {
             pending.audit(q, &result, &state.settled(&effect), taint == Taint::CLEAN);
         }

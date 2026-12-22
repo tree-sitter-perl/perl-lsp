@@ -67,10 +67,9 @@ fn an_append_onto_a_loop_head_is_its_closed_form() {
         ("@s", "Sequence<Numeric, Numeric, String…>"),
         ("@n", "Sequence<Numeric, String…>"),
         ("@e", "Sequence<Numeric, String…>"),
-        // A list grown at its front keeps no suffix (an open list is a
-        // prefix and a group), and the least list over every length rotates
-        // the group: the first slot is no longer told apart.
-        ("@p", "Sequence<Numeric|String…>"),
+        // A list grown at its front holds one value at least, and either
+        // one may stand first.
+        ("@p", "Sequence<Numeric|String, Numeric|String…>"),
     ] {
         assert_eq!(last_read(&fa, HEADS, var).as_deref(), Some(want), "{var}");
     }

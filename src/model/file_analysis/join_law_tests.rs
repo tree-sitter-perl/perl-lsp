@@ -437,59 +437,83 @@ fn an_unlisted_key_of_an_untyped_rest_is_untyped() {
     assert_eq!(h.key_value("k"), Some(None));
 }
 
-// SCRATCH (Lean thread): reads and `stored` as laws on closed values.
-#[test]
-fn scratch_reads_monotone() {
+/// Reads of a closed value are monotone, and storing a value (`stored`) is
+/// monotone and additive: `a <= a|b` gives `f(a) <= f(a|b)`. A read is not
+/// additive where the join is lossy (past its cap on arms), so only
+/// `stored` is held to that.
+fn reads_are_monotone(rounds: usize, seed: u64) {
     use crate::model::file_analysis::ListOp;
+    use crate::model::witnesses::solver::engine::{compare, read_closed, Compared as C};
     use crate::model::witnesses::ProjectionStep as P;
-    use crate::model::witnesses::solver::engine::read_closed;
-    let rounds: usize = std::env::var("ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(3000);
-    let steps: Vec<(&str, Box<dyn Fn(&InferredType) -> Option<InferredType>>)> = vec![
-        ("stored", Box::new(|t: &InferredType| Some(t.clone().stored()))),
-        ("deref_hash", Box::new(|t: &InferredType| read_closed(t, &P::Deref { hash: true }, &Unordered))),
-        ("deref_array", Box::new(|t: &InferredType| read_closed(t, &P::Deref { hash: false }, &Unordered))),
-        ("values", Box::new(|t: &InferredType| read_closed(t, &P::Values, &Unordered))),
-        ("index0", Box::new(|t: &InferredType| read_closed(t, &P::ArrayIndex(0), &Unordered))),
-        ("index1", Box::new(|t: &InferredType| read_closed(t, &P::ArrayIndex(1), &Unordered))),
-        ("index-1", Box::new(|t: &InferredType| read_closed(t, &P::ArrayIndex(-1), &Unordered))),
-        ("slot1", Box::new(|t: &InferredType| read_closed(t, &P::Slot(1), &Unordered))),
-        ("key_a", Box::new(|t: &InferredType| read_closed(t, &P::HashKey("a".into()), &Unordered))),
-        ("element", Box::new(|t: &InferredType| read_closed(t, &P::Element, &Unordered))),
-        ("keys", Box::new(|t: &InferredType| read_closed(t, &P::List(ListOp::Keys), &Unordered))),
-        ("each", Box::new(|t: &InferredType| read_closed(t, &P::List(ListOp::Each), &Unordered))),
-        ("listvalues", Box::new(|t: &InferredType| read_closed(t, &P::List(ListOp::Values), &Unordered))),
-        ("sort", Box::new(|t: &InferredType| read_closed(t, &P::List(ListOp::Sort), &Unordered))),
-        ("reverse", Box::new(|t: &InferredType| read_closed(t, &P::List(ListOp::Reverse), &Unordered))),
-        ("grep", Box::new(|t: &InferredType| read_closed(t, &P::List(ListOp::Grep), &Unordered))),
-        ("repeat2", Box::new(|t: &InferredType| read_closed(t, &P::List(ListOp::Repeat(Some(2))), &Unordered))),
-        ("map", Box::new(|t: &InferredType| read_closed(&InferredType::tuple_of(vec![t.clone(), t.clone()], None, ListForm::Ref), &P::List(ListOp::Map), &Unordered))),
-    ];
     let order = &Unordered as &dyn TypeOrder;
-    for (name, f) in &steps {
-        let mut rng = Rng(0x2545_F491_4F6C_DD1D);
-        let (mut mono, mut add, mut declined, mut undef, mut n) = (Broken::default(), Broken::default(), 0, Broken::default(), 0);
-        for _ in 0..rounds {
-            let _exact = Exact::enter();
-            let (da, db) = (1 + rng.below(3), 1 + rng.below(3));
-            let hope = |rng: &mut Rng, t: InferredType| if rng.below(5) == 0 { InferredType::hoped(t) } else { t };
-            let a = value(&mut rng, da, &[], order); let a = hope(&mut rng, a);
-            let b = value(&mut rng, db, &[], order); let b = hope(&mut rng, b);
-            let ab = join(&a, &b, order);
-            let (Some(ra), Some(rb), Some(rab)) = (f(&a), f(&b), f(&ab)) else { declined += 1; continue };
-            n += 1;
-            let said = || format!("a = {}\nb = {}\nab = {}\nf a = {}\nf b = {}\nf ab = {}", show(&a), show(&b), show(&ab), show(&ra), show(&rb), show(&rab));
-            use crate::model::witnesses::solver::engine::{compare, Compared as C};
-            let le = |x: &InferredType, y: &InferredType| matches!(compare(x, y), C::Same | C::Narrower | C::Unspelled);
-            if !le(&a, &ab) || format!("{a:?}{b:?}").contains("Never") { continue; }
-            if !le(&ra, &rab) { mono.note(said, size(&[&a, &b])); }
-            if !matches!(compare(&join(&ra, &rb, order), &rab), C::Same | C::Unspelled) { add.note(said, size(&[&a, &b])); }
-            if name.starts_with("index") || name.starts_with("slot") {
-                // undef out of a list holding none
-                let has_undef = format!("{a:?}").contains("Undef") || format!("{a:?}").contains("Optional");
-                if !has_undef && (format!("{ra:?}").contains("Undef") || format!("{ra:?}").contains("Optional")) { undef.note(said, size(&[&a])); }
+    let steps = [
+        None,
+        Some(P::Deref { hash: true }),
+        Some(P::Deref { hash: false }),
+        Some(P::Values),
+        Some(P::ArrayIndex(0)),
+        Some(P::ArrayIndex(1)),
+        Some(P::ArrayIndex(-1)),
+        Some(P::Slot(1)),
+        Some(P::HashKey("a".into())),
+        Some(P::Element),
+        Some(P::List(ListOp::Keys)),
+        Some(P::List(ListOp::Each)),
+        Some(P::List(ListOp::Values)),
+        Some(P::List(ListOp::Sort)),
+        Some(P::List(ListOp::Reverse)),
+        Some(P::List(ListOp::Grep)),
+        Some(P::List(ListOp::Repeat(Some(2)))),
+    ];
+    let le = |x: &InferredType, y: &InferredType| matches!(compare(x, y), C::Same | C::Narrower | C::Unspelled);
+    let (mut mono, mut add) = (Broken::default(), Broken::default());
+    let mut rng = Rng(seed);
+    for _ in 0..rounds {
+        let _exact = Exact::enter();
+        let mut one = || {
+            let depth = 1 + rng.below(3);
+            let t = value(&mut rng, depth, &[], order);
+            if rng.below(5) == 0 { InferredType::hoped(t) } else { t }
+        };
+        let (a, b) = (one(), one());
+        let ab = join(&a, &b, order);
+        if !le(&a, &ab) {
+            continue;
+        }
+        for st in &steps {
+            let f = |t: &InferredType| match st {
+                None => Some(t.clone().stored()),
+                Some(st) => read_closed(t, st, order),
+            };
+            // TODO(list-of-top): an unknown value read as a list is one with
+            // no slot missing, so it is not above a list that may miss one
+            // (owner: the solver port thread).
+            if matches!(st, Some(P::Deref { .. } | P::Values | P::List(_))) && matches!(ab.without_hope(), InferredType::Unknown) {
+                continue;
+            }
+            let (Some(ra), Some(rb), Some(rab)) = (f(&a), f(&b), f(&ab)) else { continue };
+            let said = || format!("{st:?}\na = {}\nb = {}\nab = {}\nf a = {}\nf b = {}\nf ab = {}", show(&a), show(&b), show(&ab), show(&ra), show(&rb), show(&rab));
+            if !le(&ra, &rab) {
+                mono.note(said, size(&[&a, &b]));
+            }
+            if st.is_none() && !matches!(compare(&join(&ra, &rb, order), &rab), C::Same | C::Unspelled) {
+                add.note(said, size(&[&a, &b]));
             }
         }
-        println!("== {name}: n={n} declined={declined} not-monotone={} not-additive={} undef-invented={}", mono.count, add.count, undef.count);
-        for (w, b) in [("MONO", mono), ("ADD", add), ("UNDEF", undef)] { if let Some((_, s)) = b.smallest { println!("  {w}: {}", s.replace('\n', "\n    ")); } }
+    }
+    for (law, broken) in [("monotone", mono), ("additive", add)] {
+        assert_eq!(broken.count, 0, "not {law}: {}", broken.smallest.map(|(_, s)| s).unwrap_or_default());
+    }
+}
+
+#[test]
+fn a_read_of_a_wider_value_is_wider() {
+    reads_are_monotone(150, 0x2545_F491_4F6C_DD1D);
+}
+
+#[test]
+fn fuzz_a_read_of_a_wider_value_is_wider() {
+    for seed in 1..=8 {
+        reads_are_monotone(500, 0x9E37_79B9_7F4A_7C15u64.wrapping_mul(seed) | 1);
     }
 }

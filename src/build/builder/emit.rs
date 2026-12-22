@@ -986,31 +986,17 @@ impl<'a> Builder<'a> {
         self.runs_before(node).or_else(|| self.write_run_before(node))
     }
 
-    /// The write a read of `node` runs before, though the write's own
-    /// expression holds the read: an edit of what it reads (`shift @q`), or
-    /// a write through the variable it reads (`push @a, [@a]`).
-    pub(super) fn write_run_before(&self, node: Node<'a>) -> Option<Span> {
-        self.edited_after_read(node).or_else(|| self.written_after_read(node))
-    }
-
-    /// The call that edits the array `node` hands it (`shift @q`): the
-    /// call reads its operand before its own edit lands, so the read skips
-    /// the call.
-    fn edited_after_read(&self, node: Node<'a>) -> Option<Span> {
-        let (call, name) = self.edit_call(node)?;
-        crate::model::builtins::modifies_its_array_argument(name).then(|| node_to_span(call))
-    }
-
     /// The write a read of `node` runs before, though the write lands
     /// first in the source: a part write or an edit through the variable
     /// `node` reads (`$h->{l} = [ @{$h->{l}}, 1 ]`, `push @$r, @$r`,
-    /// `push @a, [@a]`, `$h{a} = $h{b}`) evaluates its value before it stores
+    /// `push @a, [@a]`, `$h{a} = $h{b}`, the array itself in `shift @q` and
+    /// `shift @{$r}`) evaluates its value before it stores
     /// it, so a read of the variable's contents there, or of a part, sees the
     /// variable as it was. A whole
     /// read of the reference is not one: the value it hands on is the place
     /// written, which holds the write by the time anything reads through it
     /// (`$n->{tail} = $n` is a recursion).
-    fn written_after_read(&self, node: Node<'a>) -> Option<Span> {
+    pub(super) fn write_run_before(&self, node: Node<'a>) -> Option<Span> {
         let hands_on_reference = match node.kind_of() {
             Kind::Scalar => self.reads_the_reference(node),
             // `\@a` hands on the array itself, not what it holds.
@@ -1031,7 +1017,7 @@ impl<'a> Builder<'a> {
                 return up.field(Field::Left).filter(|l| part(l) && same_root(*l)).map(|_| node_to_span(up));
             }
             if let Some((first, _)) = self.first_handed(up).filter(|(_, name)| crate::model::builtins::modifies_its_array_argument(name)) {
-                return (!first.byte_range().contains(&node.start_byte()) && same_root(first)).then(|| node_to_span(up));
+                return same_root(first).then(|| node_to_span(up));
             }
             below = up;
         }

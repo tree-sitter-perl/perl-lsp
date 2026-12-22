@@ -612,12 +612,6 @@ pub enum Hop {
     Remove,
     /// `replaces: true` (an assignment, undef): last on the path
     Replaces,
-    /// `X = B | X ++ v` solved: `B ++ v*` (`append_on_head`)
-    AppendStar,
-    PrependStar,
-    /// every tail / every head of the list
-    ShiftStar,
-    PopStar,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -820,8 +814,6 @@ pub struct Stats {
     pub spent: bool,
     /// Rounds over every settle, each settle's stable round included.
     pub rounds: u64,
-    /// Every round's made cells and committed values, hashed in sequence.
-    pub round_digest: u64,
     /// The most evaluations any one cell took.
     pub max_cell_evals: u64,
     /// Cells settled that the system no longer reached at the end of their
@@ -953,6 +945,23 @@ pub struct Store {
     seen: (u64, u64),
     /// `SolveConfig::chaos`: settle by the detector's schedule instead.
     chaos: Option<super::solve::Rng>,
+    /// The table `reached` marks, kept between walks.
+    marks: Reach,
+}
+
+/// The cells one walk of `Store::reached` met.
+#[derive(Default)]
+struct Reach {
+    at: Vec<u32>,
+    walk: u32,
+    /// The names the walk followed.
+    cost: u64,
+}
+
+impl Reach {
+    fn has(&self, c: N) -> bool {
+        self.at[c as usize] == self.walk
+    }
 }
 
 impl std::ops::Deref for Store {
@@ -981,8 +990,6 @@ pub struct SolveConfig {
     /// Settle by a shuffled one-cell-at-a-time schedule seeded here (the
     /// order check: the answer must not change).
     pub chaos: Option<u64>,
-    /// Evaluate every cell every round instead of the cells a change woke.
-    pub full_rounds: bool,
     /// Compare each cell's evaluation with its last (`Stats::mono_violations`).
     pub check_mono: bool,
     /// Nodes an answer prints before its slots print as the top they stand
@@ -1054,7 +1061,6 @@ impl SolveConfig {
         SolveConfig {
             width_cap: UNION_WIDTH_CAP,
             chaos: None,
-            full_rounds: false,
             check_mono: false,
             print_budget: PRINT_BUDGET,
             rules: LangRules::PERL,
@@ -1083,38 +1089,6 @@ impl Core {
 
 
 impl Store {
-    /// Whether the value of `n` may be a list of values (a form-1 list or
-    /// hash, or anything at all): what a push of it may splice. A cell not
-    /// yet final may be anything.
-    pub fn may_give_values(&self, n: N) -> bool {
-        let n = self.resolve(n);
-        if !self.core.frozen[n as usize] {
-            return true;
-        }
-        let v = match (n as usize).checked_sub(self.vals.len()) {
-            None => &self.vals[n as usize],
-            Some(i) => &self.core.fresh[i],
-        };
-        v.top || v.arms.iter().any(|a| matches!(a, Arm::Seq { form: 1, .. } | Arm::Hash { form: 1, .. }))
-    }
-
-    /// The slots of `n` where its final value is one list of known length
-    /// and nothing else (a list written out): its form and slot cells.
-    pub fn written_list(&self, n: N) -> Option<(u8, Vec<N>)> {
-        let n = self.resolve(n);
-        if !self.core.frozen[n as usize] {
-            return None;
-        }
-        let v = match (n as usize).checked_sub(self.vals.len()) {
-            None => &self.vals[n as usize],
-            Some(i) => &self.core.fresh[i],
-        };
-        match (v.open, v.top, v.never, v.abs, v.arms.as_slice()) {
-            (false, false, false, Abs::Proven, [Arm::Seq { form, slots, rest: 0, suffix: 0 }]) => Some((*form, slots.iter().map(|s| s.n).collect())),
-            _ => None,
-        }
-    }
-
     pub fn new(engine: &'static dyn EngineRules) -> Store {
         Store::with_config(SolveConfig::new(engine))
     }
@@ -1128,7 +1102,7 @@ impl Store {
     pub fn with_config(cfg: SolveConfig) -> Store {
         let chaos = cfg.chaos.map(|seed| super::solve::Rng(0x9E3779B97F4A7C15 ^ seed.wrapping_mul(0x2545F4914F6CDD1D) | 1));
         let core = Core::new(cfg);
-        Store { core, vals: vec![], settled: 0, seen: (0, 0), chaos }
+        Store { core, vals: vec![], settled: 0, seen: (0, 0), chaos, marks: Reach::default() }
     }
 
     /// The values of the cells made since the last commit join the table.
@@ -1219,11 +1193,15 @@ impl Store {
     /// would make the round count depend on the order of ids.
     ///
     /// A round evaluates only the cells that read a cell the round before
-    /// changed (and the cells it makes): an evaluation is a function of the
-    /// values it read, so a cell none of whose reads changed would give
-    /// `op_c(S_k) = op_c(S_{k-1}) <= S_k[c]`, no change. Each `S_k` is then
-    /// the one full rounds compute (`SolveConfig::full_rounds` evaluates every cell
-    /// every round, and `round_digest` lets the two be compared).
+    /// changed (and the cells it makes), and of those only the ones the
+    /// system reaches: an evaluation is a function of the values it read, so
+    /// a cell none of whose reads changed gives no change, and a cell the
+    /// system no longer names (a list's slot before the list grew) gives it
+    /// nothing. Such a cell stays due, and is evaluated once something names
+    /// it again; what is still due at the end is forgotten (`close_rounds`).
+    /// Its reader sees a value below the settled one until then, which a
+    /// monotone equation may (Lean: any fair schedule reaches the one least
+    /// fixed point).
     fn rounds(&mut self, cells: Vec<N>) -> u64 {
         let outer = std::mem::replace(&mut self.core.settling, true);
         let r = self.settle_rounds(cells);
@@ -1243,7 +1221,6 @@ impl Store {
             return r;
         }
         let roots = cells.len();
-        let full = self.core.cfg.full_rounds;
         let check_mono = self.core.cfg.check_mono;
         let mut last_op: HashMap<N, Val> = HashMap::default();
         let mut rd = Readers::default();
@@ -1251,6 +1228,11 @@ impl Store {
         // cells a round makes get the ids full rounds give them
         let mut pos: HashMap<N, usize> = cells.iter().enumerate().map(|(i, &c)| (c, i)).collect();
         let mut dirty: Vec<usize> = (0..cells.len()).collect();
+        // the cells a change made due while nothing reached them
+        let mut due: HashSet<N> = HashSet::default();
+        // evaluation work since the last walk of what is reached, and what
+        // that walk cost (a first walk costs a mark per cell at the least)
+        let (mut worked, mut walk_cost) = (0u64, roots as u64);
         // evaluations not above the last one by `==`, judged by meaning once
         // the cells they name hold their final values: a write below names
         // a moved slot by another cell than before (`at`), and that cell may
@@ -1260,14 +1242,14 @@ impl Store {
         // since (its value already holds the rest): exact on meanings, as
         // Lean's Solver/Incremental.lean proves, and the I1 check at the
         // end evaluates every cell whole against the settled store.
-        let incremental = !full && !check_mono;
+        let incremental = !check_mono;
         let mut joined_at: HashMap<N, (u64, Vec<N>)> = HashMap::default();
         let mut moved_at: HashMap<N, u64> = HashMap::default();
         let mut rounds = 0u64;
         loop {
             rounds += 1;
             let made = self.core.ops.len();
-            let order: Vec<N> = if full { cells.clone() } else { dirty.iter().map(|&i| cells[i]).collect() };
+            let order: Vec<N> = dirty.iter().map(|&i| cells[i]).collect();
             let mut pending: Vec<(N, Val)> = vec![];
             let mut i = 0;
             loop {
@@ -1304,7 +1286,9 @@ impl Store {
                     }
                     _ => self.eval_logged(c),
                 };
-                self.core.charge(eval_work(&read, &keyed), 0);
+                let work = eval_work(&read, &keyed);
+                worked += work;
+                self.core.charge(work, 0);
                 rd.note(&self.core.frozen, c, read, keyed);
                 if check_mono {
                     if let Some(p) = last_op.get(&c) {
@@ -1337,33 +1321,47 @@ impl Store {
                 }
             }
             self.flush();
-            self.digest_round(rounds, &mut pending);
-            if pending.is_empty() {
+            pending.sort_by_key(|(c, _)| *c);
+            // an evaluation that changed nothing may still read, for the
+            // first time, a cell that is due
+            if pending.is_empty() && due.is_empty() {
                 break;
             }
-            let mut woken: Vec<N> = vec![];
+            let mut woken: Vec<(N, Vec<N>)> = Vec::with_capacity(pending.len());
             for (c, v) in &pending {
                 moved_at.insert(*c, rounds);
-                rd.wake(*c, changed_keys(&self.vals[*c as usize], v).as_deref(), &mut woken);
+                woken.push((*c, rd.woken(*c, changed_keys(&self.vals[*c as usize], v).as_deref())));
                 self.commit(*c, v.clone());
             }
-            // a root is reached by definition; only a round that changed
-            // nothing but cells made in the rounds needs the walk
-            let any_root = pending.iter().any(|(c, _)| pos[c] < roots);
-            if !any_root {
+            let mut readers: Vec<N> = woken.into_iter().flat_map(|(_, rs)| rs).filter(|r| pos.contains_key(r)).collect();
+            readers.sort_unstable();
+            readers.dedup();
+            // The walk is paid by the evaluations since the last one, so
+            // walks at most double the rounds' work: a round that wakes a
+            // few cells evaluates them all, whoever names them.
+            if worked >= walk_cost || readers.is_empty() {
                 let reach = self.reached(&cells[..roots], &rd.deps);
-                if !pending.iter().any(|(c, _)| reach[*c as usize]) {
-                    break;
-                }
+                (worked, walk_cost) = (0, reach.cost);
+                due.extend(readers);
+                dirty = due.iter().filter(|c| reach.has(**c)).map(|c| pos[c]).collect();
+                due.retain(|c| !reach.has(*c));
+                self.marks = reach;
+            } else {
+                readers.iter().for_each(|c| {
+                    due.remove(c);
+                });
+                dirty = readers.iter().map(|c| pos[c]).collect();
             }
-            let mut next: Vec<usize> = woken.iter().filter_map(|r| pos.get(r).copied()).collect();
-            next.sort_unstable();
-            next.dedup();
-            dirty = next;
+            if dirty.is_empty() {
+                break;
+            }
+            dirty.sort_unstable();
         }
         self.judge_mono(unmono);
         if cfg!(any(test, debug_assertions)) {
-            self.check_idempotent(&cells, !incremental);
+            let reach = self.reached(&cells[..roots], &rd.deps);
+            let held: Vec<N> = cells.iter().copied().filter(|c| reach.has(*c)).collect();
+            self.check_idempotent(&held, !incremental);
         }
         self.close_rounds(&cells, roots, &rd.deps);
         self.core.stats.rounds += rounds;
@@ -1451,21 +1449,10 @@ impl Store {
         }
     }
 
-    /// Folds a round's changes into `round_digest`: two runs whose digests
-    /// agree computed the same `S_k` round by round (same cells made, same
-    /// values committed).
-    fn digest_round(&mut self, round: u64, pending: &mut [(N, Val)]) {
-        use std::hash::{Hash, Hasher};
-        pending.sort_by_key(|(c, _)| *c);
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        (self.core.stats.round_digest, round, self.core.ops.len()).hash(&mut h);
-        pending.hash(&mut h);
-        self.core.stats.round_digest = h.finish();
-    }
-
-    /// The cells of a settle are final. A join no value names may hold a
-    /// value its members no longer give (it lagged them, and nothing counted
-    /// it): a later join of the same set makes a cell of its own.
+    /// The cells of a settle are final. One nothing reaches may hold a value
+    /// below what its equation gives (it lagged its reads, and nothing
+    /// evaluated it): it is forgotten, so the same equation asked later
+    /// makes a cell of its own.
     fn close_rounds(&mut self, cells: &[N], roots: usize, deps: &HashMap<N, Vec<N>>) {
         let reach = self.reached(&cells[..roots], deps);
         let (rank, lmax) = std::mem::take(&mut self.seen);
@@ -1475,14 +1462,9 @@ impl Store {
         st.rank_share = st.rank_share.max(rank as f64 / bound as f64);
         for &c in cells {
             self.core.frozen[c as usize] = true;
-            if !reach[c as usize] {
+            if !reach.has(c) {
                 self.core.stats.cells_dead += 1;
-                if let Op::Join(set) = &self.core.ops[c as usize] {
-                    if self.core.join_memo.get(set) == Some(&c) {
-                        self.core.join_memo.remove(set);
-                        self.core.join2_memo.clear();
-                    }
-                }
+                self.core.forget(c);
             }
         }
     }
@@ -1554,7 +1536,7 @@ impl Store {
                 break;
             }
             let reach = self.reached(&cells[..roots], &rd.deps);
-            if !changed.iter().any(|&c| reach[c as usize]) {
+            if !changed.iter().any(|&c| reach.has(c)) {
                 break;
             }
         }
@@ -1568,18 +1550,21 @@ impl Store {
 
     /// The cells `roots` reach through their equations and the slots of
     /// their values (settled cells name only settled cells).
-    fn reached(&mut self, roots: &[N], deps: &HashMap<N, Vec<N>>) -> Vec<bool> {
-        let mut seen = vec![false; self.core.ops.len()];
+    fn reached(&mut self, roots: &[N], deps: &HashMap<N, Vec<N>>) -> Reach {
+        // the marks are the last walk's, renamed: a walk costs the cells it
+        // reaches, never the store
+        let mut seen = Reach { at: std::mem::take(&mut self.marks.at), walk: self.marks.walk + 1, cost: 0 };
+        seen.at.resize(self.core.ops.len(), 0);
         let mut todo: Vec<N> = roots.to_vec();
         let mut walked = 0u64;
         while let Some(c) = todo.pop() {
             walked += 1;
             let c = self.core.resolve(c);
             // a constant made in these rounds (a vivified container) names their cells
-            if seen[c as usize] || (self.core.frozen[c as usize] && !matches!(self.core.ops[c as usize], Op::Const)) {
+            if seen.has(c) || (self.core.frozen[c as usize] && !matches!(self.core.ops[c as usize], Op::Const)) {
                 continue;
             }
-            seen[c as usize] = true;
+            seen.at[c as usize] = seen.walk;
             todo.extend(self.core.ops[c as usize].operands(&self.core.sites));
             if let Some(d) = deps.get(&c) {
                 todo.extend(d.iter().copied());
@@ -1589,6 +1574,8 @@ impl Store {
             }
         }
         self.core.charge(walked, 0);
+        self.marks.walk = seen.walk;
+        seen.cost = walked;
         seen
     }
 
@@ -1705,7 +1692,8 @@ impl Readers {
 
     /// The readers a change of `c` can change: every whole reader, and the
     /// key readers of the keys whose entries changed (`None`: all of them).
-    fn wake(&self, c: N, keys: Option<&[String]>, out: &mut Vec<N>) {
+    fn woken(&self, c: N, keys: Option<&[String]>) -> Vec<N> {
+        let mut out: Vec<N> = vec![];
         if let Some(rs) = self.whole.get(&c) {
             out.extend(rs);
         }
@@ -1715,6 +1703,7 @@ impl Readers {
                 Some(ks) => ks.iter().filter_map(|k| m.get(k)).for_each(|rs| out.extend(rs)),
             }
         }
+        out
     }
 }
 
@@ -2491,6 +2480,38 @@ impl Core {
     }
 
     /// Joins of cells made from `from` on are found by no later join.
+    /// Takes `c` out of the memo its equation is found by.
+    fn forget(&mut self, c: N) {
+        fn drop_from<Q: std::hash::Hash + Eq>(memo: &mut HashMap<Q, N>, key: &Q, c: N) -> bool {
+            let held = memo.get(key) == Some(&c);
+            if held {
+                memo.remove(key);
+            }
+            held
+        }
+        match &self.ops[c as usize] {
+            Op::Join(set) => {
+                if drop_from(&mut self.join_memo, set, c) {
+                    self.join2_memo.clear();
+                }
+            }
+            Op::Read(b, st) => {
+                drop_from(&mut self.read_memo, &(*b, st.clone()), c);
+            }
+            Op::Extend(b, p, v) => {
+                drop_from(&mut self.ext_memo, &(*b, p.clone(), *v), c);
+            }
+            Op::When(b, g, v) => {
+                drop_from(&mut self.when_memo, &(*b, g.clone(), *v), c);
+            }
+            Op::Below(site) => {
+                drop_from(&mut self.below_memo, site, c);
+            }
+            // found by no memo of their own
+            Op::Const | Op::Hole | Op::Alias(_) | Op::Ctor(_) => {}
+        }
+    }
+
     fn forget_joins_from(&mut self, from: N) {
         if (from as usize) == self.ops.len() {
             return;
@@ -2684,8 +2705,6 @@ impl Core {
                     let x = self.cur(vals, p);
                     self.join_into(&mut acc, &x);
                 }
-                // what `solve.rs` closes a growing list by (`Reach::spread`)
-                debug_assert!(!st.reads_part() || !acc.arms.iter().any(|a| matches!(a, Arm::Seq { form: 1, .. } | Arm::Hash { form: 1, .. })), "a place holds a list of values: {st:?} {acc:?}");
                 acc
             }
             Op::Extend(b, path, v) => {
@@ -3405,7 +3424,13 @@ impl Core {
                 sides.push((v, pfx, 1));
             }
         }
-        let p = sides.iter().map(|s| s.1).min().unwrap_or(0);
+        // Lists of several layouts make a computed one, which keeps
+        // `COMPUTED_SLOTS` by position: a loop taking a value off a long
+        // list each time round shortens the prefix by one, so what it keeps
+        // is how many rounds that takes.
+        let one_layout = sides.iter().all(|s| (s.1, s.2) == (sides[0].1, sides[0].2));
+        let least = sides.iter().map(|s| s.1).min().unwrap_or(0);
+        let p = if one_layout { least } else { least.min(COMPUTED_SLOTS) };
         let g = sides.iter().fold(0, |acc, s| gcd(gcd(acc, s.2), s.1 - p));
         let prefix: Vec<Slot> = (0..p).map(|i| fold(self, sides.iter().map(|s| s.0[i]).collect())).collect();
         if g == 0 {
@@ -4003,6 +4028,10 @@ impl Core {
                         }
                         _ => (None, self.unknown, self.unknown),
                     };
+                    // no entry, no pair
+                    if op == L::Each && n == Some(0) {
+                        continue;
+                    }
                     let (key, value) = (known(self, key), known(self, value));
                     match (op, n) {
                         (L::Each, _) => exact(vec![Slot { n: key }, Slot { n: value }]),
@@ -4300,12 +4329,7 @@ impl Core {
                 one(Self::seq_arm(0, vec![Self::lslot(v)], 0, 0))
             }
             // a list op on nothing makes the list it works on (`pop @{$h->{a}}`)
-            Hop::Pop | Hop::Shift | Hop::Clear | Hop::PopStar | Hop::ShiftStar => one(Self::seq_arm(0, vec![], 0, 0)),
-            // a closure may run no times: the empty list and every length
-            Hop::AppendStar | Hop::PrependStar => {
-                let v = vt.unwrap_or(self.unknown);
-                one(Self::seq_arm(0, vec![Self::lslot(v)], 1, 0))
-            }
+            Hop::Pop | Hop::Shift | Hop::Clear => one(Self::seq_arm(0, vec![], 0, 0)),
             // nothing there is what the use makes of undef
             Hop::Admits(n) if rest.is_empty() => {
                 let made = self.admitted(&Val { abs: Abs::MaybeUndef, ..Val::default() }, *n);
@@ -4338,7 +4362,7 @@ impl Core {
         if let [Hop::Admits(n)] = hops {
             return self.admitted(v, *n);
         }
-        if let (Some(x), [h @ (Hop::Append | Hop::Prepend | Hop::AppendStar | Hop::PrependStar | Hop::Insert)]) = (vt, hops) {
+        if let (Some(x), [h @ (Hop::Append | Hop::Prepend | Hop::Insert)]) = (vt, hops) {
             return self.write_spliced(vals, v, h, x, replaces, site);
         }
         if let (Some(x), [Hop::Merge]) = (vt, hops) {
@@ -4522,9 +4546,7 @@ impl Core {
                 for a2 in self.splice_arm(&empty, h, &ls, lr, lf) {
                     self.insert_arm(&mut w.arms, a2);
                 }
-                if !matches!(h, Hop::AppendStar | Hop::PrependStar) {
-                    w.abs = Abs::Proven;
-                }
+                w.abs = Abs::Proven;
             }
             self.join_into(&mut out, &w);
         }
@@ -4578,17 +4600,6 @@ impl Core {
                 s2.extend_from_slice(&slots[p + r..]);
                 vec![seq(s2, 1, sf)]
             }
-            // a closure adds the list any number of times: its values repeat.
-            // TODO(splice-star-least): sound, not least: an exact list
-            // [s1, s2] repeated is (s1 s2)* by the gcd rule, not g* over
-            // their join (owner: the solver port thread).
-            Hop::AppendStar | Hop::PrependStar => {
-                let g = self.join(&all_of(ls));
-                let h1 = if matches!(h, Hop::AppendStar) { Hop::Append } else { Hop::Prepend };
-                let mut out = vec![a.clone()];
-                out.extend(self.splice_arm(a, &h1, &[Self::lslot(g)], 1, 0));
-                out
-            }
             Hop::Insert => {
                 let mut all = all_of(slots);
                 all.extend(all_of(ls));
@@ -4621,10 +4632,7 @@ impl Core {
                 for a in nv.arms {
                     self.insert_arm(&mut out.arms, a);
                 }
-                // a closure may run no times, leaving what was there
-                if !matches!(hops.first(), Some(Hop::AppendStar | Hop::PrependStar | Hop::ShiftStar | Hop::PopStar)) {
-                    out.abs = Abs::Proven;
-                }
+                out.abs = Abs::Proven;
             }
         }
         out
@@ -4687,6 +4695,9 @@ impl Core {
                         None if removes(rest) => return vec![a.clone()],
                         // an escape the rest does not cover makes no key
                         None if escapes(rest, vt) && krest.is_none() => return vec![a.clone()],
+                        // and one whose rest already gives anything is told
+                        // nothing by it
+                        None if escapes(rest, vt) && rest.len() == 1 && krest.is_some_and(|(_, v)| v.n == unk) => return vec![a.clone()],
                         None => {
                             let made = self.vivify(vals, site.e, rest, vt, false);
                             // an unlisted key the rest covers may be there
@@ -4698,7 +4709,10 @@ impl Core {
                                     let m = self.below(site, at);
                                     match made {
                                         Some(v) => self.join(&[v, m]),
-                                        None => m,
+                                        // an escape makes no key: one that
+                                        // was missing still is, as without
+                                        // a rest
+                                        None => self.join(&[m, self.hope]),
                                     }
                                 }
                                 (made, _, _) => made.unwrap_or(unk),
@@ -4782,14 +4796,14 @@ impl Core {
                     }
                     // where a list is a map, a list write on a map lands on
                     // some key, as a computed key does
-                    Hop::Index(_) | Hop::AnyIndex | Hop::Append | Hop::Prepend | Hop::Insert | Hop::AppendStar | Hop::PrependStar if self.cfg.rules.list_into_map => {
+                    Hop::Index(_) | Hop::AnyIndex | Hop::Append | Hop::Prepend | Hop::Insert if self.cfg.rules.list_into_map => {
                         let mut h2 = hops.to_vec();
                         h2[0] = Hop::AnyKey;
                         return self.write_arm(vals, a, &h2, vt, replaces, site);
                     }
                     // and one taken off either end may be any entry: what
                     // the rest may hold is no longer known
-                    Hop::Shift | Hop::Pop | Hop::ShiftStar | Hop::PopStar if self.cfg.rules.list_into_map => {
+                    Hop::Shift | Hop::Pop if self.cfg.rules.list_into_map => {
                         if krest.is_none() {
                             krest = self.open_rest(None);
                         }
@@ -4797,7 +4811,7 @@ impl Core {
                     // a list write on a hash dies on this arm (`Not an ARRAY
                     // reference`): the arm goes on as it was, as a list arm
                     // does under a key write
-                    Hop::Index(_) | Hop::AnyIndex | Hop::Append | Hop::Prepend | Hop::Shift | Hop::Pop | Hop::Insert | Hop::AppendStar | Hop::PrependStar | Hop::ShiftStar | Hop::PopStar => return vec![a.clone()],
+                    Hop::Index(_) | Hop::AnyIndex | Hop::Append | Hop::Prepend | Hop::Shift | Hop::Pop | Hop::Insert => return vec![a.clone()],
                     // nothing names a place to take out
                     Hop::Remove => return vec![a.clone()],
                     // anything else (a clear with hops below, a hop the lab does
@@ -4870,7 +4884,7 @@ impl Core {
                         // arm goes on as it was, as a hash arm under a list write
                         Hop::Hash(_) | Hop::AnyKey | Hop::Remove | Hop::Merge => return vec![a.clone()],
                         // anything else with hops below may change any position
-                        Hop::Unknown | Hop::Other(_) | Hop::Admits(_) | Hop::Shift | Hop::Pop | Hop::Insert | Hop::Clear | Hop::Replaces | Hop::AppendStar | Hop::PrependStar | Hop::ShiftStar | Hop::PopStar => {
+                        Hop::Unknown | Hop::Other(_) | Hop::Admits(_) | Hop::Shift | Hop::Pop | Hop::Insert | Hop::Clear | Hop::Replaces => {
                             return vec![self.join_unknown_positions(slots, r, sf, unk, true, form)];
                         }
                     };
@@ -4950,36 +4964,6 @@ impl Core {
                         slots.push(Self::lslot(one));
                         vec![seq(slots, 1, 0)]
                     }
-                    // `x = e | x ++ v`: `e ++ v*`; a list with a rest already takes v into it.
-                    Hop::AppendStar | Hop::PrependStar if exact => {
-                        let s2 = Self::lslot(v);
-                        let mut out = vec![a.clone()];
-                        if first == &Hop::AppendStar {
-                            slots.push(s2);
-                            out.push(seq(slots, 1, 0));
-                        } else {
-                            slots.insert(0, s2);
-                            out.push(Arm::Seq { form, rest: 1, suffix: n as u32, slots });
-                        }
-                        out
-                    }
-                    Hop::AppendStar => {
-                        let mut out = vec![a.clone()];
-                        out.extend(self.write_arm(vals, a, &[Hop::Append], vt, replaces, site));
-                        out
-                    }
-                    // the mirror of Append on a list with a rest: every prepend
-                    // lands before the prefix, so the prefix joins the rest
-                    // (`v* ++ e` keeps one rest, and the closure stays
-                    // idempotent: one more prepend changes nothing)
-                    Hop::PrependStar => {
-                        let mut all: Vec<N> = slots[..p + r].iter().map(|s| s.n).collect();
-                        all.push(v);
-                        let one = self.join(&all);
-                        let mut s2 = vec![Self::lslot(one)];
-                        s2.extend_from_slice(&slots[p + r..]);
-                        vec![a.clone(), seq(s2, 1, sf)]
-                    }
                     Hop::Insert => {
                         let mut all: Vec<N> = slots.iter().map(|s| s.n).collect();
                         if let Some(v) = vt {
@@ -4995,7 +4979,7 @@ impl Core {
                     // it takes from the suffix, or leaves the empty list
                     Hop::Shift if p == 0 && r > 0 => {
                         let empty = if sf > 0 { slots[n - sf + 1..].to_vec() } else { vec![] };
-                        vec![seq(rotate_group_front(&slots, r, sf), r, sf), seq(empty, 0, 0)]
+                        vec![seq(rotate_group_front(&slots, r), r, sf), seq(empty, 0, 0)]
                     }
                     Hop::Shift => {
                         if slots.is_empty() {
@@ -5023,22 +5007,6 @@ impl Core {
                         slots.pop();
                         vec![seq(slots, r, sf - 1)]
                     }
-                    // every tail: one per prefix slot taken (structural, bounded by the prefix)
-                    Hop::ShiftStar if exact => (0..=n).map(|k| seq(slots[k..].to_vec(), 0, 0)).collect(),
-                    // every tail: the prefix goes, then the rest (empty), then the suffix
-                    // and inside the group, every rotation of it
-                    Hop::ShiftStar => (0..=p)
-                        .map(|k| seq(slots[k..].to_vec(), r, sf))
-                        .chain((1..r).map(|j| seq(rotate_group_front_by(&slots[p..], r, sf, j), r, sf)))
-                        .chain((0..=sf).map(|k| seq(slots[n - sf + k..].to_vec(), 0, 0)))
-                        .collect(),
-                    Hop::PopStar if exact => (0..=n).map(|k| seq(slots[..k].to_vec(), 0, 0)).collect(),
-                    // the suffix goes, then the group (every rotation of it), then the prefix
-                    Hop::PopStar => (0..=sf)
-                        .map(|k| seq(slots[..p + r + k].to_vec(), r, k))
-                        .chain((1..r).map(|j| seq(rotate_group_back_by(&slots[..p + r], r, j), r, 0)))
-                        .chain((0..=p).map(|k| seq(slots[..k].to_vec(), 0, 0)))
-                        .collect(),
                     Hop::Index(i) => {
                         let set = |s: &mut Slot| match vt {
                             Some(v) => *s = Self::lslot(v),
@@ -6165,15 +6133,8 @@ impl Parts {
 /// part and the suffix.
 /// The slots after one shift off a list with no prefix and a group of `r`:
 /// the group's tail as a prefix, then the group, then the suffix.
-fn rotate_group_front(slots: &[Slot], r: usize, sf: usize) -> Vec<Slot> {
-    rotate_group_front_by(slots, r, sf, 1)
-}
-
-/// `j` shifts into the group (`slots` starts at the group): its last
-/// `r - j` slots as a prefix, then the group, then the suffix.
-fn rotate_group_front_by(slots: &[Slot], r: usize, sf: usize, j: usize) -> Vec<Slot> {
-    let _ = sf;
-    let mut out = slots[j..r].to_vec();
+fn rotate_group_front(slots: &[Slot], r: usize) -> Vec<Slot> {
+    let mut out = slots[1..r].to_vec();
     out.extend_from_slice(slots);
     out
 }
@@ -6182,18 +6143,11 @@ fn rotate_group_front_by(slots: &[Slot], r: usize, sf: usize, j: usize) -> Vec<S
 /// (the group ends the slots): the prefix and the group's first `r - 1`
 /// slots, then the group rotated to start at its last slot.
 fn rotate_group_back(slots: &[Slot], r: usize) -> Vec<Slot> {
-    rotate_group_back_by(slots, r, 1)
-}
-
-/// `j` pops into the group: the prefix and the group's first `r - j`
-/// slots, then the group rotated to start at slot `r - j`.
-fn rotate_group_back_by(slots: &[Slot], r: usize, j: usize) -> Vec<Slot> {
     let n = slots.len();
-    let p = n - r;
-    let g = &slots[p..];
-    let mut out = slots[..p + r - j].to_vec();
-    out.extend_from_slice(&g[r - j..]);
-    out.extend_from_slice(&g[..r - j]);
+    let g = &slots[n - r..];
+    let mut out = slots[..n - 1].to_vec();
+    out.push(g[r - 1].clone());
+    out.extend_from_slice(&g[..r - 1]);
     out
 }
 
