@@ -469,12 +469,12 @@ impl<'a> Builder<'a> {
                     self.pair_co_declared(m, key_id);
                 }
             }
-            plugin::EmitAction::HashKeyAccess { name, owner, var_text, span, access } => {
+            plugin::EmitAction::HashKeyAccess { name, owner, span, access } => {
                 // Owner-carrying binding so the linkage pass (which looks
                 // for HashKeyAccess → HashKeyDef by name+owner) pairs these
                 // refs to both in-file and cross-file defs automatically.
                 self.refs.push(Ref {
-                    kind: RefKind::HashKeyAccess { var_text, dies_on_undef: false, literal: false },
+                    kind: RefKind::HashKeyAccess { var_text: String::new(), dies_on_undef: false, literal: false },
                     span,
                     scope: self.current_scope(),
                     target_name: name,

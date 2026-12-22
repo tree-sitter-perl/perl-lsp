@@ -1091,9 +1091,9 @@ impl<'a> Builder<'a> {
                         declared_class,
                     });
                 }
-                EmitAction::HashKeyAccess { name, owner, var_text, span, access } => {
+                EmitAction::HashKeyAccess { name, owner, span, access } => {
                     refs.push(GatedRef {
-                        kind: RefKind::HashKeyAccess { var_text, dies_on_undef: false, literal: false },
+                        kind: RefKind::HashKeyAccess { var_text: String::new(), dies_on_undef: false, literal: false },
                         span,
                         target_name: name,
                         access,
