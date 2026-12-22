@@ -388,16 +388,22 @@ impl<K: Kinds> ValueStores<K> {
     /// store whose class order the asker contradicts starts afresh.
     /// `None` where the store cannot hold or print the answer.
     pub fn join(&mut self, values: &[&Value<K>], order: &dyn crate::solver::order::TypeOrder, budget: usize) -> Option<Value<K>> {
-        self.joined(order, &mut |store| store.join(values, order, budget))
+        self.join_within(values, order, budget, crate::solver::graph::UNION_WIDTH_CAP)
+    }
+
+    /// [`Self::join`] under another cap on kinds: a step of a join its
+    /// caller widens once, at the end, takes none.
+    pub fn join_within(&mut self, values: &[&Value<K>], order: &dyn crate::solver::order::TypeOrder, budget: usize, width_cap: usize) -> Option<Value<K>> {
+        self.joined(order, width_cap, &mut |store| store.join(values, order, budget))
     }
 
     /// `ValueStore::part`, as `join`.
     pub fn part(&mut self, base: &Value<K>, path: &[Step], order: &dyn crate::solver::order::TypeOrder, budget: usize) -> Option<Value<K>> {
-        self.joined(order, &mut |store| store.part(base, path, order, budget))
+        self.joined(order, crate::solver::graph::UNION_WIDTH_CAP, &mut |store| store.part(base, path, order, budget))
     }
 
-    fn joined(&mut self, order: &dyn crate::solver::order::TypeOrder, ask: &mut dyn FnMut(&mut ValueStore<K>) -> Joined<K>) -> Option<Value<K>> {
-        let cfg = SolveConfig { rules: crate::solver::graph::LangRules::of(order), ..SolveConfig::new(K::engine()) };
+    fn joined(&mut self, order: &dyn crate::solver::order::TypeOrder, width_cap: usize, ask: &mut dyn FnMut(&mut ValueStore<K>) -> Joined<K>) -> Option<Value<K>> {
+        let cfg = SolveConfig { width_cap, rules: crate::solver::graph::LangRules::of(order), ..SolveConfig::new(K::engine()) };
         for _ in 0..2 {
             match self.with(cfg.clone(), &mut *ask) {
                 Joined::Value(v) => return Some(v),

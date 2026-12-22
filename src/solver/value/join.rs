@@ -1633,12 +1633,18 @@ pub fn join_traced<K: Kinds>(
     trace: &mut dyn FnMut(&dyn Fn() -> Widening<K>),
 ) -> Value<K> {
     if a == b {
-        return a.clone();
+        return joined_alone(a);
     }
     if let Some(v) = in_store(&[a, b], order) {
         return v;
     }
     as_one_join(order, trace, |trace| join_exact(a, b, order, trace))
+}
+
+/// The join of one value: itself, or `Never` where it needs a part that
+/// never has a value ([`Value::holds_never_part`]), as beside any other.
+fn joined_alone<K: Kinds>(t: &Value<K>) -> Value<K> {
+    if t.holds_never_part() { Value::Never } else { t.clone() }
 }
 
 thread_local! {
@@ -1694,7 +1700,15 @@ fn in_store<K: Kinds>(values: &[&Value<K>], order: &dyn TypeOrder) -> Option<Val
     }
     let _out = Out;
     let budget = values.iter().map(|v| super::lower::printed_size(*v)).fold(crate::solver::graph::PRINT_BUDGET, usize::saturating_add);
-    let v = K::with_value_stores(|stores| stores.join(values, order, budget));
+    // A step of a join under way is exact, like every other of its steps:
+    // what it answers is widened once, with the whole (`as_one_join`).
+    let step = ONE_JOIN.with(|(depth, wide)| {
+        let step = depth.get() > 0;
+        wide.set(wide.get() || step);
+        step
+    });
+    let width_cap = if step { usize::MAX } else { UNION_WIDTH_CAP };
+    let v = K::with_value_stores(|stores| stores.join_within(values, order, budget, width_cap));
     // charged as the question it is, whatever the store held already
     super::store::charge(values, v.as_ref());
     if v.is_none() {
@@ -2016,7 +2030,6 @@ fn from_arms<K: Kinds>(
     if over_cap(&out) {
         ONE_JOIN.with(|(_, wide)| wide.set(true));
     }
-    out.sort();
     let value = match out.len() {
         0 => None,
         1 => out.pop(),
@@ -2055,7 +2068,6 @@ fn capped<K: Kinds>(
         out = others;
         out.push(Value::String);
     }
-    out.sort();
     match out.len() {
         1 => out.pop().expect("one arm"),
         _ => Value::Union(v::UnionArms::of(out)),
@@ -2992,7 +3004,7 @@ pub(super) fn join_all_traced_by<K: Kinds>(
 ) -> Option<Value<K>> {
     let (first, rest) = types.split_first()?;
     if rest.is_empty() {
-        return Some(first.clone());
+        return Some(joined_alone(first));
     }
     if let Some(v) = in_store(&types.iter().collect::<Vec<_>>(), order) {
         return Some(v);

@@ -419,6 +419,18 @@ impl Val {
     }
 }
 
+/// What a container's part holds, as its constructor asks (`Core::built`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    /// No value: a container that needs it has none.
+    Nothing,
+    /// No value yet, being the container itself: the μ.
+    Itself,
+    /// Absence and nothing else.
+    Absent,
+    Value,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Step {
     Key(String),
@@ -1140,6 +1152,49 @@ impl Store {
         let chaos = cfg.chaos.map(|seed| super::solve::Rng(0x9E3779B97F4A7C15 ^ seed.wrapping_mul(0x2545F4914F6CDD1D) | 1));
         let core = Core::new(cfg);
         Store { core, vals: vec![], settled: 0, seen: (0, 0), chaos, marks: Reach::default() }
+    }
+
+    /// A closed hash handed in from outside, by the literal's own rule: a
+    /// value can spell a part that never has a value, and the hash needing
+    /// it is as empty handed in as built here.
+    pub fn closed_hash(&mut self, form: u8, keys: Vec<(String, Slot)>, rest: Option<(Slot, Slot)>) -> N {
+        self.closed_ctor(Core::hash_arm(form, keys.into_iter().map(|(k, s)| (k.into(), s)).collect(), rest))
+    }
+
+    /// `closed_hash`, for a list.
+    pub fn closed_seq(&mut self, form: u8, slots: Vec<Slot>, rest: u32, suffix: u32) -> N {
+        self.closed_ctor(Core::seq_arm(form, slots, rest, suffix))
+    }
+
+    fn closed_ctor(&mut self, arm: Arm) -> N {
+        let core = &self.core;
+        let v = Core::built(arm, |n| {
+            let n = core.resolve(n);
+            // a part of a recursion still being laid is taken to have a value
+            if !core.frozen[n as usize] {
+                return Part::Value;
+            }
+            let v = core.get(&self.vals, n);
+            match v.is_bottom() {
+                true => Part::Nothing,
+                false if v.is_absent_only() => Part::Absent,
+                false => Part::Value,
+            }
+        });
+        match v.is_bottom() {
+            true => self.core.bottom,
+            false => self.core.done(v),
+        }
+    }
+
+    /// A closed value that may be missing: absence alone where the value is
+    /// one that never comes, so the slot reads as one a write proved absent.
+    pub fn closed_hoped(&mut self, n: N) -> N {
+        let r = self.core.resolve(n);
+        match self.core.frozen[r as usize] && self.core.get(&self.vals, r).is_bottom() {
+            true => self.core.hope,
+            false => self.core.with_hope(r),
+        }
     }
 
     /// The values of the cells made since the last commit join the table.
@@ -2679,25 +2734,33 @@ impl Core {
     /// of the literal's own cell): a value that holds itself is a value,
     /// the μ, whether it was written or spelled.
     fn ctor_val(&mut self, vals: &[Val], c: N, arm: Arm) -> Val {
+        Self::built(arm, |n| {
+            let v = self.cur(vals, n);
+            match v.is_bottom() {
+                true if self.slot_holds(vals, c, n) => Part::Itself,
+                true => Part::Nothing,
+                false if v.is_absent_only() => Part::Absent,
+                false => Part::Value,
+            }
+        })
+    }
+
+    /// The one constructor of a container over what each of its parts holds.
+    fn built(arm: Arm, mut part: impl FnMut(N) -> Part) -> Val {
         let arm = match arm {
             Arm::Hash { form, keys, rest } => {
-                let rest = match rest {
-                    Some((k, v)) if !self.cur(vals, k.n).is_bottom() && !self.cur(vals, v.n).is_bottom() => Some((k, v)),
-                    _ => None,
-                };
+                let mut holds = |s: Slot| !matches!(part(s.n), Part::Nothing | Part::Itself);
+                let rest = rest.filter(|(k, v)| holds(*k) && holds(*v));
                 let mut kept = Vec::with_capacity(keys.len());
                 for (k, s) in keys {
-                    let v = self.cur(vals, s.n);
-                    if v.is_bottom() && !self.slot_holds(vals, c, s.n) {
-                        return Val::default();
+                    match part(s.n) {
+                        Part::Nothing => return Val::default(),
+                        // a key that can only be missing says nothing a hash
+                        // without a rest does not; beside a rest it says the
+                        // rest does not cover it, and stays
+                        Part::Absent if rest.is_none() => {}
+                        Part::Absent | Part::Itself | Part::Value => kept.push((k, s)),
                     }
-                    // a key that can only be missing says nothing a hash
-                    // without a rest does not; beside a rest it says the
-                    // rest does not cover it, and stays
-                    if v.is_absent_only() && rest.is_none() {
-                        continue;
-                    }
-                    kept.push((k, s));
                 }
                 Arm::Hash { form, keys: kept, rest }
             }
@@ -2706,7 +2769,7 @@ impl Core {
                 let pfx = if r == 0 { n } else { n - r - x };
                 let mut group_ok = true;
                 for (i, s) in slots.iter().enumerate() {
-                    if !self.cur(vals, s.n).is_bottom() || self.slot_holds(vals, c, s.n) {
+                    if part(s.n) != Part::Nothing {
                         continue;
                     }
                     if i >= pfx && i < pfx + r {

@@ -601,13 +601,13 @@ impl<'s, K: Kinds> Lower<'s, K> {
                     self.store.note_key(k);
                 }
                 let rest = rest.as_ref().map(|r| (self.slot(&r.key, env), self.slot(&r.value, env)));
-                self.store.hash(u8::from(*form), ks, rest)
+                self.store.closed_hash(u8::from(*form), ks, rest)
             }
             I::Sequence(s) => {
                 let slots = self.seq_slots(s.slots(), env);
                 self.store.note_len(slots.len());
                 let (r, sf) = layout(s.rest().len() as u32, s.suffix().len() as u32, slots.len());
-                self.store.seq(u8::from(s.form), slots, r, sf)
+                self.store.closed_seq(u8::from(s.form), slots, r, sf)
             }
             I::Optional(x) => {
                 let n = self.closed_in(x, env);
@@ -616,8 +616,7 @@ impl<'s, K: Kinds> Lower<'s, K> {
             }
             I::Hopefully(x) => {
                 let n = self.closed_in(x, env);
-                let h = self.store.hope;
-                self.store.join(&[n, h])
+                self.store.closed_hoped(n)
             }
             I::Open(x) => {
                 let n = self.closed_in(x, env);
@@ -684,7 +683,7 @@ impl<'s, K: Kinds> Lower<'s, K> {
     fn slot(&mut self, h: &Held<K>, env: &[N]) -> Slot {
         let (hoped, t) = held_parts(h);
         let n = self.closed_in(t, env);
-        Slot { n: if hoped { self.store.with_hope(n) } else { n } }
+        Slot { n: if hoped { self.store.closed_hoped(n) } else { n } }
     }
 
     fn seq_slots(&mut self, list: &SharedSeq<K>, env: &[N]) -> Vec<Slot> {

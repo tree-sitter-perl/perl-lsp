@@ -191,17 +191,17 @@ fn equal(x: &InferredType, y: &InferredType, _: &dyn TypeOrder) -> bool {
     x == y
 }
 
-/// Equal, or each within the other: the join of the two is one of them,
-/// whichever is asked first.
-// TODO(recursion-normal-form): a join that meets a recursion can answer it
-// opened one level where another order answers it closed. Both spell one
-// type and the graph that settles recursions does not yet make them one
-// node; until it does, an answer holding a recursion is compared as a type,
-// not as a spelling. Owner: the term-algebra thread.
-fn equal_as_types(x: &InferredType, y: &InferredType, order: &dyn TypeOrder) -> bool {
-    let _exact = Exact::enter();
-    let (xy, yx) = (join(x, y, order), join(y, x, order));
-    x == y || ((xy == *x || xy == *y) && (yx == *x || yx == *y))
+/// Equal, or one type spelled twice: each stands within the other in the
+/// solver's order.
+// TODO(recursion-normal-form): a join of recursions whose answer prints past
+// the store's budget is joined on the values themselves, and what comes back
+// can name one recursion twice or stand opened one level, by the order met.
+// Until that path answers in the store's one spelling, an answer holding a
+// recursion is compared as a type, not as a spelling. Owner: the
+// term-algebra thread.
+fn equal_as_types(x: &InferredType, y: &InferredType, _: &dyn TypeOrder) -> bool {
+    use crate::model::witnesses::solver::engine::{compare, Compared};
+    x == y || compare(x, y) == Compared::Same
 }
 
 fn laws(order: &dyn TypeOrder, seed: u64, rounds: usize, depth: usize, recs: &[InferredType], same: Same) -> Vec<(&'static str, Broken)> {
@@ -300,6 +300,63 @@ fn fuzz_the_join_is_a_lattice_join_over_recursions() {
 }
 
 
+fn hash<T: Into<Held>>(keys: Vec<(&str, T)>) -> InferredType {
+    let keys = keys.into_iter().map(|(k, t)| (k.to_string(), Some(t.into()))).collect();
+    InferredType::HashWithKeys { keys: SharedKeys::in_order(keys), rest: None, form: ListForm::Ref }
+}
+
+/// A join made inside another is a step of it: only the whole is widened, or
+/// a value past the cap would forget arms the next one absorbs.
+#[test]
+fn a_step_of_a_join_is_not_widened() {
+    use InferredType as T;
+    let four = join_all(&[T::HashRef, T::Numeric, T::String, T::CodeRef { return_edge: None }], &Unordered).unwrap();
+    assert_eq!(join(&T::Regexp, &four, &Unordered), T::Unknown, "a join of its own is widened");
+    let _exact = Exact::enter();
+    let wide = join(&T::Regexp, &four, &Unordered);
+    assert!(matches!(&wide, T::Union(arms) if arms.len() == UNION_WIDTH_CAP + 1), "{}", show(&wide));
+    assert_eq!(join(&wide, &T::Regexp, &Unordered), wide);
+    assert_eq!(join(&wide, &four, &Unordered), wide);
+}
+
+/// A hash that needs a key which never has a value is no value: it adds
+/// nothing to a join, whatever it meets and in whatever grouping.
+#[test]
+fn a_container_that_needs_a_never_joins_as_never() {
+    use InferredType as T;
+    let dead = hash(vec![("d", T::Never)]);
+    let (b, h) = (T::ClassName("B".into()), T::HashRef);
+    let live = join(&b, &h, &Unordered);
+    assert_eq!(join(&dead, &live, &Unordered), live);
+    assert_eq!(join(&join(&dead, &b, &Unordered), &h, &Unordered), live);
+    assert_eq!(join(&dead, &dead, &Unordered), T::Never);
+    assert_eq!(join_all(&[dead], &Unordered), Some(T::Never));
+}
+
+/// A key that can only be missing says nothing a hash without a rest does
+/// not, so a value read into the solver with one is the value without it.
+#[test]
+fn a_key_that_can_only_be_missing_is_no_key() {
+    use InferredType as T;
+    let said = hash(vec![("a", Held::new(T::String)), ("c", Held::new(T::Never).hoped(true))]);
+    let plain = hash(vec![("a", T::String)]);
+    for other in [T::Numeric, hash(vec![("a", T::Numeric)])] {
+        assert_eq!(join(&said, &other, &Unordered), join(&plain, &other, &Unordered));
+    }
+}
+
+/// A union's arms stand in one order, whoever made it.
+#[test]
+fn a_union_is_one_value_in_whatever_order_its_arms_were_given() {
+    use InferredType as T;
+    let list = T::Sequence(Seq::new(vec![], vec![Held::new(T::String)], vec![], ListForm::Ref));
+    let arms = vec![T::Numeric, T::ClassName("A".into()), hash(vec![("a", T::String)]), list];
+    let of = |arms: Vec<T>| T::Union(super::types::UnionArms::unjoined(arms));
+    let back = arms.iter().rev().cloned().collect();
+    assert_eq!(of(arms.clone()), of(back));
+    assert_eq!(of(arms.clone()), join_all(&arms, &Unordered).unwrap());
+}
+
 /// A place's value with its part writes laid over it is monotone in the
 /// value: whatever gate decides whether a write is laid, a value that grew
 /// reads at least what the smaller one read with the write laid. A gate that
@@ -319,7 +376,8 @@ fn writes_laid_are_monotone(writes: &[WriteKey], reading: Reading) -> String {
     let mut report = String::new();
     for (name, order) in [("no order", &Unordered as &dyn TypeOrder), ("classes", &Classes)] {
         // `ArrayRef` and `[unknown…]` are one value spelled twice (the solver
-        // reads the one as the other). On meanings `x|…` admits anything, as
+        // reads the one as the other), and so are `HashRef` and the hash of
+        // no named key whose rest takes anything. On meanings `x|…` admits anything, as
         // the top does; on hints it shows `x`, and `x ⊔ unknown = x|…` puts
         // the untyped value below every open one.
         // A union is read as its arms joined, at every level: under classes
@@ -327,6 +385,7 @@ fn writes_laid_are_monotone(writes: &[WriteKey], reading: Reading) -> String {
         let norm = |t: &InferredType| {
             let mut pre = |t: &InferredType| match t {
                 InferredType::ArrayRef => Some(InferredType::Sequence(Seq::new(vec![], vec![Held::new(InferredType::Unknown)], vec![], ListForm::Ref))),
+                InferredType::HashWithKeys { keys, rest: Some(rest), form: ListForm::Ref } if keys.is_empty() && *rest == KeyRest::unknown() => Some(InferredType::HashRef),
                 InferredType::Open(_) if reading == Reading::Meanings => Some(InferredType::Unknown),
                 _ => None,
             };
@@ -472,7 +531,8 @@ fn reads_are_monotone(rounds: usize, seed: u64) {
     let (mut mono, mut add) = (Broken::default(), Broken::default());
     let mut rng = Rng(seed);
     for _ in 0..rounds {
-        let _exact = Exact::enter();
+        // Values as a reader gets them, widened: a join left exact past the
+        // cap is a step of one still under way, and no read takes it.
         let mut one = || {
             let depth = 1 + rng.below(3);
             let t = value(&mut rng, depth, &[], order);
