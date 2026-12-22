@@ -3966,14 +3966,17 @@ pub(super) fn fresh_dispatch_receiver(
     class: &str,
 ) -> Option<InferredType> {
     if let Some(t) = incoming {
-        // A stored system's receiver is free: the caller fills it in.
-        if matches!(t, InferredType::Pending { pass, .. } if super::solver::engine::is_free(*pass)) {
+        // A receiver the solver holds by name, whole or as an arm (a stored
+        // system's free receiver copied through `my $class = ref $i || $i`),
+        // says its class once the system is solved: naming none yet is not
+        // naming none.
+        if t.holds_solver_name() {
             return Some(t.clone());
         }
         // The invocant is whatever the call passed (`$obj->Maker::build`
         // on an Invoker is an Invoker); only a receiver naming no class
         // falls back to the class the method was found in.
-        if t.class_name().is_some() {
+        if t.receiver_arms().iter().any(|a| a.class_name().is_some()) {
             return Some(t.clone());
         }
     }

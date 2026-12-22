@@ -1362,11 +1362,20 @@ impl<K: Kinds> Value<K> {
     /// This value as the receiver a method called on it runs with: a
     /// string naming a class calls the class's method (`(ref $self)->new`),
     /// whose `$class` is that class, and one naming several dispatches on
-    /// each. Every reader that splits a receiver into the classes it
-    /// dispatches on reads it through this.
+    /// each. One rule per arm, whatever stands beside it (`ref($i) || $i` is
+    /// a class's name or the object). Every reader that splits a receiver
+    /// into the classes it dispatches on reads it through this.
     pub fn into_invocant(self) -> Value<K> {
+        let names = |t: &Value<K>| matches!(t, Value::RefTagOf { names: Some(_), .. });
         match self {
             Value::RefTagOf { names: Some(c), .. } => *c,
+            Value::Union(arms) if arms.iter().any(names) => {
+                let called_on: Vec<Value<K>> = arms.iter().cloned().map(Value::into_invocant).collect();
+                join_all(&called_on, &Unordered).unwrap_or(Value::Unknown)
+            }
+            Value::Open(known) if !known.is_string() || names(&known) => join(&known.into_invocant(), &Value::Unknown, &Unordered),
+            Value::Optional(inner) => join(&inner.into_invocant(), &Value::Undef, &Unordered),
+            Value::Hopefully(inner) => Value::hoped(inner.into_invocant()),
             t => t,
         }
     }
