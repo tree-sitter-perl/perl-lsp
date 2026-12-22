@@ -7,6 +7,41 @@ use super::*;
 /// One class a member access looks in, and the value its member runs on.
 pub type DispatchTarget = crate::solver::value::questions::receivers::DispatchTarget<EngineKinds>;
 
+thread_local! {
+    static WARMING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// This thread is warming a chain (`warm_chain_prefix`), whose own links must
+/// not warm again. Leaves on drop: a file that panics here is caught, and its
+/// worker goes on to other files.
+struct Warming(());
+
+impl Warming {
+    fn enter() -> Option<Self> {
+        (!WARMING.replace(true)).then(|| Warming(()))
+    }
+}
+
+impl Drop for Warming {
+    fn drop(&mut self) {
+        WARMING.set(false);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_panic_while_warming_leaves_the_thread_able_to_warm() {
+    let caught = std::panic::catch_unwind(|| {
+        let _warming = Warming::enter().expect("not warming yet");
+        for _ in 0..2 {
+            assert!(Warming::enter().is_none(), "a chain's own links do not warm again");
+        }
+        std::panic::resume_unwind(Box::new(()));
+    });
+    assert!(caught.is_err());
+    assert!(Warming::enter().is_some());
+}
+
 impl FileAnalysis {
     // ---- Internal resolution helpers ----
 
@@ -337,15 +372,9 @@ impl FileAnalysis {
         r: &Ref,
         module_index: Option<&'a dyn CrossFileLookup>,
     ) -> Option<(crate::model::witnesses::FoldMemoScope<'a>, Option<super::ResolvePass<'a>>)> {
-        thread_local! {
-            static WARMING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-        }
-        if WARMING.with(|w| w.get()) {
-            return None;
-        }
+        let _warming = Warming::enter()?;
         let answers = self.query_pass(module_index);
         let pass = super::ResolvePass::open(self, module_index);
-        WARMING.with(|w| w.set(true));
         let mut prefix: Vec<&Ref> = self
             .refs
             .iter()
@@ -355,7 +384,6 @@ impl FileAnalysis {
         for p in prefix {
             self.resolve_receiver_shared(p, module_index);
         }
-        WARMING.with(|w| w.set(false));
         Some((answers, pass))
     }
 
