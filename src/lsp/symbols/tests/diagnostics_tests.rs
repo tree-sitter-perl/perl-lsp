@@ -966,6 +966,39 @@ sub g {
 }
 
 #[test]
+fn an_isa_past_what_is_declared_is_not_decided() {
+    let guard = |decls: &str, class: &str, tested: &str| {
+        guard_diags(&format!(
+            "{decls}\npackage Main;\nsub g {{\n    my $x = {class}->new;\n    if ($x->isa('{tested}')) {{ return 1; }}\n    return;\n}}\n1;\n"
+        ))
+    };
+    let new = "sub new { bless {}, shift }";
+    // Foo's own parent is nowhere to be read, so Bar may be above it.
+    assert_eq!(guard(&format!("package Foo;\nour @ISA = ('Not::Installed');\n{new}\npackage Bar;"), "Foo", "Bar"), vec![]);
+    // Nor is the tested class: it may be a child of Foo.
+    assert_eq!(guard(&format!("package Foo;\n{new}"), "Foo", "Not::Installed"), vec![]);
+    // An edge that is declared decides, whatever else is missing.
+    let above = guard(&format!("package Foo;\nour @ISA = ('Bar', 'Not::Installed');\n{new}\npackage Bar;"), "Foo", "Bar");
+    assert_eq!(above.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>(), ["redundant-guard"]);
+}
+
+#[test]
+fn an_isa_is_decided_when_every_class_the_value_may_be_agrees() {
+    let guard = |tested: &str| {
+        let codes: Vec<String> = guard_diags(&format!(
+            "package Base;\nsub new {{ bless {{}}, shift }}\npackage A;\nour @ISA = ('Base');\npackage B;\nour @ISA = ('Base');\npackage Other;\npackage Main;\nsub g {{\n    my ($c) = @_;\n    my $x = $c ? A->new : B->new;\n    if ($x->isa('{tested}')) {{ return 1; }}\n    return;\n}}\n1;\n"
+        ))
+        .into_iter()
+        .map(|(c, _)| c)
+        .collect();
+        codes
+    };
+    assert_eq!(guard("Base"), ["redundant-guard"]);
+    assert_eq!(guard("Other"), ["contradictory-guard"]);
+    assert_eq!(guard("A"), Vec::<String>::new());
+}
+
+#[test]
 fn d3_d4_off_by_default() {
     let src = r#"
 package Foo;

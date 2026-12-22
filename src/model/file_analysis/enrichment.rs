@@ -926,27 +926,6 @@ impl FileAnalysis {
         out
     }
 
-    /// True if `ancestor` is on `descendant`'s inheritance chain (or they are
-    /// the same class) — the relatedness test D4 uses to avoid flagging a
-    /// legitimate downcast as a contradiction.
-    fn is_ancestor_of(
-        &self,
-        ancestor: &str,
-        descendant: &str,
-        module_index: Option<&dyn CrossFileLookup>,
-    ) -> bool {
-        let mut found = false;
-        self.for_each_ancestor_class(descendant, module_index, |c| {
-            if c == ancestor {
-                found = true;
-                std::ops::ControlFlow::Break(())
-            } else {
-                std::ops::ControlFlow::Continue(())
-            }
-        });
-        found
-    }
-
     /// D3/D4: each recorded guard whose outcome is constant given its
     /// subject's prior (pre-guard) type — redundant (always-true) or
     /// contradictory (always-false). Only fires on a *confident* prior type
@@ -958,7 +937,7 @@ impl FileAnalysis {
         &self,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Vec<GuardRedundancy> {
-        use crate::solver::value::questions::verdicts::Undefness;
+        use crate::solver::value::questions::verdicts::{IsA, Undefness};
         let mut out = Vec::new();
         let ctx = self.bag_context(module_index);
         for g in &self.guard_sites {
@@ -995,15 +974,11 @@ impl FileAnalysis {
                 },
                 // Rep `ref…eq` guards (HASH/ARRAY/CODE) name no class — residual.
                 GuardPredicate::IsType(tested) => {
-                    let (Some(target), Some(prior_cls)) = (tested.class_name(), prior.class_name()) else { continue };
-                    if prior_cls == target
-                        || self.is_ancestor_of(target, prior_cls, module_index)
-                    {
-                        (true, false) // prior is-a target
-                    } else if self.is_ancestor_of(prior_cls, target, module_index) {
-                        continue; // target is a subclass of prior — a legit downcast
-                    } else {
-                        (false, true) // unrelated concrete classes
+                    let Some(target) = tested.class_name() else { continue };
+                    match prior.isa(target, &ctx) {
+                        IsA::Always => (true, false),
+                        IsA::Never => (false, true),
+                        IsA::Unsaid => continue,
                     }
                 }
             };

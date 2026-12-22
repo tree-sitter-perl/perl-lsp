@@ -93,10 +93,14 @@ so the read can't see the narrowing the guard itself produces.
 
 D3/D4 then compare prior-vs-predicate on confident types only: an absent
 or merely-`Optional` prior leaves the guard meaningful and is skipped.
-Class relatedness routes through the one `for_each_ancestor_class` walk
-(`$x` typed `Foo`, guard `isa('Base')` where `Foo` ⊆ `Base` → redundant;
-unrelated class → contradictory; a downcast — subject is the base, guard
-tests a child — is inconclusive and stays silent).
+Whether the prior is an instance of the tested class is the value's to
+answer (`Value::isa`, over the asker's class order): always when every arm
+is under it (`$x` typed `Foo`, guard `isa('Base')` where `Foo` ⊆ `Base`),
+never when every arm is unrelated to it, and unsaid otherwise. Unsaid
+covers a downcast (the subject is the base, the guard tests a child), arms
+that disagree, and a class with an ancestor nobody declares: with
+`package Foo; use parent 'Not::Installed';`, `Foo->new->isa('Bar')` may
+well pass, so it is not reported.
 
 ## D5 is D3 on a narrowed prior
 
