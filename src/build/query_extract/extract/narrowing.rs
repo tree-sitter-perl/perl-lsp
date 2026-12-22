@@ -144,7 +144,7 @@ fn through(path: &[Connective], mut holds: bool) -> Option<bool> {
 
 /// The regions match `mid`'s positions cover, each with whether its
 /// condition holds there.
-fn positions(ad: &Adorned<'_, '_>, mid: usize) -> Vec<(Span, bool)> {
+fn positions(ad: &Adorned<'_, '_, '_>, mid: usize) -> Vec<(Span, bool)> {
     ad.of_match(mid)
         .filter_map(|e| match e.cap {
             Capture::Ctl(CtlCap::Then) => Some((e.span(), true)),
@@ -164,7 +164,7 @@ struct Decision {
     path: Vec<Connective>,
 }
 
-fn decisions(ad: &Adorned<'_, '_>, atom: &Event) -> Vec<Decision> {
+fn decisions(ad: &Adorned<'_, '_, '_>, atom: &Event) -> Vec<Decision> {
     let mut out = Vec::new();
     let mut path = Vec::new();
     let node = ad.tree.node(atom.site);
@@ -194,7 +194,7 @@ fn decisions(ad: &Adorned<'_, '_>, atom: &Event) -> Vec<Decision> {
 /// Per branch, the end of the node its statement runs in: past the
 /// branch, a test's join holds no further, since past that end control
 /// may come from where the test never ran.
-fn control_bounds(ad: &Adorned<'_, '_>) -> HashMap<Span, Point> {
+fn control_bounds(ad: &Adorned<'_, '_, '_>) -> HashMap<Span, Point> {
     // A branch that is a statement's whole chain (`@ctl.stmt`, `G || throw
     // …`) runs among that statement's neighbours.
     let tagged = |site: crate::cst::NodeId, cap| ad.tags.on(site).any(|ix| ad.events()[ix].cap == cap);
@@ -214,7 +214,7 @@ fn control_bounds(ad: &Adorned<'_, '_>) -> HashMap<Span, Point> {
 
 /// The value a subject token names: the variable read it is the name token
 /// of (php's `$w` around `w`), else the token's own node.
-fn subject_value(ad: &Adorned<'_, '_>, v: &Event) -> Span {
+fn subject_value(ad: &Adorned<'_, '_, '_>, v: &Event) -> Span {
     ad.on(v)
         .filter(|t| t.cap == Capture::Expr(ExprCap::ReadVarName))
         .find_map(|t| ad.in_match(t.match_id, Capture::Expr(ExprCap::ReadVar)))
@@ -225,7 +225,7 @@ fn subject_value(ad: &Adorned<'_, '_>, v: &Event) -> Span {
 /// leave counts only as a statement of an arm (or as the arm itself): one
 /// nested in a construct the document does not describe says nothing about
 /// whether the arm comes out.
-fn control_view(ad: &Adorned<'_, '_>) -> crate::model::file_analysis::ControlView {
+fn control_view(ad: &Adorned<'_, '_, '_>) -> crate::model::file_analysis::ControlView {
     let arm_sites: std::collections::HashSet<crate::cst::NodeId> = ad
         .events()
         .iter()
@@ -351,7 +351,7 @@ pub(super) fn finish(st: &mut ExtractState) {
                     class.as_ref().and_then(|c| out.relative_class(*rel, c)).map(InferredType::ClassName)
                 }
                 (Some(t), None) => {
-                    Some((st.pack.annot_type)(&t.text).unwrap_or_else(|| InferredType::ClassName(t.text.clone())))
+                    Some((st.pack.annot_type)(&t.text).unwrap_or_else(|| InferredType::ClassName(t.text.to_string())))
                 }
                 (None, _) => annot.as_deref().and_then(st.pack.narrow_guard),
             }
@@ -468,13 +468,13 @@ pub(super) fn finish(st: &mut ExtractState) {
     // sees the call shape — it reads the recorded subject + span + scope. The
     // subject becomes a place once the assembled analysis can root it.
     let ad = st.adorned;
-    let text = |mid, cap| ad.in_match(mid, Capture::Move(cap)).map(|t| t.text.as_str());
+    let text = |mid, cap| ad.in_match(mid, Capture::Move(cap)).map(|t| t.text.as_ref());
     for &(mid, span, scope) in &n.move_calls {
         if text(mid, MoveCap::Scope) == Some("std") && text(mid, MoveCap::Name) == Some("move") {
             if let Some(v) = ad.in_match(mid, Capture::Move(MoveCap::Var)) {
                 let subject = expr_on(ad, &mut st.minted, out, v);
                 out.moved_from.push(crate::build::query_extract::MoveCall {
-                    spelling: v.text.clone(),
+                    spelling: v.text.to_string(),
                     subject,
                     call: span,
                     scope,

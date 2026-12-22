@@ -4,6 +4,7 @@
 use strict;
 use warnings;
 my $lib = shift // 'lib';
+sub emit_as { my ($file, $text) = @_; open my $fh, '>', "$lib/$file" or die $!; print $fh $text; close $fh }
 sub emit { my ($name, $body) = @_; open my $fh, '>', "$lib/$name.pm" or die $!; print $fh "package $name;\nsub new { bless {}, shift }\n$body\n1;\n"; close $fh }
 
 # A chain of N subs, each holding the next one's answer under FAN keys.
@@ -144,4 +145,17 @@ for my $n (2, 3, 60) {
 {
     my $n = 10000;
     emit('ManyUses', "sub run { my (\$h) = \@_;\n" . join('', map { "    ManyUses::Ext::log_it(\$h, $_);\n    my \$v$_ = \$h->{k$_};\n" } 1 .. $n) . "    return \$h;\n}\n");
+}
+
+# One literal of N entries (black's `dict_huge.py`). The query document
+# matches once per entry and tags the whole literal in each match, so
+# whatever an entry's match holds of the literal's text is held N times.
+{
+    my $n = 20000;
+    my $entries = sub { my ($entry) = @_; join '', map { $entry->($_) } 1 .. $n };
+    emit_as('LiteralKeys.py', "x = {\n" . $entries->(sub { "    \"k$_[0]\": \"A\",\n" }) . "}\n");
+    emit_as('LiteralKeys.php', "<?php\n\$x = [\n" . $entries->(sub { "    'k$_[0]' => 'A',\n" }) . "];\n");
+    emit_as('LiteralRows.py', "x = [\n" . $entries->(sub { "    [$_[0], 2, 3],\n" }) . "]\n");
+    emit_as('LiteralRows.php', "<?php\n\$x = [\n" . $entries->(sub { "    [$_[0], 2, 3],\n" }) . "];\n");
+    emit_as('LiteralArgs.py', "f(\n" . $entries->(sub { "    $_[0],\n" }) . ")\n");
 }

@@ -6,6 +6,8 @@
 //! handler sees one event at a time through the shared `ExtractState`.
 //! `docs/adr/capture-vocabulary.md`.
 
+use std::borrow::Cow;
+
 use super::*;
 use crate::model::file_analysis::{Scope, ScopeId, ScopeKind};
 
@@ -21,14 +23,16 @@ mod scopes;
 
 /// One capture, as a fact on the node it tags: the node's site, its span,
 /// and what the match said there.
-struct Event {
+struct Event<'s> {
     /// The head of the tagged node's same-range chain: every capture on a
     /// range is on one site.
     site: crate::cst::NodeId,
     start: Point,
     end: Point,
     cap: Capture,
-    text: String,
+    /// The node's text, borrowed: a node is captured once per match that
+    /// tags it (a list, once per entry), so an event holds no copy.
+    text: Cow<'s, str>,
     /// Query match id — name captures join their parent def through it.
     match_id: usize,
     /// What flattening read off the live node that the text cannot carry.
@@ -52,16 +56,16 @@ enum Payload {
 }
 
 /// A capture before it is placed: the live node it tags, and the event.
-type Flattened<'t> = (tree_sitter::Node<'t>, Event);
+type Flattened<'t, 's> = (tree_sitter::Node<'t>, Event<'s>);
 
-impl Event {
-    fn at<'t>(node: tree_sitter::Node<'t>, cap: Capture, text: String, match_id: usize) -> Flattened<'t> {
+impl<'s> Event<'s> {
+    fn at<'t>(node: tree_sitter::Node<'t>, cap: Capture, text: impl Into<Cow<'s, str>>, match_id: usize) -> Flattened<'t, 's> {
         let event = Event {
             site: crate::cst::NodeId::default(),
             start: node.start_position(),
             end: node.end_position(),
             cap,
-            text,
+            text: text.into(),
             match_id,
             payload: None,
         };
@@ -73,8 +77,13 @@ impl Event {
     }
 }
 
+/// The source under `node`.
+fn text_of<'s>(node: tree_sitter::Node<'_>, source: &'s [u8]) -> &'s str {
+    node.utf8_text(source).unwrap_or("")
+}
+
 /// Attach `payload` to a flattened capture.
-fn with(f: Flattened<'_>, payload: Payload) -> Flattened<'_> {
+fn with<'t, 's>(f: Flattened<'t, 's>, payload: Payload) -> Flattened<'t, 's> {
     let (node, mut e) = f;
     e.payload = Some(Box::new(payload));
     (node, e)
@@ -86,17 +95,17 @@ fn with(f: Flattened<'_>, payload: Payload) -> Flattened<'_> {
 /// The one list beside the tree is match → captures: a match spans nodes.
 /// A handler asks "the `@x` of my match" or "what else is tagged on this
 /// node" instead of keeping a join table of its own.
-struct Adorned<'a, 't> {
+struct Adorned<'a, 't, 's> {
     tree: &'a crate::cst::Structure<'t>,
-    tags: crate::cst::NodeFacts<Event>,
+    tags: crate::cst::NodeFacts<Event<'s>>,
     /// Tag positions grouped by match id (`match_start[m]..match_start[m+1]`
     /// in `by_match`), each group in walk order.
     by_match: Vec<u32>,
     match_start: Vec<u32>,
 }
 
-impl<'a, 't> Adorned<'a, 't> {
-    fn new(tree: &'a crate::cst::Structure<'t>, tags: crate::cst::NodeFacts<Event>, match_count: usize) -> Self {
+impl<'a, 't, 's> Adorned<'a, 't, 's> {
+    fn new(tree: &'a crate::cst::Structure<'t>, tags: crate::cst::NodeFacts<Event<'s>>, match_count: usize) -> Self {
         let events = tags.all();
         let mut match_start = vec![0u32; match_count + 2];
         for e in events {
@@ -115,7 +124,7 @@ impl<'a, 't> Adorned<'a, 't> {
     }
 
     /// Every capture, in walk order: sites in preorder.
-    fn events(&self) -> &[Event] {
+    fn events(&self) -> &[Event<'s>] {
         self.tags.all()
     }
 
@@ -126,13 +135,13 @@ impl<'a, 't> Adorned<'a, 't> {
     }
 
     /// Every capture of match `mid`, in walk order.
-    fn of_match(&self, mid: usize) -> impl Iterator<Item = &Event> + '_ {
+    fn of_match(&self, mid: usize) -> impl Iterator<Item = &Event<'s>> + '_ {
         self.of_match_ixs(mid).map(|ix| &self.events()[ix])
     }
 
     /// Match `mid`'s `cap` capture: the first, where a quantified capture
     /// repeats.
-    fn in_match(&self, mid: usize, cap: Capture) -> Option<&Event> {
+    fn in_match(&self, mid: usize, cap: Capture) -> Option<&Event<'s>> {
         self.in_match_ix(mid, cap).map(|ix| &self.events()[ix])
     }
 
@@ -149,12 +158,12 @@ impl<'a, 't> Adorned<'a, 't> {
     }
 
     /// Every match's captures, matches in id order.
-    fn by_match(&self) -> impl Iterator<Item = &Event> + '_ {
+    fn by_match(&self) -> impl Iterator<Item = &Event<'s>> + '_ {
         self.by_match.iter().map(|&ix| &self.events()[ix as usize])
     }
 
     /// The captures on `e`'s node (and every node sharing its range).
-    fn on(&self, e: &Event) -> impl Iterator<Item = &Event> + '_ {
+    fn on(&self, e: &Event) -> impl Iterator<Item = &Event<'s>> + '_ {
         self.on_ixs(e).map(|ix| &self.events()[ix])
     }
 
@@ -344,9 +353,9 @@ fn family(cap: Capture) -> Family {
 /// Everything the family handlers share: the output under construction,
 /// the scope stack in force at the current event, and each family's
 /// per-match joins.
-struct ExtractState<'p, 't> {
+struct ExtractState<'p, 't, 's> {
     pack: &'p LangPack,
-    adorned: &'p Adorned<'p, 't>,
+    adorned: &'p Adorned<'p, 't, 's>,
     out: SkeletonAnalysis,
     /// (end_byte, ScopeId) — real Scope rows are minted as we go so the
     /// resulting FileAnalysis carries a genuine lexical tree.
@@ -372,7 +381,7 @@ struct ExtractState<'p, 't> {
 
 pub use crate::model::file_analysis::FileModule;
 
-impl ExtractState<'_, '_> {
+impl ExtractState<'_, '_, '_> {
     /// The current event `e`'s enclosing events and the others tagged on
     /// its own node: the ones a fact "around this token" is stated by.
     fn around<'a>(&'a self, e: &Event) -> impl Iterator<Item = usize> + 'a {
@@ -596,7 +605,7 @@ pub fn extract_in(
     // A capture whose meaning needs its LIVE node (a declarator to peel, an
     // argument list to count) is read here, where the node is in hand;
     // everything else becomes an event carrying its text.
-    let mut flat: Vec<Flattened<'_>> = Vec::new();
+    let mut flat: Vec<Flattened<'_, '_>> = Vec::new();
     let match_count = captured.last().map_or(0, |&(_, _, mid, _)| mid);
     let spelled: std::collections::HashSet<usize> =
         captured.iter().filter(|&&(_, cap, _, _)| cap == Capture::RefSpelled).map(|&(_, _, mid, _)| mid).collect();
@@ -612,7 +621,7 @@ pub fn extract_in(
             }
             Capture::Qualifier => flat.push(Event::at(node, cap, links.qualifier_text(node, source), match_id)),
             Capture::Ctl(CtlCap::Gate) => {
-                let event = Event::at(node, cap, String::new(), match_id);
+                let event = Event::at(node, cap, "", match_id);
                 flat.push(match syntax.main().lift(links.gate_statement(node)) {
                     Some(statement) => with(event, Payload::Runs(statement.site().id())),
                     None => event,
@@ -622,7 +631,7 @@ pub fn extract_in(
             // `__init__`) is named by its pattern, at the token that
             // writes it.
             Capture::Def { part: DefPart::Anchor, .. } => {
-                let event = Event::at(node, cap, node.utf8_text(source).unwrap_or("").to_string(), match_id);
+                let event = Event::at(node, cap, text_of(node, source), match_id);
                 let named = compiled
                     .query
                     .property_settings(pattern)
@@ -647,7 +656,7 @@ pub fn extract_in(
                     .to_string();
                 flat.push(Event::at(node, cap, class, match_id))
             }
-            _ => flat.push(Event::at(node, cap, node.utf8_text(source).unwrap_or("").to_string(), match_id)),
+            _ => flat.push(Event::at(node, cap, text_of(node, source), match_id)),
         }
     }
     // Each capture sits on its node's site, sites in preorder. Within a
@@ -665,7 +674,7 @@ pub fn extract_in(
         _ => 1,
     };
     let tree = syntax.main();
-    let mut placed: Vec<(crate::cst::NodeId, Event)> = flat
+    let mut placed: Vec<(crate::cst::NodeId, Event<'_>)> = flat
         .into_iter()
         .map(|(node, mut e)| {
             e.site = tree.lift(node).expect("a capture is a node of the parse it matched").site().id();
