@@ -540,8 +540,12 @@ impl<'s, K: Kinds> Lower<'s, K> {
         Lower { store, memo, refused: false }
     }
 
-    /// The memo, for the next lowering into the same store.
-    pub fn into_memo(self) -> LowerMemo<K> {
+    /// The memo, for the next lowering into the same store. A recursion met
+    /// many times over names its cells once: the read that follows takes
+    /// every name as a root of its own.
+    pub fn into_memo(mut self) -> LowerMemo<K> {
+        self.memo.names.sort();
+        self.memo.names.dedup();
         self.memo
     }
 
