@@ -722,18 +722,8 @@ fn native_signature_help(
                     if p.is_invocant() {
                         return base;
                     }
-                    // Cross-file: the pre-resolved param types. Local: the
-                    // type the parameter is declared to take; with no
-                    // declaration, what the body makes of it at its end,
-                    // through the witness bag so framework + branch + arity
-                    // rules refine the answer. A type that says nothing is
-                    // not shown, from either.
-                    let ty = match &sig_info.param_types {
-                        Some(types) => types.get(i).cloned().flatten(),
-                        None => analysis
-                            .param_declared_type(p, Some(module_index))
-                            .or_else(|| analysis.inferred_type_via_bag_ctx(&p.name, crate::model::witnesses::ReadPoint::position(sig_info.body_end), Some(module_index))),
-                    };
+                    // A type that says nothing is not shown.
+                    let ty = analysis.taken_type(&sig_info, i, Some(module_index));
                     if let Some(ty) = ty.and_then(crate::model::file_analysis::Shown::known) {
                         format!("{}: {}", base, analysis.render_type(&ty))
                     } else {
