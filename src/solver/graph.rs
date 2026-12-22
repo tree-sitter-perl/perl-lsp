@@ -3763,25 +3763,12 @@ impl Core {
                     }
                 }
                 (Arm::Seq { slots, rest, suffix, .. }, Step::Index(i)) => {
-                    let len = slots.len() as i64;
-                    if *rest == 0 {
-                        let i = if *i < 0 { len + i } else { *i };
-                        if i >= 0 && i < len {
-                            out.slot(slots[i as usize]);
-                        } else {
-                            out.hope();
-                        }
-                    } else {
-                        let p = len - (*rest + *suffix) as i64;
-                        if *i >= 0 && *i < p {
-                            out.slot(slots[*i as usize]);
-                        } else {
-                            // the list may be shorter than the index
-                            for s in &slots[open_tail(slots.len(), *rest, *suffix, *i)] {
-                                out.slot(*s);
-                                out.hope();
-                            }
-                        }
+                    // past the end, or past where the list may end
+                    if !stands(slots.len(), *rest, *suffix, *i) {
+                        out.hope();
+                    }
+                    for s in reached(slots.len(), *rest, *suffix, *i) {
+                        out.slot(slots[s]);
                     }
                 }
                 (Arm::Seq { slots, rest, .. }, Step::Elem) => {
@@ -3925,21 +3912,11 @@ impl Core {
                     }
                 },
                 (Arm::Seq { slots, rest, suffix, .. }, PStep::ArrayIndex(i)) => {
-                    let (n, r, sf) = (slots.len() as i64, *rest as i64, *suffix as i64);
-                    let p = n - r - sf;
-                    // as the index read: past the end of the list is no element (hope)
-                    if *i >= 0 && *i < p {
-                        self.part_of(a, slots[*i as usize], &mut out);
-                    } else if r > 0 {
-                        // the list may be shorter than the index
-                        for s in &slots[open_tail(slots.len(), *rest, *suffix, *i)] {
-                            self.part_of(a, *s, &mut out);
-                        }
+                    if !stands(slots.len(), *rest, *suffix, *i) {
                         out.hope();
-                    } else if *i < 0 && -*i <= n {
-                        out.slot(slots[(n + *i) as usize]);
-                    } else {
-                        out.hope();
+                    }
+                    for s in reached(slots.len(), *rest, *suffix, *i) {
+                        self.part_of(a, slots[s], &mut out);
                     }
                 }
                 (Arm::Seq { slots, .. }, PStep::Element) => {
@@ -3962,19 +3939,12 @@ impl Core {
                 }
                 (_, PStep::Slot(k)) => {
                     let Arm::Seq { slots, rest, suffix, .. } = self.values_arm(a, base) else { continue };
-                    let (n, r, sf) = (slots.len(), rest as usize, suffix as usize);
-                    let p = n - r - sf;
-                    let k = *k as usize;
-                    if k < p {
-                        out.slot(slots[k]);
-                    } else if r > 0 {
-                        // the list may be shorter, as for an index
-                        for s in &slots[p..] {
-                            out.slot(*s);
-                        }
+                    let k = *k as i64;
+                    if !stands(slots.len(), rest, suffix, k) {
                         out.hope();
-                    } else {
-                        out.hope();
+                    }
+                    for s in reached(slots.len(), rest, suffix, k) {
+                        out.slot(slots[s]);
                     }
                 }
                 (Arm::Seq { form, slots, rest, suffix }, PStep::Tail(k)) => {
@@ -3983,6 +3953,8 @@ impl Core {
                     let (slots, rest, suffix) = match r {
                         _ if k <= p => (slots[k..].to_vec(), *rest, *suffix),
                         0 => (vec![], 0, 0),
+                        // whole groups are left out: the same groups follow
+                        _ if *suffix == 0 && (k - p) % r == 0 => (slots[p..].to_vec(), *rest, 0),
                         // it starts somewhere in the rest, how far in unknown
                         _ => {
                             let past: Vec<N> = slots[p..].iter().map(|s| s.n).collect();
@@ -6521,17 +6493,38 @@ fn rotate_group_back(slots: &[Slot], r: usize) -> Vec<Slot> {
     out
 }
 
-fn open_tail(n: usize, rest: u32, suffix: u32, i: i64) -> std::ops::Range<usize> {
+/// Whether a list of this layout has an element `i` however often its rest
+/// repeats, and that element is one slot of the layout.
+fn stands(n: usize, rest: u32, suffix: u32, i: i64) -> bool {
+    let m = i.unsigned_abs() as usize;
+    match (i >= 0, rest) {
+        (true, 0) => m < n,
+        (true, _) => m < n - (rest + suffix) as usize,
+        (false, 0) => m <= n,
+        (false, _) => m <= suffix as usize,
+    }
+}
+
+/// The slots element `i` of a list of this layout may be: the rest repeats
+/// as a whole group, however often, so an index past the prefix lands on one
+/// place of the group, or on the suffix slots that many groups short.
+fn reached(n: usize, rest: u32, suffix: u32, i: i64) -> Vec<usize> {
     let (r, sf) = (rest as usize, suffix as usize);
     let p = n - r - sf;
-    if i >= 0 {
-        return p..n;
-    }
     let m = i.unsigned_abs() as usize;
-    if m <= sf {
-        n - m..n - m + 1
-    } else {
-        p.saturating_sub(m - sf)..n
+    match i {
+        0.. if m < p => vec![m],
+        0.. if r == 0 => (m < n).then_some(m).into_iter().collect(),
+        0.. => {
+            let d = m - p;
+            std::iter::once(p + d % r).chain((d % r..sf.min(d + 1)).step_by(r).map(|j| p + r + j)).collect()
+        }
+        _ if m <= sf => vec![n - m],
+        _ if r == 0 => (m <= n).then(|| n - m).into_iter().collect(),
+        _ => {
+            let d = m - sf - 1;
+            std::iter::once(p + r - 1 - d % r).chain((d % r..p.min(d + 1)).step_by(r).map(|j| p - 1 - j)).collect()
+        }
     }
 }
 
