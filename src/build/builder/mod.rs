@@ -549,11 +549,11 @@ struct Builder<'a> {
     /// process avoid re-compiling the same Rhai scripts.
     plugins: Arc<PluginRegistry>,
 
-    /// Plugin `dispatch_verbs()` manifest, flattened to verb → spec once at
+    /// Plugin `dispatch_verbs()` manifest by method name, read once at
     /// construction (trigger-independent, like overrides). Drives provisional
     /// dispatch collection in the method-call walk.
-    dispatch_manifest: std::collections::HashMap<String, plugin::DispatchVerb>,
-    load_manifest: std::collections::HashMap<String, plugin::LoadVerb>,
+    dispatch_manifest: std::collections::HashMap<String, Vec<plugin::DispatchVerb>>,
+    load_manifest: std::collections::HashMap<String, Vec<plugin::LoadVerb>>,
     /// Constraint-constructor name gate from plugin `type_constraint_names()`
     /// (`InstanceOf`, …), flattened once. A call to one of these is typed as
     /// `TypeConstraintOf` via the plugin's fold rather than its callee return.

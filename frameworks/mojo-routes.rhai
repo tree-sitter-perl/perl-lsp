@@ -162,13 +162,14 @@ fn overrides() {
 // call-site shape is future work (long-distance param typing).
 // `$app->plugin('X')` LOADS X — recognized core-side, trigger-
 // independently (the cascade is in Mojolicious::Plugin files no Mojo
-// trigger matches). A load holds until its receiver isa receiver_class,
+// trigger matches). A load holds until its receiver isa the slot's class,
 // read at query time.
 fn load_verbs() {
     [
-        #{ verb: "plugin", receiver_class: "Mojolicious", place: #{ from_start: 0 }, namespace: "Mojolicious::Plugin" },
+        #{ slot: #{ target: #{ Method: #{ class: "Mojolicious", name: "plugin" } }, place: #{ from_start: 0 } },
+           namespace: "Mojolicious::Plugin" },
         // A full app's generated script: `Mojolicious::Commands->start_app('MyApp')`.
-        #{ verb: "start_app", receiver_class: "Mojolicious::Commands", place: #{ from_start: 0 } },
+        #{ slot: #{ target: #{ Method: #{ class: "Mojolicious::Commands", name: "start_app" } }, place: #{ from_start: 0 } } },
     ]
 }
 

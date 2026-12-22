@@ -2249,6 +2249,15 @@ impl SlotPlace {
     }
 }
 
+/// The methods of `class` whose argument at `place` is a hash keyed by the
+/// receiver's columns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColumnKeyedVerbs {
+    pub class: String,
+    pub place: SlotPlace,
+    pub verbs: Vec<String>,
+}
+
 /// An argument call an [`ArgPlace`] counted as one value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct CountedCall {

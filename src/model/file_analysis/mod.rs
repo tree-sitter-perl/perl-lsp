@@ -266,11 +266,11 @@ pub struct FileAnalysis {
     #[serde(default)]
     pub dbic_source_name: Option<String>,
 
-    /// Method verbs whose first hashref arg is keyed by the receiver class's
-    /// columns (DBIC `search`/`create`/…). The plugin-declared verb set, baked
-    /// here so query-time owner resolution can mint the column owner cross-file.
+    /// The arguments whose hash is keyed by the receiver's columns (DBIC
+    /// `search`/`create`/…), plugin-declared and baked here so query-time
+    /// owner resolution can mint the column owner cross-file.
     #[serde(default)]
-    pub column_keyed_verbs: HashSet<String>,
+    pub column_keyed_verbs: Vec<ColumnKeyedVerbs>,
     /// Number of dynamic method-dispatch sites (`$obj->$method(...)`) in
     /// this file — calls whose method name is a scalar, not a bareword.
     /// They produce no nameable `MethodCall` ref (unless const-folding
@@ -718,7 +718,7 @@ pub struct FileAnalysisParts {
     pub attr_projections: Vec<AttrProjection>,
     pub reassigned_vars: HashSet<SymbolId>,
     pub dbic_source_name: Option<String>,
-    pub column_keyed_verbs: HashSet<String>,
+    pub column_keyed_verbs: Vec<ColumnKeyedVerbs>,
     pub dynamic_dispatch_sites: u32,
     pub loader_config_params: Vec<LoaderConfigParam>,
     pub flow_edges: Vec<FlowEdge>,

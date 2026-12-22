@@ -1088,6 +1088,28 @@ fn dbic_custom_sub_shadowing_verb_is_not_column_keyed() {
     );
 }
 
+/// The verbs are DBIC's own: a class that is no result class or resultset
+/// links no key of a `create` it inherits to its accessors.
+#[test]
+fn a_verb_name_on_another_class_is_not_column_keyed() {
+    let row = |base: &str, make: &str| {
+        let src = format!(
+            "package Tag;\nuse base '{base}';\n__PACKAGE__->{make};\n\
+             sub go {{ my $self = shift; $self->create({{ name => 'x' }}); }}\n1;\n"
+        );
+        let fa = parse(&src);
+        let key = fa
+            .refs()
+            .iter()
+            .find(|r| r.target_name == "name" && matches!(r.kind, RefKind::HashKeyAccess { .. }))
+            .expect("the key is a ref")
+            .clone();
+        fa.key_owner(&key, None).any(|o| matches!(o, crate::model::file_analysis::HashKeyOwner::Bridged { .. } | crate::model::file_analysis::HashKeyOwner::Class(_)))
+    };
+    assert!(row("DBIx::Class::Core", "add_columns(qw/id name/)"));
+    assert!(!row("Class::Accessor::Grouped", "mk_group_accessors(simple => qw/id name/)"));
+}
+
 /// Over-reach guard: column-keying narrows to POSITIONAL arg 0. A
 /// `search($cond, \%attrs)` (scalar cond) has no inline column keys — the
 /// trailing `\%attrs` hash must never be walked as if it were the conditions.

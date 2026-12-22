@@ -345,17 +345,20 @@ impl FileAnalysis {
 
         // A receiver whose type keys its verbs' arguments by a row's
         // columns (`ParametricType::column_row`: a ResultSet's `search`
-        // takes its row's columns): the type is the gate, the plugin names
-        // the verbs, and the row class is the one the index resolves.
-        // Both read only the column hash, which is POSITIONALLY the first
-        // argument (`search(\%cond, \%attrs)`): the trailing `\%attrs` keys
+        // takes its row's columns): the row class is the one the index
+        // resolves. Both read only the argument the plugin names
+        // (`search(\%cond, \%attrs)`): the trailing `\%attrs` keys
         // (`order_by`, `rows`) are the verb's own.
-        let column_place = matches!(key_ref.arg_key_place(), None | Some(0));
-        if let Some(enclosing) = enclosing_call.filter(|c| column_place && matches!(c.kind, RefKind::MethodCall { .. })) {
-            let verb = enclosing.unqualified_target_name(self.names());
+        let column_call = enclosing_call.and_then(|c| {
+            let on: Vec<&str> = self.column_keyed_on(c.unqualified_target_name(self.names()), key_ref.arg_key_place()).collect();
+            (!on.is_empty()).then_some((c, on))
+        });
+        let keyed = |class: &str, on: &[&str]| on.iter().any(|c| self.class_isa(class, c, module_index));
+        if let Some((enclosing, on)) = column_call.as_ref().filter(|(c, _)| matches!(c.kind, RefKind::MethodCall { .. })) {
             if let Some(owner) = self
                 .method_call_invocant_type(enclosing, module_index)
-                .filter(|t| self.is_column_keyed_verb(verb) && t.as_parametric().and_then(ParametricType::column_row).is_some())
+                .filter(|t| t.as_parametric().and_then(ParametricType::column_row).is_some())
+                .filter(|t| t.class_name().is_some_and(|class| keyed(class, on)))
                 .and_then(|t| self.key_class_of(&t, module_index))
                 .map(|class| HashKeyOwner::Bridged { class })
             {
@@ -369,37 +372,35 @@ impl FileAnalysis {
         // Checked before the return-deref case below, which would otherwise
         // claim the same span as `Sub{class, verb}`. Gated on the key actually
         // being a column of the class (so `order_by` etc. fall through).
-        if let Some(enclosing) = enclosing_call.filter(|_| column_place) {
+        if let Some((enclosing, on)) = &column_call {
             let verb = enclosing.unqualified_target_name(self.names());
-            if self.is_column_keyed_verb(verb) {
-                for class in self.receiver_classes(enclosing, module_index, ReceiverPolicy::Edge) {
-                    // The class's files as a SET, this one first: a shadow in
-                    // ANY overrides DBIC's verb; the column may be minted by any.
-                    let mut files: Vec<std::sync::Arc<FileAnalysis>> = Vec::new();
-                    if let Some(idx) = module_index {
-                        files.extend(idx.visible_def_candidates(&class, Acquire::Land).iter().map(|c| idx.whole_present(c)));
-                    }
-                    let here = std::iter::once(self).chain(files.iter().map(|f| &**f));
-                    let shadows = here.clone().any(|fa| {
-                        fa.symbols.iter().any(|s| {
-                            matches!(s.kind, SymKind::Sub | SymKind::Method)
-                                && s.name == verb
-                                && s.package.as_deref() == Some(class.as_str())
-                        })
+            for class in self.receiver_classes(enclosing, module_index, ReceiverPolicy::Edge) {
+                // The class's files as a SET, this one first: a shadow in
+                // ANY overrides DBIC's verb; the column may be minted by any.
+                let mut files: Vec<std::sync::Arc<FileAnalysis>> = Vec::new();
+                if let Some(idx) = module_index {
+                    files.extend(idx.visible_def_candidates(&class, Acquire::Land).iter().map(|c| idx.whole_present(c)));
+                }
+                let here = std::iter::once(self).chain(files.iter().map(|f| &**f));
+                let shadows = here.clone().any(|fa| {
+                    fa.symbols.iter().any(|s| {
+                        matches!(s.kind, SymKind::Sub | SymKind::Method)
+                            && s.name == verb
+                            && s.package.as_deref() == Some(class.as_str())
+                    })
+                });
+                let is_column = !shadows
+                    && here.clone().any(|fa| {
+                        fa.field_projections_named(&key_ref.target_name, &class)
+                            // ONLY a real `Class`-owned column (DBIC /
+                            // Class::Accessor). A Moo/Corinna attr is also a
+                            // field projection but its ctor key is
+                            // `Sub{class,new}`-owned — leave it to the
+                            // return-deref case below, which mints that.
+                            .is_some_and(|p| p.has_class_key)
                     });
-                    let is_column = !shadows
-                        && here.clone().any(|fa| {
-                            fa.field_projections_named(&key_ref.target_name, &class)
-                                // ONLY a real `Class`-owned column (DBIC /
-                                // Class::Accessor). A Moo/Corinna attr is also a
-                                // field projection but its ctor key is
-                                // `Sub{class,new}`-owned — leave it to the
-                                // return-deref case below, which mints that.
-                                .is_some_and(|p| p.has_class_key)
-                        });
-                    if is_column {
-                        return KeyOwners::of(HashKeyOwner::Bridged { class });
-                    }
+                if is_column && keyed(&class, on) {
+                    return KeyOwners::of(HashKeyOwner::Bridged { class });
                 }
             }
         }

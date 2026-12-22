@@ -1301,33 +1301,28 @@ impl DemandArm {
     }
 }
 
-/// A plugin-declared "this method dispatches a named handler when its
-/// receiver is a `target_class` (or a subclass)" rule. Unlike a
+/// A plugin-declared "this method dispatches the handler named in `slot`,
+/// when its receiver is the slot's class or a subclass" rule. Unlike a
 /// trigger-gated pattern — which fires only when the *file*'s triggers
 /// match and can't see cross-file inheritance — a dispatch verb
 /// is resolved at **enrichment** time, against the receiver's actual
 /// (cross-file-resolved) class. So `$minion->enqueue('T')` lights up
 /// wherever a `$minion` typed as a Minion subclass is in scope, no matter
 /// what `use` statements the surrounding file has. The builder records a
-/// provisional candidate for every call matching `verb`; enrichment keeps
-/// the ones whose receiver `isa target_class` and pairs them to the
-/// `owner_class` Handler.
+/// provisional candidate for every call of the slot's method; enrichment keeps
+/// the ones whose receiver isa the slot's class and pairs them to the
+/// `owner` Handler.
 ///
 /// Like `overrides`, this manifest is NOT trigger-gated — it's read from
 /// every loaded plugin and unioned.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DispatchVerb {
-    /// Method name that performs the dispatch (`enqueue`, `enqueue_p`).
-    pub verb: String,
-    /// Receiver class the verb belongs to; the call only counts when the
-    /// receiver's resolved class `isa` this (cross-file inheritance walk).
-    pub target_class: String,
-    /// Handler owner the synthesized `DispatchCall` pairs against —
-    /// usually the same as `target_class`, but kept distinct so a verb on
-    /// one class can dispatch into another's registry.
-    pub owner_class: String,
-    /// Where the call writes the handler's name.
-    pub place: SlotPlace,
+    /// The method that dispatches, and where its call writes the handler's
+    /// name.
+    pub slot: Slot,
+    /// The class whose handlers the name is looked up in: usually the
+    /// slot's own, but a verb on one class can dispatch into another's.
+    pub owner: String,
 }
 
 /// A plugin-declared "this declarator-position macro is an attribute, and
@@ -1357,15 +1352,13 @@ pub struct AttributeMacro {
 /// happens on the receiver app regardless of the enclosing file's
 /// class — a `Mojolicious::Plugin` subclass, never an app, for the
 /// whole nested-plugin cascade. A load holds until its receiver isa
-/// `receiver_class`, settled at query time with the reader's index
+/// the slot's class, settled at query time with the reader's index
 /// (`FileAnalysis::settled_loads`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LoadVerb {
-    pub verb: String,
-    pub receiver_class: String,
-    /// Where the call names what it loads. The value it configures the
-    /// load with is the argument after.
-    pub place: SlotPlace,
+    /// The method that loads, and where its call names what it loads. The
+    /// value it configures the load with is the argument after.
+    pub slot: Slot,
     /// The namespace a bare plugin name loads from (`plugin 'Minion'`
     /// loads `Mojolicious::Plugin::Minion`); a qualified name loads
     /// itself.
@@ -1446,8 +1439,8 @@ pub struct ParamType {
     pub from_loader_config: bool,
 }
 
-/// One argument of one callable: the address `input_keys()` and
-/// `callback_contracts()` share.
+/// One argument of one callable: the address every manifest that speaks of
+/// an argument uses.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Slot {
     /// The callable. A sub a module's `use` binds is `Sub` with the package
@@ -1456,6 +1449,17 @@ pub struct Slot {
     pub target: OverrideTarget,
     /// Which argument, the receiver left out.
     pub place: SlotPlace,
+}
+
+impl Slot {
+    /// The class and name of the method the slot is an argument of; `None`
+    /// for a free sub's.
+    pub fn method(&self) -> Option<(&str, &str)> {
+        match &self.target {
+            OverrideTarget::Method { class, name } => Some((class, name)),
+            OverrideTarget::Sub { .. } => None,
+        }
+    }
 }
 
 /// Keys a framework method reads from the hash passed in `slot`, with
@@ -1657,13 +1661,12 @@ pub trait FrameworkPlugin: Send + Sync {
         &[]
     }
 
-    /// Method verbs whose FIRST hashref arg is keyed by the receiver class's
-    /// COLUMN names (DBIC `search(\%cond, …)` / `create(\%cols)` etc.). Core
-    /// links those keys to the class's columns for rename/references and walks
-    /// only the first hashref (the trailing `\%attrs` hash isn't column-keyed).
-    /// The plugin owns its framework's verb list; core stays generic. Default
-    /// empty.
-    fn column_keyed_verbs(&self) -> &[String] {
+    /// The arguments whose hash is keyed by the receiver's COLUMN names
+    /// (DBIC `search(\%cond, …)` / `create(\%cols)` etc.). Core links those
+    /// keys to the class's columns for rename/references, on a receiver that
+    /// is the slot's class or a subclass; another argument's hash (the
+    /// trailing `\%attrs`) is not column-keyed. Default empty.
+    fn column_keyed_verbs(&self) -> &[Slot] {
         &[]
     }
 
@@ -2211,8 +2214,7 @@ impl PluginRegistry {
         Some(TypeCheck { constraint, asserts })
     }
 
-    /// Union of column-keyed call verbs across the registry — the verbs whose
-    /// first hashref arg is keyed by the receiver class's columns.
+    /// Every plugin's input keys.
     pub fn input_keys<'a>(&'a self) -> impl Iterator<Item = &'a InputKeys> + 'a {
         self.plugins.iter().flat_map(|p| p.input_keys().iter())
     }
@@ -2222,10 +2224,22 @@ impl PluginRegistry {
         self.plugins.iter().flat_map(|p| p.callback_contracts().iter().map(move |c| (p.id(), c)))
     }
 
-    pub fn column_keyed_verbs<'a>(&'a self) -> impl Iterator<Item = &'a str> + 'a {
-        self.plugins
-            .iter()
-            .flat_map(|p| p.column_keyed_verbs().iter().map(|s| s.as_str()))
+    /// The column-keyed arguments across the registry, one entry per class
+    /// and place, as a build bakes them.
+    pub fn column_keyed_verbs(&self) -> Vec<crate::model::file_analysis::ColumnKeyedVerbs> {
+        let mut out: Vec<crate::model::file_analysis::ColumnKeyedVerbs> = Vec::new();
+        for slot in self.plugins.iter().flat_map(|p| p.column_keyed_verbs()) {
+            let Some((class, verb)) = slot.method() else { continue };
+            match out.iter_mut().find(|v| v.class == class && v.place == slot.place) {
+                Some(v) => v.verbs.push(verb.to_string()),
+                None => out.push(crate::model::file_analysis::ColumnKeyedVerbs {
+                    class: class.to_string(),
+                    place: slot.place,
+                    verbs: vec![verb.to_string()],
+                }),
+            }
+        }
+        out
     }
 
     /// Every demand arm across the registry, lowered when its plugin
