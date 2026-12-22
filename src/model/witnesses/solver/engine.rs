@@ -348,7 +348,8 @@ thread_local! {
     static REREAD: std::cell::RefCell<std::collections::HashSet<u32>> = Default::default();
     /// The unknowns `set_aside_closed` has to look at: each one whose
     /// equation was written, or that was solved, since it last found the
-    /// unknown held open. Any other is held open still.
+    /// unknown held open. Any other is held open still, or is an aux it does
+    /// not take (none in `REREAD`), which only a write can put there.
     static RETEST: std::cell::RefCell<std::collections::BTreeSet<u32>> = Default::default();
     /// The tables of every query open below the innermost, put away while
     /// it runs: a query's unknowns are its own, so one query nested in
