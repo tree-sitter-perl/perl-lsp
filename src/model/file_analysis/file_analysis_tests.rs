@@ -2841,7 +2841,9 @@ fn ref_of_a_union_names_each_arms_class() {
     assert_eq!(classes("$twin"), both, "{:?}", at("$twin"));
     assert_eq!(classes("$blessed"), both, "{:?}", at("$blessed"));
     assert_eq!(classes("$named"), both, "{:?}", at("$named"));
-    assert!(classes("$mt").is_empty(), "{:?}", at("$mt"));
+    // The `{}` arm says no class of its own; it takes none from the other.
+    assert_eq!(classes("$mt"), vec!["A".to_string()], "{:?}", at("$mt"));
+    assert!(at("$mt").is_some_and(|t| t.is_open()), "{:?}", at("$mt"));
     assert_eq!(classes("$ot"), vec!["A".to_string()], "{:?}", at("$ot"));
     assert!(at("$ot").is_some_and(|t| t.is_open()), "{:?}", at("$ot"));
 }
