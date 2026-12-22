@@ -451,6 +451,7 @@ fn reads_are_monotone(rounds: usize, seed: u64) {
         Some(P::Deref { hash: true }),
         Some(P::Deref { hash: false }),
         Some(P::Values),
+        Some(P::ListElement),
         Some(P::ArrayIndex(0)),
         Some(P::ArrayIndex(1)),
         Some(P::ArrayIndex(-1)),

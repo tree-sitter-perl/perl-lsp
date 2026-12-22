@@ -864,6 +864,87 @@ fn list(s: &mut Store, items: &[N], rest: u32) -> N {
     s.seq(0, items.iter().map(|&n| Slot { n }).collect(), rest, 0)
 }
 
+/// Hashes around the hash of anything, under both its spellings.
+fn hashes(s: &mut Store) -> Vec<N> {
+    let (num, foo, u, unk) = (s.atom("Numeric"), s.class("Foo"), s.undef, s.unknown);
+    let (hoped, inner) = (s.with_hope(num), hash_of(s, &[("b", foo)], None));
+    let any = Slot { n: unk };
+    vec![
+        s.atom("HashRef"),
+        s.hash(0, vec![], Some((any, any))),
+        s.hash(0, vec![("a".into(), Slot { n: num })], Some((any, any))),
+        hash_of(s, &[], None),
+        hash_of(s, &[("a", u)], None),
+        hash_of(s, &[("a", hoped), ("b", foo)], None),
+        hash_of(s, &[("a", inner)], None),
+        hash_of(s, &[], Some(unk)),
+        hash_of(s, &[("b", num)], Some(inner)),
+        hash_of(s, &[], Some(foo)),
+    ]
+}
+
+/// `$h->{$k}{b} = 'x'` over `{}` and over `{ a => undef }` joins to the same
+/// write over their join: the first leaves the hash of anything, which must
+/// join the second's as the hash it is and not stand beside it as an arm.
+#[test]
+fn a_write_below_an_unknown_key_distributes() {
+    let mut s = Store::new(&super::graph::NoRules);
+    let (st, undef) = (s.atom("String"), s.undef);
+    let (a, b) = (hash_of(&mut s, &[], None), hash_of(&mut s, &[("a", undef)], None));
+    let ab = s.join(&[a, b]);
+    let wr = w(&[Hop::AnyKey, Hop::Hash("b".into())], true);
+    let (wa, wb, wab) = (apply(&mut s, a, &wr, st), apply(&mut s, b, &wr, st), apply(&mut s, ab, &wr, st));
+    let j = s.join(&[wa, wb]);
+    let t = s.finalize(&[wab, j]);
+    assert_eq!(t[0], t[1]);
+}
+
+/// `HashRef` and the hash with no keys and an untyped rest are one value: a
+/// third hash joins both alike, in any grouping.
+#[test]
+fn the_hash_of_anything_joins_alike_in_either_spelling() {
+    let mut s = Store::new(&super::graph::NoRules);
+    let hs = hashes(&mut s);
+    for &x in &hs {
+        let (atom, spelled) = (s.join(&[hs[0], x]), s.join(&[hs[1], x]));
+        let t = s.finalize(&[atom, spelled]);
+        assert_eq!(t[0], t[1], "x = {}", shown(&mut s, x));
+        for &y in &hs {
+            for &z in &hs {
+                let (xy, yz) = (s.join(&[x, y]), s.join(&[y, z]));
+                let (l, r) = (s.join(&[xy, z]), s.join(&[x, yz]));
+                let t = s.finalize(&[l, r]);
+                assert_eq!(t[0], t[1], "x = {}\ny = {}\nz = {}", shown(&mut s, x), shown(&mut s, y), shown(&mut s, z));
+            }
+        }
+    }
+}
+
+/// Every write and read over a pair of those hashes is monotone, and never
+/// answers less over their join than over each.
+#[test]
+fn writes_and_reads_around_the_hash_of_anything_are_monotone() {
+    let mut s = Store::new(&super::graph::NoRules);
+    let hs = hashes(&mut s);
+    let st = s.atom("String");
+    let mut rs = reads();
+    rs.extend([vec![Step::Key("a".into())], vec![Step::ERestKey], vec![Step::P(PStep::Values)], vec![Step::P(PStep::Values), Step::P(PStep::Element)]]);
+    for &a in &hs {
+        for &b in &hs {
+            let ab = s.join(&[a, b]);
+            assert!(s.le(a, ab), "a = {}\na|b = {}", shown(&mut s, a), shown(&mut s, ab));
+            for wr in writes() {
+                let (wa, wab) = (apply(&mut s, a, &wr, st), apply(&mut s, ab, &wr, st));
+                assert!(below(&mut s, wa, wab), "W = {:?}\na = {}\na|b = {}\nW(a) = {}\nW(a|b) = {}", wr.hops, shown(&mut s, a), shown(&mut s, ab), shown(&mut s, wa), shown(&mut s, wab));
+            }
+            for rd in &rs {
+                let (ra, rab) = (s.read(a, rd), s.read(ab, rd));
+                assert!(below(&mut s, ra, rab), "R = {rd:?}\na = {}\na|b = {}\nR(a) = {}\nR(a|b) = {}", shown(&mut s, a), shown(&mut s, ab), shown(&mut s, ra), shown(&mut s, rab));
+            }
+        }
+    }
+}
+
 /// `[S] <= [S, N*]`, so popping each keeps the order, though `[S]` pops
 /// to `[]` and `[S, N*]` to itself.
 #[test]

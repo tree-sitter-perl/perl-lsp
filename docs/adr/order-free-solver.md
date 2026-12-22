@@ -32,9 +32,11 @@ value has one spelling. The rules are L1-L8:
 - L8: list forms count once toward the cap of 4.
 
 Reads follow one rule: **a part read off a value whose parts nothing names
-may be absent**. That covers open, a class, `HashRef`, and top. `HashRef`
-and a class read as the hash of anything they stand above. `ArrayRef` is the
-list of anything and is read as that list. This keeps every read monotone
+may be absent**. That covers open, a class, and top; a class reads as the
+hash of anything it stands above. `HashRef` and `ArrayRef` are the hash and
+the list of anything under a shorter name: every join, read, write and
+comparison takes them as what they spell (`Core::spelled_out`), so no answer
+depends on which spelling came first. This keeps every read monotone
 in the meaning order (`Store::le`), which the join order refines.
 
 ## Where it sits
@@ -51,13 +53,19 @@ on unsettled. The solver's bottom (a frame that never ends) comes back as no
 answer, the wider reading; the engine's "no answer" never enters as bottom.
 
 Nor does what the solver itself can't open. A part read off an object
-(`Core::parts_unnamed`: a class, the invocant or a parametric type held
-whole, `HashRef`) is anything, however the object is spelled, and a call on a
+(`Core::is_object`: a class, the invocant or a parametric type held
+whole) is anything, however the object is spelled, and a call on a
 receiver no case names (`Guard::Uncased`: open, a string that may name a
 class, a bare reference that may be blessed) may answer anything. Bottom is a
 proof that no value arrives, and it spreads: a write of it, the object
 written into and every caller's result are bottom with it, so one unopened
 read makes a constructor in another file never come back.
+
+A call's case holds where some arm of the receiver is the case's receiver or
+took it in (`Core::stands_over`). The join drops an arm for one above it (a
+string `ref` gave for `String`), so a case read by its own arm alone would
+hold or not by which arm came first. Which arm takes in which is one function
+(`Core::name_under`), read by the join, the comparison and the cases.
 
 ## The switch
 

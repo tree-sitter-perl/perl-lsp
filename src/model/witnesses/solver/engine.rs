@@ -780,34 +780,69 @@ fn rewrite_equations(names: Vec<u32>, post: &dyn Fn(&InferredType) -> Option<Inf
 }
 
 /// The body `t` and the equations of the system of frame `name`, with each
-/// right side spelled in `names` read as what `force` types it as. `None`
-/// where the system holds none of them.
-pub fn type_lazies(name: u32, t: &InferredType, names: &[String], force: &mut dyn FnMut(&crate::model::witnesses::LazyRhs) -> InferredType) -> Option<InferredType> {
-    let equations: Vec<u32> = system(name, t).into_iter().chain(aux_reached(t)).collect();
-    // Typing one asks a query, which writes the tables: found first.
-    let held: std::cell::RefCell<Vec<InferredType>> = Default::default();
-    let find = |n: &InferredType| {
-        if lazy_named(n, names).is_some() && !held.borrow().contains(n) {
-            held.borrow_mut().push(n.clone());
+/// right side spelled in `names`, and up to `more` others, read as what
+/// `force` types it as. `None` where the system holds none of `names`.
+///
+/// What a right side types as can hold equations with right sides of their
+/// own, so a solve that looks into one may next look into those. The asker
+/// doubles `more` each time the solve comes back (`solve_frame_untyped`):
+/// after `r` solves at least `2^r - 1` are typed or none is left, so a system
+/// that ever holds `n` of them is solved at most `log2(n + 1) + 1` times.
+/// The ones a typed value brought in go first, being the ones the solve was
+/// on its way to.
+pub fn type_lazies(name: u32, t: &InferredType, names: &[String], more: usize, force: &mut dyn FnMut(&crate::model::witnesses::LazyRhs) -> InferredType) -> Option<InferredType> {
+    let mut seen: std::collections::HashSet<u32> = Default::default();
+    let mut t = t.clone();
+    let mut left = more;
+    // Right sides met and not typed yet, the last met first.
+    let mut waiting: Vec<InferredType> = Vec::new();
+    let mut first = true;
+    loop {
+        let equations: Vec<u32> = system(name, &t).into_iter().chain(aux_reached(&t)).collect();
+        // Typing one asks a query, which writes the tables: found first.
+        let held: std::cell::RefCell<Vec<InferredType>> = Default::default();
+        let find = |n: &InferredType| {
+            if matches!(n, InferredType::Lazy(_)) && !held.borrow().contains(n) {
+                held.borrow_mut().push(n.clone());
+            }
+            None
+        };
+        rewrite_equations(equations.iter().copied().filter(|k| seen.insert(*k)).collect(), &find);
+        if first {
+            t.rewrite(&mut |_| None, &mut |n| find(n));
         }
-        None
-    };
-    rewrite_equations(equations.clone(), &find);
-    t.rewrite(&mut |_| None, &mut |n| find(n));
-    let typed: Vec<(InferredType, InferredType)> = held
-        .into_inner()
-        .into_iter()
-        .filter_map(|n| match &n {
-            InferredType::Lazy(l) => Some((n.clone(), force(l))),
-            _ => None,
-        })
-        .collect();
-    if typed.is_empty() {
-        return None;
+        for n in held.into_inner() {
+            if !waiting.contains(&n) {
+                waiting.push(n);
+            }
+        }
+        let now: Vec<InferredType> = if first {
+            let (asked, rest) = std::mem::take(&mut waiting).into_iter().partition(|n| lazy_named(n, names).is_some());
+            waiting = rest;
+            asked
+        } else {
+            let from = waiting.len() - left.min(waiting.len());
+            left -= waiting.len() - from;
+            waiting.split_off(from)
+        };
+        if now.is_empty() {
+            return (!first).then_some(t);
+        }
+        first = false;
+        let typed: Vec<(InferredType, InferredType)> = now
+            .into_iter()
+            .filter_map(|n| match &n {
+                InferredType::Lazy(l) => Some((n.clone(), force(l))),
+                _ => None,
+            })
+            .collect();
+        let read = |n: &InferredType| typed.iter().find(|(l, _)| l == n).map(|(_, v)| v.clone());
+        rewrite_equations(equations, &read);
+        t = t.rewrite(&mut |_| None, &mut |n| read(n)).unwrap_or(t);
+        if left == 0 {
+            return Some(t);
+        }
     }
-    let read = |n: &InferredType| typed.iter().find(|(l, _)| l == n).map(|(_, v)| v.clone());
-    rewrite_equations(equations, &read);
-    Some(t.rewrite(&mut |_| None, &mut |n| read(n)).unwrap_or_else(|| t.clone()))
 }
 
 /// The aux equation of `name`, while its system stands.
@@ -1573,9 +1608,9 @@ impl SysKey {
         use crate::solver::solve::{solve_system, Solver, System};
         // An answer may be as large as what the equations hold, and a print
         // past that is only its shared parts unfolding: as every seam that
-        // reads a value back (`ValueStore::join`), the budget is the
-        // question's own size and room for what the solve adds.
-        let print_budget = (self.nodes() as usize).saturating_add(crate::solver::graph::PRINT_BUDGET);
+        // reads a value back (`ValueStore::join`), the budget is
+        // `print_room`.
+        let print_budget = crate::solver::graph::print_room(self.nodes() as usize, self.eqs.iter().any(|(t, _)| t.runs_list_op()));
         let cfg = crate::solver::graph::SolveConfig { rules: self.rules, print_budget, ..crate::solver::graph::SolveConfig::new(&crate::model::file_analysis::SOLVER_RULES) };
         let mut store = crate::solver::graph::Store::with_config(cfg);
         let mut sys = System::default();
@@ -1716,7 +1751,7 @@ pub fn list_term(
     match op {
         ListOp::Map => {
             let pass = pass.map_or(InferredType::Unknown, values);
-            list(vec![values(source), pass], ListForm::Ref)
+            InferredType::Sequence(Seq::new(vec![Held::new(values(source))], vec![Held::new(pass)], vec![], ListForm::Ref))
         }
         ListOp::Keys | ListOp::Values | ListOp::Each => source.0,
         ListOp::Grep | ListOp::Sort | ListOp::Reverse | ListOp::Repeat(_) => values(source),

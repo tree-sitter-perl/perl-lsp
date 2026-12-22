@@ -1732,6 +1732,11 @@ pub enum ProjectionStep {
     /// by name. Kept at the END for bincode variant-index stability (bump
     /// `EXTRACT_VERSION`).
     List(crate::model::file_analysis::ListOp),
+    /// Any of the values a list takes the base for (`Values`): what a loop
+    /// over it binds, where `for my $x (f())` over one plain value runs once
+    /// on that value. Kept at the END for bincode variant-index stability
+    /// (bump `EXTRACT_VERSION`).
+    ListElement,
 }
 
 /// A use of a value ([`ProjectionStep::Admits`], `WitnessPayload::Used`).
@@ -1822,6 +1827,7 @@ impl ProjectionStep {
                 | ProjectionStep::Slot(_)
                 | ProjectionStep::Deref { .. }
                 | ProjectionStep::Element
+                | ProjectionStep::ListElement
                 | ProjectionStep::Values
                 | ProjectionStep::Defined
                 | ProjectionStep::Admits(_)
@@ -1888,8 +1894,11 @@ impl ProjectionStep {
                 Some(seq) => !seq.element_at(*n as i32, order).is_known(),
                 None => matches!(t.without_hope(), InferredType::Unknown),
             },
-            // The container a bare reference holds is one nothing types.
-            ProjectionStep::Deref { .. } => t.dereferenced(matches!(self, ProjectionStep::Deref { hash: true })).is_none() && bare(t.without_hope()),
+            // The container a bare reference holds is one nothing types, and
+            // a shape joined to one takes nothing from it.
+            ProjectionStep::Deref { .. } => {
+                t.dereferenced(matches!(self, ProjectionStep::Deref { hash: true })).is_none() && (bare(t.without_hope()) || t.is_open_container())
+            }
             _ => false,
         }
     }

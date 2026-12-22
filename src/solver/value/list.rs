@@ -400,6 +400,15 @@ impl<K: Kinds> Value<K> {
         }
     }
 
+    /// Any of the values a list takes this for (`ProjectionStep::ListElement`):
+    /// a list's values, a hash's pairs, any other value itself.
+    pub fn listed_element(&self, order: &dyn TypeOrder) -> Option<Value<K>> {
+        match self.spread(order) {
+            Some(list) => list.any_element(order),
+            None => Some(self.clone()),
+        }
+    }
+
     fn is_collection(&self) -> bool {
         matches!(self.without_hope(), Value::Sequence(_) | Value::HashWithKeys { .. })
     }

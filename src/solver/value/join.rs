@@ -841,6 +841,20 @@ impl<K: Kinds> Value<K> {
         }
     }
 
+    /// Whether this is a reference to a hash or an array that may hold parts
+    /// it does not name: a bare one, or a shape with a rest, which is what a
+    /// bare one joined with a shape is. What a reader allows a bare one it
+    /// allows these, or joining a shape in would take an answer away. The
+    /// rest's type is not asked: a rest still to be typed may prove any.
+    pub fn is_open_container(&self) -> bool {
+        match self.without_hope() {
+            Value::HashRef | Value::ArrayRef => true,
+            Value::HashWithKeys { rest, form, .. } => *form == ListForm::Ref && rest.is_some(),
+            Value::Sequence(s) => s.form == ListForm::Ref && !s.is_exact(),
+            _ => false,
+        }
+    }
+
     /// The value once it is defined: an `Optional<T>`'s `T` (however
     /// nested), nothing for `Undef`, else the value itself. A receiver is
     /// read through this — the author may not have written the `defined`
@@ -1589,9 +1603,9 @@ fn refines<K: Kinds>(value: &Value<K>, bound: &Value<K>, order: &dyn TypeOrder) 
             let elem = b.rest()[0].open();
             s.slots().iter().all(|v| fits(&v.open(), &elem))
         }
-        // A shaped hash is a hash: it sits under a bare `HashRef` though the
-        // join keeps it beside one (its keys stay readable). So is a list
-        // where every list is a map.
+        // A shaped hash is a hash: it sits under a bare `HashRef` though a
+        // join of the two keeps its keys readable. So is a list where every
+        // list is a map.
         (Value::HashWithKeys { .. }, Value::HashRef) => true,
         (Value::Sequence(_) | Value::ArrayRef, Value::HashRef) => order.holds(Subsumption::ListIntoMap),
         // An instance of the class a generic bound names, its arguments
@@ -1666,7 +1680,7 @@ pub(super) fn in_value_stores<K: Kinds, R>(f: impl FnOnce(&mut super::store::Val
 /// What `path` reads off `base`, a value no unknown names, by the solver's
 /// read; `None` where the store cannot hold or print it.
 pub(crate) fn part_in_store<K: Kinds>(base: &Value<K>, path: &[crate::solver::graph::Step], order: &dyn TypeOrder) -> Option<Value<K>> {
-    let budget = super::lower::printed_size(base).saturating_add(crate::solver::graph::PRINT_BUDGET);
+    let budget = crate::solver::graph::print_room(super::lower::printed_size(base), crate::solver::graph::runs_list_op(path));
     let v = in_value_stores(|stores| stores.part(base, path, order, budget));
     super::store::charge(&[base], v.as_ref());
     v
@@ -2195,7 +2209,7 @@ fn join_precise<K: Kinds>(
     if order.holds(Subsumption::ClassNameIsClass) {
         match (a, b) {
             (T::RefTagOf { names: Some(c), .. }, other) | (other, T::RefTagOf { names: Some(c), .. })
-                if other.class_name().zip(c.class_name()).is_some_and(|(o, n)| o == n || order.isa(n, o)) =>
+                if other.class_name().zip(c.class_name()).is_some_and(|(o, n)| order.takes_in(o, n)) =>
             {
                 return Some(other.clone());
             }
@@ -2207,8 +2221,8 @@ fn join_precise<K: Kinds>(
         // parametric flavor) stays two arms until the join agrees on the
         // base and keeps the shared marks (docs/adr/brands.md).
         (Some(x), Some(y)) if x == y => return None,
-        (Some(x), Some(y)) if order.isa(x, y) => return Some(b.clone()),
-        (Some(x), Some(y)) if order.isa(y, x) => return Some(a.clone()),
+        (Some(x), Some(y)) if order.takes_in(y, x) => return Some(b.clone()),
+        (Some(x), Some(y)) if order.takes_in(x, y) => return Some(a.clone()),
         (Some(_), Some(_)) => return None,
         // An object and a hash overlap without either holding the other: an
         // object may be no hash (`bless [], C`, a core `class`), and a bare

@@ -778,6 +778,7 @@ fn proj_step(v: &Value) -> PStep {
     }
     match v.as_str() {
         Some("Element") => PStep::Element,
+        Some("ListElement") => PStep::ListElement,
         Some("Values") => PStep::Values,
         Some("Defined") => PStep::Defined,
         Some("Constructed") => PStep::Constructed,
