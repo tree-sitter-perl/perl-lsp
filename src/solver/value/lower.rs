@@ -378,18 +378,62 @@ pub struct LowerMemo<K: Kinds> {
     keys: HashMap<(usize, Vec<N>), (SharedKeys<K>, Vec<(String, Slot)>)>,
     /// The cells a named recursion's defs were laid into, with their names
     /// (a value read back names its recursions by them).
-    pub(super) names: Vec<(N, super::DefName<K>)>,
+    names: Vec<(N, super::DefName<K>)>,
     /// Each recursion lowered, by its defs' allocation: the cells its defs
     /// were laid into. A recursion's lowering reads only its own defs (a
     /// back-reference names its own recursion), so it is the same cells
     /// wherever it is met; the entry holds the defs, so the address names
     /// them for as long as it stands.
     recs: HashMap<usize, (Shared<Value<K>>, Vec<N>)>,
+    /// Bytes the entries hold, an estimate (`LowerMemo::bytes`).
+    bytes: u64,
+}
+
+impl<K: Kinds> LowerMemo<K> {
+    /// Bytes the memo holds: per entry its key, the cells it answers with
+    /// and the list it keeps alive, each list counted at its own entry (a
+    /// list nested in another is lowered, and so entered, on its own). An
+    /// entry may be all that keeps its list, so the store's cap counts it.
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    pub(super) fn names(&self) -> &[(N, super::DefName<K>)] {
+        &self.names
+    }
+
+    fn keep(&mut self, held: usize) {
+        self.bytes = self.bytes.saturating_add(held as u64);
+    }
+
+    fn keep_slots(&mut self, key: (usize, Vec<N>), list: &SharedSeq<K>, s: &[Slot]) {
+        use std::mem::size_of;
+        self.keep(size_of::<N>() * key.1.len() + list.len() * (size_of::<Held<K>>() + size_of::<Slot>()));
+        self.slots.insert(key, (list.clone(), s.to_vec()));
+    }
+
+    fn keep_keys(&mut self, key: (usize, Vec<N>), list: &SharedKeys<K>, s: &[(String, Slot)]) {
+        use std::mem::size_of;
+        let names: usize = list.iter().map(|(k, _)| k.len()).sum();
+        self.keep(size_of::<N>() * key.1.len() + 2 * names + list.len() * (size_of::<(String, Option<Held<K>>)>() + size_of::<(String, Slot)>()));
+        self.keys.insert(key, (list.clone(), s.to_vec()));
+    }
+
+    fn keep_rec(&mut self, defs: &Shared<Value<K>>, holes: &[N]) {
+        use std::mem::size_of;
+        self.keep(defs.len() * (size_of::<Value<K>>() + size_of::<N>()));
+        self.recs.insert(defs.addr(), (defs.clone(), holes.to_vec()));
+    }
+
+    fn name(&mut self, cell: N, name: super::DefName<K>) {
+        self.keep(std::mem::size_of::<(N, super::DefName<K>)>());
+        self.names.push((cell, name));
+    }
 }
 
 impl<K: Kinds> Default for LowerMemo<K> {
     fn default() -> Self {
-        LowerMemo { slots: HashMap::default(), keys: HashMap::default(), names: Vec::new(), recs: HashMap::default() }
+        LowerMemo { slots: HashMap::default(), keys: HashMap::default(), names: Vec::new(), recs: HashMap::default(), bytes: 0 }
     }
 }
 
@@ -519,10 +563,10 @@ impl<'s, K: Kinds> Lower<'s, K> {
                 for (i, &h) in holes.iter().enumerate() {
                     if let Some(name) = r.name_of(i as u32) {
                         let cell = self.store.resolve(h);
-                        self.memo.names.push((cell, name.clone()));
+                        self.memo.name(cell, name.clone());
                     }
                 }
-                self.memo.recs.insert(defs.addr(), (defs.clone(), holes.clone()));
+                self.memo.keep_rec(defs, &holes);
                 match holes.get(r.root() as usize) {
                     Some(&h) => self.store.resolve(h),
                     None => self.store.bottom,
@@ -566,7 +610,7 @@ impl<'s, K: Kinds> Lower<'s, K> {
         // a list that named something the store does not hold is no
         // lowering a later join may take whole
         if !self.refused {
-            self.memo.slots.insert(key, (list.clone(), s.clone()));
+            self.memo.keep_slots(key, list, &s);
         }
         self.refused |= refused;
         s
@@ -589,7 +633,7 @@ impl<'s, K: Kinds> Lower<'s, K> {
             })
             .collect();
         if !self.refused {
-            self.memo.keys.insert(key, (list.clone(), s.clone()));
+            self.memo.keep_keys(key, list, &s);
         }
         self.refused |= refused;
         s
