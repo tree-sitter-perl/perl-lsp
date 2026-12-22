@@ -3791,9 +3791,6 @@ impl Core {
             return (self.norm(r), vec![]);
         }
         if let PStep::Reference(hash) = ps {
-            if v.top {
-                return (v.clone(), vec![]);
-            }
             let r = Val { arms: vec![Arm::Loc { hash: *hash, cell: Slot { n: base } }], ..Val::default() };
             return (self.norm(r), vec![]);
         }
@@ -3906,9 +3903,6 @@ impl Core {
     /// What a location to a container holding `v` opens to: `v`'s arms held
     /// by reference, their slots the container's own cells.
     fn referenced(&mut self, v: &Val, hash: bool) -> Val {
-        if v.top {
-            return v.clone();
-        }
         let bare = || Arm::Atom(if hash { "HashRef" } else { "ArrayRef" }.into());
         let mut out = Val { open: false, abs: Abs::Proven, arms: vec![], never: false, top: false };
         if v.open {

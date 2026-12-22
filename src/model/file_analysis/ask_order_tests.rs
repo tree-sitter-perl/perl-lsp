@@ -135,3 +135,22 @@ sub _resolv {
 1;
 "#);
 }
+
+/// A reference to a list that may hold more is one to a list, whether the
+/// list was typed before the reference or is still being solved. From
+/// ExtUtils::MM_VMS.
+#[test]
+fn a_reference_to_an_open_list_reads_one_way() {
+    same_from_either_end(r#"sub init {
+    my($self) = @_;
+    for my $macro (qw/ C O_FILES H /) {
+        next unless defined $self->{$macro};
+        for my $val (@{$self->{$macro}}) {
+            push(@tmp,$self->fixpath($val,0));
+        }
+        $self->{$macro} = \@tmp;
+    }
+}
+1;
+"#);
+}

@@ -7253,7 +7253,7 @@ impl ReducerRegistry {
                             (!strings).then_some(InferredType::Numeric)
                         }
                         super::Composite::Reference { of, hash } => {
-                            let rep = if *hash { InferredType::HashRef } else { InferredType::ArrayRef };
+                            let rep = InferredType::bare_reference(*hash);
                             // A container the solver still holds by name is
                             // referenced by a term it applies once solved;
                             // read now, the frame had no equation for it.
@@ -7266,7 +7266,7 @@ impl ReducerRegistry {
                                     InferredType::Union(_) => t
                                         .join_over_arms(order, |a| Some(reference(a, hash, rep, order)))
                                         .unwrap_or_else(|| rep.clone()),
-                                    _ => t.referenced(hash).unwrap_or_else(|| rep.clone()),
+                                    _ => t.referenced(hash, order).unwrap_or_else(|| rep.clone()),
                                 }
                             }
                             Some(part(of).map_or_else(|| rep.clone(), |t| reference(&t, *hash, &rep, class_order(q))))

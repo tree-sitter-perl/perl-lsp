@@ -481,8 +481,8 @@ impl<K: Kinds> Value<K> {
 
     /// The reference `\@a` / `\%h` takes to a container read as this: the
     /// same list or keyed shape, held by reference. `None` for a value that
-    /// is not the container the reference takes.
-    pub fn referenced(&self, hash: bool) -> Option<Value<K>> {
+    /// is not the container the reference takes: its reference is `bare`.
+    pub fn referenced(&self, hash: bool, order: &dyn TypeOrder) -> Option<Value<K>> {
         match self {
             Value::Sequence(seq) if !hash => {
                 let mut seq = seq.clone();
@@ -492,15 +492,25 @@ impl<K: Kinds> Value<K> {
             Value::HashWithKeys { keys, rest, .. } if hash => {
                 Some(Value::HashWithKeys { keys: keys.clone(), rest: rest.clone(), form: ListForm::Ref })
             }
-            Value::Open(inner) => inner.referenced(hash).map(|t| Value::Open(Box::new(t))),
+            // Whatever else the container may hold, the reference is one to a
+            // container of its kind (the solver's `referenced`).
+            Value::Open(inner) => inner.referenced(hash, order).map(|t| super::join::join(&t, &Self::bare_reference(hash), order)),
             // A reference taken to a pass still being solved holds the
             // container as far as it is solved, as a spread reads it.
-            Value::Pending { so_far: Some(_), .. } => self.so_far().referenced(hash),
+            Value::Pending { so_far: Some(_), .. } => self.so_far().referenced(hash, order),
             Value::Pending { pass, so_far: None, .. } => {
                 super::recursion::asked_unsolved_at(*pass, "referenced");
                 None
             }
             _ => None,
+        }
+    }
+
+    /// A reference to a container nothing is known of.
+    pub fn bare_reference(hash: bool) -> Value<K> {
+        match hash {
+            true => Value::HashRef,
+            false => Value::ArrayRef,
         }
     }
 
