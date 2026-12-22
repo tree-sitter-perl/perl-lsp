@@ -8,7 +8,6 @@ use crate::solver::order::{Subsumption, TypeOrder, Unordered};
 use crate::solver::shared::{HoldsMark, HoldsShared, NodeMark, Shared};
 use crate::solver::value as v;
 use crate::util::stack::with_stack_headroom;
-use serde::{Deserialize, Serialize};
 
 /// What [`Value::holds_never_part`] found of each shared list it walked, by
 /// the list and the layout it was read through.
@@ -719,18 +718,7 @@ pub enum ListValues {
     Any,
 }
 
-/// How many values a list entry's syntax gives where a list is read
-/// (`(f(), $x)`), minted where the entry is written. It decides only an
-/// entry nothing types: a typed entry gives what its value gives.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum EntryGives {
-    /// Exactly one value: a scalar, an element or key read, a literal, an
-    /// operator that makes one value.
-    One,
-    /// A list whose length only the entry's value says: a call, an array
-    /// or hash, a dereference, a slice.
-    List,
-}
+pub use crate::solver::graph::EntryGives;
 
 impl<K: Kinds> Value<K> {
     /// Rewrite every class name the type carries through `f`, recursing

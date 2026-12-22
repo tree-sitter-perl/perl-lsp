@@ -515,6 +515,8 @@ fn reads_are_monotone(rounds: usize, seed: u64) {
         Some(P::ArrayIndex(1)),
         Some(P::ArrayIndex(-1)),
         Some(P::Slot(1)),
+        Some(P::Tail(1)),
+        Some(P::Tail(3)),
         Some(P::HashKey("a".into())),
         Some(P::Element),
         Some(P::List(ListOp::Keys)),
@@ -595,5 +597,83 @@ fn a_read_of_a_wider_value_is_wider() {
 fn fuzz_a_read_of_a_wider_value_is_wider() {
     for seed in 1..=8 {
         reads_are_monotone(500, 0x9E37_79B9_7F4A_7C15u64.wrapping_mul(seed) | 1);
+    }
+}
+
+/// A written list is monotone in each entry, whatever its neighbours are and
+/// however many values its syntax gives: an entry that grew (a call solved
+/// further, one that turned out open) leaves a list at least as wide. So an
+/// unknown entry's list stands above the list of every value it may turn out
+/// to have, none and several included: a guessed position is never proof.
+fn a_written_list_grows_with_its_entries(rounds: usize, seed: u64) {
+    use crate::model::witnesses::solver::engine::{compare, Compared as C};
+    let order = &Unordered as &dyn TypeOrder;
+    let le = |x: &InferredType, y: &InferredType| matches!(compare(x, y), C::Same | C::Narrower | C::Unspelled);
+    let mut broken = Broken::default();
+    let mut compared = 0;
+    let mut rng = Rng(seed);
+    for _ in 0..rounds {
+        // A shape holding a value that never comes is spelled some other way
+        // by whoever builds one (the never itself, or no such key).
+        let missing = |t: &InferredType| !t.is_never() && format!("{t:?}").contains("Never");
+        let one = |rng: &mut Rng| {
+            let depth = 1 + rng.below(2);
+            let t = value(rng, depth, &[], order);
+            // Half of them lists of values, what an entry splices.
+            let t = match t {
+                InferredType::Sequence(mut s) if rng.below(4) != 0 => {
+                    s.form = ListForm::Values;
+                    InferredType::Sequence(s)
+                }
+                t => t,
+            };
+            match rng.below(6) {
+                0 => InferredType::hoped(t),
+                1 => join(&t, &InferredType::Unknown, order),
+                2 => join(&t, &value(rng, 1, &[], order), order),
+                _ => t,
+            }
+        };
+        let entry = |rng: &mut Rng| loop {
+            let t = one(rng);
+            if !missing(&t) {
+                break t;
+            }
+        };
+        let gives = |rng: &mut Rng| [EntryGives::One, EntryGives::List, EntryGives::Call, EntryGives::Call][rng.below(4)];
+        let entries: Vec<(InferredType, EntryGives)> = (0..1 + rng.below(4)).map(|_| (entry(&mut rng), gives(&mut rng))).collect();
+        let at = rng.below(entries.len());
+        let other = match rng.below(3) {
+            0 => InferredType::Unknown,
+            _ => entry(&mut rng),
+        };
+        let mut grown = entries.clone();
+        grown[at].0 = join(&entries[at].0, &other, order);
+        if !le(&entries[at].0, &grown[at].0) {
+            continue;
+        }
+        compared += 1;
+        let (a, b) = (InferredType::listed(entries.clone(), ListForm::Ref, order), InferredType::listed(grown.clone(), ListForm::Ref, order));
+        if !le(&a, &b) {
+            let all = |es: &[(InferredType, EntryGives)]| es.iter().map(|(t, g)| format!("  {g:?} {}\n", show(t))).collect::<String>();
+            broken.note(
+                || format!("entry {at} grew\n{}to\n{}list {}\nto   {}", all(&entries), all(&grown), show(&a), show(&b)),
+                size(&entries.iter().chain(&grown).map(|(t, _)| t).collect::<Vec<_>>()),
+            );
+        }
+    }
+    assert!(compared > rounds / 2, "{compared} of {rounds} compared");
+    assert_eq!(broken.count, 0, "of {compared}: {}", broken.smallest.map(|(_, s)| s).unwrap_or_default());
+}
+
+#[test]
+fn a_list_of_wider_entries_is_wider() {
+    a_written_list_grows_with_its_entries(400, 0x2545_F491_4F6C_DD1D);
+}
+
+#[test]
+fn fuzz_a_list_of_wider_entries_is_wider() {
+    for seed in 1..=8 {
+        a_written_list_grows_with_its_entries(1_000, 0x9E37_79B9_7F4A_7C15u64.wrapping_mul(seed) | 1);
     }
 }

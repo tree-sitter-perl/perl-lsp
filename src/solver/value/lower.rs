@@ -540,7 +540,8 @@ impl<'s, K: Kinds> Lower<'s, K> {
         Lower { store, memo, refused: false }
     }
 
-    /// The memo, for the next lowering into the same store.
+    /// The memo, for the next lowering into the same store. Its names are a
+    /// set (`CellNames`): the read that follows takes each as a root.
     pub fn into_memo(self) -> LowerMemo<K> {
         self.memo
     }

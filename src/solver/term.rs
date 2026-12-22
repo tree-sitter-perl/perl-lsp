@@ -755,6 +755,9 @@ fn proj_step(v: &Value) -> PStep {
     if let Some(i) = v.get("Slot").and_then(|i| i.as_u64()) {
         return PStep::Slot(i as u32);
     }
+    if let Some(i) = v.get("Tail").and_then(|i| i.as_u64()) {
+        return PStep::Tail(i as u32);
+    }
     if let Some(a) = v.get("Admits") {
         if let Some(s) = a.get("Scalar").and_then(|s| s.as_str()) {
             return PStep::Scalar(s.into());
@@ -769,6 +772,9 @@ fn proj_step(v: &Value) -> PStep {
     }
     if let Some(op) = v.get("List").and_then(|o| serde_json::from_value(o.clone()).ok()) {
         return PStep::List(op);
+    }
+    if let Some((form, gives)) = v.get("Entries").and_then(|e| Some((e.get("form")?.as_u64()?, serde_json::from_value::<Vec<_>>(e.get("gives")?.clone()).ok()?))) {
+        return PStep::Entries(form as u8, gives.into());
     }
     if v.get("RefTag").is_some() {
         return PStep::RefTag(super::ty::Opaque::spelled(v.to_string()));
