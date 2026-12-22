@@ -811,16 +811,28 @@ impl<K: Kinds> Value<K> {
     }
 
     /// Whether a method called on this may dispatch to a class nothing
-    /// here names: the receiver may be untyped, or a bare `HashRef` /
-    /// `ArrayRef` / `CodeRef`, which says what the referent is and never
-    /// that it is unblessed (a use as a hash takes a blessed hash). A
-    /// literal's shape (`{..}`, `[..]`) is known unblessed.
+    /// here names: the receiver may be untyped, or a reference that says what
+    /// it holds and never that it is unblessed (a use as a hash takes a
+    /// blessed hash): an open container, a bare `CodeRef`. A literal's closed
+    /// shape (`{..}`, `[..]`) is known unblessed.
     pub fn dispatches_open(&self) -> bool {
         self.is_open()
             || self.receiver_is_open()
-            || self.receiver_arms().iter().any(|a| {
-                matches!(a.without_hope(), Value::HashRef | Value::ArrayRef | Value::CodeRef { return_edge: None })
-            })
+            || self.receiver_arms().iter().any(|a| a.is_open_container() || matches!(a.without_hope(), Value::CodeRef { return_edge: None }))
+    }
+
+    /// Whether this is a reference to a hash or an array that may hold parts
+    /// it does not name: a bare one, or a shape with a rest, which is what a
+    /// bare one joined with a shape is. What a reader allows a bare one it
+    /// allows these, or joining a shape in would take an answer away. The
+    /// rest's type is not asked: a rest still to be typed may prove any.
+    pub fn is_open_container(&self) -> bool {
+        match self.without_hope() {
+            Value::HashRef | Value::ArrayRef => true,
+            Value::HashWithKeys { rest, form, .. } => *form == ListForm::Ref && rest.is_some(),
+            Value::Sequence(s) => s.form == ListForm::Ref && !s.is_exact(),
+            _ => false,
+        }
     }
 
     /// The value once it is defined: an `Optional<T>`'s `T` (however

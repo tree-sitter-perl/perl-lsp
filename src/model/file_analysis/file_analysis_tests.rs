@@ -575,6 +575,28 @@ fn test_resolve_return_type_object_beside_hashref() {
 }
 
 #[test]
+fn a_bare_container_joined_with_a_shape_stays_open() {
+    // The join names the shape's parts and says nothing more of the bare
+    // hash or array: it may still be blessed.
+    let shape = InferredType::HashWithKeys {
+        keys: SharedKeys::in_order(vec![("a".to_string(), Some(Held::new(InferredType::Numeric)))]),
+        rest: None,
+        form: ListForm::Ref,
+    };
+    let pair = tuple(ListForm::Ref, &[InferredType::Numeric]);
+    assert!(!shape.dispatches_open() && !pair.dispatches_open(), "a literal is unblessed");
+    let hash = join(&InferredType::HashRef, &shape, &Unordered);
+    assert!(hash.key_value("a").is_some(), "{hash:?}");
+    for t in [InferredType::HashRef, hash] {
+        assert!(t.is_open_container() && t.dispatches_open(), "{t:?}");
+    }
+    let list = join(&InferredType::ArrayRef, &pair, &Unordered);
+    for t in [InferredType::ArrayRef, list] {
+        assert!(t.is_open_container() && t.dispatches_open(), "{t:?}");
+    }
+}
+
+#[test]
 fn test_resolve_return_type_object_does_not_subsume_arrayref() {
     // Object + ArrayRef → their union, not the object
     let t = join_all(&[InferredType::ClassName("Foo".into()), InferredType::ArrayRef], &Perl).unwrap();
