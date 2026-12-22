@@ -691,6 +691,17 @@ impl WitnessPayload {
 }
 
 impl WitnessPayload {
+    /// Every class the value or the return this payload states names. A
+    /// payload that routes to a value elsewhere names none: the fact it
+    /// routes to does.
+    pub fn for_each_class_name(&self, f: &mut dyn FnMut(&str)) {
+        match self {
+            WitnessPayload::InferredType(t) => t.for_each_class_name(f),
+            WitnessPayload::ReturnExpr(re) => re.for_each_class_name(f),
+            _ => {}
+        }
+    }
+
     /// The payload as written, whatever demand it runs under: a return arm
     /// guarded by its caller's demand is still that arm to a reader that
     /// asks what the sub can hand back (key owners, dumps).
