@@ -2123,6 +2123,29 @@ fn fan_out_name(key: &FanOutKey) -> Option<crate::model::file_analysis::DefName>
     }
 }
 
+/// What closing a batch of solved unknowns has left to do, last first: a
+/// chain of systems each closed by the one before is as long as the input,
+/// so it is a list and not a recursion.
+enum CloseStep {
+    /// Solved names, already out of the tables, to close over the equations.
+    Names(Vec<(u32, Option<InferredType>)>),
+    /// Look for a set-aside system the last close left closed.
+    SetAside,
+    /// The frame a given-up group was read from, if it is still set aside.
+    LeftOver(u32, InferredType),
+    /// Closed names to read into the remembered answers holding them.
+    Holders(Vec<(u32, Option<InferredType>)>),
+}
+
+impl CloseStep {
+    /// The unknowns a system solved: no longer set aside, then closed, once.
+    /// The one way a solved unknown leaves the tables.
+    fn solved(values: Vec<(u32, Option<InferredType>)>) -> CloseStep {
+        super::solver::engine::forget_aux(&values.iter().map(|(k, _)| *k).collect::<Vec<_>>());
+        CloseStep::Names(values)
+    }
+}
+
 impl QueryState {
     /// The memo, kept to the answers any fresh run computes the same: clean,
     /// naming no unknown but the free ones.
@@ -2729,8 +2752,8 @@ impl QueryState {
     /// it answers its own body with every unknown of the group read as the
     /// top (this frame's own name too, `bailed`), whichever frame the asker
     /// met first; an aux unknown, an operation on the top, reads the top.
-    /// Returns `t` so read.
-    fn bail_group(&mut self, name: u32, t: &InferredType, closing: &Closing) -> InferredType {
+    /// The group's names with those values, and `t` so read.
+    fn group_at_top(&self, name: u32, t: &InferredType) -> (Vec<(u32, Option<InferredType>)>, InferredType) {
         use super::solver::engine as eng;
         let mut group = eng::system(name, t);
         group.extend(eng::aux_holding(name));
@@ -2753,8 +2776,14 @@ impl QueryState {
             .iter()
             .map(|&k| (k, Some(eng::deferred_body(k).map_or(InferredType::Unknown, read_top))))
             .collect();
+        (values, read_top(t.clone()))
+    }
+
+    /// Close the group of frame `name` at the top, and answer its body so read.
+    fn bail_group(&mut self, name: u32, t: &InferredType, closing: &Closing) -> InferredType {
+        let (values, top) = self.group_at_top(name, t);
         self.solved(values, closing);
-        read_top(t.clone())
+        top
     }
 
     /// Fill the cases of each call and member read in the system of frame
@@ -2915,35 +2944,57 @@ impl QueryState {
         }
     }
 
-    /// The unknowns a system solved: no longer set aside, then closed,
-    /// once, over every equation and remembered answer still holding them.
-    /// The one way a solved unknown leaves the tables.
+    /// The unknowns a system solved, closed over every equation and
+    /// remembered answer still holding them.
     fn solved(&mut self, values: Vec<(u32, Option<InferredType>)>, closing: &Closing) {
-        let names: Vec<u32> = values.iter().map(|(k, _)| *k).collect();
-        super::solver::engine::forget_aux(&names);
-        self.close_aux_over(values, closing);
+        self.close_from(CloseStep::solved(values), closing);
     }
 
     /// Close the solved aux unknowns `auxes` over every remembered answer
     /// that holds any of them, reading each such answer once, and solve each
     /// set-aside system that closing them left closed.
     fn close_aux_over(&mut self, auxes: Vec<(u32, Option<InferredType>)>, closing: &Closing) {
-        if auxes.is_empty() {
-            return;
-        }
-        // A name is closed once, by the system that solved it: a name still
-        // set aside for an outer system has no value yet, and closing it
-        // (over itself, the least value) reads it as nothing in every answer
-        // holding it. A value may still hold other live names: its holders
-        // are filed under them (`settle_holders`), so a hold stays a hold.
-        if cfg!(any(test, debug_assertions)) {
-            for (k, _) in &auxes {
-                assert!(!super::solver::engine::is_deferred(*k), "closed name {k} is set aside for an outer system");
+        self.close_from(CloseStep::Names(auxes), closing);
+    }
+
+    /// Take `first` and everything it leaves to do, until nothing is left.
+    /// A system closed by a batch is closed whole, its own holders read,
+    /// before that batch's holders are.
+    fn close_from(&mut self, first: CloseStep, closing: &Closing) {
+        let mut left = vec![first];
+        while let Some(step) = left.pop() {
+            match step {
+                CloseStep::Names(auxes) if auxes.is_empty() => {}
+                CloseStep::Names(auxes) => {
+                    // A name is closed once, by the system that solved it: a name still
+                    // set aside for an outer system has no value yet, and closing it
+                    // (over itself, the least value) reads it as nothing in every answer
+                    // holding it. A value may still hold other live names: its holders
+                    // are filed under them (`settle_holders`), so a hold stays a hold.
+                    if cfg!(any(test, debug_assertions)) {
+                        for (k, _) in &auxes {
+                            assert!(!super::solver::engine::is_deferred(*k), "closed name {k} is set aside for an outer system");
+                        }
+                    }
+                    self.settled.extend(auxes.iter().cloned());
+                    close_live(&auxes, closing.order);
+                    left.push(CloseStep::Holders(auxes));
+                    left.push(CloseStep::SetAside);
+                }
+                CloseStep::SetAside => self.close_next_set_aside(closing, &mut left),
+                CloseStep::LeftOver(k, top) => {
+                    if super::solver::engine::is_deferred(k) {
+                        left.push(CloseStep::solved(vec![(k, Some(top))]));
+                    }
+                }
+                CloseStep::Holders(auxes) => self.close_holders(&auxes, closing),
             }
         }
-        self.settled.extend(auxes.iter().cloned());
-        close_live(&auxes, closing.order);
-        self.close_deferred_closed(closing);
+    }
+
+    /// Close the solved unknowns `auxes` over every remembered answer that
+    /// holds any of them.
+    fn close_holders(&mut self, auxes: &[(u32, Option<InferredType>)], closing: &Closing) {
         let names: Vec<u32> = auxes.iter().map(|(k, _)| *k).collect();
         let mut holders: Vec<u32> = names.iter().flat_map(|k| self.holders.remove(k).unwrap_or_default()).collect();
         holders.sort_unstable();
@@ -2968,20 +3019,22 @@ impl QueryState {
             answer: None,
             holders: held.iter().map(|&(id, _)| self.holder_names[id as usize].clone()).collect(),
         };
-        let now = crate::model::file_analysis::close_passes(&auxes, &values, &naming, closing.order);
+        let now = crate::model::file_analysis::close_passes(auxes, &values, &naming, closing.order);
         // what the bodies still hold from outside the batch (a name of the
         // batch is closed with it)
         let outer: Vec<u32> = auxes.iter().filter_map(|(_, b)| b.as_ref()).flat_map(InferredType::passes_named).filter(|p| !names.contains(p)).collect();
         self.settle_holders(&held, now, closing, &outer);
     }
 
-    /// Solve each unknown set aside (a deferred frame, an aux) whose system,
+    /// Solve an unknown set aside (a deferred frame, an aux) whose system,
     /// once the names just closed were read into it, holds nothing outside
     /// it: the system closes as one, by the solver; a system it can't take
-    /// is given up as one (`bail_group`).
-    fn close_deferred_closed(&mut self, closing: &Closing) {
+    /// is given up as one (`group_at_top`). What that leaves to do, the next
+    /// such unknown included, goes on `left`.
+    fn close_next_set_aside(&mut self, closing: &Closing, left: &mut Vec<CloseStep>) {
         use super::solver::engine as eng;
-        while let Some((k, body, inside)) = eng::set_aside_closed() {
+        if let Some((k, body, inside)) = eng::set_aside_closed() {
+            left.push(CloseStep::SetAside);
             let names = |n: u32| self.unknown_names.get(&n).cloned().flatten();
             let mut system = inside.clone();
             if body.is_some() {
@@ -3008,14 +3061,13 @@ impl QueryState {
                         })
                         .collect();
                     self.solver_closed.extend(values.iter().filter(|(_, v)| v.is_some()).map(|(k, _)| *k));
-                    self.solved(values, closing);
+                    left.push(CloseStep::solved(values));
                 }
                 None => {
                     let t = body.unwrap_or_else(|| InferredType::pending(k, None));
-                    let top = self.bail_group(k, &t, closing);
-                    if eng::is_deferred(k) {
-                        self.solved(vec![(k, Some(top))], closing);
-                    }
+                    let (values, top) = self.group_at_top(k, &t);
+                    left.push(CloseStep::LeftOver(k, top));
+                    left.push(CloseStep::solved(values));
                 }
             }
         }
