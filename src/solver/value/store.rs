@@ -264,7 +264,7 @@ impl<K: Kinds> ValueStore<K> {
         // substituted through shapes, never through a binder), so a cycle
         // through a pass this system leaves free is not the store's to close.
         let rec_holds_pass = |v: &Value<K>| {
-            v.any_node(&mut |n| matches!(n, Value::Rec(r) if r.defs().iter().any(|d| d.any_node(&mut |m| matches!(m, Value::Pending { .. })))))
+            v.any_node(&mut |n| matches!(n, Value::Rec(r) if r.defs().holds_mark(crate::solver::shared::NodeMark::Pass)))
         };
         if read.iter().flatten().any(rec_holds_pass) {
             return Closed::Refused;
