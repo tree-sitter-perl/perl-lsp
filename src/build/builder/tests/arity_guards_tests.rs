@@ -71,6 +71,14 @@ fn a_forwarded_argument_window_counts_the_callers_arguments() {
 }
 
 #[test]
+fn an_unknown_call_counts_as_the_one_argument_it_is_written_as() {
+    for method in ["one", "fwd"] {
+        assert!(is_p(&returns(&format!("my $o = P->new; return $o->{method}($o->mystery);"))), "{method}");
+        assert!(is_p(&returns(&format!("my $o = P->new; return $o->{method}(mystery());"))), "{method}");
+    }
+}
+
+#[test]
 fn a_spread_of_a_measured_list_counts_its_values() {
     assert_eq!(returns("my $o = P->new; my @p = (1); return $o->fixed(@p);"), Some(InferredType::String));
     assert!(is_p(&returns("my $o = P->new; my @p = (1, 2); return $o->fixed(@p);")), "two values");

@@ -38,17 +38,9 @@ pub fn pack_hover_markdown(
             let recv_ty = r
                 .member_site()
                 .and_then(|m| m.invocant_span)
-                .and_then(|sp| analysis.expr_type_at_span(sp, Some(midx)))
-                .map(InferredType::into_invocant);
-            let arm_for = |cn: &str| {
-                let arms = recv_ty.as_ref().map_or(&[][..], InferredType::receiver_arms);
-                match arms {
-                    [one] => Some(one),
-                    arms => arms
-                        .iter()
-                        .find(|a| analysis.dispatch_class_of(a, Some(midx)).as_deref() == Some(cn)),
-                }
-            };
+                .and_then(|sp| analysis.expr_type_at_span(sp, Some(midx)));
+            let receiver_in =
+                |cn: &str| recv_ty.as_ref().and_then(|t| analysis.receiver_in_class(t, cn, Some(midx)));
             // A cross-file method's declaration is the projection's
             // candidate, rendered from its own file.
             let declaration = |via: &CallView<'_>, defining: &str| {
@@ -60,7 +52,7 @@ pub fn pack_hover_markdown(
                 .filter_map(|cn| {
                     // A construction names each class's constructor.
                     let field = analysis.called_member(r, cn, Some(midx))?;
-                    member_hover_on(analysis, cn, &field, want, arm_for(cn), source, language, midx, &declaration)
+                    member_hover_on(analysis, cn, &field, want, receiver_in(cn).as_ref(), source, language, midx, &declaration)
                 })
                 .collect();
             if !sections.is_empty() {
@@ -528,25 +520,12 @@ fn member_hover_on(
     midx: &dyn crate::model::file_analysis::CrossFileLookup,
     declaration: &dyn Fn(&CallView<'_>, &str) -> Option<String>,
 ) -> Option<String> {
-    // The ref's family picks the rung: a value read never answers
-    // through a method's return.
-    let substituted = |raw: Option<InferredType>| -> Option<InferredType> {
-        let sub = recv.and_then(|t| match want.mode {
-            crate::model::file_analysis::MemberMode::Value => {
-                analysis.field_value_type(t, field, Some(midx), want)
-            }
-            crate::model::file_analysis::MemberMode::Callable => {
-                analysis.member_value_type(t, field, Some(midx), None)
-            }
-        })?;
-        (raw.as_ref() != Some(&sub)).then_some(sub)
-    };
-    // The return the call gives on `cn`: asked of `cn`, so a
-    // receiver-relative return (php's `static`) names it, and refined by
-    // the receiver's template arguments where they change it.
+    // The return the call gives on `cn`: on the receiver's own value (its
+    // template arguments refine a param-shaped return), else asked of `cn`,
+    // so a receiver-relative return (php's `static`) names it.
     let call_returns = || {
-        let raw = analysis.find_method_return_type(cn, field, Some(midx), None);
-        substituted(raw.clone()).or(raw)
+        recv.and_then(|t| analysis.member_value_type(t, field, Some(midx), None))
+            .or_else(|| analysis.find_method_return_type(cn, field, Some(midx), None))
     };
     let resolution = analysis.resolve_member_in_ancestors(cn, field, Some(midx), want);
     if let Some(crate::model::file_analysis::MethodResolution::Local { sym_id, .. }) = resolution {
@@ -566,11 +545,11 @@ fn member_hover_on(
         };
         return declaration(&CallView { class: cn, returns: call_returns() }, &class);
     }
-    // A param-typed field substitutes the same way (`T v_;` on `Box<int>`
-    // reads `v_: int`).
-    if let Some(sub) =
-        substituted(analysis.field_type_on_class(cn, field, Some(midx), want))
-    {
+    // A param-typed field reads through the receiver's arguments (`T v_;`
+    // on `Box<int>` reads `v_: int`); one they leave as declared takes the
+    // richer lines below.
+    let declared = analysis.field_type_on_class(cn, field, Some(midx), want);
+    if let Some(sub) = recv.and_then(|t| analysis.field_value_type(t, field, Some(midx), want)).filter(|t| Some(t) != declared.as_ref()) {
         return Some(format!(
             "```{}\n{}: {}\n```\n\n*field*",
             language,

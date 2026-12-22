@@ -1141,8 +1141,7 @@ impl<'a> Builder<'a> {
                 }
                 let Some(root) = self.stored_aliases.get(sym) else { continue };
                 let hops = root.hops.iter().cloned().chain(std::iter::once(w.key.clone())).chain(w.path.iter().cloned()).collect();
-                let value = w.rhs.clone().map(|expr| crate::model::witnesses::WrittenValue { expr, slot: w.rhs_slot });
-                filed.push((root.clone(), KeyExtension { hops, value, replaces: w.replaces, weak: false, written_by: w.written_by.clone().map(Box::new) }, w.span));
+                filed.push((root.clone(), KeyExtension { hops, value: w.rhs.clone(), replaces: w.replaces, weak: false, written_by: w.written_by.clone().map(Box::new) }, w.span));
             }
         }
         for (root, ext, span) in filed {

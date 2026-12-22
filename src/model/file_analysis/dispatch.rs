@@ -1036,15 +1036,11 @@ pub struct KeyWrite {
     /// value it stores (`Builder::record_key_write_through`): its temporal
     /// anchor and per-var ordering.
     pub span: Span,
-    /// What types the value written: the right-hand side's expression, or
-    /// the arms a second name of the place may have stored
+    /// What types the value written: the right-hand side, or the arms a
+    /// second name of the place may have stored
     /// (`Builder::lay_second_name_write`). `None`: the write stores nothing
     /// a type names.
-    pub rhs: Option<crate::model::witnesses::WitnessAttachment>,
-    /// A list-assignment slot (`($v->{k}, $x) = f()`): the value is element
-    /// N of the RHS, not the RHS itself.
-    #[serde(default)]
-    pub rhs_slot: Option<i32>,
+    pub rhs: Option<crate::model::witnesses::WrittenValue>,
     /// The write leaves the key holding the value it stores, so a value no
     /// type names leaves the key untyped instead of keeping what it held:
     /// an assignment, or `delete`/`undef`/`local`, which store none. False

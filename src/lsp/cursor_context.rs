@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use tree_sitter::{Node, Point, Tree};
 
 use crate::cst::{extract_call_name, node_to_span, Field, Kind, NodeExt};
-use crate::model::file_analysis::{CrossFileLookup, FileAnalysis, InferredType, Span};
+use crate::model::file_analysis::{object_of, CrossFileLookup, FileAnalysis, InferredType, Span};
 
 // ---- Types ----
 
@@ -373,11 +373,7 @@ module_index: Option<&dyn CrossFileLookup>,
             let at = analysis.read_at(span).unwrap_or(crate::model::witnesses::ReadPoint::position(point));
             analysis.inferred_type_via_bag_ctx(text, at, module_index)
         }
-        Kind::Package | Kind::Bareword => {
-            // Bareword = class name
-            let text = node.utf8_text(source).ok()?;
-            Some(InferredType::ClassName(text.to_string()))
-        }
+        Kind::Package | Kind::Bareword => analysis.invocant_text_type(node.utf8_text(source).ok()?, point, module_index),
         Kind::ArrayElementExpression => {
             // `$arr[N]` — look up `@arr`'s Sequence shape via the
             // bag, project the index. The bag answer is whatever
@@ -396,15 +392,13 @@ module_index: Option<&dyn CrossFileLookup>,
         Kind::MethodCallExpression => {
             let invocant_node = node.field(Field::Invocant)?;
             let invocant_type = resolve_expression_type(analysis, invocant_node, source, module_index)?;
-            let class_name = invocant_type.class_name()?;
             let method_name = node.field(Field::Method)?;
             let method_text = method_name.utf8_text(source).ok()?;
-            // Constructor call returns Object(ClassName)
             if crate::model::conventions::is_constructor_name(method_text) {
-                return Some(InferredType::ClassName(class_name.to_string()));
+                return analysis.constructed_by(&invocant_type, module_index);
             }
             let arg_count = crate::cst::call_args(node).len();
-            analysis.find_method_return_type(class_name, method_text, module_index, Some(arg_count))
+            analysis.member_value_type(&invocant_type, method_text, module_index, Some(arg_count))
         }
         Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => {
             let func_node = node.field(Field::Function)?;
@@ -440,7 +434,7 @@ fn resolve_text_invocant(
     use crate::model::conventions::InvocantText;
     match (analysis, InvocantText::parse(text)) {
         (Some(a), _) => a.invocant_text_type(text, point, module_index),
-        (None, InvocantText::Bareword(b)) => Some(InferredType::ClassName(b.to_string())),
+        (None, InvocantText::Bareword(b)) => Some(object_of(b.to_string())),
         (None, _) => None,
     }
 }
@@ -776,10 +770,6 @@ fn resolve_node_type(
                 .read_at(node_to_span(node))
                 .unwrap_or(crate::model::witnesses::ReadPoint::position(point));
             analysis.inferred_type_via_bag_ctx(text, at, module_index)
-        }
-        Kind::Bareword | Kind::Package => {
-            let text = node.utf8_text(source).ok()?;
-            Some(InferredType::ClassName(text.to_string()))
         }
         _ => resolve_expression_type(analysis, node, source, module_index),
     }
@@ -1414,10 +1404,10 @@ pub fn build_plugin_query_context(
             // Every class the receiver may be, joined: a union receiver
             // reaches the hook as the union it is.
             receiver_type: {
-                let classes: Vec<InferredType> = analysis
+                let classes: Vec<_> = analysis
                     .invocant_text_classes(c.invocant.as_deref(), point, module_index)
                     .into_iter()
-                    .map(InferredType::ClassName)
+                    .map(object_of)
                     .collect();
                 crate::model::file_analysis::join_all(&classes, &analysis.type_order(None))
             },

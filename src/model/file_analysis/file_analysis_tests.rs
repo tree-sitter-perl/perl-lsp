@@ -567,7 +567,6 @@ fn a_bare_container_joined_with_a_shape_stays_open() {
         form: ListForm::Ref,
     };
     let pair = tuple(ListForm::Ref, &[InferredType::Numeric]);
-    assert!(!shape.dispatches_open() && !pair.dispatches_open(), "a literal is unblessed");
     let hash = join(&InferredType::HashRef, &shape, &Unordered);
     assert!(hash.key_value("a").is_some(), "{hash:?}");
     for t in [InferredType::HashRef, hash] {
@@ -3723,6 +3722,54 @@ shop->buy;
     assert_eq!(fa.invocant_text_type("shop", point, None), Some(InferredType::ClassName("Shop".into())));
 }
 
+/// The sub's value may be several classes, or undef on some path: the word
+/// is still its call. A sub whose value says no class leaves the word a
+/// class spelling.
+#[test]
+fn bareword_invocant_is_the_call_whenever_its_value_says_a_class() {
+    let fa = build_fa_from_source(
+        r#"
+package Cat;
+sub new { my $class = shift; return bless {}, $class }
+package Dog;
+sub new { my $class = shift; return bless {}, $class }
+
+package main;
+sub pet { return $ENV{CAT} ? Cat->new : Dog->new }
+sub maybe { return unless $ENV{CAT}; return Cat->new }
+sub count { return 3 }
+pet->x; maybe->x; count->x;
+        "#,
+    );
+    let point = Point { row: 10, column: 5 };
+    let classes = |word| fa.invocant_text_classes(Some(word), point, None).into_iter().collect::<Vec<_>>();
+    assert_eq!(classes("pet"), ["Cat", "Dog"]);
+    assert_eq!(classes("maybe"), ["Cat"]);
+    assert_eq!(classes("count"), ["count"]);
+    assert!(!fa.invocant_names_class("pet", point, None));
+    assert!(!fa.invocant_names_class("maybe", point, None));
+    assert!(fa.invocant_names_class("count", point, None));
+}
+
+/// A qualified word is a call only of its own package's sub.
+#[test]
+fn a_qualified_bareword_invocant_calls_that_packages_sub() {
+    let fa = build_fa_from_source(
+        r#"
+package Cat;
+sub new { my $class = shift; return bless {}, $class }
+package Foo;
+sub pet { return Cat->new }
+package main;
+sub Bar { return Cat->new }
+Foo::pet->x; Foo::Bar->x;
+        "#,
+    );
+    let point = Point { row: 7, column: 6 };
+    assert_eq!(fa.invocant_text_classes(Some("Foo::pet"), point, None).single(), Some("Cat"));
+    assert_eq!(fa.invocant_text_classes(Some("Foo::Bar"), point, None).single(), Some("Foo::Bar"));
+}
+
 /// A receiver reassigned in its method dispatches on its new value: the
 /// inferred type answers before the enclosing package does.
 #[test]
@@ -4238,7 +4285,7 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
         key: crate::model::witnesses::ConclusionKey::returns_of("Shop::Cart", "total"),
         receiver: true,
         nargs: 0,
-        lists_from: None,
+        gives: Vec::new(),
         arity: None,
         demand: None,
     };

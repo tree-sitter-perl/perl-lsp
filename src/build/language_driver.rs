@@ -1301,11 +1301,13 @@ fn remap_spans(
     }
     for w in key_writes.iter_mut() {
         w.span = rspan(w.span);
-        for att in w.rhs.iter_mut().chain(w.written_by.iter_mut()) {
+        let mut remap = |att: &mut crate::model::witnesses::WitnessAttachment| {
             if let crate::model::witnesses::WitnessAttachment::Expr(s) = att {
                 *s = rspan(*s);
             }
-        }
+        };
+        w.rhs.iter_mut().for_each(|v| v.for_each_attachment_mut(&mut remap));
+        w.written_by.iter_mut().for_each(remap);
     }
     for (_, _, span) in var_writes.iter_mut() {
         *span = rspan(*span);

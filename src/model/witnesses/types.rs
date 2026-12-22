@@ -644,7 +644,7 @@ impl WitnessPayload {
                 for arg in args.iter_mut().flatten() {
                     let (CallArg::One(t)
                     | CallArg::Spread(t)
-                    | CallArg::MayGiveList(t)
+                    | CallArg::MayGiveList(ListEntry { value: t, .. })
                     | CallArg::Named { value: t, .. }
                     | CallArg::Window { value: t, .. }) = arg;
                     f(t);
@@ -693,6 +693,17 @@ impl WitnessPayload {
 }
 
 impl WitnessPayload {
+    /// Every class the value or the return this payload states names. A
+    /// payload that routes to a value elsewhere names none: the fact it
+    /// routes to does.
+    pub fn for_each_class_name(&self, f: &mut dyn FnMut(&str)) {
+        match self {
+            WitnessPayload::InferredType(t) => t.for_each_class_name(f),
+            WitnessPayload::ReturnExpr(re) => re.for_each_class_name(f),
+            _ => {}
+        }
+    }
+
     /// The payload as written, whatever demand it runs under: a return arm
     /// guarded by its caller's demand is still that arm to a reader that
     /// asks what the sub can hand back (key owners, dumps).
@@ -906,7 +917,7 @@ pub enum WitnessPayload {
     /// bincode variant-index stability (bump `EXTRACT_VERSION`).
     DomainCompare { enum_type: Option<String> },
     /// A list written out (`(e1, e2, …)`): the `Values`-form list its
-    /// entries give, measured where it is read (`Seq::measured`). Entry
+    /// entries give, laid out where it is read (`InferredType::listed`). Entry
     /// types are query-time values (reads, calls, hops), so the list stays
     /// edges, never a baked `Sequence`. Kept at the END for bincode
     /// variant-index stability (bump `EXTRACT_VERSION`).
@@ -1498,12 +1509,26 @@ pub struct KeyExtension {
     pub written_by: Option<Box<WitnessAttachment>>,
 }
 
-/// The value a write stores: the right-hand side, or one element of it for
-/// a list assignment's slot (`($v->{k}, $x) = f()`).
+/// The value a write stores.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct WrittenValue {
-    pub expr: WitnessAttachment,
-    pub slot: Option<i32>,
+pub enum WrittenValue {
+    /// The right-hand side.
+    Of(WitnessAttachment),
+    /// Value `slot` of the list the right-hand side gives, for a list
+    /// assignment's target (`($v->{k}, $x) = f()`).
+    Slot { list: WitnessAttachment, slot: u32 },
+    /// The values a list edit adds, where one of them may give a list
+    /// (`push @a, f(), 3`): the list they are written as.
+    List(Vec<ListEntry>),
+}
+
+impl WrittenValue {
+    pub fn for_each_attachment_mut(&mut self, f: &mut dyn FnMut(&mut WitnessAttachment)) {
+        match self {
+            WrittenValue::Of(v) | WrittenValue::Slot { list: v, .. } => f(v),
+            WrittenValue::List(entries) => entries.iter_mut().for_each(|e| f(&mut e.value)),
+        }
+    }
 }
 
 /// What one `SlotWrite` does to the slot it lands in.
@@ -1541,7 +1566,7 @@ impl KeyExtension {
 
     fn for_each_attachment_mut(&mut self, f: &mut dyn FnMut(&mut WitnessAttachment)) {
         if let Some(v) = &mut self.value {
-            f(&mut v.expr);
+            v.for_each_attachment_mut(f);
         }
         if let Some(call) = &mut self.written_by {
             f(&mut **call);
@@ -1622,11 +1647,10 @@ pub enum CallArg {
     Window { value: WitnessAttachment, scope: ScopeId },
     /// An operand whose syntax can give a list and that is no aggregate (a
     /// call, a `map`, a ternary with such an arm; `cst::entry_gives`): one
-    /// place as written, which the arity counts, holding what its type gives,
-    /// and where nothing types it a list of unknown length, so the argument
-    /// window knows no position after it. Kept at the END for bincode
-    /// variant-index stability.
-    MayGiveList(WitnessAttachment),
+    /// place as written, which the arity counts, and in the argument window
+    /// the values it gives there (`InferredType::listed`). Kept at the END
+    /// for bincode variant-index stability.
+    MayGiveList(ListEntry),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1732,6 +1756,11 @@ pub enum ProjectionStep {
     /// by name. Kept at the END for bincode variant-index stability (bump
     /// `EXTRACT_VERSION`).
     List(crate::model::file_analysis::ListOp),
+    /// The list a list written out gives, the base holding its entries one
+    /// per slot ([`InferredType::listed`], the one rule). The term for a
+    /// list with an entry the solver holds by name. Kept at the END for
+    /// bincode variant-index stability (bump `EXTRACT_VERSION`).
+    Entries { form: crate::model::file_analysis::ListForm, gives: Vec<crate::model::file_analysis::EntryGives> },
     /// Any of the values a list takes the base for (`Values`): what a loop
     /// over it binds, where `for my $x (f())` over one plain value runs once
     /// on that value. Kept at the END for bincode variant-index stability
@@ -1825,6 +1854,7 @@ impl ProjectionStep {
             ProjectionStep::HashKey(_)
                 | ProjectionStep::ArrayIndex(_)
                 | ProjectionStep::Slot(_)
+                | ProjectionStep::Tail(_)
                 | ProjectionStep::Deref { .. }
                 | ProjectionStep::Element
                 | ProjectionStep::ListElement
@@ -1833,6 +1863,7 @@ impl ProjectionStep {
                 | ProjectionStep::Admits(_)
                 | ProjectionStep::Constructed
                 | ProjectionStep::List(_)
+                | ProjectionStep::Entries { .. }
         )
     }
 
@@ -1857,7 +1888,7 @@ impl ProjectionStep {
     pub(in crate::model::witnesses) fn reads_a_part(&self) -> bool {
         !matches!(
             self,
-            ProjectionStep::Defined | ProjectionStep::Admits(_) | ProjectionStep::ConstrainedInner | ProjectionStep::Constructed | ProjectionStep::RefTag { .. } | ProjectionStep::List(_)
+            ProjectionStep::Defined | ProjectionStep::Admits(_) | ProjectionStep::ConstrainedInner | ProjectionStep::Constructed | ProjectionStep::RefTag { .. } | ProjectionStep::List(_) | ProjectionStep::Entries { .. }
         )
     }
 
