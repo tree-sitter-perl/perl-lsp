@@ -172,7 +172,7 @@ impl<K: Kinds> ValueStore<K> {
                 }
             });
         }
-        if classes.len() > 1 && !self.store.order_classes(&classes, &mut |x, y| order.isa(x, y)) {
+        if classes.len() > 1 && !self.store.order_classes(&classes, &mut |x, y| order.takes_in(y, x)) {
             return Joined::Reordered;
         }
         let mut lower = Lower::with_memo(&mut self.store, std::mem::take(&mut self.memo));
@@ -231,7 +231,7 @@ impl<K: Kinds> ValueStore<K> {
                 }
             });
         }
-        if classes.len() > 1 && !self.store.order_classes(&classes, &mut |x, y| order.isa(x, y)) {
+        if classes.len() > 1 && !self.store.order_classes(&classes, &mut |x, y| order.takes_in(y, x)) {
             return Closed::Reordered;
         }
         let unknowns: HashMap<u32, u32> = passes.iter().enumerate().map(|(i, (p, _))| (*p, i as u32)).collect();
