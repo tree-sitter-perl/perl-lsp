@@ -38,7 +38,7 @@ pub struct ValueStore<K: Kinds> {
 struct Kept<K: Kinds> {
     value: Option<Value<K>>,
     budget: usize,
-    names: Vec<(N, super::DefName<K>)>,
+    names: super::lower::CellNames<K>,
 }
 
 /// A closed write's answer (`ValueStore::write`).
@@ -101,7 +101,7 @@ impl<K: Kinds> ValueStore<K> {
     fn read(&mut self, n: N, budget: usize) -> Option<Option<Value<K>>> {
         let n = self.store.resolve(n);
         if let Some(kept) = self.read.get(&n) {
-            if kept.budget <= budget && kept.names == self.memo.names() {
+            if kept.budget <= budget && kept.names == *self.memo.names() {
                 crate::util::ghost_stats::count("value_store.read_hit");
                 return Some(kept.value.clone());
             }
@@ -126,7 +126,7 @@ impl<K: Kinds> ValueStore<K> {
             }
             return None;
         }
-        let kept = Kept { value: v.clone(), budget, names: names.to_vec() };
+        let kept = Kept { value: v.clone(), budget, names: names.clone() };
         let holds = |k: &Kept<K>| {
             use std::mem::size_of;
             (size_of::<(N, Kept<K>)>() + size_of_val(&k.names[..]) + k.value.as_ref().map_or(0, held_size) * size_of::<Value<K>>()) as u64
