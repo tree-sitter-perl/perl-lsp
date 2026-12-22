@@ -286,32 +286,34 @@ asks the value the question** (rule #10). Adding a member is a trait method
 defaulting to empty + a registry union + a Rhai reader (mirror `overrides`),
 plus the one core application site.
 
-### Lazy return types via `Edge`
+### Return types read from a value
 
 Plugins synthesize callables (`mojo-helpers` for `$app->helper(name => sub
 { ... })`, similar shapes elsewhere) whose return type lives inside the
-callback body. At plugin-call time the body hasn't been walked, so eager
-inference returns nothing useful — but `Expr(span)` for the body's last
-expression IS populated by the time anyone queries the synthesized
-callable's return type.
-
-Mechanism: `EmitAction::Method.return_via_call: Option<WitnessAttachment>`.
-The plugin names the callback VALUE (`#{ Expr: cb.span }`) and the builder
-pushes `Symbol(sid) → Invoke{ callee: Value(att) }`: at query time the
+callback. The plugin names the callback VALUE by its span
+(`callable: cb.span`) and the builder pushes
+`Symbol(sid) → Invoke{ callee: Value(Expr(span)) }`: at query time the
 registry reads what the value holds — an anonymous sub written in place, a
 variable bound to one, a `\&Foo::bar` reference — and the method returns
-what calling it returns. Nothing about the value is typed at build. A
-plugin that knows the target itself (Moo `handles` names
-`Member{owner, remote}`) uses `return_via_edge` and gets
-`Symbol(sid) → Edge(target)`. Class-scoped synth gets the
-edge mirrored to `Member{owner, name}` by
+what calling it returns. Nothing about the value is typed at build. The same
+span says whose keys the method's named inputs are: where the value is an
+anonymous sub as written, its keys become the method's.
+
+`returns_value: <span>` is the other question, the value itself rather than
+what calling it gives (type-tiny's `declare X, as PARENT`: calling `X` yields
+the parent constraint).
+
+A plugin holds spans, never bag attachments: a span is something it was
+handed, and what a reader asks of the expression there is core's. The one
+exception is `return_via_edge`, for a target no span in the file spells: Moo
+`handles` names the remote method, `Member{owner, remote}`. Class-scoped synth
+gets the edge mirrored to `Member{owner, name}` by
 `write_back_sub_return_types` so cross-file `find_method_return_type`
 queries reach it via the class-keyed attachment.
 
-`args[N].callable_return_edge` (the `callable_edge` projection) is the
-callable WRITTEN in the slot, from syntax alone — an anonymous sub's
-symbol or a `\&name` member — for the plugins that need its identity at
-build (an anonymous callback's keys become the method's inputs).
+Every value an emission names gets its `Expr` witness at the match
+(`EmitAction::named_values`, exhaustive over the actions), so a reader finds
+it whether or not anything else in the file reads it.
 
 Anonymous subs push a Sub scope so `Expr(body_last)` gets its return-
 arm witness; the scope exists for return-arm semantics only — anon

@@ -1094,7 +1094,6 @@ mod tests {
             content_span: None,
             value_shape: None,
             sub_params: Vec::new(),
-            callable_return_edge: None,
             list: Vec::new(),
             is_package_receiver: None,
             args: Default::default(),

@@ -861,21 +861,13 @@ impl<'a> Builder<'a> {
                     }
                     // A value an emission names is read at its `Expr` like
                     // any value, so it carries its value witness even where
-                    // nothing else reads it: a loader's config (the `$conf`
-                    // join in `FileAnalysis::settled_loads`), a value a plugin
-                    // calls a method on, marks or makes a route base (a statement-level
-                    // `->to(...)`), deferred or not. Emitted in the match
-                    // site's scope, as the emissions themselves are.
+                    // nothing else reads it (a statement-level `->to(...)`
+                    // that sets a route base), deferred or not. Emitted in
+                    // the match site's scope, as the emissions themselves are.
                     self.scope_stack.push(self.scope_at_point(mspan.start));
-                    for a in &actions {
-                        let at = match a {
-                            plugin::EmitAction::PluginLoad { config_span: Some(cfg), .. } => *cfg,
-                            plugin::EmitAction::MethodCallRef { receiver: plugin::CallReceiver::At(at), .. } => *at,
-                            plugin::EmitAction::Brand { at, .. } | plugin::EmitAction::SetRouteBase { at, .. } => *at,
-                            _ => continue,
-                        };
-                        if let Some((_, node)) = caps.iter().find(|(_, n)| node_to_span(*n) == at) {
-                            self.emit_expr_witness(*node);
+                    for at in actions.iter().flat_map(|a| a.named_values()) {
+                        if let Some(node) = self.value_at(at) {
+                            self.emit_expr_witness(node);
                         }
                     }
                     self.scope_stack.pop();
@@ -1229,7 +1221,6 @@ impl<'a> Builder<'a> {
             content_span: None,
             value_shape: None,
             sub_params: Vec::new(),
-            callable_return_edge: None,
             list: Vec::new(),
             is_package_receiver: None,
             args: Default::default(),
@@ -1243,7 +1234,6 @@ impl<'a> Builder<'a> {
             || wants(Projection::Strs)
             || wants(Projection::ContentSpan)
             || wants(Projection::SubParams)
-            || wants(Projection::CallableEdge)
             || wants(Projection::Shape)
             || wants(Projection::RefSubName)
         {
@@ -1259,9 +1249,6 @@ impl<'a> Builder<'a> {
             }
             if wants(Projection::SubParams) {
                 data.sub_params = ai.sub_params;
-            }
-            if wants(Projection::CallableEdge) {
-                data.callable_return_edge = ai.callable_return_edge;
             }
             if wants(Projection::Shape) {
                 data.value_shape = Some(ai.value_shape);
