@@ -949,3 +949,67 @@ fn test_framework_keyword_hover_and_goto_def_reach_its_use() {
     let rows: Vec<u32> = cs.definitions().iter().map(|d| d.span.start.row as u32).collect();
     assert_eq!(rows, vec![1], "goto-def lands on `use Moo;`");
 }
+
+/// The labels a completion at the end of `source`'s last line leads with:
+/// the variables, in the order a client sorts them.
+fn variables_ranked_at_end(source: &str, idx: &ModuleIndex) -> Vec<String> {
+    let analysis = parse_analysis(source);
+    let tree = crate::index::document::Document::new(source.to_string()).unwrap().tree;
+    let line = source.lines().count() as u32 - 1;
+    let character = source.lines().last().unwrap().len() as u32 - 2; // before `);`
+    let mut items = completion_items_for_test(&analysis, &tree, source, Position { line, character }, idx, None);
+    items.retain(|i| i.label.starts_with("$v"));
+    items.sort_by_key(|i| i.sort_text.clone());
+    items.into_iter().map(|i| i.label).collect()
+}
+
+#[test]
+fn an_argument_ranks_what_suits_the_parameter() {
+    let idx = ModuleIndex::new_for_test();
+    idx.set_workspace_root(None);
+    let takes = |param: &str, vars: &str| {
+        let src = format!(
+            "package Pet;\nsub new {{ bless {{}}, shift }}\npackage Dog;\nour @ISA = ('Pet');\npackage Rock;\nsub new {{ bless {{}}, shift }}\npackage main;\nsub take {{ my ($p) = @_; $p = {param}; return $p }}\n{vars}\ntake();"
+        );
+        variables_ranked_at_end(&src, &idx)
+    };
+    // A class under the one expected is one of it; the other way is not.
+    assert_eq!(takes("Pet->new", "my $v1 = Rock->new; my $v2 = Dog->new; my $v3 = Pet->new;"), ["$v2", "$v3", "$v1"]);
+    assert_eq!(takes("Dog->new", "my $v1 = Pet->new; my $v2 = Dog->new;"), ["$v2", "$v1"]);
+    // A hash with known keys is a hash.
+    assert_eq!(takes("$p->{x} ? {} : { a => 1 }", "my $v1 = [1]; my $v2 = 'x';"), ["$v1", "$v2"]);
+    // A value that may be undef is still what the slot is for.
+    assert_eq!(takes("Pet->new", "my $v1 = Rock->new; my $v2 = $ENV{X} ? Pet->new : undef;"), ["$v2", "$v1"]);
+}
+
+#[test]
+fn an_argument_to_another_files_sub_ranks_what_suits_it() {
+    let idx = ModuleIndex::new_for_test();
+    idx.set_workspace_root(None);
+    let src = "package Shop;\nuse Exporter 'import';\nour @EXPORT_OK = ('charge');\nsub charge { my ($total) = @_; $total = 5; return $total }\n1;\n";
+    idx.insert_cache(
+        "Shop",
+        Some(std::sync::Arc::new(crate::index::module_index::CachedModule::new(
+            crate::util::canonical_path::CanonicalPath::fixture(std::path::PathBuf::from("/fake/Shop.pm")),
+            std::sync::Arc::new(parse_analysis(src)),
+        ))),
+    );
+    let ranked = variables_ranked_at_end("use Shop qw(charge);\nmy $v1 = 'x';\nmy $v2 = 3;\ncharge();", &idx);
+    assert_eq!(ranked, ["$v2", "$v1"]);
+}
+
+#[test]
+fn an_arrow_offers_the_dereferences_its_value_takes() {
+    let snippets = |value: &str| {
+        let src = format!("my $r = {value};\n$r->\n");
+        let mut labels = completion_labels_at(&src, 1, 4);
+        labels.retain(|l| ["[index]", "{key}", "(args)"].contains(&l.as_str()));
+        labels
+    };
+    assert_eq!(snippets("[1, 2]"), ["[index]"]);
+    assert_eq!(snippets("{ a => 1 }"), ["{key}"]);
+    assert_eq!(snippets("sub { 1 }"), ["(args)"]);
+    assert_eq!(snippets("$ENV{X} ? [1] : undef"), ["[index]"]);
+    assert_eq!(snippets("$ENV{X} ? [1] : { a => 1 }").len(), 2);
+    assert!(snippets("Foo->new").is_empty());
+}
