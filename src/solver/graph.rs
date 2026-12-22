@@ -480,11 +480,12 @@ impl Step {
 }
 
 /// How a value holds a cell (`Core::reaches_itself`): as the value itself or
-/// in a slot of a literal, or as the value itself alone.
+/// in a slot of a literal, or as the value itself alone, the lists spliced
+/// into it included.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Hold {
     Anywhere,
-    Whole,
+    Spliced,
 }
 
 /// How many slots a list made from other lists keeps by position before
@@ -2021,8 +2022,11 @@ impl Core {
             }
             if seen.insert(n) {
                 unbuilt |= matches!(self.ops[n as usize], Op::Hole);
-                if hold == Hold::Anywhere || !matches!(self.ops[n as usize], Op::Ctor(_)) {
-                    stack.extend(self.held_in(n));
+                match (&self.ops[n as usize], hold) {
+                    (Op::Ctor(_), Hold::Spliced) => {}
+                    (Op::Extend(b, path, x), Hold::Spliced) if matches!(path[..], [Step::W(Hop::Append | Hop::Prepend | Hop::Insert)]) => stack.extend([*b, *x]),
+                    (Op::Read(b, Step::P(PStep::Values | PStep::List(_))), Hold::Spliced) => stack.push(*b),
+                    _ => stack.extend(self.held_in(n)),
                 }
             }
         }
@@ -2457,10 +2461,10 @@ impl Core {
                 n = b;
                 continue;
             }
-            // Storing a join stores each of its members (`stored` is additive),
-            // so a loop that copies what it joins with its last copy makes no
-            // new cell each round.
-            if let (Step::P(PStep::Stored), Some(of)) = (st, self.join_base.get(&b).cloned()) {
+            // Storing a join stores each of its members (`stored` is additive,
+            // as is dropping what is absent), so a loop that copies what it
+            // joins with its last copy makes no new cell each round.
+            if let (Step::P(PStep::Stored | PStep::Present), Some(of)) = (st, self.join_base.get(&b).cloned()) {
                 let stored: Vec<N> = of.iter().map(|&m| self.read(m, std::slice::from_ref(st))).collect();
                 n = self.join(&stored);
                 continue;
@@ -3454,7 +3458,7 @@ impl Core {
     /// monotone (it keeps one position more than the join does).
     fn cut_open(&mut self, a: Arm) -> Arm {
         match a {
-            Arm::Seq { form, slots, rest, suffix } if rest > 0 && slots.len() - (rest + suffix) as usize > COMPUTED_SLOTS => self.merge_seqs(form, &[(slots, rest, suffix)]),
+            Arm::Seq { form, slots, rest, suffix } if rest > 0 && slots.len() - (rest + suffix) as usize >= COMPUTED_SLOTS + rest as usize => self.merge_seqs(form, &[(slots, rest, suffix)]),
             a => a,
         }
     }
@@ -3495,14 +3499,15 @@ impl Core {
                 sides.push((v, pfx, 1));
             }
         }
-        // Lists of several layouts make a computed one, which keeps
-        // `COMPUTED_SLOTS` by position: a loop taking a value off a long
-        // list each time round shortens the prefix by one, so what it keeps
-        // is how many rounds that takes.
-        let one_layout = sides.iter().all(|s| (s.1, s.2) == (sides[0].1, sides[0].2));
+        // A computed list keeps `COMPUTED_SLOTS` by position: a loop taking a
+        // value off a long list each time round shortens the prefix by one,
+        // so what it keeps is how many rounds that takes. Past that, whole
+        // groups leave the prefix and the group stays: a cut at one fixed
+        // position has no least answer (Lean Rules.lean, cut_at_wrong,
+        // cut_mono).
         let least = sides.iter().map(|s| s.1).min().unwrap_or(0);
-        let p = if one_layout && sides[0].2 == 0 { least } else { least.min(COMPUTED_SLOTS) };
-        let g = sides.iter().fold(0, |acc, s| gcd(gcd(acc, s.2), s.1 - p));
+        let g = sides.iter().fold(0, |acc, s| gcd(gcd(acc, s.2), s.1 - least));
+        let p = if g == 0 || least < COMPUTED_SLOTS + g { least } else { COMPUTED_SLOTS + (least - COMPUTED_SLOTS) % g };
         let prefix: Vec<Slot> = (0..p).map(|i| fold(self, sides.iter().map(|s| s.0[i]).collect())).collect();
         if g == 0 {
             return Arm::Seq { form, slots: prefix, rest: 0, suffix: 0 };
@@ -4575,16 +4580,18 @@ impl Core {
     /// nothing (strict, as a read of nothing).
     fn write_spliced(&mut self, vals: &[Val], v: &Val, h: &Hop, x: N, replaces: bool, site: &Site) -> Val {
         let xv = self.cur(vals, x);
-        // A list of values given itself (`push @l, f()` where `f` returns
-        // `@l`) adds what it holds, never itself as one value: while it holds
-        // nothing the write is nothing, as any write of a value there is not.
-        let given_itself = xv.is_bottom() && self.reaches_itself(site.e, x, Hold::Whole);
+        // A list of values given itself (`(1, f())` in `f`) is that list
+        // over and over, needing no base case like every value that holds
+        // itself (`holds_itself_at`): while the list inside is nothing yet,
+        // what stands round it is the first round. A reference is one value,
+        // so `[1, f()]` holds itself in a slot instead.
+        let given_itself = xv.is_bottom() && self.reaches_itself(site.e, x, Hold::Spliced);
         let kept;
         let v = match given_itself {
             true => {
                 kept = Val { arms: v.arms.iter().filter(|a| !matches!(a, Arm::Seq { form: 1, .. })).cloned().collect(), ..v.clone() };
-                if kept.arms.is_empty() && !kept.open {
-                    return Val::default();
+                if kept.arms.is_empty() {
+                    return v.clone();
                 }
                 &kept
             }

@@ -1828,7 +1828,7 @@ impl<'a> Builder<'a> {
                 let topic = crate::model::conventions::TOPIC_VARIABLE;
                 b.topic_rebinds.push((node, body.start_position(), &[crate::model::conventions::TOPIC_VARIABLE]));
                 b.push_scope(ScopeKind::ForLoop { vars: vec![topic.to_string()] }, body, None);
-                b.bind_element(topic, list_node, body.start_position());
+                b.bind_looped(topic, list_node, body.start_position());
                 b.element_aliases.push(super::aliases::ElementAlias { name: topic.to_string(), list: list_node, region: body });
             });
             return;
@@ -1895,7 +1895,7 @@ impl<'a> Builder<'a> {
                 for (i, (_, var_name)) in vars.iter().enumerate() {
                     let mine = values.iter().skip(i).step_by(n).cloned().collect();
                     self.write_iteration(var_name, body.start_position(), mine);
-                    self.bind_element(var_name, list_node, body.start_position());
+                    self.bind_looped(var_name, list_node, body.start_position());
                 }
                 return;
             };
@@ -1921,7 +1921,7 @@ impl<'a> Builder<'a> {
             // Each pass binds the name where its scope starts: the
             // list is read outside it.
             self.write_iteration(&var_name, body.start_position(), values);
-            self.bind_element(&var_name, list_node, body.start_position());
+            self.bind_looped(&var_name, list_node, body.start_position());
             self.element_aliases.push(super::aliases::ElementAlias { name: var_name.clone(), list: list_node, region: body });
         }
     }
@@ -1972,12 +1972,38 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// `bind_element` for a `for`. Over one array and nothing else Perl walks
+    /// the array itself, so a value the body pushes gets its pass
+    /// (`for (@todo) { push @todo, more($_) }`): the name holds an element of
+    /// the array as each pass finds it. Over anything else it walks a list
+    /// made before the first pass.
+    fn bind_looped(&mut self, name: &str, iterable: Node<'a>, at: Point) {
+        use crate::model::witnesses::{ProjectionStep, WitnessAttachment};
+        let var = match crate::cst::deref_sigil(self.syntax, iterable) {
+            Some(crate::model::conventions::Sigil::Array) => match crate::cst::deref_operand_expr(iterable) {
+                Some(operand) => operand.is(Kind::Scalar).then_some(operand),
+                None => iterable.is(Kind::Array).then_some(iterable),
+            },
+            _ => None,
+        };
+        let text = var.and_then(|v| v.utf8_text(self.source).ok()).filter(|t| !crate::model::conventions::is_argument_array(t));
+        let Some(text) = text else { return self.bind_element(name, iterable, at) };
+        // The array is named outside the scope the loop binds in.
+        let bound = self.scope_stack.pop();
+        let scope = self.current_scope();
+        let binding = self.binding_key_in(text, iterable.start_position(), scope);
+        self.emit_expr_witness(iterable);
+        self.scope_stack.extend(bound);
+        let base = WitnessAttachment::Place(Box::new(crate::model::file_analysis::Place::variable(binding)));
+        self.push_element(name, base, ProjectionStep::Element, at);
+    }
+
     /// `name`, in the scope being visited, holds each element of `iterable`
     /// from `at` on: a loop variable, `$_` in a loop or a `map`/`grep`
     /// block, `$a`/`$b` in a `sort` block. Iterating a dereference
     /// (`@$xs`, `@{$self->{items}}`) iterates the reference's elements.
     pub(super) fn bind_element(&mut self, name: &str, iterable: Node<'a>, at: Point) {
-        use crate::model::witnesses::{ProjectionStep, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        use crate::model::witnesses::{ProjectionStep, WitnessAttachment};
         let (iterable, step) = match crate::cst::deref_sigil(self.syntax, iterable) {
             Some(crate::model::conventions::Sigil::Array) => (crate::cst::deref_operand_expr(iterable).unwrap_or(iterable), ProjectionStep::Element),
             _ => (iterable, ProjectionStep::ListElement),
@@ -1988,6 +2014,13 @@ impl<'a> Builder<'a> {
         let bound = self.scope_stack.pop();
         self.emit_expr_witness(iterable);
         self.scope_stack.extend(bound);
+        self.push_element(name, WitnessAttachment::Expr(node_to_span(iterable)), step, at);
+    }
+
+    /// `name` holds, from `at` on, what `step` reads off `base`.
+    fn push_element(&mut self, name: &str, base: crate::model::witnesses::WitnessAttachment, step: crate::model::witnesses::ProjectionStep, at: Point) {
+        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        let scope = self.current_scope();
         // Each pass binds the name afresh: an element nothing types is
         // still this binding, never the one around it (`$_` of an outer
         // `map` inside an inner `grep` over untyped rows).
@@ -2001,7 +2034,7 @@ impl<'a> Builder<'a> {
             attachment: WitnessAttachment::Variable { name: name.to_string(), scope },
             source: WitnessSource::Builder("iteration".into()),
             payload: WitnessPayload::Projected {
-                base: WitnessAttachment::Expr(node_to_span(iterable)),
+                base,
                 step,
             },
             span: Span { start: at, end: at },

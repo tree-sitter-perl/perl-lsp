@@ -858,7 +858,7 @@ enum MemoKey {
     KeyOwners(crate::model::file_analysis::KeyOwnersQuestion),
     /// A place's write fold as far as its last read took it: the query's
     /// own key with no read point.
-    WriteFold(FoldMemoKey),
+    WriteFold((FoldMemoKey, Vec<Use>)),
 }
 
 type MemoEntryShared = (MemoAnswer, std::sync::Arc<ChaseTrace>, Paid);
@@ -1145,7 +1145,7 @@ fn fold_memo_entry_bytes(key: &MemoKey, answer: &MemoAnswer, effect: &ChaseTrace
         MemoAnswer::WriteFold(fold) => VALUE * (fold.laid.len() + fold.grown.len() + 1) + std::mem::size_of::<usize>() * fold.seen.len(),
     };
     let args = match key {
-        MemoKey::Fold(fk) | MemoKey::WriteFold(fk) => fk.1.as_ref().map_or(0, super::reducers::CallArgsKey::heap_bytes),
+        MemoKey::Fold(fk) | MemoKey::WriteFold((fk, _)) => fk.1.as_ref().map_or(0, super::reducers::CallArgsKey::heap_bytes),
         MemoKey::KeyOwners(_) => 0,
     };
     SLOT + value + args + effect.heap_bytes() + paid.node.as_deref().map_or(0, crate::util::query_budget::CostNode::heap_bytes)
@@ -1618,14 +1618,15 @@ fn write_fold_seen(raw: &[&Witness], last: Point) -> Vec<usize> {
 }
 
 /// Where `q`'s place keeps its write fold, when an open memo may share it.
-fn write_fold_key(bag: &WitnessBag, q: &ReducerQuery) -> Option<(FoldMemoStamp, FoldMemoKey)> {
+/// The uses its writes' bases are met with are part of it.
+fn write_fold_key(bag: &WitnessBag, q: &ReducerQuery, uses: &[Use]) -> Option<(FoldMemoStamp, (FoldMemoKey, Vec<Use>))> {
     let stamp = fold_memo_stamp(bag, q)?;
     let mut key = visited_key(bag, q);
     key.4 = None;
-    Some((stamp, fold_memo_key(key, q)))
+    Some((stamp, (fold_memo_key(key, q), uses.to_vec())))
 }
 
-fn write_fold_lookup(stamp: &FoldMemoStamp, fk: &FoldMemoKey) -> Option<(std::sync::Arc<WriteFold>, std::sync::Arc<ChaseTrace>, Paid)> {
+fn write_fold_lookup(stamp: &FoldMemoStamp, fk: &(FoldMemoKey, Vec<Use>)) -> Option<(std::sync::Arc<WriteFold>, std::sync::Arc<ChaseTrace>, Paid)> {
     with_current_memo(stamp, |memo| match memo.get(&MemoKey::WriteFold(fk.clone())) {
         Some((MemoAnswer::WriteFold(fold), effect, paid)) => Some((std::sync::Arc::clone(fold), std::sync::Arc::clone(effect), paid.clone())),
         _ => None,
@@ -5989,11 +5990,18 @@ impl ReducerRegistry {
         // The segment grows the whole value a loop head holds so far.
         let mut on_head = false;
         let mut slot_writes: Vec<(&super::KeyExtension, Option<InferredType>)> = Vec::new();
+        // A use that holds at the read holds of the container each write lays
+        // on too, when no write of the whole place stands between: part
+        // writes leave the same container. Met after the write alone, "used
+        // as a hash" would stand beside the written hash as one the write
+        // never reached.
+        let uses = point.filter(|_| bag.has_uses()).map_or_else(Vec::new, |p| bag.uses_holding(&WitnessAttachment::Uses(Box::new(q.attachment.clone())), p.at));
+        let reset = (!uses.is_empty()).then(|| bag.latest_reset(q.attachment, point)).flatten();
         // A read of the place after an earlier one lays only the writes that
         // one did not (`WriteFold`). Only a top-level read keeps its fold:
         // laying a write under an open loop head reads the head's passes.
         let shared = (temporal && point.is_some_and(|p| p.skips.is_none()) && state.open_joins.is_empty())
-            .then(|| write_fold_key(bag, q))
+            .then(|| write_fold_key(bag, q, &uses))
             .flatten();
         let laid: Vec<usize> = match shared {
             Some(_) => deltas.iter().map(|(_, w)| witness_addr(w)).collect(),
@@ -6051,7 +6059,7 @@ impl ReducerRegistry {
                 if let (Some(t), Some(j)) = (current.take(), last_effective.take()) {
                     grown.push((j, beside(t, &passes)));
                 }
-                current = match self.extension_base(bag, q, state, raw, &grown, at, skip) {
+                current = match self.extension_base(bag, q, state, raw, &grown, at, skip, if reset.is_none_or(|r| r <= at) { &uses } else { &[] }) {
                     // A pass's value read under the write stands for the
                     // pass: the place holds it here, whatever the write adds.
                     Ok((base, true, under, head)) => {
@@ -6449,6 +6457,7 @@ impl ReducerRegistry {
         grown: &[(usize, InferredType)],
         at: Point,
         skip: Option<Span>,
+        uses: &[Use],
     ) -> Result<(Option<InferredType>, bool, Option<InferredType>, bool), LoopPass> {
         let grown = Self::grown_witnesses(q.attachment, raw, grown);
         // The same place in the same body: read under the body's arguments, or
@@ -6470,6 +6479,13 @@ impl ReducerRegistry {
                 v => Some(v),
             }
         });
+        let answer = match uses {
+            [] => answer,
+            _ => match meet_all(uses, q, answer.unwrap_or(ReducedValue::None)) {
+                ReducedValue::None => None,
+                v => Some(v),
+            },
+        };
         let cut = state.low_cut;
         // A cycle closing at the loop head the write is inside stands under
         // it as nothing yet: the read is untyped, and the head's passes say
@@ -9008,9 +9024,14 @@ fn meet_uses(bag: &WitnessBag, q: &ReducerQuery, v: ReducedValue) -> ReducedValu
     }
     let Some(point) = q.point() else { return v };
     let uses = bag.uses_holding(&WitnessAttachment::Uses(Box::new(q.attachment.clone())), point.at);
-    if uses.is_empty() {
-        return v;
+    match uses[..] {
+        [] => v,
+        _ => meet_all(&uses, q, v),
     }
+}
+
+/// `v` met with each of `uses` (`meet_uses`).
+fn meet_all(uses: &[Use], q: &ReducerQuery, v: ReducedValue) -> ReducedValue {
     let order = class_order(q);
     let unsolved = |t: &InferredType| {
         matches!(t.without_hope(), InferredType::Pending { pass, .. } if super::solver::engine::solves(*pass))
@@ -9045,7 +9066,7 @@ fn meet_uses(bag: &WitnessBag, q: &ReducerQuery, v: ReducedValue) -> ReducedValu
         Use::Scalar(s) => Some(*s),
         Use::Ref(_) => None,
     }).max();
-    let refs = uses.into_iter().filter(|u| matches!(u, Use::Ref(_)));
+    let refs = uses.iter().copied().filter(|u| matches!(u, Use::Ref(_)));
     let silent = t.is_none();
     for by in refs.chain(scalar.map(Use::Scalar)) {
         let base = t.take().unwrap_or(InferredType::Unknown);

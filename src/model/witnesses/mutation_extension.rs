@@ -166,7 +166,8 @@ pub(crate) fn lays_writes(t: &InferredType, adds: impl Fn() -> bool) -> bool {
 }
 
 /// The shape a write on `t` grows: a shape itself, or `ArrayRef`, the list
-/// of anything (`[unknown…]`) the join takes it for. Written apart, it would
+/// of anything (`[unknown…]`), or `HashRef`, the hash of anything, the join
+/// takes it for. Written apart, it would
 /// take less before a join took it in than after.
 fn written_as_shape(t: &InferredType) -> Option<std::borrow::Cow<'_, InferredType>> {
     match t {
@@ -177,6 +178,11 @@ fn written_as_shape(t: &InferredType) -> Option<std::borrow::Cow<'_, InferredTyp
             Vec::new(),
             ListForm::Ref,
         )))),
+        InferredType::HashRef => Some(std::borrow::Cow::Owned(InferredType::HashWithKeys {
+            keys: crate::model::file_analysis::SharedKeys::new(Vec::new()),
+            rest: Some(KeyRest::unknown()),
+            form: ListForm::Ref,
+        })),
         _ => None,
     }
 }
@@ -809,10 +815,10 @@ fn extend_on_stack(
                 WriteKey::Hash(_) | WriteKey::AnyKey | WriteKey::Unknown => false,
             }
         }
-        InferredType::ArrayRef => {
-            let start = written_as_shape(shape).expect("a list of anything").into_owned();
+        InferredType::ArrayRef | InferredType::HashRef => {
+            let start = written_as_shape(shape).expect("a container of anything").into_owned();
             let mut grown = start.clone();
-            // A write that leaves a list of anything as it was leaves the
+            // A write that leaves a container of anything as it was leaves the
             // value as it was written.
             let changed = extend_in_place(&mut grown, hops, vtype, replaces, order) && grown != start;
             if changed {
