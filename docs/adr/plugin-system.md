@@ -343,6 +343,13 @@ macro's `signal`) stays a string. A key nothing reads is refused the same way
 misspelt optional key is a default taken in silence. A plugin for a newer API
 never gets that far, since its `api()` is checked first.
 
+A declaration that parses but could never do anything is refused too: a
+capture the query does not make (`PatternSpec::check`), a place no argument is
+at (`Slot::check`), a hook core does not call for the plugin's language
+(`hook_runs_for`). One case is left to the log: a query the grammar rejects
+drops its pattern alone, because queries compile after the registry is
+installed. `--plugin-check` reports it.
+
 `RhaiPlugin::dispatch` logs failures at `log::error!` and returns empty
 results. A plugin bug (bad emission shape, parse error, kill-switch trigger)
 drops the emission — the user sees "my plugin isn't doing anything." Diagnose

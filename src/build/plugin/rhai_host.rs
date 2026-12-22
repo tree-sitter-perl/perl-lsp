@@ -412,6 +412,30 @@ fn language_is_served(id: &str, language: &str) -> Result<(), String> {
     Err(format!("plugin `{id}` is for language `{language}`; this build serves: {}", served.join(", ")))
 }
 
+/// The hooks core calls only while it reads Perl: the pattern and use hooks,
+/// the cursor hooks, and the manifests about Perl's subs, classes and types.
+const PERL_HOOKS: &[&str] = &[
+    "patterns", "on_match", "on_use", "on_signature_help", "on_completion",
+    "overrides", "dispatch_verbs", "load_verbs", "param_types",
+    "type_constraint_names", "type_constraint_inner", "app_surface_consumers",
+    "role_makers", "framework_mode_makers", "ref_tag_functions", "prototypes",
+    "type_check_functions", "type_check_methods", "constraint_libraries",
+    "column_keyed_verbs", "input_keys", "callback_contracts", "meta_methods",
+    "topic_route_dsl",
+];
+
+/// The hook the pack analyze path reads for its own language.
+const PACK_HOOK: &str = "attribute_macros";
+
+/// Whether core ever calls `function` in a plugin for `language`. A function
+/// that is no hook is the plugin's own helper.
+pub(super) fn hook_runs_for(function: &str, language: &str) -> bool {
+    match language == PERL_LANGUAGE {
+        true => function != PACK_HOOK,
+        false => !PERL_HOOKS.contains(&function),
+    }
+}
+
 pub struct RhaiPlugin {
     id: String,
     language: String,
@@ -474,6 +498,9 @@ impl RhaiPlugin {
             .iter_functions()
             .map(|f| f.name.to_string())
             .collect();
+        if let Some(hook) = signatures.iter().find(|f| !hook_runs_for(f, &language)) {
+            return Err(format!("plugin `{id}` defines `{hook}`, which never runs for language `{language}`"));
+        }
         // Every list-shaped manifest hook shares ONE contract — see
         // `read_manifest_list`. Adding a manifest family is a line here plus
         // a field.
@@ -532,15 +559,16 @@ impl RhaiPlugin {
         let patterns: Vec<crate::build::plugin::PatternSpec> =
             read_manifest_list(&engine, &ast, &signatures, &id, "patterns")?;
         for spec in &patterns {
-            if let Some(bind) = &spec.bind_args {
-                bind.check().map_err(|e| format!("plugin `{id}` pattern `{}` {e}", spec.name))?;
-            }
+            spec.check().map_err(|e| format!("plugin `{id}` pattern `{}` {e}", spec.name))?;
         }
-        if language != PERL_LANGUAGE && !patterns.is_empty() {
-            return Err(format!(
-                "plugin `{id}` declares patterns(), which only Perl files are matched against, \
-                 and is for language `{language}`"
-            ));
+        for (family, slot) in dispatch_verbs
+            .iter()
+            .map(|v| ("dispatch_verbs", &v.slot))
+            .chain(load_verbs.iter().map(|v| ("load_verbs", &v.slot)))
+            .chain(input_keys.iter().map(|k| ("input_keys", &k.slot)))
+            .chain(callback_contracts.iter().map(|c| ("callback_contracts", &c.slot)))
+        {
+            slot.check().map_err(|e| format!("plugin `{id}` {family}(): {e}"))?;
         }
 
         // `topic_route_dsl()` — optional manifest map.
@@ -1560,7 +1588,7 @@ mod tests {
         let src = r#"
             fn id() { "demo-attrs" }
             fn api() { 2 }
-            fn language() { "perl" }
+            fn language() { "cpp" }
             fn triggers() { [] }
             fn attribute_macros() {
                 [

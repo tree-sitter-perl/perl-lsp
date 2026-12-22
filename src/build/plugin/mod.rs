@@ -898,6 +898,61 @@ pub struct PatternSpec {
     pub expect: Vec<PatternExpect>,
 }
 
+impl PatternSpec {
+    /// Every capture the spec speaks of is one its query makes or `bind_args`
+    /// does: a misspelt one would never hold anything, and say nothing.
+    pub(crate) fn check(&self) -> Result<(), String> {
+        let made = query_captures(&self.query);
+        let known = |name: &str| made.contains(&name);
+        if let Some(bind) = &self.bind_args {
+            bind.check()?;
+            if !known(&bind.of) {
+                return Err(format!("bind_args: the query has no capture `@{}`", bind.of));
+            }
+        }
+        if let Some(name) = self.receiver.as_deref().filter(|r| !known(r)) {
+            return Err(format!("receiver: the query has no capture `@{name}`"));
+        }
+        let bound = |name: &str| self.bind_args.as_ref().is_some_and(|b| b.names.contains_key(name));
+        match self.projections.keys().find(|name| !known(name) && !bound(name)) {
+            Some(name) => Err(format!("projections: no capture `@{name}` in the query or in bind_args")),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The capture names a tree-sitter query's source writes. Read off the text
+/// because compiling the bundled queries takes hundreds of milliseconds and
+/// happens after the registry is installed (`KeyedCell`).
+fn query_captures(query: &str) -> Vec<&str> {
+    let mut names = Vec::new();
+    let mut rest = query;
+    while let Some(at) = rest.find(['"', ';', '@']) {
+        let (opener, after) = rest[at..].split_at(1);
+        let skipped = match opener {
+            ";" => after.find('\n').unwrap_or(after.len()),
+            "\"" => {
+                let mut escaped = false;
+                let close = after.find(|c| {
+                    let closes = c == '"' && !escaped;
+                    escaped = c == '\\' && !escaped;
+                    closes
+                });
+                close.map_or(after.len(), |i| i + 1)
+            }
+            _ => {
+                let end = after
+                    .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.')))
+                    .unwrap_or(after.len());
+                names.push(&after[..end]);
+                end
+            }
+        };
+        rest = &after[skipped..];
+    }
+    names
+}
+
 /// A view of a captured node, computed because a pattern asked for it. Each
 /// fills the `CaptureData` field of the same name, which says what it holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1476,6 +1531,17 @@ impl Slot {
         match &self.target {
             OverrideTarget::Method { class, name } => Some((class, name)),
             OverrideTarget::Sub { .. } => None,
+        }
+    }
+
+    /// A place that no argument is ever at says nothing.
+    pub(crate) fn check(&self) -> Result<(), String> {
+        match (self.place, &self.target) {
+            (SlotPlace::Any(false), _) => Err(format!("`any: false` names no argument of {:?}", self.target)),
+            (SlotPlace::NamesAfter(_), OverrideTarget::Method { .. }) => {
+                Err(format!("`names_after` is for a keyword an import installs, not {:?}", self.target))
+            }
+            _ => Ok(()),
         }
     }
 }
