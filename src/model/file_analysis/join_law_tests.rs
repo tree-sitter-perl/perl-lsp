@@ -191,17 +191,17 @@ fn equal(x: &InferredType, y: &InferredType, _: &dyn TypeOrder) -> bool {
     x == y
 }
 
-/// Equal, or each within the other: the join of the two is one of them,
-/// whichever is asked first.
-// TODO(recursion-normal-form): a join that meets a recursion can answer it
-// opened one level where another order answers it closed. Both spell one
-// type and the graph that settles recursions does not yet make them one
-// node; until it does, an answer holding a recursion is compared as a type,
-// not as a spelling. Owner: the term-algebra thread.
-fn equal_as_types(x: &InferredType, y: &InferredType, order: &dyn TypeOrder) -> bool {
-    let _exact = Exact::enter();
-    let (xy, yx) = (join(x, y, order), join(y, x, order));
-    x == y || ((xy == *x || xy == *y) && (yx == *x || yx == *y))
+/// Equal, or one type spelled twice: each stands within the other in the
+/// solver's order.
+// TODO(recursion-normal-form): a join of recursions whose answer prints past
+// the store's budget is joined on the values themselves, and what comes back
+// can name one recursion twice or stand opened one level, by the order met.
+// Until that path answers in the store's one spelling, an answer holding a
+// recursion is compared as a type, not as a spelling. Owner: the
+// term-algebra thread.
+fn equal_as_types(x: &InferredType, y: &InferredType, _: &dyn TypeOrder) -> bool {
+    use crate::model::witnesses::solver::engine::{compare, Compared};
+    x == y || compare(x, y) == Compared::Same
 }
 
 fn laws(order: &dyn TypeOrder, seed: u64, rounds: usize, depth: usize, recs: &[InferredType], same: Same) -> Vec<(&'static str, Broken)> {
