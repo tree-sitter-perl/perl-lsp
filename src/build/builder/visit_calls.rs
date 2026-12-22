@@ -432,15 +432,16 @@ impl<'a> Builder<'a> {
                     let here = self.current_package.clone();
                     self.pending_call_arg_keys.push((args, self.refs.len() - 1, bare_name(name).to_string(), here));
                 }
-                // Push type constraints on arguments of known builtins
-                if let Some(obs) = crate::model::builtins::builtin_first_arg_use(name) {
+                // A builtin's row is asked with `raw`: `&push(...)` and `&eval;`
+                // call the file's own sub of that name, never the builtin.
+                if let Some(obs) = crate::model::builtins::builtin_first_arg_use(raw) {
                     if let Some(first_arg) = self.first_call_arg(node) {
                         self.observe(first_arg, node, obs);
                     }
                 }
                 // `bless $self, $class` promotes $self to ClassName($class)
                 // so post-bless `$self->method` resolves (H4).
-                if name == "bless" {
+                if raw == "bless" {
                     self.visit_bless_call(node);
                 }
                 // Framework accessor synthesis: `has` calls in Moo/Moose/Mojo::Base packages
@@ -493,9 +494,12 @@ impl<'a> Builder<'a> {
                         }
                     }
                 }
+                if crate::model::builtins::runs_its_text(raw) {
+                    self.record_string_eval_writes(node);
+                }
                 // push @EXPORT, 'foo', 'bar' / push @EXPORT_OK, 'foo';
                 // push / unshift / splice @ISA, ...
-                if let Some(edit) = crate::model::builtins::list_end_edit(name) {
+                if let Some(edit) = crate::model::builtins::list_end_edit(raw) {
                     self.visit_array_edit_call(node, edit);
                 }
 

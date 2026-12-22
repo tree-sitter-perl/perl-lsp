@@ -2813,6 +2813,70 @@ fn a_string_eval_may_write_the_lexicals_it_can_reach() {
     assert_eq!(at("$d", 15), Some(InferredType::Undef));
 }
 
+/// The names a string eval reaches are read off its text's own tree: a
+/// name's sigil is its container's, a word that only looks like `eval` runs
+/// nothing, an escaped quote hides nothing, and text that runs text of its
+/// own reaches everything.
+#[test]
+fn a_string_evals_names_come_from_its_tree() {
+    use crate::model::witnesses::ReadPoint;
+    // Whether `$v`, undef before the eval, is still undef for certain after.
+    let untouched = |eval: &str| {
+        let fa = build_fa_from_source(&format!("sub f {{\n    my $v = undef;\n    {eval};\n    return;\n}}\n1;\n"));
+        fa.inferred_type_via_bag_ctx("$v", ReadPoint::position(Point { row: 3, column: 4 }), None) == Some(InferredType::Undef)
+    };
+    for writes in [
+        r#"eval '$v = 1'"#,
+        r#"eval '${ v } = 1'"#,
+        r#"eval "\$v = \"a\\n\"""#,
+        r#"eval 'print "$v"'"#,
+        r#"eval 's/x/$v = 1/e'"#,
+        r#"eval 's/x/f(\'$v\')/ee'"#,
+        r#"eval '/(?{ $n++ })/'"#,
+        r#"eval 'eval $code'"#,
+        r#"eval 'evalbytes $code'"#,
+        r#"eval '$x = ; foo( {'"#,
+        r#"eval "f($code)""#,
+        r#"evalbytes '$v = 1'"#,
+        r#"evalbytes $code"#,
+    ] {
+        assert!(!untouched(writes), "{writes}");
+    }
+    for spares in [
+        r#"eval '$w = 1'"#,
+        r#"eval '$v[0] = 1; $v{k} = 1; $#v'"#,
+        r#"eval '$evaluate = 1'"#,
+        r#"eval '# $v'"#,
+        r#"eval 'eval { $w = 1 }'"#,
+        r#"eval '$w = \'a\''"#,
+        r#"eval "\$w = \"a\"""#,
+        r#"eval '$main::v = 1'"#,
+        r#"eval ''"#,
+        r#"evalbytes '$w = 1'"#,
+        // Text ending in a name the grammar reads to a line end.
+        r#"eval '\${^LAST_FH}'"#,
+        // The file's own subs, which the sigil calls past the builtin.
+        r#"&eval"#,
+        r#"&eval($code)"#,
+        r#"&evalbytes($code)"#,
+    ] {
+        assert!(untouched(spares), "{spares}");
+    }
+}
+
+/// `&log($z)` calls the file's own `log`, so it says nothing the builtin's
+/// row says of its argument; `log($z)` does.
+#[test]
+fn a_sigil_call_is_never_the_builtin_of_its_name() {
+    use crate::model::witnesses::ReadPoint;
+    let after = |call: &str| {
+        let fa = build_fa_from_source(&format!("sub log {{ 1 }}\nsub f {{\n    my ($z) = @_;\n    {call};\n    return $z;\n}}\n1;\n"));
+        fa.inferred_type_via_bag_ctx("$z", ReadPoint::position(Point { row: 4, column: 11 }), None)
+    };
+    assert_ne!(after("log($z)"), after("1"), "the builtin takes a number");
+    assert_eq!(after("&log($z)"), after("1"));
+}
+
 /// `ref` of a union spells each arm's class, so a constructor called on
 /// it, or a bless into it, builds one of each; an arm that is no object
 /// spells no class, and an open value's classes stay open.
