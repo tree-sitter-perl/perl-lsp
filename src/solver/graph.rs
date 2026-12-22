@@ -830,8 +830,6 @@ pub struct Core {
     atom_memo: HashMap<String, N>,
     /// Each opaque atom's value, by its spelling (`ty::Opaque`).
     opaque: HashMap<Name, Option<super::ty::OpaqueValue>>,
-    /// How many of them are strings (`is_tag`).
-    tags: u64,
     /// The opaque atoms that are right sides nobody has typed yet.
     lazy: HashSet<Name>,
     /// Per write cell, the right sides nobody has typed that its write
@@ -1385,7 +1383,7 @@ impl Store {
         let (ro, rn) = (self.core.rank(old), self.core.rank(&v));
         assert!(rn > ro, "rank did not rise at n{c} ({:?}): {ro:?} -> {rn:?}\n  old {old:?}\n  new {v:?}", self.core.ops[c as usize]);
         if rn.0 == 0 {
-            self.seen.0 = self.seen.0.max(rn.2);
+            self.seen.0 = self.seen.0.max(rn.3);
         }
         for a in &v.arms {
             if let Arm::Seq { slots, .. } = a {
@@ -1705,7 +1703,6 @@ impl Core {
             when_memo: HashMap::default(),
             atom_memo: HashMap::default(),
             opaque: HashMap::default(),
-            tags: 0,
             lazy: HashSet::default(),
             lazy_written: HashMap::default(),
             const_memo: HashMap::default(),
@@ -2159,9 +2156,7 @@ impl Core {
         if v.as_ref().is_some_and(|v| self.cfg.engine.is_placeholder(v)) {
             self.placeholders.insert(name.clone());
         }
-        let tag = v.as_ref().is_some_and(|v| matches!(self.cfg.engine.kind(v), WholeKind::String));
-        let was = self.opaque.insert(name, v);
-        self.tags += (tag && !matches!(was, Some(Some(_)))) as u64;
+        self.opaque.insert(name, v);
     }
 
     /// Whether an arm is an object: a class by name, or a value held whole
@@ -2626,15 +2621,16 @@ impl Core {
         self.norm(v)
     }
 
-    /// `rank(v)` (design §3.2), compared lexicographically: top, then the
-    /// open lists' layout (a shorter prefix or group ranks higher: the join
+    /// `rank(v)` (design §3.2), compared lexicographically: top, then
+    /// the names (`names_rank`; a join drops one only for a heavier one),
+    /// then the open lists' layout (a shorter prefix or group ranks higher: the join
     /// only shortens them, and the exact lists a layout takes in rank below
     /// one step of it), then every flag, arm, key, hoped mark and slot
     /// member. A join that changes a value raises it; a round asserts it.
-    pub fn rank(&self, v: &Val) -> (u64, u64, u64) {
+    pub fn rank(&self, v: &Val) -> (u64, u64, u64, u64) {
         const BIG: u64 = 1 << 32;
         if v.top {
-            return (1, 0, v.abs.absent() as u64);
+            return (1, 0, 0, v.abs.absent() as u64);
         }
         let mem = |s: &Slot| -> u64 {
             let n = self.resolve(s.n);
@@ -2647,13 +2643,13 @@ impl Core {
         let b = |x: bool| x as u64;
         let mut layout = 0u64;
         let mut small = b(v.open) + b(v.abs.absent()) + b(v.never) + b(v.abs.undef() || v.open);
-        let mut under: Vec<&Name> = vec![];
         for a in &v.arms {
             match a {
                 // `HashRef` absorbs the any-hash (`precise`), so it ranks
                 // one above that arm's count: hash, rest, two unknown slots
                 Arm::Atom(x) if x == "HashRef" => small += 5,
-                a @ (Arm::Atom(_) | Arm::Class(_)) => small += self.name_rank(a, &mut under),
+                Arm::Atom(x) => small += if matches!(&**x, "Bool" | "ArrayRef") { 1 } else { 2 },
+                Arm::Class(_) => {}
                 Arm::Loc { .. } => small += 2,
                 Arm::Hash { keys, rest, .. } => {
                     small += 1;
@@ -2677,36 +2673,42 @@ impl Core {
                 }
             }
         }
-        under.sort_unstable();
-        under.dedup();
-        // more than every arm one class can have together
-        let class = 32 + self.tags;
-        (0, layout, small + class * under.len() as u64)
+        (0, self.names_rank(&v.arms), layout, small)
     }
 
-    /// What an arm with no parts adds to `rank`: more than each arm the join
-    /// drops for it. A string naming a class, that class's invocant and an
-    /// object of the class stand under one another in that order
-    /// (`precise`), and an object under each class above its own, which
-    /// counts every class it stands over (`under`).
-    fn name_rank<'a>(&'a self, a: &Arm, under: &mut Vec<&'a Name>) -> u64 {
-        let class = match a {
-            Arm::Class(c) => Some(c.clone()),
-            Arm::Atom(x) => self.opaque.get(&**x).and_then(Option::as_ref).and_then(|v| self.cfg.engine.class_name(v)).map(|c| Name::from(c.as_str())),
-            _ => None,
-        };
-        if let Some(c) = class {
-            under.extend(self.below_class.get(&c).into_iter().flatten());
-            return if matches!(a, Arm::Class(_)) { 3 + self.tags } else { 2 };
+    /// What the names among the arms weigh (objects, classes, strings): an
+    /// arm weighs more than every arm the join drops for it, however many
+    /// there are (`precise`). A string that says what it names stands under
+    /// `String`, and under an object of the class it names; a value held
+    /// whole under a class by name; and an object under those of each class
+    /// above its own, which weigh every class they stand over.
+    fn names_rank(&self, arms: &[Arm]) -> u64 {
+        // more than the arms of one of these sorts a value can hold
+        let many = (self.opaque.len() + 8) as u64;
+        let mut under: Vec<&Name> = vec![];
+        let mut sum = 0;
+        for a in arms {
+            let held = match a {
+                Arm::Class(c) => {
+                    under.extend(self.below_class.get(c).into_iter().flatten());
+                    sum += many * many;
+                    continue;
+                }
+                Arm::Atom(x) => self.opaque.get(&**x).and_then(Option::as_ref).and_then(|v| self.cfg.engine.class_name(v)),
+                _ => continue,
+            };
+            if let Some(c) = held {
+                under.extend(self.below_class.get(&Name::from(c.as_str())).into_iter().flatten());
+                sum += many;
+            } else if self.is_tag(a) {
+                sum += 1;
+            } else if self.is_string_arm(a) {
+                sum += many;
+            }
         }
-        match a {
-            Arm::Atom(x) if matches!(&**x, "Bool" | "ArrayRef") => 1,
-            // a string whose subject is known stands under any other string
-            a if self.is_tag(a) => 1,
-            // and `String` over every one a value may hold
-            Arm::Atom(x) if &**x == "String" => 2 + self.tags,
-            _ => 2,
-        }
+        under.sort_unstable();
+        under.dedup();
+        sum + 2 * many * many * many * under.len() as u64
     }
 
     /// The site's write, laid on `bv` (the old value at the site's position):
@@ -3090,7 +3092,7 @@ impl Core {
     }
 
     /// Takes the holder's answers for every pair of `classes` it has not
-    /// answered yet (`isa(child, ancestor)`), and checks the ones it has.
+    /// answered yet (`isa(child, ancestor)`: `TypeOrder::takes_in`), and checks the ones it has.
     /// `false` when an answer differs from the one this store joined by:
     /// its memos then hold joins made under another order.
     pub fn order_classes(&mut self, classes: &[String], isa: &mut dyn FnMut(&str, &str) -> bool) -> bool {
