@@ -535,9 +535,9 @@ fn collect_diagnostics_once(
             .into_iter()
             .chain(analysis.plugin.meta_methods.iter().map(|s| s.as_str()))
             .collect();
-    // True only when `class_name` is a class we can fully see and nothing in
-    // its MRO answers `method_name`.
-    let class_lacks_method = |class_name: &str, method_name: &str| -> bool {
+    // True only when `class_name` is a class we can fully see and nothing
+    // that may run answers `method_name`.
+    let class_lacks_method = |class_name: &str, method_name: &str, exact: bool| -> bool {
         // Fire for classes we can fully see. Always-on: classes defined in
         // THIS file (high precision — you wrote it, the walker sees its
         // methods). Opt-in (D8): also cross-file-resolvable classes, so a
@@ -567,23 +567,11 @@ fn collect_diagnostics_once(
             return false;
         }
 
-        if analysis.resolve_method_in_ancestors(class_name, method_name, Some(module_index)).is_some() {
-            return false;
+        !if exact {
+            analysis.class_may_answer(class_name, method_name, Some(module_index))
+        } else {
+            analysis.object_may_answer(class_name, method_name, Some(module_index))
         }
-
-        // A class with `AUTOLOAD` anywhere in its MRO answers ANY method name at
-        // runtime, so the static `sub` set isn't its real surface — stay silent
-        // (the role-contracts diagnostic uses the same skip, file_analysis.rs).
-        if analysis.resolve_method_in_ancestors(class_name, "AUTOLOAD", Some(module_index)).is_some() {
-            return false;
-        }
-
-        // Honest-silent on an incomplete ISA chain: if `class_name` (or any
-        // resolvable ancestor) names a parent we can't resolve in the
-        // workspace or @INC, the method might be inherited from there. One
-        // predicate gates EVERY invocant-typing path (`$self`/FirstParam and
-        // direct `Pkg->m` alike), so they can't drift (rule #10).
-        !analysis.class_has_unresolved_ancestor(class_name, Some(module_index))
     };
     let _g_meth = crate::util::ghost_stats::ScopedNs::start("diag.3_unresolved_method_loop");
     for r in analysis.refs() {
@@ -624,10 +612,11 @@ fn collect_diagnostics_once(
         }
         let classes = analysis.receiver_classes(r, Some(module_index), ReceiverPolicy::Stated);
 
+        let exact = analysis.invocant_spells_class(invocant, Some(module_index));
         // Each arm is checked on its own, so a union receiver warns for the
         // arms that lack the method even when another arm answers it — the
         // call dies at runtime for exactly those values.
-        let missing: Vec<&str> = classes.iter().filter(|cn| class_lacks_method(cn, method_name)).collect();
+        let missing: Vec<&str> = classes.iter().filter(|cn| class_lacks_method(cn, method_name, exact)).collect();
         if missing.is_empty() {
             continue;
         }

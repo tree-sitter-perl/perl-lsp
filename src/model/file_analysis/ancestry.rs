@@ -530,6 +530,31 @@ impl FileAnalysis {
         family
     }
 
+    /// Whether `class` itself may answer `method`: something in its MRO
+    /// declares it, an `AUTOLOAD` there answers any name, or a parent
+    /// nothing resolved may declare it.
+    pub fn class_may_answer(&self, class: &str, method: &str, module_index: Option<&dyn CrossFileLookup>) -> bool {
+        self.resolve_method_in_ancestors(class, method, module_index).is_some()
+            || self.resolve_method_in_ancestors(class, "AUTOLOAD", module_index).is_some()
+            || self.class_has_unresolved_ancestor(class, module_index)
+    }
+
+    /// Whether an object known to be a `class` may answer `method`: the
+    /// class or any known class below it does. A type names the class a
+    /// value has at least; its own class may be a subclass.
+    pub fn object_may_answer(&self, class: &str, method: &str, module_index: Option<&dyn CrossFileLookup>) -> bool {
+        self.class_may_answer(class, method, module_index)
+            || self.classes_below(class, module_index).iter().any(|below| self.class_may_answer(below, method, module_index))
+    }
+
+    /// Every known class that inherits from `class`, however far down: what
+    /// an object typed `class` may really be, beside `class` itself.
+    pub fn classes_below(&self, class: &str, module_index: Option<&dyn CrossFileLookup>) -> Vec<String> {
+        let mut family = self.descendant_family(class.to_string(), module_index);
+        family.retain(|c| c != class);
+        family
+    }
+
     /// The rename family for a class-OWNED synthesized accessor (a Moo `has`
     /// reader, a DBIC column/relationship accessor): the owning class plus
     /// every transitive descendant that inherits it. Unlike

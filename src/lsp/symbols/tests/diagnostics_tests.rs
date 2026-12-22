@@ -554,6 +554,46 @@ sub g {
     assert!(diags[0].contains("bogus") && diags[0].contains("Foo"), "{}", diags[0]);
 }
 
+/// An object of `S` may be one of a class below it: what a subclass
+/// answers is not missing, wherever it is declared.
+#[test]
+fn a_method_a_class_below_answers_is_not_missing() {
+    let src = r#"
+package S;
+sub new { my ($class) = @_; my $self = bless {}, $class; $self->grid; $self->typo; return $self }
+package S::Std;
+our @ISA = ('S');
+sub grid { 1 }
+package main;
+my $s = S->new;
+$s->grid;
+S->grid;
+1;
+"#;
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let diags = unresolved_method_diags(src, &idx, DiagnosticOptions::default());
+    // `typo` nobody answers; `S->grid` runs in `S` and nowhere below it.
+    assert_eq!(diags, ["'typo' is not defined in S", "'grid' is not defined in S"]);
+}
+
+/// The class below may take the method from its other parent.
+#[test]
+fn a_method_a_class_below_takes_from_a_second_parent_is_not_missing() {
+    let src = r#"
+package Base;
+sub new { my ($class) = @_; return bless {}, $class }
+sub run { my ($self) = @_; $self->render }
+package Mixin;
+sub render { 1 }
+package Page;
+our @ISA = ('Base', 'Mixin');
+1;
+"#;
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let diags = unresolved_method_diags(src, &idx, DiagnosticOptions::default());
+    assert!(diags.is_empty(), "{diags:?}");
+}
+
 #[test]
 fn d8_narrowed_cross_file_class_gated_behind_flag() {
     let src = r#"

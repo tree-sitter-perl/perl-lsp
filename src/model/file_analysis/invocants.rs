@@ -911,8 +911,17 @@ impl FileAnalysis {
             InvocantText::PositionalReceiver => in_class_method(),
             InvocantText::Scalar(_) => self.is_receiver_at(text, point) && in_class_method(),
             InvocantText::NonScalar(_) => false,
-            InvocantText::Bareword(b) => self.bareword_call(b, idx).is_none(),
+            InvocantText::Bareword(_) => self.invocant_spells_class(text, idx),
         }
+    }
+
+    /// Whether the invocant `text` is the spelling of a class, so a method
+    /// on it runs in exactly that class. Any other receiver known to be of
+    /// a class may be of one below it ([`Self::classes_below`]), `$class`
+    /// and `$self` too.
+    pub fn invocant_spells_class(&self, text: &str, idx: Option<&dyn CrossFileLookup>) -> bool {
+        use crate::model::conventions::InvocantText;
+        matches!(InvocantText::parse(text), InvocantText::Bareword(b) if self.bareword_call(b, idx).is_none())
     }
 
     /// The classes `invocant_text_type` dispatches to, one per value the
