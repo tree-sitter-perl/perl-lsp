@@ -2566,7 +2566,7 @@ impl QueryState {
         rounds: bool,
         naming: Option<crate::model::file_analysis::DefName>,
     ) -> Result<ReducedValue, ReducedValue> {
-        self.solve_frame_untyped(reg, bag, name, result, q, rounds, naming, super::solver::engine::Untyped::Refused)
+        self.solve_frame_untyped(reg, bag, name, result, q, rounds, naming, super::solver::engine::Untyped::Refused, 0)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2580,6 +2580,7 @@ impl QueryState {
         rounds: bool,
         naming: Option<crate::model::file_analysis::DefName>,
         untyped: super::solver::engine::Untyped,
+        more: usize,
     ) -> Result<ReducedValue, ReducedValue> {
         use super::solver::engine as eng;
         if let Some(n) = naming {
@@ -2651,11 +2652,11 @@ impl QueryState {
                 Err(eng::Unspelled::Lazy(names)) => {
                     count("typed_lazy");
                     let ctx = q.context;
-                    let (t, untyped) = match eng::type_lazies(name, t, &names, &mut |l| reg.force_lazy(bag, ctx, self, l)) {
+                    let (t, untyped) = match eng::type_lazies(name, t, &names, more, &mut |l| reg.force_lazy(bag, ctx, self, l)) {
                         Some(t) => (t, eng::Untyped::Refused),
                         None => (t.clone(), eng::Untyped::Anything),
                     };
-                    return self.solve_frame_untyped(reg, bag, name, ReducedValue::Type(t), q, rounds, None, untyped);
+                    return self.solve_frame_untyped(reg, bag, name, ReducedValue::Type(t), q, rounds, None, untyped, 2 * more + 1);
                 }
                 Ok((frame, auxes)) => {
                     count("solved");
