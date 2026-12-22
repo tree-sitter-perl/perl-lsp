@@ -4025,14 +4025,9 @@ impl Core {
 
     /// `ProjectionStep::RefTag`: the string `ref` makes of the value, one
     /// rule with the engine (`EngineRules::ref_tag`) — the class of each
-    /// arm, or a bare tag where an arm is no object; no value where the
+    /// arm that says one, open where another says none; no value where the
     /// base has none. Absence and undef are not the defined part, as in
     /// `receiver_arms`; the open mark keeps the classes open.
-    // TODO(ref-tag-monotone) (owner: term-algebra thread): an arm that is no
-    // object makes the tag name nothing (C spells C, C|HashRef spells no
-    // class), so a cycle through `ref` may settle above its least value;
-    // a tag naming the classes of its object arms would be monotone, once
-    // guards on a tag read such a partial spelling.
     fn ref_tag(&mut self, v: &Val, step: &super::ty::Opaque) -> Val {
         if v.is_bottom() {
             return v.clone();
@@ -6076,8 +6071,7 @@ impl<'a> Writer<'a> {
 
     pub(crate) fn slot(&self, s: Slot, ctx: Option<&DefOrder>) -> Ty {
         if self.left.get() == 0 {
-            self.cut.set(true);
-            return Ty::Unit("Unknown".into());
+            return self.past_budget(s.n as usize);
         }
         self.left.set(self.left.get() - 1);
         let (w, hoped) = (self.base[s.n as usize], self.base[s.n as usize] != s.n as usize);
@@ -6095,9 +6089,8 @@ impl<'a> Writer<'a> {
             });
             let root = defs.of[&w];
             if defs.at.len() > self.left.get() {
-                self.cut.set(true);
                 self.left.set(0);
-                return Ty::Unit("Unknown".into());
+                return self.past_budget(s.n as usize);
             }
             let tys = defs.at.iter().map(|&d| self.head(d, Some(&defs))).collect();
             let of = super::ty::Tags(defs.at.iter().map(|d| self.tags.get(d).cloned().unwrap_or_default()).collect());
@@ -6108,10 +6101,22 @@ impl<'a> Writer<'a> {
         t
     }
 
+    /// The node `c` where the print stops: nothing of its value, and still
+    /// whether it may be missing. A key that may be absent, read as one that
+    /// is there, would claim more than the value it stands for.
+    fn past_budget(&self, c: usize) -> Ty {
+        self.cut.set(true);
+        let t = Ty::Unit("Unknown".into());
+        if self.may_be_missing(c) { Ty::Hopefully(Box::new(t)) } else { t }
+    }
+
+    pub(crate) fn may_be_missing(&self, c: usize) -> bool {
+        self.g[c].abs.absent()
+    }
+
     fn head(&self, c: usize, ctx: Option<&DefOrder>) -> Ty {
         if self.left.get() == 0 {
-            self.cut.set(true);
-            return Ty::Unit("Unknown".into());
+            return self.past_budget(c);
         }
         self.left.set(self.left.get() - 1);
         let v = &self.g[c];
