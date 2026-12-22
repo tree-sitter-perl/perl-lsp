@@ -904,14 +904,18 @@ pub fn set_aside_closed() -> Option<(u32, Option<InferredType>, Vec<u32>)> {
     let keys: Vec<u32> = ready.into_iter().filter(|k| is_deferred(*k) || REREAD.with(|r| r.borrow().contains(k))).collect();
     // One is taken a call: the rest are looked at again by the next.
     RETEST.with(|r| r.borrow_mut().extend(&keys));
-    keys.into_iter().find_map(|k| {
-        let body = deferred_body(k);
-        let inside = system_indexed(k, body.as_ref().unwrap_or(&InferredType::pending(k, None)));
-        let holds_only_itself = std::iter::once(&k)
-            .chain(&inside)
-            .all(|m| names_of(*m).is_none_or(|ns| ns.iter().all(|n| *n == k || inside.binary_search(n).is_ok())));
-        holds_only_itself.then_some((k, body, inside))
-    })
+    keys.first().map(|&k| (k, deferred_body(k), reached_from(k)))
+}
+
+/// The unknowns the set-aside `k` reaches: a frame's without itself, whose
+/// body is its own equation, an aux's with it.
+fn reached_from(k: u32) -> Vec<u32> {
+    let mut inside = aux_reached(&InferredType::pending(k, None));
+    if is_deferred(k) {
+        inside.retain(|n| *n != k);
+    }
+    inside.sort_unstable();
+    inside
 }
 
 /// The live unknowns up for a look (`RETEST`, taken) and those holding them
@@ -1758,9 +1762,7 @@ mod tests {
                     stack.extend(names_of(n).unwrap_or_default().into_iter().filter(|m| *m != n));
                 }
             }
-            let inside = system_indexed(k, &deferred_body(k).unwrap_or(InferredType::pending(k, None)));
-            let only_itself = std::iter::once(&k).chain(&inside).all(|m| names_of(*m).unwrap_or_default().iter().all(|n| *n == k || inside.contains(n)));
-            only_itself.then_some((k, inside))
+            Some((k, reached_from(k)))
         })
     }
 
@@ -1820,6 +1822,25 @@ mod tests {
             forget_aux(&left);
         }
         assert!(found > 400, "{found}");
+    }
+
+    /// `f($a, $b)` where each argument is a finished loop: the call holds
+    /// both, and neither waits on the other.
+    #[test]
+    fn two_closed_systems_with_one_holder_each_close() {
+        let _scope = Scope::enter();
+        let body = |k: u32, other: u32| ty(json!({ "Union": ["Numeric", hold(k), hold(other)] }));
+        let holder = pass_of(&mint_aux(InferredType::pending(1, None), call(vec![], vec![(Receiver::Class("C".into()), Some(InferredType::pending(3, None)))])));
+        defer_frame(1, body(1, 2));
+        defer_frame(3, body(3, 4));
+        defer_frame(2, body(2, 1));
+        defer_frame(4, body(4, 3));
+        let (k, _, inside) = set_aside_closed().expect("a closed system");
+        assert_eq!((k, inside), (1, vec![2]));
+        forget_aux(&[1, 2]);
+        let (k, _, inside) = set_aside_closed().expect("the other one");
+        assert_eq!((k, inside), (3, vec![4]));
+        forget_aux(&[3, 4, holder]);
     }
 
     #[test]
