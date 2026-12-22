@@ -45,6 +45,51 @@ pub enum Exit {
     Whole,
 }
 
+/// An exit named once and shared by every trace that lists it. A trace is
+/// folded into each frame above it, so an exit owned by value is copied,
+/// string and all, once per frame it passes; shared, a copy is a count and
+/// a set of them hashes the hash taken when the exit was named.
+#[derive(Debug, Clone)]
+pub(crate) struct HeldExit(std::sync::Arc<(u64, Exit)>);
+
+impl HeldExit {
+    pub(crate) fn new(e: Exit) -> Self {
+        use std::hash::BuildHasher;
+        let h = super::FixedState::default().hash_one(&e);
+        HeldExit(std::sync::Arc::new((h, e)))
+    }
+
+    pub(crate) fn get(&self) -> &Exit {
+        &self.0 .1
+    }
+}
+
+impl PartialEq for HeldExit {
+    fn eq(&self, o: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &o.0) || (self.0 .0 == o.0 .0 && self.0 .1 == o.0 .1)
+    }
+}
+
+impl Eq for HeldExit {}
+
+impl std::hash::Hash for HeldExit {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_u64(self.0 .0)
+    }
+}
+
+impl PartialOrd for HeldExit {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+
+impl Ord for HeldExit {
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        self.0 .1.cmp(&o.0 .1)
+    }
+}
+
 impl Exit {
     /// The ladder rung this exit is, when it is one.
     pub fn rung(&self) -> Option<&ConclusionKey> {
