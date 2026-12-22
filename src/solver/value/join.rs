@@ -841,6 +841,20 @@ impl<K: Kinds> Value<K> {
         }
     }
 
+    /// Whether this is a reference to a hash or an array that may hold parts
+    /// it does not name: a bare one, or a shape with a rest, which is what a
+    /// bare one joined with a shape is. What a reader allows a bare one it
+    /// allows these, or joining a shape in would take an answer away. The
+    /// rest's type is not asked: a rest still to be typed may prove any.
+    pub fn is_open_container(&self) -> bool {
+        match self.without_hope() {
+            Value::HashRef | Value::ArrayRef => true,
+            Value::HashWithKeys { rest, form, .. } => *form == ListForm::Ref && rest.is_some(),
+            Value::Sequence(s) => s.form == ListForm::Ref && !s.is_exact(),
+            _ => false,
+        }
+    }
+
     /// The value once it is defined: an `Optional<T>`'s `T` (however
     /// nested), nothing for `Undef`, else the value itself. A receiver is
     /// read through this — the author may not have written the `defined`
@@ -1589,9 +1603,9 @@ fn refines<K: Kinds>(value: &Value<K>, bound: &Value<K>, order: &dyn TypeOrder) 
             let elem = b.rest()[0].open();
             s.slots().iter().all(|v| fits(&v.open(), &elem))
         }
-        // A shaped hash is a hash: it sits under a bare `HashRef` though the
-        // join keeps it beside one (its keys stay readable). So is a list
-        // where every list is a map.
+        // A shaped hash is a hash: it sits under a bare `HashRef` though a
+        // join of the two keeps its keys readable. So is a list where every
+        // list is a map.
         (Value::HashWithKeys { .. }, Value::HashRef) => true,
         (Value::Sequence(_) | Value::ArrayRef, Value::HashRef) => order.holds(Subsumption::ListIntoMap),
         // An instance of the class a generic bound names, its arguments

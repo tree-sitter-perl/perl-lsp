@@ -1894,8 +1894,11 @@ impl ProjectionStep {
                 Some(seq) => !seq.element_at(*n as i32, order).is_known(),
                 None => matches!(t.without_hope(), InferredType::Unknown),
             },
-            // The container a bare reference holds is one nothing types.
-            ProjectionStep::Deref { .. } => t.dereferenced(matches!(self, ProjectionStep::Deref { hash: true })).is_none() && bare(t.without_hope()),
+            // The container a bare reference holds is one nothing types, and
+            // a shape joined to one takes nothing from it.
+            ProjectionStep::Deref { .. } => {
+                t.dereferenced(matches!(self, ProjectionStep::Deref { hash: true })).is_none() && (bare(t.without_hope()) || t.is_open_container())
+            }
             _ => false,
         }
     }

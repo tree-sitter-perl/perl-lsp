@@ -2231,6 +2231,10 @@ impl Core {
     /// that is one (an invocant, a parametric type) or that no rule says is
     /// anything else. Under either spelling it is the same value, so every
     /// rule on what an object holds asks this and never the arm's shape.
+    ///
+    /// Nothing names an object's parts, so a part read off one is anything,
+    /// or absent. Read as nothing, a call on the part has no value, and
+    /// neither has any value the call is written into.
     fn is_object(&self, a: &Arm) -> bool {
         match a {
             Arm::Class(_) => true,
@@ -2241,14 +2245,6 @@ impl Core {
             }),
             Arm::Hash { .. } | Arm::Seq { .. } | Arm::Loc { .. } => false,
         }
-    }
-
-    /// Whether an arm has parts that nothing names (an object, `HashRef`):
-    /// it stands above every shape it absorbed, so a part read off it is
-    /// anything, or absent. Read as nothing, a call on the part has no
-    /// value, and neither has any value the call is written into.
-    fn parts_unnamed(&self, a: &Arm) -> bool {
-        matches!(a, Arm::Atom(x) if x == "HashRef") || self.is_object(a)
     }
 
     /// Whether a value holds a right side nobody has typed yet.
@@ -3350,6 +3346,20 @@ impl Core {
         v.arms.contains(on) || v.arms.iter().any(|a| self.name_under(on, a))
     }
 
+    /// The container of anything a bare atom spells: `HashRef` the hash with
+    /// no keys whose rest takes anything to anything, `ArrayRef` the list of
+    /// any length of anything. Joins, reads, writes and the order all see
+    /// the atom as this, or an answer would hang on the spelling a value
+    /// arrived in.
+    fn spelled_out(&self, a: &Arm) -> Option<Arm> {
+        let any = Slot { n: self.unknown };
+        match a {
+            Arm::Atom(x) if x == "HashRef" => Some(Self::hash_arm(0, vec![], Some((any, any)))),
+            Arm::Atom(x) if x == "ArrayRef" => Some(Self::seq_arm(0, vec![any], 1, 0)),
+            _ => None,
+        }
+    }
+
     /// `types.rs::join_precise` for the language's rules
     /// (`LangRules::bool_into_numeric`), with no class graph (a class is
     /// only itself).
@@ -3429,14 +3439,11 @@ impl Core {
                 }
                 None
             }
-            // `HashRef` is the hash with no keys whose rest takes anything to
-            // anything (`Value::is_any_hash`): it joins a hash as that hash
-            // does, or a join would hang on which spelling a shape met first
-            (Hash { form: 0, .. }, Atom(x)) | (Atom(x), Hash { form: 0, .. }) if x == "HashRef" => {
-                let any = Hash { form: 0, keys: Vec::new(), rest: Some((Slot { n: self.unknown }, Slot { n: self.unknown })) };
-                let shape = if matches!(a, Atom(_)) { b } else { a };
-                self.precise(&any, shape)
-            }
+            // the hash or list of anything joins as what it spells
+            (Atom(x), Hash { form: 0, .. }) if x == "HashRef" => self.spelled_out(a).and_then(|any| self.precise(&any, b)),
+            (Hash { form: 0, .. }, Atom(x)) if x == "HashRef" => self.spelled_out(b).and_then(|any| self.precise(a, &any)),
+            (Atom(x), Seq { form: 0, .. }) if x == "ArrayRef" => self.spelled_out(a).and_then(|any| self.precise(&any, b)),
+            (Seq { form: 0, .. }, Atom(x)) if x == "ArrayRef" => self.spelled_out(b).and_then(|any| self.precise(a, &any)),
             (Hash { .. }, Atom(_)) | (Atom(_), Hash { .. }) => None,
             (Seq { form: fa, .. }, Seq { form: fb, .. }) if fa != fb => None,
             (Seq { form, slots: sa, rest: ra, suffix: xa }, Seq { slots: sb, rest: rb, suffix: xb, .. }) => {
@@ -3444,10 +3451,6 @@ impl Core {
                     return None;
                 }
                 Some(self.merge_seqs(*form, &[(sa.clone(), *ra, *xa), (sb.clone(), *rb, *xb)]))
-            }
-            (Atom(x), Seq { form: 0, slots, rest, suffix }) | (Seq { form: 0, slots, rest, suffix }, Atom(x)) if x == "ArrayRef" => {
-                let any = (vec![Slot { n: self.unknown }], 1, 0);
-                Some(self.merge_seqs(0, &[any, (slots.clone(), *rest, *suffix)]))
             }
             _ => None,
         }
@@ -3567,7 +3570,7 @@ impl Core {
     /// made for the value read.
     fn read_val(&mut self, v: &Val, st: &Step, base: N) -> (Val, Vec<N>) {
         if let Step::Refs = st {
-            let arms = v.arms.iter().filter(|a| is_reference(a)).cloned().collect();
+            let arms = self.read_arms(v).into_iter().filter(is_reference).collect();
             return (self.norm(Val { arms, ..Val::default() }), vec![]);
         }
         if let Step::Single = st {
@@ -3653,10 +3656,7 @@ impl Core {
                             out.slot(s);
                         }
                     }
-                    // an arm that absorbs hashes (a class, `HashRef`) or lists
-                    // (`ArrayRef`) stands above every shape it absorbed, so
-                    // its part is above theirs: anything
-                    (a, Step::EKey(_) | Step::ERestKey | Step::ERestValue) if self.parts_unnamed(a) => out.unknown(),
+                    (a, Step::EKey(_) | Step::ERestKey | Step::ERestValue) if self.is_object(a) => out.unknown(),
                     // an object may be a blessed list
                     (a, Step::ESlot(0, _)) if self.is_object(a) => out.unknown(),
                     _ => {}
@@ -3725,7 +3725,7 @@ impl Core {
                 (Arm::Hash { form: 0, keys, rest }, Step::Deref) => out.arm(Arm::Hash { form: 1, keys: keys.clone(), rest: *rest }),
                 (Arm::Seq { form: 0, slots, rest, suffix }, Step::Deref) => out.arm(Arm::Seq { form: 1, slots: slots.clone(), rest: *rest, suffix: *suffix }),
                 // Reads a drill cannot open answer what nothing names.
-                (a, _) if self.parts_unnamed(a) => out.unknown(),
+                (a, _) if self.is_object(a) => out.unknown(),
                 // A drill that dies on the arm adds nothing.
                 _ => {}
             }
@@ -3735,23 +3735,16 @@ impl Core {
 
     /// The engine's projection (`registry.rs`, the `Projected` arm): per
     /// arm; an open base reads open.
-    /// The arms a read meets: `ArrayRef` is the list of anything the join
-    /// takes it for (`precise`), so every read sees it as that list. Read
-    /// apart, it would read more before a join took it in than after.
+    /// The arms a read or a write meets: a bare container is the one of
+    /// anything the join takes it for (`spelled_out`). Met apart, it would
+    /// read more before a join took it in than after.
     fn read_arms(&self, v: &Val) -> Vec<Arm> {
-        v.arms
-            .iter()
-            .map(|a| match a {
-                Arm::Atom(x) if x == "ArrayRef" => Arm::Seq { form: 0, slots: vec![Slot { n: self.unknown }], rest: 1, suffix: 0 },
-                a => a.clone(),
-            })
-            .collect()
+        v.arms.iter().map(|a| self.spelled_out(a).unwrap_or_else(|| a.clone())).collect()
     }
 
-    /// The arms a READ of a part meets: as `read_arms`, and a value whose
-    /// parts nothing names reads as the hash of anything it stands above
-    /// (`HashRef` is that hash; a class is a blessed one, kept beside it), so
-    /// every read off it is at least what the hashes below it read.
+    /// The arms a READ of a part meets: as `read_arms`, and an object reads
+    /// as the blessed hash of anything too, so every read off it is at
+    /// least what the hashes it may be read.
     /// `keyed`: the read names a key, which where a list is a map
     /// (`LangRules::list_into_map`) reads a list as the map it is.
     fn part_arms(&mut self, v: &Val, keyed: bool) -> Vec<Arm> {
@@ -3763,8 +3756,7 @@ impl Core {
                 }
             }
         }
-        if v.arms.iter().any(|a| self.parts_unnamed(a)) {
-            out.retain(|a| !matches!(a, Arm::Atom(x) if x == "HashRef"));
+        if v.arms.iter().any(|a| self.is_object(a)) {
             let (k, u) = (self.atom("String"), self.unknown);
             out.push(Arm::Hash { form: 0, keys: vec![], rest: Some((Slot { n: k }, Slot { n: u })) });
         }
@@ -3917,7 +3909,7 @@ impl Core {
                 }
                 // An object's part is what its member holds: the lab has no
                 // member table for values (counted); reads as what nothing names.
-                (a, _) if matches!((a, ps), (Arm::Atom(_), PStep::Other(_))) || self.parts_unnamed(a) => {
+                (a, _) if matches!((a, ps), (Arm::Atom(_), PStep::Other(_))) || self.is_object(a) => {
                     self.stats.project_unmodelled += 1;
                     out.unknown()
                 }
@@ -4712,14 +4704,8 @@ impl Core {
 
     fn write_one(&mut self, vals: &[Val], v: &Val, hops: &[Hop], vt: Option<N>, replaces: bool, site: &Site) -> Val {
         let mut out = Val { open: v.open, abs: v.abs, arms: vec![], never: v.never, top: false };
-        // a write sees the arms as a read does (`ArrayRef` a list of
-        // anything), and `HashRef` as the hash of anything it spells
-        let any = Slot { n: self.unknown };
+        // a write meets the arms a read does
         for a in &self.read_arms(v) {
-            let a = &match a {
-                Arm::Atom(x) if x == "HashRef" => Arm::Hash { form: 0, keys: vec![], rest: Some((any, any)) },
-                a => a.clone(),
-            };
             for a2 in self.write_arm(vals, a, hops, vt, replaces, site) {
                 self.insert_arm(&mut out.arms, a2);
             }
@@ -4801,18 +4787,15 @@ impl Core {
                         None => {
                             let made = self.vivify(vals, site.e, rest, vt, false);
                             // an unlisted key the rest covers may be there
-                            // already: written below, or made (an escape
-                            // below makes it as a named key's write does)
+                            // already: written below, or made. An escape
+                            // makes no key, so one that was missing still is
                             let n = match (made, krest, rest.is_empty()) {
                                 (made, Some(_), false) => {
                                     let at = self.pos_in(a, In::Key(k));
                                     let m = self.below(site, at);
                                     match made {
                                         Some(v) => self.join(&[v, m]),
-                                        // an escape makes no key: one that
-                                        // was missing still is, as without
-                                        // a rest
-                                        None => self.join(&[m, self.hope]),
+                                        None => self.with_hope(m),
                                     }
                                 }
                                 (made, _, _) => made.unwrap_or(unk),
@@ -6472,26 +6455,17 @@ impl Store {
         match (x, y) {
             _ if x == y => true,
             (Arm::Atom(_) | Arm::Class(_), Arm::Atom(_) | Arm::Class(_)) => self.name_under(x, y),
-            // the join's own absorptions, read as order: `ArrayRef` is a
-            // list of anything. A class and a hash overlap, neither under
+            // the join's own absorptions, read as order: a bare container is
+            // the one it spells. A class and a hash overlap, neither under
             // the other (an object may be no hash, a hash ref any class's)
-            (Arm::Atom(p), Arm::Seq { form: 0, slots, rest, suffix }) if p == "ArrayRef" => {
-                let any = vec![Slot { n: self.unknown }];
-                self.seq_le((&any, 1, 0), (slots, *rest as usize, *suffix as usize), assumed)
-            }
-            (Arm::Hash { form: 0, .. }, Arm::Atom(q)) => q == "HashRef",
-            // `HashRef` is the hash of anything to anything (the join's
-            // `precise`): under a hash as that hash is
-            (Arm::Atom(p), Arm::Hash { form: 0, .. }) if p == "HashRef" => {
-                let any = Arm::Hash { form: 0, keys: Vec::new(), rest: Some((Slot { n: self.unknown }, Slot { n: self.unknown })) };
-                self.arm_le(&any, y, assumed)
-            }
-            // `ArrayRef` is the list of anything (`read_arms`, the join's
-            // `precise`): a list is under it as under that list
-            (Arm::Seq { form: 0, slots, rest, suffix }, Arm::Atom(q)) if q == "ArrayRef" => {
-                let any = vec![Slot { n: self.unknown }];
-                self.seq_le((slots, *rest as usize, *suffix as usize), (&any, 1, 0), assumed)
-            }
+            (Arm::Atom(_), Arm::Hash { .. } | Arm::Seq { .. }) => match self.spelled_out(x) {
+                Some(any) => self.arm_le(&any, y, assumed),
+                None => false,
+            },
+            (Arm::Hash { .. } | Arm::Seq { .. }, Arm::Atom(_)) => match self.spelled_out(y) {
+                Some(any) => self.arm_le(x, &any, assumed),
+                None => false,
+            },
             (Arm::Hash { form: fa, keys: ka, rest: ra }, Arm::Hash { form: fb, keys: kb, rest: rb }) => {
                 if fa != fb {
                     return false;
