@@ -21,6 +21,17 @@ pub enum Undefness {
     Unsaid,
 }
 
+/// What a value says of being an instance of a class.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IsA {
+    /// Every value it may be is one.
+    Always,
+    /// No value it may be is one.
+    Never,
+    /// Some may be, or an ancestor nobody declares could make it so.
+    Unsaid,
+}
+
 impl<K: Kinds> Value<K> {
     /// What the value says of being undef. The marks are read outermost
     /// first, as they are laid: absence over openness over an undef arm.
@@ -75,5 +86,27 @@ impl<K: Kinds> Value<K> {
             }
         }
         kinds
+    }
+
+    /// Whether every arm of the value is an instance of `class`, or none is.
+    /// An arm of a class above `class` may be either (a downcast), and so may
+    /// one whose ancestry, or `class`'s own, runs past what `order` sees. An
+    /// undef arm is no instance of anything.
+    pub fn isa(&self, class: &str, order: &dyn TypeOrder) -> IsA {
+        if !self.is_known() || self.receiver_is_open() {
+            return IsA::Unsaid;
+        }
+        let arm = |arm: &Value<K>| match arm.class_name() {
+            None => IsA::Unsaid,
+            Some(c) if order.isa(c, class) => IsA::Always,
+            Some(c) if order.isa(class, c) || !order.ancestry_closed(c) || !order.ancestry_closed(class) => IsA::Unsaid,
+            Some(_) => IsA::Never,
+        };
+        let mut verdicts = self.receiver_arms().into_iter().map(arm);
+        match verdicts.next() {
+            Some(IsA::Always) if self.undefness() != Undefness::Defined => IsA::Unsaid,
+            Some(first) if verdicts.all(|v| v == first) => first,
+            _ => IsA::Unsaid,
+        }
     }
 }
