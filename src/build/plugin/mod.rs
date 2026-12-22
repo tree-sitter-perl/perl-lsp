@@ -814,27 +814,51 @@ pub enum EmitAction {
     },
 }
 
+/// An expression an emission points at, for something to read later.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum NamedExpr {
+    /// Read for its value.
+    Value(Span),
+    /// Read as what a method is called on, where `Worker` is the class of
+    /// that name.
+    Receiver(Span),
+}
+
 impl EmitAction {
-    /// The spans of the values the action names, which something reads
-    /// later: each carries its value witness whatever else reads it.
-    pub(crate) fn named_values(&self) -> Vec<Span> {
+    /// The expressions the action points at. Each carries its witness
+    /// whatever else in the file reads it. Every action has an arm, so a new
+    /// one is placed here.
+    pub(crate) fn named_exprs(&self) -> Vec<NamedExpr> {
+        use NamedExpr::{Receiver, Value};
+        fn owned(owner: Option<&HandlerOwner>) -> Option<NamedExpr> {
+            match owner? {
+                HandlerOwner::Receiver(r) => Some(Receiver(r.at)),
+                HandlerOwner::Class(_) | HandlerOwner::Rail(_) => None,
+            }
+        }
         match self {
-            EmitAction::SetRouteBase { at, .. } | EmitAction::Brand { at, .. } => vec![*at],
-            EmitAction::Method { returns_value, callable, .. } => returns_value.iter().chain(callable).copied().collect(),
-            EmitAction::Handler { callable, .. } => callable.iter().copied().collect(),
-            EmitAction::PluginLoad { config_span, .. } => config_span.iter().copied().collect(),
+            EmitAction::SetRouteBase { at, .. } | EmitAction::Brand { at, .. } => vec![Value(*at)],
+            EmitAction::Method { returns_value, callable, .. } => {
+                returns_value.iter().chain(callable).copied().map(Value).collect()
+            }
+            EmitAction::Handler { owner, callable, qualifier, .. } => {
+                owned(Some(owner)).into_iter().chain(callable.map(Value)).chain(qualifier.as_ref().map(|q| Value(q.at))).collect()
+            }
+            EmitAction::DispatchCall { owner, .. } => owned(Some(owner)).into_iter().collect(),
+            EmitAction::HashKeyDef { owner, .. } | EmitAction::HashKeyAccess { owner, .. } => {
+                owned(owner.owning_handler()).into_iter().collect()
+            }
+            EmitAction::Symbol { detail, .. } => owned(detail.owning_handler()).into_iter().collect(),
+            EmitAction::PluginLoad { config_span, .. } => config_span.iter().copied().map(Value).collect(),
             EmitAction::MethodCallRef { receiver, .. } => match receiver {
-                CallReceiver::At(at) | CallReceiver::Mark { at, .. } => vec![*at],
+                CallReceiver::At(at) => vec![Receiver(*at)],
+                CallReceiver::Mark { at, .. } => vec![Value(*at)],
                 CallReceiver::Class(_) | CallReceiver::Bridged { .. } => Vec::new(),
             },
-            EmitAction::VarHolds { value, .. } => vec![*value],
-            EmitAction::HashKeyDef { .. }
-            | EmitAction::HashKeyAccess { .. }
-            | EmitAction::ImportRef { .. }
+            EmitAction::VarHolds { value, .. } => vec![Value(*value)],
+            EmitAction::ImportRef { .. }
             | EmitAction::PackageParent { .. }
-            | EmitAction::DispatchCall { .. }
             | EmitAction::Diagnostic { .. }
-            | EmitAction::Symbol { .. }
             | EmitAction::PluginNamespace { .. }
             | EmitAction::Import { .. }
             | EmitAction::PackageVariable { .. }

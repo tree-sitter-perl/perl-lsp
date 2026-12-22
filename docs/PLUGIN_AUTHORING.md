@@ -269,8 +269,9 @@ The most common emissions:
   letting goto-def/rename treat string DSL like
   `->to('Users#list')` as if the user had typed `Users->list()`.
   `receiver` is one of `#{ Class: "Users" }` (that class),
-  `#{ At: span }` (the class of the value the expression at `span`
-  has), `#{ Bridged: #{ token, match_mode } }` (a key you made from the
+  `#{ At: span }` (whatever the expression at `span` would be as a
+  method call's receiver: an object's class, or the class `Worker`
+  names), `#{ Bridged: #{ token, match_mode } }` (a key you made from the
   framework's own spelling: `"tail"` matches any class ending in it,
   `"exact"` the whole name) or `#{ Mark: #{ at, key, match_mode } }`
   (such a key, read off your mark on the value at `at`).

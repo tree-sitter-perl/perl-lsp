@@ -547,10 +547,11 @@ fn a_method_call_ref_receiver_can_be_a_value() {
     let mut reg = PluginRegistry::new();
     reg.register(Box::new(plugin));
     let reg = Arc::new(reg);
-    for receiver in ["$obj", "Worker->new", "Worker->new->itself", "make()"] {
+    for receiver in ["$obj", "Worker->new", "Worker->new->itself", "make()", "Worker", "$class", "$flag ? $obj : Worker->new"] {
         let src = format!(
             "package Worker;\nsub new {{ bless {{}}, shift }}\nsub itself {{ my $self = shift; $self }}\nsub go {{ 1 }}\n\
-             package main;\nsub make {{ Worker->new }}\nmy $obj = Worker->new;\ncall_later({receiver}, 'go');\n"
+             package main;\nsub make {{ Worker->new }}\nmy $obj = Worker->new;\nmy $class = 'Worker';\nmy $flag = shift;\n\
+             call_later({receiver}, 'go');\n"
         );
         let tree = create_parser().parse(&src, None).unwrap();
         let fa = build_with_plugins(&tree, src.as_bytes(), reg.clone());
@@ -564,6 +565,54 @@ fn a_method_call_ref_receiver_can_be_a_value() {
             Some("Worker"),
             "{receiver}"
         );
+    }
+}
+
+/// A handler's owner written as the receiver's span is that receiver's class,
+/// also where nothing else in the file reads the expression.
+#[test]
+fn a_handler_owner_span_is_read_as_a_receiver() {
+    let plugin = r#"
+        fn id() { "bus" }
+        fn api() { 2 }
+        fn language() { "perl" }
+        fn triggers() { ["Always"] }
+        fn patterns() {
+            [ #{ name: "listen", query: `
+(function_call_expression
+  function: (_) @f (#eq? @f "listen")
+  arguments: (_) @args) @call`,
+                 bind_args: #{ of: "args", names: #{ bus: #{ from_start: 0 }, event: #{ from_start: 1 } } },
+                 projections: #{ event: ["str", "content_span"] } } ]
+        }
+        fn on_match(name, m) {
+            [ #{ DispatchCall: #{
+                name: m.captures.event.str,
+                dispatcher: "listen",
+                owner: #{ Receiver: #{ at: m.captures.bus.span } },
+                span: m.captures.event.content_span,
+            } } ]
+        }
+    "#;
+    let engine = std::sync::Arc::new(crate::build::plugin::rhai_host::make_engine());
+    let plugin = crate::build::plugin::rhai_host::RhaiPlugin::from_source(plugin, engine).expect("plugin loads");
+    let mut reg = PluginRegistry::new();
+    reg.register(Box::new(plugin));
+    let reg = Arc::new(reg);
+    for bus in ["$bus", "Bus->new", "Bus", "$flag ? $bus : Bus->new"] {
+        let src = format!(
+            "package Bus;\nsub new {{ bless {{}}, shift }}\npackage main;\nmy $bus = Bus->new;\nmy $flag = shift;\n\
+             listen({bus}, 'one');\n"
+        );
+        let tree = create_parser().parse(&src, None).unwrap();
+        let fa = build_with_plugins(&tree, src.as_bytes(), reg.clone());
+        let call = fa
+            .refs()
+            .iter()
+            .find(|r| r.target_name == "one" && matches!(r.kind, RefKind::DispatchCall { .. }))
+            .expect("the plugin's ref");
+        let Some(HandlerOwner::Receiver(owner)) = call.handler_owner() else { panic!("{bus}: {:?}", call.binding) };
+        assert_eq!(fa.expr_type_at_span(owner.at, None).and_then(|t| t.class_name().map(str::to_string)).as_deref(), Some("Bus"), "{bus}");
     }
 }
 
