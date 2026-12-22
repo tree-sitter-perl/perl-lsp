@@ -362,6 +362,8 @@ thread_local! {
     /// its own (`QueryState::name_pass`), so they never reach another
     /// query's table.
     static FRAMES_OPEN: std::cell::RefCell<std::collections::HashSet<u32>> = Default::default();
+    /// The stored rows now being read, outermost first (`RowReading`).
+    static READING: std::cell::RefCell<Reading> = Default::default();
 }
 
 /// The equation of `k` changes, or goes: what it and its holders wait on may
@@ -380,6 +382,7 @@ struct Tables {
     reread: std::collections::HashSet<u32>,
     retest: std::collections::BTreeSet<u32>,
     frames: std::collections::HashSet<u32>,
+    reading: Reading,
 }
 
 impl Tables {
@@ -390,6 +393,7 @@ impl Tables {
             reread: REREAD.with(|r| std::mem::take(&mut *r.borrow_mut())),
             retest: RETEST.with(|r| std::mem::take(&mut *r.borrow_mut())),
             frames: FRAMES_OPEN.with(|f| std::mem::take(&mut *f.borrow_mut())),
+            reading: READING.with(|r| std::mem::take(&mut *r.borrow_mut())),
         }
     }
 
@@ -399,7 +403,62 @@ impl Tables {
         REREAD.with(|r| *r.borrow_mut() = self.reread);
         RETEST.with(|r| *r.borrow_mut() = self.retest);
         FRAMES_OPEN.with(|f| *f.borrow_mut() = self.frames);
+        READING.with(|r| *r.borrow_mut() = self.reading);
     }
+}
+
+/// The stored rows being read, and what they hold open.
+#[derive(Default)]
+struct Reading {
+    /// The names each row's term holds, as its reader has it now.
+    terms: Vec<Vec<u32>>,
+    /// The unknowns the rows held at the last look. Letting go of one writes
+    /// nothing, so the next look finds those let go by what is missing.
+    held: std::collections::HashSet<u32>,
+}
+
+/// A stored row being read: until this drops, every unknown the row's term
+/// reaches is its reader's to solve. A close run meanwhile, the reader's own
+/// or that of a question it asks, takes them for a system still open: their
+/// calls wait for the reader to dispatch them, and solved before that they
+/// would be given up as the top.
+pub struct RowReading {
+    depth: usize,
+}
+
+impl RowReading {
+    pub fn enter() -> RowReading {
+        READING.with(|r| {
+            let terms = &mut r.borrow_mut().terms;
+            terms.push(Vec::new());
+            RowReading { depth: terms.len() }
+        })
+    }
+
+    /// The row's term now holds `names`.
+    pub fn holds(&self, names: Vec<u32>) {
+        READING.with(|r| r.borrow_mut().terms[self.depth - 1] = names);
+    }
+}
+
+impl Drop for RowReading {
+    fn drop(&mut self) {
+        READING.with(|r| r.borrow_mut().terms.truncate(self.depth - 1));
+    }
+}
+
+/// Every live unknown the rows being read reach. Followed when a close asks,
+/// not kept from the reader's last step: a question the step asks can give a
+/// held unknown a name it did not hold then.
+fn held_by_rows() -> std::collections::HashSet<u32> {
+    let mut stack: Vec<u32> = READING.with(|r| r.borrow().terms.iter().flatten().copied().collect());
+    let mut held = std::collections::HashSet::new();
+    while let Some(k) = stack.pop() {
+        if is_live(k) && held.insert(k) {
+            with_names(k, |ns| stack.extend(ns));
+        }
+    }
+    held
 }
 
 /// One query's solver tables, from its start to its end. `depth` is how
@@ -893,8 +952,8 @@ pub fn close_live(passes: &[(u32, Option<InferredType>)], close: &dyn Fn(&[&Infe
 /// system it holds. The unknown, a deferred frame's body, and the system's
 /// unknowns (an aux's own name among them).
 ///
-/// Only the unknowns written or solved since the last call are looked at
-/// (`RETEST`), and what holds each: an unknown is held open by the names it
+/// Only the unknowns written, solved or let go by a row (`Reading::held`)
+/// since the last call are looked at (`RETEST`), and what holds each: an unknown is held open by the names it
 /// reaches, so one nothing written is reached from is held open still.
 pub fn set_aside_closed() -> Option<(u32, Option<InferredType>, Vec<u32>)> {
     let ready = no_longer_held_open();
@@ -920,26 +979,32 @@ fn reached_from(k: u32) -> Vec<u32> {
 
 /// The live unknowns up for a look (`RETEST`, taken) and those holding them
 /// that reach, through the names they hold, only live unknowns: none is a
-/// frame still open above, whose system would take them. A holder of one
-/// still held open is held open by it, so the walk to the holders stops
-/// there.
+/// frame still open above, whose system would take them, and none is one a
+/// row being read holds (`RowReading`). A holder of one still held open is
+/// held open by it, so the walk to the holders stops there.
 fn no_longer_held_open() -> std::collections::BTreeSet<u32> {
     let mut look: Vec<u32> = RETEST.with(|r| std::mem::take(&mut *r.borrow_mut())).into_iter().collect();
     let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
     let mut found: HashMap<u32, bool> = HashMap::new();
     let mut ready = std::collections::BTreeSet::new();
-    let mut walked = 0u64;
+    let held = held_by_rows();
+    let mut walked = held.len() as u64;
+    let before = READING.with(|r| std::mem::replace(&mut r.borrow_mut().held, held.clone()));
+    look.extend(before.into_iter().filter(|k| !held.contains(k)));
     while let Some(k) = look.pop() {
         if !seen.insert(k) {
             continue;
         }
         walked += 1;
-        let live = is_live(k);
-        // An aux solved is read where it stands: what holds it may be free
-        // of it now. A frame name that is no live unknown holds it open.
-        if live && !held_open(k, &mut found, &mut walked) {
+        if is_live(k) {
+            if held_open(k, &held, &mut found, &mut walked) {
+                continue;
+            }
             ready.insert(k);
-        } else if live || !is_aux(k) {
+        } else if !is_aux(k) {
+            // An aux solved is read where it stands: what holds it may be
+            // free of it now. A frame name that is no live unknown holds it
+            // open.
             continue;
         }
         holders_of(k, &mut look);
@@ -950,9 +1015,10 @@ fn no_longer_held_open() -> std::collections::BTreeSet<u32> {
 }
 
 /// Whether the live unknown `k` reaches, through the names it holds, a frame
-/// name that is no live unknown. `found` keeps what a walk settled: every
-/// unknown on the way to such a name, or every one it visited if it met none.
-fn held_open(k: u32, found: &mut HashMap<u32, bool>, walked: &mut u64) -> bool {
+/// name that is no live unknown, or an unknown the rows being read hold.
+/// `found` keeps what a walk settled: every unknown on the way to such a
+/// name, or every one it visited if it met none.
+fn held_open(k: u32, held: &std::collections::HashSet<u32>, found: &mut HashMap<u32, bool>, walked: &mut u64) -> bool {
     if let Some(&open) = found.get(&k) {
         return open;
     }
@@ -960,7 +1026,7 @@ fn held_open(k: u32, found: &mut HashMap<u32, bool>, walked: &mut u64) -> bool {
     let mut stack = vec![k];
     while let Some(at) = stack.pop() {
         *walked += 1;
-        let open = with_names(at, |ns| {
+        let open = held.contains(&at) || with_names(at, |ns| {
             for &n in ns.iter().filter(|n| **n != at) {
                 match is_live(n) {
                     true if found.get(&n) == Some(&true) => return true,
@@ -1752,10 +1818,11 @@ mod tests {
         let mut keys: Vec<u32> = DEFERRED.with(|d| d.borrow().keys().copied().collect());
         REREAD.with(|r| keys.extend(r.borrow().iter().filter(|k| is_live(**k))));
         keys.sort_unstable();
+        let held = held_by_rows();
         keys.into_iter().find_map(|k| {
             let (mut reached, mut stack) = (std::collections::HashSet::new(), vec![k]);
             while let Some(n) = stack.pop() {
-                if !is_live(n) && !is_aux(n) {
+                if held.contains(&n) || !is_live(n) && !is_aux(n) {
                     return None;
                 }
                 if reached.insert(n) {
@@ -1768,7 +1835,8 @@ mod tests {
 
     /// Looking only at what was written since the last look finds the system
     /// a look at every unknown finds, whatever order frames are set aside,
-    /// operations are minted and names close in.
+    /// operations are minted, names close, and stored rows are read, step
+    /// and are done in.
     #[test]
     fn a_look_at_what_was_written_finds_what_a_look_at_everything_does() {
         let mut found = 0;
@@ -1782,16 +1850,30 @@ mod tests {
             };
             let _scope = Scope::enter();
             let string = InferredType::String;
-            let mut close = |names: &[u32]| {
+            let close = |names: &[u32]| {
                 let passes: Vec<(u32, Option<InferredType>)> = names.iter().map(|n| (*n, Some(string.clone()))).collect();
                 close_live(&passes, &|ts| ts.iter().map(|t| crate::model::file_analysis::close_passes(&passes, &[*t], &Default::default(), &crate::model::file_analysis::Unordered).pop().flatten().unwrap_or(string.clone())).collect());
                 forget_aux(names);
             };
+            let mut settle = |names: &mut Vec<u32>| loop {
+                let want = closed_by_definition();
+                let got = set_aside_closed().map(|(k, _, inside)| (k, inside));
+                assert_eq!(got, want, "seed {seed}");
+                let Some((k, mut system)) = got else { break };
+                found += 1;
+                system.push(k);
+                close(&system);
+                names.retain(|n| !system.contains(n));
+            };
             let mut open: Vec<u32> = (1..=8).collect();
             let mut names = open.clone();
+            let mut rows: Vec<RowReading> = Vec::new();
             while !open.is_empty() && !names.is_empty() {
                 let at = names[roll(names.len() as u64) as usize];
-                match roll(4) {
+                match roll(7) {
+                    4 => rows.push(RowReading::enter()),
+                    5 => rows.iter().for_each(|r| r.holds(vec![names[roll(names.len() as u64) as usize]])),
+                    6 => drop(rows.pop()),
                     0 | 1 => {
                         let arm = InferredType::pending(names[roll(names.len() as u64) as usize], None);
                         names.push(pass_of(&mint_aux(InferredType::pending(at, None), call(vec![], vec![(Receiver::Class("C".into()), Some(arm))]))));
@@ -1806,16 +1888,11 @@ mod tests {
                         names.retain(|n| *n != k);
                     }
                 }
-                loop {
-                    let want = closed_by_definition();
-                    let got = set_aside_closed().map(|(k, _, inside)| (k, inside));
-                    assert_eq!(got, want, "seed {seed}");
-                    let Some((k, mut system)) = got else { break };
-                    found += 1;
-                    system.push(k);
-                    close(&system);
-                    names.retain(|n| !system.contains(n));
-                }
+                settle(&mut names);
+            }
+            while let Some(row) = rows.pop() {
+                drop(row);
+                settle(&mut names);
             }
             assert!(DEFERRED.with(|d| d.borrow().is_empty()), "seed {seed}: a frame is left set aside");
             let left: Vec<u32> = AUX.with(|a| a.borrow().keys().copied().collect());
