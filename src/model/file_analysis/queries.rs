@@ -1331,6 +1331,7 @@ impl FileAnalysis {
     }
     fn local_ends_inner(&self, sym_id: SymbolId) -> crate::model::witnesses::Ends {
         use crate::model::witnesses::{Callee, WitnessAttachment, WitnessPayload};
+        debug_assert!(!self.bag_is_evicted(), "how a callable ends is read off a bag-evicted analysis: read the file's surface (`Surface::callable_ends`)");
         let mut seen: std::collections::HashSet<SymbolId> = std::collections::HashSet::new();
         let mut work = vec![sym_id];
         let mut elsewhere = false;
@@ -1360,8 +1361,7 @@ impl FileAnalysis {
         // Whether it writes its arguments is what its own body states:
         // handing `@_` on is itself a write (`record_argument_aliases`), so
         // no callee elsewhere adds one, and the top a body stating nothing
-        // about how it ends reads as does not. Read off the symbol, which a
-        // copy whose bag is gone still holds.
+        // about how it ends reads as does not. Read off the symbol.
         let stated = self.symbols().get(sym_id.0 as usize).is_some_and(|s| s.flags.contains(super::SymbolFlags::WRITES_ARGS));
         let ends = self.symbol_ends(sym_id) - Ends::WRITES_ARGS;
         let ends = if stated { ends | Ends::WRITES_ARGS } else { ends };

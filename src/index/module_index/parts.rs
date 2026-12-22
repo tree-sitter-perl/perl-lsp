@@ -328,10 +328,10 @@ impl ModuleEdgeIndexes {
                 // No record (a stripped copy fed without ever being fed
                 // whole — shouldn't happen, but degrade to the pinned
                 // export names rather than nothing).
-                None => Self::symbol_derived_names(analysis),
+                None => Self::symbol_derived_names(analysis, std::iter::empty()),
             }
         } else {
-            let rec = Self::symbol_derived_names(analysis);
+            let rec = Self::symbol_derived_names(analysis, crate::model::surface::callable_ends(analysis));
             self.name_records.insert(path.to_path_buf(), rec.clone());
             rec
         };
@@ -479,11 +479,13 @@ impl ModuleEdgeIndexes {
     /// Record `path`'s indexable-name list from a WHOLE analysis so a later
     /// `feed` of its stripped copy replays it — the pre-strip half of the
     /// split workspace registration, where the feed itself waits for the
-    /// blob COMMIT but only the whole analysis can spell the names.
-    pub fn record_names(&self, path: &std::path::Path, analysis: &FileAnalysis) {
+    /// blob COMMIT but only the whole analysis can spell the names. How each
+    /// callable ends comes from the file's `surface`: a warm copy holds its
+    /// symbols and not the bag that says so.
+    pub fn record_names(&self, path: &std::path::Path, analysis: &FileAnalysis, surface: &crate::model::surface::Surface) {
         debug_assert!(!analysis.symbols_are_evicted());
         self.name_records
-            .insert(path.to_path_buf(), Self::symbol_derived_names(analysis));
+            .insert(path.to_path_buf(), Self::symbol_derived_names(analysis, surface.callable_ends()));
     }
 
     /// Remove `module_name` from every bucket of every map. Runs
@@ -597,7 +599,7 @@ impl ModuleEdgeIndexes {
 
     /// The symbol-derived feed parts — the
     /// record they land in is what a stripped copy replays.
-    fn symbol_derived_names(analysis: &FileAnalysis) -> FedNames {
+    fn symbol_derived_names<'s>(analysis: &FileAnalysis, ends: impl Iterator<Item = crate::model::surface::CallableEnds<'s>>) -> FedNames {
         use crate::model::witnesses::Ends;
         FedNames {
             names: Self::indexable_names(analysis),
@@ -613,9 +615,8 @@ impl ModuleEdgeIndexes {
             ends: {
                 type ByPackage<'s> = std::collections::BTreeMap<Option<&'s str>, Ends>;
                 let mut by_name: std::collections::BTreeMap<&str, ByPackage> = std::collections::BTreeMap::new();
-                for s in analysis.symbols().iter().filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method)) {
-                    let e = analysis.local_ends(s.id);
-                    *by_name.entry(s.name.as_str()).or_default().entry(s.package.as_deref()).or_insert(Ends::empty()) |= e;
+                for c in ends {
+                    *by_name.entry(c.name).or_default().entry(c.package).or_insert(Ends::empty()) |= c.ends;
                 }
                 by_name
                     .into_iter()
@@ -770,18 +771,6 @@ pub(crate) struct WorkspaceRegistrationParts {
 impl WorkspaceRegistrationParts {
     pub(crate) fn arc(&self) -> &Arc<FileAnalysis> {
         &self.arc
-    }
-
-    /// Replace the projection this token carries with a PERSISTED one.
-    ///
-    /// The warm lane's analysis is bag-evicted and `Surface::project` reads
-    /// the bag, so the projection minted here describes a smaller file than
-    /// the one on disk — and nothing about the result says it is partial. The
-    /// cold lane's projection was stored beside the blob precisely so the warm
-    /// lane can record what the cold lane recorded instead of re-deriving a
-    /// degraded twin (`docs/adr/storage-engine.md`).
-    pub(crate) fn adopt_surface(&mut self, surface: crate::model::surface::Surface) {
-        self.surface = Some(surface);
     }
 
     /// See `PackRegistrationParts::record_surface` — takes, does not clone.

@@ -210,7 +210,13 @@ stored beside the blob it was projected from, in a `surfaces` table
 (`CREATE TABLE IF NOT EXISTS` in the always-run batch path — no
 `SCHEMA_VERSION` bump, no cache-wide rebuild). The warm lane adopts the
 persisted projection instead of re-deriving a degraded twin, so cold and
-warm record the same surface for the same bytes by construction. Two
+warm record the same surface for the same bytes by construction, and a debug
+build refuses to project a bag-evicted copy. Where no projection is stored at
+the current version, the lane projects one from the row decoded with its bag
+(`module_cache::workspace_surface`). Everything else the index feeds from the
+bag reads the same surface: how each callable ends
+(`Surface::callable_ends`), which the name feed files for other files to ask.
+Two
 alternatives were considered and rejected: stamping on something both
 producers compute identically (cheaper, but removes the very drift
 signal that made the bug visible while leaving the underlying degraded

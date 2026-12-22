@@ -49,8 +49,8 @@ Only answers no frame above them shaped are stored (`Taint::CLEAN`): a
 subtree cut by a cycle that closed above it depends on the path it was
 reached from. A subtree the query's budget cut is asked again on a lane of
 its own and stored under the budgets (Query budgets, Cut answers). Ladders
-longer than 64 rungs are not stored, and the memo empties past 32 MiB per
-thread.
+longer than 64 rungs are not stored, and the memo ages past 64 MiB per
+thread (`FoldMemo::age`: the older half is dropped).
 
 A recursion is the exception, once solved (`promote_solved`). An answer cut
 at a frame above it is stored when that frame closes clean: the pass that
@@ -483,14 +483,22 @@ asker's budget.
   per answer, 1,000 times (2026-12-21, cloud box, two thirds of its
   `--check`). The exact charge of a hit counts each node
   it reaches once and skips the paid ones, so it is never more than either.
+  Near the limit both add up answers that overlap, so a second upper count
+  is kept beside the first: the query's own frames plus every node its hits
+  reach, each once (`ceiling`). It is the union of the hits' runs (`Cover`),
+  worked out only once the first count no longer fits. It bounds the query,
+  not one hit: a node beneath a question already paid is reached but not
+  paid, and a later hit on it still pays, which the union counted already.
+  On Math::BigFloat (2026-12-22, cloud box) it takes the hits walked from
+  598 to none.
   A hit whose bound fits under the limit on top of what the query has at
   most spent is taken and the meter is charged the bound. The query's
   ledger logs it, in order with the frames that closed, and works out its
   exact charge later (`settle`), in that order, so the charge comes out as
   a walk at the time would have made it. It settles when something needs
-  the exact spend: a charge that puts the upper count past the limit, a hit
-  no bound fits (walked then), a replayed charge that does not fit under
-  the upper count (`affords`), the query's `used`, and the trace line. The
+  the exact spend: a charge that puts both upper counts past the limit, a
+  hit no bound fits (walked then), a replayed charge that fits under
+  neither count (`affords`), the query's `used`, and the trace line. The
   solver's solve and closed-write memos replay what a solve charged,
   measured as the difference in the charged count (`measure`): exact
   without settling, because a solve takes no shared answer (debug-asserted),

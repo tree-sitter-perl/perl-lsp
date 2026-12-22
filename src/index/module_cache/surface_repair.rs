@@ -35,6 +35,18 @@ pub fn paths_needing_surface_repair(conn: &Connection) -> Vec<String> {
     }
 }
 
+/// The surface of the workspace file stored at `path`: the one the cold lane
+/// persisted, else projected afresh from the row with its bag. `None` when
+/// the row can say neither, so the file has to be read again.
+pub fn workspace_surface(conn: &Connection, path: &str) -> Option<crate::model::surface::Surface> {
+    super::load_surface(conn, path).or_else(|| {
+        crate::util::ghost_stats::count("surface.projected_from_row");
+        let fa = super::load_one_diag(conn, path, true).ok()?;
+        let _answer_memo = crate::model::witnesses::FoldMemoScope::enter();
+        Some(crate::model::surface::Surface::project(&fa))
+    })
+}
+
 /// The depth a stored row is solved at: its tier's, a workspace row winning
 /// as it does in `load_one_diag`.
 fn row_depth(conn: &Connection, path: &str) -> crate::model::surface::SurfaceDepth {
