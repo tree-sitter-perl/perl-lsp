@@ -19,6 +19,7 @@ impl FileAnalysis {
     /// it, since a recursion its bag closes names its declarations by it.
     pub fn set_origin(&mut self, file: Option<&std::path::Path>) {
         self.origin = file.map(std::path::Path::to_path_buf);
+        self.settle_bag(false);
     }
 
     /// The names this file is loaded as — what an import path completes
@@ -521,7 +522,7 @@ impl FileAnalysis {
         // ref already on the stack is a cross-file return-type cycle →
         // answer None; one resolved earlier in this outermost query is
         // reused (see `expr_type_at_span` for the exponential rationale).
-        let node = ResolveNode::MethodCall(self as *const Self as usize, ref_idx, reads);
+        let node = ResolveNode::MethodCall(self.witnesses.id(), ref_idx, reads);
         if let Some(hit) = ResolveGuard::memo_get(&node) {
             return hit;
         }
@@ -707,7 +708,7 @@ impl FileAnalysis {
         // None; a span resolved earlier in this same outermost query is
         // reused rather than recomputed (the graph is a dense DAG in mojo,
         // so recomputation is exponential without the memo).
-        let node = ResolveNode::Expr(self as *const Self as usize, span, reads);
+        let node = ResolveNode::Expr(self.witnesses.id(), span, reads);
         if let Some(hit) = ResolveGuard::memo_get(&node) {
             return hit;
         }

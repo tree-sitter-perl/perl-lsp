@@ -3183,6 +3183,30 @@ fn lane_mutators_move_their_generation() {
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
+/// What the solver keeps is keyed and ordered by names a run repeats. A
+/// table under std's hasher is walked in a new order every process, and a
+/// witness bag's address differs between two copies of one file, so either
+/// makes the same check do different work each run (`solver::FixedState`,
+/// `witnesses::BagId`).
+#[test]
+fn the_solver_repeats_itself() {
+    let std_tables = count_lines(&layer_files(&[Layer::Solver]), &|l| l.contains("std::collections::Hash") || l.contains("collections::{") && l.contains("Hash"));
+    let mut bad = allowlist_drift(
+        "std-hashed solver tables",
+        &std_tables,
+        &[("solver/mod.rs", 2, "the aliases over `FixedState`")],
+    );
+    let addresses = count_lines(&layer_files(&[Layer::Model]), &|l| {
+        l.contains("bag as *const")
+            || l.contains("self as *const FileAnalysis")
+            || l.contains("scopes.as_ptr()")
+            || (l.contains("ptr_eq(") || l.contains("ptr::eq(")) && ["bag", "witnesses", "full", "enriched", "whole", "fa"].iter().any(|n| l.contains(n))
+            || l.contains("self as *const Self as usize")
+    });
+    bad.extend(allowlist_drift("a file's copy named by its address", &addresses, &[]));
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
 /// Every bundled iteration document reads: a pack's `conventions()` drops
 /// one that doesn't, so a typo would silently iterate nothing.
 #[test]

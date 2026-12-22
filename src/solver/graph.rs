@@ -17,10 +17,9 @@
 //! finite set of cells and every change raises a bounded rank (`rank`):
 //! the rounds end without a cap.
 
+use std::collections::BTreeSet;
 use super::ty::Ty;
-use super::FixedState;
-type HashMap<K, V> = std::collections::HashMap<K, V, FixedState>;
-type HashSet<K> = std::collections::HashSet<K, FixedState>;
+use super::{HashMap, HashSet};
 
 pub type N = u32;
 
@@ -836,7 +835,7 @@ pub struct Core {
     lazy: HashSet<Name>,
     /// Per write cell, the right sides nobody has typed that its write
     /// looked into (`write_val`): what the write needs typed to be exact.
-    lazy_written: HashMap<N, std::collections::BTreeSet<Name>>,
+    lazy_written: HashMap<N, BTreeSet<Name>>,
     /// Every constant by its value (`done_keyed`).
     const_memo: HashMap<Val, N>,
     /// Each recursive group's holes by its defs and the binders around it:
@@ -6109,7 +6108,7 @@ impl Store {
     /// Inclusion of `P G* S` slot languages: walk `a`'s automaton against
     /// the set of `b` states it may be in.
     fn seq_le(&mut self, a: (&Vec<Slot>, usize, usize), b: (&Vec<Slot>, usize, usize), assumed: &mut Assumed) -> bool {
-        use std::collections::{BTreeSet, HashSet};
+        use crate::solver::HashSet;
         // state = index of the next slot; closure adds the skip of an empty group
         let close = |l: (&Vec<Slot>, usize, usize), q: usize| -> Vec<usize> {
             let (s, g, x) = l;

@@ -8,7 +8,7 @@ use crate::solver::graph::{Guard, SlotAt, Slot, Step, Store, N};
 use crate::solver::shared::{NodeMark, Shared};
 use crate::solver::term::{self, Term, T};
 use crate::util::stack::with_stack_headroom;
-use std::collections::HashMap;
+use crate::solver::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -845,10 +845,10 @@ pub enum Dispatched<'a, K: Kinds> {
 /// Each class and atom `t` holds, walked as `Lower::closed` walks it: into
 /// unions, wrappers, slots and recursions, never into an atom.
 pub fn dispatched_in<'a, K: Kinds>(t: &'a Value<K>, f: &mut dyn FnMut(Dispatched<'a, K>)) {
-    fn walk<'a, K: Kinds>(t: &'a Value<K>, f: &mut dyn FnMut(Dispatched<'a, K>), seen: &mut std::collections::HashSet<usize>) {
+    fn walk<'a, K: Kinds>(t: &'a Value<K>, f: &mut dyn FnMut(Dispatched<'a, K>), seen: &mut crate::solver::HashSet<usize>) {
         with_stack_headroom(|| walk_node(t, f, seen))
     }
-    fn walk_node<'a, K: Kinds>(t: &'a Value<K>, f: &mut dyn FnMut(Dispatched<'a, K>), seen: &mut std::collections::HashSet<usize>) {
+    fn walk_node<'a, K: Kinds>(t: &'a Value<K>, f: &mut dyn FnMut(Dispatched<'a, K>), seen: &mut crate::solver::HashSet<usize>) {
         use Value as I;
         match t {
             I::ClassName(c) => f(Dispatched::Class(c)),
