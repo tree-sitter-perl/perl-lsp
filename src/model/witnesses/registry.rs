@@ -2877,8 +2877,13 @@ impl QueryState {
     /// Solve each unknown set aside (a deferred frame, an aux) whose system,
     /// once the names just closed were read into it, holds nothing outside
     /// it: the system closes as one, by the solver; a system it can't take
-    /// is given up as one (`bail_group`).
+    /// is given up as one (`bail_group`). Closing one (`solved`) comes back
+    /// here for the next, so a run nests as deep as the systems it finds.
     fn close_deferred_closed(&mut self, closing: &Closing) {
+        crate::util::stack::with_stack_headroom(|| self.close_deferred_closed_on_stack(closing))
+    }
+
+    fn close_deferred_closed_on_stack(&mut self, closing: &Closing) {
         use super::solver::engine as eng;
         while let Some((k, body, inside)) = eng::set_aside_closed() {
             let names = |n: u32| self.unknown_names.get(&n).cloned();
@@ -8750,6 +8755,10 @@ mod consult_prefilter_tests;
 #[cfg(test)]
 #[path = "cut_closure_tests.rs"]
 mod cut_closure_tests;
+
+#[cfg(test)]
+#[path = "close_chain_tests.rs"]
+mod close_chain_tests;
 
 /// Which part of a pass of a loop a protocol read answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
