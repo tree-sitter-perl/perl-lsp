@@ -984,92 +984,104 @@ fn names_of(k: u32) -> Option<Vec<u32>> {
 /// walking only the part of the live table that holds the system or that
 /// a holder of it holds, where `system_in` scans the whole table per call.
 fn system_indexed(name: u32, body: &InferredType) -> Vec<u32> {
-    use std::collections::HashSet;
-    let reached: HashSet<u32> = aux_reached(body).into_iter().collect();
-    let seed = |n: &u32| *n == name || reached.contains(n);
-    // Candidates (`system_in`'s `cand`): live unknowns with names, not
-    // reached. Those that can join are the ones holding the system: the
-    // upward closure of the seed. Whether one survives depends on every
-    // name it holds, so the part of the table those reach comes along.
-    let mut up: Vec<u32> = Vec::new();
-    let mut seen: HashSet<u32> = HashSet::new();
-    let mut stack: Vec<u32> = std::iter::once(name).chain(reached.iter().copied()).collect();
-    let mut buf = Vec::new();
-    while let Some(n) = stack.pop() {
-        buf.clear();
-        holders_of(n, &mut buf);
-        for &k in &buf {
-            if !reached.contains(&k) && seen.insert(k) {
-                up.push(k);
-                stack.push(k);
+    type Set = std::collections::HashSet<u32, crate::solver::FixedState>;
+    let reached: Set = aux_reached(body).into_iter().collect();
+    // Both tables are read in place for the whole walk: a call visits about
+    // a thousand candidates, and a copy of each one's names was the cost.
+    AUX.with(|a| {
+        DEFERRED.with(|d| {
+            let (a, d) = (a.borrow(), d.borrow());
+            let holders_of = |n: u32, out: &mut Vec<u32>| {
+                out.extend(a.held_by.get(&n).into_iter().flatten().copied());
+                out.extend(d.held_by.get(&n).into_iter().flatten().copied());
+            };
+            let names_of = |k: u32| -> Option<&[u32]> { a.names.get(&k).or_else(|| d.names.get(&k)).map(Vec::as_slice) };
+            let seed = |n: &u32| *n == name || reached.contains(n);
+            // Candidates (`system_in`'s `cand`): live unknowns with names, not
+            // reached. Those that can join are the ones holding the system: the
+            // upward closure of the seed. Whether one survives depends on every
+            // name it holds, so the part of the table those reach comes along.
+            let mut up: Vec<u32> = Vec::new();
+            let mut seen = Set::default();
+            let mut stack: Vec<u32> = std::iter::once(name).chain(reached.iter().copied()).collect();
+            let mut buf = Vec::new();
+            while let Some(n) = stack.pop() {
+                buf.clear();
+                holders_of(n, &mut buf);
+                for &k in &buf {
+                    if !reached.contains(&k) && seen.insert(k) {
+                        up.push(k);
+                        stack.push(k);
+                    }
+                }
             }
-        }
-    }
-    if up.is_empty() {
-        let mut v: Vec<u32> = reached.into_iter().collect();
-        v.sort_unstable();
-        return v;
-    }
-    // The greatest set of candidates whose names all lie in the system or
-    // the set: walk every candidate the upward ones reach, then strike out
-    // from each that holds a name nothing can supply.
-    let mut names: HashMap<u32, Vec<u32>> = HashMap::new();
-    let mut stack: Vec<u32> = up.clone();
-    while let Some(k) = stack.pop() {
-        if names.contains_key(&k) {
-            continue;
-        }
-        let ns = names_of(k).unwrap_or_default();
-        for &n in &ns {
-            if seed(&n) || names.contains_key(&n) {
-                continue;
+            if up.is_empty() {
+                let mut v: Vec<u32> = reached.iter().copied().collect();
+                v.sort_unstable();
+                return v;
             }
-            if names_of(n).is_some_and(|m| !m.is_empty()) {
-                stack.push(n);
+            // The greatest set of candidates whose names all lie in the system or
+            // the set: walk every candidate the upward ones reach, then strike out
+            // from each that holds a name nothing can supply.
+            let mut names: HashMap<u32, &[u32], crate::solver::FixedState> = HashMap::default();
+            let mut stack: Vec<u32> = up;
+            while let Some(k) = stack.pop() {
+                if names.contains_key(&k) {
+                    continue;
+                }
+                let ns = names_of(k).unwrap_or_default();
+                for &n in ns {
+                    if seed(&n) || names.contains_key(&n) {
+                        continue;
+                    }
+                    if names_of(n).is_some_and(|m| !m.is_empty()) {
+                        stack.push(n);
+                    }
+                }
+                names.insert(k, ns);
             }
-        }
-        names.insert(k, ns);
-    }
-    // Empty-named or unreachable: not candidates.
-    names.retain(|_, ns| !ns.is_empty());
-    let mut rev: HashMap<u32, Vec<u32>> = HashMap::new();
-    for (k, ns) in &names {
-        for n in ns {
-            if names.contains_key(n) {
-                rev.entry(*n).or_default().push(*k);
+            // Empty-named or unreachable: not candidates.
+            names.retain(|_, ns| !ns.is_empty());
+            let mut rev: HashMap<u32, Vec<u32>, crate::solver::FixedState> = HashMap::default();
+            for (k, ns) in &names {
+                for n in *ns {
+                    if names.contains_key(n) {
+                        rev.entry(*n).or_default().push(*k);
+                    }
+                }
             }
-        }
-    }
-    let mut out: HashSet<u32> = HashSet::new();
-    let mut stack: Vec<u32> = Vec::new();
-    // A candidate naming a live unknown with no names (or none live) fails;
-    // a candidate naming a failed one fails.
-    for (k, ns) in &names {
-        if ns.iter().any(|n| !seed(n) && !names.contains_key(n)) {
-            stack.push(*k);
-        }
-    }
-    while let Some(k) = stack.pop() {
-        if out.insert(k) {
-            stack.extend(rev.get(&k).into_iter().flatten().copied());
-        }
-    }
-    let survives = |k: &u32| names.contains_key(k) && !out.contains(k);
-    // Of the survivors, those that hold the system, closed upward.
-    let mut inside: HashSet<u32> = reached.clone();
-    let mut stack: Vec<u32> = std::iter::once(name).chain(reached.iter().copied()).collect();
-    while let Some(n) = stack.pop() {
-        buf.clear();
-        holders_of(n, &mut buf);
-        for &k in &buf {
-            if survives(&k) && inside.insert(k) {
-                stack.push(k);
+            let mut out = Set::default();
+            let mut stack: Vec<u32> = Vec::new();
+            // A candidate naming a live unknown with no names (or none live) fails;
+            // a candidate naming a failed one fails.
+            for (k, ns) in &names {
+                if ns.iter().any(|n| !seed(n) && !names.contains_key(n)) {
+                    stack.push(*k);
+                }
             }
-        }
-    }
-    let mut v: Vec<u32> = inside.into_iter().collect();
-    v.sort_unstable();
-    v
+            while let Some(k) = stack.pop() {
+                if out.insert(k) {
+                    stack.extend(rev.get(&k).into_iter().flatten().copied());
+                }
+            }
+            let survives = |k: &u32| names.contains_key(k) && !out.contains(k);
+            // Of the survivors, those that hold the system, closed upward.
+            let mut inside: Set = reached.clone();
+            let mut stack: Vec<u32> = std::iter::once(name).chain(reached.iter().copied()).collect();
+            while let Some(n) = stack.pop() {
+                buf.clear();
+                holders_of(n, &mut buf);
+                for &k in &buf {
+                    if survives(&k) && inside.insert(k) {
+                        stack.push(k);
+                    }
+                }
+            }
+            let mut v: Vec<u32> = inside.into_iter().collect();
+            v.sort_unstable();
+            v
+        })
+    })
 }
 
 /// The live aux unknowns that hold `name` (directly or through other aux).
