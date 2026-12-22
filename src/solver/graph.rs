@@ -830,6 +830,8 @@ pub struct Core {
     atom_memo: HashMap<String, N>,
     /// Each opaque atom's value, by its spelling (`ty::Opaque`).
     opaque: HashMap<Name, Option<super::ty::OpaqueValue>>,
+    /// How many of them are strings (`is_tag`).
+    tags: u64,
     /// The opaque atoms that are right sides nobody has typed yet.
     lazy: HashSet<Name>,
     /// Per write cell, the right sides nobody has typed that its write
@@ -847,6 +849,9 @@ pub struct Core {
     /// grows, and only before a join meets both classes, so no memo entry
     /// was made under a different answer.
     isa: HashSet<(Name, Name)>,
+    /// The classes below each class, off `isa`: what an object of it takes
+    /// in, for `rank`.
+    below_class: HashMap<Name, Vec<Name>>,
     /// Every pair of classes the holder has answered, either way.
     isa_asked: HashMap<(Name, Name), bool>,
     /// The class each opaque atom is an object of (`EngineRules::class_name`).
@@ -1013,18 +1018,20 @@ impl SolveConfig {
     }
 }
 
-/// Each list form counts once (its lists merge past the cap); every other arm
-/// counts itself. Past `width_cap` kinds a value is Top.
-fn kinds_of(arms: &[Arm], placeholder: &dyn Fn(&Name) -> bool) -> usize {
+/// Each list form counts once (its lists merge past the cap), and so do the
+/// strings that name a subject; every other arm counts itself. Past
+/// `width_cap` kinds a value is Top.
+fn kinds_of(arms: &[Arm], placeholder: &dyn Fn(&Name) -> bool, tag: &dyn Fn(&Arm) -> bool) -> usize {
     let forms = [0u8, 1].iter().filter(|f| arms.iter().any(|a| matches!(a, Arm::Seq { form, .. } if form == *f))).count();
-    forms + arms.iter().filter(|a| !matches!(a, Arm::Seq { .. }) && !matches!(a, Arm::Atom(x) if placeholder(x))).count()
+    let tags = arms.iter().any(tag) as usize;
+    forms + tags + arms.iter().filter(|a| !matches!(a, Arm::Seq { .. }) && !tag(a) && !matches!(a, Arm::Atom(x) if placeholder(x))).count()
 }
 
 impl Core {
     /// `kinds_of`, an atom standing for a value still being solved counted
     /// as none.
     fn kinds_of(&self, arms: &[Arm]) -> usize {
-        kinds_of(arms, &|x| self.placeholders.contains(x))
+        kinds_of(arms, &|x| self.placeholders.contains(x), &|a| self.is_tag(a))
     }
 }
 
@@ -1258,7 +1265,7 @@ impl Store {
                 if check_mono {
                     if let Some(p) = last_op.get(&c) {
                         let mut j = op.clone();
-                        self.core.join_into(&mut j, p);
+                        self.core.join_vals_into(&mut j, p);
                         if j != op {
                             self.core.stats.mono_syntactic += 1;
                             unmono.push((c, p.clone(), op.clone(), rounds));
@@ -1268,7 +1275,7 @@ impl Store {
                 }
                 let old = self.core.get(&self.vals, c);
                 let mut acc = old.clone();
-                self.core.join_into(&mut acc, &op);
+                self.core.join_vals_into(&mut acc, &op);
                 if &acc != self.core.get(&self.vals, c) {
                     pending.push((c, acc));
                 }
@@ -1331,7 +1338,7 @@ impl Store {
             let op = self.core.eval(&self.vals, c);
             let now = self.core.get(&self.vals, c).clone();
             let mut acc = now.clone();
-            self.core.join_into(&mut acc, &op);
+            self.core.join_vals_into(&mut acc, &op);
             assert!(acc == now, "a settled cell {c} moved on one more evaluation: {now:?} -> {acc:?}");
         }
         if whole {
@@ -1483,7 +1490,7 @@ impl Store {
                     while joined < batch.len() {
                         let (c, op) = &batch[joined];
                         let mut acc = self.core.get(&self.vals, *c).clone();
-                        self.core.join_into(&mut acc, op);
+                        self.core.join_vals_into(&mut acc, op);
                         accs.push((*c, acc));
                         joined += 1;
                     }
@@ -1579,7 +1586,7 @@ impl Store {
     /// The join of two values, as a round joins them (laws only).
     pub fn join_vals(&mut self, a: &Val, b: &Val) -> Val {
         let mut acc = a.clone();
-        self.core.join_into(&mut acc, b);
+        self.core.join_vals_into(&mut acc, b);
         acc
     }
 }
@@ -1698,12 +1705,14 @@ impl Core {
             when_memo: HashMap::default(),
             atom_memo: HashMap::default(),
             opaque: HashMap::default(),
+            tags: 0,
             lazy: HashSet::default(),
             lazy_written: HashMap::default(),
             const_memo: HashMap::default(),
             rec_memo: HashMap::default(),
             class_memo: HashMap::default(),
             isa: HashSet::default(),
+            below_class: HashMap::default(),
             isa_asked: HashMap::default(),
             opaque_class: HashMap::default(),
             placeholders: HashSet::default(),
@@ -1825,9 +1834,9 @@ impl Core {
                 a => a,
             };
             let one = Val { arms: vec![a], ..Val::default() };
-            self.join_into(&mut out, &one);
+            self.join_arms(&mut out, &one);
         }
-        out
+        self.widened(out)
     }
 
     fn thunk(&mut self, op: Op) -> N {
@@ -2150,7 +2159,9 @@ impl Core {
         if v.as_ref().is_some_and(|v| self.cfg.engine.is_placeholder(v)) {
             self.placeholders.insert(name.clone());
         }
-        self.opaque.insert(name, v);
+        let tag = v.as_ref().is_some_and(|v| matches!(self.cfg.engine.kind(v), WholeKind::String));
+        let was = self.opaque.insert(name, v);
+        self.tags += (tag && !matches!(was, Some(Some(_)))) as u64;
     }
 
     /// Whether an arm is an object: a class by name, or a value held whole
@@ -2528,7 +2539,7 @@ impl Core {
         let mut acc = Val::default();
         for b in members {
             let x = self.cur_unlogged(vals, b);
-            self.join_into(&mut acc, &x);
+            self.join_arms(&mut acc, &x);
         }
         self.norm(acc)
     }
@@ -2548,7 +2559,7 @@ impl Core {
                 let mut acc = Val::default();
                 for b in set {
                     let x = self.cur(vals, b);
-                    self.join_into(&mut acc, &x);
+                    self.join_arms(&mut acc, &x);
                 }
                 acc
             }
@@ -2575,7 +2586,7 @@ impl Core {
                 ids.dedup();
                 for p in ids {
                     let x = self.cur(vals, p);
-                    self.join_into(&mut acc, &x);
+                    self.join_arms(&mut acc, &x);
                 }
                 acc
             }
@@ -2636,13 +2647,13 @@ impl Core {
         let b = |x: bool| x as u64;
         let mut layout = 0u64;
         let mut small = b(v.open) + b(v.abs.absent()) + b(v.never) + b(v.abs.undef() || v.open);
+        let mut under: Vec<&Name> = vec![];
         for a in &v.arms {
             match a {
                 // `HashRef` absorbs the any-hash (`precise`), so it ranks
                 // one above that arm's count: hash, rest, two unknown slots
                 Arm::Atom(x) if x == "HashRef" => small += 5,
-                Arm::Atom(x) => small += if x == "Bool" || x == "ArrayRef" { 1 } else { 2 },
-                Arm::Class(_) => small += 2,
+                a @ (Arm::Atom(_) | Arm::Class(_)) => small += self.name_rank(a, &mut under),
                 Arm::Loc { .. } => small += 2,
                 Arm::Hash { keys, rest, .. } => {
                     small += 1;
@@ -2666,7 +2677,36 @@ impl Core {
                 }
             }
         }
-        (0, layout, small)
+        under.sort_unstable();
+        under.dedup();
+        // more than every arm one class can have together
+        let class = 32 + self.tags;
+        (0, layout, small + class * under.len() as u64)
+    }
+
+    /// What an arm with no parts adds to `rank`: more than each arm the join
+    /// drops for it. A string naming a class, that class's invocant and an
+    /// object of the class stand under one another in that order
+    /// (`precise`), and an object under each class above its own, which
+    /// counts every class it stands over (`under`).
+    fn name_rank<'a>(&'a self, a: &Arm, under: &mut Vec<&'a Name>) -> u64 {
+        let class = match a {
+            Arm::Class(c) => Some(c.clone()),
+            Arm::Atom(x) => self.opaque.get(&**x).and_then(Option::as_ref).and_then(|v| self.cfg.engine.class_name(v)).map(|c| Name::from(c.as_str())),
+            _ => None,
+        };
+        if let Some(c) = class {
+            under.extend(self.below_class.get(&c).into_iter().flatten());
+            return if matches!(a, Arm::Class(_)) { 3 + self.tags } else { 2 };
+        }
+        match a {
+            Arm::Atom(x) if matches!(&**x, "Bool" | "ArrayRef") => 1,
+            // a string whose subject is known stands under any other string
+            a if self.is_tag(a) => 1,
+            // and `String` over every one a value may hold
+            Arm::Atom(x) if &**x == "String" => 2 + self.tags,
+            _ => 2,
+        }
     }
 
     /// The site's write, laid on `bv` (the old value at the site's position):
@@ -2776,7 +2816,7 @@ impl Core {
             let mut acc = Val::default();
             for n in slots {
                 let x = self.cur(vals, n);
-                self.join_into(&mut acc, &x);
+                self.join_arms(&mut acc, &x);
             }
             v = self.opened(vals, acc);
         }
@@ -2797,11 +2837,11 @@ impl Core {
                 Arm::Loc { hash, cell } => {
                     let cv = self.cur(vals, cell.n);
                     let r = self.referenced(&cv, *hash);
-                    self.join_into(&mut out, &r);
+                    self.join_arms(&mut out, &r);
                 }
                 a => {
                     let one = Val { arms: vec![a.clone()], ..Val::default() };
-                    self.join_into(&mut out, &one);
+                    self.join_arms(&mut out, &one);
                 }
             }
         }
@@ -2938,7 +2978,21 @@ impl Core {
 
     // ---------- the join ----------
 
-    pub fn join_into(&mut self, acc: &mut Val, v: &Val) {
+    /// The join of two values. Width is a rule of the join: the answer is
+    /// in the form it prints in.
+    pub fn join_vals_into(&mut self, acc: &mut Val, v: &Val) {
+        self.join_arms(acc, v);
+        if acc.arms.len() > self.cfg.width_cap {
+            let w = self.widened(std::mem::take(acc));
+            *acc = w;
+        }
+    }
+
+    /// One step of a join of many, which its caller widens once at the end
+    /// (`norm`): a member yet to come may take in arms that would pass the
+    /// cap before it, and members come in no order that means anything
+    /// (Lean: `Afresh.end_cap_exact`, `fold_cap_wrong`).
+    fn join_arms(&mut self, acc: &mut Val, v: &Val) {
         // Top absorbs every shape, never absence
         if acc.top || v.top {
             let abs = acc.abs.join(v.abs).without_undef();
@@ -2963,11 +3017,6 @@ impl Core {
             for a in &v.arms {
                 self.insert_arm(&mut acc.arms, a.clone());
             }
-        }
-        // width is a rule of the join: every value is in the form it prints in
-        if acc.arms.len() > self.cfg.width_cap {
-            let w = self.widened(std::mem::take(acc));
-            *acc = w;
         }
     }
 
@@ -3035,6 +3084,11 @@ impl Core {
         }
     }
 
+    /// A string that says what it names (`ref $x`), short of `String`.
+    fn is_tag(&self, a: &Arm) -> bool {
+        self.is_string_arm(a) && !matches!(a, Arm::Atom(x) if &**x == "String")
+    }
+
     /// Takes the holder's answers for every pair of `classes` it has not
     /// answered yet (`isa(child, ancestor)`), and checks the ones it has.
     /// `false` when an answer differs from the one this store joined by:
@@ -3053,6 +3107,7 @@ impl Core {
                     None => {
                         self.isa_asked.insert(key.clone(), answer);
                         if answer {
+                            self.below_class.entry(key.1.clone()).or_default().push(key.0.clone());
                             self.isa.insert(key);
                         }
                     }
@@ -3079,7 +3134,9 @@ impl Core {
         if self.cfg.rules.class_name_is_class {
             for (tag, other) in [(a, b), (b, a)] {
                 if let (Some(named), Some(class)) = (self.names_class(tag), self.class_of(other)) {
-                    if named == class {
+                    // under the class it names, so under that class's
+                    // ancestors too
+                    if named == class || self.isa.contains(&(named, class)) {
                         return Some(other.clone());
                     }
                 }
@@ -3094,9 +3151,11 @@ impl Core {
             (Some(_), Some(_)) | (Some(_), None) | (None, Some(_)) => return None,
             (None, None) => {}
         }
-        // Tags naming different subjects (or a tag and a literal) are all
-        // strings: what one arm's tag says of its subject the join can't keep.
-        if self.is_string_arm(a) && self.is_string_arm(b) {
+        // `String` takes in every string. Two that name different subjects
+        // stay apart: a class takes in the one that names it, so making
+        // `String` of the two would leave a string beside the class or none
+        // by which pair met first.
+        if self.is_string_arm(a) && self.is_string_arm(b) && !(self.is_tag(a) && self.is_tag(b)) {
             return Some(Atom("String".into()));
         }
         match (a, b) {
@@ -3286,7 +3345,7 @@ impl Core {
             }
             let (hv, _) = out.done(self);
             let mut pv = pv;
-            self.join_into(&mut pv, &hv);
+            self.join_arms(&mut pv, &hv);
             return (pv, ns);
         }
         // a key or index read off undef is undef, as Perl reads it; off a
@@ -4069,12 +4128,12 @@ impl Core {
         // dies, under strict), so the write may leave the list as it was
         // (Lean: a hoped slot would claim a position, and never covers it)
         if xv.abs != Abs::Proven {
-            self.join_into(&mut out, v);
+            self.join_arms(&mut out, v);
         }
         if ones {
             let one = self.read(x, &[Step::Single]);
             let w = self.write_one(vals, v, &[h.clone()], Some(one), replaces, site);
-            self.join_into(&mut out, &w);
+            self.join_arms(&mut out, &w);
         }
         for (ls, lr, lf) in lists {
             let mut w = Val { open: v.open, abs: v.abs, arms: vec![], never: v.never, top: false };
@@ -4093,7 +4152,7 @@ impl Core {
                     w.abs = Abs::Proven;
                 }
             }
-            self.join_into(&mut out, &w);
+            self.join_arms(&mut out, &w);
         }
         out
     }
@@ -4957,9 +5016,9 @@ impl Core {
     /// form merge (least join) only once there are more than the cap of them,
     /// and only those: exact lists of different lengths sit under nothing
     /// but lists of their length or an open list, so a bigger value has at
-    /// least as many or is already merged. The value goes Top only when its
-    /// kinds (each list form counting once) pass the cap.
-
+    /// least as many or is already merged. Strings that name a subject
+    /// (`is_tag`) become `String` by the same count. The value goes Top only
+    /// when its kinds (`kinds_of`) pass the cap.
     fn widened(&mut self, v: Val) -> Val {
         if v.arms.len() <= self.cfg.width_cap {
             return v;
@@ -4980,7 +5039,7 @@ impl Core {
                 let merged = self.merge_seqs(form, &seqs);
                 if let Some(log) = &mut self.widen_log {
                     let members = seqs.iter().map(|(slots, rest, suffix)| Arm::Seq { form, slots: slots.clone(), rest: *rest, suffix: *suffix }).collect();
-                    let step = Widened::Seqs(members, merged.clone());
+                    let step = Widened::Merged(members, merged.clone());
                     if !log.contains(&step) {
                         log.push(step);
                     }
@@ -4990,7 +5049,20 @@ impl Core {
                 arms.extend(seqs.into_iter().map(|(slots, rest, suffix)| Arm::Seq { form, slots, rest, suffix }));
             }
         }
-        let others: Vec<Arm> = v.arms.iter().filter(|a| !matches!(a, Arm::Seq { .. })).cloned().collect();
+        let (tags, mut others): (Vec<Arm>, Vec<Arm>) = v.arms.iter().filter(|a| !matches!(a, Arm::Seq { .. })).cloned().partition(|a| self.is_tag(a));
+        // strings go the lists' way: the one form above them
+        if tags.len() > self.cfg.width_cap {
+            let string = Arm::Atom("String".into());
+            if let Some(log) = &mut self.widen_log {
+                let step = Widened::Merged(tags, string.clone());
+                if !log.contains(&step) {
+                    log.push(step);
+                }
+            }
+            others.push(string);
+        } else {
+            others.extend(tags);
+        }
         if kinds > self.cfg.width_cap {
             self.stats.widened_top += 1;
             if let Some(log) = &mut self.widen_log {
@@ -5673,7 +5745,7 @@ fn arm_class(a: &Arm) -> Option<ArmClass> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Widened {
     Top(Vec<Arm>),
-    Seqs(Vec<Arm>, Arm),
+    Merged(Vec<Arm>, Arm),
 }
 
 /// What a read joins: flags and arms it knows inline, and the cells it names.
@@ -5713,7 +5785,7 @@ impl Parts {
         let mut acc = st.norm(v);
         for a in self.arms {
             let one = Val { arms: vec![a], ..Val::default() };
-            st.join_into(&mut acc, &one);
+            st.join_arms(&mut acc, &one);
         }
         (acc, self.ids)
     }
@@ -5948,7 +6020,7 @@ impl Store {
             // the join's own absorptions, read as order: a tag naming a
             // class under that class's objects, a class under its ancestor,
             // every string under `String`
-            (Arm::Atom(_), _) if self.cfg.rules.class_name_is_class && self.names_class(x).is_some_and(|c| self.class_of(y) == Some(c)) => true,
+            (Arm::Atom(_), _) if self.cfg.rules.class_name_is_class && self.names_class(x).is_some_and(|c| self.class_of(y).is_some_and(|d| c == d || self.isa.contains(&(c, d)))) => true,
             (Arm::Atom(_) | Arm::Class(_), Arm::Atom(_) | Arm::Class(_)) if self.class_of(x).is_some() || self.class_of(y).is_some() => match (self.class_of(x), self.class_of(y)) {
                 (Some(p), Some(q)) => p != q && self.isa.contains(&(p, q)),
                 _ => false,

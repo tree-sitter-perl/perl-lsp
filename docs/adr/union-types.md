@@ -156,6 +156,14 @@ join, so the same values widen to the same answer in any order. A widened
 answer joined again is a new join: `join(join(a, b), c)` and `join(a,
 join(b, c))` may differ where one of them crossed the cap.
 
+Two strings `ref`/`blessed` gave (`RefTagOf`) name different subjects, so
+they stay two arms, as two lists of different lengths do; merging them to
+`String` as they meet would forget the class one of them names, which a
+later member may be (`ref $x` with `Foo`, then a `Foo`). They count as one
+kind at the cap and merge to `String` past it, and they print as one
+`String`. A string that names a class is taken in by that class and by its
+ancestors.
+
 Inside one outermost join, a pair of shared parts is joined once: two
 keyed shapes or two lists that meet the same pair of shared part lists
 again take the first answer (`SharedJoins`). A recursion's values share
