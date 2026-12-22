@@ -8,8 +8,8 @@ use std::sync::Arc;
 /// An engine write's hop as the solver lays it, and whether the solver has
 /// a hop of its own for it: one it has none for is laid as a write of
 /// anything (`Hop::Other`).
-// TODO(solver-write-hops): spell `AnyEntry`, `Extend`, `Merge`, `Reorder`
-// and `Default` in `graph.rs` `Hop` (as the registry's `extend_in_place`
+// TODO(solver-write-hops): spell `AnyEntry`, `Extend`, `Reorder` and
+// `Default` in `graph.rs` `Hop` (as the registry's `extend_in_place`
 // lays them) so the solver's systems lay them exactly too. Owner: the
 // solver port thread.
 pub fn write_hop(h: &super::WriteKey) -> (Hop, bool) {
@@ -26,9 +26,10 @@ pub fn write_hop(h: &super::WriteKey) -> (Hop, bool) {
         W::Shift => Hop::Shift,
         W::Pop => Hop::Pop,
         W::Insert => Hop::Insert,
+        W::Merge => Hop::Merge,
         W::Clear => Hop::Clear,
         W::Remove => Hop::Remove,
-        W::AnyEntry | W::Extend | W::Merge | W::Reorder | W::Default(_) => return (Hop::Other(format!("{h:?}")), false),
+        W::AnyEntry | W::Extend | W::Reorder | W::Default(_) => return (Hop::Other(format!("{h:?}")), false),
     };
     (hop, true)
 }

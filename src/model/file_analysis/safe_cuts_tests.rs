@@ -55,7 +55,7 @@ fn a_splat_argument_is_asked_free_of_the_readers_binders() {
     let fa = build(SPLAT);
     let _scope = crate::model::witnesses::FoldMemoScope::enter();
     let got = fa.sub_return_type_at_arity_ctx("env_for", None, None);
-    assert_eq!(got.as_ref().map(format_type_shape).as_deref(), Some("{ libs: Sequence<unknown…> }"));
+    assert_eq!(got.as_ref().map(format_type_shape).as_deref(), Some("{ libs: ArrayRef }"));
 }
 
 /// A push or unshift onto a loop head's own list is the head's closed form
@@ -112,5 +112,5 @@ fn a_part_a_closure_writes_opens_the_variable_past_it() {
     // The class stands.
     assert_eq!(last_read(&fa, CALLBACK, "$self").as_deref(), Some("Foo"));
     assert_eq!(last_read(&fa, CALLBACK, "$h").as_deref(), Some("{ n: Hopefully<Numeric|…>, … }"));
-    assert_eq!(last_read(&fa, CALLBACK, "$hn").as_deref(), Some("Hopefully<Numeric|…>"));
+    assert_eq!(last_read(&fa, CALLBACK, "$hn").as_deref(), Some("Numeric|…"));
 }

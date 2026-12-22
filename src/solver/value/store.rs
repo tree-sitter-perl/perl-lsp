@@ -131,15 +131,7 @@ impl<K: Kinds> ValueStore<K> {
     /// (`Core::order_classes`), so the store's join absorbs a class under
     /// its ancestor as the order says.
     pub fn join(&mut self, values: &[&Value<K>], order: &dyn crate::solver::order::TypeOrder, budget: usize) -> Joined<K> {
-        let mut classes: Vec<String> = Vec::new();
-        for v in values {
-            v.for_each_class_name(&mut |c| {
-                if !classes.iter().any(|x| x == c) {
-                    classes.push(c.to_string());
-                }
-            });
-        }
-        if classes.len() > 1 && !self.store.order_classes(&classes, &mut |x, y| order.isa(x, y)) {
+        if !self.orders(values, order) {
             return Joined::Reordered;
         }
         let mut lower = Lower::with_memo(&mut self.store, std::mem::take(&mut self.memo));
@@ -156,6 +148,44 @@ impl<K: Kinds> ValueStore<K> {
             Some(None) => Joined::Value(Value::Never),
             None => Joined::Cut,
         }
+    }
+}
+
+impl<K: Kinds> ValueStore<K> {
+    /// What `path` reads off `base`, read back within `budget` printed
+    /// nodes. Joins under `order`, as `join` does.
+    pub fn part(&mut self, base: &Value<K>, path: &[Step], order: &dyn crate::solver::order::TypeOrder, budget: usize) -> Joined<K> {
+        if !self.orders(&[base], order) {
+            return Joined::Reordered;
+        }
+        let mut lower = Lower::with_memo(&mut self.store, std::mem::take(&mut self.memo));
+        let bn = lower.closed(base);
+        let refused = lower.refused;
+        self.memo = lower.into_memo();
+        if refused {
+            return Joined::Refused;
+        }
+        let n = self.store.read(bn, path);
+        self.store.settle();
+        match self.read(n, budget) {
+            Some(Some(v)) => Joined::Value(v),
+            Some(None) => Joined::Value(Value::Never),
+            None => Joined::Cut,
+        }
+    }
+
+    /// Orders the classes `values` name as `order` says; `false` where the
+    /// store already holds joins of another order.
+    fn orders(&mut self, values: &[&Value<K>], order: &dyn crate::solver::order::TypeOrder) -> bool {
+        let mut classes: Vec<String> = Vec::new();
+        for v in values {
+            v.for_each_class_name(&mut |c| {
+                if !classes.iter().any(|x| x == c) {
+                    classes.push(c.to_string());
+                }
+            });
+        }
+        classes.len() <= 1 || self.store.order_classes(&classes, &mut |x, y| order.isa(x, y))
     }
 }
 
@@ -334,9 +364,18 @@ impl<K: Kinds> ValueStores<K> {
     /// store whose class order the asker contradicts starts afresh.
     /// `None` where the store cannot hold or print the answer.
     pub fn join(&mut self, values: &[&Value<K>], order: &dyn crate::solver::order::TypeOrder, budget: usize) -> Option<Value<K>> {
+        self.joined(order, &mut |store| store.join(values, order, budget))
+    }
+
+    /// `ValueStore::part`, as `join`.
+    pub fn part(&mut self, base: &Value<K>, path: &[Step], order: &dyn crate::solver::order::TypeOrder, budget: usize) -> Option<Value<K>> {
+        self.joined(order, &mut |store| store.part(base, path, order, budget))
+    }
+
+    fn joined(&mut self, order: &dyn crate::solver::order::TypeOrder, ask: &mut dyn FnMut(&mut ValueStore<K>) -> Joined<K>) -> Option<Value<K>> {
         let cfg = SolveConfig { rules: crate::solver::graph::LangRules::of(order), ..SolveConfig::new(K::engine()) };
         for _ in 0..2 {
-            match self.with(cfg.clone(), |store| store.join(values, order, budget)) {
+            match self.with(cfg.clone(), &mut *ask) {
                 Joined::Value(v) => return Some(v),
                 Joined::Refused | Joined::Cut => return None,
                 Joined::Reordered => {

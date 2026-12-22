@@ -310,11 +310,9 @@ fn a_nested_computed_key_write_types_the_slot_as_a_hash() {
     let src = "package Lib;\nsub new { bless {}, shift }\nsub add { my ($self, $n, $t) = @_; $self->{types}{$n} = $t; }\nsub probe { my $self = shift; return $self->{types} ||= {}; }\n1;\n";
     let t = build_fa(src).sub_return_type_at_arity("probe", None);
     assert!(
-        // a shape with a rest, beside any hash where the slot may be one
-        t.as_ref().map(|t| match t { InferredType::Open(inner) => &**inner, t => t }).is_some_and(|t| match t {
-            InferredType::Union(arms) => arms.iter().any(|a| matches!(a, InferredType::HashWithKeys { rest: Some(_), .. })),
-            t => matches!(t, InferredType::HashWithKeys { rest: Some(_), .. }),
-        }),
+        // the computed key may be any key and `$t` any value: the hash of
+        // anything, `HashRef`, or a shape with a rest
+        t.as_ref().map(|t| match t { InferredType::Open(inner) => &**inner, t => t }).is_some_and(|t| t.is_any_hash() || matches!(t, InferredType::HashWithKeys { rest: Some(_), .. })),
         "{t:?}"
     );
 }

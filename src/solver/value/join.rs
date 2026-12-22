@@ -25,8 +25,17 @@ impl<K: Kinds> v::Seq<K> {
     /// nothing names: what `ArrayRef` spells. A slot only hoped for is not
     /// one: the mark is something known of it, and `ArrayRef` has no place
     /// to keep it.
-    pub(super) fn is_any_array(&self) -> bool {
+    fn is_any_array(&self) -> bool {
         self.form == ListForm::Ref && self.rest == 1 && self.slots.len() == 1 && untyped(&self.slots[0])
+    }
+
+    /// This list as a value, in its one spelling: a reference to a list of
+    /// anything is `ArrayRef`, whoever builds it.
+    pub fn into_value(self) -> Value<K> {
+        match self.is_any_array() {
+            true => Value::ArrayRef,
+            false => Value::Sequence(self),
+        }
     }
 
     /// An exact tuple of `slots`.
@@ -809,16 +818,25 @@ impl<K: Kinds> Value<K> {
     }
 
     /// Whether a method called on this may dispatch to a class nothing
-    /// here names: the receiver may be untyped, or a bare `HashRef` /
-    /// `ArrayRef` / `CodeRef`, which says what the referent is and never
-    /// that it is unblessed (a use as a hash takes a blessed hash). A
-    /// literal's shape (`{..}`, `[..]`) is known unblessed.
+    /// here names: the receiver may be untyped, or a value whose class it
+    /// does not say. A shape or a `HashRef` says what the referent is, never
+    /// that nothing blessed it since, and a string may name any class. A
+    /// call on `undef` raises, so an undef arm opens nothing.
+    ///
+    /// One rule per arm, whatever stands beside it, so a receiver with more
+    /// arms never answers less (`Guard::Dispatches`, the solver's half).
     pub fn dispatches_open(&self) -> bool {
-        self.is_open()
-            || self.receiver_is_open()
-            || self.receiver_arms().iter().any(|a| {
-                matches!(a.without_hope(), Value::HashRef | Value::ArrayRef | Value::CodeRef { return_edge: None })
-            })
+        self.is_open() || self.receiver_is_open() || self.receiver_arms().iter().any(|a| !a.says_its_class())
+    }
+
+    /// Whether one arm of a receiver says which class a call on it runs
+    /// in, or that none runs at all.
+    pub(crate) fn says_its_class(&self) -> bool {
+        match self.without_hope() {
+            Value::RefTagOf { names, .. } => names.is_some(),
+            Value::Undef | Value::Never | Value::Parametric(_) | Value::Pending { .. } | Value::Lazy(_) => true,
+            t => t.class_name().is_some(),
+        }
     }
 
     /// The value once it is defined: an `Optional<T>`'s `T` (however
@@ -938,6 +956,20 @@ impl<K: Kinds> Value<K> {
             // Owner: the solver port.
             Value::Never | Value::Hopefully(_) | Value::Pending { .. } => t,
             t => Value::Hopefully(Box::new(t)),
+        }
+    }
+
+    /// The value as a slot it is laid in holds it (`$h{k} = $o->{x}`,
+    /// `{ k => $o->{x} }`): storing makes the key, so a value that may be
+    /// missing is one that may be undef there.
+    pub fn stored(self) -> Value<K> {
+        match self {
+            Value::Hopefully(t) => match *t {
+                Value::Never => Value::Undef,
+                t @ (Value::Unknown | Value::Open(_) | Value::Optional(_) | Value::Undef) => t,
+                t => Value::Optional(Box::new(t)),
+            },
+            t => t,
         }
     }
 
@@ -1628,6 +1660,15 @@ pub(super) fn in_value_stores<K: Kinds, R>(f: impl FnOnce(&mut super::store::Val
     K::with_value_stores(f)
 }
 
+/// What `path` reads off `base`, a value no unknown names, by the solver's
+/// read; `None` where the store cannot hold or print it.
+pub(crate) fn part_in_store<K: Kinds>(base: &Value<K>, path: &[crate::solver::graph::Step], order: &dyn TypeOrder) -> Option<Value<K>> {
+    let budget = super::lower::printed_size(base).saturating_add(crate::solver::graph::PRINT_BUDGET);
+    let v = in_value_stores(|stores| stores.part(base, path, order, budget));
+    super::store::charge(&[base], v.as_ref());
+    v
+}
+
 /// TMP(one-join): the join in the asker's value store, or `None` where
 /// the store cannot hold or print it.
 fn in_store<K: Kinds>(values: &[&Value<K>], order: &dyn TypeOrder) -> Option<Value<K>> {
@@ -1795,7 +1836,7 @@ type JoinedKeys<K: Kinds> = std::collections::HashMap<
 /// stands), whether the order merged lists of two lengths, and the merge.
 type JoinedSeqs<K: Kinds> = std::collections::HashMap<
     (usize, usize),
-    Vec<(v::Seq<K>, v::Seq<K>, bool, Value<K>)>,
+    Vec<(v::Seq<K>, v::Seq<K>, Value<K>)>,
     crate::solver::FixedState,
 >;
 
@@ -1849,19 +1890,19 @@ impl<K: Kinds> SharedJoins<K> {
 
     /// What a pair of lists merged to, where the layouts are the ones asked
     /// about: two lists over one slot list differ by their layout alone.
-    fn get_seq(pair: (usize, usize), a: &v::Seq<K>, b: &v::Seq<K>, merges_lists: bool) -> Option<Value<K>> {
+    fn get_seq(pair: (usize, usize), a: &v::Seq<K>, b: &v::Seq<K>) -> Option<Value<K>> {
         let same = |x: &v::Seq<K>, y: &v::Seq<K>| x.rest == y.rest && x.suffix == y.suffix && x.form == y.form;
         let tables = crate::solver::value::thread_scratch::<JoinTables<K>>();
         let found = tables.seqs
                 .borrow()
                 .get(&pair)?
                 .iter()
-                .find(|e| same(&e.0, a) && same(&e.1, b) && e.2 == merges_lists)
-                .map(|e| e.3.clone());
+                .find(|e| same(&e.0, a) && same(&e.1, b))
+                .map(|e| e.2.clone());
         found
     }
 
-    fn put_seq(pair: (usize, usize), entry: (v::Seq<K>, v::Seq<K>, bool, Value<K>)) {
+    fn put_seq(pair: (usize, usize), entry: (v::Seq<K>, v::Seq<K>, Value<K>)) {
         crate::solver::value::thread_scratch::<JoinTables<K>>().seqs.borrow_mut().entry(pair).or_default().push(entry);
     }
 }
@@ -2228,11 +2269,13 @@ fn join_precise<K: Kinds>(
                 form: *form,
             })
         }
-        // `HashRef` beside a shaped hash: the shape's keys stay readable,
-        // the bare hash's part answers anything.
-        // A shape with no keys whose rest takes anything is `HashRef`, spelled
-        // the other way.
-        (T::HashRef, h) | (h, T::HashRef) if h.is_any_hash() => Some(T::HashRef),
+        // `HashRef` is the shape with no keys whose rest takes anything:
+        // it joins a hash as that shape does (the solver's `precise`), or a
+        // join would hang on which spelling a shape met first
+        (T::HashRef, h @ T::HashWithKeys { form: ListForm::Ref, .. }) | (h @ T::HashWithKeys { form: ListForm::Ref, .. }, T::HashRef) => {
+            let joined = join_precise(&Value::map_of(T::Unknown, T::Unknown, ListForm::Ref), h, order, trace)?;
+            Some(if joined.is_any_hash() { T::HashRef } else { joined })
+        }
         (T::HashRef, T::HashWithKeys { .. }) | (T::HashWithKeys { .. }, T::HashRef) => None,
         // Tuples of two lengths stay arms with their lengths intact
         // (`(A, B) | (A, B, C)`); past the union cap [`from_arms`] merges
@@ -2273,7 +2316,7 @@ fn join_precise<K: Kinds>(
 }
 
 /// Two lists of one form: merged, or `None` for exact tuples of two
-/// lengths outside a loop head. Its own function so the memo's locals stay
+/// lengths. Its own function so the memo's locals stay
 /// out of [`join_precise`]'s frame, which every nested join recurses
 /// through.
 fn join_seqs<K: Kinds>(
@@ -2282,9 +2325,8 @@ fn join_seqs<K: Kinds>(
     order: &dyn TypeOrder,
     trace: &mut dyn FnMut(&dyn Fn() -> Widening<K>),
 ) -> Option<Value<K>> {
-    // At a loop head, lists of one form merge at every depth.
     let tuples_apart = sa.is_exact() && sb.is_exact() && sa.slots().len() != sb.slots().len();
-    if !order.merges_lists() && tuples_apart {
+    if tuples_apart {
         return None;
     }
     // Two lists that share their parts meet the same pair of slot lists once
@@ -2293,12 +2335,12 @@ fn join_seqs<K: Kinds>(
     // merged once per path through it.
     let pair = (sa.slots.nests() && sb.slots.nests()).then(|| (sa.slots.addr(), sb.slots.addr()));
     let _scope = SharedJoins::<K>::enter();
-    if let Some(merged) = pair.and_then(|p| SharedJoins::get_seq(p, sa, sb, order.merges_lists())) {
+    if let Some(merged) = pair.and_then(|p| SharedJoins::get_seq(p, sa, sb)) {
         return Some(merged);
     }
     let merged = merge_seqs(&[sa, sb], order, trace);
     if let Some(p) = pair {
-        SharedJoins::put_seq(p, (sa.clone(), sb.clone(), order.merges_lists(), merged.clone()));
+        SharedJoins::put_seq(p, (sa.clone(), sb.clone(), merged.clone()));
     }
     Some(merged)
 }
@@ -2376,60 +2418,6 @@ fn untyped<K: Kinds>(slot: &v::Held<K>) -> bool {
     !slot.is_hoped() && *slot.term() == Value::Unknown
 }
 
-/// Arms that are all lists of one form, merged structurally at once
-/// ([`merge_seqs`]): what a loop head holds, so a list a loop appends to
-/// settles in two passes instead of growing one union arm per pass
-/// (`docs/adr/sequence-types.md` §Writes). A union arm is each of its own
-/// arms: the join is associative, so a head entered holding two lists
-/// merges them with the pass's as it would three arms. `None` when an arm
-/// is no list.
-pub fn merge_list_arms<K: Kinds>(arms: &[Value<K>], order: &dyn TypeOrder) -> Option<Value<K>> {
-    fn lists<'a, K: Kinds>(arm: &'a Value<K>, out: &mut Vec<&'a v::Seq<K>>) -> Option<()> {
-        match arm {
-            Value::Sequence(s) => out.push(s),
-            Value::Union(inner) => inner.iter().try_for_each(|a| lists(a, out))?,
-            _ => return None,
-        }
-        Some(())
-    }
-    let mut seqs: Vec<&v::Seq<K>> = Vec::with_capacity(arms.len());
-    arms.iter().try_for_each(|a| lists(a, &mut seqs))?;
-    let form = seqs.first()?.form;
-    if seqs.len() < 2 || seqs.iter().any(|s| s.form != form) {
-        return None;
-    }
-    // The passes also nest what they copy (`push @a, [@a]`): each pass's
-    // copy is a list one longer than the last, so the lists a slot may hold
-    // merge the same way, at every depth, or they grow an arm per pass.
-    Some(as_one_join(order, &mut |_| {}, |trace| merge_seqs(&seqs, &LoopHead(order), trace)))
-}
-
-/// The order a loop head joins under: the language's, where lists merge
-/// at every depth (`TypeOrder::merges_lists`).
-struct LoopHead<'o>(&'o dyn TypeOrder);
-
-impl TypeOrder for LoopHead<'_> {
-    fn isa(&self, child: &str, ancestor: &str) -> bool {
-        self.0.isa(child, ancestor)
-    }
-
-    fn common_class(&self, classes: &[&str]) -> Option<String> {
-        self.0.common_class(classes)
-    }
-
-    fn holds(&self, rule: Subsumption) -> bool {
-        self.0.holds(rule)
-    }
-
-    fn ancestry_closed(&self, class: &str) -> bool {
-        self.0.ancestry_closed(class)
-    }
-
-    fn merges_lists(&self) -> bool {
-        true
-    }
-}
-
 /// Sequences merged into one: what a single container's own slots use, and
 /// what a join widens sequence arms to past the union cap. The result is
 /// order-free in its inputs, so a fold over arms answers the same in any
@@ -2484,13 +2472,7 @@ pub(super) fn merge_seqs<K: Kinds>(
             fold(&mut parts, trace)
         })
         .collect();
-    // `ArrayRef` is a reference to a list of anything; a list of values
-    // read nowhere is still values, never a reference to them.
-    let merged = v::Seq::new(prefix, rest, Vec::new(), form);
-    if merged.is_any_array() {
-        return Value::ArrayRef;
-    }
-    Value::Sequence(merged)
+    v::Seq::new(prefix, rest, Vec::new(), form).into_value()
 }
 
 /// The rest of two keyed shapes joined: either side's when only one has

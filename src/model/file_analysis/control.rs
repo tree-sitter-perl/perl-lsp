@@ -263,7 +263,7 @@ struct LoopParts {
 
 /// Just past `span`: where a join past a construct lands, so a read at
 /// the construct's own end (its last arm's) never meets the join it feeds.
-fn past(span: Span) -> Point {
+pub(crate) fn past(span: Span) -> Point {
     Point { row: span.end.row, column: span.end.column + 1 }
 }
 
@@ -740,6 +740,9 @@ impl<'v> JoinPlan<'v> {
                 head.extend(continues);
             }
         }
+        // What the loop iterates runs once, ahead of the body it is written
+        // after: it reads the value entering, never what a pass left.
+        let late_list = c.iterates.filter(|l| l.start >= span(body).end).map(|l| (JoinRole::ArmStart, vec![l.start], vec![read(before(first))]));
         // A pass that binds the place afresh carries nothing of the last
         // pass or of the value entering into it: no head to join there.
         if localizes {
@@ -747,6 +750,7 @@ impl<'v> JoinPlan<'v> {
         } else {
             out.push((JoinRole::Head, heads, head));
         }
+        out.extend(late_list);
         let exits = if localizes { vec![read(before(first))] } else { self.exit_points(c, writes) };
         out.push((JoinRole::Exit, vec![past(c.span)], exits));
 
@@ -797,8 +801,10 @@ impl<'v> JoinPlan<'v> {
             None => {}
         }
         heads.extend(other.map(|e| span(e).start));
-        // Nothing tests before what the loop iterates has run.
-        if let Some(list) = c.iterates {
+        // Nothing tests before what the loop iterates has run. A list written
+        // after the body (`map { … } @l`) still runs first, but the head
+        // lands where the body reads it, ahead of the body.
+        if let Some(list) = c.iterates.filter(|l| l.end <= span(body).start) {
             heads.iter_mut().for_each(|h| *h = (*h).max(list.end));
         }
         heads.sort();

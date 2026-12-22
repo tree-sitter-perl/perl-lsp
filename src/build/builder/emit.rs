@@ -883,9 +883,8 @@ impl<'a> Builder<'a> {
     #[inline(never)]
     fn list_operator_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
         use crate::model::file_analysis::ListOp;
-        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
-        let list = node.field(Field::List)?;
-        self.emit_expr_witness(list);
+        use crate::model::witnesses::{ListEntry, WitnessAttachment, WitnessPayload};
+        let source = self.list_entry(node.field(Field::List)?);
         let op = match node.kind_of() {
             Kind::SortExpression => ListOp::Sort,
             _ => match node.child(0)?.utf8_text(self.source).ok()? {
@@ -901,12 +900,12 @@ impl<'a> Builder<'a> {
                 if !node.field(Field::Callback).is_some_and(|c| c.is(Kind::Block)) {
                     self.emit_expr_witness(pass);
                 }
-                Some(WitnessAttachment::Expr(node_to_span(pass)))
+                Some(ListEntry { value: WitnessAttachment::Expr(node_to_span(pass)), gives: self.entry_gives(pass) })
             }
             _ => None,
         };
         Some(WitnessPayload::Composite(Box::new(crate::model::witnesses::Composite::Transform {
-            source: WitnessAttachment::Expr(node_to_span(list)),
+            source,
             op,
             pass,
         })))
@@ -930,15 +929,14 @@ impl<'a> Builder<'a> {
 
     #[inline(never)]
     fn list_building_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
-        use crate::model::witnesses::{Composite, WitnessAttachment, WitnessPayload};
+        use crate::model::witnesses::{Composite, WitnessPayload};
         if self.get_operator_text(node).as_deref() != Some("x") {
             return Some(WitnessPayload::InferredType(InferredType::Sequence(self.range_list(node))));
         }
-        let list = node.field_raw(Field::Left)?;
-        self.emit_expr_witness(list);
+        let source = self.list_entry(node.field(Field::Left)?);
         let times = node.field(Field::Right).and_then(|n| self.literal_count(n));
         Some(WitnessPayload::Composite(Box::new(Composite::Transform {
-            source: WitnessAttachment::Expr(node_to_span(list)),
+            source,
             op: crate::model::file_analysis::ListOp::Repeat(times),
             pass: None,
         })))
@@ -972,11 +970,11 @@ impl<'a> Builder<'a> {
 
     #[inline(never)]
     fn list_op_call_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
-        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
+        use crate::model::witnesses::WitnessPayload;
         let (op, operand) = self.list_op_call(node)?;
-        self.emit_expr_witness(operand);
+        let source = self.list_entry(operand);
         Some(WitnessPayload::Composite(Box::new(crate::model::witnesses::Composite::Transform {
-            source: WitnessAttachment::Expr(node_to_span(operand)),
+            source,
             op,
             pass: None,
         })))
@@ -1006,8 +1004,9 @@ impl<'a> Builder<'a> {
     /// The write a read of `node` runs before, though the write lands
     /// first in the source: a part write or an edit through the variable
     /// `node` reads (`$h->{l} = [ @{$h->{l}}, 1 ]`, `push @$r, @$r`,
-    /// `push @a, [@a]`) evaluates its value before it stores it, so a read of
-    /// the variable's contents there sees the variable as it was. A whole
+    /// `push @a, [@a]`, `$h{a} = $h{b}`) evaluates its value before it stores
+    /// it, so a read of the variable's contents there, or of a part, sees the
+    /// variable as it was. A whole
     /// read of the reference is not one: the value it hands on is the place
     /// written, which holds the write by the time anything reads through it
     /// (`$n->{tail} = $n` is a recursion).
@@ -1021,7 +1020,7 @@ impl<'a> Builder<'a> {
         if hands_on_reference {
             return None;
         }
-        let name = self.root_name(node)?;
+        let name = self.read_root(node).and_then(|r| self.root_name(r))?;
         let same_root = |n: Node<'a>| self.read_root(n).and_then(|r| self.root_name(r)).as_deref() == Some(name.as_str());
         let mut below = node;
         while let Some(up) = self.syntax.parent(below) {

@@ -4,7 +4,7 @@
 //! with no text in between.
 
 use super::{Held, Kinds, ParametricType, Read, Value};
-use crate::solver::graph::{Guard, SlotAt, Slot, Step, Store, N};
+use crate::solver::graph::{Guard, PStep, SlotAt, Slot, Step, Store, N};
 use crate::solver::shared::{NodeMark, Shared};
 use crate::solver::term::{self, Term, T};
 use crate::util::stack::with_stack_headroom;
@@ -289,7 +289,9 @@ impl<'a, K: Kinds> Keyer<'a, K> {
             let n = p.tmpl(t)?;
             Ok(match hoped {
                 true => KTerm::join2(n, Const::Hope),
-                false => n,
+                // A slot proven present holds undef where its value turns
+                // out to be missing.
+                false => KTerm::Read(Box::new(n), vec![Step::P(PStep::Stored)]),
             })
         };
         Ok(match t {
@@ -753,6 +755,24 @@ pub fn dispatched_in<'a, K: Kinds>(t: &'a Value<K>, f: &mut dyn FnMut(Dispatched
         }
     }
     walk(t, f, &mut Default::default())
+}
+
+/// The classes and atoms `t` itself may be, `named` taking each name it may
+/// stand as: `dispatched_in` short of a container's parts, which are values
+/// of their own and never the one a call or a read is made on.
+pub fn dispatched_as<'a, K: Kinds>(t: &'a Value<K>, f: &mut dyn FnMut(Dispatched<'a, K>), named: &mut dyn FnMut(u32)) {
+    use Value as I;
+    match t {
+        I::ClassName(c) => f(Dispatched::Class(c)),
+        I::Optional(x) | I::Hopefully(x) | I::Open(x) => dispatched_as(x, f, named),
+        I::Union(arms) => arms.iter().for_each(|a| dispatched_as(a, f, named)),
+        // Every def, not the root alone: an arm may stand as another def.
+        I::Rec(r) => r.defs().iter().for_each(|d| dispatched_as(d, f, named)),
+        I::Pending { pass, .. } => named(*pass),
+        I::HashWithKeys { .. } | I::Sequence(_) | I::RecVar(_) => {}
+        t if unit_name(t).is_some() => {}
+        t => f(Dispatched::Atom(t)),
+    }
 }
 
 /// A variant the solver holds as an atom, named by its whole serde form

@@ -39,12 +39,6 @@ pub trait TypeOrder {
     fn ancestry_closed(&self, _class: &str) -> bool {
         false
     }
-    /// Two lists join as their structural merge (the engine's `merge_seqs`) rather
-    /// than staying arms: a loop head's join, where each pass's list is one
-    /// value seen at another length.
-    fn merges_lists(&self) -> bool {
-        false
-    }
 }
 
 /// No inheritance and no language rules in hand: a class is an instance

@@ -321,7 +321,7 @@ fn extend_on_stack(
     // on them, and values it holds by name added to a list splice or are
     // one value as they solve: either way the write is a term the solver
     // applies.
-    let spliced = matches!(hops.last(), Some(WriteKey::Append | WriteKey::Prepend | WriteKey::Extend | WriteKey::Insert))
+    let spliced = matches!(hops.last(), Some(WriteKey::Append | WriteKey::Prepend | WriteKey::Extend | WriteKey::Insert | WriteKey::Merge))
         && vtype.is_some_and(InferredType::holds_solver_name);
     if spliced || names_only_held(shape) {
         *shape = super::solver::engine::mint_aux(
@@ -676,8 +676,9 @@ fn extend_on_stack(
                     changed
                 }
                 WriteKey::Reorder => {
-                    let mut sorted = as_values.sorted(order);
-                    sorted.form = seq.form;
+                    let one = Held::new(as_values.any_element(order).unwrap_or(InferredType::Unknown));
+                    let each = |hs: &[Held]| vec![one.clone(); hs.len()];
+                    let sorted = Seq::new(each(seq.prefix()), each(seq.rest()), each(seq.suffix()), seq.form);
                     let changed = sorted != *seq;
                     *seq = sorted;
                     changed

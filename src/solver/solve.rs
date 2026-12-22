@@ -609,7 +609,11 @@ impl Reach<'_> {
 
 /// A read step that gives the container it reads, or the values in it.
 fn keeps_container(st: &Step) -> bool {
-    matches!(st, Step::Deref | Step::P(PStep::Deref(_) | PStep::Values | PStep::Defined | PStep::Admits(_)))
+    match st {
+        Step::Deref | Step::P(PStep::Deref(_) | PStep::Values) => true,
+        Step::P(ps) => ps.keeps_its_base(),
+        _ => false,
+    }
 }
 
 /// A read step whose answer is a list of values.

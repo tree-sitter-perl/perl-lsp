@@ -51,6 +51,8 @@ pub enum StoredOp {
     /// A frame whose system reads the receiver or an argument: its body
     /// (the equation's `base`), solved once they are bound.
     Frame,
+    /// `AuxOp::When`.
+    When { class: String, value: InferredType },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -221,7 +223,9 @@ pub fn store(t: &InferredType) -> Result<StoredSystem, Unstorable> {
                     .collect::<Result<Vec<_>, Unstorable>>()?,
             },
             AuxOp::Project(step) => StoredOp::Project(step),
+            AuxOp::Member(read) => StoredOp::Project(read.step),
             AuxOp::Reference { hash } => StoredOp::Reference { hash },
+            AuxOp::When { class, value } => StoredOp::When { class, value: to_local(&value)? },
             AuxOp::Send(call) => match call.home {
                 engine::SendHome::Index => StoredOp::Send { callee: call.callee, args: args(&call.args)?, exact: call.exact, demand: demand_of(call.demand) },
                 engine::SendHome::Bag(_) => return Err(Unstorable::Send),
@@ -278,8 +282,9 @@ pub fn load(s: &StoredSystem) -> Option<InferredType> {
                 AuxOp::Extend { hops: hops.clone(), value: value.as_ref().map(read), replaces: *replaces }
             }
             StoredOp::Relay { writes } => AuxOp::Relay { writes: writes.iter().map(|(hops, v)| (hops.clone(), v.as_ref().map(read))).collect() },
-            StoredOp::Project(step) => AuxOp::Project(step.clone()),
+            StoredOp::Project(step) => AuxOp::read(step.clone()),
             StoredOp::Reference { hash } => AuxOp::Reference { hash: *hash },
+            StoredOp::When { class, value } => AuxOp::When { class: class.clone(), value: read(value) },
             // A loaded call was met at no site of the reader's.
             StoredOp::Send { callee, args: a, exact, demand } => AuxOp::Send(Box::new(engine::SendCall {
                 site: tree_sitter::Point::new(0, 0),

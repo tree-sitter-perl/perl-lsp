@@ -437,7 +437,7 @@ fn a_returned_captured_hash_escapes() {
     use crate::model::file_analysis::format_type_shape;
     let fa = build_fa("my %c = (a => 1);\nsub get { return \\%c }\nmy $v = $c{a};\nsub own { my %h = (a => 1); return \\%h }\n");
     let v = fa.inferred_type_via_bag("$v", Point::new(3, 0)).expect("typed");
-    assert_eq!(format_type_shape(&v), "Hopefully<Numeric|…>");
+    assert_eq!(format_type_shape(&v), "Numeric|…");
     let own = fa.sub_return_type_at_arity("own", None).expect("typed");
     assert_eq!(format_type_shape(&own), "{ a: Numeric }");
 }
@@ -460,7 +460,7 @@ fn an_escape_reaches_what_the_value_holds() {
     use crate::model::file_analysis::format_type_shape;
     let fa = build_fa("sub g { my %h = (inner => { k => 1 }); f(\\%h); my $k = $h{inner}{k}; return $k }\n");
     let k = fa.sub_return_type_at_arity("g", None).expect("typed");
-    assert_eq!(format_type_shape(&k), "Hopefully<Numeric|…>");
+    assert_eq!(format_type_shape(&k), "Numeric|…");
 }
 
 /// An escape in one branch holds through that branch and leaves with it at
@@ -472,16 +472,12 @@ fn an_escape_in_a_branch_stays_out_of_its_sibling() {
     use crate::model::file_analysis::format_type_shape;
     let fa = build_fa("sub t { my ($c) = @_; my $v = $c ? [] : {}; if (ref $v eq 'ARRAY') { for (@$v) { $_ = 1 } } elsif (ref $v eq 'HASH') { my $k = $v; return $k } return $v }\n");
     let k = fa.inferred_type_via_bag("$k", Point::new(0, 138)).expect("the hash arm reads");
-    // the hash arm: `{}`, or any hash beside it (`HashRef|{}`)
-    let hashes = |t: &InferredType| match t {
-        InferredType::Union(arms) => arms.iter().all(|a| a.is_hash_shaped()),
-        t => t.is_hash_shaped(),
-    };
-    assert!(hashes(&k), "{}", format_type_shape(&k));
+    assert!(k.is_hash_shaped(), "{}", format_type_shape(&k));
     let t = fa.sub_return_type_at_arity("t", None).expect("typed");
     let t = format_type_shape(&t);
-    // An array the loop writes reads `Sequence<…>` or, opened, `ArrayRef`.
-    assert!((t.contains("Sequence") || t.contains("ArrayRef")) && t.contains('{'), "both arms come back: {t}");
+    // An array the loop writes reads `Sequence<…>` or, opened, `ArrayRef`;
+    // the hash, opened, `HashRef`.
+    assert!((t.contains("Sequence") || t.contains("ArrayRef")) && (t.contains('{') || t.contains("HashRef")), "both arms come back: {t}");
 }
 
 /// A write in an inner branch's test runs before both its arms, so neither
@@ -1059,10 +1055,10 @@ fn test_refgen_types_by_what_it_references() {
     // `my %h` / `my @a` start empty; taking a reference hands them on,
     // so anything may be added.
     assert_eq!(at("$hr"), Some(super::escaped_empty_hash_shape()));
-    assert_eq!(at("$ar"), Some(super::escaped_empty_list_shape()));
+    assert_eq!(at("$ar"), Some(InferredType::ArrayRef));
     assert_eq!(at("$sr"), None);
     assert!(matches!(at("$cr"), Some(InferredType::CodeRef { return_edge: Some(_) })), "{:?}", at("$cr"));
-    assert_eq!(at("$dr"), Some(super::escaped_empty_list_shape()));
+    assert_eq!(at("$dr"), Some(InferredType::ArrayRef));
 }
 
 #[test]

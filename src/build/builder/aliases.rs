@@ -694,6 +694,21 @@ impl<'a> Builder<'a> {
         out
     }
 
+    /// Whether an assignment around `node` stores the whole of `binding` at
+    /// `lands`, where a write made by `node` would land too.
+    pub(super) fn stored_over_at(&self, binding: &Binding, node: Node<'a>, lands: tree_sitter::Point) -> bool {
+        self.syntax
+            .ancestors(node)
+            .filter(|p| p.is(Kind::AssignmentExpression) && crate::cst::assignment_write_point(*p) == lands)
+            .filter_map(|p| p.field(Field::Left))
+            .any(|left| {
+                self.named_places(left).into_iter().any(|place| match place {
+                    NamedPlace::Whole(var_text, named) => self.binding_key_in(&var_text, named, self.scope_at_point(named)) == *binding,
+                    NamedPlace::Part { .. } => false,
+                })
+            })
+    }
+
     /// A package variable is a place every file names: escaped from the
     /// start, so in each callable that reads it the value holds what it held
     /// or anything past the callable's entry (whatever ran before it) and

@@ -219,11 +219,7 @@ impl<'w, 'a, 'n, K: Kinds> Reader<'w, 'a, 'n, K> {
             Arm::Seq { form, slots, rest, suffix } => {
                 let held = slots.iter().map(|s| self.held(*s)).collect::<Option<Vec<_>>>()?;
                 let seq = Seq::from_wire_parts(Shared::new(held), (*rest > 0).then_some((*rest, *suffix)), ListForm::try_from(*form).ok()?);
-                // the engine's canonical spelling of an untyped list ref
-                match seq.is_any_array() {
-                    true => Value::ArrayRef,
-                    false => Value::Sequence(seq),
-                }
+                seq.into_value()
             }
             // `minimised` opens every location to its cell's arms
             Arm::Loc { hash, .. } => match hash {

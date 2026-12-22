@@ -87,7 +87,6 @@ enum Asked {
     Common(Vec<String>, Option<String>),
     Holds(Subsumption, bool),
     Closed(String, bool),
-    Merges(bool),
 }
 
 impl Asked {
@@ -97,7 +96,6 @@ impl Asked {
             Asked::Common(cs, out) => order.common_class(&cs.iter().map(String::as_str).collect::<Vec<_>>()) == *out,
             Asked::Holds(rule, yes) => order.holds(*rule) == *yes,
             Asked::Closed(c, yes) => order.ancestry_closed(c) == *yes,
-            Asked::Merges(yes) => order.merges_lists() == *yes,
         }
     }
 }
@@ -154,12 +152,6 @@ impl TypeOrder for OrderLog<'_> {
     fn ancestry_closed(&self, class: &str) -> bool {
         let yes = self.order.ancestry_closed(class);
         self.note(Asked::Closed(class.to_string(), yes));
-        yes
-    }
-
-    fn merges_lists(&self) -> bool {
-        let yes = self.order.merges_lists();
-        self.note(Asked::Merges(yes));
         yes
     }
 }
