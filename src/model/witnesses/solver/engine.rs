@@ -1751,7 +1751,7 @@ pub fn list_term(
     match op {
         ListOp::Map => {
             let pass = pass.map_or(InferredType::Unknown, values);
-            list(vec![values(source), pass], ListForm::Ref)
+            InferredType::Sequence(Seq::new(vec![Held::new(values(source))], vec![Held::new(pass)], vec![], ListForm::Ref))
         }
         ListOp::Keys | ListOp::Values | ListOp::Each => source.0,
         ListOp::Grep | ListOp::Sort | ListOp::Reverse | ListOp::Repeat(_) => values(source),

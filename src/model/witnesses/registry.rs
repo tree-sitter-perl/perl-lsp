@@ -9504,6 +9504,7 @@ impl ReducerRegistry {
                         ProjectionStep::Constructed => Some(t.clone().new_object().unwrap_or(InferredType::Unknown)),
                         ProjectionStep::RefTag { via, site, subject } => Some(t.ref_tag(*via, *site, subject.clone())),
                         ProjectionStep::List(op) => Some(list_made(t, *op, class_order(q))),
+                        ProjectionStep::ListElement => t.listed_element(class_order(q)),
                         ProjectionStep::Element => t
                             .any_element(class_order(q))
                             .or_else(|| self.iterated(bag, q, state, t, IteratedPart::Element)),

@@ -1978,9 +1978,9 @@ impl<'a> Builder<'a> {
     /// (`@$xs`, `@{$self->{items}}`) iterates the reference's elements.
     pub(super) fn bind_element(&mut self, name: &str, iterable: Node<'a>, at: Point) {
         use crate::model::witnesses::{ProjectionStep, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-        let iterable = match crate::cst::deref_sigil(self.syntax, iterable) {
-            Some(crate::model::conventions::Sigil::Array) => crate::cst::deref_operand_expr(iterable).unwrap_or(iterable),
-            _ => iterable,
+        let (iterable, step) = match crate::cst::deref_sigil(self.syntax, iterable) {
+            Some(crate::model::conventions::Sigil::Array) => (crate::cst::deref_operand_expr(iterable).unwrap_or(iterable), ProjectionStep::Element),
+            _ => (iterable, ProjectionStep::ListElement),
         };
         // The list is read outside the scope it binds the name in
         // (`for my $n (@$n)`, `map { … } @$_` read the outer name).
@@ -2002,7 +2002,7 @@ impl<'a> Builder<'a> {
             source: WitnessSource::Builder("iteration".into()),
             payload: WitnessPayload::Projected {
                 base: WitnessAttachment::Expr(node_to_span(iterable)),
-                step: ProjectionStep::Element,
+                step,
             },
             span: Span { start: at, end: at },
         });
