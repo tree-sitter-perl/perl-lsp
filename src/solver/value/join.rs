@@ -756,8 +756,8 @@ impl<K: Kinds> Value<K> {
         mapped.unwrap_or(self)
     }
 
-    /// Every class name the type carries, in the shapes `map_class_names`
-    /// rewrites.
+    /// Every class name the type carries: the shapes `map_class_names`
+    /// rewrites, and the class a `ref` string names.
     pub fn for_each_class_name(&self, f: &mut dyn FnMut(&str)) {
         use crate::solver::value::Value::*;
         self.any_node(&mut |t| {
@@ -773,6 +773,8 @@ impl<K: Kinds> Value<K> {
                 }
                 Parametric(v::ParametricType::Row { schema, .. }) => schema.iter().for_each(|s| f(s)),
                 Parametric(v::ParametricType::Instance { base, .. }) => f(base),
+                // the class a string names: one of its ancestors takes it in
+                RefTagOf { names: Some(c), .. } => c.class_name().into_iter().for_each(&mut *f),
                 _ => {}
             }
             false
@@ -824,7 +826,7 @@ impl<K: Kinds> Value<K> {
     /// call on `undef` raises, so an undef arm opens nothing.
     ///
     /// One rule per arm, whatever stands beside it, so a receiver with more
-    /// arms never answers less (`Guard::Dispatches`, the solver's half).
+    /// arms never answers less (`Guard::Uncased`, the solver's half).
     pub fn dispatches_open(&self) -> bool {
         self.is_open() || self.receiver_is_open() || self.receiver_arms().iter().any(|a| !a.says_its_class())
     }

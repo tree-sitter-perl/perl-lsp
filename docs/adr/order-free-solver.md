@@ -50,6 +50,15 @@ settle (`settle_invocant`), so a frame keyed by its receiver's class hands it
 on unsettled. The solver's bottom (a frame that never ends) comes back as no
 answer, the wider reading; the engine's "no answer" never enters as bottom.
 
+Nor does what the solver itself can't open. A part read off an object
+(`Core::parts_unnamed`: a class, the invocant or a parametric type held
+whole, `HashRef`) is anything, however the object is spelled, and a call on a
+receiver no case names (`Guard::Uncased`: open, a string that may name a
+class, a bare reference that may be blessed) may answer anything. Bottom is a
+proof that no value arrives, and it spreads: a write of it, the object
+written into and every caller's result are bottom with it, so one unopened
+read makes a constructor in another file never come back.
+
 ## The switch
 
 A cyclic group is answered by the solver alone; there are no rounds.
@@ -108,6 +117,30 @@ None. `SolveConfig::default()` is the production solve. Its other fields
 (a schedule, full rounds, a lifted width cap, the monotonicity check) exist
 so tests can compare a solve with a variant of itself. They are never read
 from the environment.
+
+## A store that outlives a question
+
+A `ValueStore` (`src/solver/value/store.rs`) keeps the closed values one
+memo scope lowers, writes and joins, and starts afresh past
+`VALUE_STORE_BYTES`. It is a memo: what it answered before never changes
+what it answers now. Lean states the condition (`Solver/Afresh.lean`:
+`afresh`), and it holds because
+
+- a kept read is served only under a budget its own walk needed, not one
+  its printed size fits;
+- a recursion's display name is the question's own. The lowering memo keeps
+  the names each entry laid, and a read is served only to a question that
+  gives those cells those names;
+- a join folds its members exactly and is widened once, at its end
+  (`Widening` in `union-types.md`), so the order cells were made in, which
+  is what a used store changes, reaches no answer;
+- the class order holds every class the values name, one a `ref` string
+  names included, before the join starts.
+
+What a reset does change is which equal lists one answer shares, so two
+answers may be equal and serialise differently.
+`store_afresh_tests.rs` asks a used store and an empty one the same random
+questions and compares the wires.
 
 ## Costs
 

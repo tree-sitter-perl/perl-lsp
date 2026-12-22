@@ -14,8 +14,9 @@ use crate::solver::graph::{SolveConfig, Step, Store, N};
 use std::collections::HashMap;
 
 /// Bytes a store's cells may hold before it starts afresh: a store is a
-/// memo, so starting afresh costs time, never an answer.
-pub const VALUE_STORE_BYTES: u64 = 64 << 20;
+/// memo, so starting afresh costs time, never an answer. Every worker holds
+/// one, so a process holds this many times its workers.
+pub const VALUE_STORE_BYTES: u64 = 4 << 20;
 
 pub struct ValueStore<K: Kinds> {
     store: Store,
