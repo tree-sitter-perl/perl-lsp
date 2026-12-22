@@ -1343,8 +1343,9 @@ sub schema_side {
             .iter()
             .filter(|r| match &r.kind {
                 RefKind::DispatchCall { .. } => dispatch,
-                // The component accessor's ref sits on the class string itself.
-                RefKind::MethodCall { invocant_span, .. } => !dispatch && *invocant_span == Some(r.span),
+                // The component accessor's ref names its class outright: no
+                // receiver is written.
+                RefKind::MethodCall { invocant_span, .. } => !dispatch && invocant_span.is_none(),
                 _ => false,
             })
             .map(|r| format!("{}@{}", r.target_name, r.span.start.row))

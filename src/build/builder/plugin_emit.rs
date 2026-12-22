@@ -99,46 +99,48 @@ impl<'a> Builder<'a> {
         ));
     }
 
-    /// A plugin `MethodCallRef`'s invocant, and the class it declares.
-    ///
-    /// `bridged`: when Some(mode), the invocant is a class key the emitting
-    /// plugin already transformed (a camelized Mojo controller name), not a
-    /// Perl receiver. It becomes `Invocant::Bridged` so the freeze pass never
-    /// pins it and core resolves it generically by the declared match mode.
-    /// A non-bridged invocant is the intended receiver class / canonical
-    /// variable, treated as the declared class unless it's a sigil-shape.
-    pub(super) fn plugin_invocant(
-        plugin_id: &str,
-        invocant: String,
-        bridged: Option<crate::model::conventions::BridgedMatch>,
-        invocant_mark: Option<plugin::MarkRead>,
-    ) -> (crate::model::conventions::Invocant, Option<String>) {
-        let declared = if bridged.is_some()
-            || invocant_mark.is_some()
-            || invocant.is_empty()
-            || invocant.starts_with('$')
-            || invocant.starts_with('@')
-            || invocant.starts_with('%')
-        {
-            None
-        } else {
-            Some(invocant.clone())
-        };
-        let invocant = match (invocant_mark, bridged) {
-            (Some(mark), match_mode) => crate::model::conventions::Invocant::Marked(Box::new(
-                crate::model::conventions::InvocantMark {
+    /// A plugin `MethodCallRef`'s receiver as the model holds it. Only a
+    /// class the plugin names is a class the build knows; a key is matched
+    /// and a value typed at query time.
+    pub(super) fn plugin_receiver(&self, plugin_id: &str, receiver: plugin::CallReceiver) -> PluginReceiver {
+        use crate::model::conventions::{Invocant, InvocantMark};
+        match receiver {
+            plugin::CallReceiver::Class(class) => PluginReceiver {
+                invocant: Invocant::assume_canonical(class.clone()),
+                span: None,
+                class: Some(class),
+            },
+            plugin::CallReceiver::At(at) => PluginReceiver {
+                invocant: Invocant::expr(self.source_at(at)),
+                span: Some(at),
+                class: None,
+            },
+            plugin::CallReceiver::Bridged { token, match_mode } => PluginReceiver {
+                invocant: Invocant::bridged(plugin_id, token, match_mode),
+                span: None,
+                class: None,
+            },
+            plugin::CallReceiver::Mark { at, key, match_mode } => PluginReceiver {
+                invocant: Invocant::Marked(Box::new(InvocantMark {
                     plugin: plugin_id.to_string(),
-                    value: mark.at,
-                    key: mark.key,
-                    match_mode: match_mode.unwrap_or_default(),
-                },
-            )),
-            (None, Some(match_mode)) => {
-                crate::model::conventions::Invocant::bridged(plugin_id.to_string(), invocant, match_mode)
-            }
-            (None, None) => crate::model::conventions::Invocant::assume_canonical(invocant),
-        };
-        (invocant, declared)
+                    value: at,
+                    key,
+                    match_mode,
+                })),
+                span: None,
+                class: None,
+            },
+        }
+    }
+
+    /// The source text of `span`; empty where the span is not in the file.
+    fn source_at(&self, span: Span) -> String {
+        use crate::build::cursor_sentinel::point_to_byte;
+        std::str::from_utf8(self.source)
+            .ok()
+            .and_then(|src| src.get(point_to_byte(src, span.start)..point_to_byte(src, span.end)))
+            .unwrap_or_default()
+            .to_string()
     }
 
     /// Record `PluginLoadFact`s for a method-form load verb
@@ -525,20 +527,11 @@ impl<'a> Builder<'a> {
             plugin::EmitAction::PluginLoad { name, config_span, namespace } => {
                 self.plugin_loads.push(crate::model::file_analysis::PluginLoadFact::new(name, config_span, namespace.as_deref(), None));
             }
-            plugin::EmitAction::MethodCallRef { method_name, invocant, span, invocant_span, bridged, invocant_mark } => {
+            plugin::EmitAction::MethodCallRef { method_name, receiver, span } => {
                 // Standard MethodCall ref — gd/gr/hover/rename route to
                 // the usual resolution path (inheritance walk + module
                 // index + type inference). The plugin's job is just
-                // "there's a call to method X on invocant Y here".
-                //
-                // `bridged`: when Some(mode), the invocant is a class key the
-                // emitting plugin already transformed (a camelized Mojo
-                // controller name), not a Perl receiver. It becomes
-                // `Invocant::Bridged` so the freeze pass never pins it and
-                // core resolves it generically by the declared match mode.
-                // A non-bridged invocant is the intended receiver class /
-                // canonical variable, treated as the resolved class unless
-                // it's a sigil-shape.
+                // "there's a call to method X on receiver Y here".
                 if !self.method_call_ref_dedup.insert((
                     span.start,
                     span.end,
@@ -546,12 +539,12 @@ impl<'a> Builder<'a> {
                 )) {
                     return;
                 }
-                let (invocant, invocant_class) = Self::plugin_invocant(&plugin_id, invocant, bridged, invocant_mark);
+                let receiver = self.plugin_receiver(&plugin_id, receiver);
                 let ref_idx = self.refs.len();
                 self.refs.push(Ref {
                     kind: RefKind::MethodCall {
-                        invocant,
-                        invocant_span,
+                        invocant: receiver.invocant,
+                        invocant_span: receiver.span,
                         method_name_span: span,
                         member_op: None,
                         named_by_string: false,
@@ -566,7 +559,7 @@ impl<'a> Builder<'a> {
                     arg_count: None,
                     evaluated_before: self.evaluated_before_span(span),
                 });
-                if let Some(c) = invocant_class {
+                if let Some(c) = receiver.class {
                     self.method_call_invocant.insert(ref_idx, c);
                 }
             }

@@ -220,16 +220,13 @@ fn route_emissions(action, written, at, span, current_package, verb) {
     // (a) cross-file method reference. The controller is a route TOKEN
     // (`'users'`, `'integrations-ads_api'`), not a Perl receiver; its
     // camelized class-name tail is the `controller_class` mark, matched
-    // by `::`-tail (`bridged: "tail"`): the token drops the controller
+    // by `::`-tail (`match_mode: "tail"`): the token drops the controller
     // namespace, so an exact match wouldn't find it.
     items += #{
         MethodCallRef: #{
             method_name: action,
-            invocant: "",
-            invocant_mark: #{ at: at, key: "controller_class" },
+            receiver: #{ Mark: #{ at: at, key: "controller_class", match_mode: "tail" } },
             span: span,
-            invocant_span: (),
-            bridged: "tail",
         }
     };
 
@@ -503,10 +500,8 @@ fn on_match(pattern, m) {
         out += #{
             MethodCallRef: #{
                 method_name: "register",
-                invocant: camelize(name),
+                receiver: #{ Bridged: #{ token: camelize(name), match_mode: "tail" } },
                 span: span,
-                invocant_span: (),
-                bridged: "tail",
             }
         };
         // The load itself — what the resolver fetches and the

@@ -226,9 +226,8 @@ fn helper_emissions(m, name, params, name_span, cb) {
         out += #{
             MethodCallRef: #{
                 method_name: name,
-                invocant: app_surface,
+                receiver: #{ Class: app_surface },
                 span: name_span,
-                invocant_span: (),
             }
         };
         return out;
@@ -373,9 +372,8 @@ fn helper_emissions(m, name, params, name_span, cb) {
     out += #{
         MethodCallRef: #{
             method_name: leaf,
-            invocant: owner_class,
+            receiver: #{ Class: owner_class },
             span: name_span,
-            invocant_span: (),
         }
     };
 

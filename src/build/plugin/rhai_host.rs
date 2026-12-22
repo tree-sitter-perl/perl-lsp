@@ -1663,8 +1663,8 @@ mod tests {
         let emissions = plugin.on_match("context_call", &m);
         // A MethodCallRef pointing at Foo::new (the component class).
         let has_ref = emissions.iter().any(|e| {
-            matches!(e, EmitAction::MethodCallRef { method_name, invocant, .. }
-                if method_name == "new" && invocant == "Foo")
+            matches!(e, EmitAction::MethodCallRef { method_name, receiver: crate::build::plugin::CallReceiver::Class(class), .. }
+                if method_name == "new" && class == "Foo")
         });
         assert!(has_ref,
             "model('Foo') must emit MethodCallRef into class Foo; got: {:?}", emissions);

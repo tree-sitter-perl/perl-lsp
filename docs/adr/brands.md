@@ -68,7 +68,7 @@ Marks are read at query time, never while building: a value's marks may
 ride in from another file, so only a query with the index in hand sees
 them. Two reads exist, both naming a VALUE rather than its content:
 
-- `MethodCallRef.invocant_mark { at, key }`: the call's invocant is the
+- `MethodCallRef.receiver: Mark { at, key }`: the call's receiver is the
   plugin's `key` mark on the value at `at`, resolved like a bridged token
   once read (`Invocant::Marked`). mojo-routes names each route's action
   this way, reading `controller_class` off the route's own `->to(...)`

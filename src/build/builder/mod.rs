@@ -206,6 +206,16 @@ struct ReturnInfo {
 }
 
 
+/// The receiver of a plugin's `MethodCallRef`, as its ref holds it.
+struct PluginReceiver {
+    invocant: crate::model::conventions::Invocant,
+    /// The receiver's expression, when its value is what the class is read
+    /// off.
+    span: Option<Span>,
+    /// The class the plugin named.
+    class: Option<String>,
+}
+
 /// A plugin's `VarHolds`: `variable`, in the innermost scope holding `at`,
 /// holds the value of the expression at `value`. Resolved once every scope
 /// exists (plugin dispatch runs before a call's arguments are walked).

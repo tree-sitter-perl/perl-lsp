@@ -348,13 +348,29 @@ impl HandlerArgs {
     }
 }
 
-/// A read of one of the emitting plugin's marks off the value at `at`
-/// (`docs/adr/brands.md`). It names the value, not the mark's content, so the
-/// read happens at query time with the index in hand.
+/// What a `MethodCallRef` calls its method on. The plugin says which kind of
+/// receiver it has, so core never reads one back out of a string's shape.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MarkRead {
-    pub at: Span,
-    pub key: String,
+pub enum CallReceiver {
+    /// The class named.
+    Class(String),
+    /// The value of the expression at the span, typed where the call is read.
+    At(Span),
+    /// A class key the plugin made from its framework's own spelling (a
+    /// camelized Mojo controller name), matched to a class by `match_mode`.
+    Bridged {
+        token: String,
+        #[serde(default)]
+        match_mode: crate::model::conventions::BridgedMatch,
+    },
+    /// Such a key, read at query time as this plugin's `key` mark on the
+    /// value at `at`.
+    Mark {
+        at: Span,
+        key: String,
+        #[serde(default)]
+        match_mode: crate::model::conventions::BridgedMatch,
+    },
 }
 
 /// A handler qualifier as a plugin declares it: its `key` mark on the value
@@ -593,15 +609,6 @@ pub enum EmitAction {
         #[serde(default)]
         qualifier: Option<String>,
     },
-    /// Emit a MethodCall reference pointing at a named method on a known
-    /// class. Used where a string or other expression represents a
-    /// cross-file call — e.g. Mojolicious routes write
-    /// `->to('Users#list')`, Catalyst writes `->forward('/users/list')`,
-    /// DBIC has `->$relname(...)` patterns. The plugin parses the
-    /// target out of its own domain syntax and surfaces it as a
-    /// generic MethodCall ref; from that point on goto-def, references,
-    /// rename, and hover work via the standard method-resolution path
-    /// (with inheritance walk + workspace index).
     /// "This call LOADS module `name` and passes it a config value."
     /// The caller-side half of loader-config param typing: the fact
     /// rides the calling file's FileAnalysis; enrichment of the LOADED
@@ -615,34 +622,23 @@ pub enum EmitAction {
         #[serde(default)]
         namespace: Option<String>,
     },
+    /// Emit a MethodCall reference pointing at a named method on a known
+    /// class. Used where a string or other expression represents a
+    /// cross-file call — e.g. Mojolicious routes write
+    /// `->to('Users#list')`, Catalyst writes `->forward('/users/list')`,
+    /// DBIC has `->$relname(...)` patterns. The plugin parses the
+    /// target out of its own domain syntax and surfaces it as a
+    /// generic MethodCall ref; from that point on goto-def, references,
+    /// rename, and hover work via the standard method-resolution path
+    /// (with inheritance walk + workspace index).
     MethodCallRef {
         /// The method name (e.g. `"list"` from `"Users#list"`).
         method_name: String,
-        /// The invocant as text (e.g. `"Users"` — treated the same as
-        /// a bare package receiver in normal method-call resolution).
-        invocant: String,
+        receiver: CallReceiver,
         /// Span of the method-name token for cursor-precision features.
         /// Plugins often pass the whole string-literal span when they
         /// can't subspan cheaply; that's fine for goto-def.
         span: Span,
-        /// Optional span of just the invocant token (when the plugin
-        /// can extract it — e.g. the `"Users"` part of `"Users#list"`).
-        #[serde(default)]
-        invocant_span: Option<Span>,
-        /// When set, `invocant` is a class key this plugin already
-        /// transformed (a camelized Mojo controller name), not a Perl
-        /// receiver. The builder stores it as `Invocant::Bridged { plugin,
-        /// token, match_mode }` so the freeze pass never pins a guessed
-        /// class; core then resolves it generically by the declared match
-        /// mode (`"exact"` / `"tail"`). `None` = an ordinary receiver.
-        /// Tail is opt-in — the plugin must ask for it.
-        #[serde(default)]
-        bridged: Option<crate::model::conventions::BridgedMatch>,
-        /// The invocant is the `key` mark this plugin laid on the value at
-        /// `at`, read at query time (`Invocant::Marked`); `invocant` is then
-        /// unused and `bridged` says how the read token matches a class.
-        #[serde(default)]
-        invocant_mark: Option<MarkRead>,
     },
     /// Emit a diagnostic at a span — the pluggable-lint channel. A
     /// pattern selects the sites, `on_match` decides, and the
