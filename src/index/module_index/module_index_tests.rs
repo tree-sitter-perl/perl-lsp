@@ -3741,6 +3741,50 @@ fn a_contract_less_override_answers_from_its_body_with_rows_on() {
     }
 }
 
+/// A row's question reaches the reader's index as the file asked it: a plain
+/// sub is called with no receiver, so its first argument is what the caller
+/// passed and never the sub's own class; a call passing a list of unknown
+/// length says no count, so it picks no arm by one; and one call asked for a
+/// scalar and for a list is two questions. Each value is read by a file that
+/// never saw the call, through the row and through the file.
+#[test]
+fn a_question_kept_in_a_row_is_asked_as_the_file_asked_it() {
+    let utils = parse_source_to_cached(
+        "package Utils;\n\
+sub make { my ($record, $global) = @_; my $user = $record->new(); return $user }\n\
+sub pick { return 'none' unless @_; return [1] }\n\
+sub ways { return wantarray ? (1, 2) : 'one' }\n1;\n",
+        "Utils",
+    );
+    let problem = parse_source_to_cached(
+        "package Problem;\nuse Utils;\n\
+sub new { return bless {}, shift }\n\
+sub init { my ($c, $record, $global) = @_; $c->{made} = Utils::make($record, $global); $c->{picked} = Utils::pick(@$global); return }\n\
+sub both { my $one = Utils::ways(7); my ($first) = Utils::ways(7); return { one => $one, first => $first } }\n1;\n",
+        "Problem",
+    );
+    let src = "package ShowMe;\nuse parent -norequire, 'Problem';\nsub go { my ($c) = @_; my $made = $c->{made}; my $picked = $c->{picked}; my $both = Problem::both(); my $one = $both->{one}; my $first = $both->{first};\nreturn 1 }\n1;\n";
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+    let tree = parser.parse(src, None).unwrap();
+    let fa = crate::build::builder::build(&tree, src.as_bytes());
+    let mut answers = Vec::new();
+    for rows in [false, true] {
+        let idx = if rows { index_keeping_rows_in_memory() } else { ModuleIndex::new_for_test() };
+        for m in [&utils, &problem] {
+            idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
+        }
+        for _ in 0..2 {
+            let at = |v| fa.inferred_type_via_bag_ctx(v, crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(3, 0)), Some(&idx));
+            let (made, picked) = (at("$made"), at("$picked"));
+            let (one, first) = (at("$one"), at("$first"));
+            assert!(!format!("{made:?}").contains("Utils"), "rows {rows}: the first argument is not the sub's own class: {made:?}");
+            answers.push((made, picked, one, first));
+        }
+    }
+    assert!(answers.windows(2).all(|w| w[0] == w[1]), "rows on reads as rows off: {answers:#?}");
+}
+
 /// A list another file's sub pushes its arguments onto (`add_kid`'s
 /// `push @{ $s->{kids} }, @_`) reads the same through a stored row as
 /// through the file.
