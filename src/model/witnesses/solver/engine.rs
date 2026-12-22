@@ -1573,9 +1573,9 @@ impl SysKey {
         use crate::solver::solve::{solve_system, Solver, System};
         // An answer may be as large as what the equations hold, and a print
         // past that is only its shared parts unfolding: as every seam that
-        // reads a value back (`ValueStore::join`), the budget is the
-        // question's own size and room for what the solve adds.
-        let print_budget = (self.nodes() as usize).saturating_add(crate::solver::graph::PRINT_BUDGET);
+        // reads a value back (`ValueStore::join`), the budget is
+        // `print_room`.
+        let print_budget = crate::solver::graph::print_room(self.nodes() as usize, self.eqs.iter().any(|(t, _)| t.runs_list_op()));
         let cfg = crate::solver::graph::SolveConfig { rules: self.rules, print_budget, ..crate::solver::graph::SolveConfig::new(&crate::model::file_analysis::SOLVER_RULES) };
         let mut store = crate::solver::graph::Store::with_config(cfg);
         let mut sys = System::default();

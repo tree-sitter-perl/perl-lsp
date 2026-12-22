@@ -1666,7 +1666,7 @@ pub(super) fn in_value_stores<K: Kinds, R>(f: impl FnOnce(&mut super::store::Val
 /// What `path` reads off `base`, a value no unknown names, by the solver's
 /// read; `None` where the store cannot hold or print it.
 pub(crate) fn part_in_store<K: Kinds>(base: &Value<K>, path: &[crate::solver::graph::Step], order: &dyn TypeOrder) -> Option<Value<K>> {
-    let budget = super::lower::printed_size(base).saturating_add(crate::solver::graph::PRINT_BUDGET);
+    let budget = crate::solver::graph::print_room(super::lower::printed_size(base), crate::solver::graph::runs_list_op(path));
     let v = in_value_stores(|stores| stores.part(base, path, order, budget));
     super::store::charge(&[base], v.as_ref());
     v
@@ -2195,7 +2195,7 @@ fn join_precise<K: Kinds>(
     if order.holds(Subsumption::ClassNameIsClass) {
         match (a, b) {
             (T::RefTagOf { names: Some(c), .. }, other) | (other, T::RefTagOf { names: Some(c), .. })
-                if other.class_name().zip(c.class_name()).is_some_and(|(o, n)| o == n || order.isa(n, o)) =>
+                if other.class_name().zip(c.class_name()).is_some_and(|(o, n)| order.takes_in(o, n)) =>
             {
                 return Some(other.clone());
             }
@@ -2207,8 +2207,8 @@ fn join_precise<K: Kinds>(
         // parametric flavor) stays two arms until the join agrees on the
         // base and keeps the shared marks (docs/adr/brands.md).
         (Some(x), Some(y)) if x == y => return None,
-        (Some(x), Some(y)) if order.isa(x, y) => return Some(b.clone()),
-        (Some(x), Some(y)) if order.isa(y, x) => return Some(a.clone()),
+        (Some(x), Some(y)) if order.takes_in(y, x) => return Some(b.clone()),
+        (Some(x), Some(y)) if order.takes_in(x, y) => return Some(a.clone()),
         (Some(_), Some(_)) => return None,
         // An object and a hash overlap without either holding the other: an
         // object may be no hash (`bless [], C`, a core `class`), and a bare
