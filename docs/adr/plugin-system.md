@@ -338,7 +338,10 @@ parse refuses the whole plugin with the entry named: half a plugin is harder
 to notice than none. Words with a fixed vocabulary (`projections`, a
 diagnostic's `severity`) are enums on the API type, so a misspelling is a
 parse failure; a word whose vocabulary belongs to plugins (an attribute
-macro's `signal`) stays a string.
+macro's `signal`) stays a string. A key nothing reads is refused the same way
+(`rhai_host::decode`, the one door a script's values come in by): left alone, a
+misspelt optional key is a default taken in silence. A plugin for a newer API
+never gets that far, since its `api()` is checked first.
 
 `RhaiPlugin::dispatch` logs failures at `log::error!` and returns empty
 results. A plugin bug (bad emission shape, parse error, kill-switch trigger)
