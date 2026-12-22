@@ -190,7 +190,7 @@ fn bound_args<'t>(args: Node<'t>) -> Vec<Node<'t>> {
     out.into_iter().filter(|n| n.is_named()).map(crate::cst::ungrouped).collect()
 }
 
-/// Compile every Perl pattern query once, up front, at plugin-registry load.
+/// Compile every pattern query once, up front, at plugin-registry load.
 ///
 /// `cached_pattern_query`'s memo is process-wide but compiles OUTSIDE its
 /// lock and is populated lazily on first dispatch. Under the parallel cold
@@ -202,7 +202,6 @@ fn bound_args<'t>(args: Node<'t>) -> Vec<Node<'t>> {
 pub(crate) fn warm_pattern_queries<'a>(specs: impl Iterator<Item = &'a PatternSpec>) {
     use rayon::prelude::*;
     let sources: Vec<&str> = specs
-        .filter(|s| s.language == "perl")
         .map(|s| s.query.as_str())
         .collect();
     // Distinct sources compile independently, and `cached_pattern_query`
@@ -224,9 +223,6 @@ pub(crate) fn warm_pattern_queries<'a>(specs: impl Iterator<Item = &'a PatternSp
 /// subtleties, …). Run by `--plugin-check` and by
 /// `bundled_pattern_expects_hold` over every bundled pattern.
 pub(crate) fn verify_pattern_expects(spec: &PatternSpec) -> Result<(), String> {
-    if spec.language != "perl" {
-        return Ok(());
-    }
     let query = cached_pattern_query(&spec.query)
         .map_err(|e| format!("pattern `{}`: query compile failed: {}", spec.name, e))?;
     let mut parser = super::create_parser();
@@ -329,9 +325,6 @@ fn eligible_walk_specs<'p>(
     let mut out = Vec::new();
     for p in plugins.all() {
         for spec in p.patterns() {
-            if spec.language != "perl" {
-                continue;
-            }
             match cached_pattern_query(&spec.query) {
                 Ok(q) => out.push((p, spec, q)),
                 Err(e) => log::error!(

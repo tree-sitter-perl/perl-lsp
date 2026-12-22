@@ -15,7 +15,7 @@ use std::sync::Arc;
 /// field-queryability trap) fails HERE, not in production.
 #[test]
 fn bundled_pattern_expects_hold() {
-    let reg = crate::build::plugin::default_plugin_registry();
+    let reg = crate::build::plugin::plugin_registry(crate::model::conventions::PERL_LANGUAGE);
     let mut checked = 0usize;
     for p in reg.all() {
         for spec in p.patterns() {
@@ -56,7 +56,6 @@ impl BridgePlugin {
             triggers: vec![Trigger::Always],
             patterns: vec![PatternSpec {
                 name: "make".into(),
-                language: "perl".into(),
                 query: r#"
                     (method_call_expression
                       method: (_) @verb (#eq? @verb "make_widget")
@@ -103,7 +102,6 @@ impl WidgetPlugin {
             triggers: vec![Trigger::ClassIsa("Widget::Base".into())],
             patterns: vec![PatternSpec {
                 name: "finish".into(),
-                language: "perl".into(),
                 query: r#"
                     (method_call_expression
                       method: (_) @verb (#eq? @verb "finish_widget")
@@ -317,7 +315,6 @@ impl QueuePlugin {
             triggers: vec![Trigger::Always],
             patterns: vec![PatternSpec {
                 name: "enqueue".into(),
-                language: "perl".into(),
                 query: r#"
                     (method_call_expression
                       invocant: (_) @recv
@@ -437,7 +434,6 @@ impl ThrowerPlugin {
             triggers: vec![Trigger::UsesModule("Thrower".into())],
             patterns: vec![PatternSpec {
                 name: "use_thrower".into(),
-                language: "perl".into(),
                 query: r#"((use_statement) @use (#match? @use "^use Thrower"))"#.into(),
                 projections: Default::default(),
                 receiver: None,

@@ -25,6 +25,7 @@
 fn id() { "moo" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 // The base role engines this family ships: `use`-ing one makes the
 // consuming package a ROLE (is_role_package; the composer-mismatch

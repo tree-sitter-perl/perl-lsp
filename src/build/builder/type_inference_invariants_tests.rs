@@ -47,7 +47,7 @@ fn convergence_chain_resolves_through_four_reassignment_hops() {
         sub c { my $x = b()->step;    return $x }
         sub d { my $x = c()->step;    return $x }
     "#;
-    let fa = build_with(source, super::default_plugin_registry());
+    let fa = build_with(source, super::plugin_registry(crate::model::conventions::PERL_LANGUAGE));
 
     for name in ["make", "a", "b", "c", "d"] {
         assert_eq!(
@@ -186,7 +186,7 @@ fn post_walk_fold_is_observably_idempotent() {
         sub a { my $x = Bar->new->make_two(1)->step; return $x }
     "#;
 
-    let plugins = super::default_plugin_registry();
+    let plugins = super::plugin_registry(crate::model::conventions::PERL_LANGUAGE);
     let fa_once = build_with(source, plugins.clone());
     let fa_twice = build_with_extra_re_fold(source, plugins);
 
@@ -369,7 +369,7 @@ fn fold_converges_on_self_recursive_call_binding() {
         }
         1;
     "#;
-    let plugins = super::default_plugin_registry();
+    let plugins = super::plugin_registry(crate::model::conventions::PERL_LANGUAGE);
     let fa_once = build_with(source, plugins.clone());
     let fa_twice = build_with_extra_re_fold(source, plugins);
     // And the settled answer must be stable under one more fold pass.

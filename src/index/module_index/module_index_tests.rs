@@ -3198,7 +3198,7 @@ fn module_names_carry_the_role_of_their_file() {
     crate::index::module_index::stub_index::insert_source(&idx, "Shop::Dep", "package Shop::Dep;\n1;\n");
     let src = "package Shop::Mine;\n1;\n";
     let tree = crate::build::builder::create_parser().parse(src, None).unwrap();
-    let fa = crate::build::builder::build_with_plugins(&tree, src.as_bytes(), crate::build::plugin::default_plugin_registry());
+    let fa = crate::build::builder::build_with_plugins(&tree, src.as_bytes(), crate::build::plugin::plugin_registry(crate::model::conventions::PERL_LANGUAGE));
     idx.insert_workspace_for_test(PathBuf::from("/ws/lib/Shop/Mine.pm"), fa);
     let mut got = idx.complete_module_names("Shop");
     got.sort_by(|a, b| a.0.cmp(&b.0));

@@ -569,7 +569,7 @@ pub fn signature_help(
     // hash of a dispatcher — native would mis-show the task sig).
     let mut skip_string_dispatch = false;
     if let Some(qctx) = cursor_context::build_plugin_query_context(analysis, tree, text.as_bytes(), point, Some(module_index)) {
-        let registry = crate::build::plugin::default_plugin_registry();
+        let registry = crate::build::plugin::plugin_registry(crate::model::conventions::PERL_LANGUAGE);
         let (uses, parents) = analysis.trigger_view_at(point);
         let query = crate::build::plugin::TriggerQuery {
             package_uses: &uses,

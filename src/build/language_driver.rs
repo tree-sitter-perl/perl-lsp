@@ -726,7 +726,7 @@ impl PackDriver {
     ) {
         fa.pack.macro_defs = macro_defs;
         fa.pack.file_module = ctx.module.clone();
-        apply_attribute_macros(fa, recovered);
+        apply_attribute_macros(fa, self.id(), recovered);
         // Access-specifier regions: a fresh parse of the ORIGINAL source
         // (spans already in original coords, no remap needed) tags each
         // member symbol private or protected when its declaration falls
@@ -907,12 +907,12 @@ fn cmake_driver() -> PackDriver {
 /// net) — only the SIGNAL is plugin-gated: core owns the recovery mechanism,
 /// the plugin owns what the macro means (rule #10).
 #[cfg(feature = "pack-langs")]
-fn apply_attribute_macros(fa: &mut FileAnalysis, recovered: &[(String, String)]) {
+fn apply_attribute_macros(fa: &mut FileAnalysis, language: &'static str, recovered: &[(String, String)]) {
     use crate::model::file_analysis::SymKind;
     if recovered.is_empty() {
         return;
     }
-    let signals = crate::build::plugin::default_plugin_registry().attribute_macro_signals();
+    let signals = crate::build::plugin::plugin_registry(language).attribute_macro_signals();
     for (class_name, macro_token) in recovered {
         let Some(signal) = signals.get(macro_token) else { continue };
         for sym in fa.symbols_mut() {
