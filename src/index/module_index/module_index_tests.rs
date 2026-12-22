@@ -3573,6 +3573,41 @@ fn a_question_asked_inside_a_row_closes_none_of_the_row_s_unknowns() {
     }
 }
 
+/// A constructor whose object a loop writes, then a call on a slot of it
+/// (`$self->{LO}->Time`): the slot is anything, so the call is, and the
+/// object it is written into stands. Read as nothing, the call would have
+/// no value and `Lay->new` would never come back.
+#[test]
+fn a_call_on_a_slot_of_an_object_a_loop_writes_has_a_value_with_rows_on() {
+    let lay = parse_source_to_cached(
+        "package Lay;\nsub new { my ($type, %param) = @_; my $self = {%param}; bless($self, $type); for my $l (@main::D) { $self->{U} = 1; } $self->{T} = $self->{LO}->Time; return $self }\n1;\n",
+        "Lay",
+    );
+    let src = "use Lay;\nmy $l = Lay->new;\n1;\n";
+    let [off, on] = read_rows_off_and_on(&[&lay], src, "$l", tree_sitter::Point::new(2, 0));
+    assert!(off.as_ref().is_some_and(|t| t.class_name() == Some("Lay")), "decoding the file reads the object: {off:?}");
+    assert_eq!(on, off, "rows on reads as rows off");
+}
+
+/// A call on a string that names a class (`$self->row_class->new`), and on
+/// one a branch may not reach: the solver has no case for a string, which
+/// is no answer and never a proof that the call does not come back.
+#[test]
+fn a_call_on_a_string_naming_a_class_has_a_value_with_rows_on() {
+    let row = parse_source_to_cached("package Row;\nsub new { my $class = shift; my $self = bless({}, $class); return $self }\n1;\n", "Row");
+    let src = "use Tab;\nmy $r = Tab->new->add(1);\n1;\n";
+    for body in ["$n = $s->row_class->new($s);", "unless ($n) { $n = $s->row_class->new($s); }"] {
+        let tab = parse_source_to_cached(
+            &format!("package Tab;\nsub new {{ my $class = shift; return bless({{}}, $class) }}\nsub row_class {{ return 'Row' }}\nsub add {{ my ($s, $x, $n) = @_; {body} return $n }}\n1;\n"),
+            "Tab",
+        );
+        let [off, on] = read_rows_off_and_on(&[&tab, &row], src, "$r", tree_sitter::Point::new(2, 0));
+        for (rows, t) in [("off", &off), ("on", &on)] {
+            assert!(t.as_ref().is_none_or(|t| !t.is_never()), "{body}: rows {rows}: {t:?}");
+        }
+    }
+}
+
 /// A write whose value is still held (`$public->{id} = $t->id`, the call
 /// filled later) steps to the unknown it was read from: the reader takes
 /// no step there, and the answer is the hash the file builds, never the
