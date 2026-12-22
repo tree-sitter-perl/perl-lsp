@@ -1530,10 +1530,10 @@ impl Symbol {
     }
 
     /// Whether this variable's sigil already says it holds `ty`.
-    pub fn sigil_states(&self, ty: &InferredType) -> bool {
+    pub fn sigil_states(&self, ty: &super::Shown) -> bool {
         match &self.detail {
             SymbolDetail::Variable { sigil, .. } | SymbolDetail::Field { sigil, .. } => {
-                crate::model::conventions::sigil_states(*sigil, ty)
+                ty.bare_container().is_some_and(|c| crate::model::conventions::sigil_states(*sigil, c))
             }
             _ => false,
         }
@@ -1544,36 +1544,25 @@ impl Symbol {
     /// (`Box**`, `const Box*`). THE single "name: type" projection — hover,
     /// member hover, inlay hints, and signature help all render through it, so
     /// the pointer stars can't vanish on some surfaces and not others.
-    pub fn display_type(&self, ty: &InferredType) -> String {
+    pub fn display_type(&self, ty: impl Into<super::Shown>) -> String {
         self.display_type_with(ty, &super::shown::EngineWords)
     }
 
     /// `display_type` through a language's type vocabulary
     /// (`FileAnalysis::display_type_of` supplies the file's).
-    pub fn display_type_with(&self, ty: &InferredType, vocab: super::shown::TypeVocab) -> String {
+    pub fn display_type_with(&self, ty: impl Into<super::Shown>, vocab: super::shown::TypeVocab) -> String {
         self.display_type_in(ty, vocab, super::shown::TypeDetail::Label).to_string()
     }
 
     /// `display_type_with` writing a shape at `detail`, as its parts.
     pub fn display_type_in(
         &self,
-        ty: &InferredType,
+        ty: impl Into<super::Shown>,
         vocab: super::shown::TypeVocab,
         detail: super::shown::TypeDetail,
     ) -> super::shown::TypeLabel {
-        use super::shown::{LabelTarget, TypeLabel};
-        // A template instance displays its full spelling (`Box<Widget>`)
-        // — presentation keeps the args even though dispatch keys the
-        // base. Other flavors keep the dispatch-class display.
-        let base = match ty.as_parametric() {
-            Some(p @ ParametricType::Instance { .. }) => super::shown::parametric_label(p, vocab),
-            _ => match ty.class_name() {
-                Some(class) => TypeLabel::named(class, LabelTarget::Class(InferredType::ClassName(class.to_string()))),
-                None => super::shown::type_label_in(ty, vocab, detail),
-            },
-        };
         let stars: String = self.deref_stack.iter().map(|s| s.render()).collect();
-        base.then_str(&stars)
+        ty.into().declared_label(vocab, detail).then_str(&stars)
     }
 
     /// This callable's declared parameter arity, from whichever source carries

@@ -101,7 +101,7 @@ pub(super) fn import_candidates(
                     .whole_present(cached)
                     .sub_info_view(name)
                     .and_then(|s| s.return_type(None))
-                    .filter(crate::model::file_analysis::InferredType::is_known)
+                    .and_then(crate::model::file_analysis::Shown::known)
                     .map(|rt| format!("→ {} ", origin.render_type(&rt)))
                     .unwrap_or_default();
 
@@ -210,7 +210,7 @@ pub(super) fn completion_detail_for_import(
 ) -> String {
     if let Some(whole) = whole {
         if let Some(sub_info) = whole.sub_info_view(name) {
-            if let Some(rt) = sub_info.return_type(None).filter(crate::model::file_analysis::InferredType::is_known) {
+            if let Some(rt) = sub_info.return_type(None).and_then(crate::model::file_analysis::Shown::known) {
                 return format!("→ {} ({})", whole.render_type(&rt), module_name);
             }
         }
