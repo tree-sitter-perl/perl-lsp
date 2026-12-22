@@ -2586,7 +2586,10 @@ impl<K: Kinds> v::Held<K> {
     }
 
     fn holds_mark(&self, m: NodeMark) -> bool {
-        self.any_node_marked_in(m, &mut |t| t.is_mark(m), &mut Default::default())
+        match self.term() {
+            t @ Value::Rec(r) => t.is_mark(m) || r.defs().holds_mark(m),
+            t => t.holds_mark(m),
+        }
     }
 }
 
@@ -2750,10 +2753,28 @@ impl<K: Kinds> Value<K> {
         self.any_node_in(f, seen)
     }
 
-    /// Whether any node of this value is of mark `m` (`any_node` with that
-    /// test), each shared list below answered by what it remembers.
+    /// Whether any node of this value is of mark `m` (`any_node_marked` with
+    /// that test), each shared list below answered by what it remembers and
+    /// never walked again: a value `n` deep whose every level is asked
+    /// costs `n`.
     pub(crate) fn holds_mark(&self, m: NodeMark) -> bool {
-        self.any_node_marked(m, &mut |t| t.is_mark(m))
+        use Value as T;
+        if self.is_mark(m) {
+            return true;
+        }
+        with_stack_headroom(|| match self {
+            T::HashWithKeys { keys, rest, .. } => {
+                rest.as_ref().is_some_and(|r| r.key.holds_mark(m) || r.value.holds_mark(m)) || keys.holds_mark(m)
+            }
+            T::Sequence(seq) => seq.slots().holds_mark(m),
+            T::Parametric(v::ParametricType::Instance { args, .. }) => args.iter().any(|t| t.holds_mark(m)),
+            T::Union(arms) => arms.iter().any(|t| t.holds_mark(m)),
+            T::Optional(t) | T::Open(t) | T::Hopefully(t) | T::TypeConstraintOf(Some(t)) | T::Pending { so_far: Some(t), .. } => t.holds_mark(m),
+            T::Branded { base, .. } => base.holds_mark(m),
+            // As `any_node_marked_in` reads one.
+            T::Rec(r) if matches!(m, NodeMark::Lazy) => r.defs().holds_mark(m),
+            _ => false,
+        })
     }
 
     fn is_mark(&self, m: NodeMark) -> bool {
