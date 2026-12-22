@@ -170,7 +170,7 @@ struct AuxTable {
     map: HashMap<u32, Aux>,
     names: HashMap<u32, Vec<u32>>,
     /// Who holds whom: for each name, the aux whose equation names it.
-    held_by: HashMap<u32, std::collections::HashSet<u32>>,
+    held_by: HashMap<u32, Holders>,
     by_shape: HashMap<u64, Vec<u32>>,
 }
 
@@ -181,18 +181,24 @@ struct AuxTable {
 struct DeferredTable {
     map: HashMap<u32, InferredType>,
     names: HashMap<u32, Vec<u32>>,
-    held_by: HashMap<u32, std::collections::HashSet<u32>>,
+    held_by: HashMap<u32, Holders>,
 }
 
+/// The unknowns holding one, read in the order they were named. A look at
+/// them is charged by the step (`no_longer_held_open`), and how many steps it
+/// takes turns on the order: hash order moves between runs, and would cut a
+/// question near its limit in one and not in the next.
+type Holders = std::collections::BTreeSet<u32>;
+
 /// File `k` under each name it holds.
-fn hold(held_by: &mut HashMap<u32, std::collections::HashSet<u32>>, k: u32, names: &[u32]) {
+fn hold(held_by: &mut HashMap<u32, Holders>, k: u32, names: &[u32]) {
     for n in names {
         held_by.entry(*n).or_default().insert(k);
     }
 }
 
 /// Take `k` out from under each name it held.
-fn unhold(held_by: &mut HashMap<u32, std::collections::HashSet<u32>>, k: u32, names: &[u32]) {
+fn unhold(held_by: &mut HashMap<u32, Holders>, k: u32, names: &[u32]) {
     for n in names {
         if let Some(v) = held_by.get_mut(n) {
             v.remove(&k);
@@ -414,7 +420,7 @@ struct Reading {
     terms: Vec<Vec<u32>>,
     /// The unknowns the rows held at the last look. Letting go of one writes
     /// nothing, so the next look finds those let go by what is missing.
-    held: std::collections::HashSet<u32>,
+    held: Holders,
 }
 
 /// A stored row being read: until this drops, every unknown the row's term
@@ -450,9 +456,9 @@ impl Drop for RowReading {
 /// Every live unknown the rows being read reach. Followed when a close asks,
 /// not kept from the reader's last step: a question the step asks can give a
 /// held unknown a name it did not hold then.
-fn held_by_rows() -> std::collections::HashSet<u32> {
+fn held_by_rows() -> Holders {
     let mut stack: Vec<u32> = READING.with(|r| r.borrow().terms.iter().flatten().copied().collect());
-    let mut held = std::collections::HashSet::new();
+    let mut held = Holders::new();
     while let Some(k) = stack.pop() {
         if is_live(k) && held.insert(k) {
             with_names(k, |ns| stack.extend(ns));
@@ -1018,7 +1024,7 @@ fn no_longer_held_open() -> std::collections::BTreeSet<u32> {
 /// name that is no live unknown, or an unknown the rows being read hold.
 /// `found` keeps what a walk settled: every unknown on the way to such a
 /// name, or every one it visited if it met none.
-fn held_open(k: u32, held: &std::collections::HashSet<u32>, found: &mut HashMap<u32, bool>, walked: &mut u64) -> bool {
+fn held_open(k: u32, held: &Holders, found: &mut HashMap<u32, bool>, walked: &mut u64) -> bool {
     if let Some(&open) = found.get(&k) {
         return open;
     }
@@ -1839,8 +1845,24 @@ mod tests {
     /// and are done in.
     #[test]
     fn a_look_at_what_was_written_finds_what_a_look_at_everything_does() {
+        let found: usize = (1..400).map(|seed| a_random_run(seed).0).sum();
+        assert!(found > 400, "{found}");
+    }
+
+    /// What the looks charge is the same every time: a question near its
+    /// limit is cut in every run or in none.
+    #[test]
+    fn the_looks_of_one_run_charge_the_same_every_time() {
+        for seed in 1..200 {
+            assert_eq!(a_random_run(seed).1, a_random_run(seed).1, "seed {seed}");
+        }
+    }
+
+    /// Systems found, and the work charged for finding them.
+    fn a_random_run(seed: u64) -> (usize, u64) {
+        let _query = crate::util::query_budget::enter();
         let mut found = 0;
-        for seed in 1..400u64 {
+        {
             let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
             let mut roll = |n: u64| {
                 x ^= x << 13;
@@ -1898,7 +1920,7 @@ mod tests {
             let left: Vec<u32> = AUX.with(|a| a.borrow().keys().copied().collect());
             forget_aux(&left);
         }
-        assert!(found > 400, "{found}");
+        (found, crate::util::query_budget::used().work)
     }
 
     /// `f($a, $b)` where each argument is a finished loop: the call holds
