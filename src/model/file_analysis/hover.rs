@@ -27,7 +27,7 @@ pub(crate) fn formal_line(formal: Option<&str>) -> String {
 /// A language's words for a rendering (`TypeWords`), from its conventions.
 struct LanguageWords(&'static crate::model::conventions::LanguageConventions);
 
-impl super::completion::TypeWords for LanguageWords {
+impl super::shown::TypeWords for LanguageWords {
     fn tag(&self, tag: &str) -> Option<String> {
         self.0.type_label(tag).map(str::to_string)
     }
@@ -45,7 +45,7 @@ impl super::completion::TypeWords for LanguageWords {
 /// hover sets beside a label that names its recursions.
 struct FormalWords(&'static crate::model::conventions::LanguageConventions);
 
-impl super::completion::TypeWords for FormalWords {
+impl super::shown::TypeWords for FormalWords {
     fn tag(&self, tag: &str) -> Option<String> {
         self.0.type_label(tag).map(str::to_string)
     }
@@ -113,13 +113,13 @@ impl FileAnalysis {
     /// The type an inlay hint writes: shapes as their keys alone
     /// (`TypeDetail::Brief`), since an editor cuts a hint at a few dozen
     /// characters and hover carries the rest.
-    pub fn render_type_brief(&self, ty: &InferredType) -> super::completion::TypeLabel {
-        super::completion::type_label_in(ty, &self.type_vocab(), super::completion::TypeDetail::Brief)
+    pub fn render_type_brief(&self, ty: &InferredType) -> super::shown::TypeLabel {
+        super::shown::type_label_in(ty, &self.type_vocab(), super::shown::TypeDetail::Brief)
     }
 
     /// `display_type_of` at `TypeDetail::Brief`, for an inlay hint.
-    pub fn display_type_brief_of(&self, sym: &Symbol, ty: &InferredType) -> super::completion::TypeLabel {
-        sym.display_type_in(ty, &self.type_vocab(), super::completion::TypeDetail::Brief)
+    pub fn display_type_brief_of(&self, sym: &Symbol, ty: &InferredType) -> super::shown::TypeLabel {
+        sym.display_type_in(ty, &self.type_vocab(), super::shown::TypeDetail::Brief)
     }
 
     /// `Symbol::display_type` (class/deref-aware) through the same
