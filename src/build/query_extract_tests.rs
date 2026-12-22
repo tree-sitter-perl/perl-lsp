@@ -3680,7 +3680,7 @@ template <> struct codec<int, char> {
     let ladder: Vec<String> = fa
         .dispatch_ladder_of(&inst("codec<Widget*, char>"), None)
         .into_iter()
-        .map(|(c, _)| c)
+        .map(|t| t.class)
         .collect();
     assert_eq!(ladder, vec!["codec<T*, char>".to_string(), "codec".to_string()]);
 }

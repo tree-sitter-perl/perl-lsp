@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use tree_sitter::{Node, Point, Tree};
 
 use crate::cst::{extract_call_name, node_to_span, Field, Kind, NodeExt};
-use crate::model::file_analysis::{CrossFileLookup, FileAnalysis, InferredType, Span};
+use crate::model::file_analysis::{object_of, CrossFileLookup, FileAnalysis, InferredType, Span};
 
 // ---- Types ----
 
@@ -376,7 +376,7 @@ module_index: Option<&dyn CrossFileLookup>,
         Kind::Package | Kind::Bareword => {
             // Bareword = class name
             let text = node.utf8_text(source).ok()?;
-            Some(InferredType::ClassName(text.to_string()))
+            Some(object_of(text.to_string()))
         }
         Kind::ArrayElementExpression => {
             // `$arr[N]` — look up `@arr`'s Sequence shape via the
@@ -401,7 +401,7 @@ module_index: Option<&dyn CrossFileLookup>,
             let method_text = method_name.utf8_text(source).ok()?;
             // Constructor call returns Object(ClassName)
             if crate::model::conventions::is_constructor_name(method_text) {
-                return Some(InferredType::ClassName(class_name.to_string()));
+                return Some(object_of(class_name.to_string()));
             }
             let arg_count = crate::cst::call_args(node).len();
             analysis.find_method_return_type(class_name, method_text, module_index, Some(arg_count))
@@ -440,7 +440,7 @@ fn resolve_text_invocant(
     use crate::model::conventions::InvocantText;
     match (analysis, InvocantText::parse(text)) {
         (Some(a), _) => a.invocant_text_type(text, point, module_index),
-        (None, InvocantText::Bareword(b)) => Some(InferredType::ClassName(b.to_string())),
+        (None, InvocantText::Bareword(b)) => Some(object_of(b.to_string())),
         (None, _) => None,
     }
 }
@@ -779,7 +779,7 @@ fn resolve_node_type(
         }
         Kind::Bareword | Kind::Package => {
             let text = node.utf8_text(source).ok()?;
-            Some(InferredType::ClassName(text.to_string()))
+            Some(object_of(text.to_string()))
         }
         _ => resolve_expression_type(analysis, node, source, module_index),
     }
@@ -1414,10 +1414,10 @@ pub fn build_plugin_query_context(
             // Every class the receiver may be, joined: a union receiver
             // reaches the hook as the union it is.
             receiver_type: {
-                let classes: Vec<InferredType> = analysis
+                let classes: Vec<_> = analysis
                     .invocant_text_classes(c.invocant.as_deref(), point, module_index)
                     .into_iter()
-                    .map(InferredType::ClassName)
+                    .map(object_of)
                     .collect();
                 crate::model::file_analysis::join_all(&classes, &analysis.type_order(None))
             },

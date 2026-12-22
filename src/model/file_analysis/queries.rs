@@ -615,16 +615,7 @@ impl FileAnalysis {
                 ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
             }
         });
-        resolved.map(|t| {
-            // If the return is FirstParam, surface it as the ClassName of
-            // the enclosing package — callers chain against a concrete
-            // class, not a role.
-            if let InferredType::FirstParam { package } = t {
-                InferredType::ClassName(package)
-            } else {
-                t
-            }
-        })
+        resolved
     }
 
     /// Registry query against `Expr(span)` — the bag attachment the
@@ -1383,7 +1374,7 @@ impl FileAnalysis {
             Some(t) => {
                 // An optional return names the `{T, undef}` join behind it.
                 let mut evidence = vec!["symbol_bag".to_string()];
-                if matches!(t, InferredType::Optional(_)) {
+                if t.optional_inner().is_some() {
                     evidence.push("optional_join".into());
                 }
                 TypeProvenance::ReducerFold { reducer: "return_arms".into(), evidence }
