@@ -2154,7 +2154,7 @@ fn join_precise<K: Kinds>(
     if order.holds(Subsumption::ClassNameIsClass) {
         match (a, b) {
             (T::RefTagOf { names: Some(c), .. }, other) | (other, T::RefTagOf { names: Some(c), .. })
-                if other.class_name().zip(c.class_name()).is_some_and(|(o, n)| o == n || order.isa(n, o)) =>
+                if other.class_name().zip(c.class_name()).is_some_and(|(o, n)| order.takes_in(o, n)) =>
             {
                 return Some(other.clone());
             }
@@ -2166,8 +2166,8 @@ fn join_precise<K: Kinds>(
         // parametric flavor) stays two arms until the join agrees on the
         // base and keeps the shared marks (docs/adr/brands.md).
         (Some(x), Some(y)) if x == y => return None,
-        (Some(x), Some(y)) if order.isa(x, y) => return Some(b.clone()),
-        (Some(x), Some(y)) if order.isa(y, x) => return Some(a.clone()),
+        (Some(x), Some(y)) if order.takes_in(y, x) => return Some(b.clone()),
+        (Some(x), Some(y)) if order.takes_in(x, y) => return Some(a.clone()),
         (Some(_), Some(_)) => return None,
         // An object and a hash overlap without either holding the other: an
         // object may be no hash (`bless [], C`, a core `class`), and a bare
