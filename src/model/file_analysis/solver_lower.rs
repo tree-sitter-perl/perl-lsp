@@ -41,6 +41,7 @@ pub fn projection_step(s: &crate::model::witnesses::ProjectionStep) -> PStep {
         P::HashKey(k) => PStep::HashKey(k.clone()),
         P::ArrayIndex(i) => PStep::ArrayIndex(i64::from(*i)),
         P::Slot(i) => PStep::Slot(*i),
+        P::Tail(i) => PStep::Tail(*i),
         P::Admits(Use::Scalar(u)) => PStep::Scalar(
             match u {
                 ScalarUse::String => "String",
@@ -52,6 +53,7 @@ pub fn projection_step(s: &crate::model::witnesses::ProjectionStep) -> PStep {
         P::Admits(Use::Ref(n)) => PStep::Admits(needs(n)),
         P::Deref { hash } => PStep::Deref(*hash),
         P::List(op) => PStep::List(*op),
+        P::Entries { form, gives } => PStep::Entries(u8::from(*form), gives.as_slice().into()),
         // The step rides whole for the rules to read (`EngineRules::ref_tag`);
         // its spelling is only its identity in a system's key.
         P::RefTag { .. } => PStep::RefTag(Opaque::of(serde_json::to_string(s).expect("a ref tag step has a spelling"), Arc::new(s.clone()))),
@@ -59,7 +61,7 @@ pub fn projection_step(s: &crate::model::witnesses::ProjectionStep) -> PStep {
         P::Values => PStep::Values,
         P::Defined => PStep::Defined,
         P::Constructed => PStep::Constructed,
-        P::ValueHop { .. } | P::Key | P::ParamOf { .. } | P::ConstrainedInner | P::Tail(_) | P::ElementOrKey | P::Splice => PStep::Other(format!("{s:?}")),
+        P::ValueHop { .. } | P::Key | P::ParamOf { .. } | P::ConstrainedInner | P::ElementOrKey | P::Splice => PStep::Other(format!("{s:?}")),
     }
 }
 

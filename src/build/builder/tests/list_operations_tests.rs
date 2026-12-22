@@ -91,13 +91,13 @@ sub dl2 { my $r = [1, 'a']; my @l = $r->@*; return @l }";
     assert_eq!(returns(src, "dl2"), "Sequence<Numeric, String>");
 }
 
-/// A computed list past 64 positions keeps a rest instead (pick 7); a
-/// written one keeps every slot.
+/// A computed list keeps 64 positions and a rest for what lies past them
+/// (pick 7); a written one keeps every slot.
 #[test]
 fn a_computed_list_past_its_room_folds_into_a_rest() {
     let many = (0..70).map(|_| "1").collect::<Vec<_>>().join(", ");
     let joined = format!("sub g {{ my @a = ({many}); my @b = (@a, 'x'); return @b }}");
-    assert_eq!(returns(&joined, "g"), "ArrayRef[Numeric|String]");
+    assert_eq!(returns(&joined, "g"), "Sequence<Numeric, Numeric, Numeric, Numeric, 61 more…>");
     let xs = (0..40).map(|_| "1").collect::<Vec<_>>().join(", ");
     let src = format!("sub f {{ my @xs = ({xs}); my @m = map {{ ($_, 'a') }} @xs; return @m }}");
     assert_eq!(returns(&src, "f"), "Sequence<Numeric, String…>");

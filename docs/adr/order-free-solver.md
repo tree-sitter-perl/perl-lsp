@@ -73,8 +73,8 @@ A cyclic group is answered by the solver alone; there are no rounds.
   an auxiliary unknown (`extend`), a part read through a join a `project`, a
   method call on a held receiver a case term over every class the system can
   reach, closed under what the calls answer (`send`; past 64 classes the
-  group bails). A list entry holding a held name is taken for one value and
-  checked once solved: a solution that is a list of values bails the group.
+  group bails). A list with an entry holding a held name is a term too
+  (`entries`): it splices or counts one as the entry's solution says.
 - **Groups.** A frame whose body names a frame still open above it defers
   its equation into that frame's system, so nested loop heads and mutually
   recursive subs are one system, solved when the outermost frame closes. An

@@ -16,7 +16,7 @@ pub struct LazyRhs {
     pub expr: WitnessAttachment,
     /// The element of the right side the slot takes (a list assignment's
     /// n-th value).
-    pub slot: Option<i32>,
+    pub slot: Option<u32>,
     pub point: Option<ReadPoint>,
     pub arity: Option<u32>,
     pub demand: Option<CallDemand>,
@@ -27,7 +27,7 @@ pub struct LazyRhs {
 impl LazyRhs {
     /// What the term is told apart by, cheaply: everything but the
     /// arguments, which compare only on a tie.
-    fn key(&self) -> ((usize, u64), &WitnessAttachment, Option<i32>, Option<(tree_sitter::Point, Option<crate::model::file_analysis::Span>)>, Option<u32>, Option<u8>, &Option<InferredType>) {
+    fn key(&self) -> ((usize, u64), &WitnessAttachment, Option<u32>, Option<(tree_sitter::Point, Option<crate::model::file_analysis::Span>)>, Option<u32>, Option<u8>, &Option<InferredType>) {
         (
             self.bag,
             &self.expr,
