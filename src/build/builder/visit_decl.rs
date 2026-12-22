@@ -1978,13 +1978,13 @@ impl<'a> Builder<'a> {
     /// the array as each pass finds it. Over anything else it walks a list
     /// made before the first pass.
     fn bind_looped(&mut self, name: &str, iterable: Node<'a>, at: Point) {
-        use crate::model::witnesses::{ProjectionStep, WitnessAttachment};
-        let var = match crate::cst::deref_sigil(self.syntax, iterable) {
+        use crate::model::witnesses::{ProjectionStep, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        let (var, step) = match crate::cst::deref_sigil(self.syntax, iterable) {
             Some(crate::model::conventions::Sigil::Array) => match crate::cst::deref_operand_expr(iterable) {
-                Some(operand) => operand.is(Kind::Scalar).then_some(operand),
-                None => iterable.is(Kind::Array).then_some(iterable),
+                Some(operand) => (operand.is(Kind::Scalar).then_some(operand), ProjectionStep::Element),
+                None => (iterable.is(Kind::Array).then_some(iterable), ProjectionStep::ListElement),
             },
-            _ => None,
+            _ => (None, ProjectionStep::ListElement),
         };
         let text = var.and_then(|v| v.utf8_text(self.source).ok()).filter(|t| !crate::model::conventions::is_argument_array(t));
         let Some(text) = text else { return self.bind_element(name, iterable, at) };
@@ -1994,8 +1994,16 @@ impl<'a> Builder<'a> {
         let binding = self.binding_key_in(text, iterable.start_position(), scope);
         self.emit_expr_witness(iterable);
         self.scope_stack.extend(bound);
-        let base = WitnessAttachment::Place(Box::new(crate::model::file_analysis::Place::variable(binding)));
-        self.push_element(name, base, ProjectionStep::Element, at);
+        // Each pass takes its element where the body starts, whoever reads the
+        // name later.
+        let taken = WitnessAttachment::Expr(Span { start: at, end: at });
+        self.push_witness(Witness {
+            attachment: taken.clone(),
+            source: WitnessSource::Builder("iteration".into()),
+            payload: WitnessPayload::Edge(WitnessAttachment::Place(Box::new(crate::model::file_analysis::Place::variable(binding)))),
+            span: Span { start: at, end: at },
+        });
+        self.push_element(name, taken, step, at);
     }
 
     /// `name`, in the scope being visited, holds each element of `iterable`

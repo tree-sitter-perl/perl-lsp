@@ -234,12 +234,17 @@ impl<K: Kinds> Value<K> {
             // none, the read would depend on whether an earlier query had
             // solved the pass.
             Value::Pending { so_far: Some(_), .. } => self.so_far().spread(order),
-            // a list that may be absent or undef: `@{undef}` gives no values
-            // (or dies, under strict), never an undef value
+            // a list that may be absent gives no values there; one that may be
+            // undef gives that one value (`@{undef}`, which gives none, is
+            // `dereferenced`'s)
             Value::Hopefully(inner) | Value::Optional(inner) => {
                 let s = inner.spread(order)?;
-                let none = v::Seq::tuple(v::SharedSeq::new(Vec::new()), ListForm::Values);
-                Some(match merge_seqs(&[&s, &none], order, &mut |_| {}) {
+                let without = match self {
+                    Value::Optional(_) => vec![v::Held::new(Value::Undef)],
+                    _ => Vec::new(),
+                };
+                let without = v::Seq::tuple(v::SharedSeq::new(without), ListForm::Values);
+                Some(match merge_seqs(&[&s, &without], order, &mut |_| {}) {
                     Value::Sequence(m) => m,
                     _ => v::Seq::new(Vec::new(), vec![v::Held::new(Value::Unknown)], Vec::new(), ListForm::Values),
                 })
