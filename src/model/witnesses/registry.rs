@@ -498,6 +498,11 @@ struct CutRead {
     /// binder set afresh on the way is the same whatever the subtree was
     /// asked under, so the frame's read of it is no read of the subtree's.
     binders: super::Binders,
+    /// The subtree went on from what was assumed of the frame (a callable on
+    /// the path has no way of ending), not from its name: its answer holds
+    /// only while the frame is open, where one holding the name is solved
+    /// when the frame closes.
+    assumed: bool,
 }
 
 /// What a frame a cycle closed at had recorded when it closed, and the
@@ -531,9 +536,19 @@ impl ChaseTrace {
 
     fn add_cut(&mut self, c: CutRead) {
         match self.cuts.iter_mut().find(|x| x.frame == c.frame) {
-            Some(x) => x.binders = x.binders.union(c.binders),
+            Some(x) => {
+                x.binders = x.binders.union(c.binders);
+                x.assumed |= c.assumed;
+            }
             None => self.cuts.push(c),
         }
+    }
+
+    /// The innermost open frame this answer assumed something of: the first
+    /// to close, and with it the answer goes. Serials count up as frames
+    /// open, so the innermost frame's is the highest.
+    fn assumes(&self) -> Option<u32> {
+        self.cuts.iter().filter(|c| c.assumed).map(|c| c.frame).max()
     }
 
     fn is_empty(&self) -> bool {
@@ -668,10 +683,10 @@ impl EffectFrame {
 
     /// A closed frame's own cuts reach the frames above it by every path
     /// through the frames between, as many paths as subsets of a chain:
-    /// folding one in is idempotent, so each (frame, binders) is folded
+    /// folding one in is idempotent, so each cut is folded
     /// once (Excel::Writer::XLSX::Chart: 38 s on paths).
-    fn absorb_cut_once(&mut self, c: CutRead, passed: super::Binders, closed: &ClosedFrames, seen: &mut std::collections::HashSet<(u32, super::Binders)>) {
-        if !seen.insert((c.frame, c.binders)) {
+    fn absorb_cut_once(&mut self, c: CutRead, passed: super::Binders, closed: &ClosedFrames, seen: &mut std::collections::HashSet<(u32, super::Binders, bool)>) {
+        if !seen.insert((c.frame, c.binders, c.assumed)) {
             return;
         }
         let Some(frame) = closed.get(&c.frame) else {
@@ -1977,9 +1992,9 @@ pub(super) struct QueryState {
     holder_ids: std::collections::HashMap<Holder, u32, crate::model::witnesses::FixedState>,
     /// `Holder::Candidate`'s answers, by index; `None` once remembered.
     unsettled_candidates: Vec<Option<UnsettledCandidate>>,
-    /// Effect answers memoized while a frame on the path was assumed to have
-    /// no way of ending, with that frame's position (`forget_assumed`).
-    assumed: Vec<(u32, PathMemoKey)>,
+    /// Remembered answers made on an assumption about a frame on the path,
+    /// with that frame's serial (`ChaseTrace::assumes`, `forget_assumed`).
+    assumed: Vec<(u32, CutEntry)>,
     /// Answers cut at a frame still open above them, with the outermost
     /// frame they were cut at and their fold-memo key: once that frame has
     /// solved its recursion, each is what a fresh query of its key computes,
@@ -2007,7 +2022,8 @@ pub(super) struct QueryState {
     /// The expressions `expr_ends` is inside, by bag. Its own cycle guard:
     /// the effect walk follows edges `query_rec` never frames, and a span
     /// that several nodes collapse onto (a macro expansion) edges to itself.
-    ends_path: std::collections::HashSet<(usize, WitnessAttachment), crate::model::witnesses::FixedState>,
+    /// Keyed by the open path frame too: past a frame, `query_rec` cuts.
+    ends_path: std::collections::HashSet<(u32, usize, WitnessAttachment), crate::model::witnesses::FixedState>,
     /// The frames on the path, by position: each one's serial.
     path_frames: Vec<u32>,
     /// The serial the next path frame takes; never reused within a query.
@@ -2228,6 +2244,9 @@ impl QueryState {
         };
         if let Some(v) = &v {
             self.note_holder(v, || Holder::FanOut(memo_key.clone()), || fan_out_name(&memo_key.0));
+        }
+        if let Some(frame) = effect.assumes() {
+            self.assumed.push((frame, CutEntry::FanOut(memo_key.clone())));
         }
         let stored = self.remembered_taint(taint, cut, CutEntry::FanOut(memo_key.clone()));
         self.fan_out_memo
@@ -2471,6 +2490,11 @@ impl QueryState {
         // for this query only.
         if self.open_effect().effect.refused || effect.as_ref().is_some_and(|e| e.refused) {
             crate::util::ghost_stats::count("session.memo_refused_walk");
+            return;
+        }
+        // So is an answer that assumed something of a frame still open.
+        if self.open_effect().effect.assumes().is_some() {
+            crate::util::ghost_stats::count("session.memo_assumed_walk");
             return;
         }
         let paid = Paid::of(node);
@@ -3151,7 +3175,8 @@ impl QueryState {
             }
             None => super::Binders::NONE,
         };
-        self.open_effect().effect.add_cut(CutRead { frame: serial, binders });
+        let assumed = q.is_some_and(|q| q.attachment.asks_effects());
+        self.open_effect().effect.add_cut(CutRead { frame: serial, binders, assumed });
     }
 
     /// `effect` with every cut it carries paid by the frame it names
@@ -3243,21 +3268,27 @@ impl QueryState {
         }
     }
 
-    /// The frame at `pos` has closed: an effect answer computed assuming it
-    /// had no way of ending is no answer once it has one, so it leaves the
-    /// memo.
+    /// The frame at `pos` has closed: an answer made on what was assumed of
+    /// it while it was open leaves the memo.
     fn forget_assumed(&mut self, pos: u32) {
         if self.assumed.is_empty() {
             return;
         }
-        let memo = &mut self.memo;
-        self.assumed.retain(|(cut, key)| {
-            let live = *cut < pos;
-            if !live {
-                memo.remove(key);
+        let closed = self.path_frames[pos as usize];
+        for (_, entry) in self.assumed.extract_if(.., |(frame, _)| *frame >= closed) {
+            match entry {
+                CutEntry::Memo(key) => drop(self.memo.remove(&key)),
+                CutEntry::FanOut(key) => drop(self.fan_out_memo.remove(&key)),
             }
-            live
-        });
+        }
+    }
+
+    /// What the open frame read of the frames it was cut at, it read by
+    /// guessing: a name it could not look into stood for anything.
+    fn assume_open_cuts(&mut self) {
+        for c in &mut self.open_effect().effect.cuts {
+            c.assumed = true;
+        }
     }
 
     pub(super) fn new() -> Self {
@@ -4597,7 +4628,9 @@ impl ReducerRegistry {
             pending.fk.0 .4 = memo_key.0 .4;
             pending
         });
-        match (fold_key, taint) {
+        // An answer made on an assumption is no one's once the frame it
+        // assumed of closes (`forget_assumed`).
+        match (fold_key.filter(|_| effect.assumes().is_none()), taint) {
             // An answer that names a pass is the pass's until it closes:
             // nothing outlives the query holding a name.
             (Some(fold_key), Taint::PATH) if cut != Taint::TRUNCATED && !short && matches!(&*result, ReducedValue::Type(t) if t.names_a_pass()) => {
@@ -4617,8 +4650,8 @@ impl ReducerRegistry {
         // Cache the off-path resolution. The query depends only on
         // `(bag, attachment, receiver-class, arity)` (all in `key`) plus
         // the static context, which is fixed for one top-level query.
-        if taint == Taint::PATH && q.attachment.asks_effects() {
-            state.assumed.push((cut, memo_key.clone()));
+        if let Some(frame) = effect.assumes() {
+            state.assumed.push((frame, CutEntry::Memo(memo_key.clone())));
         }
         state.note_holder(&result, || Holder::Answer(memo_key.clone()), || frame_name(bag, q));
         let stored = state.remembered_taint(taint, cut, CutEntry::Memo(memo_key.clone()));
@@ -8265,17 +8298,19 @@ impl ReducerRegistry {
     /// `query_rec` never frames, so it carries its own guard: a span several
     /// nodes collapse onto (a C macro expansion) edges to itself.
     fn ends_walk(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, att: &WitnessAttachment, ask: EndsAsk) -> EndsWalk {
-        let key = (bag as *const WitnessBag as usize, att.clone());
+        let key = (state.path_len, bag as *const WitnessBag as usize, att.clone());
         // The query's work budget bounds the walk, as it bounds `query_rec`.
         if crate::util::query_budget::spent().is_some() {
             crate::util::ghost_stats::count("expr_ends.budget_cut");
             return EndsWalk::Top;
         }
         crate::util::query_budget::charge_work(1);
-        // Reached again through a callee's own chase, which cuts its cycles
-        // on the callee: no evidence here.
+        // Met again along this walk's own edges, it adds nothing a union join
+        // does not hold: the least fixed point's bottom. Met again through a
+        // callee's chase it is walked again: the callable on the path is
+        // where that cycle is cut, and what the cut assumes is recorded.
         if !state.ends_path.insert(key.clone()) {
-            return EndsWalk::Top;
+            return EndsWalk::OnlyCycle;
         }
         let walked = crate::util::stack::with_stack_headroom(|| self.ends_walk_body(bag, q, state, att, ask));
         state.ends_path.remove(&key);
@@ -8298,13 +8333,8 @@ impl ReducerRegistry {
                 // A call reached through its ref (`Expr(call) → Expression`).
                 // Value flow (`Expr → Expr`) is not how an expression ends:
                 // the calls a statement runs are named where it is minted
-                // (gates, guard exits). One already on the walk adds nothing
-                // a union join does not hold: the least fixed point's bottom.
+                // (gates, guard exits).
                 WitnessPayload::Edge(t @ WitnessAttachment::Expression(_)) => {
-                    if state.ends_path.contains(&(bag as *const WitnessBag as usize, t.clone())) {
-                        cycled = true;
-                        continue;
-                    }
                     match self.ends_walk(bag, q, state, t, ask) {
                         EndsWalk::Ends(e) => join(e),
                         EndsWalk::OnlyCycle => cycled = true,
@@ -8461,6 +8491,7 @@ impl ReducerRegistry {
         // The classes a receiver held by name may be are its system's to
         // say: the call may end any way.
         if holds_solver_name(t) {
+            state.assume_open_cuts();
             return None;
         }
         let mut out: Option<Ends> = None;

@@ -154,3 +154,25 @@ fn a_reference_to_an_open_list_reads_one_way() {
 1;
 "#);
 }
+
+/// Whether a sub comes back is worked out while the subs on the path are
+/// assumed never to. An answer built on that assumption is no answer once
+/// they have closed. From IO::Socket::IP.
+#[test]
+fn an_answer_built_on_a_sub_never_ending_is_not_kept() {
+    same_from_either_end(r#"package IO::Socket::IP;
+sub configure
+{
+   bless $self, "IO::Socket::IP";
+   $self->configure( { %$arg, Family => Socket::AF_INET() } );
+}
+package # hide from indexer
+   IO::Socket::IP::_ForINET6;
+use base qw( IO::Socket::IP );
+sub configure
+{
+   $self->configure( { %$arg, Family => Socket::AF_INET6() } );
+}
+1;
+"#);
+}
