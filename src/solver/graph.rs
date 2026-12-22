@@ -3309,10 +3309,7 @@ impl Core {
             return false;
         }
         match (self.class_of(x), self.class_of(y)) {
-            // a method's invocant is an object of its class, or of one
-            // below it, whichever caller supplies it
-            (Some(c), Some(d)) if c == d => matches!(y, Arm::Class(_)) && self.is_invocant(x),
-            (Some(c), Some(d)) => self.isa.contains(&(c, d)),
+            (Some(c), Some(d)) => c != d && self.isa.contains(&(c, d)),
             // a string stands under the class it names, and so under that
             // class's ancestors
             (None, Some(d)) => self.cfg.rules.class_name_is_class && self.names_class(x).is_some_and(|c| c == d || self.isa.contains(&(c, d))),
@@ -3323,11 +3320,6 @@ impl Core {
                 _ => false,
             },
         }
-    }
-
-    /// Whether `a` is a method's invocant held whole.
-    fn is_invocant(&self, a: &Arm) -> bool {
-        matches!(a, Arm::Atom(x) if self.opaque.get(&**x).and_then(Option::as_ref).is_some_and(|v| self.cfg.engine.invocant_class(v).is_some()))
     }
 
     /// Whether some arm of `v` is `on`, or took it in. A receiver that grows
