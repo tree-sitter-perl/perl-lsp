@@ -115,6 +115,9 @@ pub struct StoredKey {
     pub demand: Option<CallDemand>,
 }
 
+/// How a digest spells a type: less what only a position in the file decides.
+pub type Spell<'s> = dyn Fn(&InferredType) -> InferredType + 's;
+
 /// What a file keeps for one key.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum StoredRow {
@@ -126,6 +129,84 @@ pub enum StoredRow {
 }
 
 impl StoredRow {
+    /// A digest of what the row says, each type in it as `spell` spells it:
+    /// two rows with one digest answer every reader alike. The names of a
+    /// recursion's defs are presentation and take no part (`InferredType`'s
+    /// `Hash`). `None` for a row that is no system of its own: what the key
+    /// answers is then the file's to say.
+    pub fn digest(&self, spell: &Spell) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
+        struct Digest<'s> {
+            h: std::collections::hash_map::DefaultHasher,
+            spell: &'s Spell<'s>,
+        }
+        impl std::io::Write for Digest<'_> {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.h.write(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl Digest<'_> {
+            fn ty(&mut self, t: &InferredType) {
+                (self.spell)(t).hash(&mut self.h);
+            }
+            fn opt(&mut self, t: &Option<InferredType>) {
+                t.is_some().hash(&mut self.h);
+                t.iter().for_each(|t| self.ty(t));
+            }
+            /// What names no type, by its wire form.
+            fn plain(&mut self, x: &impl Serialize) {
+                let _ = bincode::serialize_into(&mut *self, x);
+            }
+            fn args(&mut self, a: &StoredArgs) {
+                a.values.len().hash(&mut self.h);
+                a.values.iter().for_each(|t| self.ty(t));
+                self.plain(&a.lists_from);
+            }
+        }
+        let sys = match self {
+            StoredRow::Nothing => return Some(0),
+            StoredRow::Decode(_) => return None,
+            StoredRow::System(sys) => sys,
+        };
+        let mut d = Digest { h: Default::default(), spell };
+        d.ty(&sys.term);
+        for StoredEq { base, op } in &sys.eqs {
+            d.ty(base);
+            std::mem::discriminant(op).hash(&mut d.h);
+            match op {
+                StoredOp::Extend { hops, value, replaces } => {
+                    d.plain(&(hops, replaces));
+                    d.opt(value);
+                }
+                StoredOp::Relay { writes } => writes.iter().for_each(|(hops, v)| {
+                    d.plain(hops);
+                    d.opt(v);
+                }),
+                StoredOp::Project(step) => d.plain(step),
+                StoredOp::Reference { hash } => d.plain(hash),
+                StoredOp::Ask { question, args, exact, demand, on_receiver, otherwise } => {
+                    d.plain(&(question, exact, demand, on_receiver));
+                    d.args(args);
+                    d.opt(otherwise);
+                }
+                StoredOp::Send { callee, args, exact, demand } => {
+                    d.plain(&(callee, exact, demand));
+                    d.args(args);
+                }
+                StoredOp::Frame => {}
+                StoredOp::When { class, value } => {
+                    d.plain(class);
+                    d.ty(value);
+                }
+            }
+        }
+        Some(d.h.finish())
+    }
+
     /// Whether the row says something about the file alone. A solve its
     /// budget cut says how far one query got, so it is kept for none.
     pub fn about_the_file(&self) -> bool {

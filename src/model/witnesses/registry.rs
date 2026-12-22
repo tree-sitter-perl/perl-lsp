@@ -9103,35 +9103,41 @@ impl ReducerRegistry {
     /// receiver and each argument free and every exit held as a question
     /// (`IndexReads::residual`), in a scope and a memo of its own.
     fn residual_row(&self, full: &crate::model::file_analysis::FileAnalysis, q: &ReducerQuery, ladder: &ClassLadder) -> super::solver::stored::StoredRow {
+        let of = stored::CleanKey::of(full);
+        let mut solved = stored::clean_entries(&of);
+        let (row, _) = self.edge_row(full, &q.derive(q.attachment), |q| ladder.keep_arity(q), &mut solved);
+        stored::keep_clean(of, solved);
+        row
+    }
+
+    /// `ask`'s system on `full`: its receiver, where it has one, and each
+    /// place it passes free, asked as `shape` keeps it. `solved` holds what
+    /// other keys of the same bag answered, and takes what this one adds.
+    /// With the row, what the answer read of how it was asked: an ask that
+    /// differs only in the rest has the same system.
+    pub(crate) fn edge_row(
+        &self,
+        full: &crate::model::file_analysis::FileAnalysis,
+        ask: &ReducerQuery,
+        shape: impl for<'q> Fn(ReducerQuery<'q>) -> ReducerQuery<'q>,
+        solved: &mut EdgeMemo,
+    ) -> (super::solver::stored::StoredRow, super::Binders) {
         use super::solver::engine as eng;
-        let ctx = BagContext {
-            file: full.origin(),
-            scopes: &full.scopes,
-            symbols: full.symbols(),
-            package_framework: &full.packages,
-            index: super::IndexReads::residual(),
-            package_parents: &full.packages,
-            app_surface_consumers: &full.plugin.app_surface_consumers,
-            lattice: crate::model::conventions::lattice_for(&full.language),
-            member_spaces: crate::model::conventions::member_spaces_for(&full.language),
-            iteration: &crate::model::conventions::conventions_of(&full.language).iteration,
-        };
-        let nargs = q.args().iter().count() as u32;
-        let frees = super::reducers::PassedArgs::from_places((0..nargs).map(|i| eng::free(1 + i)).collect(), q.args().lists_from());
-        let free_q = ladder
-            .keep_arity(q.derive(q.attachment))
+        let ctx = full.bag_context_reading(super::IndexReads::residual());
+        let nargs = ask.args().iter().count() as u32;
+        let frees = super::reducers::PassedArgs::from_places((0..nargs).map(|i| eng::free(1 + i)).collect(), ask.args().lists_from());
+        let free_q = shape(ask.derive(ask.attachment))
             .at(None)
-            .with_receiver(q.receiver().is_some().then(|| eng::free(0)))
-            .with_args(super::reducers::CallArgs::passed_args(frees, q.arity_hint()))
+            .with_receiver(ask.receiver().is_some().then(|| eng::free(0)))
+            .with_args(super::reducers::CallArgs::passed_args(frees, ask.arity_hint()))
             .with_context(Some(&ctx));
         // The answers one residual run computed that a fresh run computes
         // the same (clean, naming no unknown but the free ones) seed the
-        // next run of the same file.
+        // next run over the same bag.
         let mut own = QueryState::new();
-        let file = full.origin().map(|p| p.to_path_buf());
-        own.seed_memo(stored::clean_entries(&file));
+        own.seed_memo(std::mem::take(&mut solved.0));
         let raw = (*self.query_rec(&full.witnesses, &free_q, &mut own)).clone();
-        stored::keep_clean(file, own.take_clean_memo());
+        solved.0 = own.take_clean_memo();
         let row = match &raw {
             ReducedValue::Type(t) => match super::solver::stored::store(t) {
                 Ok(sys) => super::solver::stored::StoredRow::System(sys),
@@ -9144,7 +9150,7 @@ impl ReducerRegistry {
             ReducedValue::FactMap(_) | ReducedValue::Effects(_) => super::solver::stored::StoredRow::Decode(super::solver::stored::Unstorable::Filled),
         };
         own.solver_scope.forget_minted();
-        row
+        (row, own.into_effect(&free_q).reads)
     }
 
     /// A stored system answered for the asker: loaded under names of this
@@ -9751,6 +9757,11 @@ fn hold_exit(
     super::solver::engine::mint_aux(receiver.unwrap_or(InferredType::Unknown), super::solver::engine::AuxOp::Ask(Box::new(call)))
 }
 
+/// The answers the residual runs over one bag share (`edge_row`). Its entries
+/// name the bag by address, so it is one bag's and goes no further.
+#[derive(Default)]
+pub(crate) struct EdgeMemo(super::QueryMap<PathMemoKey, MemoEntry>);
+
 /// The stored-system key of an ask, and the clean answers one residual run
 /// of a file hands the next.
 mod stored {
@@ -9805,27 +9816,39 @@ mod stored {
         }
     }
 
+    /// Whose answers a kept memo holds: a file at one state of its bag. An
+    /// entry names its bag by address, which a later state of the file can
+    /// be given again, so the path alone would serve it the old answers.
+    #[derive(Clone, PartialEq, Eq, Hash)]
+    pub(super) struct CleanKey(Option<std::path::PathBuf>, Option<u64>);
+
+    impl CleanKey {
+        pub(super) fn of(full: &crate::model::file_analysis::FileAnalysis) -> CleanKey {
+            CleanKey(full.origin().map(|p| p.to_path_buf()), full.equations_stamp())
+        }
+    }
+
     thread_local! {
         // Never dropped: an entry's drop may read thread-locals already
         // gone when the thread ends.
-        static CLEAN: std::cell::RefCell<std::mem::ManuallyDrop<HashMap<Option<std::path::PathBuf>, crate::model::witnesses::QueryMap<super::PathMemoKey, super::MemoEntry>>>> = Default::default();
+        static CLEAN: std::cell::RefCell<std::mem::ManuallyDrop<HashMap<CleanKey, super::EdgeMemo>>> = Default::default();
     }
 
     /// Taken, not copied: a nested run of the same file starts empty.
-    pub(super) fn clean_entries(p: &Option<std::path::PathBuf>) -> crate::model::witnesses::QueryMap<super::PathMemoKey, super::MemoEntry> {
-        CLEAN.with(|c| c.borrow_mut().remove(p).unwrap_or_default())
+    pub(super) fn clean_entries(of: &CleanKey) -> super::EdgeMemo {
+        CLEAN.with(|c| c.borrow_mut().remove(of).unwrap_or_default())
     }
 
     /// Back after the run; a nested run's map kept meanwhile is merged in.
-    pub(super) fn keep_clean(p: Option<std::path::PathBuf>, mut entries: crate::model::witnesses::QueryMap<super::PathMemoKey, super::MemoEntry>) {
+    pub(super) fn keep_clean(of: CleanKey, mut entries: super::EdgeMemo) {
         CLEAN.with(|c| {
             let mut c = c.borrow_mut();
-            if let Some(nested) = c.remove(&p) {
-                for (k, e) in nested {
-                    entries.entry(k).or_insert(e);
+            if let Some(nested) = c.remove(&of) {
+                for (k, e) in nested.0 {
+                    entries.0.entry(k).or_insert(e);
                 }
             }
-            c.insert(p, entries);
+            c.insert(of, entries);
         });
     }
 }

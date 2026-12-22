@@ -2439,7 +2439,7 @@ fn stored_systems_solved_under_other_budgets_are_cleared() {
 
 /// A dependency lands unsolved: its row keeps the equations, and its surface
 /// states structure plus the equations' fingerprint instead of any member's
-/// return. A workspace row of the same file is solved as before. Neither is
+/// answer. A workspace row of the same file is solved as before. Neither is
 /// owed a repair.
 #[test]
 fn a_dependency_row_keeps_its_equations_unsolved() {
@@ -2457,7 +2457,10 @@ fn a_dependency_row_keeps_its_equations_unsolved() {
         s.packages
             .iter()
             .flat_map(|p| p.methods.iter())
-            .map(|m| (m.name.clone(), m.ret.is_some(), m.ends.is_some()))
+            .map(|m| {
+                let answered = s.answers.iter().any(|(k, _)| matches!(k, crate::model::witnesses::ConclusionKey::Member { name, .. } if *name == m.name));
+                (m.name.clone(), answered, m.ends.is_some())
+            })
             .collect()
     };
     assert_eq!(
@@ -2465,7 +2468,7 @@ fn a_dependency_row_keeps_its_equations_unsolved() {
         vec![("name".to_string(), false, false), ("new".to_string(), false, false)],
         "the dependency's members, with nothing solved"
     );
-    assert!(methods(&ws_surface).iter().all(|(_, ret, ends)| *ret && *ends), "the workspace file's members are solved");
+    assert!(methods(&ws_surface).iter().all(|(_, answered, ends)| *answered && *ends), "the workspace file's members are solved");
     assert_eq!(dep_surface.equations, Some(dep.analysis.witnesses.content_fingerprint()));
     assert_eq!(ws_surface.equations, None);
     assert_eq!(

@@ -60,6 +60,27 @@ store forgets go with it (`forget_stored_rows`). The derivation fingerprint
 answer-steering flags, the query budgets) clears the table when it moves;
 blobs are kept.
 
+### The surface keeps the same form
+
+A file's surface carries, for every key another file can ask, a digest of
+the key's system (`FileAnalysis::edge_answers`, `StoredRow::digest`):
+
+- One form serves both readers. A store row says what a key answers; the
+  digest says whether that moved. An open document compares surfaces, so an
+  edit to what a sub does with an argument, or to what a slot holds, dirties
+  the files that read it.
+- Rows are asked lazily, per shape. The digest cannot wait to be asked, so
+  it asks each key once with a place for every argument the file reads by
+  position. A key whose answer read its arity or its demand is asked again
+  on each side of every count the file tests, and in each context.
+- Types are spelled without what only a position in the file decides
+  (`Spell`), and the names of a recursion take no part.
+- A key whose row is `Decode` has no system to digest. The surface then
+  carries the bag's fingerprint too, so any edit to the file's equations is
+  a change: more is redone than needed, never less.
+- A key the file answers nothing for has the system that asks the index
+  that same key, and digests like any other.
+
 ## Constraints
 
 - **The build observes.** A row is written only when a reader asks, from
@@ -72,6 +93,10 @@ blobs are kept.
 
 ## Open
 
+- The system a key gets can differ with which keys of the file were solved
+  before it (131 of 10,182 keys over 729 core files, 2026-12-22), and
+  why is not traced. One file always asks in one order, so its digest is
+  stable; an edit that adds a sub can move another's.
 - A reader's solve over a large system costs more than a decode on some
   dependencies (Math::BigFloat); rows that fail to answer at read time
   should be decided when recorded.

@@ -63,16 +63,6 @@ pub struct MethodSurface {
     /// Declared arity (total, required, variadic) when the language mints
     /// it — the overload-ranking axis.
     pub arity: Option<(usize, usize, bool)>,
-    /// The bag-resolved return type, `despan`ned. Local conclusion only
-    /// (no module index at projection time): a cross-file-dependent return
-    /// that resolves to `None` here is honest — the consumer's enrichment
-    /// re-asks with an index.
-    pub ret: Option<InferredType>,
-    /// Where answering `ret` would leave the file, sorted: the other files'
-    /// members and functions the return reads (`Exit`). `ret` alone cannot
-    /// see `total { Util::round_cents(..) }` switch to `floor_cents`, since
-    /// both answer `None` here; the exits can.
-    pub exits: Vec<crate::model::witnesses::Exit>,
     /// Hash keys owned by this sub (`HashKeyOwner::Sub`) — the
     /// imported-hash-key completion surface.
     pub hash_keys: Vec<String>,
@@ -104,6 +94,8 @@ pub struct ValueSurface {
 pub struct GatedSurface {
     pub package: Option<String>,
     pub member: MethodSurface,
+    /// The return the plugin states for it, `despan`ned.
+    pub returns: Option<InferredType>,
 }
 
 /// One `#define`'s cross-file-visible contract. Under textual inclusion
@@ -174,10 +166,17 @@ pub struct Surface {
     /// resolve through it, so an edit is cross-file-visible with no other
     /// projected change.
     pub dbic_source_name: Option<String>,
+    /// Every type question another file can ask of this one (a member's
+    /// return, what a slot holds, a name), each with a digest of its
+    /// answer's system (`FileAnalysis::edge_answers`), sorted. The system is
+    /// open in what the caller passes and in what other files answer, so an
+    /// edit to what a sub does with an argument moves it, which a finished
+    /// type (`…` before and after) would not show. Empty at
+    /// `SurfaceDepth::Equations`.
+    pub answers: Vec<(crate::model::witnesses::ConclusionKey, u64)>,
     /// The content fingerprint of the file's equations (its witness bag),
-    /// on a surface projected at `SurfaceDepth::Equations`: such a surface
-    /// solves no member, so this is what moves its fingerprint when an edit
-    /// could move an answer. `None` on a solved surface.
+    /// where `answers` does not say all: at `SurfaceDepth::Equations`, and
+    /// where some answer is no system of its own.
     pub equations: Option<u64>,
 }
 
@@ -202,11 +201,12 @@ pub fn callable_ends(fa: &FileAnalysis) -> impl Iterator<Item = CallableEnds<'_>
 /// How much of a file a projection solves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SurfaceDepth {
-    /// Every member's return, exits and ends solved: what a consumer's
-    /// verdict compares, so an edit that moves no answer moves nothing.
+    /// Every answer's system and every member's ends solved: what a
+    /// consumer's verdict compares, so an edit that moves no answer moves
+    /// nothing.
     Solved,
     /// Structure only (names, kinds, arity, keys, imports); a member's
-    /// return, exits and ends are left to the reader that asks, and the
+    /// return and ends are left to the reader that asks, and the
     /// surface carries its equations' fingerprint instead.
     Equations,
 }
@@ -297,8 +297,6 @@ impl Surface {
             })
             .map(|s| s.name.as_str())
             .collect();
-        let names_anonymous =
-            |t: &InferredType| t.receiver_arms().iter().any(|a| a.class_name().is_some_and(|c| anonymous.contains(c)));
         for sym in feed.symbols {
             match sym.kind {
                 SymKind::Package | SymKind::Class | SymKind::Module => {
@@ -341,21 +339,12 @@ impl Surface {
                         name: sym.name.clone(),
                     });
                     let input_keys = keys_of(HashKeyOwner::input_of(sym, &fa.namespace_ranges));
-                    let (ret, exits) = match solved {
-                        true => feed.analysis.symbol_return_stated_with_exits(sym.id),
-                        false => (None, Vec::new()),
-                    };
-                    // The member being projected is not an exit of its own.
-                    let own = sym.package.as_ref().map(|p| crate::model::witnesses::ConclusionKey::returns_of(p.clone(), sym.name.clone()));
-                    let exits = exits.into_iter().filter(|e| own.is_none() || e.rung() != own.as_ref()).collect();
                     let m = MethodSurface {
                         name: sym.name.clone(),
                         kind: crate::model::file_analysis::sym_kind_code(&sym.kind),
                         arity: sym
                             .stated_param_arity()
                             .map(|a| (a.total, a.required, a.variadic)),
-                        ret: ret.filter(|t| !names_anonymous(t)).map(|t| despan(&t)),
-                        exits,
                         hash_keys,
                         input_keys,
                         ends: solved.then(|| feed.analysis.local_ends(sym.id)),
@@ -470,25 +459,37 @@ impl Surface {
                     name: sym.name.clone(),
                     kind: crate::model::file_analysis::sym_kind_code(&sym.kind),
                     arity: None,
-                    ret: mint.witnesses.iter().find_map(|w| match (&w.attachment, &w.payload) {
-                        (
-                            crate::model::witnesses::WitnessAttachment::Symbol(id),
-                            crate::model::witnesses::WitnessPayload::InferredType(t),
-                        ) if *id == sym.id => Some(despan(t)),
-                        _ => None,
-                    }),
-                    // A gated candidate's return is a plugin's stated type.
-                    exits: Vec::new(),
                     hash_keys: Vec::new(),
                     input_keys: Vec::new(),
                     ends: None,
                 },
+                returns: mint.witnesses.iter().find_map(|w| match (&w.attachment, &w.payload) {
+                    (
+                        crate::model::witnesses::WitnessAttachment::Symbol(id),
+                        crate::model::witnesses::WitnessPayload::InferredType(t),
+                    ) if *id == sym.id => Some(despan(t)),
+                    _ => None,
+                }),
             })
             .collect();
         gated.sort_by(|a, b| {
             (&a.package, &a.member.name, a.member.kind).cmp(&(&b.package, &b.member.name, b.member.kind))
         });
         gated.dedup();
+        // An anonymous class's name is where it is written, so a value that
+        // may be one of it reads as anything here.
+        let spell = |t: &InferredType| {
+            let t = despan(t);
+            t.rewrite(&mut |n| n.class_name().is_some_and(|c| anonymous.contains(c)).then_some(InferredType::Unknown), &mut |_| None).unwrap_or(t)
+        };
+        let mut asked = match solved {
+            true => fa.edge_answers(&spell),
+            false => Vec::new(),
+        };
+        // No other file can name an anonymous class, so none asks these.
+        asked.retain(|(k, _)| !matches!(k, crate::model::witnesses::ConclusionKey::Member { owner, .. } if anonymous.contains(owner.as_str())));
+        let says_all = solved && asked.iter().all(|(_, d)| d.is_some());
+        let answers = asked.into_iter().filter_map(|(k, d)| Some((k, d?))).collect();
         let mut macros: Vec<MacroSurface> = feed
             .macro_defs
             .iter()
@@ -527,7 +528,8 @@ impl Surface {
             gated,
             app_surface_consumers: sorted(feed.app_surface_consumers),
             dbic_source_name: feed.dbic_source_name.clone(),
-            equations: (!solved).then(|| fa.witnesses.content_fingerprint()),
+            answers,
+            equations: (!says_all).then(|| fa.witnesses.content_fingerprint()),
         }
     }
 }

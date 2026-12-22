@@ -12,51 +12,22 @@ fn surface(source: &str) -> Surface {
     Surface::project(&build(source))
 }
 
-/// `MethodSurface::ret` is a LOCAL answer: projection runs with no module
-/// index, so a return that depends on another file is `None` whichever file
-/// it reads. The exits say which: switching the callee changes the Surface
-/// even though neither version answers here, and an edit that keeps the
-/// callee keeps it.
+/// A return that depends on another file is no answer here, whichever file it
+/// reads: the question it leaves open is part of its system, so switching the
+/// callee changes the surface, and an edit that keeps the callee keeps it.
 #[test]
-fn a_cross_file_dependent_return_change_shows_in_its_exits() {
+fn a_switched_callee_in_another_file_changes_the_surface() {
     let a = "package Acme::P;\nour @EXPORT_OK = qw(pick);\n\
              sub pick {\n    my $x = Other::Alpha::make();\n    return $x;\n}\n1;\n";
-    let b = a.replace("Other::Alpha::make", "Other::Beta::make");
     let same_callee = a.replace("return $x;", "my $y = $x;\n    return $y;");
-
-    let method = |s: &Surface| {
-        s.packages
-            .iter()
-            .find(|p| p.name == "Acme::P")
-            .and_then(|p| p.methods.iter().find(|m| m.name == "pick"))
-            .cloned()
-            .expect("`pick` is on the surface")
-    };
-    let (sa, sb) = (surface(a), surface(&b));
-    // Precondition: neither resolves locally. If a future change makes these
-    // resolve without an index, re-author the fixture rather than delete it.
-    assert_eq!(method(&sa).ret, None, "precondition: `pick` must not resolve locally");
-    assert_eq!(method(&sb).ret, None, "precondition: `pick` must not resolve locally");
-
-    assert_eq!(
-        method(&sa).exits,
-        vec![
-            crate::model::witnesses::Exit::Declarers(crate::model::witnesses::ConclusionKey::returns_of(
-                "Other::Alpha",
-                "make"
-            )),
-            crate::model::witnesses::Exit::Named("Other::Alpha".to_string()),
-        ],
-        "the return reads the function it calls, and asks the index for its class's parents"
-    );
-    assert_ne!(sa, sb, "a switched callee must change the surface");
-    assert_eq!(sa, surface(&same_callee), "the same callee keeps the surface");
+    assert_ne!(surface(a), surface(&a.replace("Other::Alpha::make", "Other::Beta::make")), "a switched callee must change the surface");
+    assert_eq!(surface(a), surface(&same_callee), "the same callee keeps the surface");
 }
 
 /// R1 regression net: edits with NO cross-file-visible effect yield an
 /// EQUAL Surface — this equality is the freshness firewall. Every Surface
-/// field addition needs an arm here (`exits`: the same callee after a body
-/// edit, in `a_cross_file_dependent_return_change_shows_in_its_exits`).
+/// field addition needs an arm here (`answers`: the same callee after a body
+/// edit, in `a_switched_callee_in_another_file_changes_the_surface`).
 #[test]
 fn body_edits_reformat_and_comments_keep_the_surface_equal() {
     let base = "package Acme::W;\nuse List::Util qw(sum);\nour @EXPORT_OK = qw(area);\nsub area {\n    my ($self, $w) = @_;\n    return $w * 2;\n}\nsub _private_helper { my $x = 1; return $x }\n1;\n";
@@ -438,4 +409,54 @@ fn an_effect_edit_dirties_its_consumers_and_no_other_edit_does() {
 fn a_new_named_argument_changes_the_surface() {
     let base = "package Acme::W;\nsub cfg { my ($self, %o) = @_; return $o{verbose} }\n1;\n";
     assert_ne!(surface(base), surface(&base.replace("return $o{verbose}", "return $o{verbose} + $o{debug}")));
+}
+
+/// What a callable answers can turn on what its caller passes, which no
+/// closed answer shows: the surface keeps the return as a system open in
+/// its receiver and arguments, so an edit to what it does with them is a
+/// change, and an edit that leaves the system as it was is none.
+#[test]
+fn an_edit_to_what_a_return_does_with_an_argument_changes_the_surface() {
+    let a = "package Acme::Fit;\n\
+             sub side { my ($class, $shape) = @_; return $shape->width }\n\
+             sub pick { my ($class, $conf) = @_; return $conf->{left} }\n1;\n";
+    for (from, to) in [("$shape->width", "$shape->height"), ("$conf->{left}", "$conf->{right}"), ("return $conf->{left}", "return $class")] {
+        assert_ne!(surface(a), surface(&a.replace(from, to)), "`{from}` -> `{to}` must change the surface");
+    }
+    let named = a.replace("return $conf->{left}", "my $l = $conf->{left};\n    return $l");
+    assert_eq!(surface(a), surface(&named), "a name for the same value changes nothing");
+    // `return $shape->width` makes the call in the caller's context, `my $w =` in scalar.
+    let scalar = a.replace("return $shape->width", "my $w = $shape->width;\n    return $w");
+    assert_ne!(surface(a), surface(&scalar), "a call no longer made in the caller's context is a change");
+    assert_eq!(surface(a), surface(&format!("# moved down a line\n{a}")), "moving the file down a line changes nothing");
+}
+
+/// How many arguments a call passes, and in what context it is made, are
+/// the caller's to say too: an arm only some calls take is in the surface.
+#[test]
+fn an_edit_to_an_arm_some_calls_take_changes_the_surface() {
+    let a = "package Acme::Arm;\n\
+             sub size { my $s = shift; return [1] if @_ == 3; return 'x' }\n\
+             sub list { return wantarray ? (1, 2) : 'x' }\n\
+             sub far { return $_[5] }\n1;\n";
+    for (from, to) in [("[1]", "{}"), ("(1, 2)", "('a', 2)"), ("$_[5]", "$_[6]")] {
+        assert_ne!(surface(a), surface(&a.replace(from, to)), "`{from}` -> `{to}` must change the surface");
+    }
+}
+
+/// A slot another file reads (`$obj->{db}`) is as visible as a return.
+#[test]
+fn an_edit_to_what_a_slot_holds_changes_the_surface() {
+    let a = "package Acme::Job;\nsub new { my $self = bless {}, shift; $self->{db} = Acme::Pg->new; return $self }\n1;\n";
+    assert_ne!(surface(a), surface(&a.replace("Acme::Pg", "Acme::Lite")), "the slot's class changed");
+}
+
+/// A recursive type is named after the variable it was built in, and the name
+/// remembers where that variable is declared: presentation, no part of the
+/// type, so moving it is no change.
+#[test]
+fn moving_a_recursive_type_keeps_its_fingerprint() {
+    let a = "package Acme::List;\nsub list { my $n = {}; $n->{next} = $n; return $n }\n1;\n";
+    let moved = format!("\n\n{a}");
+    assert_eq!(surface_fingerprint(&surface(a)), surface_fingerprint(&surface(&moved)));
 }
