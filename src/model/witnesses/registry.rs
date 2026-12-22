@@ -2081,6 +2081,26 @@ fn least() -> InferredType {
     InferredType::Never
 }
 
+/// What a frame closes its name over.
+enum FrameBody {
+    Value(InferredType),
+    /// Nothing but its own name: the least value.
+    Least,
+    /// The frame answered nothing, which says nothing about its value: what
+    /// holds the name reads the top, as the equations holding it do
+    /// (`solve_frame_untyped`).
+    Untold,
+}
+
+impl FrameBody {
+    fn of(v: &ReducedValue, name: u32) -> FrameBody {
+        match v {
+            ReducedValue::Type(t) => t.without_pass(name).map_or(FrameBody::Least, FrameBody::Value),
+            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => FrameBody::Untold,
+        }
+    }
+}
+
 /// What closing a pass reads beside the values: the order its joins are
 /// made under, and the index whose tiers take a candidate's settled answer.
 struct Closing<'a> {
@@ -2221,10 +2241,7 @@ impl QueryState {
                         (Some(ReducedValue::Type(t)), None) => Some(ReducedValue::Type(s.bail_group(name, &t, closing))),
                         (v, _) => v,
                     };
-                    let body = match v {
-                        Some(ReducedValue::Type(t)) => t.without_pass(name),
-                        Some(ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None) | None => None,
-                    };
+                    let body = FrameBody::of(v.as_ref().unwrap_or(&ReducedValue::None), name);
                     s.close_pass_over(name, body, closing, fan_out_name(&key)).map(ReducedValue::Type)
                 }
                 (_, _) => v,
@@ -2855,9 +2872,8 @@ impl QueryState {
     /// the frame's value, which the frame now has.
     fn close_pass(&mut self, name: u32, result: ReducedValue, q: &ReducerQuery) -> ReducedValue {
         let body = match &result {
-            ReducedValue::Type(t) => t.without_pass(name),
-            ReducedValue::None => None,
             ReducedValue::FactMap(_) | ReducedValue::Effects(_) => return result,
+            ReducedValue::Type(_) | ReducedValue::None => FrameBody::of(&result, name),
         };
         self.close_pass_over(name, body, &Closing::of(q), self.unknown_names.get(&name).cloned().flatten().or_else(|| recursion_name(q))).map_or_else(|| no_answer(q), ReducedValue::Type)
     }
@@ -3014,10 +3030,18 @@ impl QueryState {
     fn close_pass_over(
         &mut self,
         name: u32,
-        body: Option<InferredType>,
+        body: FrameBody,
         closing: &Closing,
         answer: Option<crate::model::file_analysis::DefName>,
     ) -> Option<InferredType> {
+        let (body, untold) = match body {
+            FrameBody::Value(t) => (Some(t), false),
+            FrameBody::Least => (None, false),
+            FrameBody::Untold => (Some(InferredType::Unknown), true),
+        };
+        // Where the frame tells nothing, so does an answer that is only the
+        // frame's.
+        let told = |v: Option<InferredType>| v.filter(|t| !(untold && *t == InferredType::Unknown));
         let mut holders = self.holders.remove(&name).unwrap_or_default();
         // One answer reaches a pass's list more than once: when it is
         // remembered, and again from each inner pass it held that closed
@@ -3034,7 +3058,7 @@ impl QueryState {
         }
         if held.is_empty() && !body.as_ref().is_some_and(|t| t.passes_named().contains(&name)) {
             close_live(&[(name, body.clone())], closing.order);
-            return body;
+            return told(body);
         }
         let values: Vec<&InferredType> = held
             .iter()
@@ -3052,8 +3076,8 @@ impl QueryState {
         // The value may itself hold a pass open above this one, and then so
         // does each holder now.
         let outer = closed.value.as_ref().map(InferredType::passes_named).unwrap_or_default();
-        self.settle_holders(&held, closed.holders, closing, &outer);
-        closed.value
+        self.settle_holders(&held, closed.holders.into_iter().map(told).collect(), closing, &outer);
+        told(closed.value)
     }
 
     fn holder_value(&self, id: u32) -> Option<&std::sync::Arc<ReducedValue>> {

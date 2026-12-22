@@ -176,3 +176,34 @@ sub configure
 1;
 "#);
 }
+
+/// A variable whose write says nothing holds anything: an answer remembered
+/// while that was being worked out reads the same. Read as no value, `$g`
+/// was `undef` for one order. From English.
+#[test]
+fn a_write_nothing_types_is_not_a_missing_one() {
+    let src = "my $g;\nsub i { $g ||= f(); }\n1;\n";
+    let fa = same_from_either_end(src);
+    let g = fa.inferred_type_via_bag_ctx("$g", crate::model::witnesses::ReadPoint::position(at(src, "$g ||=")), None);
+    assert!(!matches!(g, Some(InferredType::Undef)), "{g:?}");
+}
+
+/// A call that answers nothing hands on nothing: the variable it is written
+/// to reads no better for being remembered while the call was worked out.
+/// From Test::Builder.
+#[test]
+fn a_call_that_answers_nothing_types_no_variable() {
+    same_from_either_end(r#"sub parent {
+    my $self = shift;
+    my $ctx = $self->ctx;
+    my $chub = $self->{Hub} || $ctx->hub;
+    my $meta = $chub->meta(__PACKAGE__, {});
+    my $parent = $meta->{parent};
+    return bless {
+        Stack => $self->{Stack},
+        Hub => $parent,
+    }, blessed($self);
+}
+1;
+"#);
+}
