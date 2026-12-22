@@ -168,10 +168,15 @@ pub const AUX_BASE: u32 = 1 << 30;
 #[derive(Default)]
 struct AuxTable {
     map: HashMap<u32, Aux>,
-    names: HashMap<u32, Vec<u32>>,
-    /// Who holds whom: for each name, the aux whose equation names it.
-    held_by: HashMap<u32, std::collections::HashSet<u32>>,
+    holds: held::Holds,
     by_shape: HashMap<u64, Vec<u32>>,
+    /// For the unknowns of both tables: whether one is closed, that is,
+    /// it and all it holds to any depth are live unknowns with names.
+    /// Kept between systems (`system`), and kept here so it moves with the
+    /// tables it describes (`Tables`). Entries leave only as `system`
+    /// drops them: dropping one alone leaves the answers of its holders
+    /// standing with nothing to lead a later change to them.
+    closed: HashMap<u32, bool, crate::solver::FixedState>,
 }
 
 /// The frames set aside for a later system, each with the names its body
@@ -180,25 +185,63 @@ struct AuxTable {
 #[derive(Default)]
 struct DeferredTable {
     map: HashMap<u32, InferredType>,
-    names: HashMap<u32, Vec<u32>>,
-    held_by: HashMap<u32, std::collections::HashSet<u32>>,
+    holds: held::Holds,
 }
 
-/// File `k` under each name it holds.
-fn hold(held_by: &mut HashMap<u32, std::collections::HashSet<u32>>, k: u32, names: &[u32]) {
-    for n in names {
-        held_by.entry(*n).or_default().insert(k);
+mod held {
+    use std::collections::{HashMap, HashSet};
+
+    /// What each unknown of a table names, and who holds whom. Its fields
+    /// are written only here, so no write can miss `changed`: what
+    /// `AuxTable::closed` keeps is true only while every unknown whose
+    /// names moved is listed.
+    #[derive(Default)]
+    pub(super) struct Holds {
+        names: HashMap<u32, Vec<u32>>,
+        held_by: HashMap<u32, HashSet<u32>>,
+        changed: HashSet<u32, crate::solver::FixedState>,
     }
-}
 
-/// Take `k` out from under each name it held.
-fn unhold(held_by: &mut HashMap<u32, std::collections::HashSet<u32>>, k: u32, names: &[u32]) {
-    for n in names {
-        if let Some(v) = held_by.get_mut(n) {
-            v.remove(&k);
-            if v.is_empty() {
-                held_by.remove(n);
+    impl Holds {
+        /// File `k` as naming `names`.
+        pub(super) fn file(&mut self, k: u32, names: Vec<u32>) {
+            self.unfile(k);
+            for n in &names {
+                self.held_by.entry(*n).or_default().insert(k);
             }
+            self.names.insert(k, names);
+        }
+
+        /// Take `k` out, from under each name it held too.
+        pub(super) fn unfile(&mut self, k: u32) {
+            self.changed.insert(k);
+            let Some(names) = self.names.remove(&k) else { return };
+            for n in &names {
+                if let Some(v) = self.held_by.get_mut(n) {
+                    v.remove(&k);
+                    if v.is_empty() {
+                        self.held_by.remove(n);
+                    }
+                }
+            }
+        }
+
+        pub(super) fn names(&self, k: u32) -> Option<&[u32]> {
+            self.names.get(&k).map(Vec::as_slice)
+        }
+
+        pub(super) fn each(&self) -> impl Iterator<Item = (u32, &[u32])> {
+            self.names.iter().map(|(k, ns)| (*k, ns.as_slice()))
+        }
+
+        /// The unknowns of this table whose equation names `n`.
+        pub(super) fn holders(&self, n: u32) -> impl Iterator<Item = u32> + '_ {
+            self.held_by.get(&n).into_iter().flatten().copied()
+        }
+
+        /// The unknowns filed or taken out since the last call.
+        pub(super) fn take_changed(&mut self) -> HashSet<u32, crate::solver::FixedState> {
+            std::mem::take(&mut self.changed)
         }
     }
 }
@@ -207,14 +250,11 @@ impl DeferredTable {
     fn index(&mut self, k: u32) {
         let Some(b) = self.map.get(&k) else { return };
         let ns: Vec<u32> = b.passes_named().into_iter().filter(|n| *n != k).collect();
-        hold(&mut self.held_by, k, &ns);
-        self.names.insert(k, ns);
+        self.holds.file(k, ns);
     }
 
     fn unindex(&mut self, k: u32) {
-        if let Some(ns) = self.names.remove(&k) {
-            unhold(&mut self.held_by, k, &ns);
-        }
+        self.holds.unfile(k);
     }
 
     fn insert(&mut self, k: u32, body: InferredType) {
@@ -301,16 +341,12 @@ impl AuxTable {
                 }
             }
         }
-        if let Some(ns) = self.names.remove(&k) {
-            unhold(&mut self.held_by, k, &ns);
-        }
+        self.holds.unfile(k);
     }
 
     fn index(&mut self, k: u32) {
         let Some(a) = self.map.get(&k) else { return };
-        let ns = aux_names(a);
-        hold(&mut self.held_by, k, &ns);
-        self.names.insert(k, ns);
+        self.holds.file(k, aux_names(a));
         self.by_shape.entry(shape_hash(a)).or_default().push(k);
     }
 
@@ -502,8 +538,8 @@ fn is_unknown(name: u32) -> bool {
 /// The live unknowns set aside (aux and deferred frames), each with the
 /// names its equation holds other than its own.
 fn live_unknowns() -> Vec<(u32, Vec<u32>)> {
-    let mut v: Vec<(u32, Vec<u32>)> = AUX.with(|a| a.borrow().names.iter().map(|(k, ns)| (*k, ns.clone())).collect());
-    DEFERRED.with(|d| v.extend(d.borrow().names.iter().map(|(k, ns)| (*k, ns.clone()))));
+    let mut v: Vec<(u32, Vec<u32>)> = AUX.with(|a| a.borrow().holds.each().map(|(k, ns)| (k, ns.to_vec())).collect());
+    DEFERRED.with(|d| v.extend(d.borrow().holds.each().map(|(k, ns)| (k, ns.to_vec()))));
     v.sort_by_key(|(k, _)| *k);
     v
 }
@@ -657,7 +693,7 @@ pub fn aux_reached(t: &InferredType) -> Vec<u32> {
         out.push(n);
         let more = match aux_of(n) {
             Some(a) => aux_names(&a),
-            None => DEFERRED.with(|d| d.borrow().names.get(&n).cloned().unwrap_or_default()),
+            None => DEFERRED.with(|d| d.borrow().holds.names(n).unwrap_or_default().to_vec()),
         };
         stack.extend(more.into_iter().filter(|m| is_unknown(*m)));
     }
@@ -846,7 +882,7 @@ pub fn close_live(passes: &[(u32, Option<InferredType>)], close: &dyn Fn(&[&Infe
         let mut a = a.borrow_mut();
         let keys: Vec<u32> = a.keys().copied().collect();
         for k in keys {
-            if !a.names.get(&k).is_some_and(|ns| ns.iter().any(|n| passes.iter().any(|(q, _)| q == n))) {
+            if !a.holds.names(k).is_some_and(|ns| ns.iter().any(|n| passes.iter().any(|(q, _)| q == n))) {
                 continue;
             }
             a.edit(k, |aux| {
@@ -902,7 +938,7 @@ pub fn set_aside_closed() -> Option<(u32, Option<InferredType>, Vec<u32>)> {
     keys.retain(|k| !blocked.contains(k));
     keys.into_iter().find_map(|k| {
         let body = deferred_body(k);
-        let inside = system_indexed(k, body.as_ref().unwrap_or(&InferredType::pending(k, None)));
+        let inside = system(k, body.as_ref().unwrap_or(&InferredType::pending(k, None)));
         let holds_only_itself = std::iter::once(&k)
             .chain(&inside)
             .all(|m| live.get(m).is_none_or(|ns| ns.iter().all(|n| *n == k || inside.binary_search(n).is_ok())));
@@ -963,125 +999,147 @@ pub fn deferred_body(name: u32) -> Option<InferredType> {
     DEFERRED.with(|d| d.borrow().get(&name).cloned())
 }
 
-/// The unknowns of the system of frame `name`.
+/// The unknowns of the system of frame `name`: those `body` reaches, and
+/// the live unknowns that hold the system and name nothing outside it.
+///
+/// The candidates are the holders of the seed (the frame and what its body
+/// reaches), to any depth. One survives when every name it holds is a seed,
+/// a surviving candidate, or closed (`AuxTable::closed`). A name that is
+/// none of the first two holds no seed at any depth, or it would be a
+/// candidate, so whether it is closed is a fact of the tables alone, the
+/// same for every frame: it is kept between calls, and each call walks its
+/// own candidates only. Proved the same set as walking every unknown the
+/// candidates reach: formalisms `Solver/Kept.lean`.
 pub fn system(name: u32, body: &InferredType) -> Vec<u32> {
-    system_indexed(name, body)
-}
-
-/// The live unknowns whose equation names `n` (who holds whom).
-fn holders_of(n: u32, out: &mut Vec<u32>) {
-    AUX.with(|a| out.extend(a.borrow().held_by.get(&n).into_iter().flatten().copied()));
-    DEFERRED.with(|d| out.extend(d.borrow().held_by.get(&n).into_iter().flatten().copied()));
-}
-
-/// The names a live unknown's equation holds (its own excepted for a
-/// deferred frame), or `None` when `k` is no live unknown.
-fn names_of(k: u32) -> Option<Vec<u32>> {
-    AUX.with(|a| a.borrow().names.get(&k).cloned()).or_else(|| DEFERRED.with(|d| d.borrow().names.get(&k).cloned()))
-}
-
-/// `system_in` over the who-holds-whom index: the same unknowns, found by
-/// walking only the part of the live table that holds the system or that
-/// a holder of it holds, where `system_in` scans the whole table per call.
-fn system_indexed(name: u32, body: &InferredType) -> Vec<u32> {
     type Set = std::collections::HashSet<u32, crate::solver::FixedState>;
+    type Map<V> = HashMap<u32, V, crate::solver::FixedState>;
     let reached: Set = aux_reached(body).into_iter().collect();
-    // Both tables are read in place for the whole walk: a call visits about
-    // a thousand candidates, and a copy of each one's names was the cost.
     AUX.with(|a| {
         DEFERRED.with(|d| {
-            let (a, d) = (a.borrow(), d.borrow());
+            let (mut a, mut d) = (a.borrow_mut(), d.borrow_mut());
+            let mut changed = a.holds.take_changed();
+            changed.extend(d.holds.take_changed());
+            let mut closed = std::mem::take(&mut a.closed);
+            let (aux, deferred) = (&a.holds, &d.holds);
             let holders_of = |n: u32, out: &mut Vec<u32>| {
-                out.extend(a.held_by.get(&n).into_iter().flatten().copied());
-                out.extend(d.held_by.get(&n).into_iter().flatten().copied());
+                out.extend(aux.holders(n));
+                out.extend(deferred.holders(n));
             };
-            let names_of = |k: u32| -> Option<&[u32]> { a.names.get(&k).or_else(|| d.names.get(&k)).map(Vec::as_slice) };
-            let seed = |n: &u32| *n == name || reached.contains(n);
-            // Candidates (`system_in`'s `cand`): live unknowns with names, not
-            // reached. Those that can join are the ones holding the system: the
-            // upward closure of the seed. Whether one survives depends on every
-            // name it holds, so the part of the table those reach comes along.
-            let mut up: Vec<u32> = Vec::new();
-            let mut seen = Set::default();
-            let mut stack: Vec<u32> = std::iter::once(name).chain(reached.iter().copied()).collect();
+            let names_of = |k: u32| aux.names(k).or_else(|| deferred.names(k));
             let mut buf = Vec::new();
+            // What is kept of an unknown whose names moved is dropped, and
+            // of every holder of it to any depth. A holder with nothing
+            // kept has nothing kept above it either: an answer is kept for
+            // an unknown together with all it holds.
+            let mut stack: Vec<u32> = Vec::new();
+            for k in changed {
+                if closed.is_empty() {
+                    break;
+                }
+                closed.remove(&k);
+                stack.push(k);
+                while let Some(x) = stack.pop() {
+                    buf.clear();
+                    holders_of(x, &mut buf);
+                    for &h in &buf {
+                        if closed.remove(&h).is_some() {
+                            stack.push(h);
+                        }
+                    }
+                }
+            }
+            let seed = |n: &u32| *n == name || reached.contains(n);
+            let mut up: Vec<u32> = Vec::new();
+            let mut in_up = Set::default();
+            let mut stack: Vec<u32> = std::iter::once(name).chain(reached.iter().copied()).collect();
             while let Some(n) = stack.pop() {
                 buf.clear();
                 holders_of(n, &mut buf);
                 for &k in &buf {
-                    if !reached.contains(&k) && seen.insert(k) {
+                    if !reached.contains(&k) && in_up.insert(k) {
                         up.push(k);
                         stack.push(k);
                     }
                 }
             }
-            if up.is_empty() {
-                let mut v: Vec<u32> = reached.iter().copied().collect();
-                v.sort_unstable();
-                return v;
-            }
-            // The greatest set of candidates whose names all lie in the system or
-            // the set: walk every candidate the upward ones reach, then strike out
-            // from each that holds a name nothing can supply.
-            let mut names: HashMap<u32, &[u32], crate::solver::FixedState> = HashMap::default();
-            let mut stack: Vec<u32> = up;
-            while let Some(k) = stack.pop() {
-                if names.contains_key(&k) {
-                    continue;
+            // Strike from `part` each member with no names or with a name
+            // that fails, then each that names a struck one.
+            let strike = |part: &Map<&[u32]>, fails: &mut dyn FnMut(u32) -> Option<bool>| -> Set {
+                let mut rev: Map<Vec<u32>> = Map::default();
+                let mut struck: Vec<u32> = Vec::new();
+                for (k, ns) in part {
+                    let mut bad = ns.is_empty();
+                    for m in *ns {
+                        match fails(*m) {
+                            Some(f) => bad |= f,
+                            None => rev.entry(*m).or_default().push(*k),
+                        }
+                    }
+                    if bad {
+                        struck.push(*k);
+                    }
                 }
-                let ns = names_of(k).unwrap_or_default();
-                for &n in ns {
-                    if seed(&n) || names.contains_key(&n) {
+                let mut out = Set::default();
+                while let Some(k) = struck.pop() {
+                    if out.insert(k) {
+                        struck.extend(rev.get(&k).into_iter().flatten().copied());
+                    }
+                }
+                out
+            };
+            // Whether `n`, no seed and no candidate, is closed: answered
+            // for it and all it holds at once, and kept.
+            let close = |n: u32, closed: &mut Map<bool>| -> bool {
+                if let Some(&c) = closed.get(&n) {
+                    return c;
+                }
+                let mut part: Map<&[u32]> = Map::default();
+                let mut stack = vec![n];
+                while let Some(k) = stack.pop() {
+                    if part.contains_key(&k) || closed.contains_key(&k) {
                         continue;
                     }
-                    if names_of(n).is_some_and(|m| !m.is_empty()) {
-                        stack.push(n);
-                    }
+                    let ns = names_of(k).unwrap_or_default();
+                    part.insert(k, ns);
+                    stack.extend(ns.iter().copied());
                 }
-                names.insert(k, ns);
-            }
-            // Empty-named or unreachable: not candidates.
-            names.retain(|_, ns| !ns.is_empty());
-            let mut rev: HashMap<u32, Vec<u32>, crate::solver::FixedState> = HashMap::default();
-            for (k, ns) in &names {
-                for n in *ns {
-                    if names.contains_key(n) {
-                        rev.entry(*n).or_default().push(*k);
-                    }
+                let out = strike(&part, &mut |m| closed.get(&m).map(|c| !c));
+                for k in part.keys() {
+                    closed.insert(*k, !out.contains(k));
                 }
-            }
-            let mut out = Set::default();
-            let mut stack: Vec<u32> = Vec::new();
-            // A candidate naming a live unknown with no names (or none live) fails;
-            // a candidate naming a failed one fails.
-            for (k, ns) in &names {
-                if ns.iter().any(|n| !seed(n) && !names.contains_key(n)) {
-                    stack.push(*k);
-                }
-            }
-            while let Some(k) = stack.pop() {
-                if out.insert(k) {
-                    stack.extend(rev.get(&k).into_iter().flatten().copied());
-                }
-            }
-            let survives = |k: &u32| names.contains_key(k) && !out.contains(k);
-            // Of the survivors, those that hold the system, closed upward.
+                !out.contains(&n)
+            };
+            let part: Map<&[u32]> = up.iter().map(|k| (*k, names_of(*k).unwrap_or_default())).collect();
+            let out = strike(&part, &mut |m| match (seed(&m), in_up.contains(&m)) {
+                (true, _) => Some(false),
+                (false, true) => None,
+                (false, false) => Some(!close(m, &mut closed)),
+            });
+            // Of the surviving candidates, those that hold the system,
+            // closed upward.
             let mut inside: Set = reached.clone();
             let mut stack: Vec<u32> = std::iter::once(name).chain(reached.iter().copied()).collect();
             while let Some(n) = stack.pop() {
                 buf.clear();
                 holders_of(n, &mut buf);
                 for &k in &buf {
-                    if survives(&k) && inside.insert(k) {
+                    if in_up.contains(&k) && !out.contains(&k) && inside.insert(k) {
                         stack.push(k);
                     }
                 }
             }
+            a.closed = closed;
             let mut v: Vec<u32> = inside.into_iter().collect();
             v.sort_unstable();
             v
         })
     })
+}
+
+/// The live unknowns whose equation names `n` (who holds whom).
+fn holders_of(n: u32, out: &mut Vec<u32>) {
+    AUX.with(|a| out.extend(a.borrow().holds.holders(n)));
+    DEFERRED.with(|d| out.extend(d.borrow().holds.holders(n)));
 }
 
 /// The live aux unknowns that hold `name` (directly or through other aux).
@@ -1624,6 +1682,49 @@ mod tests {
         assert_eq!(*name, 7);
         let v = v.as_ref().expect("a value");
         assert!(format!("{v:?}").contains("String"), "{v:?}");
+    }
+
+    /// A question ends with nothing set aside.
+    fn take_back(frames: &[u32]) {
+        DEFERRED.with(|d| frames.iter().for_each(|k| drop(d.borrow_mut().remove(k))));
+    }
+
+    fn holding(passes: &[u32]) -> InferredType {
+        ty(json!({ "Union": passes.iter().map(|p| hold(*p)).collect::<Vec<_>>() }))
+    }
+
+    /// Frame 10 holds frame 7 and a ring of two frames beside it. Whether
+    /// the ring is closed is kept between systems, so each write to it has
+    /// to reach the next `system(7)`: a name of an open frame added to the
+    /// ring takes 10 out, and that frame set aside puts it back.
+    #[test]
+    fn a_system_follows_a_write_to_what_its_holders_hold() {
+        let _scope = Scope::enter();
+        defer_frame(10, holding(&[7, 11]));
+        defer_frame(11, holding(&[12]));
+        defer_frame(12, holding(&[11]));
+        assert_eq!(system(7, &InferredType::String), vec![10]);
+        defer_frame(12, holding(&[11, 3]));
+        assert_eq!(system(7, &InferredType::String), Vec::<u32>::new());
+        defer_frame(3, holding(&[12]));
+        assert_eq!(system(7, &InferredType::String), vec![10]);
+        // Two writes before one read: the ring loses a member and a holder
+        // of the system gains a name.
+        DEFERRED.with(|d| d.borrow_mut().remove(&3));
+        defer_frame(13, holding(&[7]));
+        assert_eq!(system(7, &InferredType::String), vec![13]);
+        take_back(&[10, 11, 12, 13]);
+    }
+
+    /// The frame asked for is given: one set aside that names a frame still
+    /// open is no reason to strike what holds it.
+    #[test]
+    fn the_frame_of_a_system_is_never_struck_from_it() {
+        let _scope = Scope::enter();
+        defer_frame(5, holding(&[2]));
+        defer_frame(6, holding(&[5]));
+        assert_eq!(system(5, &InferredType::String), vec![6]);
+        take_back(&[5, 6]);
     }
 
     #[test]
