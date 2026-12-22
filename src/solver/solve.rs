@@ -7,7 +7,7 @@
 
 use super::graph::{Hop, PStep, Step, Store, N};
 use super::term::{self, subst, val, Fv, Term, T};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 #[derive(Default, Debug, Clone)]
@@ -53,12 +53,12 @@ impl<'a> Solver<'a> {
         self.labels.get(&x).cloned().unwrap_or_else(|| format!("x{x}"))
     }
 
-    fn cycle_writes(&mut self, t: &T, comp: &BTreeSet<u32>) -> T {
-        crate::util::stack::with_stack_headroom(|| self.cycle_writes_in(t, comp))
+    fn cycle_writes(&mut self, t: &T, comp: &BTreeSet<u32>, growing: &HashSet<usize>) -> T {
+        crate::util::stack::with_stack_headroom(|| self.cycle_writes_in(t, comp, growing))
     }
 
-    fn cycle_writes_in(&mut self, t: &T, comp: &BTreeSet<u32>) -> T {
-        let r = |s: &mut Self, u: &T| s.cycle_writes(u, comp);
+    fn cycle_writes_in(&mut self, t: &T, comp: &BTreeSet<u32>, growing: &HashSet<usize>) -> T {
+        let r = |s: &mut Self, u: &T| s.cycle_writes(u, comp, growing);
         match &**t {
             Term::Val(_) | Term::X(_) => t.clone(),
             Term::Join(ts) => Rc::new(Term::Join(ts.iter().map(|u| r(self, u)).collect())),
@@ -71,7 +71,7 @@ impl<'a> Solver<'a> {
             Term::Read(b, p) => Rc::new(Term::Read(r(self, b), p.clone())),
             Term::When(a, g, b) => Rc::new(Term::When(r(self, a), g.clone(), r(self, b))),
             Term::Extend(b, p, v) => {
-                let on_cycle = self.fv.of(b).iter().any(|i| comp.contains(i));
+                let on_cycle = growing.contains(&term::ptr(t)) && self.fv.of(b).iter().any(|i| comp.contains(i));
                 let (b2, v2) = (r(self, b), r(self, v));
                 let p2 = if on_cycle { self.starred(p.clone()) } else { p.clone() };
                 Rc::new(Term::Extend(b2, p2, v2))
@@ -79,7 +79,7 @@ impl<'a> Solver<'a> {
         }
     }
 
-    /// A write that changes a list's length on the SCC's own cycle is laid
+    /// A write whose own length comes round to it (`growing_writes`) is laid
     /// in the closure form of its last hop (`++ v*`, every tail for `shift`).
     fn starred(&mut self, mut p: Vec<Step>) -> Vec<Step> {
         let last = p.iter().rposition(|s| !matches!(s, Step::W(Hop::Replaces)));
@@ -217,7 +217,7 @@ pub fn solve_system(s: &mut Solver, sys: &System, shuffle: Option<&mut Rng>) -> 
     // the positions a write below its base is named by come from the file's
     // keys and lengths, all known before any SCC is built: so no SCC order
     // can change which positions are `Far`
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     for t in sys.eqs.values() {
         note_shapes(t, s.store, &mut seen);
     }
@@ -268,7 +268,7 @@ pub fn solve_system(s: &mut Solver, sys: &System, shuffle: Option<&mut Rng>) -> 
                 })
                 .collect(),
         };
-        let grows = cyclic && lengths_cycle(&eqs, &comp_set, &spreads, s.store);
+        let growing = if cyclic { growing_writes(&eqs, &comp_set, &spreads, s.store) } else { HashSet::new() };
         let start = s.store.len() as N;
         let holes: Vec<(u32, N)> = comp.iter().map(|&u| (u, s.store.hole())).collect();
         let mut heads: Vec<(N, N)> = vec![];
@@ -283,7 +283,7 @@ pub fn solve_system(s: &mut Solver, sys: &System, shuffle: Option<&mut Rng>) -> 
                     val(s.store.unknown)
                 }
             };
-            let e = if grows { s.cycle_writes(&e, &comp_set) } else { e };
+            let e = if growing.is_empty() { e } else { s.cycle_writes(&e, &comp_set, &growing) };
             let e = s.subst(&e, &solved);
             for v in s.fv.of(&e).iter() {
                 if !comp_set.contains(v) {
@@ -321,23 +321,25 @@ pub fn solve_system(s: &mut Solver, sys: &System, shuffle: Option<&mut Rng>) -> 
 }
 
 
-/// Whether a length can go round the SCC `comp`'s cycle: the graph whose
-/// nodes are its list writes has a cycle, with an edge `w -> w'` where `w'`
-/// takes `w`'s value as its base (a whole-value position), or adds values
-/// that may be a list of values (a spread) and reach `w` through any
-/// position. With none, every length is bounded by the writes the equations
-/// spell, and the lists need no closure form. A function of the equations
-/// and the values fixed before the SCC (Lean, 2026-12-17), so of no order.
-fn lengths_cycle(eqs: &HashMap<u32, T>, comp: &BTreeSet<u32>, spread: &HashMap<u32, bool>, store: &Store) -> bool {
+/// The list writes of the SCC `comp` whose length can go round its cycle
+/// (`term::ptr`): those on a cycle of the graph whose nodes are its list
+/// writes, with an edge `w -> w'` where `w'` takes `w`'s value as its base
+/// (a whole-value position), or adds values that may be a list of values (a
+/// spread) and reach `w` through any position. Any other write is laid a
+/// bounded number of times on lengths fixed before it, and needs no closure
+/// form: a list a loop builds afresh keeps its length, whatever it holds. A
+/// function of the equations and the values fixed before the SCC (Lean,
+/// 2026-12-17), so of no order.
+fn growing_writes(eqs: &HashMap<u32, T>, comp: &BTreeSet<u32>, spread: &HashMap<u32, bool>, store: &Store) -> HashSet<usize> {
     let mut writes: Vec<T> = Vec::new();
     let mut ids: HashMap<usize, usize> = HashMap::new();
     for u in comp {
         if let Some(t) = eqs.get(u) {
-            collect_writes(t, &mut writes, &mut ids, &mut std::collections::HashSet::new());
+            collect_writes(t, &mut writes, &mut ids, &mut HashSet::new());
         }
     }
     if writes.is_empty() {
-        return false;
+        return HashSet::new();
     }
     // One graph: a node per write, and per unknown of the comp one for the
     // writes its value reaches through whole-value positions and one for
@@ -366,10 +368,13 @@ fn lengths_cycle(eqs: &HashMap<u32, T>, comp: &BTreeSet<u32>, spread: &HashMap<u
             flow(&paths.any(v), j, &any_of, &mut succ);
         }
     }
-    components(&succ).iter().any(|c| match c.as_slice() {
-        [w] => *w < writes.len() && succ[*w].contains(w),
-        c => c.iter().any(|w| *w < writes.len()),
-    })
+    components(&succ)
+        .iter()
+        .filter(|c| !matches!(c.as_slice(), [w] if !succ[*w].contains(w)))
+        .flatten()
+        .filter_map(|w| writes.get(*w))
+        .map(term::ptr)
+        .collect()
 }
 
 /// What a value reaches on its own: the list writes it spells, and the
@@ -540,11 +545,11 @@ fn inline_node(t: &T, r: &Reach<'_>, memo: &mut HashMap<usize, T>) -> T {
 }
 
 /// The list writes a term spells (`cycle_writes` stars them), each once.
-fn collect_writes(t: &T, out: &mut Vec<T>, ids: &mut HashMap<usize, usize>, seen: &mut std::collections::HashSet<usize>) {
+fn collect_writes(t: &T, out: &mut Vec<T>, ids: &mut HashMap<usize, usize>, seen: &mut HashSet<usize>) {
     crate::util::stack::with_stack_headroom(|| collect_writes_in(t, out, ids, seen))
 }
 
-fn collect_writes_in(t: &T, out: &mut Vec<T>, ids: &mut HashMap<usize, usize>, seen: &mut std::collections::HashSet<usize>) {
+fn collect_writes_in(t: &T, out: &mut Vec<T>, ids: &mut HashMap<usize, usize>, seen: &mut HashSet<usize>) {
     if !seen.insert(term::ptr(t)) {
         return;
     }
@@ -600,8 +605,9 @@ impl Reach<'_> {
             Term::Read(b, p) if p.iter().all(keeps_container) => self.spread(b) || p.iter().any(gives_values),
             // a reference is one value, whatever it refers to
             Term::Read(_, p) if matches!(p.last(), Some(Step::P(PStep::Reference(_)))) => false,
-            // a part may hold anything the solver can't see the form of
-            Term::Read(..) => true,
+            // a place holds one value: what is laid in it is never a list of
+            // values, only a reference to one
+            Term::Read(_, p) => !p.iter().rfind(|st| !keeps_container(st) || gives_values(st)).is_some_and(Step::reads_part),
             Term::Extend(b, ..) => self.spread(b),
         }
     }
@@ -622,11 +628,11 @@ fn gives_values(st: &Step) -> bool {
 }
 
 /// Every key, list length and index literal a term names.
-fn note_shapes(t: &T, store: &mut Store, seen: &mut std::collections::HashSet<usize>) {
+fn note_shapes(t: &T, store: &mut Store, seen: &mut HashSet<usize>) {
     crate::util::stack::with_stack_headroom(|| note_shapes_in(t, store, seen))
 }
 
-fn note_shapes_in(t: &T, store: &mut Store, seen: &mut std::collections::HashSet<usize>) {
+fn note_shapes_in(t: &T, store: &mut Store, seen: &mut HashSet<usize>) {
     if !seen.insert(term::ptr(t)) {
         return;
     }

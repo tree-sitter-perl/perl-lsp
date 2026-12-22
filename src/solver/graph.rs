@@ -459,7 +459,7 @@ impl Step {
     /// Whether this read answers a part of its base (a slot's content, which
     /// may hold absence, or a key or index the base may lack), not an arm
     /// built from the base: off top such a read may answer absent.
-    fn reads_part(&self) -> bool {
+    pub(super) fn reads_part(&self) -> bool {
         match self {
             Step::Key(_) | Step::Index(_) | Step::Elem | Step::AnyKey => true,
             Step::EKey(_) | Step::ERestKey | Step::ERestValue | Step::ESlot(..) => true,
@@ -477,6 +477,14 @@ impl Step {
             _ => None,
         }
     }
+}
+
+/// How a value holds a cell (`Core::reaches_itself`): as the value itself or
+/// in a slot of a literal, or as the value itself alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Hold {
+    Anywhere,
+    Whole,
 }
 
 /// How many slots a list made from other lists keeps by position before
@@ -861,7 +869,7 @@ pub struct Core {
     read_memo: HashMap<(N, Step), N>,
     /// Per write cell and value: whether the value is the write's own
     /// result (`holds_itself_at`).
-    holds_itself: HashMap<(N, N), bool>,
+    holds_itself: HashMap<(N, N, Hold), bool>,
     /// The cycle of holding each cell is on (`holding_cycle`), for every
     /// cell read from one whose holdings are all built.
     holding_cycles: HashMap<N, u32>,
@@ -2000,8 +2008,13 @@ impl Core {
     /// and it needs no base case. A widening of the least solution, which
     /// has no value for such a cycle.
     fn holds_itself_at(&mut self, w: N, v: N) -> bool {
+        self.reaches_itself(w, v, Hold::Anywhere)
+    }
+
+    /// Whether the value `v` holds the cell `w` as `hold` says.
+    fn reaches_itself(&mut self, w: N, v: N, hold: Hold) -> bool {
         let w = self.resolve(w);
-        if let Some(&b) = self.holds_itself.get(&(w, v)) {
+        if let Some(&b) = self.holds_itself.get(&(w, v, hold)) {
             return b;
         }
         let mut seen: HashSet<N> = HashSet::default();
@@ -2016,12 +2029,14 @@ impl Core {
             }
             if seen.insert(n) {
                 unbuilt |= matches!(self.ops[n as usize], Op::Hole);
-                stack.extend(self.held_in(n));
+                if hold == Hold::Anywhere || !matches!(self.ops[n as usize], Op::Ctor(_)) {
+                    stack.extend(self.held_in(n));
+                }
             }
         }
         // a name whose equation is not built yet answers later, as built
         if found || !unbuilt {
-            self.holds_itself.insert((w, v), found);
+            self.holds_itself.insert((w, v, hold), found);
         }
         found
     }
@@ -2047,6 +2062,7 @@ impl Core {
             Op::Join(set) => set.iter().copied().collect(),
             Op::Ctor(a) => a.slots().iter().map(|s| s.n).collect(),
             Op::Read(b, Step::P(ps)) if ps.keeps_its_base() => vec![*b],
+            Op::Read(b, Step::Single) => vec![*b],
             Op::Extend(b, _, _) => vec![*b],
             Op::Below(site) => vec![self.sites[&site.e].0],
             _ => vec![],
@@ -2668,6 +2684,8 @@ impl Core {
                     let x = self.cur(vals, p);
                     self.join_into(&mut acc, &x);
                 }
+                // what `solve.rs` closes a growing list by (`Reach::spread`)
+                debug_assert!(!st.reads_part() || !acc.arms.iter().any(|a| matches!(a, Arm::Seq { form: 1, .. } | Arm::Hash { form: 1, .. })), "a place holds a list of values: {st:?} {acc:?}");
                 acc
             }
             Op::Extend(b, path, v) => {
@@ -4440,6 +4458,21 @@ impl Core {
     /// nothing (strict, as a read of nothing).
     fn write_spliced(&mut self, vals: &[Val], v: &Val, h: &Hop, x: N, replaces: bool, site: &Site) -> Val {
         let xv = self.cur(vals, x);
+        // A list of values given itself (`push @l, f()` where `f` returns
+        // `@l`) adds what it holds, never itself as one value: while it holds
+        // nothing the write is nothing, as any write of a value there is not.
+        let given_itself = xv.is_bottom() && self.reaches_itself(site.e, x, Hold::Whole);
+        let kept;
+        let v = match given_itself {
+            true => {
+                kept = Val { arms: v.arms.iter().filter(|a| !matches!(a, Arm::Seq { form: 1, .. })).cloned().collect(), ..v.clone() };
+                if kept.arms.is_empty() && !kept.open {
+                    return Val::default();
+                }
+                &kept
+            }
+            false => v,
+        };
         let mut lists: Vec<(Vec<Slot>, usize, usize)> = xv
             .arms
             .iter()
@@ -4453,7 +4486,13 @@ impl Core {
             lists.push((vec![Slot { n: self.unknown }], 1, 0));
         }
         if lists.is_empty() {
-            return self.write_one(vals, v, &[h.clone()], Some(x), replaces, site);
+            // Not a list yet: its slot is the part that is one value, so a
+            // list that comes later is spliced and never lies in the slot.
+            let one = match self.frozen[self.resolve(x) as usize] {
+                true => x,
+                false => self.read(x, &[Step::Single]),
+            };
+            return self.write_one(vals, v, &[h.clone()], Some(one), replaces, site);
         }
         let mut out = Val { open: v.open, abs: v.abs, arms: vec![], never: v.never, top: false };
         // an open value counts as one value beside its lists, as an entry
