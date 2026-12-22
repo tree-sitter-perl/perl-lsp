@@ -68,7 +68,8 @@ fn an_array_among_entries_splices_its_values() {
         "my @a = (1, 2);\nmy $r = ['x', @a, 'y'];\nmy %h = (k => 1);\nmy @flat = (%h);\nmy $n = 1;\n",
     );
     assert_eq!(at(&fa, "$r", 4), "Sequence<String, Numeric, Numeric, String>");
-    assert_eq!(at(&fa, "@flat", 4), "Sequence<String, Numeric>");
+    // a hash is some number of pairs, as `my @flat = %h` reads it
+    assert_eq!(at(&fa, "@flat", 4), "Sequence<String, Numeric…>");
 }
 
 #[test]
@@ -658,7 +659,7 @@ fn an_untyped_entry_that_can_give_a_list_opens_the_positions_after_it() {
     for var in ["$c", "$m2", "$k2", "$e2", "$sl2", "$pd2", "$sp2", "$lt2", "$g2"] {
         assert_eq!(at(&fa, var, row), "User|…", "{var}");
     }
-    assert_eq!(at(&fa, "@m", row), "Sequence<(User|…)…>");
+    assert_eq!(at(&fa, "@m", row), "Sequence<unknown, (User|…)…>");
     assert_eq!(at(&fa, "$r", row), "ArrayRef");
     assert_eq!(at(&fa, "$r3", row), "unknown");
 }
@@ -683,7 +684,7 @@ fn an_autoquoted_bareword_gives_one_value_by_its_syntax() {
         let at = src.find(word).unwrap();
         let node = tree.root_node().named_descendant_for_byte_range(at, at + word.len()).unwrap();
         assert_eq!(node.utf8_text(src.as_bytes()).unwrap(), word);
-        assert_eq!(crate::cst::entry_gives(node, &|_| false), crate::model::file_analysis::EntryGives::One, "{word}");
+        assert_eq!(crate::cst::entry_gives(node, &|_| None), crate::model::file_analysis::EntryGives::One, "{word}");
     }
 }
 
@@ -692,4 +693,87 @@ fn a_long_list_counts_the_slots_it_leaves_out() {
     let fa = build_fa("my ($n) = @_;\nmy $t = [1, 2, 3, 4, 5, 6];\nmy $o = [1, 2, 3, 4, 5, @$n];\nmy $z = 1;\n");
     assert_eq!(at(&fa, "$t", 3), "Sequence<Numeric, Numeric, Numeric, Numeric, 2 more>");
     assert_eq!(at(&fa, "$o", 3), "Sequence<Numeric, Numeric, Numeric, Numeric, 2 more…>");
+}
+
+/// A call nothing types is one value by guess: what follows it stands at
+/// the position it is written at, open, in every kind of list.
+const UNKNOWN_CALLS: &str = "\
+package User; sub new { bless {}, shift }
+package main;
+sub second { my ($a, $b) = @_; return $b }
+sub third { return $_[2] }
+sub half { my ($n) = @_; return $n ? 1 : mystery() }
+sub f { my ($n, $x, $y, $o) = @_;
+my $m = [mystery(), 3, 'a']; my $m1 = $m->[1]; my $m2 = $m->[2]; my $m3 = $m->[3];
+my ($p, $q) = (mystery(), 3);
+my ($t, @rest) = ($o->list, 3, 'a');
+my %into; ($into{a}, $into{b}) = (mystery(), 3); my $ib = $into{b};
+my ($g, $h) = map half($_), $x, $y;
+my $arg = second(mystery(), 3); my $third = third($o->list, 3, 'a');
+my @push; push @push, mystery(), 3; my $push1 = $push[1];
+my @un = ('a'); unshift @un, mystery(), 3; my $un1 = $un[1];
+my $r = {}; push @{$r->{k}}, mystery(), 3; my $r1 = $r->{k}[1];
+my @tern = ($n ? mystery() : 3, 'a'); my $tern1 = $tern[1];
+my @one = (half(1), 3); my $one1 = $one[1];
+my @long = (@$n, mystery(), 5); my $long1 = $long[1];
+my %pairs = (a => mystery(), b => 1); my $pb = $pairs{b};
+return }
+";
+
+#[test]
+fn an_unknown_call_is_guessed_one_value_and_opens_what_follows() {
+    let fa = build_fa(UNKNOWN_CALLS);
+    for (var, reads) in [
+        ("$m1", "Numeric|…"),
+        ("$m2", "String|…"),
+        // the call may give more, so the last value may stand past its place
+        ("$m3", "String|…"),
+        ("$q", "Numeric|…"),
+        ("$ib", "Numeric|…"),
+        ("$h", "Numeric|…"),
+        ("$arg", "Numeric|…"),
+        ("$third", "String|…"),
+        ("$push1", "Numeric|…"),
+        // what `unshift` puts in front is a list of its own, of unknown
+        // length, so the value after it may stand anywhere
+        ("$un1", "Numeric|String|…"),
+        ("$r1", "Numeric|…"),
+        ("$tern1", "String|…"),
+        ("$one1", "Numeric|…"),
+        // a list before it already leaves no position known
+        ("$long1", "Numeric|…"),
+        // a pair's value is one value where it is written
+        ("$pb", "Numeric"),
+    ] {
+        assert_eq!(at(&fa, var, 19), reads, "{var}");
+    }
+}
+
+/// A call whose result is known gives the values it gives.
+#[test]
+fn a_known_call_is_counted_exactly() {
+    let fa = build_fa(
+        "sub two { return (1, 'x') }\nsub none { return () }\nsub ref2 { return [1, 2] }\nsub second { my ($a, $b) = @_; return $b }\nsub f {\n\
+         my ($r, $s) = (two(), 3);\nmy ($t, $u) = (ref2(), 3);\nmy ($v, $w) = (none(), 3, 'a');\nmy $arg = second(two(), 3);\n\
+         my @p; push @p, two(), 3; my $p2 = $p[2];\nmy @d = (two(), 3); my $past = $d[3];\nmy $h = {}; push @{$h->{k}}, two(); my $h1 = $h->{k}[1];\nreturn }\n",
+    );
+    for (var, reads) in [("$s", "String"), ("$u", "Numeric"), ("$v", "Numeric"), ("$w", "String"), ("$arg", "String"), ("$p2", "Numeric"), ("$past", "Undef"), ("$h1", "String")] {
+        assert_eq!(at(&fa, var, 12), reads, "{var}");
+    }
+}
+
+/// A list of its own values, pushed inside the loop that reads it and read
+/// as an entry of another list: one answer, whichever is asked first.
+#[test]
+fn a_push_of_a_value_still_being_solved_is_solved_with_it() {
+    let src = "package P;\nsub i { my $self = shift;\n $self->{P} = ['lib', $self->{B}];\n my (@p) = @{$self->{P}};\n foreach my $q (@p) {\n push @{$self->{P}}, $q;\n }\n my @z = (1, @{$self->{P}});\n my $z1 = $z[1];\n return }\n";
+    let ask = |vars: [(&str, usize); 2]| {
+        let fa = build_fa(src);
+        let mut got = vars.map(|(v, row)| (v.to_string(), at(&fa, v, row)));
+        got.sort();
+        got
+    };
+    let forward = ask([("$q", 5), ("$z1", 9)]);
+    assert_eq!(forward, ask([("$z1", 9), ("$q", 5)]));
+    assert_eq!(forward[0].1, "String|…");
 }

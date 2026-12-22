@@ -2199,14 +2199,25 @@ pub(crate) fn is_flattening(node: Node) -> bool {
 /// How many values `node` gives as an entry of a list by its syntax alone:
 /// one for a scalar, an element or key read, a literal (an autoquoted
 /// bareword among them: `key => 1`), a reference, and an
-/// operator that makes one value; a list of a length only its value says
-/// for anything else — a call, an array or hash, a dereference, a slice, a
-/// block's last value. `builtin_one` answers for a call of a builtin, whose
-/// table row says whether it gives one value. [`list_count`] asks the other
-/// way round (a call counts as one so a misread pair can be linted).
-pub(crate) fn entry_gives<'a>(node: Node<'a>, builtin_one: &dyn Fn(Node<'a>) -> bool) -> crate::model::file_analysis::EntryGives {
-    use crate::model::file_analysis::EntryGives::{List, One};
-    let one = |n: Option<Node<'a>>| n.is_some_and(|n| entry_gives(n, builtin_one) == One);
+/// operator that makes one value; a call's one value or its list
+/// (`EntryGives::Call`); a list of a length only its value says for
+/// anything else — an array or hash, a dereference, a slice, a block's last
+/// value. `builtin` answers for a call of a builtin, whose table row says
+/// whether it gives one value or a list, and nothing for any other call.
+/// [`list_count`] asks the other way round (a call counts as one so a
+/// misread pair can be linted).
+pub(crate) fn entry_gives<'a>(
+    node: Node<'a>,
+    builtin: &dyn Fn(Node<'a>) -> Option<crate::model::file_analysis::EntryGives>,
+) -> crate::model::file_analysis::EntryGives {
+    use crate::model::file_analysis::EntryGives::{self, Call, List, One};
+    let of = |n: Option<Node<'a>>| n.map_or(List, |n| entry_gives(n, builtin));
+    // What one of several expressions gives, whichever is read.
+    let either = |a: EntryGives, b: EntryGives| match (a, b) {
+        (One, One) => One,
+        (List, _) | (_, List) => List,
+        _ => Call,
+    };
     match node.kind_of() {
         Kind::Scalar
         | Kind::ScalarDerefExpression
@@ -2240,9 +2251,7 @@ pub(crate) fn entry_gives<'a>(node: Node<'a>, builtin_one: &dyn Fn(Node<'a>) -> 
         Kind::BinaryExpression | Kind::LowprecLogicalExpression => match node.field(Field::Operator).map(|o| o.kind()) {
             // The right side is read where the whole is, so it gives what
             // the whole gives when the left side does not decide.
-            Some("||" | "//" | "&&" | "or" | "and") => {
-                if one(node.field(Field::Right)) { One } else { List }
-            }
+            Some("||" | "//" | "&&" | "or" | "and") => of(node.field(Field::Right)),
             // A match gives its captures, a range its values, a repeated
             // group its values again.
             Some("=~" | "!~" | ".." | "...") => List,
@@ -2250,22 +2259,19 @@ pub(crate) fn entry_gives<'a>(node: Node<'a>, builtin_one: &dyn Fn(Node<'a>) -> 
             _ => One,
         },
         Kind::ConditionalExpression => {
-            if one(node.field(Field::Consequent)) && one(node.field(Field::Alternative)) { One } else { List }
+            either(of(node.field(Field::Consequent)), of(node.field(Field::Alternative)))
         }
         Kind::AssignmentExpression => {
-            if one(node.field(Field::Left)) { One } else { List }
+            of(node.field(Field::Left))
         }
         Kind::VariableDeclaration => {
-            if one(node.field(Field::Variable)) { One } else { List }
+            of(node.field(Field::Variable))
         }
         Kind::FunctionCallExpression
         | Kind::AmbiguousFunctionCallExpression
         | Kind::Func0opCallExpression
-        | Kind::Func1opCallExpression
-            if builtin_one(node) =>
-        {
-            One
-        }
+        | Kind::Func1opCallExpression => builtin(node).unwrap_or(Call),
+        Kind::MethodCallExpression | Kind::CoderefCallExpression => Call,
         _ => List,
     }
 }

@@ -419,6 +419,18 @@ impl Val {
     }
 }
 
+/// What a container's part holds, as its constructor asks (`Core::built`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    /// No value: a container that needs it has none.
+    Nothing,
+    /// No value yet, being the container itself: the μ.
+    Itself,
+    /// Absence and nothing else.
+    Absent,
+    Value,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Step {
     Key(String),
@@ -464,7 +476,7 @@ impl Step {
             Step::Key(_) | Step::Index(_) | Step::Elem | Step::AnyKey => true,
             Step::EKey(_) | Step::ERestKey | Step::ERestValue | Step::ESlot(..) => true,
             Step::P(PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement | PStep::Slot(_)) => true,
-            Step::Deref | Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::RefTag(_) | PStep::List(_) | PStep::Other(_)) => false,
+            Step::Deref | Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Tail(_) | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::RefTag(_) | PStep::List(_) | PStep::Entries(..) | PStep::Other(_)) => false,
         }
     }
 
@@ -492,6 +504,23 @@ enum Hold {
 /// the rest takes them (pick 7): a written literal keeps every slot, a
 /// computed one this many.
 pub const COMPUTED_SLOTS: usize = 64;
+
+/// How many values a list entry's syntax gives where a list is read
+/// (`(f(), $x)`), minted where the entry is written. It decides only the part
+/// of an entry nothing types: a typed entry gives what its value gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub enum EntryGives {
+    /// Exactly one value: a scalar, an element or key read, a literal, an
+    /// operator that makes one value.
+    One,
+    /// A list whose length only the entry's value says: an array or hash, a
+    /// dereference, a slice.
+    List,
+    /// As `List`, but written as one value: a call. Where nothing types it,
+    /// one value is the guess its neighbours are placed by, and every
+    /// position from it on is open.
+    Call,
+}
 
 /// A list operator or view (`map`, `grep`, `sort`, `reverse`; `keys`,
 /// `values`, `each`), each over a list of values: what the engine's
@@ -529,6 +558,8 @@ pub enum PStep {
     /// The value where it is there: `Stored` with no undef for the absence.
     Present,
     Slot(u32),
+    /// The list from this slot on (`my ($a, @rest) = …`), of the form read.
+    Tail(u32),
     /// `ProjectionStep::Admits`: the arms a use as a reference leaves
     /// standing (`InferredType::admitted`).
     Admits(Needs),
@@ -548,6 +579,10 @@ pub enum PStep {
     /// `ProjectionStep::List`: a list op over the base
     /// (`InferredType::list_op`); for `map` the base is `[list, pass]`.
     List(ListOp),
+    /// `ProjectionStep::Entries`: the list, of this form, that the entries
+    /// the base holds one per slot give, each as its syntax says
+    /// (`InferredType::listed`).
+    Entries(u8, Box<[EntryGives]>),
     Other(String),
 }
 
@@ -559,8 +594,8 @@ impl PStep {
     pub(super) fn keeps_its_base(&self) -> bool {
         match self {
             PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Scalar(_) => true,
-            PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement | PStep::Values | PStep::Deref(_) | PStep::Slot(_) => false,
-            PStep::Reference(_) | PStep::Constructed | PStep::RefTag(_) | PStep::List(_) | PStep::Other(_) => false,
+            PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement | PStep::Values | PStep::Deref(_) | PStep::Slot(_) | PStep::Tail(_) => false,
+            PStep::Reference(_) | PStep::Constructed | PStep::RefTag(_) | PStep::List(_) | PStep::Entries(..) | PStep::Other(_) => false,
         }
     }
 }
@@ -720,6 +755,15 @@ fn pos_class(c: ArmClass, lclamp: usize) -> ArmClass {
         ArmClass::SeqExact(f, n) if n as usize >= lclamp => ArmClass::SeqExact(f, lclamp as u32),
         c => c,
     }
+}
+
+/// What one entry of a list written out gives (`Core::entries`).
+struct Entry {
+    /// The join of the lists its known part may be, as (slots, how many of
+    /// them repeat, how many follow those). `None`: nothing is known of it.
+    known: Option<(Vec<Slot>, usize, usize)>,
+    /// The one value a call nothing types whole is guessed to give.
+    guess: Option<Slot>,
 }
 
 /// Where a write lands in an arm, before it is a `Pos`.
@@ -1108,6 +1152,49 @@ impl Store {
         let chaos = cfg.chaos.map(|seed| super::solve::Rng(0x9E3779B97F4A7C15 ^ seed.wrapping_mul(0x2545F4914F6CDD1D) | 1));
         let core = Core::new(cfg);
         Store { core, vals: vec![], settled: 0, seen: (0, 0), chaos, marks: Reach::default() }
+    }
+
+    /// A closed hash handed in from outside, by the literal's own rule: a
+    /// value can spell a part that never has a value, and the hash needing
+    /// it is as empty handed in as built here.
+    pub fn closed_hash(&mut self, form: u8, keys: Vec<(String, Slot)>, rest: Option<(Slot, Slot)>) -> N {
+        self.closed_ctor(Core::hash_arm(form, keys.into_iter().map(|(k, s)| (k.into(), s)).collect(), rest))
+    }
+
+    /// `closed_hash`, for a list.
+    pub fn closed_seq(&mut self, form: u8, slots: Vec<Slot>, rest: u32, suffix: u32) -> N {
+        self.closed_ctor(Core::seq_arm(form, slots, rest, suffix))
+    }
+
+    fn closed_ctor(&mut self, arm: Arm) -> N {
+        let core = &self.core;
+        let v = Core::built(arm, |n| {
+            let n = core.resolve(n);
+            // a part of a recursion still being laid is taken to have a value
+            if !core.frozen[n as usize] {
+                return Part::Value;
+            }
+            let v = core.get(&self.vals, n);
+            match v.is_bottom() {
+                true => Part::Nothing,
+                false if v.is_absent_only() => Part::Absent,
+                false => Part::Value,
+            }
+        });
+        match v.is_bottom() {
+            true => self.core.bottom,
+            false => self.core.done(v),
+        }
+    }
+
+    /// A closed value that may be missing: absence alone where the value is
+    /// one that never comes, so the slot reads as one a write proved absent.
+    pub fn closed_hoped(&mut self, n: N) -> N {
+        let r = self.core.resolve(n);
+        match self.core.frozen[r as usize] && self.core.get(&self.vals, r).is_bottom() {
+            true => self.core.hope,
+            false => self.core.with_hope(r),
+        }
     }
 
     /// The values of the cells made since the last commit join the table.
@@ -2025,6 +2112,19 @@ impl Core {
             if seen.insert(n) {
                 let op = &self.ops[n as usize];
                 unbuilt |= matches!(op, Op::Hole);
+                if let (Op::Read(b, Step::P(PStep::Entries(form, gives))), Hold::Spliced) = (op, hold) {
+                    if let (Op::Ctor(entries), true) = (&self.ops[self.resolve(*b) as usize], values || *form == 1) {
+                        stack.extend(entries.slots().iter().zip(gives).filter(|(_, g)| **g != EntryGives::One).map(|(s, _)| (s.n, false)));
+                    }
+                    continue;
+                }
+                // `map` reads a pair, what it goes over and what a pass gives
+                if let (Op::Read(b, Step::P(PStep::List(_))), Hold::Spliced) = (op, hold) {
+                    if let Op::Ctor(pair) = &self.ops[self.resolve(*b) as usize] {
+                        stack.extend(pair.slots().iter().map(|s| (s.n, false)));
+                        continue;
+                    }
+                }
                 let one_value = matches!(op, Op::Ctor(_)) || !values && self.edits_a_reference(vals, n);
                 if hold == Hold::Anywhere || !one_value {
                     let values = values || matches!(op, Op::Read(_, Step::P(PStep::Values)));
@@ -2075,7 +2175,7 @@ impl Core {
             Op::Join(set) => set.iter().copied().collect(),
             Op::Ctor(a) => a.slots().iter().map(|s| s.n).collect(),
             Op::Read(b, Step::P(ps)) if ps.keeps_its_base() => vec![*b],
-            Op::Read(b, Step::Single) => vec![*b],
+            Op::Read(b, Step::Single | Step::P(PStep::Entries(..))) => vec![*b],
             // the values a list is given are its own, and a list operator's
             // are those of the list it reads
             Op::Extend(b, path, x) if matches!(path[..], [Step::W(Hop::Append | Hop::Prepend | Hop::Insert)]) => vec![*b, *x],
@@ -2452,7 +2552,7 @@ impl Core {
         match st {
             Step::Key(k) | Step::EKey(k) | Step::W(Hop::Hash(k)) | Step::P(PStep::HashKey(k)) => self.note_key(k),
             Step::Index(i) | Step::W(Hop::Index(i)) | Step::P(PStep::ArrayIndex(i)) => self.note_len(idx(*i)),
-            Step::P(PStep::Slot(k)) => self.note_len(*k as usize + 1),
+            Step::P(PStep::Slot(k) | PStep::Tail(k)) => self.note_len(*k as usize + 1),
             Step::ESlot(_, SlotAt::Prefix(i)) => self.note_len(*i as usize + 1),
             Step::ESlot(_, SlotAt::Rest { of, .. } | SlotAt::Suffix { of, .. }) => self.note_len(*of as usize),
             _ => {}
@@ -2634,25 +2734,33 @@ impl Core {
     /// of the literal's own cell): a value that holds itself is a value,
     /// the μ, whether it was written or spelled.
     fn ctor_val(&mut self, vals: &[Val], c: N, arm: Arm) -> Val {
+        Self::built(arm, |n| {
+            let v = self.cur(vals, n);
+            match v.is_bottom() {
+                true if self.slot_holds(vals, c, n) => Part::Itself,
+                true => Part::Nothing,
+                false if v.is_absent_only() => Part::Absent,
+                false => Part::Value,
+            }
+        })
+    }
+
+    /// The one constructor of a container over what each of its parts holds.
+    fn built(arm: Arm, mut part: impl FnMut(N) -> Part) -> Val {
         let arm = match arm {
             Arm::Hash { form, keys, rest } => {
-                let rest = match rest {
-                    Some((k, v)) if !self.cur(vals, k.n).is_bottom() && !self.cur(vals, v.n).is_bottom() => Some((k, v)),
-                    _ => None,
-                };
+                let mut holds = |s: Slot| !matches!(part(s.n), Part::Nothing | Part::Itself);
+                let rest = rest.filter(|(k, v)| holds(*k) && holds(*v));
                 let mut kept = Vec::with_capacity(keys.len());
                 for (k, s) in keys {
-                    let v = self.cur(vals, s.n);
-                    if v.is_bottom() && !self.slot_holds(vals, c, s.n) {
-                        return Val::default();
+                    match part(s.n) {
+                        Part::Nothing => return Val::default(),
+                        // a key that can only be missing says nothing a hash
+                        // without a rest does not; beside a rest it says the
+                        // rest does not cover it, and stays
+                        Part::Absent if rest.is_none() => {}
+                        Part::Absent | Part::Itself | Part::Value => kept.push((k, s)),
                     }
-                    // a key that can only be missing says nothing a hash
-                    // without a rest does not; beside a rest it says the
-                    // rest does not cover it, and stays
-                    if v.is_absent_only() && rest.is_none() {
-                        continue;
-                    }
-                    kept.push((k, s));
                 }
                 Arm::Hash { form, keys: kept, rest }
             }
@@ -2661,7 +2769,7 @@ impl Core {
                 let pfx = if r == 0 { n } else { n - r - x };
                 let mut group_ok = true;
                 for (i, s) in slots.iter().enumerate() {
-                    if !self.cur(vals, s.n).is_bottom() || self.slot_holds(vals, c, s.n) {
+                    if part(s.n) != Part::Nothing {
                         continue;
                     }
                     if i >= pfx && i < pfx + r {
@@ -2747,6 +2855,10 @@ impl Core {
                 if let Step::P(PStep::List(op)) = &st {
                     let v = self.lazy_opened(&v).into_owned();
                     let l = self.list_op(vals, &v, *op, b);
+                    return self.norm(l);
+                }
+                if let Step::P(PStep::Entries(form, gives)) = &st {
+                    let l = self.entries(vals, &v, c, *form, gives);
                     return self.norm(l);
                 }
                 // what the read knows inline, joined with the slots it names
@@ -3714,25 +3826,12 @@ impl Core {
                     }
                 }
                 (Arm::Seq { slots, rest, suffix, .. }, Step::Index(i)) => {
-                    let len = slots.len() as i64;
-                    if *rest == 0 {
-                        let i = if *i < 0 { len + i } else { *i };
-                        if i >= 0 && i < len {
-                            out.slot(slots[i as usize]);
-                        } else {
-                            out.hope();
-                        }
-                    } else {
-                        let p = len - (*rest + *suffix) as i64;
-                        if *i >= 0 && *i < p {
-                            out.slot(slots[*i as usize]);
-                        } else {
-                            // the list may be shorter than the index
-                            for s in &slots[open_tail(slots.len(), *rest, *suffix, *i)] {
-                                out.slot(*s);
-                                out.hope();
-                            }
-                        }
+                    // past the end, or past where the list may end
+                    if !stands(slots.len(), *rest, *suffix, *i) {
+                        out.hope();
+                    }
+                    for s in reached(slots.len(), *rest, *suffix, *i) {
+                        out.slot(slots[s]);
                     }
                 }
                 (Arm::Seq { slots, rest, .. }, Step::Elem) => {
@@ -3795,6 +3894,9 @@ impl Core {
             if v.abs.absent() {
                 out.hope();
             }
+        }
+        if matches!(ps, PStep::Tail(_)) && v.abs.absent() {
+            out.hope();
         }
         // an rvalue deref of no reference (undef, or nothing there) is the
         // empty list or hash; a write vivifies instead and never reads this
@@ -3873,21 +3975,11 @@ impl Core {
                     }
                 },
                 (Arm::Seq { slots, rest, suffix, .. }, PStep::ArrayIndex(i)) => {
-                    let (n, r, sf) = (slots.len() as i64, *rest as i64, *suffix as i64);
-                    let p = n - r - sf;
-                    // as the index read: past the end of the list is no element (hope)
-                    if *i >= 0 && *i < p {
-                        self.part_of(a, slots[*i as usize], &mut out);
-                    } else if r > 0 {
-                        // the list may be shorter than the index
-                        for s in &slots[open_tail(slots.len(), *rest, *suffix, *i)] {
-                            self.part_of(a, *s, &mut out);
-                        }
+                    if !stands(slots.len(), *rest, *suffix, *i) {
                         out.hope();
-                    } else if *i < 0 && -*i <= n {
-                        out.slot(slots[(n + *i) as usize]);
-                    } else {
-                        out.hope();
+                    }
+                    for s in reached(slots.len(), *rest, *suffix, *i) {
+                        self.part_of(a, slots[s], &mut out);
                     }
                 }
                 (Arm::Seq { slots, .. }, PStep::Element) => {
@@ -3910,20 +4002,29 @@ impl Core {
                 }
                 (_, PStep::Slot(k)) => {
                     let Arm::Seq { slots, rest, suffix, .. } = self.values_arm(a, base) else { continue };
-                    let (n, r, sf) = (slots.len(), rest as usize, suffix as usize);
-                    let p = n - r - sf;
-                    let k = *k as usize;
-                    if k < p {
-                        out.slot(slots[k]);
-                    } else if r > 0 {
-                        // the list may be shorter, as for an index
-                        for s in &slots[p..] {
-                            out.slot(*s);
-                        }
-                        out.hope();
-                    } else {
+                    let k = *k as i64;
+                    if !stands(slots.len(), rest, suffix, k) {
                         out.hope();
                     }
+                    for s in reached(slots.len(), rest, suffix, k) {
+                        out.slot(slots[s]);
+                    }
+                }
+                (Arm::Seq { form, slots, rest, suffix }, PStep::Tail(k)) => {
+                    let (n, r) = (slots.len(), *rest as usize);
+                    let (p, k) = (n - r - *suffix as usize, *k as usize);
+                    let (slots, rest, suffix) = match r {
+                        _ if k <= p => (slots[k..].to_vec(), *rest, *suffix),
+                        0 => (vec![], 0, 0),
+                        // whole groups are left out: the same groups follow
+                        _ if *suffix == 0 && (k - p) % r == 0 => (slots[p..].to_vec(), *rest, 0),
+                        // it starts somewhere in the rest, how far in unknown
+                        _ => {
+                            let past: Vec<N> = slots[p..].iter().map(|s| s.n).collect();
+                            (vec![Slot { n: self.join(&past) }], 1, 0)
+                        }
+                    };
+                    out.arm(Arm::Seq { form: *form, slots, rest, suffix })
                 }
                 // An object's part is what its member holds: the lab has no
                 // member table for values (counted); reads as what nothing names.
@@ -4242,6 +4343,181 @@ impl Core {
         }
     }
 
+    /// `ProjectionStep::Entries`: the list the entries `v` holds, one per
+    /// slot, give where they are written. A list of values splices, a hash
+    /// gives its pairs, anything else is one value. An entry that may be one
+    /// of several lists gives their join, and the lists follow one another.
+    ///
+    /// An entry gives the join of what its known part gives and what an
+    /// unknown gives (`EntryGives`), so a value that opens only adds to the
+    /// list: an array's unknown is any number of values, a call's one,
+    /// guessed ([`Core::laid_out`]).
+    fn entries(&mut self, vals: &[Val], v: &Val, c: N, form: u8, gives: &[EntryGives]) -> Val {
+        if v.is_bottom() {
+            return v.clone();
+        }
+        let one = |a: Arm| Val { arms: vec![a], ..Val::default() };
+        let any = (vec![Slot { n: self.unknown }], 1, 0);
+        let [Arm::Seq { slots, rest: 0, .. }] = &v.arms[..] else {
+            return one(Self::seq_arm(form, any.0, 1, 0));
+        };
+        assert_eq!(slots.len(), gives.len(), "one slot per entry");
+        let mut computed = false;
+        let mut entries: Vec<Entry> = Vec::with_capacity(slots.len());
+        for (slot, gives) in slots.iter().zip(gives) {
+            if *gives == EntryGives::One {
+                let n = self.read(slot.n, &[Step::P(PStep::Stored)]);
+                entries.push(Entry { known: Some((vec![Slot { n }], 0, 0)), guess: None });
+                continue;
+            }
+            let x = self.cur(vals, slot.n);
+            // A list of values given itself (`(1, f())` in `f`) is that list
+            // over and over, needing no base case like every value that
+            // holds itself (`holds_itself_at`): while the list inside is
+            // nothing yet, what stands round it is the first round. A
+            // reference to the list is one value (`[1, f()]`), held in a slot.
+            if x.is_bottom() && form == 1 && self.reaches_itself(vals, c, slot.n, Hold::Spliced) {
+                computed = true;
+                continue;
+            }
+            if x.is_bottom() && !self.holds_itself_at(vals, c, slot.n) {
+                return Val { never: x.never, ..Val::default() };
+            }
+            if x.is_bottom() {
+                let n = self.read(slot.n, &[Step::Single]);
+                entries.push(Entry { known: Some((vec![Slot { n }], 0, 0)), guess: None });
+                continue;
+            }
+            // a location is a reference, one value whatever its cell holds yet
+            let x = self.lazy_opened(&x).into_owned();
+            let open = x.open || x.top;
+            let arms = self.read_arms(&x);
+            let mut lists: Vec<(Vec<Slot>, u32, u32)> = Vec::new();
+            for a in arms.iter().filter(|a| matches!(a, Arm::Seq { form: 1, .. } | Arm::Hash { form: 1, .. })) {
+                if let Arm::Seq { slots, rest, suffix, .. } = self.values_arm(a, slot.n) {
+                    lists.push((slots, rest, suffix));
+                }
+            }
+            computed |= open || !lists.is_empty();
+            // every arm that is one value is one slot, a site of the entry
+            let single = self.read(slot.n, &[Step::Single]);
+            let single = Slot { n: self.read(single, &[Step::P(PStep::Stored)]) };
+            if x.abs != Abs::Proven || arms.len() > lists.len() {
+                lists.push((vec![single], 0, 0));
+            }
+            if open && *gives == EntryGives::List {
+                lists.push(any.clone());
+            }
+            let known = (!lists.is_empty()).then(|| match self.merge_seqs(1, &lists) {
+                Arm::Seq { slots, rest, suffix, .. } => (slots, rest as usize, suffix as usize),
+                _ => unreachable!("lists merge to a list"),
+            });
+            entries.push(Entry { known, guess: (open && *gives == EntryGives::Call).then_some(single) });
+        }
+        // a written list keeps every slot; one made of other lists is
+        // computed, and keeps `COMPUTED_SLOTS` by position
+        let (mut slots, rest) = self.laid_out(&entries, if computed { COMPUTED_SLOTS } else { usize::MAX });
+        let r = rest.len() as u32;
+        slots.extend(rest);
+        // copied out of the entries: a value that may be missing is an undef
+        for s in &mut slots {
+            s.n = self.read(s.n, &[Step::P(PStep::Stored)]);
+        }
+        one(Self::seq_arm(form, slots, r, 0))
+    }
+
+    /// The entries' lists one after the other, as (prefix, rest), keeping
+    /// `room` positions: the join over every way to read each entry, its
+    /// known list or its guess. An entry that grows widens a list or adds a
+    /// way and takes none away, so the list only grows.
+    ///
+    /// Past a list of unknown length anything that follows may stand
+    /// anywhere, but each entry still adds as many positions as it gives at
+    /// least: `(@a, 3)` has a first value. A guess gives none for sure, so
+    /// `(f(), 3)` is one position that is certain and `(f(), 3, 'a')` two;
+    /// from the first guess on every position is open, never proof.
+    fn laid_out(&mut self, entries: &[Entry], room: usize) -> (Vec<Slot>, Vec<Slot>) {
+        // what stands at each position by some reading, and what may stand
+        // at any position from `placed` on
+        let mut at: Vec<Vec<N>> = Vec::new();
+        let mut anywhere: Vec<N> = Vec::new();
+        let mut placed = usize::MAX;
+        // where the entry may start, by the readings that say
+        let mut starts = std::collections::BTreeSet::from([0usize]);
+        // how many positions the entries so far give at least, and where the
+        // first guess may stand
+        let mut certain = 0usize;
+        let mut guessed = usize::MAX;
+        // the repeated group the list ends in, while nothing follows it
+        let mut group: Option<Vec<Slot>> = None;
+        for e in entries {
+            let guess = e.guess.map(|s| (vec![s], 0, 0));
+            if e.known.as_ref().is_some_and(|(slots, ..)| slots.is_empty()) && guess.is_none() {
+                continue;
+            }
+            if guess.is_some() {
+                guessed = guessed.min(starts.first().map_or(placed, |f| placed.min(*f)));
+            }
+            let loose = placed < usize::MAX;
+            group = None;
+            let mut next = std::collections::BTreeSet::new();
+            for (slots, r, x) in e.known.iter().chain(&guess) {
+                let p = slots.len() - r - x;
+                if loose {
+                    anywhere.extend(slots.iter().map(|s| s.n));
+                }
+                for &from in &starts {
+                    for (i, s) in slots[..p].iter().enumerate() {
+                        if at.len() <= from + i {
+                            at.resize(from + i + 1, Vec::new());
+                        }
+                        at[from + i].push(s.n);
+                    }
+                    match *r {
+                        0 => _ = next.insert(from + p),
+                        _ => placed = placed.min(from + p),
+                    }
+                }
+                if *r > 0 {
+                    anywhere.extend(slots[p..].iter().map(|s| s.n));
+                    if !loose && *x == 0 && guess.is_none() && starts.len() == 1 {
+                        group = Some(slots[p..].to_vec());
+                    }
+                }
+            }
+            if guess.is_none() {
+                certain += e.known.as_ref().map_or(0, |(slots, r, _)| slots.len() - r);
+            }
+            starts = next;
+        }
+        let p = certain.min(room);
+        if let Some(group) = group.filter(|_| guessed == usize::MAX && certain == p) {
+            return (at.into_iter().map(|ns| Slot { n: self.join(&ns) }).collect(), group);
+        }
+        at.resize(at.len().max(p), Vec::new());
+        let mut past: Vec<N> = at.split_off(p).into_iter().flatten().collect();
+        let anywhere = (!anywhere.is_empty()).then(|| self.join(&anywhere));
+        past.extend(anywhere);
+        if guessed < usize::MAX {
+            past.push(self.unknown);
+        }
+        let prefix = at
+            .into_iter()
+            .enumerate()
+            .map(|(i, mut ns)| {
+                if i >= placed {
+                    ns.extend(anywhere);
+                }
+                if i >= guessed {
+                    ns.push(self.unknown);
+                }
+                Slot { n: self.join(&ns) }
+            })
+            .collect();
+        let rest = if past.is_empty() { Vec::new() } else { vec![Slot { n: self.join(&past) }] };
+        (prefix, rest)
+    }
+
     fn admitted(&mut self, v: &Val, n: Needs) -> Val {
         if v.top {
             return v.clone();
@@ -4376,6 +4652,9 @@ impl Core {
         if hops.is_empty() {
             return vt;
         }
+        if let (Some(h @ (Hop::Append | Hop::Prepend)), false) = (hops.first(), escapes(hops, vt) || removes(hops)) {
+            return Some(self.pushed_on_nothing(h, vt));
+        }
         let key = (e, hops.to_vec(), vt, open);
         if let Some(n) = self.viv_memo.get(&key) {
             return Some(*n);
@@ -4384,6 +4663,15 @@ impl Core {
         let n = self.done_keyed(v);
         self.viv_memo.insert(key, n);
         Some(n)
+    }
+
+    /// The list a push or unshift makes where nothing was
+    /// (`push @{$h->{k}}, f(), 3`): its write onto the empty list, so what
+    /// it adds splices as it does into any other. A cell of its own, as how
+    /// many slots that is turns on the value pushed.
+    fn pushed_on_nothing(&mut self, h: &Hop, vt: Option<N>) -> N {
+        let empty = self.done_keyed(Val { arms: vec![Self::seq_arm(0, vec![], 0, 0)], ..Val::default() });
+        self.extend(empty, vec![Step::W(h.clone())], vt.unwrap_or(self.unknown))
     }
 
     /// The value a write makes where nothing was (`my $h; $h->{k} = 1`): its
@@ -4426,8 +4714,8 @@ impl Core {
             }
             Hop::AnyKey => one(Arm::Atom("HashRef".into())),
             Hop::Append | Hop::Prepend => {
-                let v = vt.unwrap_or(self.unknown);
-                one(Self::seq_arm(0, vec![Self::lslot(v)], 0, 0))
+                let n = self.pushed_on_nothing(first, vt);
+                Some(self.cur(vals, n))
             }
             // a list op on nothing makes the list it works on (`pop @{$h->{a}}`)
             Hop::Pop | Hop::Shift | Hop::Clear => one(Self::seq_arm(0, vec![], 0, 0)),
@@ -4574,11 +4862,11 @@ impl Core {
         Self::hash_arm(form, out, rest)
     }
 
-    /// A push, unshift or splice adds the values it is given (the engine's
-    /// `Seq::measured`): a list of values (form 1) among them splices, every
-    /// other arm is one value. The write distributes over the value's arms:
-    /// the one-value arms are one slot (`Step::Single`, a site), each list
-    /// is its slots. A value that is nothing adds nothing: the write is
+    /// A push, unshift or splice adds the values it is given: a list of
+    /// values (form 1) among them splices, every other arm is one value, as
+    /// `Core::entries` reads an entry of one value. The write distributes over
+    /// the value's arms: the one-value arms are one slot (`Step::Single`, a
+    /// site), each list is its slots. A value that is nothing adds nothing: the write is
     /// nothing (strict, as a read of nothing).
     fn write_spliced(&mut self, vals: &[Val], v: &Val, h: &Hop, x: N, replaces: bool, site: &Site) -> Val {
         let xv = self.cur(vals, x);
@@ -6273,17 +6561,38 @@ fn rotate_group_back(slots: &[Slot], r: usize) -> Vec<Slot> {
     out
 }
 
-fn open_tail(n: usize, rest: u32, suffix: u32, i: i64) -> std::ops::Range<usize> {
+/// Whether a list of this layout has an element `i` however often its rest
+/// repeats, and that element is one slot of the layout.
+fn stands(n: usize, rest: u32, suffix: u32, i: i64) -> bool {
+    let m = i.unsigned_abs() as usize;
+    match (i >= 0, rest) {
+        (true, 0) => m < n,
+        (true, _) => m < n - (rest + suffix) as usize,
+        (false, 0) => m <= n,
+        (false, _) => m <= suffix as usize,
+    }
+}
+
+/// The slots element `i` of a list of this layout may be: the rest repeats
+/// as a whole group, however often, so an index past the prefix lands on one
+/// place of the group, or on the suffix slots that many groups short.
+fn reached(n: usize, rest: u32, suffix: u32, i: i64) -> Vec<usize> {
     let (r, sf) = (rest as usize, suffix as usize);
     let p = n - r - sf;
-    if i >= 0 {
-        return p..n;
-    }
     let m = i.unsigned_abs() as usize;
-    if m <= sf {
-        n - m..n - m + 1
-    } else {
-        p.saturating_sub(m - sf)..n
+    match i {
+        0.. if m < p => vec![m],
+        0.. if r == 0 => (m < n).then_some(m).into_iter().collect(),
+        0.. => {
+            let d = m - p;
+            std::iter::once(p + d % r).chain((d % r..sf.min(d + 1)).step_by(r).map(|j| p + r + j)).collect()
+        }
+        _ if m <= sf => vec![n - m],
+        _ if r == 0 => (m <= n).then(|| n - m).into_iter().collect(),
+        _ => {
+            let d = m - sf - 1;
+            std::iter::once(p + r - 1 - d % r).chain((d % r..p.min(d + 1)).step_by(r).map(|j| p - 1 - j)).collect()
+        }
     }
 }
 

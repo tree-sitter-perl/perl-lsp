@@ -3764,14 +3764,22 @@ fn passed_window(
     // measured list. What the sub states its head to be is the read with
     // no call (`known`), never one a call overrides.
     let _ = known;
+    let passed = passed_list(q);
     let order = super::reducers::class_order(q);
-    let passed = crate::model::file_analysis::Seq::measured_places(
-        q.receiver().iter().chain(q.args().iter()).cloned().collect(),
-        q.args().lists_from().map(|n| n as usize + usize::from(q.receiver().is_some())),
-        crate::model::file_analysis::ListForm::Values,
-        order,
-    );
-    let past = passed.tail(from as usize, order);
+    let InferredType::Sequence(seq) = &passed else {
+        // Values the solver holds by name: the window is a term over them.
+        use crate::model::file_analysis::{EntryGives, ListForm};
+        let passed = match q.args().whole() {
+            true => passed,
+            false => InferredType::listed(vec![(passed, EntryGives::List), (InferredType::Unknown, EntryGives::List)], ListForm::Values, order),
+        };
+        let past = match from {
+            0 => passed,
+            n => super::solver::engine::mint_aux(passed, super::solver::engine::AuxOp::read(ProjectionStep::Tail(n))),
+        };
+        return ReturnExpr::Concrete(past);
+    };
+    let past = seq.tail(from as usize, order);
     if past.slots().is_empty() {
         return unresolved();
     }
@@ -3786,6 +3794,15 @@ fn passed_window(
         )
     };
     ReturnExpr::Concrete(InferredType::Sequence(past))
+}
+
+/// The list of values the call `q` entered its callable through passes, its
+/// receiver first.
+fn passed_list(q: &ReducerQuery) -> InferredType {
+    use crate::model::file_analysis::EntryGives;
+    let gives = q.args().gives().iter().copied().chain(std::iter::repeat(EntryGives::One));
+    let entries = q.receiver().iter().map(|r| (r.clone(), EntryGives::One)).chain(q.args().iter().cloned().zip(gives)).collect();
+    InferredType::listed(entries, crate::model::file_analysis::ListForm::Values, class_order(q))
 }
 
 /// The values a spread argument gives, when its length is known: a list
@@ -3823,12 +3840,7 @@ fn window_length(bag: &WitnessBag, q: &ReducerQuery, read: &WitnessAttachment, s
         })
         .max_by_key(|(at, _)| *at)?
         .1?;
-    let passed = crate::model::file_analysis::Seq::measured_places(
-        q.receiver().iter().chain(q.args().iter()).cloned().collect(),
-        q.args().lists_from().map(|n| n as usize + usize::from(q.receiver().is_some())),
-        crate::model::file_analysis::ListForm::Values,
-        class_order(q),
-    );
+    let InferredType::Sequence(passed) = passed_list(q) else { return None };
     passed.is_exact().then(|| passed.slots().len().saturating_sub(from as usize))
 }
 
@@ -6269,10 +6281,18 @@ impl ReducerRegistry {
         state: &mut QueryState,
         v: &super::WrittenValue,
     ) -> Option<InferredType> {
-        let t = self.operand_type(bag, q, state, Point::default(), &v.expr)?;
-        match v.slot {
-            Some(n) => t.element(n, class_order(q)),
-            None => Some(t),
+        use super::WrittenValue;
+        let value = |att: &WitnessAttachment, state: &mut QueryState| self.operand_type(bag, q, state, Point::default(), att);
+        match v {
+            WrittenValue::Of(v) => value(v, state),
+            WrittenValue::Slot { list, slot } => {
+                let t = value(list, state)?;
+                self.read_step(bag, q, state, t, &ProjectionStep::Slot(*slot))
+            }
+            WrittenValue::List(entries) => {
+                let entries = entries.iter().map(|e| (value(&e.value, state).unwrap_or(InferredType::Unknown), e.gives)).collect();
+                Some(InferredType::listed(entries, crate::model::file_analysis::ListForm::Values, class_order(q)))
+            }
         }
         .map(InferredType::stored)
     }
@@ -6300,15 +6320,17 @@ impl ReducerRegistry {
                 || q.keyed().receiver.as_ref().is_some_and(InferredType::names_a_pass)
                 || q.keyed().args.iter().any(InferredType::names_a_pass)
         };
-        if !slot_leaf {
-            return self.written_value(bag, q, state, v);
-        }
+        let (expr, slot) = match v {
+            super::WrittenValue::Of(v) if slot_leaf => (v, None),
+            super::WrittenValue::Slot { list, slot } if slot_leaf => (list, Some(*slot)),
+            _ => return self.written_value(bag, q, state, v),
+        };
         // A right side that answers nothing is a value nothing names: the
         // slot holds the top, as a forced term that answers nothing does.
         // A right side the bag states outright (a literal) has no chase to
         // put off.
         let stated = || {
-            let ws = bag.for_attachment(&v.expr);
+            let ws = bag.for_attachment(expr);
             !ws.is_empty() && ws.iter().all(|w| matches!(w.payload, WitnessPayload::InferredType(_)))
         };
         if solved() || stated() {
@@ -6319,8 +6341,8 @@ impl ReducerRegistry {
         let (point, receiver, args) = (q.point(), q.receiver().clone(), q.args().clone());
         Some(InferredType::Lazy(Box::new(super::LazyRhs {
             bag: lazy_bag_key(bag),
-            expr: v.expr.clone(),
-            slot: v.slot,
+            expr: expr.clone(),
+            slot,
             point,
             arity: None,
             demand: None,
@@ -6352,7 +6374,7 @@ impl ReducerRegistry {
             ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
         });
         let t = match (t, l.slot) {
-            (Some(t), Some(n)) => t.element(n, class_order(&fq)),
+            (Some(t), Some(n)) => self.read_step(bag, &fq, state, t, &ProjectionStep::Slot(n)),
             (t, _) => t,
         };
         // A right side that answers nothing lays a key that holds a value
@@ -7189,15 +7211,10 @@ impl ReducerRegistry {
                         });
                         // A slot nothing types is an unknown slot; its
                         // neighbours keep their types.
-                        types.push(t.unwrap_or(InferredType::Unknown).as_entry(el.gives));
+                        types.push((t.unwrap_or(InferredType::Unknown), el.gives));
                     }
                     if !types.is_empty() {
-                        // Each entry is evaluated: one that never completes
-                        // leaves the list unbuilt.
-                        let list = match types.iter().any(InferredType::is_never) {
-                            true => InferredType::Never,
-                            false => crate::model::file_analysis::InferredType::listed(types, crate::model::file_analysis::ListForm::Values, class_order(q)),
-                        };
+                        let list = InferredType::listed(types, crate::model::file_analysis::ListForm::Values, class_order(q));
                         out.push(Witness {
                             attachment: w.attachment.clone(),
                             source: w.source.clone(),
@@ -7284,13 +7301,13 @@ impl ReducerRegistry {
                         super::Composite::Array(elems) => Some(InferredType::listed(
                             elems
                                 .iter()
-                                .map(|e| holds.then(|| part(&e.value)).flatten().unwrap_or(InferredType::Unknown).as_entry(e.gives))
+                                .map(|e| (holds.then(|| part(&e.value)).flatten().unwrap_or(InferredType::Unknown), e.gives))
                                 .collect(),
                             crate::model::file_analysis::ListForm::Ref,
                             class_order(q),
                         )),
                         super::Composite::Concat(parts) => Some(InferredType::listed(
-                            parts.iter().map(|e| part(e).unwrap_or(InferredType::Unknown).concatenated(class_order(q))).collect(),
+                            parts.iter().map(|e| (part(e).unwrap_or(InferredType::Unknown).concatenated(class_order(q)), crate::model::file_analysis::EntryGives::List)).collect(),
                             crate::model::file_analysis::ListForm::Ref,
                             class_order(q),
                         )),
@@ -7444,9 +7461,10 @@ impl ReducerRegistry {
                     });
                     use super::solver::engine as eng;
                     let payload = match operand {
-                        // An operand the solver holds by name has no class
-                        // yet: the string is a term over it, solved with it.
-                        Some(t) if matches!(t.without_hope(), InferredType::Pending { pass, .. } if eng::solves(*pass)) && t.without_hope().is_unsolved_name() => {
+                        // An operand the solver holds by name, whole or on an
+                        // arm, has no class yet: the string is a term over it,
+                        // solved with it.
+                        Some(t) if t.holds_solver_name() => {
                             eng::mint_aux(t, eng::AuxOp::Project(ProjectionStep::RefTag { via: *via, site: *site, subject: subject.clone() }))
                         }
                         Some(t) => match t.ref_tag(*via, *site, subject.clone()) {
@@ -7759,13 +7777,11 @@ impl ReducerRegistry {
                     }
                 }
                 // Counted as written, one place, as the arity an arm is
-                // picked by; nothing typing it, it holds a list of unknown
-                // length, so the window measured off these places knows no
-                // position after it (`passed_window`, `window_length`).
-                CallArg::MayGiveList(att) => arg_types.push_list(
-                    self.operand_type(bag, q, state, site, att)
-                        .unwrap_or(InferredType::Unknown)
-                        .as_entry(crate::model::file_analysis::EntryGives::List),
+                // picked by; the window lists the values it gives
+                // (`passed_list`).
+                CallArg::MayGiveList(e) => arg_types.push_entry(
+                    self.operand_type(bag, q, state, site, &e.value).unwrap_or(InferredType::Unknown),
+                    e.gives,
                 ),
                 CallArg::Named { .. } => {}
             }
@@ -8083,7 +8099,7 @@ impl ReducerRegistry {
         }
         // What the asker hands another file leaves no term behind.
         let receiver = receiver.map(|t| self.force_all(bag, q.context, state, t));
-        let args = super::reducers::PassedArgs::from_places(args.iter().map(|t| self.arg_leaving(bag, q.context, state, t.clone())).collect(), args.lists_from());
+        let args = super::reducers::PassedArgs::from_places(args.iter().map(|t| self.arg_leaving(bag, q.context, state, t.clone())).collect(), args.gives());
         self.free_name_cross_file(ctx, &names, ask, arity_hint, demand, receiver, &args, state)
     }
 
@@ -9108,6 +9124,12 @@ fn list_made(base: &InferredType, op: crate::model::file_analysis::ListOp, order
     super::solver::engine::read_closed(base, &ProjectionStep::List(op), order).unwrap_or(InferredType::ArrayRef.dereferenced(false).unwrap_or(InferredType::Unknown))
 }
 
+/// The list the entries `base` holds give (`ProjectionStep::Entries`), by
+/// the solver's one rule; any list where the solver cannot hold or print it.
+fn entries_listed(base: &InferredType, step: &ProjectionStep, form: crate::model::file_analysis::ListForm, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
+    super::solver::engine::read_closed(base, step, order).unwrap_or_else(|| InferredType::list_of(InferredType::Unknown, form))
+}
+
 /// A place's write that only opens what it finds (`mutation_extension::escapes`).
 fn is_escape(w: &Witness) -> bool {
     matches!(&w.payload, WitnessPayload::Extend(x) if super::mutation_extension::escapes(&x.hops, x.value.as_ref()))
@@ -9140,7 +9162,7 @@ impl ReducerRegistry {
             iteration: &crate::model::conventions::conventions_of(&full.language).iteration,
         };
         let nargs = q.args().iter().count() as u32;
-        let frees = super::reducers::PassedArgs::from_places((0..nargs).map(|i| eng::free(1 + i)).collect(), q.args().lists_from());
+        let frees = super::reducers::PassedArgs::from_places((0..nargs).map(|i| eng::free(1 + i)).collect(), q.args().gives());
         let free_q = ladder
             .keep_arity(q.derive(q.attachment))
             .at(None)
@@ -9549,6 +9571,9 @@ impl ReducerRegistry {
                         ProjectionStep::RefTag { via, site, subject } => Some(t.ref_tag(*via, *site, subject.clone())),
                         ProjectionStep::List(op) => Some(list_made(t, *op, class_order(q))),
                         ProjectionStep::ListElement => t.listed_element(class_order(q)),
+                        // Built whole by `InferredType::listed`; read here
+                        // only as a system's term is filled in.
+                        ProjectionStep::Entries { form, .. } => Some(entries_listed(t, step, *form, class_order(q))),
                         ProjectionStep::Element => t
                             .any_element(class_order(q))
                             .or_else(|| self.iterated(bag, q, state, t, IteratedPart::Element)),
@@ -9617,7 +9642,7 @@ impl ReducerRegistry {
                 // that unknown's system: read here arm by arm, what the
                 // solver's read adds for the whole value (an open list's any
                 // element) would turn on which arms are settled by now.
-                let part_step = step.reads_a_part() || matches!(step, ProjectionStep::List(_));
+                let part_step = step.reads_a_part() || matches!(step, ProjectionStep::List(_) | ProjectionStep::Entries { .. });
                 if step.solver_reads() && part_step && super::solver::engine::holds_unsolved(&base_ty) {
                     return Some(super::solver::engine::mint_aux(base_ty.clone(), super::solver::engine::AuxOp::read(step.clone())));
                 }
@@ -9685,6 +9710,7 @@ impl ReducerRegistry {
                     // A list op reads the whole value, as its literal
                     // does.
                     ProjectionStep::List(op) => Some(list_made(&base_ty, *op, class_order(q))),
+                    ProjectionStep::Entries { form, .. } => Some(entries_listed(&base_ty, step, *form, class_order(q))),
                     ProjectionStep::Constructed => match base_ty.is_open() {
                         true => base_ty
                             .join_over_arms(class_order(q), |t| project(t, state))
@@ -9789,7 +9815,7 @@ mod stored {
             key,
             receiver: q.receiver().is_some(),
             nargs: q.args().iter().count() as u32,
-            lists_from: q.args().lists_from(),
+            gives: q.args().gives().to_vec(),
             arity: if callable { q.arity_hint() } else { None },
             demand: if callable { q.keyed().demand } else { None },
         })

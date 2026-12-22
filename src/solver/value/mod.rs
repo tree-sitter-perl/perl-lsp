@@ -532,8 +532,14 @@ impl RefTagFn {
 pub struct UnionArms<K: Kinds>(Vec<Value<K>>);
 
 impl<K: Kinds> UnionArms<K> {
-    /// Arms already in canonical form, from a constructor that made them so.
-    fn of(arms: Vec<Value<K>>) -> Self {
+    /// Arms already joined with one another, put in the one order a union
+    /// is spelled in: a union the engine's own join made, one read out of
+    /// the solver and one a rewrite passed over are then one value.
+    fn of(mut arms: Vec<Value<K>>) -> Self {
+        let order = |a: &Value<K>, b: &Value<K>| readback::arm_order(a, b).then_with(|| a.cmp(b));
+        if !arms.is_sorted_by(|a, b| order(a, b).is_le()) {
+            arms.sort_by(order);
+        }
         UnionArms(arms)
     }
 }
