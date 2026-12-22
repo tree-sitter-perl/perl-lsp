@@ -486,14 +486,14 @@ sub f {
 1;
 "#;
     let analysis = parse_analysis(src);
-    let typed: Vec<_> = analysis
+    let undef: Vec<_> = analysis
         .deref_receiver_sites(None)
         .into_iter()
         .filter(|s| matches!(&s.form, crate::model::file_analysis::DerefForm::Method(m) if m == "ping"))
-        .map(|s| s.receiver_ty)
+        .map(|s| analysis.deref_verdict(&s, None).undef)
         .collect();
     // A bare `my $c` holds undef until the statement writes it.
-    assert_eq!(typed, vec![crate::model::file_analysis::InferredType::Undef], "{typed:?}");
+    assert_eq!(undef, [Some(crate::model::file_analysis::UndefAtDeref::Is)]);
 }
 
 // D8 — extend `unresolved-method` to cross-file-resolvable classes. A

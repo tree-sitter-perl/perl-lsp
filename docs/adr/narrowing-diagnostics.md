@@ -62,24 +62,22 @@ cross-file classes carry the codegen/XS methods the static walker can't
 see (the `diag-09/10` Log4perl-accessor class), exactly the surface a
 cross-file unresolved-method lint trips over.
 
-## D6 reads the guard's rep, not the merged type
+## The verdict is the model's, the wording is the adapter's
 
-A `$x->{k}` deref pushes a zero-extent `HashRef` belief sitting *exactly*
-at the use point — the narrowest possible span, so it wins the merged
-`inferred_type_via_bag` query against the wider `ref…eq 'ARRAY'` narrowing
-region. Reading the merged type for D6 is therefore circular: the deref
-masks the very conflict the diagnostic looks for. `guard_narrowed_rep`
-scans **narrowing-sourced witnesses only** (`Builder("narrowing")`), so it sees the guard's assertion and not the
-deref's self-belief. A consequence falls out for free: D6 fires *only* on
-guard-narrowed reps — a plain `my $x = []; $x->{k}` is silent (no guard,
-no witness), which is the intended restriction, not a special case.
+`FileAnalysis::deref_verdict(site)` decides everything a deref lint says:
 
-The mismatch is one axis, every direction: `DerefForm::demands_rep()`
-(hash / array / code, or `None` for a method call) versus
-`RepKind::of(guard_rep)`. `RepKind::of` answers `None` for a `ClassName`
-— a blessed object overloads any deref, so it is never a mismatch — and
-`Some` only for a concrete container rep. Fire iff both are `Some` and
-differ. No per-form branch, no per-rep table.
+- `undef: Option<UndefAtDeref>`: the receiver is undef (D1), may be (D2), or
+  was read where nothing proved it present (`Unproven`, coded by the read).
+  It reads `Value::undefness()`, the closed answer the value itself gives
+  (`src/solver/value/questions/verdicts.rs`), so an open value (`Foo|…`) is
+  `Unsaid` in one place and no lint takes a possibility for a proof.
+- `takes: UseVerdict`: D6, arm by arm. An arm dies where
+  `InferredType::admitted(needs)` leaves nothing of it, the same step
+  narrowing applies past a use. A blessed object may overload any deref, so
+  it is never a mismatch, and an open receiver claims nothing.
+
+`DerefSite::receiver_ty` is private to the model: an adapter cannot match on
+it. The guard lints (D3/D4) read the same `undefness()`.
 
 ## Build-recorded, because recognition is CST-bound
 
