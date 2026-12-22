@@ -567,6 +567,25 @@ fn reads_are_monotone(rounds: usize, seed: u64) {
     }
 }
 
+/// What follows a repeated group folds into it position by position: pairs
+/// before pairs, turned round, are pairs, so a list that says no more than
+/// that has nothing the narrower one lacks.
+#[test]
+fn a_reversed_list_of_pairs_is_pairs() {
+    use crate::model::file_analysis::ListOp;
+    use crate::model::witnesses::solver::engine::read_closed;
+    use crate::model::witnesses::ProjectionStep as P;
+    use InferredType as T;
+    let held = |ts: [T; 2]| ts.map(Held::new).to_vec();
+    let list = |prefix, rest, suffix| T::Sequence(Seq::new(prefix, rest, suffix, ListForm::Values));
+    let pairs = list(held([T::String, T::Numeric]), held([T::Bool, T::Regexp]), vec![]);
+    let back = read_closed(&pairs, &P::List(ListOp::Reverse), &Unordered).unwrap();
+    let either = |a: T, b: T| join(&a, &b, &Unordered);
+    let turned = held([either(T::Regexp, T::Numeric), either(T::Bool, T::String)]);
+    assert_eq!(back, list(vec![], turned.clone(), vec![]));
+    assert_eq!(list(vec![], held([T::Regexp, T::Bool]), held([T::Numeric, T::String])), back, "spelled with the suffix");
+}
+
 #[test]
 fn a_read_of_a_wider_value_is_wider() {
     reads_are_monotone(150, 0x2545_F491_4F6C_DD1D);

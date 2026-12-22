@@ -75,7 +75,8 @@ impl<K: Kinds> v::Seq<K> {
             return v::Seq { slots: v::SharedSeq::new(slots), rest: 0, suffix: 0, form };
         }
         if !suffix.is_empty() {
-            return v::Seq::folded(prefix, rest.into_iter().chain(suffix), form);
+            let h = crate::solver::graph::suffix_period(rest.len() as u32, suffix.len() as u32);
+            return v::Seq::folded(prefix, &rest.into_iter().chain(suffix).collect::<Vec<_>>(), h, form);
         }
         let r = rest.len() as u32;
         let slots = prefix.into_iter().chain(rest).collect::<Vec<_>>();
@@ -83,16 +84,22 @@ impl<K: Kinds> v::Seq<K> {
     }
 
     /// An open list keeps a prefix and a repeated part, no suffix: what
-    /// follows the prefix is one repeated slot of any of `tail`. A list of
-    /// that family has a least join with any other (the solver's L5, Lean
-    /// `Lists5.lean`): `[a, b…]` and `[c…, d]` have no least common layout.
-    fn folded(prefix: Vec<v::Held<K>>, tail: impl Iterator<Item = v::Held<K>>, form: ListForm) -> v::Seq<K> {
-        let one = tail
-            .map(|h| h.open().into_owned())
-            .reduce(|a, b| join(&a, &b, &Unordered))
-            .expect("an open list repeats a slot");
-        let slots = prefix.into_iter().chain([v::Held::new(one)]).collect::<Vec<_>>();
-        v::Seq { slots: v::SharedSeq::new(slots), rest: 1, suffix: 0, form }
+    /// follows the prefix is a group of `period` slots, each any of the
+    /// `tail`'s a lap apart (the solver's rule, `Core::folded`).
+    fn folded(prefix: Vec<v::Held<K>>, tail: &[v::Held<K>], period: u32, form: ListForm) -> v::Seq<K> {
+        let period = period as usize;
+        let lap = (0..period).map(|k| {
+            let one = tail
+                .iter()
+                .skip(k)
+                .step_by(period)
+                .map(|h| h.open().into_owned())
+                .reduce(|a, b| join(&a, &b, &Unordered))
+                .expect("an open list repeats a slot");
+            v::Held::new(one)
+        });
+        let slots = prefix.into_iter().chain(lap).collect::<Vec<_>>();
+        v::Seq { slots: v::SharedSeq::new(slots), rest: period as u32, suffix: 0, form }
     }
 
     /// `slots` laid out as a group of `rest` slots and `suffix` slots after
@@ -105,7 +112,7 @@ impl<K: Kinds> v::Seq<K> {
         }
         if suffix > 0 {
             let p = slots.len() - (rest + suffix) as usize;
-            return v::Seq::folded(slots[..p].to_vec(), slots[p..].iter().cloned(), form);
+            return v::Seq::folded(slots[..p].to_vec(), &slots[p..], crate::solver::graph::suffix_period(rest, suffix), form);
         }
         v::Seq { slots, rest, suffix, form }
     }
@@ -2495,9 +2502,7 @@ pub(super) fn merge_seqs<K: Kinds>(
             if s.is_exact() { (slots, slots.len(), 0) } else { (slots, s.prefix().len(), slots.len() - s.prefix().len()) }
         })
         .collect();
-    fn gcd(a: usize, b: usize) -> usize {
-        if b == 0 { a } else { gcd(b, a % b) }
-    }
+    use crate::solver::graph::gcd;
     let p = sides.iter().map(|s| s.1).min().unwrap_or(0);
     let g = sides.iter().fold(0, |acc, s| gcd(gcd(acc, s.2), s.1 - p));
     let prefix: Vec<v::Held<K>> = (0..p).map(|i| fold(&mut sides.iter().map(|s| &s.0[i]), trace)).collect();

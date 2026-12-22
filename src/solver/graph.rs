@@ -1906,6 +1906,25 @@ impl Core {
     /// suffix folds into the repeated part. Lists of that family are closed
     /// under intersection, so the list join is a closure on meanings (with
     /// a suffix, `[a, b*]` and `[c*, d]` have no least common layout).
+    ///
+    /// The least such list repeats a group as long as both the group and the
+    /// suffix are whole numbers of (`suffix_period`), each slot with every
+    /// position a lap apart: pairs before pairs are pairs. A shorter group
+    /// forgets which value stood where, which a wider list folding none
+    /// still says.
+    fn folded(&mut self, mut slots: Vec<Slot>, rest: u32, suffix: u32) -> (Vec<Slot>, u32) {
+        if rest == 0 || suffix == 0 {
+            return (slots, rest);
+        }
+        let h = suffix_period(rest, suffix);
+        let tail = slots.split_off(slots.len() - (rest + suffix) as usize);
+        for k in 0..h as usize {
+            let ns: Vec<N> = tail.iter().skip(k).step_by(h as usize).map(|s| s.n).collect();
+            slots.push(Slot { n: self.join(&ns) });
+        }
+        (slots, h)
+    }
+
     fn norm(&mut self, mut v: Val) -> Val {
         // an arm an evaluation built itself is spelled as a join spells it
         // (`insert_arm`)
@@ -1927,14 +1946,9 @@ impl Core {
         let mut out = Val { arms: vec![], ..v.clone() };
         for a in v.arms {
             let a = match a {
-                Arm::Seq { form, mut slots, rest, suffix } if rest > 0 && suffix > 0 => {
-                    let p = slots.len() - (rest + suffix) as usize;
-                    let tail: Vec<Slot> = slots.split_off(p);
-                    let mut it = tail.into_iter();
-                    let first = it.next().expect("a repeated slot");
-                    let one = it.fold(first, |acc, s| self.slot_join(acc, s));
-                    slots.push(one);
-                    Arm::Seq { form, slots, rest: 1, suffix: 0 }
+                Arm::Seq { form, slots, rest, suffix } if rest > 0 && suffix > 0 => {
+                    let (slots, rest) = self.folded(slots, rest, suffix);
+                    Arm::Seq { form, slots, rest, suffix: 0 }
                 }
                 a => a,
             };
@@ -3569,22 +3583,12 @@ impl Core {
         // group length and every prefix overhang past it; group slot s takes
         // every position i >= p with (i - p) mod g = s. An open side repeats
         // with period G and g divides G, so one lap past its prefix covers it.
-        fn gcd(a: usize, b: usize) -> usize { if b == 0 { a } else { gcd(b, a % b) } }
         // (slots, prefix, group): an open side's suffix folds into its group (L5)
         let mut sides: Vec<(Vec<Slot>, usize, usize)> = Vec::new();
         for (sl, r, x) in seqs {
-            let (r, x) = (*r as usize, *x as usize);
-            if r == 0 {
-                sides.push((sl.clone(), sl.len(), 0));
-            } else if x == 0 {
-                sides.push((sl.clone(), sl.len() - r, r));
-            } else {
-                let pfx = sl.len() - r - x;
-                let mut v = sl[..pfx].to_vec();
-                let one = fold(self, sl[pfx..].to_vec());
-                v.push(one);
-                sides.push((v, pfx, 1));
-            }
+            let (sl, r) = self.folded(sl.clone(), *r, *x);
+            let p = sl.len() - r as usize;
+            sides.push((sl, p, r as usize));
         }
         // A computed list keeps `COMPUTED_SLOTS` by position: a loop taking a
         // value off a long list each time round shortens the prefix by one,
@@ -4236,7 +4240,8 @@ impl Core {
                             let mut back: Vec<Slot> = slots[n - sf..].iter().rev().copied().collect();
                             back.extend(slots[p..n - sf].iter().rev().copied());
                             back.extend(slots[..p].iter().rev().copied());
-                            Arm::Seq { form: 1, slots: back, rest, suffix: p as u32 }
+                            let (slots, rest) = self.folded(back, rest, p as u32);
+                            Arm::Seq { form: 1, slots, rest, suffix: 0 }
                         }
                         L::Repeat(Some(0)) => exact(vec![]),
                         L::Repeat(Some(k)) if r == 0 && n.saturating_mul(k as usize) <= COMPUTED_SLOTS => {
@@ -6349,6 +6354,16 @@ fn rotate_group_back(slots: &[Slot], r: usize) -> Vec<Slot> {
     out.push(g[r - 1].clone());
     out.extend_from_slice(&g[..r - 1]);
     out
+}
+
+pub fn gcd(a: usize, b: usize) -> usize {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
+/// How long a group stands for `rest` slots repeated and `suffix` after them
+/// (`Core::folded`).
+pub fn suffix_period(rest: u32, suffix: u32) -> u32 {
+    gcd(rest as usize, suffix as usize) as u32
 }
 
 fn open_tail(n: usize, rest: u32, suffix: u32, i: i64) -> std::ops::Range<usize> {
