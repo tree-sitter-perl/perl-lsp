@@ -146,8 +146,8 @@ impl<'w, 'a, 'n, K: Kinds> Reader<'w, 'a, 'n, K> {
         if !spelled {
             return None;
         }
-        arms.sort_by(ty_order);
-        arms.dedup_by(|a, b| ty_order(a, b).is_eq());
+        arms.sort_by(arm_order);
+        arms.dedup_by(|a, b| arm_order(a, b).is_eq());
         let inner = match arms.len() {
             0 => None,
             1 => arms.pop(),
@@ -249,10 +249,10 @@ fn unit<K: Kinds>(u: &str) -> Option<Value<K>> {
     })
 }
 
-/// The order the printer sorts a value's arms in (`Ty`'s own: units by
+/// The order a union's arms stand in, the printer's (`Ty`'s own: units by
 /// name, classes, hashes, lists, then values held whole by spelling), read
 /// off the values themselves.
-fn ty_order<K: Kinds>(a: &Value<K>, b: &Value<K>) -> std::cmp::Ordering {
+pub(super) fn arm_order<K: Kinds>(a: &Value<K>, b: &Value<K>) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     fn rank<K: Kinds>(t: &Value<K>) -> u8 {
         match t {
@@ -285,7 +285,7 @@ fn ty_order<K: Kinds>(a: &Value<K>, b: &Value<K>) -> std::cmp::Ordering {
     /// A slot as the printer spells it: `Hopefully(term)` when hoped.
     fn held<K: Kinds>(a: &Held<K>, b: &Held<K>) -> Ordering {
         match (a.is_hoped(), b.is_hoped()) {
-            (true, true) | (false, false) => ty_order(a.term(), b.term()),
+            (true, true) | (false, false) => arm_order(a.term(), b.term()),
             (true, false) => hoped_vs(a.term(), b.term()),
             (false, true) => hoped_vs(b.term(), a.term()).reverse(),
         }
@@ -293,7 +293,7 @@ fn ty_order<K: Kinds>(a: &Value<K>, b: &Value<K>) -> std::cmp::Ordering {
     /// `Hopefully(x)` against `b`.
     fn hoped_vs<K: Kinds>(x: &Value<K>, b: &Value<K>) -> Ordering {
         match b {
-            Value::Hopefully(y) => ty_order(x, y),
+            Value::Hopefully(y) => arm_order(x, y),
             b => 5.cmp(&rank(b)),
         }
     }
@@ -340,10 +340,10 @@ fn ty_order<K: Kinds>(a: &Value<K>, b: &Value<K>) -> std::cmp::Ordering {
                 x.slots().len().cmp(&y.slots().len())
             })
             .then_with(|| layout(x).cmp(&layout(y))),
-        (Value::Optional(x), Value::Optional(y)) | (Value::Hopefully(x), Value::Hopefully(y)) | (Value::Open(x), Value::Open(y)) => ty_order(x, y),
+        (Value::Optional(x), Value::Optional(y)) | (Value::Hopefully(x), Value::Hopefully(y)) | (Value::Open(x), Value::Open(y)) => arm_order(x, y),
         (Value::Union(x), Value::Union(y)) => {
             for (p, q) in x.iter().zip(y.iter()) {
-                let o = ty_order(p, q);
+                let o = arm_order(p, q);
                 if o.is_ne() {
                     return o;
                 }
@@ -352,7 +352,7 @@ fn ty_order<K: Kinds>(a: &Value<K>, b: &Value<K>) -> std::cmp::Ordering {
         }
         (Value::Rec(x), Value::Rec(y)) => {
             for (p, q) in x.defs().iter().zip(y.defs().iter()) {
-                let o = ty_order(p, q);
+                let o = arm_order(p, q);
                 if o.is_ne() {
                     return o;
                 }
