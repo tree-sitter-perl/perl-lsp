@@ -1192,7 +1192,7 @@ impl ProvisionalDispatch {
 }
 
 /// A plugin PATTERN emission (`on_match` output) deferred at build because
-/// its `ClassIsa` trigger couldn't be confirmed against the file's
+/// its class trigger couldn't be confirmed against the file's
 /// LOCAL-only ancestry (rule #1: the builder is index-free, so
 /// `transitive_parents` sees only in-file parents). The idiomatic case is a
 /// DBIC result class whose `isa DBIx::Class` route runs through an
@@ -1202,7 +1202,7 @@ impl ProvisionalDispatch {
 ///
 /// The build records the already-computed emission (tree-free,
 /// file-analysis-native — the `on_match` result translated in
-/// `pattern_dispatch`, which speaks `EmitAction`) plus the gate prefixes.
+/// `pattern_dispatch`, which speaks `EmitAction`) plus the trigger's tests.
 /// The gate is a [`Question`] (`GatedEmission::question`), decided in
 /// exactly two places, both through `FileAnalysis::gate_verdicts`: an open
 /// document's enrichment, and the index's view seam
@@ -1239,14 +1239,14 @@ pub struct GatedEmission {
     pub refs: Vec<GatedRef>,
 }
 
-/// A plugin's `ClassIsa` triggers, asked cross-file.
+/// A plugin's class triggers, asked cross-file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TriggerGate {
-    /// Any of these `ClassIsa` prefixes holding cross-file re-fires the
-    /// emission — trigger semantics are OR across a plugin's triggers, and
-    /// only `ClassIsa` triggers can newly-fire cross-file (`UsesModule` /
-    /// `Always` are settled locally at build).
-    pub prefixes: Vec<String>,
+    /// Any of these holding cross-file re-fires the emission — trigger
+    /// semantics are OR across a plugin's triggers, and only the ones that
+    /// ask about a class can newly-fire cross-file (`UsesModule` / `Always`
+    /// are settled locally at build).
+    pub tests: Vec<ClassTest>,
     /// The match's receiver expression, where the pattern names one
     /// (`PatternSpec::receiver`). Its class is read when the gate is decided,
     /// with the index in hand, and the gate is asked of that class too.
@@ -1257,7 +1257,7 @@ pub struct TriggerGate {
 impl TriggerGate {
     /// What the trigger waits on, asked of `class`.
     pub fn question_of(&self, class: &str) -> Question {
-        Question::ClassIsaPrefix { package: class.to_string(), prefixes: self.prefixes.clone() }
+        Question::Descends { class: class.to_string(), tests: self.tests.clone() }
     }
 }
 

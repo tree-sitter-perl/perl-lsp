@@ -124,8 +124,8 @@ these synthesize symbols feeding every symbol-table consumer, so there is no
 single query seam to gate — the answer is DEFERRAL, not gating. The build
 records the syntactically-matched-but-ungated `on_match` emission as a
 `file_analysis::GatedEmission` (file-analysis-native `GatedSymbol`/`GatedRef`
-+ the unfired `ClassIsa` prefixes), and two index-aware consumers re-fire it
-once `class_isa_prefix` resolves the ancestry: `enrich_imported_types_with_keys`
++ the unfired class tests), and two index-aware consumers re-fire it
+once `class_descends_from` resolves the ancestry: `enrich_imported_types_with_keys`
 (open docs + enriched overlay) and the index's view seam
 (`ModuleIndex::gated_view`, so every `*_present` view of a closed file carries
 it). Both ask `FileAnalysis::gate_verdicts`, which decides each emission's
@@ -144,7 +144,7 @@ package, the match is deferred with the receiver EXPRESSION
 the gate types that expression with the index in hand
 (`FileAnalysis::gate_verdicts` → `GateVerdict::Fires { receiver }`): the
 emission applies when the package or that class answers the plugin's
-`ClassIsa` prefixes, and the handlers it registers are owned by that class
+class triggers, and the handlers it registers are owned by that class
 (`GatedEmission::content`), so `Shop::App->notifier->on(...)` registers on
 whatever `notifier` returns. Typing reads the bag, so a file holding such an
 emission is decided on its whole copy (`ModuleIndex::gate_verdicts_of`; the

@@ -877,7 +877,7 @@ pub struct PatternSpec {
     /// pattern that names one says what its match emits belongs to the
     /// receiver's class: where the plugin's triggers do not fire for the
     /// package, the match waits, and it applies once the index types the
-    /// receiver to a class that answers the plugin's `ClassIsa` triggers —
+    /// receiver to a class that answers the plugin's class triggers —
     /// with the handlers it registers owned by that class.
     #[serde(default)]
     pub receiver: Option<String>,
@@ -1040,12 +1040,28 @@ pub enum Trigger {
     /// Fire when the current package has `use MODULE`. Exact match on the
     /// module argument of `use`.
     UsesModule(String),
-    /// Fire when any parent of the current package equals `prefix` or starts
-    /// with `prefix::` (prefix match covers `DBIx::Class::Core` under the
-    /// trigger `DBIx::Class`).
+    /// Fire when the current package inherits this class, directly or
+    /// through others, in this file or across the project.
     ClassIsa(String),
+    /// Fire when a class the current package inherits is this one or in its
+    /// namespace (`DBIx::Class::Core` under `DBIx::Class`): a framework's
+    /// shipped bases count where the framework itself is not installed.
+    ClassUnder(String),
     /// Unconditional — useful for plugins that do their own checks in hooks.
     Always,
+}
+
+impl Trigger {
+    /// What the trigger asks of the classes the package inherits; `None`
+    /// for one that asks nothing of them.
+    pub fn class_test(&self) -> Option<crate::model::file_analysis::ClassTest> {
+        use crate::model::file_analysis::ClassTest;
+        match self {
+            Trigger::ClassIsa(class) => Some(ClassTest::Is(class.clone())),
+            Trigger::ClassUnder(namespace) => Some(ClassTest::Under(namespace.clone())),
+            Trigger::UsesModule(_) | Trigger::Always => None,
+        }
+    }
 }
 
 /// A plugin-declared "`use MODULE` gives the consuming package
@@ -2286,9 +2302,9 @@ pub fn trigger_fires(triggers: &[Trigger], q: &TriggerQuery<'_>) -> bool {
     triggers.iter().any(|t| match t {
         Trigger::Always => true,
         Trigger::UsesModule(m) => q.package_uses.iter().any(|u| u == m),
-        Trigger::ClassIsa(prefix) => q.package_parents.iter().any(|parent| {
-            parent == prefix || parent.starts_with(&format!("{}::", prefix))
-        }),
+        Trigger::ClassIsa(_) | Trigger::ClassUnder(_) => {
+            t.class_test().is_some_and(|test| q.package_parents.iter().any(|parent| test.holds(parent)))
+        }
     })
 }
 
@@ -2398,11 +2414,11 @@ mod tests {
     }
 
     #[test]
-    fn trigger_class_isa_prefix_matches_descendants() {
+    fn class_under_matches_a_namespace_and_class_isa_a_class() {
         let mut reg = PluginRegistry::new();
         reg.register(Box::new(StubPlugin {
             id: "dbic",
-            triggers: vec![Trigger::ClassIsa("DBIx::Class".into())],
+            triggers: vec![Trigger::ClassUnder("DBIx::Class".into())],
             sig_answer: None,
             completion_answer: None,
         }));
@@ -2416,7 +2432,12 @@ mod tests {
         }).count();
         assert_eq!(m, 1, "DBIx::Class::Core should match prefix DBIx::Class");
 
-        let other = vec!["Something::Else".to_string()];
+        assert!(!trigger_fires(
+            &[Trigger::ClassIsa("DBIx::Class".into())],
+            &TriggerQuery { package_uses: &uses, package_parents: &parents },
+        ));
+
+        let other = vec!["DBIx::Classy".to_string()];
         let m = reg.applicable(&TriggerQuery {
             package_uses: &uses,
             package_parents: &other,

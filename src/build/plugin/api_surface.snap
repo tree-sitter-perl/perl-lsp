@@ -335,6 +335,7 @@ pub captures: std::collections::HashMap<String, CaptureValue>,
 pub enum Trigger {
 UsesModule(String),
 ClassIsa(String),
+ClassUnder(String),
 Always,
 }
 

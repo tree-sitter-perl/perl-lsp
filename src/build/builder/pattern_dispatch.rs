@@ -18,7 +18,7 @@ use tree_sitter::{
     CaptureQuantifier, Node, Query, QueryCursor, QueryPredicateArg, StreamingIterator,
 };
 
-use crate::model::file_analysis::{ReceiverIsa, RefBinding, Span, TriggerGate};
+use crate::model::file_analysis::{ClassTest, ReceiverIsa, RefBinding, Span, TriggerGate};
 use crate::build::plugin::{self, ArgBinding, CaptureData, CaptureValue, MatchContext, PatternSpec, Projection};
 
 use super::{node_to_span, Builder};
@@ -804,24 +804,24 @@ impl<'a> Builder<'a> {
                     };
                     let fires = plugin::trigger_fires(p.triggers(), &tq);
                     drop(g);
-                    // Trigger didn't fire locally, but a `ClassIsa` gate may
+                    // Trigger didn't fire locally, but a class trigger may
                     // still hold CROSS-FILE (the package has ancestry the
                     // index-free builder can't resolve). Run `on_match` and
                     // DEFER the emission — enrichment re-fires it once the
                     // module index confirms the gate. No parents ⇒ no
                     // cross-file ancestor possible, so nothing to defer.
-                    let gate_prefixes = if fires {
+                    let gate_tests = if fires {
                         Vec::new()
                     } else {
-                        Self::cross_file_gate_prefixes(p.triggers())
+                        Self::cross_file_tests(p.triggers())
                     };
-                    let receiver = if fires || gate_prefixes.is_empty() {
+                    let receiver = if fires || gate_tests.is_empty() {
                         None
                     } else {
                         Self::pattern_receiver(spec, query, caps)
                     };
                     let defer = !fires
-                        && !gate_prefixes.is_empty()
+                        && !gate_tests.is_empty()
                         && (!parents.is_empty() || receiver.is_some());
                     if !fires && !defer {
                         crate::util::ghost_stats::count("pd.match.gated_out");
@@ -888,7 +888,7 @@ impl<'a> Builder<'a> {
                         Some(ReceiverIsa { at: node_to_span(node), class: g.target_class })
                     });
                     if defer || receiver_isa.is_some() {
-                        let trigger = defer.then(|| TriggerGate { prefixes: gate_prefixes, receiver });
+                        let trigger = defer.then(|| TriggerGate { tests: gate_tests, receiver });
                         self.record_gated_pattern_emission(
                             p.id(),
                             trigger,
@@ -938,7 +938,7 @@ impl<'a> Builder<'a> {
     }
 
 
-    /// A pattern matched syntactically but its `ClassIsa` trigger did NOT
+    /// A pattern matched syntactically but its class trigger did NOT
     /// fire against LOCAL ancestry (rule #1: the builder is index-free, so
     /// `transitive_parents` sees only in-file parents). The match may still
     /// belong to the framework via a CROSS-FILE ancestor — the DBIC result
@@ -946,15 +946,15 @@ impl<'a> Builder<'a> {
     /// file. Record the already-computed `on_match` output, translated to
     /// file-analysis-native symbols/refs, as a [`GatedEmission`] the
     /// enrichment pass re-fires once the module index can confirm the gate
-    /// (`class_isa_prefix`). Trigger semantics are OR, and only `ClassIsa`
-    /// triggers can newly-fire cross-file — `gate_prefixes` is exactly that
+    /// (`class_descends_from`). Trigger semantics are OR, and only class
+    /// triggers can newly-fire cross-file — `gate_tests` is exactly that
     /// subset of the plugin's triggers.
     ///
     /// Symbol-emitting actions (`Method`/`HashKeyDef`/`Handler`/`Symbol`) and
     /// the reference actions that link call sites to them
     /// (`DispatchCall`/`HashKeyAccess`) are captured; other kinds under a
     /// deferred gate are logged and skipped (out of scope — none are emitted
-    /// by the bundled `ClassIsa` plugins on this path).
+    /// by the bundled class-triggered plugins on this path).
     fn record_gated_pattern_emission(
         &mut self,
         plugin_id: &str,
@@ -1106,7 +1106,7 @@ impl<'a> Builder<'a> {
                 }
                 other => {
                     log::debug!(
-                        "plugin `{}`: deferred cross-file ClassIsa emission drops \
+                        "plugin `{}`: deferred cross-file emission drops \
                          unsupported action {:?}",
                         plugin_id,
                         std::mem::discriminant(&other),
@@ -1136,17 +1136,11 @@ impl<'a> Builder<'a> {
         Some(Span { start: node.start_position(), end: node.end_position() })
     }
 
-    /// The `ClassIsa` trigger prefixes of `triggers` — the only trigger
-    /// shape that can newly-fire once cross-file ancestry is known (a
-    /// `UsesModule` / `Always` verdict is settled locally at build).
-    fn cross_file_gate_prefixes(triggers: &[plugin::Trigger]) -> Vec<String> {
-        triggers
-            .iter()
-            .filter_map(|t| match t {
-                plugin::Trigger::ClassIsa(prefix) => Some(prefix.clone()),
-                _ => None,
-            })
-            .collect()
+    /// What `triggers` ask of a class — the only triggers that can
+    /// newly-fire once cross-file ancestry is known (a `UsesModule` /
+    /// `Always` verdict is settled locally at build).
+    fn cross_file_tests(triggers: &[plugin::Trigger]) -> Vec<ClassTest> {
+        triggers.iter().filter_map(plugin::Trigger::class_test).collect()
     }
 
     #[allow(clippy::too_many_arguments)]

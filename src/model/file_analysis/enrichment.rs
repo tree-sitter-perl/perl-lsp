@@ -394,7 +394,7 @@ impl FileAnalysis {
         // surfaces by the receiver's type whether or not its file is open.
         // See `docs/adr/receiver-gated-dispatch.md`.
 
-        // Re-fire plugin pattern emissions whose `ClassIsa` trigger the
+        // Re-fire plugin pattern emissions whose class trigger the
         // build couldn't confirm against LOCAL ancestry (DBIC result classes
         // reaching `DBIx::Class` through a cross-file intermediate base).
         // Runs first so the synthesized symbols exist for the rest of the

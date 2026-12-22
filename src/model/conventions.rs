@@ -22,6 +22,12 @@ use crate::model::file_analysis::{ClassSpelling, ConstructionKey, FamilyReach, L
 /// every language asks the analysis's `NameSpellings` instead.
 pub const PERL_SEP: &str = "::";
 
+/// Whether a class name is `namespace` or a name in it: `DBIx::Class::Core`
+/// is in `DBIx::Class`, `DBIx::Classy` is not.
+pub fn in_namespace(name: &str, namespace: &str) -> bool {
+    name.strip_prefix(namespace).is_some_and(|rest| rest.is_empty() || rest.starts_with(PERL_SEP))
+}
+
 /// The package code runs in before any `package` statement.
 pub const PERL_ROOT_PACKAGE: &str = "main";
 
@@ -802,7 +808,7 @@ pub fn is_current_package_token(text: &str) -> bool {
 /// `MethodToken::Super` reads (`Foo::SUPER` is an ordinary package there
 /// and here). A bare leading separator (`::foo`, main) has no qualifier text.
 pub fn qualifier_names_a_package(qualifier: &str) -> bool {
-    let core = qualifier.strip_prefix("CORE").is_some_and(|rest| rest.is_empty() || rest.starts_with(PERL_SEP));
+    let core = in_namespace(qualifier, "CORE");
     !(qualifier.is_empty() || qualifier == "SUPER" || core)
 }
 
