@@ -1,7 +1,7 @@
 //! The type a source site states: a declared spelling, a literal, a class
 //! named by where it is written.
 
-use super::super::{join::join_all, Kinds, ListForm, ParametricType, Value};
+use super::super::{join::join_all, Kinds, ListForm, ParametricType, RefTagFn, RowSource, Value};
 use crate::solver::order::{Subsumption, TypeOrder};
 
 /// A value as a source site states it, the one thing a pack or an extractor
@@ -48,6 +48,17 @@ impl<K: Kinds> Stated<K> {
         Stated(Value::CodeRef { return_edge: returns })
     }
 
+    pub fn regexp() -> Self {
+        Stated(Value::Regexp)
+    }
+
+    /// The string a reftype builtin (`via`) gives of its operand: `of` is
+    /// where the operand's value is read, `None` for a builtin that never
+    /// names a class.
+    pub fn ref_tag(subject: Option<String>, site: K::Site, via: RefTagFn, of: Option<K::Attachment>) -> Self {
+        Stated(Value::RefTagOf { subject, site, via, of, names: None })
+    }
+
     /// A type the site names nothing of: an element no annotation reads.
     pub fn unknown() -> Self {
         Stated(Value::Unknown)
@@ -56,6 +67,16 @@ impl<K: Kinds> Stated<K> {
     /// An object of the class `name`.
     pub fn class(name: impl Into<String>) -> Self {
         Stated(Value::ClassName(name.into()))
+    }
+
+    /// The object a sub of `package` is called on.
+    pub fn first_param(package: impl Into<String>) -> Self {
+        Stated(Value::FirstParam { package: package.into() })
+    }
+
+    /// A `base` result set whose rows are objects of the class `row`.
+    pub fn result_set(base: impl Into<String>, row: impl Into<String>) -> Self {
+        Stated(Value::Parametric(ParametricType::ResultSet { base: base.into(), row: RowSource::Class(row.into()) }))
     }
 
     /// A reference to a list of anything.
@@ -83,12 +104,22 @@ impl<K: Kinds> Stated<K> {
         Stated(Value::tuple_of(slots.into_iter().map(|s| s.0).collect(), None, form))
     }
 
+    /// These values, in order, then any number of `rest`.
+    pub fn tuple_then(slots: Vec<Self>, rest: Self, form: ListForm) -> Self {
+        Stated(Value::tuple_of(slots.into_iter().map(|s| s.0).collect(), Some(rest.0), form))
+    }
+
+    /// The map with no keys.
+    pub fn no_keys(form: ListForm) -> Self {
+        Stated(Value::shape_of(Vec::new(), None, form))
+    }
+
     /// The empty map: the empty list in a language where a list is a map,
     /// which a key write makes a map.
     pub fn empty_map(form: ListForm, order: &dyn TypeOrder) -> Self {
         match order.holds(Subsumption::ListIntoMap) {
             true => Self::tuple_of(Vec::new(), form),
-            false => Stated(Value::shape_of(Vec::new(), None, form)),
+            false => Self::no_keys(form),
         }
     }
 
@@ -116,6 +147,12 @@ impl<K: Kinds> Stated<K> {
         }
     }
 
+    /// What a constraint value admits, `None` for a type that is no
+    /// constraint or one whose constraint names nothing expressible.
+    pub fn constrained_inner(&self) -> Option<Self> {
+        self.0.constrained_inner().cloned().map(Stated)
+    }
+
     /// The type with every class it names, at any depth, read through `f`.
     pub fn map_class_names(self, f: &mut dyn FnMut(&str) -> String) -> Self {
         Stated(self.0.map_class_names(f))
@@ -134,6 +171,11 @@ impl<K: Kinds> Stated<K> {
         self.0.is_known()
     }
 
+    /// The value may be the null value.
+    pub fn may_be_undef(&self) -> bool {
+        self.0.may_be_undef()
+    }
+
     /// The type in `reader`'s spelling where it mentions one of the
     /// template's parameters, as itself or under a generic class; `None`
     /// where it mentions none.
@@ -146,6 +188,14 @@ impl<K: Kinds> Stated<K> {
     /// that mints one opens it (`layering_tests::only_the_model_opens_a_stated_type`).
     pub(crate) fn into_bag_value(self) -> Value<K> {
         self.0
+    }
+}
+
+/// A type stated elsewhere as a value: a plugin's declaration, a builtin's
+/// row.
+impl<K: Kinds> From<Value<K>> for Stated<K> {
+    fn from(value: Value<K>) -> Self {
+        Stated(value)
     }
 }
 

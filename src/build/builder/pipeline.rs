@@ -809,13 +809,12 @@ fn build_pass(
             .bag
             .all()
             .iter()
-            .filter_map(|w| match (&w.attachment, &w.payload) {
-                (
-                    WitnessAttachment::Place(p),
-                    WitnessPayload::InferredType(_)
-                    | WitnessPayload::Projected { .. }
-                    | WitnessPayload::Edge(WitnessAttachment::Join { .. }),
-                ) => Some(&**p),
+            .filter(|w| {
+                w.payload.is_stated()
+                    || matches!(w.payload, WitnessPayload::Projected { .. } | WitnessPayload::Edge(WitnessAttachment::Join { .. }))
+            })
+            .filter_map(|w| match &w.attachment {
+                WitnessAttachment::Place(p) => Some(&**p),
                 _ => None,
             })
             .collect();
@@ -891,9 +890,7 @@ fn build_pass(
 }
 
 impl<'a> Builder<'a> {
-    /// Push a `TypeConstraint` shape into the witness bag — Variable
-    /// `InferredType` + class-assertion / FirstParam observation when
-    /// the type is a class identity. Mirrors `FileAnalysis::push_type_constraint`'s
+    /// Push a `TypeConstraint` shape into the witness bag. Mirrors `FileAnalysis::push_type_constraint`'s
     /// shape (the FA helper handles enrichment-time pushes after the
     /// builder's bag has been moved into the FA).
     pub(crate) fn push_type_constraint(&mut self, tc: TypeConstraint) {
@@ -974,14 +971,7 @@ impl<'a> Builder<'a> {
         tc: TypeConstraint,
         source: crate::model::witnesses::WitnessSource,
     ) {
-        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload};
-        let TypeConstraint { variable, scope, constraint_span: span, inferred_type: ty } = tc;
-        self.push_witness(Witness {
-            attachment: WitnessAttachment::Variable { name: variable, scope },
-            source,
-            payload: WitnessPayload::InferredType(ty),
-            span: Span { start: span.start, end: span.start },
-        });
+        self.push_witness(tc.witness(source));
     }
 
     /// `push_type_constraint` for a value the registry builds at query time
@@ -1058,7 +1048,7 @@ impl<'a> Builder<'a> {
             self.seed_arg_window(id, span, window, guess);
         }
         for (id, span, pkg, guess) in heads {
-            let head = pkg.map(|package| InferredType::FirstParam { package });
+            let head = pkg.map(crate::model::witnesses::StatedType::first_param);
             self.seed_arg_window(id, span, head.into_iter().collect(), guess);
         }
     }

@@ -414,11 +414,11 @@ module_index: Option<&dyn CrossFileLookup>,
             // right branch when the caller's arg count is known.
             let arg_count = crate::cst::call_args(node).len() as u32;
             analysis.sub_return_type_at_arity_ctx(name, Some(arg_count), module_index)
-                .or_else(|| crate::model::builtins::builtin_return_type(name))
+                .or_else(|| crate::model::builtins::builtin_returns(name).map(crate::model::witnesses::OneValueKind::ty))
         }
         Kind::Func1opCallExpression | Kind::Func0opCallExpression => {
             let name = node.child(0)?.utf8_text(source).ok()?;
-            crate::model::builtins::builtin_return_type(name)
+            crate::model::builtins::builtin_returns(name).map(crate::model::witnesses::OneValueKind::ty)
         }
         Kind::HashElementExpression => {
             // For chaining: resolve the base expression

@@ -1,8 +1,8 @@
 //! What a type a source site states ([`StatedType`]) puts in the bag. The
 //! one place a stated type is opened: a producer hands it here whole.
 
-use super::{BoundType, ParametricOp, ReturnExpr, WitnessAttachment, WitnessPayload};
-use crate::model::file_analysis::EngineKinds;
+use super::{BoundType, OneValueKind, ParametricOp, ReturnExpr, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+use crate::model::file_analysis::{EngineKinds, GuardPredicate, LoaderConfigParam, ScopeId, Span, TypeConstraint};
 use crate::solver::value::questions::stated::{Stated, TemplateReader};
 
 /// The type a source site states, over the engine's kinds: what a pack's
@@ -23,6 +23,59 @@ impl From<StatedType> for ReturnExpr {
     }
 }
 
+/// The bound a site states of its own knowledge, no spelling read.
+impl From<StatedType> for BoundType {
+    fn from(t: StatedType) -> BoundType {
+        BoundType::Type(t.into_bag_value())
+    }
+}
+
+impl From<OneValueKind> for StatedType {
+    fn from(kind: OneValueKind) -> StatedType {
+        kind.ty().into()
+    }
+}
+
+impl From<StatedType> for GuardPredicate {
+    fn from(t: StatedType) -> GuardPredicate {
+        GuardPredicate::IsType(t.into_bag_value())
+    }
+}
+
+impl StatedType {
+    /// The type as a plugin's callback is handed it.
+    // TODO(plugin-stated-types): the plugin API's payloads (`ConstraintParam`,
+    // `CallContext::isa`) take a `StatedType` and this goes. Owner: plugin
+    // API v2.
+    pub fn for_plugin(self) -> crate::solver::value::Value<EngineKinds> {
+        self.into_bag_value()
+    }
+}
+
+impl TypeConstraint {
+    pub fn stated(variable: String, scope: ScopeId, constraint_span: Span, t: StatedType) -> TypeConstraint {
+        TypeConstraint { variable, scope, constraint_span, inferred_type: t.into_bag_value() }
+    }
+
+    /// The witness that puts it in the bag: zero-width at the start of its
+    /// site, so it holds from there on.
+    pub fn witness(self, source: WitnessSource) -> Witness {
+        let at = self.constraint_span.start;
+        Witness {
+            attachment: WitnessAttachment::Variable { name: self.variable, scope: self.scope },
+            source,
+            payload: WitnessPayload::InferredType(self.inferred_type),
+            span: Span { start: at, end: at },
+        }
+    }
+}
+
+impl LoaderConfigParam {
+    pub fn stated(variable: String, scope: ScopeId, in_role: String, fallback: StatedType) -> LoaderConfigParam {
+        LoaderConfigParam { variable, scope, in_role, fallback: fallback.into_bag_value() }
+    }
+}
+
 /// What a type written as a declaration puts in the bag: a bare class is an
 /// edge into the alias graph (the spelling may be a typedef's), which reads
 /// as that class where no alias is declared; any other type is a leaf.
@@ -34,6 +87,11 @@ fn alias_edge(t: StatedType) -> Result<WitnessAttachment, StatedType> {
 }
 
 impl WitnessPayload {
+    /// The payload is a type a site stated, not a way to one.
+    pub fn is_stated(&self) -> bool {
+        matches!(self, WitnessPayload::InferredType(_))
+    }
+
     /// A declared type, read through the alias graph.
     pub fn declared(t: StatedType) -> WitnessPayload {
         alias_edge(t).map_or_else(WitnessPayload::from, WitnessPayload::Edge)
@@ -54,6 +112,12 @@ impl ReturnExpr {
     /// ([`ReturnExpr::ReceiverOr`]).
     pub fn receiver_or(fallback: StatedType) -> ReturnExpr {
         ReturnExpr::ReceiverOr(fallback.into_bag_value())
+    }
+
+    /// What a call passes from slot `from` on, under what the callable
+    /// states of those slots itself ([`ReturnExpr::Passed`]).
+    pub fn passed(from: Option<u32>, known: Vec<StatedType>) -> ReturnExpr {
+        ReturnExpr::Passed { from, known: known.into_iter().map(StatedType::into_bag_value).collect() }
     }
 
     /// `t` as the members of a class template read it: a mention of one of
