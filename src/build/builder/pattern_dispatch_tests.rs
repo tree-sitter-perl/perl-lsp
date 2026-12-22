@@ -330,7 +330,7 @@ impl QueuePlugin {
                     m
                 },
                 receiver: None,
-            bind_args: Some(crate::build::plugin::ArgBinding { of: "args".into(), names: vec!["task".into()] }),
+            bind_args: Some(crate::build::plugin::ArgBinding { of: "args".into(), names: [("task".to_string(), crate::model::file_analysis::SlotPlace::FromStart(0))].into() }),
                 expect: vec![],
             }],
         }
@@ -531,7 +531,7 @@ fn a_method_call_ref_receiver_can_be_a_value() {
 (function_call_expression
   function: (_) @f (#eq? @f "call_later")
   arguments: (_) @args) @call`,
-                 bind_args: #{ of: "args", names: ["obj", "method"] },
+                 bind_args: #{ of: "args", names: #{ obj: #{ from_start: 0 }, method: #{ from_start: 1 } } },
                  projections: #{ method: ["str", "content_span"] } } ]
         }
         fn on_match(name, m) {
@@ -565,4 +565,60 @@ fn a_method_call_ref_receiver_can_be_a_value() {
             "{receiver}"
         );
     }
+}
+
+/// Loads a plugin that emits one info diagnostic per bound capture, named by
+/// it, for `places` of a `note(...)` call; the captures `src` binds.
+fn bound_in(places: &str, src: &str) -> Result<Vec<String>, String> {
+    let plugin = format!(
+        r#"
+        fn id() {{ "note" }}
+        fn api() {{ 2 }}
+        fn language() {{ "perl" }}
+        fn triggers() {{ ["Always"] }}
+        fn patterns() {{
+            [ #{{ name: "note", query: `
+(function_call_expression
+  function: (_) @f (#eq? @f "note")
+  arguments: (_) @args) @call`,
+                 bind_args: #{{ of: "args", names: {places} }} }} ]
+        }}
+        fn on_match(name, m) {{
+            let out = [];
+            for bound in ["one", "last"] {{
+                let c = m.captures[bound];
+                if c != () {{
+                    out += #{{ Diagnostic: #{{ message: bound + "=" + c.text, span: c.span, code: "n", severity: "info" }} }};
+                }}
+            }}
+            out
+        }}
+    "#
+    );
+    let engine = std::sync::Arc::new(crate::build::plugin::rhai_host::make_engine());
+    let plugin = crate::build::plugin::rhai_host::RhaiPlugin::from_source(&plugin, engine)?;
+    let mut reg = PluginRegistry::new();
+    reg.register(Box::new(plugin));
+    let tree = create_parser().parse(src, None).unwrap();
+    let fa = build_with_plugins(&tree, src.as_bytes(), Arc::new(reg));
+    Ok(fa.plugin.diagnostics.iter().map(|d| d.message.clone()).collect())
+}
+
+/// A bound argument is counted by the values a call passes, from either end,
+/// and one the call does not say the place of is not guessed at.
+#[test]
+fn bound_arguments_count_values() {
+    let places = "#{ one: #{ from_start: 1 }, last: #{ from_end: 0 } }";
+    let bound = |src: &str| bound_in(places, src).expect("plugin loads");
+    assert_eq!(bound("note('a', $b, 'c');"), ["one=$b", "last='c'"]);
+    assert_eq!(bound("note(('a', ($b)), 'c');"), ["one=$b", "last='c'"]);
+    assert_eq!(bound("note(@some, $b, 'c');"), ["last='c'"]);
+    assert_eq!(bound("note('a', $b, @rest);"), ["one=$b", "last=@rest"]);
+    assert_eq!(bound("note('a');"), ["last='a'"]);
+}
+
+#[test]
+fn a_bound_name_is_one_argument() {
+    let err = bound_in("#{ one: #{ any: true } }", "").unwrap_err();
+    assert!(err.contains("pattern `note`") && err.contains("`one`"), "{err}");
 }

@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::model::conventions::PERL_LANGUAGE;
 use crate::model::file_analysis::{
     AccessKind, Bridge, HandlerDisplay, HandlerOwner, HashKeyOwner, InferredType, LintSeverity, ParamInfo, ParamPass,
-    Span, SymKind, SymbolDetail,
+    SlotPlace, Span, SymKind, SymbolDetail,
 };
 
 pub mod rhai_host;
@@ -912,15 +912,26 @@ pub enum Projection {
     Isa,
 }
 
-/// `names[i]` becomes a capture holding the call's `i`-th argument, with
-/// the projections declared for that name. An argument the call does not
-/// have leaves its capture absent, like an optional capture that did not
-/// match.
+/// Each name in `names` becomes a capture holding the call's argument at
+/// that place, with the projections declared for the name. An argument the
+/// call does not have, or whose place it does not say (`f(@rest, $x)` has no
+/// second value anyone can count to), leaves its capture absent, like an
+/// optional capture that did not match.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArgBinding {
     /// The capture on the call's `arguments:` field.
     pub of: String,
-    pub names: Vec<String>,
+    pub names: std::collections::BTreeMap<String, SlotPlace>,
+}
+
+impl ArgBinding {
+    /// A name holds one argument, so its place must name one.
+    pub(crate) fn check(&self) -> Result<(), String> {
+        match self.names.iter().find(|(_, place)| !place.names_one()) {
+            Some((name, _)) => Err(format!("bind_args: `{name}` is one argument, at `from_start` or `from_end`")),
+            None => Ok(()),
+        }
+    }
 }
 
 fn default_diag_severity() -> LintSeverity {
@@ -1315,10 +1326,8 @@ pub struct DispatchVerb {
     /// usually the same as `target_class`, but kept distinct so a verb on
     /// one class can dispatch into another's registry.
     pub owner_class: String,
-    /// Positional index of the handler-name argument. Almost always 0;
-    /// some sugar passes a label first and the name second.
-    #[serde(default)]
-    pub name_arg_index: usize,
+    /// Where the call writes the handler's name.
+    pub place: SlotPlace,
 }
 
 /// A plugin-declared "this declarator-position macro is an attribute, and
@@ -1354,8 +1363,9 @@ pub struct AttributeMacro {
 pub struct LoadVerb {
     pub verb: String,
     pub receiver_class: String,
-    #[serde(default)]
-    pub name_arg_index: usize,
+    /// Where the call names what it loads. The value it configures the
+    /// load with is the argument after.
+    pub place: SlotPlace,
     /// The namespace a bare plugin name loads from (`plugin 'Minion'`
     /// loads `Mojolicious::Plugin::Minion`); a qualified name loads
     /// itself.
@@ -1388,8 +1398,8 @@ pub struct ConstraintParam {
 /// walk (the one place that sees a sub's params, rule #1), pushing a Variable
 /// type constraint for the param — the same mechanism `detect_first_param_type`
 /// uses for `$self`. See `docs/adr/plugin-system.md` (`param_types()`).
-/// `param` counts as a contract's `passes` does: 0 is the first value the
-/// sub receives, its invocant included. What a callee passes a callback
+/// `param` counts the values the sub receives, its invocant included, as a
+/// contract's `passes` does. What a callee passes a callback
 /// (`$job` in a Minion task) is a [`CallbackContract`]; this manifest is
 /// the selector for a sub the framework calls because a class declares it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1402,7 +1412,9 @@ pub struct ParamType {
     /// The enclosing package must do/inherit this role/class (matched against
     /// the package's resolved ancestry — `with` / `extends` / `isa` / `does`).
     pub in_role: String,
-    pub param: usize,
+    /// The parameter that takes the value at this place, `from_start` only:
+    /// how many values a caller passes is not the sub's to say.
+    pub param: SlotPlace,
     pub type_class: String,
     /// Gate the rule on the sub carrying a declaration attribute (`:Local`,
     /// `:Chained`, `:Args`, …). The Catalyst `$c` case: only *action* methods
@@ -1443,7 +1455,7 @@ pub struct Slot {
     /// inherits it, decided where the call's receiver is typed.
     pub target: OverrideTarget,
     /// Which argument, the receiver left out.
-    pub place: crate::model::file_analysis::SlotPlace,
+    pub place: SlotPlace,
 }
 
 /// Keys a framework method reads from the hash passed in `slot`, with
@@ -1498,7 +1510,7 @@ pub enum Runs {
 /// A literal a call writes at a place.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SlotLiteral {
-    pub place: crate::model::file_analysis::SlotPlace,
+    pub place: SlotPlace,
     pub is: String,
 }
 

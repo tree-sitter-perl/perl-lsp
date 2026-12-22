@@ -88,7 +88,7 @@ fn patterns() {
 ]
 (#eq? @verb "helper"))
 `,
-            bind_args: #{ of: "args", names: ["name", "callback"] },
+            bind_args: #{ of: "args", names: #{ name: #{ from_start: 0 }, callback: #{ from_start: 1 } } },
             projections: #{
                 name: ["str", "strs"],
                 callback: ["sub_params", "callable_edge"],

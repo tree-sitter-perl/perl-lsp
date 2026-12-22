@@ -1449,7 +1449,10 @@ impl<'a> Builder<'a> {
             {
                 continue;
             }
-            if let Some(p) = params.get(r.param) {
+            // Each parameter takes one value up to a slurpy one, so a
+            // value's place is its parameter's index.
+            let crate::model::file_analysis::SlotPlace::FromStart(at) = r.param else { continue };
+            if let Some(p) = params.get(at as usize) {
                 if p.name.starts_with('$') {
                     out.push((
                         p.name.clone(),

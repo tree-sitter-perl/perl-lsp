@@ -49,7 +49,7 @@ fn patterns() {
   arguments: (_) @args
   (#eq? @verb "add_type"))
 `,
-            bind_args: #{ of: "args", names: ["first"] },
+            bind_args: #{ of: "args", names: #{ first: #{ from_start: 0 } } },
             projections: #{ args: ["args"], first: ["elements"] },
             expect: [
                 #{ src: "__PACKAGE__->add_type(name => Foo, parent => Str);", matches: 1 },
@@ -73,7 +73,7 @@ fn patterns() {
 ]
 (#eq? @verb "declare"))
 `,
-            bind_args: #{ of: "args", names: ["name", "spec"] },
+            bind_args: #{ of: "args", names: #{ name: #{ from_start: 0 }, spec: #{ from_start: 1 } } },
             projections: #{ name: ["str"], spec: ["call_name", "call_args"] },
             expect: [
                 #{ src: "declare Foo, as Str, where { 1 };", matches: 1 },

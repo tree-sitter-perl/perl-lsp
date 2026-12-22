@@ -19,7 +19,7 @@ use tree_sitter::{
 };
 
 use crate::model::file_analysis::{ReceiverIsa, RefBinding, Span, TriggerGate};
-use crate::build::plugin::{self, CaptureData, CaptureValue, MatchContext, PatternSpec, Projection};
+use crate::build::plugin::{self, ArgBinding, CaptureData, CaptureValue, MatchContext, PatternSpec, Projection};
 
 use super::{node_to_span, Builder};
 use crate::cst::{perl::Kind, NodeExt};
@@ -164,7 +164,7 @@ fn with_bound_args<'t>(spec: &PatternSpec, query: &Query, caps: &[(u32, Node<'t>
     let own = query.capture_names().len() as u32;
     let Some(of) = query.capture_index_for_name(&bind.of) else { return out };
     if let Some((_, args)) = caps.iter().rev().find(|(ix, _)| *ix == of) {
-        out.extend(bound_args(*args).into_iter().take(bind.names.len()).enumerate().map(|(i, n)| (own + i as u32, n)));
+        out.extend(bound_args(bind, *args).map(|(i, n)| (own + i as u32, n)));
     }
     out
 }
@@ -178,16 +178,17 @@ fn framework_reads<'s, 't>(spec: &PatternSpec, query: &Query, caps: &'s [(u32, N
     caps.iter().filter(move |(ix, _)| Some(*ix) != whole).map(|(_, n)| *n)
 }
 
-/// The arguments a whole-`arguments:` capture holds, in written order.
-fn bound_args<'t>(args: Node<'t>) -> Vec<Node<'t>> {
-    let args = crate::cst::ungrouped(args);
-    let mut out = Vec::new();
-    if crate::cst::is_list_literal(args) {
-        crate::cst::flatten_list(args, &mut out);
-    } else {
-        out.push(args);
-    }
-    out.into_iter().filter(|n| n.is_named()).map(crate::cst::ungrouped).collect()
+/// The arguments `bind` names out of a whole-`arguments:` capture, each with
+/// its name's position in `bind.names`.
+fn bound_args<'s, 't>(bind: &'s ArgBinding, args: Node<'t>) -> impl Iterator<Item = (usize, Node<'t>)> + 's
+where
+    't: 's,
+{
+    let elements = crate::cst::list_elements_or_self(crate::cst::ungrouped(args));
+    bind.names.values().enumerate().filter_map(move |(i, place)| {
+        let (_, arg) = super::extract::args_at(&elements, *place).next()?;
+        Some((i, crate::cst::ungrouped(arg)))
+    })
 }
 
 /// Compile every pattern query once, up front, at plugin-registry load.
@@ -246,8 +247,9 @@ pub(crate) fn verify_pattern_expects(spec: &PatternSpec) -> Result<(), String> {
                     let name = query.capture_names()[c.index as usize];
                     texts.insert(name.to_string(), text(c.node));
                     if let Some(bind) = spec.bind_args.as_ref().filter(|b| b.of == name) {
-                        for (name, arg) in bind.names.iter().zip(bound_args(c.node)) {
-                            texts.insert(name.clone(), text(arg));
+                        let names: Vec<&String> = bind.names.keys().collect();
+                        for (i, arg) in bound_args(bind, c.node) {
+                            texts.insert(names[i].clone(), text(arg));
                         }
                     }
                 }
@@ -1173,7 +1175,7 @@ impl<'a> Builder<'a> {
         let mut captures = HashMap::new();
         for idx in order {
             let nodes = &grouped[&idx];
-            let bound = spec.bind_args.as_ref().and_then(|b| b.names.get((idx as usize).checked_sub(names.len())?));
+            let bound = spec.bind_args.as_ref().and_then(|b| b.names.keys().nth((idx as usize).checked_sub(names.len())?));
             let Some(name) = names.get(idx as usize).copied().or(bound.map(String::as_str)) else {
                 continue;
             };

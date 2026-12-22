@@ -71,13 +71,13 @@ impl<'a> Builder<'a> {
     ) {
         let Some(spec) = self.dispatch_manifest.get(method).cloned() else { return };
         let args_flat = self.flat_call_args(self.extract_call_args(node));
-        let Some(arg_node) = args_flat.get(spec.name_arg_index).copied() else { return };
-        let info = self.arg_info_for(arg_node);
-        let Some(name) = info.string_value else { return };
-        if name.is_empty() {
+        let named: Vec<(String, Span)> = super::extract::args_at(&args_flat, spec.place)
+            .map(|(_, arg)| self.arg_info_for(arg))
+            .filter_map(|info| Some((info.string_value.filter(|name| !name.is_empty())?, info.span)))
+            .collect();
+        if named.is_empty() {
             return;
         }
-        let span = info.span;
         let receiver = invocant_node.map(|n| {
             self.emit_expr_witness(n);
             node_to_span(n)
@@ -85,18 +85,20 @@ impl<'a> Builder<'a> {
         let call_span = node_to_span(node);
         // Gate the candidate on the verb's `target_class`: the inner
         // payload is unreadable until a receiver isa-resolves at query time.
-        self.provisional_dispatches.push(crate::model::file_analysis::ReceiverGated::new(
-            spec.target_class.clone(),
-            crate::model::file_analysis::DispatchCandidate {
-                name,
-                span,
-                dispatcher: method.to_string(),
-                owner_class: spec.owner_class.clone(),
-                receiver,
-                call_span,
-                qualifier: None,
-            },
-        ));
+        for (name, span) in named {
+            self.provisional_dispatches.push(crate::model::file_analysis::ReceiverGated::new(
+                spec.target_class.clone(),
+                crate::model::file_analysis::DispatchCandidate {
+                    name,
+                    span,
+                    dispatcher: method.to_string(),
+                    owner_class: spec.owner_class.clone(),
+                    receiver,
+                    call_span,
+                    qualifier: None,
+                },
+            ));
+        }
     }
 
     /// A plugin `MethodCallRef`'s receiver as the model holds it. Only a
@@ -165,9 +167,11 @@ impl<'a> Builder<'a> {
     ) {
         let Some(spec) = self.load_manifest.get(method).cloned() else { return };
         let args_flat = self.flat_call_args(self.extract_call_args(node));
-        let Some(arg_node) = args_flat.get(spec.name_arg_index).copied() else { return };
-        let names = self.arg_info_for(arg_node).string_values;
-        if names.is_empty() {
+        let named: Vec<(usize, Vec<String>)> = super::extract::args_at(&args_flat, spec.place)
+            .map(|(at, arg)| (at, self.arg_info_for(arg).string_values))
+            .filter(|(_, names)| !names.is_empty())
+            .collect();
+        if named.is_empty() {
             return;
         }
         // The load holds on its receiver: read at query time, with the
@@ -176,26 +180,22 @@ impl<'a> Builder<'a> {
             self.emit_expr_witness(n);
             crate::model::file_analysis::ReceiverIsa { at: node_to_span(n), class: spec.receiver_class.clone() }
         });
-        // Emit the config value's Expr witness so a cross-file
-        // `expr_type_at_span(config_span)` (the loader-config `$conf`
-        // join in `FileAnalysis::settled_loads`) resolves the value's shape.
-        let config_span = match args_flat.get(spec.name_arg_index + 1) {
-            Some(&cfg) => {
+        for (at, names) in named {
+            // Emit the config value's Expr witness so a cross-file
+            // `expr_type_at_span(config_span)` (the loader-config `$conf`
+            // join in `FileAnalysis::settled_loads`) resolves the value's shape.
+            let config_span = args_flat.get(at + 1).map(|&cfg| {
                 self.emit_expr_witness(cfg);
-                Some(node_to_span(cfg))
+                node_to_span(cfg)
+            });
+            for n in names.into_iter().filter(|n| !n.is_empty()) {
+                self.plugin_loads.push(crate::model::file_analysis::PluginLoadFact::new(
+                    n,
+                    config_span,
+                    spec.namespace.as_deref(),
+                    receiver.clone(),
+                ));
             }
-            None => None,
-        };
-        for n in names {
-            if n.is_empty() {
-                continue;
-            }
-            self.plugin_loads.push(crate::model::file_analysis::PluginLoadFact::new(
-                n,
-                config_span,
-                spec.namespace.as_deref(),
-                receiver.clone(),
-            ));
         }
     }
 

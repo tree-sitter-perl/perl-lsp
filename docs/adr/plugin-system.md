@@ -54,6 +54,16 @@ another language the build does serve is left out without a word.
 `patterns()` belongs to Perl plugins, the one grammar the dispatcher matches
 against; a plugin for another language that declares some is refused.
 
+### One way to say which argument
+
+`SlotPlace` is the only spelling of an argument's position: a pattern's
+bound arguments, a manifest's slot, a verb's name, a sub's parameter. It
+counts the values a call passes (`ArgPlace`), not the nodes it is written
+with, so a grouped list, a hash's pairs and an array of unknown length mean
+the same thing to every reader, and an argument whose place the call does not
+say is left alone rather than guessed. Where a declaration must name one
+argument, a place that names several is refused at load.
+
 ### Triggers are filters, not logic
 
 Three shapes: `UsesModule(M)`, `ClassIsa(P)`, `Always`. Receiver type / arg
@@ -223,7 +233,7 @@ Members today:
   an `on_sub` hook) because a plugin can't walk nodes (rule #1) and the
   selector is pure data; the core does the single sub-declaration observation
   and applies every plugin's rules at the declaration walk. `param` counts as
-  a contract's `passes` does: 0 is the first value the sub receives.
+  a contract's `passes` does, from the first value the sub receives.
 - **`callback_contracts()` → `[CallbackContract]`** — what a callable passes
   to a callback it is handed: `#{ slot: #{ target, place }, passes: [...],
   when }`. The plugin names the callee's argument, never a variable, a site
