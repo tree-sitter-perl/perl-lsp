@@ -112,3 +112,26 @@ fn a_call_handed_an_object_and_its_part_does_not_make_the_part_the_object() {
     let returned = fa.symbol_return_type_stated(f.id, None).expect("an answer");
     assert!(!format!("{returned:?}").contains("Hash"), "the part reads as its object: {returned:?}");
 }
+
+/// A recursion goes by the name of the variable it is the value of, and
+/// keeps it where the answer holds a copy of that value. From Net::Ping.
+#[test]
+fn a_recursion_keeps_its_name_in_a_copy() {
+    same_from_either_end(r#"sub new {
+    my ($this) = @_;
+    my $class = ref($this) || $this;
+    bless($self, $class);
+    my $host = $self->{'host'};
+    my $ip = $self->_resolv($host) or carp("could not resolve host $host");
+    $self->{host} = $ip;
+}
+sub _resolv {
+    my ($self, $name) = @_;
+    if ($name =~ /^\[.*\]:\d{1,5}$/) {
+        $h{host} = $name
+    }
+    return \%h;
+}
+1;
+"#);
+}

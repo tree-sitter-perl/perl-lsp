@@ -1814,21 +1814,9 @@ fn unknown_name(name: u32, names: &dyn Fn(u32) -> Option<DefName>) -> Option<Def
     None
 }
 
-/// One name for a def that is the value of several unknowns, agreeing as
-/// the engine's own recursions do: one text keeps a site only while every
-/// unknown gives the same one, and two texts name nothing.
+/// The name of a def that is the value of the unknowns `of`.
 fn agreed_name(of: &[u32], eqs: &[Equation<'_>], names: &dyn Fn(u32) -> Option<DefName>) -> Option<DefName> {
-    let mut agreed: Option<DefName> = None;
-    for &i in of {
-        let Some(n) = eqs.get(i as usize).and_then(|e| unknown_name(e.name, names)) else { continue };
-        match &mut agreed {
-            None => agreed = Some(n),
-            Some(a) if a.name != n.name => return None,
-            Some(a) if a.site != n.site => a.site = None,
-            Some(_) => {}
-        }
-    }
-    agreed
+    DefName::agreed(of.iter().filter_map(|&i| eqs.get(i as usize).and_then(|e| unknown_name(e.name, names))))
 }
 
 pub fn solve_frames_named(eqs: &[Equation<'_>], rules: LangRules, untyped: Untyped, names: &dyn Fn(u32) -> Option<DefName>) -> Result<Vec<(u32, Option<InferredType>)>, Unspelled> {

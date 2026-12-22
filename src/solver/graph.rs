@@ -1612,7 +1612,7 @@ impl Store {
         let j = self.join_vals(a, b);
         let x = self.core.push(Op::Const, j, true);
         let y = self.core.push(Op::Const, b.clone(), true);
-        let (_, cls, _, _) = self.minimised_now(&[x, y], false, &[]);
+        let (_, cls, _) = self.minimised_now(&[x, y], false);
         cls[0] == cls[1]
     }
 
@@ -5505,7 +5505,9 @@ impl Store {
     /// one value, its lists shared, so a shape held in many places is read
     /// once.
     /// `cell_tags` tags the cells it names as `tags` tags the roots: a
-    /// recursion laid from a named one names its defs by them.
+    /// recursion laid from a named one names its defs by them. A cell is
+    /// tagged by its value, reached or not: what the roots hold of it may be
+    /// a cell of its own (its maybe-missing twin, a copy the solve made).
     pub fn read_back<K: super::value::Kinds>(
         &mut self,
         roots: &[N],
@@ -5513,19 +5515,11 @@ impl Store {
         cell_tags: &[(N, u32)],
         names: Option<super::value::readback::DefNameOf<'_, K>>,
     ) -> Vec<Option<super::value::Value<K>>> {
-        let cells: Vec<N> = cell_tags.iter().map(|(n, _)| *n).collect();
-        let (rep, cls, never_roots, at) = self.minimised_with(roots, &cells);
+        let all: Vec<N> = roots.iter().copied().chain(cell_tags.iter().map(|(n, _)| *n)).collect();
+        let (rep, cls, never_roots) = self.minimised(&all, true);
         let mut w = Writer::new(&rep, self.cfg.print_budget, &self.opaque);
-        for (c, (_, x)) in at.iter().zip(cell_tags) {
-            if let Some(c) = c {
-                let t = w.tags.entry(w.base[*c]).or_default();
-                if !t.contains(x) {
-                    t.push(*x);
-                    t.sort_unstable();
-                }
-            }
-        }
-        for (&c, tag) in cls.iter().zip(tags) {
+        let tags: Vec<Option<u32>> = (0..roots.len()).map(|i| tags.get(i).copied().flatten()).chain(cell_tags.iter().map(|(_, x)| Some(*x))).collect();
+        for (&c, tag) in cls.iter().zip(&tags) {
             if let Some(x) = tag {
                 let t = w.tags.entry(w.base[c]).or_default();
                 if !t.contains(x) {
@@ -5539,6 +5533,7 @@ impl Store {
         let out: Vec<Option<super::value::Value<K>>> = cls
             .iter()
             .zip(never_roots)
+            .take(roots.len())
             .enumerate()
             .map(|(i, (&c, never))| {
                 let t = match reader.top(c) {
@@ -5561,18 +5556,10 @@ impl Store {
     /// value, whatever a printer would make of them.
     pub fn minimised(&mut self, roots: &[N], want_graph: bool) -> (Vec<Val>, Vec<usize>, Vec<bool>) {
         self.settle();
-        let (rep, cls, never, _) = self.minimised_now(roots, want_graph, &[]);
-        (rep, cls, never)
+        self.minimised_now(roots, want_graph)
     }
 
-    /// `minimised`, and the node each of `also` reads as where the roots
-    /// reach it.
-    fn minimised_with(&mut self, roots: &[N], also: &[N]) -> (Vec<Val>, Vec<usize>, Vec<bool>, Vec<Option<usize>>) {
-        self.settle();
-        self.minimised_now(roots, true, also)
-    }
-
-    fn minimised_now(&mut self, roots: &[N], want_graph: bool, also: &[N]) -> (Vec<Val>, Vec<usize>, Vec<bool>, Vec<Option<usize>>) {
+    fn minimised_now(&mut self, roots: &[N], want_graph: bool) -> (Vec<Val>, Vec<usize>, Vec<bool>) {
         let t0 = std::time::Instant::now();
         // 1. every value reachable from the roots
         let mut vals: HashMap<N, Val> = HashMap::default();
@@ -5767,9 +5754,8 @@ impl Store {
         };
         let cls: Vec<usize> = roots.iter().map(|r| node_of(idx[&self.resolve(*r)], &mut twin)).collect();
         if !want_graph {
-            return (Vec::new(), cls, never_roots, Vec::new());
+            return (Vec::new(), cls, never_roots);
         }
-        let also: Vec<Option<usize>> = also.iter().map(|&a| idx.get(&self.resolve(a)).map(|&i| node_of(i, &mut twin))).collect();
         let mut rep: Vec<Option<Val>> = vec![None; ncls];
         let mut twins: Vec<(usize, usize)> = Vec::new();
         for (i, n) in nodes.iter().enumerate() {
@@ -5792,7 +5778,7 @@ impl Store {
             v.abs = v.abs.join(Abs::Unproven);
             rep.push(v);
         }
-        (rep, cls, never_roots, also)
+        (rep, cls, never_roots)
     }
 
     /// The kinds of a value (Top: past every count). A join never lowers it

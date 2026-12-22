@@ -668,6 +668,23 @@ impl<K: Kinds> DefName<K> {
     pub fn new(name: RecName, site: Option<DeclSite<K>>) -> Self {
         DefName { name, site }
     }
+
+    /// The one name of a value all of `names` name, whichever is met first:
+    /// one text keeps a site only while they all give it, and two texts
+    /// name nothing.
+    pub fn agreed(names: impl IntoIterator<Item = DefName<K>>) -> Option<Self> {
+        let mut names = names.into_iter();
+        let mut kept = names.next()?;
+        for n in names {
+            if n.name != kept.name {
+                return None;
+            }
+            if n.site != kept.site {
+                kept.site = None;
+            }
+        }
+        Some(kept)
+    }
 }
 
 /// The name of each def of a recursion, by its place in `defs`; empty when

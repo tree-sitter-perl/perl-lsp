@@ -2509,11 +2509,7 @@ impl QueryState {
             }
             Entry::Occupied(mut e) => {
                 let kept = e.get_mut();
-                match kept {
-                    Some(k) if k.name != n.name => *kept = None,
-                    Some(k) if k.site != n.site => k.site = None,
-                    Some(_) | None => {}
-                }
+                *kept = kept.take().and_then(|k| crate::model::file_analysis::DefName::agreed([k, n]));
             }
         }
     }
