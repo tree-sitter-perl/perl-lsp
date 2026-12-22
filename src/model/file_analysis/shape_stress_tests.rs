@@ -357,10 +357,9 @@ fn loops_that_grow_what_they_hold() {
             "{ depth: Hopefully<Numeric>, plane: Hopefully<{ depth: Hopefully<Numeric|…>, plane: Hopefully<μT1. { depth: Hopefully<Numeric|…>, plane: Hopefully<T1>, row: Hopefully<μT2. { depth: Hopefully<Numeric|…>, i: Hopefully<Numeric|…>, j: Hopefully<Numeric|…>, k: Hopefully<Numeric|…>, plane: Hopefully<T1>, row: Hopefully<T2>, under: Hopefully<T2>, … }|…>, … }|…>, row: Hopefully<T2>, … }> }",
         ),
         ("loop_in_recursion", "μT1. { base: Hopefully<Numeric>, step: Hopefully<μT2. { base: Hopefully<Numeric|…>, step: Hopefully<μT3. { base: Hopefully<Numeric|…>, step: Hopefully<T3>, sub: Hopefully<μT4. { base: Hopefully<Numeric>, step: Hopefully<T2>, sub: Hopefully<T1> }|…>, … }|…>, sub: Hopefully<T4>, … }>, sub: Hopefully<T1> }"),
-        // A write of a value into itself holds the value itself.
-        // The writes' right sides are typed when `r` is opened, so the same
-        // tree rolls one level later, with `r` below `r` hoped.
-        ("self_ref_write", "{ name: Hopefully<String|…>, r: Hopefully<μT1. { name: Hopefully<String|…>, r: Hopefully<T1>, … }|…>, … }"),
+        // A write of a value into itself holds the value itself. A write
+        // into `r` types `r`'s right side first, so the tree rolls at the top.
+        ("self_ref_write", "μT1. { name: Hopefully<String|…>, r: Hopefully<{ name: Hopefully<String|…>, r: T1, … }|…>, … }"),
         // `$n = $n->{prev}` copies each level out, so the levels read opened.
         // The loop leaves past its condition's use of `$n` as a hash, so what
         // comes back is one: the opened rest a hash ref, the absence gone.

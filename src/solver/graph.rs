@@ -823,6 +823,9 @@ pub struct Core {
     opaque: HashMap<Name, Option<super::ty::OpaqueValue>>,
     /// The opaque atoms that are right sides nobody has typed yet.
     lazy: HashSet<Name>,
+    /// Per write cell, the right sides nobody has typed that its write
+    /// looked into (`write_val`): what the write needs typed to be exact.
+    lazy_written: HashMap<N, std::collections::BTreeSet<Name>>,
     /// Every constant by its value (`done_keyed`).
     const_memo: HashMap<Val, N>,
     /// Each recursive group's holes by its defs and the binders around it:
@@ -1688,6 +1691,7 @@ impl Core {
             atom_memo: HashMap::default(),
             opaque: HashMap::default(),
             lazy: HashSet::default(),
+            lazy_written: HashMap::default(),
             const_memo: HashMap::default(),
             rec_memo: HashMap::default(),
             class_memo: HashMap::default(),
@@ -2267,6 +2271,13 @@ impl Core {
             };
         }
         n
+    }
+
+    /// The right sides nobody has typed that the write `n` (an `extend`
+    /// cell) looked into, by their spelling: a write through one is exact
+    /// only once it is typed.
+    pub fn lazy_written(&self, n: N) -> Vec<String> {
+        self.lazy_written.get(&self.resolve(n)).map_or(vec![], |xs| xs.iter().map(|x| x.0.to_string()).collect())
     }
 
     pub fn extend(&mut self, base: N, path: Vec<Step>, v: N) -> N {
@@ -3914,6 +3925,15 @@ impl Core {
     }
 
     fn write_val(&mut self, vals: &[Val], v: &Val, hops: &[Hop], vt: Option<N>, replaces: bool, site: &Site) -> Val {
+        if !v.open {
+            for a in &v.arms {
+                if let Arm::Atom(x) = a {
+                    if self.lazy.contains(&**x) {
+                        self.lazy_written.entry(site.e).or_default().insert(x.clone());
+                    }
+                }
+            }
+        }
         let v = &*self.lazy_opened(v);
         // the place is what a use of it as a reference leaves: what stands
         // when it is that container, the empty one where nothing does

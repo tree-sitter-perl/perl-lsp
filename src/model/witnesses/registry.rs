@@ -5949,21 +5949,21 @@ impl ReducerRegistry {
                     // the top beside the old value.
                     true => {
                         let mut next = base.clone();
-                        super::extend_in_place(&mut next, &x.hops, value.as_ref(), x.replaces, class_order(q)) && {
+                        super::mutation_extension::extend_in_place_typing(&mut next, &x.hops, value.as_ref(), x.replaces, class_order(q), Some(&mut |l| self.force_lazy(bag, q.context, state, l))) && {
                             *base = crate::model::file_analysis::join(base, &next, class_order(q));
                             true
                         }
                     }
                     false => {
                         (std::mem::take(&mut on_head) && super::append_on_head(base, &x.hops, value.as_ref(), class_order(q)))
-                            || super::extend_in_place(base, &x.hops, value.as_ref(), x.replaces, class_order(q))
+                            || super::mutation_extension::extend_in_place_typing(base, &x.hops, value.as_ref(), x.replaces, class_order(q), Some(&mut |l| self.force_lazy(bag, q.context, state, l)))
                     }
                 }
             } else {
                 let mut next = base.clone();
                 // A slot's writes are arms of one value: an arm no type names says
                 // nothing about the others.
-                super::extend_in_place(&mut next, &x.hops, value.as_ref(), false, class_order(q)) && {
+                super::mutation_extension::extend_in_place_typing(&mut next, &x.hops, value.as_ref(), false, class_order(q), Some(&mut |l| self.force_lazy(bag, q.context, state, l))) && {
                     *base = crate::model::file_analysis::join(base, &next, class_order(q));
                     true
                 }
@@ -5992,7 +5992,7 @@ impl ReducerRegistry {
                     let mut again = base.clone();
                     for (x, value) in &slot_writes {
                         let mut next = base.clone();
-                        if super::extend_in_place(&mut next, &x.hops, value.as_ref(), false, order) {
+                        if super::mutation_extension::extend_in_place_typing(&mut next, &x.hops, value.as_ref(), false, order, Some(&mut |l| self.force_lazy(bag, q.context, state, l))) {
                             again = crate::model::file_analysis::join(&again, &next, order);
                         }
                     }
@@ -9097,7 +9097,7 @@ impl ReducerRegistry {
                     eng::AuxOp::Extend { hops, value, replaces } => {
                         let mut shape = a.base.clone();
                         if super::mutation_extension::takes_writes(&shape) {
-                            super::mutation_extension::extend_in_place(&mut shape, hops, value.as_ref(), *replaces, class_order(q));
+                            super::mutation_extension::extend_in_place_typing(&mut shape, hops, value.as_ref(), *replaces, class_order(q), Some(&mut |l| self.force_lazy(bag, q.context, state, l)));
                         }
                         shape
                     }
