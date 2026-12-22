@@ -324,6 +324,17 @@ fn visited_key(bag: &WitnessBag, q: &ReducerQuery) -> VisitedKey {
     )
 }
 
+/// `key` holding the point `q` is asked at, for a question whose key holds
+/// none (a non-temporal attachment's) asked at a point. An answer that read
+/// the point is that point's, so it is filed here and found here, never
+/// under the point-less key where every point would be served it.
+fn at_its_point(key: &VisitedKey, q: &ReducerQuery) -> Option<VisitedKey> {
+    let point = q.keyed().point.filter(|_| key.4.is_none())?;
+    let mut k = key.clone();
+    k.4 = Some(point);
+    Some(k)
+}
+
 /// How much of an answer its reader reads. A value leaving its bag leaves
 /// no lazy right side behind: a `Whole` reader has every one typed; a
 /// `Top` reader keeps only what the answer's top decides (the classes it
@@ -1328,7 +1339,19 @@ fn fold_memo_probe(
     let mut bagless = key.clone();
     bagless.0 = 0;
     let fk = fold_memo_key(bagless, q);
-    let hit = with_current_memo(&stamp, |memo| memo.get_kept(&MemoKey::Fold(fk.clone()))).flatten();
+    let pointed = at_its_point(key, q);
+    let pointed_fk = pointed.clone().map(|mut k| {
+        k.0 = 0;
+        fold_memo_key(k, q)
+    });
+    let mut hit = with_current_memo(&stamp, |memo| memo.get_kept(&MemoKey::Fold(fk.clone()))).flatten();
+    let mut found_at = key.clone();
+    if hit.is_none() {
+        if let (Some(pfk), Some(p)) = (pointed_fk.as_ref(), pointed.as_ref()) {
+            hit = with_current_memo(&stamp, |memo| memo.get_kept(&MemoKey::Fold(pfk.clone()))).flatten();
+            found_at = p.clone();
+        }
+    }
     if hit.is_some() && state.on_path(key) {
         crate::util::ghost_stats::count("fold_memo.hit_on_path");
         return Err(None);
@@ -1339,6 +1362,11 @@ fn fold_memo_probe(
         // is scored against a fresh solve instead of served.
         if !super::read_audit::enabled() && !state.on_path(key) {
             let found = with_current_memo(&stamp, |memo| memo.find_read_keyed(&fk, key.0, SHARED_ONLY_UNDER_ONE_DEMAND)).flatten();
+            let (found, found_at) = match (found, pointed_fk.as_ref(), pointed.as_ref()) {
+                (Some(found), ..) => (Some(found), key.clone()),
+                (None, Some(pfk), Some(p)) => (with_current_memo(&stamp, |memo| memo.find_read_keyed(pfk, key.0, SHARED_ONLY_UNDER_ONE_DEMAND)).flatten(), p.clone()),
+                (None, ..) => (None, key.clone()),
+            };
             if let Some(found) = found.filter(|found| found.paid.serve()) {
                 crate::util::ghost_stats::count("fold_memo.read_keyed_hit");
                 if crate::util::ghost_stats::enabled() {
@@ -1346,7 +1374,7 @@ fn fold_memo_probe(
                     crate::util::ghost_stats::count(&format!("fold_memo.read_keyed_hit.{}", super::read_audit::binder_names(apart)));
                 }
                 state.replay_hit(Some(q), &found.effect, Taint::CLEAN);
-                state.memo.insert((key.clone(), q.keyed().args_key()), (std::sync::Arc::clone(&found.value), std::sync::Arc::clone(&found.effect), Taint::CLEAN, found.paid.node()));
+                state.memo.insert((found_at, q.keyed().args_key()), (std::sync::Arc::clone(&found.value), std::sync::Arc::clone(&found.effect), Taint::CLEAN, found.paid.node()));
                 return Ok(std::sync::Arc::clone(&found.value));
             }
         }
@@ -1357,7 +1385,7 @@ fn fold_memo_probe(
     };
     crate::util::ghost_stats::count("fold_memo.hit");
     state.replay_hit(Some(q), &effect, Taint::CLEAN);
-    state.memo.insert((key.clone(), q.keyed().args_key()), (std::sync::Arc::clone(&cached), effect, Taint::CLEAN, paid.node()));
+    state.memo.insert((found_at, q.keyed().args_key()), (std::sync::Arc::clone(&cached), effect, Taint::CLEAN, paid.node()));
     Ok(cached)
 }
 
@@ -1370,14 +1398,16 @@ fn answer_held(bag: &WitnessBag, q: &ReducerQuery, state: &QueryState) -> bool {
     if state.on_path(&key) {
         return false;
     }
-    if state.memo.contains_key(&(key.clone(), q.keyed().args_key())) {
+    let keys: Vec<VisitedKey> = std::iter::once(key.clone()).chain(at_its_point(&key, q)).collect();
+    if keys.iter().any(|k| state.memo.contains_key(&(k.clone(), q.keyed().args_key()))) {
         return true;
     }
     let Some(stamp) = fold_memo_stamp(bag, q) else { return false };
-    let mut bagless = key;
-    bagless.0 = 0;
-    let fk = fold_memo_key(bagless, q);
-    with_current_memo(&stamp, |memo| memo.get(&MemoKey::Fold(fk)).is_some_and(|e| matches!(e.0, MemoAnswer::Reduced(_)))).unwrap_or(false)
+    keys.into_iter().any(|mut bagless| {
+        bagless.0 = 0;
+        let fk = fold_memo_key(bagless, q);
+        with_current_memo(&stamp, |memo| memo.get(&MemoKey::Fold(fk)).is_some_and(|e| matches!(e.0, MemoAnswer::Reduced(_)))).unwrap_or(false)
+    })
 }
 
 thread_local! {
@@ -3838,10 +3868,12 @@ fn answer_bytes(v: &ReducedValue, beneath: &[std::sync::Arc<ReducedValue>]) -> u
 /// Does a read of `att` keep `Never`? An evaluation does, and so does a
 /// place, or a flow join of one, read at a point: no value reaches there.
 /// An unpointed read of a place or member asks for every value it holds,
-/// and none is no answer.
-fn keeps_never(att: &WitnessAttachment, pointed: bool) -> bool {
+/// and none is no answer. Only a place's question reads the point here: a
+/// read marked on any other would file every answer above it at its point.
+fn keeps_never(q: &ReducerQuery) -> bool {
+    let att = q.attachment;
     let place = att.is_temporal() || matches!(att, WitnessAttachment::Join { .. });
-    att.is_evaluation() || (place && pointed)
+    att.is_evaluation() || (place && q.point().is_some())
 }
 
 fn no_answer(q: &ReducerQuery) -> ReducedValue {
@@ -4236,11 +4268,17 @@ impl ReducerRegistry {
         // Memo hit: this key was fully resolved earlier in THIS query. A
         // question the cycle guard meets on the path is that frame's
         // recurrence whatever a memo holds for it (`QueryState::on_path`).
-        if let Some((cached, effect, taint, node)) = state.memo.get(&memo_key).filter(|_| !state.on_path(&key)) {
+        let pointed_memo_key = at_its_point(&key, q).map(|k| (k, memo_key.1.clone()));
+        let held = state.memo.get(&memo_key).map(|e| (e, &memo_key)).or_else(|| {
+            let k = pointed_memo_key.as_ref()?;
+            state.memo.get(k).map(|e| (e, k))
+        });
+        if let Some(((cached, effect, taint, node), held_at)) = held.filter(|_| !state.on_path(&key)) {
             let (cached, effect, taint) = (std::sync::Arc::clone(cached), std::sync::Arc::clone(effect), *taint);
+            let short_hit = state.short_keys.contains(held_at);
             crate::util::query_budget::reuse(node.as_ref());
             state.replay_hit(Some(q), &effect, taint);
-            if state.short_keys.contains(&memo_key) {
+            if short_hit {
                 state.short = true;
             }
             return cached;
@@ -4416,13 +4454,20 @@ impl ReducerRegistry {
             pending.audit(q, &result, &state.settled(&effect), taint == Taint::CLEAN);
         }
         // A key holds the point only for a temporal attachment. An answer
-        // that read another point than its key holds is that point's, and
-        // filed under the key it would be served to every point.
-        let shareable = !effect.reads.contains(super::Binders::POINT) || key.4 == q.keyed().point;
-        if !shareable {
-            crate::util::ghost_stats::count("memo.point_read_unkeyed");
-        }
-        let fold_key = fold_key.filter(|_| shareable);
+        // that read the point anyway is that point's: filed under the key
+        // holding it (`at_its_point`), never where every point finds it.
+        let pointed = effect.reads.contains(super::Binders::POINT).then(|| at_its_point(&key, q)).flatten();
+        let memo_key = match pointed {
+            Some(at) => {
+                crate::util::ghost_stats::count("memo.filed_at_point");
+                (at, memo_key.1)
+            }
+            None => memo_key,
+        };
+        let fold_key = fold_key.map(|mut pending| {
+            pending.fk.0 .4 = memo_key.0 .4;
+            pending
+        });
         match (fold_key, taint) {
             // An answer that names a pass is the pass's until it closes:
             // nothing outlives the query holding a name.
@@ -4444,10 +4489,8 @@ impl ReducerRegistry {
             state.assumed.push((cut, memo_key.clone()));
         }
         state.note_holder(&result, || Holder::Answer(memo_key.clone()), || frame_name(bag, q));
-        if shareable {
-            let stored = state.remembered_taint(taint, cut, CutEntry::Memo(memo_key.clone()));
-            state.memo.insert(memo_key, (std::sync::Arc::clone(&result), effect, stored, node));
-        }
+        let stored = state.remembered_taint(taint, cut, CutEntry::Memo(memo_key.clone()));
+        state.memo.insert(memo_key, (std::sync::Arc::clone(&result), effect, stored, node));
         result
     }
 
@@ -4575,7 +4618,7 @@ impl ReducerRegistry {
         // never reaches a return type, a conclusion or the Surface.
         // A place read at a point no value reaches answers `Never` (the use
         // there says "this branch never runs"): `keeps_never`.
-        if matches!(&v, ReducedValue::Type(InferredType::Never)) && !keeps_never(q.attachment, q.point().is_some()) {
+        if matches!(&v, ReducedValue::Type(InferredType::Never)) && !keeps_never(q) {
             return ReducedValue::None;
         }
         let ladder = ClassLadder::of(q.attachment);
