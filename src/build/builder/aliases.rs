@@ -469,9 +469,15 @@ impl<'a> Builder<'a> {
                 let (binding, _) = self.binding_of(&var_text, at, scope);
                 let lands = site.end_position();
                 let span = crate::model::file_analysis::Span { start: lands, end: lands };
-                // What the second name stored, read where the write folds.
+                // What the second name stored in the part, read where the
+                // write folds: the part's own fact, since a call handed the
+                // variable too (`f($h, $h->{k})`) writes the whole here.
+                let part = crate::model::file_analysis::Place {
+                    root: binding.clone(),
+                    path: std::iter::once(&key).chain(&path).map(WriteKey::step).collect(),
+                };
                 let stored = WitnessAttachment::Join {
-                    place: Box::new(crate::model::file_analysis::Place::variable(binding.clone())),
+                    place: Box::new(part),
                     of: crate::cst::node_to_span(site),
                     role: JoinRole::Writes,
                 };
