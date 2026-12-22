@@ -57,25 +57,6 @@ impl<'a> Builder<'a> {
         *self.scope_stack.last().expect("scope stack empty")
     }
 
-    /// Package/class name surrounding `node`. Reads the innermost
-    /// containing scope's `package` field — set on both
-    /// `package Foo;` and `class Foo { … }` entries, so this works
-    /// for either flavor of class declaration. Post-walk,
-    /// `self.current_package` is stale (it holds the walk's
-    /// last-opened package, not the one containing the node).
-    pub(super) fn package_for_node(&self, node: Node<'a>) -> Option<String> {
-        let scope_id = self.scope_of(node);
-        let mut cur = Some(scope_id);
-        while let Some(sid) = cur {
-            let s = &self.scopes[sid.0 as usize];
-            if let Some(ref pkg) = s.package {
-                return Some(pkg.clone());
-            }
-            cur = s.parent;
-        }
-        None
-    }
-
     /// A bare `shift` consumes `@_`'s head: from the call's end the window
     /// is the tail. Recorded here with the arms it lies in and laid by
     /// `seed_arg_window`, which knows the window it opened.

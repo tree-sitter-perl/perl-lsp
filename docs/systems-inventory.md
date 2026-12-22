@@ -155,7 +155,7 @@ Every entry has the same bullets, in the same order.
 ### Witness bag and reducers
 
 - **Decides:** every type.
-- **Owner:** `model/witnesses/` (`ReducerRegistry::with_defaults`, `query.rs::query_variable_type` / `query_sub_return_type`).
+- **Owner:** `model/witnesses/` (`ReducerRegistry::with_defaults`, `query.rs::query_place_type` / `query_sub_return_type`).
 - **Tripwires:** `inferred_type_has_no_production_caller`, `every_reduced_value_match_names_its_variants`.
 - **Nets:** gold (`type-at`, `hover`, `longdist-*`), L1 (registry answers), e2e (`types.lua`).
 - **Second-copy signature:** a new `ReducerRegistry::with_defaults()` at a query site; a direct `InferredType` write that bypasses the bag; a materialized type re-pushed on an edge-reachable attachment.

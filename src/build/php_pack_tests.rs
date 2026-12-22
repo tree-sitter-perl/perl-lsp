@@ -1,5 +1,6 @@
 //! The PHP pack: namespaces, class declarations and the file's use-map.
 
+#[cfg(feature = "php")]
 use crate::model::file_analysis::Acquire;
 use super::*;
 use crate::build::packs::php_pack;

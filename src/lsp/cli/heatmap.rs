@@ -196,7 +196,7 @@ fn heatmap_symbol_row(
 
 /// One declaration's heatmap row as the default sweep computes it
 /// (workspace scope, the default override scope, no pre-prune).
-#[cfg(test)]
+#[cfg(all(test, feature = "php", feature = "python"))]
 pub(crate) fn heatmap_row_for_test(
     ws: &open_docs::OpenDocs,
     idx: &dyn file_analysis::CrossFileLookup,
