@@ -536,3 +536,20 @@ fn each_of_several_loop_names_takes_its_own_places() {
         assert_eq!((read("$k").as_deref(), read("$v").as_deref()), (Some(k), Some(v)), "{list}");
     }
 }
+/// The same store in a nested block: the join past the construct it stores
+/// and the store itself land at one place, and the store runs last.
+#[test]
+fn a_store_in_a_block_runs_after_the_construct_it_stores() {
+    let written = "$x->{v} = do { $x->{v} = [1]; 's' }";
+    for (body, want) in [
+        (format!("{written}; return $x->{{v}}"), "String"),
+        (format!("{{ {written} }} return $x->{{v}}"), "String"),
+        (format!("{{ {written}; }} return $x->{{v}}"), "String"),
+        (format!("if ($_[0]) {{ {written} }} return $x->{{v}}"), "Numeric|String"),
+        (format!("if ($_[0]) {{ {written}; 1 }} return $x->{{v}}"), "Numeric|String"),
+    ] {
+        let fa = analyze(&format!("sub f {{ my $x = {{ v => 0 }}; {body} }}\n1;\n"));
+        let got = fa.sub_return_type_at_arity_ctx("f", None, None).map(|t| crate::model::file_analysis::format_inferred_type(&t));
+        assert_eq!(got.as_deref(), Some(want), "{body}");
+    }
+}

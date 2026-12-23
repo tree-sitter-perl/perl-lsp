@@ -18,7 +18,7 @@ pub(super) enum ListSlot<'a> {
 
 /// Where what `node` stores lands: past everything `node` evaluates.
 pub(super) fn past_node(node: Node<'_>) -> Span {
-    let at = crate::model::file_analysis::control::past(node_to_span(node));
+    let at = node.end_position();
     Span { start: at, end: at }
 }
 
@@ -895,8 +895,7 @@ impl<'a> Builder<'a> {
         // The CFG joins past every construct holding the write: the
         // assignment that makes it, or the element expression itself.
         let write = write.unwrap_or_else(|| crate::cst::assignment_targeting(self.syntax, left).unwrap_or(left));
-        // It lands once its target and the value it stores are evaluated,
-        // past the joins of a construct that value ends in (`do { … }`).
+        // It lands once its target and the value it stores are evaluated.
         let lands = past_node(write);
         let (var_text, key, mut path, typed) = match self.element_place(left) {
             ElementPlace::Variable { var_text, key, path, typed } => (var_text, key, path, typed),

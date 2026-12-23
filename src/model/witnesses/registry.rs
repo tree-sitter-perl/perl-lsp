@@ -5740,11 +5740,17 @@ impl ReducerRegistry {
                 let stands = materialized
                     .iter()
                     .filter(|w| matches!(&w.payload, WitnessPayload::Reset | WitnessPayload::Unbind | WitnessPayload::Edge(WitnessAttachment::Join { .. })))
-                    .map(|w| w.span.start)
-                    .filter(|at| p.reaches(*at))
+                    // Of facts at one site a join comes first: a store
+                    // landing with it stores what the construct gives.
+                    .map(|w| (w.span.start, !matches!(w.payload, WitnessPayload::Edge(WitnessAttachment::Join { .. }))))
+                    .filter(|(at, _)| p.reaches(*at))
                     .max();
                 match stands {
-                    Some(from) => bag.starting_in(&writes_at, from, p.at).into_iter().filter(|w| w.span.start > from && p.reaches(w.span.start)).collect(),
+                    Some((from, whole)) => bag
+                        .starting_in(&writes_at, from, p.at)
+                        .into_iter()
+                        .filter(|w| (w.span.start > from || !whole) && p.reaches(w.span.start))
+                        .collect(),
                     None => bag.iter_attachment(&writes_at).filter(|w| p.reaches(w.span.start)).collect(),
                 }
             }
@@ -6563,10 +6569,17 @@ impl ReducerRegistry {
     /// the walk's facts whatever its line, and an enrichment-time delta after
     /// the build's. In bag order an older value could outrank a newer one
     /// (`bless $o, $class` past a write to `$o` or a join of it). At one site
-    /// a grown shape comes last, being made from what stands there.
+    /// a grown shape comes last, being made from what stands there: of a
+    /// place's facts over one region it is the value, and what it grew from
+    /// is no arm beside it.
     fn splice_grown<'w>(raw: &[&'w Witness], grown: &'w [(usize, Witness)]) -> Vec<&'w Witness> {
+        let grew = |w: &Witness| {
+            w.attachment.is_temporal()
+                && (w.payload.binds_value() || matches!(w.payload, WitnessPayload::Edge(_)))
+                && grown.iter().any(|(_, g)| g.span == w.span)
+        };
         let mut out: Vec<&Witness> =
-            raw.iter().copied().filter(|w| !matches!(w.payload, WitnessPayload::Extend(_))).collect();
+            raw.iter().copied().filter(|w| !matches!(w.payload, WitnessPayload::Extend(_)) && !grew(w)).collect();
         out.extend(grown.iter().map(|(_, w)| w));
         out.sort_by_key(|w| w.span.start);
         out
@@ -7116,7 +7129,7 @@ impl ReducerRegistry {
                 at: raw
                     .iter()
                     .find_map(|w| match w.payload {
-                        WitnessPayload::EvaluatedAfter(s) => Some(crate::model::file_analysis::control::past(s)),
+                        WitnessPayload::EvaluatedAfter(s) => Some(s.end),
                         _ => None,
                     })
                     .unwrap_or(span.start),
