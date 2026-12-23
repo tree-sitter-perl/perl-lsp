@@ -1416,7 +1416,7 @@ fn answer_held(bag: &WitnessBag, q: &ReducerQuery, state: &QueryState) -> bool {
         return false;
     }
     let keys: Vec<VisitedKey> = std::iter::once(key.clone()).chain(at_its_point(&key, q)).collect();
-    if keys.iter().any(|k| state.memo.contains_key(&(k.clone(), q.keyed().args_key()))) {
+    if keys.iter().any(|k| state.remembered(&(k.clone(), q.keyed().args_key())).is_some()) {
         return true;
     }
     let Some(stamp) = fold_memo_stamp(bag, q) else { return false };
@@ -1884,6 +1884,9 @@ pub(super) struct QueryState {
     /// reader where a fresh walk would have, so the frames above the one it
     /// depends on stay whole.
     memo: super::QueryMap<PathMemoKey, MemoEntry>,
+    /// What earlier runs over the same bag answered (`EdgeMemo`), each entry
+    /// clean and good in this run as it stands.
+    earlier: super::QueryMap<PathMemoKey, MemoEntry>,
     /// The memo and fan-out entries a frame on the path shaped, by its
     /// position: re-filed when it closes.
     cut_at: super::QueryMap<u32, Vec<CutEntry>>,
@@ -2143,20 +2146,20 @@ impl CloseStep {
 }
 
 impl QueryState {
-    /// The memo, kept to the answers any fresh run computes the same: clean,
-    /// naming no unknown but the free ones.
-    fn take_clean_memo(&mut self) -> super::QueryMap<PathMemoKey, MemoEntry> {
-        let mut m = std::mem::take(&mut self.memo);
-        m.retain(|_, e| e.2 == Taint::CLEAN && match &*e.0 {
-            ReducedValue::Type(t) => t.passes_named().iter().all(|p| super::solver::engine::is_free(*p)),
+    /// The memo, kept to the answers any fresh run given `exits` computes the
+    /// same: clean, naming no unknown but the free ones and those.
+    fn take_clean_memo(&mut self, exits: &super::solver::engine::Exits) -> super::QueryMap<PathMemoKey, MemoEntry> {
+        let mut m = std::mem::take(&mut self.earlier);
+        m.extend(self.memo.drain().filter(|(_, e)| e.2 == Taint::CLEAN && match &*e.0 {
+            ReducedValue::Type(t) => t.passes_named().iter().all(|p| exits.hold(*p)),
             ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => true,
-        });
+        }));
         m
     }
 
-    fn seed_memo(&mut self, entries: super::QueryMap<PathMemoKey, MemoEntry>) {
-        debug_assert!(self.memo.is_empty());
-        self.memo = entries;
+    /// The answer this query, or an earlier run it follows, has for `key`.
+    fn remembered(&self, key: &PathMemoKey) -> Option<&MemoEntry> {
+        self.memo.get(key).or_else(|| self.earlier.get(key))
     }
 
     /// `f`, and whether a join it read went silent.
@@ -3409,6 +3412,7 @@ impl QueryState {
             asked_bag: None,
             lazy_files: Default::default(),
             memo: Default::default(),
+            earlier: Default::default(),
             path_len: 1,
             low_cut: Taint::CLEAN,
             effects: vec![EffectFrame::new(0, super::Binders::NONE)],
@@ -4478,9 +4482,9 @@ impl ReducerRegistry {
         // question the cycle guard meets on the path is that frame's
         // recurrence whatever a memo holds for it (`QueryState::on_path`).
         let pointed_memo_key = at_its_point(&key, q).map(|k| (k, memo_key.1.clone()));
-        let held = state.memo.get(&memo_key).map(|e| (e, &memo_key)).or_else(|| {
+        let held = state.remembered(&memo_key).map(|e| (e, &memo_key)).or_else(|| {
             let k = pointed_memo_key.as_ref()?;
-            state.memo.get(k).map(|e| (e, k))
+            state.remembered(k).map(|e| (e, k))
         });
         if let Some(((cached, effect, taint, node), held_at)) = held.filter(|_| !state.on_path(&key)) {
             let (cached, effect, taint) = (std::sync::Arc::clone(cached), std::sync::Arc::clone(effect), *taint);
@@ -9279,9 +9283,9 @@ impl ReducerRegistry {
     /// (`IndexReads::residual`), in a scope and a memo of its own.
     fn residual_row(&self, full: &crate::model::file_analysis::FileAnalysis, q: &ReducerQuery, ladder: &ClassLadder) -> super::solver::stored::StoredRow {
         let bag = full.witnesses.id();
-        let mut solved = EdgeMemo(with_scope_held(|kept: &mut stored::Kept| kept.take(bag)));
+        let mut solved = EdgeMemo { answers: with_scope_held(|kept: &mut stored::Kept| kept.take(bag)), ..Default::default() };
         let (row, _) = self.edge_row(full, super::IndexReads::residual(), &q.derive(q.attachment), |q| ladder.keep_arity(q), &mut solved);
-        with_scope_held(|kept: &mut stored::Kept| kept.put(bag, solved.0));
+        with_scope_held(|kept: &mut stored::Kept| kept.put(bag, solved.answers));
         row
     }
 
@@ -9311,10 +9315,11 @@ impl ReducerRegistry {
             // no row can name.
             .forced();
         // The answers one residual run computed that a fresh run computes
-        // the same (clean, naming no unknown but the free ones) seed the
-        // next run over the same bag.
+        // the same (clean, naming no unknown but the free ones and what other
+        // files answer) serve the next run over the same bag.
         let mut own = QueryState::new();
-        own.seed_memo(std::mem::take(&mut solved.0));
+        own.earlier = std::mem::take(&mut solved.answers);
+        let before = own.solver_scope.with_exits(std::mem::take(&mut solved.exits));
         let raw = (*self.query_rec(&full.witnesses, &free_q, &mut own)).clone();
         // What a system given up says less of, the file's equations say.
         if let Some(reads) = ctx.index.left_open().filter(|_| own.gave_up) {
@@ -9323,7 +9328,6 @@ impl ReducerRegistry {
         // A union this file cut before another file's classes could join (`TypeOrder::note_early_cut`):
         // the answer is the file's to give, and nothing it left in the memo is a later row's.
         let cut_early = ctx.index.cut_early();
-        solved.0 = if cut_early { Default::default() } else { own.take_clean_memo() };
         let row = match &raw {
             _ if cut_early => {
                 let why = super::solver::stored::Unstorable::CutEarly;
@@ -9340,7 +9344,11 @@ impl ReducerRegistry {
             ReducedValue::None => super::solver::stored::StoredRow::Nothing,
             ReducedValue::FactMap(_) | ReducedValue::Effects(_) => super::solver::stored::StoredRow::Decode(super::solver::stored::Unstorable::Filled),
         };
-        own.solver_scope.forget_minted();
+        let exits = own.solver_scope.keep_exits(before);
+        // A file read key by key is told of a cut once, for all its keys.
+        if !cut_early || ctx.index.left_open().is_some() {
+            *solved = EdgeMemo { answers: own.take_clean_memo(&exits), exits };
+        }
         (row, own.into_effect(&free_q).reads)
     }
 
@@ -10193,7 +10201,11 @@ fn mint_ask(
 /// The answers the residual runs over one bag share (`edge_row`). Its entries
 /// name the bag by address, so it is one bag's and goes no further.
 #[derive(Default)]
-pub(crate) struct EdgeMemo(super::QueryMap<PathMemoKey, MemoEntry>);
+pub(crate) struct EdgeMemo {
+    answers: super::QueryMap<PathMemoKey, MemoEntry>,
+    /// What the answers name: the questions the runs left for other files.
+    exits: super::solver::engine::Exits,
+}
 
 /// The stored-system key of an ask, and the clean answers one residual run
 /// of a file hands the next.
