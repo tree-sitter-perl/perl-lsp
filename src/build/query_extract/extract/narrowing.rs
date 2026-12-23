@@ -384,6 +384,7 @@ pub(super) fn finish(st: &mut ExtractState) {
         let member = node.is_some_and(|v| ad.on_ixs(v).any(|i| st.minted[i].projects.is_some()));
         let Some(v) = node else { continue };
         let subject_expr = expr_on(ad, &mut st.minted, out, v);
+        let value = ad.in_match(mid, Capture::Narrow(NarrowCap::Value)).map_or_else(|| subject_value(ad, v), Event::span);
         // What the atom proves of its subject where the condition is `holds`,
         // read where the test leaves control (`at`).
         let proof = |holds: bool, at: Point, path: &[Connective]| {
@@ -397,7 +398,7 @@ pub(super) fn finish(st: &mut ExtractState) {
                 // regions it decides are disjoint, so the projection never
                 // reads its own narrowing.
                 Proof::Defined => WitnessPayload::Projected {
-                    base: WitnessAttachment::Expr(subject_value(ad, v)),
+                    base: WitnessAttachment::Expr(value),
                     step: ProjectionStep::Defined,
                 },
             })

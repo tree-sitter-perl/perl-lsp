@@ -341,6 +341,12 @@ leaves `$x` as it was rather than `Undef`. D3/D4 judge each guard literal
 polarity, since a verdict on one conjunct is not a verdict on the
 condition.
 
+A test may write its subject and test it again (`if (!$x || !($x = nx()))`).
+The later test is what holds past the construct: a proof made before the
+write ends at it. An assignment is its target as a subject (`if ($x = f())`,
+`defined($x = f())`, PHP's `($x = f()) !== null`), judged once it has
+written.
+
 A statement modifier is a one-arm region: `STMT if G` narrows STMT by G
 TRUE, `STMT unless G` by G FALSE, exit or not. A ternary's branches and a
 logical operator's right side are arms the same way: `G ? A : B` narrows A
