@@ -604,7 +604,7 @@ pub(crate) fn handed_back<'a>(node: Node<'a>) -> Option<HandedBack<'a>> {
             let to = nth_element(node, 0)?;
             // `&f`, `&$f`, `&{..}`: a call by its sub. `f()` is one by its
             // word, whose value is what the `goto` takes.
-            let by_sub = |call: Node<'a>| call.field(Field::Function).is_some_and(|f| f.named_child_count() > 0);
+            let by_sub = |call: Node<'a>| call.field(Field::Function).is_some_and(|f| nth_element(f, 0).is_some());
             match to.kind_of() {
                 Kind::Label => None,
                 Kind::FunctionCallExpression if by_sub(to) => Some(HandedBack::Value(Some(to))),
