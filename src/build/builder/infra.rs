@@ -216,6 +216,14 @@ impl<'a> Builder<'a> {
         self.syntax.lift(node).map_or(ScopeId(0), |n| self.scope_up_from(n))
     }
 
+    /// The body of the sub `node` sits in, by the tree, so it holds after the
+    /// walk has left it (`enclosing_sub_scope` is the walk's own).
+    pub(super) fn sub_scope_of(&self, node: Node<'a>) -> Option<ScopeId> {
+        crate::model::file_analysis::callable_reach(&self.scopes, self.scope_of(node))
+            .last()
+            .filter(|id| matches!(self.scopes[id.0 as usize].kind, ScopeKind::Sub { .. } | ScopeKind::Method { .. }))
+    }
+
     /// The scope a reader holding only a point is in: the smallest node
     /// holding the point, then [`Self::scope_of`]'s climb.
     pub(super) fn scope_at_point(&self, point: Point) -> ScopeId {

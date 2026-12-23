@@ -34,9 +34,13 @@ guarded-scalar-64	--check	2300
 # on each merge curve, the same at every size.
 # `@{ $self->{first} } = (…)` is a write to the slot: four of them in `first`
 # and `last`, +370 to +400 on each merge curve.
-merge-2	--check	2300	solver.system_equations
-merge-4	--check	2700	solver.system_equations
-merge-8	--check	3400	solver.system_equations
+# A read off a value the solver holds is an equation of its own: `$x->{items}`
+# asked of each class `$x` may be, `[0]`, `|| 0`. The curves hold 1,300 of
+# them where the engine read 430 and guessed the rest: +2,400 on each merge
+# curve, and 143 a merge method as before.
+merge-2	--check	5300	solver.system_equations
+merge-4	--check	5700	solver.system_equations
+merge-8	--check	6400	solver.system_equations
 mutator-1	--check	23000
 mutator-3	--check	91000
 mutator-5	--check	230000
@@ -57,9 +61,10 @@ call-chain-1	--check	12000
 call-chain-2	--check	36000
 call-chain-3	--check	72000
 call-chain-4	--check	240000
-slot-relay-2	--check	9	solver.system_equations
-slot-relay-8	--check	17	solver.system_equations
-slot-relay-32	--check	47	solver.system_equations
+# The getters `mk` and `d` are systems of their own, +4 on each relay curve.
+slot-relay-2	--check	17	solver.system_equations
+slot-relay-8	--check	24	solver.system_equations
+slot-relay-32	--check	54	solver.system_equations
 # The unguarded-writes curve gates the writes laid (memo hits and misses
 # alike): each read lays only the writes its last read did not, 3N for N
 # write-read pairs as measured. N²/2 is a read laying

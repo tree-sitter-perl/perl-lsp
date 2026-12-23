@@ -757,20 +757,54 @@ sub after { f(); return 'x' }
 sub picked_used { my $x = picked(\\&g); return 'x' }
 ",
     );
-    // A call by its sub (`&g`) is typed nowhere, so its value is any.
     for (sub, want) in [
-        ("f", "-"),
-        ("early", "String|…"),
-        ("by_ref", "-"),
+        ("f", "Numeric"),
+        ("early", "Numeric|String"),
+        ("by_ref", "Numeric"),
         ("picked", "unknown"),
         ("again", "Numeric"),
-        ("used", "-"),
+        ("used", "Numeric"),
         ("after", "String"),
         ("picked_used", "String"),
     ] {
         let got = fa.sub_return_type_at_arity(sub, None).as_ref().map_or_else(|| "-".into(), crate::model::file_analysis::format_type_shape);
         assert_eq!(got, want, "{sub}");
     }
+}
+
+/// A call by sigil runs its sub as a call by word does. With no parentheses
+/// it runs on the caller's own `@_`, as the shifts before it left it.
+#[test]
+fn a_call_by_its_sigil_has_its_subs_value() {
+    let fa = build_fa(
+        "sub mk { return bless [], 'Mk' }
+sub push { return 'mine' }
+sub pick { return $_[1] ? [] : 'one' if @_ == 1; return { two => $_[1] } }
+sub bare { &mk }
+sub parens { &mk(1) }
+sub empty { &mk() }
+sub qualified { return &main::mk; }
+sub held { my $c = \\&mk; return &$c(1) }
+sub block { my $c = \\&mk; return &{ $c } }
+sub not_builtin { return &push(1) }
+sub rest { shift; &pick }
+sub over { shift; goto &pick }
+sub none { shift; return &pick() }
+sub rest_two { return rest(1, 2) }
+sub rest_three { return rest(1, 2, 3) }
+sub over_three { return over(1, 2, 3) }
+sub by_word { shift; return pick(@_) }
+sub word_three { return by_word(1, 2, 3) }
+",
+    );
+    let of = |sub: &str| fa.sub_return_type_at_arity(sub, None).as_ref().map_or_else(|| "-".into(), crate::model::file_analysis::format_type_shape);
+    for sub in ["bare", "parens", "empty", "qualified", "held", "block"] {
+        assert_eq!(of(sub), "Mk", "{sub}");
+    }
+    assert_eq!(of("not_builtin"), "String");
+    assert_eq!(of("rest_three"), of("word_three"));
+    assert_eq!(of("over_three"), of("word_three"));
+    assert_ne!(of("rest_two"), of("rest_three"));
 }
 
 /// A paren round the stored value moves no store: the construct whose last
