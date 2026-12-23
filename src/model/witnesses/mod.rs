@@ -856,6 +856,33 @@ impl WitnessBag {
         placed.into_iter().map(|i| &ws[i]).collect()
     }
 
+    /// The writes to parts of `place`, filed under `writes_at`, that a read at
+    /// `point` can meet, in bag order: from `from` to the read where the read
+    /// stands on a whole write, else all of them.
+    ///
+    /// An arm spelled before its test (`JoinRole::Tested`) runs after it, so
+    /// a write in the arm is met inside the arm alone; what comes after the
+    /// construct reads it through the arm's end. Position would hand it to
+    /// the test, whose read the arm starts from.
+    pub(crate) fn part_writes(&self, place: &WitnessAttachment, writes_at: &WitnessAttachment, from: Option<Point>, point: Option<ReadPoint>) -> Vec<&Witness> {
+        let mut writes: Vec<&Witness> = match (from, point) {
+            (Some(from), Some(p)) => self.starting_in(writes_at, from, p.at),
+            _ => self.iter_attachment(writes_at).collect(),
+        };
+        let Some(p) = point.filter(|_| !writes.is_empty()) else { return writes };
+        let runs_later = |w: &&Witness| {
+            matches!(&w.payload, WitnessPayload::Edge(WitnessAttachment::Join { role: types::JoinRole::Tested, .. })) && !reaches(w, p.at)
+        };
+        let arms: Vec<Span> = match self.temporal_order(place) {
+            Some(order) => order.regions.iter().map(|&i| &self.witnesses[i]).filter(runs_later).map(|w| w.span).collect(),
+            None => self.iter_attachment(place).filter(runs_later).map(|w| w.span).collect(),
+        };
+        if !arms.is_empty() {
+            writes.retain(|w| !arms.iter().any(|arm| arm.start <= w.span.start && w.span.start <= arm.end));
+        }
+        writes
+    }
+
     /// Did the latest write before `point` leave `att` bound to nothing: is
     /// the latest marker (`Reset` or `Unbind`) it reaches an `Unbind`? Writes
     /// at one site stand in bag order, so of markers at one position the
