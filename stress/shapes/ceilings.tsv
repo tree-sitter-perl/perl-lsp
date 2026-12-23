@@ -34,17 +34,22 @@ guarded-scalar-64	--check	2300
 # on each merge curve, the same at every size.
 # `@{ $self->{first} } = (…)` is a write to the slot: four of them in `first`
 # and `last`, +370 to +400 on each merge curve.
-merge-2	--check	2300	solver.system_equations
-merge-4	--check	2700	solver.system_equations
-merge-8	--check	3400	solver.system_equations
+# A read off a value the solver holds is an equation of its own: `$x->{items}`
+# asked of each class `$x` may be, `[0]`, `|| 0`. The curves hold 1,300 of
+# them where the engine read 430 and guessed the rest: +600 on merge-2.
+merge-2	--check	3100	solver.system_equations
+merge-4	--check	3300	solver.system_equations
+merge-8	--check	3700	solver.system_equations
 mutator-1	--check	23000
 mutator-3	--check	91000
 mutator-5	--check	230000
-ring-1	--check	43000
+# A ring's --check also takes the systems of the file's surface, each sub
+# asked once more for any caller: under twice the hops at every size.
+ring-1	--check	64000
 ring-1	--heatmap	25000
-ring-2	--check	130000
+ring-2	--check	220000
 ring-2	--heatmap	74000
-ring-3	--check	240000
+ring-3	--check	460000
 ring-3	--heatmap	150000
 stages-1	--check	56000
 stages-1	--equiv-dump	2400000
@@ -57,6 +62,8 @@ call-chain-1	--check	12000
 call-chain-2	--check	36000
 call-chain-3	--check	72000
 call-chain-4	--check	240000
+# A surface no longer solves what it only describes, so these solve nothing
+# under --check today; the rows bound what a change may bring back.
 slot-relay-2	--check	9	solver.system_equations
 slot-relay-8	--check	17	solver.system_equations
 slot-relay-32	--check	47	solver.system_equations
@@ -75,7 +82,7 @@ HeldCaller	--check	0	stored.refused
 # entry: every callback reads the table, and all of them share one walk of its
 # writes. The rows gate the right sides typed, which a walk per callback
 # doubles eightfold.
-callback-table-8	--check	110	lazy_rhs.forced
+callback-table-8	--check	120	lazy_rhs.forced
 callback-table-16	--check	380	lazy_rhs.forced
 callback-table-32	--check	1400	lazy_rhs.forced
 # N subs that each call four others: one cycle is one system, so the work
