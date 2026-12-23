@@ -766,15 +766,28 @@ fn take_bounded(node: &Arc<CostNode>, forced: bool) -> Option<bool> {
 }
 
 /// A hit charged by walking its graph.
+///
+/// A query just short of its limit is refused at one answer after another,
+/// and each refusal walks as many nodes as there is budget left. So the walks
+/// are held to the query's own work: past it, an answer is refused unwalked.
+/// That costs time and never an answer, since the asker then walks the
+/// question itself and stops where a cold walk stops.
 fn take_exact(node: &Arc<CostNode>, forced: bool) -> bool {
     super::ghost_stats::count("budget.meter.exact");
+    if !forced && ledger::overwalked() {
+        super::ghost_stats::count("budget.meter.overwalked");
+        return false;
+    }
     // Settled before the walk, so what is spent is exact and does not move
     // under it.
     let (used, limit) = (used(), limits());
     if !forced && spent().is_some() {
         return false;
     }
-    let Some(owed) = ledger::owed(node, |c| forced || within(used, c, limit)) else { return false };
+    let owed = ledger::owed(node, |c| within(used, c, limit));
+    if !forced && !owed.fits {
+        return false;
+    }
     ledger::hit(ledger::Charged::Exact(owed));
     stop_past_limit();
     true
@@ -1003,10 +1016,11 @@ mod tests {
         });
     }
 
-    /// An answer that costs more than is left is refused once the walk of its
-    /// graph has counted more than is left, whatever lies beyond.
+    /// An answer that costs more than is left is refused, or spends the query
+    /// that has to take it, once the walk of its graph has counted more than
+    /// is left, whatever lies beyond.
     #[test]
-    fn an_answer_past_the_budget_is_refused_without_walking_all_of_it() {
+    fn an_answer_past_the_budget_is_not_walked_to_its_end() {
         let row = {
             let _q = enter();
             let top = open_frame();
@@ -1017,14 +1031,47 @@ mod tests {
             }
             top.close(1_000, Walk::Whole).expect("metered")
         };
-        let _q = enter();
-        let counted = Cell::new(0);
-        let owed = ledger::owed(&row, |c| {
-            counted.set(counted.get() + 1);
-            c.work <= 10
+        with_budgets(Budgets { work: 10, bytes: UNBOUNDED }, || {
+            let _q = enter();
+            let counted = Cell::new(0);
+            let owed = ledger::owed(&row, |c| {
+                counted.set(counted.get() + 1);
+                c.work <= 10
+            });
+            assert!(!owed.fits);
+            assert!(counted.get() < 20, "{} nodes counted for 10 units of room", counted.get());
+            assert!(!hit(Some(&row)));
+            assert!(spent().is_none(), "refused, not charged");
+            reuse(Some(&row));
+            assert_eq!(spent(), Some(Lane::Work));
+            assert_eq!(used().work, 11, "counted until it was past the limit");
         });
-        assert!(owed.is_none());
-        assert!(counted.get() < 20, "{} nodes counted for 10 units of room", counted.get());
+    }
+
+    /// Answers a query cannot afford, asked over and over: the walks that say
+    /// so stop at the work it has done.
+    #[test]
+    fn a_query_short_of_its_limit_does_not_walk_every_answer_it_is_refused() {
+        let row = |keys: std::ops::Range<u64>| {
+            let _q = enter();
+            let top = open_frame();
+            for key in keys {
+                let f = open_frame();
+                charge_work(1);
+                f.close(key, Walk::Whole);
+            }
+            top.close(u64::MAX, Walk::Whole).expect("metered")
+        };
+        let rows: Vec<_> = (0..200).map(|i| row(i * 1_000..(i + 1) * 1_000)).collect();
+        with_budgets(Budgets { work: 1_000, bytes: UNBOUNDED }, || {
+            let _q = enter();
+            charge_work(500);
+            for row in &rows {
+                assert!(!hit(Some(row)));
+            }
+            assert!(ledger::walked() <= 1_100, "{} nodes walked for 500 units of work", ledger::walked());
+            assert!(spent().is_none());
+        });
     }
 
     /// An answer beneath a question another query's walk already paid is

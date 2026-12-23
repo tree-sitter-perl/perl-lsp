@@ -504,8 +504,8 @@ asker's budget.
   a walk at the time would have made it. It settles when something needs
   the exact spend: a charge that puts both upper counts past the limit, a
   hit no bound fits (walked then, and only until it has counted more than
-  is left: such a query is refused at one answer after another, each over
-  most of the graph it cannot afford), a replayed charge that fits under
+  is left, and never more nodes in a query than the work it has done: a
+  query just short of its limit is refused at one answer after another), a replayed charge that fits under
   neither count (`affords`), the query's `used`, and the trace line. The
   solver's solve and closed-write memos replay what a solve charged,
   measured as the difference in the charged count (`measure`): exact
