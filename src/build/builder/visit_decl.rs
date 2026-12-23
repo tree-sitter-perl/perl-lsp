@@ -153,6 +153,7 @@ impl<'a> Builder<'a> {
                 if self.is_shift_call(node) {
                     self.consume_arg_head(node);
                 }
+                self.guard_asked_sub(node);
                 self.visit_func1op(node);
             }
             Kind::MethodCallExpression => {

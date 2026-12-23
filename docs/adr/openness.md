@@ -39,6 +39,7 @@ any other. Three readers ask, and none of them knows a cause:
 | `UnseenParent` | any method: a parent is in no file, or is computed |
 | `MissingImport` | any variable, in a file that takes the defaults or a tag from a module no file provides |
 | `UnreadImport` | any function, in a file that asks for a part of an export list the analysis can't read |
+| `Guarded` | one name, in code that runs only where a test found it |
 | `UnloadedModule` | any function, in the `main` of a `.pm` no program loads |
 
 A computed sub is a fact of its own (`ComputedSub`), not a symbol: there is no
@@ -88,6 +89,31 @@ A module no file provides quiets the undeclared-variable check for a `use`
 that takes its defaults or a tag. Functions are still reported there: in a
 project whose modules aren't installed nearly every file has such a `use`, so
 one cause would silence the whole project, its real mistakes with it.
+
+## Where a test found it
+
+```perl
+if (defined &get_x) { get_x() }          # quiet inside
+$dev->reset if $dev->can('reset');       # quiet in the guarded call
+return unless defined &get_x; get_x();   # quiet after the return
+get_x() unless defined &get_x;           # reported
+```
+
+`defined &f`, `exists &f` and `->can('m')` are guards like `defined $x`, read
+by the same recognizer over the same regions (`flow-narrowing.md`): `&&`,
+`||`, `!`, the ternary and an early exit work as they do for a value. What
+the guard says is a `NameGuard`: a name, the package or invocant it was
+asked of, and a region. A region past an early exit counts only where the
+exit does not come back (`die`, `return`, a sub that never returns), which is
+asked when the name is, with the index.
+
+`&f` inside `defined &f` is a question and not a call, so it is never
+reported. Where the test failed, nothing is said: `f` is still reported
+there, as code that makes it (`eval 'sub f {...}' unless defined &f`) states
+it by its own cause.
+
+An invocant is matched as written, so `$self->can('m')` covers `$self->m` and
+no other holder of the same object.
 
 ## A module nothing loads
 

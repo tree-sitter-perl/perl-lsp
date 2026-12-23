@@ -52,6 +52,25 @@ impl ComputedSub {
     }
 }
 
+/// A stretch of code where a test says a sub or method exists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NameGuard {
+    pub name: String,
+    pub on: GuardedOn,
+    pub region: Span,
+    /// For code past the test (`return unless defined &f;`), what the arm that
+    /// leaves runs last: the guard counts only where that doesn't come back.
+    pub exit: Option<Span>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GuardedOn {
+    /// `defined &P::f`, `P->can('f')`.
+    Package(String),
+    /// `$o->can('m')`, by the invocant as written.
+    Invocant(String),
+}
+
 /// Why a package may hold a name nothing lists.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpenCause {
@@ -67,6 +86,8 @@ pub enum OpenCause {
     UnreadImport { module: String },
     /// The code is in the `main` of a module nothing loads.
     UnloadedModule,
+    /// The code runs only where a test found it.
+    Guarded,
 }
 
 impl OpenCause {
@@ -92,6 +113,7 @@ impl OpenCause {
             OpenCause::MissingImport { .. } => "missing-import",
             OpenCause::UnreadImport { .. } => "unread-import",
             OpenCause::UnloadedModule => "unloaded-module",
+            OpenCause::Guarded => "guarded",
         }
     }
 }
@@ -105,6 +127,7 @@ impl std::fmt::Display for OpenCause {
             OpenCause::UnseenParent => f.write_str("a parent of the class can't be found"),
             OpenCause::MissingImport { module } => write!(f, "{module} can't be found"),
             OpenCause::UnreadImport { module } => write!(f, "{module} exports names that can't be read"),
+            OpenCause::Guarded => f.write_str("a test found it"),
             OpenCause::UnloadedModule => f.write_str("nothing loads this module, so whose main it runs in is unknown"),
         }
     }
@@ -123,6 +146,25 @@ impl FileAnalysis {
             })
             .or_else(|| self.import_may_bring(scope, name, index))
             .or_else(|| (package == PERL_ROOT_PACKAGE && index.is_unloaded_module()).then_some(OpenCause::UnloadedModule))
+    }
+
+    /// Whether a test says that `name` exists where the code at `at` runs, on `package` or
+    /// on the invocant written `invocant`.
+    pub fn guarded_name(&self, name: &str, package: &str, invocant: Option<&str>, at: Span, index: &dyn CrossFileLookup) -> Option<OpenCause> {
+        let mut guards = self.name_guards.iter().filter(|g| {
+            let on = match &g.on {
+                GuardedOn::Package(p) => p == package,
+                GuardedOn::Invocant(i) => invocant == Some(i.as_str()),
+            };
+            on && g.name == name && g.region.contains(&at)
+        });
+        let holds = guards.any(|g| {
+            g.exit.is_none_or(|exit| {
+                let exit = crate::model::witnesses::WitnessAttachment::Expr(exit);
+                !crate::model::witnesses::query_expr_ends(&self.witnesses, &exit, Some(&self.bag_context(Some(index)))).completes()
+            })
+        });
+        holds.then_some(OpenCause::Guarded)
     }
 
     /// Why a `use` line of `scope` may bring `name`, a sub or a variable,

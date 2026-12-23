@@ -75,6 +75,7 @@ impl FileAnalysis {
             file_loads,
             computed_subs,
             unread_exports,
+            name_guards,
             type_provenance,
             namespace_ranges,
             mut witnesses,
@@ -110,6 +111,7 @@ impl FileAnalysis {
             file_loads,
             computed_subs,
             unread_exports,
+            name_guards,
             origin: None,
             referenced_identities: Vec::new(),
             type_provenance,
@@ -982,6 +984,7 @@ impl FileAnalysis {
             + vcap(&self.fold_ranges)
             + vcap(&self.file_loads)
             + vcap(&self.computed_subs)
+            + vcap(&self.name_guards)
             + vcap(&self.unreadable);
 
         // flat fact vectors. The pack and plugin lanes add their own.

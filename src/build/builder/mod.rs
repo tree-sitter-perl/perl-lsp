@@ -474,6 +474,8 @@ struct Builder<'a> {
     computed_subs: Vec<crate::model::file_analysis::ComputedSub>,
     /// Flushed into `FileAnalysis.unread_exports`.
     unread_exports: crate::model::file_analysis::UnreadExports,
+    /// Flushed into `FileAnalysis.name_guards`.
+    name_guards: Vec<crate::model::file_analysis::NameGuard>,
     /// Plugin-declared namespaces collected during the walk via
     /// `EmitAction::PluginNamespace`. Flushed into the final
     /// `FileAnalysis.plugin.namespaces`.

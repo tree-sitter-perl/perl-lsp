@@ -169,3 +169,48 @@ fn a_module_in_main_that_nothing_loads_is_quiet() {
     assert_eq!(unknown_in(&[("/p/FHEM/Dev.pm", code), ("/p/run.pl", "require './FHEM/Dev.pm';\n")]), ["get_x"]);
     assert_eq!(unknown_in(&[("/p/lib/P.pm", "package P;\nget_x();\n1;\n")]), ["get_x"]);
 }
+
+/// Code that runs only where a test found the sub calls no missing one.
+#[test]
+fn a_guarded_call_is_not_reported() {
+    let none: Vec<&str> = vec![];
+    for (code, left) in [
+        ("if (defined &get_x) { get_x() }", &none),
+        ("get_x() if defined &get_x;", &none),
+        ("defined(&get_x) && get_x();", &none),
+        ("exists &get_x and get_x();", &none),
+        ("my $v = defined &get_x ? get_x() : 0;", &none),
+        ("if (defined &P::get_x) { get_x() }", &none),
+        ("if (__PACKAGE__->can('get_x')) { get_x() }", &none),
+        ("my $has = defined &get_x;", &none),
+        ("return unless defined &get_x; get_x();", &none),
+        ("if (!defined &get_x) { return } get_x();", &none),
+        ("defined &get_x or die; get_x();", &none),
+        // Not where the test failed, went unasked or was about another.
+        ("if (defined &get_x) { 1 } else { get_x() }", &vec!["get_x"]),
+        ("get_x() unless defined &get_x;", &vec!["get_x"]),
+        ("if (defined &get_x) { 1 } get_x();", &vec!["get_x"]),
+        ("warn 'no' unless defined &get_x; get_x();", &vec!["get_x"]),
+        ("if (defined &put_x) { get_x() }", &vec!["get_x"]),
+        ("if (defined &Q::get_x) { get_x() }", &vec!["get_x"]),
+    ] {
+        assert_eq!(&unknown(&format!("package P;\nsub go {{ {code} }}\n1;\n")), left, "{code}");
+    }
+}
+
+#[test]
+fn a_method_a_test_found_is_not_reported() {
+    let none: Vec<&str> = vec![];
+    for (code, left) in [
+        ("$self->get_x if $self->can('get_x');", &none),
+        ("return unless $self->can('get_x'); $self->get_x;", &none),
+        ("P->get_x if P->can('get_x');", &none),
+        ("$self->get_x if __PACKAGE__->can('get_x');", &none),
+        ("$self->get_x unless $self->can('get_x');", &vec!["get_x"]),
+        ("$self->get_x if $other->can('get_x');", &vec!["get_x"]),
+        ("$self->get_x if $self->can($name);", &vec!["get_x"]),
+    ] {
+        let source = format!("package P;\nsub new {{ bless {{}}, shift }}\nsub go {{ my ($self, $other, $name) = @_; {code} }}\n1;\n");
+        assert_eq!(&unknown(&source), left, "{code}");
+    }
+}
