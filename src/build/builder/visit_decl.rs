@@ -27,7 +27,10 @@ impl<'a> Builder<'a> {
                 }
             }
             Kind::RequireExpression => self.visit_require(node),
-            Kind::AssignmentExpression => self.visit_assignment(node),
+            Kind::AssignmentExpression => {
+                let at = self.walk_tick();
+                self.visit_assignment(node, at)
+            }
 
             // A bare `{ ... }` statement is its own block node in this
             // grammar (no separate `block` child), so the `block` arm below

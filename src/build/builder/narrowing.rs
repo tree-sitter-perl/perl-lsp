@@ -899,6 +899,21 @@ impl<'a> Builder<'a> {
         self.seed_guard_joins(expr, subjects);
     }
 
+    /// `X &&= R` — R runs where X holds; `X ||= R` where it fails. Past the
+    /// assignment X is what the write left, which the assignment's own value
+    /// says, so nothing its test proves reaches there.
+    pub(super) fn narrow_fallback_rhs(&mut self, assign: Node<'a>) {
+        let holds = match crate::cst::assign_op(assign) {
+            Some(crate::cst::AssignOp::AndThen) => true,
+            Some(crate::cst::AssignOp::OrElse) => false,
+            // `//=` runs R where X is undefined, which truth can't state.
+            _ => return,
+        };
+        if let (Some(target), Some(right)) = (assign.field(Field::Left), assign.field(Field::Right)) {
+            self.narrow_arm(target, right, holds);
+        }
+    }
+
     /// Narrow `arm`, which runs only where `condition` is `holds`; the
     /// subjects it narrows.
     fn narrow_arm(&mut self, condition: Node<'a>, arm: Node<'a>, holds: bool) -> Vec<NarrowSubject> {
@@ -1073,7 +1088,7 @@ impl<'a> Builder<'a> {
         });
     }
 
-    fn walk_tick(&mut self) -> u32 {
+    pub(super) fn walk_tick(&mut self) -> u32 {
         self.walk_clock += 1;
         self.walk_clock
     }
@@ -1084,11 +1099,14 @@ impl<'a> Builder<'a> {
     /// the walk met the construct.
     pub(super) fn narrow_after_children(&mut self, construct: Node<'a>, narrow: fn(&mut Builder<'a>, Node<'a>)) {
         let at = self.walk_tick();
-        self.queue_children_then(construct, move |b| {
-            let outer = b.narrowing_at.replace(at);
-            narrow(b, construct);
-            b.narrowing_at = outer;
-        });
+        self.queue_children_then(construct, move |b| b.narrowing_as_of(at, |b| narrow(b, construct)));
+    }
+
+    /// Runs `narrow` with what it proves stamped `at`.
+    pub(super) fn narrowing_as_of(&mut self, at: u32, narrow: impl FnOnce(&mut Builder<'a>)) {
+        let outer = self.narrowing_at.replace(at);
+        narrow(self);
+        self.narrowing_at = outer;
     }
 
     /// Tag guards. A guard `$ref eq 'LIT'` narrows the variable whose tag

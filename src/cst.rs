@@ -404,8 +404,10 @@ typed_node! {
 pub(crate) enum AssignOp {
     /// `=` — the value is the RHS.
     Plain,
-    /// `||=` / `//=` — the old value when true/defined, else the RHS.
-    Fallback,
+    /// `||=` — the old value when true, else the RHS.
+    OrElse,
+    /// `//=` — the old value when defined, else the RHS.
+    DefinedOr,
     /// `&&=` — the RHS when the old value is true, else the (false) old value.
     AndThen,
     /// `.=` — string append.
@@ -423,7 +425,7 @@ impl AssignOp {
     /// Whether the value can be the RHS itself, so facts about the RHS (its
     /// type, the call it came from) are facts about the target.
     pub(crate) fn carries_rhs(self) -> bool {
-        matches!(self, AssignOp::Plain | AssignOp::Fallback | AssignOp::AndThen)
+        matches!(self, AssignOp::Plain | AssignOp::OrElse | AssignOp::DefinedOr | AssignOp::AndThen)
     }
 }
 
@@ -472,7 +474,8 @@ pub(crate) fn assign_op(node: Node) -> Option<AssignOp> {
     }
     Some(match node.field(Field::Operator)?.kind() {
         "=" => AssignOp::Plain,
-        "||=" | "//=" => AssignOp::Fallback,
+        "||=" => AssignOp::OrElse,
+        "//=" => AssignOp::DefinedOr,
         "&&=" => AssignOp::AndThen,
         ".=" => AssignOp::Append,
         "x=" => AssignOp::Repeat,

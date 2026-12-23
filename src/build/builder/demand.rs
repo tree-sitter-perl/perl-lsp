@@ -275,7 +275,7 @@ impl<'a> Builder<'a> {
 
     /// The `shift`s of `@_` that run on every path before the statement of
     /// its callable's body holding `node`: none under a branch, a loop, a
-    /// statement modifier, the right of a short-circuit or a nested
+    /// statement modifier, an arm of a choice or short-circuit or a nested
     /// callable, which may not run.
     fn args_pulled_before(&self, node: Node<'a>) -> u32 {
         let mut stmt = node;
@@ -303,11 +303,12 @@ impl<'a> Builder<'a> {
                     continue;
                 }
                 let kind: Kind = n.kind_of();
-                if crate::cst::is_callable_boundary(kind) || crate::cst::MODIFIER_KINDS.contains(&kind) || kind == Kind::ConditionalExpression {
+                if crate::cst::is_callable_boundary(kind) || crate::cst::MODIFIER_KINDS.contains(&kind) {
                     continue;
                 }
-                if kind == Kind::BinaryExpression && matches!(super::arity::raw_mid_op(n, self.source).as_str(), "||" | "&&" | "//" | "or" | "and") {
-                    stack.extend(n.field(Field::Left));
+                // Of a branch only the test runs on every path.
+                if let Some((cond, _)) = super::control::branch_at(self.syntax, self.control_roles(), n) {
+                    stack.extend(cond);
                     continue;
                 }
                 stack.extend(crate::cst::NodeExt::elements(&n));
