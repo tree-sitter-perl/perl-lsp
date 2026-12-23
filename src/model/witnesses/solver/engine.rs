@@ -299,6 +299,7 @@ impl DeferredTable {
     fn index(&mut self, k: u32) {
         let Some(b) = self.map.get(&k) else { return };
         let ns: Vec<u32> = b.passes_named().into_iter().filter(|n| *n != k).collect();
+        note_closed(&ns);
         hold(&mut self.held_by, k, &ns);
         self.names.insert(k, ns);
     }
@@ -386,6 +387,7 @@ impl AuxTable {
     fn index(&mut self, k: u32) {
         let Some(a) = self.map.get(&k) else { return };
         let ns = aux_names(a);
+        note_closed(&ns);
         hold(&mut self.held_by, k, &ns);
         self.names.insert(k, ns);
         self.by_shape.entry(shape_hash(a)).or_default().push(k);
@@ -446,6 +448,7 @@ thread_local! {
     /// its own (`QueryState::name_pass`), so they never reach another
     /// query's table.
     static FRAMES_OPEN: std::cell::RefCell<HashSet<u32>> = Default::default();
+    static CLOSED: std::cell::RefCell<ClosedNames> = Default::default();
     /// The stored rows now being read, outermost first (`RowReading`).
     static READING: std::cell::RefCell<Reading> = Default::default();
 }
@@ -457,6 +460,34 @@ fn retest(k: u32) {
     RETEST.with(|r| r.borrow_mut().insert(k));
 }
 
+/// The names a query has closed (`close_live`).
+#[derive(Default)]
+struct ClosedNames {
+    names: HashSet<u32>,
+    /// Those an equation written since its close names: a close reads the
+    /// name in every equation there is, so only a later write can.
+    late: std::collections::BTreeSet<u32>,
+}
+
+/// An equation naming `names` is written. Called by the tables' own writes,
+/// so no writer has to remember it. Frames' names only.
+/// TODO(late-closed-unknowns): an unknown's name (`is_aux`) closed before the
+/// write is left in the equation, where no solve can take it. Rule: it is
+/// read as its value, as a frame's is. Owner: the ask-order work. Read so,
+/// 22 of Math::BigFloat's 17,214 answers move, some to none: why is not known.
+fn note_closed(names: &[u32]) {
+    CLOSED.with(|c| {
+        let ClosedNames { names: closed, late } = &mut *c.borrow_mut();
+        late.extend(names.iter().filter(|n| !is_aux(**n) && closed.contains(n)));
+    });
+}
+
+/// The closed names some equation may name still, each handed over once: the
+/// caller closes them again (`close_live`).
+pub fn take_late_closed() -> Vec<u32> {
+    CLOSED.with(|c| std::mem::take(&mut c.borrow_mut().late).into_iter().collect())
+}
+
 /// One query's set-aside equations: its aux unknowns, its deferred frames
 /// and the aux a closing name was read into.
 #[derive(Default)]
@@ -466,6 +497,7 @@ struct Tables {
     reread: HashSet<u32>,
     retest: std::collections::BTreeSet<u32>,
     frames: HashSet<u32>,
+    closed: ClosedNames,
     reading: Reading,
 }
 
@@ -477,6 +509,7 @@ impl Tables {
             reread: REREAD.with(|r| std::mem::take(&mut *r.borrow_mut())),
             retest: RETEST.with(|r| std::mem::take(&mut *r.borrow_mut())),
             frames: FRAMES_OPEN.with(|f| std::mem::take(&mut *f.borrow_mut())),
+            closed: CLOSED.with(|c| std::mem::take(&mut *c.borrow_mut())),
             reading: READING.with(|r| std::mem::take(&mut *r.borrow_mut())),
         }
     }
@@ -487,6 +520,7 @@ impl Tables {
         REREAD.with(|r| *r.borrow_mut() = self.reread);
         RETEST.with(|r| *r.borrow_mut() = self.retest);
         FRAMES_OPEN.with(|f| *f.borrow_mut() = self.frames);
+        CLOSED.with(|c| *c.borrow_mut() = self.closed);
         READING.with(|r| *r.borrow_mut() = self.reading);
     }
 }
@@ -1231,6 +1265,7 @@ pub fn close_live(passes: &[(u32, Option<InferredType>)], close: &dyn Fn(&[&Infe
         }
         true
     };
+    CLOSED.with(|c| c.borrow_mut().names.extend(passes.iter().map(|(n, _)| *n)));
     // The equations to read, found by who holds the closed names. A body
     // naming its own frame is filed under no holder: it is asked by name.
     let mut holders: Vec<u32> = passes.iter().map(|(n, _)| *n).collect();
@@ -1280,6 +1315,10 @@ pub fn close_live(passes: &[(u32, Option<InferredType>)], close: &dyn Fn(&[&Infe
             });
         }
     });
+    // Read wherever they stood, by the edits above.
+    CLOSED.with(|c| passes.iter().for_each(|(n, _)| {
+        c.borrow_mut().late.remove(n);
+    }));
 }
 
 /// The first unknown set aside (a deferred frame or an aux) whose system
@@ -1422,37 +1461,14 @@ pub fn system(name: u32, body: &InferredType) -> Vec<u32> {
     system_indexed(name, body)
 }
 
-/// The names held by the body and the equations of the system of frame
-/// `name` that are no unknown of a live system (nor `name` itself).
-pub fn names_outside(name: u32, body: &InferredType) -> Vec<u32> {
-    let mut held = body.passes_named();
-    for k in system(name, body).into_iter().chain(aux_reached(body)) {
-        held.extend(names_of(k).into_iter().flatten());
-    }
-    held.sort_unstable();
-    held.dedup();
-    held.retain(|p| *p != name && !is_unknown(*p) && !frame_open(*p));
-    held
-}
-
-/// Whether the equation of a live unknown names `n`.
-pub fn is_held(n: u32) -> bool {
-    AUX.with(|a| a.borrow().held_by.contains_key(&n)) || DEFERRED.with(|d| d.borrow().held_by.contains_key(&n))
-}
-
 /// The live unknowns whose equation names `n` (who holds whom).
 fn holders_of(n: u32, out: &mut Vec<u32>) {
     AUX.with(|a| out.extend(a.borrow().held_by.get(&n).into_iter().flatten().copied()));
     DEFERRED.with(|d| out.extend(d.borrow().held_by.get(&n).into_iter().flatten().copied()));
 }
 
-/// The names a live unknown's equation holds (its own excepted for a
-/// deferred frame), or `None` when `k` is no live unknown.
-fn names_of(k: u32) -> Option<Vec<u32>> {
-    is_live(k).then(|| with_names(k, <[u32]>::to_vec))
-}
-
-/// `f` of those names, read in place; of none when `k` is no live unknown.
+/// `f` of the names a live unknown's equation holds (its own excepted for a
+/// deferred frame), read in place; of none when `k` is no live unknown.
 fn with_names<R>(k: u32, f: impl FnOnce(&[u32]) -> R) -> R {
     AUX.with(|a| DEFERRED.with(|d| {
         let (a, d) = (a.borrow(), d.borrow());
@@ -2287,7 +2303,7 @@ mod tests {
                     return None;
                 }
                 if reached.insert(n) {
-                    stack.extend(names_of(n).unwrap_or_default().into_iter().filter(|m| *m != n));
+                    with_names(n, |ns| stack.extend(ns.iter().copied().filter(|m| *m != n)));
                 }
             }
             Some((k, reached_from(k)))
