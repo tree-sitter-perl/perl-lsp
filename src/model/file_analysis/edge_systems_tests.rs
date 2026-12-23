@@ -145,50 +145,34 @@ fn fuzz_an_edit_that_keeps_the_surface_keeps_every_answer() {
     assert!(broken.is_empty(), "{} of {kept} edits that kept the surface moved an answer:\n{}", broken.len(), broken.join("\n"));
 }
 
-/// Two calls to other files swapped between two writes: which write waits on
-/// which call is part of what the file answers.
-#[test]
-fn an_edit_that_swaps_the_calls_two_writes_wait_on_shows_in_the_surface() {
+/// Other files the swapped calls go to.
+fn swap_world() -> ModuleIndex {
     let idx = ModuleIndex::new_for_test();
     for (n, s) in [
         ("Ext", "package Ext;\nsub new { return bless {}, shift }\nsub stop { die 'x' }\nsub go { return 1 }\nsub wr { $_[1] = 5; return 1 }\nsub nw { return 1 }\n1;\n"),
         ("Alt", "package Alt;\nsub new { return bless {}, shift }\nsub stop { return 1 }\nsub go { die 'x' }\n1;\n"),
         ("Kid", "package Kid;\nuse parent -norequire, 'P';\nsub leaf { return 1 }\nsub ok { die 'x' }\nsub nn { return 1 }\nsub wrk { $_[1] = 5; return 1 }\n1;\n"),
     ] { idx.register_workspace_module(format!("/w/{n}.pm").into(), std::sync::Arc::new(analyze(s))); }
-    let p = |b: &str| format!("package P;\nsub new {{ return bless {{}}, shift }}\nsub leaf {{ die 'x' }}\nsub twig {{ die 'x' }}\nsub ok {{ return 1 }}\nsub yes {{ return 1 }}\n{b}\n1;\n");
-    let two = |a: &str, b: &str| p(&format!("sub h {{ my $x = 'a'; if ($_[1]) {{ {a}; $x = 1 }} return $x }}\nsub f {{ my $x = 'a'; if ($_[1]) {{ {b}; $x = [] }} return $x }}"));
-    let one = |a: &str| p(&format!("sub h {{ my $x = 'a'; if ($_[1]) {{ {a}; $x = 1 }} return $x }}"));
-    let cases: Vec<(&str, String, String)> = vec![
-        ("CONTROL stop->go", one("Ext->stop"), one("Ext->go")),
-        ("CONTROL same", one("Ext->stop"), one("Ext->stop")),
-        ("two subs, same variable name, calls swapped", two("Ext->stop", "Ext->go"), two("Ext->go", "Ext->stop")),
-        ("same, plain functions", two("Ext::stop(1)", "Ext::go(1)"), two("Ext::go(1)", "Ext::stop(1)")),
-        ("same, two classes", two("Ext->stop", "Alt->stop"), two("Alt->stop", "Ext->stop")),
-        ("same, receivers in variables", two("my $o = Ext->new; $o->stop", "my $o = Ext->new; $o->go"), two("my $o = Ext->new; $o->go", "my $o = Ext->new; $o->stop")),
-        ("same, constructor of the receiver", two("my $o = Ext->new; $o->stop", "my $o = Alt->new; $o->stop"), two("my $o = Alt->new; $o->stop", "my $o = Ext->new; $o->stop")),
-        ("two blocks of one sub, swapped", p("sub h { my $r = 0; if ($_[1]) { my $x = 'a'; if ($_[2]) { Ext->stop; $x = 1 } return $x } my $x = 'b'; if ($_[2]) { Ext->go; $x = [] } return $x }"), p("sub h { my $r = 0; if ($_[1]) { my $x = 'a'; if ($_[2]) { Ext->go; $x = 1 } return $x } my $x = 'b'; if ($_[2]) { Ext->stop; $x = [] } return $x }")),
-        ("return arms in two subs, swapped", p("sub h { if ($_[1]) { Ext->stop; return 1 } return 'a' }\nsub f { if ($_[1]) { Ext->go; return [] } return 'a' }"), p("sub h { if ($_[1]) { Ext->go; return 1 } return 'a' }\nsub f { if ($_[1]) { Ext->stop; return [] } return 'a' }")),
-        ("argument written, two subs swapped", p("sub h { my $x = 'a'; Ext->wr($x); return $x }\nsub f { my $x = []; Ext->nw($x); return $x }"), p("sub h { my $x = 'a'; Ext->nw($x); return $x }\nsub f { my $x = []; Ext->wr($x); return $x }")),
-        ("subclass overrides one of two dying methods", one("P->new->leaf"), one("P->new->twig")),
-        ("same, receiver in a variable", one("my $o = P->new; $o->leaf"), one("my $o = P->new; $o->twig")),
-        ("same, own receiver", p("sub h { my $s = shift; my $x = 'a'; if ($_[0]) { $s->leaf; $x = 1 } return $x }"), p("sub h { my $s = shift; my $x = 'a'; if ($_[0]) { $s->twig; $x = 1 } return $x }")),
-        ("subclass overrides one of two returning methods", one("P->new->ok"), one("P->new->yes")),
-        ("own sub in between, swapped", p("sub s1 { Ext->stop; return }\nsub s2 { Ext->go; return }\nsub h { my $x = 'a'; if ($_[1]) { s1(); $x = 1 } return $x }"), p("sub s1 { Ext->go; return }\nsub s2 { Ext->stop; return }\nsub h { my $x = 'a'; if ($_[1]) { s1(); $x = 1 } return $x }")),
-        ("own lexical subs, swapped", p("my sub s1 { Ext->stop; return }\nmy sub s2 { Ext->go; return }\nsub h { my $x = 'a'; if ($_[1]) { s1(); $x = 1 } return $x }"), p("my sub s1 { Ext->go; return }\nmy sub s2 { Ext->stop; return }\nsub h { my $x = 'a'; if ($_[1]) { s1(); $x = 1 } return $x }")),
-        ("ninth call", one("Ext->go; Ext->go; Ext->go; Ext->go; Ext->go; Ext->go; Ext->go; Ext->go; Ext->go"), one("Ext->go; Ext->go; Ext->go; Ext->go; Ext->go; Ext->go; Ext->go; Ext->go; Ext->stop")),
-        ("the two written values swapped, one sub", p("sub h { my $x = 'a'; if ($_[1]) { Ext->stop; $x = 1 } if ($_[2]) { Ext->go; $x = [] } return $x }"), p("sub h { my $x = 'a'; if ($_[1]) { Ext->stop; $x = [] } if ($_[2]) { Ext->go; $x = 1 } return $x }")),
-        ("a call's object waits on a call whose object changes class", p("sub h { my ($s, $c, $d) = @_; my $o = Ext->new; my $p = Alt->new; if ($c) { $o->stop; $p = Ext->new } my $x = 'a'; if ($d) { $p->go; $x = 1 } return $x }"), p("sub h { my ($s, $c, $d) = @_; my $o = Alt->new; my $p = Alt->new; if ($c) { $o->stop; $p = Ext->new } my $x = 'a'; if ($d) { $p->go; $x = 1 } return $x }")),
-        ("comment above", one("Ext->stop"), format!("# hi\n{}", one("Ext->stop"))),
-        ("gate moved to the other write", p("sub h { my $x = 'a'; if ($_[1]) { Ext->stop; $x = 1 } if ($_[2]) { Ext->go; $x = [] } return $x }"), p("sub h { my $x = 'a'; if ($_[1]) { Ext->go; $x = 1 } if ($_[2]) { Ext->stop; $x = [] } return $x }")),
-        ("own subs that wait, swapped between two callers", p("sub s1 { Ext->stop }\nsub s2 { Ext->go }\nsub h { my $x = 'a'; if ($_[1]) { s1(); $x = 1 } return $x }\nsub f { my $x = 'a'; if ($_[1]) { s2(); $x = [] } return $x }"), p("sub s1 { Ext->stop }\nsub s2 { Ext->go }\nsub h { my $x = 'a'; if ($_[1]) { s2(); $x = 1 } return $x }\nsub f { my $x = 'a'; if ($_[1]) { s1(); $x = [] } return $x }")),
-        ("own subs' receivers swapped", p("sub s1 { my $o = Ext->new; $o->stop }\nsub s2 { my $o = Alt->new; $o->stop }\nsub h { my $x = 'a'; if ($_[1]) { s1(); $x = 1 } return $x }"), p("sub s1 { my $o = Alt->new; $o->stop }\nsub s2 { my $o = Ext->new; $o->stop }\nsub h { my $x = 'a'; if ($_[1]) { s1(); $x = 1 } return $x }")),
-        ("two variables with the same values", p("sub h { my $x = 'a'; my $y = 'a'; if ($_[1]) { Ext->stop; $x = 1 } if ($_[2]) { Ext->go; $y = 1 } return { x => $x, y => $y } }"), p("sub h { my $x = 'a'; my $y = 'a'; if ($_[1]) { Ext->stop; $x = 1 } if ($_[2]) { Ext->go; $y = 1 } return { x => $y, y => $x } }")),
-        ("the way out of a guard", p("sub h { my $x = $_[1]; unless (ref $x eq 'HASH') { Ext->stop } return $x }\nsub f { my $x = $_[1]; unless (ref $x eq 'ARRAY') { Ext->go } return $x }"), p("sub h { my $x = $_[1]; unless (ref $x eq 'HASH') { Ext->go } return $x }\nsub f { my $x = $_[1]; unless (ref $x eq 'ARRAY') { Ext->stop } return $x }")),
-        ("in a loop", p("sub h { my $x = 'a'; my $y = 'a'; while ($_[1]) { if ($_[2]) { Ext->stop; $x = [$x] } if ($_[3]) { Ext->go; $y = [$y] } } return { x => $x, y => $y } }"), p("sub h { my $x = 'a'; my $y = 'a'; while ($_[1]) { if ($_[2]) { Ext->go; $x = [$x] } if ($_[3]) { Ext->stop; $y = [$y] } } return { x => $x, y => $y } }")),
-        ("a call round a loop", p("sub h { my $x = 'a'; while ($_[1]) { $x = Ext->go($x) } return $x }\nsub f { my $x = []; while ($_[1]) { $x = Ext->new($x) } return $x }"), p("sub h { my $x = 'a'; while ($_[1]) { $x = Ext->new($x) } return $x }\nsub f { my $x = []; while ($_[1]) { $x = Ext->go($x) } return $x }")),
-        ("below two lists", p("sub h { return [[1, 'a'], [2]] }"), p("sub h { return [['b', 'a'], [2]] }")),
-        ("slots", p("sub h { my $s = shift; if ($_[1]) { Ext->wr($s->{a}) } if ($_[2]) { Ext->nw($s->{b}) } return $s }\nsub a { return $_[0]{a} }\nsub b { return $_[0]{b} }"), p("sub h { my $s = shift; if ($_[1]) { Ext->nw($s->{a}) } if ($_[2]) { Ext->wr($s->{b}) } return $s }\nsub a { return $_[0]{a} }\nsub b { return $_[0]{b} }")),
-    ];
+    idx
+}
+
+fn p(b: &str) -> String {
+    format!("package P;\nsub new {{ return bless {{}}, shift }}\nsub leaf {{ die 'x' }}\nsub twig {{ die 'x' }}\nsub ok {{ return 1 }}\nsub yes {{ return 1 }}\n{b}\n1;\n")
+}
+
+fn two(a: &str, b: &str) -> String {
+    p(&format!("sub h {{ my $x = 'a'; if ($_[1]) {{ {a}; $x = 1 }} return $x }}\nsub f {{ my $x = 'a'; if ($_[1]) {{ {b}; $x = [] }} return $x }}"))
+}
+
+fn one(a: &str) -> String {
+    p(&format!("sub h {{ my $x = 'a'; if ($_[1]) {{ {a}; $x = 1 }} return $x }}"))
+}
+
+/// Each case is two spellings of a file: where they answer differently, their
+/// surfaces differ too. Which write waits on which call to another file is
+/// part of what the file answers.
+fn the_surface_shows_every_moved_answer(cases: Vec<(&str, String, String)>) {
+    let idx = swap_world();
     let mut broken = Vec::new();
     for (what, a, b) in &cases {
         let (a, b) = (analyze(a), analyze(b));
@@ -203,6 +187,70 @@ fn an_edit_that_swaps_the_calls_two_writes_wait_on_shows_in_the_surface() {
         }
     }
     assert!(broken.is_empty(), "the surface stood and an answer moved: {broken:?}");
+}
+
+/// The controls: a changed call shows, the same call and a comment above it do not.
+#[test]
+fn an_edit_that_swaps_controls_and_comments_shows_in_the_surface() {
+    the_surface_shows_every_moved_answer(vec![
+        ("CONTROL stop->go", one("Ext->stop"), one("Ext->go")),
+        ("CONTROL same", one("Ext->stop"), one("Ext->stop")),
+        ("comment above", one("Ext->stop"), format!("# hi\n{}", one("Ext->stop"))),
+    ]);
+}
+
+/// Two calls swapped between two subs, however the calls are spelled.
+#[test]
+fn an_edit_that_swaps_calls_swapped_between_two_subs_shows_in_the_surface() {
+    the_surface_shows_every_moved_answer(vec![
+        ("two subs, same variable name, calls swapped", two("Ext->stop", "Ext->go"), two("Ext->go", "Ext->stop")),
+        ("same, plain functions", two("Ext::stop(1)", "Ext::go(1)"), two("Ext::go(1)", "Ext::stop(1)")),
+        ("same, two classes", two("Ext->stop", "Alt->stop"), two("Alt->stop", "Ext->stop")),
+        ("same, receivers in variables", two("my $o = Ext->new; $o->stop", "my $o = Ext->new; $o->go"), two("my $o = Ext->new; $o->go", "my $o = Ext->new; $o->stop")),
+        ("same, constructor of the receiver", two("my $o = Ext->new; $o->stop", "my $o = Alt->new; $o->stop"), two("my $o = Alt->new; $o->stop", "my $o = Ext->new; $o->stop")),
+        ("two blocks of one sub, swapped", p("sub h { my $r = 0; if ($_[1]) { my $x = 'a'; if ($_[2]) { Ext->stop; $x = 1 } return $x } my $x = 'b'; if ($_[2]) { Ext->go; $x = [] } return $x }"), p("sub h { my $r = 0; if ($_[1]) { my $x = 'a'; if ($_[2]) { Ext->go; $x = 1 } return $x } my $x = 'b'; if ($_[2]) { Ext->stop; $x = [] } return $x }")),
+        ("return arms in two subs, swapped", p("sub h { if ($_[1]) { Ext->stop; return 1 } return 'a' }\nsub f { if ($_[1]) { Ext->go; return [] } return 'a' }"), p("sub h { if ($_[1]) { Ext->go; return 1 } return 'a' }\nsub f { if ($_[1]) { Ext->stop; return [] } return 'a' }")),
+        ("argument written, two subs swapped", p("sub h { my $x = 'a'; Ext->wr($x); return $x }\nsub f { my $x = []; Ext->nw($x); return $x }"), p("sub h { my $x = 'a'; Ext->nw($x); return $x }\nsub f { my $x = []; Ext->wr($x); return $x }")),
+    ]);
+}
+
+/// Which of two methods a call names, where a subclass overrides one.
+#[test]
+fn an_edit_that_swaps_methods_a_subclass_overrides_shows_in_the_surface() {
+    the_surface_shows_every_moved_answer(vec![
+        ("subclass overrides one of two dying methods", one("P->new->leaf"), one("P->new->twig")),
+        ("same, receiver in a variable", one("my $o = P->new; $o->leaf"), one("my $o = P->new; $o->twig")),
+        ("same, own receiver", p("sub h { my $s = shift; my $x = 'a'; if ($_[0]) { $s->leaf; $x = 1 } return $x }"), p("sub h { my $s = shift; my $x = 'a'; if ($_[0]) { $s->twig; $x = 1 } return $x }")),
+        ("subclass overrides one of two returning methods", one("P->new->ok"), one("P->new->yes")),
+    ]);
+}
+
+/// Calls reached through the file's own subs.
+#[test]
+fn an_edit_that_swaps_calls_through_own_subs_shows_in_the_surface() {
+    the_surface_shows_every_moved_answer(vec![
+        ("own sub in between, swapped", p("sub s1 { Ext->stop; return }\nsub s2 { Ext->go; return }\nsub h { my $x = 'a'; if ($_[1]) { s1(); $x = 1 } return $x }"), p("sub s1 { Ext->go; return }\nsub s2 { Ext->stop; return }\nsub h { my $x = 'a'; if ($_[1]) { s1(); $x = 1 } return $x }")),
+        ("own lexical subs, swapped", p("my sub s1 { Ext->stop; return }\nmy sub s2 { Ext->go; return }\nsub h { my $x = 'a'; if ($_[1]) { s1(); $x = 1 } return $x }"), p("my sub s1 { Ext->go; return }\nmy sub s2 { Ext->stop; return }\nsub h { my $x = 'a'; if ($_[1]) { s1(); $x = 1 } return $x }")),
+        ("own subs that wait, swapped between two callers", p("sub s1 { Ext->stop }\nsub s2 { Ext->go }\nsub h { my $x = 'a'; if ($_[1]) { s1(); $x = 1 } return $x }\nsub f { my $x = 'a'; if ($_[1]) { s2(); $x = [] } return $x }"), p("sub s1 { Ext->stop }\nsub s2 { Ext->go }\nsub h { my $x = 'a'; if ($_[1]) { s2(); $x = 1 } return $x }\nsub f { my $x = 'a'; if ($_[1]) { s1(); $x = [] } return $x }")),
+        ("own subs' receivers swapped", p("sub s1 { my $o = Ext->new; $o->stop }\nsub s2 { my $o = Alt->new; $o->stop }\nsub h { my $x = 'a'; if ($_[1]) { s1(); $x = 1 } return $x }"), p("sub s1 { my $o = Alt->new; $o->stop }\nsub s2 { my $o = Ext->new; $o->stop }\nsub h { my $x = 'a'; if ($_[1]) { s1(); $x = 1 } return $x }")),
+    ]);
+}
+
+/// Which value, gate, loop or slot a call waits behind.
+#[test]
+fn an_edit_that_swaps_values_gates_and_loops_shows_in_the_surface() {
+    the_surface_shows_every_moved_answer(vec![
+        ("ninth call", one("Ext->go; Ext->go; Ext->go; Ext->go; Ext->go; Ext->go; Ext->go; Ext->go; Ext->go"), one("Ext->go; Ext->go; Ext->go; Ext->go; Ext->go; Ext->go; Ext->go; Ext->go; Ext->stop")),
+        ("the two written values swapped, one sub", p("sub h { my $x = 'a'; if ($_[1]) { Ext->stop; $x = 1 } if ($_[2]) { Ext->go; $x = [] } return $x }"), p("sub h { my $x = 'a'; if ($_[1]) { Ext->stop; $x = [] } if ($_[2]) { Ext->go; $x = 1 } return $x }")),
+        ("a call's object waits on a call whose object changes class", p("sub h { my ($s, $c, $d) = @_; my $o = Ext->new; my $p = Alt->new; if ($c) { $o->stop; $p = Ext->new } my $x = 'a'; if ($d) { $p->go; $x = 1 } return $x }"), p("sub h { my ($s, $c, $d) = @_; my $o = Alt->new; my $p = Alt->new; if ($c) { $o->stop; $p = Ext->new } my $x = 'a'; if ($d) { $p->go; $x = 1 } return $x }")),
+        ("gate moved to the other write", p("sub h { my $x = 'a'; if ($_[1]) { Ext->stop; $x = 1 } if ($_[2]) { Ext->go; $x = [] } return $x }"), p("sub h { my $x = 'a'; if ($_[1]) { Ext->go; $x = 1 } if ($_[2]) { Ext->stop; $x = [] } return $x }")),
+        ("two variables with the same values", p("sub h { my $x = 'a'; my $y = 'a'; if ($_[1]) { Ext->stop; $x = 1 } if ($_[2]) { Ext->go; $y = 1 } return { x => $x, y => $y } }"), p("sub h { my $x = 'a'; my $y = 'a'; if ($_[1]) { Ext->stop; $x = 1 } if ($_[2]) { Ext->go; $y = 1 } return { x => $y, y => $x } }")),
+        ("the way out of a guard", p("sub h { my $x = $_[1]; unless (ref $x eq 'HASH') { Ext->stop } return $x }\nsub f { my $x = $_[1]; unless (ref $x eq 'ARRAY') { Ext->go } return $x }"), p("sub h { my $x = $_[1]; unless (ref $x eq 'HASH') { Ext->go } return $x }\nsub f { my $x = $_[1]; unless (ref $x eq 'ARRAY') { Ext->stop } return $x }")),
+        ("in a loop", p("sub h { my $x = 'a'; my $y = 'a'; while ($_[1]) { if ($_[2]) { Ext->stop; $x = [$x] } if ($_[3]) { Ext->go; $y = [$y] } } return { x => $x, y => $y } }"), p("sub h { my $x = 'a'; my $y = 'a'; while ($_[1]) { if ($_[2]) { Ext->go; $x = [$x] } if ($_[3]) { Ext->stop; $y = [$y] } } return { x => $x, y => $y } }")),
+        ("a call round a loop", p("sub h { my $x = 'a'; while ($_[1]) { $x = Ext->go($x) } return $x }\nsub f { my $x = []; while ($_[1]) { $x = Ext->new($x) } return $x }"), p("sub h { my $x = 'a'; while ($_[1]) { $x = Ext->new($x) } return $x }\nsub f { my $x = []; while ($_[1]) { $x = Ext->go($x) } return $x }")),
+        ("below two lists", p("sub h { return [[1, 'a'], [2]] }"), p("sub h { return [['b', 'a'], [2]] }")),
+        ("slots", p("sub h { my $s = shift; if ($_[1]) { Ext->wr($s->{a}) } if ($_[2]) { Ext->nw($s->{b}) } return $s }\nsub a { return $_[0]{a} }\nsub b { return $_[0]{b} }"), p("sub h { my $s = shift; if ($_[1]) { Ext->nw($s->{a}) } if ($_[2]) { Ext->wr($s->{b}) } return $s }\nsub a { return $_[0]{a} }\nsub b { return $_[0]{b} }")),
+    ]);
 }
 
 /// Each unknown of a system is named once when the system is taken out of its
