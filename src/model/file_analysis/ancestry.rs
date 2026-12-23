@@ -169,21 +169,39 @@ pub fn class_isa(
     )
 }
 
-/// Is every class `class` inherits from, itself included, one `declared`
-/// sees, through the same local+cross-file isa seam as [`class_isa`]? Then
-/// an `isa` that walk answers no to is no.
+/// Is everything `class` inherits from there to be read, through the same
+/// local+cross-file isa seam as [`class_isa`]: each class in its ancestry,
+/// itself included, one `declared` sees, and none given parents at run time
+/// (`extends $base`, `with Role->generate(...)`, `push @ISA, $p`) in this
+/// file or any that declares it? Then an `isa` that walk answers no to is no,
+/// and a method it finds nowhere is nowhere.
 pub fn ancestry_closed(
     class: &str,
     local: &dyn LocalParents,
     module_index: Option<&dyn CrossFileLookup>,
     declared: &dyn Fn(&str) -> bool,
 ) -> bool {
+    let open = |c: &str| {
+        !declared(c)
+            || local.has_dynamic_parents(c)
+            // The packages lane is never evicted.
+            || module_index.is_some_and(|idx| {
+                idx.visible_def_candidates(c, Acquire::Land).iter().any(|m| m.analysis.has_dynamic_parents(c))
+            })
+    };
     !walk_ancestry(
         class,
         crate::model::graph::WalkBound::ISA,
         |cur| isa_parents(cur, local, module_index),
-        |c| if declared(c) { WalkVerdict::Miss } else { WalkVerdict::Hit },
+        |c| if open(c) { WalkVerdict::Hit } else { WalkVerdict::Miss },
     )
+}
+
+/// Whether a class of this name is declared in the file `symbols` are of, or
+/// in one the index has.
+pub fn class_declared(name: &str, symbols: &[Symbol], module_index: Option<&dyn CrossFileLookup>) -> bool {
+    symbols.iter().any(|s| matches!(s.kind, SymKind::Class | SymKind::Package | SymKind::Module) && s.name == name)
+        || module_index.is_some_and(|idx| idx.holds_class(name, Acquire::Land))
 }
 
 /// The one least class every class in `classes` is an instance of, through
@@ -514,7 +532,7 @@ impl FileAnalysis {
     /// The shared descendant-walk tail of `member_override_family` and
     /// `owned_accessor_family`; the two differ only in how they choose the
     /// root (contract-root search UP vs the owning class itself).
-    fn descendant_family(
+    pub(super) fn descendant_family(
         &self,
         root: String,
         module_index: Option<&dyn CrossFileLookup>,
@@ -1040,73 +1058,18 @@ impl FileAnalysis {
         result.or(iface_fallback)
     }
 
-    /// Does `class` (or any ancestor we CAN reach) name a parent that
-    /// resolves to nothing — not a package/class defined in this file,
-    /// not a cached module in `module_index`/@INC, and not the synthetic
-    /// app-surface edge? If so the ISA chain is incomplete: a method we
-    /// can't find locally might be inherited from the unresolvable parent,
-    /// so consumers (the `unresolved-method` diagnostic) must stay honest-
-    /// silent rather than emit a confident false positive.
-    ///
-    /// The SINGLE source of the "is the inheritance chain incomplete"
-    /// property, so every invocant-typing path (direct `Pkg->m`, `$self`/
-    /// FirstParam, variable-typed) asks the same question and can't drift
-    /// (rule #10). Walks via `for_each_ancestor_class` so the MRO + seen-set
-    /// + depth cap match `resolve_method_in_ancestors` exactly.
+    /// Whether `class_name` may inherit from something nobody can read
+    /// ([`ancestry_closed`]): a method found on none of its known ancestors
+    /// may then be there, so the `unresolved-method` diagnostic stays silent
+    /// rather than claim it is missing. The synthetic app-surface parent is
+    /// a method bridge, no ancestor, and leaves nothing unread.
     pub fn class_has_unresolved_ancestor(
         &self,
         class_name: &str,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> bool {
-        let class_is_known = |name: &str| -> bool {
-            if name == APP_SURFACE_CLASS {
-                return true;
-            }
-            let local = self.symbols.iter().any(|s| {
-                matches!(s.kind, SymKind::Class | SymKind::Package | SymKind::Module)
-                    && s.name == name
-            });
-            if local {
-                return true;
-            }
-            module_index
-                .map(|idx| idx.get_cached(name, Acquire::Land).is_some())
-                .unwrap_or(false)
-        };
-
-        let mut incomplete = false;
-        self.for_each_ancestor_class(class_name, module_index, |cls| {
-            // A parent edge that never folded to a name (runtime-
-            // generated role: `with ReportProxy(type => ...)`) is as
-            // unresolved as a named parent we can't find — the
-            // recorded list isn't the whole ancestry.
-            let dynamic_here = self.has_dynamic_parents(cls)
-                || module_index.is_some_and(|idx| {
-                    // ANY file declaring `cls` may hold the runtime-generated
-                    // parent edge (packages lane — never evicted).
-                    idx.visible_def_candidates(cls, Acquire::Land)
-                        .iter()
-                        .any(|c| c.analysis.has_dynamic_parents(cls))
-                });
-            if dynamic_here {
-                incomplete = true;
-                return std::ops::ControlFlow::Break(());
-            }
-            let parents = parents_of(
-                cls,
-                &self.packages,
-                module_index,
-                &self.plugin.app_surface_consumers,
-            );
-            for p in &parents {
-                if !class_is_known(p) {
-                    incomplete = true;
-                    return std::ops::ControlFlow::Break(());
-                }
-            }
-            std::ops::ControlFlow::Continue(())
-        });
-        incomplete
+        let declared = |c: &str| class_declared(c, self.symbols(), module_index);
+        !ancestry_closed(class_name, &self.packages, module_index, &declared)
     }
 
     /// Collect methods from a class and its ancestors, deduping by name

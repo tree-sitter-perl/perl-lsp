@@ -20,6 +20,9 @@ pub enum Subsumption {
     /// meeting a keyed shape joins as the keyed shape its positions make
     /// (`Seq::as_keyed`), so `[1, 2]` and `['k' => 2]` are one array.
     ListIntoMap,
+    /// A string is read by position like a list, its letters strings
+    /// (`$s[0]`, `s[0]`, `for c in s`).
+    StringIntoLetters,
 }
 
 /// What a join reads beyond the types themselves: the class order and the

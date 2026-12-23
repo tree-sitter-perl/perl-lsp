@@ -1116,3 +1116,31 @@ fn this_is_an_instance_of_the_methods_class() {
         .collect();
     assert_eq!(classes, [Some("C".to_string()), Some("C".to_string())]);
 }
+
+/// All of a macro's code stands at its one token, so the test of an `if` a
+/// macro spells, the `if` itself, and an `if` in its body can end together.
+/// A walk from one into another still ends.
+#[cfg(feature = "cpp")]
+#[test]
+fn a_walk_over_the_branches_of_a_macro_ends() {
+    use crate::model::file_analysis::InferredType;
+    let after = |macros: &str, open: &str| {
+        let src = format!("{macros}\nstruct Guard {{ Guard(int m); operator bool(); }};\nint f(int x) {{\n    auto out = 1;\n    {open}\n        out = \"two\";\n    }}\n    return out;\n}}\n");
+        let fa = cpp_driver().analyze(&src);
+        fa.inferred_type_via_bag("out", tree_sitter::Point { row: 7, column: 4 })
+    };
+    for (macros, open) in [("#define TRY if (true)", "TRY {"), ("#define TRY(m) if (Guard g = Guard(m))", "TRY(x) {")] {
+        let either = after(macros, open).unwrap_or_else(|| panic!("{macros}"));
+        assert!(![InferredType::Numeric, InferredType::String].contains(&either), "{macros}: {either:?}");
+    }
+    for (macros, open) in [
+        ("#define TRY if (g() && h())", "TRY {"),
+        ("#define TRY(m) if (m && (h() || m))", "TRY(x) {"),
+        ("#define TRY if (g()) if (h())", "TRY {"),
+        ("#define TRY(m) if (m) {} else if (h() && m)", "TRY(x) {"),
+        ("#define TRY while (g() && h())", "TRY {"),
+        ("#define TRY(m) for (int i = 0; i < m && h(); i++) if (g())", "TRY(x) {"),
+    ] {
+        assert!(after(macros, open).is_some(), "{macros}");
+    }
+}

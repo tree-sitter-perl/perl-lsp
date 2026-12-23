@@ -104,6 +104,12 @@ pub struct IterationProtocol {
     pub through: Vec<Vec<String>>,
     /// Classes iterated by their type arguments.
     pub classes: Vec<IteratedClass>,
+    /// A loop over nothing proves its body never runs. It does where every
+    /// call that may write what it is handed is recorded as an escape
+    /// (Perl). A pack's extractor cannot see that a callee takes its
+    /// argument by reference (`preg_match_all($re, $s, $found)`), so an
+    /// empty value there says only that nothing in sight fills it.
+    pub empty_is_proof: bool,
 }
 
 /// A class whose type argument `element` is what a pass binds, and `key`
@@ -117,7 +123,7 @@ pub struct IteratedClass {
 
 impl IterationProtocol {
     /// A language that iterates no class by a protocol.
-    pub const NONE: IterationProtocol = IterationProtocol { through: Vec::new(), classes: Vec::new() };
+    pub const NONE: IterationProtocol = IterationProtocol { through: Vec::new(), classes: Vec::new(), empty_is_proof: false };
 
     /// Read an iteration document: `#` comments, `through m1 m2 …` lines
     /// and `class Name element=N [key=M]` lines. A line it cannot read is
@@ -363,7 +369,7 @@ pub static PERL_CONVENTIONS: LanguageConventions = LanguageConventions {
     // No Perl member is protected.
     family_reach: FamilyReach::Descendants,
     file_identity: FileIdentity::Packages,
-    iteration: IterationProtocol::NONE,
+    iteration: IterationProtocol { through: Vec::new(), classes: Vec::new(), empty_is_proof: true },
 };
 
 /// Each pack language's conventions, by `FileAnalysis::language`. The model
@@ -666,11 +672,30 @@ pub fn glob_of_variable(name: &str) -> String {
     format!("*{}", name.get(1..).unwrap_or(""))
 }
 
+/// The variable of `glob` with the sigil `name` has (`$x`, `*y` → `$y`).
+pub fn variable_of_glob(name: &str, glob: &str) -> String {
+    format!("{}{}", name.get(..1).unwrap_or(""), glob.get(1..).unwrap_or(""))
+}
+
 /// Conventional constructor method name. Perl has no `new` keyword — this is
 /// pure convention, but it's the convention every framework and the inference
 /// rules ("`Class->new` returns `Class`") build on.
 pub fn is_constructor_name(name: &str) -> bool {
     name == "new"
+}
+
+/// The methods that say whether an object is of a class. Every class answers
+/// them from its parents, unless it has a method of that name itself.
+pub fn is_instance_test_name(name: &str) -> bool {
+    INSTANCE_TESTS.contains(&name)
+}
+
+pub const INSTANCE_TESTS: [&str; 2] = ["isa", "DOES"];
+
+/// The class every class inherits from without saying so: `isa` it holds of
+/// any object, whatever its class.
+pub fn is_universal_class(name: &str) -> bool {
+    name == "UNIVERSAL"
 }
 
 /// A sub whose leading underscore says it is its package's own business

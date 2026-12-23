@@ -913,13 +913,26 @@ impl FileAnalysis {
                     Undefness::MayBeUndef | Undefness::MayBeMissing | Undefness::Unsaid => continue,
                 },
                 // Rep `ref…eq` guards (HASH/ARRAY/CODE) name no class — residual.
-                GuardPredicate::IsType(tested) => {
+                GuardPredicate::IsType(tested, ClassTest::InstanceOf) => {
                     let Some(target) = tested.class_name() else { continue };
+                    let classes = self.dispatch_classes_of(&prior, module_index);
+                    if self.answers_isa_itself(&classes, module_index) {
+                        continue;
+                    }
                     match prior.isa(target, &ctx) {
                         IsA::Always => (true, false),
+                        // Its own class may be one below, under both.
+                        IsA::Never if self.one_below_isa(&classes, target, module_index) => continue,
                         IsA::Never => (false, true),
                         IsA::Unsaid => continue,
                     }
+                }
+                GuardPredicate::IsType(tested, ClassTest::Exactly) => {
+                    let Some(target) = tested.class_name() else { continue };
+                    if !prior.is_never_exactly(target, &ctx) {
+                        continue;
+                    }
+                    (false, true)
                 }
             };
             let always_true =
@@ -942,6 +955,24 @@ impl FileAnalysis {
             });
         }
         out
+    }
+
+    /// Whether some known class below one of `classes` inherits from `class`.
+    fn one_below_isa(&self, classes: &super::ReceiverClasses, class: &str, module_index: Option<&dyn CrossFileLookup>) -> bool {
+        classes
+            .iter()
+            .flat_map(|c| self.descendant_family(c.to_string(), module_index))
+            .any(|below| self.class_isa(&below, class, module_index))
+    }
+
+    /// Whether one of `classes` has its own `isa` or `DOES`, so its parents
+    /// don't say what the method answers.
+    fn answers_isa_itself(&self, classes: &super::ReceiverClasses, module_index: Option<&dyn CrossFileLookup>) -> bool {
+        classes.iter().any(|c| {
+            crate::model::conventions::INSTANCE_TESTS
+                .iter()
+                .any(|m| self.resolve_method_in_ancestors(c, m, module_index).is_some())
+        })
     }
 
     /// What the deref at `site` makes of its receiver ([`DerefVerdict`]):

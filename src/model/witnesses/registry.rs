@@ -59,6 +59,10 @@ type VisitedSet = super::QueryMap<VisitedKey, u32>;
 enum FanOut {
     Class(WitnessAttachment),
     Free { names: Vec<String>, ask: FreeAsk },
+    /// Not files but the callables of one name in the asking bag: whether one
+    /// of them may not come back (`name_may_not_complete`). Every call on the
+    /// name asks it, and the answer is the name's, not the call's.
+    Ends { bag: super::BagId, name: String },
 }
 
 /// What a free name's cross-file lookup asks of the declaration it
@@ -2118,7 +2122,7 @@ fn fan_out_name(key: &FanOutKey) -> Option<crate::model::file_analysis::DefName>
         FanOut::Free { names, ask: FreeAsk::Returns { constructs: None } } => {
             names.first().map(|n| DefName::new(RecName::Returns(n.clone()), None))
         }
-        FanOut::Free { .. } => None,
+        FanOut::Free { .. } | FanOut::Ends { .. } => None,
     }
 }
 
@@ -5740,11 +5744,17 @@ impl ReducerRegistry {
                 let stands = materialized
                     .iter()
                     .filter(|w| matches!(&w.payload, WitnessPayload::Reset | WitnessPayload::Unbind | WitnessPayload::Edge(WitnessAttachment::Join { .. })))
-                    .map(|w| w.span.start)
-                    .filter(|at| p.reaches(*at))
+                    // Of facts at one site a join comes first: a store
+                    // landing with it stores what the construct gives.
+                    .map(|w| (w.span.start, !matches!(w.payload, WitnessPayload::Edge(WitnessAttachment::Join { .. }))))
+                    .filter(|(at, _)| p.reaches(*at))
                     .max();
                 match stands {
-                    Some(from) => bag.starting_in(&writes_at, from, p.at).into_iter().filter(|w| w.span.start > from && p.reaches(w.span.start)).collect(),
+                    Some((from, whole)) => bag
+                        .starting_in(&writes_at, from, p.at)
+                        .into_iter()
+                        .filter(|w| (w.span.start > from || !whole) && p.reaches(w.span.start))
+                        .collect(),
                     None => bag.iter_attachment(&writes_at).filter(|w| p.reaches(w.span.start)).collect(),
                 }
             }
@@ -6563,10 +6573,17 @@ impl ReducerRegistry {
     /// the walk's facts whatever its line, and an enrichment-time delta after
     /// the build's. In bag order an older value could outrank a newer one
     /// (`bless $o, $class` past a write to `$o` or a join of it). At one site
-    /// a grown shape comes last, being made from what stands there.
+    /// a grown shape comes last, being made from what stands there: of a
+    /// place's facts over one region it is the value, and what it grew from
+    /// is no arm beside it.
     fn splice_grown<'w>(raw: &[&'w Witness], grown: &'w [(usize, Witness)]) -> Vec<&'w Witness> {
+        let grew = |w: &Witness| {
+            w.attachment.is_temporal()
+                && (w.payload.binds_value() || matches!(w.payload, WitnessPayload::Edge(_)))
+                && grown.iter().any(|(_, g)| g.span == w.span)
+        };
         let mut out: Vec<&Witness> =
-            raw.iter().copied().filter(|w| !matches!(w.payload, WitnessPayload::Extend(_))).collect();
+            raw.iter().copied().filter(|w| !matches!(w.payload, WitnessPayload::Extend(_)) && !grew(w)).collect();
         out.extend(grown.iter().map(|(_, w)| w));
         out.sort_by_key(|w| w.span.start);
         out
@@ -7113,7 +7130,13 @@ impl ReducerRegistry {
         // less the statement the builder says it is evaluated before.
         let read = match q.attachment {
             WitnessAttachment::Expr(span) => Some(ReadPoint {
-                at: span.start,
+                at: raw
+                    .iter()
+                    .find_map(|w| match w.payload {
+                        WitnessPayload::EvaluatedAfter(s) => Some(s.end),
+                        _ => None,
+                    })
+                    .unwrap_or(span.start),
                 skips: raw.iter().find_map(|w| match w.payload {
                     WitnessPayload::EvaluatedBefore(s) => Some(s),
                     _ => None,
@@ -8662,10 +8685,20 @@ impl ReducerRegistry {
         if ctx.index.lookup().is_some_and(|idx| idx.callable_never_completes(name)) {
             return true;
         }
-        ctx.symbols
-            .iter()
-            .filter(|s| s.name == name && matches!(s.kind, crate::model::file_analysis::SymKind::Sub | crate::model::file_analysis::SymKind::Method))
-            .any(|s| self.ask_ends(bag, q, state, WitnessAttachment::SymbolEffects(s.id)).is_some_and(|e| !e.completes()))
+        use crate::model::file_analysis::SymKind;
+        let key = (FanOut::Ends { bag: bag.id(), name: name.to_string() }, None, None, None);
+        let ends = state.fan_out_node(None, key, None, None, None, |state, _| {
+            let stays = ctx
+                .symbols
+                .iter()
+                .filter(|s| s.name == name && matches!(s.kind, SymKind::Sub | SymKind::Method))
+                .filter_map(|s| self.ask_ends(bag, q, state, WitnessAttachment::SymbolEffects(s.id)))
+                .find(|e| !e.completes());
+            Some(ReducedValue::Effects(stays.unwrap_or(Ends::COMPLETES)))
+        });
+        // Asked again from within one of those callables, the name is still
+        // open: the call resolves its own.
+        !matches!(ends, Some(ReducedValue::Effects(e)) if e.completes())
     }
 
     /// How a call ends whose receiver holds `t`: joined over every class
@@ -9702,9 +9735,13 @@ impl ReducerRegistry {
                         ProjectionStep::HashKey(k) => {
                             t.key_value(k).flatten().or_else(|| {
                                 // Where a list is a map, its
-                                // positions are its keys.
-                                let InferredType::Sequence(seq) = t.without_hope() else { return None };
+                                // positions are its keys, a string's
+                                // letters among them.
                                 let order = class_order(q);
+                                if let Some(i) = crate::solver::graph::place_in_list(k).filter(|_| t.without_hope().is_string()) {
+                                    return t.element(i.min(i32::MAX as u64) as i32, order);
+                                }
+                                let InferredType::Sequence(seq) = t.without_hope() else { return None };
                                 if !order.holds(crate::model::file_analysis::Subsumption::ListIntoMap) {
                                     return None;
                                 }
@@ -9760,7 +9797,7 @@ impl ReducerRegistry {
                         ProjectionStep::Constructed => Some(t.clone().new_object().unwrap_or(InferredType::Unknown)),
                         ProjectionStep::RefTag { via, site, subject } => Some(t.ref_tag(*via, *site, subject.clone(), class_order(q))),
                         ProjectionStep::List(op) => Some(list_made(t, *op, class_order(q))),
-                        ProjectionStep::ListElement => t.listed_element(class_order(q)),
+                        ProjectionStep::ListElement { at, every } => t.listed_element(*at, *every, class_order(q)),
                         // Built whole by `InferredType::listed`; read here
                         // only as a system's term is filled in.
                         ProjectionStep::Entries { form, .. } => Some(entries_listed(t, step, *form, class_order(q))),

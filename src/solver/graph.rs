@@ -487,7 +487,7 @@ impl Step {
         match self {
             Step::Key(_) | Step::Index(_) | Step::Elem | Step::AnyKey => true,
             Step::EKey(_) | Step::ERestKey | Step::ERestValue | Step::ESlot(..) => true,
-            Step::P(PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement | PStep::Slot(_)) => true,
+            Step::P(PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Slot(_)) => true,
             Step::Deref | Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Tail(_) | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::RefTag(_) | PStep::List(_) | PStep::Entries(..) | PStep::Other(_)) => false,
         }
     }
@@ -577,9 +577,10 @@ pub enum PStep {
     HashKey(String),
     ArrayIndex(i64),
     Element,
-    /// Any of the values a list takes this for (`Values`): the element of a
+    /// Any of the values a list takes this for (`Values`) at the positions
+    /// `at`, `at + every`, …: what the name `at` of `every` names binds in a
     /// loop over it.
-    ListElement,
+    ListElement { at: u32, every: u32 },
     Values,
     Deref(bool),
     Defined,
@@ -629,7 +630,7 @@ impl PStep {
     pub(super) fn keeps_its_base(&self) -> bool {
         match self {
             PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Scalar(_) => true,
-            PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement | PStep::Values | PStep::Deref(_) | PStep::Slot(_) | PStep::Tail(_) => false,
+            PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Values | PStep::Deref(_) | PStep::Slot(_) | PStep::Tail(_) => false,
             PStep::Reference(_) | PStep::Constructed | PStep::RefTag(_) | PStep::List(_) | PStep::Entries(..) | PStep::Other(_) => false,
         }
     }
@@ -1112,6 +1113,9 @@ pub struct LangRules {
     /// A string naming a class joins into that class's objects
     /// (`Subsumption::ClassNameIsClass`).
     pub class_name_is_class: bool,
+    /// A string's letters are read by position
+    /// (`Subsumption::StringIntoLetters`).
+    pub string_into_letters: bool,
 }
 
 impl LangRules {
@@ -1122,21 +1126,22 @@ impl LangRules {
             bool_into_numeric: order.holds(Subsumption::BoolIntoNumeric),
             list_into_map: order.holds(Subsumption::ListIntoMap),
             class_name_is_class: order.holds(Subsumption::ClassNameIsClass),
+            string_into_letters: order.holds(Subsumption::StringIntoLetters),
         }
     }
 
-    pub const PERL: LangRules = LangRules { bool_into_numeric: true, list_into_map: false, class_name_is_class: false };
+    pub const PERL: LangRules = LangRules { bool_into_numeric: true, list_into_map: false, class_name_is_class: false, string_into_letters: false };
 
     /// The rules as the system document spells them (`ir::run_in` reads
     /// them back), so a memo keyed by the document keys by the rules too.
     pub fn to_json(self) -> serde_json::Value {
-        serde_json::json!({ "bool_into_numeric": self.bool_into_numeric, "list_into_map": self.list_into_map, "class_name_is_class": self.class_name_is_class })
+        serde_json::json!({ "bool_into_numeric": self.bool_into_numeric, "list_into_map": self.list_into_map, "class_name_is_class": self.class_name_is_class, "string_into_letters": self.string_into_letters })
     }
 
     /// The rules a document names; one that names none is Perl's.
     pub fn from_json(v: Option<&serde_json::Value>) -> LangRules {
         let flag = |k: &str, d: bool| v.and_then(|v| v.get(k)).and_then(|b| b.as_bool()).unwrap_or(d);
-        LangRules { bool_into_numeric: flag("bool_into_numeric", true), list_into_map: flag("list_into_map", false), class_name_is_class: flag("class_name_is_class", false) }
+        LangRules { bool_into_numeric: flag("bool_into_numeric", true), list_into_map: flag("list_into_map", false), class_name_is_class: flag("class_name_is_class", false), string_into_letters: flag("string_into_letters", false) }
     }
 }
 
@@ -2200,7 +2205,13 @@ impl Core {
     /// (`[1, f()]`), read down to the literal they started from.
     fn edits_a_reference(&self, vals: &[Val], n: N) -> bool {
         let mut n = self.resolve(n);
+        let mut seen: HashSet<N> = HashSet::default();
         while let Op::Extend(b, _, _) = &self.ops[n as usize] {
+            // writes laid only on themselves (`X = X` with a write on it)
+            // started from no literal
+            if !seen.insert(n) {
+                return false;
+            }
             n = self.resolve(*b);
         }
         let form = |a: &Arm| matches!(a, Arm::Seq { form: 0, .. });
@@ -3797,7 +3808,7 @@ impl Core {
         // absent too. `ArrayRef` and `HashRef` name their parts: the list and
         // the hash of anything (`part_arms`), read as those. A list assignment's target reads the values of a list,
         // where an object or a reference is one value, all of it there.
-        let of_a_list = matches!(st, Step::P(PStep::Slot(_) | PStep::ListElement));
+        let of_a_list = matches!(st, Step::P(PStep::Slot(_) | PStep::ListElement { .. }));
         if st.reads_part() && (v.open || (!of_a_list && v.arms.iter().any(|a| self.is_object(a)))) {
             out.hope();
         }
@@ -3955,7 +3966,7 @@ impl Core {
                 out.hope();
             }
         }
-        if let PStep::Values | PStep::ListElement | PStep::Slot(_) | PStep::Tail(_) = ps {
+        if let PStep::Values | PStep::ListElement { .. } | PStep::Slot(_) | PStep::Tail(_) = ps {
             self.project_given(v, ps, base, &mut out);
             return out.done(self);
         }
@@ -4020,6 +4031,8 @@ impl Core {
         if v.open {
             out.unknown();
         }
+        // a written position is a key where a list is a map
+        let letters = self.cfg.rules.string_into_letters;
         for a in &self.part_arms(v, matches!(ps, PStep::HashKey(_))) {
             match (a, ps) {
                 // as the key read: a key the hash does not prove is absent
@@ -4046,6 +4059,16 @@ impl Core {
                         self.part_of(a, *s, &mut out);
                     }
                 }
+                (a, PStep::ArrayIndex(_) | PStep::Element) if letters && self.is_string_arm(a) => out.arm(Arm::Atom("String".into())),
+                (a, PStep::HashKey(k)) if letters && place_in_list(k).is_some() && self.is_string_arm(a) => out.arm(Arm::Atom("String".into())),
+                // a loop over a map binds its values
+                (Arm::Hash { keys, rest, .. }, PStep::Element) => {
+                    for s in keys.iter().map(|(_, s)| s).chain(rest.iter().map(|(_, r)| r)) {
+                        // a key a pass is given is there
+                        let there = Slot { n: self.read(s.n, &[Step::P(PStep::Present)]) };
+                        self.part_of(a, there, &mut out);
+                    }
+                }
                 // a reference of the other sort dies there
                 (Arm::Hash { form: 0, keys, rest }, PStep::Deref(hash)) if *hash || self.cfg.rules.list_into_map => out.arm(Arm::Hash { form: 1, keys: keys.clone(), rest: *rest }),
                 (Arm::Seq { form: 0, slots, rest, suffix, .. }, PStep::Deref(hash)) if !*hash || self.cfg.rules.list_into_map => out.arm(Arm::seq(1, slots.clone(), *rest, *suffix)),
@@ -4067,7 +4090,7 @@ impl Core {
     fn project_given(&mut self, v: &Val, ps: &PStep, base: N, out: &mut Parts) {
         // one value of a list read alone may be missing still, as the value
         // is (`my ($id) = $h->{id}`)
-        let one_value = matches!(ps, PStep::ListElement | PStep::Slot(0));
+        let one_value = matches!(ps, PStep::ListElement { .. } | PStep::Slot(0));
         if one_value && v.abs.absent() {
             out.hope();
         }
@@ -4079,9 +4102,15 @@ impl Core {
             let Arm::Seq { slots, rest, suffix, .. } = &list else { continue };
             let (n, rest, suffix) = (slots.len(), *rest, *suffix);
             match ps {
-                PStep::ListElement => {
-                    for s in slots {
-                        self.part_of(&list, *s, out);
+                PStep::ListElement { at, every } => {
+                    let stride = Stride { at: *at as usize, every: *every as usize };
+                    if stride.runs_out(n, rest as usize, suffix as usize) {
+                        out.hope();
+                    }
+                    for (i, s) in slots.iter().enumerate() {
+                        if stride.takes(n, rest as usize, suffix as usize, i) {
+                            self.part_of(&list, *s, out);
+                        }
                     }
                 }
                 PStep::Slot(k) => {
@@ -6691,6 +6720,41 @@ pub fn gcd(a: usize, b: usize) -> usize {
 /// (`Core::folded`).
 pub fn suffix_period(rest: u32, suffix: u32) -> u32 {
     gcd(rest as usize, suffix as usize) as u32
+}
+
+/// The positions `at`, `at + every`, … of a list, `at` below `every`: what
+/// one of `every` names binds as a loop takes that many elements a pass. The
+/// list is `n` slots, the last of them a group of `rest` that repeats and
+/// `suffix` after it.
+#[derive(Clone, Copy)]
+pub struct Stride {
+    pub at: usize,
+    pub every: usize,
+}
+
+impl Stride {
+    /// Whether slot `i` may stand at one of the positions. Past the prefix a
+    /// slot moves by whole groups, so it meets every position a multiple of
+    /// `gcd(every, rest)` away.
+    pub fn takes(self, n: usize, rest: usize, suffix: usize, i: usize) -> bool {
+        let step = if i < n - rest - suffix { self.every } else { gcd(self.every, rest) };
+        i % step == self.at % step
+    }
+
+    /// Whether the last pass may find the list at its end already.
+    pub fn runs_out(self, n: usize, rest: usize, suffix: usize) -> bool {
+        let step = gcd(self.every, rest);
+        match (n - rest) % step {
+            // whole passes, or short by a multiple of the step
+            0 => step < self.every && step <= self.at,
+            over => over <= self.at,
+        }
+    }
+}
+
+/// The place in a list the key `k` names: a number, spelled the one way.
+pub fn place_in_list(k: &str) -> Option<u64> {
+    (k == "0" || k.starts_with(|c: char| matches!(c, '1'..='9'))).then(|| k.parse().ok()).flatten()
 }
 
 /// Whether a list of this layout has an element `i` however often its rest

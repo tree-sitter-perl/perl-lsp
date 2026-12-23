@@ -841,6 +841,24 @@ fn completion_labels_at(source: &str, line: u32, character: u32) -> Vec<String> 
         .collect()
 }
 
+/// `pet->` offers what the sub's value answers: with two classes, the
+/// methods both have, as after a variable holding it.
+#[test]
+fn a_bareword_calls_methods_complete_from_the_value_it_returns() {
+    let head = "package Cat;\nsub new { bless {}, shift }\nsub feed { 1 }\nsub purr { 1 }\n\
+                package Dog;\nsub new { bless {}, shift }\nsub feed { 1 }\n\
+                package main;\nsub pet { return $ENV{CAT} ? Cat->new : Dog->new }\n\
+                sub maybe { return unless $ENV{CAT}; return Cat->new }\n";
+    let after = |call: &str, var: &str| {
+        let bare = completion_labels_at(&format!("{head}{call}->\n"), 10, call.len() as u32 + 2);
+        let held = completion_labels_at(&format!("{head}my {var} = {call}(); {var}->\n"), 10, (call.len() + 2 * var.len() + 12) as u32);
+        assert_eq!(bare, held, "{call}");
+        bare
+    };
+    assert!(after("pet", "$p").iter().any(|l| l == "feed"));
+    assert!(after("maybe", "$m").iter().any(|l| l == "purr"));
+}
+
 #[test]
 fn test_framework_keywords_complete_in_granting_package() {
     // `use Moose` installs `has`/`extends`/... into the package: they
@@ -958,7 +976,7 @@ fn variables_ranked_at_end(source: &str, idx: &ModuleIndex) -> Vec<String> {
     let line = source.lines().count() as u32 - 1;
     let character = source.lines().last().unwrap().len() as u32 - 2; // before `);`
     let mut items = completion_items_for_test(&analysis, &tree, source, Position { line, character }, idx, None);
-    items.retain(|i| i.label.starts_with("$v"));
+    items.retain(|i| ["$v", "@v", "%v"].iter().any(|v| i.label.starts_with(v)));
     items.sort_by_key(|i| i.sort_text.clone());
     items.into_iter().map(|i| i.label).collect()
 }
@@ -976,8 +994,18 @@ fn an_argument_ranks_what_suits_the_parameter() {
     // A class under the one expected is one of it; the other way is not.
     assert_eq!(takes("Pet->new", "my $v1 = Rock->new; my $v2 = Dog->new; my $v3 = Pet->new;"), ["$v2", "$v3", "$v1"]);
     assert_eq!(takes("Dog->new", "my $v1 = Pet->new; my $v2 = Dog->new;"), ["$v2", "$v1"]);
-    // A hash with known keys is a hash.
-    assert_eq!(takes("$p->{x} ? {} : { a => 1 }", "my $v1 = [1]; my $v2 = 'x';"), ["$v1", "$v2"]);
+    // What is known of a reference's inside leaves it that kind of
+    // reference; a hash or an array itself is none, it spreads into the call.
+    let kinds = "my $v1 = 'x'; my $v2 = { a => 1 }; my $v3 = {}; my $v4 = [1, 2]; my $v5 = []; my $v6 = sub { 1 }; my %v7 = (a => 1); my @v8 = (1, 2);";
+    let first = |use_of_p: &str, n: usize| {
+        let src = format!("sub take {{ my ($p) = @_; {use_of_p}; return 1 }}\n{kinds}\ntake();");
+        let mut ranked = variables_ranked_at_end(&src, &idx);
+        ranked.truncate(n);
+        ranked
+    };
+    assert_eq!(first("$p->{a}", 3), ["$v2", "$v3", "$v1"]);
+    assert_eq!(first("$p->[0]", 3), ["$v4", "$v5", "$v1"]);
+    assert_eq!(first("$p->(1)", 2), ["$v6", "$v1"]);
     // A value that may be undef is still what the slot is for.
     assert_eq!(takes("Pet->new", "my $v1 = Rock->new; my $v2 = $ENV{X} ? Pet->new : undef;"), ["$v2", "$v1"]);
 }

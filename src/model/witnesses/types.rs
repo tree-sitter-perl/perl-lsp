@@ -597,6 +597,7 @@ impl WitnessPayload {
             | WitnessPayload::FreeValue { .. }
             | WitnessPayload::Effect(_)
             | WitnessPayload::EvaluatedBefore(_)
+            | WitnessPayload::EvaluatedAfter(_)
             | WitnessPayload::Bound { .. }
             | WitnessPayload::Proof
             | WitnessPayload::SlotWrite { .. }
@@ -692,12 +693,24 @@ impl WitnessPayload {
             | WitnessPayload::FreeValue { .. }
             | WitnessPayload::Effect(_)
             | WitnessPayload::EvaluatedBefore(_)
+            | WitnessPayload::EvaluatedAfter(_)
             | WitnessPayload::Proof => {}
         }
     }
 }
 
 impl WitnessPayload {
+    /// Every class the value or the return this payload states names. A
+    /// payload that routes to a value elsewhere names none: the fact it
+    /// routes to does.
+    pub fn for_each_class_name(&self, f: &mut dyn FnMut(&str)) {
+        match self {
+            WitnessPayload::InferredType(t) => t.for_each_class_name(f),
+            WitnessPayload::ReturnExpr(re) => re.for_each_class_name(f),
+            _ => {}
+        }
+    }
+
     /// The payload as written, whatever demand it runs under: a return arm
     /// guarded by its caller's demand is still that arm to a reader that
     /// asks what the sub can hand back (key owners, dumps).
@@ -716,7 +729,7 @@ impl WitnessPayload {
     pub fn for_each_span_mut(&mut self, f: &mut dyn FnMut(&mut crate::model::file_analysis::Span)) {
         match self {
             WitnessPayload::Used { operand, .. } => f(operand),
-            WitnessPayload::EvaluatedBefore(s) => f(s),
+            WitnessPayload::EvaluatedBefore(s) | WitnessPayload::EvaluatedAfter(s) => f(s),
             WitnessPayload::TagGuard(g) => {
                 f(&mut g.site);
                 g.proves.for_each_span_mut(f);
@@ -1094,6 +1107,12 @@ pub enum WitnessPayload {
     /// a `defined key` guard decides. Kept at the END for bincode
     /// variant-index stability.
     KeyedArm { key: WitnessAttachment, arm: Box<WitnessPayload> },
+    /// The expression at this attachment hands on a reference that the
+    /// assignment or edit at `Span` stores through: the value handed on is the
+    /// place written, so a read here asks past that store. A sibling of the
+    /// read's own payload; no reducer claims it. Kept at the END for bincode
+    /// variant-index stability.
+    EvaluatedAfter(crate::model::file_analysis::Span),
 }
 
 /// What a caller does with a call's value: Perl's context. Closed, and
@@ -1744,9 +1763,10 @@ pub enum ProjectionStep {
     Entries { form: crate::model::file_analysis::ListForm, gives: Vec<crate::model::file_analysis::EntryGives> },
     /// Any of the values a list takes the base for (`Values`): what a loop
     /// over it binds, where `for my $x (f())` over one plain value runs once
-    /// on that value. Kept at the END for bincode variant-index stability
-    /// (bump `EXTRACT_VERSION`).
-    ListElement,
+    /// on that value. A loop of `every` names takes that many a pass, and its
+    /// name `at` binds the values at `at`, `at + every`, …. Kept at the END
+    /// for bincode variant-index stability (bump `EXTRACT_VERSION`).
+    ListElement { at: u32, every: u32 },
 }
 
 /// A use of a value ([`ProjectionStep::Admits`], `WitnessPayload::Used`).
@@ -1826,6 +1846,9 @@ pub enum UndefAtUse {
 }
 
 impl ProjectionStep {
+    /// Any value a list takes the base for: a loop of one name.
+    pub const EACH_LISTED: ProjectionStep = ProjectionStep::ListElement { at: 0, every: 1 };
+
     /// A step the order-free solver reads the way the registry does
     /// (`solver::term::proj_step`); any other read out of a value held by
     /// name answers the top.
@@ -1838,7 +1861,7 @@ impl ProjectionStep {
                 | ProjectionStep::Tail(_)
                 | ProjectionStep::Deref { .. }
                 | ProjectionStep::Element
-                | ProjectionStep::ListElement
+                | ProjectionStep::ListElement { .. }
                 | ProjectionStep::Values
                 | ProjectionStep::Defined
                 | ProjectionStep::Admits(_)

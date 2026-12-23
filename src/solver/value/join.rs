@@ -1611,11 +1611,16 @@ fn refines<K: Kinds>(value: &Value<K>, bound: &Value<K>, order: &dyn TypeOrder) 
             let elem = b.rest()[0].open();
             s.slots().iter().all(|v| fits(&v.open(), &elem))
         }
-        // A shaped hash is a hash: it sits under a bare `HashRef` though a
-        // join of the two keeps its keys readable. So is a list where every
-        // list is a map.
-        (Value::HashWithKeys { .. }, Value::HashRef) => true,
-        (Value::Sequence(_) | Value::ArrayRef, Value::HashRef) => order.holds(Subsumption::ListIntoMap),
+        // What is known of a reference's inside keeps it under the bare kind
+        // of reference, though the join leaves the two apart (its keys, slots
+        // or return stay readable). The values of a hash or a list spread
+        // out (`%h`, `@a`) are no reference to it.
+        (Value::HashWithKeys { form, .. }, Value::HashRef) => *form == ListForm::Ref,
+        (Value::Sequence(s), Value::ArrayRef) => s.form == ListForm::Ref,
+        (Value::CodeRef { .. }, Value::CodeRef { return_edge: None }) => true,
+        // Where every list is a map, so is a list.
+        (Value::Sequence(s), Value::HashRef) => s.form == ListForm::Ref && order.holds(Subsumption::ListIntoMap),
+        (Value::ArrayRef, Value::HashRef) => order.holds(Subsumption::ListIntoMap),
         // An instance of the class a generic bound names, its arguments
         // unwritten, is one of the bound's.
         (v, Value::Parametric(v::ParametricType::Instance { base, .. }))
@@ -1705,8 +1710,14 @@ pub(crate) fn part_in_store<K: Kinds>(base: &Value<K>, path: &[crate::solver::gr
 }
 
 /// TMP(one-join): the join in the asker's value store, or `None` where
-/// the store cannot hold or print it.
+/// the store cannot hold or print it, or a join under way on this thread
+/// takes the answer as its own part: the store widens what it answers, and
+/// that join widens once, at its end ([`Exact`]).
 fn in_store<K: Kinds>(values: &[&Value<K>], order: &dyn TypeOrder) -> Option<Value<K>> {
+    if ONE_JOIN.with(|(depth, _)| depth.get() > 0) {
+        crate::util::ghost_stats::count("join.exact");
+        return None;
+    }
     if IN_STORE.with(|g| g.get()) {
         crate::util::ghost_stats::count("join.nested");
         return None;
@@ -1836,24 +1847,36 @@ fn join_arms<K: Kinds>(
     order: &dyn TypeOrder,
     trace: &mut dyn FnMut(&dyn Fn() -> Widening<K>),
 ) -> Value<K> {
-    let mut arms = Vec::new();
-    let mut absent = Absence::Proven;
-    let mut open = false;
-    for t in [a, b] {
-        t.collect_arms(&mut arms, &mut absent, &mut open);
+    arms_joined(&[a, b], None, order, trace)
+}
+
+/// The arms of `types` (none `Never`, none marked hoped-for) as one value.
+/// `settled` names the one whose arms no two join precisely under `order`:
+/// the others fold into them, and they are not weighed against each other
+/// again.
+fn arms_joined<K: Kinds>(
+    types: &[&Value<K>],
+    settled: Option<usize>,
+    order: &dyn TypeOrder,
+    trace: &mut dyn FnMut(&dyn Fn() -> Widening<K>),
+) -> Value<K> {
+    let (mut held, mut arms, mut absent, mut open) = (Vec::new(), Vec::new(), Absence::Proven, false);
+    for (i, t) in types.iter().enumerate() {
+        let into = if settled == Some(i) { &mut held } else { &mut arms };
+        t.collect_arms(into, &mut absent, &mut open);
     }
     if !open {
-        return from_arms(arms, absent, order, trace);
+        return from_arms(held, arms, absent, order, trace);
     }
     // An arm nothing names leaves the known arms standing as possibilities
     // (`X | …`), and may itself be undef or missing: what the known arms
     // say of the value's presence says nothing of the whole, so an open
     // value carries no such mark. Kept, the mark would be there or not by
     // whether the unnamed arm met the undef one before any known arm did.
-    if arms.is_empty() {
+    if held.is_empty() && arms.is_empty() {
         return Value::Unknown;
     }
-    match from_arms(arms, Absence::Proven, order, trace) {
+    match from_arms(held, arms, Absence::Proven, order, trace) {
         Value::Unknown => Value::Unknown,
         known => Value::Open(Box::new(known)),
     }
@@ -1970,24 +1993,6 @@ impl<K: Kinds> Value<K> {
     /// Split `self` into union arms and what it says of the value's
     /// presence; `open` when some part is a value nothing names (`Unknown`,
     /// or an open union's `…`).
-    /// The values whose join this is, each within the cap: a union past it
-    /// ([`join_part`]) is its arms one by one, so a join over them caps what
-    /// the arms make together. Any other value is itself.
-    pub fn parts(self) -> Vec<Value<K>> {
-        let (mut arms, mut absent, mut open) = (Vec::new(), Absence::Proven, false);
-        self.collect_arms(&mut arms, &mut absent, &mut open);
-        if !over_cap(&arms) {
-            return vec![self];
-        }
-        match absent {
-            Absence::Proven => {}
-            Absence::Unproven => arms[0] = Value::Hopefully(Box::new(arms[0].clone())),
-            Absence::MaybeUndef => arms.push(Value::Undef),
-        }
-        arms.extend(open.then_some(Value::Unknown));
-        arms
-    }
-
     fn collect_arms(&self, arms: &mut Vec<Value<K>>, absent: &mut Absence, open: &mut bool) {
         match self {
             Value::Unknown => *open = true,
@@ -2056,14 +2061,15 @@ fn width<K: Kinds>(arms: &[Value<K>]) -> usize {
 /// `Undef` or `Unknown`), `Optional` or `Hopefully` as `absent` says. Each arm folds into one it
 /// joins precisely with, until no two do; the result depends only on the
 /// set of arms, not their order, so a join folded in any order (callers in
-/// path order, arms in source order) answers the same everywhere.
+/// path order, arms in source order) answers the same everywhere. `out` is
+/// what they fold into: arms no two of which join precisely already.
 fn from_arms<K: Kinds>(
+    mut out: Vec<Value<K>>,
     arms: Vec<Value<K>>,
     absent: Absence,
     order: &dyn TypeOrder,
     trace: &mut dyn FnMut(&dyn Fn() -> Widening<K>),
 ) -> Value<K> {
-    let mut out: Vec<Value<K>> = Vec::new();
     for t in arms {
         insert_arm(&mut out, t, order, trace);
     }
@@ -3090,14 +3096,78 @@ pub(super) fn join_all_traced_by<K: Kinds>(
 }
 
 /// `join` over `types` for a join that reads the answer as one of its own
-/// arms: never widened, since the cap is the asking join's to take, once,
-/// over all it joins. Cut here, the part would read `Unknown` there, and the
-/// few arms beside it would be all the answer names. `None` for an empty
-/// list.
+/// arms ([`join_with_part`]): never widened, since the cap is the asking
+/// join's to take, once, over all it joins. Cut here, the part would read
+/// `Unknown` there, and the few arms beside it would be all the answer
+/// names. `None` for an empty list.
 pub fn join_part<K: Kinds>(types: &[Value<K>], order: &dyn TypeOrder) -> Option<Value<K>> {
     let _exact = Exact::enter();
-    let (first, rest) = types.split_first()?;
-    Some(rest.iter().fold(first.clone(), |acc, t| join_exact(&acc, t, order, &mut |_| {})))
+    let joined = gathered_join(types, widest_part(types), order, &mut |_| {})?;
+    super::store::charge(&types.iter().collect::<Vec<_>>(), Some(&joined));
+    Some(joined)
+}
+
+/// [`join_all`] where some of `types` may be parts ([`join_part`]) answered
+/// under the same `order`. A part past the cap holds one arm for each value
+/// its run stores, and every body that shares it asks this, so its arms are
+/// taken as they stand: weighing them against each other is what the part
+/// did, once.
+pub fn join_with_part<K: Kinds>(types: &[Value<K>], order: &dyn TypeOrder) -> Option<Value<K>> {
+    if !types.iter().any(|t| over_cap(union_arms(t))) {
+        return match types {
+            [one] => Some(spelled(one.clone(), order)),
+            types => join_all(types, order),
+        };
+    }
+    let joined = as_one_join(order, &mut |_| {}, |trace| gathered_join(types, widest_part(types), order, trace).expect("a part"));
+    super::store::charge(&types.iter().collect::<Vec<_>>(), None);
+    Some(spelled(joined, order))
+}
+
+/// `t` as the store spells it. The store prints a union's arms in an order
+/// of its own, so an answer it did not make goes through it to equal the
+/// same answer from every other join.
+fn spelled<K: Kinds>(t: Value<K>, order: &dyn TypeOrder) -> Value<K> {
+    in_store(&[&t], order).unwrap_or(t)
+}
+
+/// The arms of a union, whatever it says of its presence; none for any
+/// other value.
+fn union_arms<K: Kinds>(t: &Value<K>) -> &[Value<K>] {
+    match t {
+        Value::Union(arms) => &arms.0,
+        Value::Open(t) | Value::Optional(t) | Value::Hopefully(t) => union_arms(t),
+        _ => &[],
+    }
+}
+
+/// Which of `types` is the widest part of more kinds than the cap: only a
+/// join never widened answers one.
+fn widest_part<K: Kinds>(types: &[Value<K>]) -> Option<usize> {
+    let arms = |i: &usize| union_arms(&types[*i]);
+    (0..types.len()).filter(|i| width(arms(i)) > UNION_WIDTH_CAP).max_by_key(|i| arms(i).len())
+}
+
+/// [`join_exact`] over all of `types` at once, `settled` as [`arms_joined`]
+/// reads it: one pass over their arms, where a fold weighs what it has
+/// joined so far again at every step.
+fn gathered_join<K: Kinds>(
+    types: &[Value<K>],
+    settled: Option<usize>,
+    order: &dyn TypeOrder,
+    trace: &mut dyn FnMut(&dyn Fn() -> Widening<K>),
+) -> Option<Value<K>> {
+    if types.is_empty() {
+        return None;
+    }
+    let split: Vec<(bool, &Value<K>)> = types.iter().map(|t| if t.holds_never_part() { (false, &Value::Never) } else { t.split_absence() }).collect();
+    let settled = settled.map(|i| split[..i].iter().filter(|(_, t)| !t.is_never()).count());
+    let live: Vec<&Value<K>> = split.iter().map(|(_, t)| *t).filter(|t| !t.is_never()).collect();
+    let joined = match live.is_empty() {
+        true => Value::Never,
+        false => arms_joined(&live, settled, order, trace),
+    };
+    Some(if split.iter().any(|(hoped, _)| *hoped) { Value::hoped(joined) } else { joined })
 }
 
 /// Join return/branch arms where some arm may be `undef` (a bare

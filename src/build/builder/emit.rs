@@ -188,6 +188,31 @@ impl<'a> Builder<'a> {
         crate::cst::ref_tag_call(node, self.source, |n| self.ref_tag_fn(n, at))
     }
 
+    /// What an element access through the reference `base` reads its part of:
+    /// `base` itself, or where a string is a symbolic reference
+    /// (`no strict 'refs'`), the container it names (`$n->{k}` is `${$n}{k}`).
+    fn element_container(&mut self, base: Node<'a>, hash: bool) -> crate::model::witnesses::WitnessAttachment {
+        use crate::model::file_analysis::{hint_in, LexicalHint};
+        use crate::model::witnesses::{ProjectionStep, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        self.emit_expr_witness(base);
+        let read = WitnessAttachment::Expr(node_to_span(base));
+        if !hint_in(&self.scopes, self.scope_of(base), base.start_position(), LexicalHint::SymbolicRefs) {
+            return read;
+        }
+        // The container stands between the reference and its subscript.
+        let between = Span { start: base.end_position(), end: base.end_position() };
+        let container = WitnessAttachment::Expr(between);
+        if !self.has_expression_witness(between) {
+            self.push_witness(Witness {
+                attachment: container.clone(),
+                source: WitnessSource::Builder("expression".into()),
+                payload: WitnessPayload::Projected { base: read, step: ProjectionStep::Deref { hash } },
+                span: between,
+            });
+        }
+        container
+    }
+
     pub(super) fn expr_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
         use crate::model::witnesses::{RefIdx, WitnessAttachment, WitnessPayload};
         // What a reference is, named for the variable it was asked of (a
@@ -250,9 +275,8 @@ impl<'a> Builder<'a> {
                     });
                 }
                 let base = node.named_child(0)?;
-                self.emit_expr_witness(base);
                 Some(WitnessPayload::Projected {
-                    base: WitnessAttachment::Expr(node_to_span(base)),
+                    base: self.element_container(base, true),
                     step: crate::model::witnesses::ProjectionStep::HashKey(key),
                 })
             }
@@ -262,9 +286,8 @@ impl<'a> Builder<'a> {
                 let base = node.named_child(0)?;
                 let idx_node = node.field(Field::Index)?;
                 let idx: i32 = idx_node.utf8_text(self.source).ok()?.parse().ok()?;
-                self.emit_expr_witness(base);
                 Some(WitnessPayload::Projected {
-                    base: WitnessAttachment::Expr(node_to_span(base)),
+                    base: self.element_container(base, false),
                     step: crate::model::witnesses::ProjectionStep::ArrayIndex(idx),
                 })
             }
@@ -961,45 +984,24 @@ impl<'a> Builder<'a> {
         })))
     }
 
-    /// The statement a read of `node` runs before though the source places
-    /// it inside: what the read, and anything it does, skips.
-    pub(super) fn skipped_statement(&self, node: Node<'a>) -> Option<Span> {
-        self.runs_before(node).or_else(|| self.write_run_before(node))
-    }
-
-    /// The write a read of `node` runs before, though the write lands
-    /// first in the source: a part write or an edit through the variable
-    /// `node` reads (`$h->{l} = [ @{$h->{l}}, 1 ]`, `push @$r, @$r`,
-    /// `push @a, [@a]`, `$h{a} = $h{b}`, the array itself in `shift @q` and
-    /// `shift @{$r}`) evaluates its value before it stores
-    /// it, so a read of the variable's contents there, or of a part, sees the
-    /// variable as it was. A whole
-    /// read of the reference is not one: the value it hands on is the place
-    /// written, which holds the write by the time anything reads through it
-    /// (`$n->{tail} = $n` is a recursion).
-    pub(super) fn write_run_before(&self, node: Node<'a>) -> Option<Span> {
+    /// Where a read of the reference `node` hands on is asked when it is
+    /// (part of) the value a store through the same variable writes: past that
+    /// store. The value handed on is the very place written, which holds the
+    /// write by the time anything reads through it (`$n->{tail} = $n` is a
+    /// recursion). What the place holds is read where it stands instead, before
+    /// the store (`$h->{l} = [ @{$h->{l}}, 1 ]`, `push @$r, @$r`).
+    pub(super) fn handed_on_past(&self, node: Node<'a>) -> Option<Span> {
         let hands_on_reference = match node.kind_of() {
             Kind::Scalar => self.reads_the_reference(node),
             // `\@a` hands on the array itself, not what it holds.
             Kind::Array | Kind::Hash => self.syntax.parent(node).is_some_and(|up| up.is(Kind::RefgenExpression)),
             _ => false,
         };
-        if hands_on_reference {
+        if !hands_on_reference {
             return None;
         }
         let name = self.read_root(node).and_then(|r| self.root_name(r))?;
         self.part_write_around(node, &name)
-    }
-
-    /// The span of a write `node` makes through `name`, at `lands`: where the
-    /// statement starts when `node` runs before a part write or an edit
-    /// through `name` around it (`$h{l} = $h{l}[0]` makes `$h{l}` an array,
-    /// then stores over it), whose own write lands before `node` does.
-    pub(super) fn write_site(&self, node: Node<'a>, name: &str, lands: Span) -> Span {
-        match self.part_write_around(node, name) {
-            Some(around) => Span { start: around.start, end: around.start },
-            None => lands,
-        }
     }
 
     /// The outermost part write or edit through `name` that `node` is
@@ -1204,13 +1206,21 @@ impl<'a> Builder<'a> {
             // A read the source places after a statement it runs before
             // must not see that statement's writes (`$x = f($x) if defined $x`).
             if let Some(stmt) = reads_binding
-                .then(|| self.skipped_statement(node))
+                .then(|| self.runs_before(node))
                 .flatten()
             {
                 self.push_witness(Witness {
                     attachment: WitnessAttachment::Expr(span),
                     source: WitnessSource::Builder("evaluation_order".into()),
                     payload: WitnessPayload::EvaluatedBefore(stmt),
+                    span,
+                });
+            }
+            if let Some(store) = reads_binding.then(|| self.handed_on_past(node)).flatten() {
+                self.push_witness(Witness {
+                    attachment: WitnessAttachment::Expr(span),
+                    source: WitnessSource::Builder("evaluation_order".into()),
+                    payload: WitnessPayload::EvaluatedAfter(store),
                     span,
                 });
             }

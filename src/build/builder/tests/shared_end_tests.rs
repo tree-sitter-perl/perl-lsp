@@ -99,3 +99,27 @@ fn a_jump_out_of_a_block_leaves_the_arms_inside_it() {
     // A jump out of an inner block lands inside the outer one's body.
     check(within, &[("{ last if $g; $v = 3; } ", "Maybe<Numeric|Bar>")]);
 }
+
+/// An assignment stores once its value is made, so what the value's own
+/// constructs did to the variable is gone (`Landings`).
+#[test]
+fn an_assignment_stands_past_every_construct_in_its_value() {
+    check(
+        perl,
+        &[
+            ("$v = do { $v = 5; Bar->new };", "Bar"),
+            ("$v = do { my $r = $v; Bar->new };", "Bar"),
+            ("my $w = $v = do { $v = 5; Bar->new };", "Bar"),
+            ("$v = eval { $v = 5; Bar->new };", "Maybe<Bar>"),
+            ("$v = $f ? do { $v = 5; Bar->new } : do { $v = 6; Bar->new };", "Bar"),
+            ("$v = Bar->new(do { $v = 5; 1 });", "Bar"),
+            ("($v) = do { $v = 5; Bar->new };", "Bar"),
+            ("$v = 7 + ($f ? ($v = Bar->new) : 1);", "Numeric"),
+            // The assignment is in one arm: past it all, the old value too.
+            ("$f and $v = do { $v = 5; Bar->new };", "String|Bar"),
+            // A write to a part, or by the construct itself, replaces nothing.
+            ("$v = {}; $v->{a} = do { $v = Bar->new; 7 };", "Bar"),
+            ("my $w = do { $v = 5; Bar->new };", "Numeric"),
+        ],
+    );
+}

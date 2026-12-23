@@ -4,6 +4,7 @@
 
 use super::join::{join, join_all, merge_seqs, ListValues};
 use super::*;
+use crate::solver::graph::Stride;
 use crate::solver::order::{Subsumption, TypeOrder, Unordered};
 use crate::solver::value as v;
 
@@ -264,6 +265,7 @@ impl<K: Kinds> Value<K> {
         match self {
             Value::Sequence(seq) => Some(seq.element_at(i, order)).filter(Value::is_known),
             Value::Hopefully(inner) => inner.element(i, order).map(Value::hoped),
+            t if t.is_string() && order.holds(Subsumption::StringIntoLetters) => Some(Value::String),
             _ => None,
         }
     }
@@ -327,11 +329,24 @@ impl<K: Kinds> Value<K> {
     }
 
     /// Any of the values a list takes this for (`ProjectionStep::ListElement`):
-    /// a list's values, a hash's pairs, any other value itself.
-    pub fn listed_element(&self, order: &dyn TypeOrder) -> Option<Value<K>> {
-        match self.spread(order) {
-            Some(list) => list.any_element(order),
-            None => Some(self.clone()),
+    /// a list's values, a hash's pairs, any other value itself. Of `every`
+    /// names taking that many a pass, those the name `at` binds; where the
+    /// list may end inside the last pass, hoped.
+    pub fn listed_element(&self, at: u32, every: u32, order: &dyn TypeOrder) -> Option<Value<K>> {
+        let stride = Stride { at: at as usize, every: every as usize };
+        let Some(list) = self.spread(order) else {
+            return if at == 0 { Some(self.clone()) } else { Some(Value::Undef) };
+        };
+        if every == 1 {
+            return list.any_element(order);
+        }
+        let (n, rest, suffix) = (list.slots().len(), list.rest().len(), list.suffix().len());
+        let taken: Vec<Value<K>> =
+            list.slots().iter().enumerate().filter(|(i, _)| stride.takes(n, rest, suffix, *i)).map(|(_, s)| present(s)).collect();
+        match (join_all(&taken, order), stride.runs_out(n, rest, suffix)) {
+            (Some(t), true) => Some(Value::hoped(t)),
+            (None, true) => Some(Value::Undef),
+            (t, false) => t,
         }
     }
 
