@@ -159,3 +159,11 @@ for my $n (2, 3, 60) {
     emit_as('LiteralRows.php', "<?php\n\$x = [\n" . $entries->(sub { "    [$_[0], 2, 3],\n" }) . "];\n");
     emit_as('LiteralArgs.py', "f(\n" . $entries->(sub { "    $_[0],\n" }) . ")\n");
 }
+
+# One `def` of N annotated parameters. A query pattern naming a parameter
+# and a separator after it holds an open match per parameter, and the query
+# engine compares open matches with each other.
+{
+    my $n = 4000;
+    emit_as('ManyParams.py', 'def f(' . join(', ', map { "p$_: int = $_" } 1 .. $n) . "):\n    return p1\n");
+}
