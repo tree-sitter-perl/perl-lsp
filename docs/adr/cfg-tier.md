@@ -427,6 +427,13 @@ bitflags! { pub struct Ends: u8 { const COMPLETES = 1; const UNWINDS = 2; const 
   receiver arm naming no class, a class nothing holds, parents set at run
   time, or a name no class defines is the top. A name no callable known
   may fail to come back from passes without resolving the receiver.
+  In a file's own bag those names are worked out once, for all of them,
+  from the calls its bodies state (`comes_back.rs`): the least set where a
+  callable comes back by one way out all of whose calls do, and a name does
+  when every callable of it does. Asked one at a time, a name met inside its
+  own recursion was still open and its receivers were typed: 33 of 15,187
+  asks were most of what loading Math::BigInt cost. A name the set leaves
+  out may still come back, and is asked as before.
 - Later variants (`OnParam` writes, moves, kills) go on the same lane with
   their own join; set union is the join of `Ends`, not of the lane.
 

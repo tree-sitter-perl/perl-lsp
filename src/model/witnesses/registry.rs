@@ -835,6 +835,7 @@ enum MemoAnswer {
     SlotOwners(std::sync::Arc<SlotOwnerIndex>),
     KeyOwners(std::sync::Arc<crate::model::file_analysis::KeyOwnersEntry>),
     WriteFold(std::sync::Arc<WriteFold>),
+    ComesBack(std::sync::Arc<super::comes_back::Names>),
 }
 
 /// What an entry is filed under: a registry query, or a key-owner question,
@@ -847,6 +848,9 @@ enum MemoKey {
     /// A place's write fold as far as its last read took it: the query's
     /// own key with no read point.
     WriteFold((FoldMemoKey, Vec<Use>)),
+    /// The names of a bag's file every callable comes back from
+    /// (`names_that_come_back`).
+    ComesBack(super::BagId),
 }
 
 type MemoEntryShared = (MemoAnswer, std::sync::Arc<ChaseTrace>, Paid);
@@ -1123,12 +1127,13 @@ fn fold_memo_entry_bytes(key: &MemoKey, answer: &MemoAnswer, effect: &ChaseTrace
         MemoAnswer::Reduced(_) => VALUE,
         MemoAnswer::SlotOwners(index) => index.by_class.values().map(|ws| VALUE * (ws.len() + 1)).sum(),
         MemoAnswer::KeyOwners(entry) => VALUE * (entry.weight() + 1),
+        MemoAnswer::ComesBack(names) => names.iter().map(|n| n.len() + std::mem::size_of::<String>()).sum(),
         MemoAnswer::WriteFold(fold) => VALUE * (fold.laid.len() + fold.grown.len() + 1) + std::mem::size_of::<usize>() * fold.seen.len(),
     };
     fn args(key: &MemoKey) -> usize {
         match key {
             MemoKey::Fold(fk) | MemoKey::WriteFold((fk, _)) => fk.1.as_ref().map_or(0, super::reducers::CallArgsKey::heap_bytes),
-            MemoKey::KeyOwners(_) => 0,
+            MemoKey::KeyOwners(_) | MemoKey::ComesBack(_) => 0,
         }
     }
     let args = args(key);
@@ -8793,6 +8798,33 @@ impl ReducerRegistry {
         }
     }
 
+    /// The names of the asking bag's file every callable comes back from,
+    /// worked out once for the bag and kept. `None` where no memo may hold
+    /// them, or the query's budget is spent.
+    fn names_that_come_back(&self, bag: &WitnessBag, q: &ReducerQuery, ctx: &BagContext) -> Option<std::sync::Arc<super::comes_back::Names>> {
+        use crate::util::query_budget;
+        let stamp = fold_memo_stamp(bag, q)?;
+        let key = MemoKey::ComesBack(bag.id());
+        let kept = with_current_memo(&stamp, |memo| match memo.get(&key) {
+            Some((MemoAnswer::ComesBack(names), _, paid)) if paid.serve() => Some(std::sync::Arc::clone(names)),
+            _ => None,
+        });
+        if let Some(names) = kept.flatten() {
+            return Some(names);
+        }
+        let cost_frame = query_budget::open_frame();
+        let never = |name: &str| ctx.index.lookup().is_some_and(|idx| idx.callable_never_completes(name));
+        let names = super::comes_back::names_that_come_back(bag, ctx.symbols, &never, &mut || {
+            query_budget::charge_work(1);
+            query_budget::spent().is_none()
+        });
+        let walk = if names.is_some() { query_budget::Walk::Whole } else { query_budget::Walk::Assumed };
+        let node = cost_frame.close(cost_key(&key), walk);
+        let names = std::sync::Arc::new(names?);
+        fold_memo_insert(&stamp, key, MemoAnswer::ComesBack(std::sync::Arc::clone(&names)), &Default::default(), Paid::of(node));
+        Some(names)
+    }
+
     /// Whether some callable named `name` is known that may not come back:
     /// one another file defines (the index's resident rows) or one of this
     /// file. Only skips work; a name it misses answers the top.
@@ -8800,6 +8832,9 @@ impl ReducerRegistry {
         let Some(ctx) = q.context else { return false };
         if ctx.index.lookup().is_some_and(|idx| idx.callable_never_completes(name)) {
             return true;
+        }
+        if self.names_that_come_back(bag, q, ctx).is_some_and(|names| names.contains(name)) {
+            return false;
         }
         use crate::model::file_analysis::SymKind;
         let key = (FanOut::Ends { bag: bag.id(), name: name.to_string() }, None, None, None);
