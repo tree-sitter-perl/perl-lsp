@@ -71,3 +71,17 @@ unguarded-writes-256	--check	960	solver.memo.write
 # methods call methods on their own receiver: every row of theirs is kept
 # (the calls stored by name), so none is refused and decoded per call.
 HeldCaller	--check	0	stored.refused
+# N entries of one table, each a hash holding a callback that reads that
+# entry: every callback reads the table, and all of them share one walk of its
+# writes. The rows gate the right sides typed, which a walk per callback
+# doubles eightfold.
+callback-table-8	--check	110	lazy_rhs.forced
+callback-table-16	--check	380	lazy_rhs.forced
+callback-table-32	--check	1400	lazy_rhs.forced
+# N subs that each call four others: one cycle is one system, so the work
+# follows the calls, not the ways through them.
+call-web-12	--check	5400
+call-web-24	--check	9900
+call-web-48	--check	21000
+# A literal wider than a store keeps stays laid from one join to the next.
+WideLiteral	--check	4	value_store.reset

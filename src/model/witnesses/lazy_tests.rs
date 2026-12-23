@@ -94,16 +94,34 @@ fn stores_past_the_cap_start_afresh() {
     let cap = 1 << 20;
     let order = Unordered;
     let mut stores = ValueStores::<EngineKinds>::capped_at(cap);
-    let (mut most, mut last, mut afresh) = (0, 0, 0);
+    let (mut most, mut last, mut afresh, mut one) = (0, 0, 0, 0);
     for tag in 0..40 {
         assert!(stores.join(&[&wide_hash(tag, 1000), &InferredType::Undef], &order, usize::MAX).is_some());
         let held = stores.held();
+        one = one.max(if tag == 0 { held } else { 0 });
         afresh += usize::from(held < last);
         most = most.max(held);
         last = held;
     }
     assert!(afresh > 0, "the run never passed the cap: {most}");
-    assert!(most <= cap, "held {most} between questions");
+    assert!(most <= cap + one, "held {most} between questions, {one} after the first");
+}
+
+/// 240 subs that each join one 6,000-key literal: the literal alone is past
+/// the cap, and a store emptied after each join laid it 240 times.
+#[test]
+fn a_value_larger_than_the_cap_is_laid_once_for_a_run_of_questions() {
+    use crate::solver::value::store::ValueStores;
+    let order = Unordered;
+    let mut stores = ValueStores::<EngineKinds>::capped_at(1 << 16);
+    let wide = wide_hash(0, 4000);
+    let mut held = Vec::new();
+    for _ in 0..8 {
+        assert!(stores.join(&[&wide, &InferredType::Undef], &order, usize::MAX).is_some());
+        held.push(stores.held());
+    }
+    assert!(held[0] > 1 << 16, "the value alone passes the cap: {held:?}");
+    assert!(held.iter().all(|h| *h == held[0]), "asked again, the store answers from what it holds: {held:?}");
 }
 
 /// An escape that ends on a right side nobody has typed looks into nothing:

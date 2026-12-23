@@ -6412,7 +6412,8 @@ impl<'a> Writer<'a> {
                 })
                 .collect()
         };
-        let succ = |v: usize| -> Vec<usize> { g[v].arms.iter().flat_map(|a| a.slots()).map(|s| base[s.n as usize]).collect() };
+        // Laid once: the walk below comes back to a node once per child.
+        let succ: Vec<Vec<usize>> = g.iter().map(|v| v.arms.iter().flat_map(|a| a.slots()).map(|s| base[s.n as usize]).collect()).collect();
         // Tarjan, iterative.
         let mut index = vec![usize::MAX; n];
         let mut low = vec![0; n];
@@ -6432,7 +6433,7 @@ impl<'a> Writer<'a> {
             st.push(s);
             on[s] = true;
             while let Some(&mut (v, ref mut i)) = call.last_mut() {
-                let ss = succ(v);
+                let ss = &succ[v];
                 if *i < ss.len() {
                     let w = ss[*i];
                     *i += 1;
@@ -6469,7 +6470,7 @@ impl<'a> Writer<'a> {
         for v in 0..n {
             members[scc[v]].push(v);
         }
-        let cyclic = (0..n).map(|v| members[scc[base[v]]].len() > 1 || succ(base[v]).contains(&base[v])).collect();
+        let cyclic = (0..n).map(|v| members[scc[base[v]]].len() > 1 || succ[base[v]].contains(&base[v])).collect();
         Writer { left: std::cell::Cell::new(0), cut: std::cell::Cell::new(false), budget, g, base, scc, cyclic, members, tags: HashMap::default(), entered: Default::default(), opaque }
     }
 

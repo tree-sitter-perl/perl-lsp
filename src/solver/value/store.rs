@@ -14,9 +14,10 @@ use crate::solver::arms::Arms;
 use crate::solver::graph::{SolveConfig, Step, Store, N};
 use crate::solver::HashMap;
 
-/// Bytes a store's cells may hold before it starts afresh: a store is a
-/// memo, so starting afresh costs time, never an answer. Every worker holds
-/// one, so a process holds this many times its workers.
+/// Bytes a store may hold past what its first question left in it before it
+/// starts afresh: a store is a memo, so starting afresh costs time, never an
+/// answer. Every worker holds one, so a process holds this many times its
+/// workers.
 pub const VALUE_STORE_BYTES: u64 = 4 << 20;
 
 pub struct ValueStore<K: Kinds> {
@@ -34,6 +35,8 @@ pub struct ValueStore<K: Kinds> {
     /// Bytes `read` and `cut` hold, an estimate: a value by the nodes it
     /// holds, so a list two reads share is counted at both.
     read_bytes: u64,
+    /// What the store held once its first question was answered.
+    opened_at: Option<u64>,
 }
 
 /// A value read back (`ValueStore::read`).
@@ -64,6 +67,7 @@ impl<K: Kinds> ValueStore<K> {
             read: HashMap::default(),
             cut: HashMap::default(),
             read_bytes: 0,
+            opened_at: None,
         }
     }
 
@@ -456,7 +460,11 @@ impl<K: Kinds> ValueStores<K> {
         let key = (cfg.rules, cfg.width_cap);
         let store = self.by.entry(key).or_insert_with(|| ValueStore::new(cfg));
         let r = f(store);
-        if store.held() > self.cap {
+        // What one question lays it had to: the cap is on what a store keeps
+        // past the one that opened it, so a run of questions about one value
+        // larger than the cap still shares it.
+        let held = store.held();
+        if held - *store.opened_at.get_or_insert(held) > self.cap {
             crate::util::ghost_stats::count("value_store.reset");
             self.by.remove(&key);
         }
