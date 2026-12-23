@@ -441,6 +441,12 @@ impl CrossFileLookup for IndexReads<'_> {
             i.for_each_loader_shape(f)
         }
     }
+    fn for_each_class_name(&self, f: &mut dyn FnMut(&str)) {
+        self.asked("for_each_class_name", &[]);
+        if let Some(i) = self.inner() {
+            i.for_each_class_name(f)
+        }
+    }
     fn complete_module_names(&self, prefix: &str) -> Vec<(String, Option<crate::model::file_analysis::FileRole>)> {
         self.asked("complete_module_names", &[prefix]);
         self.inner().map_or_else(Vec::new, |i| i.complete_module_names(prefix))

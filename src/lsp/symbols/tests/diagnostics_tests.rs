@@ -767,6 +767,82 @@ fn d2_quick_fix_inserts_defined_guard() {
     );
 }
 
+// misspelled-class — a class test naming a class nothing declares, beside one
+// with nearly its name.
+const SHAPES: &str = "package My::Token; sub new { bless {}, shift }\npackage My::Shape; sub new { bless {}, shift }\n\
+    package My::Shape::Square; our @ISA = 'My::Shape';\npackage main;\n";
+
+/// The diagnostics on `test`, each as the text it is on and its message.
+fn class_test_diags(test: &str) -> Vec<(String, String)> {
+    let source = format!("{SHAPES}{test}");
+    let analysis = parse_analysis(&source);
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    idx.register_workspace_module(std::path::PathBuf::from("/fake/shapes.pl"), std::sync::Arc::new(parse_analysis(SHAPES)));
+    let on = DiagnosticOptions { misspelled_class: true, ..Default::default() };
+    collect_diagnostics(&analysis, &idx, on)
+        .into_iter()
+        .filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "misspelled-class"))
+        .map(|d| {
+            let line = source.lines().nth(d.range.start.line as usize).unwrap();
+            (line[d.range.start.character as usize..d.range.end.character as usize].to_string(), d.message)
+        })
+        .collect()
+}
+
+#[test]
+fn a_class_test_naming_no_class_says_which_was_meant() {
+    let said = |name: &str| vec![(name.to_string(), format!("no class is named '{name}'; did you mean 'My::Shape::Square'?"))];
+    // The same last part under a sibling namespace, in every spelling of the
+    // test and wherever it stands.
+    for test in [
+        "print 1 if $x->isa('My::Token::Square');",
+        "my $is = $x->DOES(\"My::Token::Square\");",
+        "while ($x->isa('My::Token::Square')) { $x = $x->next }",
+        "f()->isa('My::Token::Square') ? 1 : 0;",
+        "UNIVERSAL::isa($x, 'My::Token::Square');",
+        "UNIVERSAL::isa($x => 'My::Token::Square');",
+        "print 1 if ref($x) eq 'My::Token::Square';",
+        "print 1 if 'My::Token::Square' ne ref $_[0];",
+        "print 1 if CORE::ref($x) eq 'My::Token::Square';",
+        "print 1 if $x isa My::Token::Square;",
+    ] {
+        assert_eq!(class_test_diags(test), said("My::Token::Square"), "{test}");
+    }
+    assert_eq!(class_test_diags("$x->isa('My::Shape::square');"), said("My::Shape::square"), "case");
+}
+
+#[test]
+fn a_class_test_is_quiet_without_a_near_name() {
+    for test in [
+        "$x->isa('My::Shape::Square');",
+        // Nothing declares the namespace: a module not installed.
+        "$x->isa('My::Other::Square');",
+        "use My::Other; $x->isa('My::Other::Square');",
+        "$x->isa('Your::Shape::Square');",
+        // No declared class is close.
+        "$x->isa('My::Shape::Circle');",
+        "$x->isa('Shape');",
+        // Made by its `@ISA`, with no `package` of its own.
+        "@My::Token::Square::ISA = ('My::Token'); $x->isa('My::Token::Square');",
+        // A reference type, not a class; and no class test at all.
+        "print 1 if ref($x) eq 'HASH';",
+        "print 1 if $x->kind eq 'My::Token::Square';",
+        "$x->isa($class);",
+        "$x->isa(\"My::Token::$kind\");",
+    ] {
+        assert!(class_test_diags(test).is_empty(), "{test}: {:?}", class_test_diags(test));
+    }
+}
+
+#[test]
+fn a_misspelled_class_is_off_by_default() {
+    let analysis = parse_analysis(&format!("{SHAPES}$x->isa('My::Shape::square');"));
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    idx.register_workspace_module(std::path::PathBuf::from("/fake/shapes.pl"), std::sync::Arc::new(parse_analysis(SHAPES)));
+    let diags = collect_diagnostics(&analysis, &idx, DiagnosticOptions::default());
+    assert!(!diags.iter().any(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "misspelled-class")));
+}
+
 // D3 (redundant-guard) / D4 (contradictory-guard) — a guard whose outcome
 // the lattice already fixes, given the subject's prior type.
 fn guard_diags(source: &str) -> Vec<(String, String)> {
