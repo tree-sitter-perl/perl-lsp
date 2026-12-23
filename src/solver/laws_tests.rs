@@ -1136,3 +1136,54 @@ fn an_index_into_an_escaped_empty_list_has_a_value() {
     let at0 = s.read(x, &[Step::Index(0)]);
     assert!(s.finalize(&[at0])[0].is_some(), "{} [0] has no value", shown(&mut s, x));
 }
+
+/// The escapes that end on a slot: of one key or position, or of any.
+fn slot_escapes() -> Vec<Write> {
+    use Hop::*;
+    [Hash("a".into()), AnyKey, Index(0), Index(1), Index(-1), Index(-2), AnyIndex].into_iter().map(|at| w(&[at, Unknown], false)).collect()
+}
+
+/// An escape of a slot opens each value it may hold: more in the slot is
+/// more after it, and a second one of the same place adds nothing.
+#[test]
+fn an_escape_of_a_slot_is_monotone_and_adds_nothing_twice() {
+    let mut r = Rng(0x9E3779B97F4A7C15);
+    for i in 0..400 {
+        let mut s = Store::new(&super::graph::NoRules);
+        let (a, b) = (value(&mut s, &mut r, 3), value(&mut s, &mut r, 3));
+        let ab = s.join(&[a, b]);
+        let unused = s.undef;
+        for wr in slot_escapes() {
+            let (wa, wab) = (apply(&mut s, a, &wr, unused), apply(&mut s, ab, &wr, unused));
+            assert!(below(&mut s, wa, wab), "{i} {:?}\na = {}\nb = {}\nW(a) = {}\nW(a|b) = {}", wr.hops, shown(&mut s, a), shown(&mut s, b), shown(&mut s, wa), shown(&mut s, wab));
+            let twice = apply(&mut s, wab, &wr, unused);
+            let t = s.finalize(&[wab, twice]);
+            assert_eq!(t[0], t[1], "{i} {:?} twice on {}", wr.hops, shown(&mut s, ab));
+        }
+    }
+}
+
+/// `$h{$k} =~ s/…//` over and over, on a hash of many keys: each value is
+/// opened once, wherever it is held, so another escape makes no cell for a
+/// key nothing wrote since.
+#[test]
+fn an_escape_of_every_key_opens_each_value_once() {
+    let cells = |escapes: usize| {
+        let mut s = Store::new(&super::graph::NoRules);
+        let (none, any) = (s.novalue, w(&[Hop::AnyKey, Hop::Unknown], false));
+        let st = s.atom("String");
+        let named: Vec<String> = (0..50).map(|k| format!("k{k}")).collect();
+        let keys: Vec<(&str, N)> = named.iter().map(|k| (k.as_str(), hash_of(&mut s, &[(k, st)], None))).collect();
+        let mut h = hash_of(&mut s, &keys, None);
+        for _ in 0..escapes {
+            // a key written anew is the one value the next escape finds closed
+            let fresh = hash_of(&mut s, &[("n", h)], None);
+            h = apply(&mut s, h, &w(&[Hop::Hash("k0".into())], true), fresh);
+            h = apply(&mut s, h, &any, none);
+        }
+        s.finalize(&[h]);
+        s.len()
+    };
+    let (few, many) = (cells(10), cells(40));
+    assert!(many - few <= 30 * 10, "30 more escapes of 50 keys made {} cells", many - few);
+}
