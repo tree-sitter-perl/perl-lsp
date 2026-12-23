@@ -114,7 +114,7 @@ pub(crate) fn cli_outline(root: &str, file: &str) {
         line: 0,
         col: 0,
         query: None,
-        newname: None, text: None,
+        newname: None, text: None, override_scope: resolve::OverrideScope::default(),
     };
     print_run_one(&ws, &idx, &req, CoordFmt::ZeroBasedByte);
 }
@@ -161,7 +161,7 @@ pub(crate) fn cli_cursor(q: &str, root: &str, rest: &[String]) {
         line: target.point.row,
         col: target.point.column,
         query: None,
-        newname: None, text: None,
+        newname: None, text: None, override_scope: resolve::OverrideScope::default(),
     };
     print_run_one(&ws, &idx, &req, target.fmt);
 }
@@ -178,7 +178,7 @@ pub(crate) fn cli_document_link(root: &str, file: &str) {
         line: 0,
         col: 0,
         query: None,
-        newname: None, text: None,
+        newname: None, text: None, override_scope: resolve::OverrideScope::default(),
     };
     print_run_one(&ws, &idx, &req, CoordFmt::EditorOneBasedChar);
 }
@@ -194,7 +194,7 @@ pub(crate) fn cli_semantic_tokens(root: &str, file: &str) {
         line: 0,
         col: 0,
         query: None,
-        newname: None, text: None,
+        newname: None, text: None, override_scope: resolve::OverrideScope::default(),
     };
     // semantic-tokens output is independent of the coordinate seam; the batch
     // dialect keeps it unchanged.
@@ -233,6 +233,10 @@ struct BatchReq {
     /// The file's buffer as an editor holds it, in place of what is on
     /// disk (a half-typed call the disk never saw).
     #[serde(default)] text: Option<String>,
+    /// How the queries that follow an override family scope it (rename,
+    /// references, highlight, linked editing), spelled as the editor's
+    /// `rename.overrideScope`.
+    #[serde(default, rename = "overrideScope")] override_scope: resolve::OverrideScope,
 }
 
 /// Single source of truth for every cursor/query CLI capability. Both the
@@ -384,7 +388,7 @@ fn run_one(
             let (_staged, origin, origin_key) = ScopedOpenDoc::stage(ws, &file_path, std::sync::Arc::new(analysis));
             let cs = resolve::resolve(
                 ws, &origin, origin_key, point,
-                Some(base_idx), override_scope_from_env(),
+                Some(base_idx), req.override_scope,
             );
             for loc in cs.references() {
                 let path = match &loc.key {
@@ -656,7 +660,7 @@ fn run_one(
                 ScopedOpenDoc::stage(ws, &abs, std::sync::Arc::clone(&doc.analysis));
             let cs = resolve::resolve(
                 ws, &origin, origin_key, point,
-                Some(idx), override_scope_from_env(),
+                Some(idx), req.override_scope,
             );
             let highlights = symbols::document_highlights(&cs);
             let mut sources = SourceCache::new(fmt);
@@ -683,7 +687,7 @@ fn run_one(
                 ScopedOpenDoc::stage(ws, &abs, std::sync::Arc::clone(&doc.analysis));
             let cs = resolve::resolve(
                 ws, &origin, origin_key, point,
-                Some(idx), override_scope_from_env(),
+                Some(idx), req.override_scope,
             );
             match symbols::linked_editing_ranges(&cs) {
                 Some(ranges) => {
@@ -804,7 +808,7 @@ fn run_one(
             // in engine coordinates (0-based / byte) — the historical shape the
             // gold fixtures encode. The single-mode `--rename` wrapper calls
             // `run_rename` directly and passes the input dialect instead.
-            run_rename(ws, idx, file, point, &new_name, CoordFmt::ZeroBasedByte)
+            run_rename(ws, idx, file, point, &new_name, req.override_scope, CoordFmt::ZeroBasedByte)
         }
         "diagnostics" => Ok(batch_diagnostics(idx)),
         other => Err(format!("unknown query: {}", other)),
@@ -902,17 +906,6 @@ fn outline_json(analysis: &file_analysis::FileAnalysis, idx: &module_index::Modu
     serde_json::to_string_pretty(&results).unwrap()
 }
 
-/// The override-fan-out scope for CLI references/rename, from
-/// `PERL_LSP_RENAME_SCOPE` (`hierarchy` | `dispatch`). Mirrors the LSP
-/// `initializationOptions.rename.overrideScope`; absent = the `hierarchy`
-/// default. Lets the gold harness exercise both modes per row.
-pub(super) fn override_scope_from_env() -> resolve::OverrideScope {
-    crate::util::settings::PendingRuling::RenameScope
-        .choice()
-        .map(|s| resolve::OverrideScope::from_option(&s))
-        .unwrap_or_default()
-}
-
 /// Cross-file rename edit-set as the pretty-JSON object string (shared by
 /// `cli_rename` and `run_one`). `file` is the originating file; `point` the cursor.
 fn run_rename(
@@ -921,6 +914,7 @@ fn run_rename(
     file: &str,
     point: tree_sitter::Point,
     new_name: &str,
+    scope: resolve::OverrideScope,
     fmt: CoordFmt,
 ) -> Result<String, String> {
     use std::collections::HashMap;
@@ -937,7 +931,7 @@ fn run_rename(
     let (_staged, origin, origin_key) = ScopedOpenDoc::stage(ws, &file_path, std::sync::Arc::new(analysis));
     let cs = resolve::resolve(
         ws, &origin, origin_key, point,
-        Some(idx), override_scope_from_env(),
+        Some(idx), scope,
     );
     if cs.resolution().is_none() {
         return Err(format!("Nothing renameable at {}:{}", point.row, point.column));
@@ -1299,12 +1293,37 @@ pub(crate) fn cli_batch(root: &str) {
     }
 }
 
+/// Take `--override-scope <scope>` (or `=<scope>`) out of `args`.
+fn take_override_scope(args: &mut Vec<String>) -> Result<resolve::OverrideScope, String> {
+    const FLAG: &str = "--override-scope";
+    let joined = |a: &String| a.strip_prefix(FLAG).and_then(|v| v.strip_prefix('=')).map(str::to_string);
+    let Some(at) = args.iter().position(|a| a == FLAG || joined(a).is_some()) else {
+        return Ok(Default::default());
+    };
+    let value = match joined(&args.remove(at)) {
+        Some(v) => v,
+        None if at < args.len() => args.remove(at),
+        None => return Err(format!("`{FLAG}` needs `hierarchy` or `dispatch`")),
+    };
+    value.parse().map_err(|e| format!("`{FLAG}`: {e}"))
+}
+
 /// --rename <root> <file> <line> <col> <new> (positional, 0-based/byte) or
 /// --rename <root> --at <file>:<line>:<col> <new> (editor, 1-based/char).
-/// `cursor` is the args between `<root>` and `<new>`. Output edit coordinates
-/// match the input dialect.
-pub(crate) fn cli_rename(root: &str, cursor: &[String], new_name: &str) {
-    let target = parse_cursor_target(cursor, root).unwrap_or_else(|| {
+/// Either takes `--override-scope hierarchy|dispatch`, the editor's
+/// `rename.overrideScope`. `args` is what follows `--rename`. Output edit
+/// coordinates match the input dialect.
+pub(crate) fn cli_rename(args: &[String]) {
+    let mut args = args.to_vec();
+    let scope = take_override_scope(&mut args).unwrap_or_else(|e| {
+        eprintln!("perl-lsp --rename: {e}");
+        super::exit_with(2, "exit");
+    });
+    let parsed = match args.as_slice() {
+        [root, cursor @ .., new_name] => parse_cursor_target(cursor, root).map(|t| (root, new_name, t)),
+        _ => None,
+    };
+    let (root, new_name, target) = parsed.unwrap_or_else(|| {
         eprintln!(
             "perl-lsp --rename: expected `<root> <file> <line> <col> <new>` or `<root> --at <file>:<line>:<col> <new>`"
         );
@@ -1315,7 +1334,7 @@ pub(crate) fn cli_rename(root: &str, cursor: &[String], new_name: &str) {
     // Full startup so workspace files are built with the same plugins, type
     // inference, and enrichment that the LSP backend would use.
     let (ws, idx) = cli_full_startup(root);
-    match run_rename(&ws, &idx, &target.file, target.point, new_name, target.fmt) {
+    match run_rename(&ws, &idx, &target.file, target.point, new_name, scope, target.fmt) {
         Ok(s) => println!("{}", s),
         Err(e) => {
             eprintln!("{}", e);
@@ -1677,7 +1696,7 @@ pub(crate) fn cli_workspace_symbol(root: &str, query: &str) {
     let req = BatchReq {
         id: String::new(), q: "workspace-symbol".into(),
         file: String::new(), line: 0, col: 0,
-        query: Some(query.to_string()), newname: None, text: None,
+        query: Some(query.to_string()), newname: None, text: None, override_scope: resolve::OverrideScope::default(),
     };
     // workspace-symbol emits engine-coordinated spans (0-based/byte) directly,
     // independent of the location seam; the dialect here is nominal.

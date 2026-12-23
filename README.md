@@ -247,6 +247,8 @@ perl-lsp --references <root> <file> <line> <col>
 
 # Refactoring
 perl-lsp --rename <root> <file> <line> <col> <new_name>
+#     --override-scope dispatch  only the calls that reach the method at the cursor,
+#                                not its overrides  (rename.overrideScope)
 perl-lsp --workspace-symbol <root> <query>
 ```
 
