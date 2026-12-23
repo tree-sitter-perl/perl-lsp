@@ -839,9 +839,9 @@ impl CrossFileLookup for ModuleIndex {
                     return (cands, Vec::new());
                 }
                 let (found, added): (Vec<_>, Vec<_>) = cands.into_iter().partition(|c| self.core.loadable(c, name));
-                // Nothing a load is known to find: the files at the module's
-                // path are likelier what it meant than those that only add.
-                if found.is_empty() { added.into_iter().partition(|c| c.loads_as(name)) } else { (found, added) }
+                // Nothing a load is known to find, so nothing stands behind it:
+                // project files keep their order among themselves.
+                if found.is_empty() { (added, found) } else { (found, added) }
             }
             // No workspace candidates: fall back to the name-slot winner.
             // The @INC tier lands here — single-provider by CURRENT
