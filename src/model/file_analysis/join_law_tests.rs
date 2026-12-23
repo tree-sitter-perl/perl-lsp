@@ -844,3 +844,64 @@ fn a_name_filled_in_inside_a_recursion_joins_as_if_it_had_been_there() {
         }
     }
 }
+
+/// `K<i>` under `Base` where `i` is a multiple of 10, and how often a class
+/// was asked after.
+struct Counted(std::cell::Cell<usize>);
+
+impl TypeOrder for Counted {
+    fn isa(&self, child: &str, ancestor: &str) -> bool {
+        self.0.set(self.0.get() + 1);
+        child == ancestor || (ancestor == "Base" && child.strip_prefix('K').is_some_and(|i| i.ends_with('0')))
+    }
+
+    fn common_class(&self, classes: &[&str]) -> Option<String> {
+        crate::solver::order::Unordered.common_class(classes)
+    }
+
+    fn holds(&self, rule: Subsumption) -> bool {
+        Classes.holds(rule)
+    }
+}
+
+/// A join over a part answers what the join over the part's own values does,
+/// whatever stands beside the part.
+#[test]
+fn a_join_over_a_part_is_the_join_over_all_its_values() {
+    use super::types::{join_part, join_with_part};
+    let mut rng = Rng(7);
+    let mut wide = 0;
+    for round in 0..400 {
+        // A container with a part that never comes to be is no value, and the
+        // store and the value join spell what is left of one differently.
+        let of = |rng: &mut Rng, n: usize| {
+            std::iter::repeat_with(|| value(rng, 1 + round % 2, &[], &Classes)).filter(|t| !format!("{t:?}").contains("Never")).take(n).collect::<Vec<_>>()
+        };
+        let n = 2 + round % 9;
+        let (a, b, beside) = (of(&mut rng, n), of(&mut rng, 6), of(&mut rng, round % 3));
+        let inner = join_part(&a, &Classes).expect("values");
+        // a part that holds a part, as a run of writes holds the next one
+        let outer = join_part(&[&b[..], &[inner]].concat(), &Classes).expect("values");
+        wide += matches!(&outer, InferredType::Union(arms) if arms.len() > UNION_WIDTH_CAP) as usize;
+        let over = join_with_part(&[&beside[..], &[outer]].concat(), &Classes);
+        let flat = join_all(&[&beside[..], &b, &a].concat(), &Classes);
+        assert_eq!(over, flat, "round {round}");
+    }
+    assert!(wide > 20, "{wide} parts past the cap");
+}
+
+/// A part's values are weighed against each other where it is joined, once:
+/// a body that shares it weighs only what it adds.
+#[test]
+fn a_join_over_a_part_does_not_weigh_the_parts_values_again() {
+    use super::types::{join_part, join_with_part};
+    let class = |c: String| InferredType::ClassName(c);
+    let n = 200;
+    let order = Counted(Default::default());
+    let kinds: Vec<_> = (0..n).map(|i| class(format!("K{i}"))).collect();
+    let part = join_part(&kinds, &order).expect("values");
+    assert!(order.0.get() <= 4 * n * n, "{} questions to join {n} classes", order.0.get());
+    order.0.set(0);
+    join_with_part(&[class("Other".into()), part], &order);
+    assert!(order.0.get() <= 8 * n, "{} questions to join one more", order.0.get());
+}
