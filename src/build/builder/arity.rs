@@ -216,6 +216,11 @@ pub(super) fn bare_name(s: &str) -> &str {
     crate::model::file_analysis::split_qualified(s, &crate::model::conventions::PERL_SPELLINGS).1
 }
 
+/// The package a name spells itself (`Foo::Bar::baz` → `Foo::Bar`).
+pub(super) fn qualifier_of(name: &str) -> Option<String> {
+    crate::model::file_analysis::split_qualified(name, &crate::model::conventions::PERL_SPELLINGS).0.map(str::to_string)
+}
+
 /// Find the `varname` child of a variable node (`scalar`/`array`/`hash`/etc.).
 /// The grammar aliases its `_var_indirob` into a `varname` node whose text
 /// is the bare variable name — no sigil, no braces. For `${foo}` the outer

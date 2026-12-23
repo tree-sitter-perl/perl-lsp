@@ -400,8 +400,8 @@ impl<'a> Builder<'a> {
                     .strip_prefix('&')
                     .filter(|n| n.chars().all(|c| c.is_alphanumeric() || c == '_' || c == ':'))
                     .unwrap_or(raw);
-                let resolved_package = self.resolve_call_package(name, node.start_position());
-                if let Some(pkg) = resolved_package.clone().or_else(|| self.current_package.clone()) {
+                let qualifier = qualifier_of(name);
+                if let Some(pkg) = qualifier.clone().or_else(|| self.current_package.clone()) {
                     self.plain_called_subs.insert((pkg, bare_name(name).to_string()));
                 }
                 // Narrowest span (rule #7): for a qualified call
@@ -419,9 +419,7 @@ impl<'a> Builder<'a> {
                     ref_span,
                     name.to_string(),
                     AccessKind::Read,
-                    resolved_package
-                        .clone()
-                        .map(|package| RefBinding::Function { package }),
+                    qualifier.map(|package| RefBinding::Function { package }),
                 );
                 self.call_refs.entry(node.id()).or_default().push(self.refs.len() - 1);
                 // Even-position stringy args → HashKeyAccess refs
@@ -974,54 +972,6 @@ impl<'a> Builder<'a> {
                 arg_count: None,
                 evaluated_before: self.evaluated_before_span(span),
             });
-        }
-    }
-
-    /// Pin FunctionCall refs the walk left unresolved (`resolved_package:
-    /// None`) to a local sub of the same name in the call's enclosing package.
-    /// The walk-time `resolve_call_package` only sees subs declared *before*
-    /// the call (it scans `self.symbols` as-collected), so a forward reference
-    /// — a call above its `sub` — never pinned. That made goto-def /
-    /// references / rename silently miss every forward call, while diagnostics
-    /// (post-walk name lookup) did not — a resolution asymmetry. This
-    /// post-walk pass closes it so forward and backward calls resolve
-    /// identically; order-independent by construction (every sub + ref exists).
-    pub(super) fn pin_unresolved_call_packages(&mut self) {
-        use std::collections::HashMap;
-        // Local sub/method name → the package(s) that define it.
-        let mut sub_pkgs: HashMap<&str, Vec<&str>> = HashMap::new();
-        for s in &self.symbols {
-            if matches!(s.kind, SymKind::Sub | SymKind::Method) {
-                if let Some(pkg) = s.package.as_deref() {
-                    sub_pkgs.entry(s.name.as_str()).or_default().push(pkg);
-                }
-            }
-        }
-        if sub_pkgs.is_empty() {
-            return;
-        }
-        let mut pins: Vec<(usize, String)> = Vec::new();
-        for (i, r) in self.refs.iter().enumerate() {
-            if !matches!(r.kind, RefKind::FunctionCall | RefKind::Bareword) || r.binding.is_some() {
-                continue;
-            }
-            if crate::model::file_analysis::split_qualified(&r.target_name, &crate::model::conventions::PERL_SPELLINGS).0.is_some() {
-                continue; // qualified calls already pin at walk time (step 1)
-            }
-            let Some(pkgs) = sub_pkgs.get(r.target_name.as_str()) else { continue };
-            // Pin ONLY to a local sub in the call's OWN enclosing package
-            // (`package_at_pos` is the canonical span-containment query — block-
-            // scoped `{ package X; }` aware). A same-named sub in a DIFFERENT
-            // local package is NOT this call's target: it may be an imported sub
-            // of that name, which cross-file resolution owns. (An earlier
-            // unique-local fallback pinned to it and hijacked the import.)
-            let Some(encl) = self.package_at_pos(r.span.start) else { continue };
-            if pkgs.iter().any(|p| *p == encl) {
-                pins.push((i, encl.to_string()));
-            }
-        }
-        for (i, pkg) in pins {
-            self.refs[i].bind_function_package(pkg);
         }
     }
 

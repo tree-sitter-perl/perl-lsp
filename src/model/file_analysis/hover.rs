@@ -286,7 +286,7 @@ impl FileAnalysis {
                     // calls match on the bare tail (symbols are keyed by
                     // bare name); the `Function` binding pins the package.
                     if let Some(sid) = self
-                        .package_scoped_callable(r.unqualified_target_name(self.names()), r.resolved_package())
+                        .package_scoped_callable(r.unqualified_target_name(self.names()), self.call_package(r, module_index).as_deref())
                     {
                         return Some(self.format_symbol_hover(self.symbol(sid), source, module_index));
                     }

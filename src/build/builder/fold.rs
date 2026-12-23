@@ -1187,7 +1187,10 @@ impl<'a> Builder<'a> {
             self.emit_call_arg_key_accesses(args, Gate::Deferred(crate::model::witnesses::RefIdx(operand as u32)), None, None);
         }
         for (args, call, name, here) in std::mem::take(&mut self.pending_call_arg_keys) {
-            let pinned = self.refs[call].resolved_package().map(str::to_string);
+            // A bare name this file's package declares, or one that spells
+            // its package. Every other callee is read off the call later.
+            let declared = here.clone().filter(|p| !self.callables_declared(Some(p.as_str()), &name).is_empty());
+            let named = self.refs[call].resolved_package().map(str::to_string).or(declared);
             // A callee this file does not declare (imported, or another
             // package's) takes what its own file says: a key the local table
             // lacks binds to the call, and its owner is read off the call
@@ -1199,10 +1202,10 @@ impl<'a> Builder<'a> {
             let at = self.import_scope_at(self.refs[call].span.start);
             let keyword = self.imports.keyword(at, &name);
             let granted = keyword
-                .filter(|(_, k)| pinned.is_none() && k.names_at.is_some())
+                .filter(|(_, k)| named.is_none() && k.names_at.is_some())
                 .map(|(module, k)| (module.to_string(), k.names_at));
             let stated = granted.as_ref().and_then(|(_, at)| *at);
-            let package = pinned.or_else(|| granted.map(|(module, _)| module)).or(here);
+            let package = named.or_else(|| granted.map(|(module, _)| module)).or(here);
             let framework = crate::model::builtins::is_builtin(&name)
                 || (keyword.is_some() && stated.is_none())
                 || self.framework_read.contains(&args.id());

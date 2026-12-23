@@ -366,7 +366,7 @@ fn collect_diagnostics_once(
                 });
             }
             // Another file declares it in this call's package.
-            None if analysis.deferred_call_package(r, Some(&scoped)).is_some() => continue,
+            None if analysis.call_package(r, Some(&scoped)).is_some() => continue,
             // Another file's `use` brings it, a keyword included.
             None if imported_elsewhere(r, name) => continue,
             None => {

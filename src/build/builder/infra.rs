@@ -585,46 +585,6 @@ impl<'a> Builder<'a> {
             _ => None,
         }
     }
-
-    /// Resolve a bare `foo()` call to the package whose `sub foo` it
-    /// refers to. Order mirrors Perl's name-lookup rule:
-    ///
-    ///   1. Explicit qualifier (`Foo::bar()` → `Foo`).
-    ///   2. Enclosing package that declares `sub <name>` locally (so
-    ///      `package Foo { sub bar {} bar(); }` resolves to `Foo`).
-    ///   3. The latest `use` in the current package that names it
-    ///      (`use Bler qw/hi/` → `Bler`) — Perl's later `use` shadows
-    ///      an earlier one, and another package's `use` binds nothing here.
-    ///
-    /// Returns `None` when none of those pin a package. Downstream
-    /// class/package-scoped queries treat `None` as no-match rather
-    /// than falling back to name-only union.
-    pub(super) fn resolve_call_package(&self, call_name: &str, at: Point) -> Option<String> {
-        // (1) Qualified: `Foo::bar` → `Foo`.
-        if let (Some(pkg), _) = crate::model::file_analysis::split_qualified(call_name, &crate::model::conventions::PERL_SPELLINGS) {
-            return Some(pkg.to_string());
-        }
-        // (2) Enclosing package defines the sub locally.
-        if let Some(ref pkg) = self.current_package {
-            if !self.callables_declared(Some(pkg.as_str()), call_name).is_empty() {
-                return Some(pkg.clone());
-            }
-        }
-        // (3) The package's imports — a later `use` wins.
-        let scope = self.import_scope_at(at);
-        let (imp, sym) = self.imports.binding(scope, call_name)?;
-        // A renaming import (`use Exp beta => { -as => 'rb' }`) binds a
-        // LOCAL alias the module doesn't define under that name. The
-        // alias belongs to the CONSUMING package — keying its calls
-        // there keeps rename/references local (and off the exporter's
-        // unrelated symbols, e.g. a stray `Exp::rb`). goto-def still
-        // reaches `Exp::beta` via the import binding's remote name,
-        // which `resolve_imported_function` reads independently.
-        if sym.remote_name.is_some() {
-            return Some(scope.package().to_string());
-        }
-        Some(imp.module_name.clone())
-    }
 }
 
 impl<'a> Builder<'a> {

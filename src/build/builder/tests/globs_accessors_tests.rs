@@ -613,7 +613,7 @@ sub _attempt { return 1 }
         .filter(|r| {
             r.target_name == "MAX_RETRIES"
                 && fa.is_function_call(r, None)
-                    && r.resolved_package() == Some("QA::C")
+                    && fa.call_package(r, None).as_deref() == Some("QA::C")
         })
         .collect();
     assert_eq!(
@@ -754,7 +754,7 @@ sub opt_c { 'c' }
             .filter(|r| {
                 r.target_name == name
                     && matches!(&r.kind, RefKind::FunctionCall)
-                    && r.resolved_package() == Some("QA::E")
+                    && fa.call_package(r, None).as_deref() == Some("QA::E")
             })
             .count()
     };

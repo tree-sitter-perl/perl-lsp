@@ -528,7 +528,7 @@ impl<'a> Builder<'a> {
                 //     exporting module so renaming `Module::remote` rewrites it.
                 //   * the local alias is a binding in the CONSUMING package —
                 //     pin it there so it renames with its local calls (which
-                //     `resolve_call_package` also keys to this package), never
+                //     `call_package` also keys to this package), never
                 //     touching the exporter's symbols.
                 if module_name != "parent" && module_name != "base" {
                     self.add_bound_ref(
@@ -760,22 +760,14 @@ impl<'a> Builder<'a> {
             );
             return;
         }
-        let Some(pkg) = self.current_package.clone() else { return };
-        // Pinned as `name()` is: a constant or sub this package declares,
-        // else what an import row binds the name to. The word is recorded
-        // whether or not anything is declared yet — a sub a plugin pattern
-        // declares, one another file declares, one a bare `use` exports —
-        // and whether it is a call is resolution's answer, with the index.
-        let owner = if self.declared_constants.get(&pkg).is_some_and(|set| set.contains(name)) {
-            Some(pkg)
-        } else {
-            self.resolve_call_package(name, node.start_position())
-        };
-        self.add_bareword_ref(
-            node_to_span(node),
-            name.to_string(),
-            owner.map(|package| crate::model::file_analysis::RefBinding::Function { package }),
-        );
+        if self.current_package.is_none() {
+            return;
+        }
+        // The word is recorded whether or not anything is declared yet — a
+        // sub a plugin pattern declares, one another file declares, one a
+        // bare `use` exports — and whether it is a call, and of what, is
+        // resolution's answer, with the index.
+        self.add_bareword_ref(node_to_span(node), name.to_string(), None);
     }
 
     /// Register a single `use constant` name as a parameterless Sub symbol.

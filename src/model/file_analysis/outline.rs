@@ -464,7 +464,7 @@ impl FileAnalysis {
         // Local `use constant` decls, keyed by (package, name) — usages color
         // like the declaration. Package-keyed so a same-named non-constant sub
         // in a different package isn't mis-colored as a constant (the recolor
-        // matches the call's resolved_package, not just the bare name).
+        // matches the package the call's name is in, not just the bare name).
         let constant_names: std::collections::HashSet<(&str, &str)> = self.symbols.iter()
             .filter_map(|s| match &s.detail {
                 SymbolDetail::Sub { is_constant: true, .. } =>
@@ -493,8 +493,8 @@ impl FileAnalysis {
                 }
                 RefKind::FunctionCall | RefKind::ImportedName => {
                     // Constant usages color like the decl; framework DSL keywords → macro.
-                    let is_const = r.resolved_package().map_or(false, |pkg| {
-                        constant_names.contains(&(pkg, r.unqualified_target_name(self.names())))
+                    let is_const = self.call_package(r, module_index).is_some_and(|pkg| {
+                        constant_names.contains(&(&*pkg, r.unqualified_target_name(self.names())))
                     });
                     let scope = self.import_scope_at(r.span.start);
                     let token_type = if is_const {

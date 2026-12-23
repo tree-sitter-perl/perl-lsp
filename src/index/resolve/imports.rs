@@ -264,9 +264,9 @@ pub enum FunctionBinding<'a> {
         path: CanonicalPath,
         remote: String,
     },
-    /// Fully-qualified call with no import: the qualifier names the defining
-    /// package directly.
-    Qualified { package: &'a str },
+    /// No import the index can follow: the package the call's own file says
+    /// it is in, by its qualifier, its declaration or its `use` line.
+    Qualified { package: std::borrow::Cow<'a, str> },
 }
 
 impl<'a> CandidateSet<'a> {
@@ -286,7 +286,8 @@ impl<'a> CandidateSet<'a> {
         {
             return Some(FunctionBinding::Imported { import, path, remote });
         }
-        r.resolved_package()
+        self.origin
+            .call_package(r, None)
             .map(|package| FunctionBinding::Qualified { package })
     }
 }

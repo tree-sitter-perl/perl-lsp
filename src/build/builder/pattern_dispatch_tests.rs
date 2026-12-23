@@ -500,7 +500,7 @@ fn bare_call_of_a_pattern_declared_sub_is_a_function_call() {
         .refs()
         .iter()
         .filter(|r| r.target_name == "throw_io" && fa.is_function_call(r, None))
-        .map(|r| (r.span.start.row, r.resolved_package().map(str::to_string)))
+        .map(|r| (r.span.start.row, fa.call_package(r, None).map(|p| p.into_owned())))
         .collect();
     assert!(
         calls.contains(&(2, Some("App".into()))),

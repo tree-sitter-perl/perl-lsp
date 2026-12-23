@@ -844,7 +844,7 @@ impl<'a> CandidateSet<'a> {
                     // `ScopedLookup` — the ONE visibility seam; Perl's own
                     // ranking tier plugs in there, never in a second filter
                     // here).
-                    if let Some(cached) = idx.candidate_defining_sub(pkg, bare) {
+                    if let Some(cached) = idx.candidate_defining_sub(&pkg, bare) {
                         if Url::from_file_path(&cached.path).is_ok() {
                             if let Some(line) = idx
                                 .symbols_present(&cached)
@@ -864,7 +864,7 @@ impl<'a> CandidateSet<'a> {
                     // Perl keeps the file-top fallback — landing on the
                     // `.pm` top is meaningful there.
                     if !self.pack {
-                        if let Some(cached) = idx.get_cached(pkg, Acquire::Land) {
+                        if let Some(cached) = idx.get_cached(&pkg, Acquire::Land) {
                             if Url::from_file_path(&cached.path).is_ok() {
                                 return vec![line_loc(cached.path.clone(), 0)];
                             }
