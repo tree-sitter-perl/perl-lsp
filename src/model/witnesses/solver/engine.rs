@@ -99,11 +99,16 @@ impl AuxOp {
         }
     }
 
-    /// A write of nothing typed at a key nothing names: applying it twice is
-    /// applying it once.
-    fn is_opening(&self) -> bool {
+    /// Whether applying it twice is applying it once: a write of nothing
+    /// typed at a key nothing names, or what a use leaves of the value (a
+    /// meet with what the use needs).
+    fn once_is_enough(&self) -> bool {
         use crate::model::file_analysis::WriteKey;
-        matches!(self, AuxOp::Extend { hops, value: None, replaces: false } if hops.iter().all(|h| matches!(h, WriteKey::Unknown | WriteKey::AnyKey | WriteKey::AnyIndex)))
+        match self {
+            AuxOp::Extend { hops, value: None, replaces: false } => hops.iter().all(|h| matches!(h, WriteKey::Unknown | WriteKey::AnyKey | WriteKey::AnyIndex)),
+            AuxOp::Project(step) => matches!(step, crate::model::witnesses::ProjectionStep::Admits(_)),
+            AuxOp::Extend { .. } | AuxOp::Member(_) | AuxOp::Send(_) | AuxOp::Reference { .. } | AuxOp::Ask(_) | AuxOp::Relay { .. } | AuxOp::When { .. } => false,
+        }
     }
 }
 
@@ -882,11 +887,11 @@ pub fn next_aux() -> u32 {
 /// A fresh aux unknown for `op` on `base`, held by name.
 pub fn mint_aux(base: InferredType, op: AuxOp) -> InferredType {
     // One operation on one value is one unknown, however often the chase
-    // meets it; an opening (a write of nothing typed at an unknown key) on
-    // a value already so opened leaves it as it is.
+    // meets it, and one that adds nothing to its own answer
+    // (`once_is_enough`) leaves that answer as it is.
     let same = |a: &Aux| a.base == base && a.op == op;
     if let InferredType::Pending { pass, so_far: None, part } = &base {
-        if part.is_empty() && is_aux(*pass) && op.is_opening() && aux_of(*pass).is_some_and(|a| a.op == op) {
+        if part.is_empty() && is_aux(*pass) && op.once_is_enough() && aux_of(*pass).is_some_and(|a| a.op == op) {
             return base;
         }
     }
