@@ -30,7 +30,7 @@ pub fn enable(dir: PathBuf) -> Result<(), String> {
 
 fn dir() -> Option<&'static PathBuf> {
     DIR.get_or_init(|| {
-        let d = std::env::var_os("PERL_LSP_EQUIV_DUMP_DIR").map(PathBuf::from)?;
+        let d = crate::util::settings::Instrument::EquivDumpDir.path()?;
         std::fs::create_dir_all(&d).ok()?;
         Some(d)
     })

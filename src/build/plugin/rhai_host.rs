@@ -36,10 +36,7 @@ pub fn make_engine() -> Engine {
     // needs (emit hooks top out in the hundreds; query hooks lower) and
     // low enough to bail in well under a second on modern hardware.
     // Override via `PERL_LSP_RHAI_MAX_OPS` for debugging heavy plugins.
-    let max_ops: u64 = std::env::var("PERL_LSP_RHAI_MAX_OPS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(1_000_000);
+    let max_ops = crate::util::settings::Budget::PluginOperations.number().unwrap_or(1_000_000);
     engine.set_max_operations(max_ops);
 
     // Shorthand constructors for `HashKeyOwner` — Rhai scripts avoid writing
@@ -837,7 +834,7 @@ pub fn workspace_root() -> Option<std::path::PathBuf> {
 /// loaded" and "what invalidates the cache" can't drift apart.
 pub fn plugin_search_dirs() -> Vec<std::path::PathBuf> {
     let mut dirs: Vec<std::path::PathBuf> = Vec::new();
-    if let Ok(dir) = std::env::var("PERL_LSP_PLUGIN_DIR") {
+    if let Some(dir) = crate::util::settings::Host::PluginDir.value() {
         let p = std::path::PathBuf::from(dir);
         if p.is_dir() {
             dirs.push(p);

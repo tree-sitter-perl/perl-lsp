@@ -38,10 +38,7 @@ pub const DEFAULT_MAX_CACHE_MB: u64 = 128;
 /// cross-file type query to re-decode, the completeness-under-forced-rehydration
 /// mode). `initializationOptions.maxCacheMb` still wins over this at `initialize`.
 pub fn max_cache_mb_default() -> u64 {
-    std::env::var("PERL_LSP_MAX_CACHE_MB")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(DEFAULT_MAX_CACHE_MB)
+    crate::util::settings::Cap::MaxCache.number().map_or(DEFAULT_MAX_CACHE_MB, |mb| mb as u64)
 }
 
 /// The workspace root an `initialize` URI names, resolved the way a CLI root

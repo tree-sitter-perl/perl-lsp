@@ -817,7 +817,7 @@ fn walk_refs(
             let candidate_paths = crate::util::ghost_stats::timed("refs.retrieval.candidates", || retrieve_candidates(idx, &keys));
             crate::util::ghost_stats::count("refs.walks");
             crate::util::ghost_stats::add_n("refs.candidates", candidate_paths.len() as u64);
-            if std::env::var_os("PERL_LSP_REFS_DEBUG").is_some() {
+            if crate::util::settings::Instrument::RefsDebug.on() {
                 eprintln!(
                     "[refs-debug] keys={:?} candidates={}",
                     keys,

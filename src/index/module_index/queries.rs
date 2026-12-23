@@ -98,9 +98,8 @@ impl ModuleIndex {
         };
         // Measurement-only override for ghost-stats cap experiments
         // (`PERL_LSP_BAG_CACHE_MB`); unset ⇒ the stock 128 MiB.
-        let cap_bytes = std::env::var("PERL_LSP_BAG_CACHE_MB")
-            .ok()
-            .and_then(|v| v.parse::<usize>().ok())
+        let cap_bytes = crate::util::settings::Cap::BagCache
+            .number()
             .map(|mb| mb * 1024 * 1024)
             .unwrap_or(128 * 1024 * 1024);
         self.set_bag_cache(Arc::new(crate::index::pack_bag_cache::PackBagCache::new_labeled(
@@ -746,7 +745,7 @@ impl ModuleIndex {
     }
 
     pub fn mark_long_lived_from_env(&self) {
-        if std::env::var("PERL_LSP_LONG_LIVED").as_deref() == Ok("1") {
+        if crate::util::settings::PendingRuling::LongLived.choice().as_deref() == Some("1") {
             self.mark_long_lived();
         }
     }
