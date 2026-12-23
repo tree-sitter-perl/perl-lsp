@@ -37,13 +37,22 @@ asks. A package's framework is the package's own fact
 context by the owner it folds for, so a query carries none: the session's
 candidate keys and the sweep's verdict keys leave it out the same way, and
 a sub's return asked from a plain package and from a Moo one is one entry,
-solved once. The bag's address is not in the key: the bag's generation names its
-content, and a clone or a move keeps it, so the bake (which takes the bag
+solved once. The bag's address is not in the key: the bag's name (`BagId`, its
+file and content) is one for every copy, so the bake (which takes the bag
 out of a clone) and the projections (which read it in place) share answers.
-The memo holds one generation of the bag, of the parent graph and, for a
+The memo holds one bag, one generation of the parent graph and, for a
 pass, of the index's resolution epoch; when any moves on, every entry is
-dead and the memo empties. A bag at generation 0 names nothing and is never
-shared.
+dead and the memo empties. An empty bag is never shared
+(a stored row is answered over one, named by its row).
+
+The name matters beyond the memo, because a chase also carries it: in its
+visited keys, in the frame a held call's arguments answer from, in a delayed
+right side and in a send's home. A landed dependency is held whole, stripped
+once its row is on disk and read back when asked, so one chase can meet two
+copies of a file, at moments set by the writer thread. Named by address or per
+copy, those are two files: the loop between them closes a level later, and the
+same check does twice the work on some runs and not others. For the same reason
+two values that differ only in the bag they name are ordered by it last.
 
 Only answers no frame above them shaped are stored (`Taint::CLEAN`): a
 subtree cut by a cycle that closed above it depends on the path it was
@@ -55,6 +64,14 @@ everything its effect holds (`ChaseTrace::heap_bytes`), the list of exits and
 the set beside it among them: on Math::BigFloat (2026-12-22, cloud box) those
 are a fifth to half of what the cap counts. An exit itself is
 shared by every list naming it and is not charged to any.
+
+A dependency's stored rows are solved one ask at a time, each in a memo of
+its own, and hand each other their clean answers (`stored::Kept`). Those are
+the open scope's too: they go when it closes, and age past 64 MiB as this memo
+does. They were once the thread's, for the process: 100,483 of them by the end
+of one `--check` of Perl's library. Keeping none is no choice either:
+Math::BigFloat then takes 376 s of CPU, against 155 to 190 s kept either way
+(2026-12-23, cloud box, one worker).
 
 A recursion is the exception, once solved (`promote_solved`). An answer cut
 at a frame above it is stored when that frame closes clean: the pass that
@@ -249,9 +266,6 @@ the residuals decide whether the bake can mint a `Link`
 reaches the slot's class ladder may mint a `Link` without the slot's
 cross-file writers. The fix is the same TODO, owned by the term-algebra
 thread; `read_marks_tests.rs` keeps the probe as an ignored test.
-The audit scores within one bag address for a second reason of the same
-kind: a `Bound` argument frame carries the address, so two addresses of
-one bag hold separate entries computed on separate paths.
 
 ## Shared by recorded reads
 
@@ -319,9 +333,9 @@ The same questions asked of the analysis walking them (a sub's return arms,
 a value's owners, the writes under a key) are filed by its content instead
 of a path, since two copies of one file (a clone being enriched, an overlay)
 share a path and answer differently: `FileAnalysis::content_generation`,
-the generations of its bag, its refs and its symbols. `RefTable` and
-`SymbolTable` draw a fresh one on every `&mut` access, as the bag does on
-every push, so an enrichment that re-stamps refs and pushes no witness
+its bag's name and the generations of its refs and its symbols. `RefTable`
+and `SymbolTable` draw a fresh one on every `&mut` access, as the bag does
+on every push, so an enrichment that re-stamps refs and pushes no witness
 still moves the key (`layering_tests::lane_mutators_move_their_generation`
 pins the bump). A lane at 0 names nothing and is never shared.
 
@@ -550,7 +564,8 @@ asker's budget.
   budgets instead would make every persist pay what the budget exists to
   stop.
 - **Determinism.** The solver's own tables use a fixed-seed hasher
-  (`FixedState`), so the same file costs the same, run to run and at any thread count. The
+  (`FixedState`; its keys are written down, since ahash's own default draws them
+  per process), so the same file costs the same, run to run and at any thread count. The
   bag's indexes are point lookups by source names and stay seeded per
   process (`BagMap`). The exception is the overcharge above: where it cuts
   a query, the sweep tier's fill order can move the cut. Whether a stored

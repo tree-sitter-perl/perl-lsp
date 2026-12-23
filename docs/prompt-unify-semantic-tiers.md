@@ -53,7 +53,7 @@ strings won't.
   `SymbolReturnArm`, `Expr`, `BranchArm`, `Variable{name,scope}`,
   `Expression(refidx)`, `TypeName`, `PackageSymbol{package,name}`,
   `Member{owner, name, Holds}`), `ReducerRegistry::with_defaults()`, the
-  reducers, `query_variable_type` / `query_sub_return_type`, the
+  reducers, `query_place_type` / `query_sub_return_type`, the
   cross-file fallback hops in `query_rec` (PackageSymbol primary +
   parents + bridged entities; Field primary + parents; TypeName
   terminal), `QueryState` pins/memo.

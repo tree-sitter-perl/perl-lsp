@@ -411,25 +411,29 @@ impl<'a> Builder<'a> {
         // gated on it, laid where a read asks, not per call at build.
     }
 
-    /// A string eval (`eval '$x = f()'`, `eval $code`, a bare `eval`) runs
+    /// A string eval (`eval '$x = f()'`, `evalbytes $code`, a bare `eval`) runs
     /// code in the lexical scope it is written in, so it may write any
     /// lexical visible there: a scalar comes back holding what it held or
     /// anything, as a call that was handed it does, and a container escapes.
-    /// Text the eval names in full (no interpolation, no eval of its own,
-    /// which could spell a name in pieces) can reach only the names it
-    /// spells; anything else reaches every lexical in view.
+    /// Text that is all there reaches only the variables its own tree names
+    /// (`super::eval_text`); anything else reaches every lexical in view.
     pub(super) fn record_string_eval_writes(&mut self, eval: Node<'a>) {
         use crate::model::witnesses::WitnessPayload;
-        let operand = eval.elements().next();
+        let operand = match eval.kind_of() {
+            Kind::EvalExpression => eval.elements().next(),
+            _ => crate::cst::call_args(eval).into_iter().next(),
+        };
         if operand.is_some_and(|o| o.is(Kind::Block)) {
             return;
         }
-        let spelled = operand.and_then(|o| self.spelled_names(o));
+        let named = operand
+            .and_then(|o| crate::cst::whole_string_value(o, self.source))
+            .and_then(super::eval_text::variables_named);
         let at = eval.start_position();
         let mut names: Vec<String> = self
             .var_decls
             .keys()
-            .filter(|name| spelled.as_ref().is_none_or(|s| name.get(1..).is_some_and(|base| s.contains(base))))
+            .filter(|name| named.as_ref().is_none_or(|n| n.contains(*name)))
             .cloned()
             .collect();
         // One order for the witnesses whatever the map's.
@@ -449,44 +453,6 @@ impl<'a> Builder<'a> {
                 self.record_escape_write(name, eval);
             }
         }
-    }
-
-    /// The variable names (without sigils) a string spells, when its text
-    /// is all there is: no interpolation, and no `eval` inside it.
-    fn spelled_names(&self, s: Node<'a>) -> Option<std::collections::HashSet<&'a str>> {
-        if !matches!(s.kind_of(), Kind::StringLiteral | Kind::InterpolatedStringLiteral) {
-            return None;
-        }
-        let content = s.field(Field::Content);
-        if content.is_some_and(|c| c.elements().any(|k| !k.is(Kind::EscapeSequence))) {
-            return None;
-        }
-        let text = content.map_or("", |c| c.utf8_text(self.source).unwrap_or(""));
-        if text.contains("eval") {
-            return None;
-        }
-        let bytes = text.as_bytes();
-        let mut names = std::collections::HashSet::new();
-        let mut i = 0;
-        while i < bytes.len() {
-            if matches!(bytes[i], b'$' | b'@' | b'%') {
-                let mut j = i + 1;
-                while j < bytes.len() && matches!(bytes[j], b'{' | b'#' | b' ' | b'\t') {
-                    j += 1;
-                }
-                let start = j;
-                while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
-                    j += 1;
-                }
-                if j > start {
-                    names.insert(&text[start..j]);
-                }
-                i = j.max(i + 1);
-            } else {
-                i += 1;
-            }
-        }
-        Some(names)
     }
 
     /// A write that may not happen: from `lands` on, `binding` holds what
@@ -568,7 +534,7 @@ impl<'a> Builder<'a> {
                 // `\shift`, `\pop @_`: the element taken off is the caller's
                 // value itself, and a reference to it writes it.
                 Kind::Func1opCallExpression => {
-                    matches!(n.child(0).and_then(|k| k.utf8_text(self.source).ok()), Some("shift" | "pop"))
+                    crate::cst::func1op_name(n, self.source).and_then(crate::model::builtins::takes_list_end).is_some()
                         && crate::cst::nth_element(n, 0).is_none_or(|a| a.utf8_text(self.source).ok() == Some("@_"))
                         && self.syntax.parent(n).is_some_and(|p| p.is(Kind::RefgenExpression))
                 }

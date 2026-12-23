@@ -523,7 +523,6 @@ fn the_build_reads_no_type() {
     const ENTRIES: &[&str] = &[
         "ReducerRegistry",
         "ReducerQuery",
-        "query_variable_type",
         "query_variable_place",
         "query_place_type",
         "query_sub_return_type",
@@ -582,9 +581,9 @@ fn the_build_reads_no_type() {
 /// and plugin declarations — asks a question the solver answers (a method on
 /// its value) instead of destructuring the engine's type, and only
 /// presentation (hover, inlay, labels, diagnostic wording) reads the closed
-/// answer. This counts the lines outside `src/solver/` that name the type
-/// (`InferredType`, the solver's `Value` spelled with the engine's kinds) or
-/// destructure it, per file, so each port group shrinks its entries and none
+/// answer, as a `Shown` that names no type outside `shown.rs`. This counts
+/// the lines outside `src/solver/` that name the type (`InferredType`, the
+/// solver's `Value` spelled with the engine's kinds) or destructure it, per file, so each port group shrinks its entries and none
 /// grows. Asking the registry for an answer is not counted: the bag speaking
 /// the solver's form is its own layer, and counting the asks would push a
 /// reader past the registry. The groups are in
@@ -592,146 +591,65 @@ fn the_build_reads_no_type() {
 /// Count-exact, shrink-only.
 #[test]
 fn only_the_solver_and_presentation_destructure_types() {
-    // The engine's own vocabulary: the lattice the solver absorbs.
-    const OWNED: &[&str] = &["model/file_analysis/types.rs", "model/file_analysis/list_reads.rs"];
-    // Presentation items, exempt: every item whose header is spelled here
-    // (`fn name`, `impl …`, `struct …`) is blanked before counting.
-    const PRESENTATION: &[(&str, &str, &str)] = &[
-        ("model/file_analysis/shown.rs", "fn format_inferred_type", "type label"),
-        ("model/file_analysis/shown.rs", "fn format_type_with", "type label"),
-        ("model/file_analysis/shown.rs", "fn format_type_in", "type label"),
-        ("model/file_analysis/shown.rs", "fn type_label_in", "type label"),
-        ("model/file_analysis/shown.rs", "fn format_type_shape", "type label"),
-        ("model/file_analysis/shown.rs", "fn format_type_root", "type label"),
-        ("model/file_analysis/shown.rs", "fn open_tuple", "type label"),
-        ("model/file_analysis/shown.rs", "fn holds_list", "type label"),
-        ("model/file_analysis/shown.rs", "enum LabelTarget", "a label part's click target"),
-        ("model/file_analysis/shown.rs", "impl TypeLabel", "type label"),
-        ("model/file_analysis/shown.rs", "struct TypeRender<'v>", "the label renderer"),
-        ("model/file_analysis/shown.rs", "impl<'v> TypeRender<'v>", "the label renderer"),
-        ("model/file_analysis/shown.rs", "fn parametric_label", "type label"),
-        ("model/file_analysis/core_types.rs", "fn display_type", "type label"),
-        ("model/file_analysis/core_types.rs", "fn display_type_with", "type label"),
-        ("model/file_analysis/core_types.rs", "fn display_type_in", "type label"),
-        ("model/file_analysis/core_types.rs", "fn sigil_states", "inlay: whether the sigil already says the type"),
-        ("model/conventions.rs", "fn sigil_states", "inlay: whether the sigil already says the type"),
-        ("model/file_analysis/hover.rs", "fn render_type_formal", "hover"),
-        ("model/file_analysis/hover.rs", "fn render_type", "hover"),
-        ("model/file_analysis/hover.rs", "fn render_type_brief", "hover"),
-        ("model/file_analysis/hover.rs", "fn display_type_brief_of", "hover"),
-        ("model/file_analysis/hover.rs", "fn display_type_of", "hover"),
-        ("model/file_analysis/hover.rs", "fn native_type_spelling", "hover"),
-        ("model/file_analysis/hover.rs", "fn method_hover_on", "hover"),
-        ("model/file_analysis/type_hints.rs", "fn variable_hint", "inlay"),
-        ("model/file_analysis/type_hints.rs", "fn return_hint", "inlay"),
-        ("model/file_analysis/type_hints.rs", "fn return_relation", "inlay"),
-        ("model/file_analysis/type_hints.rs", "fn return_relation_with", "inlay"),
-        ("lsp/symbols/hover.rs", "struct CallView", "hover"),
-        ("lsp/symbols/hover.rs", "fn render_symbol_hover", "hover"),
-        ("lsp/symbols/signature.rs", "fn native_signature_help", "signature label"),
-        ("lsp/symbols/completion.rs", "fn format_imported_signature", "completion detail"),
-        ("index/resolve/imports.rs", "fn completion_detail_for_import", "completion detail"),
-        ("lsp/cli/query.rs", "fn cli_dump_package", "--dump-package output"),
-        ("lsp/plugin_cli.rs", "fn diff_emissions", "plugin CLI output"),
-    ];
+    // The engine's own vocabulary (the lattice the solver absorbs), and the one
+    // file that reads an answer back to write it (`Shown`).
+    const OWNED: &[&str] =
+        &["model/file_analysis/types.rs", "model/file_analysis/list_reads.rs", "model/file_analysis/shown.rs"];
     const SITES: &[(&str, usize, &str)] = &[
-        ("build/builder/aliases.rs", 5, "minted payloads and literal types: layer 4 (the bag speaks it)"),
-        ("build/builder/emit.rs", 36, "minted payloads and literal types: layer 4 (the bag speaks it)"),
         ("build/builder/extract.rs", 2, "minted payloads and literal types: layer 4 (the bag speaks it)"),
-        ("build/builder/fold.rs", 1, "minted payloads and literal types: layer 4 (the bag speaks it)"),
-        ("build/builder/frameworks.rs", 7, "minted payloads and literal types: layer 4 (the bag speaks it) (isa spellings)"),
-        ("build/builder/infra.rs", 7, "minted payloads and literal types: layer 4 (the bag speaks it)"),
-        ("build/builder/mod.rs", 1, "minted payloads and literal types: layer 4 (the bag speaks it)"),
-        ("build/builder/narrowing.rs", 15, "minted payloads and literal types: layer 4 (the bag speaks it) (guard predicates)"),
-        ("build/builder/pipeline.rs", 3, "minted payloads and literal types: layer 4 (the bag speaks it)"),
-        ("build/builder/plugin_emit.rs", 2, "minted payloads and literal types: layer 4 (the bag speaks it) (plugin emissions)"),
-        ("build/builder/visit_bless.rs", 1, "minted payloads and literal types: layer 4 (the bag speaks it)"),
-        ("build/builder/visit_decl.rs", 9, "minted payloads and literal types: layer 4 (the bag speaks it)"),
-        ("build/builder/visit_method.rs", 2, "minted payloads and literal types: layer 4 (the bag speaks it)"),
-        ("build/cpp_reparse/defs.rs", 6, "(c) packs and the plugin API's declarations"),
-        ("build/cursor_sentinel.rs", 6, "(a) receivers and dispatch: the pack cursor's receiver; the domain slot is (d) completion by expected type"),
-        ("build/language_driver.rs", 2, "(c) packs and the plugin API's declarations"),
-        ("build/packs/cpp.rs", 3, "(c) packs and the plugin API's declarations"),
-        ("build/packs/php.rs", 11, "(c) packs and the plugin API's declarations"),
-        ("build/packs/python.rs", 17, "(c) packs and the plugin API's declarations"),
+        ("build/cursor_sentinel.rs", 4, "(a) receivers and dispatch: the pack cursor's receiver; the domain slot is (d) completion by expected type"),
         ("build/plugin/mod.rs", 12, "(c) packs and the plugin API's declarations"),
         ("build/plugin/rhai_host.rs", 33, "(c) packs and the plugin API's declarations: the type constructors the plugin engine registers"),
-        ("build/query_extract/extract/flow.rs", 7, "(c) packs and the plugin API's declarations"),
-        ("build/query_extract/extract/mod.rs", 5, "(c) packs and the plugin API's declarations"),
-        ("build/query_extract/extract/narrowing.rs", 6, "(c) packs and the plugin API's declarations"),
-        ("build/query_extract/mod.rs", 1, "(c) packs and the plugin API's declarations"),
-        ("build/query_extract/packs.rs", 5, "(c) packs and the plugin API's declarations"),
-        ("build/query_extract/skeleton.rs", 12, "(c) packs and the plugin API's declarations; the slot owner read is (a) receivers and dispatch, TODO(slot-owner-deferred)"),
-        ("build/query_extract/vocab.rs", 10, "(c) packs and the plugin API's declarations"),
         ("index/module_index/lookup.rs", 1, "(c) packs and the plugin API's declarations: loader shapes"),
-        ("index/module_index/mod.rs", 2, "(c) packs and the plugin API's declarations: loader shapes"),
         ("index/module_index/queries.rs", 1, "(a) receivers and dispatch: a cached sub return"),
+        ("index/module_index/mod.rs", 1, "(a) receivers and dispatch: the test-only cached sub return's import"),
         ("index/module_resolver/thread.rs", 2, "(a) receivers and dispatch: descent asks for the classes a gated emission names"),
-        ("index/resolve/definitions.rs", 1, "(a) receivers and dispatch: goto-def dispatch on a parametric receiver"),
         ("index/resolve/hierarchy.rs", 1, "(a) receivers and dispatch"),
-        ("index/resolve/imports.rs", 1, "a `→ T` label built inside the candidate list: presentation, inline"),
         ("lsp/backend/completion.rs", 1, "(d) completion by expected type: an enum-typed slot"),
-        ("lsp/cursor_context.rs", 12, "(a) receivers and dispatch: completion's receiver"),
+        ("lsp/cursor_context.rs", 6, "(a) receivers and dispatch: completion's receiver"),
         ("lsp/cursor_slot.rs", 6, "(d) completion by expected type"),
+        ("lsp/cli/query.rs", 1, "minted payloads: layer 4 (the bag speaks it) (`--dump-package` lists the writes whose payload is a type)"),
+        ("lsp/plugin_cli.rs", 2, "minted payloads: layer 4 (the bag speaks it) (`--plugin-run` prints the payloads a plugin added)"),
         ("lsp/symbols/completion.rs", 7, "(d) completion by expected type; member completion on a receiver is (a) receivers and dispatch"),
         ("lsp/symbols/diagnostics.rs", 4, "(b) key owners, narrowing and the lints they decide: the adapter decides the lint by the variant (rule #3)"),
-        ("lsp/symbols/hover.rs", 4, "(a) receivers and dispatch: hover picks the receiver's arm and substitutes a template"),
+        ("lsp/symbols/hover.rs", 1, "(a) receivers and dispatch: hover picks the receiver's arm and substitutes a template"),
         ("lsp/symbols/mod.rs", 1, "a re-export"),
-        ("model/builtins.rs", 2, "minted payloads and literal types: layer 4 (the bag speaks it) (the builtin table's return slot)"),
-        ("model/file_analysis/class_queries.rs", 18, "(a) receivers and dispatch; misplaced writes and field domains are (b) key owners, narrowing and the lints they decide"),
+        ("model/file_analysis/class_queries.rs", 11, "(a) receivers and dispatch; misplaced writes and field domains are (b) key owners, narrowing and the lints they decide"),
         ("model/file_analysis/completion.rs", 4, "(d) completion by expected type: signature param types"),
         ("model/file_analysis/control.rs", 3, "minted payloads and literal types: layer 4 (the bag speaks it)"),
         ("model/file_analysis/core_types.rs", 1, "minted payloads and literal types: layer 4 (the bag speaks it) (an extraction's witness)"),
         ("model/file_analysis/cross_file.rs", 5, "(a) receivers and dispatch: a cross-file sub's return; loader shapes are (c) packs and the plugin API's declarations"),
         ("model/file_analysis/dispatch.rs", 7, "(b) key owners, narrowing and the lints they decide: deref verdicts and guard predicates; receiver owners are (a) receivers and dispatch"),
-        ("model/file_analysis/enrichment.rs", 11, "(b) key owners, narrowing and the lints they decide: guard redundancy, deref verdicts; loader config params are (c) packs and the plugin API's declarations"),
-        ("model/file_analysis/hover.rs", 3, "hover applies the use to the read (`used`): (b) key owners, narrowing and the lints they decide"),
-        ("model/file_analysis/invocants.rs", 42, "(a) receivers and dispatch: the invocant ladder and dispatch projections"),
+        ("model/file_analysis/enrichment.rs", 10, "(b) key owners, narrowing and the lints they decide: guard redundancy, deref verdicts; loader config params are (c) packs and the plugin API's declarations"),
+        ("model/file_analysis/hover.rs", 1, "hover applies the use to the read (`used`): (b) key owners, narrowing and the lints they decide"),
+        ("model/file_analysis/invocants.rs", 22, "(a) receivers and dispatch: the invocant ladder and dispatch projections"),
         ("model/file_analysis/mod.rs", 10, "the `DefNameOf`, `KTerm`, `Keyer` and `Lower` aliases, the resolve memo ((a) receivers and dispatch) and plugin loader config ((c) packs and the plugin API's declarations)"),
-        ("model/file_analysis/queries.rs", 26, "(a) receivers and dispatch: the query front doors shape their answers"),
+        ("model/file_analysis/queries.rs", 23, "(a) receivers and dispatch: the query front doors shape their answers"),
         ("model/file_analysis/recursion.rs", 5, "the engine's aliases for the solver's recursion types: go with the alias at layer 6"),
         ("model/file_analysis/solver_rules.rs", 20, "the typed bridge: deleted at layer 6 (the engine-kind rules)"),
-        ("model/file_analysis/type_hints.rs", 2, "(a) receivers and dispatch: the inlay probe builds a branded receiver"),
         ("model/surface.rs", 10, "the stored form: layer 6"),
         ("model/witnesses/index_reads.rs", 2, "(c) packs and the plugin API's declarations: loader shapes"),
         ("model/witnesses/lazy.rs", 3, "minted payloads and literal types: layer 4 (the bag speaks it)"),
         ("model/witnesses/mod.rs", 2, "minted payloads and literal types: layer 4 (the bag speaks it)"),
         ("model/witnesses/mutation_extension.rs", 102, "engine value rules: layer 3 (one join, write, part read) (the write; +1 typing the right sides a write looks into)"),
-        ("model/witnesses/query.rs", 8, "engine value rules: layer 3 (one join, write, part read)"),
+        ("model/witnesses/query.rs", 7, "engine value rules: layer 3 (one join, write, part read)"),
         ("model/witnesses/reducers.rs", 103, "engine value rules: layer 3 (one join, write, part read)"),
         ("model/witnesses/registry.rs", 327, "engine value rules: layer 3 (one join, write, part read); payload reads: layer 4"),
         ("model/witnesses/solver/engine.rs", 73, "the typed bridge: deleted at layer 6 (+2 `Closed::Lazy`: which right sides a write looks into)"),
         ("model/witnesses/solver/mod.rs", 5, "the typed bridge: deleted at layer 6"),
         ("model/witnesses/solver/stored.rs", 20, "the stored form: layer 6"),
-        ("model/witnesses/types.rs", 28, "minted payloads and literal types: layer 4 (the bag speaks it) (the payload enum)"),
+        ("model/witnesses/stated.rs", 7, "the one exit of a type a source site states (`only_the_model_opens_a_stated_type`): layer 6"),
+        ("model/witnesses/types.rs", 26, "minted payloads and literal types: layer 4 (the bag speaks it) (the payload enum)"),
     ];
 
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
-    let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
-    let mut drift = Vec::new();
     let mut seen: HashMap<String, usize> = HashMap::new();
-    let mut found_items: Vec<(&str, &str)> = Vec::new();
     for (path, layer, stem) in source_files() {
         let rel = path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
         if layer == Layer::Solver || OWNED.contains(&rel.as_str()) || stem == "tests" || rel.contains("/tests/") {
             continue;
         }
-        let mut code = without_test_modules(&code_only(&fs::read_to_string(&path).unwrap()));
-        for (file, header, _) in PRESENTATION.iter().filter(|(f, _, _)| *f == rel) {
-            let mut from = 0;
-            while let Some(at) = code[from..].find(header).map(|n| from + n) {
-                from = at + header.len();
-                let whole = !code[..at].bytes().next_back().is_some_and(ident)
-                    && !code.as_bytes().get(from).copied().is_some_and(ident);
-                let Some(open) = code[from..].find(['{', ';']).map(|n| from + n) else { break };
-                if !whole || code.as_bytes()[open] == b';' {
-                    continue;
-                }
-                let end = balanced_from(&code, open, b'{', b'}');
-                code.replace_range(at..end, &" ".repeat(end - at));
-                found_items.push((file, header));
-            }
-        }
+        let code = without_test_modules(&code_only(&fs::read_to_string(&path).unwrap()));
         // The solver's value is told from serde's by what the file imports.
         let names_value = code.contains("solver::value::") || code.contains("solver::Value");
         let n = code
@@ -747,13 +665,61 @@ fn only_the_solver_and_presentation_destructure_types() {
             seen.insert(rel, n);
         }
     }
-    for (file, header, _) in PRESENTATION {
-        if !found_items.contains(&(*file, *header)) {
-            drift.push(format!("{file}: presentation item `{header}` not found — drop the entry"));
+    let drift = allowlist_drift("types destructured outside the solver and presentation", &seen, SITES);
+    assert!(drift.is_empty(), "{}", drift.join("\n"));
+}
+
+/// A label is the end of the line: `Shown` keeps the answer it was read from
+/// to itself, so nothing that prints a type can hand one back to a query, a
+/// dispatch or the solver. Privacy holds the field; this holds the file, the
+/// one place that could write a way out: no signature there answers a type, no
+/// conversion or dereference leads back to one, and no field exposes it.
+#[test]
+fn a_shown_type_has_no_way_back() {
+    const TYPES: &[&str] = &["InferredType", "ParametricType", "Value", "Held", "Seq", "Recursion", "EngineKinds"];
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/model/file_analysis/shown.rs");
+    let code = without_test_modules(&code_only(&fs::read_to_string(path).unwrap()));
+    let names = |text: &str| text.split(|c: char| !(c.is_alphanumeric() || c == '_')).any(|w| TYPES.contains(&w));
+    let mut out: Vec<String> = Vec::new();
+    // What a function answers, a closure handed in included.
+    for (at, _) in code.match_indices("->") {
+        let answer = code[at..].split(['{', ';']).next().unwrap();
+        if names(answer.split("where").next().unwrap()) {
+            out.push(answer.trim().to_string());
         }
     }
-    drift.extend(allowlist_drift("types destructured outside the solver and presentation", &seen, SITES));
-    assert!(drift.is_empty(), "{}", drift.join("\n"));
+    for line in code.lines().map(str::trim) {
+        let leaves = line.starts_with("impl")
+            && line.split_once(" for ").is_some_and(|(what, whom)| {
+                names(whom) || ["Deref", "AsRef", "Borrow", "Into", "Serialize"].iter().any(|t| what.contains(t))
+            });
+        let exposes = (line.starts_with("pub") && !line.contains("fn ") && !line.starts_with("pub use")) && names(line);
+        if (leaves || exposes) && line != "pub struct Shown(InferredType);" {
+            out.push(line.to_string());
+        }
+    }
+    assert!(out.is_empty(), "a type leaves the display form: {out:#?}");
+}
+
+/// A type a source site states (`Stated`) is minted closed: a pack or an
+/// extractor picks a constructor and never sees a variant. The model opens
+/// it, in one file, to make the payload, bound or deferred return the bag
+/// holds. A second opener would hand its caller the solver's value to match
+/// on, which is what the seal is for. Tests open one to compare it.
+#[test]
+fn only_the_model_opens_a_stated_type() {
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut opens: Vec<String> = Vec::new();
+    for (path, layer, stem) in source_files() {
+        let rel = path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
+        if layer == Layer::Solver || stem == "tests" || rel.contains("/tests/") || rel == "layering_tests.rs" {
+            continue;
+        }
+        if without_test_modules(&code_only(&fs::read_to_string(&path).unwrap())).contains("into_bag_value") {
+            opens.push(rel);
+        }
+    }
+    assert_eq!(opens, ["model/witnesses/stated.rs"], "a stated type is opened outside the model's one exit");
 }
 
 /// `Never` is a projection of the effect lane, made where the registry
@@ -1502,137 +1468,90 @@ fn verb_readiness_policies_are_enumerated() {
     );
 }
 
-/// What an environment variable may steer.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum EnvRole {
-    /// How much work runs: a fuel, a time budget, a watchdog bound.
-    Budget,
-    /// How much a cache or queue holds.
-    Cap,
-    /// Timing, counters, traces, debug prints and dump files: output only.
-    Instrument,
-    /// Where inputs live or how the host is set up (`$HOME`, `$CC`, the
-    /// plugin directory, the test runner).
-    Host,
-    /// Kept by PR 805 for Veesh to rule on; each picks behaviour, not amount.
-    PendingRuling,
-}
-
-/// No switch takes the binary off its production path (CLAUDE.md): an env
-/// variable may change how much work runs, or what is reported about it,
-/// never which code runs. A new read fails here until it is added with the
-/// role it plays, and a read that goes away fails until its row does, so a
-/// kill switch cannot arrive as a one-line `env::var` nobody looks at.
-///
-/// The name must be a literal at the read: a helper that takes the name as a
-/// string would hide its callers' names from this list, so it takes a closed
-/// enum instead (`json_sink::Sink`) and matches each variant to a literal.
+/// The environment is read in `util/settings.rs` and nowhere else, whatever
+/// the read is spelled as. There a variable is a variant of its role's enum
+/// (budget, cap, instrument, host), so a new one is given a role before it can
+/// be read, and one nothing reads does not compile.
 #[test]
-fn env_reads_are_knobs_not_switches() {
-    use EnvRole::*;
-    const ALLOW: &[(&str, EnvRole, &str)] = &[
-        ("PERL_LSP_RESOLVE_FUEL", Budget, "steps one query may take"),
-        ("PERL_LSP_RESOLVE_BUDGET_MILLISECONDS", Budget, "wall time one query may take"),
-        ("PERL_LSP_QUERY_WORK", Budget, "the CLI's query work budget"),
-        ("PERL_LSP_QUERY_BYTES", Budget, "the CLI's query byte budget"),
-        ("PERL_LSP_MAX_RSS_MB", Budget, "watchdog bound"),
-        ("PERL_LSP_MAX_SECONDS", Budget, "watchdog bound"),
-        ("PERL_LSP_RHAI_MAX_OPS", Budget, "operations one plugin call may take"),
-        ("PERL_LSP_ENRICH_DEPTH", Budget, "depth at which a new enriched copy is built"),
-        ("PERL_LSP_BENCH_ITERS", Budget, "how many times the bench verb re-analyzes"),
-        ("PERL_LSP_MAX_CACHE_MB", Cap, "server cache cap"),
-        ("PERL_LSP_SWEEP_INFLIGHT_SOURCE_MB", Cap, "sweep's in-flight source bytes"),
-        ("PERL_LSP_GATHER_CACHE_MB", Cap, "C/C++ gather cache"),
-        ("PERL_LSP_WRITE_QUEUE_DEPTH", Cap, "persist writer queue"),
-        ("PERL_LSP_BAG_CACHE_MB", Cap, "rehydration LRU; set, it pins the cap"),
-        ("PERL_LSP_SWEEP_PROBE_MEMO_ENTRIES", Cap, "sweep probe memo"),
-        ("PERL_LSP_SWEEP_PROVIDER_CACHE_MB", Cap, "sweep provider cache"),
-        ("PERL_LSP_ENRICHED_CAP", Cap, "enrichment overlay entries"),
-        ("PERL_LSP_ENRICHED_MB", Cap, "enrichment overlay bytes"),
-        ("PERL_LSP_TIMINGS", Instrument, "per-module build timings"),
-        ("PERL_LSP_PLUGIN_STATS", Instrument, "plugin counters"),
-        ("PERL_LSP_PHASE_TIMING", Instrument, "per-phase timing"),
-        ("PERL_LSP_TRACE_FILE", Instrument, "trace output file"),
-        ("PERL_LSP_STALL_WARN_SECONDS", Instrument, "when a stall warning prints"),
-        ("PERL_LSP_QUAL_DUMP", Instrument, "dump file"),
-        ("PERL_LSP_BUDGET_TRACE", Instrument, "budget trace file"),
-        ("PERL_LSP_GHOST_STATS", Instrument, "counters"),
-        ("PERL_LSP_GHOST_REEMIT_MILLISECONDS", Instrument, "how often counters re-print"),
-        ("PERL_LSP_PROBES", Instrument, "probe counters"),
-        ("PERL_LSP_GHOST_TRACE", Instrument, "counter trace"),
-        ("PERL_LSP_GHOST_JSON", Instrument, "counter sink file"),
-        ("PERL_LSP_GHOST_JSON_DIR", Instrument, "counter sink directory"),
-        ("PERL_LSP_TIMINGS_JSON", Instrument, "timings sink file"),
-        ("PERL_LSP_TIMINGS_JSON_DIR", Instrument, "timings sink directory"),
-        ("PERL_LSP_HEAP_JSON", Instrument, "heap composition file"),
-        ("PERL_LSP_HEAP_JSON_DIR", Instrument, "heap composition directory"),
-        ("PERL_LSP_HEAP_DUMP", Instrument, "heap composition print"),
-        ("PERL_LSP_MEM_REPORT", Instrument, "cache size print"),
-        ("PERL_LSP_BENCH", Instrument, "per-module landing times"),
-        ("PERL_LSP_EQUIV_DUMP_DIR", Instrument, "equivalence dump directory"),
-        ("PERL_LSP_SKEL_DUMP_DIR", Instrument, "skeleton dump directory"),
-        ("PERL_LSP_SALVAGE_DEBUG", Instrument, "debug print"),
-        ("PERL_LSP_SALVAGE_DUMP", Instrument, "dump file"),
-        ("PERL_LSP_REFS_DEBUG", Instrument, "debug print"),
-        ("PERL_LSP_REHYDRATE_TRACE", Instrument, "rehydration trace"),
-        ("PERL_LSP_REHYDRATE_TRACE_EVERY", Instrument, "rehydration trace interval"),
-        ("PERL_LSP_PLUGIN_DIR", Host, "where extra plugins live"),
-        ("HOME", Host, "cache directory"),
-        ("XDG_CACHE_HOME", Host, "cache directory"),
-        ("PATH", Host, "compiler discovery"),
-        ("CC", Host, "compiler discovery"),
-        ("CXX", Host, "compiler discovery"),
-        ("NEXTEST_EXECUTION_MODE", Host, "refuses to run tests outside nextest"),
-        ("PERL_LSP_EQUIV_ASK_ORDER", PendingRuling, "reverses the order --equiv-dump asks in"),
-        ("PERL_LSP_RENAME_SCOPE", PendingRuling, "picks the CLI rename scope"),
-        ("PERL_LSP_STRICT_RESIDENCY", PendingRuling, "turns the residency tripwire into a hard error"),
-        ("PERL_LSP_SQLITE_SYNC", PendingRuling, "picks SQLite's synchronous mode"),
-        ("PERL_LSP_LONG_LIVED", PendingRuling, "picks the long-lived index policy"),
+fn the_environment_is_read_only_in_settings() {
+    const READERS: &[&str] = &[
+        "util/settings.rs",
+        "util/nextest_only.rs", // test builds only; `tests/*.rs` include it by path
     ];
-
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut seen: HashMap<String, Vec<String>> = HashMap::new();
     let mut out = Vec::new();
     for (path, _, _) in source_files() {
-        let raw = fs::read_to_string(&path).expect("read source");
-        let code = without_test_modules(&code_only(&raw));
-        let rel = path.strip_prefix(&src).expect("under src/").to_string_lossy().to_string();
-        for needle in ["env::var(", "env::var_os("] {
-            let mut from = 0;
-            while let Some(at) = code[from..].find(needle).map(|n| from + n) {
-                from = at + needle.len();
-                // `code_only` keeps byte offsets, so the argument is read raw.
-                let arg = raw[from..].split(')').next().unwrap_or("").trim();
-                let line = raw[..at].lines().count();
-                match arg.strip_prefix('"').and_then(|a| a.strip_suffix('"')) {
-                    Some(name) => seen.entry(name.to_string()).or_default().push(format!("{rel}:{line}")),
-                    None => out.push(format!(
-                        "{rel}:{line} reads env var `{arg}`, which is not a literal name: \
-                         take a closed enum and match each variant to a literal read"
-                    )),
+        let rel = path.strip_prefix(&src).expect("under src/").to_string_lossy().replace('\\', "/");
+        if READERS.contains(&rel.as_str()) {
+            continue;
+        }
+        let code = without_test_modules(&code_only(&fs::read_to_string(&path).expect("read source")));
+        for at in environment_reads(&code) {
+            let line = code[..at].matches('\n').count() + 1;
+            let text = code[at..].lines().next().unwrap_or("").trim();
+            out.push(format!("src/{rel}:{line}: `{text}`"));
+        }
+    }
+    assert!(
+        out.is_empty(),
+        "read the environment through crate::util::settings: a budget, cap, instrument or host \
+         setting is a variant there. Anything that turns a memo, cut, prefilter or lane off, or \
+         picks between two paths, is not allowed:\n{}",
+        out.join("\n")
+    );
+}
+
+/// Offsets in `code` that can reach an environment variable: any item of
+/// `std::env` but the few that read none, the module renamed or globbed, the
+/// compile-time read, and libc's.
+fn environment_reads(code: &str) -> Vec<usize> {
+    const HARMLESS: &[&str] = &["args", "args_os", "temp_dir", "current_dir", "current_exe", "split_paths", "join_paths"];
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = Vec::new();
+    for word in ["env", "option_env", "getenv", "environ"] {
+        for (at, _) in code.match_indices(word) {
+            let after = &code[at + word.len()..];
+            if code[..at].ends_with(ident) || after.starts_with(ident) {
+                continue;
+            }
+            let after = after.trim_start();
+            let reads = match after.strip_prefix("::") {
+                _ if word != "env" => true,
+                Some(item) => {
+                    let item = item.trim_start();
+                    let name = &item[..item.find(|c| !ident(c)).unwrap_or(item.len())];
+                    !HARMLESS.contains(&name)
                 }
+                None => after.starts_with("as "),
+            };
+            if reads {
+                out.push(at);
             }
         }
     }
+    out
+}
 
-    let mut keys: Vec<&String> = seen.keys().collect();
-    keys.sort();
-    for key in keys {
-        if !ALLOW.iter().any(|(k, _, _)| k == key) {
-            out.push(format!(
-                "{key} is read at {} and has no row: a budget, cap, instrument or host \
-                 setting gets a row with its role; anything that turns a memo, cut, \
-                 prefilter or lane off, or picks between two paths, is not allowed",
-                seen[key].join(", ")
-            ));
-        }
+#[test]
+fn every_spelling_of_an_environment_read_is_seen() {
+    for code in [
+        r#"std::env::var("X")"#,
+        r#"std::env::var_os("X")"#,
+        r#"use std::env::var; fn f() { var("X"); }"#,
+        r#"use std::env::{self, var};"#,
+        r#"use std::env::*;"#,
+        r#"use std::env as e;"#,
+        r#"Some("X").map(std::env::var)"#,
+        r#"std::env::vars()"#,
+        r#"std::env :: var("X")"#,
+        r#"option_env!("X")"#,
+        r#"unsafe { libc::getenv(name) }"#,
+    ] {
+        assert!(!environment_reads(code).is_empty(), "missed: {code}");
     }
-    for (key, _, _) in ALLOW {
-        if !seen.contains_key(*key) {
-            out.push(format!("{key} has a row but nothing reads it: drop the row"));
-        }
+    for code in ["std::env::args()", "std::env::temp_dir()", r#"env!("CARGO_MANIFEST_DIR")"#, "let env = 1;"] {
+        assert!(environment_reads(code).is_empty(), "wrongly flagged: {code}");
     }
-    assert!(out.is_empty(), "env reads drifted from the allowlist:\n{}", out.join("\n"));
 }
 
 /// A time-valued tunable must say its unit in its name.
@@ -1645,30 +1564,20 @@ fn env_reads_are_knobs_not_switches() {
 /// not covered here.
 #[test]
 fn time_valued_env_vars_name_their_unit() {
-    let mut offenders: Vec<String> = Vec::new();
-    let mut files: Vec<(PathBuf, Layer, String)> = Vec::new();
-    collect_rs(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src"), Layer::Util, None, &mut files);
-
-    for (path, _, _) in &files {
-        let text = fs::read_to_string(path).unwrap_or_default();
-        for raw in text.split("env::var(\"").skip(1) {
-            let Some(name) = raw.split('"').next() else { continue };
-            let upper = name.to_ascii_uppercase();
+    let settings = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/util/settings.rs");
+    let text = fs::read_to_string(settings).expect("read settings");
+    let names: Vec<&str> =
+        text.lines().filter_map(|l| l.trim().strip_suffix("\",")?.split_once(" = \"")).map(|(_, name)| name).collect();
+    assert!(names.contains(&"PERL_LSP_MAX_SECONDS"), "the settings' names were not found: {names:?}");
+    let mut offenders: Vec<&str> = names
+        .into_iter()
+        .filter(|name| {
             // Names that promise a duration but do not say in what unit.
-            let time_shaped = upper.ends_with("_MS")
-                || upper.ends_with("_SEC")
-                || upper.ends_with("_SECS")
-                || upper.contains("TIMEOUT")
-                || upper.contains("_WAIT")
-                || upper.contains("_DELAY")
-                || upper.contains("_INTERVAL");
-            let says_unit =
-                upper.ends_with("_SECONDS") || upper.ends_with("_MILLISECONDS");
-            if time_shaped && !says_unit {
-                offenders.push(format!("{} in {}", name, path.display()));
-            }
-        }
-    }
+            let time_shaped = ["_MS", "_SEC", "_SECS"].iter().any(|end| name.ends_with(end))
+                || ["TIMEOUT", "_WAIT", "_DELAY", "_INTERVAL"].iter().any(|part| name.contains(part));
+            time_shaped && !name.ends_with("_SECONDS") && !name.ends_with("_MILLISECONDS")
+        })
+        .collect();
     offenders.sort();
     offenders.dedup();
     assert!(
@@ -1914,6 +1823,24 @@ fn allowlist_drift(what: &str, seen: &HashMap<String, usize>, allow: &[(&str, us
         }
     }
     out
+}
+
+/// What a Perl builtin does with its operand is a column of
+/// `model/builtins.rs`: the build and the CST view ask the table's question
+/// (`takes_list_end`, `asks_of_operand`), and a name spelled beside it is a
+/// second list that drifts. Every name whose row carries the column is
+/// probed, so a new row is covered from the commit that adds it.
+#[test]
+fn handled_builtins_are_read_off_the_table() {
+    let names: Vec<String> = crate::model::builtins::handled_names().map(|n| format!("\"{n}\"")).collect();
+    let files: Vec<(String, String)> = layer_files(&[Layer::Cst, Layer::Build])
+        .into_iter()
+        .filter(|(rel, _)| rel.starts_with("build/builder/") || rel.starts_with("cst"))
+        .filter(|(rel, _)| !rel.contains("/tests/") && !rel.ends_with("_tests.rs"))
+        .collect();
+    let seen = count_lines(&files, &|l| names.iter().any(|n| l.contains(n.as_str())));
+    let drift = allowlist_drift("a builtin named beside its table", &seen, &[]);
+    assert!(drift.is_empty(), "{}", drift.join("\n"));
 }
 
 /// Rule #12: a language's spellings have ONE home — `conventions.rs` for
@@ -2490,7 +2417,7 @@ fn node_kinds_are_read_by_id() {
         ("build/cpp_reparse/validate.rs", 9, "the C++ reparse compiles in builds that do not link its grammar: legacy"),
         ("build/cursor_sentinel.rs", 5, "kinds a pack declares by name, for any grammar"),
         ("build/query_predicates.rs", 3, "kinds a query document names, for any grammar"),
-        ("cst.rs", 5, "tokens: the assignment operator, a binary operator, `no`, `{`, and a func1op's keyword"),
+        ("cst.rs", 4, "tokens: the assignment operator, a binary operator, `no` and `{`"),
         ("cst/syntax.rs", 2, "`SyntaxNode::kind`, the name itself, and its Debug"),
         ("lsp/cli/mod.rs", 1, "`--parse` prints the kind's name"),
         ("lsp/cursor_context.rs", 5, "the Perl cursor detector (rule #6): `->`, brackets and commas are tokens"),
@@ -2674,7 +2601,6 @@ fn raw_scope_climbs_are_containment_only() {
         chain_call || parent_step || t.contains("scope_parent") || (t.contains("successors(") && t.contains(".parent"))
     });
     let allow: &[(&str, usize, &str)] = &[
-        ("build/builder/infra.rs", 1, "package_for_node: the package of the innermost scope that names one"),
         ("cst/syntax.rs", 5, "the syntax tree's own node parents, not scopes"),
         ("build/builder/visit_use.rs", 2, "find_sub_symbol_for[_scope]: the Sub/Method body a scope sits in"),
         ("model/file_analysis/core_types.rs", 2, "scope_depth: nesting depth, the innermost-scope tie-break and the variable-completion rank; owning_callable: the first body up the tree that names its callable"),
@@ -3084,6 +3010,38 @@ fn source_files_are_read_through_read_source() {
     );
 }
 
+/// A thread-local flag is set with `util::hold::hold`, whose guard puts it
+/// back. A panic is caught per file and the thread goes on to the next one,
+/// so a flag set and put back by two statements stays set for every file
+/// after a panic between them.
+#[test]
+fn thread_flags_are_held_by_a_guard() {
+    const SET_BY_HAND: &[(&str, usize, &str)] = &[
+        ("index/module_resolver/thread.rs", 1, "set once, for the resolver thread's life"),
+        ("model/witnesses/registry.rs", 2, "TOUCHED_EXPR, a counter's own mark, cleared by each query that starts"),
+        ("solver/value/join.rs", 5, "IN_STORE and ONE_JOIN, put back by guards of their own"),
+    ];
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut seen = HashMap::new();
+    for (f, _layer, _module) in source_files() {
+        let rel = f.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
+        let code = without_test_modules(&code_only(&fs::read_to_string(&f).expect("read source")));
+        // `KEY.with(|c| c.set(true))`, or `KEY.set(true)`
+        let of_a_thread_local = |l: &str| {
+            l.contains(".with(|") || l.split(".set(").next().is_some_and(|key| {
+                let name = key.rsplit(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("");
+                name.len() > 1 && !name.chars().any(char::is_lowercase)
+            })
+        };
+        let n = code.lines().filter(|l| (l.contains(".set(true)") || l.contains(".set(false)")) && of_a_thread_local(l)).count();
+        if n > 0 {
+            seen.insert(rel, n);
+        }
+    }
+    let drift = allowlist_drift("a thread-local flag set by hand", &seen, SET_BY_HAND);
+    assert!(drift.is_empty(), "{}", drift.join("\n"));
+}
+
 /// A bag walk that recurses on its own — directly, or through one helper in
 /// the same file — follows edges `query_rec` never frames, so it carries its
 /// own cycle guard and grows its own stack (`with_stack_headroom` marks the
@@ -3180,6 +3138,30 @@ fn lane_mutators_move_their_generation() {
         }
     }
     assert_eq!(allowed_seen, allow.len(), "an allowlisted mutator is gone: shrink the list");
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// What the solver keeps is keyed and ordered by names a run repeats. A
+/// table under std's hasher is walked in a new order every process, and a
+/// witness bag's address differs between two copies of one file, so either
+/// makes the same check do different work each run (`solver::FixedState`,
+/// `witnesses::BagId`).
+#[test]
+fn the_solver_repeats_itself() {
+    let std_tables = count_lines(&layer_files(&[Layer::Solver]), &|l| l.contains("std::collections::Hash") || l.contains("collections::{") && l.contains("Hash"));
+    let mut bad = allowlist_drift(
+        "std-hashed solver tables",
+        &std_tables,
+        &[("solver/mod.rs", 2, "the aliases over `FixedState`")],
+    );
+    let addresses = count_lines(&layer_files(&[Layer::Model]), &|l| {
+        l.contains("bag as *const")
+            || l.contains("self as *const FileAnalysis")
+            || l.contains("scopes.as_ptr()")
+            || (l.contains("ptr_eq(") || l.contains("ptr::eq(")) && ["bag", "witnesses", "full", "enriched", "whole", "fa"].iter().any(|n| l.contains(n))
+            || l.contains("self as *const Self as usize")
+    });
+    bad.extend(allowlist_drift("a file's copy named by its address", &addresses, &[]));
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 

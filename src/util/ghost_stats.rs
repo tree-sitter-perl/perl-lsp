@@ -18,6 +18,8 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
+use super::settings::Instrument;
+
 /// Ghost-key capacity per cache. Fixed rather than 2x-live because live
 /// entry counts are byte-derived and vary 100x by language (cpp bags ~700 KB
 /// ⇒ ~180 entries under 128 MiB; Perl analyses tens of KB ⇒ thousands).
@@ -55,9 +57,8 @@ const ATTRIBUTION_REEMIT_MILLISECONDS: u64 = 60_000;
 fn attribution_reemit_interval() -> u64 {
     static I: OnceLock<u64> = OnceLock::new();
     *I.get_or_init(|| {
-        std::env::var("PERL_LSP_GHOST_REEMIT_MILLISECONDS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
+        Instrument::GhostReemitMilliseconds
+            .number()
             .filter(|v| *v > 0)
             .unwrap_or(ATTRIBUTION_REEMIT_MILLISECONDS)
     })
@@ -78,11 +79,11 @@ enum Sink {
 
 fn sink() -> &'static Sink {
     static S: OnceLock<Sink> = OnceLock::new();
-    S.get_or_init(|| match std::env::var("PERL_LSP_GHOST_STATS") {
-        Err(_) => Sink::Off,
-        Ok(v) if v.is_empty() || v == "0" => Sink::Off,
-        Ok(v) if v == "1" || v.eq_ignore_ascii_case("true") => Sink::Stderr,
-        Ok(path) => Sink::File(path),
+    S.get_or_init(|| match Instrument::GhostStats.spelled() {
+        None => Sink::Off,
+        Some(v) if v.is_empty() || v == "0" => Sink::Off,
+        Some(v) if v == "1" || v.eq_ignore_ascii_case("true") => Sink::Stderr,
+        Some(path) => Sink::File(path),
     })
 }
 
@@ -101,7 +102,8 @@ pub fn enabled() -> bool {
 pub fn probe(name: &str) -> bool {
     static P: OnceLock<Vec<String>> = OnceLock::new();
     let list = P.get_or_init(|| {
-        std::env::var("PERL_LSP_PROBES")
+        Instrument::Probes
+            .spelled()
             .map(|v| v.split(',').map(|s| s.trim().to_string()).collect())
             .unwrap_or_default()
     });
@@ -656,17 +658,11 @@ thread_local! {
 }
 
 /// Attribute downstream `count_attributed` events to `tag` for this scope.
-pub struct Attribute(Option<&'static str>);
+pub struct Attribute(#[allow(dead_code)] super::hold::Held<Option<&'static str>>);
 
 impl Attribute {
     pub fn start(tag: &'static str) -> Self {
-        Attribute(ATTRIB.with(|a| a.replace(Some(tag))))
-    }
-}
-
-impl Drop for Attribute {
-    fn drop(&mut self) {
-        ATTRIB.with(|a| a.set(self.0));
+        Attribute(super::hold::hold(&ATTRIB, Some(tag)))
     }
 }
 
@@ -684,10 +680,7 @@ pub fn count_attributed(event: &str) {
 fn trace_every() -> u64 {
     static N: OnceLock<u64> = OnceLock::new();
     *N.get_or_init(|| {
-        std::env::var("PERL_LSP_GHOST_TRACE")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .unwrap_or(0)
+        Instrument::GhostTrace.number().unwrap_or(0)
     })
 }
 
@@ -1392,19 +1385,17 @@ thread_local! {
     /// miss count have different denominators: most fetches are absorbed by
     /// the sweep memo and never pay a rehydrate. Only the miss site can say
     /// which misses the loop owns.
-    static ANCESTOR_WALK: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static ANCESTOR_WALK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Run `f` marked as the ancestor walk's candidate fetch.
 pub fn in_ancestor_walk<R>(f: impl FnOnce() -> R) -> R {
-    ANCESTOR_WALK.with(|c| c.set(c.get() + 1));
-    let out = f();
-    ANCESTOR_WALK.with(|c| c.set(c.get() - 1));
-    out
+    let _walking = super::hold::hold(&ANCESTOR_WALK, true);
+    f()
 }
 
 pub fn inside_ancestor_walk() -> bool {
-    ANCESTOR_WALK.with(|c| c.get()) > 0
+    ANCESTOR_WALK.get()
 }
 
 thread_local! {

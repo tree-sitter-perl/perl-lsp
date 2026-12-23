@@ -14,7 +14,8 @@
 use tree_sitter::{Node, Point};
 
 use crate::cst::{node_to_span, Field, Kind, NodeExt};
-use crate::model::file_analysis::{Access, Binding, InferredType, Place, PlaceDisturbanceIndex, ScopeId, Span};
+use crate::model::file_analysis::{Access, Binding, Place, PlaceDisturbanceIndex, ScopeId, Span};
+use crate::model::witnesses::StatedType;
 
 use super::extract::ListSlot;
 use super::{connector_keyword_between, raw_leading_op, raw_mid_op, Builder};
@@ -115,7 +116,7 @@ impl crate::cst::PlaceBinder for SurveyBinder<'_, '_> {
 #[derive(Clone)]
 pub(super) enum NarrowOp {
     /// `isa` / `ref…eq` prove a concrete type.
-    To(InferredType),
+    To(StatedType),
     /// `defined` / `blessed` prove the value the guard `read` once set: the
     /// region holds `Projected { base: Expr(read), step: Defined }`, an edge
     /// the registry resolves when asked. The read sits in the guard, outside
@@ -152,7 +153,7 @@ impl NarrowOp {
     fn negated(&self) -> Option<NarrowOp> {
         match self {
             NarrowOp::To(_) | NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } | NarrowOp::ImpliesDefined { .. } | NarrowOp::Admits { .. } => None,
-            NarrowOp::Defined { .. } => Some(NarrowOp::To(InferredType::Undef)),
+            NarrowOp::Defined { .. } => Some(NarrowOp::To(StatedType::null())),
         }
     }
 
@@ -173,7 +174,7 @@ impl NarrowOp {
     fn payload(self) -> Option<crate::model::witnesses::WitnessPayload> {
         use crate::model::witnesses::{ProjectionStep, WitnessAttachment, WitnessPayload};
         match self {
-            NarrowOp::To(ty) => Some(WitnessPayload::InferredType(ty)),
+            NarrowOp::To(ty) => Some(ty.into()),
             NarrowOp::Defined { read } | NarrowOp::ImpliesDefined { read } => Some(WitnessPayload::Projected {
                 base: WitnessAttachment::Expr(read),
                 step: ProjectionStep::Defined,
@@ -279,20 +280,19 @@ pub(super) struct PendingNarrow {
 }
 
 
-/// Map a `ref(...) eq STRING` right-hand string to the type it proves.
-/// The builtin reftype tokens are a fixed Perl language constant (reading
-/// a grammar constant, not a rule-#10 shape-table over an open behavior
-/// set); tokens with no lattice variant yield `None` (recognized, not
-/// narrowable). Anything else is a class name (a blessed ref).
-fn ref_string_to_type(s: &str) -> Option<InferredType> {
-    Some(match s {
+/// What the builtin reftype token `s` proves: the tokens are a fixed Perl
+/// language constant (reading a grammar constant, not a rule-#10 shape-table
+/// over an open behavior set). `None` when `s` is no token, `Some(None)` when
+/// it is one that states no type.
+fn reftype_token(s: &str) -> Option<Option<StatedType>> {
+    match s {
         // A container token is a meet with what the operand held
         // (`ref_tag_proof`), never a type standing alone.
-        "HASH" | "ARRAY" | "CODE" => return None,
-        "Regexp" => InferredType::Regexp,
-        "SCALAR" | "REF" | "GLOB" | "LVALUE" | "FORMAT" | "IO" | "VSTRING" => return None,
-        other => InferredType::ClassName(other.to_string()),
-    })
+        "HASH" | "ARRAY" | "CODE" => Some(None),
+        "Regexp" => Some(Some(StatedType::regexp())),
+        "SCALAR" | "REF" | "GLOB" | "LVALUE" | "FORMAT" | "IO" | "VSTRING" => Some(None),
+        _ => None,
+    }
 }
 
 /// What a tag from `via` equal to `s` proves of the operand `read`: a
@@ -318,12 +318,12 @@ fn ref_tag_proof(via: crate::model::file_analysis::RefTagFn, s: &str, read: Span
 
 /// What a tag from `via` equal to `s` proves: `ref` names a reftype token
 /// or a class, `reftype` only a token, `blessed` only a class.
-fn tag_string_to_type(via: crate::model::file_analysis::RefTagFn, s: &str) -> Option<InferredType> {
+fn tag_string_to_type(via: crate::model::file_analysis::RefTagFn, s: &str) -> Option<StatedType> {
     use crate::model::file_analysis::RefTagFn;
     match via {
-        RefTagFn::Ref => ref_string_to_type(s),
-        RefTagFn::RefType => ref_string_to_type(s).filter(|t| !t.is_object()),
-        RefTagFn::Blessed => (!s.is_empty()).then(|| InferredType::ClassName(s.to_string())),
+        RefTagFn::Ref => reftype_token(s).unwrap_or_else(|| Some(StatedType::class(s))),
+        RefTagFn::RefType => reftype_token(s).flatten(),
+        RefTagFn::Blessed => (!s.is_empty()).then(|| StatedType::class(s)),
     }
 }
 
@@ -503,7 +503,7 @@ pub(super) fn recognize_type_check<'a>(builder: &Builder<'a>, call: Node<'a>) ->
     let at = call.start_position();
     let (check, arg) = crate::cst::subject_call(call, builder.source, |name| builder.type_check_fn(name, at))?;
     let op = match check.constraint {
-        crate::build::plugin::CheckedConstraint::Proves(ty) => NarrowOp::To(ty),
+        crate::build::plugin::CheckedConstraint::Proves(ty) => NarrowOp::To(ty.into()),
         crate::build::plugin::CheckedConstraint::Declared { library, name } => NarrowOp::Constrained {
             constraint: crate::model::witnesses::WitnessAttachment::returns_of(library, name),
         },
@@ -521,7 +521,7 @@ pub(super) fn recognize_type_check<'a>(builder: &Builder<'a>, call: Node<'a>) ->
 
 /// `defined $x` / `defined($x)` → strip `Optional` off the subject.
 fn recognize_defined_guard<'a>(builder: &Builder<'a>, call: Node<'a>, source: &[u8]) -> Option<GuardFact<'a>> {
-    if call.child(0)?.utf8_text(source).ok()? != "defined" {
+    if crate::model::builtins::asks_of_operand(crate::cst::func1op_name(call, source)?) != Some(crate::model::builtins::Asked::Defined) {
         return None;
     }
     let arg = func1op_subject_arg(call)?;
@@ -566,7 +566,7 @@ fn recognize_isa_guard<'a>(builder: &Builder<'a>, call: Node<'a>, source: &[u8])
         .or_else(|| builder.current_package_literal(arg))?;
     Some(GuardFact {
         subject,
-        op: NarrowOp::To(InferredType::ClassName(class)),
+        op: NarrowOp::To(StatedType::class(class)),
         asserts_when_true: true,
         read,
     })
@@ -587,7 +587,7 @@ fn recognize_ref_eq_guard<'a>(builder: &Builder<'a>, eq: Node<'a>, source: &[u8]
     if let Some(((via, operand), lit)) = call(left).map(|c| (c, right)).or_else(|| call(right).map(|c| (c, left))) {
         let op = match crate::cst::plain_string_literal_text(lit, source) {
             Some(s) => ref_tag_proof(via, &s, node_to_span(operand))?,
-            None => NarrowOp::To(InferredType::ClassName(builder.current_package_literal(lit)?)),
+            None => NarrowOp::To(StatedType::class(builder.current_package_literal(lit)?)),
         };
         return Some(GuardFact {
             subject: builder.narrow_subject_of(operand)?,
@@ -778,7 +778,7 @@ impl<'a> Builder<'a> {
         guard_literals(self, condition, &mut literals);
         for (fact, literal) in literals {
             let predicate = match &fact.op {
-                NarrowOp::To(ty) => GuardPredicate::IsType(ty.clone()),
+                NarrowOp::To(ty) => ty.clone().into(),
                 NarrowOp::Defined { .. } => GuardPredicate::Defined,
                 // What it proves is a fold answer; D3/D4 read the prior
                 // type at the guard, which a tag guard has no subject for.
@@ -787,11 +787,12 @@ impl<'a> Builder<'a> {
                 // ($n)` on a number always defined still decides something.
                 NarrowOp::ImpliesDefined { .. } => continue,
                 // A container token's guard: the reftype it tests.
-                NarrowOp::Admits { needs, .. } => GuardPredicate::IsType(match needs.rep {
-                    crate::model::witnesses::RefRep::Hash => InferredType::HashRef,
-                    crate::model::witnesses::RefRep::Array => InferredType::ArrayRef,
-                    crate::model::witnesses::RefRep::Code => InferredType::CodeRef { return_edge: None },
-                }),
+                NarrowOp::Admits { needs, .. } => match needs.rep {
+                    crate::model::witnesses::RefRep::Hash => StatedType::any_map(),
+                    crate::model::witnesses::RefRep::Array => StatedType::any_list(),
+                    crate::model::witnesses::RefRep::Code => StatedType::callable(None),
+                }
+                .into(),
             };
             self.guard_sites.push(GuardSite {
                 subject: fact.subject.subject().clone(),
@@ -1424,16 +1425,12 @@ impl<'a> Builder<'a> {
                     // `my %h;` is an empty hash, a closed shape its element
                     // writes extend — the same value as `my %h = ()`.
                     if name.starts_with('%') && bare.is(Kind::VariableDeclaration) {
-                        self.push_type_constraint(crate::model::file_analysis::TypeConstraint {
-                            variable: name.clone(),
-                            scope: self.scope_of(bare),
-                            constraint_span: node_to_span(bare),
-                            inferred_type: crate::model::file_analysis::InferredType::HashWithKeys {
-                                keys: crate::model::file_analysis::SharedKeys::new(Vec::new()),
-                                rest: None,
-                                form: crate::model::file_analysis::ListForm::Values,
-                            },
-                        });
+                        self.push_type_constraint(crate::model::file_analysis::TypeConstraint::stated(
+                            name.clone(),
+                            self.scope_of(bare),
+                            node_to_span(bare),
+                            StatedType::no_keys(crate::model::file_analysis::ListForm::Values),
+                        ));
                     }
                     // Record the rebind (for the narrowing cutoff). A scalar
                     // clears to undef — but that `Undef` is a REGION assertion

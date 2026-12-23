@@ -431,7 +431,10 @@ impl<'a> Builder<'a> {
                     }
                 }
                 // `values %h` hands on the values themselves.
-                Kind::Func1opCallExpression if n.child(0).and_then(|k| k.utf8_text(self.source).ok()) == Some("values") => {
+                Kind::Func1opCallExpression
+                    if crate::cst::func1op_name(n, self.source).and_then(crate::model::builtins::builtin_list_op)
+                        == Some(crate::model::file_analysis::ListOp::Values) =>
+                {
                     stack.extend(crate::cst::nth_element(n, 0));
                 }
                 _ => {}
@@ -529,7 +532,7 @@ impl<'a> Builder<'a> {
             sites.entry(binding.clone()).or_default().push((*node, false));
         }
         let topic_edits = self.topic_edit_sites();
-        let top = WitnessPayload::InferredType(crate::model::file_analysis::InferredType::Unknown);
+        let top = WitnessPayload::from(crate::model::witnesses::StatedType::unknown());
         for alias in aliases {
             let at = alias.region.start_position();
             let binding = self.binding_key_in(&alias.name, at, self.scope_at_point(at));
@@ -563,7 +566,7 @@ impl<'a> Builder<'a> {
     /// (`record_call_out_write`). A reference is `lay_reference_writes`'.
     pub(super) fn lay_call_argument_part_writes(&mut self) {
         use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
-        let top = WitnessPayload::InferredType(crate::model::file_analysis::InferredType::Unknown);
+        let top = WitnessPayload::from(crate::model::witnesses::StatedType::unknown());
         for call in self.syntax.file_nodes_of_kind(&crate::cst::ARGUMENT_TAKERS) {
             let call = call.ts();
             let args = crate::cst::call_args(call);
@@ -600,7 +603,7 @@ impl<'a> Builder<'a> {
     /// it the place holds what it held or anything. A container's own
     /// (`\@a`, `\%h`) opens what it holds instead.
     pub(super) fn lay_reference_writes(&mut self) {
-        let top = crate::model::witnesses::WitnessPayload::InferredType(crate::model::file_analysis::InferredType::Unknown);
+        let top = crate::model::witnesses::WitnessPayload::from(crate::model::witnesses::StatedType::unknown());
         for node in std::mem::take(&mut self.references) {
             let Some(operand) = node.elements().next() else { continue };
             if matches!(operand.kind_of(), Kind::Array | Kind::Hash) && crate::cst::deref_operand_expr(operand).is_none() {
@@ -646,7 +649,7 @@ impl<'a> Builder<'a> {
             .map(|n| n.ts())
             .collect();
         let holds = |outer: Node<'a>, inner: Node<'a>| outer.start_byte() <= inner.start_byte() && inner.end_byte() <= outer.end_byte();
-        let top = WitnessPayload::InferredType(crate::model::file_analysis::InferredType::Unknown);
+        let top = WitnessPayload::from(crate::model::witnesses::StatedType::unknown());
         let mut laid: std::collections::HashSet<(NamedPlace, usize, usize)> = std::collections::HashSet::new();
         for escape in escapes {
             for place in self.named_places(escape.operand) {
@@ -724,7 +727,7 @@ impl<'a> Builder<'a> {
         use crate::model::file_analysis::{AccessKind, RefKind, Span};
         use tree_sitter::Point;
         use std::collections::{HashMap, HashSet};
-        let top = crate::model::witnesses::WitnessPayload::InferredType(crate::model::file_analysis::InferredType::Unknown);
+        let top = crate::model::witnesses::WitnessPayload::from(crate::model::witnesses::StatedType::unknown());
         // Each package place: a spelling that names it, and per callable
         // that reads it, where the callable writes it.
         let mut places: Vec<(Binding, String, Point)> = Vec::new();
@@ -858,7 +861,7 @@ impl<'a> Builder<'a> {
                         Kind::Func1opCallExpression => n.child(0),
                         _ => n.field(Field::Function),
                     };
-                    matches!(name.and_then(|k| k.utf8_text(self.source).ok()), Some("chomp" | "chop"))
+                    name.and_then(|k| k.utf8_text(self.source).ok()).is_some_and(crate::model::builtins::assigns_every_argument)
                         && n.field(Field::Arguments).is_none()
                         && crate::cst::nth_element(*n, 0).is_none()
                 }

@@ -465,7 +465,7 @@ fn writes_laid_are_monotone(name: &str, order: &dyn TypeOrder) {
             }
             _ => None,
         };
-        t.rewrite(&mut pre, &mut post).unwrap_or_else(|| t.clone())
+        t.rewrite(&Unordered, &mut pre, &mut post).unwrap_or_else(|| t.clone())
     };
     let le = |x: &InferredType, y: &InferredType| {
         if x == y {

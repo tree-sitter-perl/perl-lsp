@@ -244,11 +244,11 @@ fn a_reference_to_a_pass_holds_what_the_pass_has_so_far() {
     let list = InferredType::tuple_of(vec![InferredType::String], None, ListForm::Values);
     let solving = InferredType::pending(7, Some(list));
     assert!(
-        matches!(solving.referenced(false, &crate::solver::order::Unordered), Some(InferredType::Sequence(seq)) if seq.form == ListForm::Ref),
+        matches!(solving.referenced(false, &crate::model::file_analysis::Unordered), Some(InferredType::Sequence(seq)) if seq.form == ListForm::Ref),
         "got {:?}",
-        solving.referenced(false, &crate::solver::order::Unordered)
+        solving.referenced(false, &crate::model::file_analysis::Unordered)
     );
-    assert_eq!(InferredType::pending(7, None).referenced(false, &crate::solver::order::Unordered), None);
+    assert_eq!(InferredType::pending(7, None).referenced(false, &crate::model::file_analysis::Unordered), None);
 }
 
 /// Every answer under one memo scope is the answer a fresh, memo-less walk

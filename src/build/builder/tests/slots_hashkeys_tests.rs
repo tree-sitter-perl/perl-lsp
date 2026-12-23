@@ -2011,7 +2011,7 @@ fn assert_chain_is_whole(t: &InferredType, link: &[&str], leaf: &[&str]) {
     assert!(format!("{t:?}").len() < 20_000);
     // A rewrite and a join of two unlike chains go through each link once.
     let other = t
-        .rewrite(&mut |t| matches!(t, InferredType::Numeric).then_some(InferredType::String), &mut |_| None)
+        .rewrite(&crate::model::file_analysis::Unordered, &mut |t| matches!(t, InferredType::Numeric).then_some(InferredType::String), &mut |_| None)
         .expect("rewritten");
     assert_ne!(&other, t);
     let mut joined = crate::model::file_analysis::join(t, &other, &crate::model::file_analysis::Unordered);
@@ -2158,7 +2158,7 @@ fn a_hint_label_names_its_declarations() {
     // The store escapes `$n`, so the cycle runs through the escaped copy
     // (`$n` opened), which no name holds: the back-reference is `T1`.
     assert_eq!(labels[1].parts(), [text("→ Sequence<μT1. { head, tail, … }|…, T1>")]);
-    let class = LabelTarget::Class(InferredType::ClassName("Shop::Item".into()));
+    let class = LabelTarget::Class("Shop::Item".into());
     assert_eq!(labels[3].parts(), [text("→ "), named("Shop::Item", class)]);
 
     // An analysis that does not know its file names no site: the same

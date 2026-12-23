@@ -446,13 +446,8 @@ impl<'a> Builder<'a> {
     /// hard boundary: `{ package Inner; }` must not leak Inner to the
     /// statements that follow. The block is a region of the namespace lane,
     /// so a statement-form package inside it ends at its close; the
-    /// walk-time package name is restored on exit.
-    pub(super) fn walk_block_package_scoped(&mut self, node: Node<'a>) {
-        self.walk_block_package_scoped_then(node, |_| {});
-    }
-
-    /// `walk_block_package_scoped`, with `work` run after the package context
-    /// is restored — the block-scope arm closes its lexical scope there.
+    /// walk-time package name is restored on exit, and `work` runs after it:
+    /// the block-scope arm closes its lexical scope there.
     pub(super) fn walk_block_package_scoped_then(
         &mut self,
         node: Node<'a>,
@@ -767,12 +762,7 @@ impl<'a> Builder<'a> {
                 // The receiver `method` supplies: no binding site names it,
                 // so `flag_receiver_symbols` cannot reach it.
                 self.symbols[self_id.0 as usize].flags |= SymbolFlags::RECEIVER;
-                self.push_type_constraint(TypeConstraint {
-                    variable: "$self".to_string(),
-                    scope: self.current_scope(),
-                    inferred_type: InferredType::ClassName(pkg),
-                    constraint_span: span,
-                });
+                self.push_type_constraint(TypeConstraint::stated("$self".to_string(), self.current_scope(), span, StatedType::class(pkg)));
             }
         }
 
@@ -1201,7 +1191,7 @@ impl<'a> Builder<'a> {
                     n.field(Field::Arguments).is_none()
                         && n.utf8_text(self.source).is_ok_and(|t| t.starts_with('&') && !t.ends_with(')'))
                 }
-                _ => crate::cst::is_bare_call_of(n, self.source, "shift") || crate::cst::is_bare_call_of(n, self.source, "pop"),
+                _ => crate::cst::bare_list_end_taken(n, self.source).is_some(),
             };
             if hit {
                 return true;
@@ -1397,12 +1387,7 @@ impl<'a> Builder<'a> {
                 // PluginLoad facts, which then also decide whether the
                 // static type is needed at all: a bag holding both would
                 // let the class claim outvote the gathered shape.
-                self.loader_config_params.push(crate::model::file_analysis::LoaderConfigParam {
-                    variable,
-                    scope,
-                    in_role,
-                    fallback: InferredType::ClassName(class),
-                });
+                self.loader_config_params.push(crate::model::file_analysis::LoaderConfigParam::stated(variable, scope, in_role, StatedType::class(class)));
                 continue;
             }
             let Some(package) = self.current_package.clone() else { continue };
@@ -1411,7 +1396,7 @@ impl<'a> Builder<'a> {
                 source: crate::model::witnesses::WitnessSource::Builder("param_types".into()),
                 payload: crate::model::witnesses::WitnessPayload::Where {
                     question: Box::new(crate::model::file_analysis::Question::Isa { class: package, ancestor: in_role }),
-                    then: Box::new(crate::model::witnesses::WitnessPayload::InferredType(InferredType::ClassName(class))),
+                    then: Box::new(StatedType::class(class).into()),
                     otherwise: None,
                 },
                 span: Span { start: span.start, end: span.start },
@@ -1482,21 +1467,21 @@ impl<'a> Builder<'a> {
     /// a `guess`, the value holds only where the body reads as a method
     /// (`Question::ReadsAsMethod`).
     pub(super) fn push_invocant_type(&mut self, invocant: &ParamInfo, pkg: String, scope: ScopeId, span: Span, guess: Option<&InvocantGuess>) {
-        use crate::model::witnesses::{BoundType, Evidence, Extent, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-        let head = InferredType::FirstParam { package: pkg };
+        use crate::model::witnesses::{Evidence, Extent, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        let head = StatedType::first_param(pkg);
         // Anchored at the invocant's binding token: the declaration's
         // own write marker retires only what lies strictly before it.
         let at = invocant
             .binding_site
             .map(|p| Span { start: p, end: p })
             .unwrap_or(span);
-        let value = WitnessPayload::InferredType(head.clone());
+        let value = WitnessPayload::from(head.clone());
         self.push_value_witness(invocant.name.clone(), scope, at.start, super::infra::guessed(value, None, guess));
         self.push_witness(Witness {
             attachment: WitnessAttachment::Variable { name: invocant.name.clone(), scope },
             source: WitnessSource::Builder("assumed_invocant".into()),
             payload: super::infra::guessed(
-                WitnessPayload::Bound { ty: BoundType::Type(head.clone()), evidence: Evidence::Assumed, extent: Extent::Entry },
+                WitnessPayload::Bound { ty: head.clone().into(), evidence: Evidence::Assumed, extent: Extent::Entry },
                 None,
                 guess,
             ),
@@ -1680,9 +1665,9 @@ impl<'a> Builder<'a> {
             // left, so only its first run starts empty.
             if decl_kind == DeclKind::My && !assigned {
                 let empty = match sigil {
-                    '$' => Some(InferredType::Undef),
-                    '@' => Some(InferredType::Sequence(crate::model::file_analysis::Seq::new(Vec::new(), Vec::new(), Vec::new(), ListForm::Values))),
-                    '%' => Some(InferredType::HashWithKeys { keys: SharedKeys::new(Vec::new()), rest: None, form: ListForm::Values }),
+                    '$' => Some(StatedType::null()),
+                    '@' => Some(StatedType::tuple_of(Vec::new(), ListForm::Values)),
+                    '%' => Some(StatedType::no_keys(ListForm::Values)),
                     _ => None,
                 };
                 if let Some(empty) = empty {
@@ -1690,7 +1675,7 @@ impl<'a> Builder<'a> {
                     self.push_witness(crate::model::witnesses::Witness {
                         attachment: crate::model::witnesses::WitnessAttachment::Variable { name: name.clone(), scope },
                         source: crate::model::witnesses::WitnessSource::Builder("declaration".into()),
-                        payload: crate::model::witnesses::WitnessPayload::InferredType(empty),
+                        payload: empty.into(),
                         span: Span { start: var_span.start, end: var_span.start },
                     });
                 }

@@ -964,7 +964,7 @@ fn a_walk_is_as_deep_as_its_value_on_any_stack() {
             }));
             assert!(nodes > DEPTH);
             let swapped = a
-                .rewrite(&mut |t| matches!(t, InferredType::String).then_some(InferredType::Numeric), &mut |_| None)
+                .rewrite(&Unordered, &mut |t| matches!(t, InferredType::String).then_some(InferredType::Numeric), &mut |_| None)
                 .expect("the leaf is rewritten");
             assert!(swapped == other);
 

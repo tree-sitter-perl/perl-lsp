@@ -1,6 +1,6 @@
 //! The query skeleton's extraction, pattern by pattern.
 
-use crate::model::file_analysis::Acquire;
+use crate::model::file_analysis::{Acquire, InferredType};
 use super::*;
 use crate::build::packs::*;
 
@@ -1322,7 +1322,7 @@ fn cmake_cross_file_function_rename_and_subdirectory_resolution() {
 #[test]
 fn python_union_annotations_are_unions() {
     use crate::model::file_analysis::format_inferred_type;
-    let at = python_pack().annot_type;
+    let at = |t: &str| (python_pack().annot_type)(t).map(|t| t.into_bag_value());
     let spelled = |t: &str| at(t).map(|t| format_inferred_type(&t));
     for (src, want) in [
         ("Cat | Bird", "Bird|Cat"),
@@ -3066,7 +3066,7 @@ fn canonical_template_spelling_normalizes_whitespace() {
 #[test]
 fn cpp_annot_type_peels_template_spellings_to_instance() {
     use crate::model::file_analysis::{InferredType, ParametricType};
-    let at = cpp_pack().annot_type;
+    let at = |t: &str| (cpp_pack().annot_type)(t).map(|t| t.into_bag_value());
     match at("Box<Widget>") {
         Some(InferredType::Parametric(ParametricType::Instance { base, .. })) => {
             assert_eq!(base, "Box")
@@ -3680,7 +3680,7 @@ template <> struct codec<int, char> {
     let ladder: Vec<String> = fa
         .dispatch_ladder_of(&inst("codec<Widget*, char>"), None)
         .into_iter()
-        .map(|(c, _)| c)
+        .map(|t| t.class)
         .collect();
     assert_eq!(ladder, vec!["codec<T*, char>".to_string(), "codec".to_string()]);
 }

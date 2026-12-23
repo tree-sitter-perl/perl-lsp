@@ -41,7 +41,7 @@ pub enum StoredOp {
     Relay { writes: Vec<(Vec<WriteKey>, Option<InferredType>)> },
     Project(ProjectionStep),
     Reference { hash: bool },
-    Ask { question: StoredQuestion, args: StoredArgs, exact: bool, demand: StoredDemand, on_receiver: bool, otherwise: Option<InferredType> },
+    Ask { question: StoredQuestion, args: StoredArgs, arity: Option<u32>, demand: StoredDemand, on_receiver: bool, otherwise: Option<InferredType> },
     /// A call on a value the system holds, by a callee every index names
     /// alike (`SendHome::Index`). Its cases are not kept: each is a lookup
     /// through the index, which can answer from another file, and a row is
@@ -154,7 +154,7 @@ impl Unstorable {
 /// expression of the stored file, which only a read in that file's bag can
 /// ask again, and a row is read in the asker's.
 fn rename(x: &InferredType, map: &dyn Fn(u32) -> Option<u32>) -> InferredType {
-    x.rewrite(&mut |_| None, &mut |n| match n {
+    x.rewrite(&crate::model::file_analysis::Unordered, &mut |_| None, &mut |n| match n {
         InferredType::Pending { pass, so_far, part } => {
             map(*pass).map(|p| InferredType::Pending { pass: p, so_far: so_far.clone(), part: part.clone() })
         }
@@ -166,7 +166,7 @@ fn rename(x: &InferredType, map: &dyn Fn(u32) -> Option<u32>) -> InferredType {
 /// `x` with no `ref` tag keeping the operand it was read off: a guard in the
 /// file narrows by it, and no reader of a row has the guard.
 fn without_operands(x: &InferredType) -> std::borrow::Cow<'_, InferredType> {
-    let kept = x.rewrite(&mut |_| None, &mut |n| match n {
+    let kept = x.rewrite(&crate::model::file_analysis::Unordered, &mut |_| None, &mut |n| match n {
         InferredType::RefTagOf { subject, site, via, of: Some(_), names } => {
             Some(InferredType::RefTagOf { subject: subject.clone(), site: *site, via: *via, of: None, names: names.clone() })
         }
@@ -269,7 +269,7 @@ pub fn store(t: &InferredType) -> Result<StoredSystem, Unstorable> {
                 StoredOp::Ask {
                     question,
                     args: args(&ask.args)?,
-                    exact: ask.exact,
+                    arity: ask.arity,
                     demand: demand_of(ask.demand),
                     on_receiver: ask.on_receiver,
                     otherwise: ask.otherwise.as_ref().map(&to_local).transpose()?,
@@ -318,14 +318,14 @@ pub fn load(s: &StoredSystem) -> Option<InferredType> {
                 home: engine::SendHome::Index,
                 cases: Vec::new(),
             })),
-            StoredOp::Ask { question, args: a, exact, demand, on_receiver, otherwise } => AuxOp::Ask(Box::new(AskCall {
+            StoredOp::Ask { question, args: a, arity, demand, on_receiver, otherwise } => AuxOp::Ask(Box::new(AskCall {
                 question: match question {
                     StoredQuestion::Call(c) => Question::Call(c.clone()),
                     StoredQuestion::Read(att) => Question::Read(att.clone()),
                     StoredQuestion::Stated(re) => Question::Stated(re.clone()),
                 },
                 args: args(a),
-                exact: *exact,
+                arity: *arity,
                 demand: handed(*demand),
                 on_receiver: *on_receiver,
                 answer: None,

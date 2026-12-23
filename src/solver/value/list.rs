@@ -165,7 +165,7 @@ impl<K: Kinds> Value<K> {
             // values would be held in a slot by the pass's name; taken for
             // none, the read would depend on whether an earlier query had
             // solved the pass.
-            Value::Pending { so_far: Some(_), .. } => self.so_far().spread(order),
+            Value::Pending { so_far: Some(_), .. } => self.so_far(order).spread(order),
             // a list that may be absent gives no values there; one that may be
             // undef gives that one value (`@{undef}`, which gives none, is
             // `dereferenced`'s)
@@ -431,7 +431,7 @@ impl<K: Kinds> Value<K> {
             Value::Never => Some(Value::Never),
             // A reference taken to a pass still being solved holds the
             // container as far as it is solved, as a spread reads it.
-            Value::Pending { so_far: Some(_), .. } => self.so_far().referenced(hash, order),
+            Value::Pending { so_far: Some(_), .. } => self.so_far(order).referenced(hash, order),
             Value::Pending { pass, so_far: None, .. } => {
                 super::recursion::asked_unsolved_at(*pass, "referenced");
                 None

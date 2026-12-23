@@ -15,6 +15,8 @@
 # #-lines there say how a ceiling is set); a case with no row there is not
 # gated on work. A row for
 # `--equiv-dump` in either table is what makes a case run that verb.
+# A case's extension says its language: `.pm` runs as Perl, `.py`, `.php` and `.cpp`
+# under `--lang`, and the binary must be built with that language in.
 # `xfail.tsv` names the runs known to die at a bound, each with a wall of
 # its own: dying is XFAIL, finishing is XPASS and fails the suite until the
 # row is dropped.
@@ -51,6 +53,12 @@ fail=0
 suite_start=$(date +%s.%N)
 run_case() {
     local name=$1; shift
+    local -a lang=()
+    case $1 in
+        *.py) lang=(--lang python) ;;
+        *.php) lang=(--lang php) ;;
+        *.cpp) lang=(--lang cpp) ;;
+    esac
     local root=$work/roots/$name
     mkdir -p "$root/lib"
     cp "$@" "$root/lib/"
@@ -59,11 +67,11 @@ run_case() {
         local counter=$(row "$here/ceilings.tsv" "$name" "$verb" 4)
         counter=${counter:-hop.}
         local known=$(row "$here/xfail.tsv" "$name" "$verb")
-        local -a cmd=("$bin" "$verb" "$root")
+        local -a cmd=("$bin" "${lang[@]}" "$verb" "$root")
         if [ "$verb" = --equiv-dump ]; then
             [ -n "$max$known" ] || [ "$name" = floor ] || continue
             mkdir -p "$work/dump"
-            cmd=("$bin" "$verb" "$work/dump" "$root/lib/$(basename "$1")")
+            cmd=("$bin" "${lang[@]}" "$verb" "$work/dump" "$root/lib/$(basename "$1")")
         fi
         rm -f "$work/ghost.json"
         local start=$(date +%s.%N)
@@ -99,7 +107,7 @@ run_case() {
 # The floor first: every curve's work is read against it.
 over_floor=
 run_case floor "$here/curves/floor.pm"
-for f in "$here"/lib/*.pm "$here"/curves/*.pm "$work"/gen/*.pm; do
+for f in "$here"/lib/*.* "$here"/curves/*.pm "$work"/gen/*.*; do
     name=$(basename "$f" .pm)
     over_floor=; [ "$(dirname "$f")" = "$here/curves" ] && over_floor=1
     case $name in

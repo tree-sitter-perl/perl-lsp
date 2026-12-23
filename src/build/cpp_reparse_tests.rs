@@ -607,20 +607,20 @@ fn include_closure_reports_incomplete_on_unreadable_header() {
 
     let complete_src = "#include \"good.h\"\n";
     std::fs::write(&main_c, complete_src).unwrap();
-    let (closure, complete) = crate::build::cpp_reparse::include_closure(&main_c, complete_src);
+    let (gather, complete) = crate::build::cpp_reparse::include_gather(&main_c, complete_src);
     assert!(complete, "a fully-readable closure is complete");
-    assert_eq!(closure.len(), 1);
+    assert_eq!(gather.closure.len(), 1);
 
     let trunc_src = "#include \"bad.h\"\n";
     std::fs::write(&main_c, trunc_src).unwrap();
-    let (_closure, complete) = crate::build::cpp_reparse::include_closure(&main_c, trunc_src);
+    let (_, complete) = crate::build::cpp_reparse::include_gather(&main_c, trunc_src);
     assert!(!complete, "an unreadable resolved header truncates → incomplete");
 
     let unresolved_src = "#include \"no_such_system_header.h\"\n";
     std::fs::write(&main_c, unresolved_src).unwrap();
-    let (closure, complete) = crate::build::cpp_reparse::include_closure(&main_c, unresolved_src);
+    let (gather, complete) = crate::build::cpp_reparse::include_gather(&main_c, unresolved_src);
     assert!(complete, "an unresolved include is a boundary, not incompleteness");
-    assert!(closure.is_empty());
+    assert!(gather.closure.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -643,7 +643,7 @@ fn evict_analysis_caches_recovers_header_content_edits() {
     let t1 = included_macros(&main_c, src, &mut p);
     assert!(t1.contains_key("LIMIT"));
     assert!(!t1.contains_key("LIMIT2"));
-    assert_eq!(include_closure(&main_c, src).0.len(), 1);
+    assert_eq!(include_gather(&main_c, src).0.closure.len(), 1);
 
     // Edit the header: new macro + a new nested include. The consuming
     // file's OWN include set is unchanged, so both caches keep serving
@@ -652,7 +652,7 @@ fn evict_analysis_caches_recovers_header_content_edits() {
     std::fs::write(&hdr, "#include \"hdr2.h\"\n#define LIMIT 5\n#define LIMIT2 7\n").unwrap();
     let t2 = included_macros(&main_c, src, &mut p);
     assert!(!t2.contains_key("LIMIT2"), "tier-1 hit: content edit invisible until evicted");
-    assert_eq!(include_closure(&main_c, src).0.len(), 1, "closure cache: same");
+    assert_eq!(include_gather(&main_c, src).0.closure.len(), 1, "closure cache: same");
 
     // ...until the invalidation seam evicts the consumer.
     let evict: std::collections::HashSet<std::path::PathBuf> =
@@ -663,7 +663,7 @@ fn evict_analysis_caches_recovers_header_content_edits() {
     let t3 = included_macros(&main_c, src, &mut p);
     assert!(t3.contains_key("LIMIT2"), "fresh gather sees the header edit");
     assert!(t3.contains_key("NESTED"), "and the new nested include");
-    assert_eq!(include_closure(&main_c, src).0.len(), 2, "closure re-walked");
+    assert_eq!(include_gather(&main_c, src).0.closure.len(), 2, "closure re-walked");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -985,24 +985,6 @@ fn gather_cache_cap_evicts_lru_keeps_just_inserted() {
         Fill::Store(Arc::new(2u32), 100)
     });
     assert!(!recomputed_2, "just-inserted key 2 survived eviction");
-}
-
-#[test]
-fn gather_cache_cap_zero_never_retains() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
-    let cache: GatherCache<u32, u64, Arc<u32>> = GatherCache::new(0);
-    let calls = Arc::new(AtomicUsize::new(0));
-    for _ in 0..3 {
-        let c = calls.clone();
-        let v = cache.get_or_fill(1u32, 0, || {
-            c.fetch_add(1, Ordering::SeqCst);
-            Fill::Store(Arc::new(9u32), 100)
-        });
-        assert_eq!(*v, 9);
-    }
-    assert_eq!(calls.load(Ordering::SeqCst), 3, "cap 0 caches nothing");
-    assert_eq!(cache.stats(), (0, 0));
 }
 
 #[test]

@@ -84,7 +84,7 @@ pub(crate) struct Reader<'w, 'a, 'n, K: Kinds> {
     names: Option<DefNameOf<'n, K>>,
     /// Per node: its value (`None`: the engine has no spelling for it) and
     /// the budget its tree charged.
-    read: std::cell::RefCell<std::collections::HashMap<usize, (Option<Value<K>>, usize)>>,
+    read: std::cell::RefCell<crate::solver::HashMap<usize, (Option<Value<K>>, usize)>>,
 }
 
 use crate::solver::graph::{Arm, Slot, Writer};
