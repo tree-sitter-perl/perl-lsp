@@ -263,6 +263,11 @@ pub enum JoinRole {
     /// definedness (formalisms `Solver/Partition.lean`). Kept at the END
     /// for bincode variant-index stability.
     HeadDefined,
+    /// A run of writes several `Entry` joins have as arms: part of their
+    /// joins, not a value anything reads. It answers uncapped
+    /// (`join_part`), so what a body reads does not depend on which of its
+    /// arms it shares. Kept at the END for bincode variant-index stability.
+    Shared,
 }
 
 /// The question a `Member` attachment asks of its member.

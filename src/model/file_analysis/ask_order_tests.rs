@@ -136,7 +136,7 @@ fn sharing_the_writes_changes_no_read(kinds: &[&str], closures: bool) {
         let src = subs_sharing_a_variable(n, kinds, closures);
         let fa = same_from_either_end(&src);
         let answer = fa.inferred_type_via_bag_ctx("$x", ReadPoint::position(at(&src, "$x;")), None);
-        let arms = fa.witnesses.all().iter().filter(|w| matches!(&w.attachment, WitnessAttachment::Join { role: JoinRole::Entry, .. })).count();
+        let arms = fa.witnesses.all().iter().filter(|w| matches!(&w.attachment, WitnessAttachment::Join { role: JoinRole::Entry | JoinRole::Shared, .. })).count();
         (answer, arms)
     };
     let (alone, _) = read(12);
@@ -159,6 +159,40 @@ fn bodies_that_share_writes_of_two_kinds_read_what_each_would_alone() {
 #[test]
 fn bodies_that_share_writes_of_an_object_or_undef_read_what_each_would_alone() {
     sharing_the_writes_changes_no_read(&["Foo->new", "undef"], true);
+}
+
+/// What `last_one` reads, where `n` subs write `kinds` in turn.
+fn read_after_all_writes(classes: &str, n: usize, kinds: &[&str]) -> Option<crate::model::file_analysis::InferredType> {
+    let src = format!("{classes}package main;\n{}", subs_sharing_a_variable(n, kinds, false));
+    let at = at(&src, "sub last_one");
+    let read = Point::new(at.row, at.column + "sub last_one { return ".len());
+    same_from_either_end(&src).inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(read), None)
+}
+
+/// The width cap counts every write once, whichever a body shares: 33 subs
+/// are a run of the shared writes and one more, and a run cut to `Unknown`
+/// by itself left the read naming the one more alone.
+#[test]
+fn more_kinds_than_the_cap_are_too_many_however_many_writes_share_them() {
+    let kinds = ["Dog->new", "Cow->new", "Pig->new", "Hen->new", "Cat->new", "'a'"];
+    let classes = "package Dog; sub new { return bless {}, shift }\npackage Cow; sub new { return bless {}, shift }\npackage Pig; sub new { return bless {}, shift }\npackage Hen; sub new { return bless {}, shift }\npackage Cat; sub new { return bless {}, shift }\n";
+    let alone = read_after_all_writes(classes, 12, &kinds);
+    for n in [17, 33, 37] {
+        assert_eq!(read_after_all_writes(classes, n, &kinds), alone, "{n} subs");
+    }
+}
+
+/// A class takes in its children wherever they are written: five of them in
+/// the shared writes and the parent beside those are one class, not too many.
+#[test]
+fn a_parent_takes_in_the_children_a_shared_run_of_writes_holds() {
+    let kinds = ["Dog->new", "Cow->new", "Pig->new", "Hen->new", "Cat->new", "Animal->new"];
+    let classes = "package Animal; sub new { return bless {}, shift }\npackage Dog; our @ISA = ('Animal');\npackage Cow; our @ISA = ('Animal');\npackage Pig; our @ISA = ('Animal');\npackage Hen; our @ISA = ('Animal');\npackage Cat; our @ISA = ('Animal');\n";
+    let alone = read_after_all_writes(classes, 12, &kinds);
+    assert!(format!("{alone:?}").contains("Animal"), "{alone:?}");
+    for n in [17, 35] {
+        assert_eq!(read_after_all_writes(classes, n, &kinds), alone, "{n} subs");
+    }
 }
 
 /// No closure beside a list that holds itself: a file of those is slow to
