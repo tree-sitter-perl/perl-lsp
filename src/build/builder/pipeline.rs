@@ -1022,7 +1022,7 @@ impl<'a> Builder<'a> {
             let scope = &self.scopes[i];
             let (is_method, named) = match &scope.kind {
                 ScopeKind::Method { .. } => (true, None),
-                ScopeKind::Sub { name } if name == "(anon)" => (false, None),
+                ScopeKind::Sub { name } if name == crate::model::conventions::ANONYMOUS_SUB => (false, None),
                 ScopeKind::Sub { name } => (false, Some(name.as_str())),
                 _ => continue,
             };

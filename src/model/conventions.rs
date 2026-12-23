@@ -1226,6 +1226,16 @@ impl<'a> MethodToken<'a> {
     }
 }
 
+/// The name an anonymous sub's scope and symbol carry.
+pub const ANONYMOUS_SUB: &str = "(anon)";
+
+/// Whether a method token re-dispatches to the next class (`next::method`,
+/// `maybe::next::method`): a call of the method the enclosing sub is, which
+/// the token never names.
+pub fn is_next_method_token(token: &str) -> bool {
+    matches!(token, "next::method" | "maybe::next::method")
+}
+
 #[cfg(test)]
 mod tests {
     use super::{is_bareword_class_name, InvocantText, MethodToken, PERL_SPELLINGS};

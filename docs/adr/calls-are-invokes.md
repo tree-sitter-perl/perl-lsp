@@ -14,6 +14,14 @@ so the callee is chosen at query time, never fixed when the file was built.
 
 - `Method { name, lookup, constructs }`: a named method, looked up on the
   receiver's class, the writer's parents (`SUPER::`), or a named class.
+  `->next::method` and `->maybe::next::method` are the method the enclosing
+  named sub is, looked up on the class after the writer. The object's class
+  decides which that is: a diamond below may put a sibling first. Its type is
+  read from the writer's parents, as the rest of method resolution is depth
+  first, and how it ends is left unsaid. `TODO(next-method-siblings)`: once a
+  class's method order is C3 where it asks for it, join every class a known
+  object of a class below puts next. `next::can` and `Class->can('m')` give a
+  code reference nothing types yet.
 - `Value(att)`: whatever callable `att` holds (`$cb->(…)`).
 - `Construct { lookup }`: a construction, an instance of the class `lookup`
   names. It runs that class's constructor, which the site never spells.

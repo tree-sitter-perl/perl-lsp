@@ -8007,7 +8007,7 @@ impl ReducerRegistry {
         // `SUPER::m`) hands it on as it hands on an argument: a name the
         // solver holds stays a name, so the callee's `$self` is the
         // receiver as passed (a stored system's free receiver among them).
-        let hands_on = matches!(callee, Callee::Method { lookup: Lookup::Named(_) | Lookup::Super { .. }, .. });
+        let hands_on = matches!(callee, Callee::Method { lookup: Lookup::Named(_) | Lookup::Super { .. } | Lookup::Next { .. }, .. });
         let recv = match held_receiver {
             true => None,
             false => recv.map(|t| match hands_on {
@@ -8171,7 +8171,7 @@ impl ReducerRegistry {
                         .collect(),
                     _ => recv.as_ref().and_then(|t| t.class_name()).map(str::to_string).into_iter().collect(),
                 },
-                Lookup::Super { writer } => match q.context {
+                Lookup::Super { writer } | Lookup::Next { writer } => match q.context {
                     Some(ctx) => crate::model::file_analysis::parents_of(
                         writer,
                         ctx.package_parents,
@@ -8203,7 +8203,7 @@ impl ReducerRegistry {
                 // A call with no typed receiver still blesses into the class
                 // it dispatched on (`Foo->new`, a plugin-declared class).
                 if recv.is_none() {
-                    if let Lookup::Named(class) | Lookup::Super { writer: class } = lookup {
+                    if let Lookup::Named(class) | Lookup::Super { writer: class } | Lookup::Next { writer: class } = lookup {
                         recv = Some(InferredType::ClassName(class.clone()));
                     }
                 }
@@ -8291,7 +8291,7 @@ impl ReducerRegistry {
         // one nothing here declares, and what it returns is its own to say:
         // the class, or anything (`Selenium::Remote::Driver::new` in a class
         // whose parent is loaded at run time).
-        let unseen_parent = matches!(callee, Callee::Method { lookup: Lookup::Super { .. }, .. });
+        let unseen_parent = matches!(callee, Callee::Method { lookup: Lookup::Super { .. } | Lookup::Next { .. }, .. });
         found.or_else(|| {
             let class = constructs.then(|| recv?.class_name().map(|c| InferredType::ClassName(c.to_string()))).flatten()?;
             Some(match unseen_parent {
@@ -8752,6 +8752,7 @@ impl ReducerRegistry {
             // A class the call names runs that class's resolution of the
             // name, whatever subclasses exist.
             Callee::Method { name, lookup: Lookup::Named(class), .. } => self.resolved_member_ends(bag, q, state, class, name, want),
+            Callee::Method { lookup: Lookup::Next { .. }, .. } => None,
             Callee::Method { name, lookup: Lookup::Super { writer }, .. } => {
                 let ctx = q.context?;
                 let parents = crate::model::file_analysis::parents_of(
