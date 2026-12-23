@@ -768,10 +768,13 @@ fn take_bounded(node: &Arc<CostNode>, forced: bool) -> Option<bool> {
 /// A hit charged by walking its graph.
 fn take_exact(node: &Arc<CostNode>, forced: bool) -> bool {
     super::ghost_stats::count("budget.meter.exact");
-    let owed = ledger::owed(node);
-    if !forced && !affords(owed.cost()) {
+    // Settled before the walk, so what is spent is exact and does not move
+    // under it.
+    let (used, limit) = (used(), limits());
+    if !forced && spent().is_some() {
         return false;
     }
+    let Some(owed) = ledger::owed(node, |c| forced || within(used, c, limit)) else { return false };
     ledger::hit(ledger::Charged::Exact(owed));
     stop_past_limit();
     true
@@ -998,6 +1001,30 @@ mod tests {
             assert_eq!(used().work, 15);
             assert!(!affords(Cost { work: 1, bytes: 0 }));
         });
+    }
+
+    /// An answer that costs more than is left is refused once the walk of its
+    /// graph has counted more than is left, whatever lies beyond.
+    #[test]
+    fn an_answer_past_the_budget_is_refused_without_walking_all_of_it() {
+        let row = {
+            let _q = enter();
+            let top = open_frame();
+            for key in 0..1_000 {
+                let f = open_frame();
+                charge_work(1);
+                f.close(key, Walk::Whole);
+            }
+            top.close(1_000, Walk::Whole).expect("metered")
+        };
+        let _q = enter();
+        let counted = Cell::new(0);
+        let owed = ledger::owed(&row, |c| {
+            counted.set(counted.get() + 1);
+            c.work <= 10
+        });
+        assert!(owed.is_none());
+        assert!(counted.get() < 20, "{} nodes counted for 10 units of room", counted.get());
     }
 
     /// An answer beneath a question another query's walk already paid is

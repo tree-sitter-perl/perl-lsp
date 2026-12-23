@@ -87,17 +87,14 @@ pub(super) struct Owed {
     nodes: Vec<Arc<CostNode>>,
 }
 
-impl Owed {
-    pub(super) fn cost(&self) -> Cost {
-        self.cost
-    }
-}
-
 /// The exact charge of a hit on `node` now, every bound before it settled.
-pub(super) fn owed(node: &Arc<CostNode>) -> Owed {
+/// `None`: more than `room`, found without walking the rest of the graph. A
+/// query near its limit is refused at answer after answer, each time over
+/// most of the graph it cannot afford.
+pub(super) fn owed(node: &Arc<CostNode>, room: impl Fn(Cost) -> bool) -> Option<Owed> {
     settle();
-    let (cost, nodes) = LEDGER.with(|l| l.borrow().paid.unpaid(node));
-    Owed { node: Arc::clone(node), cost, nodes }
+    let (cost, nodes) = LEDGER.with(|l| l.borrow().paid.unpaid(node, room))?;
+    Some(Owed { node: Arc::clone(node), cost, nodes })
 }
 
 /// Take `node` for nothing, when the query took or closed this very node
@@ -239,8 +236,9 @@ impl Paid {
         self.mark(node);
     }
 
-    /// What `node` costs on top of what is paid, and the nodes that pays for.
-    fn unpaid(&self, node: &Arc<CostNode>) -> (Cost, Vec<Arc<CostNode>>) {
+    /// What `node` costs on top of what is paid, and the nodes that pays for,
+    /// unless it costs more than `room` takes.
+    fn unpaid(&self, node: &Arc<CostNode>, room: impl Fn(Cost) -> bool) -> Option<(Cost, Vec<Arc<CostNode>>)> {
         let mut seen: HashSet<usize, Fixed> = HashSet::default();
         let mut counted = Vec::new();
         let mut stack = vec![node];
@@ -251,9 +249,13 @@ impl Paid {
             }
             cost = add(cost, n.own);
             counted.push(Arc::clone(n));
+            if !room(cost) {
+                break;
+            }
             stack.extend(n.deps.iter());
         }
-        (cost, counted)
+        super::super::ghost_stats::count_by("budget.meter.walked", counted.len() as u64);
+        room(cost).then_some((cost, counted))
     }
 }
 
@@ -348,7 +350,7 @@ impl Ledger {
             match p {
                 Pending::Closed(n) => self.paid.mark(&n),
                 Pending::Bounded(n, charged) => {
-                    let (cost, counted) = self.paid.unpaid(&n);
+                    let (cost, counted) = self.paid.unpaid(&n, |_| true).expect("there is room for any cost");
                     self.paid.pay(&n, &counted);
                     excess = add(excess, Cost { work: charged.work.saturating_sub(cost.work), bytes: charged.bytes.saturating_sub(cost.bytes) });
                 }
