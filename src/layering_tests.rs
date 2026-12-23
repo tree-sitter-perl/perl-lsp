@@ -615,8 +615,6 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("lsp/symbols/mod.rs", 1, "a re-export"),
         ("model/file_analysis/class_queries.rs", 11, "(a) receivers and dispatch; misplaced writes and field domains are (b) key owners, narrowing and the lints they decide"),
         ("model/file_analysis/completion.rs", 5, "(d) completion by expected type: signature param types and what a parameter takes"),
-        ("model/file_analysis/control.rs", 3, "minted payloads and literal types: layer 4 (the bag speaks it)"),
-        ("model/file_analysis/core_types.rs", 1, "minted payloads and literal types: layer 4 (the bag speaks it) (an extraction's witness)"),
         ("model/file_analysis/cross_file.rs", 5, "(a) receivers and dispatch: a cross-file sub's return; loader shapes are (c) packs and the plugin API's declarations"),
         ("model/file_analysis/dispatch.rs", 5, "(b) key owners, narrowing and the lints they decide: deref verdicts and guard predicates; receiver owners are (a) receivers and dispatch"),
         ("model/file_analysis/enrichment.rs", 6, "(b) key owners, narrowing and the lints they decide: guard redundancy, deref verdicts; loader config params are (c) packs and the plugin API's declarations"),
@@ -634,10 +632,10 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/witnesses/query.rs", 7, "engine value rules: layer 3 (one join, write, part read)"),
         ("model/witnesses/reducers.rs", 103, "engine value rules: layer 3 (one join, write, part read)"),
         ("model/witnesses/registry.rs", 362, "engine value rules: layer 3 (one join, write, part read); payload reads: layer 4"),
-        ("model/witnesses/solver/engine.rs", 99, "the typed bridge: deleted at layer 6 (+2 `Closed::Lazy`: which right sides a write looks into)"),
+        ("model/witnesses/solver/engine.rs", 100, "the typed bridge: deleted at layer 6 (+2 `Closed::Lazy`: which right sides a write looks into)"),
         ("model/witnesses/solver/mod.rs", 5, "the typed bridge: deleted at layer 6"),
         ("model/witnesses/solver/stored.rs", 22, "the stored form: layer 6"),
-        ("model/witnesses/stated.rs", 7, "the one exit of a type a source site states (`only_the_model_opens_a_stated_type`): layer 6"),
+        ("model/witnesses/stated.rs", 8, "the one exit (and, by name, the one way in) of a type a source site states (`only_the_model_opens_a_stated_type`): layer 6"),
         ("model/witnesses/types.rs", 31, "minted payloads and literal types: layer 4 (the bag speaks it) (the payload enum)"),
     ];
 
@@ -650,7 +648,8 @@ fn only_the_solver_and_presentation_destructure_types() {
         }
         let code = without_test_modules(&code_only(&fs::read_to_string(&path).unwrap()));
         // The solver's value is told from serde's by what the file imports.
-        let names_value = code.contains("solver::value::") || code.contains("solver::Value");
+        // Any import of the module counts, an alias of it included.
+        let names_value = ["solver::value", "solver::Value", "solver as "].iter().any(|i| code.contains(i));
         let n = code
             .lines()
             .filter(|l| {
@@ -703,22 +702,39 @@ fn a_shown_type_has_no_way_back() {
 /// A type a source site states (`Stated`) is minted closed: a pack or an
 /// extractor picks a constructor and never sees a variant. The model opens
 /// it, in one file, to make the payload, bound or deferred return the bag
-/// holds. A second opener would hand its caller the solver's value to match
-/// on, which is what the seal is for. Tests open one to compare it.
+/// holds, and lets one in there, by name. A second opener would hand its
+/// caller the solver's value to match on, which is what the seal is for.
+/// The plugin API still speaks the raw value, so its two crossings are
+/// public: every caller of one is counted, count-exact, shrink-only. Tests
+/// open one to compare it.
 #[test]
 fn only_the_model_opens_a_stated_type() {
+    const PLUGIN: &[(&str, usize, &str)] = &[
+        ("build/builder/frameworks.rs", 3, "a constraint's inner type as the plugin's vocabulary answers it, bare and under parameters; a nested constraint handed to it as a parameter"),
+        ("build/builder/narrowing.rs", 1, "the type a plugin says a passed check proves"),
+        ("build/builder/pattern_dispatch.rs", 1, "an accessor's `isa`, handed to the plugin"),
+        ("build/builder/plugin_emit.rs", 2, "the return a plugin declares for a method, and for a sub"),
+    ];
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut opens: Vec<String> = Vec::new();
+    let mut crossings: HashMap<String, usize> = HashMap::new();
     for (path, layer, stem) in source_files() {
         let rel = path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
         if layer == Layer::Solver || stem == "tests" || rel.contains("/tests/") || rel == "layering_tests.rs" {
             continue;
         }
-        if without_test_modules(&code_only(&fs::read_to_string(&path).unwrap())).contains("into_bag_value") {
-            opens.push(rel);
+        let code = without_test_modules(&code_only(&fs::read_to_string(&path).unwrap()));
+        if code.contains("into_bag_value") || code.contains("from_bag_value") {
+            opens.push(rel.clone());
+        }
+        let n = code.matches("for_plugin").count() + code.matches("from_plugin").count();
+        if n > 0 && rel != "model/witnesses/stated.rs" {
+            crossings.insert(rel, n);
         }
     }
-    assert_eq!(opens, ["model/witnesses/stated.rs"], "a stated type is opened outside the model's one exit");
+    assert_eq!(opens, ["model/witnesses/stated.rs"], "a stated type is opened, or a value becomes one, outside the model's one file");
+    let drift = allowlist_drift("stated types crossing the plugin API", &crossings, PLUGIN);
+    assert!(drift.is_empty(), "{}", drift.join("\n"));
 }
 
 /// `Never` is a projection of the effect lane, made where the registry

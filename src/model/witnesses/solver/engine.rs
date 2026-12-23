@@ -748,60 +748,92 @@ pub fn is_free(name: u32) -> bool {
     (FREE_BASE..AUX_BASE).contains(&name)
 }
 
+/// The value to put in for a name, where there is one.
+pub type Bind<'a> = &'a dyn Fn(u32) -> Option<InferredType>;
+
 /// Read every free unknown of `t`'s system as the value `bind` gives it:
 /// the term and each aux equation it reaches, rewritten in place. What a
 /// stored system says once a caller supplies its receiver and arguments,
 /// before its calls are filled and it is solved.
-pub fn instantiate(t: &InferredType, order: &dyn TypeOrder, bind: &dyn Fn(u32) -> Option<InferredType>) -> InferredType {
+pub fn instantiate(t: &InferredType, order: &dyn TypeOrder, bind: Bind) -> InferredType {
     bind_names(t, order, &|n| if is_free(n) { bind(n - FREE_BASE) } else { None })
 }
 
 /// Read each name `bind` gives a value for as that value, in `t` and in
 /// every equation of its system.
-pub fn bind_names(t: &InferredType, order: &dyn TypeOrder, bind: &dyn Fn(u32) -> Option<InferredType>) -> InferredType {
-    rewrite_system(t, order, &|n| match n {
-        InferredType::Pending { pass, so_far: None, part } if part.is_empty() => bind(*pass),
-        _ => None,
-    })
+pub fn bind_names(t: &InferredType, order: &dyn TypeOrder, bind: Bind) -> InferredType {
+    rewrite_system(t, order, &|n| bound(n, bind))
 }
 
+/// [`bind_names`] in the equation of the aux `k` alone: the equation as it
+/// now stands.
+pub fn bind_aux(k: u32, order: &dyn TypeOrder, bind: Bind) -> Option<Aux> {
+    rewrite_aux(k, order, &|n| bound(n, bind))
+}
+
+fn bound(n: &InferredType, bind: Bind) -> Option<InferredType> {
+    match n {
+        InferredType::Pending { pass, so_far: None, part } if part.is_empty() => bind(*pass),
+        _ => None,
+    }
+}
+
+/// What a rewrite of a system reads at each node, bottom-up.
+type Post<'a> = &'a dyn Fn(&InferredType) -> Option<InferredType>;
+
 /// `t` and every equation of its system rewritten bottom-up by `post`.
-pub fn rewrite_system(t: &InferredType, order: &dyn TypeOrder, post: &dyn Fn(&InferredType) -> Option<InferredType>) -> InferredType {
+pub fn rewrite_system(t: &InferredType, order: &dyn TypeOrder, post: Post) -> InferredType {
     rewrite_equations(aux_reached(t), order, post);
-    t.rewrite(order, &mut |_| None, &mut |n| post(n)).unwrap_or_else(|| t.clone())
+    let mut now = t.clone();
+    rewrite_in(&mut now, order, post);
+    now
 }
 
 /// The equations of `names` rewritten bottom-up by `post`.
-fn rewrite_equations(names: Vec<u32>, order: &dyn TypeOrder, post: &dyn Fn(&InferredType) -> Option<InferredType>) {
-    let mut sub = |n: &InferredType| post(n);
-    let mut read = |x: &InferredType| x.rewrite(order, &mut |_| None, &mut sub).unwrap_or_else(|| x.clone());
+fn rewrite_equations(names: Vec<u32>, order: &dyn TypeOrder, post: Post) {
     for k in names {
-        // Read outside the tables: a join asks the class order, which reads
-        // the index.
-        if let Some(mut aux) = aux_of(k) {
-                aux.base = read(&aux.base);
-            match &mut aux.op {
-                AuxOp::Extend { value: Some(v), .. } | AuxOp::When { value: v, .. } => *v = read(v),
-                AuxOp::Send(call) => {
-                    call.args.iter_mut().for_each(|v| *v = read(v));
-                    call.cases.iter_mut().filter_map(|(_, c)| c.as_mut()).for_each(|v| *v = read(v));
-                }
-                AuxOp::Ask(ask) => {
-                    ask.args.iter_mut().for_each(|v| *v = read(v));
-                    ask.answer.iter_mut().for_each(|v| *v = read(v));
-                    ask.otherwise.iter_mut().for_each(|v| *v = read(v));
-                }
-                AuxOp::Member(m) => m.cases.iter_mut().filter_map(|(_, c)| c.as_mut()).for_each(|v| *v = read(v)),
-                AuxOp::Relay { writes } => writes.iter_mut().filter_map(|(_, v)| v.as_mut()).for_each(|v| *v = read(v)),
-                AuxOp::Extend { value: None, .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
+        rewrite_aux(k, order, post);
+        if let Some(mut body) = deferred_body(k) {
+            if rewrite_in(&mut body, order, post) {
+                DEFERRED.with(|d| d.borrow_mut().edit(k, |b| *b = body));
             }
-            AUX.with(|a| a.borrow_mut().edit(k, |held| *held = aux));
-        }
-        if let Some(body) = deferred_body(k) {
-            let body = read(&body);
-            DEFERRED.with(|d| d.borrow_mut().edit(k, |b| *b = body));
         }
     }
+}
+
+/// The equation of the aux `k` rewritten by `post`: as it now stands.
+fn rewrite_aux(k: u32, order: &dyn TypeOrder, post: Post) -> Option<Aux> {
+    let mut moved = false;
+    let mut read = |x: &mut _| moved |= rewrite_in(x, order, post);
+    // Read outside the tables: a join asks the class order, which reads
+    // the index.
+    let mut aux = aux_of(k)?;
+    read(&mut aux.base);
+    match &mut aux.op {
+        AuxOp::Extend { value: Some(v), .. } | AuxOp::When { value: v, .. } => read(v),
+        AuxOp::Send(call) => {
+            call.args.iter_mut().for_each(&mut read);
+            call.cases.iter_mut().filter_map(|(_, c)| c.as_mut()).for_each(&mut read);
+        }
+        AuxOp::Ask(ask) => {
+            ask.args.iter_mut().for_each(&mut read);
+            ask.answer.iter_mut().for_each(&mut read);
+            ask.otherwise.iter_mut().for_each(&mut read);
+        }
+        AuxOp::Member(m) => m.cases.iter_mut().filter_map(|(_, c)| c.as_mut()).for_each(&mut read),
+        AuxOp::Relay { writes } => writes.iter_mut().filter_map(|(_, v)| v.as_mut()).for_each(&mut read),
+        AuxOp::Extend { value: None, .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
+    }
+    if moved {
+        AUX.with(|a| a.borrow_mut().edit(k, |held| *held = aux.clone()));
+    }
+    Some(aux)
+}
+
+/// The value `x` rewritten by `post`; whether that changed it.
+fn rewrite_in(x: &mut InferredType, order: &dyn TypeOrder, post: Post) -> bool {
+    let now = x.rewrite(order, &mut |_| None, &mut |n| post(n));
+    now.map(|now| *x = now).is_some()
 }
 
 /// The lazy right sides in the set-aside equations the names of `t` reach.

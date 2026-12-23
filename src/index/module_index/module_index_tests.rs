@@ -3868,6 +3868,36 @@ sub build {{ my $invocant = shift; my $class = ref($invocant) || $invocant; retu
     }
 }
 
+/// A hash written many times over, each write in a branch of its own: in
+/// the stored answer each write's base is a union of every write before it,
+/// so putting the closed ones in a name at a time joins each of those bases
+/// again for each write.
+#[test]
+fn reading_a_row_of_many_writes_joins_each_base_once() {
+    let writes: String = (0..20).map(|i| format!("    if ($_[{i}]) {{ $ctx->{{k{i}}} = Conf->value({i}) }}\n")).collect();
+    let conf = parse_source_to_cached("package Conf;\nsub ctx { return { a => 1 } }\nsub value { return $_[1] ? 'x' : 2 }\n1;\n", "Conf");
+    let loader = parse_source_to_cached(&format!("package Loader;\nuse Conf;\nsub load {{\n    my $ctx = Conf->ctx;\n{writes}    return $ctx;\n}}\n1;\n"), "Loader");
+    let src = "use Loader;\nmy $c = Loader->load;\n1;\n";
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+    let tree = parser.parse(src, None).unwrap();
+    let fa = crate::build::builder::build(&tree, src.as_bytes());
+    let mut answers = Vec::new();
+    for idx in [ModuleIndex::new_for_test(), index_keeping_rows_in_memory()] {
+        for m in [&conf, &loader] {
+            idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
+        }
+        for _ in 0..2 {
+            answers.push(fa.inferred_type_via_bag_ctx("$c", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0)), Some(&idx)));
+        }
+    }
+    // The last question alone, answered from the row: 10,629 steps, and
+    // 27,859 when each round of closed writes was joined in by itself.
+    let work = crate::util::query_budget::used().work;
+    assert!(answers[0].is_some() && answers.windows(2).all(|w| w[0] == w[1]), "rows on reads as rows off: {answers:?}");
+    assert!(work < 15_000, "reading the row took {work} steps");
+}
+
 /// A list another file's sub pushes its arguments onto (`add_kid`'s
 /// `push @{ $s->{kids} }, @_`) reads the same through a stored row as
 /// through the file.
@@ -3978,6 +4008,24 @@ fn a_function_called_by_its_package_through_two_files_gets_its_own_arguments() {
             assert_eq!(on, off, "{package}::{sub}: rows on reads as rows off");
         }
     }
+}
+
+/// `reverse` of a list of known length is a list of known length. Laid as
+/// "nothing repeated, then n", it had no prefix a reader could count: a
+/// `shift` ran past its start, and a loop turning it round panicked.
+#[test]
+fn a_reversed_list_is_read_and_shifted_like_any_other() {
+    let twice = "my @seg = (1, 'a');\nwhile (@seg) { my @rev = reverse @seg; my $last = shift @rev; print $last; @seg = reverse @rev; }\n$seg[0];\n";
+    let shifted = "my @l = (1, 2);\nmy $n = 3;\nwhile ($n--) { my @m = @l; @l = reverse @m; shift @l; push @l, 1; }\n$l[0];\n";
+    for (src, var, row) in [(twice, "@seg", 2), (shifted, "@l", 3)] {
+        let [off, on] = read_rows_off_and_on(&[], src, var, tree_sitter::Point::new(row, 0));
+        assert!(off.is_some(), "{var}: a value");
+        assert_eq!(on, off, "{var}: rows on reads as rows off");
+    }
+    let named = "my ($first, $second) = reverse(1, 'a');\n$first;\n";
+    let at = tree_sitter::Point::new(1, 0);
+    assert_eq!(read_rows_off_and_on(&[], named, "$first", at)[0], Some(InferredType::String));
+    assert_eq!(read_rows_off_and_on(&[], named, "$second", at)[0], Some(InferredType::Numeric));
 }
 
 /// A string test names the untyped part of its operand `String`, which

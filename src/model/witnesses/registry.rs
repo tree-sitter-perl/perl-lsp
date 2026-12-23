@@ -9556,20 +9556,42 @@ impl ReducerRegistry {
                 ReducedValue::None | ReducedValue::FactMap(_) | ReducedValue::Effects(_) => return Ok(None),
             };
             reading.holds(t.passes_named());
-            let mut closed: Vec<(u32, InferredType)> = Vec::new();
+            let mut closed: super::QueryMap<u32, InferredType> = Default::default();
             let mut none_now: Vec<u32> = Vec::new();
-            for k in eng::aux_reached(&t) {
-                if nothing.contains(&k) {
+            // Operands first, and each equation once every name its base
+            // holds has a value, in one reading: a slot written hundreds of
+            // times is a chain where each write's base holds every write
+            // before it, and read a name at a time each of those equations
+            // is joined again for each write.
+            let mut waiting: Vec<u32> = eng::aux_reached(&t);
+            waiting.reverse();
+            waiting.retain(|k| !nothing.contains(k));
+            let mut at = 0;
+            let mut taken = false;
+            while at < waiting.len() || std::mem::take(&mut taken) {
+                if at == waiting.len() {
+                    waiting.retain(|k| !closed.contains_key(k) && !none_now.contains(k));
+                    at = 0;
                     continue;
                 }
-                let Some(a) = eng::aux_of(k) else { continue };
+                let k = waiting[at];
+                at += 1;
+                let Some(mut a) = eng::aux_of(k) else { continue };
                 let on_nothing = matches!(&a.base, InferredType::Pending { pass, so_far: None, part } if part.is_empty() && nothing.contains(pass));
                 if on_nothing && !matches!(&a.op, eng::AuxOp::Ask(ask) if !ask.on_receiver) {
                     none_now.push(k);
                     continue;
                 }
-                if !a.base.passes_named().is_empty() {
+                if !a.base.passes_named().iter().all(|n| closed.contains_key(n)) {
                     continue;
+                }
+                if !closed.is_empty() {
+                    let Some(now) = eng::bind_aux(k, class_order(q), &|n| closed.get(&n).cloned()) else { continue };
+                    a = now;
+                    // A value put in may hold a name of its own.
+                    if !a.base.passes_named().is_empty() {
+                        continue;
+                    }
                 }
                 let v = match &a.op {
                     // A `defined` term is the solver's: the value once
@@ -9662,10 +9684,12 @@ impl ReducerRegistry {
                 if v.passes_named().contains(&k) {
                     continue;
                 }
-                closed.push((k, v));
+                closed.insert(k, v);
+                taken = true;
             }
-            if !none_now.is_empty() {
-                nothing.extend(none_now);
+            let more_nothing = !none_now.is_empty();
+            nothing.extend(none_now);
+            if more_nothing && closed.is_empty() {
                 continue;
             }
             if closed.is_empty() && !nothing.is_empty() {
@@ -9703,11 +9727,13 @@ impl ReducerRegistry {
                 }
                 closed = std::mem::take(&mut nothing).into_iter().map(|k| (k, InferredType::Unknown)).collect();
             }
-            t = eng::bind_names(&t, class_order(q), &|n| closed.iter().find(|(k, _)| *k == n).map(|(_, v)| v.clone()));
+            t = eng::bind_names(&t, class_order(q), &|n| closed.get(&n).cloned());
             reading.holds(t.passes_named());
             // Closed as a solved system's unknowns are: an answer the
             // dispatch above remembered while one was live reads its value.
-            state.solved(closed.into_iter().map(|(k, v)| (k, Some(v))).collect(), &Closing::of(q));
+            let mut closed: Vec<_> = closed.into_iter().map(|(k, v)| (k, Some(v))).collect();
+            closed.sort_unstable_by_key(|(k, _)| *k);
+            state.solved(closed, &Closing::of(q));
         }
         if !eng::aux_reached(&t).is_empty() {
             let inst = state.name_pass();

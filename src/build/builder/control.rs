@@ -3,7 +3,7 @@
 //! join builder reads one shape for every language (`docs/adr/cfg-tier.md`).
 
 use crate::build::query_extract::{Capture, CtlCap};
-use crate::cst::{Kind, NodeExt};
+use crate::cst::Kind;
 use crate::model::file_analysis::{Arm, ArmRole, CallableBody, Catches, Construct, ControlKind, ControlView, Leave, LeaveKind, LeaveTarget, Span};
 use std::collections::HashMap;
 use tree_sitter::{Node, Point, Query};

@@ -48,6 +48,8 @@
 ; lands, only where the target's test sends it there.
 (assignment_expression left: (_) @ctl.cond "&&=" right: (_) @ctl.then) @ctl.branch
 (assignment_expression left: (_) @ctl.cond ["||=" "//="] right: (_) @ctl.else) @ctl.branch
+; A parameter's default runs only where the call leaves the argument out.
+[(optional_parameter default: (_) @ctl.else) (named_parameter default: (_) @ctl.else)] @ctl.branch
 
 ; ---- evaluation order ----
 ; What is written first runs first, except these parts, which run after

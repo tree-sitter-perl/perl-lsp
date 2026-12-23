@@ -56,6 +56,7 @@ mod alias_groups_tests;
 mod eval_returns_tests;
 mod runs_now_tests;
 mod shared_end_tests;
+mod signature_defaults_tests;
 mod list_reads_tests;
 mod list_operations_tests;
 mod effect_gate_tests;

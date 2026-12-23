@@ -116,13 +116,13 @@ impl<K: Kinds> v::Seq<K> {
         v::Seq { slots, rest, suffix, form }
     }
 
-    /// This sequence's layout over other slots, in the same order.
-    pub fn with_slots(&self, slots: v::SharedSeq<K>) -> v::Seq<K> {
+    /// The value this sequence's layout over other slots is, in the same order.
+    pub fn with_slots(&self, slots: v::SharedSeq<K>) -> Value<K> {
         debug_assert_eq!(slots.len(), self.slots.len());
         if absent_at(&slots).is_some() {
-            return v::Seq::split(&slots, self.rest, self.suffix, self.form);
+            return v::Seq::split(&slots, self.rest, self.suffix, self.form).into_value();
         }
-        v::Seq { slots, rest: self.rest, suffix: self.suffix, form: self.form }
+        v::Seq { slots, rest: self.rest, suffix: self.suffix, form: self.form }.into_value()
     }
 
     /// `slots` read as a prefix, a `rest` group and a `suffix`, through
@@ -935,7 +935,7 @@ impl<K: Kinds> Value<K> {
             }
             Value::Sequence(s) if s.prefix().iter().chain(s.suffix()).any(never) => {
                 let slots = s.slots().iter().map(|h| if never(h) { h.clone().hoped(true) } else { h.clone() }).collect::<Vec<_>>();
-                Some(Value::Sequence(s.with_slots(v::SharedSeq::new(slots))))
+                Some(s.with_slots(v::SharedSeq::new(slots)))
             }
             _ => None,
         }
@@ -2573,7 +2573,7 @@ impl<K: Kinds> v::Held<K> {
                     rw.in_defs += 1;
                     let now = rewrite_all(defs, rw);
                     rw.in_defs -= 1;
-                    let now = now.map(|defs| super::recursion::recanon(&Shared::new(defs), r));
+                    let now = now.map(|defs| super::recursion::recanon(&Shared::new(defs), r, rw.order));
                     rw.recursions.insert(defs.addr(), now);
                 }
                 let hoped = self.hoped;
@@ -2693,7 +2693,7 @@ impl<K: Kinds> Value<K> {
                 let elems = seq.slots();
                 let new: Vec<Option<v::Held<K>>> = elems.iter().map(|s| s.rewrite_in(rw)).collect();
                 new.iter().any(Option::is_some).then(|| {
-                    T::Sequence(seq.with_slots(elems.iter().zip(new).map(|(s, n)| n.unwrap_or_else(|| s.clone())).collect()))
+                    seq.with_slots(elems.iter().zip(new).map(|(s, n)| n.unwrap_or_else(|| s.clone())).collect())
                 })
             }
             T::Parametric(v::ParametricType::Instance { base, args }) => {
@@ -2701,19 +2701,19 @@ impl<K: Kinds> Value<K> {
             }
             // Two arms the rewrite made alike are one arm.
             T::Union(arms) => rewrite_all(arms, rw).map(|arms| match rw.in_defs {
-                0 => join_all(&arms, rw.order).unwrap_or(Value::Unknown),
-                _ => gathered_arms(arms),
+                n if n > 0 && arms.iter().any(refers_back) => gathered_arms(arms),
+                _ => join_all(&arms, rw.order).unwrap_or(Value::Unknown),
             }),
             // A wrapper over what the rewrite made a wrapped value is one
             // wrapper, spelled as the join spells it (`Open(Open(T))` is
             // `Open(T)`), as a union's alike arms are one arm.
             T::Optional(t) => t.rewrite_in(rw).map(|t| match rw.in_defs {
-                0 => join(&t, &T::Undef, rw.order),
-                _ => T::Optional(Box::new(t)),
+                n if n > 0 && refers_back(&t) => T::Optional(Box::new(t)),
+                _ => join(&t, &T::Undef, rw.order),
             }),
             T::Open(t) => t.rewrite_in(rw).map(|t| match rw.in_defs {
-                0 => join(&t, &T::Unknown, rw.order),
-                _ => T::Open(Box::new(t)),
+                n if n > 0 && refers_back(&t) => T::Open(Box::new(t)),
+                _ => join(&t, &T::Unknown, rw.order),
             }),
             // Absence is a fact beside the value (`hoped`): a held value the
             // rewrite found untyped is still a part that may be missing.
@@ -2986,9 +2986,16 @@ const fn rewrite_memo_entry_bytes<K: Kinds>() -> u64 {
     (std::mem::size_of::<(Value<K>, Option<Value<K>>)>() + std::mem::size_of::<(usize, Vec<(Value<K>, Option<Value<K>>)>)>()) as u64
 }
 
+/// Whether `t`, a part of a recursion's def, may hold a reference back to
+/// the recursion: only its graph can join such a value. One closed inside a
+/// recursion of its own reads so too, and is left to the graph with them.
+fn refers_back<K: Kinds>(t: &Value<K>) -> bool {
+    t.any_node(&mut |n| matches!(n, Value::RecVar(_)))
+}
+
 /// Arms gathered into one union without joining them: nested unions
-/// flattened, equal arms once. Only for a recursion's def, which `recanon`
-/// settles whole after.
+/// flattened, equal arms once. Only for a recursion's def, whose arms
+/// `recanon` joins (`Graph::gathered`).
 fn gathered_arms<K: Kinds>(arms: Vec<Value<K>>) -> Value<K> {
     let mut out: Vec<Value<K>> = Vec::new();
     for a in arms {

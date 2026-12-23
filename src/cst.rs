@@ -466,23 +466,31 @@ pub(crate) fn scalar_assign_target(node: Node) -> Option<Node> {
     matches!(target.kind_of(), Kind::Scalar | Kind::HashElementExpression | Kind::ArrayElementExpression).then_some(target)
 }
 
-/// The operator of an `assignment_expression`. `None` for any other kind, or
-/// an operator this table doesn't know.
+/// The operator of an `assignment_expression`, or of a signature parameter's
+/// default. `None` for any other kind, or an operator this table doesn't know.
 pub(crate) fn assign_op(node: Node) -> Option<AssignOp> {
-    if !node.is(Kind::AssignmentExpression) {
-        return None;
+    let named = |op: Node| {
+        Some(match op.kind() {
+            "=" => AssignOp::Plain,
+            "||=" => AssignOp::OrElse,
+            "//=" => AssignOp::DefinedOr,
+            "&&=" => AssignOp::AndThen,
+            ".=" => AssignOp::Append,
+            "x=" => AssignOp::Repeat,
+            "+=" | "-=" | "*=" | "/=" | "%=" | "**=" | "<<=" | ">>=" => AssignOp::Numeric,
+            "|=" | "&=" | "^=" => AssignOp::Bitwise,
+            _ => return None,
+        })
+    };
+    match node.kind_of() {
+        Kind::AssignmentExpression => named(node.field(Field::Operator)?),
+        // The grammar names no field for a parameter's: it is the one of
+        // its tokens this table knows.
+        Kind::OptionalParameter | Kind::NamedParameter => {
+            (0..node.child_count()).filter_map(|i| node.child(i)).filter(|c| !c.is_named()).find_map(named)
+        }
+        _ => None,
     }
-    Some(match node.field(Field::Operator)?.kind() {
-        "=" => AssignOp::Plain,
-        "||=" => AssignOp::OrElse,
-        "//=" => AssignOp::DefinedOr,
-        "&&=" => AssignOp::AndThen,
-        ".=" => AssignOp::Append,
-        "x=" => AssignOp::Repeat,
-        "+=" | "-=" | "*=" | "/=" | "%=" | "**=" | "<<=" | ">>=" => AssignOp::Numeric,
-        "|=" | "&=" | "^=" => AssignOp::Bitwise,
-        _ => return None,
-    })
 }
 
 /// The shape of a literal, whatever grammar kind spells it. Readers match on

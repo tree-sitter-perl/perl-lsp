@@ -58,6 +58,8 @@ impl<'a> Builder<'a> {
             let parent = self.syntax.parent(node)?;
             let field_is = |f: Field| parent.field(f) == Some(node);
             match parent.kind_of() {
+                // A signature's default fills its scalar.
+                _ if field_is(Field::Default) => return scalar,
                 // A returned value goes where what the `return` ends hands it.
                 Kind::ReturnExpression => match self.returns_from(parent) {
                     Some(ReturnsFrom::Block(ended)) => {

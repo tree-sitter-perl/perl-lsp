@@ -503,7 +503,7 @@ pub(super) fn recognize_type_check<'a>(builder: &Builder<'a>, call: Node<'a>) ->
     let at = call.start_position();
     let (check, arg) = crate::cst::subject_call(call, builder.source, |name| builder.type_check_fn(name, at))?;
     let op = match check.constraint {
-        crate::build::plugin::CheckedConstraint::Proves(ty) => NarrowOp::To(ty.into()),
+        crate::build::plugin::CheckedConstraint::Proves(ty) => NarrowOp::To(StatedType::from_plugin(ty)),
         crate::build::plugin::CheckedConstraint::Declared { library, name } => NarrowOp::Constrained {
             constraint: crate::model::witnesses::WitnessAttachment::returns_of(library, name),
         },

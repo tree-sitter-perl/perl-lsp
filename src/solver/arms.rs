@@ -4,11 +4,26 @@
 //! A cell's rank counts on that form (`graph::Core::rank`): a value holding
 //! `String` beside a string `String` takes in loses the second at the next
 //! join, so it grows and ranks lower. The list is private and an arm goes in
-//! only through [`Arms::join_in`], so no evaluation can build the other kind.
+//! only through [`Arms::join_in`] or [`Arms::place`], so no evaluation can build the other kind.
 
 use std::ops::Deref;
 
-use super::graph::Arm;
+use super::graph::{Arm, Slot};
+
+/// Says a list's layout came from [`Arm::seq`]: only this module makes one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Laid(());
+
+impl Arm {
+    /// A list in the one layout its value has: where nothing repeats, every
+    /// slot is of the prefix. "0 repeated, then n" would name the same list
+    /// in a second way, and a reader counts its prefix from the layout.
+    pub fn seq(form: u8, slots: Vec<Slot>, rest: u32, suffix: u32) -> Arm {
+        debug_assert!((rest + suffix) as usize <= slots.len(), "{rest} repeated and {suffix} after, of {} slots", slots.len());
+        let suffix = if rest == 0 { 0 } else { suffix };
+        Arm::Seq { form, slots, rest, suffix, laid: Laid(()) }
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Arms(Vec<Arm>);
@@ -28,6 +43,15 @@ impl Arms {
         }
         let at = self.0.partition_point(|a| a.key_cmp(&arm).is_lt());
         self.0.insert(at, arm);
+    }
+
+    /// Puts in an arm no other can join (`Core::stands_alone`): it is
+    /// here already, or it goes in beside the rest.
+    pub(super) fn place(&mut self, arm: Arm) {
+        let at = self.0.partition_point(|a| a.key_cmp(&arm).is_lt());
+        if self.0.get(at) != Some(&arm) {
+            self.0.insert(at, arm);
+        }
     }
 
     /// The arms `keep` picks: some of a join's arms are a join's arms.
