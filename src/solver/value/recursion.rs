@@ -350,7 +350,7 @@ impl<K: Kinds> Value<K> {
     /// What a read into this value reads: a pass's value as far as the pass
     /// has solved it, beside whatever else the value may be; any other
     /// value as it is. A pass not yet solved at all reads as nothing known.
-    pub fn so_far(&self) -> std::borrow::Cow<'_, Value<K>> {
+    pub fn so_far(&self, order: &dyn TypeOrder) -> std::borrow::Cow<'_, Value<K>> {
         use std::borrow::Cow;
         match self {
             Value::Pending { pass, so_far: Some(t), part } => {
@@ -361,18 +361,18 @@ impl<K: Kinds> Value<K> {
                 Cow::Owned(Value::Unknown)
             }
             Value::Union(arms) if arms.iter().any(Value::is_pending) => {
-                let read: Vec<Value<K>> = arms.iter().map(|a| a.so_far().into_owned()).collect();
-                Cow::Owned(super::join::join_all(&read, &Unordered).unwrap_or(Value::Unknown))
+                let read: Vec<Value<K>> = arms.iter().map(|a| a.so_far(order).into_owned()).collect();
+                Cow::Owned(super::join::join_all(&read, order).unwrap_or(Value::Unknown))
             }
-            Value::Optional(inner) => match inner.so_far() {
-                Cow::Owned(t) => Cow::Owned(super::join::join(&t, &Value::Undef, &Unordered)),
+            Value::Optional(inner) => match inner.so_far(order) {
+                Cow::Owned(t) => Cow::Owned(super::join::join(&t, &Value::Undef, order)),
                 Cow::Borrowed(_) => Cow::Borrowed(self),
             },
-            Value::Open(inner) => match inner.so_far() {
-                Cow::Owned(t) => Cow::Owned(super::join::join(&t, &Value::Unknown, &Unordered)),
+            Value::Open(inner) => match inner.so_far(order) {
+                Cow::Owned(t) => Cow::Owned(super::join::join(&t, &Value::Unknown, order)),
                 Cow::Borrowed(_) => Cow::Borrowed(self),
             },
-            Value::Hopefully(inner) => match inner.so_far() {
+            Value::Hopefully(inner) => match inner.so_far(order) {
                 Cow::Owned(t) => Cow::Owned(Value::hoped(t)),
                 Cow::Borrowed(_) => Cow::Borrowed(self),
             },
@@ -433,15 +433,15 @@ impl<K: Kinds> Value<K> {
         }
     }
 
-    /// [`Self::so_far`], owned.
     /// A frame still being solved, held by name with no copy of its value:
     /// what an operation on it must leave to the solver.
     pub fn is_unsolved_name(&self) -> bool {
         matches!(self, Value::Pending { so_far: None, part, .. } if part.is_empty())
     }
 
-    pub fn into_so_far(self) -> Value<K> {
-        match self.so_far() {
+    /// [`Self::so_far`], owned.
+    pub fn into_so_far(self, order: &dyn TypeOrder) -> Value<K> {
+        match self.so_far(order) {
             std::borrow::Cow::Owned(t) => t,
             std::borrow::Cow::Borrowed(_) => self,
         }
@@ -458,8 +458,9 @@ impl<K: Kinds> Value<K> {
     /// is made while the pass holds `so_far`, where what was asked of the
     /// two is the same (`round_asked`): each whole hold of the pass with
     /// its value carries this one.
-    pub fn reseeded(&self, pass: u32, so_far: &Value<K>) -> Value<K> {
+    pub fn reseeded(&self, pass: u32, so_far: &Value<K>, order: &dyn TypeOrder) -> Value<K> {
         self.rewrite(
+            order,
             &mut |t| match t {
                 Value::Pending { pass: p, so_far: Some(_), part } if *p == pass && part.is_empty() => {
                     Some(Value::pending(pass, Some(so_far.clone())))

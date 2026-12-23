@@ -2011,7 +2011,7 @@ fn assert_chain_is_whole(t: &InferredType, link: &[&str], leaf: &[&str]) {
     assert!(format!("{t:?}").len() < 20_000);
     // A rewrite and a join of two unlike chains go through each link once.
     let other = t
-        .rewrite(&mut |t| matches!(t, InferredType::Numeric).then_some(InferredType::String), &mut |_| None)
+        .rewrite(&crate::model::file_analysis::Unordered, &mut |t| matches!(t, InferredType::Numeric).then_some(InferredType::String), &mut |_| None)
         .expect("rewritten");
     assert_ne!(&other, t);
     let mut joined = crate::model::file_analysis::join(t, &other, &crate::model::file_analysis::Unordered);

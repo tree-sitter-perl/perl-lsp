@@ -4402,12 +4402,12 @@ fn a_rewrite_into_a_wrapper_spells_one_wrapper() {
     let held = InferredType::Open(Box::new(InferredType::pending(7, None)));
     let solved = InferredType::Open(Box::new(InferredType::String));
     let out = held
-        .rewrite(&mut |_| None, &mut |t| matches!(t, InferredType::Pending { pass: 7, .. }).then(|| solved.clone()))
+        .rewrite(&Unordered, &mut |_| None, &mut |t| matches!(t, InferredType::Pending { pass: 7, .. }).then(|| solved.clone()))
         .expect("the name was rewritten");
     assert_eq!(out, solved);
     let maybe = InferredType::Optional(Box::new(InferredType::pending(7, None)));
     let out = maybe
-        .rewrite(&mut |_| None, &mut |t| matches!(t, InferredType::Pending { pass: 7, .. }).then(|| InferredType::Optional(Box::new(InferredType::String))))
+        .rewrite(&Unordered, &mut |_| None, &mut |t| matches!(t, InferredType::Pending { pass: 7, .. }).then(|| InferredType::Optional(Box::new(InferredType::String))))
         .expect("the name was rewritten");
     assert_eq!(out, InferredType::Optional(Box::new(InferredType::String)));
 }
