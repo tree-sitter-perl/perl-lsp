@@ -827,6 +827,13 @@ pub fn qualifier_names_a_package(qualifier: &str) -> bool {
     !(qualifier.is_empty() || qualifier == "SUPER" || core)
 }
 
+/// The builtin `name` calls when it reaches one through `CORE::`
+/// (`CORE::push` is `push`), else `name` as it is. `CORE::GLOBAL::push` is
+/// the sub a module put in the builtin's place, not the builtin.
+pub fn core_function(name: &str) -> &str {
+    name.strip_prefix("CORE::").unwrap_or(name)
+}
+
 /// The functions Perl defines under `namespace`: its built-ins under their
 /// own names in `CORE` (`CORE::say`) and `CORE::GLOBAL` (where a module
 /// overrides one), and the `builtin` namespace's (`builtin::true`).

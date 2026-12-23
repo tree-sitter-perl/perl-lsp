@@ -210,6 +210,9 @@ pub enum LexicalHint {
     /// 'refs'`). Off everywhere else, even where no `use strict` is in
     /// force: code that wants symbolic references says so.
     SymbolicRefs,
+    /// A pattern runs the code blocks held in the variables it interpolates
+    /// (`use re 'eval'`).
+    PatternsRunText,
 }
 
 /// An autovivification category: how an element access reaches through

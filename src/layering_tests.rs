@@ -596,7 +596,6 @@ fn only_the_solver_and_presentation_destructure_types() {
     const OWNED: &[&str] =
         &["model/file_analysis/types.rs", "model/file_analysis/list_reads.rs", "model/file_analysis/shown.rs"];
     const SITES: &[(&str, usize, &str)] = &[
-        ("build/builder/extract.rs", 2, "minted payloads and literal types: layer 4 (the bag speaks it)"),
         ("build/cursor_sentinel.rs", 4, "(a) receivers and dispatch: the pack cursor's receiver; the domain slot is (d) completion by expected type"),
         ("build/plugin/mod.rs", 12, "(c) packs and the plugin API's declarations"),
         ("build/plugin/rhai_host.rs", 33, "(c) packs and the plugin API's declarations: the type constructors the plugin engine registers"),

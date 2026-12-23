@@ -603,20 +603,24 @@ impl<'a> Builder<'a> {
                 }
                 let name = self.argument_of(arg).and_then(|(_, _, name, _)| name);
                 let flattened = matches!(arg.kind_of(), Kind::Array | Kind::Hash);
+                let mut written = top.clone();
                 let written_by = match name.filter(|n| crate::model::builtins::is_builtin(n)) {
                     Some(n) if flattened => match crate::model::builtins::assigns_a_flattened_argument(n, pos) {
                         true => None,
                         false => continue,
                     },
-                    Some(n) => match crate::model::builtins::assigns_argument(Some(n), pos) {
-                        true => None,
-                        false => continue,
+                    Some(n) => match self.builtin_writes(call, n, pos) {
+                        Some(w) => {
+                            written = w.into();
+                            None
+                        }
+                        None => continue,
                     },
                     None => Some(WitnessAttachment::Expr(crate::cst::node_to_span(call))),
                 };
                 for place in self.named_places(arg) {
                     if matches!(place, NamedPlace::Part { .. }) {
-                        self.lay_second_name_write(place, call, &top, written_by.clone());
+                        self.lay_second_name_write(place, call, &written, written_by.clone());
                     }
                 }
             }
