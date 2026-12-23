@@ -61,6 +61,8 @@ pub(crate) mod control;
 pub use control::*;
 mod queries;
 pub use queries::{hint_in, vivify_dies_in};
+mod child_contracts;
+pub use child_contracts::*;
 mod enrichment;
 mod class_queries;
 mod edge_systems;
