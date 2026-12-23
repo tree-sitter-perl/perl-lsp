@@ -420,6 +420,9 @@ asker's budget.
   enters the other, `OPEN_LANES`), is left to its asker, as before. The
   refusal is the question's, not the asker's: it is kept for the memo's
   generation (`lanes_refused`), so the lane is walked once whoever asks.
+  Once a lane is known to be such a one its answer goes unused, so no lane
+  is started beneath it: each would walk to the budget again for a walk
+  that is only unwinding. What is skipped is not refused.
   Only a scope's memo files a lane, so with no scope open a cut frame
   answers its asker's walk.
 
