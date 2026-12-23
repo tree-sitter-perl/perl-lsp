@@ -559,3 +559,18 @@ fn a_changed_subclass_dirties_the_classes_it_extends_and_their_readers() {
     idx.record(&kid, surface(&kid_src.replace("use parent 'P';", "")));
     assert_eq!(idx.dirty_consumers(&kid), readers, "one that extends it no more");
 }
+
+/// A `use` line reads a module and declares nothing under its name: two files
+/// that both `use strict` are no readers of each other.
+#[test]
+fn files_that_use_one_module_do_not_read_each_other() {
+    use std::path::PathBuf;
+    let idx = FreshnessIndex::default();
+    let [a, b] = ["/w/A.pm", "/w/B.pm"].map(PathBuf::from);
+    let src = |n: &str, r: &str| surface(&format!("package {n};\nuse strict;\nuse Shared;\nsub f {{ return {r} }}\n1;\n"));
+    assert_eq!(src("A", "1").packages.iter().map(|p| p.name.as_str()).filter(|n| *n != "main").collect::<Vec<_>>(), ["A"]);
+    idx.record(&a, src("A", "1"));
+    idx.record(&b, src("B", "1"));
+    assert_eq!(idx.record(&a, src("A", "[]")), SurfaceVerdict::Changed);
+    assert!(idx.dirty_consumers(&a).is_empty());
+}

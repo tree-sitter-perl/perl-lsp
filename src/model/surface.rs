@@ -302,14 +302,16 @@ impl Surface {
             .symbols
             .iter()
             .filter(|s| {
-                matches!(s.kind, SymKind::Package | SymKind::Class | SymKind::Module)
+                matches!(s.kind, SymKind::Package | SymKind::Class)
                     && s.flags.contains(crate::model::file_analysis::SymbolFlags::ANONYMOUS)
             })
             .map(|s| s.name.as_str())
             .collect();
         for sym in feed.symbols {
             match sym.kind {
-                SymKind::Package | SymKind::Class | SymKind::Module => {
+                // A `Module` symbol is a `use` line's: the file reads that
+                // name (`imports`), and declares nothing under it.
+                SymKind::Package | SymKind::Class => {
                     by_pkg.entry(sym.name.clone()).or_insert_with(|| PackageSurface {
                         name: sym.name.clone(),
                         ..Default::default()
