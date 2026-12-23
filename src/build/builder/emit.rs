@@ -770,7 +770,7 @@ impl<'a> Builder<'a> {
     }
 
     /// An arm of the sub that hands back `value`.
-    fn push_return_arm(&mut self, sym_id: SymbolId, span: Span, value: crate::model::witnesses::WitnessPayload, demand: ArmDemand) {
+    pub(super) fn push_return_arm(&mut self, sym_id: SymbolId, span: Span, value: crate::model::witnesses::WitnessPayload, demand: ArmDemand) {
         use crate::model::witnesses::{
             tags, FactValue, Witness, WitnessAttachment, WitnessPayload, WitnessSource,
         };
