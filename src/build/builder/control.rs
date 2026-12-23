@@ -93,7 +93,7 @@ pub(crate) fn control_view<'s>(matches: impl IntoIterator<Item = Vec<(CtlCap, us
             continue;
         };
         let ix = *by_node.entry(node).or_insert_with(|| {
-            view.constructs.push(Construct { span: at, tail, kind, cond: None, cond_tail: None, iterates: None, arms: Vec::new(), label: None });
+            view.constructs.push(Construct { span: at, tail, kind, cond: None, cond_tail: None, until: false, iterates: None, arms: Vec::new(), label: None });
             view.constructs.len() - 1
         });
         // A body that runs before its first test says so in one pattern.
@@ -111,6 +111,10 @@ pub(crate) fn control_view<'s>(matches: impl IntoIterator<Item = Vec<(CtlCap, us
                 }
                 CtlCap::LoopList => {
                     view.constructs[ix].iterates.get_or_insert(span);
+                    continue;
+                }
+                CtlCap::LoopUntil => {
+                    view.constructs[ix].until = true;
                     continue;
                 }
                 CtlCap::Label => {

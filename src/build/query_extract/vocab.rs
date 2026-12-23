@@ -411,6 +411,9 @@ spelled! {
         LoopThrough = "loop.through",
         /// What a loop runs each time its test holds.
         LoopBody = "loop.body",
+        /// The word that makes a loop run its body while its test fails
+        /// (Perl's `until`).
+        LoopUntil = "loop.until",
         /// What a loop iterates (a `foreach` list): run once, ahead of its
         /// first test, wherever the loop spells it.
         LoopList = "loop.list",

@@ -8,11 +8,12 @@
 # wrote, so their equations say nothing there.
 # The and-chain curve gates the paths the join plan walks out of a test: they
 # grow with the square of its terms (each prefix of it is a branch), and with
-# their cube if each place tested walks them again.
+# their cube if each place tested walks them again. A place written in a term
+# also joins where the test ends, one more walk of each prefix.
 # case	verb	max_work	counter
-and-chain-16	--check	380	joins.test_paths
-and-chain-64	--check	5400	joins.test_paths
-and-chain-256	--check	83000	joins.test_paths
+and-chain-16	--check	570	joins.test_paths
+and-chain-64	--check	8100	joins.test_paths
+and-chain-256	--check	130000	joins.test_paths
 attrs-1	--check	2300
 attrs-3	--check	6900
 attrs-5	--check	15000

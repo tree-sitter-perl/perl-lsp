@@ -394,6 +394,113 @@ fn a_failed_blessed_test_proves_nothing() {
     assert_eq!(invocant_class_of(&fa, "go").as_deref(), Some("Foo"));
 }
 
+/// A test proves something of the value it read. A write that runs after it,
+/// in the rest of the condition or in one tried later, leaves another value.
+#[test]
+fn a_write_after_a_test_ends_what_it_proved() {
+    let leaf = InferredType::ClassName("Leaf".into());
+    let at_go = |body: &str| {
+        let src = format!(
+            "package Block;\nsub new {{ bless {{}}, shift }}\npackage Leaf;\nsub new {{ bless {{}}, shift }}\npackage P;\nsub f {{\n    my ($p, $h, $k) = @_;\n    {body}\n}}"
+        );
+        let fa = build_fa(&src);
+        let ty = src.find("$p->go").and_then(|at| {
+            let before = &src[..at];
+            fa.inferred_type_via_bag("$p", Point::new(before.matches('\n').count(), at - before.rfind('\n').unwrap() - 1))
+        });
+        (ty, invocant_class_of(&fa, "go"))
+    };
+    let go = |body: &str| at_go(body).1;
+    let is_leaf = [
+        "if ($p->isa('Block') && ($p = Leaf->new)) { $p->go }",
+        "if ($p->isa('Block') and $p = Leaf->new) { $p->go }",
+        "if (ref($p) eq 'Block' && ($p = Leaf->new)) { $p->go }",
+        "$p->isa('Block') && ($p = Leaf->new) && $p->go;",
+        "my $q = $p->isa('Block') && ($p = Leaf->new) ? $p->go : 1;",
+        "while ($p->isa('Block') && ($p = Leaf->new)) { $p->go }",
+        "$p->go if $p->isa('Block') && ($p = Leaf->new);",
+        "$p->go if $p->isa('Block') and $p = Leaf->new;",
+        "return unless $p->isa('Block') && ($p = Leaf->new); $p->go;",
+        "if (defined $p) { 1 } elsif (($p = Leaf->new) == $k) { $p->go }",
+        "if (defined $p) { 1 } elsif (($p = Leaf->new) == $k) { 1 } else { $p->go }",
+    ];
+    for body in is_leaf {
+        assert_eq!(at_go(body).0.as_ref(), Some(&leaf), "{body}");
+    }
+    let slot = "if ($h->{p}->isa('Block') && ($h->{p} = Leaf->new)) { $h->{p}->go }";
+    assert_eq!(go(slot).as_deref(), Some("Leaf"), "another value than the one tested");
+    let moved = "if ($h->{$k}->isa('Block') && ($k = 'q')) { $h->{$k}->go }";
+    assert_eq!(go(moved), None, "another slot than the one tested");
+    let tested_last = [
+        "if (($p = g()) && $p->isa('Block')) { $p->go }",
+        "if ($p = g() and $p->isa('Block')) { $p->go }",
+        "$p = $p->go if $p->isa('Block');",
+        "$p->isa('Block') and $p = $p->go;",
+        "if ($p->isa('Block') && ($k = 1)) { $p->go }",
+        "if ($p->isa('Leaf') && ($p = g()) && $p->isa('Block')) { $p->go }",
+    ];
+    for body in tested_last {
+        assert_eq!(go(body).as_deref(), Some("Block"), "{body}");
+    }
+}
+
+/// What a test sends control to starts from the place as the test left it
+/// going that way: `A && B` holds only once `B` ran, so a write in `B` is
+/// always made there, and what `A` proved before a call in `B` that may write
+/// still stands under what the call leaves.
+#[test]
+fn an_arm_starts_from_the_way_its_test_went() {
+    let leaf = InferredType::ClassName("Leaf".into());
+    let (string, maybe) = (InferredType::String, InferredType::Optional(Box::new(InferredType::String)));
+    let read = |body: &str| {
+        let src = format!(
+            "package Leaf;\nsub new {{ bless {{}}, shift }}\npackage P;\nsub ok {{ return $_[0] }}\nsub f {{\n    my ($h) = @_;\n    my $x;\n    $x = 's' if $h;\n    {body}\n}}"
+        );
+        let fa = build_fa(&src);
+        let at = src.find("$x->go").expect("a read to type");
+        let before = &src[..at];
+        fa.inferred_type_via_bag("$x", Point::new(before.matches('\n').count(), at - before.rfind('\n').unwrap() - 1))
+    };
+    let cases = [
+        // B ran on every way in.
+        ("if ($h and ($x = Leaf->new)) { $x->go }", &leaf),
+        ("if ($h and ($x = Leaf->new) and $h->{y}) { $x->go }", &leaf),
+        ("$x->go if $h and ($x = Leaf->new);", &leaf),
+        ("while ($h->{a} and ($x = Leaf->new)) { $x->go }", &leaf),
+        ("until (!$h->{a} or !($x = Leaf->new)) { $x->go }", &leaf),
+        ("if ($h or ($x = Leaf->new)) { 1 } else { $x->go }", &leaf),
+        ("if (!$h) { 1 } elsif ($h->{a} and ($x = Leaf->new)) { $x->go }", &leaf),
+        // A held, then a call that may write.
+        ("if ($x and ok($x)) { $x->go }", &string),
+        ("$x->go if $x and ok($x);", &string),
+        ("$x and ok($x) and $x->go;", &string),
+        ("while ($x and ok($x)) { $x->go }", &string),
+        ("unless ($x and ok($x)) { return } $x->go;", &string),
+        ("return if !$x or !ok($x); $x->go;", &string),
+        // Either half may have failed.
+        ("if ($x and ok($x)) { 1 } else { $x->go }", &maybe),
+        ("unless ($x and ok($x)) { $x->go }", &maybe),
+    ];
+    for (body, want) in cases {
+        assert_eq!(read(body).as_ref(), Some(want), "{body}");
+    }
+}
+
+/// An arm spelled ahead of its test holds what the test left, and only it:
+/// the test's own reads never come from there, whatever it starts from.
+#[test]
+fn a_test_written_after_its_arm_never_reads_the_arm() {
+    for body in ["return $i->{m} if $i && $i->{m};", "$h->{g} = $i->{m} if $i && exists $i->{m};", "return '' unless $h ? $i->{w} : ($i->{w} //= 1); $i->go;"] {
+        let src = format!("package P;\nour %INFO;\nsub f {{\n    my ($h) = @_;\n    my $i = $INFO{{$h}};\n    {body}\n}}");
+        let fa = build_fa(&src);
+        for (n, line) in src.lines().enumerate() {
+            for (col, _) in line.match_indices("$i") {
+                assert_ne!(fa.inferred_type_via_bag("$i", Point::new(n, col)), Some(InferredType::Never), "{body} at {n}:{col}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_defined_region_is_an_edge_to_its_read() {
     // The region holds the subject's read in the guard, stripped when

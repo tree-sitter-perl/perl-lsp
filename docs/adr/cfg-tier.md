@@ -51,6 +51,14 @@ is left at its own end. The rule for `&&`, `||` and `?:`, nested, is proved in
 formalisms `Solver/Tests.lean`; under any other operator the branch is read as
 having gone either way.
 
+A place its test writes starts each arm from the test as well
+(`JoinPlan::tested_joins`): the ways out of it that send control to that arm.
+In `if ($h && ($x = Leaf->new)) { … }` the block runs only once the write did,
+so `$x` is a `Leaf` there and the either-way join past the `&&` is not what it
+reads. `until` turns the way round (`@ctl.loop.until`). An arm written ahead of
+its test (`STMT if A && B`) holds that join as a region over itself, so the
+test, further down the page, never reads its own answer.
+
 An arm control never comes out of is no arm of the join: one holding a
 leaving statement with no arm between them, or a branch with both ways
 covered whose every arm leaves (`JoinPlan`, from the control view's
@@ -440,9 +448,7 @@ and `exit` are reserved words, so its document spells them.
 
 ## Not in this tier yet
 
-A loop condition's
-polarity (`TODO(cfg-loop-polarity)`: an `until` body runs where its test
-fails), R's `<<-` (`TODO(write-capture-declarations)`: a write capture
+R's `<<-` (`TODO(write-capture-declarations)`: a write capture
 nothing states yet, so the write binds a local), a comprehension's `:=`, effects through a wrapper in
 another file (waits on the whole-program engine's `EffectsOf` key), and the
 diagnostics that wait on the tier (must/may use-after-move, the cpp D-codes, D9:

@@ -6,7 +6,7 @@
 
 use super::control::ReturnsFrom;
 use super::*;
-use crate::model::file_analysis::{body_joins, BoundWrite, guard_region_witnesses, join_arms, Binding, BranchJoin, Construct, ControlKind, WriteScopes, JoinPlan, Landings, Place, Proofs, Reach, Stored, Writes, Written};
+use crate::model::file_analysis::{body_joins, BoundWrite, guard_region_witnesses, join_arms, Binding, BranchJoin, Construct, ControlKind, WriteScopes, JoinPlan, Landings, Minted, Place, Proofs, Reach, Stored, Writes, Written};
 use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment, WitnessPayload, WitnessSource, JOIN_SOURCE};
 use std::collections::{HashMap, HashSet};
 
@@ -174,9 +174,13 @@ impl<'a> Builder<'a> {
         let untaken = std::mem::take(&mut self.untaken_proofs);
         let mut proofs: Proofs<'_> = HashMap::new();
         for p in &untaken {
+            let disturbed = |over: Span| self.place_disturbed(self.place_disturbances.as_ref(), &p.place, &p.key_vars, p.scope, p.of.end, over);
+            if !crate::model::file_analysis::still_proved(&p.since, disturbed) {
+                continue;
+            }
             proofs.entry(p.of).or_default().push((&p.place, &p.payload));
         }
-        let mut minted: HashSet<(Place, Span, JoinRole)> = HashSet::new();
+        let mut minted = Minted::default();
         let mut witnesses: Vec<Witness> = Vec::new();
         let mut landings = Landings::default();
         // Each loop's head join for each place it carries, for the
@@ -230,14 +234,15 @@ impl<'a> Builder<'a> {
             // an escape never changes. A loop inside still joins: the escape
             // reaches the reads before it on the next pass round the back edge.
             let held = self.escape_writes.contains(&node.id()).then(|| self.scopes[self.scope_at_point(node.start_position()).0 as usize].span);
-            let holding: Vec<&Construct> = plan
+            let holding: Vec<(&Construct, bool)> = plan
                 .arms_holding(at)
                 .filter(|(_, a)| contains(a.span, span))
                 .take_while(|(_, a)| contains(reach.within, a.span))
+                .map(|(c, _)| (c, false))
+                .chain(plan.deciding_tests(span).map(|c| (c, true)))
                 .filter(|(c, _)| contains(reach.within, c.span))
                 .filter(|(c, _)| born.is_none_or(|b| !plan.binds_each_pass(c, b)))
                 .filter(|(c, _)| held.is_none_or(|h| matches!(c.kind, ControlKind::Loop { .. }) || !contains(h, c.span)))
-                .map(|(c, _)| c)
                 .collect();
             // The scope the write is held to, and the one around each
             // construct that carries it out.
@@ -245,17 +250,21 @@ impl<'a> Builder<'a> {
                 write: self.scopes[sid.0 as usize].span,
                 carried: holding
                     .iter()
-                    .filter(|c| !plan.is_lifted(c))
-                    .map(|c| (c.span, self.scopes[self.holding_scope(&reach, c.span).0 as usize].span))
+                    .filter(|(c, _)| !plan.is_lifted(c))
+                    .map(|(c, _)| (c.span, self.scopes[self.holding_scope(&reach, c.span).0 as usize].span))
                     .collect(),
             };
-            for c in &holding {
+            for &(c, tested) in &holding {
                 // An `elsif` (a branch that is wholly another's arm) joins
                 // with the construct it is the arm of.
-                if plan.is_lifted(c) || writes.opened_by(c) {
+                if (plan.is_lifted(c) && !tested) || writes.opened_by(c) {
+                    continue;
+                }
+                if tested && !minted.test(&place, c) {
                     continue;
                 }
                 let joins = match c.kind {
+                    _ if tested => plan.tested_joins(c, None, writes, localizes(c, &binding)),
                     ControlKind::Branch => plan.branch_joins(c, None, &held_in, span, writes),
                     ControlKind::Loop { .. } => plan.loop_joins(c, None, writes, localizes(c, &binding)),
                     ControlKind::Try { .. } => plan.try_joins(c, None, writes),
@@ -274,7 +283,7 @@ impl<'a> Builder<'a> {
                 // landing would stand for the next arm's test.
                 for join in joins {
                     let scope = reach.joins_scope(&self.scopes, join.of, std::slice::from_ref(&join));
-                    if minted.insert((place.clone(), join.of, join.role)) {
+                    if minted.join(&place, &join) {
                         landings.add(&WitnessAttachment::Variable { name: var.clone(), scope }, &place, &join);
                         let att = WitnessAttachment::Join { place: Box::new(place.clone()), of: join.of, role: join.role };
                         witnesses.extend(join_arms(&att, &place, &join.arms, &proofs));
@@ -316,7 +325,7 @@ impl<'a> Builder<'a> {
                     |arm| narrowed.iter().any(|(p, over)| p == place && contains(*over, arm)),
                 );
                 for after in joins {
-                    if !minted.insert((place.clone(), after.of, after.role)) {
+                    if !minted.join(&place, &after) {
                         continue;
                     }
                     let scope = self.holding_scope(&reach, after.of);
@@ -463,16 +472,8 @@ impl<'a> Builder<'a> {
     fn guard_region(&self, place: &Place, key_vars: &[String], scope: ScopeId, join: BranchJoin, proofs: &Proofs<'_>) -> Vec<Witness> {
         let end = self.scopes[scope.0 as usize].span.end;
         guard_region_witnesses(place, join, end, proofs, |region| {
-            let disturbed = match place.is_variable() {
-                true => self.rebinds.earliest_in(place, region),
-                false => self.place_disturbances.as_ref().and_then(|idx| idx.earliest_in(place, region)),
-            };
-            let at = region.start;
-            let rebound = key_vars.iter().map(|kv| {
-                let var = Place::variable(self.binding_of(kv, at, scope).0);
-                self.rebinds.earliest_in(&var, region)
-            });
-            crate::model::file_analysis::cut_region(region, std::iter::once(disturbed).chain(rebound))
+            let disturbed = self.place_disturbed(self.place_disturbances.as_ref(), place, key_vars, scope, region.start, region);
+            crate::model::file_analysis::cut_region(region, [disturbed])
         })
     }
 
