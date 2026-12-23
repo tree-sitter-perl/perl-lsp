@@ -1640,7 +1640,7 @@ pub fn join_traced<K: Kinds>(
     trace: &mut dyn FnMut(&dyn Fn() -> Widening<K>),
 ) -> Value<K> {
     if a == b {
-        return joined_alone(a);
+        return joined_alone(a, order);
     }
     if let Some(v) = in_store(&[a, b], order) {
         return v;
@@ -1648,10 +1648,14 @@ pub fn join_traced<K: Kinds>(
     as_one_join(order, trace, |trace| join_exact(a, b, order, trace))
 }
 
-/// The join of one value: itself, or `Never` where it needs a part that
-/// never has a value ([`Value::holds_never_part`]), as beside any other.
-fn joined_alone<K: Kinds>(t: &Value<K>) -> Value<K> {
-    if t.holds_never_part() { Value::Never } else { t.clone() }
+/// The join of one value: the value as any join spells it, each container in
+/// it built from what its parts hold (Lean `Built.lean`). Only a part that has
+/// no value makes the two differ, so a value holding none is itself.
+fn joined_alone<K: Kinds>(t: &Value<K>, order: &dyn TypeOrder) -> Value<K> {
+    if t.is_never() || !t.holds_mark(NodeMark::Never) {
+        return t.clone();
+    }
+    in_store(&[t], order).unwrap_or_else(|| if t.holds_never_part() { Value::Never } else { t.clone() })
 }
 
 thread_local! {
@@ -2784,7 +2788,7 @@ impl<K: Kinds> Value<K> {
             T::Optional(t) | T::Open(t) | T::Hopefully(t) | T::TypeConstraintOf(Some(t)) | T::Pending { so_far: Some(t), .. } => t.holds_mark(m),
             T::Branded { base, .. } => base.holds_mark(m),
             // As `any_node_marked_in` reads one.
-            T::Rec(r) if matches!(m, NodeMark::Lazy) => r.defs().holds_mark(m),
+            T::Rec(r) if matches!(m, NodeMark::Lazy | NodeMark::Never) => r.defs().holds_mark(m),
             _ => false,
         })
     }
@@ -2795,6 +2799,7 @@ impl<K: Kinds> Value<K> {
             NodeMark::Invocant => matches!(self, Value::FirstParam { .. }),
             NodeMark::Nests => self.holds_shared(),
             NodeMark::Lazy => matches!(self, Value::Lazy(_)),
+            NodeMark::Never => self.is_never(),
         }
     }
 
@@ -3009,7 +3014,7 @@ pub(super) fn join_all_traced_by<K: Kinds>(
 ) -> Option<Value<K>> {
     let (first, rest) = types.split_first()?;
     if rest.is_empty() {
-        return Some(joined_alone(first));
+        return Some(joined_alone(first, order));
     }
     if let Some(v) = in_store(&types.iter().collect::<Vec<_>>(), order) {
         return Some(v);

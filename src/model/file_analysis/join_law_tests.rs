@@ -89,10 +89,10 @@ fn held(rng: &mut Rng, depth: usize, recs: &[InferredType], order: &dyn TypeOrde
 
 /// A value as a producer makes one: a shape's keys in any order written, a
 /// union as a join made it.
-/// A container as the registry builds one: holding a part that never has a
-/// value, it is that never (composites are strict, `holds_never_part`).
+/// A container as the registry builds one: what its join alone answers, the
+/// parts with no value dropped or carried up.
 fn built(t: InferredType, order: &dyn TypeOrder) -> InferredType {
-    if t.holds_never_part() { join(&t, &t, order) } else { t }
+    join(&t, &t, order)
 }
 
 fn value(rng: &mut Rng, depth: usize, recs: &[InferredType], order: &dyn TypeOrder) -> InferredType {
@@ -345,6 +345,46 @@ fn a_key_that_can_only_be_missing_is_no_key() {
     }
 }
 
+/// A value joined with itself, or alone, is built all the way down, as
+/// beside any other.
+#[test]
+fn a_value_joined_with_itself_is_built_as_beside_another() {
+    use InferredType as T;
+    let never = || Held::new(T::Never);
+    let missing = hash(vec![("c", never().hoped(true))]);
+    for (said, built) in [
+        (missing.clone(), hash::<T>(vec![])),
+        (hash(vec![("in", missing.clone())]), hash(vec![("in", hash::<T>(vec![]))])),
+        (
+            T::Sequence(Seq::new(vec![Held::new(T::String)], vec![never()], vec![], ListForm::Ref)),
+            T::Sequence(Seq::new(vec![Held::new(T::String)], vec![], vec![], ListForm::Ref)),
+        ),
+        (hash(vec![("in", hash(vec![("d", T::Never)]))]), T::Never),
+    ] {
+        assert_eq!(join(&said, &said, &Unordered), built, "{}", show(&said));
+        assert_eq!(join_all(std::slice::from_ref(&said), &Unordered), Some(built.clone()));
+        assert_eq!(join(&said, &T::Never, &Unordered), built);
+    }
+}
+
+/// A key whose value came out as anything is one key, whether the answer was
+/// widened on the way or named nothing to begin with.
+#[test]
+fn a_key_widened_to_anything_is_a_key_nothing_types() {
+    use InferredType as T;
+    let any = |k: &str| (k.to_string(), None);
+    let c = |n: &str| T::ClassName(n.into());
+    let keyed = |keys: Vec<(String, Option<Held>)>| T::HashWithKeys { keys: SharedKeys::in_order(keys), rest: None, form: ListForm::Ref };
+    let d = join_all(&[T::ArrayRef, T::Regexp, c("B"), c("D"), T::Undef], &Unordered).unwrap();
+    let values = [T::Unknown, keyed(vec![("d".into(), Some(Held::new(keyed(vec![any("d")]))))]), hash(vec![("d", d)]), T::Undef];
+    let flat = join_all(&values, &Unordered).unwrap();
+    let step = {
+        let _exact = Exact::enter();
+        join_all(&values[..3], &Unordered).unwrap()
+    };
+    assert_eq!(join(&step, &values[3], &Unordered), flat, "{}\n{}", show(&step), show(&flat));
+}
+
 /// A union's arms stand in one order, whoever made it.
 #[test]
 fn a_union_is_one_value_in_whatever_order_its_arms_were_given() {
@@ -371,88 +411,10 @@ enum Reading {
     Hints,
 }
 
-fn writes_laid_are_monotone(writes: &[WriteKey], reading: Reading) -> String {
+/// Each case is written once and read both ways: a write is most of the cost,
+/// and neither the reading nor the gate changes what it lays.
+fn writes_laid_are_monotone(name: &str, order: &dyn TypeOrder) {
     use crate::model::witnesses::{extend_in_place, lays_writes, takes_writes};
-    let mut report = String::new();
-    for (name, order) in [("no order", &Unordered as &dyn TypeOrder), ("classes", &Classes)] {
-        // `ArrayRef` and `[unknown…]` are one value spelled twice (the solver
-        // reads the one as the other), and so are `HashRef` and the hash of
-        // no named key whose rest takes anything. On meanings `x|…` admits anything, as
-        // the top does; on hints it shows `x`, and `x ⊔ unknown = x|…` puts
-        // the untyped value below every open one.
-        // A union is read as its arms joined, at every level: under classes
-        // `A|C` with `C` an `A` is `A`, however the value came to spell it.
-        let norm = |t: &InferredType| {
-            let mut pre = |t: &InferredType| match t {
-                InferredType::ArrayRef => Some(InferredType::Sequence(Seq::new(vec![], vec![Held::new(InferredType::Unknown)], vec![], ListForm::Ref))),
-                InferredType::HashWithKeys { keys, rest: Some(rest), form: ListForm::Ref } if keys.is_empty() && *rest == KeyRest::unknown() => Some(InferredType::HashRef),
-                InferredType::Open(_) if reading == Reading::Meanings => Some(InferredType::Unknown),
-                _ => None,
-            };
-            // On meanings `HashRef` is a reference to any hash, so it stands
-            // above every keyed shape of that form (the solver's join drops
-            // them under it; the registry's keeps them for the keys a hint
-            // shows).
-            let mut post = |t: &InferredType| match t {
-                InferredType::Union(arms) => {
-                    let any_hash = reading == Reading::Meanings && arms.iter().any(|a| *a == InferredType::HashRef);
-                    let kept = arms.iter().filter(|a| !(any_hash && matches!(a, InferredType::HashWithKeys { form: ListForm::Ref, .. })));
-                    kept.cloned().reduce(|a, b| join(&a, &b, order)).filter(|j| j != t)
-                }
-                _ => None,
-            };
-            t.rewrite(&mut pre, &mut post).unwrap_or_else(|| t.clone())
-        };
-        let le = |x: &InferredType, y: &InferredType| {
-            let y_meant = norm(y);
-            (reading == Reading::Meanings && y_meant == InferredType::Unknown) || norm(&join(x, y, order)) == y_meant
-        };
-        let mut rng = Rng(0x2545_F491_4F6C_DD1D);
-        for _ in 0..4_000 {
-            // Exact, as the order laws are read: past the width cap the join
-            // widens to an untyped value, which an untyped side joins as
-            // open rather than absorbs.
-            let _exact = Exact::enter();
-            let (da, db) = (1 + rng.below(3), 1 + rng.below(3));
-            let (a, b) = (value(&mut rng, da, &[], order), value(&mut rng, db, &[], order));
-            let ab = join(&a, &b, order);
-            // An open value swallows undef (an untyped arm may be anything,
-            // undef too), so what a write vivifies from undef is the open
-            // arm's to cover, and a read off it hopes for every key. On hints
-            // that loses the vivified shape: undef written reads `{ k: N }`,
-            // undef ⊔ untyped written reads untyped (the lab does the same).
-            if a.may_be_absent() && matches!(ab, InferredType::Open(_) | InferredType::Unknown) {
-                continue;
-            }
-            for write in writes {
-                let hops = std::slice::from_ref(write);
-                for (gate, holds) in [
-                    ("lays_writes", &(|t: &InferredType| lays_writes(t, || true)) as &dyn Fn(&InferredType) -> bool),
-                    ("takes_writes", &takes_writes),
-                ] {
-                    let laid = |t: &InferredType| {
-                        let mut t = t.clone();
-                        if holds(&t) {
-                            extend_in_place(&mut t, hops, Some(&InferredType::Numeric), true, order);
-                        }
-                        t
-                    };
-                    let (ra, rab) = (laid(&a), laid(&ab));
-                    if !le(&ra, &rab) && report.len() < 6_000 {
-                        report.push_str(&format!(
-                            "\n{reading:?}, {name}, {gate}, write {write:?}:\na = {}\nb = {}\na ⊔ b = {}\nlaid(a) = {}\nlaid(a ⊔ b) = {}\nlaid(a) ⊔ laid(a ⊔ b) = {}\n",
-                            show(&a), show(&b), show(&ab), show(&ra), show(&rab), show(&join(&ra, &rab, order))
-                        ));
-                    }
-                }
-            }
-        }
-    }
-    report
-}
-
-#[test]
-fn fuzz_a_place_with_its_writes_laid_is_monotone_in_its_value() {
     use WriteKey as K;
     let writes = [
         K::Hash("k".into()),
@@ -476,10 +438,105 @@ fn fuzz_a_place_with_its_writes_laid_is_monotone_in_its_value() {
         K::Unknown,
         K::Merge,
     ];
-    for reading in [Reading::Meanings, Reading::Hints] {
-        let report = writes_laid_are_monotone(&writes, reading);
-        assert!(report.is_empty(), "{report}");
+    let mut report = String::new();
+    // `ArrayRef` and `[unknown…]` are one value spelled twice (the solver
+    // reads the one as the other), and so are `HashRef` and the hash of
+    // no named key whose rest takes anything. On meanings `x|…` admits
+    // anything, as the top does; on hints it shows `x`, and
+    // `x ⊔ unknown = x|…` puts the untyped value below every open one.
+    // A union is read as its arms joined, at every level: under classes
+    // `A|C` with `C` an `A` is `A`, however the value came to spell it.
+    let norm = |t: &InferredType, reading: Reading| {
+        let mut pre = |t: &InferredType| match t {
+            InferredType::ArrayRef => Some(InferredType::Sequence(Seq::new(vec![], vec![Held::new(InferredType::Unknown)], vec![], ListForm::Ref))),
+            InferredType::HashWithKeys { keys, rest: Some(rest), form: ListForm::Ref } if keys.is_empty() && *rest == KeyRest::unknown() => Some(InferredType::HashRef),
+            InferredType::Open(_) if reading == Reading::Meanings => Some(InferredType::Unknown),
+            _ => None,
+        };
+        // On meanings `HashRef` is a reference to any hash, so it stands
+        // above every keyed shape of that form (the solver's join drops
+        // them under it; the registry's keeps them for the keys a hint
+        // shows).
+        let mut post = |t: &InferredType| match t {
+            InferredType::Union(arms) => {
+                let any_hash = reading == Reading::Meanings && arms.iter().any(|a| *a == InferredType::HashRef);
+                let kept = arms.iter().filter(|a| !(any_hash && matches!(a, InferredType::HashWithKeys { form: ListForm::Ref, .. })));
+                kept.cloned().reduce(|a, b| join(&a, &b, order)).filter(|j| j != t)
+            }
+            _ => None,
+        };
+        t.rewrite(&mut pre, &mut post).unwrap_or_else(|| t.clone())
+    };
+    let le = |x: &InferredType, y: &InferredType| {
+        if x == y {
+            return [true; 2];
+        }
+        let mut joined = None;
+        [Reading::Meanings, Reading::Hints].map(|reading| {
+            let y_meant = norm(y, reading);
+            (reading == Reading::Meanings && y_meant == InferredType::Unknown)
+                || norm(joined.get_or_insert_with(|| join(x, y, order)), reading) == y_meant
+        })
+    };
+    let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+    for _ in 0..4_000 {
+        // Exact, as the order laws are read: past the width cap the join
+        // widens to an untyped value, which an untyped side joins as
+        // open rather than absorbs.
+        let _exact = Exact::enter();
+        let (da, db) = (1 + rng.below(3), 1 + rng.below(3));
+        let (a, b) = (value(&mut rng, da, &[], order), value(&mut rng, db, &[], order));
+        let ab = join(&a, &b, order);
+        // An open value swallows undef (an untyped arm may be anything,
+        // undef too), so what a write vivifies from undef is the open
+        // arm's to cover, and a read off it hopes for every key. On hints
+        // that loses the vivified shape: undef written reads `{ k: N }`,
+        // undef ⊔ untyped written reads untyped (the lab does the same).
+        if a.may_be_absent() && matches!(ab, InferredType::Open(_) | InferredType::Unknown) {
+            continue;
+        }
+        for write in &writes {
+            let written = |t: &InferredType| {
+                let mut t = t.clone();
+                extend_in_place(&mut t, std::slice::from_ref(write), Some(&InferredType::Numeric), true, order);
+                t
+            };
+            let (wa, wab) = (written(&a), written(&ab));
+            let mut asked: Vec<([bool; 2], [bool; 2])> = Vec::new();
+            for (gate, holds) in [
+                ("lays_writes", &(|t: &InferredType| lays_writes(t, || true)) as &dyn Fn(&InferredType) -> bool),
+                ("takes_writes", &takes_writes),
+            ] {
+                let laid = [holds(&a), holds(&ab)];
+                let (ra, rab) = (if laid[0] { &wa } else { &a }, if laid[1] { &wab } else { &ab });
+                let within = match asked.iter().find(|(l, _)| *l == laid) {
+                    Some((_, within)) => *within,
+                    None => le(ra, rab),
+                };
+                asked.push((laid, within));
+                for (reading, within) in [Reading::Meanings, Reading::Hints].into_iter().zip(within) {
+                    if !within && report.len() < 6_000 {
+                        report.push_str(&format!(
+                            "\n{reading:?}, {name}, {gate}, write {write:?}:\na = {}\nb = {}\na ⊔ b = {}\nlaid(a) = {}\nlaid(a ⊔ b) = {}\nlaid(a) ⊔ laid(a ⊔ b) = {}\n",
+                            show(&a), show(&b), show(&ab), show(ra), show(rab), show(&join(ra, rab, order))
+                        ));
+                    }
+                }
+            }
+        }
     }
+    assert!(report.is_empty(), "{report}");
+}
+
+
+#[test]
+fn fuzz_a_place_with_its_writes_laid_is_monotone_in_its_value() {
+    writes_laid_are_monotone("no order", &Unordered);
+}
+
+#[test]
+fn fuzz_a_place_with_its_writes_laid_is_monotone_under_a_class_order() {
+    writes_laid_are_monotone("classes", &Classes);
 }
 
 /// A key a hash does not list, read off a rest nothing types, is a key
