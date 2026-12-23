@@ -284,6 +284,24 @@ fn test_find_exporters() {
     assert!(idx.find_exporters("nonexistent").is_empty());
 }
 
+/// Two modules export `load`: one that dies, one whose value nothing types.
+/// Which one the call runs is not known, so it may come back.
+#[test]
+fn a_call_two_modules_export_never_returns_only_when_neither_does() {
+    use crate::model::witnesses::ReadPoint;
+    let typed = |other: &str| {
+        let idx = ModuleIndex::new_for_test();
+        for (name, body) in [("A::Dies", "die 'renamed'"), ("B::Loads", other)] {
+            let src = format!("package {name};\nour @EXPORT = qw(load);\nsub load {{ {body} }}\n1;");
+            idx.insert_cache(name, Some(parse_source_to_cached(&src, name)));
+        }
+        let fa = parse_source_to_cached("package T;\nuse B::Loads;\nmy $x = load(1);\n$x;\n1;", "T");
+        fa.analysis.inferred_type_via_bag_ctx("$x", ReadPoint::position(tree_sitter::Point { row: 3, column: 0 }), Some(&idx))
+    };
+    assert_ne!(typed("my ($s) = @_; return $s->decode"), Some(InferredType::Never));
+    assert_eq!(typed("exit 1"), Some(InferredType::Never));
+}
+
 #[test]
 fn test_find_exporters_uses_reverse_index() {
     let idx = ModuleIndex::new_for_test();

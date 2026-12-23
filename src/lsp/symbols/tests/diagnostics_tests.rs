@@ -903,6 +903,17 @@ fn never_runs_lines(source: &str) -> Vec<u32> {
         .collect()
 }
 
+/// `bless $o, $o->class` reads what `$o` was before it is an object of that
+/// class. Read as the new object, its class hung on itself and nothing was
+/// left. From Bugzilla::BugUrl.
+#[test]
+fn a_bless_reads_its_arguments_before_it_blesses() {
+    for class in ["$o->class", "$o->{class}", "ref($o)", "'A', $o->class"] {
+        let src = format!("package A;\nsub f {{ my ($l) = @_; my $o = $l->[0];\nbless $o, {class};\nreturn $o }}\n1;\n");
+        assert_eq!(never_runs_lines(&src), Vec::<u32>::new(), "{class}");
+    }
+}
+
 #[test]
 fn a_guard_on_a_guessed_invocant_tests_what_was_passed() {
     // CPAN::Meta::Converter: a sub of a class package, used only as a code

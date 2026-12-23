@@ -8474,6 +8474,9 @@ impl ReducerRegistry {
         // enrichment overlay (fallback-on-miss — the raw bag dead-ends when
         // the closed file's return chains through ITS OWN imports).
         let mut retryable = Vec::new();
+        // Which of the exporters the call runs is not known here, so that it
+        // never comes back is what all of them have to say.
+        let mut never = None;
         for module_name in idx.find_exporters(name) {
             // Every candidate file registered under the exporter's name — a
             // split exporter's sub lives in whichever file defines it.
@@ -8488,11 +8491,15 @@ impl ReducerRegistry {
                 };
                 declared = true;
                 match state.noting_refusal(|state| ask(&full, sym, state)) {
+                    (Some(t), _) if t.is_never() => never = Some(t),
                     (Some(t), _) => return Some(Some(t)),
                     (None, true) => return Some(None),
                     (None, false) => retryable.push(cached),
                 }
             }
+        }
+        if never.is_some() && retryable.is_empty() {
+            return Some(never);
         }
         for cached in retryable {
             crate::util::ghost_stats::count("consult.imported_sub_return");
@@ -8512,6 +8519,7 @@ impl ReducerRegistry {
                 continue;
             };
             match state.noting_refusal(|state| ask(&enriched, sym, state)) {
+                (Some(t), _) if t.is_never() => {}
                 (Some(t), _) => return Some(Some(t)),
                 (None, true) => return Some(None),
                 (None, false) => {}

@@ -3536,14 +3536,22 @@ impl Core {
     /// names it, so making `String` of the two would leave a string beside
     /// the class or none by which pair met first.
     fn name_under(&mut self, x: &Arm, y: &Arm) -> bool {
+        let (c, d) = (self.class_of(x), self.class_of(y));
+        self.classed_under((x, c.as_ref()), (y, d.as_ref()))
+    }
+
+    /// `name_under`, the class of each in hand (`class_of`). A union may hold
+    /// hundreds of atoms, each met by every other, and an atom's class is
+    /// found by the whole of its text.
+    fn classed_under(&self, (x, c): (&Arm, Option<&Name>), (y, d): (&Arm, Option<&Name>)) -> bool {
         if !matches!((x, y), (Arm::Atom(_) | Arm::Class(_), Arm::Atom(_) | Arm::Class(_))) || x == y {
             return false;
         }
-        match (self.class_of(x), self.class_of(y)) {
-            (Some(c), Some(d)) => c != d && self.isa.contains(&(c, d)),
+        match (c, d) {
+            (Some(c), Some(d)) => c != d && self.isa.contains(&(c.clone(), d.clone())),
             // a string stands under the class it names, and so under that
             // class's ancestors
-            (None, Some(d)) => self.cfg.rules.class_name_is_class && self.names_class(x).is_some_and(|c| *c == d || self.isa.contains(&(c.clone(), d.clone()))),
+            (None, Some(d)) => self.cfg.rules.class_name_is_class && self.names_class(x).is_some_and(|c| c == d || self.isa.contains(&(c.clone(), d.clone()))),
             (Some(_), None) => false,
             (None, None) => match y {
                 Arm::Atom(q) if &**q == "String" => self.is_string_arm(x),
@@ -3589,12 +3597,14 @@ impl Core {
         if a == b {
             return Some(a.clone());
         }
-        for (x, y) in [(a, b), (b, a)] {
-            if self.name_under(x, y) {
-                return Some(y.clone());
+        let (ca, cb) = (self.class_of(a), self.class_of(b));
+        let (a_of, b_of) = ((a, ca.as_ref()), (b, cb.as_ref()));
+        for (x, y) in [(a_of, b_of), (b_of, a_of)] {
+            if self.classed_under(x, y) {
+                return Some(y.0.clone());
             }
         }
-        if self.class_of(a).is_some() || self.class_of(b).is_some() {
+        if ca.is_some() || cb.is_some() {
             return None;
         }
         match (a, b) {

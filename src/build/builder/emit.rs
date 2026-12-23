@@ -1631,20 +1631,6 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Push a type constraint on a variable node if it's a scalar.
-    pub(super) fn push_var_type_constraint(&mut self, var_node: Node<'a>, context_node: Node<'a>, stated: StatedType) {
-        if var_node.is(Kind::Scalar) {
-            if let Ok(text) = var_node.utf8_text(self.source) {
-                self.push_type_constraint(TypeConstraint::stated(
-                    text.to_string(),
-                    self.current_scope(),
-                    node_to_span(context_node),
-                    stated,
-                ));
-            }
-        }
-    }
-
     /// The class a compile-time token operand names (`__PACKAGE__`), read
     /// off the token's own type so no consumer spells it.
     pub(super) fn token_class(&self, node: Node<'a>) -> Option<String> {
