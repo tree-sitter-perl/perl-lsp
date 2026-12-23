@@ -104,6 +104,12 @@ pub struct IterationProtocol {
     pub through: Vec<Vec<String>>,
     /// Classes iterated by their type arguments.
     pub classes: Vec<IteratedClass>,
+    /// A loop over nothing proves its body never runs. It does where every
+    /// call that may write what it is handed is recorded as an escape
+    /// (Perl). A pack's extractor cannot see that a callee takes its
+    /// argument by reference (`preg_match_all($re, $s, $found)`), so an
+    /// empty value there says only that nothing in sight fills it.
+    pub empty_is_proof: bool,
 }
 
 /// A class whose type argument `element` is what a pass binds, and `key`
@@ -117,7 +123,7 @@ pub struct IteratedClass {
 
 impl IterationProtocol {
     /// A language that iterates no class by a protocol.
-    pub const NONE: IterationProtocol = IterationProtocol { through: Vec::new(), classes: Vec::new() };
+    pub const NONE: IterationProtocol = IterationProtocol { through: Vec::new(), classes: Vec::new(), empty_is_proof: false };
 
     /// Read an iteration document: `#` comments, `through m1 m2 …` lines
     /// and `class Name element=N [key=M]` lines. A line it cannot read is
@@ -363,7 +369,7 @@ pub static PERL_CONVENTIONS: LanguageConventions = LanguageConventions {
     // No Perl member is protected.
     family_reach: FamilyReach::Descendants,
     file_identity: FileIdentity::Packages,
-    iteration: IterationProtocol::NONE,
+    iteration: IterationProtocol { empty_is_proof: true, ..IterationProtocol::NONE },
 };
 
 /// Each pack language's conventions, by `FileAnalysis::language`. The model

@@ -6421,3 +6421,22 @@ function f($c, $i) {
         ]
     );
 }
+/// What a loop over nothing binds has no type: PHP's own functions fill an
+/// array they take by reference, which no fact here says, so an empty value
+/// is no proof that the loop never runs. What does fill it still binds.
+#[test]
+fn a_loop_over_nothing_in_sight_gives_no_answer() {
+    for (before, looped, want) in [
+        ("$c = []; preg_match_all('/./', $q, $c);", "$c[0]", None),
+        ("$c = []; preg_match_all('/./', $q, $c);", "$c", None),
+        ("$c = null; preg_match('/./', $q, $c);", "$c", None),
+        ("$c = ['a' => 1];", "$c['b']", None),
+        ("if ($q) { $c = null; } else { $c = [1]; }", "$c", Some(InferredType::Numeric)),
+    ] {
+        let src = format!("<?php\nfunction f($q) {{ {before} foreach ({looped} as $x) {{ $y = $x; return 1; }} }}\n");
+        let at = crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(1, src.lines().nth(1).unwrap().find("return").unwrap()));
+        let fa = php(&src);
+        assert_eq!(fa.inferred_type_via_bag_ctx("x", at, None), want, "{src}");
+        assert_eq!(fa.inferred_type_via_bag_ctx("y", at, None), want, "{src}");
+    }
+}

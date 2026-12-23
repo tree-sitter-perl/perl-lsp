@@ -139,7 +139,11 @@ pub fn query_place_type(
     point: ReadPoint,
     reads: Reads,
 ) -> Option<InferredType> {
-    query_place_value(bag, ctx, place, point, reads).map(|t| super::registry::settle_invocant(t, &None, ctx))
+    query_place_value(bag, ctx, place, point, reads)
+        .map(|t| super::registry::settle_invocant(t, &None, ctx))
+        // No value where emptiness is no proof is no answer, unless the
+        // name is bound to nothing there: reading that dies.
+        .filter(|t| !t.is_never() || ctx.iteration.empty_is_proof || bag.unbound_at(&WitnessAttachment::Place(Box::new(place.clone())), point))
 }
 
 /// `query_place_type` with each method invocant it holds left as the
