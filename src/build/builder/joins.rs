@@ -301,6 +301,7 @@ impl<'a> Builder<'a> {
         // proof about the place, and some path is gone.
         let narrowed = std::mem::take(&mut self.narrowed_arms);
         for seed in &seeds {
+            let Some(test) = plan.guard_test(node_to_span(seed.construct), seed.asserts) else { continue };
             for (place, key_vars) in &seed.places {
                 let home = self.home_of(&place.root, seed.scope);
                 let reach = self.reach(seed.scope, home);
@@ -308,9 +309,7 @@ impl<'a> Builder<'a> {
                     Binding::Lexical(sym) => Some(self.symbols[sym.0 as usize].span.start),
                     _ => None,
                 };
-                let joins = plan.guard_joins(
-                    node_to_span(seed.construct),
-                    seed.asserts,
+                let joins = test.joins(
                     reach.within,
                     bound_from,
                     |of| proofs.get(&of).is_some_and(|ps| ps.iter().any(|(p, _)| *p == place)),

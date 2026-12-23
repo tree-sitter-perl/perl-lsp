@@ -1661,9 +1661,18 @@ impl ArrowDerefSite {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum GuardPredicate {
     /// `isa`/`DOES`/`ref…eq` proving a concrete type.
-    IsType(InferredType),
+    IsType(InferredType, ClassTest),
     /// `defined`/`blessed` — asserts the subject is not undef.
     Defined,
+}
+
+/// Which objects a guard naming a class passes.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ClassTest {
+    /// `isa`/`DOES`: those of the class or of one below it.
+    InstanceOf,
+    /// `ref…eq`/`blessed…eq`: those blessed into the class itself.
+    Exactly,
 }
 
 /// A guard condition recorded at build time for the redundancy diagnostics

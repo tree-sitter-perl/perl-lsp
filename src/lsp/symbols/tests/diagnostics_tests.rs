@@ -993,9 +993,23 @@ fn an_isa_past_what_is_declared_is_not_decided() {
     assert_eq!(guard(&format!("package Foo;\nour @ISA = ('Not::Installed');\n{new}\npackage Bar;"), "Foo", "Bar"), vec![]);
     // Nor is the tested class: it may be a child of Foo.
     assert_eq!(guard(&format!("package Foo;\n{new}"), "Foo", "Not::Installed"), vec![]);
+    // Both are declared, and so is a class below both.
+    assert_eq!(
+        guard(&format!("package Foo;\n{new}\npackage Bar;\npackage Both;\nour @ISA = ('Foo', 'Bar');"), "Foo", "Bar"),
+        vec![]
+    );
     // An edge that is declared decides, whatever else is missing.
     let above = guard(&format!("package Foo;\nour @ISA = ('Bar', 'Not::Installed');\n{new}\npackage Bar;"), "Foo", "Bar");
     assert_eq!(above.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>(), ["redundant-guard"]);
+    // Parents worked out at run time, here or for a parent, may be anything.
+    for parents in ["our @ISA = (make_parent());", "our @ISA; sub add { push @ISA, $_[0] }", "use Moo; extends $main::Parent;"] {
+        assert_eq!(guard(&format!("package Foo;\n{parents}\n{new}\npackage Bar;"), "Foo", "Bar"), vec![], "{parents}");
+        assert_eq!(guard(&format!("package Up;\n{parents}\npackage Foo;\nour @ISA = ('Up');\n{new}\npackage Bar;"), "Foo", "Bar"), vec![], "{parents}");
+    }
+    // A class with an `isa` of its own answers as it likes.
+    assert_eq!(guard(&format!("package Foo;\n{new}\nsub isa {{ 1 }}\npackage Bar;"), "Foo", "Bar"), vec![]);
+    // Every class inherits from UNIVERSAL.
+    assert_eq!(guard(&format!("package Foo;\n{new}\npackage UNIVERSAL;"), "Foo", "UNIVERSAL"), vec![]);
 }
 
 #[test]
@@ -1012,6 +1026,30 @@ fn an_isa_is_decided_when_every_class_the_value_may_be_agrees() {
     assert_eq!(guard("Base"), ["redundant-guard"]);
     assert_eq!(guard("Other"), ["contradictory-guard"]);
     assert_eq!(guard("A"), Vec::<String>::new());
+}
+
+/// `ref($x) eq 'Base'` holds only on an object blessed into Base itself, so
+/// every arm being below Base makes it never true, where `isa` always is. An
+/// arm of Base may be of a class below it, so nothing is always exactly Base.
+#[test]
+fn a_ref_test_asks_for_the_very_class() {
+    let guard = |value: &str, test: &str| -> Vec<String> {
+        guard_diags(&format!(
+            "use Scalar::Util qw(blessed);\npackage Base;\nsub new {{ bless {{}}, shift }}\npackage A;\nour @ISA = ('Base');\npackage B;\nour @ISA = ('Base');\npackage main;\nsub g {{\n    my ($c) = @_;\n    my $x = {value};\n    if ({test}) {{ return 1; }}\n    return;\n}}\n1;\n"
+        ))
+        .into_iter()
+        .map(|(c, _)| c)
+        .collect()
+    };
+    let none = Vec::<String>::new();
+    for test in ["ref($x) eq 'Base'", "blessed($x) eq 'Base'", "'Base' eq ref $x"] {
+        assert_eq!(guard("$c ? A->new : B->new", test), ["contradictory-guard"], "{test}");
+        assert_eq!(guard("$c ? A->new : Base->new", test), none, "{test}");
+        assert_eq!(guard("Base->new", test), none, "{test}");
+    }
+    assert_eq!(guard("$c ? A->new : B->new", "ref($x) eq 'A'"), none);
+    assert_eq!(guard("Base->new", "ref($x) eq 'A'"), none, "a Base may be an A");
+    assert_eq!(guard("A->new", "ref($x) eq 'Not::Declared'"), none, "it may be below A");
 }
 
 #[test]

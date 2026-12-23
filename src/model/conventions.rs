@@ -666,11 +666,30 @@ pub fn glob_of_variable(name: &str) -> String {
     format!("*{}", name.get(1..).unwrap_or(""))
 }
 
+/// The variable of `glob` with the sigil `name` has (`$x`, `*y` → `$y`).
+pub fn variable_of_glob(name: &str, glob: &str) -> String {
+    format!("{}{}", name.get(..1).unwrap_or(""), glob.get(1..).unwrap_or(""))
+}
+
 /// Conventional constructor method name. Perl has no `new` keyword — this is
 /// pure convention, but it's the convention every framework and the inference
 /// rules ("`Class->new` returns `Class`") build on.
 pub fn is_constructor_name(name: &str) -> bool {
     name == "new"
+}
+
+/// The methods that say whether an object is of a class. Every class answers
+/// them from its parents, unless it has a method of that name itself.
+pub fn is_instance_test_name(name: &str) -> bool {
+    INSTANCE_TESTS.contains(&name)
+}
+
+pub const INSTANCE_TESTS: [&str; 2] = ["isa", "DOES"];
+
+/// The class every class inherits from without saying so: `isa` it holds of
+/// any object, whatever its class.
+pub fn is_universal_class(name: &str) -> bool {
+    name == "UNIVERSAL"
 }
 
 /// A sub whose leading underscore says it is its package's own business

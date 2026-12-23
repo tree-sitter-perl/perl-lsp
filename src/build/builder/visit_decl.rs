@@ -1291,6 +1291,12 @@ impl<'a> Builder<'a> {
                                 // TODO(arg-window-writes): a slurpy parameter is the window's
                                 // tail from `slot` on — a `Passed` slice the producer mints here,
                                 // never a branch at the reader.
+                                // TODO(named-parameter-default): `:$s = D` gives the
+                                // parameter no type. Rule: it holds what a call passes
+                                // by its key (open until TODO(named-arg-binding) binds
+                                // it), or `D` where no call names it, read as a
+                                // positional default is (`push_param_slot`). Owner: the
+                                // whole-program epic, with TODO(named-arg-binding).
                                 if p.pass == ParamPass::Positional {
                                     self.push_param_slot(&p.name, scope, slot, param_node, var);
                                 }

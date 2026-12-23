@@ -240,7 +240,8 @@ by a named sub among them), a file or text run as code (`require`,
 `eval $s`, `s/…/…/ee`: `eval_text::runs_text`), a write through a scalar
 reference.
 Perl sets a few by itself to report how something went, so each of those
-has sites of its own (`conventions::status_set_by`): `$@` where an `eval`
+has sites of its own (`conventions::status_set_by`, asked by the name Perl knows the variable
+by, so `use English`'s `$EVAL_ERROR` counts as `$@`): `$@` where an `eval`
 block opens and at the end of every `eval`, `$!`, `$?`, `$^E` and `$.` at
 every builtin, command, glob and line read.
 A site sets what it sets as it ends, after whatever runs inside it, so it

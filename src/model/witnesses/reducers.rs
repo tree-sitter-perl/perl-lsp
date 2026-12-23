@@ -716,13 +716,8 @@ impl crate::model::file_analysis::TypeOrder for BagContext<'_> {
         self.lattice.holds(rule)
     }
 
-    /// A class this file declares, or one the index has a candidate for.
     fn ancestry_closed(&self, class: &str) -> bool {
-        use crate::model::file_analysis::SymKind;
-        let declared = |c: &str| {
-            self.symbols.iter().any(|s| matches!(s.kind, SymKind::Class | SymKind::Package) && s.name == c)
-                || self.index.lookup().is_some_and(|idx| idx.holds_class(c, Acquire::Land))
-        };
+        let declared = |c: &str| crate::model::file_analysis::class_declared(c, self.symbols, self.index.lookup());
         crate::model::file_analysis::ancestry_closed(class, self.package_parents, self.index.lookup(), &declared)
     }
 }

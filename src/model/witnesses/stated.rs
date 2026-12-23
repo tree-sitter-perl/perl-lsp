@@ -2,7 +2,7 @@
 //! one place a stated type is opened: a producer hands it here whole.
 
 use super::{BoundType, OneValueKind, ParametricOp, ReturnExpr, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-use crate::model::file_analysis::{EngineKinds, GuardPredicate, LoaderConfigParam, ScopeId, Span, TypeConstraint};
+use crate::model::file_analysis::{ClassTest, EngineKinds, GuardPredicate, LoaderConfigParam, ScopeId, Span, TypeConstraint};
 use crate::solver::value::questions::stated::{Stated, TemplateReader};
 
 /// The type a source site states, over the engine's kinds: what a pack's
@@ -36,9 +36,9 @@ impl From<OneValueKind> for StatedType {
     }
 }
 
-impl From<StatedType> for GuardPredicate {
-    fn from(t: StatedType) -> GuardPredicate {
-        GuardPredicate::IsType(t.into_bag_value())
+impl GuardPredicate {
+    pub fn is_type(t: StatedType, test: ClassTest) -> GuardPredicate {
+        GuardPredicate::IsType(t.into_bag_value(), test)
     }
 }
 
