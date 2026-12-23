@@ -2600,7 +2600,6 @@ impl<K: Kinds> v::Held<K> {
 
     fn holds_mark(&self, m: NodeMark) -> bool {
         match self.term() {
-            t @ Value::Rec(r) => t.is_mark(m) || r.defs().holds_mark(m),
             t => t.holds_mark(m),
         }
     }
@@ -2789,8 +2788,10 @@ impl<K: Kinds> Value<K> {
             T::Union(arms) => arms.iter().any(|t| t.holds_mark(m)),
             T::Optional(t) | T::Open(t) | T::Hopefully(t) | T::TypeConstraintOf(Some(t)) | T::Pending { so_far: Some(t), .. } => t.holds_mark(m),
             T::Branded { base, .. } => base.holds_mark(m),
-            // As `any_node_marked_in` reads one.
-            T::Rec(r) if matches!(m, NodeMark::Lazy | NodeMark::Never) => r.defs().holds_mark(m),
+            // A reference back is the recursion's own; a hold in one is there
+            // for whoever reads it (a slot's lazy right side answers later,
+            // and may answer a name).
+            T::Rec(r) if !matches!(m, NodeMark::Back) => r.defs().holds_mark(m),
             _ => false,
         })
     }
@@ -2802,6 +2803,7 @@ impl<K: Kinds> Value<K> {
             NodeMark::Nests => self.holds_shared(),
             NodeMark::Lazy => matches!(self, Value::Lazy(_)),
             NodeMark::Never => self.is_never(),
+            NodeMark::Back => matches!(self, Value::RecVar(_)),
         }
     }
 
@@ -2842,9 +2844,8 @@ impl<K: Kinds> Value<K> {
                 so_far: Some(t), ..
             } => t.any_node_marked_in(m, f, seen),
             T::Branded { base, .. } => base.any_node_marked_in(m, f, seen),
-            // A recursion is settled from shapes no pass names any more, but
-            // a slot in it may still hold a lazy right side.
-            T::Rec(r) if matches!(m, NodeMark::Lazy) => {
+            // As `holds_mark` reads one.
+            T::Rec(r) if !matches!(m, NodeMark::Back) => {
                 let defs = r.defs();
                 defs.holds_mark(m) && seen.insert(defs.addr()) && defs.iter().any(|d| d.any_node_marked_in(m, f, seen))
             }
