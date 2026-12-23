@@ -34,11 +34,11 @@ jobs:
       - name: Test
         run: PERL5LIB="$RUNNER_TEMP/Mojolicious-9.46/lib" cargo nextest run --profile nightly --features cpp,php,python
 
-  # Every file of a fixed list, dumped three ways by one build with debug
-  # assertions on: asked forward, asked in reverse, and with the solve memo
-  # off. Any crash, assertion, timeout or difference fails
-  # (`scripts/equiv/sweep.sh`): an answer that depends on which question
-  # came first, or on a memo, is a bug.
+  # Every file of a fixed list, dumped twice by one build with debug
+  # assertions on: asked forward and asked in reverse. Any crash, assertion,
+  # timeout or difference fails (`scripts/equiv/sweep.sh`): an answer that
+  # depends on which question came first is a bug. Nothing here runs with a
+  # memo off, so an answer a memo changes in both orders alike passes.
   order-freedom:
     name: Order-freedom sweep
     # The list is perl 5.38.2's library as Ubuntu 24.04 lays it out.
