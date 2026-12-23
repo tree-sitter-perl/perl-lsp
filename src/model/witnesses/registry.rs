@@ -9744,7 +9744,7 @@ impl ReducerRegistry {
                         ProjectionStep::Constructed => Some(t.clone().new_object().unwrap_or(InferredType::Unknown)),
                         ProjectionStep::RefTag { via, site, subject } => Some(t.ref_tag(*via, *site, subject.clone(), class_order(q))),
                         ProjectionStep::List(op) => Some(list_made(t, *op, class_order(q))),
-                        ProjectionStep::ListElement => t.listed_element(class_order(q)),
+                        ProjectionStep::ListElement { at, every } => t.listed_element(*at, *every, class_order(q)),
                         // Built whole by `InferredType::listed`; read here
                         // only as a system's term is filled in.
                         ProjectionStep::Entries { form, .. } => Some(entries_listed(t, step, *form, class_order(q))),

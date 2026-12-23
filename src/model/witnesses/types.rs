@@ -1755,9 +1755,10 @@ pub enum ProjectionStep {
     Entries { form: crate::model::file_analysis::ListForm, gives: Vec<crate::model::file_analysis::EntryGives> },
     /// Any of the values a list takes the base for (`Values`): what a loop
     /// over it binds, where `for my $x (f())` over one plain value runs once
-    /// on that value. Kept at the END for bincode variant-index stability
-    /// (bump `EXTRACT_VERSION`).
-    ListElement,
+    /// on that value. A loop of `every` names takes that many a pass, and its
+    /// name `at` binds the values at `at`, `at + every`, …. Kept at the END
+    /// for bincode variant-index stability (bump `EXTRACT_VERSION`).
+    ListElement { at: u32, every: u32 },
 }
 
 /// A use of a value ([`ProjectionStep::Admits`], `WitnessPayload::Used`).
@@ -1837,6 +1838,9 @@ pub enum UndefAtUse {
 }
 
 impl ProjectionStep {
+    /// Any value a list takes the base for: a loop of one name.
+    pub const EACH_LISTED: ProjectionStep = ProjectionStep::ListElement { at: 0, every: 1 };
+
     /// A step the order-free solver reads the way the registry does
     /// (`solver::term::proj_step`); any other read out of a value held by
     /// name answers the top.
@@ -1849,7 +1853,7 @@ impl ProjectionStep {
                 | ProjectionStep::Tail(_)
                 | ProjectionStep::Deref { .. }
                 | ProjectionStep::Element
-                | ProjectionStep::ListElement
+                | ProjectionStep::ListElement { .. }
                 | ProjectionStep::Values
                 | ProjectionStep::Defined
                 | ProjectionStep::Admits(_)

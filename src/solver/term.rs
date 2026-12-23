@@ -770,6 +770,10 @@ fn proj_step(v: &Value) -> PStep {
     if let Some((form, gives)) = v.get("Entries").and_then(|e| Some((e.get("form")?.as_u64()?, serde_json::from_value::<Vec<_>>(e.get("gives")?.clone()).ok()?))) {
         return PStep::Entries(form as u8, gives.into());
     }
+    if let Some(l) = v.get("ListElement") {
+        let of = |k: &str| l.get(k).and_then(|n| n.as_u64()).map(|n| n as u32);
+        return PStep::ListElement { at: of("at").unwrap_or(0), every: of("every").unwrap_or(1) };
+    }
     if v.get("RefTag").is_some() {
         return PStep::RefTag(super::ty::Opaque::spelled(v.to_string()));
     }
@@ -778,7 +782,6 @@ fn proj_step(v: &Value) -> PStep {
     }
     match v.as_str() {
         Some("Element") => PStep::Element,
-        Some("ListElement") => PStep::ListElement,
         Some("Values") => PStep::Values,
         Some("Defined") => PStep::Defined,
         Some("Constructed") => PStep::Constructed,

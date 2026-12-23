@@ -487,7 +487,7 @@ impl Step {
         match self {
             Step::Key(_) | Step::Index(_) | Step::Elem | Step::AnyKey => true,
             Step::EKey(_) | Step::ERestKey | Step::ERestValue | Step::ESlot(..) => true,
-            Step::P(PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement | PStep::Slot(_)) => true,
+            Step::P(PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Slot(_)) => true,
             Step::Deref | Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Tail(_) | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::RefTag(_) | PStep::List(_) | PStep::Entries(..) | PStep::Other(_)) => false,
         }
     }
@@ -577,9 +577,10 @@ pub enum PStep {
     HashKey(String),
     ArrayIndex(i64),
     Element,
-    /// Any of the values a list takes this for (`Values`): the element of a
+    /// Any of the values a list takes this for (`Values`) at the positions
+    /// `at`, `at + every`, …: what the name `at` of `every` names binds in a
     /// loop over it.
-    ListElement,
+    ListElement { at: u32, every: u32 },
     Values,
     Deref(bool),
     Defined,
@@ -629,7 +630,7 @@ impl PStep {
     pub(super) fn keeps_its_base(&self) -> bool {
         match self {
             PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Scalar(_) => true,
-            PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement | PStep::Values | PStep::Deref(_) | PStep::Slot(_) | PStep::Tail(_) => false,
+            PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Values | PStep::Deref(_) | PStep::Slot(_) | PStep::Tail(_) => false,
             PStep::Reference(_) | PStep::Constructed | PStep::RefTag(_) | PStep::List(_) | PStep::Entries(..) | PStep::Other(_) => false,
         }
     }
@@ -2197,7 +2198,13 @@ impl Core {
     /// (`[1, f()]`), read down to the literal they started from.
     fn edits_a_reference(&self, vals: &[Val], n: N) -> bool {
         let mut n = self.resolve(n);
+        let mut seen: HashSet<N> = HashSet::default();
         while let Op::Extend(b, _, _) = &self.ops[n as usize] {
+            // writes laid only on themselves (`X = X` with a write on it)
+            // started from no literal
+            if !seen.insert(n) {
+                return false;
+            }
             n = self.resolve(*b);
         }
         let form = |a: &Arm| matches!(a, Arm::Seq { form: 0, .. });
@@ -3794,7 +3801,7 @@ impl Core {
         // absent too. `ArrayRef` and `HashRef` name their parts: the list and
         // the hash of anything (`part_arms`), read as those. A list assignment's target reads the values of a list,
         // where an object or a reference is one value, all of it there.
-        let of_a_list = matches!(st, Step::P(PStep::Slot(_) | PStep::ListElement));
+        let of_a_list = matches!(st, Step::P(PStep::Slot(_) | PStep::ListElement { .. }));
         if st.reads_part() && (v.open || (!of_a_list && v.arms.iter().any(|a| self.is_object(a)))) {
             out.hope();
         }
@@ -3952,7 +3959,7 @@ impl Core {
                 out.hope();
             }
         }
-        if let PStep::Values | PStep::ListElement | PStep::Slot(_) | PStep::Tail(_) = ps {
+        if let PStep::Values | PStep::ListElement { .. } | PStep::Slot(_) | PStep::Tail(_) = ps {
             self.project_given(v, ps, base, &mut out);
             return out.done(self);
         }
@@ -4064,7 +4071,7 @@ impl Core {
     fn project_given(&mut self, v: &Val, ps: &PStep, base: N, out: &mut Parts) {
         // one value of a list read alone may be missing still, as the value
         // is (`my ($id) = $h->{id}`)
-        let one_value = matches!(ps, PStep::ListElement | PStep::Slot(0));
+        let one_value = matches!(ps, PStep::ListElement { .. } | PStep::Slot(0));
         if one_value && v.abs.absent() {
             out.hope();
         }
@@ -4076,9 +4083,15 @@ impl Core {
             let Arm::Seq { slots, rest, suffix, .. } = &list else { continue };
             let (n, rest, suffix) = (slots.len(), *rest, *suffix);
             match ps {
-                PStep::ListElement => {
-                    for s in slots {
-                        self.part_of(&list, *s, out);
+                PStep::ListElement { at, every } => {
+                    let stride = Stride { at: *at as usize, every: *every as usize };
+                    if stride.runs_out(n, rest as usize, suffix as usize) {
+                        out.hope();
+                    }
+                    for (i, s) in slots.iter().enumerate() {
+                        if stride.takes(n, rest as usize, suffix as usize, i) {
+                            self.part_of(&list, *s, out);
+                        }
                     }
                 }
                 PStep::Slot(k) => {
@@ -6681,6 +6694,36 @@ pub fn gcd(a: usize, b: usize) -> usize {
 /// (`Core::folded`).
 pub fn suffix_period(rest: u32, suffix: u32) -> u32 {
     gcd(rest as usize, suffix as usize) as u32
+}
+
+/// The positions `at`, `at + every`, … of a list, `at` below `every`: what
+/// one of `every` names binds as a loop takes that many elements a pass. The
+/// list is `n` slots, the last of them a group of `rest` that repeats and
+/// `suffix` after it.
+#[derive(Clone, Copy)]
+pub struct Stride {
+    pub at: usize,
+    pub every: usize,
+}
+
+impl Stride {
+    /// Whether slot `i` may stand at one of the positions. Past the prefix a
+    /// slot moves by whole groups, so it meets every position a multiple of
+    /// `gcd(every, rest)` away.
+    pub fn takes(self, n: usize, rest: usize, suffix: usize, i: usize) -> bool {
+        let step = if i < n - rest - suffix { self.every } else { gcd(self.every, rest) };
+        i % step == self.at % step
+    }
+
+    /// Whether the last pass may find the list at its end already.
+    pub fn runs_out(self, n: usize, rest: usize, suffix: usize) -> bool {
+        let step = gcd(self.every, rest);
+        match (n - rest) % step {
+            // whole passes, or short by a multiple of the step
+            0 => step < self.every && step <= self.at,
+            over => over <= self.at,
+        }
+    }
 }
 
 /// Whether a list of this layout has an element `i` however often its rest
