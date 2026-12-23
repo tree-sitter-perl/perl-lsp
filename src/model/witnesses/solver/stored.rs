@@ -158,12 +158,21 @@ fn rename(x: &InferredType, map: &dyn Fn(u32) -> Option<u32>) -> InferredType {
         InferredType::Pending { pass, so_far, part } => {
             map(*pass).map(|p| InferredType::Pending { pass: p, so_far: so_far.clone(), part: part.clone() })
         }
+        _ => None,
+    })
+    .unwrap_or_else(|| x.clone())
+}
+
+/// `x` with no `ref` tag keeping the operand it was read off: a guard in the
+/// file narrows by it, and no reader of a row has the guard.
+fn without_operands(x: &InferredType) -> std::borrow::Cow<'_, InferredType> {
+    let kept = x.rewrite(&mut |_| None, &mut |n| match n {
         InferredType::RefTagOf { subject, site, via, of: Some(_), names } => {
             Some(InferredType::RefTagOf { subject: subject.clone(), site: *site, via: *via, of: None, names: names.clone() })
         }
         _ => None,
-    })
-    .unwrap_or_else(|| x.clone())
+    });
+    kept.map_or(std::borrow::Cow::Borrowed(x), std::borrow::Cow::Owned)
 }
 
 /// What in `x` names its file.
@@ -193,16 +202,31 @@ pub fn store(t: &InferredType) -> Result<StoredSystem, Unstorable> {
     if crate::util::query_budget::spent().is_some() {
         return Err(Unstorable::Spent);
     }
-    let reached = engine::aux_reached(t);
-    let local: HashMap<u32, u32> = reached.iter().enumerate().map(|(i, k)| (*k, engine::AUX_BASE + i as u32)).collect();
+    // An unknown is stored once a stored term names it, so a row holds no
+    // equation its answer does not reach: a reader would load it, and no
+    // system would ever take it.
+    let local: std::cell::RefCell<(HashMap<u32, u32>, Vec<u32>)> = Default::default();
+    let name_locally = |n: u32| {
+        engine::is_unknown(n).then(|| {
+            let (names, reached) = &mut *local.borrow_mut();
+            *names.entry(n).or_insert_with(|| {
+                reached.push(n);
+                engine::AUX_BASE + reached.len() as u32 - 1
+            })
+        })
+    };
     let to_local = |x: &InferredType| -> Result<InferredType, Unstorable> {
-        if let Some(why) = local_in(x) {
+        let x = without_operands(x);
+        if let Some(why) = local_in(&x) {
             return Err(why);
         }
-        Ok(rename(x, &|n| local.get(&n).copied()))
+        Ok(rename(&x, &name_locally))
     };
-    let mut eqs = Vec::with_capacity(reached.len());
-    for k in &reached {
+    let term = to_local(t)?;
+    let mut eqs = Vec::new();
+    loop {
+        let Some(k) = local.borrow().1.get(eqs.len()).copied() else { break };
+        let k = &k;
         let Some(Aux { base, op }) = engine::aux_of(*k) else {
             let Some(body) = engine::deferred_body(*k) else { return Err(Unstorable::Deferred) };
             eqs.push(StoredEq { base: to_local(&body)?, op: StoredOp::Frame });
@@ -254,7 +278,6 @@ pub fn store(t: &InferredType) -> Result<StoredSystem, Unstorable> {
         };
         eqs.push(StoredEq { base: to_local(&base)?, op });
     }
-    let term = to_local(t)?;
     if crate::util::query_budget::spent().is_some() {
         return Err(Unstorable::Spent);
     }

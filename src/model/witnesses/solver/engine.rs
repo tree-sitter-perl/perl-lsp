@@ -627,30 +627,27 @@ pub fn is_deferred(name: u32) -> bool {
 }
 
 /// An unknown set aside for a later system: an aux or a deferred frame.
-fn is_unknown(name: u32) -> bool {
+pub fn is_unknown(name: u32) -> bool {
     is_aux(name) || is_deferred(name)
 }
 
-fn aux_names(a: &Aux) -> Vec<u32> {
-    let mut n = a.base.passes_named();
+/// Every term of the equation of `a`: its base, and what its operation
+/// writes, is passed, or has filled (a filled case is one of them).
+fn aux_terms(a: &Aux) -> Vec<&InferredType> {
+    let mut ts = vec![&a.base];
     match &a.op {
-        AuxOp::Extend { value: Some(v), .. } | AuxOp::When { value: v, .. } => n.extend(v.passes_named()),
-        // a filled case is one of the call's equation's terms
-        // its arguments and filled cases are its equation's terms
-        AuxOp::Send(call) => {
-            n.extend(call.args.iter().flat_map(InferredType::passes_named));
-            n.extend(call.cases.iter().filter_map(|(_, t)| t.as_ref()).flat_map(InferredType::passes_named));
-        }
-        AuxOp::Ask(ask) => {
-            n.extend(ask.args.iter().flat_map(InferredType::passes_named));
-            n.extend(ask.answer.iter().flat_map(InferredType::passes_named));
-            n.extend(ask.otherwise.iter().flat_map(InferredType::passes_named));
-        }
-        AuxOp::Member(read) => n.extend(read.cases.iter().filter_map(|(_, t)| t.as_ref()).flat_map(InferredType::passes_named)),
-        AuxOp::Relay { writes } => n.extend(writes.iter().filter_map(|(_, v)| v.as_ref()).flat_map(InferredType::passes_named)),
+        AuxOp::Extend { value: Some(v), .. } | AuxOp::When { value: v, .. } => ts.push(v),
+        AuxOp::Send(call) => ts.extend(call.args.iter().chain(call.cases.iter().filter_map(|(_, t)| t.as_ref()))),
+        AuxOp::Ask(ask) => ts.extend(ask.args.iter().chain(&ask.answer).chain(&ask.otherwise)),
+        AuxOp::Member(read) => ts.extend(read.cases.iter().filter_map(|(_, t)| t.as_ref())),
+        AuxOp::Relay { writes } => ts.extend(writes.iter().filter_map(|(_, v)| v.as_ref())),
         AuxOp::Extend { value: None, .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
     }
-    n
+    ts
+}
+
+fn aux_names(a: &Aux) -> Vec<u32> {
+    aux_terms(a).into_iter().flat_map(InferredType::passes_named).collect()
 }
 
 /// Whether `t`, through the unknowns it reaches, holds a frame open above
@@ -777,6 +774,39 @@ fn rewrite_equations(names: Vec<u32>, post: &dyn Fn(&InferredType) -> Option<Inf
         });
         DEFERRED.with(|d| d.borrow_mut().edit(k, |b| *b = read(b)));
     }
+}
+
+/// The lazy right sides in the set-aside equations the names of `t` reach.
+pub fn lazies_reached(t: &InferredType) -> Vec<crate::model::witnesses::LazyRhs> {
+    let mut out: Vec<crate::model::witnesses::LazyRhs> = Vec::new();
+    if !t.names_a_pass() {
+        return out;
+    }
+    for k in aux_reached(t) {
+        let mut meet = |x: &InferredType| {
+            if x.holds_lazy() {
+                x.rewrite(
+                    &mut |_| None,
+                    &mut |n| {
+                        if let InferredType::Lazy(l) = n {
+                            if !out.contains(l) {
+                                out.push((**l).clone());
+                            }
+                        }
+                        None
+                    },
+                );
+            }
+        };
+        AUX.with(|a| a.borrow().get(&k).into_iter().flat_map(aux_terms).for_each(&mut meet));
+        DEFERRED.with(|d| d.borrow().get(&k).into_iter().for_each(&mut meet));
+    }
+    out
+}
+
+/// The set-aside equations the names of `t` reach, rewritten by `post`.
+pub fn read_reached(t: &InferredType, post: &dyn Fn(&InferredType) -> Option<InferredType>) {
+    rewrite_equations(aux_reached(t), post);
 }
 
 /// The body `t` and the equations of the system of frame `name`, with each

@@ -1890,6 +1890,13 @@ pub(super) struct QueryState {
     /// entries keyed on their bag ADDRESSES stay valid even if the
     /// overlay's eviction drops its own reference mid-query.
     pins: Vec<std::sync::Arc<crate::model::file_analysis::FileAnalysis>>,
+    /// The other files this query is chasing through now, innermost last.
+    open_files: Vec<std::sync::Arc<crate::model::file_analysis::FileAnalysis>>,
+    /// The file of each bag a lazy right side was laid in, the asker's own
+    /// aside: a system closing in one file closes over the equations and
+    /// remembered answers of every other this query is in, so a term is met
+    /// outside its file, and typed in it (`force_lazy`).
+    lazy_files: std::collections::HashMap<(usize, u64), std::sync::Arc<crate::model::file_analysis::FileAnalysis>>,
     // `Arc` so a memo store/hit clones one heap pointer, not the
     // (String-bearing) `ReducedValue`. `HashMap::new()` pre-allocates
     // no buckets, so a shallow query that never re-reaches a node (the
@@ -3381,6 +3388,8 @@ impl QueryState {
             fan_outs: Default::default(),
             fan_out_memo: Default::default(),
             pins: Vec::new(),
+            open_files: Vec::new(),
+            lazy_files: Default::default(),
             memo: Default::default(),
             path_len: 1,
             low_cut: Taint::CLEAN,
@@ -5426,7 +5435,7 @@ impl ReducerRegistry {
         // What the asker hands another file (its receiver, its arguments)
         // leaves no term behind, as an answer leaving a bag leaves none:
         // the memo, the stored row and the chase all take the handed values.
-        let handed_receiver = q.receiver().clone().map(|t| self.force_all(bag, q.context, state, t));
+        let handed_receiver = q.receiver().clone().map(|t| self.force_crossing(bag, q.context, state, t));
         let handed_args = {
             let mut hand = |t: &InferredType| self.arg_leaving(bag, q.context, state, t.clone());
             q.args().map_types(&mut hand)
@@ -5453,21 +5462,8 @@ impl ReducerRegistry {
             // witnesses (`docs/adr/memory-slice-2-lru.md`).
             let attempt =
                 |full: &std::sync::Arc<crate::model::file_analysis::FileAnalysis>,
-                 state: &mut _| {
-                    let cached_ctx = BagContext {
-                        file: full.origin(),
-                        scopes: &full.scopes,
-                        symbols: full.symbols(),
-                        package_framework: &full.packages,
-                        index: super::IndexReads::new(Some(idx)),
-                        package_parents: &full.packages,
-                        app_surface_consumers: &full.plugin.app_surface_consumers,
-                        lattice: crate::model::conventions::lattice_for(&full.language),
-
-                        member_spaces: crate::model::conventions::member_spaces_for(&full.language),
-
-                        iteration: &crate::model::conventions::conventions_of(&full.language).iteration,
-                    };
+                 state: &mut QueryState| {
+                    let cached_ctx = full.bag_context_reading(super::IndexReads::new(Some(idx)));
                     let sub_q = {
                         // Cross-file: the point is CONSUMER-file coordinates,
                         // meaningless against the provider's spans (the
@@ -5481,11 +5477,14 @@ impl ReducerRegistry {
                             .with_context(Some(&cached_ctx))
                             .with_values_handed(handed_receiver.clone(), handed_args.clone())
                     };
+                    state.open_files.push(std::sync::Arc::clone(full));
                     // A value leaving its bag leaves no term behind.
-                    match (*self.query_rec(&full.witnesses, &sub_q, state)).clone() {
+                    let answered = match (*self.query_rec(&full.witnesses, &sub_q, state)).clone() {
                         ReducedValue::Type(t) => ReducedValue::Type(self.force_all(&full.witnesses, sub_q.context, state, t)),
                         v => v,
-                    }
+                    };
+                    state.open_files.pop();
+                    answered
                 };
             // This candidate's contribution, remembered ACROSS
             // top-level queries. `attempt` is a pure function of
@@ -6399,6 +6398,9 @@ impl ReducerRegistry {
         // The term carries the binders it reads under, so the answer laying
         // it depends on all of them.
         let (point, receiver, args) = (q.point(), q.receiver().clone(), q.args().clone());
+        if let Some(file) = state.open_files.last().filter(|f| std::ptr::eq(&f.witnesses, bag)) {
+            state.lazy_files.entry(lazy_bag_key(bag)).or_insert_with(|| std::sync::Arc::clone(file));
+        }
         Some(InferredType::Lazy(Box::new(super::LazyRhs {
             bag: lazy_bag_key(bag),
             expr: expr.clone(),
@@ -6413,10 +6415,18 @@ impl ReducerRegistry {
 
     /// A lazy right side typed: the query the eager lay makes
     /// (`written_value`), under the binders it was laid with, forcing what it
-    /// answers in its own frame. A term from another bag than the one being
-    /// chased answers the top: every value crossing a bag is forced first.
+    /// answers in its own frame. A term another file laid is typed in that
+    /// file (`QueryState::lazy_files`), and none of the asker's own reaches
+    /// another file's chase (`force_crossing`).
     fn force_lazy(&self, bag: &WitnessBag, ctx: Option<&BagContext>, state: &mut QueryState, l: &super::LazyRhs) -> InferredType {
         if l.bag != lazy_bag_key(bag) {
+            if let Some(file) = state.lazy_files.get(&l.bag).cloned() {
+                let there = file.bag_context_reading(super::IndexReads::new(ctx.and_then(|c| c.index.answering())));
+                state.open_files.push(std::sync::Arc::clone(&file));
+                let t = self.force_lazy(&file.witnesses, Some(&there), state, l);
+                state.open_files.pop();
+                return t;
+            }
             debug_assert!(false, "a lazy right side crossed its bag unforced");
             crate::util::ghost_stats::count("lazy_rhs.foreign_bag");
             return InferredType::Unknown;
@@ -6451,6 +6461,23 @@ impl ReducerRegistry {
         match reads {
             Reads::Whole => self.force_all(bag, ctx, state, t),
             Reads::Top => drop_slot_lazies(self.force_top(bag, ctx, state, t)),
+        }
+    }
+
+    /// `t` as it goes to a chase over another bag: no lazy right side of
+    /// this one left in it, nor in the set-aside equations its names reach,
+    /// which that chase may close and read in its own bag.
+    fn force_crossing(&self, bag: &WitnessBag, ctx: Option<&BagContext>, state: &mut QueryState, t: InferredType) -> InferredType {
+        use super::solver::engine as eng;
+        let t = self.force_all(bag, ctx, state, t);
+        loop {
+            // Typing one can file equations with right sides of their own.
+            let lazies = eng::lazies_reached(&t);
+            if lazies.is_empty() {
+                return t;
+            }
+            let typed: Vec<(InferredType, InferredType)> = lazies.into_iter().map(|l| (InferredType::Lazy(Box::new(l.clone())), self.force_lazy(bag, ctx, state, &l))).collect();
+            eng::read_reached(&t, &|n| typed.iter().find(|(l, _)| l == n).map(|(_, v)| v.clone()));
         }
     }
 
@@ -8164,7 +8191,7 @@ impl ReducerRegistry {
             q.demand();
         }
         // What the asker hands another file leaves no term behind.
-        let receiver = receiver.map(|t| self.force_all(bag, q.context, state, t));
+        let receiver = receiver.map(|t| self.force_crossing(bag, q.context, state, t));
         let args = super::reducers::PassedArgs::from_places(args.iter().map(|t| self.arg_leaving(bag, q.context, state, t.clone())).collect(), args.gives());
         self.free_name_cross_file(ctx, &names, ask, arity_hint, demand, receiver, &args, state)
     }
@@ -8247,20 +8274,7 @@ impl ReducerRegistry {
         // this query.
         let ask = |full: &Arc<FileAnalysis>, sym: SymbolId, state: &mut QueryState| {
             state.pins.push(Arc::clone(full));
-            let cached_ctx = BagContext {
-                file: full.origin(),
-                scopes: &full.scopes,
-                symbols: full.symbols(),
-                package_framework: &full.packages,
-                index: super::IndexReads::new(Some(idx)),
-                package_parents: &full.packages,
-                app_surface_consumers: &full.plugin.app_surface_consumers,
-                lattice: crate::model::conventions::lattice_for(&full.language),
-
-                member_spaces: crate::model::conventions::member_spaces_for(&full.language),
-
-                iteration: &crate::model::conventions::conventions_of(&full.language).iteration,
-            };
+            let cached_ctx = full.bag_context_reading(super::IndexReads::new(Some(idx)));
             let (att, point) = match free {
                 FreeAsk::Returns { .. } => (WitnessAttachment::Symbol(sym), None),
                 FreeAsk::Holds(_) => {
@@ -8275,11 +8289,14 @@ impl ReducerRegistry {
                 .handed(demand)
                 .with_receiver(receiver.clone())
                 .with_args(CallArgs::passed_args(args.clone(), arity_hint));
-            match &*self.query_rec(&full.witnesses, &q, state) {
+            state.open_files.push(Arc::clone(full));
+            let answered = match &*self.query_rec(&full.witnesses, &q, state) {
                 // A value leaving its bag leaves no term behind.
                 ReducedValue::Type(t) => Some(self.force_all(&full.witnesses, q.context, state, t.clone())),
                 ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
-            }
+            };
+            state.open_files.pop();
+            answered
         };
         // Two passes so the R4 retry can never SHADOW a later exporter's raw
         // answer: every exporter answers from its raw bag first; only when
@@ -9215,18 +9232,7 @@ impl ReducerRegistry {
     /// (`IndexReads::residual`), in a scope and a memo of its own.
     fn residual_row(&self, full: &crate::model::file_analysis::FileAnalysis, q: &ReducerQuery, ladder: &ClassLadder) -> super::solver::stored::StoredRow {
         use super::solver::engine as eng;
-        let ctx = BagContext {
-            file: full.origin(),
-            scopes: &full.scopes,
-            symbols: full.symbols(),
-            package_framework: &full.packages,
-            index: super::IndexReads::residual(),
-            package_parents: &full.packages,
-            app_surface_consumers: &full.plugin.app_surface_consumers,
-            lattice: crate::model::conventions::lattice_for(&full.language),
-            member_spaces: crate::model::conventions::member_spaces_for(&full.language),
-            iteration: &crate::model::conventions::conventions_of(&full.language).iteration,
-        };
+        let ctx = full.bag_context_reading(super::IndexReads::residual());
         let nargs = q.args().iter().count() as u32;
         let frees = super::reducers::PassedArgs::from_places((0..nargs).map(|i| eng::free(1 + i)).collect(), q.args().gives());
         let free_q = ladder
