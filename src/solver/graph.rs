@@ -4062,27 +4062,24 @@ impl Core {
         out.ids.push(opened);
     }
 
-    /// `ProjectionStep::Admits`, as `InferredType::admitted` reads it: the
-    /// arms a use as a reference leaves standing, an undef or absent value
-    /// as the use makes it, what nothing names as the reference the use
-    /// takes; `Never` when the use dies on every arm.
-    /// A reference taken to `v`: each container of the kind taken, by
-    /// reference; anything else (a value nothing types included) is a bare
-    /// reference of that kind. Never undef: the reference always exists.
-    /// What a location to a container holding `v` opens to: `v`'s arms held
-    /// by reference, their slots the container's own cells.
+    /// What a location to a container holding `v` opens to: `v`'s
+    /// containers of the kind taken held by reference, their slots the
+    /// container's own cells, and a bare reference of that kind for anything
+    /// else `v` may be, joined as any arms are. Never undef: the reference
+    /// always exists. Nothing for a `v` that holds nothing.
     fn referenced(&mut self, v: &Val, hash: bool) -> Val {
         let bare = || Arm::Atom(if hash { "HashRef" } else { "ArrayRef" }.into());
-        let mut out = Val { open: false, abs: Abs::Proven, arms: vec![], never: false, top: false };
-        if v.open {
-            out.arms.push(bare());
+        let mut out = Val { never: v.never, ..Val::default() };
+        if v.open || v.abs != Abs::Proven {
+            self.insert_arm(&mut out.arms, bare());
         }
         for a in &v.arms {
-            out.arms.push(match a {
+            let held = match a {
                 Arm::Hash { keys, rest, .. } if hash => Arm::Hash { form: 0, keys: keys.clone(), rest: *rest },
                 Arm::Seq { slots, rest, suffix, .. } if !hash => Arm::Seq { form: 0, slots: slots.clone(), rest: *rest, suffix: *suffix },
                 _ => bare(),
-            });
+            };
+            self.insert_arm(&mut out.arms, held);
         }
         out
     }
@@ -4518,6 +4515,10 @@ impl Core {
         (prefix, rest)
     }
 
+    /// `ProjectionStep::Admits`, as `InferredType::admitted` reads it: the
+    /// arms a use as a reference leaves standing, an undef or absent value
+    /// as the use makes it, what nothing names as the reference the use
+    /// takes; `Never` when the use dies on every arm.
     fn admitted(&mut self, v: &Val, n: Needs) -> Val {
         if v.top {
             return v.clone();
@@ -5920,7 +5921,10 @@ impl Store {
             if vals.contains_key(&n) {
                 continue;
             }
-            let v = self.core.val(&self.vals, n);
+            // A location is written as what it opens to, joined as a read
+            // of it joins it: a slot that joining makes is read here first.
+            let v = self.core.cur_unlogged(&self.vals, n);
+            let v = self.core.opened(&self.vals, v);
             for a in &v.arms {
                 for s in a.slots() {
                     todo.push(self.resolve(s.n));
@@ -6014,42 +6018,6 @@ impl Store {
                 arms.push(a.map_slots(&mut |s| Slot { n: res(self, s.n) }));
             }
             pruned.insert(*n, Val { open: v.open, abs: v.abs, arms, never: false, top: v.top });
-        }
-        // 3b. a location is its cell's arms held by reference: inhabited
-        // whatever the cell holds (pruning kept it), and a cell met again
-        // under itself through one closes as a μ like any other cycle.
-        let located: Vec<N> = pruned.iter().filter(|(_, v)| v.arms.iter().any(|a| matches!(a, Arm::Loc { .. }))).map(|(n, _)| *n).collect();
-        // a bare `ArrayRef` is spelled as a list of the unknown cell, which no
-        // walk may have met
-        if !located.is_empty() {
-            let u = res(self, self.core.unknown);
-            pruned.entry(u).or_insert(Val { open: true, abs: Abs::Proven, arms: vec![], never: false, top: false });
-        }
-        for n in located {
-            let arms = std::mem::take(&mut pruned.get_mut(&n).expect("located").arms);
-            let mut out = Vec::with_capacity(arms.len());
-            for a in arms {
-                let Arm::Loc { hash, cell } = a else {
-                    out.push(a);
-                    continue;
-                };
-                let referent = &pruned[&cell.n];
-                let bare = || Arm::Atom(if hash { "HashRef" } else { "ArrayRef" }.into());
-                if referent.open {
-                    out.push(bare());
-                }
-                for r in &referent.arms {
-                    out.push(match r {
-                        Arm::Hash { keys, rest, .. } if hash => Arm::Hash { form: 0, keys: keys.clone(), rest: *rest },
-                        Arm::Seq { slots, rest, suffix, .. } if !hash => Arm::Seq { form: 0, slots: slots.clone(), rest: *rest, suffix: *suffix },
-                        _ => bare(),
-                    });
-                }
-            }
-            let mut out: Vec<Arm> = out.into_iter().map(|a| self.core.respelled(&a).unwrap_or(a)).collect();
-            out.sort_by(|a, b| a.key_cmp(b));
-            out.dedup();
-            pruned.get_mut(&n).expect("located").arms = out;
         }
         // 4. minimise (Moore refinement over the finite graph). Absence is
         // read as a mark on the edge, as the engine keeps it on the slot
