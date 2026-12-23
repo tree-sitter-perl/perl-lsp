@@ -132,8 +132,7 @@ pub(super) enum NarrowOp {
     /// defined, stated as `Defined`'s strip. Where it fails the subject may
     /// still be defined (`0`, `''`), so its complement says nothing of
     /// definedness, and neither does it to D3/D4; it refuses the references
-    /// `test` passes (a false `$x` is no unblessed one, a false `blessed $x`
-    /// no object).
+    /// `test` passes (a false `$x` is none).
     ImpliesDefined { read: Span, test: crate::model::witnesses::RefTest },
     /// The tag a [`NarrowSubject::TagOf`] holds equals this literal.
     TagEq(String),
@@ -165,7 +164,7 @@ impl NarrowOp {
     fn negated(&self) -> Option<NarrowOp> {
         match self {
             NarrowOp::To(_) | NarrowOp::Exactly(_) | NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } | NarrowOp::Refuses { .. } => None,
-            NarrowOp::ImpliesDefined { read, test } => Some(NarrowOp::Refuses { read: *read, test: *test }),
+            NarrowOp::ImpliesDefined { read, test } => (*test != crate::model::witnesses::RefTest::NONE).then(|| NarrowOp::Refuses { read: *read, test: *test }),
             NarrowOp::Defined { .. } => Some(NarrowOp::To(StatedType::null())),
             NarrowOp::Admits { read, needs } => Some(NarrowOp::Refuses { read: *read, test: crate::model::witnesses::RefTest::kind(needs.rep) }),
             NarrowOp::Refers { read } => Some(NarrowOp::Refuses { read: *read, test: crate::model::witnesses::RefTest::ANY }),
@@ -576,7 +575,7 @@ fn recognize_atom<'a>(builder: &Builder<'a>, cond: Node<'a>) -> Option<GuardFact
         }
         kind if is_subject_node_kind(kind) => Some(GuardFact {
             subject: builder.narrow_subject_of(cond)?,
-            op: NarrowOp::ImpliesDefined { read: node_to_span(cond), test: crate::model::witnesses::RefTest::UNBLESSED },
+            op: NarrowOp::ImpliesDefined { read: node_to_span(cond), test: crate::model::witnesses::RefTest::ANY },
             asserts_when_true: true,
             read: cond,
         }),
@@ -584,7 +583,7 @@ fn recognize_atom<'a>(builder: &Builder<'a>, cond: Node<'a>) -> Option<GuardFact
         // assignment stored, so it is a truth test of the scalar it wrote.
         Kind::AssignmentExpression => Some(GuardFact {
             subject: builder.narrow_subject_of(crate::cst::scalar_assign_target(cond)?)?,
-            op: NarrowOp::ImpliesDefined { read: node_to_span(cond), test: crate::model::witnesses::RefTest::UNBLESSED },
+            op: NarrowOp::ImpliesDefined { read: node_to_span(cond), test: crate::model::witnesses::RefTest::ANY },
             asserts_when_true: true,
             read: cond,
         }),
@@ -651,14 +650,15 @@ fn recognize_defined_guard<'a>(builder: &Builder<'a>, call: Node<'a>, source: &[
 /// is true and any other value's false, so `ref` keeps the references where
 /// it holds and drops them where it fails. `blessed` strips `Optional` where
 /// it holds (the extra "is an object" precision has no lattice target yet)
-/// and drops the objects where it fails.
+/// and proves nothing where it fails, since a class type is also the type of
+/// the class's name.
 fn recognize_ref_guard<'a>(builder: &Builder<'a>, call: Node<'a>) -> Option<GuardFact<'a>> {
     use crate::model::file_analysis::RefTagFn;
     let (via, arg) = builder.ref_tag_call(call)?;
     let read = node_to_span(arg);
     let op = match via {
         RefTagFn::Ref | RefTagFn::RefType => NarrowOp::Refers { read },
-        RefTagFn::Blessed => NarrowOp::ImpliesDefined { read, test: crate::model::witnesses::RefTest::OBJECT },
+        RefTagFn::Blessed => NarrowOp::ImpliesDefined { read, test: crate::model::witnesses::RefTest::NONE },
     };
     Some(GuardFact {
         subject: builder.narrow_subject_of(arg)?,

@@ -53,8 +53,8 @@ pub fn projection_step(s: &crate::model::witnesses::ProjectionStep) -> PStep {
         ),
         P::Admits(Use::Ref(n)) => PStep::Admits(needs(n)),
         P::Admits(Use::Failed(test)) => {
-            let RefTest { hash, array, code, object } = *test;
-            PStep::Refuses(NeedTest { hash, array, code, object })
+            let RefTest { hash, array, code } = *test;
+            PStep::Refuses(NeedTest { hash, array, code })
         }
         P::Admits(Use::Reference) => PStep::Referring,
         P::Deref { hash } => PStep::Deref(*hash),

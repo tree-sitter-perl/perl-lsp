@@ -303,11 +303,11 @@ definedness, and D3/D4 never judge one.
 A test of the reference itself has a complement, `Refuses { read, test }`: a
 meet that drops the arms the test always passes (`Use::Failed(RefTest)`,
 `RefTest` being the set of kinds it passes). `ref $x eq 'ARRAY'` failed drops
-the array references, `ref $x` every reference and object, `blessed $x` the
-objects, `$x` itself the unblessed references (an object may say it is false).
+the array references, `ref $x` and `$x` itself every unblessed reference.
 It names nothing: what is untyped stays untyped, and undef and absence stay,
-since no reference test passes them. It never drops an object for a kind,
-because `ref` sees the class and which kind `reftype` finds is not known. `ne`
+since no reference test passes them. It never drops a class: the type `Foo`
+holds an object of `Foo` and the name `'Foo'` alike (`my $class = ref($self) ||
+$self`), so a failed `ref` or `blessed` may have seen the name. `ne`
 is `eq` at the other polarity. Tests that failed one after another (an `else`
 past two `elsif`s, `return if A || B`) join into one refusal of all they pass;
 where only one of two is known to have failed (`A && B` false) it refuses what

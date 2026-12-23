@@ -1832,51 +1832,34 @@ pub enum RefRep {
     Code,
 }
 
-/// The references a test of a value's tag passes; tests that failed one
-/// after another join (`Self::or`), since the value is none of them.
+/// The kinds of unblessed reference a test always passes; tests that failed
+/// one after another join (`Self::or`), since the value is none of them. A
+/// class is never among them: the value of a class type may be the class's
+/// name (`my $class = ref($self) || $self`), a string no reference test passes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RefTest {
     pub hash: bool,
     pub array: bool,
     pub code: bool,
-    /// Every object. A test for one kind leaves it false: `ref` sees an
-    /// object's class, and which kind `reftype` finds in it is not known.
-    pub object: bool,
 }
 
 impl RefTest {
-    /// `ref $x`.
-    pub const ANY: RefTest = RefTest { hash: true, array: true, code: true, object: true };
-    /// `blessed $x`.
-    pub const OBJECT: RefTest = RefTest { hash: false, array: false, code: false, object: true };
-
-    /// The truth of `$x`: every reference is true but an object that says
-    /// otherwise (`use overload 'bool'`).
-    pub const UNBLESSED: RefTest = RefTest { hash: true, array: true, code: true, object: false };
-    /// Turns nothing away.
-    pub const NONE: RefTest = RefTest { hash: false, array: false, code: false, object: false };
+    /// `ref $x`, and `$x` itself: a reference is true.
+    pub const ANY: RefTest = RefTest { hash: true, array: true, code: true };
+    /// Passes none for certain (`blessed $x`).
+    pub const NONE: RefTest = RefTest { hash: false, array: false, code: false };
 
     /// `ref $x eq 'HASH'`, `reftype $x eq 'HASH'`.
     pub fn kind(rep: RefRep) -> RefTest {
-        RefTest { hash: rep == RefRep::Hash, array: rep == RefRep::Array, code: rep == RefRep::Code, object: false }
+        RefTest { hash: rep == RefRep::Hash, array: rep == RefRep::Array, code: rep == RefRep::Code }
     }
 
     pub fn and(self, other: RefTest) -> RefTest {
-        RefTest {
-            hash: self.hash && other.hash,
-            array: self.array && other.array,
-            code: self.code && other.code,
-            object: self.object && other.object,
-        }
+        RefTest { hash: self.hash && other.hash, array: self.array && other.array, code: self.code && other.code }
     }
 
     pub fn or(self, other: RefTest) -> RefTest {
-        RefTest {
-            hash: self.hash || other.hash,
-            array: self.array || other.array,
-            code: self.code || other.code,
-            object: self.object || other.object,
-        }
+        RefTest { hash: self.hash || other.hash, array: self.array || other.array, code: self.code || other.code }
     }
 }
 
