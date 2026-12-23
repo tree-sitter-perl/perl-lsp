@@ -463,6 +463,23 @@ fn an_escape_reaches_what_the_value_holds() {
     assert_eq!(format_type_shape(&k), "Numeric|…");
 }
 
+/// A list in a hash's slot opens where it is handed on, whether the hash
+/// names the slot or a computed key may have written it: the sub may push.
+#[test]
+fn a_list_handed_on_from_a_slot_is_a_list_of_any_length() {
+    use crate::model::file_analysis::format_type_shape;
+    for (made, given) in [
+        ("my %h = (d => ['T']);", "f($h{d})"),
+        ("my %h; $h{d} = ['T'];", "f($h{d})"),
+        ("my %h; $h{d} = ['T'];", "f(%h)"),
+        ("my %h = (d => ['T']); $h{$_[0]} = ['x'];", "f($h{d})"),
+    ] {
+        let fa = build_fa(&format!("sub g {{ {made} {given}; return $h{{d}} }}\n"));
+        let d = fa.sub_return_type_at_arity("g", None).expect("typed");
+        assert_eq!(format_type_shape(&d), "Sequence<String|…, unknown…>|…", "{made} {given}");
+    }
+}
+
 /// An escape in one branch holds through that branch and leaves with it at
 /// the join: a sibling branch never reads it, so the shape that branch's
 /// guard narrowed to (`[]` past `ref eq 'ARRAY'`) is no stand-in for the

@@ -4944,7 +4944,7 @@ impl Core {
     /// opened: the escape looks into nothing, so typing them can wait for a
     /// read.
     fn lazy_escaped(&mut self, v: &Val) -> Option<Val> {
-        if v.open || !self.holds_lazy(v) {
+        if !self.holds_lazy(v) {
             return None;
         }
         let mut arms = Arms::default();
