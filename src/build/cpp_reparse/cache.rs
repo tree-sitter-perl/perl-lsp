@@ -473,13 +473,14 @@ thread_local! {
     static GATHER_CACHED_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// When set on the current thread, `included_macros*` return whatever's cached
-/// (in-mem or on-disk) but SKIP the cold gather — yielding an empty external
-/// set (degraded) instead of blocking. `did_open` sets this so the first
-/// analyze of a macro-heavy file is instant; a background task then runs the
-/// real gather and re-analyzes (the async-refresh path).
-pub fn set_gather_cached_only(v: bool) {
-    GATHER_CACHED_ONLY.with(|c| c.set(v));
+/// Run `f` on this thread with `included_macros*` returning whatever's cached
+/// (in-mem or on-disk) but SKIPPING the cold gather — yielding an empty
+/// external set (degraded) instead of blocking. `did_open` builds this way so
+/// the first analyze of a macro-heavy file is instant; a background task then
+/// runs the real gather and re-analyzes (the async-refresh path).
+pub fn gathering_cached_only<R>(f: impl FnOnce() -> R) -> R {
+    let _cached_only = crate::util::hold::hold(&GATHER_CACHED_ONLY, true);
+    f()
 }
 pub(super) fn gather_cached_only() -> bool {
     GATHER_CACHED_ONLY.with(|c| c.get())

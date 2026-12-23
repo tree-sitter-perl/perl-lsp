@@ -3010,6 +3010,38 @@ fn source_files_are_read_through_read_source() {
     );
 }
 
+/// A thread-local flag is set with `util::hold::hold`, whose guard puts it
+/// back. A panic is caught per file and the thread goes on to the next one,
+/// so a flag set and put back by two statements stays set for every file
+/// after a panic between them.
+#[test]
+fn thread_flags_are_held_by_a_guard() {
+    const SET_BY_HAND: &[(&str, usize, &str)] = &[
+        ("index/module_resolver/thread.rs", 1, "set once, for the resolver thread's life"),
+        ("model/witnesses/registry.rs", 2, "TOUCHED_EXPR, a counter's own mark, cleared by each query that starts"),
+        ("solver/value/join.rs", 5, "IN_STORE and ONE_JOIN, put back by guards of their own"),
+    ];
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut seen = HashMap::new();
+    for (f, _layer, _module) in source_files() {
+        let rel = f.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
+        let code = without_test_modules(&code_only(&fs::read_to_string(&f).expect("read source")));
+        // `KEY.with(|c| c.set(true))`, or `KEY.set(true)`
+        let of_a_thread_local = |l: &str| {
+            l.contains(".with(|") || l.split(".set(").next().is_some_and(|key| {
+                let name = key.rsplit(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("");
+                name.len() > 1 && !name.chars().any(char::is_lowercase)
+            })
+        };
+        let n = code.lines().filter(|l| (l.contains(".set(true)") || l.contains(".set(false)")) && of_a_thread_local(l)).count();
+        if n > 0 {
+            seen.insert(rel, n);
+        }
+    }
+    let drift = allowlist_drift("a thread-local flag set by hand", &seen, SET_BY_HAND);
+    assert!(drift.is_empty(), "{}", drift.join("\n"));
+}
+
 /// A bag walk that recurses on its own — directly, or through one helper in
 /// the same file — follows edges `query_rec` never frames, so it carries its
 /// own cycle guard and grows its own stack (`with_stack_headroom` marks the

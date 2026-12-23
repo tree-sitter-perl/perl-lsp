@@ -1330,19 +1330,15 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn without_fold_memo<R>(f: impl FnOnce() -> R) -> R {
     struct Restore {
-        forced: bool,
         memo: Option<FoldMemo>,
     }
     impl Drop for Restore {
         fn drop(&mut self) {
-            FOLD_MEMO_FORCED_OFF.with(|c| c.set(self.forced));
             FOLD_MEMO.with(|m| *m.borrow_mut() = self.memo.take());
         }
     }
-    let _restore = Restore {
-        forced: FOLD_MEMO_FORCED_OFF.with(|c| c.replace(true)),
-        memo: FOLD_MEMO.with(|m| m.borrow_mut().take()),
-    };
+    let _off = crate::util::hold::hold(&FOLD_MEMO_FORCED_OFF, true);
+    let _restore = Restore { memo: FOLD_MEMO.with(|m| m.borrow_mut().take()) };
     f()
 }
 
@@ -8733,10 +8729,8 @@ thread_local! {
 /// §Monotonicity). The fold memo is closed meanwhile, so no answer made
 /// either way is reused the other.
 pub(crate) fn with_bounds_unfilled<R>(f: impl FnOnce() -> R) -> R {
-    let prev = BOUNDS_UNFILLED.with(|c| c.replace(true));
-    let out = f();
-    BOUNDS_UNFILLED.with(|c| c.set(prev));
-    out
+    let _unfilled = crate::util::hold::hold(&BOUNDS_UNFILLED, true);
+    f()
 }
 
 fn bounds_unfilled() -> bool {

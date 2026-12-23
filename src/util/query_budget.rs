@@ -328,13 +328,7 @@ pub fn measure<R>(f: impl FnOnce() -> R) -> (R, Cost) {
 /// tune a budget without moving the process's.
 #[cfg(test)]
 pub fn with_budgets<R>(b: Budgets, f: impl FnOnce() -> R) -> R {
-    struct Restore(Option<Budgets>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            OVERRIDE.with(|o| o.set(self.0));
-        }
-    }
-    let _restore = Restore(OVERRIDE.with(|o| o.replace(Some(b))));
+    let _under = super::hold::hold(&OVERRIDE, Some(b));
     f()
 }
 
