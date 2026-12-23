@@ -56,7 +56,7 @@ Status as of the 2026-11-19 audit (see "Audit at every release" below).
 |---|---|---|---|---|
 | 1 | [Provider identity — retire the single-winner assumption](01-provider-identity.md) | M | — | A, B.2, E landed; B.1/B.3, C, D open (30 `get_cached` sites) |
 | 2 | [DBIC out of core, phases 2–3](02-dbic-out-of-core.md) | M | — | A landed; B–F open (no `parametric_bases` / `parametric_mints`) |
-| 3 | [Openness — one answer to "is this name real?"](03-openness.md) | M | — | not started |
+| 3 | [Openness — one answer to "is this name real?"](03-openness.md) | M | — | A and B landed |
 | 4 | [Value provenance, tier 1](04-value-provenance.md) | L | — | not started |
 | 6 | [Rename provenance (residual)](06-rename-provenance.md) | S–M | 1 gates Phase B | C's mechanism landed (negative pin owed); A, B open |
 | 7 | [Diagnostic framework: codes, config, SARIF](07-diagnostic-framework.md) | L | after 3's promotions | not started |

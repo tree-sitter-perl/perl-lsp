@@ -211,6 +211,9 @@ impl<'a> Builder<'a> {
                 Some(name) => self.resolve_string_patterns(&name, expr),
                 None => vec![StringPattern::gap()],
             },
+            Kind::Func0opCallExpression if expr.utf8_text(self.source).is_ok_and(crate::model::conventions::is_current_package_token) => {
+                vec![StringPattern::text(self.import_scope_at(expr.start_position()).package())]
+            }
             Kind::Bareword => self.resolve_string_patterns(expr.utf8_text(self.source).unwrap_or_default(), expr),
             _ => match crate::cst::chosen_operands(expr) {
                 Some(either) => {

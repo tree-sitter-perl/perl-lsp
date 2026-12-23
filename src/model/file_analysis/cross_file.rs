@@ -657,6 +657,9 @@ pub trait CrossFileLookup {
     /// The files declaring a callable `name` in `package` itself, in path
     /// order: the package's own answer, whichever files fill it.
     fn declaring_files(&self, package: &str, name: &str) -> Vec<std::sync::Arc<CachedModule>>;
+    /// The files that install a sub in `package` under a name the source
+    /// computes (`FileAnalysis::computed_subs`).
+    fn files_computing_subs(&self, package: &str) -> Vec<std::sync::Arc<CachedModule>>;
     /// What `module` exports, over every file declaring it. `None` when no
     /// file of it is held.
     fn exports_of(&self, module: &str) -> Option<std::sync::Arc<super::ModuleExports>>;
@@ -1097,6 +1100,13 @@ macro_rules! lookup_defaults {
         fn declaring_files(&self, package: &str, name: &str) -> Vec<std::sync::Arc<$crate::model::file_analysis::CachedModule>> {
             let mut files = self.def_candidates(package, $crate::model::file_analysis::Acquire::Land);
             files.retain(|c| self.symbols_present(c).has_sub_in_package(name, package));
+            files
+        }
+    };
+    (@one files_computing_subs) => {
+        fn files_computing_subs(&self, package: &str) -> Vec<std::sync::Arc<$crate::model::file_analysis::CachedModule>> {
+            let mut files = self.def_candidates(package, $crate::model::file_analysis::Acquire::Held);
+            files.retain(|c| c.analysis.computed_subs.iter().any(|s| s.fills() == package));
             files
         }
     };
@@ -1977,6 +1987,12 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     }
     fn declaring_files(&self, package: &str, name: &str) -> Vec<std::sync::Arc<CachedModule>> {
         self.by_search_path(self.sharing(package, self.inner.declaring_files(package, name)))
+    }
+    fn files_computing_subs(&self, package: &str) -> Vec<std::sync::Arc<CachedModule>> {
+        let mut files = self.sharing(package, self.inner.files_computing_subs(package));
+        // The asker reads itself.
+        files.retain(|f| Some(f.path.as_path()) != self.self_path.as_deref());
+        files
     }
     fn exports_of(&self, module: &str) -> Option<std::sync::Arc<super::ModuleExports>> {
         let mine = self.visible_def_candidates(module, Acquire::Land);

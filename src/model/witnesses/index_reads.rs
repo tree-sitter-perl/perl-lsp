@@ -265,6 +265,10 @@ impl CrossFileLookup for IndexReads<'_> {
         self.named(package);
         self.inner().map_or_else(Vec::new, |i| i.declaring_files(package, name))
     }
+    fn files_computing_subs(&self, package: &str) -> Vec<Arc<CachedModule>> {
+        self.named(package);
+        self.inner().map_or_else(Vec::new, |i| i.files_computing_subs(package))
+    }
     fn exports_of(&self, module: &str) -> Option<Arc<crate::model::file_analysis::ModuleExports>> {
         self.named(module);
         self.inner().and_then(|i| i.exports_of(module))

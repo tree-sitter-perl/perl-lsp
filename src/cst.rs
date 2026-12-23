@@ -709,6 +709,16 @@ pub(crate) fn is_written_callable(node: Node) -> bool {
     }
 }
 
+/// Whether a value may be a code reference, for all its shape says: a call, a
+/// lookup or a choice may give one, a literal or a reference to data can't.
+pub(crate) fn may_yield_code(node: Node) -> bool {
+    match node.kind_of() {
+        Kind::RefgenExpression => matches!(refgen_operand(node), Some(RefgenOperand::Code)),
+        Kind::Array | Kind::Hash => false,
+        _ => literal_shape(node).is_none(),
+    }
+}
+
 /// What one pass of a `map` gives: the block's last expression, or the
 /// expression of `map EXPR, LIST`.
 pub(crate) fn map_pass_value(call: Node) -> Option<Node> {

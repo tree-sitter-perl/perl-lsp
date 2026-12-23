@@ -150,6 +150,9 @@ pub struct Surface {
     /// sorted. A load joins two files' packages, so adding or dropping one
     /// changes what a bare name means in both.
     pub file_loads: Vec<(crate::model::file_analysis::StringPattern, String)>,
+    /// Subs installed under computed names, by the package they may fill: a
+    /// missing name of that package is not known to be missing.
+    pub computed_subs: Vec<(String, crate::model::file_analysis::StringPattern, crate::model::file_analysis::NamedBy)>,
     pub exports: Vec<String>,
     pub exports_ok: Vec<String>,
     /// Plugin loads that carry a config value: load-name → the value's shape,
@@ -457,6 +460,9 @@ impl Surface {
             feed.file_loads.iter().map(|l| (l.path.clone(), l.package.clone())).collect();
         file_loads.sort_unstable();
         file_loads.dedup();
+        let mut computed_subs: Vec<_> = feed.computed_subs.iter().map(|s| (s.fills().to_string(), s.name.clone(), s.by)).collect();
+        computed_subs.sort_unstable();
+        computed_subs.dedup();
         // Resolved here rather than carried on the fact: `project` runs on the
         // WHOLE analysis before any eviction (`prepare_workspace_parts` /
         // `prepare_pack_parts` own that ordering), so the bag is present and
@@ -540,6 +546,7 @@ impl Surface {
             includes,
             imports,
             file_loads,
+            computed_subs,
             brought,
             exports: sorted(feed.export),
             exports_ok: sorted(feed.export_ok),

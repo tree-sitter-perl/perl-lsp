@@ -114,7 +114,7 @@ impl<'a> Builder<'a> {
                     Some(path) => self.record_file_load(path),
                     None => {
                         self.record_string_eval_writes(node);
-                        self.record_string_eval_imports(node);
+                        self.record_string_eval_declarations(node);
                     }
                 }
                 self.queue_children(node);

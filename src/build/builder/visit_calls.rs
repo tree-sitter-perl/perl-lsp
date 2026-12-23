@@ -1402,6 +1402,36 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// `*{"get_$x"} = sub {…}`, `*{$name} = make($name)`: a sub nothing names,
+    /// or a value that may be one. What `synthesize_glob_assigned_sub` names
+    /// has a symbol.
+    pub(super) fn record_computed_glob(&mut self, glob: Node<'a>, assign: Node<'a>) {
+        let Some(right) = self.assignment_rhs(assign) else { return };
+        let sub = self.glob_rhs_is_sub(right);
+        if !sub && !crate::cst::may_yield_code(right) {
+            return;
+        }
+        let written_in = self.import_scope_at(assign.start_position()).package().to_string();
+        for name in self.glob_patterns(glob) {
+            if name.complete().is_none() || !sub {
+                self.computed_subs.push(ComputedSub::new(&name, written_in.clone(), NamedBy::Glob, node_to_span(assign)));
+            }
+        }
+    }
+
+    /// The names a glob may spell, each as far as the source fixes it.
+    fn glob_patterns(&self, glob: Node<'a>) -> Vec<StringPattern> {
+        let Some(head) = glob.elements().next() else { return vec![] };
+        match head.elements().next() {
+            None => vec![StringPattern::text(head.utf8_text(self.source).unwrap_or_default())],
+            Some(block) if block.is(Kind::Block) => {
+                let expr = block.elements().next().and_then(|statement| statement.elements().next());
+                expr.map_or_else(Vec::new, |e| self.string_patterns(e))
+            }
+            Some(name) => self.string_patterns(name),
+        }
+    }
+
     /// Does this method call yield a coderef? Today: the universal `->can(NAME)`
     /// (UNIVERSAL::can returns the method's coderef or undef). Invocant must be a
     /// class-ish receiver (`Pkg`, `__PACKAGE__`, a bareword/package node) — not a

@@ -72,6 +72,37 @@ impl StringPattern {
         self.0.iter().any(|p| matches!(p, Piece::Text(_)))
     }
 
+    /// What is before and after the last `separator` the source spells.
+    pub fn around_last(&self, separator: &str) -> Option<(StringPattern, StringPattern)> {
+        let (i, at) = self.0.iter().enumerate().rev().find_map(|(i, piece)| match piece {
+            Piece::Text(t) => t.rfind(separator).map(|at| (i, at)),
+            Piece::Gap => None,
+        })?;
+        let Piece::Text(text) = &self.0[i] else { return None };
+        let mut before = StringPattern(self.0[..i].to_vec());
+        before.push(Piece::Text(text[..at].to_string()));
+        let mut after = StringPattern::text(&text[at + separator.len()..]);
+        self.0[i + 1..].iter().for_each(|piece| after.push(piece.clone()));
+        Some((before, after))
+    }
+
+    /// Whether the string may be `text`.
+    pub fn may_spell(&self, text: &str) -> bool {
+        fn at(pieces: &[Piece], text: &str) -> bool {
+            match pieces {
+                [] => text.is_empty(),
+                [Piece::Text(t), rest @ ..] => text.strip_prefix(t.as_str()).is_some_and(|tail| at(rest, tail)),
+                [Piece::Gap] => true,
+                // The next piece is text: try each place it occurs.
+                [Piece::Gap, rest @ ..] => match rest.first() {
+                    Some(Piece::Text(t)) => text.match_indices(t.as_str()).any(|(i, _)| at(rest, &text[i..])),
+                    _ => at(rest, text),
+                },
+            }
+        }
+        at(&self.0, text)
+    }
+
     /// Whether it narrows down a file: some letter or digit of a file or
     /// folder name is fixed. An extension alone (`"$dir/$name.pm"`) is a kind
     /// of file, not a file.

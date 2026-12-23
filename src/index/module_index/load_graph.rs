@@ -129,11 +129,12 @@ impl HeldFiles {
 }
 
 /// Whether two analyses of one file load the same things, import the same
-/// names and name `main` alike.
+/// names, compute the same sub names and name `main` alike.
 fn same_loads(a: &FileAnalysis, b: &FileAnalysis) -> bool {
     std::ptr::eq(a, b)
         || a.lib_roots == b.lib_roots
         && is_packageless(a) == is_packageless(b)
+        && a.computed_subs.iter().map(|s| (s.fills(), &s.name)).eq(b.computed_subs.iter().map(|s| (s.fills(), &s.name)))
         && a.file_loads.iter().map(|l| (&l.path, &l.package)).eq(b.file_loads.iter().map(|l| (&l.path, &l.package)))
         && modules_loaded(a) == modules_loaded(b)
         && a.imports.iter().map(|i| (&i.package, i.empty_import, i.brings())).eq(b.imports.iter().map(|i| (&i.package, i.empty_import, i.brings())))
@@ -221,29 +222,12 @@ impl PathShape {
     fn start_in<'p>(&self, path: &'p Path) -> Option<&'p Path> {
         let mut names = path.components().rev();
         for part in self.parts.iter().rev() {
-            if !spells(part, names.next()?.as_os_str().to_str()?) {
+            if !part.may_spell(names.next()?.as_os_str().to_str()?) {
                 return None;
             }
         }
         path.ancestors().nth(self.parts.len())
     }
-}
-
-/// Whether `pattern` may spell `text`.
-fn spells(pattern: &StringPattern, text: &str) -> bool {
-    fn at(pieces: &[Piece], text: &str) -> bool {
-        match pieces {
-            [] => text.is_empty(),
-            [Piece::Text(t), rest @ ..] => text.strip_prefix(t.as_str()).is_some_and(|tail| at(rest, tail)),
-            [Piece::Gap] => true,
-            // The next piece is text: try each place it occurs.
-            [Piece::Gap, rest @ ..] => match rest.first() {
-                Some(Piece::Text(t)) => text.match_indices(t.as_str()).any(|(i, _)| at(rest, &text[i..])),
-                _ => at(rest, text),
-            },
-        }
-    }
-    at(pattern.pieces(), text)
 }
 
 /// The project's files and which loads which.
@@ -261,6 +245,8 @@ pub(crate) struct LoadGraph {
     programs: Programs,
     joins: Joins,
     imports: Arc<super::shared_imports::SharedImports>,
+    /// package → the files that install a sub in it under a computed name.
+    computing: Arc<HashMap<String, Vec<u32>>>,
 }
 
 /// What one file loads.
@@ -287,7 +273,26 @@ struct Programs {
     starts: Vec<OnceLock<Box<[u32]>>>,
 }
 
+fn computing(files: &[Arc<CachedModule>]) -> HashMap<String, Vec<u32>> {
+    let mut out: HashMap<String, Vec<u32>> = HashMap::new();
+    for (id, file) in files.iter().enumerate() {
+        for sub in &file.analysis.computed_subs {
+            let ids = out.entry(sub.fills().to_string()).or_default();
+            if ids.last() != Some(&(id as u32)) {
+                ids.push(id as u32);
+            }
+        }
+    }
+    out
+}
+
 impl LoadGraph {
+    /// The project's files that install a sub in `package` under a name the
+    /// source computes.
+    pub(super) fn computing_subs(&self, package: &str) -> impl Iterator<Item = &CanonicalPath> {
+        self.computing.get(package).into_iter().flatten().map(|&id| &self.files[id as usize])
+    }
+
     fn build(mut files: Vec<Arc<CachedModule>>, roots: LoadRoots) -> LoadGraph {
         files.sort_by(|a, b| a.path.cmp(&b.path));
         let mut graph = LoadGraph {
@@ -300,6 +305,7 @@ impl LoadGraph {
             programs: Programs::default(),
             joins: Joins::default(),
             imports: Arc::new(super::shared_imports::SharedImports::of(&files)),
+            computing: Arc::new(computing(&files)),
         };
         for file in &files {
             graph.add(&file.path, &file.analysis);
