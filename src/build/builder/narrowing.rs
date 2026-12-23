@@ -117,6 +117,10 @@ impl crate::cst::PlaceBinder for SurveyBinder<'_, '_> {
 pub(super) enum NarrowOp {
     /// `isa` / `ref…eq` prove a concrete type.
     To(StatedType),
+    /// `ref…eq` / `blessed…eq` name the class the subject was blessed into:
+    /// the region narrows as [`NarrowOp::To`], but the test fails on an
+    /// object of a class below, where an `isa` passes.
+    Exactly(StatedType),
     /// `defined` / `blessed` prove the value the guard `read` once set: the
     /// region holds `Projected { base: Expr(read), step: Defined }`, an edge
     /// the registry resolves when asked. The read sits in the guard, outside
@@ -152,7 +156,7 @@ impl NarrowOp {
     /// wins). See `docs/adr/flow-narrowing.md` negative-polarity rows.
     fn negated(&self) -> Option<NarrowOp> {
         match self {
-            NarrowOp::To(_) | NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } | NarrowOp::ImpliesDefined { .. } | NarrowOp::Admits { .. } => None,
+            NarrowOp::To(_) | NarrowOp::Exactly(_) | NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } | NarrowOp::ImpliesDefined { .. } | NarrowOp::Admits { .. } => None,
             NarrowOp::Defined { .. } => Some(NarrowOp::To(StatedType::null())),
         }
     }
@@ -174,7 +178,7 @@ impl NarrowOp {
     fn payload(self) -> Option<crate::model::witnesses::WitnessPayload> {
         use crate::model::witnesses::{ProjectionStep, WitnessAttachment, WitnessPayload};
         match self {
-            NarrowOp::To(ty) => Some(ty.into()),
+            NarrowOp::To(ty) | NarrowOp::Exactly(ty) => Some(ty.into()),
             NarrowOp::Defined { read } | NarrowOp::ImpliesDefined { read } => Some(WitnessPayload::Projected {
                 base: WitnessAttachment::Expr(read),
                 step: ProjectionStep::Defined,
@@ -306,7 +310,7 @@ fn ref_tag_proof(via: crate::model::file_analysis::RefTagFn, s: &str, read: Span
         "HASH" => RefRep::Hash,
         "ARRAY" => RefRep::Array,
         "CODE" => RefRep::Code,
-        _ => return tag_string_to_type(via, s).map(NarrowOp::To),
+        _ => return tag_string_to_type(via, s).map(NarrowOp::Exactly),
     };
     let objects = match via {
         RefTagFn::Ref => false,
@@ -406,7 +410,7 @@ fn conjoin<'a>(mut facts: Vec<(NarrowSubject, NarrowOp, Node<'a>)>) -> Vec<(Narr
     let typed: Vec<Place> = facts
         .iter()
         .filter(|(_, op, _)| match op {
-            NarrowOp::To(t) => !t.may_be_undef(),
+            NarrowOp::To(t) | NarrowOp::Exactly(t) => !t.may_be_undef(),
             NarrowOp::Admits { needs, .. } => needs.undef != crate::model::witnesses::UndefAtUse::Stays,
             _ => false,
         })
@@ -587,7 +591,7 @@ fn recognize_ref_eq_guard<'a>(builder: &Builder<'a>, eq: Node<'a>, source: &[u8]
     if let Some(((via, operand), lit)) = call(left).map(|c| (c, right)).or_else(|| call(right).map(|c| (c, left))) {
         let op = match crate::cst::plain_string_literal_text(lit, source) {
             Some(s) => ref_tag_proof(via, &s, node_to_span(operand))?,
-            None => NarrowOp::To(StatedType::class(builder.current_package_literal(lit)?)),
+            None => NarrowOp::Exactly(StatedType::class(builder.current_package_literal(lit)?)),
         };
         return Some(GuardFact {
             subject: builder.narrow_subject_of(operand)?,
@@ -771,14 +775,15 @@ impl<'a> Builder<'a> {
     /// (un-narrowed) type (the condition's own location, before any
     /// narrowed region). Recognition is shared with emission.
     fn record_guard_sites(&mut self, condition: Node<'a>, exit: Option<Span>) {
-        use crate::model::file_analysis::{GuardPredicate, GuardSite};
+        use crate::model::file_analysis::{ClassTest, GuardPredicate, GuardSite};
         let scope = self.current_scope();
         let before = condition.start_position();
         let mut literals = Vec::new();
         guard_literals(self, condition, &mut literals);
         for (fact, literal) in literals {
             let predicate = match &fact.op {
-                NarrowOp::To(ty) => ty.clone().into(),
+                NarrowOp::To(ty) => GuardPredicate::is_type(ty.clone(), ClassTest::InstanceOf),
+                NarrowOp::Exactly(ty) => GuardPredicate::is_type(ty.clone(), ClassTest::Exactly),
                 NarrowOp::Defined { .. } => GuardPredicate::Defined,
                 // What it proves is a fold answer; D3/D4 read the prior
                 // type at the guard, which a tag guard has no subject for.
@@ -787,12 +792,14 @@ impl<'a> Builder<'a> {
                 // ($n)` on a number always defined still decides something.
                 NarrowOp::ImpliesDefined { .. } => continue,
                 // A container token's guard: the reftype it tests.
-                NarrowOp::Admits { needs, .. } => match needs.rep {
-                    crate::model::witnesses::RefRep::Hash => StatedType::any_map(),
-                    crate::model::witnesses::RefRep::Array => StatedType::any_list(),
-                    crate::model::witnesses::RefRep::Code => StatedType::callable(None),
+                NarrowOp::Admits { needs, .. } => {
+                    let container = match needs.rep {
+                        crate::model::witnesses::RefRep::Hash => StatedType::any_map(),
+                        crate::model::witnesses::RefRep::Array => StatedType::any_list(),
+                        crate::model::witnesses::RefRep::Code => StatedType::callable(None),
+                    };
+                    GuardPredicate::is_type(container, ClassTest::InstanceOf)
                 }
-                .into(),
             };
             self.guard_sites.push(GuardSite {
                 subject: fact.subject.subject().clone(),

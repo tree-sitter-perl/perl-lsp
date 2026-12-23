@@ -998,6 +998,30 @@ fn an_isa_is_decided_when_every_class_the_value_may_be_agrees() {
     assert_eq!(guard("A"), Vec::<String>::new());
 }
 
+/// `ref($x) eq 'Base'` holds only on an object blessed into Base itself, so
+/// every arm being below Base makes it never true, where `isa` always is. An
+/// arm of Base may be of a class below it, so nothing is always exactly Base.
+#[test]
+fn a_ref_test_asks_for_the_very_class() {
+    let guard = |value: &str, test: &str| -> Vec<String> {
+        guard_diags(&format!(
+            "use Scalar::Util qw(blessed);\npackage Base;\nsub new {{ bless {{}}, shift }}\npackage A;\nour @ISA = ('Base');\npackage B;\nour @ISA = ('Base');\npackage main;\nsub g {{\n    my ($c) = @_;\n    my $x = {value};\n    if ({test}) {{ return 1; }}\n    return;\n}}\n1;\n"
+        ))
+        .into_iter()
+        .map(|(c, _)| c)
+        .collect()
+    };
+    let none = Vec::<String>::new();
+    for test in ["ref($x) eq 'Base'", "blessed($x) eq 'Base'", "'Base' eq ref $x"] {
+        assert_eq!(guard("$c ? A->new : B->new", test), ["contradictory-guard"], "{test}");
+        assert_eq!(guard("$c ? A->new : Base->new", test), none, "{test}");
+        assert_eq!(guard("Base->new", test), none, "{test}");
+    }
+    assert_eq!(guard("$c ? A->new : B->new", "ref($x) eq 'A'"), none);
+    assert_eq!(guard("Base->new", "ref($x) eq 'A'"), none, "a Base may be an A");
+    assert_eq!(guard("A->new", "ref($x) eq 'Not::Declared'"), none, "it may be below A");
+}
+
 #[test]
 fn d3_d4_off_by_default() {
     let src = r#"

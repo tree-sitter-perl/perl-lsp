@@ -102,6 +102,12 @@ that disagree, and a class with an ancestor nobody declares: with
 `package Foo; use parent 'Not::Installed';`, `Foo->new->isa('Bar')` may
 well pass, so it is not reported.
 
+`ref($x) eq 'Base'` and `blessed($x) eq 'Base'` narrow as an `isa` does and
+ask something else: the guard's `ClassTest` says the object must be of Base
+itself. With every arm below Base the test never passes
+(`Value::is_never_exactly`), and it is never sure to pass, because a type
+names the class an object has at least.
+
 ## D5 is D3 on a narrowed prior
 
 Redundant re-narrowing (two guards, same subject, same type, no

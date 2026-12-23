@@ -913,13 +913,20 @@ impl FileAnalysis {
                     Undefness::MayBeUndef | Undefness::MayBeMissing | Undefness::Unsaid => continue,
                 },
                 // Rep `ref…eq` guards (HASH/ARRAY/CODE) name no class — residual.
-                GuardPredicate::IsType(tested) => {
+                GuardPredicate::IsType(tested, ClassTest::InstanceOf) => {
                     let Some(target) = tested.class_name() else { continue };
                     match prior.isa(target, &ctx) {
                         IsA::Always => (true, false),
                         IsA::Never => (false, true),
                         IsA::Unsaid => continue,
                     }
+                }
+                GuardPredicate::IsType(tested, ClassTest::Exactly) => {
+                    let Some(target) = tested.class_name() else { continue };
+                    if !prior.is_never_exactly(target, &ctx) {
+                        continue;
+                    }
+                    (false, true)
                 }
             };
             let always_true =

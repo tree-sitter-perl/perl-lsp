@@ -950,13 +950,14 @@ fn render_guard_message(
     analysis: &FileAnalysis,
     g: &crate::model::file_analysis::GuardRedundancy,
 ) -> String {
-    use crate::model::file_analysis::GuardPredicate;
+    use crate::model::file_analysis::{ClassTest, GuardPredicate};
     let subject = &g.subject;
     let fact = match (g.satisfied, &g.predicate) {
         (true, GuardPredicate::Defined) => format!("'{subject}' is always defined here"),
         (false, GuardPredicate::Defined) => format!("'{subject}' is undef here"),
-        (true, GuardPredicate::IsType(t)) => format!("'{subject}' is already {}", analysis.render_type(t)),
-        (false, GuardPredicate::IsType(t)) => format!("'{subject}' is not {} here", analysis.render_type(t)),
+        (true, GuardPredicate::IsType(t, _)) => format!("'{subject}' is already {}", analysis.render_type(t)),
+        (false, GuardPredicate::IsType(t, ClassTest::InstanceOf)) => format!("'{subject}' is not {} here", analysis.render_type(t)),
+        (false, GuardPredicate::IsType(t, ClassTest::Exactly)) => format!("'{subject}' is never exactly {} here", analysis.render_type(t)),
     };
     let consequence = match g.verdict {
         GuardVerdict::AlwaysTrue => "this guard is redundant",
