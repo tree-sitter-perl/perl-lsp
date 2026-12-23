@@ -17,6 +17,7 @@ impl ModuleIndex {
                 "enriched-overlay".into(),
             ),
             enrichment_key_memo: Arc::new(DashMap::new()),
+            exports_memo: Arc::new(DashMap::new()),
             ref_rows_opener: std::sync::RwLock::new(None),
             ref_rows_conn: crate::index::module_cache::RetainedReader::new(),
             workspace_modules: Arc::new(DashMap::new()),

@@ -657,6 +657,9 @@ pub trait CrossFileLookup {
     /// The files declaring a callable `name` in `package` itself, in path
     /// order: the package's own answer, whichever files fill it.
     fn declaring_files(&self, package: &str, name: &str) -> Vec<std::sync::Arc<CachedModule>>;
+    /// What `module` exports, over every file declaring it. `None` when no
+    /// file of it is held.
+    fn exports_of(&self, module: &str) -> Option<std::sync::Arc<super::ModuleExports>>;
     /// The files `origin`, read from `path`, runs in one program with: what
     /// says whose `main` it shares. `None` where this lookup has no load
     /// graph, or the file is not the project's.
@@ -1091,6 +1094,12 @@ macro_rules! lookup_defaults {
             let mut files = self.def_candidates(package, $crate::model::file_analysis::Acquire::Land);
             files.retain(|c| self.symbols_present(c).has_sub_in_package(name, package));
             files
+        }
+    };
+    (@one exports_of) => {
+        fn exports_of(&self, module: &str) -> Option<std::sync::Arc<$crate::model::file_analysis::ModuleExports>> {
+            let files = self.visible_def_candidates(module, $crate::model::file_analysis::Acquire::Land);
+            (!files.is_empty()).then(|| std::sync::Arc::new($crate::model::file_analysis::ModuleExports::of(module, &files, self)))
         }
     };
     (@one program_of) => {
@@ -1926,6 +1935,18 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     }
     fn declaring_files(&self, package: &str, name: &str) -> Vec<std::sync::Arc<CachedModule>> {
         self.by_search_path(self.sharing(package, self.inner.declaring_files(package, name)))
+    }
+    fn exports_of(&self, module: &str) -> Option<std::sync::Arc<super::ModuleExports>> {
+        let mine = self.visible_def_candidates(module, Acquire::Land);
+        if mine.is_empty() {
+            return None;
+        }
+        // The index remembers the answer over every file of the module; an
+        // asker that sees only some of them has an answer of its own.
+        if mine.len() == self.inner.visible_def_candidates(module, Acquire::Land).len() {
+            return self.inner.exports_of(module);
+        }
+        Some(std::sync::Arc::new(super::ModuleExports::of(module, &mine, self)))
     }
     fn program_of(&self, origin: &FileAnalysis, path: &crate::util::canonical_path::CanonicalPath) -> Option<std::sync::Arc<dyn Program>> {
         self.inner.program_of(origin, path)

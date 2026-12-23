@@ -1109,42 +1109,23 @@ fn a_class_inheriting_exporters_import_exports_only_its_own_lists() {
     assert_eq!(idx.find_exporters("helper"), ["My::Base"]);
 }
 
+/// A bare `use` binds what the module re-exports as well as its own names:
+/// both are on the surface the reader is handed.
 #[test]
-fn reexport_imported_names_evaluator_unchanged() {
-    // Consumer-unchanged guard: `imported_names` is NOT special-cased for
-    // re-exports — it binds whatever the surface reports. A surface built
-    // WITHOUT the index walk (own-only) sees just M's own @EXPORT; built WITH
-    // the index it sees the transitive set. Same evaluator, different surface.
+fn a_bare_use_binds_reexported_names() {
+    use crate::model::file_analysis::{CrossFileLookup, ModuleExports};
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
     register_module(&idx, "Base", "package Base;\nour @EXPORT = qw(base_fn);\nsub base_fn { 1 }\n1;\n");
-    register_module(
-        &idx,
-        "M",
-        "package M;\nour @EXPORT = ('own_fn', @Base::EXPORT);\nsub own_fn { 2 }\n1;\n",
-    );
-    let m = idx.get_cached("M", Acquire::Land).expect("M cached");
-
-    // A real bare `use M;` import, parsed from source (no Default on Import).
+    register_module(&idx, "M", "package M;\nour @EXPORT = ('own_fn', @Base::EXPORT);\nsub own_fn { 2 }\n1;\n");
     let consumer = parse_analysis("use M;\n");
-    let import = consumer.imports.in_scope(consumer.import_scope_at(tree_sitter::Point::new(0, 0))).find(|i| i.module_name == "M").expect("use M import");
+    let import = consumer.imports.in_scope(consumer.import_scope_at(tree_sitter::Point::new(0, 0))).next().unwrap();
 
-    // Own-only surface: just M's own @EXPORT — base_fn NOT visible.
-    let own = m.analysis.export_surface();
-    let bound_own = crate::model::file_analysis::imported_names(import, &own);
-    assert!(bound_own.iter().any(|(l, _)| l == "own_fn"));
-    assert!(
-        !bound_own.iter().any(|(l, _)| l == "base_fn"),
-        "own-only surface must not include the re-exported name",
-    );
+    let mut own = ModuleExports::default();
+    own.add(&idx.get_cached("M", Acquire::Land).unwrap().analysis.export_surface());
+    assert_eq!((import.binds("own_fn", Some(&own)), import.binds("base_fn", Some(&own))), (Some("own_fn"), None));
 
-    // Index-walked surface: same evaluator, transitive surface — base_fn binds.
-    let walked = m.analysis.export_surface_with_index("M", &idx);
-    let bound_walked = crate::model::file_analysis::imported_names(import, &walked);
-    assert!(bound_walked.iter().any(|(l, _)| l == "own_fn"));
-    assert!(
-        bound_walked.iter().any(|(l, _)| l == "base_fn"),
-        "transitive surface includes the re-exported name — via the SAME evaluator",
-    );
+    let walked = idx.exports_of("M").unwrap();
+    assert_eq!((import.binds("own_fn", Some(&walked)), import.binds("base_fn", Some(&walked))), (Some("own_fn"), Some("base_fn")));
 }
 
 /// Consumer-side ctor key navigation through the deferred owner: in a

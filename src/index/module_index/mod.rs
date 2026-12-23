@@ -276,6 +276,10 @@ pub struct ModuleIndex {
     /// (epoch, key) pairs overwrite in place, never accumulate — so the
     /// ceiling is the registered-file count × ~100 bytes.
     enrichment_key_memo: Arc<DashMap<crate::util::canonical_path::CanonicalPath, (u64, u64)>>,
+    /// module → what it exports, each with the `enrichment_epoch` it was
+    /// read under: every call of an imported name asks. One entry per module
+    /// asked about, overwritten when the epoch moves.
+    exports_memo: Arc<DashMap<String, (u64, Option<Arc<crate::model::file_analysis::ModuleExports>>)>>,
     /// Read-connection opener for the relational ref index
     /// (`docs/adr/relational-ref-index.md`) — set once per index onto the
     /// served language's DB (`modules.db` for Perl, `modules-{lang}.db`

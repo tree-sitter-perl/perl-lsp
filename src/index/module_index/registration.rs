@@ -1023,6 +1023,23 @@ impl ModuleIndex {
             + self.core.freshness.write_count()
     }
 
+    /// What `module` exports, behind the same epoch memo and the same
+    /// read-before, check-after order as `enrichment_key_memoized`.
+    pub(super) fn exports_memoized(&self, module: &str) -> Option<Arc<crate::model::file_analysis::ModuleExports>> {
+        use crate::model::file_analysis::ModuleExports;
+        let epoch = self.enrichment_epoch();
+        if let Some(held) = self.exports_memo.get(module).filter(|m| m.0 == epoch) {
+            return held.1.clone();
+        }
+        let files = self.visible_def_candidates(module, Acquire::Land);
+        crate::util::ghost_stats::count("exports_of.read");
+        let exports = (!files.is_empty()).then(|| Arc::new(ModuleExports::of(module, &files, self)));
+        if self.enrichment_epoch() == epoch {
+            self.exports_memo.insert(module.to_string(), (epoch, exports.clone()));
+        }
+        exports
+    }
+
     /// `enrichment_key` behind the epoch memo, optimistic-read validated.
     ///
     /// ORDERING IS LOAD-BEARING: the epoch is read BEFORE the walk and
