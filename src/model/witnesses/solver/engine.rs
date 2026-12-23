@@ -437,6 +437,9 @@ thread_local! {
     /// unknown held open. Any other is held open still, or is an aux it does
     /// not take (none in `REREAD`), which only a write can put there.
     static RETEST: std::cell::RefCell<std::collections::BTreeSet<u32>> = Default::default();
+    /// Those it found held open by nothing and has not handed over: it hands
+    /// over one a call, and looks at that one again first.
+    static READY: std::cell::RefCell<std::collections::BTreeSet<u32>> = Default::default();
     /// The tables of every query open below the innermost, put away while
     /// it runs: a query's unknowns are its own, so one query nested in
     /// another (a stored row recorded while a reader fills a call, a fresh
@@ -492,6 +495,7 @@ struct Tables {
     deferred: DeferredTable,
     reread: HashSet<u32>,
     retest: std::collections::BTreeSet<u32>,
+    ready: std::collections::BTreeSet<u32>,
     frames: HashSet<u32>,
     closed: ClosedNames,
     reading: Reading,
@@ -504,6 +508,7 @@ impl Tables {
             deferred: DEFERRED.with(|d| std::mem::take(&mut *d.borrow_mut())),
             reread: REREAD.with(|r| std::mem::take(&mut *r.borrow_mut())),
             retest: RETEST.with(|r| std::mem::take(&mut *r.borrow_mut())),
+            ready: READY.with(|r| std::mem::take(&mut *r.borrow_mut())),
             frames: FRAMES_OPEN.with(|f| std::mem::take(&mut *f.borrow_mut())),
             closed: CLOSED.with(|c| std::mem::take(&mut *c.borrow_mut())),
             reading: READING.with(|r| std::mem::take(&mut *r.borrow_mut())),
@@ -515,6 +520,7 @@ impl Tables {
         DEFERRED.with(|d| *d.borrow_mut() = self.deferred);
         REREAD.with(|r| *r.borrow_mut() = self.reread);
         RETEST.with(|r| *r.borrow_mut() = self.retest);
+        READY.with(|r| *r.borrow_mut() = self.ready);
         FRAMES_OPEN.with(|f| *f.borrow_mut() = self.frames);
         CLOSED.with(|c| *c.borrow_mut() = self.closed);
         READING.with(|r| *r.borrow_mut() = self.reading);
@@ -634,6 +640,7 @@ impl Scope {
             }
         }
         RETEST.with(|r| r.borrow_mut().clear());
+        READY.with(|r| r.borrow_mut().clear());
         Exits(aux)
     }
 
@@ -1429,10 +1436,15 @@ pub fn set_aside_closed() -> Option<(u32, Option<InferredType>, Vec<u32>)> {
     // Frames set aside, and the aux a closing name was read into: an aux
     // still being built (no name of it closed yet) is its frame's to solve.
     // Its close writes it, which puts it up for a look again.
-    let keys: Vec<u32> = ready.into_iter().filter(|k| is_deferred(*k) || REREAD.with(|r| r.borrow().contains(k))).collect();
-    // One is taken a call: the rest are looked at again by the next.
-    RETEST.with(|r| r.borrow_mut().extend(&keys));
-    keys.first().map(|&k| (k, deferred_body(k), reached_from(k)))
+    let taken = |k: &u32| is_deferred(*k) || REREAD.with(|r| r.borrow().contains(k));
+    READY.with(|r| r.borrow_mut().extend(ready.into_iter().filter(taken)));
+    while let Some(k) = READY.with(|r| r.borrow().first().copied()) {
+        if is_live(k) && taken(&k) && !now_held_open(k) {
+            return Some((k, deferred_body(k), reached_from(k)));
+        }
+        READY.with(|r| r.borrow_mut().remove(&k));
+    }
+    None
 }
 
 /// The unknowns the set-aside `k` reaches: a frame's without itself, whose
@@ -1481,6 +1493,14 @@ fn no_longer_held_open() -> std::collections::BTreeSet<u32> {
     // Charged as the walk it is, so the query's budget sees a run of closes.
     crate::util::query_budget::charge_work(walked);
     ready
+}
+
+/// Whether a write since `k` was found ready holds it open again.
+fn now_held_open(k: u32) -> bool {
+    let mut walked = 0;
+    let open = held_open(k, &held_by_rows(), &mut HashMap::default(), &mut walked);
+    crate::util::query_budget::charge_work(walked);
+    open
 }
 
 /// Whether the live unknown `k` reaches, through the names it holds, a frame
@@ -1572,9 +1592,8 @@ fn is_live(k: u32) -> bool {
     AUX.with(|a| a.borrow().names.contains_key(&k)) || is_deferred(k)
 }
 
-/// `system_in` over the who-holds-whom index: the same unknowns, found by
-/// walking only the part of the live table that holds the system or that
-/// a holder of it holds, where `system_in` scans the whole table per call.
+/// The unknowns `body` reaches, and those that hold one of them (or `name`)
+/// and nothing outside, found over the who-holds-whom index.
 fn system_indexed(name: u32, body: &InferredType) -> Vec<u32> {
     type Set = HashSet<u32>;
     let reached: Set = aux_reached(body).into_iter().collect();
@@ -1589,82 +1608,56 @@ fn system_indexed(name: u32, body: &InferredType) -> Vec<u32> {
             };
             let names_of = |k: u32| -> Option<&[u32]> { a.names.get(&k).or_else(|| d.names.get(&k)).map(Vec::as_slice) };
             let seed = |n: &u32| *n == name || reached.contains(n);
-            // Candidates (`system_in`'s `cand`): live unknowns with names, not
-            // reached. Those that can join are the ones holding the system: the
-            // upward closure of the seed. Whether one survives depends on every
-            // name it holds, so the part of the table those reach comes along.
-            let mut up: Vec<u32> = Vec::new();
-            let mut seen = Set::default();
+            // Whether `k` reaches a name nothing here supplies (a frame open
+            // elsewhere), past the system's own. The first one met settles it:
+            // `found` keeps every unknown on the way there, or every one a
+            // walk that met none visited.
+            let mut found: HashMap<u32, bool> = HashMap::default();
+            let mut leaves = |k: u32| -> bool {
+                if let Some(&leaves) = found.get(&k) {
+                    return leaves;
+                }
+                let mut from: HashMap<u32, u32> = HashMap::from_iter([(k, k)]);
+                let mut stack = vec![k];
+                while let Some(at) = stack.pop() {
+                    let mut out = false;
+                    for &n in names_of(at).unwrap_or_default().iter().filter(|n| !seed(n)) {
+                        match found.get(&n) {
+                            Some(true) => out = true,
+                            Some(false) => {}
+                            None if from.contains_key(&n) => {}
+                            None if names_of(n).is_some_and(|m| !m.is_empty()) => {
+                                from.insert(n, at);
+                                stack.push(n);
+                            }
+                            None => out = true,
+                        }
+                        if out {
+                            break;
+                        }
+                    }
+                    if out {
+                        let mut on_the_way = at;
+                        while found.insert(on_the_way, true) != Some(true) && on_the_way != k {
+                            on_the_way = from[&on_the_way];
+                        }
+                        return true;
+                    }
+                }
+                found.extend(from.into_keys().map(|n| (n, false)));
+                false
+            };
+            // What holds the system and nothing outside it is of it, and what
+            // holds that.
+            let mut inside: Set = reached.clone();
             let mut stack: Vec<u32> = std::iter::once(name).chain(reached.iter().copied()).collect();
             let mut buf = Vec::new();
             while let Some(n) = stack.pop() {
                 buf.clear();
                 holders_of(n, &mut buf);
                 for &k in &buf {
-                    if !reached.contains(&k) && seen.insert(k) {
-                        up.push(k);
-                        stack.push(k);
-                    }
-                }
-            }
-            if up.is_empty() {
-                let mut v: Vec<u32> = reached.iter().copied().collect();
-                v.sort_unstable();
-                return v;
-            }
-            // The greatest set of candidates whose names all lie in the system or
-            // the set: walk every candidate the upward ones reach, then strike out
-            // from each that holds a name nothing can supply.
-            let mut names: HashMap<u32, &[u32]> = HashMap::default();
-            let mut stack: Vec<u32> = up;
-            while let Some(k) = stack.pop() {
-                if names.contains_key(&k) {
-                    continue;
-                }
-                let ns = names_of(k).unwrap_or_default();
-                for &n in ns {
-                    if seed(&n) || names.contains_key(&n) {
-                        continue;
-                    }
-                    if names_of(n).is_some_and(|m| !m.is_empty()) {
-                        stack.push(n);
-                    }
-                }
-                names.insert(k, ns);
-            }
-            // Empty-named or unreachable: not candidates.
-            names.retain(|_, ns| !ns.is_empty());
-            let mut rev: HashMap<u32, Vec<u32>> = HashMap::default();
-            for (k, ns) in &names {
-                for n in *ns {
-                    if names.contains_key(n) {
-                        rev.entry(*n).or_default().push(*k);
-                    }
-                }
-            }
-            let mut out = Set::default();
-            let mut stack: Vec<u32> = Vec::new();
-            // A candidate naming a live unknown with no names (or none live) fails;
-            // a candidate naming a failed one fails.
-            for (k, ns) in &names {
-                if ns.iter().any(|n| !seed(n) && !names.contains_key(n)) {
-                    stack.push(*k);
-                }
-            }
-            while let Some(k) = stack.pop() {
-                if out.insert(k) {
-                    stack.extend(rev.get(&k).into_iter().flatten().copied());
-                }
-            }
-            let survives = |k: &u32| names.contains_key(k) && !out.contains(k);
-            // Of the survivors, those that hold the system, closed upward.
-            let mut inside: Set = reached.clone();
-            let mut stack: Vec<u32> = std::iter::once(name).chain(reached.iter().copied()).collect();
-            while let Some(n) = stack.pop() {
-                buf.clear();
-                holders_of(n, &mut buf);
-                for &k in &buf {
-                    if survives(&k) && inside.insert(k) {
+                    if !inside.contains(&k) && !leaves(k) {
+                        inside.insert(k);
                         stack.push(k);
                     }
                 }
