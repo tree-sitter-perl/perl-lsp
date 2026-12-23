@@ -746,14 +746,8 @@ pub fn aux_names(a: &Aux) -> Vec<u32> {
 /// `name`'s. A frame set aside (deferred) whose names all lie at or below
 /// `name` is one of `name`'s own.
 pub fn holds_frame_open_above(name: u32, t: &InferredType) -> bool {
-    let mut names = t.passes_named();
-    for k in aux_reached(t) {
-        match aux_of(k) {
-            Some(a) => names.extend(aux_names(&a)),
-            None => names.extend(deferred_body(k).map(|b| b.passes_named()).unwrap_or_default()),
-        }
-    }
-    names.into_iter().any(|p| p != name && !is_unknown(p) && frame_open(p))
+    let above = |p: &u32| *p != name && !is_unknown(*p) && frame_open(*p);
+    t.passes_named().iter().any(above) || aux_reached(t).into_iter().any(|k| with_names(k, |held| held.iter().any(above)))
 }
 
 /// Whether `t` itself may be a value the solver still holds by name, so
@@ -1028,11 +1022,7 @@ pub fn aux_reached(t: &InferredType) -> Vec<u32> {
             continue;
         }
         out.push(n);
-        let more = match aux_of(n) {
-            Some(a) => aux_names(&a),
-            None => DEFERRED.with(|d| d.borrow().names.get(&n).cloned().unwrap_or_default()),
-        };
-        stack.extend(more.into_iter().filter(|m| is_unknown(*m)));
+        with_names(n, |more| stack.extend(more.iter().copied().filter(|m| is_unknown(*m))));
     }
     out
 }
@@ -1082,18 +1072,13 @@ enum Reach {
 /// given, stands for those of a call still being filled); a question's
 /// answer. A call's receiver and arguments, and a question's, are no part
 /// of its value: they reach it only through what a case or the answer holds.
-fn value_terms<'a>(a: &'a Aux, cases: Option<&'a [InferredType]>, reach: Reach) -> Vec<(&'a InferredType, Reach)> {
+fn value_terms<'a>(a: &'a Aux, cases: Option<Vec<&'a InferredType>>, reach: Reach) -> Vec<(&'a InferredType, Reach)> {
     // A write below the value itself lands in one of its parts.
     let written = |hops: &[crate::model::file_analysis::WriteKey], value: &'a Option<InferredType>| match reach {
         Reach::Itself if !hops.is_empty() => None,
         Reach::Itself | Reach::Parts => value.as_ref(),
     };
-    let filled = |held: &'a Cases| -> Vec<&'a InferredType> {
-        match cases {
-            Some(ts) => ts.iter().collect(),
-            None => held.iter().filter_map(|(_, t)| t.as_ref()).collect(),
-        }
-    };
+    let filled = |held: &'a Cases| cases.unwrap_or_else(|| held.iter().filter_map(|(_, t)| t.as_ref()).collect());
     let alike = |ts: Vec<&'a InferredType>| ts.into_iter().map(|t| (t, reach)).collect::<Vec<_>>();
     match &a.op {
         AuxOp::Extend { hops, value, .. } => alike(std::iter::once(&a.base).chain(written(hops, value)).collect()),
@@ -1117,9 +1102,21 @@ fn value_terms<'a>(a: &'a Aux, cases: Option<&'a [InferredType]>, reach: Reach) 
 /// `frame` is the frame whose system is being filled, with its body (it
 /// is no set-aside unknown, so its equation is not in the tables);
 /// `filling` gives the cases of a call still being filled.
-pub fn send_receivers(send: u32, frame: Option<(u32, &InferredType)>, filling: &dyn Fn(u32) -> Option<Vec<InferredType>>) -> Receivers {
+pub fn send_receivers<'f>(send: u32, frame: Option<(u32, &InferredType)>, filling: &dyn Fn(u32) -> Option<Vec<&'f InferredType>>) -> Receivers {
+    // The equations are read in place: a walk meets most of the system's,
+    // and is made for each call of it.
+    AUX.with(|aux| DEFERRED.with(|deferred| receivers_from(send, frame, filling, &aux.borrow(), &deferred.borrow())))
+}
+
+fn receivers_from<'f>(
+    send: u32,
+    frame: Option<(u32, &InferredType)>,
+    filling: &dyn Fn(u32) -> Option<Vec<&'f InferredType>>,
+    aux: &AuxTable,
+    deferred: &DeferredTable,
+) -> Receivers {
     let mut out = Receivers::new();
-    let Some(a) = aux_of(send) else { return out };
+    let Some(a) = aux.get(&send) else { return out };
     let mut seen: HashSet<(u32, Reach)> = HashSet::default();
     let mut stack: Vec<(u32, Reach)> = Vec::new();
     let take = |t: &InferredType, reach: Reach, out: &mut Receivers, stack: &mut Vec<(u32, Reach)>| match reach {
@@ -1134,13 +1131,12 @@ pub fn send_receivers(send: u32, frame: Option<(u32, &InferredType)>, filling: &
         if !seen.insert((n, reach)) {
             continue;
         }
-        if let Some(a) = aux_of(n) {
-            let filled = filling(n);
-            for (t, reach) in value_terms(&a, filled.as_deref(), reach) {
+        if let Some(a) = aux.get(&n) {
+            for (t, reach) in value_terms(a, filling(n), reach) {
                 take(t, reach, &mut out, &mut stack);
             }
-        } else if let Some(b) = deferred_body(n) {
-            take(&b, reach, &mut out, &mut stack);
+        } else if let Some(b) = deferred.get(&n) {
+            take(b, reach, &mut out, &mut stack);
         } else if let Some((_, body)) = frame.filter(|(f, _)| *f == n) {
             take(body, reach, &mut out, &mut stack);
         }
@@ -1449,6 +1445,11 @@ pub fn names_outside(name: u32, body: &InferredType) -> Vec<u32> {
     held.dedup();
     held.retain(|p| *p != name && !is_unknown(*p) && !frame_open(*p));
     held
+}
+
+/// Whether the equation of a live unknown names `n`.
+pub fn is_held(n: u32) -> bool {
+    AUX.with(|a| a.borrow().held_by.contains_key(&n)) || DEFERRED.with(|d| d.borrow().held_by.contains_key(&n))
 }
 
 /// The live unknowns whose equation names `n` (who holds whom).
@@ -2275,7 +2276,8 @@ mod tests {
         // `$x->m->n`: `n`'s receiver is what `m` answers, not `m`'s receiver.
         let d = send_on(c.clone(), vec![]);
         assert!(send_receivers(pass_of(&d), Some((frame, &body)), &|_| None).is_empty());
-        let filling = |k: u32| (k == pass_of(&c)).then(|| vec![InferredType::ClassName("Answer".into())]);
+        let answer = InferredType::ClassName("Answer".into());
+        let filling = |k: u32| (k == pass_of(&c)).then(|| vec![&answer]);
         assert_eq!(classes(&send_receivers(pass_of(&d), Some((frame, &body)), &filling)), vec!["Answer"]);
         forget_aux(&[pass_of(&a), pass_of(&b), pass_of(&c), pass_of(&d)]);
     }

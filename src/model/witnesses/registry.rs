@@ -2846,16 +2846,43 @@ impl QueryState {
         // below and stay an equation of the system for good.
         let mut filed: Vec<SendCases> = sends.iter().map(|(_, op)| op.cases().into_iter().flatten().cloned().collect()).collect();
         let mut cases: Vec<SendCases> = vec![Default::default(); sends.len()];
+        let place: super::QueryMap<u32, usize> = sends.iter().enumerate().map(|(i, (k, _))| (*k, i)).collect();
+        // The steps the fill has taken: a walk of a call's receivers read
+        // the cases of `read[i]` at `looked[i]`, and finds the same ones
+        // until one of those has grown or the equations moved (`moved`).
+        let mut step = 1u64;
+        let mut moved = step;
+        let mut grown = vec![0u64; sends.len()];
+        let mut looked = vec![0u64; sends.len()];
+        let mut read: Vec<Vec<usize>> = vec![Vec::new(); sends.len()];
+        // Only a dispatch can settle a name, or file an equation over one
+        // that has settled.
+        let mut dispatched = true;
         // A case names a receiver only for the calls whose receiver its
         // answer reaches: each call's receivers are read afresh, as the
         // cases filled so far stand, until no call has one left to fill.
         loop {
             let mut grew = false;
             for i in 0..sends.len() {
-                self.settle_body(name, body, q);
+                if std::mem::take(&mut dispatched) {
+                    self.settle_body(name, body, q);
+                    moved = step;
+                }
+                if looked[i] > moved && read[i].iter().all(|&j| grown[j] < looked[i]) {
+                    continue;
+                }
+                step += 1;
+                looked[i] = step;
                 let receivers = {
-                    let filling = |k: u32| sends.iter().position(|(s, _)| *s == k).map(|j| cases[j].values().flatten().cloned().collect());
-                    eng::send_receivers(sends[i].0, Some((name, body)), &filling)
+                    let met: std::cell::RefCell<Vec<usize>> = Default::default();
+                    let filling = |k: u32| {
+                        let &j = place.get(&k)?;
+                        met.borrow_mut().push(j);
+                        Some(cases[j].values().flatten().collect())
+                    };
+                    let receivers = eng::send_receivers(sends[i].0, Some((name, body)), &filling);
+                    read[i] = met.into_inner();
+                    receivers
                 };
                 if receivers.len() > CLASS_CAP {
                     return Err(SendGap::Why("send_classes"));
@@ -2863,6 +2890,9 @@ impl QueryState {
                 let todo: Vec<(eng::Receiver, InferredType)> = receivers.into_iter().filter(|(k, _)| !cases[i].contains_key(k)).collect();
                 for (key, receiver) in todo {
                     grew = true;
+                    dispatched |= !filed[i].contains_key(&key);
+                    step += 1;
+                    grown[i] = step;
                     let ret = match (filed[i].remove(&key), &sends[i].1) {
                         (Some(ret), _) => self.settled_case(ret, q),
                         (None, eng::AuxOp::Send(call)) => reg.dispatch_invoke(bag, q, self, call.site, &call.callee, Some(receiver), call.args.clone(), call.exact, call.demand),
@@ -2971,6 +3001,11 @@ impl QueryState {
         let mut t = t;
         // A settled value may itself name what settled later.
         loop {
+            // Only a settled name that something still holds can be stale.
+            let named = t.passes_named();
+            if !self.settled.keys().any(|p| named.contains(p) || super::solver::engine::is_held(*p)) {
+                return t;
+            }
             let stale: Vec<(u32, Option<InferredType>)> =
                 super::solver::engine::names_outside(name, &t).into_iter().filter_map(|p| self.settled.get(&p).map(|v| (p, v.clone()))).collect();
             if stale.is_empty() {
