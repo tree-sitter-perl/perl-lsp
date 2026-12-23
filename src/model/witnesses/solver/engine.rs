@@ -2071,7 +2071,7 @@ pub fn list_term(
             let pass = pass.map_or(InferredType::Unknown, values);
             InferredType::Sequence(Seq::new(vec![Held::new(values(source))], vec![Held::new(pass)], vec![], ListForm::Ref))
         }
-        ListOp::Keys | ListOp::Values | ListOp::Each => source.0,
+        ListOp::Keys | ListOp::Values | ListOp::Each | ListOp::EachPair => source.0,
         ListOp::Grep | ListOp::Sort | ListOp::Reverse | ListOp::Repeat(_) => values(source),
     }
 }
