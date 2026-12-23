@@ -174,14 +174,11 @@ impl<'a> Builder<'a> {
         let untaken = std::mem::take(&mut self.untaken_proofs);
         let mut proofs: Proofs<'_> = HashMap::new();
         for p in &untaken {
-            let stands = p.proofs.iter().find(|s| {
-                crate::model::file_analysis::still_proved(&s.since, |over| {
-                    self.place_disturbed(self.place_disturbances.as_ref(), &p.place, &s.key_vars, p.scope, p.of.end, over)
-                })
-            });
-            if let Some(stands) = stands {
-                proofs.entry(p.of).or_default().push((&p.place, &stands.payload));
+            let disturbed = |over: Span| self.place_disturbed(self.place_disturbances.as_ref(), &p.place, &p.key_vars, p.scope, p.of.end, over);
+            if !crate::model::file_analysis::still_proved(&p.since, disturbed) {
+                continue;
             }
+            proofs.entry(p.of).or_default().push((&p.place, &p.payload));
         }
         let mut minted = Minted::default();
         let mut witnesses: Vec<Witness> = Vec::new();
