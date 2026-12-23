@@ -88,12 +88,20 @@ the key's system (`FileAnalysis::edge_answers`, `StoredRow::digest`):
   has none (`EdgeReads::keys`). Asking is repeated until no new key turns up,
   so an answer that keeps every digest keeps every answer (formalisms
   `Solver/KeyByKey.lean`, `alike_every_key`).
+- A value that stands behind a call that may not come back is held with that
+  call: `Ask { HoldsIf(waits), args: the value if it returns, otherwise: the
+  value }`. In `if ($_[1]) { Ext->stop; $x = 1 }` which call the write stands
+  behind is as much the answer as `$x`, and which write stands behind which
+  call as well: an edit that swaps two calls moves no type and no fact, only
+  the pairing (formalisms `Solver/Gates.lean`, `held_exact`, `apart_wrong`).
+  The calls a system waits on wait on each other, so they are digested
+  together, by what each looks like from the others (`digest_waits`).
 - What a system goes on without is part of the surface too
-  (`Surface::assumed`). A fact asked of another file, a receiver a call waits
-  on, and a write behind a call that may not come back leave no term in the
-  system, so the run of one key records them (`EdgeReads`): in
-  `if ($_[1]) { Ext->stop; $x = 1 }` which call the write stands behind is
-  as much the answer as `$x`.
+  (`Surface::assumed`): a fact asked of another file, a receiver a call waits
+  on, and how each callable of the file ends (`EdgeReads`).
+- An exit answers with a free unknown in these runs (`engine::outside`), so a
+  loop over one stays open. Answered by nothing, the loop closes as if
+  nothing were left to ask, and an edit inside it does not show.
 - The digest says what a file offers. Whom it reads is `Surface::uses`
   (every class it names or its values are of), which draws the edges a
   change travels and takes no part in the digest. A class is read through its
@@ -102,7 +110,8 @@ the key's system (`FileAnalysis::edge_answers`, `StoredRow::digest`):
 - Types are spelled without what only a position in the file decides
   (`Spell`): an anonymous class goes by its place among the file's. The
   names of a recursion take no part.
-- A key whose row is `Decode` has no system to digest. The surface then
+- A key whose row is `Decode`, or whose system gave up (`EdgeReads::unsaid`),
+  has no system to digest. The surface then
   carries the bag's fingerprint too, so any edit to the file's equations is
   a change: more is redone than needed, never less.
 - A key the file answers nothing for has the system that asks the index
