@@ -610,3 +610,42 @@ fn a_shift_on_one_outcome_moves_no_arity_band() {
         assert_eq!(class(build_fa(&src).sub_return_type_at_arity("probe", Some(0))).as_deref(), Some("Bar"), "{step}");
     }
 }
+
+/// A value handed to a call may have been written there; a value assigned
+/// after that is a new one, which only a later hand-out opens, and a hash or
+/// array assigned in place is still what its references hold. `fill` stores
+/// `m`, `more` pushes. "open" is any answer that is not proven undef.
+#[test]
+fn an_escape_ends_with_the_value_it_opened() {
+    let holds = |body: &str| {
+        let src = format!(
+            "package A; sub new {{ bless {{}}, shift }}\nsub fill {{ $_[0]{{m}} = A->new }}\nsub more {{ push @{{$_[0]}}, A->new }}\nsub f {{ {body} }}\n"
+        );
+        let fa = build_fa(&src);
+        match fa.sub_return_type_at_arity("f", None) {
+            Some(InferredType::Undef) => "Undef",
+            _ => "open",
+        }
+    };
+    for (body, want) in [
+        ("my $c={}; fill($c); $c={n=>1}; fill($c); return $c->{m};", "open"),
+        ("my $c={}; fill($c); $c={n=>1}; return $c->{m};", "Undef"),
+        ("my $c; ($c)=({}); fill($c); ($c)=({n=>1}); fill($c); return $c->{m};", "open"),
+        ("my $c={}; my @k; push @k,$c; $c={n=>1}; push @k,$c; $k[1]{m}=A->new; return $c->{m};", "open"),
+        // A hash or array assigned whole is the one its references hold.
+        ("my %c; fill(\\%c); %c=(n=>1); fill(\\%c); return $c{m};", "open"),
+        ("my %c; my $r=\\%c; %c=(n=>1); fill($r); return $c{m};", "open"),
+        ("my %c; my $r=\\%c; %c=(n=>1); $r->{m}=A->new; return $c{m};", "open"),
+        ("my %c; %c=(n=>1); return $c{m};", "Undef"),
+        ("my @c; my $r=\\@c; @c=(1); push @$r, A->new; return $c[1];", "open"),
+        ("my @l; more(\\@l); @l=(); more(\\@l); return $l[0];", "open"),
+        // A value held in an element, and the one that replaces it.
+        ("my %h=(k=>{}); fill($h{k}); $h{k}={n=>1}; fill($h{k}); return $h{k}{m};", "open"),
+        ("my $h={k=>{}}; fill($h->{k}); $h={k=>{}}; fill($h->{k}); return $h->{k}{m};", "open"),
+        ("my %h=(k=>{},z=>{}); fill($h{k}); $h{z}={n=>1}; return $h{z}{m};", "Undef"),
+        // An element's value typed only when it is read is opened too.
+        ("my %h; $h{k}={n=>1}; fill($h{k}); return $h{k}{m};", "open"),
+    ] {
+        assert_eq!(holds(body), want, "{body}");
+    }
+}

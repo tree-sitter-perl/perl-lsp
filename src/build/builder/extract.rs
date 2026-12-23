@@ -160,20 +160,41 @@ impl<'a> Builder<'a> {
     /// scopes nested in it: past its scope it holds only where a join
     /// carries it out, so an escape in another branch is a write of its own.
     pub(super) fn first_escape_of(&mut self, binding: crate::model::file_analysis::Binding, node: Node<'a>) -> bool {
-        self.first_escape_at((binding, Vec::new()), node)
+        self.first_escape_at(binding, vec![crate::model::file_analysis::WriteKey::Unknown], node)
     }
 
     /// [`Self::first_escape_of`] for a place below a variable.
-    fn first_escape_at(&mut self, place: super::EscapedPlace, node: Node<'a>) -> bool {
+    fn first_escape_at(&mut self, binding: crate::model::file_analysis::Binding, hops: Vec<crate::model::file_analysis::WriteKey>, node: Node<'a>) -> bool {
         let scope = self.escape_scope(node);
         let span = |s: crate::model::file_analysis::ScopeId| self.scopes[s.0 as usize].span;
         let here = span(scope);
-        let recorded = self.escape_recorded.entry(place).or_default();
+        let recorded = self.escape_recorded.entry(binding).or_default().entry(hops).or_default();
         let covered = recorded.iter().any(|&r| span(r).start <= here.start && here.end <= span(r).end);
         if !covered {
             recorded.push(scope);
         }
         !covered
+    }
+
+    /// The place `hops` below `var_text` holds a new value from `at` on,
+    /// written by `write`. An escape recorded of it, or of a place below it,
+    /// opened the value that is gone, so the next one is recorded again. A
+    /// container written `in_place` (`%h = …`, `@$r = …`) is still what
+    /// whoever holds a reference to it holds: its own escape is laid again
+    /// past the write.
+    pub(super) fn place_rewritten(&mut self, var_text: &str, hops: &[crate::model::file_analysis::WriteKey], in_place: bool, write: Node<'a>, at: Point) {
+        use crate::model::file_analysis::WriteKey;
+        let binding = self.binding_key_here(var_text, at);
+        let Some(recorded) = self.escape_recorded.get_mut(&binding) else { return };
+        let named = |k: &WriteKey| matches!(k, WriteKey::Hash(_) | WriteKey::Index(_));
+        let below = |e: &[WriteKey]| e.len() > hops.len() && e.iter().zip(hops).all(|(a, b)| a == b || !named(a) || !named(b));
+        let whole: Vec<WriteKey> = hops.iter().cloned().chain([WriteKey::Unknown]).collect();
+        let held = in_place && recorded.contains_key(&whole);
+        recorded.retain(|e, _| held && *e == whole || !below(e));
+        if held {
+            self.first_escape_at(binding, whole.clone(), write);
+            self.push_escape_write(var_text.to_string(), whole, write, Span { start: at, end: at });
+        }
     }
 
     /// The scope an escape at `node` is made in: the innermost one holding
@@ -223,7 +244,7 @@ impl<'a> Builder<'a> {
         }
         let mut hops = vec![key.clone()];
         hops.extend(path.iter().cloned());
-        if !self.first_escape_at((binding, hops), node) {
+        if !self.first_escape_at(binding, hops, node) {
             return;
         }
         let at = self.write_run_before(node).map_or(node.start_position(), |s| s.start);
@@ -623,11 +644,19 @@ impl<'a> Builder<'a> {
     }
 
     pub(super) fn record_escape_write(&mut self, var_text: String, node: Node<'a>) {
-        let span = node_to_span(node);
+        self.push_escape_write(var_text.clone(), vec![crate::model::file_analysis::WriteKey::Unknown], node, node_to_span(node));
+        self.escape_joins(node, var_text);
+    }
+
+    /// The write an escape of the place at `hops` is, each ending in
+    /// `WriteKey::Unknown`.
+    fn push_escape_write(&mut self, var_text: String, hops: Vec<crate::model::file_analysis::WriteKey>, node: Node<'a>, span: Span) {
+        let mut path = hops.into_iter();
+        let Some(key) = path.next() else { return };
         self.key_writes.push(crate::model::file_analysis::KeyWrite {
-            var_text: var_text.clone(),
-            key: crate::model::file_analysis::WriteKey::Unknown,
-            path: Vec::new(),
+            var_text,
+            key,
+            path: path.collect(),
             scope: self.escape_scope(node),
             span,
             rhs: None,
@@ -635,7 +664,6 @@ impl<'a> Builder<'a> {
             replaces: false,
             written_by: None,
         });
-        self.escape_joins(node, var_text);
     }
 
     /// An element on the path of an element written in place, below it:
@@ -873,7 +901,7 @@ impl<'a> Builder<'a> {
         tail: Option<crate::model::file_analysis::WriteKey>,
         write: Option<Node<'a>>,
     ) {
-        use crate::model::file_analysis::KeyWrite;
+        use crate::model::file_analysis::{KeyWrite, WriteKey};
         // The write lands once its target is read, so the target's own read
         // does not see it, and before the value it stores is read: that
         // value may be a reference to the very place written, which holds
@@ -888,6 +916,8 @@ impl<'a> Builder<'a> {
             }
             ElementPlace::Unknown => return,
         };
+        let place: Vec<WriteKey> = std::iter::once(key.clone()).chain(path.iter().cloned()).collect();
+        let in_place = tail == Some(WriteKey::Clear);
         if let Some(tail) = tail.filter(|_| typed) {
             path.push(tail);
         }
@@ -909,6 +939,7 @@ impl<'a> Builder<'a> {
             self.syntax.parent(left).filter(|p| p.is(Kind::AssignmentExpression) && p.field(Field::Left) == Some(left)).unwrap_or(left)
         });
         let var = self.key_writes.last().expect("pushed above").var_text.clone();
+        self.place_rewritten(&var, &place, in_place, write, lands.start);
         self.part_writes.push((write, var));
     }
 

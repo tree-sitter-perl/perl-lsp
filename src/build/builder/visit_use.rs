@@ -1510,11 +1510,17 @@ impl<'a> Builder<'a> {
             match self.lhs_list_targets(left) {
                 Some(targets) => {
                     for (vt, _) in targets {
+                        if !left.is(Kind::VariableDeclaration) {
+                            self.place_rewritten(&vt, &[], !vt.starts_with('$'), node, at);
+                        }
                         self.push_reset_marker(vt, scope, at);
                     }
                 }
                 None => {
                     if let Some(vt) = self.get_var_text_from_lhs(left) {
+                        if !left.is(Kind::VariableDeclaration) {
+                            self.place_rewritten(&vt, &[], !vt.starts_with('$'), node, at);
+                        }
                         self.push_reset_marker(vt, scope, at);
                     }
                 }

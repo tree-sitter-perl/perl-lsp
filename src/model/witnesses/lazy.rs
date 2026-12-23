@@ -22,12 +22,16 @@ pub struct LazyRhs {
     pub demand: Option<CallDemand>,
     pub receiver: Option<InferredType>,
     pub args: CallArgs,
+    /// The slot was handed to someone who may write to what it holds (an
+    /// escape): the value is that of the right side, opened, once it is
+    /// typed.
+    pub opened: bool,
 }
 
 impl LazyRhs {
     /// What the term is told apart by, cheaply: everything but the
     /// arguments and the bag, which compare only on a tie.
-    fn key(&self) -> (&WitnessAttachment, Option<i32>, Option<(tree_sitter::Point, Option<crate::model::file_analysis::Span>)>, Option<u32>, Option<u8>, &Option<InferredType>) {
+    fn key(&self) -> (&WitnessAttachment, Option<i32>, Option<(tree_sitter::Point, Option<crate::model::file_analysis::Span>)>, Option<u32>, Option<u8>, &Option<InferredType>, bool) {
         (
             &self.expr,
             self.slot,
@@ -35,6 +39,7 @@ impl LazyRhs {
             self.arity,
             self.demand.map(|d| d as u8),
             &self.receiver,
+            self.opened,
         )
     }
 }
