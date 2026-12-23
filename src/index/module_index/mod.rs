@@ -232,6 +232,14 @@ pub use registration::{SweepAnswerGuard, SweepMemoGuard, SweepProbeGuard, SweepP
 /// Never empty when present.
 pub type Providers = Vec<Arc<CachedModule>>;
 
+/// What one name puts on the enrichment key of every file that reaches it.
+struct KeyShare {
+    epoch: u64,
+    hash: u64,
+    /// The names a walk goes on to from here.
+    reads: Box<[String]>,
+}
+
 pub struct ModuleIndex {
     /// The shared organs (`IndexCore`): cache, edge indexes, resolve
     /// queue/notify, generation counters, loader shapes, bag-cache cell.
@@ -274,6 +282,10 @@ pub struct ModuleIndex {
     /// (epoch, key) pairs overwrite in place, never accumulate — so the
     /// ceiling is the registered-file count × ~100 bytes.
     enrichment_key_memo: Arc<DashMap<crate::util::canonical_path::CanonicalPath, (u64, u64)>>,
+    /// Each name's share of those keys (`ModuleIndex::key_share`), under the
+    /// same epoch. One entry per name some walk reached, overwritten in
+    /// place.
+    key_shares: Arc<DashMap<String, Arc<KeyShare>>>,
     /// Read-connection opener for the relational ref index
     /// (`docs/adr/relational-ref-index.md`) — set once per index onto the
     /// served language's DB (`modules.db` for Perl, `modules-{lang}.db`

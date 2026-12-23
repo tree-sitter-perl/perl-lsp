@@ -703,7 +703,7 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/witnesses/registry.rs", 327, "engine value rules: layer 3 (one join, write, part read); payload reads: layer 4"),
         ("model/witnesses/solver/engine.rs", 73, "the typed bridge: deleted at layer 6 (+2 `Closed::Lazy`: which right sides a write looks into)"),
         ("model/witnesses/solver/mod.rs", 5, "the typed bridge: deleted at layer 6"),
-        ("model/witnesses/solver/stored.rs", 25, "the stored form: layer 6 (+4 what a digest reads of a row)"),
+        ("model/witnesses/solver/stored.rs", 26, "the stored form: layer 6 (+5 what a digest reads of a row)"),
         ("model/witnesses/types.rs", 28, "minted payloads and literal types: layer 4 (the bag speaks it) (the payload enum)"),
     ];
 

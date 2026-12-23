@@ -2,7 +2,7 @@
 //! `x = start ⊔ call(x)`.
 
 use super::{Lower, SolveConfig, ValueStore};
-use crate::model::file_analysis::{EngineKinds, InferredType as T, RefTagFn, Span};
+use crate::model::file_analysis::{EngineKinds, InferredType as T, ListForm, RefTagFn, Span};
 use crate::solver::graph::{Guard, LangRules, N};
 use crate::solver::order::{Subsumption, TypeOrder};
 use crate::solver::value::Kinds;
@@ -179,5 +179,23 @@ fn fuzz_a_call_in_a_loop_answers_alike_by_every_schedule() {
         let starts: Vec<T> = (0..1 + pick(2)).map(|_| on[pick(on.len())].clone()).collect();
         let cases: Vec<(T, T)> = on.iter().map(|r| (r.clone(), answers[pick(answers.len())].clone())).collect();
         one_answer_by_every_schedule(&starts, &cases, 15);
+    }
+}
+
+/// A value too big to print is cut, and a key past the cut may still be
+/// missing: at every budget, `may` says so and `is` does not. A key that
+/// lost the mark claimed to be there.
+#[test]
+fn a_print_cut_short_keeps_which_keys_may_be_missing() {
+    let inner = || T::shape_of((0..6).map(|i| (format!("i{i}"), T::Numeric)).collect(), None, ListForm::Ref);
+    let value = T::shape_of(vec![("is".into(), inner()), ("may".into(), T::Hopefully(Box::new(inner())))], None, ListForm::Ref);
+    let mut vs = store(None);
+    let n = lowered(&mut vs, &[value])[0];
+    for budget in 1..40 {
+        vs.store.cfg.print_budget = budget;
+        let Some(Some(T::HashWithKeys { keys, .. })) = vs.store.read_back::<EngineKinds>(&[n], &[None], &[], None).pop() else { continue };
+        for (key, held) in keys.iter() {
+            assert_eq!(held.as_ref().is_some_and(|h| h.is_hoped()), key == "may", "budget {budget}: {key} reads {held:?}");
+        }
     }
 }

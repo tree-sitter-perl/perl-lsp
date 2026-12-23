@@ -7,7 +7,7 @@
 //! its count per seed is pinned (`PRECISION`), so a change that makes the
 //! lattice lossier or slower to settle fails until the pin moves with it.
 
-use super::graph::{Hop, PStep, Slot, Step, Store, N, UNION_WIDTH_CAP};
+use super::graph::{Hop, LangRules, PStep, SolveConfig, Slot, Step, Store, N, UNION_WIDTH_CAP};
 use super::solve::Rng;
 use super::ty::Ty;
 use std::collections::BTreeMap;
@@ -556,6 +556,77 @@ fn fuzz_lattice_laws_hold() {
     let pinned: Vec<(u64, String, u64)> = PRECISION.iter().map(|&(s, l, n)| (s, l.to_string(), n)).collect();
     let rows: Vec<String> = got.iter().map(|(s, l, n)| format!("    ({s:#x}, {l:?}, {n}),")).collect();
     assert_eq!(got, pinned, "precision counts moved; the counts now:\n{}", rows.join("\n"));
+}
+
+/// A join that changes a value raises its rank, whatever rules the
+/// language declares: a solve's rounds end by it, and `Store::commit`
+/// panics where it fails. The values each start a store of their own, so a
+/// round is cheap and the few that turn a list into a map come up often.
+#[test]
+fn a_join_raises_the_rank_under_every_languages_rules() {
+    let all = |b: bool| LangRules { bool_into_numeric: b, list_into_map: b, class_name_is_class: b };
+    for (name, rules) in [
+        ("Perl's", LangRules::PERL),
+        ("a list is a map", LangRules { list_into_map: true, ..all(false) }),
+        ("a list is a map, class names too", LangRules { list_into_map: true, class_name_is_class: true, ..all(false) }),
+        ("every rule", all(true)),
+    ] {
+        let mut r = Rng(11);
+        for round in 0..400 {
+            let mut s = Store::with_config(SolveConfig { rules, ..SolveConfig::new(&super::graph::NoRules) });
+            let mut held = super::graph::Val::default();
+            for _ in 0..6 {
+                let n = if coin(&mut r, 50) { one_arm(&mut s, &mut r) } else { value(&mut s, &mut r, 2) };
+                let v = s.force(n);
+                let next = s.join_vals(&held, &v);
+                assert!(
+                    next == held || s.rank(&next) > s.rank(&held),
+                    "{name}, round {round}: rank {:?} -> {:?}\n  held {held:?}\n  joined {v:?}\n  next {next:?}",
+                    s.rank(&held),
+                    s.rank(&next)
+                );
+                held = next;
+            }
+        }
+    }
+}
+
+/// The three ways a list was seen to become a map while a cell settles: a
+/// key written on it, a key taken out of it, and one path of a branch.
+#[test]
+fn an_open_list_ranks_under_every_map() {
+    let mut s = Store::with_config(SolveConfig { rules: LangRules { list_into_map: true, ..LangRules::PERL }, ..SolveConfig::new(&super::graph::NoRules) });
+    let num = s.atom("Numeric");
+    let empty_hash = s.hash(0, vec![], None);
+    let small_hash = s.hash(0, vec![("a".into(), Slot { n: num })], None);
+    let empty_list = s.seq(0, vec![], 0, 0);
+    let long_list = s.seq(0, vec![Slot { n: num }; 9], 0, 0);
+    let open_list = s.seq(0, vec![Slot { n: num }], 1, 0);
+    let any_list = s.atom("ArrayRef");
+    for list in [empty_list, long_list, open_list, any_list] {
+        for map in [empty_hash, small_hash] {
+            let both = s.join(&[list, map]);
+            let (l, b) = (s.force(list), s.force(both));
+            assert!(s.rank(&b) > s.rank(&l), "{l:?} -> {b:?}");
+        }
+    }
+}
+
+/// `\\@a` form
+#[test]
+fn a_reference_to_a_container_is_in_a_joins_form() {
+    for hash in [false, true] {
+        let mut r = Rng(5);
+        for round in 0..400 {
+            let mut s = Store::new(&super::graph::NoRules);
+            let ns: Vec<N> = (0..3).map(|_| if coin(&mut r, 60) { one_arm(&mut s, &mut r) } else { value(&mut s, &mut r, 2) }).collect();
+            let of = s.join(&ns);
+            let made = s.read(of, &[Step::P(PStep::Reference(hash)), Step::P(PStep::Defined)]);
+            let (of, made) = (s.force(of), s.force(made));
+            let again = s.join_vals(&made, &made);
+            assert_eq!(again, made, "hash {hash}, round {round}: a reference to {of:?}");
+        }
+    }
 }
 
 /// G5: strict literals, bottom and top as operands, and the L3 width

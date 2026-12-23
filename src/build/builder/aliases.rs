@@ -386,6 +386,7 @@ impl<'a> Builder<'a> {
                 _ if crate::cst::is_list_literal(n) => stack.extend(crate::cst::list_elements(n)),
                 // `\my $x`, `\my ($a, $b)`.
                 Kind::VariableDeclaration => stack.extend(n.field(Field::Variable).into_iter().chain(n.fields(Field::Variables))),
+                Kind::LocalizationExpression => stack.extend(n.elements()),
                 Kind::HashElementExpression | Kind::ArrayElementExpression => {
                     if let super::extract::ElementPlace::Variable { var_text, key, path, typed: true } = self.element_place(n) {
                         out.push(NamedPlace::Part { var_text, key, path });
@@ -468,7 +469,7 @@ impl<'a> Builder<'a> {
                 use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment, WitnessSource};
                 let (binding, _) = self.binding_of(&var_text, at, scope);
                 let lands = site.end_position();
-                let span = crate::model::file_analysis::Span { start: lands, end: lands };
+                let span = self.write_site(site, &var_text, crate::model::file_analysis::Span { start: lands, end: lands });
                 // What the second name stored in the part, read where the
                 // write folds: the part's own fact, since a call handed the
                 // variable too (`f($h, $h->{k})`) writes the whole here.

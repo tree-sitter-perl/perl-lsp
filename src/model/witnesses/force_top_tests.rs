@@ -41,6 +41,7 @@ fn lazy(id: usize) -> InferredType {
     let p = tree_sitter::Point::new(id, 0);
     InferredType::Lazy(Box::new(LazyRhs {
         bag: (0, 1),
+        file: None,
         expr: WitnessAttachment::Expr(Span { start: p, end: p }),
         slot: None,
         point: None,

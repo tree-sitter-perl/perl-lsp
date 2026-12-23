@@ -1564,7 +1564,7 @@ impl KeyExtension {
 }
 
 /// What an `Invoke` calls.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Callee {
     /// A named method, looked up per `Lookup`. `constructs`: the name is a
     /// constructor by convention, so when no lookup answers (a parent this
@@ -1609,7 +1609,7 @@ impl Callee {
 }
 
 /// Where a named method's lookup starts.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Lookup {
     /// The receiver's class (`$o->m`).
     Receiver,
@@ -1642,7 +1642,7 @@ pub enum CallArg {
     MayGiveList(ListEntry),
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ProjectionStep {
     HashKey(String),
     ArrayIndex(i32),
@@ -1938,7 +1938,7 @@ impl ProjectionStep {
 ///
 /// See `docs/adr/return-expr.md` and `docs/adr/parametric-types.md` for
 /// the sealed-enum rationale (every consumer matches, no `_ => …`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ReturnExpr {
     /// Concrete type — equivalent to a plain `InferredType` payload on a
     /// Symbol attachment.
@@ -2111,7 +2111,7 @@ impl ReturnExpr {
 /// projections that can't resolve until the receiver is substituted, so
 /// they live on the deferred (`ReturnExpr`) side, not on the concrete
 /// `InferredType`/`ParametricType` value side. No `_ => …` fall-throughs.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ParametricOp {
     /// `RowOf<T>` — projects a `ResultSet { base, row }` to its row class.
     /// `eval_return_expr` evaluates the sub-expression and projects

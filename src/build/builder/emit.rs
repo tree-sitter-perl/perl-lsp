@@ -923,13 +923,7 @@ impl<'a> Builder<'a> {
         if self.call_demand(node) == Some(SiteDemand::Is(CallDemand::Scalar)) {
             return false;
         }
-        match self.get_operator_text(node).as_deref() {
-            Some(".." | "...") => true,
-            Some("x") => node
-                .field_raw(Field::Left)
-                .is_some_and(|l| matches!(l.kind_of(), Kind::ParenthesizedExpression | Kind::QuotedWordList)),
-            _ => false,
-        }
+        crate::cst::makes_a_list(node)
     }
 
     #[inline(never)]
@@ -1012,21 +1006,42 @@ impl<'a> Builder<'a> {
             return None;
         }
         let name = self.read_root(node).and_then(|r| self.root_name(r))?;
-        let same_root = |n: Node<'a>| self.read_root(n).and_then(|r| self.root_name(r)).as_deref() == Some(name.as_str());
+        self.part_write_around(node, &name)
+    }
+
+    /// The span of a write `node` makes through `name`, at `lands`: where the
+    /// statement starts when `node` runs before a part write or an edit
+    /// through `name` around it (`$h{l} = $h{l}[0]` makes `$h{l}` an array,
+    /// then stores over it), whose own write lands before `node` does.
+    pub(super) fn write_site(&self, node: Node<'a>, name: &str, lands: Span) -> Span {
+        match self.part_write_around(node, name) {
+            Some(around) => Span { start: around.start, end: around.start },
+            None => lands,
+        }
+    }
+
+    /// The outermost part write or edit through `name` that `node` is
+    /// evaluated for: one inside another runs before both store. Code a
+    /// callable around `node` holds runs when called, past the store.
+    fn part_write_around(&self, node: Node<'a>, name: &str) -> Option<Span> {
+        let same_root = |n: Node<'a>| self.read_root(n).and_then(|r| self.root_name(r)).as_deref() == Some(name);
+        // A whole reassignment resets the variable where it lands, after its
+        // right-hand side, so only a part write needs this.
+        let part = |l: Node<'a>| matches!(l.kind_of(), Kind::HashElementExpression | Kind::ArrayElementExpression | Kind::SliceExpression);
+        let mut around = None;
         let mut below = node;
-        while let Some(up) = self.syntax.parent(below) {
-            if up.is(Kind::AssignmentExpression) && up.field(Field::Right) == Some(below) {
-                // A whole reassignment resets the variable where it lands,
-                // after its right-hand side, so only a part write needs this.
-                let part = |l: &Node<'a>| matches!(l.kind_of(), Kind::HashElementExpression | Kind::ArrayElementExpression | Kind::SliceExpression);
-                return up.field(Field::Left).filter(|l| part(l) && same_root(*l)).map(|_| node_to_span(up));
-            }
-            if let Some((first, _)) = self.first_handed(up).filter(|(_, name)| crate::model::builtins::modifies_its_array_argument(name)) {
-                return same_root(first).then(|| node_to_span(up));
+        while let Some(up) = self.syntax.parent(below).filter(|up| !crate::cst::is_callable_boundary(up.kind_of())) {
+            let written = match up.is(Kind::AssignmentExpression) {
+                true if up.field(Field::Right) == Some(below) => up.field(Field::Left).map(crate::cst::localized_target).filter(|l| part(*l)),
+                true => None,
+                false => self.first_handed(up).filter(|(_, name)| crate::model::builtins::modifies_its_array_argument(name)).map(|(first, _)| first),
+            };
+            if written.is_some_and(same_root) {
+                around = Some(node_to_span(up));
             }
             below = up;
         }
-        None
+        around
     }
 
     /// The variable a part write or an edit of `node` goes through: the

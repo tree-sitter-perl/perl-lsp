@@ -762,6 +762,20 @@ fn a_known_call_is_counted_exactly() {
     }
 }
 
+/// A group `x` repeats gives its values again where it stands among others;
+/// a string it repeats is one value.
+#[test]
+fn a_repeated_group_splices_where_it_is_written() {
+    let fa = build_fa(
+        "sub f {\nmy @r = (0, ('q') x 3, 1); my $r1 = $r[1]; my $r4 = $r[4]; my $r5 = $r[5];\n\
+         my @w = (0, qw(q) x 2, 1); my $w1 = $w[1]; my $w3 = $w[3];\nmy @s = (0, 'q' x 3, 1); my $s1 = $s[1]; my $s2 = $s[2];\n\
+         my @g = (0, (('q')) x 2); my $g2 = $g[2];\nmy @t = (0, ($_[0] ? ('q') x 2 : 'q'), 1); my $t1 = $t[1];\nreturn }\n",
+    );
+    for (var, reads) in [("$r1", "String"), ("$r4", "Numeric"), ("$r5", "Undef"), ("$w1", "String"), ("$w3", "Numeric"), ("$s1", "String"), ("$s2", "Numeric"), ("$g2", "String"), ("$t1", "String")] {
+        assert_eq!(at(&fa, var, 6), reads, "{var}");
+    }
+}
+
 /// A list of its own values, pushed inside the loop that reads it and read
 /// as an entry of another list: one answer, whichever is asked first.
 #[test]

@@ -494,7 +494,7 @@ pub struct NameSpellings {
 /// Which parameter a member call's receiver fills. The written arguments
 /// fill the rest in order, so a call's place names a parameter only once
 /// the receiver's is set aside.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum ReceiverParam {
     /// The one the signature declares as the receiver (python's `self`),
     /// or none (php's `$this` is no parameter).

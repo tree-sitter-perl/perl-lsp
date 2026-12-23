@@ -275,6 +275,7 @@ fn a_lazy_term_is_carried_and_reads_anything() {
     // the solver holds it only as the engine hands it over, value and all.
     let term = crate::model::witnesses::LazyRhs {
         bag: (0, 0),
+        file: None,
         expr: crate::model::witnesses::WitnessAttachment::Expression(crate::model::witnesses::RefIdx(0)),
         slot: None,
         point: None,
@@ -349,7 +350,8 @@ fn constructed_builds_each_arms_object() {
 
 /// `my $class = ref $self` over a value the solver holds: the tag spells
 /// the class of each arm, and building on it builds that class, round a
-/// cycle too; two classes spell both, an arm that is no object spells none.
+/// cycle too; two classes spell both, and an arm that says no class leaves the
+/// others spelled, open: one more arm never takes a class away.
 #[test]
 fn a_ref_tag_spells_the_class_of_a_held_value() {
     use crate::model::file_analysis::{InferredType, RefTagFn, Span};
@@ -395,7 +397,9 @@ fn a_ref_tag_spells_the_class_of_a_held_value() {
     );
     assert!(matches!(two.ref_tag(RefTagFn::Ref, site, None), InferredType::RefTagOf { names: Some(n), .. } if *n == two));
     let unblessed = crate::model::file_analysis::join(&InferredType::ClassName("A".into()), &InferredType::HashRef, &crate::model::file_analysis::Unordered);
-    assert!(matches!(unblessed.ref_tag(RefTagFn::Ref, site, None), InferredType::RefTagOf { names: None, .. }));
+    let a_or_more = InferredType::Open(Box::new(InferredType::ClassName("A".into())));
+    assert!(matches!(unblessed.ref_tag(RefTagFn::Ref, site, None), InferredType::RefTagOf { names: Some(n), .. } if *n == a_or_more));
+    assert!(matches!(InferredType::HashRef.ref_tag(RefTagFn::Ref, site, None), InferredType::RefTagOf { names: None, .. }));
 }
 
 /// `my $n = { a => $v }; $n->{tail} = $n`: the value is the container the

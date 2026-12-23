@@ -104,10 +104,8 @@ impl<'a> Builder<'a> {
             return true;
         }
         let Some(container) = crate::cst::deref_container_of(self.syntax, elem) else { return false };
-        if let Some(p) = self.syntax.parent(container) {
-            if p.is(Kind::AssignmentExpression) && p.field(Field::Left) == Some(container) {
-                return true;
-            }
+        if crate::cst::assignment_targeting(self.syntax, container).is_some() {
+            return true;
         }
         if crate::cst::list_assignment_target_of(self.syntax, container).is_some() {
             return true;
@@ -252,7 +250,7 @@ impl<'a> Builder<'a> {
     /// one) copies its values out: anywhere but as what an assignment or a
     /// list assignment writes, or what a builtin only adds to (`push`).
     pub(super) fn copies_values_out(&self, container: Node<'a>) -> bool {
-        if self.syntax.parent(container).is_some_and(|p| p.is(Kind::AssignmentExpression) && p.field(Field::Left) == Some(container)) {
+        if crate::cst::assignment_targeting(self.syntax, container).is_some() {
             return false;
         }
         if crate::cst::list_assignment_target_of(self.syntax, container).is_some() {
@@ -627,9 +625,11 @@ impl<'a> Builder<'a> {
     /// Whether `$_[n]` is written as a scalar: assigned, edited in place
     /// (`=~ s///`, `++`), referenced or handed to a call by alias.
     fn writes_element(&self, n: Node<'a>) -> bool {
+        if crate::cst::assignment_targeting(self.syntax, n).is_some() {
+            return true;
+        }
         let Some(p) = self.syntax.parent(n) else { return false };
         match p.kind_of() {
-            Kind::AssignmentExpression => p.field(Field::Left) == Some(n),
             Kind::BinaryExpression => {
                 p.field(Field::Left) == Some(n)
                     && p.field(Field::Right).is_some_and(|r| r.is(Kind::SubstitutionRegexp) || r.is(Kind::TransliterationExpression))
@@ -787,7 +787,7 @@ impl<'a> Builder<'a> {
             key,
             path,
             scope,
-            span: Span { start: lands, end: lands },
+            span: self.write_site(level, &var_text, Span { start: lands, end: lands }),
             rhs: None,
             replaces: false,
             written_by: None,
@@ -819,10 +819,12 @@ impl<'a> Builder<'a> {
                 None => return false,
             }
         }
+        if crate::cst::assignment_targeting(self.syntax, held).is_some() {
+            return true;
+        }
         match p.kind_of() {
             Kind::ForStatement | Kind::PostfixForExpression | Kind::MapGrepExpression if p.field(Field::List) == Some(held) => true,
             Kind::RefgenExpression => true,
-            Kind::AssignmentExpression if p.field(Field::Left) == Some(held) => true,
             _ => match self.argument_of(deref) {
                 Some((_, pos, Some(name), _)) => crate::model::builtins::takes_its_container(name, pos),
                 Some((_, _, None, _)) => true,
@@ -905,6 +907,7 @@ impl<'a> Builder<'a> {
         if let Some(tail) = tail.filter(|_| typed) {
             path.push(tail);
         }
+        let lands = self.write_site(write.unwrap_or(left), &var_text, lands);
         self.key_writes.push(KeyWrite {
             var_text,
             key,
@@ -918,7 +921,7 @@ impl<'a> Builder<'a> {
         // The CFG joins past every construct holding the write: the
         // assignment that makes it, or the element expression itself.
         let write = write.unwrap_or_else(|| {
-            self.syntax.parent(left).filter(|p| p.is(Kind::AssignmentExpression) && p.field(Field::Left) == Some(left)).unwrap_or(left)
+            crate::cst::assignment_targeting(self.syntax, left).unwrap_or(left)
         });
         let var = self.key_writes.last().expect("pushed above").var_text.clone();
         self.part_writes.push((write, var));

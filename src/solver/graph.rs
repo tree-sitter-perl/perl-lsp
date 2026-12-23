@@ -505,6 +505,18 @@ enum Hold {
 /// computed one this many.
 pub const COMPUTED_SLOTS: usize = 64;
 
+/// How many of `n` positions a computed list keeps before a group of `g`
+/// that repeats past them. Whole groups are dropped, so the group still says
+/// what stands at each position: cut anywhere else, a list would no longer
+/// lie below the ones above it that keep the group in step.
+fn kept_before_group(n: usize, g: usize) -> usize {
+    if n < COMPUTED_SLOTS + g {
+        n
+    } else {
+        COMPUTED_SLOTS + (n - COMPUTED_SLOTS) % g
+    }
+}
+
 /// How many values a list entry's syntax gives where a list is read
 /// (`(f(), $x)`), minted where the entry is written. It decides only the part
 /// of an entry nothing types: a typed entry gives what its value gives.
@@ -1473,7 +1485,7 @@ impl Store {
             let now = self.core.get(&self.vals, c).clone();
             let mut acc = now.clone();
             self.core.join_vals_into(&mut acc, &op);
-            assert!(acc == now, "a settled cell {c} moved on one more evaluation: {now:?} -> {acc:?}");
+            assert!(acc == now, "a settled cell {c} ({:?}) moved on one more evaluation: {now:?} -> {acc:?}", self.core.ops[c as usize]);
         }
         if whole {
             assert_eq!(self.core.ops.len(), made, "one more evaluation of a settled store made cells");
@@ -1519,7 +1531,7 @@ impl Store {
         let (ro, rn) = (self.core.rank(old), self.core.rank(&v));
         assert!(rn > ro, "rank did not rise at n{c} ({:?}): {ro:?} -> {rn:?}\n  old {old:?}\n  new {v:?}", self.core.ops[c as usize]);
         if rn.0 == 0 {
-            self.seen.0 = self.seen.0.max(rn.3);
+            self.seen.0 = self.seen.0.max(rn.4);
         }
         for a in &v.arms {
             if let Arm::Seq { slots, .. } = a {
@@ -1938,10 +1950,29 @@ impl Core {
     /// suffix folds into the repeated part. Lists of that family are closed
     /// under intersection, so the list join is a closure on meanings (with
     /// a suffix, `[a, b*]` and `[c*, d]` have no least common layout).
+    ///
+    /// The least such list repeats a group as long as both the group and the
+    /// suffix are whole numbers of (`suffix_period`), each slot with every
+    /// position a lap apart: pairs before pairs are pairs. A shorter group
+    /// forgets which value stood where, which a wider list folding none
+    /// still says.
+    fn folded(&mut self, mut slots: Vec<Slot>, rest: u32, suffix: u32) -> (Vec<Slot>, u32) {
+        if rest == 0 || suffix == 0 {
+            return (slots, rest);
+        }
+        let h = suffix_period(rest, suffix);
+        let tail = slots.split_off(slots.len() - (rest + suffix) as usize);
+        for k in 0..h as usize {
+            let ns: Vec<N> = tail.iter().skip(k).step_by(h as usize).map(|s| s.n).collect();
+            slots.push(Slot { n: self.join(&ns) });
+        }
+        (slots, h)
+    }
+
     fn norm(&mut self, mut v: Val) -> Val {
         // an arm an evaluation built itself is spelled as a join spells it
         // (`insert_arm`)
-        if v.arms.iter().any(|a| self.respelled(a).is_some()) {
+        if v.arms.iter().any(|a| self.respelled(a).is_some() || Self::past_the_cut(a)) {
             for a in std::mem::take(&mut v.arms) {
                 self.insert_arm(&mut v.arms, a);
             }
@@ -1959,14 +1990,9 @@ impl Core {
         let mut out = Val { arms: vec![], ..v.clone() };
         for a in v.arms {
             let a = match a {
-                Arm::Seq { form, mut slots, rest, suffix } if rest > 0 && suffix > 0 => {
-                    let p = slots.len() - (rest + suffix) as usize;
-                    let tail: Vec<Slot> = slots.split_off(p);
-                    let mut it = tail.into_iter();
-                    let first = it.next().expect("a repeated slot");
-                    let one = it.fold(first, |acc, s| self.slot_join(acc, s));
-                    slots.push(one);
-                    Arm::Seq { form, slots, rest: 1, suffix: 0 }
+                Arm::Seq { form, slots, rest, suffix } if rest > 0 && suffix > 0 => {
+                    let (slots, rest) = self.folded(slots, rest, suffix);
+                    Arm::Seq { form, slots, rest, suffix: 0 }
                 }
                 a => a,
             };
@@ -2734,7 +2760,7 @@ impl Core {
     /// of the literal's own cell): a value that holds itself is a value,
     /// the μ, whether it was written or spelled.
     fn ctor_val(&mut self, vals: &[Val], c: N, arm: Arm) -> Val {
-        Self::built(arm, |n| {
+        let mut v = Self::built(arm, |n| {
             let v = self.cur(vals, n);
             match v.is_bottom() {
                 true if self.slot_holds(vals, c, n) => Part::Itself,
@@ -2742,7 +2768,10 @@ impl Core {
                 false if v.is_absent_only() => Part::Absent,
                 false => Part::Value,
             }
-        })
+        });
+        // One spelling of a long open list, the one a join of it has.
+        v.arms = std::mem::take(&mut v.arms).into_iter().map(|a| self.cut_open(a)).collect();
+        v
     }
 
     /// The one constructor of a container over what each of its parts holds.
@@ -2913,10 +2942,10 @@ impl Core {
     /// only shortens them, and the exact lists a layout takes in rank below
     /// one step of it), then every flag, arm, key, hoped mark and slot
     /// member. A join that changes a value raises it; a round asserts it.
-    pub fn rank(&self, v: &Val) -> (u64, u64, u64, u64) {
+    pub fn rank(&self, v: &Val) -> (u64, u64, u64, u64, u64) {
         const BIG: u64 = 1 << 32;
         if v.top {
-            return (1, 0, 0, v.abs.absent() as u64);
+            return (1, 0, 0, 0, v.abs.absent() as u64);
         }
         let mem = |s: &Slot| -> u64 {
             let n = self.resolve(s.n);
@@ -2966,7 +2995,8 @@ impl Core {
                 }
             }
         }
-        (0, self.names_rank(&v.arms), layout, 2 * small + spellings)
+        let maps = v.arms.iter().filter(|a| is_map(a)).count() as u64;
+        (0, self.names_rank(&v.arms), maps, layout, 2 * small + spellings)
     }
 
     /// What the names among the arms weigh (objects, classes, strings): an
@@ -3594,9 +3624,17 @@ impl Core {
     /// monotone (it keeps one position more than the join does).
     fn cut_open(&mut self, a: Arm) -> Arm {
         match a {
-            Arm::Seq { form, slots, rest, suffix } if rest > 0 && slots.len() - (rest + suffix) as usize >= COMPUTED_SLOTS + rest as usize => self.merge_seqs(form, &[(slots, rest, suffix)]),
+            Arm::Seq { form, ref slots, rest, suffix } if Self::past_the_cut(&a) => {
+                let slots = slots.clone();
+                self.merge_seqs(form, &[(slots, rest, suffix)])
+            }
             a => a,
         }
+    }
+
+    /// Whether `a` is an open list keeping more positions than one may.
+    fn past_the_cut(a: &Arm) -> bool {
+        matches!(a, Arm::Seq { slots, rest, suffix, .. } if *rest > 0 && slots.len() - (*rest + *suffix) as usize >= COMPUTED_SLOTS + *rest as usize)
     }
 
     /// `types.rs::merge_seqs` (layout from the sides' layouts alone).
@@ -3618,22 +3656,12 @@ impl Core {
         // group length and every prefix overhang past it; group slot s takes
         // every position i >= p with (i - p) mod g = s. An open side repeats
         // with period G and g divides G, so one lap past its prefix covers it.
-        fn gcd(a: usize, b: usize) -> usize { if b == 0 { a } else { gcd(b, a % b) } }
         // (slots, prefix, group): an open side's suffix folds into its group (L5)
         let mut sides: Vec<(Vec<Slot>, usize, usize)> = Vec::new();
         for (sl, r, x) in seqs {
-            let (r, x) = (*r as usize, *x as usize);
-            if r == 0 {
-                sides.push((sl.clone(), sl.len(), 0));
-            } else if x == 0 {
-                sides.push((sl.clone(), sl.len() - r, r));
-            } else {
-                let pfx = sl.len() - r - x;
-                let mut v = sl[..pfx].to_vec();
-                let one = fold(self, sl[pfx..].to_vec());
-                v.push(one);
-                sides.push((v, pfx, 1));
-            }
+            let (sl, r) = self.folded(sl.clone(), *r, *x);
+            let p = sl.len() - r as usize;
+            sides.push((sl, p, r as usize));
         }
         // A computed list keeps `COMPUTED_SLOTS` by position: a loop taking a
         // value off a long list each time round shortens the prefix by one,
@@ -3643,7 +3671,7 @@ impl Core {
         // cut_mono).
         let least = sides.iter().map(|s| s.1).min().unwrap_or(0);
         let g = sides.iter().fold(0, |acc, s| gcd(gcd(acc, s.2), s.1 - least));
-        let p = if g == 0 || least < COMPUTED_SLOTS + g { least } else { COMPUTED_SLOTS + (least - COMPUTED_SLOTS) % g };
+        let p = kept_before_group(least, g);
         let prefix: Vec<Slot> = (0..p).map(|i| fold(self, sides.iter().map(|s| s.0[i]).collect())).collect();
         if g == 0 {
             return Arm::Seq { form, slots: prefix, rest: 0, suffix: 0 };
@@ -3938,12 +3966,10 @@ impl Core {
             if !v.open || v.top {
                 return (v.clone(), vec![]);
             }
+            // The arm may take in one that stands (a string naming a class
+            // under `String`), as a join of the two does.
             let mut u = v.clone();
-            let arm = Arm::Atom(made.as_ref().into());
-            if !u.arms.contains(&arm) {
-                u.arms.push(arm);
-                u.arms.sort_by(|a, b| a.key_cmp(b));
-            }
+            self.insert_arm(&mut u.arms, Arm::Atom(made.as_ref().into()));
             return (self.norm(u), vec![]);
         }
         if let PStep::Constructed = ps {
@@ -4062,27 +4088,24 @@ impl Core {
         out.ids.push(opened);
     }
 
-    /// `ProjectionStep::Admits`, as `InferredType::admitted` reads it: the
-    /// arms a use as a reference leaves standing, an undef or absent value
-    /// as the use makes it, what nothing names as the reference the use
-    /// takes; `Never` when the use dies on every arm.
-    /// A reference taken to `v`: each container of the kind taken, by
-    /// reference; anything else (a value nothing types included) is a bare
-    /// reference of that kind. Never undef: the reference always exists.
-    /// What a location to a container holding `v` opens to: `v`'s arms held
-    /// by reference, their slots the container's own cells.
+    /// What a location to a container holding `v` opens to: `v`'s
+    /// containers of the kind taken held by reference, their slots the
+    /// container's own cells, and a bare reference of that kind for anything
+    /// else `v` may be, joined as any arms are. Never undef: the reference
+    /// always exists. Nothing for a `v` that holds nothing.
     fn referenced(&mut self, v: &Val, hash: bool) -> Val {
         let bare = || Arm::Atom(if hash { "HashRef" } else { "ArrayRef" }.into());
-        let mut out = Val { open: false, abs: Abs::Proven, arms: vec![], never: false, top: false };
-        if v.open {
-            out.arms.push(bare());
+        let mut out = Val { never: v.never, ..Val::default() };
+        if v.open || v.abs != Abs::Proven {
+            self.insert_arm(&mut out.arms, bare());
         }
         for a in &v.arms {
-            out.arms.push(match a {
+            let held = match a {
                 Arm::Hash { keys, rest, .. } if hash => Arm::Hash { form: 0, keys: keys.clone(), rest: *rest },
                 Arm::Seq { slots, rest, suffix, .. } if !hash => Arm::Seq { form: 0, slots: slots.clone(), rest: *rest, suffix: *suffix },
                 _ => bare(),
-            });
+            };
+            self.insert_arm(&mut out.arms, held);
         }
         out
     }
@@ -4126,14 +4149,9 @@ impl Core {
 
     /// `ProjectionStep::RefTag`: the string `ref` makes of the value, one
     /// rule with the engine (`EngineRules::ref_tag`) — the class of each
-    /// arm, or a bare tag where an arm is no object; no value where the
+    /// arm that says one, open where another says none; no value where the
     /// base has none. Absence and undef are not the defined part, as in
     /// `receiver_arms`; the open mark keeps the classes open.
-    // TODO(ref-tag-monotone) (owner: term-algebra thread): an arm that is no
-    // object makes the tag name nothing (C spells C, C|HashRef spells no
-    // class), so a cycle through `ref` may settle above its least value;
-    // a tag naming the classes of its object arms would be monotone, once
-    // guards on a tag read such a partial spelling.
     fn ref_tag(&mut self, v: &Val, step: &super::ty::Opaque) -> Val {
         if v.is_bottom() {
             return v.clone();
@@ -4268,7 +4286,8 @@ impl Core {
                             let mut back: Vec<Slot> = slots[n - sf..].iter().rev().copied().collect();
                             back.extend(slots[p..n - sf].iter().rev().copied());
                             back.extend(slots[..p].iter().rev().copied());
-                            Arm::Seq { form: 1, slots: back, rest, suffix: p as u32 }
+                            let (slots, rest) = self.folded(back, rest, p as u32);
+                            Arm::Seq { form: 1, slots, rest, suffix: 0 }
                         }
                         L::Repeat(Some(0)) => exact(vec![]),
                         L::Repeat(Some(k)) if r == 0 && n.saturating_mul(k as usize) <= COMPUTED_SLOTS => {
@@ -4330,12 +4349,11 @@ impl Core {
                 let made = match (*rest == 0, slots.len()) {
                     (true, 0) => Arm::Seq { form: 1, slots: vec![], rest: 0, suffix: 0 },
                     (true, k) => {
-                        // the whole passes that fit keep their positions, so
-                        // a longer list never says less at one of them
-                        let kept = n.min(COMPUTED_SLOTS / k);
-                        let more = more || kept < n;
-                        let slots = (0..kept + usize::from(more)).flat_map(|_| slots.iter().copied()).collect();
-                        Arm::Seq { form: 1, slots, rest: if more { k as u32 } else { 0 }, suffix: 0 }
+                        let counted = n.saturating_mul(k);
+                        let exact = !more && counted <= COMPUTED_SLOTS;
+                        let kept = if exact { counted } else { kept_before_group(counted, k) + k };
+                        let slots = slots.iter().copied().cycle().take(kept).collect();
+                        Arm::Seq { form: 1, slots, rest: if exact { 0 } else { k as u32 }, suffix: 0 }
                     }
                     (false, _) => {
                         let ns: Vec<N> = slots.iter().map(|s| s.n).collect();
@@ -4495,10 +4513,17 @@ impl Core {
             }
             starts = next;
         }
-        let p = certain.min(room);
-        if let Some(group) = group.filter(|_| guessed == usize::MAX && certain == p) {
-            return (at.into_iter().map(|ns| Slot { n: self.join(&ns) }).collect(), group);
+        if let Some(group) = group.filter(|_| guessed == usize::MAX) {
+            let g = group.len();
+            let mut group: Vec<Vec<N>> = group.into_iter().map(|s| vec![s.n]).collect();
+            let kept = if room == usize::MAX { certain } else { kept_before_group(certain, g) };
+            for (i, ns) in at.split_off(kept).into_iter().enumerate() {
+                group[i % g].extend(ns);
+            }
+            let slots = |s: &mut Self, of: Vec<Vec<N>>| of.into_iter().map(|ns| Slot { n: s.join(&ns) }).collect();
+            return (slots(self, at), slots(self, group));
         }
+        let p = certain.min(room);
         at.resize(at.len().max(p), Vec::new());
         let mut past: Vec<N> = at.split_off(p).into_iter().flatten().collect();
         let anywhere = (!anywhere.is_empty()).then(|| self.join(&anywhere));
@@ -4523,6 +4548,10 @@ impl Core {
         (prefix, rest)
     }
 
+    /// `ProjectionStep::Admits`, as `InferredType::admitted` reads it: the
+    /// arms a use as a reference leaves standing, an undef or absent value
+    /// as the use makes it, what nothing names as the reference the use
+    /// takes; `Never` when the use dies on every arm.
     fn admitted(&mut self, v: &Val, n: Needs) -> Val {
         if v.top {
             return v.clone();
@@ -5925,7 +5954,10 @@ impl Store {
             if vals.contains_key(&n) {
                 continue;
             }
-            let v = self.core.val(&self.vals, n);
+            // A location is written as what it opens to, joined as a read
+            // of it joins it: a slot that joining makes is read here first.
+            let v = self.core.cur_unlogged(&self.vals, n);
+            let v = self.core.opened(&self.vals, v);
             for a in &v.arms {
                 for s in a.slots() {
                     todo.push(self.resolve(s.n));
@@ -6019,42 +6051,6 @@ impl Store {
                 arms.push(a.map_slots(&mut |s| Slot { n: res(self, s.n) }));
             }
             pruned.insert(*n, Val { open: v.open, abs: v.abs, arms, never: false, top: v.top });
-        }
-        // 3b. a location is its cell's arms held by reference: inhabited
-        // whatever the cell holds (pruning kept it), and a cell met again
-        // under itself through one closes as a μ like any other cycle.
-        let located: Vec<N> = pruned.iter().filter(|(_, v)| v.arms.iter().any(|a| matches!(a, Arm::Loc { .. }))).map(|(n, _)| *n).collect();
-        // a bare `ArrayRef` is spelled as a list of the unknown cell, which no
-        // walk may have met
-        if !located.is_empty() {
-            let u = res(self, self.core.unknown);
-            pruned.entry(u).or_insert(Val { open: true, abs: Abs::Proven, arms: vec![], never: false, top: false });
-        }
-        for n in located {
-            let arms = std::mem::take(&mut pruned.get_mut(&n).expect("located").arms);
-            let mut out = Vec::with_capacity(arms.len());
-            for a in arms {
-                let Arm::Loc { hash, cell } = a else {
-                    out.push(a);
-                    continue;
-                };
-                let referent = &pruned[&cell.n];
-                let bare = || Arm::Atom(if hash { "HashRef" } else { "ArrayRef" }.into());
-                if referent.open {
-                    out.push(bare());
-                }
-                for r in &referent.arms {
-                    out.push(match r {
-                        Arm::Hash { keys, rest, .. } if hash => Arm::Hash { form: 0, keys: keys.clone(), rest: *rest },
-                        Arm::Seq { slots, rest, suffix, .. } if !hash => Arm::Seq { form: 0, slots: slots.clone(), rest: *rest, suffix: *suffix },
-                        _ => bare(),
-                    });
-                }
-            }
-            let mut out: Vec<Arm> = out.into_iter().map(|a| self.core.respelled(&a).unwrap_or(a)).collect();
-            out.sort_by(|a, b| a.key_cmp(b));
-            out.dedup();
-            pruned.get_mut(&n).expect("located").arms = out;
         }
         // 4. minimise (Moore refinement over the finite graph). Absence is
         // read as a mark on the edge, as the engine keeps it on the slot
@@ -6364,8 +6360,7 @@ impl<'a> Writer<'a> {
 
     pub(crate) fn slot(&self, s: Slot, ctx: Option<&DefOrder>) -> Ty {
         if self.left.get() == 0 {
-            self.cut.set(true);
-            return Ty::Unit("Unknown".into());
+            return self.past_budget(s.n as usize);
         }
         self.left.set(self.left.get() - 1);
         let (w, hoped) = (self.base[s.n as usize], self.base[s.n as usize] != s.n as usize);
@@ -6383,9 +6378,8 @@ impl<'a> Writer<'a> {
             });
             let root = defs.of[&w];
             if defs.at.len() > self.left.get() {
-                self.cut.set(true);
                 self.left.set(0);
-                return Ty::Unit("Unknown".into());
+                return self.past_budget(s.n as usize);
             }
             let tys = defs.at.iter().map(|&d| self.head(d, Some(&defs))).collect();
             let of = super::ty::Tags(defs.at.iter().map(|d| self.tags.get(d).cloned().unwrap_or_default()).collect());
@@ -6396,10 +6390,22 @@ impl<'a> Writer<'a> {
         t
     }
 
+    /// The node `c` where the print stops: nothing of its value, and still
+    /// whether it may be missing. A key that may be absent, read as one that
+    /// is there, would claim more than the value it stands for.
+    fn past_budget(&self, c: usize) -> Ty {
+        self.cut.set(true);
+        let t = Ty::Unit("Unknown".into());
+        if self.may_be_missing(c) { Ty::Hopefully(Box::new(t)) } else { t }
+    }
+
+    pub(crate) fn may_be_missing(&self, c: usize) -> bool {
+        self.g[c].abs.absent()
+    }
+
     fn head(&self, c: usize, ctx: Option<&DefOrder>) -> Ty {
         if self.left.get() == 0 {
-            self.cut.set(true);
-            return Ty::Unit("Unknown".into());
+            return self.past_budget(c);
         }
         self.left.set(self.left.get() - 1);
         let v = &self.g[c];
@@ -6554,6 +6560,16 @@ fn rotate_group_back(slots: &[Slot], r: usize) -> Vec<Slot> {
     out.push(g[r - 1].clone());
     out.extend_from_slice(&g[..r - 1]);
     out
+}
+
+pub fn gcd(a: usize, b: usize) -> usize {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
+/// How long a group stands for `rest` slots repeated and `suffix` after them
+/// (`Core::folded`).
+pub fn suffix_period(rest: u32, suffix: u32) -> u32 {
+    gcd(rest as usize, suffix as usize) as u32
 }
 
 /// Whether a list of this layout has an element `i` however often its rest
