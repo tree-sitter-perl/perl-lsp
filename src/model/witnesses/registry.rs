@@ -8273,8 +8273,16 @@ impl ReducerRegistry {
         if let (Callee::Method { .. }, Some(InferredType::Pending { pass, so_far: None, part })) = (callee, &found) {
             let exit = part.is_empty()
                 && q.context.is_some_and(|c| c.index.holds_exits())
-                && super::solver::engine::aux_of(*pass).is_some_and(|a| matches!(&a.op, super::solver::engine::AuxOp::Ask(ask) if matches!(&ask.question,
-                    super::solver::engine::Question::Read(att) if looked_up.contains(att))));
+                && super::solver::engine::aux_of(*pass).is_some_and(|a| match &a.op {
+                    super::solver::engine::AuxOp::Ask(ask) => match &ask.question {
+                        super::solver::engine::Question::Read(att) => looked_up.contains(att),
+                        super::solver::engine::Question::Call(Callee::Method { name, lookup: Lookup::Named(owner), .. }) => {
+                            looked_up.contains(&WitnessAttachment::returns_of(owner.clone(), name.clone()))
+                        }
+                        _ => false,
+                    },
+                    _ => false,
+                });
             if exit {
                 // The member's exit stays: its remembered answer names it for
                 // the next call here, and the recording ends with its scope.
@@ -9838,16 +9846,10 @@ impl ReducerRegistry {
                             })
                         }
                         ProjectionStep::ArrayIndex(i) => t.element(*i, class_order(q)),
-                        ProjectionStep::Tail(n) => t.tail(*n as usize, class_order(q)),
+                        ProjectionStep::Tail(n) => Some(t.values(class_order(q)).tail(*n as usize, class_order(q)).into_value()),
                         ProjectionStep::Slot(n) => t.slot(*n, class_order(q)),
                         ProjectionStep::Splice => Some(t.splice(class_order(q))),
-                        ProjectionStep::Values => Some(InferredType::Sequence(t.spread(class_order(q)).unwrap_or_else(|| {
-                            // Any other value is one: `my @a = $x`.
-                            crate::model::file_analysis::Seq::tuple(
-                                crate::model::file_analysis::SharedSeq::new(vec![crate::model::file_analysis::Held::new(t.clone())]),
-                                crate::model::file_analysis::ListForm::Values,
-                            )
-                        }))),
+                        ProjectionStep::Values => Some(t.values(class_order(q)).into_value()),
                         ProjectionStep::Deref { hash } => t.dereferenced(*hash),
                         // Each arm is a value the base may be once
                         // set, so the arm distribution below IS the

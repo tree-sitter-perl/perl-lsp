@@ -1145,7 +1145,7 @@ impl<'a> Builder<'a> {
                 node.field(Field::Alternative),
             ];
             for arm in arms.into_iter().flatten() {
-                self.push_branch_arm(&arm_att, Way::of(arm));
+                self.push_branch_arm(&arm_att, Way::of(arm), arm);
             }
             // The ternary's value IS the agreed arm type: point its
             // Expr(span) at the BranchArm fold.
@@ -1246,11 +1246,17 @@ impl<'a> Builder<'a> {
     }
 
     /// `way` as one of the arms on `of`, a [`WitnessAttachment::BranchArm`].
-    /// An undef one is marked like a `return undef` arm, so `BranchArmFold`
-    /// lifts `{T, undef}` to `Optional<T>`.
-    fn push_branch_arm(&mut self, of: &crate::model::witnesses::WitnessAttachment, way: Way<'a>) {
-        use crate::model::witnesses::{tags, Witness, WitnessPayload, WitnessSource};
+    /// One with no value of its own (`undef`, `()`, the die path of `eval`)
+    /// is marked like a `return undef` arm, so `BranchArmFold` lifts
+    /// `{T, undef}` to `Optional<T>`, except that `()` where a list is asked
+    /// of the choice, as `asked` stands, gives no values (`tags::UndefArm`).
+    fn push_branch_arm(&mut self, of: &crate::model::witnesses::WitnessAttachment, way: Way<'a>, asked: Node<'a>) {
+        use crate::model::file_analysis::ListForm;
+        use crate::model::witnesses::{tags, CallDemand, SiteDemand, Witness, WitnessPayload, WitnessSource};
         let (source, payload, at) = match way {
+            Way::Undef(at, tags::UndefArm::EmptyList) if self.call_demand(asked) == Some(SiteDemand::Is(CallDemand::List)) => {
+                ("branch_arm", StatedType::tuple_of(Vec::new(), ListForm::Values).into(), at)
+            }
             Way::Undef(at, spelling) => (
                 tags::FACT_UNDEF_ARM,
                 WitnessPayload::Fact { family: tags::FACT_UNDEF_ARM.into(), key: String::new(), value: spelling.as_fact_value() },
@@ -1282,7 +1288,7 @@ impl<'a> Builder<'a> {
         let arm_att = WitnessAttachment::BranchArm(node_to_span(eval));
         if self.bag.for_attachment(&arm_att).is_empty() {
             for way in ways {
-                self.push_branch_arm(&arm_att, way);
+                self.push_branch_arm(&arm_att, way, eval);
             }
         }
         Some(WitnessPayload::Edge(arm_att))

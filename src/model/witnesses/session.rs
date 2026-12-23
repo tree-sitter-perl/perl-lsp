@@ -520,13 +520,6 @@ pub(super) fn budget_available(idx: &dyn CrossFileLookup) -> bool {
     .unwrap_or(true)
 }
 
-/// Has this walk run out of consult budget? `budget_available` without its
-/// side effects, for a caller deciding whether an answer is whole.
-/// No walk open (or one on another lookup) has no budget to spend.
-pub(super) fn budget_spent(idx: &dyn CrossFileLookup) -> bool {
-    spent_walk(idx).is_some()
-}
-
 /// The walk open on `idx`, by serial, once it is out of consult budget. It
 /// stays out until it ends, so an answer one refusal cut short is what any
 /// later question of that walk would get again.
