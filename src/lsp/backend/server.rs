@@ -130,16 +130,17 @@ impl LanguageServer for Backend {
             self.cold_wait_ms
                 .store(ms, std::sync::atomic::Ordering::Relaxed);
         }
-        // `maxCacheMb` sizes the Slice-2 bag-rehydration LRU (0 = rehydrate and
-        // drop). Absent / non-integer leaves the default.
+        // `maxCacheMb` sizes the Slice-2 bag-rehydration LRU, down to the cap's
+        // floor. Absent / non-integer leaves the default.
         if let Some(mb) = params
             .initialization_options
             .as_ref()
             .and_then(|o| o.get("maxCacheMb"))
             .and_then(|v| v.as_u64())
         {
+            let mb = usize::try_from(mb).unwrap_or(usize::MAX);
             self.max_cache_mb
-                .store(mb, std::sync::atomic::Ordering::Relaxed);
+                .store(crate::util::settings::Cap::floored(mb, super::DEFAULT_MAX_CACHE_MB), std::sync::atomic::Ordering::Relaxed);
         }
 
         Ok(InitializeResult {

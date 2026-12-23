@@ -159,19 +159,15 @@ thread_local! {
 /// this is ~two orders of margin over a healthy query and still bounds
 /// the pathological one. `PERL_LSP_RESOLVE_FUEL=0` disables the budget.
 fn default_fuel() -> u64 {
-    std::env::var("PERL_LSP_RESOLVE_FUEL")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
+    crate::util::settings::Budget::ResolveFuel
+        .number()
         .map(|v| if v == 0 { u64::MAX } else { v })
         .unwrap_or(5_000_000)
 }
 
 /// Wall-clock half of the budget. `0` = unbounded.
 fn default_budget_ms() -> u64 {
-    std::env::var("PERL_LSP_RESOLVE_BUDGET_MILLISECONDS")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(30_000)
+    crate::util::settings::Budget::ResolveMilliseconds.number().unwrap_or(30_000)
 }
 
 /// RAII handle. Only the OUTERMOST guard owns the session — a nested

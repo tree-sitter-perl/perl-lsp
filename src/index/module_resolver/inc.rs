@@ -266,7 +266,7 @@ pub(super) fn parse_one_provider(
             return Some(Arc::new(CachedModule::new(path, Arc::new(analysis))));
         }
     };
-    let bench = std::env::var_os("PERL_LSP_BENCH").is_some();
+    let bench = crate::util::settings::Instrument::Bench.on();
     let bench_start = if bench { Some(std::time::Instant::now()) } else { None };
 
     let metadata = std::fs::metadata(&path).ok()?;
