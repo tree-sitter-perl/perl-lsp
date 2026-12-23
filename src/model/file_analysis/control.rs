@@ -649,7 +649,9 @@ impl<'v> JoinPlan<'v> {
     /// test (`A && ($x = f())`), so the place stands past the test, and in
     /// each arm, as the way the test went left it; or any at all, where an
     /// arm or a loop's step is spelled between the test and what it sends
-    /// control to ([`runs_out_of_order`]). Innermost first.
+    /// control to ([`runs_out_of_order`]), or the test is a loop's:
+    /// the next pass's test starts from what this one's wrote (`while (my
+    /// $x = shift @q)`). Innermost first.
     pub fn deciding_tests(&self, written: Span) -> impl Iterator<Item = &'v Construct> + '_ {
         let cond = |i: usize| self.view.constructs[self.tests[i]].cond.expect("only constructs with a test are listed");
         let last = self.tests.partition_point(|&k| self.view.constructs[k].cond.is_some_and(|s| s.start <= written.start));
@@ -661,7 +663,7 @@ impl<'v> JoinPlan<'v> {
         std::iter::successors(last.checked_sub(1), move |&i| self.tests_around[i])
             .filter(move |&i| contains(cond(i), written))
             .map(|i| &self.view.constructs[self.tests[i]])
-            .filter(move |k| runs_out_of_order(k) || k.cond.is_some_and(arm_in))
+            .filter(move |k| matches!(k.kind, ControlKind::Loop { .. }) || runs_out_of_order(k) || k.cond.is_some_and(arm_in))
             .filter(|k| matches!(k.kind, ControlKind::Branch | ControlKind::Loop { .. }))
     }
 
