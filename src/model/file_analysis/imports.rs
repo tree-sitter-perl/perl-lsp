@@ -288,6 +288,24 @@ impl<'a> ScopedImport<'a> {
         brought.or_else(|| by_default().filter(|_| exports.is_some_and(|e| entries.iter().all(|s| e.is_argument(s)))))
     }
 
+    /// Whether the statement asks for part of a list `exports` can't read, so
+    /// it may bring names nothing here lists.
+    pub fn asks_unread(&self, exports: &ModuleExports) -> bool {
+        let unread = exports.unread;
+        let asks = |s: &ImportedSymbol| match import_entry(&s.local_name) {
+            ImportEntry::Tag(tag) if tag.eq_ignore_ascii_case("DEFAULT") => unread.default,
+            // A tag the module reads whole is no less known for another's sake,
+            // but which tag an unread part belongs to isn't kept.
+            ImportEntry::Tag(_) => unread.tags,
+            ImportEntry::Name(name) => unread.tags && !exports.exports(name) && !s.keyword,
+            ImportEntry::Pattern => unread.any(),
+            ImportEntry::Not(_) => unread.default,
+            ImportEntry::Argument => false,
+        };
+        let entries = &self.0.imported_symbols;
+        !self.0.empty_import && (entries.iter().any(asks) || unread.default && entries.iter().all(|s| exports.is_argument(s)))
+    }
+
     /// How this statement relates to `local`, with the name it is declared
     /// under in the module.
     pub fn resolve<'n>(&self, local: &'n str, exports: Option<&ModuleExports>) -> Option<(ImportResolution, &'n str)>
@@ -443,6 +461,7 @@ pub struct ExportSurface<'a> {
     pub(super) tags: Option<HashMap<String, Vec<String>>>,
     /// Union of all names on the (transitive) surface for `exports()`.
     pub(super) all_names: Option<HashSet<String>>,
+    pub(super) unread: UnreadExports,
 }
 
 
@@ -515,6 +534,28 @@ pub struct ModuleExports {
     default: HashSet<String>,
     optional: HashSet<String>,
     tags: HashMap<String, HashSet<String>>,
+    unread: UnreadExports,
+}
+
+/// Which of a module's export lists hold a name the source does not fix
+/// (`@EXPORT = grep { ... } keys %Pkg::`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnreadExports {
+    pub default: bool,
+    pub optional: bool,
+    pub tags: bool,
+}
+
+impl UnreadExports {
+    pub fn add(&mut self, other: UnreadExports) {
+        self.default |= other.default;
+        self.optional |= other.optional;
+        self.tags |= other.tags;
+    }
+
+    fn any(self) -> bool {
+        self.default || self.optional || self.tags
+    }
 }
 
 impl ModuleExports {
@@ -529,6 +570,7 @@ impl ModuleExports {
     pub fn add(&mut self, surface: &ExportSurface<'_>) {
         self.default.extend(surface.default_set().iter().cloned());
         self.optional.extend(surface.optional_set().iter().cloned());
+        self.unread.add(surface.unread);
         for (tag, members) in surface.tags.as_ref().unwrap_or(&surface.analysis.export_tags) {
             self.tags.entry(tag.clone()).or_default().extend(members.iter().cloned());
         }

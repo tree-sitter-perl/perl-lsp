@@ -171,6 +171,10 @@ pub struct FileAnalysis {
     #[serde(default)]
     pub computed_subs: Vec<ComputedSub>,
 
+    /// Which of the export lists hold a name the source does not fix.
+    #[serde(default)]
+    pub unread_exports: UnreadExports,
+
     /// The file this is the analysis of, when it was built from one
     /// (`set_origin`): what a recursion closed in this file's bag names its
     /// declarations in (`DeclSite`). A query never reads it to decide
@@ -723,6 +727,7 @@ pub struct FileAnalysisParts {
     pub lib_roots: Vec<String>,
     pub file_loads: Vec<FileLoad>,
     pub computed_subs: Vec<ComputedSub>,
+    pub unread_exports: UnreadExports,
     pub type_provenance: HashMap<SymbolId, TypeProvenance>,
     pub namespace_ranges: Vec<NamespaceRange>,
     pub witnesses: crate::model::witnesses::WitnessBag,

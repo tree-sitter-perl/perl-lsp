@@ -503,7 +503,7 @@ impl<'a> Builder<'a> {
         if module_name != "parent" && module_name != "base" {
             if !imports.is_empty() {
                 if let Some(node) = node {
-                    self.add_import_name_refs(&module_name, self.import_words(node));
+                    self.add_import_name_refs(&module_name, self.argument_words(node));
                 }
             }
         }
@@ -552,13 +552,9 @@ impl<'a> Builder<'a> {
                 }
                 imported_symbols.push(ImportedSymbol::renamed(local, remote));
             }
-            // `use Foo ();` — explicit empty parens suppress even `@EXPORT`.
-            // Distinct from bare `use Foo;` (no arg child at all), which
-            // auto-imports the defaults. The parser models the empty list as a
-            // `stub_expression`.
-            empty_import = (0..node.named_child_count())
-                .filter_map(|i| node.named_child(i))
-                .any(|c| c.is(Kind::StubExpression));
+            // `use Foo ();` / `use Foo qw();`: a list with nothing in it calls
+            // no `import`, where `use Foo;` brings the defaults.
+            empty_import = crate::cst::argument_list(node).is_some_and(|list| crate::cst::is_empty_list(list, self.source));
         }
         let package = self.import_scope_at(span.start).package().to_string();
         self.imports.push(
@@ -857,8 +853,8 @@ impl<'a> Builder<'a> {
         })
     }
 
-    /// Emit refs for string names found in a node's children.
-    /// Only emits refs for names in `filter` set.
+    /// Emit refs for the strings a call or a `use` line hands over, those in
+    /// `filter` only.
     pub(super) fn emit_refs_for_strings(
         &mut self,
         node: Node<'a>,
@@ -866,7 +862,7 @@ impl<'a> Builder<'a> {
         ref_kind: RefKind,
         binding: Option<crate::model::file_analysis::RefBinding>,
     ) {
-        for (text, span) in self.import_words(node) {
+        for (text, span) in self.argument_words(node) {
             if filter.contains(text.as_str()) {
                 self.add_bound_ref(ref_kind.clone(), span, text, AccessKind::Read, binding.clone());
             }
@@ -1077,7 +1073,7 @@ impl<'a> Builder<'a> {
     /// Extract the import list from a use statement: each word with its
     /// span, and the qw close-paren position.
     pub(super) fn extract_use_import_list(&self, node: Node<'a>) -> (Vec<(String, Span)>, Option<Point>) {
-        let words = self.import_words(node);
+        let words = self.argument_words(node);
         if words.is_empty() {
             return (vec![], None);
         }

@@ -873,7 +873,8 @@ impl<'a> Builder<'a> {
     /// constants read the same as a lone flag. The module itself is a
     /// `package` node, which the walk never strings.
     pub(super) fn extract_mojo_base_args(&self, node: Node<'a>) -> Vec<String> {
-        let args: Vec<String> = self.extract_arg_name_list(node).into_iter().map(|(s, _)| s).collect();
+        let Some(list) = crate::cst::argument_list(node) else { return vec![] };
+        let args: Vec<String> = self.extract_arg_name_list(list).into_iter().map(|(s, _)| s).collect();
         if args.is_empty() {
             // Fallback to standard extraction
             let (standard, _) = self.extract_use_import_list(node);
@@ -888,7 +889,9 @@ impl<'a> Builder<'a> {
             self.extract_qw_word_spans(node, names);
             return;
         }
-        names.extend(self.extract_string_list(node));
+        // `has \@attrs` names what the array holds.
+        let array = node.is(Kind::RefgenExpression).then(|| crate::cst::nth_element(node, 0)).flatten();
+        names.extend(self.extract_string_list(array.unwrap_or(node)));
     }
 
     // ---- Runtime exporter modeling ----

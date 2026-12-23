@@ -673,6 +673,18 @@ pub(crate) fn list_elements_or_self<'a>(node: Node<'a>) -> Vec<Node<'a>> {
     }
 }
 
+/// Whether a value is a list written with nothing in it: `()`, `qw()`.
+pub(crate) fn is_empty_list(node: Node, src: &[u8]) -> bool {
+    list_elements_or_self(node).into_iter().all(|n| {
+        let mut words = Vec::new();
+        if n.is(Kind::QuotedWordList) {
+            qw_word_spans(n, src, &mut words);
+            return words.is_empty();
+        }
+        n.is(Kind::StubExpression)
+    })
+}
+
 /// Peel transparent grouping wrappers — a `parenthesized_expression` or a
 /// single-element `list_expression` — down to the expression inside.
 /// These are pure grouping in Perl (`($x)` IS `$x`), so descending changes
@@ -1825,87 +1837,51 @@ pub(crate) fn string_list_with_residue<'t>(
     src: &[u8],
     fold: &mut dyn FnMut(Node<'t>) -> Vec<(String, Span)>,
 ) -> (Vec<(String, Span)>, bool) {
-    match literal_shape(node) {
-        Some(LiteralShape::Qw) => {
-            let mut results = Vec::new();
-            qw_word_spans(node, src, &mut results);
-            return (results, false);
-        }
-        Some(LiteralShape::Str) => {
-            if let Some(value) = string_value(node, src) {
-                return (vec![value], false);
-            }
-            return (vec![], true);
-        }
-        Some(_) => {}
-        None => match node.kind_of() {
-            Kind::Bareword
-            | Kind::AutoquotedBareword
-            | Kind::Array
-            | Kind::Func1opCallExpression
-            | Kind::SortExpression => {
-                let v = fold(node);
-                let residue = v.is_empty();
-                return (v, residue);
-            }
-            Kind::MapGrepExpression => {
-                let mut v = map_built_strings(node, src, fold);
-                if v.is_empty() {
-                    v = fold(node);
-                }
-                let residue = v.is_empty();
-                return (v, residue);
-            }
-            _ => {}
-        },
-    }
     let mut results = Vec::new();
-    let mut residue = false;
-    for i in 0..node.child_count() {
-        let Some(child) = node.child(i) else { continue };
-        match literal_shape(child) {
-            Some(LiteralShape::Qw) => qw_word_spans(child, src, &mut results),
-            Some(LiteralShape::Str) => {
-                if let Some(value) = string_value(child, src) {
-                    results.push(value);
-                } else {
-                    residue = true;
-                }
-            }
-            Some(LiteralShape::List | LiteralShape::ArrayRef) => {
-                let (v, r) = string_list_with_residue(child, src, fold);
-                results.extend(v);
-                residue |= r;
-            }
-            Some(LiteralShape::HashRef) | None => match child.kind_of() {
-                Kind::Bareword
-                | Kind::AutoquotedBareword
-                | Kind::Array
-                | Kind::Func1opCallExpression
-                | Kind::SortExpression => {
-                    let v = fold(child);
-                    residue |= v.is_empty();
-                    results.extend(v);
-                }
-                Kind::MapGrepExpression => {
-                    let mut v = map_built_strings(child, src, fold);
-                    if v.is_empty() {
-                        v = fold(child);
-                    }
-                    residue |= v.is_empty();
-                    results.extend(v);
-                }
-                // Separators and parens are anonymous; anything NAMED we
-                // didn't fold is a real list item we couldn't read.
-                _ => {
-                    if is_list_element(child) {
-                        residue = true;
-                    }
-                }
-            },
-        }
-    }
+    let residue = read_strings(node, src, fold, &mut results);
     (results, residue)
+}
+
+/// Add the strings `node` gives to `out`; whether some of it gave none.
+fn read_strings<'t>(
+    node: Node<'t>,
+    src: &[u8],
+    fold: &mut dyn FnMut(Node<'t>) -> Vec<(String, Span)>,
+    out: &mut Vec<(String, Span)>,
+) -> bool {
+    let found = match literal_shape(node) {
+        Some(LiteralShape::Qw) => {
+            qw_word_spans(node, src, out);
+            return false;
+        }
+        Some(LiteralShape::Str) => string_value(node, src).into_iter().collect(),
+        Some(LiteralShape::List | LiteralShape::ArrayRef) => {
+            let mut residue = false;
+            for item in node.elements() {
+                residue |= read_strings(item, src, fold, out);
+            }
+            return residue;
+        }
+        Some(LiteralShape::HashRef) => vec![],
+        None => match node.kind_of() {
+            Kind::Bareword | Kind::AutoquotedBareword | Kind::Array | Kind::Func1opCallExpression | Kind::SortExpression => fold(node),
+            Kind::MapGrepExpression => {
+                let built = map_built_strings(node, src, fold);
+                if built.is_empty() { fold(node) } else { built }
+            }
+            // `our @EXPORT = our @EXPORT_OK = qw(f)`: what it stores.
+            Kind::AssignmentExpression if assign_op(node) == Some(AssignOp::Plain) => {
+                return node.field(Field::Right).is_none_or(|stored| read_strings(stored, src, fold, out));
+            }
+            // `()`
+            Kind::StubExpression => return false,
+            // A call's arguments are not what it gives.
+            _ => vec![],
+        },
+    };
+    let residue = found.is_empty();
+    out.extend(found);
+    residue
 }
 
 /// Where a lexical declared at `decl` comes into force. Perl introduces a

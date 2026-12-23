@@ -370,8 +370,7 @@ fn collect_diagnostics_once(
             // Another file's `use` brings it, a keyword included.
             None if imported_elsewhere(r, name) => continue,
             None => {
-                let package = analysis.import_scope_at(r.span.start).package();
-                if let Some(cause) = analysis.function_may_exist(package, name, &scoped) {
+                if let Some(cause) = analysis.function_may_exist(analysis.import_scope_at(r.span.start), name, &scoped) {
                     crate::util::ghost_stats::count_by(&format!("diag.open_function.{}", cause.key()), 1);
                     continue;
                 }
@@ -431,11 +430,8 @@ fn collect_diagnostics_once(
     // package stays silent until it resolves (resolution re-publishes).
     if !options.disable_missing_declaration {
         for r in analysis.undeclared_variable_uses(Some(&scoped)) {
-            let surface_unknown = analysis
-                .imports
-                .in_scope(analysis.import_scope_at(r.span.start))
-                .any(|import| import.needs_surface() && module_index.exports_of(&import.module_name).is_none());
-            if surface_unknown {
+            let scope = analysis.import_scope_at(r.span.start);
+            if analysis.import_may_bring(scope, &r.target_name, &scoped).or_else(|| analysis.missing_import(scope, &scoped)).is_some() {
                 continue;
             }
             let glob = crate::model::conventions::glob_of_variable(&r.target_name);

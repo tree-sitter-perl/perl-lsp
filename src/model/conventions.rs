@@ -481,12 +481,17 @@ pub fn perl_module_rel_path(module: &str) -> String {
     format!("{}.pm", module.replace(PERL_SEP, "/"))
 }
 
+/// Whether `path` is a module's by its name, not a script's.
+pub fn is_perl_module_file(path: &std::path::Path) -> bool {
+    path.extension().is_some_and(|e| e == "pm")
+}
+
 /// Whether `path` ends in `perl_module_rel_path(module)`, so that some
 /// directory above it is a search root `require` would find it under. Read
 /// once per candidate of a name hundreds of files declare (`main`), so the
 /// file's own name is compared before a path is spelled.
 pub fn perl_path_spells_module(path: &std::path::Path, module: &str) -> bool {
-    path.extension().is_some_and(|e| e == "pm")
+    is_perl_module_file(path)
         && path.file_stem().and_then(|s| s.to_str()).is_some_and(|leaf| module.ends_with(leaf))
         && path.ends_with(perl_module_rel_path(module))
 }

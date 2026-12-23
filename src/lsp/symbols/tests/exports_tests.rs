@@ -845,12 +845,15 @@ fn as_rename_plain_comma_binds_local_to_origin() {
 #[test]
 fn empty_import_binds_nothing_flags_export_name() {
     let idx = modx_index();
-    // `use ModX ();` — explicit empty list suppresses even @EXPORT.
-    let src = "use ModX ();\nalways_here();\n";
-    assert!(
-        flags_fn(src, "always_here", &idx),
-        "empty `()` import binds nothing — @EXPORT name must flag (honest)",
-    );
+    // An explicit empty list suppresses even @EXPORT, however it is spelled.
+    for list in ["()", "qw()", "qw( )", "(qw())", "(())", "1.2 ()"] {
+        let src = format!("use ModX {list};\nalways_here();\n");
+        assert!(flags_fn(&src, "always_here", &idx), "`use ModX {list}` binds nothing");
+    }
+    for list in ["", "1.2", "@names", "{ -as => 'x' }", "names()"] {
+        let src = format!("use ModX {list};\nalways_here();\n");
+        assert!(!flags_fn(&src, "always_here", &idx), "`use ModX {list}` may bring it");
+    }
 }
 
 #[test]
@@ -1004,8 +1007,8 @@ fn reexport_loop_push_samefile_array_binds() {
 
 #[test]
 fn reexport_loop_push_dynamic_list_mints_no_edge() {
-    // Form 2 honesty: a dynamic/unresolvable module list mints NO edge — the
-    // re-exported name stays unresolved (we don't fabricate).
+    // A module list that can't be read mints no edge, and leaves the default
+    // list open: any name may be on it.
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
     register_module(&idx, "A", "package A;\nour @EXPORT = qw(a_fn);\nsub a_fn { 1 }\n1;\n");
     register_module(
@@ -1021,8 +1024,9 @@ fn reexport_loop_push_dynamic_list_mints_no_edge() {
         m.analysis.reexport_modules,
     );
 
-    let src = "use M;\na_fn();\n";
-    assert!(flags_fn(src, "a_fn", &idx), "dynamic list → a_fn stays unresolved (honest)");
+    assert!(m.analysis.unread_exports.default);
+    assert!(!flags_fn("use M;\na_fn();\n", "a_fn", &idx), "`use M` may bring a_fn");
+    assert!(flags_fn("use M ();\na_fn();\n", "a_fn", &idx), "an empty list brings nothing");
 }
 
 #[test]
