@@ -71,8 +71,15 @@ impl Arms {
         Arms(self.0.iter().map(name).collect())
     }
 
+    /// What the arms hold on the heap: the list, and each arm's own keys and
+    /// slots. A key's text is shared with the cells that name it.
     pub(super) fn heap_bytes(&self) -> usize {
-        self.0.capacity() * std::mem::size_of::<Arm>()
+        let own = |a: &Arm| match a {
+            Arm::Hash { keys, .. } => keys.capacity() * std::mem::size_of::<(super::graph::Name, Slot)>(),
+            Arm::Seq { slots, .. } => slots.capacity() * std::mem::size_of::<Slot>(),
+            Arm::Atom(_) | Arm::Class(_) | Arm::Loc { .. } => 0,
+        };
+        self.0.capacity() * std::mem::size_of::<Arm>() + self.0.iter().map(own).sum::<usize>()
     }
 }
 
@@ -128,5 +135,16 @@ mod tests {
             }
             assert_eq!(arms, Arms::one(atom("Z")), "{order:?}");
         }
+    }
+
+    /// What a value's arms hold grows with every key and slot of every arm:
+    /// it is what the store's cap and a query's budget count.
+    #[test]
+    fn a_wide_hash_or_list_counts_each_key_and_slot() {
+        let hash = |n: u32| Arm::Hash { form: 0, keys: (0..n).map(|k| (k.to_string().as_str().into(), Slot { n: k })).collect(), rest: None };
+        let list = |n: u32| Arm::seq(0, (0..n).map(|k| Slot { n: k }).collect(), 0, 0);
+        let held = |a: Arm| Arms::one(a).heap_bytes();
+        assert!(held(hash(200)) - held(hash(100)) >= 100 * std::mem::size_of::<(super::super::graph::Name, Slot)>());
+        assert!(held(list(200)) - held(list(100)) >= 100 * std::mem::size_of::<Slot>());
     }
 }
