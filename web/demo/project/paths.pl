@@ -9,7 +9,7 @@ use Shop::Discount::Percent;
 use Shop::Voucher;
 
 # Perl has many ways to leave a block early or to skip half a line. A
-# variable's type is what every path that gets here agrees on.
+# variable's type is everything it may hold on the paths that get here.
 
 sub fail { die "checkout stopped: @_\n" }
 
