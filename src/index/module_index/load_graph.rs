@@ -369,11 +369,8 @@ impl LoadGraph {
         }
         let roots = &self.roots;
         let dir = path.parent().map(Path::to_path_buf);
-        let mut libs: Vec<PathBuf> = Vec::new();
-        for lib in &analysis.lib_roots {
-            // A join keeps an absolute `lib` as it is.
-            libs.extend(roots.workspace.iter().chain(&dir).map(|base| lexical(&base.join(lib))));
-        }
+        let libs: Vec<PathBuf> =
+            analysis.lib_dirs(roots.workspace.as_deref(), dir.as_deref()).map(|d| lexical(&d)).collect();
         let libs = libs.iter().chain(roots.search.iter()).chain(&roots.workspace);
         // `do './x.pl'` starts from the working directory, which for a script
         // tree is the script's own; a module starts from `@INC`.

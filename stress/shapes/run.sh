@@ -50,7 +50,7 @@ run_case() {
     local name=$1; shift
     local root=$work/roots/$name
     mkdir -p "$root/lib"
-    cp "$@" "$root/lib/"
+    cp -r "$@" "$root/lib/"
     for verb in --check --heatmap --equiv-dump; do
         local max=$(row "$here/ceilings.tsv" "$name" "$verb")
         local counter=$(row "$here/ceilings.tsv" "$name" "$verb" 4)
@@ -106,6 +106,6 @@ for f in "$here"/lib/*.pm "$here"/curves/*.pm "$work"/gen/*.pm; do
         *) run_case "$name" "$f" ;;
     esac
 done
-for d in "$work"/gen/*/; do over_floor=; run_case "$(basename "$d")" "$d"*.pm; done
+for d in "$work"/gen/*/; do over_floor=; run_case "$(basename "$d")" "$d"*; done
 printf 'suite wall %.0fs\n' "$(echo "$(date +%s.%N) - $suite_start" | bc)"
 exit $fail

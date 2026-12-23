@@ -38,6 +38,14 @@ impl CachedModule {
             .loads_from(self.path.as_path(), name)
     }
 
+    /// The search root that load would have to start from
+    /// (`FileIdentity::load_root`).
+    pub fn load_root(&self, name: &str) -> Option<&std::path::Path> {
+        crate::model::conventions::conventions_of(&self.analysis.language)
+            .file_identity
+            .load_root(self.path.as_path(), name)
+    }
+
     // Symbol/bag readers deliberately do NOT live on CachedModule: an index
     // copy may be evicted on any axis, so consumers mint the sibling on a
     // present view (`idx.whole_present(&cached).sub_info_view(..)` etc.) —
@@ -50,6 +58,22 @@ impl CachedModule {
 /// Composed of a primary symbol plus any additional symbols with the same
 /// name (for rw accessor setter overloads).
 impl FileAnalysis {
+    /// The directories this file's `use lib` lines may name, first to last,
+    /// as joined and not looked up. A relative one starts from the working
+    /// directory in Perl: for a server that is the project's root, then the
+    /// file's own directory, where a script run from its place would see it.
+    pub fn lib_dirs<'a>(
+        &'a self,
+        workspace: Option<&'a std::path::Path>,
+        file_dir: Option<&'a std::path::Path>,
+    ) -> impl Iterator<Item = std::path::PathBuf> + 'a {
+        self.lib_roots.iter().map(std::path::Path::new).flat_map(move |lib| {
+            let absolute = lib.is_absolute().then(|| lib.to_path_buf());
+            let relative = workspace.into_iter().chain(file_dir).filter(|_| lib.is_relative()).map(move |base| base.join(lib));
+            absolute.into_iter().chain(relative)
+        })
+    }
+
     /// The `SubInfo` view over THIS analysis — mint it from a bag-present
     /// copy (`idx.bag_present(&cached)`) when the bag-backed accessors will
     /// be read; an evicted index copy answers those with `None`.
@@ -1633,22 +1657,7 @@ impl VisibilityAxis {
         // The origin's OWN roots first — `use lib 't/lib'` is exactly the
         // statement "for me, this root wins". An entry naming no directory
         // (an interpolated `"$FindBin::Bin/../lib"`) drops out here.
-        for raw in &origin.lib_roots {
-            let p = std::path::Path::new(raw);
-            if p.is_absolute() {
-                push(p.to_path_buf());
-                continue;
-            }
-            // Relative entries are CWD-relative in Perl; for a server that
-            // is the project root, with the file's own directory as the
-            // fallback a script run from its own directory would see.
-            if let Some(ref ws) = ws {
-                push(ws.join(p));
-            }
-            if let Some(ref d) = self_dir {
-                push(d.join(p));
-            }
-        }
+        origin.lib_dirs(ws.as_deref(), self_dir.as_deref()).for_each(&mut push);
         // The index's roots are already canonical — appended, never re-stat'd.
         for r in inc.iter() {
             if !roots.contains(r) {

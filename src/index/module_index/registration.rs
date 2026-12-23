@@ -1315,7 +1315,7 @@ impl ModuleIndex {
         // A dependency at this path (a vendored tree under the root) leaves
         // through the tier's inverse, which owns its names.
         self.core.retire_dependency(&canon);
-        self.core.all_files.remove(&canon);
+        let held = self.core.all_files.remove(&canon);
         self.core.edges.remove_path_record(canon.as_path());
         // A deleted file stops loading: it would otherwise keep typing
         // `$conf` in a plugin's `register`.
@@ -1324,10 +1324,9 @@ impl ModuleIndex {
         // one module, so dropping on one file's deletion would wrongly
         // un-suppress the entrypoint lint. Its reader is biased honest-quiet,
         // so never-remove is the safe direction there.
-        let Some(names) = self.core.records.forget_workspace(&canon) else {
+        let Some(names) = held.and_then(|(_, m)| self.core.release_from_workspace(&canon, &m.analysis.language)) else {
             return;
         };
-        self.core.forget_project_answers(&names);
         for (name, _) in &names {
             if let Some(mut v) = self.core.all_defs.get_mut(name) {
                 v.remove_path(name, &canon);
@@ -1854,8 +1853,7 @@ impl ModuleIndex {
         // would fetch the WRONG generation after an edit persists — so the
         // inverse runs on the name list registration recorded, not on
         // `old.analysis.symbols`.
-        let names = self.core.records.forget_workspace(&canon).unwrap_or_default();
-        self.core.forget_project_answers(&names);
+        let names = self.core.release_from_workspace(&canon, &old.analysis.language).unwrap_or_default();
         for leaf in super::widening_leaves(old.analysis.names(), &names) {
             if let Some(mut v) = self.core.leaf_defs.get_mut(&leaf) {
                 v.remove_path(&leaf, &canon);
