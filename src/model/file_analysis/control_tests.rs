@@ -17,8 +17,12 @@ fn branch(span: Span, cond: Span, arms: &[(Span, bool)]) -> Construct {
     }
 }
 
-fn after(plan: &JoinPlan<'_>, c: &Construct) -> Vec<JoinArm> {
-    let joins = plan.branch_joins(c, None, sp((0, 0), (99, 0)), c.span, Writes::NONE);
+fn place() -> crate::model::file_analysis::Place {
+    crate::model::file_analysis::Place::variable(crate::model::file_analysis::Binding::Lexical(crate::model::file_analysis::SymbolId(0)))
+}
+
+fn after<'v>(plan: &JoinPlan<'v>, c: &'v Construct) -> Vec<JoinArm> {
+    let joins = plan.branch_joins(c, &place(), &mut PathsOut::default(), None, sp((0, 0), (99, 0)), c.span, Writes::NONE);
     joins.into_iter().find(|j| j.role == JoinRole::After).expect("a join past it").arms
 }
 

@@ -311,6 +311,10 @@ pub struct JoinPlan<'v> {
     /// nearest arm around it.
     arms: Vec<(usize, usize)>,
     around: Vec<Option<usize>>,
+    /// Per construct, where each of its arms sits in `arms`. An arm several
+    /// constructs name (the `else` of a chain) has one span and as many
+    /// entries, so its span does not find it.
+    arm_at: Vec<Vec<usize>>,
     /// Per arm in `arms`: control never comes out of its end.
     leaves: Vec<bool>,
     /// Per construct: control never comes out of it.
@@ -381,7 +385,11 @@ impl<'v> JoinPlan<'v> {
         }
         let aims = aims(view);
         let n = arms.len();
-        let mut plan = JoinPlan { view, leaves: vec![false; n], gone: vec![false; view.constructs.len()], gates: vec![Vec::new(); n], arms, around, index, at_span, ends, arm_spans, aims };
+        let mut arm_at: Vec<Vec<usize>> = view.constructs.iter().map(|c| vec![0; c.arms.len()]).collect();
+        for (i, &(c, a)) in arms.iter().enumerate() {
+            arm_at[c][a] = i;
+        }
+        let mut plan = JoinPlan { view, leaves: vec![false; n], gone: vec![false; view.constructs.len()], gates: vec![Vec::new(); n], arms, around, arm_at, index, at_span, ends, arm_spans, aims };
         plan.mark_leaving();
         for &g in &view.gates {
             if let Some(i) = plan.holding_arm(g) {
@@ -495,12 +503,7 @@ impl<'v> JoinPlan<'v> {
     }
 
     fn arm_ix(&self, c: usize, a: usize) -> usize {
-        let s = self.view.constructs[c].arms[a].span;
-        let first = self.arms.partition_point(|&k| {
-            let t = self.arm_span_of(k);
-            (t.start, std::cmp::Reverse(t.end)) < (s.start, std::cmp::Reverse(s.end))
-        });
-        (first..self.arms.len()).find(|&i| self.arms[i] == (c, a)).expect("every arm is indexed")
+        self.arm_at[c][a]
     }
 
     fn arm_span_of(&self, (c, a): (usize, usize)) -> Span {
@@ -664,15 +667,16 @@ impl<'v> JoinPlan<'v> {
     /// a scope (`written_in`, an arm that is a block) is already gone where
     /// the next arm begins, and needs no entry there. A path on which the variable is not yet bound
     /// reaches no read of it.
-    pub fn branch_joins(&self, c: &'v Construct, bound_from: Option<Point>, written_in: Span, written: Span, writes: Writes<'_>) -> Vec<BranchJoin> {
+    pub fn branch_joins(&self, c: &'v Construct, place: &super::Place, paths: &mut PathsOut<'v>, bound_from: Option<Point>, written_in: Span, written: Span, writes: Writes<'_>) -> Vec<BranchJoin> {
         use crate::model::witnesses::JoinRole;
         let bound = |p: &Point| bound_from.is_none_or(|b| b <= *p);
-        let (after, reached) = self.after_join(c, bound_from, writes);
-        let mut out = vec![after];
+        let found = paths.of(self, c, place, bound_from, writes);
+        let (after, reached) = &*found;
+        let mut out = vec![after.clone()];
         // An arm starts over from the entering value only past a write in an
         // arm spelled before it; a construct around no write reads the same.
         // A try it reaches joins its own arms (`try_joins`).
-        for k in reached.into_iter().filter(|k| k.kind == ControlKind::Branch && contains(k.span, written)) {
+        for k in reached.iter().filter(|k| k.kind == ControlKind::Branch && contains(k.span, written)) {
             let entry = entry_point(k);
             // The first arm starts where the test leaves the variable; the arm
             // holding the write and each one after it start over from the
@@ -680,12 +684,12 @@ impl<'v> JoinPlan<'v> {
             // starts none over: a start there would read the place from before
             // the test, without the write, and stand on past a scope holding it.
             let first = k.arms.iter().map(|a| a.span.start).min();
-            let from_written_arm = |s: Point| k.arms.iter().any(|a| a.span.start <= s && contains(a.span, written));
+            let written_arm = k.arms.iter().filter(|a| contains(a.span, written)).map(|a| a.span.start).min();
             let mut lands: Vec<Point> = k
                 .arms
                 .iter()
                 .map(|a| a.span.start)
-                .filter(|&s| s > entry && Some(s) != first && from_written_arm(s) && contains(written_in, Span { start: s, end: s }))
+                .filter(|&s| s > entry && Some(s) != first && written_arm.is_some_and(|w| w <= s) && contains(written_in, Span { start: s, end: s }))
                 .collect();
             // A test written after what it guards runs first.
             if let Some(cond) = k.cond.filter(|cond| k.arms.iter().all(|a| a.span.end <= cond.start)) {
@@ -1225,6 +1229,25 @@ impl<'v> JoinPlan<'v> {
     }
 }
 
+/// The paths out of each branch, by the place that joins there. They are
+/// the same for every write the branch holds, so a chain of N arms that
+/// each write the place asks for them once, not N times. Freed with the
+/// file's joins; it holds what the joins it mints hold.
+#[derive(Default)]
+pub struct PathsOut<'v>(HashMap<(super::Place, *const Construct), std::rc::Rc<(BranchJoin, Vec<&'v Construct>)>>);
+
+impl<'v> PathsOut<'v> {
+    /// `place` fixes `bound_from` and the writes; a write that gives no
+    /// kind (`Writes::kindless`) sees paths of its own.
+    fn of(&mut self, plan: &JoinPlan<'v>, c: &'v Construct, place: &super::Place, bound_from: Option<Point>, writes: Writes<'_>) -> std::rc::Rc<(BranchJoin, Vec<&'v Construct>)> {
+        let find = || std::rc::Rc::new(plan.after_join(c, bound_from, writes));
+        match writes.kindless {
+            Some(_) => find(),
+            None => self.0.entry((place.clone(), c as *const Construct)).or_insert_with(find).clone(),
+        }
+    }
+}
+
 /// Where a place's joins land and stop: the scopes from the site out, the
 /// region the joins stay inside (the binding's scope, or the callable the
 /// site runs in, whichever is nearer), and whether the binding is inside it.
@@ -1757,9 +1780,8 @@ impl super::FileAnalysis {
         rows.extend(untraced.iter().filter_map(|w| Some(PartWrite { name: w.name.clone()?, scope: w.scope, at: w.lands, token: w.of })));
         // The Perl builder makes these regions as it lowers them.
         self.witnesses.confine_writes(&confined_writes(&self.scopes, self.symbols(), &view.bodies, &writes));
-        for w in body_joins(&self.scopes, self.symbols(), &view.bodies, self.refs(), &writes) {
-            self.witnesses.push(w);
-        }
+        let body = body_joins(&self.scopes, self.symbols(), &view.bodies, self.refs(), &writes);
+        self.witnesses.extend(body);
         let (states, stores) = self.member_states(stores, &view.returns);
         for w in states {
             self.witnesses.push(w);
@@ -1768,6 +1790,7 @@ impl super::FileAnalysis {
             return;
         }
         let mut minted: HashSet<(Place, Span, JoinRole)> = HashSet::new();
+        let mut paths = PathsOut::default();
         let mut joins: Vec<Witness> = Vec::new();
         let source = || WitnessSource::Builder(JOIN_SOURCE.into());
         let lands_at = |att: &WitnessAttachment, join: &WitnessAttachment, lands: &[Point], out: &mut Vec<Witness>| {
@@ -1800,7 +1823,7 @@ impl super::FileAnalysis {
                 _ => None,
             };
             let site = WriteSite { place, at, scope: w.scope, home: *home, bound_from, written: w.token, writes: Writes::of(&writes_of[place]) };
-            for (scope, join, lands, arms) in self.write_joins(&plan, &site, &mut minted) {
+            for (scope, join, lands, arms) in self.write_joins(&plan, &mut paths, &site, &mut minted) {
                 let att = WitnessAttachment::Variable { name: w.name.clone(), scope };
                 lands_at(&att, &join, &lands, &mut joins);
                 joins.extend(arms);
@@ -1819,7 +1842,7 @@ impl super::FileAnalysis {
                 written: store.token,
                 writes: Writes::of(&writes_of[&store.place]),
             };
-            for (_, join, lands, arms) in self.write_joins(&plan, &site, &mut minted) {
+            for (_, join, lands, arms) in self.write_joins(&plan, &mut paths, &site, &mut minted) {
                 lands_at(&WitnessAttachment::Place(Box::new(store.place.clone())), &join, &lands, &mut member_joins);
                 member_joins.extend(arms);
             }
@@ -1869,21 +1892,19 @@ impl super::FileAnalysis {
             }
         }
 
-        for mut w in joins {
-            super::bind_variable_witness(&mut w, &self.scopes, |n, at, sc| self.variable_binding_of(n, at, sc));
-            self.witnesses.push(w);
+        for w in &mut joins {
+            super::bind_variable_witness(w, &self.scopes, |n, at, sc| self.variable_binding_of(n, at, sc));
         }
-        for w in member_joins.into_iter().chain(regions) {
-            self.witnesses.push(w);
-        }
+        self.witnesses.extend(joins.into_iter().chain(member_joins).chain(regions));
     }
 
     /// The branch and loop joins a write makes of its place, out to the
     /// place's binding (or the callable the write runs in): each with the
     /// scope it is held to, the points it lands at, and its arms.
-    fn write_joins(
+    fn write_joins<'v>(
         &self,
-        plan: &JoinPlan<'_>,
+        plan: &JoinPlan<'v>,
+        paths: &mut PathsOut<'v>,
         site: &WriteSite<'_>,
         minted: &mut HashSet<(super::Place, Span, crate::model::witnesses::JoinRole)>,
     ) -> Vec<(super::ScopeId, crate::model::witnesses::WitnessAttachment, Vec<Point>, Vec<crate::model::witnesses::Witness>)> {
@@ -1898,7 +1919,7 @@ impl super::FileAnalysis {
         let mut out = Vec::new();
         for (c, _) in holding {
             let found = match c.kind {
-                ControlKind::Branch => plan.branch_joins(c, site.bound_from, self.scopes[site.scope.0 as usize].span, site.written, site.writes),
+                ControlKind::Branch => plan.branch_joins(c, site.place, paths, site.bound_from, self.scopes[site.scope.0 as usize].span, site.written, site.writes),
                 ControlKind::Loop { .. } => plan.loop_joins(c, site.bound_from, site.writes, false),
                 ControlKind::Try { .. } => plan.try_joins(c, site.bound_from, site.writes),
                 ControlKind::Block { .. } => plan.block_joins(c, site.bound_from, site.writes),

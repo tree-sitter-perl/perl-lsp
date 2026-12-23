@@ -5,7 +5,7 @@
 //! query time.
 
 use super::*;
-use crate::model::file_analysis::{body_joins, BoundWrite, guard_region_witnesses, join_arms, Binding, BranchJoin, Construct, ControlKind, JoinPlan, Place, Proofs, Reach, Writes, Written};
+use crate::model::file_analysis::{body_joins, BoundWrite, guard_region_witnesses, join_arms, Binding, BranchJoin, Construct, ControlKind, JoinPlan, PathsOut, Place, Proofs, Reach, Writes, Written};
 use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment, WitnessPayload, WitnessSource, JOIN_SOURCE};
 use std::collections::{HashMap, HashSet};
 
@@ -151,9 +151,7 @@ impl<'a> Builder<'a> {
         let body_facts: Vec<Witness> =
             effect_arms.into_iter().chain(body_joins(&self.scopes, &self.symbols, &view.bodies, &self.refs, &writes)).collect();
         if assignments.is_empty() && seeds.is_empty() {
-            for w in body_facts {
-                self.push_witness(w);
-            }
+            self.push_witnesses(body_facts);
             return;
         }
         let untaken = std::mem::take(&mut self.untaken_proofs);
@@ -162,6 +160,7 @@ impl<'a> Builder<'a> {
             proofs.entry(p.of).or_default().push((&p.place, &p.payload));
         }
         let mut minted: HashSet<(Place, Span, JoinRole)> = HashSet::new();
+        let mut paths = PathsOut::default();
         let mut witnesses: Vec<Witness> = Vec::new();
         // Each loop's head join for each place it carries, for the
         // partitioned heads below.
@@ -230,7 +229,7 @@ impl<'a> Builder<'a> {
                     continue;
                 }
                 let joins = match c.kind {
-                    ControlKind::Branch => plan.branch_joins(c, None, self.scopes[sid.0 as usize].span, span, writes),
+                    ControlKind::Branch => plan.branch_joins(c, &place, &mut paths, None, self.scopes[sid.0 as usize].span, span, writes),
                     ControlKind::Loop { .. } => plan.loop_joins(c, None, writes, localizes(c, &binding)),
                     ControlKind::Try { .. } => plan.try_joins(c, None, writes),
                     ControlKind::Block { .. } => plan.block_joins(c, None, writes),
@@ -290,9 +289,7 @@ impl<'a> Builder<'a> {
             }
         }
 
-        for w in witnesses.into_iter().chain(body_facts) {
-            self.push_witness(w);
-        }
+        self.push_witnesses(witnesses.into_iter().chain(body_facts));
     }
 
     /// Trace partitioning on a loop-carried key's definedness (formalisms

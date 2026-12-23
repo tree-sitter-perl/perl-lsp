@@ -303,3 +303,25 @@ fn a_value_fits_by_its_arms() {
     assert_eq!(fit(&nullable(&class("Bar")), &nullable(&foo), &Unordered), Fit::Undecided);
     assert_eq!(fit(&nullable(&foo), &nullable(&foo), &Unordered), Fit::Yes);
 }
+
+/// `extend` leaves the bag pushing each witness leaves: the same bag order
+/// and the same span order, whatever was held before.
+#[test]
+fn extending_a_bag_is_pushing_each_witness() {
+    for seed in 0..200 {
+        let pushed = random_bag(seed);
+        let ws = pushed.all().to_vec();
+        for split in [0, 1, ws.len() / 2, ws.len()] {
+            let mut bag = WitnessBag::new();
+            for w in &ws[..split] {
+                bag.push(w.clone());
+            }
+            bag.extend(ws[split..].iter().cloned());
+            assert_eq!(format!("{:?}", bag.all()), format!("{:?}", pushed.all()));
+            assert_eq!(bag.spans.len(), pushed.spans.len(), "seed {seed}, split {split}");
+            for (att, order) in &pushed.spans {
+                assert_eq!(format!("{:?}", bag.spans.get(att)), format!("{:?}", Some(order)), "seed {seed}, split {split}");
+            }
+        }
+    }
+}
