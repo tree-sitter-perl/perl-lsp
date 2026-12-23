@@ -720,6 +720,14 @@ impl crate::model::file_analysis::TypeOrder for BagContext<'_> {
         let declared = |c: &str| crate::model::file_analysis::class_declared(c, self.symbols, self.index.lookup());
         crate::model::file_analysis::ancestry_closed(class, self.package_parents, self.index.lookup(), &declared)
     }
+
+    fn withholds(&self) -> bool {
+        self.index.holds_exits()
+    }
+
+    fn note_early_cut(&self) {
+        self.index.note_early_cut()
+    }
 }
 
 /// The class order a query's joins read: its context's, else none.
@@ -1897,6 +1905,12 @@ pub(crate) fn arms_genuinely_agree(
         }
         fn holds(&self, rule: Subsumption) -> bool {
             self.0.holds(rule)
+        }
+        fn withholds(&self) -> bool {
+            self.0.withholds()
+        }
+        fn note_early_cut(&self) {
+            self.0.note_early_cut()
         }
     }
     match crate::model::file_analysis::join_all(types, &Agreement(order))? {

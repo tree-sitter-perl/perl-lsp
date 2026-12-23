@@ -4133,3 +4133,31 @@ fn a_parent_in_this_file_does_not_answer_ahead_of_one_in_another() {
         }
     }
 }
+
+/// A union past the cap is one kind fewer where the index says one of its
+/// classes is another's subclass. A row made without the index cannot count
+/// that, so it is left to the file, and rows on answers as rows off.
+#[test]
+fn a_wide_union_with_a_subclass_answers_alike_with_rows_on() {
+    let class = |n: &str, isa: &str| parse_source_to_cached(&format!("package {n};\n{isa}sub new {{ return bless {{}}, shift }}\n1;\n"), n);
+    let mods = [class("A1", ""), class("A2", ""), class("A3", ""), class("A4", ""), class("KidA", "our @ISA = ('A1');\n")];
+    let arms: String = ["A2", "A3", "A4", "KidA"].iter().enumerate().map(|(i, c)| format!("if ($_[1] == {i}) {{ return bless {{}}, '{c}' }} ")).collect();
+    let maker = parse_source_to_cached(&format!("package Maker;\nsub make {{ {arms}return bless {{}}, 'A1' }}\n1;\n"), "Maker");
+    let src = "use Maker;\nmy $o = Maker->make($n);\n1;\n";
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+    let tree = parser.parse(src, None).unwrap();
+    let fa = crate::build::builder::build(&tree, src.as_bytes());
+    for idx in [ModuleIndex::new_for_test(), index_keeping_rows_in_memory()] {
+        for m in mods.iter().chain([&maker]) {
+            idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
+        }
+        for _ in 0..2 {
+            let t = fa.inferred_type_via_bag_ctx("$o", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0)), Some(&idx)).expect("typed");
+            let mut classes: Vec<String> = Vec::new();
+            t.for_each_class_name(&mut |c| classes.push(c.to_string()));
+            classes.sort();
+            assert_eq!(classes, ["A1", "A2", "A3", "A4"], "{t:?}");
+        }
+    }
+}

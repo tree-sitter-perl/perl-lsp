@@ -985,14 +985,14 @@ pub fn aux_reached(t: &InferredType) -> Vec<u32> {
 /// when the body or an aux it reaches holds a frame still open above.
 /// `names`: what each frame of the system is the value of, where the
 /// engine knows (a recursion the solve closes is named by it).
-pub fn solve_frame(name: u32, body: &InferredType, rules: LangRules, untyped: Untyped, names: &dyn Fn(u32) -> Option<DefName>) -> Result<(Option<InferredType>, Vec<(u32, Option<InferredType>)>), Unspelled> {
+pub fn solve_frame(name: u32, body: &InferredType, order: &dyn TypeOrder, untyped: Untyped, names: &dyn Fn(u32) -> Option<DefName>) -> Result<(Option<InferredType>, Vec<(u32, Option<InferredType>)>), Unspelled> {
     let inside = system(name, body);
     let auxes: Vec<(u32, Aux)> = AUX.with(|a| inside.iter().filter_map(|k| a.borrow().get(k).map(|x| (*k, x.clone()))).collect());
     let frames: Vec<(u32, InferredType)> = DEFERRED.with(|d| inside.iter().filter_map(|k| d.borrow().get(k).map(|b| (*k, b.clone()))).collect());
     let mut eqs = vec![Equation { name, term: EqTerm::Body(body) }];
     eqs.extend(frames.iter().map(|(k, b)| Equation { name: *k, term: EqTerm::Body(b) }));
     eqs.extend(auxes.iter().map(|(k, a)| Equation { name: *k, term: EqTerm::Aux(a) }));
-    let out = solve_frames_named(&eqs, rules, untyped, names)?;
+    let out = solve_frames_named(&eqs, order, untyped, names)?;
     let mut it = out.into_iter();
     let (_, frame) = it.next().expect("the frame's own equation");
     Ok((frame, it.collect()))
@@ -1361,12 +1361,12 @@ pub fn sends_filled(inside: &[u32]) -> bool {
 
 /// Solve the unknowns `inside` set aside (aux and deferred frames), whose
 /// equations name nothing outside them: each one's least value.
-pub fn solve_set_aside(inside: &[u32], rules: LangRules, names: &dyn Fn(u32) -> Option<DefName>) -> Result<Vec<(u32, Option<InferredType>)>, Unspelled> {
+pub fn solve_set_aside(inside: &[u32], order: &dyn TypeOrder, names: &dyn Fn(u32) -> Option<DefName>) -> Result<Vec<(u32, Option<InferredType>)>, Unspelled> {
     let auxes: Vec<(u32, Aux)> = AUX.with(|a| inside.iter().filter_map(|k| a.borrow().get(k).map(|x| (*k, x.clone()))).collect());
     let frames: Vec<(u32, InferredType)> = DEFERRED.with(|d| inside.iter().filter_map(|k| d.borrow().get(k).map(|b| (*k, b.clone()))).collect());
     let mut eqs: Vec<Equation> = frames.iter().map(|(k, b)| Equation { name: *k, term: EqTerm::Body(b) }).collect();
     eqs.extend(auxes.iter().map(|(k, a)| Equation { name: *k, term: EqTerm::Aux(a) }));
-    solve_frames_named(&eqs, rules, Untyped::Anything, names)
+    solve_frames_named(&eqs, order, Untyped::Anything, names)
 }
 
 /// The equation a frame set aside for a later system was given.
@@ -1601,6 +1601,14 @@ pub struct SysKey {
     asked: usize,
 }
 
+/// A system's answers, each unknown's by its position.
+struct Solved {
+    values: Vec<(u32, Option<Ty>)>,
+    /// Some union was cut that another class order might have kept whole
+    /// (`TypeOrder::note_early_cut`): the solve knows none.
+    cut_early: bool,
+}
+
 impl From<Unlowered> for Unspelled {
     fn from(u: Unlowered) -> Unspelled {
         match u {
@@ -1745,7 +1753,7 @@ impl SysKey {
 
     /// The system solved: every unknown's answer by its position, the work
     /// charged to the asker's query (`Store::charge`).
-    fn run(&self, untyped: Untyped) -> Result<Vec<(u32, Option<Ty>)>, ir::Refusal> {
+    fn run(&self, untyped: Untyped) -> Result<Solved, ir::Refusal> {
         use crate::solver::solve::{solve_system, Solver, System};
         // An answer may be as large as what the equations hold, and a print
         // past that is only its shared parts unfolding: as every seam that
@@ -1792,7 +1800,7 @@ impl SysKey {
         if store.stats.print_cut > 0 {
             crate::util::ghost_stats::count("solver.print_cut");
         }
-        Ok(sys.unknowns.iter().copied().zip(every).collect())
+        Ok(Solved { values: sys.unknowns.iter().copied().zip(every).collect(), cut_early: store.stats.cut_early > 0 })
     }
 }
 
@@ -1967,8 +1975,9 @@ const WRITE_SIZE_BOUND: usize = 1 << 14;
 
 /// The least solution of the frames' equations, per frame name, as engine
 /// types. `None` for a frame is the bottom (no value: the frame never ends).
-pub fn solve_frames(eqs: &[Equation<'_>], rules: LangRules) -> Result<Vec<(u32, Option<InferredType>)>, Unspelled> {
-    solve_frames_named(eqs, rules, Untyped::Anything, &|_| None)
+#[cfg(test)]
+pub fn solve_frames(eqs: &[Equation<'_>], order: &dyn TypeOrder) -> Result<Vec<(u32, Option<InferredType>)>, Unspelled> {
+    solve_frames_named(eqs, order, Untyped::Anything, &|_| None)
 }
 
 /// What names unknown `name`: its own name, or, for a write on a value held
@@ -1994,8 +2003,8 @@ fn agreed_name(of: &[u32], eqs: &[Equation<'_>], names: &dyn Fn(u32) -> Option<D
     DefName::agreed(of.iter().filter_map(|&i| eqs.get(i as usize).and_then(|e| unknown_name(e.name, names))))
 }
 
-pub fn solve_frames_named(eqs: &[Equation<'_>], rules: LangRules, untyped: Untyped, names: &dyn Fn(u32) -> Option<DefName>) -> Result<Vec<(u32, Option<InferredType>)>, Unspelled> {
-    let key = crate::util::ghost_stats::timed("solver.key", || SysKey::of(eqs, rules))?;
+pub fn solve_frames_named(eqs: &[Equation<'_>], order: &dyn TypeOrder, untyped: Untyped, names: &dyn Fn(u32) -> Option<DefName>) -> Result<Vec<(u32, Option<InferredType>)>, Unspelled> {
+    let key = crate::util::ghost_stats::timed("solver.key", || SysKey::of(eqs, lang_rules(order)))?;
     if crate::util::ghost_stats::enabled() {
         // the same system solved again (a memo the queries miss)
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -2016,7 +2025,10 @@ pub fn solve_frames_named(eqs: &[Equation<'_>], rules: LangRules, untyped: Untyp
             }
         })
     })?;
-    let by_id: HashMap<u32, Option<Ty>> = every.iter().cloned().collect();
+    if every.cut_early {
+        order.note_early_cut();
+    }
+    let by_id: HashMap<u32, Option<Ty>> = every.values.iter().cloned().collect();
     Ok(eqs
         .iter()
         .enumerate()
@@ -2040,7 +2052,7 @@ mod solve_memo {
     const MIN_EQUATIONS: usize = 16;
     const MAX_KEY_BYTES: usize = 64 << 20;
 
-    type Every = Arc<Vec<(u32, Option<Ty>)>>;
+    type Every = Arc<Solved>;
 
     /// What a solve charged its query's meter, work and bytes
     /// (`Store::charge`): a hit charges it again, so where a query is cut
@@ -2069,7 +2081,7 @@ mod solve_memo {
         Some(ON.get_or_init(Mutex::default))
     }
 
-    pub(super) fn solved(equations: usize, k: &SysKey, solve: impl FnOnce() -> Result<Vec<(u32, Option<Ty>)>, Unspelled>) -> Result<Every, Unspelled> {
+    pub(super) fn solved(equations: usize, k: &SysKey, solve: impl FnOnce() -> Result<Solved, Unspelled>) -> Result<Every, Unspelled> {
         let Some(m) = memo().filter(|_| equations >= MIN_EQUATIONS && !k.holds_lazy()) else { return solve().map(Arc::new) };
         let hit = m.lock().unwrap_or_else(|e| e.into_inner()).solved.get(k).cloned();
         if let Some((e, _)) = hit.filter(|(_, cost)| replay(*cost)) {
@@ -2143,7 +2155,7 @@ mod tests {
     #[test]
     fn a_frame_holding_itself_solves_to_its_least_value() {
         let t = ty(json!({ "Union": ["String", { "Sequence": { "form": 0, "layout": null, "slots": { "Def": [hold(7)] } } }] }));
-        let out = solve_frames(&[Equation { name: 7, term: EqTerm::Body(&t) }], LangRules::PERL).expect("spelled");
+        let out = solve_frames(&[Equation { name: 7, term: EqTerm::Body(&t) }], &crate::model::file_analysis::Unordered).expect("spelled");
         let (name, v) = &out[0];
         assert_eq!(*name, 7);
         let v = v.as_ref().expect("a value");
@@ -2153,7 +2165,7 @@ mod tests {
     #[test]
     fn a_hold_of_a_frame_outside_the_system_is_refused() {
         let t = ty(json!({ "Union": ["String", hold(3)] }));
-        assert_eq!(solve_frames(&[Equation { name: 7, term: EqTerm::Body(&t) }], LangRules::PERL).err(), Some(Unspelled::Foreign(3)));
+        assert_eq!(solve_frames(&[Equation { name: 7, term: EqTerm::Body(&t) }], &crate::model::file_analysis::Unordered).err(), Some(Unspelled::Foreign(3)));
     }
 
     fn call(args: Vec<InferredType>, cases: Vec<(Receiver, Option<InferredType>)>) -> AuxOp {
@@ -2347,7 +2359,7 @@ mod tests {
     fn two_frames_holding_each_other_solve_jointly() {
         let a = ty(json!({ "Union": ["Numeric", hold(2)] }));
         let b = ty(json!({ "Union": ["String", hold(1)] }));
-        let out = solve_frames(&[Equation { name: 1, term: EqTerm::Body(&a) }, Equation { name: 2, term: EqTerm::Body(&b) }], LangRules::PERL).expect("spelled");
+        let out = solve_frames(&[Equation { name: 1, term: EqTerm::Body(&a) }, Equation { name: 2, term: EqTerm::Body(&b) }], &crate::model::file_analysis::Unordered).expect("spelled");
         assert_eq!(out[0].1, out[1].1, "{out:?}");
     }
 }

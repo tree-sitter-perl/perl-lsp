@@ -27,6 +27,12 @@ impl TypeOrder for Classes {
     fn holds(&self, rule: Subsumption) -> bool {
         rule != Subsumption::ListIntoMap
     }
+
+    fn withholds(&self) -> bool {
+        false
+    }
+
+    fn note_early_cut(&self) {}
 }
 
 struct Maps;
@@ -43,6 +49,12 @@ impl TypeOrder for Maps {
     fn holds(&self, rule: Subsumption) -> bool {
         rule == Subsumption::ListIntoMap
     }
+
+    fn withholds(&self) -> bool {
+        false
+    }
+
+    fn note_early_cut(&self) {}
 }
 
 struct Rng(u64);

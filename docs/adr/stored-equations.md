@@ -25,8 +25,19 @@ The row is a `StoredRow`: `System { term, eqs }` (aux names renamed to
 `AUX_BASE + i`), `Nothing` (the file answers nothing whatever is passed), or
 `Decode(Unstorable)` (the system names something only the file's bag can
 read: a lazy write's site, a handed-out frame, a deferred frame, a callee
-of its own, a local read, a filled call). A refusal is counted under
+of its own, a local read, a filled call; or a union cut too early, below).
+A refusal is counted under
 `stored.refused.*`; `Spent` (a budget cut) is never kept.
+
+A union of more than four kinds is cut to unknown, and a subclass beside its
+parent is no kind of its own. A run without the index cannot tell: `A1`,
+`A2`, `A3`, `A4` and `KidA` are five kinds to it and four to a reader who
+knows `KidA` is an `A1`. The reader's cut is the right one (formalisms
+`Solver/LateOrder.lean`, `cut_late`, `cut_early_wrong`), so a run that cut
+such a union (`TypeOrder::note_early_cut`) leaves no system: its row is
+`Decode(CutEarly)`. No memo may hide the cut: a value store whose order
+withholds classes is kept apart and dropped once it cut, the solve memo keeps
+the fact beside the answer, and a shared list's join is not kept.
 
 A reader loads the system under fresh names, binds the frees to its own
 receiver and arguments, and answers it with its own index
@@ -102,6 +113,8 @@ the key's system (`FileAnalysis::edge_answers`, `StoredRow::digest`):
 - What a system goes on without is part of the surface too
   (`Surface::assumed`): a fact asked of another file, a receiver a call waits
   on, and how each callable of the file ends (`EdgeReads`).
+- A package's parents are compared in the order they stand, which is the
+  order Perl looks a method up in.
 - An exit answers with a free unknown in these runs (`engine::outside`), so a
   loop over one stays open. Answered by nothing, the loop closes as if
   nothing were left to ask, and an edit inside it does not show.

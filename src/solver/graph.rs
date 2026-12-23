@@ -894,6 +894,9 @@ pub struct Stats {
     /// bottom (I1 says there are none).
     pub i1_violations: u64,
     pub widened_top: u64,
+    /// Unions cut that another class order might have kept whole
+    /// (`order::cut_early`).
+    pub cut_early: u64,
     pub guard_unknown: u64,
     /// The asker's query budget ran out (`Store::spent`).
     pub spent: bool,
@@ -5947,7 +5950,14 @@ impl Core {
                 }
             }
         }
+        // a class takes in the strings that name it and the classes below it
+        let classes = v.arms.iter().filter(|a| self.class_of(a).is_some()).count();
+        let named = if self.cfg.rules.class_name_is_class && classes > 0 { v.arms.iter().filter(|a| self.names_class(a).is_some()).count() } else { 0 };
         let (tags, mut others): (Vec<Arm>, Vec<Arm>) = v.arms.iter().filter(|a| !matches!(a, Arm::Seq { .. })).cloned().partition(|a| self.is_tag(a));
+        let tags_go = named > 0 && named == tags.len();
+        if super::order::cut_early(kinds, classes + tags_go as usize, self.cfg.width_cap) || (tags.len() > self.cfg.width_cap && tags.len() - named <= self.cfg.width_cap) {
+            self.stats.cut_early += 1;
+        }
         // strings go the lists' way: the one form above them
         if tags.len() > self.cfg.width_cap {
             let string = Arm::Atom("String".into());

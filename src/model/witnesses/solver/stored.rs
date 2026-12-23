@@ -103,6 +103,9 @@ pub enum Unstorable {
     /// (an attachment, the call it is entered under, an unknown of the
     /// file's): the reader cannot apply it alone.
     Stated,
+    /// A union was cut to unknown before the reader's index could say one of
+    /// its classes takes in another (`TypeOrder::note_early_cut`).
+    CutEarly,
 }
 
 /// What a reader passes for one key: the key, and the shape of its receiver
@@ -284,6 +287,7 @@ impl Unstorable {
             Unstorable::Spent => "stored.refused.spent",
             Unstorable::Send => "stored.refused.send",
             Unstorable::Stated => "stored.refused.stated",
+            Unstorable::CutEarly => "stored.refused.cut_early",
         }
     }
 }
