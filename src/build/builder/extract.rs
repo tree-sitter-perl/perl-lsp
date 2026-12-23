@@ -756,8 +756,7 @@ impl<'a> Builder<'a> {
                         && self.syntax.parent(n).is_some_and(|p| p.is(Kind::RefgenExpression))
                 }
                 // `&f;`: the call hands the caller's `@_` on as it is.
-                _ => n.field(Field::Arguments).is_none()
-                    && n.field(Field::Function).and_then(|f| f.utf8_text(self.source).ok()).is_some_and(|t| t.starts_with('&')),
+                _ => crate::cst::hands_args_on(n, self.source),
             };
             if let Some(sid) = aliases.then(|| self.enclosing_callable(n.start_position())).flatten() {
                 writers.insert(sid);

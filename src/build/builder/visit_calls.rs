@@ -390,10 +390,7 @@ impl<'a> Builder<'a> {
                 // name (`&{...}` derefs and `&$var` are handled / skipped
                 // above — only a static `&name` reaches here). `raw` keeps the
                 // node-aligned text for span math.
-                let name = raw
-                    .strip_prefix('&')
-                    .filter(|n| n.chars().all(|c| c.is_alphanumeric() || c == '_' || c == ':'))
-                    .unwrap_or(raw);
+                let name = crate::cst::sub_by_sigil(node, self.source).unwrap_or(raw);
                 let resolved_package = self.resolve_call_package(name, node.start_position());
                 if let Some(pkg) = resolved_package.clone().or_else(|| self.current_package.clone()) {
                     self.plain_called_subs.insert((pkg, bare_name(name).to_string()));
