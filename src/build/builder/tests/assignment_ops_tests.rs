@@ -704,7 +704,8 @@ fn an_assignment_hands_on_what_it_stores() {
         let fa = build_fa(&src);
         fa.sub_return_type_at_arity("f", None).as_ref().map_or_else(|| "-".into(), crate::model::file_analysis::format_type_shape)
     };
-    const OPEN: &str = "Hopefully<unknown>";
+    // What nothing names may be missing as much as anything.
+    const OPEN: &str = "unknown";
     for (body, want) in [
         // The names a chain gives one value.
         ("$c = $d = {}; fill($c); return $d->{m};", OPEN),
@@ -731,7 +732,7 @@ fn an_assignment_hands_on_what_it_stores() {
         ("my $r = \\(my $e = 5); return $e;", "Numeric|…"),
         // A test keeps no value, a return moves it, and a value with no
         // parts has nothing to open.
-        ("if ($c = { a => 1 }) { return $c->{no} }", "Undef"),
+        ("if ($c = { a => 1 }) { return $c->{no} }", "Hopefully<Undef>"),
         ("return $c = { a => 1 };", "{ a: Numeric }"),
         ("$c = $d = 5; return $c;", "Numeric"),
         ("$c = $d = A->new; return $c;", "A"),

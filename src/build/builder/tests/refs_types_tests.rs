@@ -583,8 +583,9 @@ fn a_write_after_a_closure_keeps_what_the_closure_may_write() {
     let t = fa.sub_return_type_at_arity("t", None).expect("typed");
     // The closure may have written any key, so the hash is open, and a
     // write on an open value keeps its keys hoped. What the closure hands
-    // back is what `$h{a}` holds, so whoever takes it may write there too.
-    assert_eq!(format_type_shape(&t), "{ a: Hopefully<unknown>, b: Hopefully<Numeric|…>, … }");
+    // back is what `$h{a}` holds, so whoever takes it may write there too:
+    // `a` holds anything, which the open rest says already.
+    assert_eq!(format_type_shape(&t), "{ b: Hopefully<Numeric|…>, … }");
 }
 
 #[test]
