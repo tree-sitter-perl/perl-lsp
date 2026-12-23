@@ -5311,15 +5311,14 @@ impl ReducerRegistry {
             let parent_att = rekey(q.attachment, p);
             let sub_q = ladder.keep_arity(q.derive(&parent_att));
             let v = self.query_rec(bag, &sub_q, state);
-            // The first class that defines the callable is the one the call runs:
-            // one that types nothing still ends the walk, and the parents
-            // after it say nothing of the call.
-            let v = match &*v {
-                ReducedValue::None if class_defines(bag, ctx, &parent_att) => ReducedValue::Type(InferredType::Unknown),
-                v => v.clone(),
-            };
-            if let std::ops::ControlFlow::Break(v) = rungs.offer(ladder, state, v) {
+            if let std::ops::ControlFlow::Break(v) = rungs.offer(ladder, state, (*v).clone()) {
                 return v;
+            }
+            // The first class that defines the callable is the one the call
+            // runs: one that types nothing still ends the walk, and the
+            // parents after it say nothing of the call.
+            if matches!(*v, ReducedValue::None) && defined_up_from(bag, ctx, rekey, &parent_att) {
+                break;
             }
         }
         rungs.rest()
@@ -8132,12 +8131,7 @@ impl ReducerRegistry {
             Callee::Method { name, lookup: Lookup::Receiver, .. } => self.with_overrides(bag, q, state, found, name, &recv, arity, demand, &arg_types),
             _ => found,
         };
-        // A method found but untyped says no more of its value than one
-        // nothing declares: what else is known of the call answers first.
-        let untyped = found.as_ref().filter(|t| !t.is_known()).cloned();
-        let found = found
-            .filter(|t| t.is_known())
-            .or_else(|| recv.as_ref()?.as_parametric()?.method_returns(&flavor_method?));
+        let found = found.or_else(|| recv.as_ref()?.as_parametric()?.method_returns(&flavor_method?));
         let constructs = matches!(callee, Callee::Method { constructs: true, .. });
         // An invocant leaves its method as the object this call passed.
         let found = found.map(|t| settle_invocant(t, &recv, class_order(q)));
@@ -8154,7 +8148,6 @@ impl ReducerRegistry {
                 false => class,
             })
         })
-        .or(untyped)
     }
 
     /// A method's own invocant (`FirstParam`) may be an object of any class
@@ -8973,6 +8966,25 @@ fn class_defines(bag: &WitnessBag, ctx: &BagContext, att: &WitnessAttachment) ->
     let WitnessAttachment::Member { owner, space, name, aspect: MemberAspect::Returns } = att else { return false };
     defines_member_here(bag, owner, *space, name)
         || ctx.index.answering().is_some_and(|idx| idx.module_declaring_method_in_package(name, owner).is_some())
+}
+
+/// Whether the class whose return `att` asks for, or any class above it,
+/// defines the callable.
+fn defined_up_from(bag: &WitnessBag, ctx: &BagContext, rekey: fn(&WitnessAttachment, String) -> WitnessAttachment, att: &WitnessAttachment) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    let mut ask = vec![att.clone()];
+    while let Some(att) = ask.pop() {
+        if class_defines(bag, ctx, &att) {
+            return true;
+        }
+        let WitnessAttachment::Member { owner, .. } = &att else { continue };
+        if !seen.insert(owner.clone()) {
+            continue;
+        }
+        let parents = crate::model::file_analysis::parents_of(owner, ctx.package_parents, ctx.index.lookup(), ctx.app_surface_consumers);
+        ask.extend(parents.into_iter().map(|p| rekey(&att, p)));
+    }
+    false
 }
 
 /// Where an edge with no read position asks a binding from: the end of the
