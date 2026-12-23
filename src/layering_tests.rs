@@ -630,7 +630,7 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/witnesses/mutation_extension.rs", 102, "engine value rules: layer 3 (one join, write, part read) (the write; +1 typing the right sides a write looks into)"),
         ("model/witnesses/query.rs", 7, "engine value rules: layer 3 (one join, write, part read)"),
         ("model/witnesses/reducers.rs", 103, "engine value rules: layer 3 (one join, write, part read)"),
-        ("model/witnesses/registry.rs", 327, "engine value rules: layer 3 (one join, write, part read); payload reads: layer 4"),
+        ("model/witnesses/registry.rs", 326, "engine value rules: layer 3 (one join, write, part read); payload reads: layer 4"),
         ("model/witnesses/solver/engine.rs", 72, "the typed bridge: deleted at layer 6 (+2 `Closed::Lazy`: which right sides a write looks into)"),
         ("model/witnesses/solver/mod.rs", 5, "the typed bridge: deleted at layer 6"),
         ("model/witnesses/solver/stored.rs", 20, "the stored form: layer 6"),

@@ -1346,11 +1346,12 @@ impl<'a> Builder<'a> {
                 WitnessPayload::Edge(WitnessAttachment::Expr(at))
             }
             // `$x = D` is the first value of `(@_[slot..], D)`: an argument
-            // passed, undef among them, stands before the default.
+            // passed, undef among them, stands before the default, which
+            // runs only where none is.
             Some(default) => {
                 self.emit_expr_witness(default);
                 let entry = |of, gives| ListEntry { value: WitnessAttachment::Expr(of), gives };
-                let list = vec![entry(passed, EntryGives::List), entry(node_to_span(default), EntryGives::One)];
+                let list = vec![entry(passed, EntryGives::List), entry(node_to_span(default), EntryGives::OneIfReached)];
                 self.push_witness(w(WitnessAttachment::Expr(passed), window(ProjectionStep::Tail(slot)), passed));
                 self.push_witness(w(WitnessAttachment::Expr(at), WitnessPayload::Tuple(list), at));
                 WitnessPayload::Projected { base: WitnessAttachment::Expr(at), step: ProjectionStep::ArrayIndex(0) }
