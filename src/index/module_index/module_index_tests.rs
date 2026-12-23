@@ -1900,9 +1900,9 @@ fn an_exhausted_consult_budget_degrades_instead_of_running_forever() {
 }
 
 /// An answer a walk out of budget made short of a consult is that walk's
-/// alone: the next walk, with budget, asks again in place of reading it from
-/// the memo the two share. An answer that asked no other file is whole
-/// whatever the budget, and is filed.
+/// alone: a later question of the same walk reads it, since the budget stays
+/// spent and walking again is refused the same consult; the next walk, with
+/// budget, asks again in place of reading it from the memo the two share.
 #[test]
 fn an_answer_refused_a_consult_is_not_remembered_past_its_walk() {
     use crate::model::witnesses::{FoldMemoScope, ResolutionSession};
@@ -1913,7 +1913,7 @@ fn an_answer_refused_a_consult_is_not_remembered_past_its_walk() {
     let idx = ModuleIndex::new_for_test();
     idx.register_workspace_module(provider.path.to_path_buf(), Arc::clone(&provider.analysis));
     let caller = parse_source_to_cached(
-        "package Caller;\nuse Prov;\nsub wrap { return Prov->make }\nsub here { return bless {}, 'Here' }\n1;\n",
+        "package Caller;\nuse Prov;\nsub wrap { return Prov->make }\n1;\n",
         "Caller",
     );
     let lookup: &dyn crate::model::file_analysis::CrossFileLookup = &idx;
@@ -1928,10 +1928,11 @@ fn an_answer_refused_a_consult_is_not_remembered_past_its_walk() {
         let _s = ResolutionSession::enter_with_budget(Some(lookup), 0);
         assert_eq!(ask(), None, "no budget: no cross-file answer");
         let wrap = crate::model::witnesses::WitnessAttachment::returns_of("Caller", "wrap");
-        let local = crate::model::witnesses::WitnessAttachment::returns_of("Caller", "here");
-        let _ = caller.analysis.find_method_return_type("Caller", "here", Some(lookup), None);
-        assert_eq!(crate::model::witnesses::fold_memo_entries(&wrap), 0, "an answer short of a consult is not filed");
-        assert_eq!(crate::model::witnesses::fold_memo_entries(&local), 1, "one that asked no other file is, budget or none");
+        assert_eq!(crate::model::witnesses::fold_memo_entries(&wrap), 1, "an answer short of a consult is filed for its walk");
+        let refusals = || ResolutionSession::stats().unwrap().refusals;
+        let walked = refusals();
+        assert_eq!(ask(), None);
+        assert_eq!(refusals(), walked, "asked again in the same walk, it is read and not walked");
     }
     let _s = ResolutionSession::enter(Some(lookup));
     assert_eq!(ask().as_deref(), Some("Res"), "a walk with budget asks again");
