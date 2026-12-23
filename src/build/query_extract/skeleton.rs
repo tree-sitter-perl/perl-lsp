@@ -2214,6 +2214,7 @@ impl SkeletonAnalysis {
         // the write itself, never a member the settling resolves to).
         settle_member_writes(&mut fa, member_writes, &class_scopes);
         declare_slots(&mut fa, slot_writes, &class_scopes);
+        fa.lay_unseen_member_writes();
         fa
     }
 }

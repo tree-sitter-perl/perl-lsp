@@ -3909,7 +3909,7 @@ struct H {
     let fa = LanguageRegistry::compiled().for_path(&p).unwrap().analyze_with_path(src, Some(&p));
     let at = Point::new(13, 8);
     let ty = |v: &str| fa.inferred_type_via_bag(v, at);
-    assert_eq!(ty("a"), Some(InferredType::ClassName("Bar".into())), "an undeclared member takes its write");
+    assert_eq!(ty("a"), Some(InferredType::Open(Box::new(InferredType::ClassName("Bar".into())))), "an undeclared member takes its write, or another file's");
     assert_eq!(ty("b"), Some(InferredType::ClassName("Foo".into())), "a declared member keeps its type");
 }
 

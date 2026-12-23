@@ -2763,14 +2763,6 @@ impl super::FileAnalysis {
         let source = || WitnessSource::Builder("untraced_write".into());
         let mut minted: Vec<Witness> = Vec::new();
         for w in self.witnesses.all() {
-            // A static member is read through its class, as a member, from
-            // any code that names the class: past whatever ran before.
-            if let (WA::Member { .. }, WP::Edge(WA::Place(p))) = (&w.attachment, &w.payload) {
-                if matches!(p.root, Binding::Lexical(sid) if stored.contains(&sid)) && p.path.is_empty() {
-                    minted.push(Witness { attachment: w.attachment.clone(), source: source(), payload: top.clone(), span: w.span });
-                }
-                continue;
-            }
             if let (WA::Expr(at), WP::Invoke { .. }) = (&w.attachment, &w.payload) {
                 if let Some(body) = body_of(*at) {
                     calls.push((*at, body));
@@ -2850,6 +2842,46 @@ impl super::FileAnalysis {
             self.witnesses.push(w);
         }
         laid
+    }
+
+    /// A member is read through its object or its class, by code that runs
+    /// after whatever else names it, so a read of it takes what the writes
+    /// seen here leave, or anything: each member an assignment may store to
+    /// takes one more write, of the top. A constant is set where it is
+    /// declared, and an instance member with a declared type holds what the
+    /// declaration says whoever writes it.
+    // TODO(closed-stored-reads): a member reads closed once the whole
+    // program vouches for every file naming its class. Owner: the
+    // whole-program epic.
+    pub(crate) fn lay_unseen_member_writes(&mut self) {
+        use super::{Binding, SymbolFlags};
+        use crate::model::witnesses::{MemberAspect, Witness, WitnessAttachment as WA, WitnessPayload as WP, WitnessSource};
+        let spaces = self.member_spaces();
+        let mut stored: HashMap<WA, Span> = HashMap::new();
+        for w in self.witnesses.all() {
+            let WA::Member { aspect: MemberAspect::Holds, .. } = &w.attachment else { continue };
+            let WP::Edge(from) = &w.payload else { continue };
+            let written = match from {
+                WA::Place(p) => match p.root {
+                    Binding::Lexical(sid) if p.path.is_empty() => {
+                        let sym = self.symbol(sid);
+                        self.is_stored(sym)
+                            || (!sym.flags.intersects(SymbolFlags::CONSTANT) && self.witnesses.bounds_of(from).next().is_none())
+                    }
+                    _ => false,
+                },
+                _ => true,
+            };
+            if written && w.attachment.is_stored_place(&spaces) {
+                stored.entry(w.attachment.clone()).or_insert(w.span);
+            }
+        }
+        let mut stored: Vec<(WA, Span)> = stored.into_iter().collect();
+        stored.sort_by_key(|(at, span)| ((span.start.row, span.start.column), format!("{at:?}")));
+        for (attachment, span) in stored {
+            let payload = crate::model::witnesses::StatedType::unknown().into();
+            self.witnesses.push(Witness { attachment, source: WitnessSource::Builder("unseen_write".into()), payload, span });
+        }
     }
 
     /// Where the callable whose body is `body` is named: ahead of the body.
