@@ -331,3 +331,15 @@ sub looped_after { my $h = {}; $h->{$_[0]} = Q->new; my ($r, $k, $v) = (1); $r =
     assert_eq!(returns(src, "looped"), "Numeric|Q");
     assert_eq!(returns(src, "looped_after"), "Numeric|Q");
 }
+
+/// A guard proves something of the value under it. One that tests a value
+/// nothing typed yet says nothing, and hides nothing the rest of the test
+/// found: `$c && $c->{p}` tests `$c` before `->{p}` uses it as a hash.
+#[test]
+fn a_guard_that_says_nothing_hides_nothing_the_test_found() {
+    for test in ["$c && $c->{p}", "defined $c && $c->{p}", "ref $c && $c->{p}", "$c and $c->{p} and $c->{q}", "$c->{p} && $c"] {
+        let src = format!("sub f {{ my ($s, $c) = @_; if ({test}) {{ my $y = $c; return $y }} die }}");
+        assert_eq!(returns(&src, "f"), "HashRef", "{test}");
+    }
+    assert_eq!(returns("sub f { my ($s, $c) = @_; if ($c && $c->[0]) { my $y = $c; return $y } die }", "f"), "ArrayRef");
+}
