@@ -6364,11 +6364,11 @@ class F {
     // No code writes a constant: what it declares is all it holds.
     let closed: Vec<String> = ["x", "o", "fr", "d"].iter().map(|v| shown(v)).collect();
     assert_eq!(closed, ["array{string, string}"; 4]);
-    // A property, static or not, is written by code this file need not
-    // hold: the whole value is open, and so is each part of it. An open
-    // tuple ends as an open shape does.
+    // The parts of a property's value are open, static or not, and an open
+    // tuple ends as an open shape does; a static one is the class's, set
+    // past whatever ran before, so the whole value is open too.
     let open: Vec<String> = ["s", "b", "m"].iter().map(|v| shown(v)).collect();
-    assert_eq!(open, ["array{string|…, string|…, …}|…", "array{string|…, string|…, …}|…", "array{k: Hopefully<int|float|…>, …}|…"]);
+    assert_eq!(open, ["array{string|…, string|…, …}|…", "array{string|…, string|…, …}", "array{k: Hopefully<int|float|…>, …}"]);
 }
 
 /// A property's default is one write among those other files may make, so a
@@ -6387,6 +6387,8 @@ fn a_property_default_is_one_write_among_others() {
     assert_eq!(ret("public $p = 1;", "$this->p"), ret("public static $p = 1;", "self::$p"), "an instance property reads as a static one");
     assert_eq!(ret("function w() { $this->q = 1; }", "$this->q"), open(T::Numeric), "a property no declaration names");
     assert_eq!(ret("public int $p = 1;", "$this->p"), Some(T::Numeric), "a declared type");
+    assert_eq!(ret("private $p = 1;", "$this->p"), Some(T::Numeric), "a private property, written by its own class");
+    assert_eq!(ret("protected $p = 1;", "$this->p"), open(T::Numeric), "a subclass writes a protected one");
     assert_eq!(ret("const P = 1;", "self::P"), Some(T::Numeric), "a constant");
     let looped = php("<?php\nclass C { public $p = null;\nfunction f() { foreach ($this->p as $x) { return $x; } return 1; } }\n");
     assert_ne!(looped.sub_return_type_at_arity("f", Some(0)), Some(T::Never));
