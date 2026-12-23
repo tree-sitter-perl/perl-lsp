@@ -85,12 +85,27 @@ pub enum Handles {
     OneValue,
     /// Takes the element it is handed out of its container (`delete $h{k}`).
     Removes,
+    /// Says something about the operand and hands no value of it on
+    /// (`defined $x`, `exists $h{k}`).
+    Asks(Asked),
+    /// Runs the text it is handed as code, in the lexical scope the call is
+    /// written in (`eval $code`, `evalbytes $code`).
+    RunsText,
     /// Reports the demand its callable was asked under (`wantarray`).
     ReportsDemand,
     /// Assigns the scalars it is handed at these argument positions
     /// (`read($fh, $buf, …)` fills `$buf`, `open(my $fh, …)` makes `$fh`);
     /// empty: every one it is handed (`chomp($a, $b)`).
     Assigns(&'static [u8]),
+}
+
+/// What an asking builtin says of its operand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asked {
+    /// Whether it holds a value (`defined`).
+    Defined,
+    /// Whether the element is there (`exists`).
+    Exists,
 }
 
 /// `(name, kind, return_type, first_arg_use, ends, handles, as_one_value)` — sorted by name (ASCII:
@@ -135,7 +150,7 @@ static BUILTINS: &[(&str, BuiltinKind, Option<OneValueKind>, Option<ScalarUse>, 
     ("dbmopen", K::Function, X, XU, XE, XH, XS),
     ("default", K::Keyword, X, XU, XE, XH, XS),
     ("defer", K::Keyword, X, XU, XE, XH, XS),
-    ("defined", K::Function, B, XU, XE, XH, XS),
+    ("defined", K::Function, B, XU, XE, Some(Handles::Asks(Asked::Defined)), XS),
     ("delete", K::Function, X, XU, XE, Some(Handles::Removes), XS),
     ("die", K::Function, X, XU, UW, XH, XS),
     ("do", K::Keyword, X, XU, XE, XH, XS),
@@ -151,10 +166,10 @@ static BUILTINS: &[(&str, BuiltinKind, Option<OneValueKind>, Option<ScalarUse>, 
     ("endservent", K::Function, X, XU, XE, XH, XS),
     ("eof", K::Function, X, XU, XE, XH, XS),
     ("eq", K::Keyword, X, XU, XE, XH, XS),
-    ("eval", K::Function, X, XU, XE, XH, XS),
-    ("evalbytes", K::Function, X, XU, XE, XH, XS),
+    ("eval", K::Function, X, XU, XE, Some(Handles::RunsText), XS),
+    ("evalbytes", K::Function, X, XU, XE, Some(Handles::RunsText), XS),
     ("exec", K::Function, X, XU, EC, XH, XS),
-    ("exists", K::Function, B, XU, XE, XH, XS),
+    ("exists", K::Function, B, XU, XE, Some(Handles::Asks(Asked::Exists)), XS),
     ("exit", K::Function, X, XU, EX, XH, XS),
     ("exp", K::Function, X, NU, XE, XH, XS),
     ("fc", K::Function, X, XU, XE, XH, XS),
@@ -476,9 +491,31 @@ pub fn gives_operand_as_one_value(name: &str) -> bool {
 
 /// Whether a builtin hands on the values of the container it is handed
 /// (`values %h`, `shift @q`, `map … @l`): not where it reads the container
-/// as one value (`scalar @a`) or lists only its keys (`keys %h`).
+/// as one value (`scalar @a`), lists only its keys (`keys %h`) or answers a
+/// question about it (`defined $x`).
 pub fn hands_on_operand_values(name: &str) -> bool {
-    !matches!(handles(name), Some(Handles::OneValue | Handles::Views(super::file_analysis::ListOp::Keys)))
+    !matches!(handles(name), Some(Handles::OneValue | Handles::Asks(_) | Handles::Views(super::file_analysis::ListOp::Keys)))
+}
+
+/// What a builtin that asks about its operand asks (`defined $x`).
+pub fn asks_of_operand(name: &str) -> Option<Asked> {
+    match handles(name) {
+        Some(Handles::Asks(a)) => Some(*a),
+        _ => None,
+    }
+}
+
+/// The builtins that run the text they are handed in the lexical scope they
+/// are written in, so it may write any lexical it names.
+pub fn runs_its_text(name: &str) -> bool {
+    handles(name) == Some(&Handles::RunsText)
+}
+
+/// The names whose row says what they do with their operand: no reader
+/// spells one (`layering_tests::handled_builtins_are_read_off_the_table`).
+#[cfg(test)]
+pub fn handled_names() -> impl Iterator<Item = &'static str> {
+    BUILTINS.iter().filter(|r| r.5.is_some()).map(|r| r.0)
 }
 
 // TODO(list-context-builtins): a builtin whose row carries a scalar return
@@ -512,6 +549,12 @@ pub fn assigns_argument(name: Option<&str>, pos: usize) -> bool {
             _ => false,
         },
     }
+}
+
+/// The builtins that assign whatever they are handed, `$_` where that is
+/// nothing (`chomp`, `chop`).
+pub fn assigns_every_argument(name: &str) -> bool {
+    matches!(handles(name), Some(Handles::Assigns(at)) if at.is_empty())
 }
 
 /// Whether a builtin may assign one of the scalars a list flattened into

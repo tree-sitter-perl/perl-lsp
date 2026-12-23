@@ -17,10 +17,9 @@
 //! finite set of cells and every change raises a bounded rank (`rank`):
 //! the rounds end without a cap.
 
+use std::collections::BTreeSet;
 use super::ty::Ty;
-use super::FixedState;
-type HashMap<K, V> = std::collections::HashMap<K, V, FixedState>;
-type HashSet<K> = std::collections::HashSet<K, FixedState>;
+use super::{HashMap, HashSet};
 
 pub type N = u32;
 
@@ -836,7 +835,7 @@ pub struct Core {
     lazy: HashSet<Name>,
     /// Per write cell, the right sides nobody has typed that its write
     /// looked into (`write_val`): what the write needs typed to be exact.
-    lazy_written: HashMap<N, std::collections::BTreeSet<Name>>,
+    lazy_written: HashMap<N, BTreeSet<Name>>,
     /// Every constant by its value (`done_keyed`).
     const_memo: HashMap<Val, N>,
     /// Each recursive group's holes by its defs and the binders around it:
@@ -1385,7 +1384,7 @@ impl Store {
         let (ro, rn) = (self.core.rank(old), self.core.rank(&v));
         assert!(rn > ro, "rank did not rise at n{c} ({:?}): {ro:?} -> {rn:?}\n  old {old:?}\n  new {v:?}", self.core.ops[c as usize]);
         if rn.0 == 0 {
-            self.seen.0 = self.seen.0.max(rn.3);
+            self.seen.0 = self.seen.0.max(rn.4);
         }
         for a in &v.arms {
             if let Arm::Seq { slots, .. } = a {
@@ -2633,14 +2632,16 @@ impl Core {
 
     /// `rank(v)` (design §3.2), compared lexicographically: top, then
     /// the names (`names_rank`; a join drops one only for a heavier one),
-    /// then the open lists' layout (a shorter prefix or group ranks higher: the join
+    /// then how many arms are maps (where a list is a map, one map takes in
+    /// every list of its form, however long: `list_as_map`; no join turns a
+    /// map back into a list), then the open lists' layout (a shorter prefix or group ranks higher: the join
     /// only shortens them, and the exact lists a layout takes in rank below
     /// one step of it), then every flag, arm, key, hoped mark and slot
     /// member. A join that changes a value raises it; a round asserts it.
-    pub fn rank(&self, v: &Val) -> (u64, u64, u64, u64) {
+    pub fn rank(&self, v: &Val) -> (u64, u64, u64, u64, u64) {
         const BIG: u64 = 1 << 32;
         if v.top {
-            return (1, 0, 0, v.abs.absent() as u64);
+            return (1, 0, 0, 0, v.abs.absent() as u64);
         }
         let mem = |s: &Slot| -> u64 {
             let n = self.resolve(s.n);
@@ -2683,7 +2684,8 @@ impl Core {
                 }
             }
         }
-        (0, self.names_rank(&v.arms), layout, small)
+        let maps = v.arms.iter().filter(|a| is_map(a)).count() as u64;
+        (0, self.names_rank(&v.arms), maps, layout, small)
     }
 
     /// What the names among the arms weigh (objects, classes, strings): an
@@ -3680,14 +3682,17 @@ impl Core {
         let bare = || Arm::Atom(if hash { "HashRef" } else { "ArrayRef" }.into());
         let mut out = Val { open: false, abs: Abs::Proven, arms: vec![], never: false, top: false };
         if v.open {
-            out.arms.push(bare());
+            self.insert_arm(&mut out.arms, bare());
         }
+        // the arms stand as a join holds them (a bare `ArrayRef` beside a
+        // list merges into it), so one more evaluation moves nothing
         for a in &v.arms {
-            out.arms.push(match a {
+            let held = match a {
                 Arm::Hash { keys, rest, .. } if hash => Arm::Hash { form: 0, keys: keys.clone(), rest: *rest },
                 Arm::Seq { slots, rest, suffix, .. } if !hash => Arm::Seq { form: 0, slots: slots.clone(), rest: *rest, suffix: *suffix },
                 _ => bare(),
-            });
+            };
+            self.insert_arm(&mut out.arms, held);
         }
         out
     }
@@ -6109,7 +6114,7 @@ impl Store {
     /// Inclusion of `P G* S` slot languages: walk `a`'s automaton against
     /// the set of `b` states it may be in.
     fn seq_le(&mut self, a: (&Vec<Slot>, usize, usize), b: (&Vec<Slot>, usize, usize), assumed: &mut Assumed) -> bool {
-        use std::collections::{BTreeSet, HashSet};
+        use crate::solver::HashSet;
         // state = index of the next slot; closure adds the skip of an empty group
         let close = |l: (&Vec<Slot>, usize, usize), q: usize| -> Vec<usize> {
             let (s, g, x) = l;

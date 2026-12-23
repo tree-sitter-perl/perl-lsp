@@ -430,7 +430,10 @@ impl<'a> Builder<'a> {
                     }
                 }
                 // `values %h` hands on the values themselves.
-                Kind::Func1opCallExpression if n.child(0).and_then(|k| k.utf8_text(self.source).ok()) == Some("values") => {
+                Kind::Func1opCallExpression
+                    if crate::cst::func1op_name(n, self.source).and_then(crate::model::builtins::builtin_list_op)
+                        == Some(crate::model::file_analysis::ListOp::Values) =>
+                {
                     stack.extend(crate::cst::nth_element(n, 0));
                 }
                 _ => {}
@@ -843,7 +846,7 @@ impl<'a> Builder<'a> {
                         Kind::Func1opCallExpression => n.child(0),
                         _ => n.field(Field::Function),
                     };
-                    matches!(name.and_then(|k| k.utf8_text(self.source).ok()), Some("chomp" | "chop"))
+                    name.and_then(|k| k.utf8_text(self.source).ok()).is_some_and(crate::model::builtins::assigns_every_argument)
                         && n.field(Field::Arguments).is_none()
                         && crate::cst::nth_element(*n, 0).is_none()
                 }

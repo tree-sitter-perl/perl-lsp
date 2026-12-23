@@ -7,7 +7,8 @@
 
 use super::graph::{Hop, PStep, Step, Store, N};
 use super::term::{self, subst, val, Fv, Term, T};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
+use super::HashMap;
 use std::rc::Rc;
 
 #[derive(Default, Debug, Clone)]
@@ -40,7 +41,7 @@ pub struct Solver<'a> {
 
 impl<'a> Solver<'a> {
     pub fn new(store: &'a mut Store) -> Solver<'a> {
-        Solver { store, fv: Fv::default(), stats: SolveStats::default(), keep: vec![], labels: HashMap::new() }
+        Solver { store, fv: Fv::default(), stats: SolveStats::default(), keep: vec![], labels: HashMap::default() }
     }
 
     pub fn subst(&mut self, t: &T, map: &HashMap<u32, T>) -> T {
@@ -217,7 +218,7 @@ pub fn solve_system(s: &mut Solver, sys: &System, shuffle: Option<&mut Rng>) -> 
     // the positions a write below its base is named by come from the file's
     // keys and lengths, all known before any SCC is built: so no SCC order
     // can change which positions are `Far`
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = super::HashSet::default();
     for t in sys.eqs.values() {
         note_shapes(t, s.store, &mut seen);
     }
@@ -226,7 +227,7 @@ pub fn solve_system(s: &mut Solver, sys: &System, shuffle: Option<&mut Rng>) -> 
     s.store.settle();
     let mut comps = sccs(sys, &mut s.fv);
     let mut rng = shuffle;
-    let mut solved: HashMap<u32, T> = HashMap::new();
+    let mut solved: HashMap<u32, T> = HashMap::default();
     s.stats.unknowns += sys.unknowns.len() as u64;
     for comp in comps.iter_mut() {
         if s.store.spent() {
@@ -311,7 +312,7 @@ pub fn solve_system(s: &mut Solver, sys: &System, shuffle: Option<&mut Rng>) -> 
             solved.insert(u, val(s.store.resolve(hole)));
         }
     }
-    let mut out = HashMap::new();
+    let mut out = HashMap::default();
     for (u, t) in solved {
         if let Term::Val(n) = &*t {
             out.insert(u, *n);
@@ -330,10 +331,10 @@ pub fn solve_system(s: &mut Solver, sys: &System, shuffle: Option<&mut Rng>) -> 
 /// and the values fixed before the SCC (Lean, 2026-12-17), so of no order.
 fn lengths_cycle(eqs: &HashMap<u32, T>, comp: &BTreeSet<u32>, spread: &HashMap<u32, bool>, store: &Store) -> bool {
     let mut writes: Vec<T> = Vec::new();
-    let mut ids: HashMap<usize, usize> = HashMap::new();
+    let mut ids: HashMap<usize, usize> = HashMap::default();
     for u in comp {
         if let Some(t) = eqs.get(u) {
-            collect_writes(t, &mut writes, &mut ids, &mut std::collections::HashSet::new());
+            collect_writes(t, &mut writes, &mut ids, &mut super::HashSet::default());
         }
     }
     if writes.is_empty() {
@@ -347,7 +348,7 @@ fn lengths_cycle(eqs: &HashMap<u32, T>, comp: &BTreeSet<u32>, spread: &HashMap<u
     let at: HashMap<u32, usize> = comp.iter().enumerate().map(|(k, u)| (*u, k)).collect();
     let (whole_of, any_of) = (|u: &u32| writes.len() + 2 * at[u], |u: &u32| writes.len() + 2 * at[u] + 1);
     let mut succ: Vec<Vec<usize>> = vec![vec![]; writes.len() + 2 * comp.len()];
-    let mut paths = Paths { comp, ids: &ids, whole: HashMap::new(), any: HashMap::new() };
+    let mut paths = Paths { comp, ids: &ids, whole: HashMap::default(), any: HashMap::default() };
     let mut flow = |r: &Reached, into: usize, by: &dyn Fn(&u32) -> usize, succ: &mut Vec<Vec<usize>>| {
         r.writes.iter().for_each(|&i| succ[i].push(into));
         r.via.iter().for_each(|v| succ[by(v)].push(into));
@@ -495,7 +496,7 @@ fn spreads(sys: &System, comp: &BTreeSet<u32>, store: &mut Store) -> HashMap<u32
 /// out of known length made that list with the value as its last slot.
 fn inline_pushes(t: &T, comp: &BTreeSet<u32>, spread: &HashMap<u32, bool>, store: &Store) -> T {
     let r = Reach { comp, spread, store };
-    let mut memo: HashMap<usize, T> = HashMap::new();
+    let mut memo: HashMap<usize, T> = HashMap::default();
     inline_in(t, &r, &mut memo)
 }
 
@@ -540,11 +541,11 @@ fn inline_node(t: &T, r: &Reach<'_>, memo: &mut HashMap<usize, T>) -> T {
 }
 
 /// The list writes a term spells (`cycle_writes` stars them), each once.
-fn collect_writes(t: &T, out: &mut Vec<T>, ids: &mut HashMap<usize, usize>, seen: &mut std::collections::HashSet<usize>) {
+fn collect_writes(t: &T, out: &mut Vec<T>, ids: &mut HashMap<usize, usize>, seen: &mut super::HashSet<usize>) {
     crate::util::stack::with_stack_headroom(|| collect_writes_in(t, out, ids, seen))
 }
 
-fn collect_writes_in(t: &T, out: &mut Vec<T>, ids: &mut HashMap<usize, usize>, seen: &mut std::collections::HashSet<usize>) {
+fn collect_writes_in(t: &T, out: &mut Vec<T>, ids: &mut HashMap<usize, usize>, seen: &mut super::HashSet<usize>) {
     if !seen.insert(term::ptr(t)) {
         return;
     }
@@ -618,11 +619,11 @@ fn gives_values(st: &Step) -> bool {
 }
 
 /// Every key, list length and index literal a term names.
-fn note_shapes(t: &T, store: &mut Store, seen: &mut std::collections::HashSet<usize>) {
+fn note_shapes(t: &T, store: &mut Store, seen: &mut super::HashSet<usize>) {
     crate::util::stack::with_stack_headroom(|| note_shapes_in(t, store, seen))
 }
 
-fn note_shapes_in(t: &T, store: &mut Store, seen: &mut std::collections::HashSet<usize>) {
+fn note_shapes_in(t: &T, store: &mut Store, seen: &mut super::HashSet<usize>) {
     if !seen.insert(term::ptr(t)) {
         return;
     }

@@ -53,6 +53,7 @@ mod narrowing;
 pub(crate) mod control;
 mod joins;
 mod aliases;
+mod eval_text;
 
 /// Query-declared plugin capture (`docs/adr/plugin-system.md`):
 /// runs plugin-declared tree-sitter patterns post-walk and dispatches

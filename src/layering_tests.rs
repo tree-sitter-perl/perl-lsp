@@ -523,7 +523,6 @@ fn the_build_reads_no_type() {
     const ENTRIES: &[&str] = &[
         "ReducerRegistry",
         "ReducerQuery",
-        "query_variable_type",
         "query_variable_place",
         "query_place_type",
         "query_sub_return_type",
@@ -697,7 +696,7 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/witnesses/lazy.rs", 3, "minted payloads and literal types: layer 4 (the bag speaks it)"),
         ("model/witnesses/mod.rs", 2, "minted payloads and literal types: layer 4 (the bag speaks it)"),
         ("model/witnesses/mutation_extension.rs", 102, "engine value rules: layer 3 (one join, write, part read) (the write; +1 typing the right sides a write looks into)"),
-        ("model/witnesses/query.rs", 8, "engine value rules: layer 3 (one join, write, part read)"),
+        ("model/witnesses/query.rs", 7, "engine value rules: layer 3 (one join, write, part read)"),
         ("model/witnesses/reducers.rs", 103, "engine value rules: layer 3 (one join, write, part read)"),
         ("model/witnesses/registry.rs", 327, "engine value rules: layer 3 (one join, write, part read); payload reads: layer 4"),
         ("model/witnesses/solver/engine.rs", 73, "the typed bridge: deleted at layer 6 (+2 `Closed::Lazy`: which right sides a write looks into)"),
@@ -1916,6 +1915,24 @@ fn allowlist_drift(what: &str, seen: &HashMap<String, usize>, allow: &[(&str, us
     out
 }
 
+/// What a Perl builtin does with its operand is a column of
+/// `model/builtins.rs`: the build and the CST view ask the table's question
+/// (`takes_list_end`, `asks_of_operand`), and a name spelled beside it is a
+/// second list that drifts. Every name whose row carries the column is
+/// probed, so a new row is covered from the commit that adds it.
+#[test]
+fn handled_builtins_are_read_off_the_table() {
+    let names: Vec<String> = crate::model::builtins::handled_names().map(|n| format!("\"{n}\"")).collect();
+    let files: Vec<(String, String)> = layer_files(&[Layer::Cst, Layer::Build])
+        .into_iter()
+        .filter(|(rel, _)| rel.starts_with("build/builder/") || rel.starts_with("cst"))
+        .filter(|(rel, _)| !rel.contains("/tests/") && !rel.ends_with("_tests.rs"))
+        .collect();
+    let seen = count_lines(&files, &|l| names.iter().any(|n| l.contains(n.as_str())));
+    let drift = allowlist_drift("a builtin named beside its table", &seen, &[]);
+    assert!(drift.is_empty(), "{}", drift.join("\n"));
+}
+
 /// Rule #12: a language's spellings have ONE home — `conventions.rs` for
 /// Perl, the `LangPack` (as data on `PackFacts`) for a pack. A namespace
 /// separator, a sigil, or an attribute name as a LITERAL anywhere else in
@@ -2490,7 +2507,7 @@ fn node_kinds_are_read_by_id() {
         ("build/cpp_reparse/validate.rs", 9, "the C++ reparse compiles in builds that do not link its grammar: legacy"),
         ("build/cursor_sentinel.rs", 5, "kinds a pack declares by name, for any grammar"),
         ("build/query_predicates.rs", 3, "kinds a query document names, for any grammar"),
-        ("cst.rs", 5, "tokens: the assignment operator, a binary operator, `no`, `{`, and a func1op's keyword"),
+        ("cst.rs", 4, "tokens: the assignment operator, a binary operator, `no` and `{`"),
         ("cst/syntax.rs", 2, "`SyntaxNode::kind`, the name itself, and its Debug"),
         ("lsp/cli/mod.rs", 1, "`--parse` prints the kind's name"),
         ("lsp/cursor_context.rs", 5, "the Perl cursor detector (rule #6): `->`, brackets and commas are tokens"),
@@ -2674,7 +2691,6 @@ fn raw_scope_climbs_are_containment_only() {
         chain_call || parent_step || t.contains("scope_parent") || (t.contains("successors(") && t.contains(".parent"))
     });
     let allow: &[(&str, usize, &str)] = &[
-        ("build/builder/infra.rs", 1, "package_for_node: the package of the innermost scope that names one"),
         ("cst/syntax.rs", 5, "the syntax tree's own node parents, not scopes"),
         ("build/builder/visit_use.rs", 2, "find_sub_symbol_for[_scope]: the Sub/Method body a scope sits in"),
         ("model/file_analysis/core_types.rs", 2, "scope_depth: nesting depth, the innermost-scope tie-break and the variable-completion rank; owning_callable: the first body up the tree that names its callable"),
@@ -3180,6 +3196,30 @@ fn lane_mutators_move_their_generation() {
         }
     }
     assert_eq!(allowed_seen, allow.len(), "an allowlisted mutator is gone: shrink the list");
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// What the solver keeps is keyed and ordered by names a run repeats. A
+/// table under std's hasher is walked in a new order every process, and a
+/// witness bag's address differs between two copies of one file, so either
+/// makes the same check do different work each run (`solver::FixedState`,
+/// `witnesses::BagId`).
+#[test]
+fn the_solver_repeats_itself() {
+    let std_tables = count_lines(&layer_files(&[Layer::Solver]), &|l| l.contains("std::collections::Hash") || l.contains("collections::{") && l.contains("Hash"));
+    let mut bad = allowlist_drift(
+        "std-hashed solver tables",
+        &std_tables,
+        &[("solver/mod.rs", 2, "the aliases over `FixedState`")],
+    );
+    let addresses = count_lines(&layer_files(&[Layer::Model]), &|l| {
+        l.contains("bag as *const")
+            || l.contains("self as *const FileAnalysis")
+            || l.contains("scopes.as_ptr()")
+            || (l.contains("ptr_eq(") || l.contains("ptr::eq(")) && ["bag", "witnesses", "full", "enriched", "whole", "fa"].iter().any(|n| l.contains(n))
+            || l.contains("self as *const Self as usize")
+    });
+    bad.extend(allowlist_drift("a file's copy named by its address", &addresses, &[]));
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 

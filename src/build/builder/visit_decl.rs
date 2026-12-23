@@ -446,13 +446,8 @@ impl<'a> Builder<'a> {
     /// hard boundary: `{ package Inner; }` must not leak Inner to the
     /// statements that follow. The block is a region of the namespace lane,
     /// so a statement-form package inside it ends at its close; the
-    /// walk-time package name is restored on exit.
-    pub(super) fn walk_block_package_scoped(&mut self, node: Node<'a>) {
-        self.walk_block_package_scoped_then(node, |_| {});
-    }
-
-    /// `walk_block_package_scoped`, with `work` run after the package context
-    /// is restored — the block-scope arm closes its lexical scope there.
+    /// walk-time package name is restored on exit, and `work` runs after it:
+    /// the block-scope arm closes its lexical scope there.
     pub(super) fn walk_block_package_scoped_then(
         &mut self,
         node: Node<'a>,
@@ -1201,7 +1196,7 @@ impl<'a> Builder<'a> {
                     n.field(Field::Arguments).is_none()
                         && n.utf8_text(self.source).is_ok_and(|t| t.starts_with('&') && !t.ends_with(')'))
                 }
-                _ => crate::cst::is_bare_call_of(n, self.source, "shift") || crate::cst::is_bare_call_of(n, self.source, "pop"),
+                _ => crate::cst::bare_list_end_taken(n, self.source).is_some(),
             };
             if hit {
                 return true;

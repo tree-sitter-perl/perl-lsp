@@ -1,5 +1,6 @@
 //! The PHP pack: namespaces, class declarations and the file's use-map.
 
+#[cfg(feature = "php")]
 use crate::model::file_analysis::Acquire;
 use super::*;
 use crate::build::packs::php_pack;
@@ -6341,6 +6342,20 @@ fn php_stored_variables_open_past_entry_and_each_call() {
     assert_eq!(ret(written), Some(bar()), "a write the body follows replaces what came before");
     let called = "<?php\nclass Bar {}\n$g = null;\nfunction f() { global $g; $g = new Bar(); hi(); return $g; }\n";
     assert_eq!(ret(called), Some(crate::model::file_analysis::InferredType::Open(Box::new(bar()))), "a call may set it");
+}
+
+/// A list that becomes a map inside a loop settles, whichever way it does:
+/// by a key written, by a key taken out, or on one path of a branch.
+#[cfg(feature = "php")]
+#[test]
+fn a_list_a_loop_turns_into_a_map_settles() {
+    let ret = |body: &str| {
+        let fa = php(&format!("<?php\nfunction f($k) {{\n    $h = [];\n    while (1) {{ {body} }}\n    return $h;\n}}\n"));
+        fa.sub_return_type_at_arity("f", None).map(|t| fa.render_type(&t)).unwrap_or_default()
+    };
+    assert_eq!(ret("$h[$k] = 1; $h['a'] = 1;"), "array{a: Hopefully<int|float>, …}", "a computed key, then a named one");
+    assert_eq!(ret("unset($h['a']);"), "array", "a key taken out");
+    assert_eq!(ret("$h[$k] = 1; if ($k) { $h['a'] = 1; }"), "array{a: Hopefully<int|float|…>, …}", "a named key on one path");
 }
 
 /// A list is a map keyed by position (`Subsumption::ListIntoMap`): a key

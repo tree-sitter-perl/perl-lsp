@@ -418,6 +418,7 @@ impl ModuleIndex {
     /// `IndexCore::land_providers`, the one spelling shared
     /// with the resolver thread. CLI/test copies stay whole (`persisted:
     /// false` — nothing was written here, so the strip has no license).
+    #[cfg(test)]
     pub fn insert_cache(&self, module_name: &str, cached: Option<Arc<CachedModule>>) {
         self.insert_cache_providers(module_name, cached.map(|c| vec![c]));
     }
@@ -425,6 +426,7 @@ impl ModuleIndex {
     /// `insert_cache` for a name's WHOLE provider set (`@INC` order). The
     /// single-copy front door above is this one with a one-element set —
     /// there is no separate one-provider path.
+    #[cfg(test)]
     pub fn insert_cache_providers(&self, module_name: &str, providers: Option<Providers>) {
         let door = FrontDoor::of(crate::build::language_driver::LanguageRegistry::served());
         self.core.land_providers(
@@ -459,7 +461,7 @@ impl ModuleIndex {
     }
 
     /// `land_module` through a pack language's door.
-    #[cfg(test)]
+    #[cfg(all(test, any(feature = "php", feature = "python")))]
     pub fn land_pack_module(
         &self,
         map: &crate::build::dependency_map::DependencyMap,
@@ -472,7 +474,7 @@ impl ModuleIndex {
     }
 
     /// `land_file` through a pack language's door.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "php"))]
     pub fn land_pack_file(
         &self,
         map: &crate::build::dependency_map::DependencyMap,
@@ -1288,6 +1290,7 @@ impl ModuleIndex {
 
     /// Install the Slice-2 bag-rehydration LRU on an owned index before it
     /// is `Arc`-wrapped (tests).
+    #[cfg(test)]
     pub fn with_bag_cache(
         self,
         cache: Arc<crate::index::pack_bag_cache::PackBagCache>,

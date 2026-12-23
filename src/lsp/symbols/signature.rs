@@ -309,7 +309,7 @@ pub(super) fn dispatch_target_items_for(
     use crate::model::file_analysis::SymbolDetail;
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut out: Vec<CompletionItem> = Vec::new();
-    let mut emit = |handler: crate::model::file_analysis::HandlerSeen<'_>| {
+    let emit = |handler: crate::model::file_analysis::HandlerSeen<'_>| {
         let sym = handler.sym;
         let SymbolDetail::Handler { .. } = &sym.detail else { return };
         let name = handler.spelled();
