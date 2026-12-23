@@ -3785,6 +3785,37 @@ sub both { my $one = Utils::ways(7); my ($first) = Utils::ways(7); return { one 
     assert!(answers.windows(2).all(|w| w[0] == w[1]), "rows on reads as rows off: {answers:#?}");
 }
 
+/// A slot written from a call on itself is read again through its parent
+/// class's row: the row hands the question back with the receiver it had, so
+/// the reader meets the slot it is already reading and closes the loop. Under
+/// any other receiver it is a new question, and what the loop writes is lost.
+#[test]
+fn a_slot_written_from_its_own_getter_keeps_that_write_with_rows_on() {
+    let emitter = parse_source_to_cached("package Emitter;\nuse Mojo::Base -base;\n1;\n", "Emitter");
+    let single = parse_source_to_cached(
+        "package Single;\nsub parse { my $self = shift; my $multi = Multi->new(%$self); return $multi }\n1;\n",
+        "Single",
+    );
+    let src = "package Message;\nuse Mojo::Base 'Emitter';\n\
+has content => sub { Single->new };\n\
+sub go { my $self = shift; $self->content($self->content->parse); my $content = $self->content;\nreturn $content }\n1;\n";
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+    let tree = parser.parse(src, None).unwrap();
+    let fa = crate::build::builder::build(&tree, src.as_bytes());
+    for rows in [false, true] {
+        let idx = if rows { index_keeping_rows_in_memory() } else { ModuleIndex::new_for_test() };
+        for m in [&emitter, &single] {
+            idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
+        }
+        for _ in 0..2 {
+            let t = fa.find_method_return_type("Message", "content", Some(&idx), Some(0));
+            let said = format!("{t:?}");
+            assert!(said.contains("Multi") && said.contains("Single"), "rows {rows}: the getter answers its default and the write: {said}");
+        }
+    }
+}
+
 /// A list another file's sub pushes its arguments onto (`add_kid`'s
 /// `push @{ $s->{kids} }, @_`) reads the same through a stored row as
 /// through the file.
