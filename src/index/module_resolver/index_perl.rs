@@ -352,7 +352,7 @@ pub fn index_workspace_with_index(
                 // read/parse and a changed-under-us stamp — the watcher (or
                 // next warm) owns the fresher truth either way.
                 Ok(Some((analysis, stamp))) => {
-                    // The bake and both Surface projections ask the finished
+                    // The bake and the Surface projection ask the finished
                     // analysis, index withheld, the same questions; one memo
                     // answers each once. Keyed by the bag's generation, so it
                     // survives the analysis moving into its parts.
@@ -363,7 +363,7 @@ pub fn index_workspace_with_index(
                         idx.record_workspace_projections(&canon, &analysis)
                     });
                     let payload = if persist {
-                        crate::util::ghost_stats::timed("walk.encode", || module_cache::encode_analysis(&analysis)).map(|blob| {
+                        crate::util::ghost_stats::timed("walk.encode", || module_cache::encode_analysis_projected(&analysis, crate::model::surface::SurfaceDepth::Solved)).map(|(blob, surface)| {
                             // One tag over both seed shreds so the sample
                             // count stays one-per-file and the average reads
                             // as "seed cost per file".
@@ -392,18 +392,21 @@ pub fn index_workspace_with_index(
                                 crate::util::qual_dump::append(&buf);
                             }
                             let closure = analysis.pack.include_closure.clone();
-                            (blob, seeds, closure)
+                            ((blob, seeds, closure), surface)
                         })
                     } else {
                         None
                     };
+                    // The row's own surface is the one registered.
+                    let (payload, surface) = payload.unzip();
+                    let surface = surface.unwrap_or_else(|| crate::model::surface::Surface::project(&analysis));
                     if strip && payload.is_some() {
                         // Stripped copy: feed half now (whole analysis),
                         // residency in the writer AFTER its chunk commits.
                         // Until then the file reads as "not yet indexed" —
                         // never wrong-empty.
                         let mut parts = crate::util::ghost_stats::timed("walk.prepare_parts", || {
-                            idx.prepare_workspace_parts(&canon, analysis, crate::model::file_analysis::Residency::Skeleton)
+                            idx.workspace_parts(&canon, analysis, crate::model::file_analysis::Residency::Skeleton, surface)
                         });
                         // Takes the surface out rather than cloning it: the
                         // writer's registration half discards it, so it would
@@ -423,7 +426,7 @@ pub fn index_workspace_with_index(
                         // register immediately (no strip — the whole-copy door);
                         // still persist when a blob exists.
                         let mut parts =
-                            idx.prepare_workspace_parts(&canon, analysis, crate::model::file_analysis::Residency::Whole);
+                            idx.workspace_parts(&canon, analysis, crate::model::file_analysis::Residency::Whole, surface);
                         // Record here too. Whether a file's surface is
                         // recorded must not depend on which residency
                         // lane it took — that would make the freshness
