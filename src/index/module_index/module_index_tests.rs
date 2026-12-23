@@ -1137,6 +1137,28 @@ fn cross_file_slot_type_primary_resolves_hop1() {
 /// bake `make → Widget` into A's OWN bag — which requires A's import scan to
 /// fall back to B's ENRICHED copy (B's raw bag dead-ends on the imported
 /// `thing()`).
+/// A class in another file hides its parent's method the same way, though
+/// what it returns names nothing here.
+#[test]
+fn an_untyped_override_in_another_file_hides_the_parents() {
+    let idx = ModuleIndex::new_for_test();
+    let file = |src: &str, name: &str| {
+        let m = parse_source_to_cached(src, name);
+        idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
+    };
+    file("package Par;\nsub conf { return 'path' }\nsub kept { return 'path' }\n1;\n", "Par");
+    file(
+        "package Kid;\nour @ISA = ('Par');\nsub conf { my $s = shift; return $s->conf }\nsub load { return Settings->load }\n1;\n",
+        "Kid",
+    );
+    let a = parse_source_to_cached("package Below;\nour @ISA = ('Kid', 'Par');\n1;\n", "Below");
+    idx.register_workspace_module(a.path.to_path_buf(), Arc::clone(&a.analysis));
+    let shown = |class: &str, m: &str| a.analysis.find_method_return_type(class, m, Some(&idx), Some(0)).filter(|t| t.is_known());
+    assert_eq!(shown("Kid", "conf"), None);
+    assert_eq!(shown("Below", "conf"), None);
+    assert_eq!(shown("Below", "kept"), Some(InferredType::String));
+}
+
 #[test]
 fn enrichment_is_transitive_through_the_overlay() {
     let c = parse_source_to_cached(

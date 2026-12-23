@@ -5239,7 +5239,8 @@ impl ReducerRegistry {
                 }
             }
         }
-        if let Some(rekey) = ladder.rekey {
+        // A callable the class defines hides every parent's, typed or not.
+        if let Some(rekey) = ladder.rekey.filter(|_| !class_defines(bag, ctx, q.attachment)) {
             let v = self.class_ancestry(bag, q, state, ctx, ladder, rekey);
             if let ControlFlow::Break(v) = rungs.offer(ladder, state, v.unwrap_or(ReducedValue::None)) {
                 return v;
@@ -5310,7 +5311,14 @@ impl ReducerRegistry {
             let parent_att = rekey(q.attachment, p);
             let sub_q = ladder.keep_arity(q.derive(&parent_att));
             let v = self.query_rec(bag, &sub_q, state);
-            if let std::ops::ControlFlow::Break(v) = rungs.offer(ladder, state, (*v).clone()) {
+            // The first class that defines the callable is the one the call runs:
+            // one that types nothing still ends the walk, and the parents
+            // after it say nothing of the call.
+            let v = match &*v {
+                ReducedValue::None if class_defines(bag, ctx, &parent_att) => ReducedValue::Type(InferredType::Unknown),
+                v => v.clone(),
+            };
+            if let std::ops::ControlFlow::Break(v) = rungs.offer(ladder, state, v) {
                 return v;
             }
         }
@@ -8124,7 +8132,12 @@ impl ReducerRegistry {
             Callee::Method { name, lookup: Lookup::Receiver, .. } => self.with_overrides(bag, q, state, found, name, &recv, arity, demand, &arg_types),
             _ => found,
         };
-        let found = found.or_else(|| recv.as_ref()?.as_parametric()?.method_returns(&flavor_method?));
+        // A method found but untyped says no more of its value than one
+        // nothing declares: what else is known of the call answers first.
+        let untyped = found.as_ref().filter(|t| !t.is_known()).cloned();
+        let found = found
+            .filter(|t| t.is_known())
+            .or_else(|| recv.as_ref()?.as_parametric()?.method_returns(&flavor_method?));
         let constructs = matches!(callee, Callee::Method { constructs: true, .. });
         // An invocant leaves its method as the object this call passed.
         let found = found.map(|t| settle_invocant(t, &recv, class_order(q)));
@@ -8141,6 +8154,7 @@ impl ReducerRegistry {
                 false => class,
             })
         })
+        .or(untyped)
     }
 
     /// A method's own invocant (`FirstParam`) may be an object of any class
@@ -8951,6 +8965,14 @@ fn file_shows_absent(bag: &WitnessBag, ctx: &BagContext, class: &str, name: &str
         seen.push(c);
     }
     true
+}
+
+/// Whether the class whose return `att` asks for defines the callable, in
+/// this file or any other that declares the class.
+fn class_defines(bag: &WitnessBag, ctx: &BagContext, att: &WitnessAttachment) -> bool {
+    let WitnessAttachment::Member { owner, space, name, aspect: MemberAspect::Returns } = att else { return false };
+    defines_member_here(bag, owner, *space, name)
+        || ctx.index.answering().is_some_and(|idx| idx.module_declaring_method_in_package(name, owner).is_some())
 }
 
 /// Where an edge with no read position asks a binding from: the end of the
