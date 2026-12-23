@@ -1311,6 +1311,7 @@ impl<'a> Builder<'a> {
         let mut lands: Vec<Span> = one_each.iter().map(|v| v.map_or_else(|| node_to_span(call), node_to_span)).collect();
         lands.sort_by_key(|s| s.start);
         for (v, span) in one_each.into_iter().zip(lands) {
+            let takes = self.takes(Some(&key), v, None);
             self.key_writes.push(KeyWrite {
                 var_text: var_text.to_string(),
                 key: key.clone(),
@@ -1318,12 +1319,25 @@ impl<'a> Builder<'a> {
                 scope,
                 span,
                 rhs: v.map(|v| crate::model::witnesses::WitnessAttachment::Expr(node_to_span(v))),
-                rhs_slot: None,
+                takes,
                 replaces: false,
                 written_by: None,
             });
         }
         self.part_writes.push((call, var_text.to_string()));
+    }
+
+    /// What a write takes of `value`: its element `slot`, else its value,
+    /// which where `edit` adds what a list reads gives as many values as its
+    /// syntax says.
+    pub(super) fn takes(&self, edit: Option<&crate::model::file_analysis::WriteKey>, value: Option<Node<'a>>, slot: Option<i32>) -> crate::model::file_analysis::Takes {
+        use crate::model::file_analysis::{Takes, WriteKey};
+        let adds = matches!(edit, Some(WriteKey::Append | WriteKey::Prepend | WriteKey::Insert));
+        match (slot, value.filter(|_| adds)) {
+            (Some(n), _) => Takes::Slot(n),
+            (None, Some(v)) => Takes::Value(self.entry_gives(v)),
+            (None, None) => Takes::ONE,
+        }
     }
 
     /// Extract exported function name(s) from a glob assignment in `sub import`.

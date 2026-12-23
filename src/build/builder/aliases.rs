@@ -559,7 +559,7 @@ impl<'a> Builder<'a> {
                     scope,
                     span,
                     rhs: Some(stored),
-                    rhs_slot: None,
+                    takes: crate::model::file_analysis::Takes::ONE,
                     replaces: true,
                     written_by,
                 };

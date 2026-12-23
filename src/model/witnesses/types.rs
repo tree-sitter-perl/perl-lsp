@@ -1499,7 +1499,8 @@ pub struct KeyExtension {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WrittenValue {
     pub expr: WitnessAttachment,
-    pub slot: Option<i32>,
+    /// `KeyWrite::takes`.
+    pub takes: crate::model::file_analysis::Takes,
 }
 
 /// What one `SlotWrite` does to the slot it lands in.
@@ -1682,9 +1683,9 @@ pub enum ProjectionStep {
     /// What a list assignment's target holds of the value it is given
     /// (`my @l = %h`, `my @l = @m`, `my @l = $x`): a list's values, a
     /// hash's pairs, any other value as the one value it is. A value
-    /// nothing types answers nothing. Kept at
-    /// the END for bincode variant-index stability (bump `EXTRACT_VERSION`).
-    Values,
+    /// nothing types is a list of unknown length where its syntax can give
+    /// a list (`InferredType::as_entry`). Kept at the END for bincode variant-index stability (bump `EXTRACT_VERSION`).
+    Values { gives: crate::model::file_analysis::EntryGives },
     /// The container a reference holds, read whole (`@$r`, `%{$h->{k}}`,
     /// `$r->@*`): the same list (or, `hash`, keyed shape), by value. Kept
     /// at the END for bincode variant-index stability (bump
@@ -1818,7 +1819,7 @@ impl ProjectionStep {
                 | ProjectionStep::Slot(_)
                 | ProjectionStep::Deref { .. }
                 | ProjectionStep::Element
-                | ProjectionStep::Values
+                | ProjectionStep::Values { .. }
                 | ProjectionStep::Defined
                 | ProjectionStep::Admits(_)
                 | ProjectionStep::Constructed

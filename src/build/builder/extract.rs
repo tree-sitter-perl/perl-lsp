@@ -234,7 +234,7 @@ impl<'a> Builder<'a> {
             scope: self.escape_scope(node),
             span: Span { start: at, end: at },
             rhs: None,
-            rhs_slot: None,
+            takes: crate::model::file_analysis::Takes::ONE,
             replaces: false,
             written_by: None,
         });
@@ -631,7 +631,7 @@ impl<'a> Builder<'a> {
             scope: self.escape_scope(node),
             span,
             rhs: None,
-            rhs_slot: None,
+            takes: crate::model::file_analysis::Takes::ONE,
             replaces: false,
             written_by: None,
         });
@@ -773,7 +773,7 @@ impl<'a> Builder<'a> {
             scope,
             span: Span { start: lands, end: lands },
             rhs: None,
-            rhs_slot: None,
+            takes: crate::model::file_analysis::Takes::ONE,
             replaces: false,
             written_by: None,
         });
@@ -891,6 +891,7 @@ impl<'a> Builder<'a> {
         if let Some(tail) = tail.filter(|_| typed) {
             path.push(tail);
         }
+        let takes = self.takes(path.last(), rhs, rhs_slot);
         self.key_writes.push(KeyWrite {
             var_text,
             key,
@@ -898,7 +899,7 @@ impl<'a> Builder<'a> {
             scope,
             span: lands,
             rhs: if typed { rhs.map(|r| crate::model::witnesses::WitnessAttachment::Expr(node_to_span(r))) } else { None },
-            rhs_slot,
+            takes,
             replaces: replaces && typed,
             written_by: None,
         });
@@ -1076,9 +1077,10 @@ impl<'a> Builder<'a> {
         span: Span,
     ) {
         root.hops.extend(below);
+        let takes = self.takes(root.hops.last(), value, rhs_slot);
         let value = value.map(|v| crate::model::witnesses::WrittenValue {
             expr: crate::model::witnesses::WitnessAttachment::Expr(node_to_span(v)),
-            slot: rhs_slot,
+            takes,
         });
         let ext = crate::model::witnesses::KeyExtension { hops: std::mem::take(&mut root.hops), value, replaces, weak: false, written_by: None };
         self.stored_writes.push(super::StoredWrite { root, ext, span });
