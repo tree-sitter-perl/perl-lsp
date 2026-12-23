@@ -500,13 +500,7 @@ impl<'a> Builder<'a> {
                     self.visit_array_edit_call(node, name);
                 }
 
-                // Call-wrapped `%EXPORT_TAGS` table:
-                // `Readonly::Hash our %EXPORT_TAGS => ( tag => [...], ... )`
-                // (and Const::Fast / any wrapper). The args are
-                // `<%EXPORT_TAGS declaration> => <table list>`; we recognize the
-                // declared variable, not the wrapper function (rule #10), and
-                // fold the trailing table list the same as a plain assignment.
-                self.fold_call_wrapped_export_tags(node);
+                self.note_call_wrapped_write(node);
 
                 // Moose/Moo method modifiers: `around`/`before`/`after foo => sub {...}`.
                 // The anonymous sub body is a method body — its invocant parameter needs to
@@ -687,24 +681,13 @@ impl<'a> Builder<'a> {
             _ => rest,
         };
         self.record_isa_write(arr_name, first, edit, values);
-        if verb != "push" { return; }
-
-        let is_export = arr_name.ends_with("@EXPORT") && !arr_name.ends_with("@EXPORT_OK");
-        let is_export_ok = arr_name.ends_with("@EXPORT_OK");
-        if !is_export && !is_export_ok { return; }
-
-        // Extract string values from remaining args
-        let mut values = Vec::new();
-        for child in &children[1..] {
-            values.extend(self.extract_string_names(*child));
-            self.record_export_member_sites(*child);
-        }
-        if !values.is_empty() {
-            if is_export {
-                self.export.extend(values);
-            } else {
-                self.export_ok.extend(values);
+        if let Some(list) = super::name_lists::ExportList::named(arr_name) {
+            for value in values {
+                self.note_export_write(super::name_lists::ExportWrite::List(list, *value));
             }
+        }
+        if verb != "splice" {
+            self.note_table_push(first, node, values);
         }
     }
 
@@ -918,77 +901,21 @@ impl<'a> Builder<'a> {
         None
     }
 
-    /// Fold `%EXPORT_TAGS` membership into the export surface. A tag table is
-    /// a `tag => [ name, ... ], ...` literal: a flat list alternating tag-name
-    /// keys (`autoquoted_bareword`/string at even positions) with member-array
-    /// values (`anonymous_array_expression` at odd positions). Only the *member*
-    /// names are exports — the tag names are selectors, not subs — so we pull
-    /// names from the value arrays only and feed them into `export_ok` (same
-    /// surface as `@EXPORT_OK`; `exports_name` / `find_exporters` then answer
-    /// `true`). Recognized by shape, so the plain `our %EXPORT_TAGS = (...)`
-    /// assignment and the call-wrapped `Readonly::Hash our %EXPORT_TAGS => (...)`
-    /// (and Const::Fast and friends) ride the same path — `table` is just the
-    /// list literal, whatever produced it.
-    pub(super) fn fold_export_tags_table(&mut self, table: Node<'a>) {
-        let mut names = Vec::new();
-        // Track the most recent tag-name key so each value array attributes its
-        // members to the right tag for the `:tag` consumer selector. The table
-        // is a flat `key => [..], key2 => [..]` list, so the key precedes its
-        // array in named-child order.
-        let mut pending_tag: Option<String> = None;
-        for child in crate::cst::list_elements(table) {
-            // Member names live in the value arrays (after each tag key); the
-            // bareword/string keys are selectors, not subs, so they're skipped.
-            if child.is(Kind::AnonymousArrayExpression) {
-                let members = Self::keep_sub_export_names(self.extract_string_names(child));
-                if let Some(tag) = pending_tag.take() {
-                    self.export_tags.entry(tag).or_default().extend(members.iter().cloned());
-                }
-                names.extend(members);
-                self.record_export_member_sites(child);
-            } else if let Ok(text) = child.utf8_text(self.source) {
-                // A tag-name key: a bareword/string before its member array.
-                // `:DEFAULT` is the Exporter alias for `@EXPORT`, synthesized in
-                // `ExportSurface`, so don't store it as a literal tag here.
-                let tag = text.trim().trim_matches(|c| c == '\'' || c == '"').trim_start_matches([':', '-']);
-                if !tag.is_empty() {
-                    pending_tag = Some(tag.to_string());
-                }
-            }
-        }
-        // Tag members are sub names exactly like `@EXPORT_OK` entries; drop
-        // sigil'd globals / nested tag refs the array might have contributed.
-        let names = Self::keep_sub_export_names(names);
-        self.record_runtime_exports(names);
-    }
-
-    /// Recognize a call whose args declare `%EXPORT_TAGS` and fold the trailing
-    /// table — the `Readonly::Hash our %EXPORT_TAGS => (...)` shape (Const::Fast
-    /// and any other wrapper ride the same path). The wrapper function is not
-    /// load-bearing; the witness is the declared variable. The args are a flat
-    /// list `<%EXPORT_TAGS declaration>, <table list>`; fold every following
-    /// list once we've seen the declaration.
-    pub(super) fn fold_call_wrapped_export_tags(&mut self, node: Node<'a>) {
+    /// A call that declares a container and fills it (`Readonly::Hash our
+    /// %EXPORT_TAGS => (tag => [...])`, `Readonly::Array our @EXPORT_OK =>
+    /// qw(...)`) writes it like an assignment. The declared variable says so,
+    /// not the wrapper's name.
+    pub(super) fn note_call_wrapped_write(&mut self, node: Node<'a>) {
         let Some(args) = node.field(Field::Arguments) else { return };
-        let mut saw_export_tags_decl = false;
-        for i in 0..args.named_child_count() {
-            let Some(child) = args.named_child(i) else { continue };
-            if !saw_export_tags_decl {
-                if child.is(Kind::VariableDeclaration)
-                    && child
-                        .utf8_text(self.source)
-                        .map_or(false, |t| t.trim_end().ends_with("%EXPORT_TAGS"))
-                {
-                    saw_export_tags_decl = true;
-                }
-                continue;
+        let mut args = crate::cst::NodeExt::elements(&args);
+        let Some(declared) = args.next().filter(|n| n.is(Kind::VariableDeclaration)) else { return };
+        let Some(variable) = declared.field(Field::Variable) else { return };
+        if let Some(list) = variable.utf8_text(self.source).ok().and_then(super::name_lists::ExportList::named) {
+            for value in args {
+                self.note_export_write(super::name_lists::ExportWrite::List(list, value));
             }
-            if matches!(
-                crate::cst::literal_shape(child),
-                Some(LiteralShape::List | LiteralShape::ArrayRef)
-            ) {
-                self.fold_export_tags_table(child);
-            }
+        } else if let Some(list) = args.next().filter(|n| crate::cst::literal_shape(*n) == Some(LiteralShape::List)) {
+            self.note_table_write(declared, node, list);
         }
     }
 
@@ -998,13 +925,13 @@ impl<'a> Builder<'a> {
     /// and `-tag` / `:group` selectors aren't subs and never get a ref.
     pub(super) fn record_export_member_sites(&mut self, node: Node<'a>) {
         let pkg = self.current_package.clone();
-        for (text, span) in self.extract_string_list(node) {
-            if text
-                .chars()
-                .next()
-                .map_or(false, |c| c == '_' || c.is_ascii_alphabetic())
-            {
-                self.note_export_member(text, span, pkg.clone());
+        // The names written here: one a variable holds is written elsewhere.
+        for (text, mut span) in crate::cst::string_list(node, self.source, &mut |_| vec![]) {
+            let Some(name) = crate::model::conventions::exported_name(&text) else { continue };
+            if name.starts_with(|c: char| c == '_' || c.is_ascii_alphabetic()) {
+                // `&foo`: the site is the name.
+                span.start.column += text.len() - name.len();
+                self.note_export_member(name.to_string(), span, pkg.clone());
             }
         }
     }

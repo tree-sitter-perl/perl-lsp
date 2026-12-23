@@ -2,6 +2,7 @@
 //! and what a `use` binds.
 
 use super::*;
+use crate::model::conventions::{import_entry, ImportEntry};
 
 // ---- Import ----
 
@@ -121,13 +122,13 @@ impl Import {
     }
 
     /// Whether what this statement binds is known only from the producer's
-    /// export surface: a bare `use` (its defaults) or a `:tag` selector.
+    /// export surface: a bare `use` (its defaults), a selector (`:tag`,
+    /// `/pattern/`, `!name`), or a list with no name in it (`use M "1.02"`).
     pub fn needs_surface(&self) -> bool {
+        let mut entries = self.imported_symbols.iter().map(|s| import_entry(&s.local_name));
         !self.empty_import
-            && (self.imported_symbols.is_empty()
-                || self.imported_symbols.iter().any(|s| {
-                    s.local_name.starts_with(':') || s.local_name.starts_with('-')
-                }))
+            && (entries.clone().all(|e| e == ImportEntry::Argument)
+                || entries.any(|e| matches!(e, ImportEntry::Tag(_) | ImportEntry::Pattern | ImportEntry::Not(_))))
     }
 
     /// The module and names, which with the package say what the statement
@@ -223,6 +224,12 @@ impl<'a> ScopedImport<'a> {
     ///   - `use M qw(a b);`                 → those, exported or not.
     ///   - `use M qw(:tag);` / `-tag`       → the tag's members.
     ///   - `use M foo => { -as => 'bar' };` → local `bar`, origin `foo`.
+    ///   - `use M qw(/^is_/ !is_deeply);`   → any exported name, without that one.
+    ///     Entries apply in order; a list that starts by taking out starts
+    ///     from the defaults.
+    ///   - `use M tests => 3;`              → its default exports: a list that
+    ///     asks for nothing the module exports is arguments to its `import`,
+    ///     not names (Exporter would die on it).
     ///
     /// Without `exports` (the module isn't held yet) only a name the
     /// statement spells can be told.
@@ -238,17 +245,47 @@ impl<'a> ScopedImport<'a> {
         if self.0.empty_import {
             return None;
         }
-        if self.0.imported_symbols.is_empty() {
+        let entries = &self.0.imported_symbols;
+        if entries.is_empty() {
             return exports.is_some_and(|e| e.default.contains(local) || e.optional.contains(local)).then_some(local);
         }
-        self.0.imported_symbols.iter().find_map(|s| {
-            if s.remote_name.is_none() {
-                if let Some(tag) = s.local_name.strip_prefix([':', '-']) {
-                    return exports.is_some_and(|e| e.tagged(tag, local)).then_some(local);
-                }
+        let by_default = || exports.is_some_and(|e| e.default.contains(local)).then_some(local);
+        let takes = |entry: &ImportEntry<'_>| match entry {
+            // A glob brings the sub of its name with the rest. A word that is
+            // a tag and no name asks for the tag (`use POSIX qw(locale_h)`).
+            ImportEntry::Name(name) => {
+                *name == local
+                    || name.strip_prefix('*') == Some(local)
+                    || exports.is_some_and(|e| e.tagged(name, local) && !e.exports(name))
             }
-            (s.local_name == local).then(|| s.remote())
-        })
+            ImportEntry::Tag(tag) => exports.is_some_and(|e| e.tagged(tag, local)),
+            // Any exported name may match: nothing here runs a Perl pattern.
+            ImportEntry::Pattern => exports.is_some_and(|e| e.exports(local)),
+            ImportEntry::Not(_) | ImportEntry::Argument => false,
+        };
+        let mut brought = None;
+        for (i, s) in entries.iter().enumerate() {
+            if s.remote_name.is_some() || s.keyword {
+                if s.local_name == local {
+                    brought = Some(s.remote());
+                }
+                continue;
+            }
+            match import_entry(&s.local_name) {
+                ImportEntry::Not(out) => {
+                    if i == 0 {
+                        brought = by_default();
+                    }
+                    if takes(&import_entry(out)) {
+                        brought = None;
+                    }
+                }
+                entry if takes(&entry) => brought = Some(local),
+                _ => {}
+            }
+        }
+        // Only a miss pays for reading the whole list as arguments.
+        brought.or_else(|| by_default().filter(|_| exports.is_some_and(|e| entries.iter().all(|s| e.is_argument(s)))))
     }
 
     /// How this statement relates to `local`, with the name it is declared
@@ -504,6 +541,19 @@ impl ModuleExports {
             return self.default.contains(name);
         }
         self.tags.get(tag).is_some_and(|members| members.contains(name))
+    }
+
+    /// Whether `entry` of a `use` list picks nothing the module exports.
+    fn is_argument(&self, entry: &ImportedSymbol) -> bool {
+        if entry.remote_name.is_some() || entry.keyword {
+            return false;
+        }
+        match import_entry(&entry.local_name) {
+            ImportEntry::Name(name) => !self.exports(name) && !self.tags.contains_key(name),
+            ImportEntry::Tag(tag) => !tag.eq_ignore_ascii_case("DEFAULT") && !self.tags.contains_key(tag),
+            ImportEntry::Pattern | ImportEntry::Not(_) => false,
+            ImportEntry::Argument => true,
+        }
     }
 
     /// Whether the module exports `name` in any way.
