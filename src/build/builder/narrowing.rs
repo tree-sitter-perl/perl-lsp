@@ -127,8 +127,9 @@ pub(super) enum NarrowOp {
     /// an overload says) or `blessed($x)`. Where it holds the subject is
     /// defined, stated as `Defined`'s strip. Where it fails the subject may
     /// still be defined (`0`, `''`), so its complement says nothing of
-    /// definedness, and neither does it to D3/D4; it refuses the references
-    /// `test` passes (a false `$x` is none).
+    /// definedness, and neither does it to D3/D4. `test` is the references
+    /// it passes: a false `$x` is none, which says something only beside
+    /// another failed test (`refusals`).
     ImpliesDefined { read: Span, test: crate::model::witnesses::RefTest },
     /// The tag a [`NarrowSubject::TagOf`] holds equals this literal.
     TagEq(String),
@@ -159,8 +160,7 @@ impl NarrowOp {
     /// wins). See `docs/adr/flow-narrowing.md` negative-polarity rows.
     fn negated(&self) -> Option<NarrowOp> {
         match self {
-            NarrowOp::To(_) | NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } | NarrowOp::Refuses { .. } => None,
-            NarrowOp::ImpliesDefined { read, test } => (*test != crate::model::witnesses::RefTest::NONE).then(|| NarrowOp::Refuses { read: *read, test: *test }),
+            NarrowOp::To(_) | NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } | NarrowOp::ImpliesDefined { .. } | NarrowOp::Refuses { .. } => None,
             NarrowOp::Defined { .. } => Some(NarrowOp::To(StatedType::null())),
             NarrowOp::Admits { read, needs } => Some(NarrowOp::Refuses { read: *read, test: crate::model::witnesses::RefTest::kind(needs.rep) }),
             NarrowOp::Refers { read } => Some(NarrowOp::Refuses { read: *read, test: crate::model::witnesses::RefTest::ANY }),
@@ -414,7 +414,10 @@ fn facts_for_region<'a>(builder: &Builder<'a>, cond: Node<'a>, holds: bool) -> V
         Some(Logical::Not(x)) => facts_for_region(builder, x, !holds),
         Some(Logical::And(l, r)) if holds => conjoin(both(l, r, true)),
         Some(Logical::Or(l, r)) if !holds => conjoin(both(l, r, false)),
-        Some(Logical::And(l, r) | Logical::Or(l, r)) => refused_either_way(facts_for_region(builder, l, holds), facts_for_region(builder, r, holds)),
+        Some(Logical::And(l, r) | Logical::Or(l, r)) => refused_either_way(refusals(builder, l, holds), refusals(builder, r, holds))
+            .into_iter()
+            .map(|(subject, test, read)| (subject, NarrowOp::Refuses { read: node_to_span(read), test }, read))
+            .collect(),
         None => recognize_atom(builder, cond)
             .and_then(|f| f.op_for_region(holds).map(|op| (f.subject, op, f.read)))
             .into_iter()
@@ -437,23 +440,52 @@ fn conjoin<'a>(facts: Vec<(NarrowSubject, NarrowOp, Node<'a>)>) -> Vec<(NarrowSu
     facts
 }
 
+/// What a condition refuses of one subject, with the subject's read.
+type Refusal<'a> = (NarrowSubject, crate::model::witnesses::RefTest, Node<'a>);
+
+/// What `cond` refuses of each subject where it evaluates to `holds`: a
+/// failed test of the reference the kinds it passes, a failed `defined`
+/// (undef is no reference) and a false `$x` all of them.
+fn refusals<'a>(builder: &Builder<'a>, cond: Node<'a>, holds: bool) -> Vec<Refusal<'a>> {
+    use crate::model::witnesses::RefTest;
+    let cond = crate::cst::peel_groups(cond);
+    match logical_shape(cond, builder.source) {
+        Some(Logical::Not(x)) => refusals(builder, x, !holds),
+        Some(Logical::And(l, r)) if holds => [refusals(builder, l, true), refusals(builder, r, true)].concat(),
+        Some(Logical::Or(l, r)) if !holds => [refusals(builder, l, false), refusals(builder, r, false)].concat(),
+        Some(Logical::And(l, r) | Logical::Or(l, r)) => refused_either_way(refusals(builder, l, holds), refusals(builder, r, holds)),
+        None => recognize_atom(builder, cond)
+            .filter(|f| f.asserts_when_true != holds)
+            .and_then(|f| {
+                let test = match f.op {
+                    NarrowOp::Admits { needs, .. } => RefTest::kind(needs.rep),
+                    NarrowOp::ImpliesDefined { test, .. } => test,
+                    NarrowOp::Defined { .. } | NarrowOp::Refers { .. } => RefTest::ANY,
+                    NarrowOp::To(_) | NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } | NarrowOp::Refuses { .. } => return None,
+                };
+                Some((f.subject, test, f.read))
+            })
+            .into_iter()
+            .collect(),
+    }
+}
+
 /// What one of two failed tests refuses, whichever it was: of a subject
 /// both name, what each turns away (`ref $x && ref $x eq 'HASH'` failed on
-/// no hash). A failed `defined` leaves undef, which no reference test
-/// passes, so it turns away all of them.
-fn refused_either_way<'a>(left: Vec<(NarrowSubject, NarrowOp, Node<'a>)>, right: Vec<(NarrowSubject, NarrowOp, Node<'a>)>) -> Vec<(NarrowSubject, NarrowOp, Node<'a>)> {
+/// no hash).
+fn refused_either_way<'a>(left: Vec<Refusal<'a>>, right: Vec<Refusal<'a>>) -> Vec<Refusal<'a>> {
     use crate::model::witnesses::RefTest;
-    let refused = |op: &NarrowOp| match op {
-        NarrowOp::Refuses { test, .. } => Some(*test),
-        NarrowOp::To(t) if *t == StatedType::null() => Some(RefTest::ANY),
-        _ => None,
+    let of = |side: &[Refusal<'a>], subject: &NarrowSubject| {
+        side.iter().filter(|(s, ..)| s.subject() == subject.subject()).fold(RefTest::NONE, |t, (_, more, _)| t.or(*more))
     };
-    let either = |(subject, op, read): (NarrowSubject, NarrowOp, Node<'a>)| {
-        let of = refused(&op)?;
-        let test = right.iter().filter(|(s, ..)| s.subject() == subject.subject()).find_map(|(_, op, _)| refused(op))?.and(of);
-        (test != RefTest::NONE).then(|| (subject, NarrowOp::Refuses { read: node_to_span(read), test }, read))
-    };
-    left.into_iter().filter_map(either).collect()
+    let mut out: Vec<Refusal<'a>> = Vec::new();
+    for (subject, _, read) in &left {
+        let test = of(&left, subject).and(of(&right, subject));
+        if test != RefTest::NONE && !out.iter().any(|(s, ..)| s.subject() == subject.subject()) {
+            out.push((subject.clone(), test, *read));
+        }
+    }
+    out
 }
 
 /// Tests that failed on one subject over one region are one refusal of all

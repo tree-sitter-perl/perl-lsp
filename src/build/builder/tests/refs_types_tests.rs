@@ -2405,7 +2405,7 @@ fn a_failed_reference_test_drops_what_it_passes() {
         ("return unless ref $f; READ;", "array code hash", "array object"),
         ("ref $f ? 1 : READ;", "undef", "object string undef"),
         ("blessed $f ? 1 : READ;", "array code hash undef", "array object string undef"),
-        ("$f ? 1 : READ;", "undef", "object string undef"),
+        ("return unless !$f || ref $f ne 'ARRAY'; READ;", "code hash undef", "object string undef"),
     ] {
         assert_eq!(left(refs, body), of_refs, "{body}");
         assert_eq!(left(mixed, body), of_mixed, "{body}");

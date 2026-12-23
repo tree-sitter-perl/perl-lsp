@@ -303,7 +303,9 @@ definedness, and D3/D4 never judge one.
 A test of the reference itself has a complement, `Refuses { read, test }`: a
 meet that drops the arms the test always passes (`Use::Failed(RefTest)`,
 `RefTest` being the set of kinds it passes). `ref $x eq 'ARRAY'` failed drops
-the array references, `ref $x` and `$x` itself every unblessed reference.
+the array references, `ref $x` every unblessed reference. A false `$x` is no
+reference either, but alone it lays nothing: `else` arms of truth tests are
+everywhere and reading a reference there is not.
 It names nothing: what is untyped stays untyped, and undef and absence stay,
 since no reference test passes them. It never drops a class: the type `Foo`
 holds an object of `Foo` and the name `'Foo'` alike (`my $class = ref($self) ||
@@ -311,8 +313,8 @@ $self`), so a failed `ref` or `blessed` may have seen the name. `ne`
 is `eq` at the other polarity. Tests that failed one after another (an `else`
 past two `elsif`s, `return if A || B`) join into one refusal of all they pass;
 where only one of two is known to have failed (`A && B` false) it refuses what
-both pass, so `ref $x && ref $x eq 'HASH'` failed still means no hash
-(`refused_either_way`). A tag kept in a variable (`my $r = ref $x; … if $r eq
+both pass, so `ref $x && ref $x eq 'HASH'` failed still means no hash, and so
+does `$x && ref $x eq 'HASH'` (`refusals`). A tag kept in a variable (`my $r = ref $x; … if $r eq
 'HASH'`) narrows only where it matches; its failure says nothing yet.
 
  So the `defined`-family negatives (`else` of `if (defined
