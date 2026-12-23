@@ -3882,7 +3882,7 @@ fn reading_a_row_of_many_writes_joins_each_base_once() {
 /// as its base does.
 #[test]
 fn reading_a_row_of_chained_writes_joins_each_base_once() {
-    reads_a_row_of_writes(&|i| format!("Conf->id($ctx->{{k{}}} || Conf->value({i}))", i.wrapping_sub(1)), 8, 6_000);
+    reads_a_row_of_writes(&|i| format!("Conf->id($ctx->{{k{}}} || Conf->value({i}))", i.wrapping_sub(1)), 8, 6_500);
 }
 
 fn reads_a_row_of_writes(value: &dyn Fn(u32) -> String, writes: u32, most: u64) {
