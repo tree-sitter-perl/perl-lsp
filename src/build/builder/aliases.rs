@@ -451,6 +451,7 @@ impl<'a> Builder<'a> {
                 _ if crate::cst::is_list_literal(n) => stack.extend(crate::cst::list_elements(n)),
                 // `\my $x`, `\my ($a, $b)`.
                 Kind::VariableDeclaration => stack.extend(n.field(Field::Variable).into_iter().chain(n.fields(Field::Variables))),
+                Kind::LocalizationExpression => stack.extend(n.elements()),
                 Kind::HashElementExpression | Kind::ArrayElementExpression => {
                     if let super::extract::ElementPlace::Variable { var_text, key, path, typed: true } = self.element_place(n) {
                         out.push(NamedPlace::Part { binding: bound(&var_text, n), var_text, key, path });

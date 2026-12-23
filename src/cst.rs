@@ -782,10 +782,9 @@ pub(crate) fn list_assignment_target_of<'t>(syn: &SyntaxForest<'t>, node: Node<'
 /// `node` is stored into: an assignment's left side, a list
 /// assignment's target, or the operand of `++` / `--`.
 pub(crate) fn is_assignment_target<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -> bool {
-    syn.parent(node).is_some_and(|p| {
-        (p.is(Kind::AssignmentExpression) && p.field(Field::Left) == Some(node))
-            || matches!(p.kind_of(), Kind::PostincExpression | Kind::PreincExpression)
-    }) || list_assignment_target_of(syn, node).is_some()
+    assignment_targeting(syn, node).is_some()
+        || syn.parent(node).is_some_and(|p| matches!(p.kind_of(), Kind::PostincExpression | Kind::PreincExpression))
+        || list_assignment_target_of(syn, node).is_some()
 }
 
 /// Whether the place `node` reads is written where it stands: stored into,
@@ -1479,7 +1478,7 @@ pub(crate) fn vivify_context<'t>(syn: &SyntaxForest<'t>, node: Node<'t>, src: &[
         let Some(p) = syn.parent(n) else { return VivifyContext::Is(VivifyAccess::Fetch) };
         let through = matches!(p.kind_of(), Kind::HashElementExpression | Kind::ArrayElementExpression)
             && access_base(p).is_some_and(|(base, _)| base == n);
-        if through || p.is(Kind::ParenthesizedExpression) {
+        if through || matches!(p.kind_of(), Kind::ParenthesizedExpression | Kind::LocalizationExpression) {
             n = p;
             continue;
         }
