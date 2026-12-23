@@ -6,6 +6,7 @@
 ;                             that runs before the first test
 ;   @ctl.cond                 the condition its arms are taken on
 ;   @ctl.then / @ctl.else     what runs where the condition holds / fails
+;   @ctl.else.unset           what runs where the condition's value is unset
 ;   @ctl.loop.body            what a loop runs while its test holds
 ;   @ctl.loop.step            what runs after each pass, before the next test
 ;   @ctl.loop.list            what a loop iterates: runs once, before the first test
@@ -36,18 +37,21 @@
 (postfix_conditional_expression . (_) @ctl.else "unless" condition: (_) @ctl.cond) @ctl.branch
 
 ; ---- ?: and the short-circuits ----
-; `//`'s right runs where its left is undefined: the else of a definedness
-; test. `xor` evaluates both sides, so it decides nothing.
+; `//`'s right runs where its left is undefined; a left that is defined and
+; false skips it and still fails the test around. `xor` evaluates both
+; sides, so it decides nothing.
 (conditional_expression condition: (_) @ctl.cond consequent: (_) @ctl.then) @ctl.branch
 (conditional_expression condition: (_) @ctl.cond alternative: (_) @ctl.else) @ctl.branch
 (lowprec_logical_expression left: (_) @ctl.cond "and" right: (_) @ctl.then) @ctl.branch
 (lowprec_logical_expression left: (_) @ctl.cond "or" right: (_) @ctl.else) @ctl.branch
 (binary_expression left: (_) @ctl.cond "&&" right: (_) @ctl.then) @ctl.branch
-(binary_expression left: (_) @ctl.cond ["||" "//"] right: (_) @ctl.else) @ctl.branch
+(binary_expression left: (_) @ctl.cond "||" right: (_) @ctl.else) @ctl.branch
+(binary_expression left: (_) @ctl.cond "//" right: (_) @ctl.else.unset) @ctl.branch
 ; `$x ||= f()` is `$x || ($x = f())`: the right side runs, and the write
 ; lands, only where the target's test sends it there.
 (assignment_expression left: (_) @ctl.cond "&&=" right: (_) @ctl.then) @ctl.branch
-(assignment_expression left: (_) @ctl.cond ["||=" "//="] right: (_) @ctl.else) @ctl.branch
+(assignment_expression left: (_) @ctl.cond "||=" right: (_) @ctl.else) @ctl.branch
+(assignment_expression left: (_) @ctl.cond "//=" right: (_) @ctl.else.unset) @ctl.branch
 ; A parameter's default runs only where the call leaves the argument out.
 [(optional_parameter default: (_) @ctl.else) (named_parameter default: (_) @ctl.else)] @ctl.branch
 

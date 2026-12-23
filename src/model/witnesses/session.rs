@@ -94,8 +94,7 @@ impl ConsultVerdictKey {
 }
 
 struct SessionState {
-    /// Unlike any other walk's of the process.
-    serial: u64,
+    id: SessionId,
     /// Data address of the lookup this session was opened on. Entries are
     /// only valid under it (see the visibility-scope gate above).
     index_id: usize,
@@ -143,9 +142,12 @@ pub struct SessionStats {
     pub consults: u64,
     /// Candidate evaluations answered from the memo.
     pub hits: u64,
+    /// Consults refused once the budget was gone.
+    pub refusals: u64,
 }
 
 thread_local! {
+    static NEXT_SESSION: std::cell::Cell<SessionId> = const { std::cell::Cell::new(SessionId::MIN) };
     static SESSION: RefCell<Option<SessionState>> = const { RefCell::new(None) };
     /// Degradation verdict of the walk that just CLOSED on this thread.
     /// `references` returns `Location[]` — the protocol has no
@@ -204,7 +206,7 @@ impl ResolutionSession {
             }
             static WALKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             *slot = Some(SessionState {
-                serial: WALKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                id: NEXT_SESSION.with(|n| n.replace(n.get().saturating_add(1))),
                 index_id: id,
                 epoch,
                 paths: HashMap::new(),
@@ -520,17 +522,17 @@ pub(super) fn budget_available(idx: &dyn CrossFileLookup) -> bool {
     .unwrap_or(true)
 }
 
-/// The walk open on `idx`, by serial, once it is out of consult budget. It
-/// stays out until it ends, so an answer one refusal cut short is what any
-/// later question of that walk would get again.
-pub(super) fn spent_walk(idx: &dyn CrossFileLookup) -> Option<u64> {
-    let id = idx.identity();
+/// One session on this thread, told apart from every other it has opened.
+pub(super) type SessionId = std::num::NonZeroU64;
+
+/// The open session, once its budget is gone: from then until it closes it
+/// refuses every consult asked of it.
+pub(super) fn refusing() -> Option<SessionId> {
     SESSION.with(|s| {
         s.borrow()
             .as_ref()
-            .filter(|st| st.index_id == id)
-            .filter(|st| st.exhausted || st.fuel == 0 || st.deadline.is_some_and(|d| std::time::Instant::now() >= d))
-            .map(|st| st.serial)
+            .filter(|st| st.fuel == 0 || st.deadline.is_some_and(|d| std::time::Instant::now() >= d))
+            .map(|st| st.id)
     })
 }
 
@@ -545,6 +547,7 @@ fn note_exhausted(st: &mut SessionState, out_of_time: bool) {
             if out_of_time { "time" } else { "consults" },
         );
     }
+    st.stats.refusals += 1;
     crate::util::ghost_stats::count("session.budget_exhausted");
     // Per-file companion: exhaustion degrades this FILE's answers to an
     // under-approximation, silently. The aggregate says it happened; only

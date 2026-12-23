@@ -235,12 +235,19 @@ opened at that read. The rule and its list half are in
 ### What sets a package variable without an assignment
 
 A package variable holds what it held or anything past each site the file
-cannot follow (`Builder::untraced_write_sites`): a call into code, text
-run as code (`eval $s`, `evalbytes`), a write through a scalar reference.
+cannot follow (`Builder::untraced_write_sites`): a call into code (a `sort`
+by a named sub among them), a file or text run as code (`require`,
+`eval $s`, `s/…/…/ee`: `eval_text::runs_text`), a write through a scalar
+reference.
 Perl sets a few by itself to report how something went, so each of those
-has sites of its own (`conventions::status_set_by`): `$@` at the end of
-every `eval`, `$!`, `$?`, `$^E` and `$.` at every builtin, command and
-line read. A site opens only what it may set, so an `eval` block whose
+has sites of its own (`conventions::status_set_by`): `$@` where an `eval`
+block opens and at the end of every `eval`, `$!`, `$?`, `$^E` and `$.` at
+every builtin, command, glob and line read.
+A site sets what it sets as it ends, after whatever runs inside it, so it
+stands past every path out of a construct that ends with it
+(`Written::opens`): an `eval` that is the last thing of a branch hands the
+branch's join an open `$@`. A call in a tried body that dies may have set
+the variable first, so its write is among those the body unwinds with. A site opens only what it may set, so an `eval` block whose
 code makes no call leaves the other package variables as they were.
 
 ### A write through a value read out of storage lands on the slot

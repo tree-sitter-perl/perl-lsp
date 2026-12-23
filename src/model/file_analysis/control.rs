@@ -53,6 +53,9 @@ impl Catches {
 pub enum ArmRole {
     /// Where the condition holds (`true`) or fails (`false`).
     When(bool),
+    /// Where the condition's value is unset (`A // B`): a condition that is
+    /// set may still be false.
+    Unset,
     /// A loop's body.
     Body,
     /// What a loop runs after each pass of its body.
@@ -66,6 +69,17 @@ pub enum ArmRole {
     Settled,
     /// What a try runs past it on every path.
     Finally,
+}
+
+impl ArmRole {
+    /// The way the condition went where the arm runs.
+    fn went(self) -> Option<bool> {
+        match self {
+            ArmRole::When(holds) => Some(holds),
+            ArmRole::Unset => Some(false),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -463,7 +477,7 @@ impl<'v> JoinPlan<'v> {
         });
         for k in order {
             let c = &view.constructs[k];
-            let has = |b: bool| c.arms.iter().any(|a| a.role == ArmRole::When(b));
+            let has = |b: bool| c.arms.iter().any(|a| a.role.went() == Some(b));
             let gone = match c.kind {
                 ControlKind::Branch => has(true) && has(false) && (0..c.arms.len()).all(|a| self.leaves[self.arm_ix(k, a)]),
                 // A try is gone when no path comes out of it.
@@ -757,10 +771,7 @@ impl<'v> JoinPlan<'v> {
             lands.sort();
             lands.dedup();
             // The way the test went for every arm that starts over.
-            let mut ways = k.arms.iter().filter(|a| lands.contains(&a.span.start)).map(|a| match a.role {
-                ArmRole::When(holds) => Some(holds),
-                _ => None,
-            });
+            let mut ways = k.arms.iter().filter(|a| lands.contains(&a.span.start)).map(|a| a.role.went());
             let went = ways.next().flatten().filter(|w| ways.all(|o| o == Some(*w)));
             // Unbound on entry, an arm's read never comes from the entry.
             if !lands.is_empty() && bound(&entry) {
@@ -1052,7 +1063,7 @@ impl<'v> JoinPlan<'v> {
             }
             return;
         }
-        let has = |b: bool| c.arms.iter().any(|a: &Arm| a.role == ArmRole::When(b));
+        let has = |b: bool| c.arms.iter().any(|a: &Arm| a.role.went() == Some(b));
         // A block tests nothing: its body runs every time it is reached.
         if c.kind == ControlKind::Branch && !(has(true) && has(false)) && !c.arms.is_empty() {
             let tested = c.cond.map_or(entry_point(c), |cond| cond.end);
@@ -1209,17 +1220,18 @@ impl<'v> JoinPlan<'v> {
             .chain(
                 writes.at
                     .iter()
-                    .map(|w| w.at)
-                    .filter(|&w| spans.iter().any(|&s| contains(s, at_point(w)) && self.raised_after(s, w)))
-                    .map(read),
+                    .filter(|w| spans.iter().any(|&s| contains(s, at_point(w.at)) && self.raised_after(s, w)))
+                    .map(|w| read(w.at)),
             )
             .collect()
     }
 
-    /// Whether arm `arm` may unwind after its write at `w`: a raise in it
-    /// ends past `w`, or sits in a loop around `w` inside it, which runs
-    /// again. A raise inside the write's own right side ends before it.
-    fn raised_after(&self, arm: Span, w: Point) -> bool {
+    /// Whether arm `arm` may unwind after its write `written`: a raise in it
+    /// ends past the write, or sits in a loop around it inside the arm, which
+    /// runs again; or the raise is the write (a call that sets the place and
+    /// then dies). A raise inside the write's own right side ends before it.
+    fn raised_after(&self, arm: Span, written: &Written) -> bool {
+        let w = written.at;
         let rerun = self
             .view
             .constructs
@@ -1228,7 +1240,7 @@ impl<'v> JoinPlan<'v> {
             .map(|k| k.span.start)
             .min();
         let from = rerun.unwrap_or(w);
-        self.view.raises.iter().any(|&r| contains(arm, r) && r.end > from && !self.in_callable_within(arm, r))
+        self.view.raises.iter().any(|&r| contains(arm, r) && (r.end > from || r == written.tokens) && !self.in_callable_within(arm, r))
     }
 
     /// Whether try `c` catches what its body throws.
@@ -1292,7 +1304,8 @@ impl<'v> JoinPlan<'v> {
     /// Each path out of the value `of`, ending at `tail`, on which it went
     /// the way `went` says. A branch that closes it (`A && B`, `p ? A : B`)
     /// leaves by the end of an operand, or past one it never ran. `A && B`
-    /// holds only by the end of `B`, and `A || B` fails only there. A branch
+    /// holds only by the end of `B`, and `A || B` fails only there. `A // B`
+    /// fails there, or where `A` is set and false. A branch
     /// under anything else (`!(A && B)`) may have gone either way.
     fn value_paths(&self, of: Span, tail: Point, went: Option<bool>, writes: Writes<'_>) -> Vec<JoinArm> {
         let closing = self
@@ -1454,10 +1467,11 @@ fn bodies_around(
 /// Where a stored place (one code this run does not follow may set: a
 /// package variable, a module's global, a static) may change under one
 /// callable that reads it: on entry, when it has one (whatever ran before
-/// it), and at each untraced site (`sites`: the callable's own, sorted by
-/// start, each with the span of the innermost scope holding it). A site
-/// the last point laid holds over adds nothing unless a write the callable
-/// traces (`written`) lands between the two.
+/// it), and at each untraced site (`sites`: the callable's own, each with
+/// the span of the innermost scope holding it). A site writes where it ends,
+/// so they are taken in that order: what runs inside one (`eval { f() }`)
+/// writes before it does. A site the last point laid holds over adds nothing
+/// unless a write the callable traces (`written`) lands between the two.
 pub fn untraced_points(entry: Option<Span>, sites: &[(Span, Span)], written: &[Point]) -> Vec<UntracedAt> {
     let mut out = Vec::new();
     let mut last: Option<(Point, Span)> = None;
@@ -1465,10 +1479,14 @@ pub fn untraced_points(entry: Option<Span>, sites: &[(Span, Span)], written: &[P
         out.push(UntracedAt::Entry);
         last = Some((body.start, body));
     }
-    for (i, &(site, holds)) in sites.iter().enumerate() {
-        let at = site.start;
+    let mut by_end: Vec<usize> = (0..sites.len()).collect();
+    by_end.sort_by_key(|&i| (sites[i].0.end, std::cmp::Reverse(sites[i].0.start)));
+    for i in by_end {
+        let (site, holds) = sites[i];
+        let at = site.end;
         if let Some((prev, held)) = last {
-            let covered = held.start <= at && site.end <= held.end;
+            // A site that ends the held code (an `eval`, its block) is past it.
+            let covered = held.start <= at && at < held.end;
             if covered && !written.iter().any(|w| prev < *w && *w < at) {
                 continue;
             }
@@ -1545,6 +1563,20 @@ pub fn body_joins(
     // every body reading and writing one place would wait on every other)
     // but opens what the body reads, as an escape does.
     let inner_part = |w: &BoundWrite| w.part && !bodies_around(scopes, &symbols[w.sym.0 as usize], w.scope, &body_of).is_empty();
+    // A write whose body reads the variable ahead of it may store what the
+    // body found there, grown (`$x = [$x]`): the value waits on the entry.
+    let mut read_at: HashMap<super::SymbolId, Vec<Point>> = HashMap::new();
+    for r in refs.iter().filter(|r| matches!(r.access, super::AccessKind::Read)) {
+        if let Some(sid) = r.resolved_symbol().filter(|sid| written.contains_key(sid)) {
+            read_at.entry(sid).or_default().push(r.span.start);
+        }
+    }
+    read_at.values_mut().for_each(|at| at.sort_unstable());
+    let grows = |w: &BoundWrite| {
+        let Some((_, body)) = bodies_around(scopes, &symbols[w.sym.0 as usize], w.scope, &body_of).into_iter().next() else { return false };
+        let at = read_at.get(&w.sym).map_or(&[][..], Vec::as_slice);
+        w.value.is_none() || at.get(at.partition_point(|p| *p < body.span.start)).is_some_and(|p| *p < w.at)
+    };
     let mut seen: HashSet<(super::SymbolId, super::ScopeId)> = HashSet::new();
     let mut entries: HashMap<super::SymbolId, EntryWrites> = HashMap::new();
     for r in refs {
@@ -1561,7 +1593,7 @@ pub fn body_joins(
             if body.span.start <= made.start || !seen.insert((sid, s)) {
                 continue;
             }
-            let entry = entries.entry(sid).or_insert_with(|| EntryWrites::of(ws, inner_part));
+            let entry = entries.entry(sid).or_insert_with(|| EntryWrites::of(ws, inner_part, grows));
             let from = body.made_before.unwrap_or(made.start);
             let first = if body.hoisted { 0 } else { entry.first_at(from) };
             if !entry.opened && !entry.reaches(first, from) {
@@ -1573,16 +1605,16 @@ pub fn body_joins(
                 out.push(Witness { attachment: read_of(sid), source: source(), payload, span: Span { start: body.span.start, end: made.end } });
             }
             out.push(arm(&join, sid, from, None));
-            for block in entry.blocks(first) {
-                let ws = &entry.kept[block.clone()];
-                if ws.len() < SHARED_ENTRY_MIN {
+            for run in entry.runs(first) {
+                let ws = entry.writes(&run);
+                if matches!(run, Run::Grown(_)) || ws.len() < SHARED_ENTRY_MIN {
                     out.extend(ws.iter().map(|w| arm(&join, sid, w.at, w.value)));
                     continue;
                 }
                 let of = Span { start: ws[0].at, end: ws[ws.len() - 1].at };
-                let shared = WitnessAttachment::Join { place: Box::new(Place::variable(Binding::Lexical(sid))), of, role: JoinRole::Entry };
-                if entry.minted.insert((block.start, block.end)) {
-                    out.extend(ws.iter().map(|w| arm(&shared, sid, w.at, w.value)));
+                let shared = WitnessAttachment::Join { place: Box::new(Place::variable(Binding::Lexical(sid))), of, role: JoinRole::Shared };
+                if entry.minted.insert(run.clone()) {
+                    out.extend(entry.writes(&run).iter().map(|w| arm(&shared, sid, w.at, w.value)));
                 }
                 out.push(Witness { attachment: join.clone(), source: source(), payload: WitnessPayload::Edge(shared), span: Span { start: from, end: from } });
             }
@@ -1646,34 +1678,50 @@ pub fn body_joins(
     out
 }
 
-/// The shortest block of writes the entries share. A shorter one costs an
-/// entry a handful of arms of its own, and a join of joins may read a hint
-/// (`T|…`) otherwise than one join of all the arms does.
+/// The shortest run of writes the entries share: a shorter one costs an
+/// entry a handful of arms of its own.
 const SHARED_ENTRY_MIN: usize = 16;
 
 /// The writes to one variable that the bodies reading it may see at their
 /// entry. A named sub sees all of them and a body made at a point those from
 /// there on, so a file whose N subs each write and read one variable has
-/// N × N (body, write) pairs. The bodies share them instead: in position
-/// order, a suffix of the writes is at most log N blocks, each a power of
-/// two long and starting at a multiple of its length, and each block a body
-/// needs, of [`SHARED_ENTRY_MIN`] writes or more, is one `Entry` join, named
-/// by the span from its first write to its
-/// last (no body's span starts where a write lands).
+/// N × N (body, write) pairs. The bodies share them instead, as runs that
+/// are one `Shared` join each ([`Run`]), named by the span from its first
+/// write to its last (no body's span starts where a write lands).
 struct EntryWrites<'w> {
     /// Some later-running body writes a part of the variable: every entry
     /// reads open, and such a write is no arm.
     opened: bool,
     kept: Vec<&'w BoundWrite>,
+    /// The kept writes that store a value of their own, and those that may
+    /// grow the one the body found.
+    fresh: Vec<&'w BoundWrite>,
+    grown: Vec<&'w BoundWrite>,
     any_reassigns: bool,
-    minted: HashSet<(usize, usize)>,
+    minted: HashSet<Run>,
+}
+
+/// Writes that stand together as arms of an entry.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Run {
+    /// Every write: what a body that sees them all reads, so the recursion
+    /// through the writes that grow the value is one, solved once.
+    All,
+    /// A block of the fresh writes: a power of two long, starting at a
+    /// multiple of its length, so a suffix of them is at most log N blocks.
+    Fresh(std::ops::Range<usize>),
+    /// The writes from one on that may grow the value, never shared: each
+    /// waits on its own body's entry, and a join of them between the two is
+    /// one more recursion inside every entry's.
+    Grown(usize),
 }
 
 impl<'w> EntryWrites<'w> {
-    fn of(ws: &[&'w BoundWrite], inner_part: impl Fn(&BoundWrite) -> bool) -> Self {
+    fn of(ws: &[&'w BoundWrite], inner_part: impl Fn(&BoundWrite) -> bool, grows: impl Fn(&BoundWrite) -> bool) -> Self {
         let mut kept: Vec<&BoundWrite> = ws.iter().copied().filter(|w| !inner_part(w)).collect();
         kept.sort_by_key(|w| w.at);
-        EntryWrites { opened: kept.len() < ws.len(), any_reassigns: kept.iter().any(|w| w.reassigns), kept, minted: HashSet::new() }
+        let (grown, fresh) = kept.iter().copied().partition(|w| grows(w));
+        EntryWrites { opened: kept.len() < ws.len(), any_reassigns: kept.iter().any(|w| w.reassigns), kept, fresh, grown, minted: HashSet::new() }
     }
 
     fn first_at(&self, from: Point) -> usize {
@@ -1686,17 +1734,29 @@ impl<'w> EntryWrites<'w> {
         first < self.kept.len() && (self.any_reassigns || self.kept[self.kept.len() - 1].at >= from)
     }
 
-    /// The blocks that make up the writes from `first` on.
-    fn blocks(&self, first: usize) -> Vec<std::ops::Range<usize>> {
-        let n = self.kept.len();
-        let mut out = Vec::new();
-        let mut at = first;
+    /// The runs that make up the writes from `first` on.
+    fn runs(&self, first: usize) -> Vec<Run> {
+        let Some(from) = self.kept.get(first).map(|w| w.at) else { return Vec::new() };
+        if first == 0 {
+            return vec![Run::All];
+        }
+        let n = self.fresh.len();
+        let mut out = vec![Run::Grown(self.grown.partition_point(|w| w.at < from))];
+        let mut at = self.fresh.partition_point(|w| w.at < from);
         while at < n {
             let len = 1usize << at.trailing_zeros().min((n - at).ilog2());
-            out.push(at..at + len);
+            out.push(Run::Fresh(at..at + len));
             at += len;
         }
         out
+    }
+
+    fn writes(&self, run: &Run) -> &[&'w BoundWrite] {
+        match run {
+            Run::All => &self.kept,
+            Run::Fresh(of) => &self.fresh[of.clone()],
+            Run::Grown(first) => &self.grown[*first..],
+        }
     }
 }
 
@@ -1952,10 +2012,10 @@ impl super::FileAnalysis {
         // from.
         let mut writes_of: HashMap<&Place, Vec<Written>> = HashMap::new();
         for ((place, _), w) in bound.iter().zip(&rows) {
-            writes_of.entry(place).or_default().push(Written { at: w.at, tokens: w.token });
+            writes_of.entry(place).or_default().push(Written { at: w.at, tokens: w.token, opens: false });
         }
         for (store, _) in &stores {
-            writes_of.entry(&store.place).or_default().push(Written { at: store.at, tokens: store.token });
+            writes_of.entry(&store.place).or_default().push(Written { at: store.at, tokens: store.token, opens: false });
         }
         for ((place, home), w) in bound.iter().zip(&rows) {
             let at = w.at;
@@ -2333,6 +2393,10 @@ impl super::FileAnalysis {
 pub struct Written {
     pub at: Point,
     pub tokens: Span,
+    /// `tokens` is all that makes the write, and past it the place may hold
+    /// anything. Where that is a construct (an `eval` setting `$@` as it
+    /// ends), the write stands past every path out of it, for its joins too.
+    pub opens: bool,
 }
 
 /// The writes a join is minted for, as its arms read them.
@@ -2347,16 +2411,32 @@ pub struct Writes<'a> {
     pub kindless: Option<Span>,
 }
 
+impl Written {
+    /// Whether `k` ends with what makes the write: it is `k` itself, or
+    /// holds `k` as its last part (an `eval`'s block).
+    fn ends(&self, k: &Construct) -> bool {
+        self.opens && self.at == k.span.end && contains(self.tokens, k.span)
+    }
+}
+
 impl<'a> Writes<'a> {
+    /// Whether what stands past `c` is a write of its own, not a join of
+    /// its paths.
+    pub fn opened_by(&self, c: &Construct) -> bool {
+        self.at.iter().any(|w| w.ends(c))
+    }
+
     pub const NONE: Writes<'static> = Writes { at: &[], kindless: None };
 
     pub fn of(at: &'a [Written]) -> Self {
         Writes { at, kindless: None }
     }
 
-    /// Whether what stands around `k` in `around` writes once `k` is done.
+    /// Whether what stands around `k` in `around`, or `k` itself as it ends
+    /// (an `eval` setting `$@`), writes once `k` is done.
     fn any_past(&self, k: &Construct, around: Span) -> bool {
-        self.at.iter().any(|w| k.tail <= w.at && w.at <= around.end && !contains(k.span, w.tokens))
+        let inside = |w: &Written| contains(k.span, w.tokens) && !w.ends(k);
+        self.at.iter().any(|w| k.tail <= w.at && w.at <= around.end && !inside(w))
     }
 }
 

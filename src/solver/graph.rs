@@ -544,6 +544,16 @@ pub enum EntryGives {
     /// one value is the guess its neighbours are placed by, and every
     /// position from it on is open.
     Call,
+    /// One value, made only where the entries before it give none: a
+    /// parameter's default (`sub f ($x, $y = D)`).
+    OneIfReached,
+}
+
+impl EntryGives {
+    /// Is it exactly one value, by its syntax?
+    pub fn is_one(self) -> bool {
+        matches!(self, EntryGives::One | EntryGives::OneIfReached)
+    }
 }
 
 /// A list operator or view (`map`, `grep`, `sort`, `reverse`; `keys`,
@@ -1476,12 +1486,11 @@ impl Store {
             dirty.sort_unstable();
         }
         self.judge_mono(unmono);
+        let reach = self.reached(&cells[..roots], &rd.deps);
         if cfg!(any(test, debug_assertions)) {
-            let reach = self.reached(&cells[..roots], &rd.deps);
-            let held: Vec<N> = cells.iter().copied().filter(|c| reach.has(*c)).collect();
-            self.check_idempotent(&held, !incremental);
+            self.check_idempotent(&cells, !incremental, &reach);
         }
-        self.close_rounds(&cells, roots, &rd.deps);
+        self.close_rounds(&cells, &reach);
         self.core.stats.rounds += rounds;
         rounds
     }
@@ -1489,10 +1498,14 @@ impl Store {
     /// I1 (Lean, identity laws): one more evaluation of every cell against
     /// the settled store makes no cell and moves no value, ids included.
     /// With every cell a site this is the equality stop the rounds test.
-    fn check_idempotent(&mut self, cells: &[N], whole: bool) {
+    ///
+    /// A join no root reaches (`reach`) may lag its members: the rounds end
+    /// without counting it, and `close_rounds` forgets it, so nothing reads
+    /// it again. Any other cell is kept for the next reader and must hold.
+    fn check_idempotent(&mut self, cells: &[N], whole: bool, reach: &Reach) {
         let made = self.core.ops.len();
         for &c in cells {
-            if !self.live(c) {
+            if !self.live(c) || !reach.has(c) {
                 continue;
             }
             let op = self.core.eval(&self.vals, c);
@@ -1508,7 +1521,7 @@ impl Store {
             // partial slot joins the fold passes through are cells of their
             // own; rounds that join only the moved members never pass
             // through them. Such a cell is no part of any settled value.
-            let held: HashSet<N> = cells.iter().flat_map(|&c| self.core.get(&self.vals, c).arms.iter().flat_map(|a| a.slots()).map(|s| s.n).collect::<Vec<_>>()).collect();
+            let held: HashSet<N> = cells.iter().filter(|c| reach.has(**c)).flat_map(|&c| self.core.get(&self.vals, c).arms.iter().flat_map(|a| a.slots()).map(|s| s.n).collect::<Vec<_>>()).collect();
             for m in made..self.core.ops.len() {
                 assert!(
                     matches!(self.core.ops[m], Op::Join(_)) && !held.contains(&(m as N)),
@@ -1569,10 +1582,10 @@ impl Store {
 
     /// The cells of a settle are final. One nothing reaches may hold a value
     /// below what its equation gives (it lagged its reads, and nothing
-    /// evaluated it): it is forgotten, so the same equation asked later
+    /// evaluated it, nothing
+    /// counted it): it is forgotten, so the same equation asked later
     /// makes a cell of its own.
-    fn close_rounds(&mut self, cells: &[N], roots: usize, deps: &HashMap<N, Vec<N>>) {
-        let reach = self.reached(&cells[..roots], deps);
+    fn close_rounds(&mut self, cells: &[N], reach: &Reach) {
         let (rank, lmax) = std::mem::take(&mut self.seen);
         let bound = rank_bound(cells.len() as u64, self.core.keys.len() as u64, lmax);
         let st = &mut self.core.stats;
@@ -1658,10 +1671,11 @@ impl Store {
                 break;
             }
         }
+        let reach = self.reached(&cells[..roots], &rd.deps);
         if cfg!(any(test, debug_assertions)) {
-            self.check_idempotent(&cells, true);
+            self.check_idempotent(&cells, true, &reach);
         }
-        self.close_rounds(&cells, roots, &rd.deps);
+        self.close_rounds(&cells, &reach);
         self.core.stats.rounds += passes;
         passes
     }
@@ -2154,7 +2168,7 @@ impl Core {
                 unbuilt |= matches!(op, Op::Hole);
                 if let (Op::Read(b, Step::P(PStep::Entries(form, gives))), Hold::Spliced) = (op, hold) {
                     if let (Op::Ctor(entries), true) = (&self.ops[self.resolve(*b) as usize], values || *form == 1) {
-                        stack.extend(entries.slots().iter().zip(gives).filter(|(_, g)| **g != EntryGives::One).map(|(s, _)| (s.n, false)));
+                        stack.extend(entries.slots().iter().zip(gives).filter(|(_, g)| !g.is_one()).map(|(s, _)| (s.n, false)));
                     }
                     continue;
                 }
@@ -4483,7 +4497,7 @@ impl Core {
         let mut computed = false;
         let mut entries: Vec<Entry> = Vec::with_capacity(slots.len());
         for (slot, gives) in slots.iter().zip(gives) {
-            if *gives == EntryGives::One {
+            if gives.is_one() {
                 let n = self.read(slot.n, &[Step::P(PStep::Stored)]);
                 entries.push(Entry { known: Some((vec![Slot { n }], 0, 0)), guess: None });
                 continue;

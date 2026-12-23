@@ -679,7 +679,9 @@ struct Builder<'a> {
     /// Each write a second name makes of a scalar (a reference taken to it,
     /// a loop or `map`/`grep` alias of it written, a ternary target arm),
     /// with the variable and what it binds to: joined as a call's write.
-    name_writes: Vec<(Node<'a>, String, crate::model::file_analysis::Binding)>,
+    name_writes: Vec<aliases::NameWrite<'a>>,
+    /// Each node that runs text as code (`eval_text::runs_text`).
+    text_runs: Vec<Node<'a>>,
     /// Each loop and `map`/`grep` pass whose alias is each element of its
     /// list (`aliases.rs`).
     element_aliases: Vec<aliases::ElementAlias<'a>>,

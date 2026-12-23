@@ -528,6 +528,7 @@ fn build_pass(
         escape_writes: Default::default(),
         call_writes: Vec::new(),
         name_writes: Vec::new(),
+        text_runs: Vec::new(),
         element_aliases: Vec::new(),
         references: Vec::new(),
         escapes: Vec::new(),
