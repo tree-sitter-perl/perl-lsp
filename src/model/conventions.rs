@@ -369,7 +369,7 @@ pub static PERL_CONVENTIONS: LanguageConventions = LanguageConventions {
     // No Perl member is protected.
     family_reach: FamilyReach::Descendants,
     file_identity: FileIdentity::Packages,
-    iteration: IterationProtocol { empty_is_proof: true, ..IterationProtocol::NONE },
+    iteration: IterationProtocol { through: Vec::new(), classes: Vec::new(), empty_is_proof: true },
 };
 
 /// Each pack language's conventions, by `FileAnalysis::language`. The model
