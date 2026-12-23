@@ -440,7 +440,7 @@ impl Surface {
         imports.sort_unstable();
         imports.dedup();
         // Resolved here rather than carried on the fact: `project` runs on the
-        // WHOLE analysis before any eviction (`prepare_workspace_parts` /
+        // WHOLE analysis before any eviction (`workspace_parts` /
         // `prepare_pack_parts` own that ordering), so the bag is present and
         // this needs no second copy of the answer to keep in sync.
         let mut loader_shapes: Vec<(String, InferredType)> = feed
@@ -511,7 +511,7 @@ impl Surface {
                 }
             }
             unnamed.sort_unstable();
-            crate::model::witnesses::wire_hash(&(e.asked, e.ends, unnamed))
+            crate::model::witnesses::wire_hash(&(e.asked, e.ends, e.waits, unnamed))
         });
         let mut macros: Vec<MacroSurface> = feed
             .macro_defs

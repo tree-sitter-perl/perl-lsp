@@ -306,7 +306,7 @@ fn grammar_stays_in_the_builder_layer() {
 /// that pins an unstripped `FileAnalysis` resident must appear here with a
 /// reason its residency is bounded. The stripped alternatives
 /// (`register_symbols_stripping` / `register_workspace_stripping` /
-/// `prepare_pack_parts` / `prepare_workspace_parts` + the deferred writer
+/// `prepare_pack_parts` / `workspace_parts` + the deferred writer
 /// halves) are the DEFAULT for anything bulk — a new call site of the APIs
 /// below compiles and passes every functional test while silently
 /// re-pinning the gigabytes the eviction axes strip (the chromium 20 GB

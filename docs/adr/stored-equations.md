@@ -96,6 +96,9 @@ the key's system (`FileAnalysis::edge_answers`, `StoredRow::digest`):
   the pairing (formalisms `Solver/Gates.lean`, `held_exact`, `apart_wrong`).
   The calls a system waits on wait on each other, so they are digested
   together, by what each looks like from the others (`digest_waits`).
+  That tells calls of one file apart and no more, so every waited call is compared,
+  not only those an answer names (`EdgeAnswers::waits`; formalisms
+  `Solver/WaitRounds.lean`, `all_compared`).
 - What a system goes on without is part of the surface too
   (`Surface::assumed`): a fact asked of another file, a receiver a call waits
   on, and how each callable of the file ends (`EdgeReads`).

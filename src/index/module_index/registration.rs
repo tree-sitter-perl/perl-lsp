@@ -1215,7 +1215,7 @@ impl ModuleIndex {
     /// STRIPPED copy this must run only after its blob+rows are COMMITTED —
     /// an evicted copy registered before its persistence exists rehydrates
     /// to nothing and answers wrong-empty instead of "not yet indexed".
-    /// Consumes a workspace token (minted only via `prepare_workspace_parts`
+    /// Consumes a workspace token (minted only via `workspace_parts`
     /// in this module) — the same construct-is-proof discipline as
     /// `register_symbols_inner`. Surface recording is the caller's separate
     /// concern; the token's `surface` is dropped here.
@@ -1663,23 +1663,13 @@ impl ModuleIndex {
         (feed, specs)
     }
 
-    /// The Perl-workspace twin of `prepare_pack_parts`: the name feed and
-    /// the surface project from the WHOLE analysis, THEN the requested axes
-    /// evict, then the arc is minted. `register_workspace_stripping` and the
-    /// fresh workspace worker both route here so the reads-whole-before-
-    /// evict ordering has one speller per tier.
-    pub(crate) fn prepare_workspace_parts(
-        &self,
-        path: &std::path::Path,
-        fa: FileAnalysis,
-        level: crate::model::file_analysis::Residency,
-    ) -> WorkspaceRegistrationParts {
-        let surface = crate::model::surface::Surface::project(&fa);
-        self.workspace_parts(path, fa, level, surface)
-    }
-
-    /// `prepare_workspace_parts` with the file's surface in hand.
-    fn workspace_parts(
+    /// The Perl-workspace twin of `pack_parts`: the name feed projects from
+    /// the WHOLE analysis, THEN the requested axes evict, then the arc is
+    /// minted. `register_workspace_stripping` and the fresh workspace worker
+    /// both route here so the reads-whole-before-evict ordering has one
+    /// speller per tier. `surface` is `fa`'s own: projecting it solves every
+    /// key the file answers, so the encode that projected it hands it on.
+    pub(crate) fn workspace_parts(
         &self,
         path: &std::path::Path,
         mut fa: FileAnalysis,
@@ -1698,11 +1688,21 @@ impl ModuleIndex {
     /// evict" invariant can't drift between separately-spelled copies —
     /// and the stub encoder gets exactly the halves registration used.
     pub(crate) fn prepare_pack_parts(
-        mut fa: FileAnalysis,
+        fa: FileAnalysis,
         level: crate::model::file_analysis::Residency,
     ) -> PackRegistrationParts {
-        let (feed, specs) = Self::prepare_pack_feed(&fa);
         let surface = crate::model::surface::Surface::project(&fa);
+        Self::pack_parts(fa, level, surface)
+    }
+
+    /// `prepare_pack_parts` with the file's surface in hand, as
+    /// `workspace_parts` is.
+    pub(crate) fn pack_parts(
+        mut fa: FileAnalysis,
+        level: crate::model::file_analysis::Residency,
+        surface: crate::model::surface::Surface,
+    ) -> PackRegistrationParts {
+        let (feed, specs) = Self::prepare_pack_feed(&fa);
         fa.evict_to(level);
         PackRegistrationParts { arc: Arc::new(fa), feed, specs, surface: Some(surface) }
     }

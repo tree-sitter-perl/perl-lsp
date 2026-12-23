@@ -540,6 +540,17 @@ fn a_spent_query_stops_the_store() {
     assert_eq!(ir::every_json(&exact.unwrap()), whole, "a budget of exactly what it spends");
 }
 
+/// A bare name is spelled without its serde tree, and as that tree spells it:
+/// the two are one atom, and sort among a union's arms alike.
+#[test]
+fn a_name_is_spelled_as_its_serde_form() {
+    use crate::model::file_analysis::{opaque_text, InferredType};
+    for pass in [0, 7, 1 << 20, 1 << 29, 1 << 30, u32::MAX - 1] {
+        let t = InferredType::pending(pass, None);
+        assert_eq!(opaque_text(&t), Some(serde_json::to_value(&t).expect("a serde form").to_string()));
+    }
+}
+
 /// An object reads alike however the solver holds it: every part read off
 /// one held whole (the invocant, a parametric type) is what the same read
 /// answers off a class by name, anything. A string or a code reference held

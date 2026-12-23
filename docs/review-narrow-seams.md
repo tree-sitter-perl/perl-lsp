@@ -385,7 +385,7 @@ sequence is expressible. The pending-blob overlay has to supply the guarantee
 instead, which means the overlay must be populated **before** the stripped copy
 is registered, and torn down **after** the LRU is invalidated at commit.
 That ordering should be minted by one function that owns both, the way
-`prepare_workspace_parts` owns reads-whole-before-evict — not spelled at the
+`workspace_parts` owns reads-whole-before-evict — not spelled at the
 call sites.
 
 ## The two failure lanes, adjudicated

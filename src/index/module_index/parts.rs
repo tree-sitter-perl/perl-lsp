@@ -754,7 +754,7 @@ impl PackRegistrationParts {
 
 /// The workspace registration TOKEN — the Perl twin of
 /// `PackRegistrationParts`. Same private-field / choke-point-mint discipline:
-/// minted only by `prepare_workspace_parts` (strip) in this module.
+/// minted only by `workspace_parts` (strip) in this module.
 pub(crate) struct WorkspaceRegistrationParts {
     pub(super) arc: Arc<FileAnalysis>,
     /// EVERY package name the file declares (name, is-class), extracted
