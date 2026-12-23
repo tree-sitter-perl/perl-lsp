@@ -2684,7 +2684,7 @@ impl QueryState {
         };
         let why = match gap {
             Some(why) => why,
-            None => match eng::solve_frame(name, t, eng::lang_rules(super::reducers::class_order(q)), untyped, &|k| self.unknown_names.get(&k).cloned().flatten()) {
+            None => match eng::solve_frame(name, t, super::reducers::class_order(q), untyped, &|k| self.unknown_names.get(&k).cloned().flatten()) {
                 // Which right sides an earlier question typed is the order
                 // the questions came in: each one the solve looks into is
                 // typed, and the system solved again.
@@ -3043,7 +3043,7 @@ impl QueryState {
             }
             // A call with a receiver it has no case for would be dispatched
             // first; here no query is open to dispatch it in.
-            let solved = eng::sends_filled(&system).then(|| eng::solve_set_aside(&system, eng::lang_rules(closing.order), &names).ok()).flatten();
+            let solved = eng::sends_filled(&system).then(|| eng::solve_set_aside(&system, closing.order, &names).ok()).flatten();
             match solved {
                 Some(values) => {
                     let canonical = |v: InferredType| crate::model::file_analysis::close_passes(&[], &[&v], &Default::default(), closing.order).pop().flatten().unwrap_or(v);
@@ -9320,8 +9320,16 @@ impl ReducerRegistry {
         if let Some(reads) = ctx.index.left_open().filter(|_| own.gave_up) {
             reads.unsaid.set(true);
         }
-        solved.0 = own.take_clean_memo();
+        // A union this file cut before another file's classes could join (`TypeOrder::note_early_cut`):
+        // the answer is the file's to give, and nothing it left in the memo is a later row's.
+        let cut_early = ctx.index.cut_early();
+        solved.0 = if cut_early { Default::default() } else { own.take_clean_memo() };
         let row = match &raw {
+            _ if cut_early => {
+                let why = super::solver::stored::Unstorable::CutEarly;
+                crate::util::ghost_stats::count(why.tag());
+                super::solver::stored::StoredRow::Decode(why)
+            }
             ReducedValue::Type(t) => match super::solver::stored::store(t) {
                 Ok(sys) => super::solver::stored::StoredRow::System(sys),
                 Err(why) => {
@@ -9484,7 +9492,7 @@ impl ReducerRegistry {
                             continue;
                         }
                         // Closed by a dispatch: the send has its value.
-                        match eng::solve_frame(one, &me, eng::lang_rules(super::reducers::class_order(q)), eng::Untyped::Anything, &|_| None) {
+                        match eng::solve_frame(one, &me, super::reducers::class_order(q), eng::Untyped::Anything, &|_| None) {
                             _ if !me.is_unsolved_name() => me,
                             // The solver's no value is the bottom.
                             Ok((_, auxes)) => match auxes.into_iter().find(|(n, _)| *n == k) {
@@ -9611,7 +9619,7 @@ impl ReducerRegistry {
                 crate::util::ghost_stats::count("stored.answer_held_open");
                 return Ok(Some(settle_invocant(t, &receiver, class_order(q))));
             }
-            let (_, auxes) = eng::solve_frame(inst, &t, eng::lang_rules(super::reducers::class_order(q)), eng::Untyped::Anything, &|_| None).map_err(|e| match e {
+            let (_, auxes) = eng::solve_frame(inst, &t, super::reducers::class_order(q), eng::Untyped::Anything, &|_| None).map_err(|e| match e {
                 eng::Unspelled::Copy => "solve_copy",
                 eng::Unspelled::Foreign(_) => "solve_foreign",
                 eng::Unspelled::Refused(_) => "solve_refused",

@@ -109,11 +109,12 @@ const KEPT_ANSWERS: usize = 16;
 pub struct OrderLog<'a> {
     order: &'a dyn TypeOrder,
     asked: std::cell::RefCell<Vec<Asked>>,
+    cut: std::cell::Cell<bool>,
 }
 
 impl<'a> OrderLog<'a> {
     pub fn new(order: &'a dyn TypeOrder) -> Self {
-        OrderLog { order, asked: std::cell::RefCell::new(Vec::new()) }
+        OrderLog { order, asked: Default::default(), cut: Default::default() }
     }
 
     fn note(&self, a: Asked) {
@@ -123,10 +124,11 @@ impl<'a> OrderLog<'a> {
         }
     }
 
-    /// The answers given, or `None` when too many were asked to keep.
+    /// The answers given, or `None` when too many were asked to keep, or a
+    /// union was cut early.
     fn answers(self) -> Option<Vec<Asked>> {
         let asked = self.asked.into_inner();
-        (asked.len() <= KEPT_ANSWERS).then_some(asked)
+        (asked.len() <= KEPT_ANSWERS && !self.cut.get()).then_some(asked)
     }
 }
 
@@ -153,6 +155,19 @@ impl TypeOrder for OrderLog<'_> {
         let yes = self.order.ancestry_closed(class);
         self.note(Asked::Closed(class.to_string(), yes));
         yes
+    }
+
+    fn withholds(&self) -> bool {
+        self.order.withholds()
+    }
+
+    /// The asker hears of it, so what it was made for is never kept: a
+    /// reader of the kept value would not.
+    fn note_early_cut(&self) {
+        if self.order.withholds() {
+            self.cut.set(true);
+            self.order.note_early_cut();
+        }
     }
 }
 

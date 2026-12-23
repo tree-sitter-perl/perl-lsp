@@ -237,3 +237,42 @@ sub Init {
     let without: Vec<_> = e.keys.iter().filter(|(_, d)| d.is_none()).collect();
     assert!(e.whole, "no digest for {without:?}");
 }
+
+/// A union past the cap is cut by the reader, which knows which of its
+/// classes takes in another: `KidA` is an `A1`, `Zed` is no one's.
+#[test]
+fn a_union_cut_before_its_classes_are_ordered_leaves_the_answer_to_the_file() {
+    let idx = ModuleIndex::new_for_test();
+    let mut files: Vec<(&str, String)> = ["A1", "A2", "A3", "A4", "Zed", "Top1", "Top2"].map(|c| (c, String::new())).into();
+    files.push(("KidA", "our @ISA = ('A1');\n".into()));
+    for (n, isa) in &files {
+        let src = format!("package {n};\n{isa}sub new {{ return bless {{}}, shift }}\nsub k {{ return 1 }}\n1;\n");
+        idx.register_workspace_module(format!("/w/{n}.pm").into(), std::sync::Arc::new(analyze(&src)));
+    }
+    let arms = |last: &str| ["A2", "A3", "A4", last].iter().enumerate().map(|(i, c)| format!("if ($_[0] == {i}) {{ return bless {{}}, '{c}' }} ")).collect::<String>() + "return bless {}, 'A1'";
+    let held = |last: &str, then: &str| {
+        let sets: String = ["A2", "A3", "A4", last].iter().enumerate().map(|(i, c)| format!("if ($_[{i}]) {{ $x = bless {{ k => 1 }}, '{c}' }} ")).collect();
+        format!("my $x = bless {{ k => 1 }}, 'A1'; {sets}{then}")
+    };
+    let round = |last: &str| format!("my $x = bless {{}}, 'A1'; while ($_[1]) {{ {} }} return $x", ["A2", "A3", "A4", last].iter().enumerate().map(|(i, c)| format!("if ($x->k == {i}) {{ $x = bless {{}}, '{c}' }} ")).collect::<String>());
+    type Body<'a> = &'a dyn Fn(&str) -> String;
+    let bodies: [(&str, Body); 5] = [
+        ("returned", &arms),
+        ("in a variable", &|c| held(c, "return $x")),
+        ("in a list", &|c| held(c, "return [$x]")),
+        ("read through", &|c| held(c, "return $x->{k}")),
+        ("round a loop", &round),
+    ];
+    let mut broken = Vec::new();
+    for (what, body) in bodies {
+        let file = |h: &str, f: &str| analyze(&format!("package P;\nsub h {{ {} }}\nsub f {{ {} }}\n1;\n", body(h), body(f)));
+        let (a, b) = (file("KidA", "Zed"), file("Zed", "KidA"));
+        let same = surface_fingerprint(&Surface::project(&a)) == surface_fingerprint(&Surface::project(&b));
+        let moved = answers(&a, Some(&idx)) != answers(&b, Some(&idx));
+        println!("same surface {same}, moved {moved}: {what}");
+        if same && moved {
+            broken.push(what);
+        }
+    }
+    assert!(broken.is_empty(), "the surface stood and an answer moved: {broken:?}");
+}

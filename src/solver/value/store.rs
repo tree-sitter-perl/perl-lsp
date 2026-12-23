@@ -372,11 +372,15 @@ pub fn charge<K: Kinds>(inputs: &[&Value<K>], answer: Option<&Value<K>>) {
     crate::util::query_budget::charge(crate::util::query_budget::Cost { work, bytes: 0 });
 }
 
+/// The lattice a store's cells are laid under: the language's rules, the
+/// width cap, and whether the class order withholds what other files declare
+/// (`TypeOrder::withholds`).
+type StoreKey = (crate::solver::graph::LangRules, usize, bool);
+
 /// The value stores a holder keeps, one per lattice its writes run under
-/// (`SolveConfig::rules` and the width cap): a store's cells are laid under
-/// one lattice, so a write under another never reads them.
+/// ([`StoreKey`]), so a write under another never reads its cells.
 pub struct ValueStores<K: Kinds> {
-    by: HashMap<(crate::solver::graph::LangRules, usize), ValueStore<K>>,
+    by: HashMap<StoreKey, ValueStore<K>>,
     cap: u64,
 }
 
@@ -410,12 +414,12 @@ impl<K: Kinds> ValueStores<K> {
     fn joined(&mut self, order: &dyn crate::solver::order::TypeOrder, width_cap: usize, ask: &mut dyn FnMut(&mut ValueStore<K>) -> Joined<K>) -> Option<Value<K>> {
         let cfg = SolveConfig { width_cap, rules: crate::solver::graph::LangRules::of(order), ..SolveConfig::new(K::engine()) };
         for _ in 0..2 {
-            match self.with(cfg.clone(), &mut *ask) {
+            match self.under(cfg.clone(), order, &mut *ask) {
                 Joined::Value(v) => return Some(v),
                 Joined::Refused | Joined::Cut => return None,
                 Joined::Reordered => {
                     crate::util::ghost_stats::count("value_store.order_reset");
-                    self.by.remove(&(cfg.rules, cfg.width_cap));
+                    self.by.remove(&(cfg.rules, cfg.width_cap, order.withholds()));
                 }
             }
         }
@@ -434,12 +438,12 @@ impl<K: Kinds> ValueStores<K> {
     ) -> Option<(Vec<Option<Value<K>>>, Vec<Option<Value<K>>>)> {
         let cfg = SolveConfig { rules: crate::solver::graph::LangRules::of(order), ..SolveConfig::new(K::engine()) };
         for _ in 0..2 {
-            match self.with(cfg.clone(), |store| store.close(passes, holders, names, order, budget)) {
+            match self.under(cfg.clone(), order, |store| store.close(passes, holders, names, order, budget)) {
                 Closed::Values(b, h) => return Some((b, h)),
                 Closed::Refused | Closed::Cut => return None,
                 Closed::Reordered => {
                     crate::util::ghost_stats::count("value_store.order_reset");
-                    self.by.remove(&(cfg.rules, cfg.width_cap));
+                    self.by.remove(&(cfg.rules, cfg.width_cap, order.withholds()));
                 }
             }
         }
@@ -456,10 +460,32 @@ impl<K: Kinds> ValueStores<K> {
         self.by.values().map(ValueStore::held).sum()
     }
 
+    /// `f` on the store for `cfg`'s lattice under `order`. An order that
+    /// withholds classes has a store of its own, and one that cut a union
+    /// early (`TypeOrder::note_early_cut`) is not kept: a later question
+    /// that met the cut cell would not hear of it.
+    fn under<R>(&mut self, cfg: SolveConfig, order: &dyn crate::solver::order::TypeOrder, f: impl FnOnce(&mut ValueStore<K>) -> R) -> R {
+        let key = (cfg.rules, cfg.width_cap, order.withholds());
+        let (r, cut_early) = self.keyed(key, cfg, f);
+        if order.withholds() && cut_early {
+            self.by.remove(&key);
+            order.note_early_cut();
+        }
+        r
+    }
+
+    /// `f` on the store for `cfg`'s lattice, for what no class order
+    /// decides.
     pub fn with<R>(&mut self, cfg: SolveConfig, f: impl FnOnce(&mut ValueStore<K>) -> R) -> R {
-        let key = (cfg.rules, cfg.width_cap);
+        self.keyed((cfg.rules, cfg.width_cap, false), cfg, f).0
+    }
+
+    /// `f` on the store kept under `key`, and whether that store ever cut a
+    /// union early.
+    fn keyed<R>(&mut self, key: StoreKey, cfg: SolveConfig, f: impl FnOnce(&mut ValueStore<K>) -> R) -> (R, bool) {
         let store = self.by.entry(key).or_insert_with(|| ValueStore::new(cfg));
         let r = f(store);
+        let cut_early = store.store.stats.cut_early > 0;
         // What one question lays it had to: the cap is on what a store keeps
         // past the one that opened it, so a run of questions about one value
         // larger than the cap still shares it.
@@ -468,7 +494,7 @@ impl<K: Kinds> ValueStores<K> {
             crate::util::ghost_stats::count("value_store.reset");
             self.by.remove(&key);
         }
-        r
+        (r, cut_early)
     }
 }
 

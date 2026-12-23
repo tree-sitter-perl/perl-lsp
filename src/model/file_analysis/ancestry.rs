@@ -241,6 +241,12 @@ impl TypeOrder for IsaOrder<'_> {
     fn holds(&self, rule: Subsumption) -> bool {
         self.rules.holds(rule)
     }
+
+    fn withholds(&self) -> bool {
+        false
+    }
+
+    fn note_early_cut(&self) {}
 }
 
 /// Does `class`, or any of its transitive ancestors (cross-file), satisfy
