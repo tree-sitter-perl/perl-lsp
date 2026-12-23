@@ -748,7 +748,7 @@ impl<'a> Builder<'a> {
     /// What `subject` is on the path through the construct at `of` on which
     /// no arm runs, for that construct's join.
     fn prove_untaken(&mut self, subject: NarrowSubject, op: NarrowOp, read: Node<'a>, of: Span) {
-        if op.strips_undef() {
+        if op.reads_its_subject() {
             self.emit_expr_witness(read);
         }
         if let (NarrowSubject::Place { place, .. }, Some(payload)) = (&subject, op.payload()) {

@@ -226,9 +226,13 @@ A guard in the body does not decide it. `ref $e eq 'ARRAY'` says what one
 branch takes, not how the sub is called: the guard's proof types its own
 side, where the class is gone, and every read outside that side keeps the
 guess, so goto-def, references and rename still find the calls there.
-A call on the guarded side has no class: the enclosing class answers for a
-sub's receiver only where its type says nothing
-(`Value::leaves_class_unsaid`), never over what a guard proved.
+
+A test the guess passes leaves it standing: `reftype $e eq 'HASH'` asks
+what the value is made of, and a blessed hash answers it as a plain one
+does, so there `$e` is still a `T`. A call on the guarded side of a `ref`
+test has no class: the enclosing class answers for a sub's receiver only
+where its type says nothing (`Value::leaves_class_unsaid`), never over what
+a guard proved.
 
 ```perl
 package T; sub new { bless {}, shift } sub tmpl { 1 }

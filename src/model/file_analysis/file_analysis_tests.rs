@@ -4871,6 +4871,30 @@ fn a_guard_takes_a_guessed_invocant_away_on_its_own_side() {
 }
 
 #[test]
+fn a_reftype_test_keeps_an_object_on_every_way_past_it() {
+    // An object is made of something, so `reftype` answering 'HASH' rules
+    // none out, read under the test or past a statement that leaves
+    // without it.
+    let forms = [
+        "if (reftype($o) eq 'HASH') { $o; 1 }",
+        "return 1 unless reftype($o) eq 'HASH'; $o; 1",
+        "die if !(reftype($o) eq 'HASH'); $o; 1",
+        "unless (reftype($o) eq 'HASH') { return 1 } $o; 1",
+        "reftype($o) eq 'HASH' or return 1; $o; 1",
+    ];
+    let mut src = String::from("package T; use Scalar::Util 'reftype';\nsub new { bless {}, shift }\n");
+    for (i, form) in forms.iter().enumerate() {
+        src.push_str(&format!("sub f{i} {{ my $o = T->new; {form} }}\n"));
+    }
+    let fa = build_fa_from_source(&src);
+    for (row, line) in src.lines().enumerate().skip(2) {
+        let column = line.rfind("$o; 1").unwrap();
+        let t = fa.inferred_type_via_bag_ctx("$o", crate::model::witnesses::ReadPoint::position(Point { row, column }), None);
+        assert_eq!(t.as_ref().and_then(|t| t.class_name()), Some("T"), "{line}: {t:?}");
+    }
+}
+
+#[test]
 fn a_guessed_head_shows_as_the_invocant() {
     // Outline, signature help and the receiver flag answer as the head's
     // type does: a guard in the body changes none of them, and a sub the
