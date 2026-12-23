@@ -1917,10 +1917,9 @@ fn lay_closed(base: &InferredType, value: Option<&InferredType>, hops: &[crate::
         crate::util::ghost_stats::count("extend.native_unspelled");
         return Closed::Declined;
     }
-    // The write widens nothing: the registry's join folds the answer
-    // (`in_registry_spelling`) and widens it by its own rule and mode. A
-    // print the budget cuts would lose what the registry holds whole, so that
-    // write stays the registry's.
+    // The write widens nothing: the joins its answer meets do. A print the
+    // budget cuts would lose what the registry holds whole, so that write
+    // stays the registry's.
     use crate::model::file_analysis::printed_size;
     let budget = printed_size(base) + value.map_or(0, printed_size) + path.len() + crate::solver::graph::PRINT_BUDGET;
     let cfg = crate::solver::graph::SolveConfig { width_cap: usize::MAX, rules, ..crate::solver::graph::SolveConfig::new(&crate::model::file_analysis::SOLVER_RULES) };
