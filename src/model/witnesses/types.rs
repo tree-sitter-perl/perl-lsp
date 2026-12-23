@@ -1664,6 +1664,20 @@ pub enum CallArg {
     MayGiveList(ListEntry),
 }
 
+/// What a [`ProjectionStep::Defined`] answers over a base that is never
+/// unset: how much else speaks for the place it is stated on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Unstripped {
+    /// Nothing: whatever else the read of the place knows stands, and the
+    /// test never outranks it.
+    Silent,
+    /// The base where something types it: the test ran after another of its
+    /// subject, whose proof only its own read holds now.
+    Typed,
+    /// The base, typed or not: a join's arm, which is all there is.
+    Itself,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ProjectionStep {
     HashKey(String),
@@ -1696,10 +1710,10 @@ pub enum ProjectionStep {
     /// The value once it is set: the base without its null (`?Foo` →
     /// `Foo`, `A|B|null` → `A|B`), what a passing `isset($x)` / `$x !==
     /// null` / `if (opt)` / `defined $x` proves of the value it tests. A
-    /// base not known to be possibly unset (a class, `Unknown`) answers
-    /// nothing, so the test never outranks what its read already knows. Kept at the END for
-    /// bincode variant-index stability (bump `EXTRACT_VERSION`).
-    Defined,
+    /// base the test takes nothing from (a class, `Unknown`) answers as
+    /// [`Unstripped`] says. Kept at the END for bincode variant-index
+    /// stability (bump `EXTRACT_VERSION`).
+    Defined(Unstripped),
     /// What a type-constraint value admits: `TypeConstraintOf(T)` → `T`,
     /// what a passing `$type->check($x)` proves of `$x`. Any other base
     /// answers nothing. Kept at the END for bincode variant-index
@@ -1903,7 +1917,7 @@ impl ProjectionStep {
                 | ProjectionStep::Element
                 | ProjectionStep::ListElement { .. }
                 | ProjectionStep::Values { .. }
-                | ProjectionStep::Defined
+                | ProjectionStep::Defined(_)
                 | ProjectionStep::Admits(_)
                 | ProjectionStep::Constructed
                 | ProjectionStep::Named
@@ -1933,7 +1947,7 @@ impl ProjectionStep {
     pub(in crate::model::witnesses) fn reads_a_part(&self) -> bool {
         !matches!(
             self,
-            ProjectionStep::Defined | ProjectionStep::Admits(_) | ProjectionStep::ConstrainedInner | ProjectionStep::Constructed | ProjectionStep::Named | ProjectionStep::RefTag { .. } | ProjectionStep::List(_) | ProjectionStep::Entries { .. }
+            ProjectionStep::Defined(_) | ProjectionStep::Admits(_) | ProjectionStep::ConstrainedInner | ProjectionStep::Constructed | ProjectionStep::Named | ProjectionStep::RefTag { .. } | ProjectionStep::List(_) | ProjectionStep::Entries { .. }
         )
     }
 

@@ -66,7 +66,7 @@ pub fn projection_step(s: &crate::model::witnesses::ProjectionStep) -> PStep {
         P::Element => PStep::Element,
         P::ListElement { at, every } => PStep::ListElement { at: *at, every: *every },
         P::Values { .. } => PStep::Values,
-        P::Defined => PStep::Defined,
+        P::Defined(_) => PStep::Defined,
         P::Constructed => PStep::Constructed,
         P::Named => PStep::Named,
         P::ValueHop { .. } | P::Key | P::ParamOf { .. } | P::ConstrainedInner | P::ElementOrKey | P::Splice => PStep::Other(format!("{s:?}")),
