@@ -9267,9 +9267,9 @@ fn meet_all(uses: &[Use], q: &ReducerQuery, v: ReducedValue) -> ReducedValue {
     // of the scalar uses holding here, the greatest names the untyped part.
     let scalar = uses.iter().filter_map(|u| match u {
         Use::Scalar(s) => Some(*s),
-        Use::Ref(_) => None,
+        Use::Ref(_) | Use::Failed(_) | Use::Reference => None,
     }).max();
-    let refs = uses.iter().copied().filter(|u| matches!(u, Use::Ref(_)));
+    let refs = uses.iter().copied().filter(|u| matches!(u, Use::Ref(_) | Use::Failed(_) | Use::Reference));
     let silent = t.is_none();
     for by in refs.chain(scalar.map(Use::Scalar)) {
         let base = t.take().unwrap_or(InferredType::Unknown);

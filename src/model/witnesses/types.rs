@@ -1754,6 +1754,11 @@ pub enum ProjectionStep {
 pub enum Use {
     /// As a reference: the value holds only the arms the use takes.
     Ref(UseNeeds),
+    /// A test of what it refers to that failed (`ref $x eq 'ARRAY'` in the
+    /// `else`): every arm stands but those the test always passes.
+    Failed(RefTest),
+    /// `ref $x` held: only references stand, whatever they refer to.
+    Reference,
     /// In a scalar context: every arm stands, and the part of the value
     /// nothing types is what the context makes of it, left open.
     Scalar(ScalarUse),
@@ -1766,6 +1771,10 @@ impl Use {
     pub fn passes_objects(self) -> bool {
         match self {
             Use::Ref(needs) => needs.objects,
+            // An object of a package a test failed on is one it may not have
+            // seen as such; only a test every object passes turns it away.
+            Use::Failed(test) => !test.object,
+            Use::Reference => true,
             Use::Scalar(_) => true,
         }
     }
@@ -1812,6 +1821,54 @@ pub enum RefRep {
     Hash,
     Array,
     Code,
+}
+
+/// The references a test of a value's tag passes; tests that failed one
+/// after another join (`Self::or`), since the value is none of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RefTest {
+    pub hash: bool,
+    pub array: bool,
+    pub code: bool,
+    /// Every object. A test for one kind leaves it false: `ref` sees an
+    /// object's class, and which kind `reftype` finds in it is not known.
+    pub object: bool,
+}
+
+impl RefTest {
+    /// `ref $x`.
+    pub const ANY: RefTest = RefTest { hash: true, array: true, code: true, object: true };
+    /// `blessed $x`.
+    pub const OBJECT: RefTest = RefTest { hash: false, array: false, code: false, object: true };
+
+    /// The truth of `$x`: every reference is true but an object that says
+    /// otherwise (`use overload 'bool'`).
+    pub const UNBLESSED: RefTest = RefTest { hash: true, array: true, code: true, object: false };
+    /// Turns nothing away.
+    pub const NONE: RefTest = RefTest { hash: false, array: false, code: false, object: false };
+
+    /// `ref $x eq 'HASH'`, `reftype $x eq 'HASH'`.
+    pub fn kind(rep: RefRep) -> RefTest {
+        RefTest { hash: rep == RefRep::Hash, array: rep == RefRep::Array, code: rep == RefRep::Code, object: false }
+    }
+
+    pub fn and(self, other: RefTest) -> RefTest {
+        RefTest {
+            hash: self.hash && other.hash,
+            array: self.array && other.array,
+            code: self.code && other.code,
+            object: self.object && other.object,
+        }
+    }
+
+    pub fn or(self, other: RefTest) -> RefTest {
+        RefTest {
+            hash: self.hash || other.hash,
+            array: self.array || other.array,
+            code: self.code || other.code,
+            object: self.object || other.object,
+        }
+    }
 }
 
 /// What an undef (or absent) value becomes at a use.
