@@ -411,6 +411,160 @@ sub f1 { my ($x, $y);
 "#);
 }
 
+/// `ref $x` names the class `$x` is, still being solved: the call on the
+/// string runs in each class it names, asked first or last, and is never
+/// read as a call that answers nothing.
+#[test]
+fn a_call_on_the_class_of_what_a_loop_writes_answers_that_class() {
+    for source in [
+        r#"package A1; sub new { return bless {}, shift; }
+package main;
+sub f { my $x = A1->new;
+    while ($_[1]) { my $c = ref $x; $x = $c->new; }
+    return $x;
+}
+1;
+"#,
+        r#"package A1; sub new { return bless {}, shift; }
+package B1; sub new { return bless {}, shift; }
+package main;
+sub f { my $x = A1->new;
+    while ($_[1]) { my $c = ref $x; $x = $c->new; $x = B1->new if $_[2]; }
+    return $x;
+}
+1;
+"#,
+        r#"package A1; sub new { my $class = shift; my $self = bless {}, ref $class || $class; return $self; }
+package main;
+sub f { my $x = A1->new;
+    while ($_[1]) { $x = $x->new; }
+    return $x;
+}
+1;
+"#,
+    ] {
+        same_from_either_end(source);
+    }
+}
+
+/// The answer of one call brings another into the system being solved:
+/// that one is dispatched on its receivers too, not read as answering
+/// nothing.
+#[test]
+fn a_call_met_while_another_is_answered_is_answered_too() {
+    same_from_either_end(r#"sub conv {
+    my $self  = shift;
+    my $x = $self;
+    if ($c) {
+        $mant = $self->bpow($t);
+        $x = $x->bpow()->bmul($mant);
+    }
+    $self->{sign} = $x->{sign};
+    $self->{_e}   = $x->{_e};
+}
+sub binf {
+    unshift @_, __PACKAGE__;
+    my $self  = shift;
+    $self = bless {}, $self;
+    $self->{sign} = $sign . 'inf';
+    return $self;
+}
+sub bdiv {
+    my ($class, $x) = (ref(), @_);
+    $quo = $x->binf($x->{sign});
+}
+sub bpow {
+    my ($class, $x) = (ref(), @_);
+    $x->{_e} = $LIB->_mul($x->{_e});
+    if ($y->{sign} eq '-') {
+        return $x->bdiv();
+    }
+}
+1;
+"#);
+}
+
+/// A question waits for the frames it reads, never for a call that reads
+/// it: that call may answer through a frame open above, and its value then
+/// says nothing of the question's.
+#[test]
+fn a_question_does_not_wait_for_a_call_that_reads_it() {
+    same_from_either_end(
+        r#"my $LOG_10 = my $LOG_2 = my $HALF = '0.5';
+sub binf {
+    unless (@_ && (defined(blessed()) && $_[0] || $_[0] =~ /^[a-z]\w*()*$/i)) { }
+    if (${"${class}::_trap_inf"}) { }
+}
+sub copy { my $copy = bless {} }
+sub bdiv {
+    my ($class, $x) = (ref(), @_);
+    $quo = $x->binf($x->{sign});
+}
+sub bpow {
+    my ($class, $x) = (ref(), @_);
+    $x->{_e} = $LIB->_mul($x->{_e});
+}
+sub bexp {
+    my ($class, $x) = ref() ? (ref(), @_) : objectify();
+    my $x_org = $x->copy();
+    if ($scale <= 75) { $x->{sign} }
+    $x = $x->bpow(scalar $x_org->bdiv())
+}
+sub _log {
+    my ($x) = @_;
+    $x = $x->bdiv();
+    $x->bmul();
+}
+sub _log_10 {
+    my ($x) = @_;
+    my $class = ref $x;
+    $x = $x->bsub($LOG_10);
+    $l_2 = $LOG_2->copy();
+    $LOG_2 = $l_2->copy();
+    $l_10 = $class->new();
+    $l_10 = $l_10->_log();
+    $l_10 = $l_10->badd($l_2);
+    $LOG_10 = $l_10->copy();
+    $LIB->_ssub($x->{_e}, $x->{_es}, $LIB->_new());
+}
+1;
+"#,
+    );
+}
+
+/// Three methods that call each other round, each round wrapping the
+/// arguments it was given in one more hash: a call met under one of the same
+/// method on the same class reads that one, so the round is gone through
+/// once and not once per depth of the arguments, which has no end.
+#[test]
+fn a_call_that_comes_round_with_its_arguments_wrapped_reads_the_first() {
+    same_from_either_end(
+        r#"
+package Meta;
+sub make {
+    my $class = shift;
+    my $options = @_ == 1 ? $_[0] : {@_};
+    $class = ref $class ? $class->real_name : $class;
+    return $class->build($options);
+}
+sub build {
+    my $class = shift;
+    return Meta->start($class)->remake(@_) if $class ne 'Meta';
+    return bless {};
+}
+sub start {
+    my $class = shift;
+    return known($class) || $class->make(package => $class, @_);
+}
+sub remake {
+    my $class = shift;
+    return $class->make(@_);
+}
+1;
+"#,
+    );
+}
+
 /// `n` subs that each write and read one file variable, the writes of the
 /// kinds in `kinds` in turn, and with `closures` one made after every tenth.
 fn subs_sharing_a_variable(n: usize, kinds: &[&str], closures: bool) -> String {

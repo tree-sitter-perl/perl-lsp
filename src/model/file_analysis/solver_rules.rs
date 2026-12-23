@@ -76,6 +76,16 @@ impl EngineRules for SolverRules {
         Some((out, open))
     }
 
+    fn invocants(&self, v: &OpaqueValue) -> Option<(Vec<Made>, bool)> {
+        let on = value_of(v).filter(|t| t.is_string())?.clone().into_invocant();
+        if on.is_string() {
+            return None;
+        }
+        let (mut out, mut open) = (vec![], false);
+        made(on, &mut out, &mut open)?;
+        Some((out, open))
+    }
+
     fn ref_tag(&self, arms: &[TagArm<'_>], top: bool, open: bool, step: &Opaque) -> Option<Opaque> {
         let read;
         let step = match step.value.as_ref().and_then(|v| v.downcast_ref::<ProjectionStep>()) {
