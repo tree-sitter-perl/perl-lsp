@@ -1141,6 +1141,11 @@ impl<'v> JoinPlan<'v> {
         let a = &c.arms[ai];
         let k = self.index[&(c as *const Construct)];
         let ix = self.arm_ix(k, ai);
+        // Asked of the arm before what closes it: a branch in what a
+        // `return` hands out (`return $x ? 1 : 2`) runs ahead of the leaving.
+        if self.leaves[ix] || self.jumps_off[ix] {
+            return;
+        }
         let from = out.len();
         match self.closing(c, a, writes).filter(|k| reached.len() < 64 && !reached.iter().any(|r| std::ptr::eq(*r, *k))) {
             // A branch's arm holding a write that gives no kind would carry
@@ -1153,9 +1158,7 @@ impl<'v> JoinPlan<'v> {
                     && landing(inner) < landing(c)
                     && writes.kindless.is_some_and(|e| inner.arms.iter().any(|a| contains(a.span, e))) =>
             {
-                if !self.leaves[ix] && !self.jumps_off[ix] {
-                    out.push(JoinArm { at: landing(inner), arm: Some(a.span), untaken: None, gates: Vec::new(), mute: false })
-                }
+                out.push(JoinArm { at: landing(inner), arm: Some(a.span), untaken: None, gates: Vec::new(), mute: false })
             }
             Some(inner) if matches!(inner.kind, ControlKind::Branch | ControlKind::Try { .. } | ControlKind::Block { .. }) => {
                 reached.push(inner);
@@ -1163,7 +1166,6 @@ impl<'v> JoinPlan<'v> {
             }
             // Its paths out are paths through `a`, so what holds over `a` holds there.
             Some(inner) => out.extend(self.exit_points(inner, writes).into_iter().map(|p| JoinArm { arm: Some(a.span), ..p })),
-            None if self.leaves[ix] || self.jumps_off[ix] => {}
             None => out.push(JoinArm { at: a.tail, arm: Some(a.span), untaken: None, gates: Vec::new(), mute: false }),
         }
         // Every path out of the arm runs past the calls the arm itself makes.
