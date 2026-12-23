@@ -16,7 +16,8 @@ fn row(fa: &FileAnalysis, owner: &str, name: &str) -> super::super::solver::stor
     let att = WitnessAttachment::returns_of(owner.to_string(), name.to_string());
     let q = ReducerQuery::new(&att, None).with_receiver(Some(InferredType::ClassName(owner.into())));
     let ladder = ClassLadder::of(&att).expect("a member has a ladder");
-    ReducerRegistry::with_defaults().residual_row(fa, &q, &ladder)
+    let key = super::registry::stored::key_of(&q, &ladder).unwrap();
+    ReducerRegistry::with_defaults().residual_row(fa, &q, &key, &ladder)
 }
 
 /// An edited file answers from its own equations, wherever its bag lies.

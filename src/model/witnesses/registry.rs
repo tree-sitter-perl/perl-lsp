@@ -5532,7 +5532,7 @@ impl ReducerRegistry {
             let row = match stored_key.as_ref() {
                 Some((sk, stamp)) if idx.reserve_stored_row(&cached.path, *stamp, sk) => {
                     let f = crate::util::ghost_stats::timed("consult.bag_present", || idx.bag_present(cached));
-                    let row = crate::util::ghost_stats::timed("consult.stored_record", || self.residual_row(&f, q, ladder));
+                    let row = crate::util::ghost_stats::timed("consult.stored_record", || self.residual_row(&f, q, sk, ladder));
                     idx.record_stored_row(&cached.path, *stamp, sk, row.clone());
                     full = Some(f);
                     Some(std::sync::Arc::new(row))
@@ -7902,6 +7902,9 @@ impl ReducerRegistry {
                 // values in its places (`f(@pair)`, `m(x => @_)` under the
                 // call that entered the body); any other spread leaves the
                 // places after it, and the arity, unknown.
+                // TODO(held-spread): one the solver still holds by name is
+                // measured once it closes (`PassedArgs::settle`), so a stored
+                // answer that passes it on keeps the places after it.
                 CallArg::Spread(att) => match self.operand_type(bag, q, state, site, att).and_then(|t| measured_spread(&t, class_order(q))) {
                     Some(values) => arg_types.extend(values),
                     None => {
@@ -9427,7 +9430,7 @@ impl ReducerRegistry {
     pub(super) fn answer_residual(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, t: &InferredType) -> Result<Option<InferredType>, &'static str> {
         use super::solver::engine as eng;
         let receiver = q.keyed().receiver.clone();
-        let args = q.args().passed_values();
+        let (_, args) = q.args().by_shape(class_order(q));
         let mut t = eng::instantiate(t, class_order(q), &|k| match k {
             0 => receiver.clone(),
             n => args.get(n as usize - 1).cloned(),
@@ -9453,18 +9456,27 @@ impl ReducerRegistry {
             reading.holds(t.passes_named());
             let mut closed: super::QueryMap<u32, InferredType> = Default::default();
             let mut none_now: Vec<u32> = Vec::new();
-            // Operands first, and each equation once every name its base
-            // holds has a value, in one reading: a slot written hundreds of
-            // times is a chain where each write's base holds every write
-            // before it, and read a name at a time each of those equations
-            // is joined again for each write.
+            // Operands first, and each equation once every name it holds
+            // has a value, in one reading: a slot written hundreds of times
+            // is a chain where each write's base holds every write before
+            // it, and what it writes may read one of them. Read a name at a
+            // time, each of those equations is joined again for each write.
+            // Where none is ready (a loop through what a write is given, a
+            // name another system closes), one whose base alone is goes
+            // ahead.
             let mut waiting: Vec<u32> = eng::aux_reached(&t);
             waiting.reverse();
             waiting.retain(|k| !nothing.contains(k));
             let mut at = 0;
             let mut taken = false;
-            while at < waiting.len() || std::mem::take(&mut taken) {
-                if at == waiting.len() {
+            let mut by_base = false;
+            loop {
+                if at == waiting.len() || by_base && taken {
+                    if !taken && by_base {
+                        break;
+                    }
+                    by_base = !taken;
+                    taken = false;
                     waiting.retain(|k| !closed.contains_key(k) && !none_now.contains(k));
                     at = 0;
                     continue;
@@ -9477,7 +9489,8 @@ impl ReducerRegistry {
                     none_now.push(k);
                     continue;
                 }
-                if !a.base.passes_named().iter().all(|n| closed.contains_key(n)) {
+                let awaited = if by_base { a.base.passes_named() } else { eng::aux_names(&a) };
+                if !awaited.iter().all(|n| closed.contains_key(n)) {
                     continue;
                 }
                 if !closed.is_empty() {

@@ -3875,8 +3875,19 @@ sub build {{ my $invocant = shift; my $class = ref($invocant) || $invocant; retu
 /// again for each write.
 #[test]
 fn reading_a_row_of_many_writes_joins_each_base_once() {
-    let writes: String = (0..20).map(|i| format!("    if ($_[{i}]) {{ $ctx->{{k{i}}} = Conf->value({i}) }}\n")).collect();
-    let conf = parse_source_to_cached("package Conf;\nsub ctx { return { a => 1 } }\nsub value { return $_[1] ? 'x' : 2 }\n1;\n", "Conf");
+    reads_a_row_of_writes(&|i| format!("Conf->value({i})"), 20, 15_000);
+}
+
+/// Each write reads the one before it, so what it writes waits for that one
+/// as its base does.
+#[test]
+fn reading_a_row_of_chained_writes_joins_each_base_once() {
+    reads_a_row_of_writes(&|i| format!("Conf->id($ctx->{{k{}}} || Conf->value({i}))", i.wrapping_sub(1)), 8, 3_900);
+}
+
+fn reads_a_row_of_writes(value: &dyn Fn(u32) -> String, writes: u32, most: u64) {
+    let conf = parse_source_to_cached("package Conf;\nsub ctx { return { a => 1 } }\nsub value { return $_[1] ? 'x' : 2 }\nsub id { return $_[1] }\n1;\n", "Conf");
+    let writes: String = (0..writes).map(|i| format!("    if ($_[{i}]) {{ $ctx->{{k{i}}} = {} }}\n", value(i))).collect();
     let loader = parse_source_to_cached(&format!("package Loader;\nuse Conf;\nsub load {{\n    my $ctx = Conf->ctx;\n{writes}    return $ctx;\n}}\n1;\n"), "Loader");
     let src = "use Loader;\nmy $c = Loader->load;\n1;\n";
     let mut parser = tree_sitter::Parser::new();
@@ -3892,11 +3903,10 @@ fn reading_a_row_of_many_writes_joins_each_base_once() {
             answers.push(fa.inferred_type_via_bag_ctx("$c", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0)), Some(&idx)));
         }
     }
-    // The last question alone, answered from the row: 10,629 steps, and
-    // 27,859 when each round of closed writes was joined in by itself.
+    // The last question alone, answered from the row.
     let work = crate::util::query_budget::used().work;
     assert!(answers[0].is_some() && answers.windows(2).all(|w| w[0] == w[1]), "rows on reads as rows off: {answers:?}");
-    assert!(work < 15_000, "reading the row took {work} steps");
+    assert!(work < most, "reading the row took {work} steps");
 }
 
 /// A list another file's sub pushes its arguments onto (`add_kid`'s
@@ -3934,7 +3944,7 @@ fn a_slot_list_pushed_from_arguments_reads_the_same_with_rows_on() {
 #[test]
 fn an_argument_still_being_solved_crosses_the_file_edge_as_the_top() {
     let xb = parse_source_to_cached(
-        "package XB;\nsub new { bless {}, shift }\nsub wrap { my ($s, $v) = @_; return [$v] }\nsub wrap_fn { return [$_[0]] }\n1;\n",
+        "package XB;\nsub new { bless {}, shift }\nsub two { return (3, 'x') }\nsub second { return $_[2] }\nsub third { return $_[3] }\nsub wrap { my ($s, $v) = @_; return [$v] }\nsub wrap_fn { return [$_[0]] }\n1;\n",
         "XB",
     );
     let mut answers = Vec::new();

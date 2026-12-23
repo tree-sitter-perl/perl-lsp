@@ -258,6 +258,22 @@ impl<K: Kinds> Value<K> {
         }
     }
 
+    /// The shape of what this gives in a place of a call's arguments, each
+    /// value of it handed to `value` in order: one value or a list by the
+    /// rule `measured_places` counts the same place by.
+    pub fn place_shape(&self, order: &dyn TypeOrder, value: &mut dyn FnMut(Value<K>)) -> PlaceShape {
+        let list = if self.holds_solver_name() && !matches!(self, Value::Sequence(_)) { None } else { self.spread(order) };
+        let Some(list) = list else {
+            value(self.clone());
+            return PlaceShape::One;
+        };
+        let mut part = |held: &[v::Held<K>]| {
+            held.iter().for_each(|h| value(h.open().into_owned()));
+            held.len() as u32
+        };
+        PlaceShape::List { prefix: part(list.prefix()), rest: part(list.rest()), suffix: part(list.suffix()) }
+    }
+
     /// What `->[i]` reads off this value (`Seq::element_at`); through a list
     /// that may be absent, a value that may be. `None` for a value that is
     /// no list, or a slot nothing types.
