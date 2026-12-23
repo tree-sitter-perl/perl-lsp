@@ -24,6 +24,11 @@ pub(crate) struct EdgeAnswers {
     /// How each callable of the file ends where a call decides it: the arm
     /// of it, and the call's digest.
     pub ends: std::collections::BTreeSet<(String, u64)>,
+    /// Every call waited on, by its digest. A digest stops where the calls of
+    /// this file are told apart, so one an answer names need not say what the
+    /// next one it waits on is called on; compared one by one they say it all
+    /// (formalisms `Solver/WaitRounds.lean`, `all_compared`).
+    pub waits: std::collections::BTreeSet<u64>,
     /// Whether the rest says all the file answers; what it leaves out only
     /// the file's equations say.
     pub whole: bool,
@@ -94,7 +99,7 @@ impl FileAnalysis {
         }
         crate::util::ghost_stats::count_by("edge.waits", waits.len() as u64);
         let asked = reads.asked.into_inner().into_iter().map(|s| spell.text(s)).collect();
-        EdgeAnswers { keys, asked, ends, whole }
+        EdgeAnswers { keys, asked, ends, waits: waits.into_iter().collect(), whole }
     }
 }
 
