@@ -20,7 +20,7 @@ fn branch(span: Span, cond: Span, arms: &[(Span, bool)]) -> Construct {
 }
 
 fn after(plan: &JoinPlan<'_>, c: &Construct) -> Vec<JoinArm> {
-    let joins = plan.branch_joins(c, None, &WriteScopes { write: sp((0, 0), (99, 0)), carried: Vec::new() }, c.span, Writes::NONE);
+    let joins = plan.branch_joins(c, None, &WriteScopes { write: sp((0, 0), (99, 0)), carried: Vec::new() }, c.span, Writes::NONE, false);
     joins.into_iter().find(|j| j.role == JoinRole::After).expect("a join past it").arms
 }
 

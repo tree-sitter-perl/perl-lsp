@@ -5783,7 +5783,7 @@ impl ReducerRegistry {
                 .floor_window(q.attachment, f)
                 .into_iter()
                 .chain(adopted.iter())
-                .chain(bag.starting_in(&writes_at, f.latest, f.at))
+                .chain(bag.part_writes(q.attachment, &writes_at, Some(f.latest), point))
                 .collect();
             let (out, silenced) = state.noting_silenced(|state| self.lower_and_reach(bag, q, state, &raw));
             // As in `materialize_plain`: a silent join reopens what the
@@ -5794,7 +5794,7 @@ impl ReducerRegistry {
         }
         let mut raw = bag.for_attachment(q.attachment);
         raw.extend(adopted.iter());
-        raw.extend(bag.iter_attachment(&writes_at));
+        raw.extend(bag.part_writes(q.attachment, &writes_at, None, point));
         self.lower_and_reach(bag, q, state, &raw)
     }
 
@@ -5839,11 +5839,11 @@ impl ReducerRegistry {
                     .max();
                 match stands {
                     Some((from, past)) => bag
-                        .starting_in(&writes_at, from, p.at)
+                        .part_writes(q.attachment, &writes_at, Some(from), Some(p))
                         .into_iter()
                         .filter(|w| (w.span.start > from || !past) && p.reaches(w.span.start))
                         .collect(),
-                    None => bag.iter_attachment(&writes_at).filter(|w| p.reaches(w.span.start)).collect(),
+                    None => bag.part_writes(q.attachment, &writes_at, None, Some(p)).into_iter().filter(|w| p.reaches(w.span.start)).collect(),
                 }
             }
         };
