@@ -262,14 +262,25 @@ impl ModuleIndex {
             held.filter(|h| self.core.placed_now(&h.path, module_name))
         };
         let found = read();
-        if found.is_some() || acquire == Acquire::Held {
+        if acquire == Acquire::Held || (found.is_some() && !self.owes_landing(module_name)) {
             return found;
         }
         if self.await_answer(module_name) {
             return read();
         }
         self.note_pending(module_name);
-        None
+        found
+    }
+
+    /// Whether `name` is held only by project files that reopen its package
+    /// while the map places it at a file the tier has not answered for: what
+    /// is held is part of the answer, so a read still asks. Cheap for a name
+    /// the map places nowhere (`main`), which it remembers.
+    pub(super) fn owes_landing(&self, name: &str) -> bool {
+        self.core.queue.served.load(std::sync::atomic::Ordering::Acquire)
+            && self.core.project_reopens(name).is_some()
+            && self.core.places(name)
+            && !self.core.asked_now(&crate::build::dependency_map::Ask::Name(name.to_string()))
     }
 
     /// Readers of this index wait in place for what they miss: a one-shot

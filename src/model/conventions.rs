@@ -180,6 +180,22 @@ pub enum FileIdentity {
     FileModule,
 }
 
+impl FileIdentity {
+    /// Whether a file at `path` that declares `name` is the file a load of
+    /// `name` finds, given some search root: the one that hides another copy
+    /// of `name`. Perl's `require Class::DBI` finds `Class/DBI.pm` by its
+    /// path, so a file elsewhere that says `package Class::DBI;` adds to the
+    /// package and hides nothing. The other languages find a declaration by
+    /// a table or by the module its place already spells, so each file that
+    /// declares a name is one the name can load.
+    pub fn loads_from(self, path: &std::path::Path, name: &str) -> bool {
+        match self {
+            FileIdentity::Packages => perl_path_spells_module(path, name),
+            FileIdentity::Classes | FileIdentity::FileModule => true,
+        }
+    }
+}
+
 /// Where a bare free name — a function or a constant spelling — no import
 /// row binds finds its name, in a use-map language. A qualified spelling resolves like a
 /// class spelling, and one an import row binds names that row's, in every
@@ -463,6 +479,16 @@ pub fn split_qualified<'a>(name: &'a str, names: &NameSpellings) -> (Option<&'a 
 /// A Perl module's path relative to an `@INC` root: `Foo::Bar` → `Foo/Bar.pm`.
 pub fn perl_module_rel_path(module: &str) -> String {
     format!("{}.pm", module.replace(PERL_SEP, "/"))
+}
+
+/// Whether `path` ends in `perl_module_rel_path(module)`, so that some
+/// directory above it is a search root `require` would find it under. Read
+/// once per candidate of a name hundreds of files declare (`main`), so the
+/// file's own name is compared before a path is spelled.
+pub fn perl_path_spells_module(path: &std::path::Path, module: &str) -> bool {
+    path.extension().is_some_and(|e| e == "pm")
+        && path.file_stem().and_then(|s| s.to_str()).is_some_and(|leaf| module.ends_with(leaf))
+        && path.ends_with(perl_module_rel_path(module))
 }
 
 /// `perl_module_rel_path`'s inverse, over a root-relative path whose `.pm`

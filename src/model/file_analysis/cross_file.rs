@@ -29,6 +29,15 @@ impl CachedModule {
         CachedModule { path, analysis }
     }
 
+    /// Whether a load of `name`, which this file declares, finds this file
+    /// (`FileIdentity::loads_from`): it is a copy of the module, which hides
+    /// another copy, and not a file that only adds to the package.
+    pub fn loads_as(&self, name: &str) -> bool {
+        crate::model::conventions::conventions_of(&self.analysis.language)
+            .file_identity
+            .loads_from(self.path.as_path(), name)
+    }
+
     // Symbol/bag readers deliberately do NOT live on CachedModule: an index
     // copy may be evicted on any axis, so consumers mint the sibling on a
     // present view (`idx.whole_present(&cached).sub_info_view(..)` etc.) —
@@ -506,6 +515,15 @@ pub enum Acquire {
     Land,
 }
 
+/// A name's candidates as `(alternatives, additions)`: the files that may
+/// stand in for each other, and the project files that only add to an
+/// installed module. A project file hides an installed one only where a load
+/// of the name finds it (`CachedModule::loads_as`); any other that declares
+/// the package adds to it, so it goes behind the installed file. With no
+/// installed file, or with a project file that hides it, every candidate is
+/// an alternative.
+pub type SplitCandidates = (Vec<std::sync::Arc<CachedModule>>, Vec<std::sync::Arc<CachedModule>>);
+
 /// What the index answers a cross-file read. No method has a default: an
 /// implementor spells each one or names it in `lookup_defaults!`, and a
 /// "default" in the docs below is that macro's answer.
@@ -580,6 +598,10 @@ pub trait CrossFileLookup {
     /// must weigh candidates themselves (definition-over-prototype). Default:
     /// the winner alone.
     fn def_candidates(&self, name: &str, acquire: Acquire) -> Vec<std::sync::Arc<CachedModule>>;
+
+    /// `def_candidates` in its two parts, in the order it lists them. By
+    /// default every candidate is an alternative.
+    fn def_candidates_split(&self, name: &str, acquire: Acquire) -> SplitCandidates;
     /// Whether any file the index holds declares the class `name`.
     fn holds_class(&self, name: &str, acquire: Acquire) -> bool {
         self.get_cached(name, acquire).is_some() || !self.def_candidates(name, acquire).is_empty()
@@ -1026,6 +1048,11 @@ macro_rules! lookup_defaults {
     (@one def_candidates) => {
         fn def_candidates(&self, name: &str, acquire: $crate::model::file_analysis::Acquire) -> Vec<std::sync::Arc<$crate::model::file_analysis::CachedModule>> {
             self.get_cached(name, acquire).into_iter().collect()
+        }
+    };
+    (@one def_candidates_split) => {
+        fn def_candidates_split(&self, name: &str, acquire: $crate::model::file_analysis::Acquire) -> $crate::model::file_analysis::SplitCandidates {
+            (self.def_candidates(name, acquire), Vec::new())
         }
     };
     (@one leaf_def_candidates) => {
@@ -1599,6 +1626,24 @@ impl<'a> ScopedLookup<'a> {
 }
 
 impl<'a> ScopedLookup<'a> {
+    /// The candidates the asker's own @INC reaches, best-ranked root first.
+    /// A candidate under NO root of the asker's is a file this file could
+    /// not load — but dropping every candidate would answer "no such module"
+    /// where the tier simply doesn't know the asker's roots, so when none
+    /// ranks all of them stay.
+    fn by_search_path(&self, cands: Vec<std::sync::Arc<CachedModule>>) -> Vec<std::sync::Arc<CachedModule>> {
+        let ranks: Vec<Option<usize>> = cands.iter().map(|c| self.axis.rank(&c.path)).collect();
+        if ranks.iter().all(Option::is_none) {
+            return cands;
+        }
+        let mut ranked: Vec<(usize, std::sync::Arc<CachedModule>)> =
+            ranks.into_iter().zip(cands).filter_map(|(r, c)| r.map(|r| (r, c))).collect();
+        // Stable within a rank: the candidates arrive path-ordered and every
+        // consumer's tie-break leans on that staying so.
+        ranked.sort_by_key(|(r, _)| *r);
+        ranked.into_iter().map(|(_, c)| c).collect()
+    }
+
     /// The use-map candidate set for `name`, with the widening verdict.
     /// An IDENTITY (a qualified name) is exact: the declarations filed
     /// under it, else the same-leaf declarations whose namespace is its
@@ -1814,6 +1859,9 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
         // OUTSIDE the querying file's closure (a `.c` body nobody includes).
         self.inner.def_candidates(name, acquire)
     }
+    fn def_candidates_split(&self, name: &str, acquire: Acquire) -> SplitCandidates {
+        self.inner.def_candidates_split(name, acquire)
+    }
     fn leaf_def_candidates(&self, leaf: &str) -> Vec<std::sync::Arc<CachedModule>> {
         self.inner.leaf_def_candidates(leaf)
     }
@@ -1865,26 +1913,13 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
                 }
                 out
             }
-            // Search-path order: keep the candidates the asker's own @INC
-            // reaches, best-ranked root first. A candidate under NO root of
-            // the asker's is a file this file could not load — but dropping
-            // every candidate would answer "no such module" where the tier
-            // simply doesn't know the asker's roots, so an empty result
-            // degrades to the full relation rather than to nothing.
+            // The asker's own @INC picks among the alternatives; what only
+            // adds to an installed module follows it.
             VisibilityAxis::SearchPath(_) => {
-                let mut ranked: Vec<(usize, std::sync::Arc<CachedModule>)> = self
-                    .inner
-                    .def_candidates(name, acquire)
-                    .into_iter()
-                    .filter_map(|c| self.axis.rank(&c.path).map(|r| (r, c)))
-                    .collect();
-                if ranked.is_empty() {
-                    return self.inner.def_candidates(name, acquire);
-                }
-                // Stable within a rank: `def_candidates` arrives path-ordered
-                // and every consumer's tie-break leans on that staying so.
-                ranked.sort_by_key(|(r, _)| *r);
-                ranked.into_iter().map(|(_, c)| c).collect()
+                let (alternatives, additions) = self.inner.def_candidates_split(name, acquire);
+                let mut out = self.by_search_path(alternatives);
+                out.extend(self.by_search_path(additions));
+                out
             }
         }
     }

@@ -35,7 +35,7 @@ impl CrossFileLookup for RowsSay {
         member_ends,
         get_cached_scoped,
         def_candidates,
-        leaf_def_candidates,
+        def_candidates_split, leaf_def_candidates,
         module_member_target,
         visible_def_candidates,
         visible_def_candidates_widening,
