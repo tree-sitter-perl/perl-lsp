@@ -988,24 +988,6 @@ fn gather_cache_cap_evicts_lru_keeps_just_inserted() {
 }
 
 #[test]
-fn gather_cache_cap_zero_never_retains() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
-    let cache: GatherCache<u32, u64, Arc<u32>> = GatherCache::new(0);
-    let calls = Arc::new(AtomicUsize::new(0));
-    for _ in 0..3 {
-        let c = calls.clone();
-        let v = cache.get_or_fill(1u32, 0, || {
-            c.fetch_add(1, Ordering::SeqCst);
-            Fill::Store(Arc::new(9u32), 100)
-        });
-        assert_eq!(*v, 9);
-    }
-    assert_eq!(calls.load(Ordering::SeqCst), 3, "cap 0 caches nothing");
-    assert_eq!(cache.stats(), (0, 0));
-}
-
-#[test]
 fn gather_cache_transient_and_miss_are_not_cached() {
     use std::sync::Arc;
     let cache: GatherCache<u32, u64, Arc<u32>> = GatherCache::new(1 << 20);

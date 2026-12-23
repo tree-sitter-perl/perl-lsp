@@ -72,18 +72,16 @@ impl FileAnalysis {
         if self.witnesses.has_declared_bound(&place) {
             return None;
         }
-        let ty = self.inferred_type_via_bag_ctx(&sym.name, crate::model::witnesses::ReadPoint::position(sym.span.start), module_index)?;
-        if !ty.is_known() {
-            return None;
-        }
+        let at = crate::model::witnesses::ReadPoint::position(sym.span.start);
+        let ty = self.inferred_type_via_bag_ctx(&sym.name, at, module_index).and_then(Shown::known)?;
         let spelled = match initializer {
             Some(Initializer::Literal) => true,
-            Some(Initializer::NamedClassCall(class)) => matches!(&ty, InferredType::ClassName(c) if c == class),
+            Some(Initializer::NamedClassCall(class)) => ty.is_exactly(class),
             Some(Initializer::Opaque) => false,
             // TODO(pack-initializer-kind): a pack mints no initializer
             // fact, so its scalars keep the blanket rule until its query
             // document captures the literal forms.
-            None => matches!(ty, InferredType::Numeric) || ty.is_string(),
+            None => ty.is_plain_scalar(),
         };
         if spelled || sym.sigil_states(&ty) {
             return None;
@@ -110,7 +108,7 @@ impl FileAnalysis {
         if !matches!(sym.detail, SymbolDetail::Sub { .. }) || sym.flags.contains(SymbolFlags::DECLARED_RETURN) {
             return None;
         }
-        let rt = self.symbol_return_type_via_bag_ctx(sym.id, None, module_index).filter(InferredType::is_known)?;
+        let rt = self.symbol_return_type_via_bag_ctx(sym.id, None, module_index).and_then(Shown::known)?;
         Some(match self.return_relation_with(sym, &rt, module_index) {
             Some(ReturnRelation::Receiver(receiver)) => TypeLabel::text(format!("→ {receiver}")),
             Some(ReturnRelation::ReceiversClass) => TypeLabel::text("→ Self"),
@@ -127,19 +125,18 @@ impl FileAnalysis {
         if !matches!(sym.detail, SymbolDetail::Sub { .. }) {
             return None;
         }
-        let rt = self.symbol_return_type_via_bag_ctx(sym.id, None, module_index).filter(InferredType::is_known)?;
+        let rt = self.symbol_return_type_via_bag_ctx(sym.id, None, module_index).and_then(Shown::known)?;
         self.return_relation_with(sym, &rt, module_index)
     }
 
     fn return_relation_with(
         &self,
         sym: &Symbol,
-        rt: &InferredType,
+        rt: &Shown,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Option<ReturnRelation> {
         // Only a class can carry the receiver's marks back.
-        rt.class_name()?;
-        self.probe_receiver(sym, module_index)
+        rt.names_a_class().then(|| self.probe_receiver(sym, module_index)).flatten()
     }
 
     /// Ask by calling `sym` on a receiver of its own class carrying two

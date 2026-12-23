@@ -104,11 +104,12 @@ pub(crate) fn take_budget_flags(args: Vec<String>) -> Vec<String> {
             out.push(a);
         }
     }
+    use crate::util::settings::Budget;
     let work = work.or_else(|| {
-        std::env::var("PERL_LSP_QUERY_WORK").ok().map(|v| limit("PERL_LSP_QUERY_WORK", Some(v)))
+        Budget::QueryWork.spelled().map(|v| limit(Budget::QueryWork.name(), Some(v)))
     });
     let bytes = bytes.or_else(|| {
-        std::env::var("PERL_LSP_QUERY_BYTES").ok().map(|v| limit("PERL_LSP_QUERY_BYTES", Some(v)))
+        Budget::QueryBytes.spelled().map(|v| limit(Budget::QueryBytes.name(), Some(v)))
     });
     let budgets = crate::index::cache_policy::query_budgets(work, bytes);
     crate::util::query_budget::configure(budgets);
@@ -162,9 +163,8 @@ pub(crate) fn cli_lang_analyze(file: &str) {
     // are WARM (macro tables cached), which is where the per-analyze macro-
     // expansion cost shows. Combine with `PERL_LSP_PHASE_TIMING=1` for the
     // gather/expand breakdown. Default 1 (single cold analyze).
-    let iters: usize = std::env::var("PERL_LSP_BENCH_ITERS")
-        .ok()
-        .and_then(|v| v.parse().ok())
+    let iters = crate::util::settings::Budget::BenchIterations
+        .number()
         .filter(|&n| n >= 1)
         .unwrap_or(1);
     let mut fa = driver.analyze_with_path(&src, Some(std::path::Path::new(path)));
@@ -335,7 +335,7 @@ fn cli_full_startup(root: &str) -> (open_docs::OpenDocs, module_index::ModuleInd
                 Some(ws_root.cache_key()),
                 &module_index,
                 None,
-                crate::lsp::backend::max_cache_mb_default() as usize * 1024 * 1024,
+                crate::lsp::backend::max_cache_mb_default().saturating_mul(1024 * 1024),
             )
         })
     };

@@ -415,7 +415,7 @@ pub fn trace_enabled() -> bool {
 fn trace_sink() -> Option<&'static std::sync::Mutex<std::io::BufWriter<std::fs::File>>> {
     static SINK: std::sync::OnceLock<Option<std::sync::Mutex<std::io::BufWriter<std::fs::File>>>> = std::sync::OnceLock::new();
     SINK.get_or_init(|| {
-        let path = std::env::var_os("PERL_LSP_BUDGET_TRACE")?;
+        let path = super::settings::Instrument::BudgetTrace.path()?;
         let file = std::fs::OpenOptions::new().create(true).append(true).open(path).ok()?;
         Some(std::sync::Mutex::new(std::io::BufWriter::new(file)))
     })
