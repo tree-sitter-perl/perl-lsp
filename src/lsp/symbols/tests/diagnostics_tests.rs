@@ -1454,6 +1454,8 @@ fn a_module_nobody_installed_is_said_at_its_use_line() {
     idx.request(Ask::Name("NotHere".into()));
     idx.wait_idle();
     assert_eq!(read(bare, &idx), (vec![(0, 4)], vec![]));
+    assert_eq!(read("use strict;\nuse NotHere;\n$header = 1;\n", &idx).0, [(1, 4)], "a variable too");
+    assert_eq!(read("use NotHere;\nNotHere->new;\n", &idx), (vec![], vec![]), "it explains nothing here");
     assert_eq!(read("use NotHere qw(param);\nprint header();\n", &idx), (vec![], vec![(1, 6)]));
     assert_eq!(read("use NotHere ();\nprint header();\n", &idx), (vec![], vec![(1, 6)]));
     assert_eq!(read("package A;\nuse NotHere;\npackage B;\nprint header();\n", &idx).1, [(3, 6)], "another package's line");

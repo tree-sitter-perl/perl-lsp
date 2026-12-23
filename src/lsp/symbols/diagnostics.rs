@@ -1,6 +1,6 @@
 //! Diagnostics: unresolved names, the narrowing family, `DiagnosticOptions`.
 
-use crate::model::file_analysis::Acquire;
+use crate::model::file_analysis::{Acquire, ImportScope, OpenCause};
 use super::*;
 
 /// Every diagnostic code this adapter mints, spelled ONCE. Metrics key on
@@ -28,28 +28,47 @@ pub mod codes {
     pub const MODULE_NOT_INSTALLED: &str = "module-not-installed";
 }
 
-/// `module-not-installed`: a `use` line that brings names nobody can list,
-/// because its module is neither installed nor in the project. Said once, at
-/// the line, in place of a warning at every call it may explain
-/// (`OpenCause::MissingImport`).
-fn missing_module_diagnostics(analysis: &FileAnalysis, scoped: &dyn CrossFileLookup, module_index: &ModuleIndex) -> Vec<Diagnostic> {
-    let missing = analysis.missing_imports(scoped);
-    let missing = missing.into_iter().filter(|import| module_index.is_not_installed(import.module_name()));
-    missing
-        .map(|import| {
-            let name = import.module_name();
-            let inside = |s: Span| import.span.start <= s.start && s.end <= import.span.end;
-            let spelled = analysis.refs().iter().find(|r| r.target_name == name && inside(r.span));
-            Diagnostic {
-                range: span_to_range(spelled.map_or(import.span, |r| r.span)),
-                severity: Some(DiagnosticSeverity::HINT),
-                code: Some(NumberOrString::String(codes::MODULE_NOT_INSTALLED.into())),
-                source: Some("perl-lsp".into()),
-                message: format!("'{name}' isn't installed, so the names this line brings are unknown"),
-                ..Default::default()
+/// The names each package of a file uses that a missing module may bring
+/// (`OpenCause::MissingImport`), in place of a warning at each use.
+#[derive(Default)]
+struct MaybeBrought<'a>(std::collections::BTreeMap<&'a str, std::collections::BTreeSet<&'a str>>);
+
+impl<'a> MaybeBrought<'a> {
+    fn note(&mut self, scope: ImportScope<'a>, name: &'a str) {
+        self.0.entry(scope.package()).or_default().insert(name);
+    }
+
+    /// `module-not-installed`: said once per module, at its `use` line. A
+    /// missing module that explains no use is not said: `use DBI;` brings
+    /// methods, which are asked of the class.
+    fn diagnostics(&self, analysis: &FileAnalysis, scoped: &dyn CrossFileLookup, module_index: &ModuleIndex) -> Vec<Diagnostic> {
+        let mut out = Vec::new();
+        for (package, names) in &self.0 {
+            let mut said = std::collections::HashSet::new();
+            let first = names.first().copied().unwrap_or_default();
+            let others = match names.len() - 1 {
+                0 => String::new(),
+                n => format!(" (and {n} more)"),
+            };
+            for import in analysis.missing_imports(ImportScope::in_package(package), scoped) {
+                let module = import.module_name();
+                if !said.insert(module) || !module_index.is_not_installed(module) {
+                    continue;
+                }
+                let inside = |s: Span| import.span.start <= s.start && s.end <= import.span.end;
+                let spelled = analysis.refs().iter().find(|r| r.target_name == module && inside(r.span));
+                out.push(Diagnostic {
+                    range: span_to_range(spelled.map_or(import.span, |r| r.span)),
+                    severity: Some(DiagnosticSeverity::HINT),
+                    code: Some(NumberOrString::String(codes::MODULE_NOT_INSTALLED.into())),
+                    source: Some("perl-lsp".into()),
+                    message: format!("'{module}' isn't installed; '{first}'{others} may come from it"),
+                    ..Default::default()
+                });
             }
-        })
-        .collect()
+        }
+        out
+    }
 }
 
 /// `list-in-pairs`: a call among a call's key/value arguments that gives
@@ -323,6 +342,7 @@ fn collect_diagnostics_once(
         scoped.imported_elsewhere(analysis.import_scope_at(r.span.start).package(), name).is_some()
     };
 
+    let mut maybe_brought = MaybeBrought::default();
     let _g_fn = crate::util::ghost_stats::ScopedNs::start("diag.2_unresolved_fn_loop");
     for r in analysis.refs() {
         if !matches!(r.kind, RefKind::FunctionCall { .. }) {
@@ -401,6 +421,9 @@ fn collect_diagnostics_once(
             None if imported_elsewhere(r, name) => continue,
             None => {
                 if let Some(cause) = analysis.function_may_exist(scope, name, &scoped) {
+                    if matches!(cause, OpenCause::MissingImport { .. }) {
+                        maybe_brought.note(scope, name);
+                    }
                     crate::util::ghost_stats::count_by(&format!("diag.open_function.{}", cause.key()), 1);
                     continue;
                 }
@@ -452,7 +475,6 @@ fn collect_diagnostics_once(
     }
 
     drop(_g_fn);
-    diagnostics.extend(missing_module_diagnostics(analysis, &scoped, module_index));
 
     // Undeclared variables — what `use strict 'vars'` rejects. On by default:
     // a global nobody declared is the typo-shaped bug strict exists to catch.
@@ -462,7 +484,11 @@ fn collect_diagnostics_once(
     if !options.disable_missing_declaration {
         for r in analysis.undeclared_variable_uses(Some(&scoped)) {
             let scope = analysis.import_scope_at(r.span.start);
-            if analysis.import_may_bring(scope, &r.target_name, &scoped).or_else(|| analysis.missing_import(scope, &scoped)).is_some() {
+            if analysis.import_may_bring(scope, &r.target_name, &scoped).is_some() {
+                continue;
+            }
+            if analysis.missing_import(scope, &scoped).is_some() {
+                maybe_brought.note(scope, &r.target_name);
                 continue;
             }
             let glob = crate::model::conventions::glob_of_variable(&r.target_name);
@@ -480,6 +506,7 @@ fn collect_diagnostics_once(
             });
         }
     }
+    diagnostics.extend(maybe_brought.diagnostics(analysis, &scoped, module_index));
     // 5e: Unresolved method diagnostics for locally-defined classes.
     //
     // Core owns ONLY the true `UNIVERSAL::` surface — the methods every Perl

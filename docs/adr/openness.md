@@ -90,11 +90,14 @@ A module no file provides quiets functions and undeclared variables for a
 said once, where it is: `module-not-installed`, a hint at the `use` line.
 
 ```perl
-use CGI;             # hint: 'CGI' isn't installed, so the names this line brings are unknown
+use CGI;             # hint: 'CGI' isn't installed; 'header' may come from it
 print header();      # quiet: CGI may bring it
 
 use CGI qw(param);   # says what it brings: no hint, and `header()` is reported
 ```
+
+A missing module that explains nothing in the file is not said: `use DBI;`
+brings methods, and those are asked of the class.
 
 The hint waits for a settled answer (`ModuleIndex::is_not_installed`): the
 module was looked for under the current map and is nowhere. Where there is no

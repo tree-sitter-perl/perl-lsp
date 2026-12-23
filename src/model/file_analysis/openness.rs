@@ -258,19 +258,23 @@ impl FileAnalysis {
         out
     }
 
-    /// A `use` line of `scope` that takes the defaults or a tag of a module no
-    /// file provides.
+    /// The first of `missing_imports`, as the cause it is.
     pub fn missing_import(&self, scope: ImportScope<'_>, index: &dyn CrossFileLookup) -> Option<OpenCause> {
-        self.imports
-            .in_scope(scope)
-            .find(|import| asks_missing_module(import, index))
-            .map(|import| OpenCause::MissingImport { module: import.module_name().to_string() })
+        let missing = self.missing_imports(scope, index).next();
+        missing.map(|import| OpenCause::MissingImport { module: import.module_name().to_string() })
     }
 
-    /// Every such line of the file, the first for each module.
-    pub fn missing_imports(&self, index: &dyn CrossFileLookup) -> Vec<ScopedImport<'_>> {
-        let mut seen = std::collections::HashSet::new();
-        self.imports.in_own_scopes().filter(|i| asks_missing_module(i, index) && seen.insert(i.module_name())).collect()
+    /// The `use` lines of `scope` that take the defaults or a tag of a module
+    /// no file provides: which names they bring can't be told.
+    pub fn missing_imports<'s>(
+        &'s self,
+        scope: ImportScope<'s>,
+        index: &'s dyn CrossFileLookup,
+    ) -> impl Iterator<Item = ScopedImport<'s>> + 's {
+        self.imports
+            .in_scope(scope)
+            .filter(|import| !import.empty_import && import.needs_surface())
+            .filter(|import| index.exports_of(import.module_name()).is_none())
     }
 
     fn computed_as(&self, package: &str, name: &str, index: Option<&dyn CrossFileLookup>) -> Option<OpenCause> {
@@ -293,10 +297,4 @@ impl FileAnalysis {
         let files = index.map_or_else(Vec::new, |i| i.files_computing_subs(package));
         let _ = files.iter().try_for_each(|f| each(&f.analysis.computed_subs));
     }
-}
-
-/// Whether the names `import` brings can't be told because no file provides
-/// its module: `use CGI;` does, `use CGI qw(param);` says what it brings.
-fn asks_missing_module(import: &ScopedImport<'_>, index: &dyn CrossFileLookup) -> bool {
-    !import.empty_import && import.needs_surface() && index.exports_of(import.module_name()).is_none()
 }
