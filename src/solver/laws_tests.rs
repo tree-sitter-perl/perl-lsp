@@ -612,7 +612,51 @@ fn an_open_list_ranks_under_every_map() {
     }
 }
 
-/// `\\@a` form
+/// Solves a small random system under Perl's rules: up to three unknowns,
+/// each the join of values, reads and writes of the others. The debug build
+/// checks what the solve settled (`check_idempotent`).
+fn solve_a_random_system(seed: u64) {
+    let mut r = Rng(seed.wrapping_mul(0x9e3779b97f4a7c15) | 1);
+    let mut s = Store::new(&super::graph::NoRules);
+    let given: Vec<N> = (0..4).map(|_| if coin(&mut r, 50) { one_arm(&mut s, &mut r) } else { value(&mut s, &mut r, 1) }).collect();
+    let start = s.next_node();
+    let unknowns: Vec<N> = (0..1 + r.next() % 3).map(|_| s.hole()).collect();
+    for &x in &unknowns {
+        let arms: Vec<N> = (0..1 + r.next() % 4)
+            .map(|_| {
+                let of = *pick(&mut r, &unknowns);
+                match r.next() % 4 {
+                    0 => *pick(&mut r, &given),
+                    1 | 2 => s.read(of, pick(&mut r, &reads())),
+                    _ => {
+                        let put = if coin(&mut r, 50) { *pick(&mut r, &unknowns) } else { *pick(&mut r, &given) };
+                        apply(&mut s, of, pick(&mut r, &writes()), put)
+                    }
+                }
+            })
+            .collect();
+        let all = s.join(&arms);
+        s.fill_hole(x, all);
+    }
+    s.seal(start);
+    s.settle();
+}
+
+/// Systems whose last round moves a join nothing reads: it lags for good, is
+/// forgotten when the rounds close, and is no settled value that moved.
+#[test]
+fn a_join_nothing_reads_may_lag_when_its_system_settles() {
+    [7663, 134136, 230015].into_iter().for_each(solve_a_random_system);
+}
+
+#[test]
+fn fuzz_a_solved_system_stays_as_it_settled() {
+    let bad: Vec<u64> = (0..150_000).filter(|&seed| std::panic::catch_unwind(|| solve_a_random_system(seed)).is_err()).collect();
+    assert!(bad.is_empty(), "{} systems, first {:?}", bad.len(), &bad[..bad.len().min(20)]);
+}
+
+/// `\@a` and `\%h` of every value answer in the form a join holds, so the
+/// next round, which joins the answer with itself, changes nothing.
 #[test]
 fn a_reference_to_a_container_is_in_a_joins_form() {
     for hash in [false, true] {

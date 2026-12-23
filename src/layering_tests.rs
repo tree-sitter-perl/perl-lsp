@@ -631,7 +631,7 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/witnesses/mutation_extension.rs", 101, "engine value rules: layer 3 (one join, write, part read) (the write; +1 typing the right sides a write looks into)"),
         ("model/witnesses/query.rs", 7, "engine value rules: layer 3 (one join, write, part read)"),
         ("model/witnesses/reducers.rs", 103, "engine value rules: layer 3 (one join, write, part read)"),
-        ("model/witnesses/registry.rs", 373, "engine value rules: layer 3 (one join, write, part read); payload reads: layer 4"),
+        ("model/witnesses/registry.rs", 377, "engine value rules: layer 3 (one join, write, part read); payload reads: layer 4"),
         ("model/witnesses/solver/engine.rs", 102, "the typed bridge: deleted at layer 6 (+2 `Closed::Lazy`: which right sides a write looks into)"),
         ("model/witnesses/solver/mod.rs", 5, "the typed bridge: deleted at layer 6"),
         ("model/witnesses/solver/stored.rs", 26, "the stored form: layer 6"),
@@ -1485,7 +1485,7 @@ fn verb_readiness_policies_are_enumerated() {
 
 /// The environment is read in `util/settings.rs` and nowhere else, whatever
 /// the read is spelled as. There a variable is a variant of its role's enum
-/// (budget, cap, instrument, host), so a new one is given a role before it can
+/// (cap, budget, build budget, instrument, host), so a new one is given a role before it can
 /// be read, and one nothing reads does not compile.
 #[test]
 fn the_environment_is_read_only_in_settings() {
@@ -1582,8 +1582,10 @@ fn time_valued_env_vars_name_their_unit() {
     let settings = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/util/settings.rs");
     let text = fs::read_to_string(settings).expect("read settings");
     let names: Vec<&str> =
-        text.lines().filter_map(|l| l.trim().strip_suffix("\",")?.split_once(" = \"")).map(|(_, name)| name).collect();
-    assert!(names.contains(&"PERL_LSP_MAX_SECONDS"), "the settings' names were not found: {names:?}");
+        text.lines().filter_map(|l| l.split_once(" = \"")?.1.split_once("\",")).map(|(name, _)| name).collect();
+    for known in ["PERL_LSP_MAX_SECONDS", "PERL_LSP_RHAI_MAX_OPS"] {
+        assert!(names.contains(&known), "the settings' names were not found: {names:?}");
+    }
     let mut offenders: Vec<&str> = names
         .into_iter()
         .filter(|name| {
@@ -2264,7 +2266,7 @@ fn the_chase_reads_the_index_through_its_handle() {
           handle's own `lookup()`, among them the two that remember a candidate's answer once its \
           passes have closed, the sweep filing that refuses a walk a spent budget may have stopped, \
           and the candidate walk beneath the wrapper that holds its reads aside"),
-        ("model/witnesses/session.rs", 18, "resolution sessions keyed by the index's identity, the query \
+        ("model/witnesses/session.rs", 17, "resolution sessions keyed by the index's identity, the query \
           budget meters read off it, and the sweep's receiver memo keyed by its identity and epoch; \
           the consult passes the handle's `lookup()`"),
         ("model/witnesses/reducers.rs", 1, "the facts a deferred question is decided by: the handle's own `lookup()`"),

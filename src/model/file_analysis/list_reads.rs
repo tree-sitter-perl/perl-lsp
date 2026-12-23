@@ -14,16 +14,26 @@ impl InferredType {
     /// are the slots as written; for any other the solver lays them out
     /// (`Core::entries`), as a term of its system where one is held by name.
     pub fn listed(entries: Vec<(InferredType, EntryGives)>, form: ListForm, order: &dyn TypeOrder) -> InferredType {
-        // Every entry is evaluated: one that never completes leaves the
-        // list unbuilt.
-        if let Some((never, _)) = entries.iter().find(|(t, _)| t.is_never()) {
+        // Every entry is evaluated, but for one that runs only where those
+        // before it give none: one that never completes leaves the list
+        // unbuilt.
+        if let Some((never, _)) = entries.iter().find(|(t, g)| t.is_never() && *g != EntryGives::OneIfReached) {
             return never.clone();
+        }
+        // A default that never completes gives nothing where an argument was
+        // passed, and ends the call where none was.
+        if entries.iter().any(|(t, _)| t.is_never()) {
+            let given = InferredType::listed(entries.into_iter().filter(|(t, _)| !t.is_never()).collect(), form, order);
+            return match &given {
+                InferredType::Sequence(seq) if seq.slots().is_empty() => InferredType::Never,
+                _ => given,
+            };
         }
         let list = |slots: Vec<InferredType>, form| InferredType::Sequence(Seq::tuple(slots.into_iter().map(Held::new).collect::<Vec<_>>().into(), form));
         // Copied where the list is built: a value that may be missing is an
         // undef in it, and one that is missing never ends it.
         let (values, gives): (Vec<_>, Vec<_>) = entries.into_iter().map(|(t, g)| { let t = t.stored(); let g = t.gives(g); (t, g) }).unzip();
-        if gives.iter().all(|g| *g == EntryGives::One) {
+        if gives.iter().all(|g| g.is_one()) {
             return list(values, form);
         }
         use crate::model::witnesses::solver::engine;

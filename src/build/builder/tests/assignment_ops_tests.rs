@@ -444,7 +444,15 @@ fn what_perl_or_run_text_sets_opens_a_package_variable() {
         ("$G = 1; eval '$G = Bar->new';", "$G", "Numeric|…"),
         ("$G = 1; my $c = '1'; eval $c;", "$G", "Numeric|…"),
         ("$G = 1; evalbytes('$G = 2');", "$G", "Numeric|…"),
+        ("$G = 1; require Foo;", "$G", "Numeric|…"),
+        ("$G = 1; my @l = sort by_g @x;", "$G", "Numeric|…"),
+        ("$G = 1; $s =~ s/(a)/$1/ee;", "$G", "Numeric|…"),
+        ("$! = 0; my @l = <*.c>;", "$!", "Numeric|…"),
+        ("$G = 1; eval { dies() };", "$G", "Numeric|…"),
         // Each sets its own and nothing else.
+        ("$G = 1; my @l = sort { $a <=> $b } @x;", "$G", "Numeric"),
+        ("$G = 1; $s =~ s/(a)/$1/e;", "$G", "Numeric"),
+        ("$G = 1; require 5.010;", "$G", "Numeric"),
         ("$G = 1; eval { die };", "$G", "Numeric"),
         ("$G = 1; open(my $f, '<', 'x');", "$G", "Numeric"),
         ("$@ = ''; open(my $f, '<', 'x');", "$@", "String"),
@@ -453,6 +461,50 @@ fn what_perl_or_run_text_sets_opens_a_package_variable() {
     ] {
         assert_eq!(v(body, var), want, "{body}");
     }
+}
+
+/// `$c // B` fails where `B` does, and where `$c` is set and false, which
+/// never ran `B`.
+#[test]
+fn a_failed_defined_or_may_have_skipped_its_right_side() {
+    for (test, want) in [("$c // ($v = undef)", "Maybe<Bar>"), ("$c || ($v = undef)", "Undef"), ("$c //= ($v = undef)", "Maybe<Bar>")] {
+        let src = format!("package Bar; sub new {{ bless {{}}, shift }}\nsub f {{ my ($c) = @_; my $v = Bar->new; if ({test}) {{ 1 }} else {{\n$v;\n}} }}\n");
+        let got = build_fa(&src).inferred_type_via_bag("$v", Point::new(2, 0)).as_ref().map(crate::model::file_analysis::format_type_shape);
+        assert_eq!(got.as_deref(), Some(want), "{test}");
+    }
+}
+
+/// An `eval` sets `$@` as it ends, whatever it is the last thing of and
+/// however its body ends.
+#[test]
+fn an_eval_that_ends_what_holds_it_sets_its_error() {
+    let mut bad = Vec::new();
+    for eval in ["eval { foo(); 1 }", "eval { die Bar->new }", "eval { die 'x' }", "eval { dies() }", "eval { 1 }", "eval '1'"] {
+        for around in [
+            "EVAL;",
+            "if ($_[0]) { EVAL }",
+            "if ($_[0]) { my $ok = EVAL; }",
+            "if ($_[0]) { EVAL; 1 }",
+            "for my $f (@_) { EVAL; }",
+            "{ local $_ = 1; EVAL }",
+            "$_[0] and EVAL;",
+            "my $r = $_[0] ? EVAL : 0;",
+            "EVAL or print 1;",
+        ] {
+            let body = around.replace("EVAL", eval);
+            let src = format!(
+                "package Bar; sub new {{ bless {{}}, shift }}\nsub foo {{ 1 }} sub dies {{ die 'x' }}\nsub f {{ $@ = undef; {body}\n$@;\n}}\n"
+            );
+            let got = build_fa(&src).inferred_type_via_bag("$@", Point::new(3, 0));
+            if got == Some(InferredType::Undef) || got == Some(InferredType::Never) {
+                bad.push(format!("{body}: {got:?}"));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    // It starts out empty in the block, whatever it held before.
+    let src = "sub f { $@ = { a => 1 }; eval {\n$@;\n1 }; }\n";
+    assert_ne!(build_fa(src).inferred_type_via_bag("$@", Point::new(1, 0)).map(|t| t.is_open()), Some(false));
 }
 
 #[test]

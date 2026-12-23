@@ -9,7 +9,8 @@
 #[path = "../src/util/nextest_only.rs"]
 mod nextest_only;
 
-use std::process::Command;
+use std::io::Write;
+use std::process::{Command, Stdio};
 
 const BIN: &str = env!("CARGO_BIN_EXE_perl-lsp");
 
@@ -24,9 +25,11 @@ package VB; sub new { bless {}, shift }
 1;
 ";
 
+// `@ISA` rather than `use parent`: following parent.pm's use lines lands
+// nine core modules on every cold run, none of which the question reads.
 const CHILD: &str = "\
 package VChild;
-use parent 'VBase';
+our @ISA = ('VBase');
 sub thing { return VB->new }
 1;
 ";
@@ -40,13 +43,24 @@ my $m = $c->make;
 my $s = $c->me;
 ";
 
-fn hover(dir: &std::path::Path, cache: &std::path::Path, line: &str) -> String {
-    let out = Command::new(BIN)
+/// What each row's hover at column 3 of `t.pl` says, all asked of one process.
+fn hovers(dir: &std::path::Path, cache: &std::path::Path, rows: &[u32]) -> Vec<String> {
+    let mut child = Command::new(BIN)
         .env("XDG_CACHE_HOME", cache)
-        .args(["--hover", dir.to_str().unwrap(), "t.pl", line, "3"])
-        .output()
+        .args(["--batch", dir.to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
         .expect("spawn perl-lsp");
-    String::from_utf8_lossy(&out.stdout).into_owned()
+    let mut stdin = child.stdin.take().unwrap();
+    for row in rows {
+        writeln!(stdin, r#"{{"id":"{row}","q":"hover","file":"{}","line":{row},"col":3}}"#, dir.join("t.pl").display()).unwrap();
+    }
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    let answers: Vec<String> = String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).collect();
+    assert_eq!(answers.len(), rows.len(), "one answer per question: {answers:?}");
+    answers
 }
 
 #[test]
@@ -60,9 +74,8 @@ fn a_subclass_caller_reads_its_own_answer_cold_and_warm() {
     let cache = dir.join(".test-cache");
 
     for pass in ["cold", "warm"] {
-        let made = hover(&dir, &cache, "2");
+        let [made, me] = hovers(&dir, &cache, &[2, 3]).try_into().unwrap();
         assert!(made.contains("type: VB*"), "{pass}: `make` calls the subclass's `thing`: {made}");
-        let me = hover(&dir, &cache, "3");
         assert!(me.contains("type: VChild"), "{pass}: `me` returns the caller: {me}");
     }
     let _ = std::fs::remove_dir_all(&dir);

@@ -586,65 +586,6 @@ impl FileAnalysis {
         // producer's real def is the single source, reached at query time
         // through `key_owner` with the index in hand.
 
-        // Cross-file inheritance edges. Local writeback emits
-        // `Member(child, m) → Edge(Member(parent, m))`
-        // for every method `m` declared on a *local* parent. When
-        // the parent class lives in another file (or its methods
-        // do, via further parent chaining), we read the cached
-        // analysis here and project the same edge shape into the
-        // local bag. The registry's edge-chase then follows
-        // `Member(child, m) → Member(parent_cross, m)`
-        // and re-enters the cached parent's bag via the existing
-        // cross-file primary lookup in `query_rec`.
-        if let Some(idx) = module_index {
-            use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-            let zero = Span {
-                start: Point { row: 0, column: 0 },
-                end: Point { row: 0, column: 0 },
-            };
-            // Snapshot to avoid double-mutable-borrow when pushing.
-            let parents_snapshot: Vec<(String, Vec<String>)> = self
-                .package_parent_edges()
-                .map(|(c, ps)| (c.clone(), ps.to_vec()))
-                .collect();
-            for (child, parents) in &parents_snapshot {
-                // First-parent-wins per method, mirroring Perl's
-                // default DFS-MRO. Aligned with the local-parent
-                // edge emission in `write_back_sub_return_types`.
-                // Same override seed as the local writeback — see
-                // `own_method_names`. The two must agree, or a child gets one
-                // answer at build and another after enrichment.
-                let mut emitted_for_child: std::collections::HashSet<String> =
-                    super::own_method_names(self.symbols(), child).collect();
-                for parent in parents {
-                    if parent == child {
-                        continue;
-                    }
-                    // The parent's methods may span its candidate files.
-                    for cached in idx.visible_def_candidates(parent, Acquire::Land) {
-                    let whole = idx.whole_present(&cached);
-                    for sym in &whole.symbols {
-                        if sym.package.as_deref() != Some(parent.as_str()) {
-                            continue;
-                        }
-                        if !matches!(sym.kind, SymKind::Sub | SymKind::Method) {
-                            continue;
-                        }
-                        if !emitted_for_child.insert(sym.name.clone()) {
-                            continue;
-                        }
-                        self.witnesses.push(Witness {
-                            attachment: WitnessAttachment::returns_of(child.clone(), sym.name.clone()),
-                            source: WitnessSource::Enrichment("inheritance_cross".to_string()),
-                            payload: WitnessPayload::Edge(WitnessAttachment::returns_of(parent.clone(), sym.name.clone())),
-                            span: zero,
-                        });
-                    }
-                    }
-                }
-            }
-        }
-
         self.rebuild_enrichment_indices();
     }
 

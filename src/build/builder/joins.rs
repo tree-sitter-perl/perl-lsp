@@ -30,14 +30,14 @@ impl<'a> Builder<'a> {
         let name_writes = std::mem::take(&mut self.name_writes);
         // Each with the binding it writes where the write names it itself
         // (a call handed `my $buf`, bound before its name is in scope).
-        let assignments: Vec<(Node<'a>, String, Option<Binding>)> = self
+        let assignments: Vec<(Node<'a>, String, Option<Binding>, bool)> = self
             .variable_write_sites()
             .into_iter()
-            .map(|(n, var)| (n, var, None))
-            .chain(parts.iter().map(|(n, var)| (*n, var.clone(), None)))
-            .chain(call_writes.iter().map(|(n, var, binding)| (*n, var.clone(), Some(binding.clone()))))
-            .chain(self.alias_part_writes.iter().map(|(n, var, binding)| (*n, var.clone(), Some(binding.clone()))))
-            .chain(name_writes.iter().map(|(n, var, binding)| (*n, var.clone(), Some(binding.clone()))))
+            .map(|(n, var)| (n, var, None, false))
+            .chain(parts.iter().map(|(n, var)| (*n, var.clone(), None, false)))
+            .chain(call_writes.iter().map(|(n, var, binding)| (*n, var.clone(), Some(binding.clone()), false)))
+            .chain(self.alias_part_writes.iter().map(|(n, var, binding)| (*n, var.clone(), Some(binding.clone()), false)))
+            .chain(name_writes.iter().map(|w| (w.site, w.var_text.clone(), Some(w.binding.clone()), w.opens)))
             .collect();
         let seeds = std::mem::take(&mut self.guard_seeds);
         let main = self.syntax.main().root().ts();
@@ -154,9 +154,9 @@ impl<'a> Builder<'a> {
         // does.
         let writes: Vec<BoundWrite> = writes
             .into_iter()
-            .chain(call_writes.iter().chain(name_writes.iter()).filter_map(|(call, _, binding)| {
-                let at = node_to_span(*call).end;
-                let scope = self.scope_of(*call);
+            .chain(call_writes.iter().map(|(n, _, b)| (*n, b)).chain(name_writes.iter().map(|w| (w.site, &w.binding))).filter_map(|(call, binding)| {
+                let at = node_to_span(call).end;
+                let scope = self.scope_of(call);
                 match binding {
                     Binding::Lexical(sym) => Some(BoundWrite { sym: *sym, at, scope, reassigns: false, value: None, part: true }),
                     _ => None,
@@ -186,7 +186,7 @@ impl<'a> Builder<'a> {
 
         let assignments: Vec<_> = assignments
             .into_iter()
-            .map(|(node, var, written)| {
+            .map(|(node, var, written, opens)| {
                 let span = node_to_span(node);
                 let at = crate::cst::assignment_write_point(node);
                 let sid = self.scope_of(node);
@@ -197,7 +197,7 @@ impl<'a> Builder<'a> {
                     }
                     None => self.binding_of(&var, at, sid),
                 };
-                (node, var, span, at, sid, binding, home)
+                (node, var, span, at, sid, binding, home, opens)
             })
             .collect();
         // Where each variable is written: the points a try's body may
@@ -206,13 +206,13 @@ impl<'a> Builder<'a> {
         // What each variable is given: an escape opens what it holds and
         // leaves what it is, so no test of it sees one.
         let mut defined_by: HashMap<Binding, Vec<Written>> = HashMap::new();
-        for (node, _, span, at, _, binding, _) in &assignments {
-            writes_of.entry(binding.clone()).or_default().push(Written { at: *at, tokens: *span });
+        for (node, _, span, at, _, binding, _, opens) in &assignments {
+            writes_of.entry(binding.clone()).or_default().push(Written { at: *at, tokens: *span, opens: *opens });
             if !self.escape_writes.contains(&node.id()) {
-                defined_by.entry(binding.clone()).or_default().push(Written { at: *at, tokens: *span });
+                defined_by.entry(binding.clone()).or_default().push(Written { at: *at, tokens: *span, opens: *opens });
             }
         }
-        for (node, var, span, at, sid, binding, home) in assignments {
+        for (node, var, span, at, sid, binding, home, _) in assignments {
             let reach = self.reach(sid, home);
             let place = Place::variable(binding.clone());
             let writes = Writes { at: &writes_of[&binding], kindless: self.escape_writes.contains(&node.id()).then_some(span) };
@@ -252,7 +252,7 @@ impl<'a> Builder<'a> {
             for c in &holding {
                 // An `elsif` (a branch that is wholly another's arm) joins
                 // with the construct it is the arm of.
-                if plan.is_lifted(c) {
+                if plan.is_lifted(c) || writes.opened_by(c) {
                     continue;
                 }
                 let joins = match c.kind {

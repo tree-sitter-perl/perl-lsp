@@ -89,7 +89,9 @@ impl Cap {
 }
 
 settings! {
-    /// How much work, time or memory something may spend before it stops.
+    /// How much work, time or memory a query or the process may spend before
+    /// it stops. What a build records must not depend on one: that is a
+    /// `BuildBudget`.
     Budget {
         /// Consults one resolution walk may make.
         ResolveFuel = "PERL_LSP_RESOLVE_FUEL",
@@ -103,8 +105,6 @@ settings! {
         MaxRss = "PERL_LSP_MAX_RSS_MB",
         /// Wall time at which the watchdog stops the process.
         MaxSeconds = "PERL_LSP_MAX_SECONDS",
-        /// Operations one plugin call may take.
-        PluginOperations = "PERL_LSP_RHAI_MAX_OPS",
         /// Depth at which no new enriched copy is built.
         EnrichDepth = "PERL_LSP_ENRICH_DEPTH",
         /// Times the bench verb re-analyzes its file.
@@ -121,6 +121,51 @@ impl Budget {
     pub fn spelled(self) -> Option<String> {
         self.text()
     }
+}
+
+/// Each row carries its stock limit, and the list of every row is generated
+/// with them, so a new build budget cannot miss the store's key.
+macro_rules! build_budgets {
+    ($($(#[$vdoc:meta])* $variant:ident = $name:literal, stock $stock:literal;)*) => {
+        settings! {
+            /// How much work a build may spend on one step. A step that runs
+            /// out leaves its facts out of the stored analysis, so the limits
+            /// in force are part of the store's key (`build_budgets_in_force`).
+            BuildBudget { $($(#[$vdoc])* $variant = $name,)* }
+        }
+
+        impl BuildBudget {
+            const ALL: &'static [BuildBudget] = &[$(BuildBudget::$variant,)*];
+
+            const fn stock(self) -> u64 {
+                match self { $(BuildBudget::$variant => $stock,)* }
+            }
+        }
+    };
+}
+
+build_budgets! {
+    /// Operations one plugin call may take. Stock is comfortably more than any
+    /// sensible hook needs (emit hooks top out in the hundreds), and well
+    /// under a second of work.
+    PluginOperations = "PERL_LSP_RHAI_MAX_OPS", stock 1_000_000;
+}
+
+impl BuildBudget {
+    /// The limit in force. A setting only raises it: below stock a build
+    /// would drop facts the shipped one records.
+    pub fn in_force(self) -> u64 {
+        Self::raised(self.text().and_then(|v| v.parse().ok()), self.stock())
+    }
+
+    fn raised(asked: Option<u64>, stock: u64) -> u64 {
+        asked.map_or(stock, |asked| asked.max(stock))
+    }
+}
+
+/// Every build budget and its limit, for the key of a store of analyses.
+pub fn build_budgets_in_force() -> Vec<(&'static str, u64)> {
+    BuildBudget::ALL.iter().map(|b| (b.name(), b.in_force())).collect()
 }
 
 settings! {
@@ -235,6 +280,14 @@ mod tests {
         assert_eq!(Cap::floored(0, 8), 1, "a small stock still floors above zero");
         assert_eq!(Cap::floored(20, 128), 20, "a smaller cap is allowed");
         assert_eq!(Cap::floored(4096, 128), 4096, "so is a larger one");
+    }
+
+    #[test]
+    fn a_build_budget_is_only_ever_raised() {
+        assert_eq!(BuildBudget::raised(None, 100), 100);
+        assert_eq!(BuildBudget::raised(Some(1), 100), 100);
+        assert_eq!(BuildBudget::raised(Some(0), 100), 100, "and 0 is not unlimited");
+        assert_eq!(BuildBudget::raised(Some(500), 100), 500);
     }
 
     #[test]

@@ -306,11 +306,6 @@ fn asks_beside_an_empty_store(seeds: std::ops::Range<u64>) {
 }
 
 #[test]
-fn a_used_store_answers_as_an_empty_one() {
-    asks_beside_an_empty_store(0..12);
-}
-
-#[test]
 fn fuzz_a_used_store_answers_as_an_empty_one() {
     asks_beside_an_empty_store(100..500);
 }
