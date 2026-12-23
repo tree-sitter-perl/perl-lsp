@@ -11,7 +11,7 @@ use super::*;
 /// wrong answers — the cold-flake net. Off by default: a live server
 /// prefers degraded-but-useful.
 pub(crate) fn strict_residency() -> bool {
-    crate::util::settings::PendingRuling::StrictResidency.choice().is_some_and(|v| v != "0")
+    crate::util::settings::TestNet::StrictResidency.is("1")
 }
 
 /// The post-bulk-index residency check, one speller for the pack tier and

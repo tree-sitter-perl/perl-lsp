@@ -205,3 +205,21 @@ fn a_print_cut_short_keeps_which_keys_may_be_missing() {
         }
     }
 }
+
+/// Budgets are counted in `printed_size` nodes, so a value fits in its own
+/// size. A print that charged a slot and then what the slot holds cut every
+/// value past the room a budget adds.
+#[test]
+fn a_value_prints_whole_in_a_budget_of_its_own_size() {
+    use crate::solver::value::lower::printed_size;
+    let row = |i: usize| T::shape_of(vec![("a".into(), T::Numeric), ("b".into(), T::Hopefully(Box::new(T::String))), (format!("c{i}"), T::Open(Box::new(T::HashRef)))], None, ListForm::Ref);
+    let rows = T::shape_of((0..100).map(|i| (format!("k{i}"), row(i))).collect(), None, ListForm::Ref);
+    let list = T::Sequence(crate::model::file_analysis::Seq::tuple(crate::model::file_analysis::SharedSeq::new((0..100).map(|i| crate::model::file_analysis::Held::new(row(i))).collect()), ListForm::Values));
+    for value in [T::Numeric, row(0), rows, list] {
+        let mut vs = store(None);
+        let n = lowered(&mut vs, &[value.clone()])[0];
+        vs.store.cfg.print_budget = printed_size(&value);
+        assert_eq!(vs.store.read_back::<EngineKinds>(&[n], &[None], &[], None).pop(), Some(Some(value)));
+        assert_eq!(vs.store.stats.print_cut, 0);
+    }
+}
