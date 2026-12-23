@@ -1,4 +1,6 @@
-//! Which files declare which callables of a package.
+//! Which files declare which names of a package: its callables, and the
+//! variables declared for all of it (`use vars`). A variable keeps its sigil,
+//! so the two never meet.
 //!
 //! A package is filled by every file that opens it, and `main` by every file
 //! that opens none. `all_defs` answers "which files", which for `main` can be
@@ -11,9 +13,9 @@ use std::sync::Arc;
 
 use dashmap::DashMap;
 
-use crate::model::file_analysis::{FileAnalysis, SymKind};
+use crate::model::file_analysis::{DeclKind, FileAnalysis, SymKind, SymbolDetail};
 
-/// One file's callables by the package they land in, sorted by package.
+/// One file's shared names by the package they land in, sorted by package.
 pub(super) type Declared = Vec<(String, Vec<String>)>;
 
 /// What a file declares in `package`.
@@ -21,7 +23,7 @@ fn names_in<'d>(declared: &'d Declared, package: &str) -> &'d [String] {
     declared.binary_search_by(|(p, _)| p.as_str().cmp(package)).map_or(&[], |at| &declared[at].1)
 }
 
-/// callable name → the files declaring it, as indices into the package's
+/// name → the files declaring it, as indices into the package's
 /// file list.
 struct Names {
     files: Vec<PathBuf>,
@@ -30,10 +32,10 @@ struct Names {
 
 #[derive(Default)]
 pub(super) struct PackageFill {
-    /// package → the files declaring a callable in it. Written with each
+    /// package → the files declaring a name in it. Written with each
     /// file's record.
     files: DashMap<String, Vec<PathBuf>>,
-    /// package → its callables by name, built from the records the first
+    /// package → its names, built from the records the first
     /// time a reader asks and dropped when a file filling the package changes
     /// which names it declares. A bulk index asks nothing, so it builds none:
     /// filing every name of a package once per file that joins it is
@@ -42,12 +44,14 @@ pub(super) struct PackageFill {
 }
 
 impl PackageFill {
-    /// `analysis`'s callables, for its record.
+    /// `analysis`'s shared names, for its record.
     pub(super) fn declared(analysis: &FileAnalysis) -> Declared {
         let mut by_package: std::collections::BTreeMap<&str, std::collections::BTreeSet<&str>> = Default::default();
         let gated = analysis.gated_candidates();
         for s in analysis.symbols().iter().chain(&gated.symbols) {
-            if let (SymKind::Sub | SymKind::Method, Some(package)) = (s.kind, s.package.as_deref()) {
+            let shared = matches!(s.kind, SymKind::Sub | SymKind::Method)
+                || matches!(s.detail, SymbolDetail::Variable { decl_kind: DeclKind::PackageWide, .. });
+            if let (true, Some(package)) = (shared, s.package.as_deref()) {
                 by_package.entry(package).or_default().insert(&s.name);
             }
         }
@@ -78,7 +82,7 @@ impl PackageFill {
     }
 
     /// The files declaring `name` in `package`, in path order. `record`
-    /// reads one file's callables.
+    /// reads one file's names.
     pub(super) fn declaring(&self, package: &str, name: &str, record: impl Fn(&Path, &mut dyn FnMut(&Declared))) -> Vec<PathBuf> {
         let names = match self.names.get(package) {
             Some(names) => Arc::clone(&names),

@@ -165,8 +165,8 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// A package global of the current package declared at `span`, as
-    /// `our` declares one (`EmitAction::PackageVariable`). A qualified or
+    /// A package global of the current package declared at `span` for the
+    /// whole package, as `use vars` does (`EmitAction::PackageVariable`). A qualified or
     /// sigil-less name declares nothing.
     pub(super) fn declare_package_variable(&mut self, name: String, span: Span) {
         let Some(sigil) = name.chars().next() else { return };
@@ -180,7 +180,7 @@ impl<'a> Builder<'a> {
             SymKind::Variable,
             span,
             span,
-            SymbolDetail::Variable { sigil, decl_kind: DeclKind::Our, initializer: crate::model::file_analysis::Initializer::Opaque, keys_of: None },
+            SymbolDetail::Variable { sigil, decl_kind: DeclKind::PackageWide, initializer: crate::model::file_analysis::Initializer::Opaque, keys_of: None },
         );
         self.add_ref(RefKind::Variable, span, name, AccessKind::Declaration);
     }
