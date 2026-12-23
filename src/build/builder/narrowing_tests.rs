@@ -386,12 +386,13 @@ fn optional_blessed_narrows_to_inner() {
 }
 
 #[test]
-fn a_failed_blessed_test_proves_nothing() {
+fn a_failed_blessed_test_leaves_what_is_no_object() {
     // An unblessed ref fails `blessed` too: the `else` arm is not `undef`.
     let fa = build_fa(
-        "package P; use Scalar::Util qw(blessed);\nsub f {\n    my $r = Foo->new;\n    if (blessed $r) { 1 }\n    else { $r->go }\n}",
+        "package P; use Scalar::Util qw(blessed);\nsub f {\n    my $r = $_[0] ? Foo->new : { a => 1 };\n    if (blessed $r) { 1 }\n    else { $r->{a} }\n}",
     );
-    assert_eq!(invocant_class_of(&fa, "go").as_deref(), Some("Foo"));
+    let r = fa.inferred_type_via_bag("$r", Point::new(4, 13)).expect("$r is typed");
+    assert!(matches!(r, InferredType::HashWithKeys { .. }), "{r:?}");
 }
 
 /// A test proves something of the value it read. A write that runs after it,

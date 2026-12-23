@@ -36,7 +36,8 @@ pub fn write_hop(h: &super::WriteKey) -> (Hop, bool) {
 
 /// An engine projection step as the solver reads it.
 pub fn projection_step(s: &crate::model::witnesses::ProjectionStep) -> PStep {
-    use crate::model::witnesses::{ProjectionStep as P, ScalarUse, Use};
+    use crate::model::witnesses::{ProjectionStep as P, RefTest, ScalarUse, Use};
+    use crate::solver::graph::NeedTest;
     match s {
         P::HashKey(k) => PStep::HashKey(k.clone()),
         P::ArrayIndex(i) => PStep::ArrayIndex(i64::from(*i)),
@@ -51,6 +52,11 @@ pub fn projection_step(s: &crate::model::witnesses::ProjectionStep) -> PStep {
             .into(),
         ),
         P::Admits(Use::Ref(n)) => PStep::Admits(needs(n)),
+        P::Admits(Use::Failed(test)) => {
+            let RefTest { hash, array, code, object } = *test;
+            PStep::Refuses(NeedTest { hash, array, code, object })
+        }
+        P::Admits(Use::Reference) => PStep::Referring,
         P::Deref { hash } => PStep::Deref(*hash),
         P::List(op) => PStep::List(*op),
         P::Entries { form, gives } => PStep::Entries(u8::from(*form), gives.as_slice().into()),
@@ -67,14 +73,19 @@ pub fn projection_step(s: &crate::model::witnesses::ProjectionStep) -> PStep {
     }
 }
 
+fn need_rep(rep: crate::model::witnesses::RefRep) -> NeedRep {
+    use crate::model::witnesses::RefRep;
+    match rep {
+        RefRep::Hash => NeedRep::Hash,
+        RefRep::Array => NeedRep::Array,
+        RefRep::Code => NeedRep::Code,
+    }
+}
+
 fn needs(n: &crate::model::witnesses::UseNeeds) -> Needs {
-    use crate::model::witnesses::{RefRep, UndefAtUse};
+    use crate::model::witnesses::UndefAtUse;
     Needs {
-        rep: match n.rep {
-            RefRep::Hash => NeedRep::Hash,
-            RefRep::Array => NeedRep::Array,
-            RefRep::Code => NeedRep::Code,
-        },
+        rep: need_rep(n.rep),
         strings: n.strings,
         undef: match n.undef {
             UndefAtUse::Vivifies => NeedUndef::Vivifies,
