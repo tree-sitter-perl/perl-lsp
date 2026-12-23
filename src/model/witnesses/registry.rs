@@ -2750,8 +2750,9 @@ impl QueryState {
             Some(why) => Some(why.to_string()),
             None => match self.fill_sends(reg, bag, name, t, q) {
                 Ok(()) => None,
-                // A call answers through a frame open above this system: the
-                // system is one of that frame's, as a body holding it is.
+                // A call the body reads answers through a frame open above
+                // this system: the system is one of that frame's, as a body
+                // holding it is.
                 Err(SendGap::Open) => {
                     eng::defer_frame(name, t.clone());
                     return Ok(ReducedValue::Type(InferredType::pending(name, None)));
@@ -2830,11 +2831,14 @@ impl QueryState {
         };
         // A spent query rewrites nothing (`rewrite_node`), so it cannot read
         // the group's names as the top inside a value: it reads each whole
-        // value as the top, which is above that, as `close_pass` does.
-        let spent = crate::util::query_budget::spent().is_some();
-        let read_top = |t: InferredType| match spent {
-            true => InferredType::Unknown,
-            false => t.rewrite(order, &mut |_| None, &mut |n| top(n)).unwrap_or(t),
+        // value as the top, which is above that, as `close_pass` does. The
+        // rewrites spend too, so whether it is spent is asked of each.
+        let read_top = |t: InferredType| {
+            let read = t.rewrite(order, &mut |_| None, &mut |n| top(n)).unwrap_or(t);
+            match crate::util::query_budget::spent().is_some() {
+                true => InferredType::Unknown,
+                false => read,
+            }
         };
         let values: Vec<(u32, Option<InferredType>)> = group
             .iter()
@@ -2857,91 +2861,108 @@ impl QueryState {
     fn fill_sends(&mut self, reg: &ReducerRegistry, bag: &WitnessBag, name: u32, body: &InferredType, q: &ReducerQuery) -> Result<(), SendGap> {
         use super::solver::engine as eng;
         const CLASS_CAP: usize = 64;
-        let (sends, mut inside) = eng::system_sends(name, body);
-        if sends.is_empty() {
-            return Ok(());
+        // An earlier fill met a case that answers through a frame open above,
+        // and filed it: that frame's system takes these calls, and fills them
+        // as it stands then. Filling them now, once for each reader that
+        // asks, changes nothing.
+        if eng::holds_frame_open_above(name, body) {
+            return Err(SendGap::Open);
         }
-        if sends.iter().any(|(_, op)| matches!(op, eng::AuxOp::Send(c) if !c.fills_in(bag))) {
-            return Err(SendGap::Why("send_foreign_bag"));
-        }
-        // What the fill of another system filed: an answer to reuse where
-        // this fill reaches its receiver too. Counted before that, a class
-        // the call can no longer be would feed its answer to every call
-        // below and stay an equation of the system for good.
-        let mut filed: Vec<SendCases> = sends.iter().map(|(_, op)| op.cases().into_iter().flatten().cloned().collect()).collect();
-        let mut cases: Vec<SendCases> = vec![Default::default(); sends.len()];
+        let mut filling = Filling::default();
         // A case names a receiver only for the calls whose receiver its
         // answer reaches: each call's receivers are read afresh, as the
         // cases filled so far stand, until no call has one left to fill.
+        // The system is read afresh with them: a dispatch sets frames aside
+        // that hold names of it, whatever it answers, and the solve takes
+        // them in with every call they make. One solved with no case would
+        // read a call on a known class as nothing.
         loop {
-            let mut grew = false;
-            for i in 0..sends.len() {
+            let mut grew = filling.take_in(eng::system(name, body), bag)?;
+            let mut next = 0;
+            while next < filling.sends.len() {
+                let i = next;
+                next += 1;
                 let receivers = {
-                    let filling = |k: u32| sends.iter().position(|(s, _)| *s == k).map(|j| cases[j].values().flatten().cloned().collect());
-                    eng::send_receivers(sends[i].0, Some((name, body)), &filling)
+                    let filled = |k: u32| filling.at.get(&k).map(|&j| filling.sends[j].cases.values().flatten().collect());
+                    eng::send_receivers(filling.sends[i].name, Some((name, body)), &filled)
                 };
                 if receivers.len() > CLASS_CAP {
                     return Err(SendGap::Why("send_classes"));
                 }
-                let todo: Vec<(eng::Receiver, InferredType)> = receivers.into_iter().filter(|(k, _)| !cases[i].contains_key(k)).collect();
+                let todo: Vec<_> = receivers.into_iter().filter(|(k, _)| !filling.sends[i].cases.contains_key(k)).collect();
                 for (key, receiver) in todo {
                     grew = true;
-                    let ret = match (filed[i].remove(&key), &sends[i].1) {
+                    let round = filling.comes_round_to(i, &key);
+                    let send = &mut filling.sends[i];
+                    let made_from = eng::next_aux();
+                    let ret = match (send.filed.remove(&key), &send.op) {
                         (Some(ret), _) => self.settled_case(ret, q),
+                        (None, _) if round.is_some() => round.map(|pass| InferredType::Pending { pass, so_far: None, part: Default::default() }),
                         (None, eng::AuxOp::Send(call)) => reg.dispatch_invoke(bag, q, self, call.site, &call.callee, Some(receiver), call.args.clone(), call.exact, call.demand),
                         (None, eng::AuxOp::Member(read)) => reg.read_step(bag, q, self, receiver, &read.step),
                         (None, eng::AuxOp::Extend { .. } | eng::AuxOp::Project(_) | eng::AuxOp::Reference { .. } | eng::AuxOp::Ask(_) | eng::AuxOp::Relay { .. } | eng::AuxOp::When { .. }) => None,
                     };
-                    if ret.as_ref().is_some_and(|t| eng::holds_frame_open_above(name, t)) {
+                    filling.dispatched.push((made_from..eng::next_aux(), send.name, key.clone()));
+                    // The unknowns set aside for a case are of this system.
+                    // Those already in it hold no frame open above it.
+                    let Some(reached) = ret.as_ref().map_or(Some(Vec::new()), |t| eng::reached_past(name, t, &filling.inside)) else {
                         // The case is one of the call's terms as it stands:
                         // its equation then names the frame open above, and
-                        // that frame's system takes the call (and the frames
-                        // holding it) in with it. Dropped, nothing would
-                        // tie them to any system still to be solved.
-                        cases[i].insert(key, ret);
-                        // Stopped short, the fill says nothing of the
-                        // receivers it did not reach: what was filed for
-                        // them stands.
-                        for (cases, filed) in cases.iter_mut().zip(filed) {
-                            cases.extend(filed);
+                        // that frame's system takes the call (and all that
+                        // reads it) in with it. Dropped, nothing would tie
+                        // them to any system still to be solved.
+                        send.cases.insert(key, ret);
+                        send.unfiled = true;
+                        self.file_cases(&mut filling, true, q);
+                        if eng::holds_frame_open_above(name, body) {
+                            return Err(SendGap::Open);
                         }
-                        self.set_send_cases(&sends, cases, q);
-                        return Err(SendGap::Open);
-                    }
-                    // the frames a case set aside for this system are of it
-                    if let Some(t) = &ret {
-                        inside.extend(eng::aux_reached(t));
-                    }
+                        // The body doesn't read the call, so its value turns
+                        // on neither: the rest is this system still.
+                        next = filling.keep_only(eng::system(name, body), next);
+                        break;
+                    };
+                    filling.take_in(reached, bag)?;
                     let ret = ret
                         // A name of this system in an answer is one of its
                         // equations; a name closed or of another query reads
                         // the top.
                         .map(|t| {
                             let foreign = |n: &InferredType| match n {
-                                InferredType::Pending { pass, .. } if *pass != name && !inside.contains(pass) => Some(InferredType::Unknown),
+                                InferredType::Pending { pass, .. } if *pass != name && !filling.inside.contains(pass) => Some(InferredType::Unknown),
                                 _ => None,
                             };
                             t.rewrite(class_order(q), &mut |_| None, &mut |n| foreign(n)).unwrap_or(t)
                         });
-                    cases[i].insert(key, ret);
+                    let send = &mut filling.sends[i];
+                    send.cases.insert(key, ret);
+                    send.unfiled = true;
                 }
             }
             if !grew {
                 break;
             }
         }
-        self.set_send_cases(&sends, cases, q);
+        self.file_cases(&mut filling, false, q);
         Ok(())
     }
 
-    /// File the cases `fill_sends` gathered on their calls. A later
-    /// dispatch may have closed a name an earlier case held (its system
-    /// solved or given up while this one filled): each case is read through
-    /// what has settled, as `close_live` read the equations already filed.
-    fn set_send_cases(&self, sends: &[(u32, super::solver::engine::AuxOp)], cases: Vec<SendCases>, q: &ReducerQuery) {
-        for ((k, _), cases) in sends.iter().zip(cases) {
-            let cases = cases.into_iter().map(|(key, t)| (key, self.settled_case(t, q))).collect();
-            super::solver::engine::set_send_cases(*k, cases);
+    /// File the cases `fill_sends` gathered on their calls. `stopped` short,
+    /// it says nothing of the receivers it did not reach: what was filed for
+    /// them before stands. A later dispatch may have closed a name an earlier
+    /// case held (its system solved or given up while this one filled): each
+    /// case is read through what has settled, as `close_live` read the
+    /// equations already filed.
+    fn file_cases(&self, filling: &mut Filling, stopped: bool, q: &ReducerQuery) {
+        for send in &mut filling.sends {
+            if !stopped && !send.filed.is_empty() {
+                send.filed.clear();
+                send.unfiled = true;
+            }
+            if std::mem::take(&mut send.unfiled) {
+                let cases = send.cases.iter().chain(&send.filed).map(|(key, t)| (key.clone(), self.settled_case(t.clone(), q))).collect();
+                super::solver::engine::set_send_cases(send.name, cases);
+            }
         }
     }
 
@@ -9166,6 +9187,88 @@ fn bailed(name: u32, body: ReducedValue, order: &dyn crate::model::file_analysis
             ReducedValue::Type(t.rewrite(order, &mut |_| None, &mut |n| top(n)).unwrap_or(t))
         }
         other @ (ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None) => other,
+    }
+}
+
+/// The calls and member reads of a system whose cases are being filled.
+#[derive(Default)]
+struct Filling {
+    /// The system's unknowns, as far as it has been read.
+    inside: std::collections::HashSet<u32, crate::model::witnesses::FixedState>,
+    sends: Vec<FilledSend>,
+    /// Where each call stands in `sends`.
+    at: super::QueryMap<u32, usize>,
+    /// What each case's dispatch set aside, by the span of names it minted.
+    /// Dispatches here run one after another, so the spans are in order and
+    /// none overlaps the next.
+    dispatched: Vec<(std::ops::Range<u32>, u32, super::solver::engine::Receiver)>,
+}
+
+struct FilledSend {
+    name: u32,
+    op: super::solver::engine::AuxOp,
+    /// What the fill of another system filed: an answer to reuse where this
+    /// fill reaches its receiver too. Counted before that, a class the call
+    /// can no longer be would feed its answer to every call below and stay
+    /// an equation of the system for good.
+    filed: SendCases,
+    cases: SendCases,
+    /// Whether the call's equation is still to be given `cases`.
+    unfiled: bool,
+}
+
+impl Filling {
+    /// The call that `send`, on the receiver `key`, comes back round to: one
+    /// of the same callee on the same receiver that `send` was met under.
+    /// The frame of such a call met on the way down is on the path, and the
+    /// inner one reads it whatever its arguments (`QueryState::on_path`). A
+    /// call dispatched here has left the path it was met on, so the calls it
+    /// came from are read off the names each dispatch set aside. Without it
+    /// a recursion that wraps its arguments (`$self->m({@_})`) meets a new
+    /// call each round, for ever.
+    fn comes_round_to(&self, send: usize, key: &super::solver::engine::Receiver) -> Option<u32> {
+        use super::solver::engine::AuxOp;
+        let AuxOp::Send(call) = &self.sends[send].op else { return None };
+        let mut under = self.sends[send].name;
+        loop {
+            let i = self.dispatched.partition_point(|(made, ..)| made.end <= under);
+            let (_, from, on) = self.dispatched.get(i).filter(|(made, ..)| made.contains(&under))?;
+            let same = |c: &super::solver::engine::SendCall| c.callee == call.callee && c.demand == call.demand;
+            match self.at.get(from).map(|&i| &self.sends[i].op) {
+                Some(AuxOp::Send(outer)) if on == key && same(outer) => return Some(*from),
+                _ => under = *from,
+            }
+        }
+    }
+
+    /// Take the unknowns `system` in; whether one of them is a call or a
+    /// member read not met before.
+    fn take_in(&mut self, system: Vec<u32>, bag: &WitnessBag) -> Result<bool, SendGap> {
+        use super::solver::engine as eng;
+        let met = self.sends.len();
+        for name in system {
+            if !self.inside.insert(name) {
+                continue;
+            }
+            let Some(op) = eng::aux_of(name).map(|a| a.op) else { continue };
+            let Some(filed) = op.cases().map(|held| held.iter().cloned().collect()) else { continue };
+            if matches!(&op, eng::AuxOp::Send(c) if !c.fills_in(bag)) {
+                return Err(SendGap::Why("send_foreign_bag"));
+            }
+            self.at.insert(name, self.sends.len());
+            self.sends.push(FilledSend { name, op, filed, cases: SendCases::new(), unfiled: false });
+        }
+        Ok(self.sends.len() > met)
+    }
+
+    /// The system is `system` now: the calls out of it are another's.
+    /// Where the call at `next` stands after.
+    fn keep_only(&mut self, system: Vec<u32>, next: usize) -> usize {
+        self.inside = system.into_iter().collect();
+        let next = self.sends[..next].iter().filter(|s| self.inside.contains(&s.name)).count();
+        self.sends.retain(|s| self.inside.contains(&s.name));
+        self.at = self.sends.iter().enumerate().map(|(i, s)| (s.name, i)).collect();
+        next
     }
 }
 
