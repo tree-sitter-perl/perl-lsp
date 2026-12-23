@@ -396,16 +396,27 @@ asker's budget.
   question the budget cut walked it to the budget again (49_SSCam.pm: one
   `%owndata` join walked to the budget by ten queries in the first minute).
 
-  A lane is the answer only where nothing outside it shaped it. A frame
-  that a cycle closing above shaped, that names a pass or an unknown the
-  walk minted, or whose lane reads cut a question an enclosing lane is
-  still answering (a recursion through cut questions: each fresh walk
-  enters the other, `OPEN_LANES`), is left to its asker, as before. The
-  refusal is the question's, not the asker's: it is kept for the memo's
-  generation (`lanes_refused`), so the lane is walked once whoever asks.
-  Once a lane is known to be such a one its answer goes unused, so no lane
-  is started beneath it: each would walk to the budget again for a walk
-  that is only unwinding. What is skipped is not refused.
+  A lane is the answer only where nothing outside it shaped it. It starts
+  from nothing, so inside a recursion it walks afresh a question that is
+  open above it, where the walk in place closes the cycle: it is dearer, and
+  is cut somewhere else. So a lane that enters a question open above it ends
+  there and answers nothing, and its asker keeps its own walk
+  (`util/query_budget/lanes.rs`). Every cycle guard's key is a question
+  there, a fan-out's and a slot-owner build's included. What a walk entered
+  is kept in its query's log beside what it cost, over the same runs of
+  ticks, so an answer a lane is handed is looked through as if it were
+  walked. A lane that names a pass or an unknown its walk minted is no
+  answer either; that is the question's own doing, so it is kept for the
+  memo's generation (`lanes_refused`). Once a lane has ended at an open
+  question no lane is started until that question closes: each frame between
+  the two reaches the one whose lane ended, and through it the open question,
+  so its lane would end there too. Starting them all is quadratic in the
+  length of the cycle.
+
+  Whoever reads a filed cut answer is cut in it, whatever its meter reads
+  (`hit_cut`): the walk passes the limit from nothing, and what the reader has
+  paid of it is part of what the reader has spent.
+
   Only a scope's memo files a lane, so with no scope open a cut frame
   answers its asker's walk.
 
@@ -416,14 +427,21 @@ asker's budget.
   asked in what that query left, so it goes to a lane too and is never
   filed as if it had had the whole budget (`QueryState::whole_query`).
 
-  A filed lane is read wherever its question is asked, inside a recursion
-  too, where walking it in place would have met the cycle closing above
-  and stopped sooner. So the open part of an answer that reads a cut
-  question can depend on which query asked it first; the proven part
-  cannot. Only answers the budget cut carry this: a frame nothing cut
-  beneath is filed and read as before. `TODO(cut-answer-order)`, owned by
-  the solver/engine unification: the order laws make a lane's answer the
-  in-place walk's wherever it is read.
+  So no question inside a recursion is filed while the recursion is open,
+  and a recursive sub's cut answer is one answer whatever was asked before it.
+  Tested by sweeps over every pair of subs (`budget_tests.rs`), not proved.
+  `TODO(cut-answer-order)`, owned by the ask-order work, is what is left: two
+  questions of one cycle each asked from outside it (two subs that call each
+  other). The second reads the first one's cut where its own walk would have
+  closed the cycle, so the open part of the later answer depends on which was
+  asked first; the proven part cannot. Refusing to read a cut answer whose
+  walk entered a question open at the reader removes that too, and was
+  measured (2026-12-23, cloud box, release, `--check`): each of a cycle's
+  questions then walks it to the limit for itself, and 32 subs sharing one
+  file lexical go from 15 s to 115 s. The rule that would do both: a cycle the
+  budget cannot finish is walked once and cut as one, whichever of its
+  questions is asked. The charge below has the same root
+  (`TODO(cycle-charge)`).
 
   The budgets are in `derivation_fingerprint`, so a run under other budgets
   clears the stored rows rather than reading them; a row its own budget cut
@@ -448,7 +466,12 @@ asker's budget.
   below) and an overcharge where that walk repeated one in a cycle:
   `Paid::holds` skips a node already paid under another origin, but two
   nodes of one question from one origin both count, and when the second
-  was a memo replay a cold walk would have paid it once. An overcharged hit
+  was a memo replay a cold walk would have paid it once. It is an overcharge
+  too where several answers of one cycle are handed over: each was solved by
+  a query that entered the cycle at it, and a cold walk solves the cycle once
+  (three subs calling each other: 2,305 units alone, 3,655 after another of
+  them). `TODO(cycle-charge)`, owned by the ask-order work: a query pays for
+  solving a cycle once, whichever of its answers it is handed. An overcharged hit
   can cut a query its cold walk finishes, and that cut answer is filed
   (`cut_under`) and served to the next fresh ask under the same budgets, so
   in that case where a query is cut does turn on which query filled the

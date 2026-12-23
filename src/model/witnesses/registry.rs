@@ -726,12 +726,12 @@ struct FoldMemo {
     /// query that can reach an index. `Some`: a pass's, which admits exactly
     /// one bag under exactly one lookup (`FoldMemoScope::for_pass`).
     owner: Option<PassOwner>,
-    answers: super::QueryMap<MemoKey, MemoEntryShared>,
+    answers: MemoAnswers,
     /// Estimated bytes `answers` and `by_reads` hold (`fold_memo_entry_bytes`).
     bytes: usize,
     /// What `answers` and `by_reads` held when the memo last aged: still
     /// served, and an entry served from here is stored again as young.
-    older: Option<Box<(super::QueryMap<MemoKey, MemoEntryShared>, ReadKeyed)>>,
+    older: Option<Box<(MemoAnswers, ReadKeyed)>>,
     /// Every `Reduced` answer again, filed by the binders it recorded
     /// reading (`ReadKeyed`): what a miss is served from, or under a
     /// test's read audit (`read_audit::with_audit`) scored against.
@@ -780,16 +780,13 @@ impl Paid {
         match self.cut_under {
             // Read by its stamp, never by what the asker has left: charged
             // its walk, past the limit, as walking it on its own lane is.
-            // TODO(cut-answer-order): read inside a recursion, the lane's
-            // answer stands where a walk in place would meet the cycle
-            // closing above, so the open part depends on which query asked
-            // first. Owner: the solver/engine unification (the solver's
-            // order laws). Rule: a cut lane's answer equals the in-place walk
-            // wherever it is read, proven by the laws, not by ask order.
-            Some(budgets) if crate::util::query_budget::limits() == budgets => {
-                crate::util::query_budget::reuse(self.node.as_ref());
-                true
-            }
+            // TODO(cut-answer-order): asked from outside a cycle and read
+            // from inside it, it stands where a walk in place would close the
+            // cycle, so of two subs that call each other the one asked second
+            // reads the first one's cut. Owner: the ask-order work. Rule: a
+            // cycle the budget cannot finish is walked once and cut as one,
+            // whichever of its questions is asked (`docs/adr/answer-memo.md`).
+            Some(budgets) if crate::util::query_budget::limits() == budgets => crate::util::query_budget::hit_cut(self.node.as_ref()),
             Some(_) => false,
             None => crate::util::query_budget::hit(self.node.as_ref()),
         }
@@ -853,6 +850,11 @@ enum MemoKey {
 }
 
 type MemoEntryShared = (MemoAnswer, std::sync::Arc<ChaseTrace>, Paid);
+
+/// Each entry with the bytes it was charged when it was stored: what an
+/// entry holds can grow after (a cost node keeps its reach once worked out),
+/// so replacing it gives back what it was charged, not what it measures.
+type MemoAnswers = super::QueryMap<MemoKey, (MemoEntryShared, usize)>;
 
 /// The binders a memo keys an answer by.
 const KEYED_BINDERS: super::Binders =
@@ -995,15 +997,15 @@ impl FoldMemo {
     }
 
     fn get(&self, key: &MemoKey) -> Option<&MemoEntryShared> {
-        self.answers.get(key).or_else(|| self.older.as_ref()?.0.get(key))
+        self.answers.get(key).or_else(|| self.older.as_ref()?.0.get(key)).map(|(entry, _)| entry)
     }
 
     /// `get`, storing an entry found in the older half again as young.
     fn get_kept(&mut self, key: &MemoKey) -> Option<MemoEntryShared> {
-        if let Some(entry) = self.answers.get(key) {
+        if let Some((entry, _)) = self.answers.get(key) {
             return Some(entry.clone());
         }
-        let entry = self.older.as_ref()?.0.get(key)?.clone();
+        let entry = self.older.as_ref()?.0.get(key)?.0.clone();
         crate::util::ghost_stats::count("fold_memo.hit_older");
         self.store(key.clone(), entry.clone());
         Some(entry)
@@ -1019,8 +1021,7 @@ impl FoldMemo {
             self.age();
         }
         crate::util::ghost_stats::count("fold_memo.store");
-        let replaced = self.answers.insert(key.clone(), entry);
-        let freed = replaced.map_or(0, |(old, old_effect, old_paid)| fold_memo_entry_bytes(&key, &old, &old_effect, &old_paid));
+        let freed = self.answers.insert(key, (entry, charge)).map_or(0, |(_, charged)| charged);
         self.bytes = self.bytes + charge - freed;
     }
 }
@@ -1651,61 +1652,31 @@ fn slot_owners_key(bag: &WitnessBag, q: &ReducerQuery, bucket: &WitnessAttachmen
     Some((stamp, fold_memo_key((bag.id(), bucket.clone(), None, None, None, (false, false), None), &bucket_q)))
 }
 
-thread_local! {
-    /// The questions being asked on lanes of their own, outermost first, and
-    /// whether a lane's walk read one of them cut (`on_own_lane`).
-    static OPEN_LANES: std::cell::RefCell<Vec<(u64, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// The lane this walk is on read, cut, a question an enclosing lane is still
-/// answering: what it answers turns on that lane, so nothing it would file
-/// is the question's own.
-fn lane_tainted() -> bool {
-    OPEN_LANES.with(|l| l.borrow().last().is_some_and(|(_, tainted)| *tainted))
-}
-
 /// `walk`, the question `key` cut in what its asker had left, asked again on
 /// a lane of its own (`query_budget::own_lane`): its answer and what it is
 /// filed under, so every asker reads one answer whichever asked first.
 /// `None` where the lane's answer is no function of the question: it holds
-/// something the lane minted (`stands` is false), or it read, cut, a
-/// question an enclosing lane is still answering (a recursion through cut
-/// questions, each fresh walk entering the other), which taints every lane
-/// from that one in. A refusal is the question's too, so it is remembered
-/// for the memo's generation and the question is not walked on a lane again.
-/// Beneath a lane already tainted no lane is started: that lane's answer is
-/// thrown away whatever this one says, and its walk is only unwinding. The
-/// question is refused nothing; an asker outside the cycle asks it afresh.
+/// something the lane minted (`stands` is false), a property of the question
+/// remembered for the memo's generation, or the lane entered a question open
+/// above it, where a walk in place closes a cycle the lane does not
+/// (`query_budget::lanes`), a property of where it is asked. While that
+/// question is open no other lane is started: each would end there too.
 fn on_own_lane<R>(stamp: &FoldMemoStamp, key: u64, walk: impl FnOnce() -> R, stands: impl FnOnce(&R) -> bool) -> Option<(R, Paid)> {
     if with_current_memo(stamp, |memo| memo.lanes_refused.contains(&key)).unwrap_or(true) {
         crate::util::ghost_stats::count("budget.own_lane.refused_before");
         return None;
     }
-    if lane_tainted() {
+    if crate::util::query_budget::lane_would_end() {
         crate::util::ghost_stats::count("budget.own_lane.doomed");
         return None;
     }
-    let open_at = OPEN_LANES.with(|l| l.borrow().iter().position(|(k, _)| *k == key));
-    if let Some(at) = open_at {
-        crate::util::ghost_stats::count("budget.own_lane.reentered");
-        OPEN_LANES.with(|l| l.borrow_mut()[at..].iter_mut().for_each(|(_, tainted)| *tainted = true));
+    crate::util::ghost_stats::count("budget.own_lane");
+    let lane = crate::util::query_budget::own_lane(key, walk);
+    if lane.ended {
         return None;
     }
-    crate::util::ghost_stats::count("budget.own_lane");
-    struct Close;
-    impl Drop for Close {
-        fn drop(&mut self) {
-            OPEN_LANES.with(|l| l.borrow_mut().pop());
-        }
-    }
-    OPEN_LANES.with(|l| l.borrow_mut().push((key, false)));
-    let (lane, tainted) = {
-        let _close = Close;
-        let lane = crate::util::query_budget::own_lane(key, walk);
-        (lane, lane_tainted())
-    };
-    if tainted || !stands(&lane.value) {
-        crate::util::ghost_stats::count(if tainted { "budget.own_lane.tainted" } else { "budget.own_lane.scoped" });
+    if !stands(&lane.value) {
+        crate::util::ghost_stats::count("budget.own_lane.scoped");
         with_current_memo(stamp, |memo| memo.lanes_refused.insert(key));
         return None;
     }
@@ -2324,6 +2295,7 @@ impl QueryState {
             self.owe_cut_at(at, q);
             return Err(at);
         }
+        let _open = crate::util::query_budget::open_question(cost_key(key));
         let truncations_before = query_rec_truncations();
         let (pos, outer_low) = self.enter_frame();
         let outer_short = std::mem::replace(&mut self.short, false);
@@ -3707,6 +3679,13 @@ impl QueryState {
         s
     }
 
+    /// `q`, asked once the query is spent: no answer, marked as cut.
+    fn answers_cut(&mut self, q: &ReducerQuery) -> std::sync::Arc<ReducedValue> {
+        self.settle_pending_reads(q);
+        self.low_cut = Taint::TRUNCATED;
+        std::sync::Arc::new(no_answer(q))
+    }
+
     /// The query's budget stopped it: its answer is what it proved, open
     /// (`T|…`). A state nested in another query answers a frame of that
     /// one's, which the asker opens.
@@ -4565,9 +4544,7 @@ impl ReducerRegistry {
         // frame above is remembered past the query; the query's own answer
         // is opened where it is made (`QueryState::cut_short`).
         if crate::util::query_budget::spent().is_some() {
-            state.settle_pending_reads(q);
-            state.low_cut = Taint::TRUNCATED;
-            return std::sync::Arc::new(no_answer(q));
+            return state.answers_cut(q);
         }
         let key = visited_key(bag, q);
         let memo_key = (key.clone(), q.keyed().args_key());
@@ -4601,6 +4578,10 @@ impl ReducerRegistry {
             }
             Err(fold_key) => fold_key,
         };
+        // What the memo holds may have ended the lane this walk is on.
+        if crate::util::query_budget::spent().is_some() {
+            return state.answers_cut(q);
+        }
         let cost_frame = crate::util::query_budget::open_frame();
         let cuts_before = crate::util::query_budget::cuts();
         crate::util::query_budget::charge_work(frame_window(bag, q).map_or_else(|| bag.witness_count(&q.attachment), |live| live.len()) as u64);
@@ -4794,8 +4775,11 @@ impl ReducerRegistry {
                 state.solved_inside.push(SolvedInside { cut, paid, fold_key, value: std::sync::Arc::clone(&result), effect: std::sync::Arc::clone(&effect), held: Some(memo_key.clone()) })
             }
             (Some(_), _) if matches!(&*result, ReducedValue::Type(t) if t.names_a_pass()) => {}
+            (Some(fk), _) if own_cut && !crate::util::query_budget::lane_ended() => fold_memo_store(fk, &result, &state.settled(&effect), Paid { cut_under: Some(crate::util::query_budget::limits()), ..paid }),
+            // A frame the budget stopped with nothing asked beneath it carries
+            // no mark of it, and is no whole answer either.
+            (Some(_), _) if cut_here => {}
             (Some(fk), Taint::CLEAN) => fold_memo_store(fk, &result, &state.settled(&effect), paid),
-            (Some(fk), _) if own_cut && !lane_tainted() => fold_memo_store(fk, &result, &state.settled(&effect), Paid { cut_under: Some(crate::util::query_budget::limits()), ..paid }),
             (Some(fold_key), Taint::PATH) if cut != Taint::TRUNCATED && !short => {
                 state.solved_inside.push(SolvedInside { cut, paid, fold_key, value: std::sync::Arc::clone(&result), effect: std::sync::Arc::clone(&effect), held: None })
             }
@@ -6376,7 +6360,10 @@ impl ReducerRegistry {
         }
         if let Some((stamp, fk)) = shared {
             let effect = state.pop_effect(Some(q));
+            // Once the query is spent a walk beneath leaves no new mark: the
+            // one that ran out left it.
             let settled = !own_read
+                && crate::util::query_budget::spent().is_none()
                 && passes.is_none()
                 && !on_head
                 && state.low_cut == low_before

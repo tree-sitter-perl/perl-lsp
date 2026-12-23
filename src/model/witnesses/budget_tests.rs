@@ -367,6 +367,46 @@ fn a_frame_cut_inside_a_query_is_filed_on_its_own_lane() {
     assert_eq!(fold_memo_entries(&parse), 1, "parse's return, cut inside again, is filed");
 }
 
+/// A lane asked beneath an open recursion walks it afresh, and is cut where
+/// the walk in place closes the cycle: filed, it stopped every later walk of
+/// `parse` at whichever question ran out first. The budgets are the ones that
+/// met it in the nightly sweep.
+#[test]
+fn a_cut_answer_inside_a_recursion_does_not_turn_on_what_was_asked_first() {
+    let fa = analyze(WRAPPED);
+    assert_eq!(turns_on_order(&fa, "Tree", "outer", "again", [2234, 2248, 2269]), Vec::<u64>::new());
+}
+
+/// Subs that call each other, one through a list it grows in a loop.
+const MUTUAL: &str = r#"
+package M;
+sub ping {
+    my ($self, $n) = @_;
+    my @out;
+    for my $i (1 .. $n) { push @out, { at => $i, back => $self->pong($n - 1) } }
+    return \@out;
+}
+sub pong {
+    my ($self, $n) = @_;
+    return $n ? [ 'pong', $self->ping($n - 1), $self->rest ] : undef;
+}
+sub rest {
+    my ($self) = @_;
+    my %h = (kids => [], up => $self->pong(0));
+    push @{ $h{kids} }, $self->rest;
+    return \%h;
+}
+1;
+"#;
+
+/// A fold of a variable's writes that the budget cut short is not a settled
+/// one: a later query folds the writes itself.
+#[test]
+fn a_write_fold_cut_short_is_taken_up_by_no_later_query() {
+    let fa = analyze(MUTUAL);
+    assert_eq!(turns_on_order(&fa, "M", "ping", "pong", [1663, 1669]), Vec::<u64>::new());
+}
+
 /// Subs that each call four others, so a cut question is in a cycle with
 /// every other: a lane that met one still being answered is thrown away, and
 /// starts no lane beneath it. Each would walk to the budget again, for
@@ -434,18 +474,52 @@ fn a_side_question_cut_in_the_leftover_is_not_filed_as_whole() {
     assert_eq!(turns_on_order(&fa, "R", "heavy", "walk", [293, 442]), Vec::<u64>::new());
 }
 
-/// Whether a cut frame is asked again on a lane of its own may not turn on
-/// the walk that reached it (a rule read off the path did, at 6 of 2,556 of
-/// these). Subs that call each other are left out: `TODO(cut-answer-order)`.
+/// Every sub of `src` asked after every other, under a budget at every
+/// 47th unit of work up to the dearer one's whole cost.
+fn sweep_order(src: &str, package: &str, subs: &[&str]) {
+    let fa = analyze(src);
+    let whole = |s: &str| ask_returns(&fa, package, s, Budgets::UNBOUNDED).2.work;
+    for target in subs {
+        for first in subs.iter().filter(|f| *f != target) {
+            let bad = turns_on_order(&fa, package, target, first, (1..whole(target).max(whole(first)) + 2).step_by(47));
+            assert_eq!(bad, Vec::<u64>::new(), "{target} after {first}");
+        }
+    }
+}
+
+/// Whether a cut frame is asked again on a lane of its own may not turn on the
+/// walk that reached it. Subs that call each other are left out:
+/// `TODO(cut-answer-order)`.
 #[test]
 fn fuzz_a_cut_answer_does_not_turn_on_what_was_asked_first() {
-    for (src, package, subs) in [(FORCED_AFTER, "R", &["heavy", "walk"][..]), (WRAPPED, "Tree", &["parse", "outer", "again"][..])] {
-        let fa = analyze(src);
-        for target in subs {
-            for first in subs.iter().filter(|f| *f != target) {
-                let whole = |s: &str| ask_returns(&fa, package, s, Budgets::UNBOUNDED).2.work;
-                let bad = turns_on_order(&fa, package, target, first, (1..whole(target).max(whole(first)) + 2).step_by(47));
-                assert_eq!(bad, Vec::<u64>::new(), "{target} after {first}");
+    sweep_order(FORCED_AFTER, "R", &["heavy", "walk"]);
+}
+
+#[test]
+fn fuzz_a_cut_answer_inside_a_recursion_does_not_turn_on_what_was_asked_first() {
+    sweep_order(WRAPPED, "Tree", &["parse", "outer", "again"]);
+}
+
+/// In a cycle of subs a query is charged each answer it is handed as a cycle
+/// solved on its own (`TODO(cycle-charge)`, `docs/adr/answer-memo.md`), so it
+/// can be cut sooner after another than alone. What a budget may never do is
+/// have it answer uncut anything but what the same questions, in the same
+/// order, answer with none.
+#[test]
+fn fuzz_an_uncut_answer_is_what_no_budget_answers() {
+    let fa = analyze(MUTUAL);
+    let subs = ["ping", "pong", "rest"];
+    let after = |first: &str, target: &str, budgets: Budgets| {
+        let _scope = FoldMemoScope::enter();
+        let _ = ask_returns(&fa, "M", first, budgets);
+        ask_returns(&fa, "M", target, budgets)
+    };
+    for target in subs {
+        for first in subs.iter().filter(|f| **f != target) {
+            let unbounded = after(first, target, Budgets::UNBOUNDED);
+            for w in (1..unbounded.2.work + 100).step_by(47) {
+                let bounded = after(first, target, work(w));
+                assert!(bounded.1.cut || bounded.0 == unbounded.0, "{target} after {first} at {w}: {:?}", bounded.0);
             }
         }
     }

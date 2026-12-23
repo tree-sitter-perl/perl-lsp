@@ -6,7 +6,7 @@
 //! the paid set's queue and in the open frame. So this module keeps all of
 //! them private and `hit` is the one function that takes an answer.
 
-use super::{add, Cost, CostNode, Fixed, Span, Walk, FRAMES, LOG};
+use super::{add, Cost, CostNode, Fixed, Runs, Span, Walk, FRAMES, LOG};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -286,8 +286,7 @@ impl Paid {
 #[derive(Default)]
 struct Cover {
     waiting: Vec<Arc<CostNode>>,
-    /// Per query, disjoint runs: start to end.
-    runs: std::collections::HashMap<u64, std::collections::BTreeMap<u64, u64>, Fixed>,
+    runs: Runs,
     sum: Cost,
 }
 
@@ -296,7 +295,7 @@ impl Cover {
         for n in std::mem::take(&mut self.waiting) {
             for s in n.runs().iter() {
                 self.sum = add(self.sum, self.uncovered(s));
-                self.lay(s);
+                self.runs.lay(s);
             }
         }
         self.sum
@@ -309,21 +308,10 @@ impl Cover {
             return Cost::default();
         }
         let whole = s.log.sum(s.lo, s.hi);
-        let Some(runs) = self.runs.get(&s.log.id) else { return whole };
-        runs.range(..=s.hi).rev().take_while(|&(_, &hi)| hi >= s.lo).fold(whole, |c, (&lo, &hi)| {
-            let held = s.log.sum(lo.max(s.lo), hi.min(s.hi));
+        self.runs.held(s).fold(whole, |c, (lo, hi)| {
+            let held = s.log.sum(lo, hi);
             Cost { work: c.work - held.work, bytes: c.bytes - held.bytes }
         })
-    }
-
-    fn lay(&mut self, s: &Span) {
-        let runs = self.runs.entry(s.log.id).or_default();
-        let (mut lo, mut hi) = (s.lo, s.hi);
-        while let Some((&l, &h)) = runs.range(..=hi).next_back().filter(|&(_, &h)| h >= lo) {
-            runs.remove(&l);
-            (lo, hi) = (lo.min(l), hi.max(h));
-        }
-        runs.insert(lo, hi);
     }
 
     /// `total`, were `node` hit too, not taking it.
