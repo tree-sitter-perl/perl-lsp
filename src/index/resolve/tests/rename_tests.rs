@@ -412,15 +412,25 @@ fn a_kind_guard_drops_a_guessed_invocant_only_on_its_own_side() {
         "for my $i (1 .. 3) { next if ref $f eq 'ARRAY'; KEPT } KEPT;",
         "while (ref $f eq 'ARRAY') { GONE; last } KEPT;",
         "my $k = sub { return 1 if ref $f eq 'ARRAY'; KEPT };",
+        // `reftype` says what a value is made of, and an object is made of
+        // something: it rules no object out, whichever kind it names.
+        "if (reftype($f) eq 'HASH') { KEPT } else { KEPT }",
+        "if (reftype($f) eq 'ARRAY') { KEPT } KEPT;",
+        "return 1 unless reftype($f) eq 'HASH'; KEPT;",
+        "if (blessed $f && reftype($f) eq 'HASH') { KEPT }",
+        "my $t = reftype $f; if ($t eq 'HASH') { KEPT } KEPT;",
+        "my $t = ref $f; if ($t eq 'HASH') { GONE } KEPT;",
+        "if (UNIVERSAL::isa($f, 'HASH')) { KEPT } KEPT;",
     ];
     // How the sub takes its first argument, and what a call on it spells.
-    let heads = [("my ($f) = @_;", "$f"), ("my $f = shift;", "$f"), ("", "$_[0]")];
-    let mut src = String::from("package R;\nsub new { my $c = shift; return bless {}, $c }\nsub tmpl { 1 }\n");
+    let heads = [("my ($f) = @_;", "$f"), ("my ($self) = @_;", "$self"), ("my $f = shift;", "$f"), ("", "$_[0]")];
+    let mut src = String::from("package R; use Scalar::Util qw(blessed reftype);\nsub new { my $c = shift; return bless {}, $c }\nsub tmpl { 1 }\n");
     let (mut kept, mut gone) = (Vec::new(), Vec::new());
     for (head, var) in heads {
         for (i, body) in bodies.iter().enumerate() {
-            // A closure has its own `@_`.
-            if var == "$_[0]" && body.contains("sub {") {
+            // A closure has its own `@_`, and a tag held in a scalar is
+            // traced to a variable, never to an element.
+            if var == "$_[0]" && (body.contains("sub {") || body.starts_with("my $t = ref $f")) {
                 continue;
             }
             let row = src.matches('\n').count();

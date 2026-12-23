@@ -5233,7 +5233,6 @@ impl ReducerRegistry {
         })
     }
 
-    /// The type a bound states, its alias edge chased.
     /// A guard's operand `base_t`, as the guard tests it: where the bound on
     /// the guarded attachment only stands in for a value nothing supplied
     /// (`Evidence::stands_in_only`) and the operand holds just that, the
@@ -5273,6 +5272,7 @@ impl ReducerRegistry {
         })
     }
 
+    /// The type a bound states, its alias edge chased.
     fn bound_type(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, ty: &BoundType) -> Option<InferredType> {
         match ty {
             BoundType::Type(t) => Some(t.clone()),
@@ -7403,8 +7403,14 @@ impl ReducerRegistry {
                     };
                     // A use stands past itself whatever its read answers:
                     // a value nothing types is still one the use took.
-                    let base_t = match self.bound_stood_in(bag, q, state, base_t) {
-                        None if matches!(step, ProjectionStep::Admits(_)) => Some(crate::model::file_analysis::InferredType::Unknown),
+                    let base_t = match self.bound_stood_in(bag, q, state, base_t.clone()) {
+                        // A kind test the assumption passes leaves it as it
+                        // was (`reftype $o eq 'HASH'` takes a blessed hash);
+                        // one that refuses it tested a value nothing typed.
+                        None if matches!(step, ProjectionStep::Admits(_)) => {
+                            let passed = base_t.and_then(|t| self.read_step(bag, q, state, t.clone(), step).filter(|p| !p.is_never()).map(|_| t));
+                            Some(passed.unwrap_or(InferredType::Unknown))
+                        }
                         base_t => match step {
                             // What nothing types is as many values as its syntax can give.
                             ProjectionStep::Values { gives } => match base_t {

@@ -786,7 +786,7 @@ impl<'a> Builder<'a> {
     /// no arm runs, for that construct's join.
     fn prove_untaken(&mut self, proven: Proven<'a>, of: Span) {
         let Proven { subject, op, read, since } = proven;
-        if op.strips_undef() {
+        if op.reads_its_subject() {
             self.emit_expr_witness(read);
         }
         if let (NarrowSubject::Place { place, key_vars, .. }, Some(payload)) = (subject, op.payload()) {
