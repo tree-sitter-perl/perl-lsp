@@ -874,12 +874,14 @@ impl<'a> Builder<'a> {
     /// `G ? A : B` — A runs where G holds, B where it fails.
     pub(super) fn narrow_ternary(&mut self, expr: Node<'a>) {
         let Some(condition) = expr.field(Field::Condition) else { return };
+        let mut subjects = Vec::new();
         if let Some(a) = expr.field(Field::Consequent) {
-            self.narrow_arm(condition, a, true);
+            subjects.extend(self.narrow_arm(condition, a, true));
         }
         if let Some(b) = expr.field(Field::Alternative) {
-            self.narrow_arm(condition, b, false);
+            subjects.extend(self.narrow_arm(condition, b, false));
         }
+        self.seed_guard_joins(expr, subjects);
     }
 
     /// `L && R` / `L and R` — R runs where L holds; `||` / `or` where it
@@ -897,6 +899,21 @@ impl<'a> Builder<'a> {
             self.prove_untaken(subject, op, read, of);
         }
         self.seed_guard_joins(expr, subjects);
+    }
+
+    /// `X &&= R` — R runs where X holds; `X ||= R` where it fails. Past the
+    /// assignment X is what the write left, which the assignment's own value
+    /// says, so nothing its test proves reaches there.
+    pub(super) fn narrow_fallback_rhs(&mut self, assign: Node<'a>) {
+        let holds = match crate::cst::assign_op(assign) {
+            Some(crate::cst::AssignOp::AndThen) => true,
+            Some(crate::cst::AssignOp::OrElse) => false,
+            // `//=` runs R where X is undefined, which truth can't state.
+            _ => return,
+        };
+        if let (Some(target), Some(right)) = (assign.field(Field::Left), assign.field(Field::Right)) {
+            self.narrow_arm(target, right, holds);
+        }
     }
 
     /// Narrow `arm`, which runs only where `condition` is `holds`; the
@@ -1073,7 +1090,7 @@ impl<'a> Builder<'a> {
         });
     }
 
-    fn walk_tick(&mut self) -> u32 {
+    pub(super) fn walk_tick(&mut self) -> u32 {
         self.walk_clock += 1;
         self.walk_clock
     }
@@ -1084,11 +1101,14 @@ impl<'a> Builder<'a> {
     /// the walk met the construct.
     pub(super) fn narrow_after_children(&mut self, construct: Node<'a>, narrow: fn(&mut Builder<'a>, Node<'a>)) {
         let at = self.walk_tick();
-        self.queue_children_then(construct, move |b| {
-            let outer = b.narrowing_at.replace(at);
-            narrow(b, construct);
-            b.narrowing_at = outer;
-        });
+        self.queue_children_then(construct, move |b| b.narrowing_as_of(at, |b| narrow(b, construct)));
+    }
+
+    /// Runs `narrow` with what it proves stamped `at`.
+    pub(super) fn narrowing_as_of(&mut self, at: u32, narrow: impl FnOnce(&mut Builder<'a>)) {
+        let outer = self.narrowing_at.replace(at);
+        narrow(self);
+        self.narrowing_at = outer;
     }
 
     /// Tag guards. A guard `$ref eq 'LIT'` narrows the variable whose tag

@@ -792,9 +792,11 @@ impl Taint {
 type FoldMemoKey = (VisitedKey, Option<super::reducers::CallArgsKey>, bool);
 
 /// A per-query memo entry filed under the frame that shaped it.
+#[derive(Clone)]
 enum CutEntry {
     Memo(PathMemoKey),
     FanOut((FanOutKey, Option<super::reducers::ArgTypes>)),
+    SlotOwners((super::BagId, WitnessAttachment)),
 }
 
 /// What the fold memo may hold: entries die with their generation, but
@@ -913,6 +915,10 @@ enum MemoAnswer {
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum MemoKey {
     Fold(FoldMemoKey),
+    /// The answer of a walk refused a consult, for the rest of that walk
+    /// (`session::spent_walk`): it is short of the question's own answer,
+    /// which goes under the key itself.
+    Refused(u64, Box<MemoKey>),
     KeyOwners(crate::model::file_analysis::KeyOwnersQuestion),
     /// A place's write fold as far as its last read took it: the query's
     /// own key with no read point.
@@ -1197,10 +1203,14 @@ fn fold_memo_entry_bytes(key: &MemoKey, answer: &MemoAnswer, effect: &ChaseTrace
         MemoAnswer::KeyOwners(entry) => VALUE * (entry.weight() + 1),
         MemoAnswer::WriteFold(fold) => VALUE * (fold.laid.len() + fold.grown.len() + 1) + std::mem::size_of::<usize>() * fold.seen.len(),
     };
-    let args = match key {
-        MemoKey::Fold(fk) | MemoKey::WriteFold((fk, _)) => fk.1.as_ref().map_or(0, super::reducers::CallArgsKey::heap_bytes),
-        MemoKey::KeyOwners(_) => 0,
-    };
+    fn args(key: &MemoKey) -> usize {
+        match key {
+            MemoKey::Fold(fk) | MemoKey::WriteFold((fk, _)) => fk.1.as_ref().map_or(0, super::reducers::CallArgsKey::heap_bytes),
+            MemoKey::KeyOwners(_) => 0,
+            MemoKey::Refused(_, key) => std::mem::size_of::<MemoKey>() + args(key),
+        }
+    }
+    let args = args(key);
     SLOT + value + args + effect.heap_bytes() + paid.node.as_deref().map_or(0, crate::util::query_budget::CostNode::heap_bytes)
 }
 
@@ -1470,6 +1480,22 @@ fn fold_memo_probe(
                 return Ok(std::sync::Arc::clone(&found.value));
             }
         }
+        if spent_walk(q).is_some() && !state.on_path(key) {
+            let kept = |k: &FoldMemoKey, at: &VisitedKey| {
+                kept_for(&stamp, q, MemoKey::Fold(k.clone()), |(answer, effect, paid)| match answer {
+                    MemoAnswer::Reduced(v) if paid.serve() => Some((std::sync::Arc::clone(v), std::sync::Arc::clone(effect), paid.node())),
+                    _ => None,
+                })
+                .map(|kept| (kept, at.clone()))
+            };
+            let kept = kept(&fk, key).or_else(|| kept(pointed_fk.as_ref()?, pointed.as_ref()?));
+            if let Some(((cached, effect, node), found_at)) = kept {
+                crate::util::ghost_stats::count("fold_memo.refused_hit");
+                state.replay_hit(Some(q), &effect, Taint::CLEAN);
+                state.memo.insert((found_at, q.keyed().args_key()), (std::sync::Arc::clone(&cached), effect, Taint::CLEAN, node));
+                return Ok(cached);
+            }
+        }
         let audited = super::read_audit::enabled()
             .then(|| with_current_memo(&stamp, |memo| memo.find_read_keyed(&fk, SHARED_ONLY_UNDER_ONE_DEMAND)).flatten())
             .flatten();
@@ -1587,6 +1613,37 @@ impl FoldMemoStamp {
     }
 }
 
+/// The walk `q` is asked in, once it is out of consult budget.
+fn spent_walk(q: &ReducerQuery) -> Option<u64> {
+    q.context.and_then(|ctx| ctx.index.answering()).and_then(super::session::spent_walk)
+}
+
+/// Where an answer to `key` that recorded `effect` is kept. A walk out of
+/// consult budget answers from what it already had: the refusal marks every
+/// answer that read it, which is then that walk's alone. A cut still owed
+/// names a frame not closed yet, whose refusals are not known: past the
+/// session's budget it may hold one.
+fn kept_under(q: &ReducerQuery, key: MemoKey, effect: &ChaseTrace) -> Option<MemoKey> {
+    if !effect.refused && effect.cuts.is_empty() {
+        return Some(key);
+    }
+    match spent_walk(q) {
+        Some(walk) => Some(MemoKey::Refused(walk, Box::new(key))),
+        None => (!effect.refused).then_some(key),
+    }
+}
+
+/// What the memo keeps for `key`, the question's own answer before the one
+/// `q`'s walk is left with.
+fn kept_for<T>(stamp: &FoldMemoStamp, q: &ReducerQuery, key: MemoKey, read: impl Fn(&MemoEntryShared) -> Option<T>) -> Option<T> {
+    let walk = spent_walk(q);
+    with_current_memo(stamp, |memo| {
+        let own = memo.get(&key).and_then(&read);
+        own.or_else(|| memo.get(&MemoKey::Refused(walk?, Box::new(key))).and_then(read))
+    })
+    .flatten()
+}
+
 #[inline(never)]
 fn fold_memo_store(
     fk: Box<FoldPending>,
@@ -1595,20 +1652,24 @@ fn fold_memo_store(
     effect: &std::sync::Arc<ChaseTrace>,
     paid: Paid,
 ) {
-    // A walk out of consult budget answers from what it already had: the
-    // refusal marks every answer that read it. A cut still owed names a
-    // frame not closed yet, whose refusals are not known: past the
-    // session's budget it may hold one.
-    let spent = || q.context.and_then(|ctx| ctx.index.answering()).is_some_and(super::session::budget_spent);
-    if effect.refused || (!effect.cuts.is_empty() && spent()) {
-        crate::util::ghost_stats::count("fold_memo.refused_walk");
-        return;
-    }
     if effect.rungs.len() > FOLD_MEMO_MAX_RUNGS {
         crate::util::ghost_stats::count("fold_memo.long_ladder");
         return;
     }
     let FoldPending { stamp, fk, .. } = *fk;
+    let kept = match kept_under(q, MemoKey::Fold(fk.clone()), effect) {
+        Some(MemoKey::Fold(_)) => None,
+        short => {
+            crate::util::ghost_stats::count("fold_memo.refused_walk");
+            Some(short)
+        }
+    };
+    if let Some(short) = kept {
+        if let Some(key) = short {
+            fold_memo_insert(&stamp, key, MemoAnswer::Reduced(std::sync::Arc::clone(result)), effect, paid);
+        }
+        return;
+    }
     {
         // Charged to the memo's bytes, which the cap check in
         // `fold_memo_insert` reads next: the index holds as many entries as
@@ -1673,12 +1734,11 @@ fn write_fold_key(bag: &WitnessBag, q: &ReducerQuery, uses: &[Use]) -> Option<(F
     Some((stamp, (fold_memo_key(key, q), uses.to_vec())))
 }
 
-fn write_fold_lookup(stamp: &FoldMemoStamp, fk: &(FoldMemoKey, Vec<Use>)) -> Option<(std::sync::Arc<WriteFold>, std::sync::Arc<ChaseTrace>, Paid)> {
-    with_current_memo(stamp, |memo| match memo.get(&MemoKey::WriteFold(fk.clone())) {
-        Some((MemoAnswer::WriteFold(fold), effect, paid)) => Some((std::sync::Arc::clone(fold), std::sync::Arc::clone(effect), paid.clone())),
+fn write_fold_lookup(stamp: &FoldMemoStamp, q: &ReducerQuery, fk: &(FoldMemoKey, Vec<Use>)) -> Option<(std::sync::Arc<WriteFold>, std::sync::Arc<ChaseTrace>, Paid)> {
+    kept_for(stamp, q, MemoKey::WriteFold(fk.clone()), |(answer, effect, paid)| match answer {
+        MemoAnswer::WriteFold(fold) => Some((std::sync::Arc::clone(fold), std::sync::Arc::clone(effect), paid.clone())),
         _ => None,
     })
-    .flatten()
 }
 
 /// Whether `v` says a stored member holds nothing any write left there: no
@@ -1696,6 +1756,17 @@ struct SlotOwnerIndex {
     /// Writes whose object the solver still holds by name, each with that
     /// object: whose slot it writes is settled where the object is.
     unsettled: Vec<(InferredType, Witness)>,
+}
+
+/// A sorted bucket that holds while the frame at `at` is open: what its walk
+/// recorded and the shallowest frame it was cut at, both replayed by a hit.
+#[derive(Clone)]
+struct PathSlotOwners {
+    index: std::sync::Arc<SlotOwnerIndex>,
+    effect: std::sync::Arc<ChaseTrace>,
+    low: u32,
+    at: u32,
+    node: Option<std::sync::Arc<crate::util::query_budget::CostNode>>,
 }
 
 /// Whether a value of type `t` may be an object of `class`.
@@ -1863,6 +1934,7 @@ struct SolvedInside {
 struct PathAnswers {
     memo: Vec<(PathMemoKey, MemoEntry)>,
     fan_outs: Vec<((FanOutKey, Option<super::reducers::ArgTypes>), (std::sync::Arc<ReducedValue>, std::sync::Arc<ChaseTrace>, u32))>,
+    slot_indices: Vec<((super::BagId, WitnessAttachment), PathSlotOwners)>,
 }
 
 /// What an `expr_ends` walk is asked. `Ends` may leave unresolved a
@@ -1925,6 +1997,10 @@ pub(super) struct QueryState {
     /// `visited` and `memo`.
     fan_outs: super::QueryMap<FanOutKey, u32>,
     fan_out_memo: super::QueryMap<(FanOutKey, Option<super::reducers::ArgTypes>), (std::sync::Arc<ReducedValue>, std::sync::Arc<ChaseTrace>, u32)>,
+    /// The buckets sorted by owner while an object of theirs was still being
+    /// solved (`slot_owners`), by bag and bucket: what each says holds as
+    /// long as the frame it was cut at is open, as `memo`'s path answers do.
+    slot_indices: super::QueryMap<(super::BagId, WitnessAttachment), PathSlotOwners>,
     /// The bag the query was asked of. An open document's is no file the
     /// index can hand back, so none of its lazy right sides may be met in
     /// another file's chase (`force_crossing`).
@@ -2439,6 +2515,10 @@ impl QueryState {
             let slot = match &entry {
                 CutEntry::Memo(key) => self.memo.get_mut(key).map(|(v, _, t, _)| (&**v, t)),
                 CutEntry::FanOut(key) => self.fan_out_memo.get_mut(key).map(|(v, _, t)| (&**v, t)),
+                CutEntry::SlotOwners(key) => {
+                    drop(self.slot_indices.remove(key));
+                    continue;
+                }
             };
             let Some((value, t)) = slot.filter(|(_, t)| **t == pos) else { continue };
             let named = matches!(value, ReducedValue::Type(v) if v.names_a_pass());
@@ -2446,6 +2526,7 @@ impl QueryState {
                 match &entry {
                     CutEntry::Memo(key) => drop(self.memo.remove(key)),
                     CutEntry::FanOut(key) => drop(self.fan_out_memo.remove(key)),
+                    CutEntry::SlotOwners(_) => {}
                 }
                 continue;
             }
@@ -2464,7 +2545,8 @@ impl QueryState {
     fn set_aside_answers_through(&mut self, at: u32) -> PathAnswers {
         let memo = self.memo.extract_if(|_, (_, _, taint, _)| *taint <= at).collect();
         let fan_outs = self.fan_out_memo.extract_if(|_, (_, _, taint)| *taint <= at).collect();
-        PathAnswers { memo, fan_outs }
+        let slot_indices = self.slot_indices.extract_if(|_, kept| kept.at <= at).collect();
+        PathAnswers { memo, fan_outs, slot_indices }
     }
 
     /// Take back what `set_aside_answers_through` set aside. A pass that
@@ -2479,12 +2561,17 @@ impl QueryState {
             for (k, v) in aside.fan_outs {
                 self.fan_out_memo.entry(k).or_insert(v);
             }
+            for (k, v) in aside.slot_indices {
+                self.slot_indices.entry(k).or_insert(v);
+            }
             return;
         }
         self.memo.retain(|_, (_, _, taint, _)| *taint > at);
         self.fan_out_memo.retain(|_, (_, _, taint)| *taint > at);
         self.memo.extend(aside.memo);
         self.fan_out_memo.extend(aside.fan_outs);
+        self.slot_indices.retain(|_, kept| kept.at > at);
+        self.slot_indices.extend(aside.slot_indices);
     }
 
     /// A name for one fixpoint's recurrence, unlike any other this query
@@ -3428,6 +3515,7 @@ impl QueryState {
             match entry {
                 CutEntry::Memo(key) => drop(self.memo.remove(&key)),
                 CutEntry::FanOut(key) => drop(self.fan_out_memo.remove(&key)),
+                CutEntry::SlotOwners(key) => drop(self.slot_indices.remove(&key)),
             }
         }
     }
@@ -3458,6 +3546,7 @@ impl QueryState {
             visited: Default::default(),
             fan_outs: Default::default(),
             fan_out_memo: Default::default(),
+            slot_indices: Default::default(),
             asked_bag: None,
             lazy_files: Default::default(),
             memo: Default::default(),
@@ -6024,11 +6113,10 @@ impl ReducerRegistry {
         }
         let key = slot_owners_key(bag, q, &bucket_att);
         let kept = key.as_ref().and_then(|(stamp, fk)| {
-            with_current_memo(stamp, |memo| match memo.get(&MemoKey::Fold(fk.clone())) {
-                Some((MemoAnswer::SlotOwners(index), effect, paid)) if paid.serve() => Some((std::sync::Arc::clone(index), std::sync::Arc::clone(effect))),
+            kept_for(stamp, q, MemoKey::Fold(fk.clone()), |(answer, effect, paid)| match answer {
+                MemoAnswer::SlotOwners(index) if paid.serve() => Some((std::sync::Arc::clone(index), std::sync::Arc::clone(effect))),
                 _ => None,
             })
-            .flatten()
         });
         if let Some((index, effect)) = kept {
             crate::util::ghost_stats::count("slot_owners.hit");
@@ -6036,6 +6124,13 @@ impl ReducerRegistry {
             // frame, as it was when the read that built it chased them.
             state.in_opaque_frame(|state| state.replay(None, &effect));
             return Some((owner, index));
+        }
+        let path_key = (bag.id(), bucket_att.clone());
+        if let Some(kept) = state.slot_indices.get(&path_key).cloned() {
+            crate::util::ghost_stats::count("slot_owners.path_hit");
+            crate::util::query_budget::reuse(kept.node.as_ref());
+            state.in_opaque_frame(|state| state.replay_hit(None, &kept.effect, kept.low));
+            return Some((owner, kept.index));
         }
         crate::util::ghost_stats::count("slot_owners.build");
         // A write's object is asked for its classes alone.
@@ -6049,17 +6144,28 @@ impl ReducerRegistry {
         state.push_effect(Some(&bucket_q));
         let index = state.in_opaque_frame(|state| self.sort_slot_writes(bag, &bucket_q, state));
         let effect = state.pop_effect(Some(&bucket_q));
-        let (taint, _) = state.leave_frame(pos, outer_low, truncations_before);
+        let (taint, low) = state.leave_frame(pos, outer_low, truncations_before);
         let index = std::sync::Arc::new(index);
         match key {
             Some((stamp, fk)) if taint == Taint::CLEAN && index.unsettled.is_empty() => {
                 let key = MemoKey::Fold(fk);
                 let node = cost_frame.close(cost_key(&key), crate::util::query_budget::Walk::Whole);
-                fold_memo_insert(&stamp, key, MemoAnswer::SlotOwners(std::sync::Arc::clone(&index)), &effect, Paid::of(node));
+                if let Some(key) = kept_under(q, key, &effect) {
+                    fold_memo_insert(&stamp, key, MemoAnswer::SlotOwners(std::sync::Arc::clone(&index)), &effect, Paid::of(node));
+                }
             }
-            _ => {
-                crate::util::ghost_stats::count("slot_owners.unsettled");
+            _ if taint != Taint::TRUNCATED && !state.short => {
+                // An object names a frame no deeper than the reader's.
+                let at = low.min(pos - 1);
+                let node = cost_frame.close(cost_key(&path_key), crate::util::query_budget::Walk::Whole);
+                let entry = CutEntry::SlotOwners(path_key.clone());
+                if let Some(frame) = effect.assumes() {
+                    state.assumed.push((frame, entry.clone()));
+                }
+                state.cut_at.entry(at).or_default().push(entry);
+                state.slot_indices.insert(path_key, PathSlotOwners { index: std::sync::Arc::clone(&index), effect, low, at, node });
             }
+            _ => {}
         }
         Some((owner, index))
     }
@@ -6213,7 +6319,7 @@ impl ReducerRegistry {
         let mut own_read = false;
         let mut start = 0;
         if let Some((stamp, fk)) = &shared {
-            if let Some(prior) = write_fold_lookup(stamp, fk).and_then(|(fold, effect, paid)| self.resume_write_fold(raw, &places, &laid, &delta_sites, fold, effect, paid)) {
+            if let Some(prior) = write_fold_lookup(stamp, q, fk).and_then(|(fold, effect, paid)| self.resume_write_fold(raw, &places, &laid, &delta_sites, fold, effect, paid)) {
                 crate::util::ghost_stats::count("write_fold.resumed");
                 state.replay_hit(Some(q), &prior.effect, Taint::CLEAN);
                 start = prior.fold.laid.len();
@@ -6389,7 +6495,9 @@ impl ReducerRegistry {
                     laid,
                 };
                 crate::util::ghost_stats::count("write_fold.stored");
-                fold_memo_insert(&stamp, MemoKey::WriteFold(fk), MemoAnswer::WriteFold(std::sync::Arc::new(fold)), &effect, Paid::of(node));
+                if let Some(key) = kept_under(q, MemoKey::WriteFold(fk), &effect) {
+                    fold_memo_insert(&stamp, key, MemoAnswer::WriteFold(std::sync::Arc::new(fold)), &effect, Paid::of(node));
+                }
             }
         }
         if let (Some(t), Some(j)) = (current, last_effective) {

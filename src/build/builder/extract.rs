@@ -5,6 +5,7 @@
 //! verb family's semantics lives with that family's part (visit_bless,
 //! visit_method, docs, pipeline, …).
 
+use super::control::ReturnsFrom;
 use super::*;
 use crate::cst::LiteralShape;
 
@@ -332,7 +333,31 @@ impl<'a> Builder<'a> {
         let Binding::Lexical(sid) = binding else { return false };
         let Some(callable) = owning_callable(&self.scopes, self.scope_stack.last().copied()) else { return false };
         self.symbols.get(sid.0 as usize).is_some_and(|s| owning_callable(&self.scopes, Some(s.scope)) == Some(callable))
-            && crate::cst::is_returned_value(self.syntax, node)
+            && self.is_returned_value(node)
+    }
+
+    /// `node` is a value its callable hands to the caller: the operand of a
+    /// `return` from it, or the value of the body's last statement, itself, a
+    /// reference to it (`return \%h`), one of a returned list's values, or a
+    /// value of a literal the return builds (`return [$n->{a}, $n->{b}]`).
+    /// The frame ends there, so nothing in it holds the value afterwards.
+    fn is_returned_value(&self, node: Node<'a>) -> bool {
+        let mut at = node;
+        while let Some(p) = self.syntax.parent(at) {
+            match p.kind_of() {
+                Kind::ReturnExpression => return matches!(self.returns_from(p), Some(ReturnsFrom::Callable(_))),
+                Kind::RefgenExpression | Kind::ListExpression | Kind::AnonymousArrayExpression | Kind::AnonymousHashExpression => at = p,
+                Kind::ExpressionStatement => {
+                    return self.syntax.parent(p).is_some_and(|body| {
+                        body.is(Kind::Block)
+                            && self.syntax.is_last_element(body, p)
+                            && self.syntax.parent(body).is_some_and(|c| crate::cst::is_callable_boundary(c.kind_of()))
+                    })
+                }
+                _ => return false,
+            }
+        }
+        false
     }
 
     /// The call `node` is handed to as an argument, with its position among
@@ -1303,7 +1328,7 @@ impl<'a> Builder<'a> {
                 return None;
             }
             // Check if this is inside a return expression of a sub
-            if ancestor.is(Kind::ReturnExpression) {
+            if ancestor.is(Kind::ReturnExpression) && matches!(self.returns_from(ancestor), Some(ReturnsFrom::Callable(_))) {
                 if let Some(name) = self.enclosing_sub_name() {
                     return Some(HashKeyOwner::Sub {
                         package: self.current_package.clone(),

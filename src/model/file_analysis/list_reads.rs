@@ -20,9 +20,11 @@ impl InferredType {
             return never.clone();
         }
         let list = |slots: Vec<InferredType>, form| InferredType::Sequence(Seq::tuple(slots.into_iter().map(Held::new).collect::<Vec<_>>().into(), form));
-        let (values, gives): (Vec<_>, Vec<_>) = entries.into_iter().map(|(t, g)| { let g = t.gives(g); (t, g) }).unzip();
+        // Copied where the list is built: a value that may be missing is an
+        // undef in it, and one that is missing never ends it.
+        let (values, gives): (Vec<_>, Vec<_>) = entries.into_iter().map(|(t, g)| { let t = t.stored(); let g = t.gives(g); (t, g) }).unzip();
         if gives.iter().all(|g| *g == EntryGives::One) {
-            return list(values.into_iter().map(InferredType::stored).collect(), form);
+            return list(values, form);
         }
         use crate::model::witnesses::solver::engine;
         let base = list(values, ListForm::Ref);

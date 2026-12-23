@@ -404,8 +404,10 @@ typed_node! {
 pub(crate) enum AssignOp {
     /// `=` — the value is the RHS.
     Plain,
-    /// `||=` / `//=` — the old value when true/defined, else the RHS.
-    Fallback,
+    /// `||=` — the old value when true, else the RHS.
+    OrElse,
+    /// `//=` — the old value when defined, else the RHS.
+    DefinedOr,
     /// `&&=` — the RHS when the old value is true, else the (false) old value.
     AndThen,
     /// `.=` — string append.
@@ -423,7 +425,7 @@ impl AssignOp {
     /// Whether the value can be the RHS itself, so facts about the RHS (its
     /// type, the call it came from) are facts about the target.
     pub(crate) fn carries_rhs(self) -> bool {
-        matches!(self, AssignOp::Plain | AssignOp::Fallback | AssignOp::AndThen)
+        matches!(self, AssignOp::Plain | AssignOp::OrElse | AssignOp::DefinedOr | AssignOp::AndThen)
     }
 }
 
@@ -472,7 +474,8 @@ pub(crate) fn assign_op(node: Node) -> Option<AssignOp> {
     }
     Some(match node.field(Field::Operator)?.kind() {
         "=" => AssignOp::Plain,
-        "||=" | "//=" => AssignOp::Fallback,
+        "||=" => AssignOp::OrElse,
+        "//=" => AssignOp::DefinedOr,
         "&&=" => AssignOp::AndThen,
         ".=" => AssignOp::Append,
         "x=" => AssignOp::Repeat,
@@ -2109,30 +2112,6 @@ pub(crate) fn element_arrow_deref(element: Node, src: &[u8]) -> bool {
     };
     src.get(container.end_byte()..sub.start_byte())
         .is_some_and(|gap| gap.windows(2).any(|w| w == b"->"))
-}
-
-/// `node` is a value its callable hands to the caller: the operand of a
-/// `return`, or the value of the body's last statement, itself, a
-/// reference to it (`return \%h`), one of a returned list's values, or a
-/// value of a literal the return builds (`return [$n->{a}, $n->{b}]`).
-/// The frame ends there, so nothing in it holds the value afterwards.
-pub(crate) fn is_returned_value<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -> bool {
-    let mut at = node;
-    while let Some(p) = syn.parent(at) {
-        match p.kind_of() {
-            Kind::ReturnExpression => return true,
-            Kind::RefgenExpression | Kind::ListExpression | Kind::AnonymousArrayExpression | Kind::AnonymousHashExpression => at = p,
-            Kind::ExpressionStatement => {
-                return syn.parent(p).is_some_and(|body| {
-                    body.is(Kind::Block)
-                        && syn.is_last_element(body, p)
-                        && syn.parent(body).is_some_and(|c| is_callable_boundary(c.kind_of()))
-                })
-            }
-            _ => return false,
-        }
-    }
-    false
 }
 
 /// True when this node is the *container* of an element access —
