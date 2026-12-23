@@ -180,6 +180,34 @@ impl<'a> Builder<'a> {
         crate::cst::nth_element(last, 0)
     }
 
+    /// Whether something keeps `expr`'s value once it is made: a variable, a
+    /// list, a call or the caller, not a test, an operator, or nothing.
+    pub(super) fn value_is_held(&self, expr: Node<'a>) -> bool {
+        match self.call_demand(expr) {
+            Some(SiteDemand::Is(CallDemand::Void)) => return false,
+            Some(SiteDemand::Is(CallDemand::Scalar)) => {}
+            _ => return true,
+        }
+        let mut node = expr;
+        while let Some(parent) = self.syntax.parent(node) {
+            let field_is = |f: Field| parent.field(f) == Some(node);
+            match parent.kind_of() {
+                Kind::AssignmentExpression => return field_is(Field::Right),
+                Kind::MethodCallExpression => return field_is(Field::Invocant),
+                // A choice hands on the arm it takes.
+                Kind::ConditionalExpression if !field_is(Field::Condition) => {}
+                Kind::LowprecLogicalExpression | Kind::BinaryExpression
+                    if field_is(Field::Right) && self.syntax_branches(parent) => {}
+                // A `do` or `eval` block hands on its last statement's value.
+                Kind::ExpressionStatement if self.block_value_holder(parent).is_some() => {}
+                Kind::Block | Kind::DoExpression | Kind::EvalExpression => {}
+                _ => return false,
+            }
+            node = parent;
+        }
+        false
+    }
+
     /// `expr`'s value as the slot holding it reads it: through the scalar
     /// operator where that slot asks for one value, else as it is.
     pub(super) fn slot_value(&self, expr: Node<'a>) -> crate::model::witnesses::WitnessPayload {

@@ -1696,7 +1696,7 @@ impl<'a> Builder<'a> {
             );
             // `read($fh, my $buf, 10)`: declared where a call is handed it.
             if vars.len() == 1 {
-                self.record_call_out_write(name, node, |_| crate::model::file_analysis::Binding::Lexical(sym_id));
+                self.record_call_out_write(name, super::extract::Handed::read(node), |_| crate::model::file_analysis::Binding::Lexical(sym_id));
             }
             // A lexical declared bare starts empty, so the writes that
             // follow grow it from nothing: an array or hash with nothing in

@@ -1700,6 +1700,7 @@ impl<'a> Builder<'a> {
         if let Some(key) = edited {
             self.record_container_edits(node, target, self.current_scope(), vec![(key, None)]);
         }
+        self.hand_on_assignment(node);
         // Visit LHS children (except the variable_declaration we already handled)
         if !left.is(Kind::VariableDeclaration) {
             self.queue_node(left);

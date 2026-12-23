@@ -582,8 +582,9 @@ fn a_write_after_a_closure_keeps_what_the_closure_may_write() {
     let fa = build_fa("sub t { my ($s) = @_; my %h; $s->each(sub { $h{a} = 'x' }); $h{b} = 1; return \\%h }\n");
     let t = fa.sub_return_type_at_arity("t", None).expect("typed");
     // The closure may have written any key, so the hash is open, and a
-    // write on an open value keeps its keys hoped.
-    assert_eq!(format_type_shape(&t), "{ b: Hopefully<Numeric|…>, … }");
+    // write on an open value keeps its keys hoped. What the closure hands
+    // back is what `$h{a}` holds, so whoever takes it may write there too.
+    assert_eq!(format_type_shape(&t), "{ a: Hopefully<unknown>, b: Hopefully<Numeric|…>, … }");
 }
 
 #[test]
