@@ -393,8 +393,9 @@ pub struct ArgTypes(std::sync::Arc<[InferredType]>, bool, std::sync::Arc<[EntryG
 pub struct PassedArgs {
     values: Vec<InferredType>,
     gives: Vec<EntryGives>,
-    /// Set where the values are unknowns standing for what every call that
-    /// comes back round passes (`RoundCall`): the first of them.
+    /// The name of the round call (`RoundCall`) whose unknowns the values
+    /// are, standing for what every call that comes back round passes. Its
+    /// own, not an unknown's: a round call may pass no counted place.
     round: Option<u32>,
 }
 
@@ -427,9 +428,9 @@ impl PassedArgs {
         self.values.push(t);
     }
 
-    /// The same places, holding the unknowns `names` of a round call.
-    pub(super) fn held(&self, names: &[u32]) -> PassedArgs {
-        PassedArgs { values: names.iter().map(|&n| InferredType::pending(n, None)).collect(), gives: self.gives.clone(), round: names.first().copied() }
+    /// The same places, holding the unknowns `names` of the call `round`.
+    pub(super) fn held(&self, names: &[u32], round: u32) -> PassedArgs {
+        PassedArgs { values: names.iter().map(|&n| InferredType::pending(n, None)).collect(), gives: self.gives.clone(), round: Some(round) }
     }
 
     /// The first place, taken off as a receiver (`$cb->($obj, …)`).
@@ -463,6 +464,11 @@ impl std::ops::DerefMut for PassedArgs {
 }
 
 impl ArgTypes {
+    /// No value, and no round call that asks with none.
+    fn states_nothing(&self) -> bool {
+        self.0.is_empty() && self.3.is_none()
+    }
+
     /// The bytes a memo entry holding these accounts for.
     pub(super) fn heap_bytes(&self) -> usize {
         self.0.len() * std::mem::size_of::<InferredType>()
@@ -565,7 +571,7 @@ impl CallArgs {
         let at = (sid, bag.id());
         match &self.0 {
             Frame::None => None,
-            Frame::Passed(types) if types.0.is_empty() && !has_receiver => Some(CallArgs::default()),
+            Frame::Passed(types) if types.states_nothing() && !has_receiver => Some(CallArgs::default()),
             Frame::Passed(types) => Some(CallArgs(Frame::Bound(types.clone(), at))),
             Frame::Bound(_, bound) if *bound == at => None,
             Frame::Bound(..) => Some(CallArgs::default()),
@@ -602,7 +608,7 @@ impl CallArgs {
     pub(super) fn types_key(&self, has_receiver: bool) -> Option<ArgTypes> {
         match &self.0 {
             Frame::None => None,
-            Frame::Passed(t) if t.0.is_empty() && !has_receiver => None,
+            Frame::Passed(t) if t.states_nothing() && !has_receiver => None,
             Frame::Passed(t) | Frame::Bound(t, _) => Some(t.clone()),
         }
     }

@@ -2502,8 +2502,9 @@ impl QueryState {
             super::solver::engine::defer_frame(name, t.clone());
             name
         }).collect();
-        let held = passed.held(&names);
-        self.round_named.insert(names[0], self.rounds.0.len());
+        let round = self.name_pass();
+        let held = passed.held(&names, round);
+        self.round_named.insert(round, self.rounds.0.len());
         self.rounds.0.push(RoundCall { names, passed: passed.clone(), whole, with, at: 0 });
         held
     }
@@ -2512,7 +2513,7 @@ impl QueryState {
     /// that come back round to it are to find.
     fn enter_callable(&mut self, q: &ReducerQuery, key: &VisitedKey, pos: u32) -> Option<CallableEntered> {
         let args = q.keyed().args;
-        if args.is_empty() || !q.attachment.answers_a_return() {
+        if (args.is_empty() && args.round().is_none()) || !q.attachment.answers_a_return() {
             return None;
         }
         Some(match args.round().and_then(|n| self.round_named.get(&n).copied()) {
@@ -4947,16 +4948,17 @@ impl ReducerRegistry {
         answer
     }
 
-    /// `q`, a call with arguments, where it comes back round to its own
-    /// callee: the frame open above answers it only where the body was
+    /// `q`, a callable's answer, where it comes back round to a call of the
+    /// same callable: the frame open above answers it only where the body was
     /// walked there for arguments that take in these (`Solver/OtherArgs.lean`,
-    /// `round_sound`). For others it reads the callee's *round call*, asked
+    /// `round_sound`), and a call that counts none (`f(@y)`) passes anything.
+    /// For others it reads the callee's *round call*, asked
     /// once and read by every such call beneath it, whose arguments are
     /// unknowns: what each of those calls passes (`joined_sound`). `None`:
     /// `q` is no such call, or the frame above answers it.
     fn answer_round(&self, bag: &WitnessBag, q: &ReducerQuery, key: &VisitedKey, state: &mut QueryState) -> Option<std::sync::Arc<ReducedValue>> {
         let args = q.keyed().args;
-        if args.is_empty() || args.round().is_some() || !q.attachment.answers_a_return() {
+        if args.round().is_some() || !q.attachment.answers_a_return() {
             return None;
         }
         let order = class_order(q);
@@ -10144,11 +10146,11 @@ impl ReducerRegistry {
                 }
                 let v = match &a.op {
                     // A `defined` term is the solver's: the value once
-                    // defined. The registry's step answers none on a
-                    // value never unset, as no evidence beside the
+                    // defined. The registry's step may answer none on
+                    // a value never unset, as no evidence beside the
                     // witnesses of the place it reads, which a term has
                     // none of.
-                    eng::AuxOp::Project(ProjectionStep::Defined) => a.base.without_undef().unwrap_or(InferredType::Never),
+                    eng::AuxOp::Project(ProjectionStep::Defined(_)) => a.base.without_undef().unwrap_or(InferredType::Never),
                     eng::AuxOp::Project(step) => self.read_step(bag, q, state, a.base.clone(), step).unwrap_or(InferredType::Unknown),
                     eng::AuxOp::Member(read) => self.read_step(bag, q, state, a.base.clone(), &read.step).unwrap_or(InferredType::Unknown),
                     eng::AuxOp::When { class, value } => match may_be(&a.base, class) {
@@ -10437,7 +10439,7 @@ impl ReducerRegistry {
                         // Each arm is a value the base may be once
                         // set, so the arm distribution below IS the
                         // strip: the null is no arm.
-                        ProjectionStep::Defined => Some(t.clone()),
+                        ProjectionStep::Defined(_) => Some(t.clone()),
                         ProjectionStep::Admits(by) => Some(t.used(*by, class_order(q))),
                         ProjectionStep::ConstrainedInner => t.constrained_inner().cloned(),
                         ProjectionStep::Named => Some(t.clone()),
@@ -10534,20 +10536,17 @@ impl ReducerRegistry {
                         });
                     }
                 }
-                // The base projects on each value it may be. A value
-                // that is never unset is no evidence for `Defined`:
-                // the read keeps whatever else it knows. An arm of a
-                // join knows nothing else, so there it is the value.
+                // The base projects on each value it may be.
                 let projected = match step {
                     // No value of the base is defined, so no value
                     // reaches past the guard: the arm never runs.
-                    ProjectionStep::Defined if base_ty.defined_part().is_none() => Some(crate::model::file_analysis::InferredType::Never),
+                    ProjectionStep::Defined(_) if base_ty.defined_part().is_none() => Some(crate::model::file_analysis::InferredType::Never),
                     // A value still held by name is stripped by the
                     // solver once it is known (an aux term): kept
                     // whole here, the strip is lost when the name
                     // reads `Optional`, and which frame was solved
                     // first decides the answer.
-                    ProjectionStep::Defined if base_ty.receiver_arms().iter().any(|a| a.without_hope().is_unsolved_name()) => {
+                    ProjectionStep::Defined(_) if base_ty.receiver_arms().iter().any(|a| a.without_hope().is_unsolved_name()) => {
                         let arms = base_ty.join_over_arms(class_order(q), |t| match t.defined_part() {
                             None => None,
                             Some(_) => project(t, state),
@@ -10557,14 +10556,18 @@ impl ReducerRegistry {
                             false => arms,
                         }
                     }
-                    ProjectionStep::Defined if !base_ty.may_be_absent()
-                        && !matches!(&base_ty, crate::model::file_analysis::InferredType::Open(known) if known.may_be_absent())
-                        && !matches!(q.attachment, WitnessAttachment::Join { .. } | WitnessAttachment::BranchArm(_)) => None,
+                    ProjectionStep::Defined(unstripped) if (match unstripped {
+                        super::Unstripped::Silent => true,
+                        super::Unstripped::Typed => !base_ty.is_known(),
+                        super::Unstripped::Itself => false,
+                    })
+                        && !base_ty.may_be_absent()
+                        && !matches!(&base_ty, crate::model::file_analysis::InferredType::Open(known) if known.may_be_absent()) => None,
                     // A value read whole is the value: one that holds
                     // itself keeps its binder.
-                    ProjectionStep::Defined if !base_ty.may_be_absent() && !base_ty.is_open() => Some(base_raw),
+                    ProjectionStep::Defined(_) if !base_ty.may_be_absent() && !base_ty.is_open() => Some(base_raw),
                     // The arm distribution below would drop the `…`.
-                    ProjectionStep::Defined if base_ty.is_open() => base_ty.without_undef(),
+                    ProjectionStep::Defined(_) if base_ty.is_open() => base_ty.without_undef(),
                     // A use's meet reads the whole value, its `…`
                     // included; an arm the solver still holds meets
                     // there, as an aux term.

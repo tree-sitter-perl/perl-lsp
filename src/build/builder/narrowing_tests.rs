@@ -589,7 +589,7 @@ fn a_defined_region_is_an_edge_to_its_read() {
         .find_map(|w| match (&w.attachment, &w.payload) {
             (
                 WitnessAttachment::Place(_) | WitnessAttachment::Join { .. },
-                WitnessPayload::Projected { base: WitnessAttachment::Expr(read), step: ProjectionStep::Defined },
+                WitnessPayload::Projected { base: WitnessAttachment::Expr(read), step: ProjectionStep::Defined(_) },
             ) => Some(*read),
             _ => None,
         })
