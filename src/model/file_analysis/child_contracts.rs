@@ -191,6 +191,11 @@ impl FileAnalysis {
     /// What the use dies on when the method around it runs on a `class`
     /// object and does not when it runs on a `parent` one, whose own trouble
     /// is no child's.
+    // TODO(own-question-guards) (owner: the receivers thread): a use that runs
+    // only where `$self->has_x` held is no breach for a class whose `has_x`
+    // answers no. Needs, per use, the conditions it runs under as a stored
+    // fact; a use guarded by a method the class answers itself then says
+    // nothing.
     fn dies_on(&self, u: &OwnUse, class: &str, parent: &str, idx: Option<&dyn CrossFileLookup>) -> Option<ContractGives> {
         let theirs = self.breaks_on(u, class, idx)?;
         match (self.breaks_on(u, parent, idx), &theirs) {

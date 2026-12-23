@@ -56,12 +56,25 @@ The check runs per open file, over the classes it declares. It keeps nothing
 between runs: a parent's uses are listed once per check and dropped with it.
 The two asks per use go through the answer memo like any hover.
 
+## What it finds
+
+Conch, Bugzilla and Znuny (2026-12-23): 8,501 uses in parents, 211 of them
+answered by a child's own version, no finding. 2,500 CPAN modules: 10,548 uses,
+359 asked, three findings, none a mistake: the asked-first and empty-list limits below. So
+in released code it is quiet; it is for the class being written.
+
 ## Not covered
 
 - PHP and Python. Their diagnostics carry none of the value lints this one
   belongs with, and what dies differs (PHP reads an index off a number with a
   warning, and stops at a method call on null). Their `$this` / `self` states
   itself as the receiver rather than as a variable, so `own_object` finds none.
+- A use the parent makes only after asking the object something else
+  (`$self->_has_parent && $self->parent->go`), where the child answers no: it is
+  flagged though it never runs. Which conditions a use runs under is not a
+  stored fact (`TODO(own-question-guards)`, `dies_on`).
+- A passed `if (@$list)` does not yet say the list has something in it, so a
+  child that returns `[]` is told `$list->[-1]` is undef there.
 - A class that asks for C3 (`use mro 'c3'`): the whole engine resolves methods
   depth first, so its pairings can differ from what runs.
 
