@@ -6360,6 +6360,22 @@ fn a_list_a_loop_turns_into_a_map_settles() {
     assert_eq!(ret("$h[$k] = 1; if ($k) { $h['a'] = 1; }"), "array{a: Hopefully<int|float|…>, …}", "a named key on one path");
 }
 
+/// A loop over an array with named keys binds each of its values, whether the
+/// array is written there, built in a loop or returned.
+#[cfg(feature = "php")]
+#[test]
+fn a_loop_over_a_map_binds_its_values() {
+    let fa = php("<?php
+function a() { $m = ['k' => 1]; foreach ($m as $x) { return $x; } }
+function b(array $ys) { $r = []; foreach ($ys as $y) { $r['k'] = 's'; } foreach ($r as $x) { return $x; } }
+function g($c) { if ($c) { return [2]; } return ['k' => 's']; }
+function e($c) { foreach (g($c) as $x) { return $x; } }
+function n($c) { foreach ([['k' => 1]] as $m) { foreach ($m as $x) { return $x; } } }
+");
+    let ret = |name: &str| fa.sub_return_type_at_arity(name, None).map(|t| fa.render_type(&t)).unwrap_or_default();
+    assert_eq!(["a", "b", "e", "n"].map(ret), ["int|float", "string", "int|float|string", "int|float"]);
+}
+
 /// What the file holds beside a sub changes nothing it returns: two lists and
 /// a map join to one type whichever the solver met first.
 #[cfg(feature = "php")]

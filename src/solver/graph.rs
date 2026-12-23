@@ -1458,7 +1458,7 @@ impl Store {
             let mut woken: Vec<(N, Vec<N>)> = Vec::with_capacity(pending.len());
             for (c, v) in &pending {
                 moved_at.insert(*c, rounds);
-                woken.push((*c, rd.woken(*c, changed_keys(&self.vals[*c as usize], v).as_deref())));
+                woken.push((*c, rd.woken(*c, changed_keys(&self.vals[*c as usize], v, self.core.cfg.rules.list_into_map).as_deref())));
                 self.commit(*c, v.clone());
             }
             let mut readers: Vec<N> = woken.into_iter().flat_map(|(_, rs)| rs).filter(|r| pos.contains_key(r)).collect();
@@ -1841,8 +1841,14 @@ impl Readers {
 
 /// The keys whose entries are all that differs between two values of a
 /// cell (in the hashes, at one place among the arms, of one form and
-/// rest), or `None` when anything else differs.
-fn changed_keys(old: &Val, new: &Val) -> Option<Vec<String>> {
+/// rest), or `None` when anything else differs, or a read of one key may
+/// meet another: a read joins what a location names into the hash beside it
+/// (`Core::opened`), and where a list is a map (`maps`) that can put a
+/// position into the rest a key is read off (`Core::keys_beside_rest`).
+fn changed_keys(old: &Val, new: &Val, maps: bool) -> Option<Vec<String>> {
+    if maps && new.arms.iter().any(|a| matches!(a, Arm::Loc { .. })) {
+        return None;
+    }
     if old.open != new.open || old.abs != new.abs || old.never != new.never || old.top != new.top || old.arms.len() != new.arms.len() {
         return None;
     }
@@ -4061,6 +4067,13 @@ impl Core {
                 (Arm::Seq { slots, .. }, PStep::Element) => {
                     for s in slots {
                         self.part_of(a, *s, &mut out);
+                    }
+                }
+                // any of a map's values, as `InferredType::any_element` reads it
+                (Arm::Hash { keys, rest, .. }, PStep::Element) => {
+                    for s in keys.iter().map(|(_, s)| s).chain(rest.iter().map(|(_, v)| v)) {
+                        let present = Slot { n: self.without_hope(s.n) };
+                        self.part_of(a, present, &mut out);
                     }
                 }
                 // a reference of the other sort dies there

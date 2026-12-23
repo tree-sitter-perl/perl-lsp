@@ -654,6 +654,33 @@ fn systems_that_move(rules: LangRules, seeds: std::ops::Range<u64>) -> Vec<u64> 
     seeds.filter(|&seed| std::panic::catch_unwind(|| solve_a_random_system(rules, seed)).is_err()).collect()
 }
 
+/// `$h = [\\%x, 's', $h['a']]` beside a map, and a reference to a list: where
+/// a list is a map a read of `a` opens the reference into the map beside it,
+/// so it hears of every key that map gains.
+#[test]
+fn a_read_of_one_key_beside_a_reference_hears_of_the_others() {
+    let rules = LangRules { bool_into_numeric: false, list_into_map: true, class_name_is_class: false };
+    let mut s = Store::with_config(SolveConfig { rules, ..SolveConfig::new(&super::graph::NoRules) });
+    let (any_hash, string, undef) = (s.atom("HashRef"), s.atom("String"), s.atom("Undef"));
+    let start = s.next_node();
+    let (map, list, at) = (s.hole(), s.hole(), s.hole());
+    let literal = s.lit_seq(0, vec![Slot { n: any_hash }, Slot { n: string }, Slot { n: at }], 0, 0);
+    let reference = s.read(list, &[Step::P(PStep::Reference(false))]);
+    let empty = s.lit_hash(0, vec![], None);
+    let written = s.extend(list, vec![Step::W(Hop::AnyKey)], list);
+    let all = s.join(&[literal, reference, empty, written]);
+    s.fill_hole(map, all);
+    let entry = s.read(list, &[Step::AnyKey]);
+    let all = s.join(&[undef, entry]);
+    s.fill_hole(list, all);
+    let read = s.read(map, &[Step::P(PStep::HashKey("a".into()))]);
+    s.fill_hole(at, read);
+    s.seal(start);
+    s.settle();
+    let got = shown(&mut s, at);
+    assert!(got.contains("HashRef") && got.contains("String"), "{got}");
+}
+
 #[test]
 fn fuzz_a_solved_system_stays_as_it_settled() {
     let bad = systems_that_move(LangRules::PERL, 0..150_000);
