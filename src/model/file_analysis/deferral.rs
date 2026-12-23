@@ -59,14 +59,15 @@ pub struct EntryHolder {
 }
 
 impl InvocantGuess {
-    /// What the file says decides the guess with no body to read: a sub
-    /// called or exported as a function, or one in a package the file
-    /// never makes a class (with no name that says invocant), is plain.
-    /// `None` leaves it to the body.
+    /// What the file says decides the guess with no body to read: a name
+    /// that says invocant is one; a sub called or exported as a function,
+    /// or one in a package the file never makes a class, is plain. `None`
+    /// leaves it to the body.
     pub fn said_verdict(&self) -> Option<Verdict> {
         match self.said {
+            InvocantSaid::Name => Some(Verdict::Yes),
             InvocantSaid::Function | InvocantSaid::Unsaid { local_class: false } => Some(Verdict::No),
-            InvocantSaid::Name | InvocantSaid::Unsaid { local_class: true } => None,
+            InvocantSaid::Unsaid { local_class: true } => None,
         }
     }
 
