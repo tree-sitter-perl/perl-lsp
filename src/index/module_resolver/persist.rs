@@ -101,13 +101,18 @@ pub(crate) const PERSIST_CHUNK: usize = 128;
 /// bar. Only reducing the writer's WORK moves time-to-ready.
 const DEFAULT_WRITE_QUEUE_DEPTH: usize = 2048;
 
+/// Deeper than this the queue is not a bound: at ~22 KB an entry it already
+/// lets 1.4 GB wait.
+const MAX_WRITE_QUEUE_DEPTH: usize = 1 << 16;
+
 /// `PERL_LSP_WRITE_QUEUE_DEPTH` overrides the default so the cap can be
 /// measured against a real corpus. Floored at one chunk: a channel shallower
-/// than a transaction would serialize the walk against every commit.
+/// than a transaction would serialize the walk against every commit. Bounded
+/// above because the channel allocates every slot when it opens.
 pub(crate) fn write_queue_depth() -> usize {
     crate::util::settings::Cap::WriteQueue
         .or_stock(DEFAULT_WRITE_QUEUE_DEPTH)
-        .max(PERSIST_CHUNK)
+        .clamp(PERSIST_CHUNK, MAX_WRITE_QUEUE_DEPTH)
 }
 
 /// The bounded channel every bulk indexer hands to `run_persist_writer`.
