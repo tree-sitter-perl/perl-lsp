@@ -664,12 +664,11 @@ pub struct NeedTest {
     pub hash: bool,
     pub array: bool,
     pub code: bool,
-    pub object: bool,
 }
 
 impl NeedTest {
     /// `RefTest::ANY`.
-    const ANY: NeedTest = NeedTest { hash: true, array: true, code: true, object: true };
+    const ANY: NeedTest = NeedTest { hash: true, array: true, code: true };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -4759,30 +4758,25 @@ impl Core {
     }
 
     /// Whether `test` passes on the values `a` stands for: on each, on
-    /// none, or not known (an object's kind, a container by value).
+    /// none, or not known (a class, whose value may be its name; a container
+    /// by value).
     fn refers(&self, a: &Arm, test: NeedTest) -> Option<bool> {
-        let object = || match test.object {
-            true => Some(true),
-            false => None,
-        };
         match a {
             Arm::Hash { form: 0, .. } => Some(test.hash),
             Arm::Seq { form: 0, .. } => Some(test.array),
             Arm::Hash { .. } | Arm::Seq { .. } => None,
             Arm::Loc { hash, .. } => Some(if *hash { test.hash } else { test.array }),
-            Arm::Class(_) => object(),
+            Arm::Class(_) => None,
             Arm::Atom(x) => match self.opaque.get(&**x) {
                 Some(value) => match value.as_ref().map_or(WholeKind::Other, |v| self.cfg.engine.kind(v)) {
                     WholeKind::Code => Some(test.code),
-                    WholeKind::Object => object(),
                     WholeKind::String => Some(false),
-                    WholeKind::Other => None,
+                    WholeKind::Object | WholeKind::Other => None,
                 },
                 None => match &**x {
                     "HashRef" => Some(test.hash),
                     "ArrayRef" => Some(test.array),
                     "String" | "Numeric" | "Bool" => Some(false),
-                    "Regexp" => object(),
                     _ => None,
                 },
             },

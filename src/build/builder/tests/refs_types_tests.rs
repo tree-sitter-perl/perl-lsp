@@ -2356,7 +2356,7 @@ fn postfix_guard_narrows_the_statement_it_guards() {
 }
 
 /// A failed test of the reference drops the kinds it passes and nothing
-/// else: an object stays where a kind was asked, and undef where any was.
+/// else: undef stays, and so does a class, whose value may be its name.
 #[test]
 fn a_failed_reference_test_drops_what_it_passes() {
     // Four kinds at a time: a value of more is untyped.
@@ -2403,8 +2403,8 @@ fn a_failed_reference_test_drops_what_it_passes() {
         ("return if defined $f && ref $f eq 'ARRAY'; READ;", "code hash undef", "object string undef"),
         ("return if $g && ref $f eq 'ARRAY'; READ;", "array code hash undef", "array object string undef"),
         ("return unless ref $f; READ;", "array code hash", "array object"),
-        ("ref $f ? 1 : READ;", "undef", "string undef"),
-        ("blessed $f ? 1 : READ;", "array code hash undef", "array string undef"),
+        ("ref $f ? 1 : READ;", "undef", "object string undef"),
+        ("blessed $f ? 1 : READ;", "array code hash undef", "array object string undef"),
         ("$f ? 1 : READ;", "undef", "object string undef"),
     ] {
         assert_eq!(left(refs, body), of_refs, "{body}");

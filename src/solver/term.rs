@@ -733,7 +733,7 @@ fn need_rep(a: &Value) -> Option<super::graph::NeedRep> {
 /// `types.rs::RefTest`, serde JSON.
 fn need_test(a: &Value) -> Option<super::graph::NeedTest> {
     let flag = |k: &str| a[k].as_bool();
-    Some(super::graph::NeedTest { hash: flag("hash")?, array: flag("array")?, code: flag("code")?, object: flag("object")? })
+    Some(super::graph::NeedTest { hash: flag("hash")?, array: flag("array")?, code: flag("code")? })
 }
 
 /// `types.rs::UseNeeds`, serde JSON.

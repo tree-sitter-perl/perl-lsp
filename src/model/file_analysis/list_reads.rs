@@ -224,7 +224,8 @@ impl InferredType {
             T::ArrayRef => drop_if(test.array),
             T::Sequence(seq) if seq.form == ListForm::Ref => drop_if(test.array),
             T::CodeRef { .. } => drop_if(test.code),
-            T::ClassName(_) | T::FirstParam { .. } | T::Parametric(_) | T::TypeConstraintOf(_) | T::Regexp => drop_if(test.object),
+            // A class type is its objects and its name alike.
+            T::ClassName(_) | T::FirstParam { .. } | T::Parametric(_) | T::TypeConstraintOf(_) | T::Regexp => self.clone(),
             T::Pending { .. } => held(self),
             T::Unknown | T::Undef | T::Never | T::String | T::Numeric | T::Bool | T::RefTagOf { .. } => self.clone(),
             // A container by value is no reference; the rest say nothing
