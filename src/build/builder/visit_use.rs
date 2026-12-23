@@ -1736,7 +1736,7 @@ impl<'a> Builder<'a> {
                         .map(|s| s.to_string()),
                 };
                 if let Some(var_text) = name {
-                    let span = node_to_span(target);
+                    let span = self.write_site(target, &var_text, node_to_span(target));
                     self.key_writes.push(crate::model::file_analysis::KeyWrite {
                         var_text,
                         key: crate::model::file_analysis::WriteKey::AnyKey,

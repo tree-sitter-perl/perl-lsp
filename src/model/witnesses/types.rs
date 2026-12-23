@@ -1337,19 +1337,6 @@ pub enum BoundType {
     Edge(WitnessAttachment),
 }
 
-impl BoundType {
-    /// The bound a declared type states: a class edges into the alias graph
-    /// (it may be a typedef), any other known type is a leaf, and a type
-    /// nothing can name (`auto`, `void`) states no bound.
-    pub fn declared(t: Option<InferredType>) -> Option<BoundType> {
-        match t {
-            Some(InferredType::ClassName(cn)) => Some(BoundType::Edge(WitnessAttachment::TypeName(cn))),
-            Some(t) if t.is_known() => Some(BoundType::Type(t)),
-            Some(_) | None => None,
-        }
-    }
-}
-
 /// Why a bound holds. Closed: every rule over evidence is an exhaustive
 /// match, so a new kind fails to compile until its rule is written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1564,7 +1551,7 @@ impl KeyExtension {
 }
 
 /// What an `Invoke` calls.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Callee {
     /// A named method, looked up per `Lookup`. `constructs`: the name is a
     /// constructor by convention, so when no lookup answers (a parent this
@@ -1609,7 +1596,7 @@ impl Callee {
 }
 
 /// Where a named method's lookup starts.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Lookup {
     /// The receiver's class (`$o->m`).
     Receiver,
@@ -1642,7 +1629,7 @@ pub enum CallArg {
     MayGiveList(ListEntry),
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ProjectionStep {
     HashKey(String),
     ArrayIndex(i32),
@@ -1938,7 +1925,7 @@ impl ProjectionStep {
 ///
 /// See `docs/adr/return-expr.md` and `docs/adr/parametric-types.md` for
 /// the sealed-enum rationale (every consumer matches, no `_ => …`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ReturnExpr {
     /// Concrete type — equivalent to a plain `InferredType` payload on a
     /// Symbol attachment.
@@ -2111,7 +2098,7 @@ impl ReturnExpr {
 /// projections that can't resolve until the receiver is substituted, so
 /// they live on the deferred (`ReturnExpr`) side, not on the concrete
 /// `InferredType`/`ParametricType` value side. No `_ => …` fall-throughs.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ParametricOp {
     /// `RowOf<T>` — projects a `ResultSet { base, row }` to its row class.
     /// `eval_return_expr` evaluates the sub-expression and projects

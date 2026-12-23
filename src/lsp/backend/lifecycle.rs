@@ -187,7 +187,7 @@ impl Backend {
             rename_options: Arc::new(std::sync::Mutex::new(crate::index::resolve::RenameOptions::default())),
             index_ready: Arc::new(ReadyGate::default()),
             cold_wait_ms: Arc::new(std::sync::atomic::AtomicU64::new(DEFAULT_COLD_WAIT_MS)),
-            max_cache_mb: Arc::new(std::sync::atomic::AtomicU64::new(max_cache_mb_default())),
+            max_cache_mb: Arc::new(std::sync::atomic::AtomicUsize::new(max_cache_mb_default())),
             opening: Arc::new(dashmap::DashMap::new()),
             degraded_open: Arc::new(dashmap::DashMap::new()),
             degraded_progress: Arc::new(dashmap::DashMap::new()),
@@ -241,12 +241,11 @@ impl Backend {
             // background gather refresh below. The flag is a thread-local no-op
             // for perl. See docs/open-forks.md.
             let analysis = tokio::task::spawn_blocking(move || {
-                crate::build::cpp_reparse::set_gather_cached_only(true);
-                let a = crate::build::language_driver::LanguageRegistry::compiled()
-                    .for_id(language)
-                    .map(|d| d.analyze_with_path(&text, path.as_deref()));
-                crate::build::cpp_reparse::set_gather_cached_only(false);
-                a
+                crate::build::cpp_reparse::gathering_cached_only(|| {
+                    crate::build::language_driver::LanguageRegistry::compiled()
+                        .for_id(language)
+                        .map(|d| d.analyze_with_path(&text, path.as_deref()))
+                })
             })
             .await
             .ok()

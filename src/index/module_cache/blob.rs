@@ -284,10 +284,7 @@ pub fn decode_analysis_parts(
     match bag {
         Some(b) => {
             let bin = crate::util::ghost_stats::timed("decode.2_zstd_bag", || unzstd(b))?;
-            fa.witnesses = crate::util::ghost_stats::timed("decode.3_bincode_bag", || {
-                bincode::deserialize(&bin)
-            })
-            .ok()?;
+            fa.restore_bag(crate::util::ghost_stats::timed("decode.3_bincode_bag", || bincode::deserialize(&bin)).ok()?);
         }
         None => {
             if want_bag {

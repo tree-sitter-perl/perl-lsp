@@ -432,15 +432,16 @@ impl<'a> Builder<'a> {
                     let here = self.current_package.clone();
                     self.pending_call_arg_keys.push((args, self.refs.len() - 1, bare_name(name).to_string(), here));
                 }
-                // Push type constraints on arguments of known builtins
-                if let Some(obs) = crate::model::builtins::builtin_first_arg_use(name) {
+                // A builtin's row is asked with `raw`: `&push(...)` and `&eval;`
+                // call the file's own sub of that name, never the builtin.
+                if let Some(obs) = crate::model::builtins::builtin_first_arg_use(raw) {
                     if let Some(first_arg) = self.first_call_arg(node) {
                         self.observe(first_arg, node, obs);
                     }
                 }
                 // `bless $self, $class` promotes $self to ClassName($class)
                 // so post-bless `$self->method` resolves (H4).
-                if name == "bless" {
+                if raw == "bless" {
                     self.visit_bless_call(node);
                 }
                 // Framework accessor synthesis: `has` calls in Moo/Moose/Mojo::Base packages
@@ -493,10 +494,13 @@ impl<'a> Builder<'a> {
                         }
                     }
                 }
+                if crate::model::builtins::runs_its_text(raw) {
+                    self.record_string_eval_writes(node);
+                }
                 // push @EXPORT, 'foo', 'bar' / push @EXPORT_OK, 'foo';
                 // push / unshift / splice @ISA, ...
-                if matches!(name, "push" | "unshift" | "splice") {
-                    self.visit_array_edit_call(node, name);
+                if let Some(edit) = crate::model::builtins::list_end_edit(raw) {
+                    self.visit_array_edit_call(node, edit);
                 }
 
                 // Call-wrapped `%EXPORT_TAGS` table:
@@ -648,7 +652,7 @@ impl<'a> Builder<'a> {
     /// Handle `push` / `unshift` / `splice` on an array: `@ISA` edits
     /// extend the package's parents; `push @EXPORT, 'foo', 'bar'` appends
     /// to the export lists.
-    pub(super) fn visit_array_edit_call(&mut self, node: Node<'a>, verb: &str) {
+    pub(super) fn visit_array_edit_call(&mut self, node: Node<'a>, edit: WriteKey) {
         let args = match node.field(Field::Arguments) {
             Some(a) => a,
             None => return,
@@ -662,31 +666,32 @@ impl<'a> Builder<'a> {
         };
         if children.is_empty() { return; }
         let first = children[0];
-        if let Some(edit) = crate::model::builtins::list_end_edit(verb) {
-            self.record_list_edit(node, first, edit, &children[1..]);
-        }
+        self.record_list_edit(node, first, edit.clone(), &children[1..]);
         if !first.is(Kind::Array) { return; }
         let arr_name = match first.utf8_text(self.source) {
             Ok(t) => t,
             Err(_) => return,
         };
         let rest = &children[1..];
-        let edit = match verb {
-            "push" => super::visit_use::IsaEdit::Append,
-            "unshift" => super::visit_use::IsaEdit::Prepend,
-            _ => {
+        let appends = edit == WriteKey::Append;
+        let edit = match edit {
+            WriteKey::Append => super::visit_use::IsaEdit::Append,
+            WriteKey::Prepend => super::visit_use::IsaEdit::Prepend,
+            WriteKey::Insert => {
                 let operand = |i: usize| {
                     rest.get(i).map(|n| n.utf8_text(self.source).ok().and_then(|t| t.trim().parse::<i64>().ok()))
                 };
                 super::visit_use::IsaEdit::Splice { offset: operand(0), length: operand(1) }
             }
+            // An end taken off adds no parent and no export.
+            _ => return,
         };
         let values = match edit {
             super::visit_use::IsaEdit::Splice { .. } => rest.get(2..).unwrap_or_default(),
             _ => rest,
         };
         self.record_isa_write(arr_name, first, edit, values);
-        if verb != "push" { return; }
+        if !appends { return; }
 
         let is_export = arr_name.ends_with("@EXPORT") && !arr_name.ends_with("@EXPORT_OK");
         let is_export_ok = arr_name.ends_with("@EXPORT_OK");
@@ -754,7 +759,7 @@ impl<'a> Builder<'a> {
             Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression
         ) {
             if let Some(func) = node.field(Field::Function) {
-                if func.utf8_text(self.source) == Ok("push") {
+                if func.utf8_text(self.source).ok().and_then(crate::model::builtins::list_end_edit) == Some(WriteKey::Append) {
                     if let Some(args) = node.field(Field::Arguments) {
                         if self.push_args_reexport_export(args, loop_var_bare) {
                             return true;
@@ -1321,6 +1326,7 @@ impl<'a> Builder<'a> {
             return;
         }
         for (rhs, span) in writes {
+            let span = self.write_site(call, var_text, span);
             self.key_writes.push(KeyWrite {
                 var_text: var_text.to_string(),
                 key: key.clone(),

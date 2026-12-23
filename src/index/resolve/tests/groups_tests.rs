@@ -1,6 +1,7 @@
 //! resolve_symbol identity, field-projection attr groups, and the
 //! implementations verb (incl. the cpp pack_symmetry lanes).
 
+#[cfg(feature = "cpp")]
 use crate::model::file_analysis::Acquire;
 use super::*;
 

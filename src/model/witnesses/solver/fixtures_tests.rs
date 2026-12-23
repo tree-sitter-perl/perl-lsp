@@ -274,7 +274,8 @@ fn a_lazy_term_is_carried_and_reads_anything() {
     // A lazy right side is never spelled outside the query that laid it, so
     // the solver holds it only as the engine hands it over, value and all.
     let term = crate::model::witnesses::LazyRhs {
-        bag: (0, 0),
+        bag: crate::model::witnesses::BagId::Unnamed,
+        file: None,
         expr: crate::model::witnesses::WitnessAttachment::Expression(crate::model::witnesses::RefIdx(0)),
         slot: None,
         point: None,
@@ -349,7 +350,8 @@ fn constructed_builds_each_arms_object() {
 
 /// `my $class = ref $self` over a value the solver holds: the tag spells
 /// the class of each arm, and building on it builds that class, round a
-/// cycle too; two classes spell both, an arm that is no object spells none.
+/// cycle too; two classes spell both, and an arm that says no class leaves the
+/// others spelled, open: one more arm never takes a class away.
 #[test]
 fn a_ref_tag_spells_the_class_of_a_held_value() {
     use crate::model::file_analysis::{InferredType, RefTagFn, Span};
@@ -386,16 +388,18 @@ fn a_ref_tag_spells_the_class_of_a_held_value() {
     let o = ir::run(&doc, None, &SOLVER_RULES).unwrap();
     let got = |k: &str| o.answers.iter().find(|(kk, _)| kk == k).and_then(|(_, t)| t.clone()).map(|t| t.to_json());
     assert_eq!(got("x0"), Some(serde_json::json!({ "ClassName": "A" })));
-    let spelled = InferredType::ClassName("A".into()).ref_tag(RefTagFn::Ref, site, None);
+    let spelled = InferredType::ClassName("A".into()).ref_tag(RefTagFn::Ref, site, None, &crate::model::file_analysis::Unordered);
     assert_eq!(got("x2"), Some(serde_json::to_value(&spelled).unwrap()));
     let two = crate::model::file_analysis::join(
         &InferredType::ClassName("A".into()),
         &InferredType::ClassName("B".into()),
         &crate::model::file_analysis::Unordered,
     );
-    assert!(matches!(two.ref_tag(RefTagFn::Ref, site, None), InferredType::RefTagOf { names: Some(n), .. } if *n == two));
+    assert!(matches!(two.ref_tag(RefTagFn::Ref, site, None, &crate::model::file_analysis::Unordered), InferredType::RefTagOf { names: Some(n), .. } if *n == two));
     let unblessed = crate::model::file_analysis::join(&InferredType::ClassName("A".into()), &InferredType::HashRef, &crate::model::file_analysis::Unordered);
-    assert!(matches!(unblessed.ref_tag(RefTagFn::Ref, site, None), InferredType::RefTagOf { names: None, .. }));
+    let a_or_more = InferredType::Open(Box::new(InferredType::ClassName("A".into())));
+    assert!(matches!(unblessed.ref_tag(RefTagFn::Ref, site, None, &crate::model::file_analysis::Unordered), InferredType::RefTagOf { names: Some(n), .. } if *n == a_or_more));
+    assert!(matches!(InferredType::HashRef.ref_tag(RefTagFn::Ref, site, None, &crate::model::file_analysis::Unordered), InferredType::RefTagOf { names: None, .. }));
 }
 
 /// `my $n = { a => $v }; $n->{tail} = $n`: the value is the container the
@@ -556,7 +560,7 @@ fn a_part_of_an_object_held_whole_reads_as_a_class_s_does() {
         held(&mut s, InferredType::Parametric(ParametricType::ResultSet { base: "Foo".into(), row: crate::model::file_analysis::RowSource::Class("Bar".into()) })),
     ];
     let at = tree_sitter::Point::new(0, 0);
-    let tag = InferredType::ClassName("Foo".into()).ref_tag(RefTagFn::Ref, Span { start: at, end: at }, None);
+    let tag = InferredType::ClassName("Foo".into()).ref_tag(RefTagFn::Ref, Span { start: at, end: at }, None, &crate::model::file_analysis::Unordered);
     let string = s.atom("String");
     let tag = held(&mut s, tag);
     let code = held(&mut s, InferredType::CodeRef { return_edge: None });
@@ -629,7 +633,7 @@ fn the_rank_rises_over_every_name_a_join_drops() {
         // references to four cells, two of each sort
         let cells = [s.atom("Numeric"), s.class("Leaf"), s.undef, s.unknown];
         let located = cells.into_iter().enumerate().map(|(i, n)| graph::Val {
-            arms: vec![graph::Arm::Loc { hash: i % 2 == 0, cell: graph::Slot { n } }],
+            arms: crate::solver::arms::Arms::one(graph::Arm::Loc { hash: i % 2 == 0, cell: graph::Slot { n } }),
             ..graph::Val::default()
         });
         let mut pool: Vec<graph::Val> = pool.into_iter().map(|n| s.force(n)).collect();

@@ -2171,7 +2171,7 @@ fn a_purge_retracts_every_sibling_feed_under_one_name() {
 /// own packages and must NOT enter the candidate set.
 #[test]
 fn typeglob_install_is_found_through_the_class_keyed_provider_index() {
-    use crate::model::file_analysis::{CrossFileLookup, MethodResolution};
+    use crate::model::file_analysis::MethodResolution;
     let idx = ModuleIndex::new_for_test();
 
     let reg = |name: &str, src: &str| {
@@ -2297,7 +2297,7 @@ fn typeglob_fallback_still_answers_from_a_candidate_the_ancestor_walk_rejected()
 /// loop would return `cls` here instead.
 #[test]
 fn typeglob_fallback_keeps_its_provider_ordering_across_the_overlap() {
-    use crate::model::file_analysis::{CrossFileLookup, MethodResolution, SymKind};
+    use crate::model::file_analysis::{MethodResolution, SymKind};
     let idx = ModuleIndex::new_for_test();
 
     let reg = |name: &str, fa: crate::model::file_analysis::FileAnalysis| {
@@ -3285,6 +3285,40 @@ fn a_returned_class_lands_when_a_read_reaches_it() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A one-shot run's read resumes only once everything its landing asked for
+/// has landed too: a parent landing behind the reader would move the epoch
+/// its memos are kept under wherever the reader happened to be.
+#[test]
+fn a_one_shot_read_waits_for_what_its_landing_asks_for() {
+    use crate::util::canonical_path::CanonicalPath;
+    let base = std::env::temp_dir().join(format!("pl-demand-settled-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("lib")).unwrap();
+    std::fs::create_dir_all(base.join("proj")).unwrap();
+    let base = CanonicalPath::resolve(base).into_path_buf();
+    for i in 0..30 {
+        std::fs::write(
+            base.join("lib").join(format!("Link{i}.pm")),
+            format!("package Link{i};\nuse parent 'Link{}';\nsub m{i} {{ 1 }}\n1;\n", i + 1),
+        )
+        .unwrap();
+    }
+    std::fs::write(base.join("lib").join("Link30.pm"), "package Link30;\nsub new { bless {}, shift }\n1;\n").unwrap();
+
+    let idx = ModuleIndex::new_for_test();
+    idx.set_search_roots_for_test(&[base.join("lib")]);
+    idx.set_workspace_root(Some(&crate::util::canonical_path::WorkspaceRoot::resolve(base.join("proj"))));
+    idx.wait_idle();
+    idx.reads_wait_for_landings();
+
+    assert!(idx.get_cached("Link0", Acquire::Land).is_some());
+    let epoch = idx.resolution_epoch();
+    idx.wait_idle();
+    assert_eq!(idx.resolution_epoch(), epoch, "a parent landed after the read that asked for its child had resumed");
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// An index whose stored rows live in memory, as the cache keeps them on disk.
 type RowsInMemory = std::collections::HashMap<(PathBuf, Vec<u8>), (u64, crate::model::witnesses::solver::stored::StoredRow)>;
 
@@ -3563,7 +3597,7 @@ fn a_question_asked_inside_a_row_closes_none_of_the_row_s_unknowns() {
     let names_prod = |t: &Option<InferredType>| t.as_ref().is_some_and(|t| t.receiver_arms().iter().any(|a| matches!(a, InferredType::ClassName(c) if c == "Prod")));
     for (fetch, far) in [
         ("return Far->go($c)", "sub other { 1 }"),
-        ("return Far::go(1)", "sub go { stop(@_) }\nsub stop { print 1; return Far::go(2) }"),
+        ("return Far::go(1)", "sub go { stop(@_) }\nsub stop { print 1; return $main::row if $main::done; return Far::go(2) }"),
     ] {
         let ext = parse_source_to_cached(&format!("package Ext;\nsub fetch {{ my $c = shift; {fetch} }}\n1;\n"), "Ext");
         let far = parse_source_to_cached(&format!("package Far;\n{far}\n1;\n"), "Far");
@@ -3707,6 +3741,130 @@ fn a_contract_less_override_answers_from_its_body_with_rows_on() {
     }
 }
 
+/// A row's question reaches the reader's index as the file asked it: a plain
+/// sub is called with no receiver, so its first argument is what the caller
+/// passed and never the sub's own class; a call passing a list of unknown
+/// length says no count, so it picks no arm by one; and one call asked for a
+/// scalar and for a list is two questions. Each value is read by a file that
+/// never saw the call, through the row and through the file.
+#[test]
+fn a_question_kept_in_a_row_is_asked_as_the_file_asked_it() {
+    let utils = parse_source_to_cached(
+        "package Utils;\n\
+sub make { my ($record, $global) = @_; my $user = $record->new(); return $user }\n\
+sub pick { return 'none' unless @_; return [1] }\n\
+sub ways { return wantarray ? (1, 2) : 'one' }\n1;\n",
+        "Utils",
+    );
+    let problem = parse_source_to_cached(
+        "package Problem;\nuse Utils;\n\
+sub new { return bless {}, shift }\n\
+sub init { my ($c, $record, $global) = @_; $c->{made} = Utils::make($record, $global); $c->{picked} = Utils::pick(@$global); return }\n\
+sub both { my $one = Utils::ways(7); my ($first) = Utils::ways(7); return { one => $one, first => $first } }\n1;\n",
+        "Problem",
+    );
+    let src = "package ShowMe;\nuse parent -norequire, 'Problem';\nsub go { my ($c) = @_; my $made = $c->{made}; my $picked = $c->{picked}; my $both = Problem::both(); my $one = $both->{one}; my $first = $both->{first};\nreturn 1 }\n1;\n";
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+    let tree = parser.parse(src, None).unwrap();
+    let fa = crate::build::builder::build(&tree, src.as_bytes());
+    let mut answers = Vec::new();
+    for rows in [false, true] {
+        let idx = if rows { index_keeping_rows_in_memory() } else { ModuleIndex::new_for_test() };
+        for m in [&utils, &problem] {
+            idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
+        }
+        for _ in 0..2 {
+            let at = |v| fa.inferred_type_via_bag_ctx(v, crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(3, 0)), Some(&idx));
+            let (made, picked) = (at("$made"), at("$picked"));
+            let (one, first) = (at("$one"), at("$first"));
+            assert!(!format!("{made:?}").contains("Utils"), "rows {rows}: the first argument is not the sub's own class: {made:?}");
+            answers.push((made, picked, one, first));
+        }
+    }
+    assert!(answers.windows(2).all(|w| w[0] == w[1]), "rows on reads as rows off: {answers:#?}");
+}
+
+/// A slot written from a call on itself is read again through its parent
+/// class's row: the row hands the question back with the receiver it had, so
+/// the reader meets the slot it is already reading and closes the loop. Under
+/// any other receiver it is a new question, and what the loop writes is lost.
+#[test]
+fn a_slot_written_from_its_own_getter_keeps_that_write_with_rows_on() {
+    let emitter = parse_source_to_cached("package Emitter;\nuse Mojo::Base -base;\n1;\n", "Emitter");
+    let single = parse_source_to_cached(
+        "package Single;\nsub parse { my $self = shift; my $multi = Multi->new(%$self); return $multi }\n1;\n",
+        "Single",
+    );
+    let src = "package Message;\nuse Mojo::Base 'Emitter';\n\
+has content => sub { Single->new };\n\
+sub go { my $self = shift; $self->content($self->content->parse); my $content = $self->content;\nreturn $content }\n1;\n";
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+    let tree = parser.parse(src, None).unwrap();
+    let fa = crate::build::builder::build(&tree, src.as_bytes());
+    for rows in [false, true] {
+        let idx = if rows { index_keeping_rows_in_memory() } else { ModuleIndex::new_for_test() };
+        for m in [&emitter, &single] {
+            idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
+        }
+        for _ in 0..2 {
+            let t = fa.find_method_return_type("Message", "content", Some(&idx), Some(0));
+            let said = format!("{t:?}");
+            assert!(said.contains("Multi") && said.contains("Single"), "rows {rows}: the getter answers its default and the write: {said}");
+        }
+    }
+}
+
+/// A parent's constructor reached through `ref($i) || $i` and `SUPER::new`
+/// builds an object of the class it was called on, whatever is stored: the
+/// child's row holds a union over its free receiver, and once the caller
+/// names it the arms are one class, as they are read without the row. Nor
+/// does it matter that the constructor asks a method nobody declares, once
+/// or twice: the second ask is answered by what the first one left, and
+/// the row keeps both.
+#[test]
+fn a_class_handed_up_to_super_is_the_callers_class_with_rows_on() {
+    let child = parse_source_to_cached(
+        "package Child;\nuse base qw(Base);\n\
+sub new { my $invocant = shift; my $class = ref($invocant) || $invocant; my $self = $class->SUPER::new(@_); return $self }\n1;\n",
+        "Child",
+    );
+    for asks in [
+        "",
+        "if ($_[0]) { $d = Cache->store->get({ t => $class->DB_TABLE }) }",
+        "if ($_[0]) { $d = Cache->store->get({ t => $class->DB_TABLE }) } elsif ($_[1]) { $d = Cache->store->get({ t => $class->DB_TABLE, n => 1 }) }",
+    ] {
+        let base = parse_source_to_cached(
+            &format!(
+                "package Base;\n\
+sub new {{ my $invocant = shift; my $class = ref($invocant) || $invocant; my $d; {asks} my $object = $class->build($d); return $object }}\n\
+sub build {{ my $invocant = shift; my $class = ref($invocant) || $invocant; return bless {{}}, $class }}\n1;\n"
+            ),
+            "Base",
+        );
+        let src = "use Child;\nmy $o = Child->new(1);\n1;\n";
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+        let tree = parser.parse(src, None).unwrap();
+        let fa = crate::build::builder::build(&tree, src.as_bytes());
+        for rows in [false, true] {
+            let kept: Arc<std::sync::Mutex<RowsInMemory>> = Default::default();
+            let idx = if rows { index_keeping_rows_in(Arc::clone(&kept)) } else { ModuleIndex::new_for_test() };
+            for m in [&base, &child] {
+                idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
+            }
+            for _ in 0..2 {
+                let t = fa.inferred_type_via_bag_ctx("$o", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0)), Some(&idx));
+                assert_eq!(t.as_ref().and_then(|t| t.class_name()), Some("Child"), "rows {rows}, asking `{asks}`: {t:?}");
+            }
+            let kept = kept.lock().unwrap();
+            let decoded: Vec<_> = kept.iter().filter(|(_, (_, r))| matches!(r, crate::model::witnesses::solver::stored::StoredRow::Decode(_))).map(|((p, _), (_, r))| (p, r)).collect();
+            assert!(decoded.is_empty(), "asking `{asks}`: every answer is kept as a row: {decoded:?}");
+        }
+    }
+}
+
 /// A list another file's sub pushes its arguments onto (`add_kid`'s
 /// `push @{ $s->{kids} }, @_`) reads the same through a stored row as
 /// through the file.
@@ -3790,4 +3948,42 @@ fn a_loop_that_calls_a_method_on_a_ref_string_has_a_value_with_rows_on() {
         assert!(off.is_some(), "{sub}: a value");
         assert_eq!(on, off, "{sub}: rows on reads as rows off");
     }
+}
+
+/// `N::first($x)` passes no receiver, kept in a row or not: the row's call
+/// asked it as a method of `N`, so the parameter read the package's name.
+/// From `Encode::find_encoding` called through a second file.
+#[test]
+fn a_function_called_by_its_package_through_two_files_gets_its_own_arguments() {
+    let lib = parse_source_to_cached(
+        "package N;\nsub first { my ($x, $y) = @_; return $x }\nsub through { my ($x, $y) = @_; return first($x, $y) }\n\
+         sub get { my ($class, $x) = @_; return $x }\nsub method { my ($x) = @_; return N->get($x) }\n1;\n",
+        "N",
+    );
+    let mid = parse_source_to_cached(
+        "package R;\nuse N;\nsub first { my ($c) = @_; return N::first($c, 1) }\nsub through { my ($c) = @_; return N::through($c) }\n\
+         sub method { my ($c) = @_; return N::method($c) }\n1;\n",
+        "R",
+    );
+    for package in ["N", "R"] {
+        // The second parameter `first` is not passed is undef in the list it
+        // is handed on in, and no reason for the call to answer nothing.
+        for sub in ["first", "through", "method"] {
+            let src = format!("use N;\nuse R;\nmy $x = {package}::{sub}('u');\n1;\n");
+            let [off, on] = read_rows_off_and_on(&[&lib, &mid], &src, "$x", tree_sitter::Point::new(3, 0));
+            assert_eq!(off, Some(InferredType::String), "{package}::{sub}, rows off");
+            assert_eq!(on, off, "{package}::{sub}: rows on reads as rows off");
+        }
+    }
+}
+
+/// A string test names the untyped part of its operand `String`, which
+/// takes in a `ref $x` string beside it. The two standing side by side made
+/// a value that lost an arm as it grew: "rank did not rise".
+#[test]
+fn a_string_test_takes_in_the_ref_string_it_reads() {
+    let src = "$b1 = ref $c1;\n$b1->{n} = walk($d1);\nfor my $i2 (1..3) {\n if (defined $b1 && $b1 eq 'Foo') { $b1->(); }\n}\n$b1;\n";
+    let [off, on] = read_rows_off_and_on(&[], src, "$b1", tree_sitter::Point::new(3, 37));
+    assert!(off.is_some(), "a value");
+    assert_eq!(on, off, "rows on reads as rows off");
 }

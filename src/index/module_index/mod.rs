@@ -33,8 +33,6 @@ use crate::index::module_resolver;
 // index consumers keep one import site.
 pub use crate::model::file_analysis::{CachedModule, SubInfo};
 
-type InferredTypeOwned = crate::model::file_analysis::InferredType;
-
 /// Rehydration misses on evicted copies this process served degraded
 /// (`rehydrate_or_resident`'s invariant-break arm). Process-global: the
 /// residency story spans every tier, and the flake

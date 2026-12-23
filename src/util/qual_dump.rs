@@ -15,7 +15,7 @@ use std::sync::{Mutex, OnceLock};
 fn sink() -> Option<&'static Mutex<std::fs::File>> {
     static S: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
     S.get_or_init(|| {
-        let path = std::env::var("PERL_LSP_QUAL_DUMP").ok()?;
+        let path = super::settings::Instrument::QualDump.path()?;
         std::fs::OpenOptions::new()
             .create(true)
             .append(true)

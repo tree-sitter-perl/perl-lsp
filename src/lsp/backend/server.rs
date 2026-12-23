@@ -130,16 +130,17 @@ impl LanguageServer for Backend {
             self.cold_wait_ms
                 .store(ms, std::sync::atomic::Ordering::Relaxed);
         }
-        // `maxCacheMb` sizes the Slice-2 bag-rehydration LRU (0 = rehydrate and
-        // drop). Absent / non-integer leaves the default.
+        // `maxCacheMb` sizes the Slice-2 bag-rehydration LRU, down to the cap's
+        // floor. Absent / non-integer leaves the default.
         if let Some(mb) = params
             .initialization_options
             .as_ref()
             .and_then(|o| o.get("maxCacheMb"))
             .and_then(|v| v.as_u64())
         {
+            let mb = usize::try_from(mb).unwrap_or(usize::MAX);
             self.max_cache_mb
-                .store(mb, std::sync::atomic::Ordering::Relaxed);
+                .store(crate::util::settings::Cap::floored(mb, super::DEFAULT_MAX_CACHE_MB), std::sync::atomic::Ordering::Relaxed);
         }
 
         Ok(InitializeResult {
@@ -349,7 +350,7 @@ impl LanguageServer for Backend {
         //
         // A per-URI `ReadyGate` marks the build in flight so read verbs
         // bounded-wait for it (`await_open_ready`) instead of racing the empty
-        // store. The `set_gather_cached_only` thread-local is set INSIDE the
+        // store. `gathering_cached_only` marks its own thread, so it runs INSIDE the
         // blocking closure so it applies exactly to this build's thread.
         let gate = Arc::new(ReadyGate::default());
         self.opening.insert(uri.clone(), Arc::clone(&gate));
@@ -357,10 +358,7 @@ impl LanguageServer for Backend {
         let uri_build = uri.clone();
         let build_started = std::time::Instant::now();
         let opened = tokio::task::spawn_blocking(move || {
-            crate::build::cpp_reparse::set_gather_cached_only(true);
-            let opened = open_docs.open(uri_build, text);
-            crate::build::cpp_reparse::set_gather_cached_only(false);
-            opened
+            crate::build::cpp_reparse::gathering_cached_only(|| open_docs.open(uri_build, text))
         })
         .await
         .unwrap_or(false);

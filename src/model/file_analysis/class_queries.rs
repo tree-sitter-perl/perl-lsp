@@ -65,7 +65,7 @@ impl FileAnalysis {
             .symbols
             .get(sym_id.0 as usize)
             .and_then(|s| s.package.clone())
-            .map(InferredType::ClassName);
+            .map(object_of);
         self.symbol_return_type_with_receiver(sym_id, arg_count, module_index, receiver)
     }
 
@@ -81,7 +81,7 @@ impl FileAnalysis {
             .symbols
             .get(sym_id.0 as usize)
             .and_then(|s| s.package.clone())
-            .map(InferredType::ClassName);
+            .map(object_of);
         self.symbol_return_query(sym_id, None, None, receiver, true)
     }
 
@@ -168,26 +168,18 @@ impl FileAnalysis {
         // RowOf(Receiver) wraps the Parametric (when one is
         // supplied via the `arg_count` Some path elsewhere). Same
         // policy as `query_sub_return_type`'s class-fallback rule.
-        self.method_return_type_on(
-            class_name,
-            &InferredType::ClassName(class_name.to_string()),
-            method_name,
-            module_index,
-            arg_count,
-        )
+        self.method_return_type_on(&DispatchTarget::named(class_name), method_name, module_index, arg_count)
     }
 
     /// `find_method_return_type` with the receiver's FULL value threaded
     /// into the `Member` query — the receiver-relative shapes
     /// (`ReturnExpr::Receiver`, `Operator(RowOf/ParamOf)`) substitute the
-    /// rich value (`Parametric(Instance { args })`) rather than a bare
-    /// class projection. Callers with a value in hand pass it here (via
-    /// `member_value_type` / `dispatch_of`); the string-keyed wrapper
-    /// above defaults the receiver to the class identity.
+    /// value itself rather than a bare class projection. Callers with a
+    /// value in hand pass a rung of its ladder (via `member_value_type`);
+    /// the wrapper above asks by the class's name alone.
     pub(crate) fn method_return_type_on(
         &self,
-        class_name: &str,
-        receiver: &InferredType,
+        on: &DispatchTarget,
         method_name: &str,
         module_index: Option<&dyn CrossFileLookup>,
         arg_count: Option<usize>,
@@ -196,11 +188,11 @@ impl FileAnalysis {
             ReducedValue, ReducerQuery, ReducerRegistry,
             WitnessAttachment,
         };
-        let att = WitnessAttachment::returns_of(class_name.to_string(), method_name.to_string());
+        let att = WitnessAttachment::returns_of(on.class.clone(), method_name.to_string());
         let ctx = self.bag_context(module_index);
         let q = ReducerQuery::new(&att, Some(&ctx))
             .with_arity(arg_count.map(|n| n as u32))
-            .with_receiver(Some(receiver.clone()))
+            .with_receiver(Some(on.receiver.clone()))
             .with_args(crate::model::witnesses::CallArgs::passed(Vec::new(), arg_count.map(|n| n as u32)));
         let reg = ReducerRegistry::with_defaults();
         match reg.query(&self.witnesses, &q) {
@@ -226,7 +218,7 @@ impl FileAnalysis {
         } else {
             class_name.to_string()
         };
-        if let Some(ref rt) = self.find_method_return_type(class_name, method_name, module_index, None).filter(InferredType::is_known) {
+        if let Some(ref rt) = self.find_method_return_type(class_name, method_name, module_index, None).filter(|t| t.is_known()) {
             // `opaque_return` lets the declaring plugin say "this chain
             // link is internal plumbing — don't render the class name OR
             // the return type". The chain still resolves; the user just
@@ -244,7 +236,7 @@ impl FileAnalysis {
             if opaque {
                 return String::new();
             }
-            format!("{} → {}", base, self.render_type(&rt))
+            format!("{} → {}", base, self.render_type(rt))
         } else {
             base
         }
@@ -684,7 +676,7 @@ impl FileAnalysis {
             // is initialised; one that surely holds a value is set again,
             // which fails at runtime. A value nothing typed says neither.
             let held = r.access_place().and_then(|place| self.place_type_at(place, r.read_point_at(site.name_span.start), module_index));
-            let lazy = r.access == AccessKind::WriteIfUnset || held == Some(InferredType::Undef);
+            let lazy = r.access == AccessKind::WriteIfUnset || held.as_ref().is_some_and(|t| t.is_undef());
             let set = !lazy && held.is_some_and(|t| t.is_known() && !t.may_be_undef());
             let in_constructor = self.scope_chain(r.scope).iter().any(|&sc| {
                 self.scope(sc)
@@ -961,10 +953,8 @@ impl FileAnalysis {
         // `Holds` ladder and answers the slot's declared VALUE as its domain.
         let q = ReducerQuery::new(&att, None);
         let domain = match reg.query(&bag, &q) {
-            ReducedValue::Type(InferredType::ClassName(d)) => d,
-            ReducedValue::Type(_)
-            | ReducedValue::FactMap(_) | ReducedValue::Effects(_)
-            | ReducedValue::None => return None,
+            ReducedValue::Type(t) => t.class_name()?.to_string(),
+            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => return None,
         };
         // Confidence = dominant share, recomputed from the same witnesses the
         // reducer folded (the coherence helper reports it deterministically).

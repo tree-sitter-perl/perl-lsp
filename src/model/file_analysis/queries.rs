@@ -19,6 +19,7 @@ impl FileAnalysis {
     /// it, since a recursion its bag closes names its declarations by it.
     pub fn set_origin(&mut self, file: Option<&std::path::Path>) {
         self.origin = file.map(std::path::Path::to_path_buf);
+        self.settle_bag(false);
     }
 
     /// The names this file is loaded as — what an import path completes
@@ -521,7 +522,7 @@ impl FileAnalysis {
         // ref already on the stack is a cross-file return-type cycle →
         // answer None; one resolved earlier in this outermost query is
         // reused (see `expr_type_at_span` for the exponential rationale).
-        let node = ResolveNode::MethodCall(self as *const Self as usize, ref_idx, reads);
+        let node = ResolveNode::MethodCall(self.witnesses.id(), ref_idx, reads);
         if let Some(hit) = ResolveGuard::memo_get(&node) {
             return hit;
         }
@@ -615,16 +616,7 @@ impl FileAnalysis {
                 ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
             }
         });
-        resolved.map(|t| {
-            // If the return is FirstParam, surface it as the ClassName of
-            // the enclosing package — callers chain against a concrete
-            // class, not a role.
-            if let InferredType::FirstParam { package } = t {
-                InferredType::ClassName(package)
-            } else {
-                t
-            }
-        })
+        resolved
     }
 
     /// Registry query against `Expr(span)` — the bag attachment the
@@ -707,7 +699,7 @@ impl FileAnalysis {
         // None; a span resolved earlier in this same outermost query is
         // reused rather than recomputed (the graph is a dense DAG in mojo,
         // so recomputation is exponential without the memo).
-        let node = ResolveNode::Expr(self as *const Self as usize, span, reads);
+        let node = ResolveNode::Expr(self.witnesses.id(), span, reads);
         if let Some(hit) = ResolveGuard::memo_get(&node) {
             return hit;
         }
@@ -1383,7 +1375,7 @@ impl FileAnalysis {
             Some(t) => {
                 // An optional return names the `{T, undef}` join behind it.
                 let mut evidence = vec!["symbol_bag".to_string()];
-                if matches!(t, InferredType::Optional(_)) {
+                if t.optional_inner().is_some() {
                     evidence.push("optional_join".into());
                 }
                 TypeProvenance::ReducerFold { reducer: "return_arms".into(), evidence }

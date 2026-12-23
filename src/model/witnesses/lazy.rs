@@ -10,9 +10,11 @@ use crate::model::file_analysis::InferredType;
 /// so a question asked under other binders lays another term.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LazyRhs {
-    /// The bag the write is in (`registry::lazy_bag_key`): only a chase
-    /// over that bag, unchanged since, can force the term.
-    pub bag: (usize, u64),
+    /// The bag the write is in: only a chase over that bag, unchanged
+    /// since, or over a copy the index has of its file, can force the term.
+    pub bag: super::BagId,
+    /// The file the bag is of, where its analysis knows it.
+    pub file: Option<std::sync::Arc<std::path::Path>>,
     pub expr: WitnessAttachment,
     /// The element of the right side the slot takes (a list assignment's
     /// n-th value).
@@ -26,10 +28,9 @@ pub struct LazyRhs {
 
 impl LazyRhs {
     /// What the term is told apart by, cheaply: everything but the
-    /// arguments, which compare only on a tie.
-    fn key(&self) -> ((usize, u64), &WitnessAttachment, Option<u32>, Option<(tree_sitter::Point, Option<crate::model::file_analysis::Span>)>, Option<u32>, Option<u8>, &Option<InferredType>) {
+    /// arguments and the bag, which compare only on a tie.
+    fn key(&self) -> (&WitnessAttachment, Option<u32>, Option<(tree_sitter::Point, Option<crate::model::file_analysis::Span>)>, Option<u32>, Option<u8>, &Option<InferredType>) {
         (
-            self.bag,
             &self.expr,
             self.slot,
             self.point.map(|p| (p.at, p.skips)),
@@ -44,7 +45,8 @@ impl Eq for LazyRhs {}
 
 impl std::hash::Hash for LazyRhs {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        // Equal terms have equal keys; the arguments only refine equality.
+        // Equal terms have equal keys; the arguments and the bag only refine
+        // equality.
         self.key().hash(state);
     }
 }
@@ -57,13 +59,7 @@ impl PartialOrd for LazyRhs {
 
 impl Ord for LazyRhs {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.key().cmp(&other.key()).then_with(|| {
-            if self.args == other.args {
-                std::cmp::Ordering::Equal
-            } else {
-                format!("{:?}", self.args).cmp(&format!("{:?}", other.args))
-            }
-        })
+        self.key().cmp(&other.key()).then_with(|| self.args.cmp(&other.args)).then_with(|| self.bag.cmp(&other.bag))
     }
 }
 

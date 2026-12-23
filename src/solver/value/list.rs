@@ -3,7 +3,6 @@
 //! (`docs/adr/sequence-types.md` §Reads).
 
 use super::join::{join, join_all, merge_seqs, ListValues};
-use crate::solver::graph::COMPUTED_SLOTS;
 use super::*;
 use crate::solver::order::{Subsumption, TypeOrder, Unordered};
 use crate::solver::value as v;
@@ -166,7 +165,7 @@ impl<K: Kinds> Value<K> {
             // values would be held in a slot by the pass's name; taken for
             // none, the read would depend on whether an earlier query had
             // solved the pass.
-            Value::Pending { so_far: Some(_), .. } => self.so_far().spread(order),
+            Value::Pending { so_far: Some(_), .. } => self.so_far(order).spread(order),
             // a list that may be absent gives no values there; one that may be
             // undef gives that one value (`@{undef}`, which gives none, is
             // `dereferenced`'s)
@@ -430,10 +429,13 @@ impl<K: Kinds> Value<K> {
             }
             // Whatever else the container may hold, the reference is one to a
             // container of its kind (the solver's `referenced`).
-            Value::Open(inner) => inner.referenced(hash, order).map(|t| super::join::join(&t, &Self::bare_reference(hash), order)),
+            Value::Open(inner) | Value::Optional(inner) | Value::Hopefully(inner) => inner.referenced(hash, order).map(|t| super::join::join(&t, &Self::bare_reference(hash), order)),
+            Value::Union(_) => self.join_over_arms(order, |a| Some(a.referenced(hash, order).unwrap_or_else(|| Self::bare_reference(hash)))),
+            // A container never made has no reference taken to it.
+            Value::Never => Some(Value::Never),
             // A reference taken to a pass still being solved holds the
             // container as far as it is solved, as a spread reads it.
-            Value::Pending { so_far: Some(_), .. } => self.so_far().referenced(hash, order),
+            Value::Pending { so_far: Some(_), .. } => self.so_far(order).referenced(hash, order),
             Value::Pending { pass, so_far: None, .. } => {
                 super::recursion::asked_unsolved_at(*pass, "referenced");
                 None
@@ -536,18 +538,6 @@ impl<K: Kinds> Value<K> {
             rest: rest.map(|(k, v)| v::KeyRest { key: v::Held::new(k), value: v::Held::new(v) }),
             form,
         }
-    }
-}
-
-impl<K: Kinds> v::Seq<K> {
-    /// A computed list past `COMPUTED_SLOTS` positions, its slots folded
-    /// into one rest.
-    pub fn capped(self, order: &dyn TypeOrder) -> v::Seq<K> {
-        if self.slots().len() <= COMPUTED_SLOTS {
-            return self;
-        }
-        let all: Vec<Value<K>> = self.slots().iter().map(present).collect();
-        v::Seq::new(Vec::new(), vec![v::Held::new(join_all(&all, order).unwrap_or(Value::Unknown))], Vec::new(), self.form)
     }
 }
 

@@ -104,10 +104,8 @@ impl<'a> Builder<'a> {
             return true;
         }
         let Some(container) = crate::cst::deref_container_of(self.syntax, elem) else { return false };
-        if let Some(p) = self.syntax.parent(container) {
-            if p.is(Kind::AssignmentExpression) && p.field(Field::Left) == Some(container) {
-                return true;
-            }
+        if crate::cst::assignment_targeting(self.syntax, container).is_some() {
+            return true;
         }
         if crate::cst::list_assignment_target_of(self.syntax, container).is_some() {
             return true;
@@ -252,7 +250,7 @@ impl<'a> Builder<'a> {
     /// one) copies its values out: anywhere but as what an assignment or a
     /// list assignment writes, or what a builtin only adds to (`push`).
     pub(super) fn copies_values_out(&self, container: Node<'a>) -> bool {
-        if self.syntax.parent(container).is_some_and(|p| p.is(Kind::AssignmentExpression) && p.field(Field::Left) == Some(container)) {
+        if crate::cst::assignment_targeting(self.syntax, container).is_some() {
             return false;
         }
         if crate::cst::list_assignment_target_of(self.syntax, container).is_some() {
@@ -413,25 +411,29 @@ impl<'a> Builder<'a> {
         // gated on it, laid where a read asks, not per call at build.
     }
 
-    /// A string eval (`eval '$x = f()'`, `eval $code`, a bare `eval`) runs
+    /// A string eval (`eval '$x = f()'`, `evalbytes $code`, a bare `eval`) runs
     /// code in the lexical scope it is written in, so it may write any
     /// lexical visible there: a scalar comes back holding what it held or
     /// anything, as a call that was handed it does, and a container escapes.
-    /// Text the eval names in full (no interpolation, no eval of its own,
-    /// which could spell a name in pieces) can reach only the names it
-    /// spells; anything else reaches every lexical in view.
+    /// Text that is all there reaches only the variables its own tree names
+    /// (`super::eval_text`); anything else reaches every lexical in view.
     pub(super) fn record_string_eval_writes(&mut self, eval: Node<'a>) {
         use crate::model::witnesses::WitnessPayload;
-        let operand = eval.elements().next();
+        let operand = match eval.kind_of() {
+            Kind::EvalExpression => eval.elements().next(),
+            _ => crate::cst::call_args(eval).into_iter().next(),
+        };
         if operand.is_some_and(|o| o.is(Kind::Block)) {
             return;
         }
-        let spelled = operand.and_then(|o| self.spelled_names(o));
+        let named = operand
+            .and_then(|o| crate::cst::whole_string_value(o, self.source))
+            .and_then(super::eval_text::variables_named);
         let at = eval.start_position();
         let mut names: Vec<String> = self
             .var_decls
             .keys()
-            .filter(|name| spelled.as_ref().is_none_or(|s| name.get(1..).is_some_and(|base| s.contains(base))))
+            .filter(|name| named.as_ref().is_none_or(|n| n.contains(*name)))
             .cloned()
             .collect();
         // One order for the witnesses whatever the map's.
@@ -451,44 +453,6 @@ impl<'a> Builder<'a> {
                 self.record_escape_write(name, eval);
             }
         }
-    }
-
-    /// The variable names (without sigils) a string spells, when its text
-    /// is all there is: no interpolation, and no `eval` inside it.
-    fn spelled_names(&self, s: Node<'a>) -> Option<std::collections::HashSet<&'a str>> {
-        if !matches!(s.kind_of(), Kind::StringLiteral | Kind::InterpolatedStringLiteral) {
-            return None;
-        }
-        let content = s.field(Field::Content);
-        if content.is_some_and(|c| c.elements().any(|k| !k.is(Kind::EscapeSequence))) {
-            return None;
-        }
-        let text = content.map_or("", |c| c.utf8_text(self.source).unwrap_or(""));
-        if text.contains("eval") {
-            return None;
-        }
-        let bytes = text.as_bytes();
-        let mut names = std::collections::HashSet::new();
-        let mut i = 0;
-        while i < bytes.len() {
-            if matches!(bytes[i], b'$' | b'@' | b'%') {
-                let mut j = i + 1;
-                while j < bytes.len() && matches!(bytes[j], b'{' | b'#' | b' ' | b'\t') {
-                    j += 1;
-                }
-                let start = j;
-                while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
-                    j += 1;
-                }
-                if j > start {
-                    names.insert(&text[start..j]);
-                }
-                i = j.max(i + 1);
-            } else {
-                i += 1;
-            }
-        }
-        Some(names)
     }
 
     /// A write that may not happen: from `lands` on, `binding` holds what
@@ -570,7 +534,7 @@ impl<'a> Builder<'a> {
                 // `\shift`, `\pop @_`: the element taken off is the caller's
                 // value itself, and a reference to it writes it.
                 Kind::Func1opCallExpression => {
-                    matches!(n.child(0).and_then(|k| k.utf8_text(self.source).ok()), Some("shift" | "pop"))
+                    crate::cst::func1op_name(n, self.source).and_then(crate::model::builtins::takes_list_end).is_some()
                         && crate::cst::nth_element(n, 0).is_none_or(|a| a.utf8_text(self.source).ok() == Some("@_"))
                         && self.syntax.parent(n).is_some_and(|p| p.is(Kind::RefgenExpression))
                 }
@@ -627,9 +591,11 @@ impl<'a> Builder<'a> {
     /// Whether `$_[n]` is written as a scalar: assigned, edited in place
     /// (`=~ s///`, `++`), referenced or handed to a call by alias.
     fn writes_element(&self, n: Node<'a>) -> bool {
+        if crate::cst::assignment_targeting(self.syntax, n).is_some() {
+            return true;
+        }
         let Some(p) = self.syntax.parent(n) else { return false };
         match p.kind_of() {
-            Kind::AssignmentExpression => p.field(Field::Left) == Some(n),
             Kind::BinaryExpression => {
                 p.field(Field::Left) == Some(n)
                     && p.field(Field::Right).is_some_and(|r| r.is(Kind::SubstitutionRegexp) || r.is(Kind::TransliterationExpression))
@@ -787,7 +753,7 @@ impl<'a> Builder<'a> {
             key,
             path,
             scope,
-            span: Span { start: lands, end: lands },
+            span: self.write_site(level, &var_text, Span { start: lands, end: lands }),
             rhs: None,
             replaces: false,
             written_by: None,
@@ -819,10 +785,12 @@ impl<'a> Builder<'a> {
                 None => return false,
             }
         }
+        if crate::cst::assignment_targeting(self.syntax, held).is_some() {
+            return true;
+        }
         match p.kind_of() {
             Kind::ForStatement | Kind::PostfixForExpression | Kind::MapGrepExpression if p.field(Field::List) == Some(held) => true,
             Kind::RefgenExpression => true,
-            Kind::AssignmentExpression if p.field(Field::Left) == Some(held) => true,
             _ => match self.argument_of(deref) {
                 Some((_, pos, Some(name), _)) => crate::model::builtins::takes_its_container(name, pos),
                 Some((_, _, None, _)) => true,
@@ -905,6 +873,7 @@ impl<'a> Builder<'a> {
         if let Some(tail) = tail.filter(|_| typed) {
             path.push(tail);
         }
+        let lands = self.write_site(write.unwrap_or(left), &var_text, lands);
         self.key_writes.push(KeyWrite {
             var_text,
             key,
@@ -918,7 +887,7 @@ impl<'a> Builder<'a> {
         // The CFG joins past every construct holding the write: the
         // assignment that makes it, or the element expression itself.
         let write = write.unwrap_or_else(|| {
-            self.syntax.parent(left).filter(|p| p.is(Kind::AssignmentExpression) && p.field(Field::Left) == Some(left)).unwrap_or(left)
+            crate::cst::assignment_targeting(self.syntax, left).unwrap_or(left)
         });
         let var = self.key_writes.last().expect("pushed above").var_text.clone();
         self.part_writes.push((write, var));

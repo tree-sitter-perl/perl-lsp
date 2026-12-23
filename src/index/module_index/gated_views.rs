@@ -107,11 +107,6 @@ impl GatedViews {
             }
         }
     }
-
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
-        self.entries.len()
-    }
 }
 
 /// A per-file answer settled with the index, valid at the registration
@@ -184,9 +179,19 @@ impl<T: Clone + Default, K: SettledTags> Settled<T, K> {
             crate::util::ghost_stats::count(K::REENTERED);
             return T::default();
         }
-        SETTLING.with(|s| s.borrow_mut().push(key.clone()));
-        let settled = settle();
-        SETTLING.with(|s| s.borrow_mut().retain(|k| *k != key));
+        // Taken back however `settle` ends: a panic in it is caught per file,
+        // and the thread would answer this file empty from then on.
+        struct Settling;
+        impl Drop for Settling {
+            fn drop(&mut self) {
+                SETTLING.with(|s| s.borrow_mut().pop());
+            }
+        }
+        SETTLING.with(|s| s.borrow_mut().push(key));
+        let settled = {
+            let _settling = Settling;
+            settle()
+        };
         crate::util::ghost_stats::count(K::SETTLED);
         // Kept only when nothing moved while settling: a torn answer serves
         // this read alone.
@@ -194,5 +199,21 @@ impl<T: Clone + Default, K: SettledTags> Settled<T, K> {
             self.entries.insert(path.to_path_buf(), (generation, before, settled.clone()));
         }
         settled
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A panic while a file's answer settles is caught per file: the thread
+    /// that caught it settles the file when it is asked again.
+    #[test]
+    fn a_file_whose_settling_panicked_settles_again() {
+        let gates: Settled<Vec<u32>, GateTags> = Settled::default();
+        let path = Path::new("/a/Foo.pm");
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| gates.get_or_settle(path, 1, || 1, || panic!("settling"))));
+        assert!(ended.is_err());
+        assert_eq!(gates.get_or_settle(path, 1, || 1, || vec![7]), vec![7]);
     }
 }

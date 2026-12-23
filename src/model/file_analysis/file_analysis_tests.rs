@@ -2258,7 +2258,6 @@ $dog->speak();
 /// namespace that owns `list`.
 #[test]
 fn test_route_controller_token_resolves_cross_file() {
-    use crate::index::module_index::ModuleIndex;
     use std::sync::Arc;
 
     // App file declaring the route. The mojo-routes plugin turns the
@@ -2324,7 +2323,6 @@ fn test_route_controller_token_resolves_cross_file() {
 /// ```
 #[test]
 fn test_partial_route_brand_composes_with_camelize_cross_file() {
-    use crate::index::module_index::ModuleIndex;
     use std::sync::Arc;
 
     let app = build_fa_from_source(
@@ -2419,7 +2417,6 @@ fn test_partial_route_brand_composes_with_camelize_cross_file() {
 /// actually defines the method is chosen.
 #[test]
 fn test_route_controller_token_disambiguates_by_ownership() {
-    use crate::index::module_index::ModuleIndex;
     use std::sync::Arc;
 
     let app = build_fa_from_source(
@@ -2817,6 +2814,70 @@ fn a_string_eval_may_write_the_lexicals_it_can_reach() {
     assert_eq!(at("$d", 15), Some(InferredType::Undef));
 }
 
+/// The names a string eval reaches are read off its text's own tree: a
+/// name's sigil is its container's, a word that only looks like `eval` runs
+/// nothing, an escaped quote hides nothing, and text that runs text of its
+/// own reaches everything.
+#[test]
+fn a_string_evals_names_come_from_its_tree() {
+    use crate::model::witnesses::ReadPoint;
+    // Whether `$v`, undef before the eval, is still undef for certain after.
+    let untouched = |eval: &str| {
+        let fa = build_fa_from_source(&format!("sub f {{\n    my $v = undef;\n    {eval};\n    return;\n}}\n1;\n"));
+        fa.inferred_type_via_bag_ctx("$v", ReadPoint::position(Point { row: 3, column: 4 }), None) == Some(InferredType::Undef)
+    };
+    for writes in [
+        r#"eval '$v = 1'"#,
+        r#"eval '${ v } = 1'"#,
+        r#"eval "\$v = \"a\\n\"""#,
+        r#"eval 'print "$v"'"#,
+        r#"eval 's/x/$v = 1/e'"#,
+        r#"eval 's/x/f(\'$v\')/ee'"#,
+        r#"eval '/(?{ $n++ })/'"#,
+        r#"eval 'eval $code'"#,
+        r#"eval 'evalbytes $code'"#,
+        r#"eval '$x = ; foo( {'"#,
+        r#"eval "f($code)""#,
+        r#"evalbytes '$v = 1'"#,
+        r#"evalbytes $code"#,
+    ] {
+        assert!(!untouched(writes), "{writes}");
+    }
+    for spares in [
+        r#"eval '$w = 1'"#,
+        r#"eval '$v[0] = 1; $v{k} = 1; $#v'"#,
+        r#"eval '$evaluate = 1'"#,
+        r#"eval '# $v'"#,
+        r#"eval 'eval { $w = 1 }'"#,
+        r#"eval '$w = \'a\''"#,
+        r#"eval "\$w = \"a\"""#,
+        r#"eval '$main::v = 1'"#,
+        r#"eval ''"#,
+        r#"evalbytes '$w = 1'"#,
+        // Text ending in a name the grammar reads to a line end.
+        r#"eval '\${^LAST_FH}'"#,
+        // The file's own subs, which the sigil calls past the builtin.
+        r#"&eval"#,
+        r#"&eval($code)"#,
+        r#"&evalbytes($code)"#,
+    ] {
+        assert!(untouched(spares), "{spares}");
+    }
+}
+
+/// `&log($z)` calls the file's own `log`, so it says nothing the builtin's
+/// row says of its argument; `log($z)` does.
+#[test]
+fn a_sigil_call_is_never_the_builtin_of_its_name() {
+    use crate::model::witnesses::ReadPoint;
+    let after = |call: &str| {
+        let fa = build_fa_from_source(&format!("sub log {{ 1 }}\nsub f {{\n    my ($z) = @_;\n    {call};\n    return $z;\n}}\n1;\n"));
+        fa.inferred_type_via_bag_ctx("$z", ReadPoint::position(Point { row: 4, column: 11 }), None)
+    };
+    assert_ne!(after("log($z)"), after("1"), "the builtin takes a number");
+    assert_eq!(after("&log($z)"), after("1"));
+}
+
 /// `ref` of a union spells each arm's class, so a constructor called on
 /// it, or a bless into it, builds one of each; an arm that is no object
 /// spells no class, and an open value's classes stay open.
@@ -2840,7 +2901,9 @@ fn ref_of_a_union_names_each_arms_class() {
     assert_eq!(classes("$twin"), both, "{:?}", at("$twin"));
     assert_eq!(classes("$blessed"), both, "{:?}", at("$blessed"));
     assert_eq!(classes("$named"), both, "{:?}", at("$named"));
-    assert!(classes("$mt").is_empty(), "{:?}", at("$mt"));
+    // The `{}` arm says no class of its own; it takes none from the other.
+    assert_eq!(classes("$mt"), vec!["A".to_string()], "{:?}", at("$mt"));
+    assert!(at("$mt").is_some_and(|t| t.is_open()), "{:?}", at("$mt"));
     assert_eq!(classes("$ot"), vec!["A".to_string()], "{:?}", at("$ot"));
     assert!(at("$ot").is_some_and(|t| t.is_open()), "{:?}", at("$ot"));
 }
@@ -4345,12 +4408,12 @@ fn a_rewrite_into_a_wrapper_spells_one_wrapper() {
     let held = InferredType::Open(Box::new(InferredType::pending(7, None)));
     let solved = InferredType::Open(Box::new(InferredType::String));
     let out = held
-        .rewrite(&mut |_| None, &mut |t| matches!(t, InferredType::Pending { pass: 7, .. }).then(|| solved.clone()))
+        .rewrite(&Unordered, &mut |_| None, &mut |t| matches!(t, InferredType::Pending { pass: 7, .. }).then(|| solved.clone()))
         .expect("the name was rewritten");
     assert_eq!(out, solved);
     let maybe = InferredType::Optional(Box::new(InferredType::pending(7, None)));
     let out = maybe
-        .rewrite(&mut |_| None, &mut |t| matches!(t, InferredType::Pending { pass: 7, .. }).then(|| InferredType::Optional(Box::new(InferredType::String))))
+        .rewrite(&Unordered, &mut |_| None, &mut |t| matches!(t, InferredType::Pending { pass: 7, .. }).then(|| InferredType::Optional(Box::new(InferredType::String))))
         .expect("the name was rewritten");
     assert_eq!(out, InferredType::Optional(Box::new(InferredType::String)));
 }

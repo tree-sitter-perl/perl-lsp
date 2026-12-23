@@ -7,7 +7,7 @@
 //! `graph` is the lattice and the rounds (a store of cells: constants, joins,
 //! reads, writes, guards), `term` the equation terms and their build into
 //! cells, `solve` the driver (strongly connected groups, one settle each),
-//! `ty` the TYPE spelling a value prints as, `ir` the lab document runner,
+//! `arms` the one form a value's arms are held in, `ty` the TYPE spelling a value prints as, `ir` the lab document runner,
 //! `order` the class order a join consults, `shared` the list a value's
 //! parts are held in.
 //! Design: docs/adr/order-free-solver.md.
@@ -17,6 +17,7 @@
 //! engine it asks through `graph::EngineRules`, which the model implements
 //! and every solve is handed (`graph::SolveConfig::new`).
 
+pub mod arms;
 pub mod graph;
 pub mod ir;
 pub mod order;
@@ -32,7 +33,32 @@ pub mod ty;
 /// place (`util::query_budget`). The fold memo keys attachments by it too:
 /// it lives for one memo scope under its byte cap, so a collision a source
 /// file aims at slows that scope's lookups, not the bag's.
-pub(crate) type FixedState = std::hash::BuildHasherDefault<ahash::AHasher>;
+#[derive(Clone, Copy, Default)]
+pub(crate) struct FixedState;
 
+/// Named here, never `AHasher::default()`: with ahash's `runtime-rng`
+/// feature on (it is, by default) that draws its keys at random once per
+/// process.
+static FIXED: ahash::RandomState = ahash::RandomState::with_seeds(
+    0x243f_6a88_85a3_08d3,
+    0x1319_8a2e_0370_7344,
+    0xa409_3822_299f_31d0,
+    0x082e_fa98_ec4e_6c89,
+);
+
+impl std::hash::BuildHasher for FixedState {
+    type Hasher = ahash::AHasher;
+
+    fn build_hasher(&self) -> ahash::AHasher {
+        FIXED.build_hasher()
+    }
+}
+
+/// The solver's tables, in the one hasher whose order a run repeats.
+pub(crate) type HashMap<K, V> = std::collections::HashMap<K, V, FixedState>;
+pub(crate) type HashSet<K> = std::collections::HashSet<K, FixedState>;
+
+#[cfg(test)]
+mod fixed_state_tests;
 #[cfg(test)]
 mod laws_tests;

@@ -1,3 +1,4 @@
+#[cfg(feature = "cpp")]
 use crate::model::file_analysis::Acquire;
 use super::*;
 

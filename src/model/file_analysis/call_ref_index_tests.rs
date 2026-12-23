@@ -39,10 +39,6 @@ fn is_method_call(k: &RefKind) -> bool {
     matches!(k, RefKind::MethodCall { .. })
 }
 
-fn is_function_call(k: &RefKind) -> bool {
-    matches!(k, RefKind::FunctionCall { .. })
-}
-
 /// `Foo->new->bar()`: `bar`'s receiver is exactly the inner `Foo->new`
 /// call, never the outer `bar`.
 #[test]

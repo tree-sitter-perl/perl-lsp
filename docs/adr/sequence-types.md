@@ -190,8 +190,16 @@ length the list may have, and the rest holds what may stand past it. Two
 laws hold it (`join_law_tests::a_written_list_grows_with_its_entries`):
 the list grows with each entry, so the list an unknown call is in lies
 above the list any answer for that call gives; and it does not depend on
-which entry is solved first. A computed list keeps
-`COMPUTED_SLOTS` positions, a written one all of them.
+which entry is solved first.
+
+A computed list keeps `COMPUTED_SLOTS` positions, a written one all of
+them. Where the list ends in a group that repeats, whole groups are dropped
+(`kept_before_group`), so what is kept stays in step with the group
+(`join_law_tests::a_long_list_is_cut_by_whole_groups`; Lean Rules.lean
+`cut_mono`). A closed list has no group to stay in step with: cut past the
+cap, it does not lie below a shorter list that ends in a group of two or
+more, and no cut of it can (`cut_exact_wrong`). So for a closed computed
+list of more than `COMPUTED_SLOTS` values the first law does not hold.
 
 The arity an arm is picked by counts a call as written, one value
 (`->name($self->x)` picks the setter), and `(a => f(), b => 1)` keeps `b`

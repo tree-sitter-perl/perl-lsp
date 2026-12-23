@@ -3,4 +3,3 @@
 
 pub mod receivers;
 pub mod stated;
-pub mod verdicts;

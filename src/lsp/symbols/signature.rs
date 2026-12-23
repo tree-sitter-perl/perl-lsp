@@ -309,7 +309,7 @@ pub(super) fn dispatch_target_items_for(
     use crate::model::file_analysis::SymbolDetail;
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut out: Vec<CompletionItem> = Vec::new();
-    let mut emit = |handler: crate::model::file_analysis::HandlerSeen<'_>| {
+    let emit = |handler: crate::model::file_analysis::HandlerSeen<'_>| {
         let sym = handler.sym;
         let SymbolDetail::Handler { .. } = &sym.detail else { return };
         let name = handler.spelled();
@@ -734,7 +734,7 @@ fn native_signature_help(
                             .param_declared_type(p, Some(module_index))
                             .or_else(|| analysis.inferred_type_via_bag_ctx(&p.name, crate::model::witnesses::ReadPoint::position(sig_info.body_end), Some(module_index))),
                     };
-                    if let Some(ty) = ty.filter(InferredType::is_known) {
+                    if let Some(ty) = ty.and_then(crate::model::file_analysis::Shown::known) {
                         format!("{}: {}", base, analysis.render_type(&ty))
                     } else {
                         base

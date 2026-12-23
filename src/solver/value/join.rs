@@ -11,7 +11,7 @@ use crate::util::stack::with_stack_headroom;
 
 /// What [`Value::holds_never_part`] found of each shared list it walked, by
 /// the list and the layout it was read through.
-type NeverParts = std::collections::HashMap<(usize, u32, u32), bool, crate::solver::FixedState>;
+type NeverParts = crate::solver::HashMap<(usize, u32, u32), bool>;
 
 /// Where a list ends early: its first slot that may be missing and holds
 /// nothing (`Seq::new`).
@@ -728,7 +728,7 @@ impl<K: Kinds> Value<K> {
     /// class name never reaches the bag unresolved whatever shape wraps it.
     pub fn map_class_names(self, f: &mut dyn FnMut(&str) -> String) -> Self {
         use crate::solver::value::Value::*;
-        let mapped = self.rewrite(&mut |_| None, &mut |t| match t {
+        let mapped = self.rewrite(&Unordered, &mut |_| None, &mut |t| match t {
             ClassName(c) => Some(ClassName(f(c))),
             FirstParam { package } => Some(FirstParam { package: f(package) }),
             Parametric(v::ParametricType::ResultSet { base, row }) => Some(Parametric(v::ParametricType::ResultSet {
@@ -830,7 +830,7 @@ impl<K: Kinds> Value<K> {
     /// in, or that none runs at all.
     pub(crate) fn says_its_class(&self) -> bool {
         match self.without_hope() {
-            Value::RefTagOf { names, .. } => names.is_some(),
+            Value::RefTagOf { names, .. } => names.as_ref().is_some_and(|c| !c.receiver_is_open()),
             Value::Undef | Value::Never | Value::Parametric(_) | Value::Pending { .. } | Value::Lazy(_) => true,
             t => t.class_name().is_some(),
         }
@@ -1181,18 +1181,19 @@ impl<K: Kinds> Value<K> {
     /// `site`: on each arm of the defined part, the class that arm is (its
     /// marks ride along, so `(ref $self)->new` builds on the class the call
     /// was made on), and the string names them all (`Fixed|Percent`). An
-    /// arm that is no object spells a reftype token or nothing, so the
-    /// string names no class; an open value names its known classes open,
-    /// as the value is. An operand with no value makes none.
-    pub fn ref_tag(&self, via: RefTagFn, site: K::Site, subject: Option<String>) -> Value<K> {
+    /// arm that says no class (a shape may still be blessed) leaves the
+    /// others named and the string open (`Fixed|…`), as an open value does:
+    /// one more arm never takes a name away. An operand with no value makes
+    /// none.
+    pub fn ref_tag(&self, via: RefTagFn, site: K::Site, subject: Option<String>, order: &dyn TypeOrder) -> Value<K> {
         if matches!(self, Value::Never) {
             return self.clone();
         }
-        let value = self.so_far();
-        let spelled: Option<Vec<Value<K>>> = value
-            .receiver_arms()
+        let value = self.so_far(order);
+        let arms = value.receiver_arms();
+        let spelled: Vec<Value<K>> = arms
             .iter()
-            .map(|arm| match arm.without_hope() {
+            .filter_map(|arm| match arm.without_hope() {
                 // The invocant's class is still the invocant's: `ref $self`
                 // names whatever class the call was made on.
                 Value::FirstParam { package } => Some(Value::FirstParam { package: package.clone() }),
@@ -1201,8 +1202,9 @@ impl<K: Kinds> Value<K> {
             .collect();
         // The arms come from one canonical value, so no class is beside an
         // ancestor of its own: the join only dedups two arms of one class.
-        let names = spelled.and_then(|arms| join_all(&arms, &Unordered)).map(|named| match value.receiver_is_open() {
-            true => join(&named, &Value::Unknown, &Unordered),
+        let unnamed = spelled.len() < arms.len();
+        let names = join_all(&spelled, order).map(|named| match unnamed || value.receiver_is_open() {
+            true => join(&named, &Value::Unknown, order),
             false => named,
         });
         Value::RefTagOf { subject, site, via, of: None, names: names.map(Box::new) }
@@ -1321,6 +1323,7 @@ impl<K: Kinds> Value<K> {
     /// variant that grows an attachment can't be skipped by a span rewrite.
     pub fn for_each_attachment_mut(&mut self, f: &mut dyn FnMut(&mut K::Attachment)) {
         let rewritten = self.rewrite(
+            &Unordered,
             &mut |t| match t {
                 Value::CodeRef { return_edge: Some(a) } => {
                     let mut a = a.clone();
@@ -1355,8 +1358,9 @@ impl<K: Kinds> Value<K> {
 
     /// The value with each invocant it holds replaced by what `f` says a
     /// method of that package was called on.
-    pub fn settle_invocant(self, f: &mut dyn FnMut(&str) -> Value<K>) -> Value<K> {
+    pub fn settle_invocant(self, order: &dyn TypeOrder, f: &mut dyn FnMut(&str) -> Value<K>) -> Value<K> {
         let settled = self.rewrite(
+            order,
             &mut |t| match t {
                 Value::FirstParam { package } => Some(f(package)),
                 _ => None,
@@ -1369,11 +1373,20 @@ impl<K: Kinds> Value<K> {
     /// This value as the receiver a method called on it runs with: a
     /// string naming a class calls the class's method (`(ref $self)->new`),
     /// whose `$class` is that class, and one naming several dispatches on
-    /// each. Every reader that splits a receiver into the classes it
-    /// dispatches on reads it through this.
+    /// each. One rule per arm, whatever stands beside it (`ref($i) || $i` is
+    /// a class's name or the object). Every reader that splits a receiver
+    /// into the classes it dispatches on reads it through this.
     pub fn into_invocant(self) -> Value<K> {
+        let names = |t: &Value<K>| matches!(t, Value::RefTagOf { names: Some(_), .. });
         match self {
             Value::RefTagOf { names: Some(c), .. } => *c,
+            Value::Union(arms) if arms.iter().any(names) => {
+                let called_on: Vec<Value<K>> = arms.iter().cloned().map(Value::into_invocant).collect();
+                join_all(&called_on, &Unordered).unwrap_or(Value::Unknown)
+            }
+            Value::Open(known) if !known.is_string() || names(&known) => join(&known.into_invocant(), &Value::Unknown, &Unordered),
+            Value::Optional(inner) => join(&inner.into_invocant(), &Value::Undef, &Unordered),
+            Value::Hopefully(inner) => Value::hoped(inner.into_invocant()),
             t => t,
         }
     }
@@ -1849,7 +1862,7 @@ fn join_arms<K: Kinds>(
 /// The key lists one outermost [`join`] has joined, by the pair of lists.
 struct SharedJoins<K: Kinds>(std::marker::PhantomData<K>);
 
-type JoinedKeys<K: Kinds> = std::collections::HashMap<
+type JoinedKeys<K: Kinds> = crate::solver::HashMap<
     (usize, usize),
     Vec<(
         v::SharedKeys<K>,
@@ -1858,16 +1871,14 @@ type JoinedKeys<K: Kinds> = std::collections::HashMap<
         Option<v::KeyRest<K>>,
         v::SharedKeys<K>,
     )>,
-    crate::solver::FixedState,
 >;
 
 /// The lists one outermost [`join`] has merged, by the pair of slot lists:
 /// each entry holds both sides (so neither address is reused while it
 /// stands), whether the order merged lists of two lengths, and the merge.
-type JoinedSeqs<K: Kinds> = std::collections::HashMap<
+type JoinedSeqs<K: Kinds> = crate::solver::HashMap<
     (usize, usize),
     Vec<(v::Seq<K>, v::Seq<K>, Value<K>)>,
-    crate::solver::FixedState,
 >;
 
 thread_local! {
@@ -2109,7 +2120,7 @@ impl<K: Kinds> Value<K> {
     fn widened(self, order: &dyn TypeOrder, trace: &mut dyn FnMut(&dyn Fn() -> Widening<K>)) -> Value<K> {
         use Value as T;
         let trace = std::cell::RefCell::new(trace);
-        let narrow = self.rewrite(&mut |_| None, &mut |t| match t {
+        let narrow = self.rewrite(order, &mut |_| None, &mut |t| match t {
             T::Union(arms) if over_cap(arms) => {
                 let capped = capped(arms.to_vec(), order, &mut **trace.borrow_mut());
                 // Within the cap as it stands (more lists than kinds, none
@@ -2533,6 +2544,7 @@ fn join_key_rests<K: Kinds>(
 /// many times the value holds it, and a part nothing changed keeps its
 /// allocation, so a rewrite is linear in the DAG and leaves it one.
 struct Rewrite<'f, K: Kinds> {
+    order: &'f dyn TypeOrder,
     pre: &'f mut dyn FnMut(&Value<K>) -> Option<Value<K>>,
     post: &'f mut dyn FnMut(&Value<K>) -> Option<Value<K>>,
     /// By the shared list a node holds: each node met holding it (a node is
@@ -2540,9 +2552,9 @@ struct Rewrite<'f, K: Kinds> {
     /// rewrote to.
     /// Keyed by whether the node stood inside a recursion's defs, where
     /// its unions are gathered, not joined (`in_defs`).
-    done: std::collections::HashMap<(usize, bool), Vec<(Value<K>, Option<Value<K>>)>, crate::solver::FixedState>,
+    done: crate::solver::HashMap<(usize, bool), Vec<(Value<K>, Option<Value<K>>)>>,
     /// Each recursion rewritten, by its defs: what each def is now.
-    recursions: std::collections::HashMap<usize, Option<Vec<Value<K>>>, crate::solver::FixedState>,
+    recursions: crate::solver::HashMap<usize, Option<Vec<Value<K>>>>,
     /// How many recursions' defs the rewrite stands inside: a def's arms
     /// may hold its back-references, free there, which no join outside the
     /// recursion's graph can read, so they are gathered as they are and
@@ -2570,14 +2582,19 @@ impl<K: Kinds> v::Held<K> {
                     .map(|now| v::Held::raw(now[r.root() as usize].clone()).hoped(hoped))
             }
             Value::RecVar(_) => None,
-            t => t.rewrite_in(rw).map(|t| v::Held::new(t).hoped(self.hoped)),
+            // A slot proven present holds undef where its value turns out to
+            // be missing, as the solver lays one (`PStep::Stored`).
+            t => t.rewrite_in(rw).map(|t| match self.hoped {
+                true => v::Held::new(t).hoped(true),
+                false => v::Held::new(t.stored()),
+            }),
         }
     }
 
     fn any_node_in(
         &self,
         f: &mut dyn FnMut(&Value<K>) -> bool,
-        seen: &mut std::collections::HashSet<usize, crate::solver::FixedState>,
+        seen: &mut crate::solver::HashSet<usize>,
     ) -> bool {
         match self.term() {
             t @ Value::Rec(r) => {
@@ -2591,7 +2608,7 @@ impl<K: Kinds> v::Held<K> {
         &self,
         m: NodeMark,
         f: &mut dyn FnMut(&Value<K>) -> bool,
-        seen: &mut std::collections::HashSet<usize, crate::solver::FixedState>,
+        seen: &mut crate::solver::HashSet<usize>,
     ) -> bool {
         match self.term() {
             t @ Value::Rec(r) => {
@@ -2612,12 +2629,17 @@ impl<K: Kinds> v::Held<K> {
 impl<K: Kinds> Value<K> {
     /// This value rewritten by `pre` and `post` (`Rewrite`), or `None`
     /// where neither changed anything.
+    ///
+    /// Arms the rewrite made alike, or made one a kind of another, are
+    /// joined again under `order`: the order the value was made under, so
+    /// a part put in later folds as one there from the start would have.
     pub fn rewrite(
         &self,
+        order: &dyn TypeOrder,
         pre: &mut dyn FnMut(&Value<K>) -> Option<Value<K>>,
         post: &mut dyn FnMut(&Value<K>) -> Option<Value<K>>,
     ) -> Option<Value<K>> {
-        self.rewrite_in(&mut Rewrite { pre, post, done: Default::default(), recursions: Default::default(), in_defs: 0 })
+        self.rewrite_in(&mut Rewrite { order, pre, post, done: Default::default(), recursions: Default::default(), in_defs: 0 })
     }
 
     fn rewrite_in(&self, rw: &mut Rewrite<K>) -> Option<Value<K>> {
@@ -2679,18 +2701,18 @@ impl<K: Kinds> Value<K> {
             }
             // Two arms the rewrite made alike are one arm.
             T::Union(arms) => rewrite_all(arms, rw).map(|arms| match rw.in_defs {
-                0 => join_all(&arms, &Unordered).unwrap_or(Value::Unknown),
+                0 => join_all(&arms, rw.order).unwrap_or(Value::Unknown),
                 _ => gathered_arms(arms),
             }),
             // A wrapper over what the rewrite made a wrapped value is one
             // wrapper, spelled as the join spells it (`Open(Open(T))` is
             // `Open(T)`), as a union's alike arms are one arm.
             T::Optional(t) => t.rewrite_in(rw).map(|t| match rw.in_defs {
-                0 => join(&t, &T::Undef, &Unordered),
+                0 => join(&t, &T::Undef, rw.order),
                 _ => T::Optional(Box::new(t)),
             }),
             T::Open(t) => t.rewrite_in(rw).map(|t| match rw.in_defs {
-                0 => join(&t, &T::Unknown, &Unordered),
+                0 => join(&t, &T::Unknown, rw.order),
                 _ => T::Open(Box::new(t)),
             }),
             // Absence is a fact beside the value (`hoped`): a held value the
@@ -2763,7 +2785,7 @@ impl<K: Kinds> Value<K> {
     /// there is passed over, and every list met here is added to it.
     pub(crate) fn any_node_beyond(
         &self,
-        seen: &mut std::collections::HashSet<usize, crate::solver::FixedState>,
+        seen: &mut crate::solver::HashSet<usize>,
         f: &mut dyn FnMut(&Value<K>) -> bool,
     ) -> bool {
         self.any_node_in(f, seen)
@@ -2813,7 +2835,7 @@ impl<K: Kinds> Value<K> {
         &self,
         m: NodeMark,
         f: &mut dyn FnMut(&Value<K>) -> bool,
-        seen: &mut std::collections::HashSet<usize, crate::solver::FixedState>,
+        seen: &mut crate::solver::HashSet<usize>,
     ) -> bool {
         use Value as T;
         if f(self) {
@@ -2860,7 +2882,7 @@ impl<K: Kinds> Value<K> {
     /// at every place it stands (as the wire's `Ref`s expand); saturates.
     /// Linear in the value as held: a shared list is sized once.
     pub fn expanded_nodes(&self) -> u64 {
-        type Sizes = std::collections::HashMap<usize, u64, crate::solver::FixedState>;
+        type Sizes = crate::solver::HashMap<usize, u64>;
         fn held<K: Kinds>(h: &v::Held<K>, sizes: &mut Sizes) -> u64 {
             match h.term() {
                 Value::Rec(r) => {
@@ -2925,7 +2947,7 @@ impl<K: Kinds> Value<K> {
     fn any_node_in(
         &self,
         f: &mut dyn FnMut(&Value<K>) -> bool,
-        seen: &mut std::collections::HashSet<usize, crate::solver::FixedState>,
+        seen: &mut crate::solver::HashSet<usize>,
     ) -> bool {
         use Value as T;
         if f(self) {

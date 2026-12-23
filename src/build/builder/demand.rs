@@ -346,9 +346,9 @@ impl<'a> Builder<'a> {
                 list
             }
             Kind::Func1opCallExpression => {
-                let op = cond.child(0)?.utf8_text(self.source).ok()?;
                 let arg = crate::cst::nth_element(cond, 0)?;
-                if op != "defined" || !self.names_demand_test(arg) {
+                let asked = crate::cst::func1op_name(cond, self.source).and_then(crate::model::builtins::asks_of_operand);
+                if asked != Some(crate::model::builtins::Asked::Defined) || !self.names_demand_test(arg) {
                     return None;
                 }
                 some

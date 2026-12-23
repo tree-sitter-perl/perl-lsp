@@ -88,21 +88,22 @@ impl EngineRules for SolverRules {
         };
         let ProjectionStep::RefTag { via, site, subject } = step else { return None };
         // An arm the engine holds no object for (a shape, a reference, a
-        // unit) makes the tag name nothing.
-        let arms: Option<Vec<InferredType>> = arms
+        // unit) says no class: the tag names the others, open.
+        let known: Vec<InferredType> = arms
             .iter()
-            .map(|a| match a {
+            .filter_map(|a| match a {
                 TagArm::Class(c) => Some(InferredType::ClassName(c.to_string())),
                 TagArm::Whole(v) => value_of(v).cloned(),
                 TagArm::NoObject => None,
             })
             .collect();
-        let one = match (top, arms.and_then(|arms| join_all(&arms, &Unordered))) {
+        let open = open || known.len() < arms.len();
+        let one = match (top, join_all(&known, &Unordered)) {
             (false, Some(t)) if open => join(&t, &InferredType::Unknown, &Unordered),
             (false, Some(t)) => t,
             _ => InferredType::Unknown,
         };
-        whole(one.ref_tag(*via, *site, subject.clone()))
+        whole(one.ref_tag(*via, *site, subject.clone(), &Unordered))
     }
 
     fn code_ref(&self) -> Opaque {
