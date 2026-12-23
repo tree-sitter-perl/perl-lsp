@@ -287,10 +287,13 @@ impl Surface {
                 name: pkg.clone(),
                 ..Default::default()
             });
-            let mut parents = parents.clone();
-            parents.sort_unstable();
-            parents.dedup();
-            entry.parents = parents;
+            // in the order Perl looks a method up in, which picks the callee
+            entry.parents = Vec::with_capacity(parents.len());
+            for p in parents {
+                if !entry.parents.contains(p) {
+                    entry.parents.push(p.clone());
+                }
+            }
             entry.is_role = *is_role;
             entry.flavor = flavor.bits();
         }

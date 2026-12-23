@@ -276,3 +276,11 @@ fn a_union_cut_before_its_classes_are_ordered_leaves_the_answer_to_the_file() {
     }
     assert!(broken.is_empty(), "the surface stood and an answer moved: {broken:?}");
 }
+
+/// Perl looks a method up in a class's parents in the order they stand.
+#[test]
+fn parents_in_another_order_show_in_the_surface() {
+    let file = |isa: &str| surface_fingerprint(&Surface::project(&analyze(&format!("package K;\nour @ISA = ({isa});\n1;\n"))));
+    assert_ne!(file("'Mid1', 'Mid2'"), file("'Mid2', 'Mid1'"));
+    assert_eq!(file("'Mid1', 'Mid2'"), file("'Mid1', 'Mid2', 'Mid1'"));
+}

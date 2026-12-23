@@ -113,6 +113,8 @@ the key's system (`FileAnalysis::edge_answers`, `StoredRow::digest`):
 - What a system goes on without is part of the surface too
   (`Surface::assumed`): a fact asked of another file, a receiver a call waits
   on, and how each callable of the file ends (`EdgeReads`).
+- A package's parents are compared in the order they stand, which is the
+  order Perl looks a method up in.
 - An exit answers with a free unknown in these runs (`engine::outside`), so a
   loop over one stays open. Answered by nothing, the loop closes as if
   nothing were left to ask, and an edit inside it does not show.
