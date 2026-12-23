@@ -9,8 +9,7 @@
 //!
 //! The cap is BYTE-based (`maxCacheMb`), not count-based: cpp bags average
 //! ~700 KB/file (10–100× a Perl module), so a count cap would either thrash or
-//! blow the footprint. `cap_bytes == 0` disables retention (rehydrate-and-drop)
-//! for the most aggressive footprint.
+//! blow the footprint.
 //!
 //! Concurrency: a `DashMap` + atomic recency clock. `bag_for` never holds a
 //! shard guard across the SQLite decode (it reads/inserts under short per-shard
@@ -51,7 +50,7 @@ pub struct PackBagCache {
     /// only under `PERL_LSP_GHOST_STATS`; this one is always live so the
     /// alarm is assertable.
     resyncs: AtomicUsize,
-    /// `maxCacheMb * 1 MiB`. `0` ⇒ never retain (rehydrate-and-drop).
+    /// `maxCacheMb * 1 MiB`.
     /// Monotone after construction (`raise_cap`): a batch sweep sizes the
     /// cache up to its working set, never down — a cap that shrinks below
     /// one entry is the `evict_to_cap` collapse (`docs/adr/memory-slice-2-lru.md`).
@@ -219,8 +218,8 @@ impl PackBagCache {
             loaded.evict_to(crate::model::file_analysis::Residency::RowsOnly);
         }
         let fa = Arc::new(loaded);
-        if !retain || self.cap_bytes() == 0 {
-            return Ok(fa); // rehydrate-and-drop
+        if !retain {
+            return Ok(fa);
         }
         // Retain only if no invalidation landed during the decode — the
         // decoded copy may be the generation the invalidate was erasing.
@@ -336,22 +335,6 @@ mod tests {
         let mut parser = crate::build::builder::create_parser();
         let tree = parser.parse(src, None).unwrap();
         crate::build::builder::build(&tree, src.as_bytes())
-    }
-
-    #[test]
-    fn cap_zero_never_retains() {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let c = calls.clone();
-        let cache = PackBagCache::new(0, move |_p, _want_bag: bool| {
-            c.fetch_add(1, Ordering::Relaxed);
-            Ok(empty_fa())
-        });
-        let p = PathBuf::from("/x/a.h");
-        assert!(cache.bag_for(&p).is_some());
-        assert!(cache.bag_for(&p).is_some());
-        // Every access re-decodes; nothing is retained.
-        assert_eq!(calls.load(Ordering::Relaxed), 2);
-        assert_eq!(cache.entries.len(), 0);
     }
 
     #[test]

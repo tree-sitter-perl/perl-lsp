@@ -20,7 +20,7 @@ use super::*;
 //   * BYTE-ACCOUNTED LRU cap. Retention is bounded by `cap_bytes`; the LRU tail
 //     is evicted on insert, never the just-inserted key (a single oversized
 //     entry over the whole cap still resolves the query it was loaded for — the
-//     `PackBagCache` rule). A cap of 0 means never retain (compute-and-drop).
+//     `PackBagCache` rule).
 //
 // The two are coupled: a cap makes eviction real, which makes recompute storms
 // possible on an evicted shared cone — single-flight collapses each storm to one
@@ -239,7 +239,7 @@ where
         guard.armed = false;
         let out = match outcome {
             Some(Fill::Store(v, bytes)) => {
-                if !cancelled && self.cap_bytes > 0 {
+                if !cancelled {
                     if let Some(old) = st.entries.remove(&key) {
                         st.total_bytes -= old.bytes;
                     }
@@ -317,11 +317,9 @@ where
 
 /// Per-cache byte cap. Each of the four gather caches gets its own default
 /// (justified at its constructor); `PERL_LSP_GATHER_CACHE_MB` overrides ALL of
-/// them to one value (0 ⇒ never retain — the most aggressive footprint, for
-/// A/B'ing the cap's cost). Mirrors the `maxCacheMb` / `PERL_LSP_*` precedents.
+/// them to one value.
 pub(super) fn gather_cap_bytes(default_mb: usize) -> usize {
-    let mb = crate::util::settings::Cap::GatherCache.number().unwrap_or(default_mb);
-    mb.saturating_mul(1024 * 1024)
+    crate::util::settings::Cap::GatherCache.bytes_or_stock(default_mb)
 }
 
 fn macro_heap_bytes(m: &Macro) -> usize {
