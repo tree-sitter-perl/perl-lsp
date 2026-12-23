@@ -1579,9 +1579,15 @@ struct ResumedWriteFold {
 }
 
 /// The witnesses of `raw` a read at a site up to `last` can see, by their
-/// places in the bag.
+/// places in the bag. A write is none of them: laying reads it only as a
+/// delta (`splice_grown` drops it from every base), and those are compared
+/// as `laid`.
 fn write_fold_seen(raw: &[&Witness], places: &[usize], last: Point) -> Vec<usize> {
-    raw.iter().zip(places).filter(|(w, _)| w.span.start == w.span.end || w.span.start <= last).map(|(_, at)| *at).collect()
+    raw.iter()
+        .zip(places)
+        .filter(|(w, _)| !matches!(w.payload, WitnessPayload::Extend(_)) && (w.span.start == w.span.end || w.span.start <= last))
+        .map(|(_, at)| *at)
+        .collect()
 }
 
 /// Where `q`'s place keeps its write fold, when an open memo may share it.
@@ -4186,6 +4192,18 @@ pub(crate) fn materialize_reads() -> u64 {
     MATERIALIZE_READS.with(|c| c.get())
 }
 
+#[cfg(test)]
+thread_local! {
+    static WRITES_LAID: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Writes this thread's reads laid over what stood under them. Read as a
+/// difference.
+#[cfg(test)]
+pub(crate) fn writes_laid() -> u64 {
+    WRITES_LAID.with(|c| c.get())
+}
+
 #[derive(Default)]
 pub struct ReducerRegistry {
     reducers: Vec<Box<dyn WitnessReducer>>,
@@ -6153,6 +6171,8 @@ impl ReducerRegistry {
             }
         }
         for (i, d) in deltas.into_iter().skip(start) {
+            #[cfg(test)]
+            WRITES_LAID.with(|c| c.set(c.get() + 1));
             let WitnessPayload::Extend(x) = &d.payload else { unreachable!("filtered above") };
             // A call's write through an alias is no write where its callee
             // writes no argument it is handed.
