@@ -531,11 +531,11 @@ fn a_spent_query_stops_the_store() {
     assert!(spent.work > 1 && spent.bytes > 1, "{spent:?}");
     for allowed in [0, 1, spent.work / 2, spent.work - 1] {
         let (out, _) = under(Budgets { work: allowed, bytes: UNBOUNDED });
-        assert!(matches!(out, Err(ir::Refusal::Spent)), "work budget {allowed} of {}", spent.work);
+        assert!(matches!(out, Err(crate::solver::solve::Refusal::Spent)), "work budget {allowed} of {}", spent.work);
     }
     for allowed in [0, spent.bytes / 2, spent.bytes - 1] {
         let (out, _) = under(Budgets { work: UNBOUNDED, bytes: allowed });
-        assert!(matches!(out, Err(ir::Refusal::Spent)), "bytes budget {allowed} of {}", spent.bytes);
+        assert!(matches!(out, Err(crate::solver::solve::Refusal::Spent)), "bytes budget {allowed} of {}", spent.bytes);
     }
     let (exact, _) = under(Budgets { work: spent.work, bytes: spent.bytes });
     assert_eq!(ir::every_json(&exact.unwrap()), whole, "a budget of exactly what it spends");

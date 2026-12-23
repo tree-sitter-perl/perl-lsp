@@ -419,16 +419,6 @@ pub fn open_and_load_diag(
     load_with_wal_fallback(&db_path_for(&dir, lang), paths, want_bag)
 }
 
-#[cfg(test)]
-pub fn open_and_load_diag(
-    _cache_key: Option<&str>,
-    _lang: &str,
-    _paths: &[String],
-    _want_bag: bool,
-) -> Result<FileAnalysis, RehydrateMiss> {
-    Err(RehydrateMiss::NoRow)
-}
-
 /// `open_and_load_diag` with the happy path on a RETAINED connection — the
 /// connection a `RetainedReader` keeps, so a bag-LRU miss pays no fresh
 /// open + WAL handshake before its decode.

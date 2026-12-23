@@ -619,10 +619,6 @@ impl PackageParents {
         self.parents.contains_key(package)
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = (&String, &Vec<String>)> {
-        self.parents.iter()
-    }
-
     pub fn to_map(&self) -> HashMap<String, Vec<String>> {
         self.parents.clone()
     }

@@ -9,7 +9,7 @@
 //! A hold that carries a copy (`so_far`) is a later pass's, not an equation's.
 
 pub use crate::solver::graph::LangRules;
-use crate::solver::ir;
+use crate::solver::solve::Refusal;
 use crate::solver::ty::Ty;
 use crate::solver::graph::N;
 use crate::model::file_analysis::{DefName, InferredType, KTerm, Keyer, Lower, TypeOrder, Unlowered};
@@ -329,14 +329,6 @@ impl DeferredTable {
         self.map.contains_key(k)
     }
 
-    fn keys(&self) -> impl Iterator<Item = &u32> {
-        self.map.keys()
-    }
-
-    fn len(&self) -> usize {
-        self.map.len()
-    }
-
     fn is_empty(&self) -> bool {
         self.map.is_empty()
     }
@@ -420,10 +412,6 @@ impl AuxTable {
             f(a);
         }
         self.index(k);
-    }
-
-    fn keys(&self) -> impl Iterator<Item = &u32> {
-        self.map.keys()
     }
 
     /// The live aux whose equation is `a`, if one is.
@@ -1815,7 +1803,7 @@ impl SysKey {
 
     /// The system solved: every unknown's answer by its position, the work
     /// charged to the asker's query (`Store::charge`).
-    fn run(&self, untyped: Untyped) -> Result<Solved, ir::Refusal> {
+    fn run(&self, untyped: Untyped) -> Result<Solved, Refusal> {
         use crate::solver::solve::{solve_system, Solver, System};
         // An answer may be as large as what the equations hold, and a print
         // past that is only its shared parts unfolding: as every seam that
@@ -1836,7 +1824,7 @@ impl SysKey {
                 sys.eqs.insert(i, lower.term(t));
             }
             if lower.refused {
-                return Err(ir::Refusal::Refused("a value with no spelling".into()));
+                return Err(Refusal::Refused("a value with no spelling".into()));
             }
         }
         let mut solver = Solver::new(&mut store);
@@ -1844,11 +1832,11 @@ impl SysKey {
         let sol = solve_system(&mut solver, &sys, None);
         drop(solver);
         if store.spent() {
-            return Err(ir::Refusal::Spent);
+            return Err(Refusal::Spent);
         }
         let seen = store.lazy_seen();
         if untyped == Untyped::Refused && !seen.is_empty() {
-            return Err(ir::Refusal::Lazy(seen));
+            return Err(Refusal::Lazy(seen));
         }
         // Every unknown asked for is printed as the value of its own root (what names
         // a def of a recursion it is).
@@ -1857,7 +1845,7 @@ impl SysKey {
         let every = store.finalize_tagged(&roots, &tags);
         // printing settles what the solve made, which the budget may stop
         if store.spent() {
-            return Err(ir::Refusal::Spent);
+            return Err(Refusal::Spent);
         }
         if store.stats.print_cut > 0 {
             crate::util::ghost_stats::count("solver.print_cut");
@@ -2079,9 +2067,9 @@ pub fn solve_frames_named(eqs: &[Equation<'_>], order: &dyn TypeOrder, untyped: 
     crate::util::query_budget::charge_work(eqs.len() as u64);
     let every = solve_memo::solved(eqs.len(), &key, || {
         crate::util::ghost_stats::timed("solver.run", || key.run(untyped)).map_err(|r| match r {
-            ir::Refusal::Lazy(names) => Unspelled::Lazy(names),
-            ir::Refusal::Refused(m) => Unspelled::Refused(m),
-            ir::Refusal::Spent => {
+            Refusal::Lazy(names) => Unspelled::Lazy(names),
+            Refusal::Refused(m) => Unspelled::Refused(m),
+            Refusal::Spent => {
                 crate::util::ghost_stats::count("solver.spent");
                 Unspelled::Spent
             }
@@ -2169,6 +2157,7 @@ mod solve_memo {
     }
 }
 
+#[cfg(test)]
 /// How two engine answers compare in the solver's order (by meaning).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Compared {
@@ -2180,6 +2169,7 @@ pub enum Compared {
     Unspelled,
 }
 
+#[cfg(test)]
 /// `a` against `b`: `Wider` when `a` sits above `b`.
 pub fn compare(a: &InferredType, b: &InferredType) -> Compared {
     let mut s = crate::solver::graph::Store::new(&crate::model::file_analysis::SOLVER_RULES);
@@ -2286,7 +2276,7 @@ mod tests {
 
     /// `set_aside_closed` by its definition, over every unknown set aside.
     fn closed_by_definition() -> Option<(u32, Vec<u32>)> {
-        let mut keys: Vec<u32> = DEFERRED.with(|d| d.borrow().keys().copied().collect());
+        let mut keys: Vec<u32> = DEFERRED.with(|d| d.borrow().map.keys().copied().collect());
         REREAD.with(|r| keys.extend(r.borrow().iter().filter(|k| is_live(**k))));
         keys.sort_unstable();
         let held = held_by_rows();
@@ -2393,7 +2383,7 @@ mod tests {
                 settle(&mut names);
             }
             assert!(DEFERRED.with(|d| d.borrow().is_empty()), "seed {seed}: a frame is left set aside");
-            let left: Vec<u32> = AUX.with(|a| a.borrow().keys().copied().collect());
+            let left: Vec<u32> = AUX.with(|a| a.borrow().map.keys().copied().collect());
             forget_aux(&left);
         }
         (found, crate::util::query_budget::used().work)
