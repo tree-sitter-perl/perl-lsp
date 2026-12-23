@@ -253,6 +253,10 @@ pub(super) struct Proven<'a> {
     /// and in a chain the conditions tried after it. A write there leaves a
     /// value the test never saw.
     since: Vec<Span>,
+    /// What tests run later in the chain prove of the same subject, in the
+    /// order they run: the first still standing is what holds, where a write
+    /// ended the ones before it (`!$x || !($x = f())`).
+    or_later: Vec<Proven<'a>>,
 }
 
 /// A pending tag guard (`$ref eq 'ARRAY'`): re-derived each fold iteration,
@@ -270,8 +274,9 @@ pub(super) struct TagNarrowing {
 /// payload's strength differs — a proof outranks every other belief, a
 /// use ranks below a value and a class.
 pub(super) enum RegionFact {
-    /// `since` is [`Proven::since`].
-    Guard { op: NarrowOp, since: Vec<Span> },
+    /// `since` is [`Proven::since`], `or_later` what stands where a write
+    /// ended this one ([`Proven::or_later`]).
+    Guard { op: NarrowOp, since: Vec<Span>, or_later: Vec<Later> },
     /// A use: past it, the subject holds what the use admits (as a
     /// reference, only the arms it takes; in a scalar context, its untyped
     /// part named by the context). A meet on the subject's stated value, not
@@ -281,6 +286,13 @@ pub(super) enum RegionFact {
     /// the region (`$x = $x->{next}`, `$i = {..} if ..` reading `$i->[0]`)
     /// leaves a value the use never took.
     Use { needs: crate::model::witnesses::Use, from: Point },
+}
+
+/// One of [`Proven::or_later`], its read carrying its witness.
+pub(super) struct Later {
+    pub(super) subject: NarrowSubject,
+    pub(super) op: NarrowOp,
+    pub(super) since: Vec<Span>,
 }
 
 /// A recognized narrowing whose region cutoff is computed AFTER the walk
@@ -294,11 +306,18 @@ pub(super) enum RegionFact {
 pub(super) struct UntakenProof {
     pub(super) of: Span,
     pub(super) place: Place,
+    /// In the order the tests run; the first still standing holds
+    /// ([`Proven::or_later`]). Never empty.
+    pub(super) proofs: Vec<ProofSince>,
+    pub(super) scope: ScopeId,
+}
+
+/// One proof of a place: what it says, [`Proven::since`], and the key
+/// variables a write to moves the place.
+pub(super) struct ProofSince {
     pub(super) payload: crate::model::witnesses::WitnessPayload,
-    /// [`Proven::since`], and the key variables a write to moves the place.
     pub(super) since: Vec<Span>,
     pub(super) key_vars: Vec<String>,
-    pub(super) scope: ScopeId,
 }
 
 /// A construct whose test proves something of `places` (each with the key
@@ -380,11 +399,12 @@ fn is_subject_node_kind(kind: Kind) -> bool {
 }
 
 /// The subject a one-argument call asks about (`defined($x)` /
-/// `defined $self->{x}`) — the first scalar/place operand, groups peeled.
+/// `defined $self->{x}` / `defined($x = f())`) — the first scalar, place or
+/// assignment operand, groups peeled.
 /// Does NOT descend into a call/deref (`ref(f($x))` is `f`'s return, not
 /// `$x`), so the group-peeling child finder is exactly right.
 fn call_subject<'a>(node: Node<'a>) -> Option<Node<'a>> {
-    crate::cst::first_named_child_where(node, is_subject_node_kind)
+    crate::cst::first_named_child_where(node, |k| is_subject_node_kind(k) || k == Kind::AssignmentExpression)
 }
 
 /// A condition's logical connective. Each operator has two spellings, and
@@ -446,10 +466,10 @@ fn collect_facts<'a>(builder: &Builder<'a>, cond: Node<'a>, holds: bool, out: &m
             collect_facts(builder, r, false, out);
         }
         Some(Logical::And(..) | Logical::Or(..)) => out.extend(refusals(builder, cond, holds).into_iter().map(|(subject, test, read)| {
-            Proven { subject, op: NarrowOp::Refuses { read: node_to_span(read), test }, read, since: Vec::new() }
+            Proven { subject, op: NarrowOp::Refuses { read: node_to_span(read), test }, read, since: Vec::new(), or_later: Vec::new() }
         })),
         None => out.extend(recognize_atom(builder, cond).and_then(|f| {
-            f.op_for_region(holds).map(|op| Proven { subject: f.subject, op, read: f.read, since: Vec::new() })
+            f.op_for_region(holds).map(|op| Proven { subject: f.subject, op, read: f.read, since: Vec::new(), or_later: Vec::new() })
         })),
     }
 }
@@ -597,16 +617,10 @@ fn recognize_atom<'a>(builder: &Builder<'a>, cond: Node<'a>) -> Option<GuardFact
                 .or_else(|| recognize_ref_guard(builder, cond))
                 .or_else(|| recognize_type_check(builder, cond).map(|(f, _)| f))
         }
-        kind if is_subject_node_kind(kind) => Some(GuardFact {
-            subject: builder.narrow_subject_of(cond)?,
-            op: NarrowOp::ImpliesDefined { read: node_to_span(cond), test: crate::model::witnesses::RefTest::ANY },
-            asserts_when_true: true,
-            read: cond,
-        }),
         // `if (my $x = f())`, `$x = f() or die`: the test is the value the
         // assignment stored, so it is a truth test of the scalar it wrote.
-        Kind::AssignmentExpression => Some(GuardFact {
-            subject: builder.narrow_subject_of(crate::cst::scalar_assign_target(cond)?)?,
+        kind if is_subject_node_kind(kind) || kind == Kind::AssignmentExpression => Some(GuardFact {
+            subject: builder.narrow_subject_of(cond)?,
             op: NarrowOp::ImpliesDefined { read: node_to_span(cond), test: crate::model::witnesses::RefTest::ANY },
             asserts_when_true: true,
             read: cond,
@@ -761,8 +775,10 @@ fn recognize_ref_eq_guard<'a>(builder: &Builder<'a>, eq: Node<'a>, source: &[u8]
 impl<'a> Builder<'a> {
     /// Classify a guard's operand into the subject it narrows: a plain
     /// scalar (`Variable`), else a part of a variable whose every
-    /// subscript names its slot (`Place`).
+    /// subscript names its slot (`Place`). An assignment's value is what it
+    /// stored, so a guard on one is about the scalar it wrote.
     fn narrow_subject_of(&self, node: Node<'a>) -> Option<NarrowSubject> {
+        let node = crate::cst::scalar_assign_target(node).unwrap_or(node);
         if let Some(v) = crate::cst::canonical_var_name(node, self.source) {
             let place = Place::variable(self.binding_key_here(&v, node.start_position()));
             return Some(NarrowSubject::Place { place, spelling: v, key_vars: Vec::new() });
@@ -863,27 +879,23 @@ impl<'a> Builder<'a> {
         // The last test of a subject speaks for it, the arm's own before any
         // prior one: what it reads is what the tests before it left
         // (`narrow_block_guard`), so it holds what they proved too.
-        let mut out = Vec::new();
-        let mut covered: Vec<Place> = Vec::new();
-        if let Some((c, enter)) = own {
-            for fact in facts_for_region(self, c, enter) {
-                covered.push(fact.subject.subject().clone());
-                out.push(fact);
-            }
-        }
+        let mut out = own.map_or_else(Vec::new, |(c, enter)| facts_for_region(self, c, enter));
         for (k, &(prior_cond, _, prior_enter)) in priors.iter().enumerate().rev() {
             let Some(prior_cond) = prior_cond else { continue };
             // A prior arm not taken means its condition held at the
             // opposite of its enter polarity.
             let tried_after = || priors[k + 1..].iter().filter_map(|p| p.0).chain(own.map(|(c, _)| c)).map(node_to_span);
+            let from = out.len();
             for mut fact in facts_for_region(self, prior_cond, !prior_enter) {
-                let key = fact.subject.subject().clone();
-                if covered.contains(&key) {
-                    continue;
-                }
-                covered.push(key);
+                let of = fact.subject.subject();
                 fact.since.extend(tried_after());
-                out.push(fact);
+                match out.iter().position(|f| f.subject.subject() == of) {
+                    None => out.push(fact),
+                    // A later test of the same condition stands where a write
+                    // between the two ended the first.
+                    Some(first) if first >= from => out[first].or_later.push(fact),
+                    Some(_) => {}
+                }
             }
         }
         out
@@ -892,14 +904,35 @@ impl<'a> Builder<'a> {
     /// What a test proves on the path through the construct at `of` on which
     /// no arm runs, for that construct's join.
     fn prove_untaken(&mut self, proven: Proven<'a>, of: Span) {
-        let Proven { subject, op, read, since } = proven;
+        let Proven { subject, op, read, since, or_later } = proven;
+        let later = self.later_proofs(or_later);
         if op.reads_its_subject() {
             self.emit_expr_witness(read);
         }
-        if let (NarrowSubject::Place { place, key_vars, .. }, Some(payload)) = (subject, op.payload()) {
-            let scope = self.current_scope();
-            self.untaken_proofs.push(UntakenProof { of, place, payload, since, key_vars, scope });
+        let scope = self.current_scope();
+        let mut proofs = Vec::new();
+        let mut place = None;
+        for Later { subject, op, since } in std::iter::once(Later { subject, op, since }).chain(later) {
+            if let (NarrowSubject::Place { place: p, key_vars, .. }, Some(payload)) = (subject, op.payload()) {
+                place.get_or_insert(p);
+                proofs.push(ProofSince { payload, since, key_vars });
+            }
         }
+        if let Some(place) = place {
+            self.untaken_proofs.push(UntakenProof { of, place, proofs, scope });
+        }
+    }
+
+    fn later_proofs(&mut self, later: Vec<Proven<'a>>) -> Vec<Later> {
+        later
+            .into_iter()
+            .map(|Proven { subject, op, read, since, .. }| {
+                if op.reads_its_subject() {
+                    self.emit_expr_witness(read);
+                }
+                Later { subject, op, since }
+            })
+            .collect()
     }
 
     /// A construct whose test proves something of `subjects` joins them
@@ -961,7 +994,11 @@ impl<'a> Builder<'a> {
                 predicate,
                 asserts_when_true: fact.asserts_when_true,
                 span: node_to_span(literal),
-                read_at: fact.read.start_position(),
+                // An assignment is tested on what it stored.
+                read_at: match fact.read.is(Kind::AssignmentExpression) {
+                    true => crate::cst::value_end(fact.read),
+                    false => fact.read.start_position(),
+                },
                 exit,
             });
         }
@@ -1232,11 +1269,12 @@ impl<'a> Builder<'a> {
     /// truncated at the subject's first disturbance (`proved_region`). A `defined` region's value is the
     /// subject's `read` in the guard, so that read carries its witness.
     fn emit_narrowing_fact(&mut self, proven: Proven<'a>, region: Span) {
-        let Proven { subject, op, read, since } = proven;
+        let Proven { subject, op, read, since, or_later } = proven;
         if op.reads_its_subject() {
             self.emit_expr_witness(read);
         }
-        self.emit_region_fact(&subject, RegionFact::Guard { op, since }, region);
+        let or_later = self.later_proofs(or_later);
+        self.emit_region_fact(&subject, RegionFact::Guard { op, since, or_later }, region);
     }
 
     fn emit_region_fact(&mut self, subject: &NarrowSubject, fact: RegionFact, region: Span) {
@@ -1329,6 +1367,25 @@ impl<'a> Builder<'a> {
     /// Post-walk: resolve every recognized narrowing's region cutoff against
     /// the now-minted FlowEdges, then emit each region's value as a scoped
     /// witness; a tag guard's waits for the fold (`TagNarrowing`).
+    /// Puts what a later test proved in place of what a write ended
+    /// ([`Proven::or_later`]).
+    fn settle_later(&self, places: Option<&crate::model::file_analysis::PlaceDisturbanceIndex>, pn: &mut PendingNarrow) {
+        while let RegionFact::Guard { op, since, or_later } = &mut pn.fact {
+            if or_later.is_empty() {
+                return;
+            }
+            let stands = crate::model::file_analysis::still_proved(since, |over| match &pn.subject {
+                NarrowSubject::Place { place, key_vars, .. } => self.place_disturbed(places, place, key_vars, pn.scope, pn.region.start, over),
+                NarrowSubject::TagOf(var) => self.rebinds.earliest_in(var, over),
+            });
+            if stands {
+                return;
+            }
+            let next = or_later.remove(0);
+            (pn.subject, *op, *since) = (next.subject, next.op, next.since);
+        }
+    }
+
     /// Deferred from the walk so the scalar-rebind truncation can read edges
     /// (minted post-walk). The place index walks the injected `s///e` trees
     /// too: their code runs, so a write there disturbs a place.
@@ -1360,8 +1417,9 @@ impl<'a> Builder<'a> {
         // same subject already holds adds nothing, and a run of uses would
         // otherwise chain each read through every use before it.
         let mut uses: Vec<(Place, crate::model::witnesses::Use, Span)> = Vec::new();
-        for pn in pending {
-            if let (NarrowSubject::TagOf(var), RegionFact::Guard { op: NarrowOp::TagEq(lit), since }) = (&pn.subject, &pn.fact) {
+        for mut pn in pending {
+            self.settle_later(places.as_ref(), &mut pn);
+            if let (NarrowSubject::TagOf(var), RegionFact::Guard { op: NarrowOp::TagEq(lit), since, .. }) = (&pn.subject, &pn.fact) {
                 // A tag written again before the region is not the one tested.
                 if crate::model::file_analysis::proved_region(pn.region, since, |over| self.rebinds.earliest_in(var, over)).is_none() {
                     continue;

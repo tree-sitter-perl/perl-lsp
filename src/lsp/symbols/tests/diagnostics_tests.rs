@@ -914,6 +914,23 @@ fn a_bless_reads_its_arguments_before_it_blesses() {
     }
 }
 
+/// `STMT if TEST` tests before it runs: the test reads nothing the statement
+/// writes. Read there, a write the statement makes fed the value it grows
+/// from, and nothing was left. From IO::Socket::SSL.
+#[test]
+fn a_test_spelled_after_its_statement_reads_none_of_its_writes() {
+    for body in [
+        "h($l->[0]) if $l->[0];",
+        "my $z = $l->{a} if $l->{a};",
+        "my $z = $l->[0] if $l->[1] || r();",
+        "h($l->[0]) unless !$l->[0];",
+        "h($l->[0]) while $l->[0];",
+    ] {
+        let src = format!("sub f {{ my $l = g(); d($l); {body} }}\nsub d {{ }}\n1;\n");
+        assert_eq!(never_runs_lines(&src), Vec::<u32>::new(), "{body}");
+    }
+}
+
 #[test]
 fn a_guard_on_a_guessed_invocant_tests_what_was_passed() {
     // CPAN::Meta::Converter: a sub of a class package, used only as a code
@@ -1106,6 +1123,8 @@ fn a_guard_is_judged_where_it_reads_its_subject() {
     ] {
         assert_eq!(guard(test), none, "{test}");
     }
+    assert_eq!(guard("$p = undef; return unless defined($p = $e->next);"), none, "judged on what it stored");
+    assert_eq!(guard("return unless defined($p = Leaf->new);"), ["redundant-guard"]);
     assert_eq!(guard("if ($p = Leaf->new and $p->isa('Block')) { return 1 }"), ["contradictory-guard"]);
     assert_eq!(guard("if ($p->isa('Block') and $p = $e->parent) { return 1 }"), ["contradictory-guard"]);
     assert_eq!(guard("$p = $e ? Leaf->new : undef; if (defined $p && defined $p) { return 1 }"), ["redundant-guard"], "the second");

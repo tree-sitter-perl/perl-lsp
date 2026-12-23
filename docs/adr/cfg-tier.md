@@ -273,6 +273,28 @@ diagnostics. A diagnostic that reports on a narrowed type asks
 `FileAnalysis::place_type_at` and stays silent where the answer is open
 (`X|…`).
 
+## An arm starts from how its test ended
+
+A test that writes a place leaves it differently on each way it can end:
+`A && B` holds only where `B` ran, so an arm it opens reads what `B` left
+(`JoinPlan::tested_joins`). The landing is at the start of the arm, on the
+`Place` the join is of, never on a name: an inner variable may share it.
+
+- **One landing per arm.** A write already covered by a landing of the same
+  construct adds none, so a chain of N writes costs N landings, not N per
+  outer term.
+- **An arm spelled before its test** (`STMT if TEST`, a `for (;;)` step)
+  runs after it. Its landing is a region over the arm alone
+  (`JoinRole::Tested`), and what the arm writes to a part of the place is
+  met only inside it (`WitnessBag::part_writes`): read by position, the
+  test would start from the arm that starts from the test, and a system
+  that feeds only itself holds nothing. What comes after the construct
+  reads the arm through its end.
+- **A C-style `for` body** starts from its test, not the loop's head, where
+  the test writes.
+- **`else` after side-by-side `elseif` clauses** (PHP) starts from the last
+  test that writes.
+
 ## Try
 
 A `try` is a construct of four arm roles: the tried body, its handlers
