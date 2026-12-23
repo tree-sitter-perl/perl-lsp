@@ -268,9 +268,9 @@ impl FileAnalysis {
     }
 
     /// Every such line of the file, the first for each module.
-    pub fn missing_imports(&self, index: &dyn CrossFileLookup) -> Vec<&Import> {
+    pub fn missing_imports(&self, index: &dyn CrossFileLookup) -> Vec<ScopedImport<'_>> {
         let mut seen = std::collections::HashSet::new();
-        self.imports.iter().filter(|i| asks_missing_module(i, index) && seen.insert(i.module_name())).collect()
+        self.imports.in_own_scopes().filter(|i| asks_missing_module(i, index) && seen.insert(i.module_name())).collect()
     }
 
     fn computed_as(&self, package: &str, name: &str, index: Option<&dyn CrossFileLookup>) -> Option<OpenCause> {
@@ -297,6 +297,6 @@ impl FileAnalysis {
 
 /// Whether the names `import` brings can't be told because no file provides
 /// its module: `use CGI;` does, `use CGI qw(param);` says what it brings.
-fn asks_missing_module(import: &Import, index: &dyn CrossFileLookup) -> bool {
+fn asks_missing_module(import: &ScopedImport<'_>, index: &dyn CrossFileLookup) -> bool {
     !import.empty_import && import.needs_surface() && index.exports_of(import.module_name()).is_none()
 }
