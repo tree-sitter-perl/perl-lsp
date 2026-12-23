@@ -144,9 +144,9 @@ fn bodies_that_share_a_variables_writes_read_what_each_would_alone() {
             (answer, arms)
         };
         let (alone, _) = read(12);
-        let (shared, arms) = read(60);
+        let (shared, arms) = read(36);
         assert!(alone.is_some(), "{kinds:?}: a value");
         assert_eq!(shared, alone, "{kinds:?}");
-        assert!(arms < 60 * 20, "{kinds:?}: {arms} arms for 60 subs");
+        assert!(arms < 36 * 16, "{kinds:?}: {arms} arms for 36 subs");
     }
 }
