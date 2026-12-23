@@ -3793,13 +3793,24 @@ pub(super) fn settle_invocant(t: InferredType, receiver: &Option<InferredType>, 
     })
 }
 
+/// Is some arm of `t` a value the solver holds by name? What is made of the
+/// whole of `t` is then not known yet, whatever its other arms are.
+fn holds_unsolved_arm(t: &InferredType) -> bool {
+    t.receiver_arms().iter().any(|arm| {
+        let arm = arm.without_hope();
+        arm.is_unsolved_name() && matches!(arm, InferredType::Pending { pass, .. } if super::solver::engine::solves(*pass))
+    })
+}
+
 pub(super) fn fresh_dispatch_receiver(
     incoming: &Option<InferredType>,
     class: &str,
 ) -> Option<InferredType> {
     if let Some(t) = incoming {
-        // A stored system's receiver is free: the caller fills it in.
-        if matches!(t, InferredType::Pending { pass, .. } if super::solver::engine::is_free(*pass)) {
+        // Not known yet is not "names no class": a stored system's receiver
+        // is free until the caller fills it in, alone or beside what is made
+        // of it (`ref($p) || $p`).
+        if t.names_a_pass() {
             return Some(t.clone());
         }
         // The invocant is whatever the call passed (`$obj->Maker::build`
@@ -7309,9 +7320,10 @@ impl ReducerRegistry {
                     });
                     use super::solver::engine as eng;
                     let payload = match operand {
-                        // An operand the solver holds by name has no class
-                        // yet: the string is a term over it, solved with it.
-                        Some(t) if matches!(t.without_hope(), InferredType::Pending { pass, .. } if eng::solves(*pass)) && t.without_hope().is_unsolved_name() => {
+                        // An operand an arm of which the solver holds by name
+                        // (`ref($p) || $p`) has no class yet: the string is a
+                        // term over the whole of it, solved with it.
+                        Some(t) if holds_unsolved_arm(&t) => {
                             eng::mint_aux(t, eng::AuxOp::Project(ProjectionStep::RefTag { via: *via, site: *site, subject: subject.clone() }))
                         }
                         Some(t) => match t.ref_tag(*via, *site, subject.clone(), class_order(q)) {
@@ -9506,7 +9518,7 @@ impl ReducerRegistry {
                     // whole here, the strip is lost when the name
                     // reads `Optional`, and which frame was solved
                     // first decides the answer.
-                    ProjectionStep::Defined if base_ty.receiver_arms().iter().any(|a| a.without_hope().is_unsolved_name()) => {
+                    ProjectionStep::Defined if holds_unsolved_arm(&base_ty) => {
                         let arms = base_ty.join_over_arms(class_order(q), |t| match t.is_undef() {
                             true => None,
                             false => project(t, state),
