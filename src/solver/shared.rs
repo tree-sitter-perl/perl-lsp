@@ -198,6 +198,9 @@ pub enum NodeMark {
     /// A part with no value (`Never`), which a join drops or carries up
     /// (`joined_alone`).
     Never,
+    /// A reference back into the recursion around it (`RecVar`), which
+    /// means nothing read outside that recursion.
+    Back,
 }
 
 impl NodeMark {
@@ -208,6 +211,7 @@ impl NodeMark {
             NodeMark::Nests => (16, 32),
             NodeMark::Lazy => (64, 128),
             NodeMark::Never => (256, 512),
+            NodeMark::Back => (1024, 2048),
         }
     }
 }
