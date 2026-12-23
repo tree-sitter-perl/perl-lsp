@@ -387,7 +387,8 @@ pub(super) fn finish(st: &mut ExtractState) {
         let value = ad.in_match(mid, Capture::Narrow(NarrowCap::Value)).map_or_else(|| subject_value(ad, v), Event::span);
         // What the atom proves of its subject where the condition is `holds`,
         // read where the test leaves control (`at`).
-        let proof = |holds: bool, at: Point, path: &[Connective]| {
+        use crate::model::witnesses::Unstripped;
+        let proof = |holds: bool, at: Point, path: &[Connective], unstripped: Unstripped| {
             use crate::model::witnesses::{ProjectionStep, WitnessAttachment, WitnessPayload};
             Some(match atom.proves(through(path, holds)?)? {
                 Proof::Is(t) => WitnessPayload::from(match relative {
@@ -399,7 +400,7 @@ pub(super) fn finish(st: &mut ExtractState) {
                 // reads its own narrowing.
                 Proof::Defined => WitnessPayload::Projected {
                     base: WitnessAttachment::Expr(value),
-                    step: ProjectionStep::Defined,
+                    step: ProjectionStep::Defined(unstripped),
                 },
             })
         };
@@ -417,7 +418,7 @@ pub(super) fn finish(st: &mut ExtractState) {
             let tested = ad.in_match(cond, Capture::Ctl(CtlCap::Cond)).map_or(of.end, |c| c.span().end);
             let since = Span { start: at_atom.span().end, end: tested };
             for (region, holds) in positions(ad, cond) {
-                let Some(refined) = proof(holds, region.start, &path) else { continue };
+                let Some(refined) = proof(holds, region.start, &path, Unstripped::Silent) else { continue };
                 decided = true;
                 guards.push(record(of, since, GuardFact::Narrowed(region)));
                 narrowings.push(crate::build::query_extract::PlaceNarrowing {
@@ -444,7 +445,7 @@ pub(super) fn finish(st: &mut ExtractState) {
                 if construct.is_some_and(|c| c.arms.iter().any(|a| runs(a.role))) {
                     continue;
                 }
-                if let Some(payload) = proof(holds, tested, &path) {
+                if let Some(payload) = proof(holds, tested, &path, Unstripped::Itself) {
                     decided = true;
                     guards.push(record(of, since, GuardFact::Untaken(payload)));
                 }
