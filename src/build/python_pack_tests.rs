@@ -1,6 +1,7 @@
 //! The Python pack's use-map: the module a file is, its import rows, and
 //! the identities its classes and class spellings carry.
 
+#[cfg(feature = "python")]
 use crate::model::file_analysis::Acquire;
 use super::*;
 use crate::build::packs::{python_file_module, python_pack};
@@ -2147,6 +2148,9 @@ def f(c, d):
     let at = |row| sibling.inferred_type_via_bag("x", Point::new(row, 12));
     assert_eq!(at(8), Some(b), "inside the arm, its own write");
     assert_eq!(at(10), Some(a), "a sibling arm starts from the value entering the branch");
+    // Both ways of the inner `if` write; the outer one, which ends with it, skips it.
+    let nested = py_in("class A:\n    pass\nclass B:\n    pass\ndef f(c, d):\n    x = A()\n    if c:\n        if d:\n            x = B()\n        else:\n            x = B()\n    y = x\n", None);
+    assert_eq!(nested.inferred_type_via_bag("x", Point::new(11, 8)), both, "the outer branch joins where both end");
 }
 
 /// A read inside a loop that reaches the loop's own recurrence (`req` is

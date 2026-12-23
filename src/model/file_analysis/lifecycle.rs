@@ -164,6 +164,7 @@ impl FileAnalysis {
     pub(super) fn evict_witness_bag(&mut self) {
         self.witnesses = crate::model::witnesses::WitnessBag::default();
         self.bag_evicted = true;
+        self.settle_bag(false);
     }
 
     /// True when `evict_witness_bag` stripped this copy's bag: an empty bag
@@ -268,6 +269,7 @@ impl FileAnalysis {
     pub(super) fn seal_witness_baseline(&mut self) {
         self.base_witness_count = self.witnesses.len();
         self.equations_stamp = Some(self.answers_stamp());
+        self.settle_bag(false);
     }
 
     /// A hash of everything an answer reads of this file: its witnesses, and
@@ -291,12 +293,29 @@ impl FileAnalysis {
         } = self.bag_context(None);
         // Order-free: the table is a map.
         let packages = self.packages.iter().fold(0u64, |acc, p| acc.wrapping_add(wire_hash(&p)));
-        wire_hash(&(self.witnesses.content_fingerprint(), scopes, symbols, packages, app_surface_consumers, &self.language))
+        wire_hash(&(self.witnesses.sealed_fingerprint(), scopes, symbols, packages, app_surface_consumers, &self.language))
+    }
+
+    /// Name the bag this copy holds (`BagId`): run by whatever last wrote
+    /// it, or put it here. A bag left unnamed is only shared less.
+    /// `enriched` says enrichment ran even where it added nothing; one that
+    /// added something shows in the length, whoever settles it.
+    pub(super) fn settle_bag(&mut self, enriched: bool) {
+        if let Some(sealed) = self.equations_stamp {
+            let enriched = enriched || self.witnesses.len() != self.base_witness_count;
+            self.witnesses.settle(self.origin.as_deref(), sealed, enriched.then_some(self.base_witness_count));
+        }
+    }
+
+    /// Put back the bag this analysis was stored with.
+    pub(crate) fn restore_bag(&mut self, bag: crate::model::witnesses::WitnessBag) {
+        self.witnesses = bag;
+        self.settle_bag(false);
     }
 
     /// The stamp of what this copy answers from: `None` once enrichment has
-    /// added to its bag, since what an enriched bag solves to depends on
-    /// other files too (an evicted copy rehydrates sealed).
+    /// added to it, since what an enriched bag solves to depends on other
+    /// files too (an evicted bag rehydrates sealed).
     pub fn equations_stamp(&self) -> Option<u64> {
         let enriched = !self.bag_evicted && self.witnesses.len() != self.base_witness_count;
         self.equations_stamp.filter(|_| !enriched)
@@ -459,6 +478,7 @@ impl FileAnalysis {
         // Clear first in case this is called on a populated FileAnalysis.
         self.export_lookup.clear();
         self.build_indices();
+        self.settle_bag(false);
     }
 
     fn build_indices(&mut self) {

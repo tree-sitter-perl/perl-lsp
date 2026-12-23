@@ -661,115 +661,91 @@ fn collect_diagnostics_once(
     // `Optional` wherever a `defined`/`blessed` guard dominates, so a
     // surviving `Optional` here is unguarded by construction. "May be undef",
     // not "is" → opt-in, INFORMATION, with a guard-insertion quick-fix.
+    // Both, and a receiver read where nothing proved it present, are the
+    // model's verdict on the site (`deref_verdict`); this only words it.
     for site in analysis.deref_receiver_sites(Some(module_index)) {
-        match &site.receiver_ty {
-            InferredType::Undef if site.dies_on_undef => {
-                diagnostics.push(Diagnostic {
-                    range: span_to_range(site.span),
-                    severity: Some(DiagnosticSeverity::WARNING),
-                    code: Some(NumberOrString::String(codes::UNDEF_DEREF.into())),
-                    source: Some("perl-lsp".into()),
-                    message: format!(
-                        "'{}' is undef here; {} on it dies at runtime",
-                        site.receiver,
-                        site.form.access_phrase(),
-                    ),
-                    ..Default::default()
-                });
+        use crate::model::file_analysis::{HopedRead, UndefAtDeref, UseVerdict};
+        let verdict = analysis.deref_verdict(&site, Some(module_index));
+        let (receiver, access) = (&site.receiver, site.form.access_phrase());
+        // The guard quick-fix reads the receiver back to synthesize
+        // `return unless defined $r;`.
+        let guardable = || Some(serde_json::json!({ "receiver": receiver }));
+        let undef = match verdict.undef {
+            Some(UndefAtDeref::Is) => Some((
+                DiagnosticSeverity::WARNING,
+                codes::UNDEF_DEREF,
+                format!("'{receiver}' is undef here; {access} on it dies at runtime"),
+                None,
+            )),
+            Some(UndefAtDeref::MayBe) if options.optional_deref => Some((
+                DiagnosticSeverity::INFORMATION,
+                codes::OPTIONAL_DEREF,
+                format!("'{receiver}' may be undef here; {access} on it could die — guard with `defined`"),
+                guardable(),
+            )),
+            Some(UndefAtDeref::Unproven(read)) => match read {
+                HopedRead::Index => options.unchecked_index.then_some((codes::UNCHECKED_INDEX, "an index the list may not reach")),
+                HopedRead::Key => options.unchecked_key.then_some((codes::UNCHECKED_KEY, "a key the hash may lack")),
             }
-            InferredType::Optional(_) if options.optional_deref && site.dies_on_undef => {
-                diagnostics.push(Diagnostic {
-                    range: span_to_range(site.span),
-                    severity: Some(DiagnosticSeverity::INFORMATION),
-                    code: Some(NumberOrString::String(codes::OPTIONAL_DEREF.into())),
-                    source: Some("perl-lsp".into()),
-                    // The quick-fix reads the receiver back to synthesize
-                    // `return unless defined $r;`.
-                    data: Some(serde_json::json!({ "receiver": site.receiver })),
-                    message: format!(
-                        "'{}' may be undef here; {} on it could die — guard with `defined`",
-                        site.receiver,
-                        site.form.access_phrase(),
-                    ),
-                    ..Default::default()
-                });
-            }
-            InferredType::Hopefully(_) if site.dies_on_undef => {
-                use crate::model::file_analysis::HopedRead;
-                let lint = match analysis.hoped_read(&site.subject, site.span.start) {
-                    Some(HopedRead::Index) if options.unchecked_index => Some((codes::UNCHECKED_INDEX, "an index the list may not reach")),
-                    Some(HopedRead::Key) if options.unchecked_key => Some((codes::UNCHECKED_KEY, "a key the hash may lack")),
-                    _ => None,
-                };
-                if let Some((code, read)) = lint {
-                diagnostics.push(Diagnostic {
-                    range: span_to_range(site.span),
-                    severity: Some(DiagnosticSeverity::INFORMATION),
-                    code: Some(NumberOrString::String(code.into())),
-                    source: Some("perl-lsp".into()),
-                    data: Some(serde_json::json!({ "receiver": site.receiver })),
-                    message: format!(
-                        "'{}' was read at {}, so it may be undef; {} on it could die — guard with `defined`",
-                        site.receiver,
-                        read,
-                        site.form.access_phrase(),
-                    ),
-                    ..Default::default()
-                });
-                }
-            }
-            _ => {}
+            .map(|(code, read)| {
+                (
+                    DiagnosticSeverity::INFORMATION,
+                    code,
+                    format!("'{receiver}' was read at {read}, so it may be undef; {access} on it could die — guard with `defined`"),
+                    guardable(),
+                )
+            }),
+            Some(UndefAtDeref::MayBe) | None => None,
+        };
+        if let Some((severity, code, message, data)) = undef {
+            diagnostics.push(Diagnostic {
+                range: span_to_range(site.span),
+                severity: Some(severity),
+                code: Some(NumberOrString::String(code.into())),
+                source: Some("perl-lsp".into()),
+                data,
+                message,
+                ..Default::default()
+            });
         }
 
-        // D6 — what the deref makes of its receiver, arm by arm
-        // (`use_verdict`): every arm dies on it (a runtime die), some do (a
-        // path that dies), or no value reaches it (the code never runs).
-        // Open receivers claim nothing.
-        // A use no value reaches is dead code, said whatever the options:
-        // the guard around it already rules out every value it could have.
-        {
-            let arms = |ts: &[InferredType]| ts.iter().map(|t| analysis.render_type(t)).collect::<Vec<_>>().join(" or ");
-            use crate::model::file_analysis::UseVerdict;
-            // The verdict is the top's; a message naming arms reads them whole.
-            let verdict = match analysis.use_verdict(&site) {
-                crate::model::file_analysis::UseVerdict::Dies(_) | crate::model::file_analysis::UseVerdict::MayDie(_) => {
-                    analysis.use_verdict(&analysis.deref_site_whole(&site, Some(module_index)))
-                }
-                v => v,
-            };
-            let found = match verdict {
-                UseVerdict::Takes => None,
-                UseVerdict::Dies(_) | UseVerdict::MayDie(_) if !options.deref_shape => None,
-                UseVerdict::Dies(dropped) => Some((
-                    DiagnosticSeverity::WARNING,
-                    codes::DEREF_SHAPE_MISMATCH,
-                    format!("'{}' is {} here; {} dies at runtime", site.receiver, arms(&dropped), site.form.access_phrase()),
-                    None,
-                )),
-                UseVerdict::MayDie(dropped) => Some((
-                    DiagnosticSeverity::HINT,
-                    codes::DEREF_MAY_DIE,
-                    format!("'{}' may be {} here; {} dies on that path", site.receiver, arms(&dropped), site.form.access_phrase()),
-                    None,
-                )),
-                UseVerdict::NeverRuns => Some((
-                    DiagnosticSeverity::WARNING,
-                    codes::NEVER_RUNS,
-                    format!("this branch never runs: no value of '{}' reaches here", site.receiver),
-                    Some(vec![tower_lsp::lsp_types::DiagnosticTag::UNNECESSARY]),
-                )),
-            };
-            if let Some((severity, code, message, tags)) = found {
-                diagnostics.push(Diagnostic {
-                    range: span_to_range(site.span),
-                    severity: Some(severity),
-                    code: Some(NumberOrString::String(code.into())),
-                    source: Some("perl-lsp".into()),
-                    message,
-                    tags,
-                    ..Default::default()
-                });
-            }
+        // D6 — what the deref makes of its receiver, arm by arm: every arm
+        // dies on it (a runtime die), some do (a path that dies), or no
+        // value reaches it (the code never runs). A use no value reaches is
+        // dead code, said whatever the options: the guard around it already
+        // rules out every value it could have.
+        let found = match verdict.takes {
+            UseVerdict::Takes => None,
+            UseVerdict::Dies(_) | UseVerdict::MayDie(_) if !options.deref_shape => None,
+            UseVerdict::Dies(dropped) => Some((
+                DiagnosticSeverity::WARNING,
+                codes::DEREF_SHAPE_MISMATCH,
+                format!("'{receiver}' is {} here; {access} dies at runtime", render_arms(analysis, &dropped)),
+                None,
+            )),
+            UseVerdict::MayDie(dropped) => Some((
+                DiagnosticSeverity::HINT,
+                codes::DEREF_MAY_DIE,
+                format!("'{receiver}' may be {} here; {access} dies on that path", render_arms(analysis, &dropped)),
+                None,
+            )),
+            UseVerdict::NeverRuns => Some((
+                DiagnosticSeverity::WARNING,
+                codes::NEVER_RUNS,
+                format!("this branch never runs: no value of '{receiver}' reaches here"),
+                Some(vec![tower_lsp::lsp_types::DiagnosticTag::UNNECESSARY]),
+            )),
+        };
+        if let Some((severity, code, message, tags)) = found {
+            diagnostics.push(Diagnostic {
+                range: span_to_range(site.span),
+                severity: Some(severity),
+                code: Some(NumberOrString::String(code.into())),
+                source: Some("perl-lsp".into()),
+                message,
+                tags,
+                ..Default::default()
+            });
         }
     }
 
@@ -960,6 +936,11 @@ fn collect_diagnostics_once(
 
     diagnostics.extend(list_in_pairs_diagnostics(analysis, module_index));
     diagnostics
+}
+
+/// The arms of a receiver a message names.
+fn render_arms(analysis: &FileAnalysis, arms: &[InferredType]) -> String {
+    arms.iter().map(|t| analysis.render_type(t)).collect::<Vec<_>>().join(" or ")
 }
 
 /// Render a D3/D4 verdict into its user-facing message. The phrasing lives

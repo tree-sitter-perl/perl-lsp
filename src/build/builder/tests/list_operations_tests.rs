@@ -176,3 +176,15 @@ sub f { my @w = qw(a b) x 2; my $f = $w[3]; return $f }";
     assert_eq!(returns(src, "e"), "String");
     assert_eq!(returns(src, "f"), "String");
 }
+
+/// `mid(7)` leaves `$more` unset: `count` still gets four values, the
+/// missing one an undef, though how many `other()` gives is not known.
+#[test]
+fn an_argument_the_caller_left_out_is_passed_on_as_undef() {
+    let subs = "sub count { my ($a, $b, $c, $d) = @_; return [$b, $c]; }\n\
+                sub mid { my ($x, $more) = @_; return count(1, $more, $x, other()); }\n\
+                sub top { return mid(7); }\n\
+                sub top2 { return mid(7, 'a'); }";
+    assert_eq!(returns(subs, "top"), "Sequence<Undef, Numeric>");
+    assert_eq!(returns(subs, "top2"), "Sequence<String, Numeric>");
+}

@@ -177,6 +177,8 @@ pub enum FileIdentity {
     /// a namespace or a function only lives inside one.
     Classes,
     /// The module its place on disk names (`PackFacts::file_module`).
+    // Python's, and its pack is feature-gated.
+    #[cfg_attr(not(feature = "python"), allow(dead_code))]
     FileModule,
 }
 
@@ -577,6 +579,26 @@ pub fn is_special_variable(name: &str) -> bool {
     crate::model::builtins::is_forced_into_main(name)
 }
 
+/// What sets a status variable, with no assignment in the code (perlvar
+/// §Error Variables).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusSetter {
+    /// The end of an `eval`.
+    Eval,
+    /// An operation that may fail, run a child or read a line.
+    Operation,
+}
+
+/// What sets `name`, a sigil-led variable, where Perl sets it itself to
+/// report how something went.
+pub fn status_set_by(name: &str) -> Option<StatusSetter> {
+    match name {
+        "$@" => Some(StatusSetter::Eval),
+        "$!" | "$?" | "$^E" | "${^CHILD_ERROR_NATIVE}" | "$." => Some(StatusSetter::Operation),
+        _ => None,
+    }
+}
+
 /// Whether `keyword` declares a new lexical name (`my`, `state`, a class's
 /// `field`), as opposed to `our` / `local`, which name a package variable
 /// that may be one of Perl's own.
@@ -762,17 +784,16 @@ impl Sigil {
     }
 }
 
-/// Whether a variable's sigil alone already says it holds `ty`: an array
-/// or hash whose type knows nothing past its container.
-pub fn sigil_states(sigil: char, ty: &crate::model::file_analysis::InferredType) -> bool {
-    use crate::model::file_analysis::InferredType;
-    match ty {
-        // A known key set isn't shown in the hint, so it adds nothing.
-        InferredType::HashRef | InferredType::HashWithKeys { .. } => sigil == Sigil::Hash.char(),
-        InferredType::ArrayRef => sigil == Sigil::Array.char(),
-        InferredType::Sequence(seq) => sigil == Sigil::Array.char() && seq.slots().is_empty(),
-        _ => false,
-    }
+/// Whether a variable's sigil alone already says it holds a `container` of
+/// which nothing more would be written.
+pub fn sigil_states(sigil: char, container: crate::model::file_analysis::BareContainer) -> bool {
+    use crate::model::file_analysis::BareContainer;
+    sigil
+        == match container {
+            BareContainer::Hash => Sigil::Hash,
+            BareContainer::Array => Sigil::Array,
+        }
+        .char()
 }
 
 /// How an `@_` unpack's variable takes its arguments: an array collects the
@@ -804,6 +825,13 @@ pub fn is_current_package_token(text: &str) -> bool {
 pub fn qualifier_names_a_package(qualifier: &str) -> bool {
     let core = qualifier.strip_prefix("CORE").is_some_and(|rest| rest.is_empty() || rest.starts_with(PERL_SEP));
     !(qualifier.is_empty() || qualifier == "SUPER" || core)
+}
+
+/// The builtin `name` calls when it reaches one through `CORE::`
+/// (`CORE::push` is `push`), else `name` as it is. `CORE::GLOBAL::push` is
+/// the sub a module put in the builtin's place, not the builtin.
+pub fn core_function(name: &str) -> &str {
+    name.strip_prefix("CORE::").unwrap_or(name)
 }
 
 /// The functions Perl defines under `namespace`: its built-ins under their

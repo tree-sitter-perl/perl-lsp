@@ -165,8 +165,10 @@ Resident floor becomes: bag-less index (~244 MB payload) + LRU cap (≤128 MB) �
 **~0.4 GB payload → RSS well under the 0.5 GB target**, versus 857 MB / 1.21 GB
 today.
 
-`maxCacheMb` is surfaced via `initializationOptions` (default 128); 0 disables
-the LRU (rehydrate-and-drop, never retain) for the most aggressive footprint.
+`maxCacheMb` is surfaced via `initializationOptions` (default 128).
+Every cache cap has a floor, a sixteenth of its default (`Cap::floored` in
+`util/settings.rs`), so `0` asks for the smallest cache and never for none:
+a cap changes how much is kept, never which path answers.
 
 ### Why not a lightweight name index + whole-body LRU?
 

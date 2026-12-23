@@ -9,10 +9,11 @@
 
 use super::join::{as_one_join, join_all_traced_by, join_traced, Widening};
 use super::*;
-use crate::solver::order::{TypeOrder, Unordered};
+use crate::solver::order::TypeOrder;
 use crate::solver::shared::Shared;
 use crate::solver::value as v;
-use std::collections::{BTreeMap, HashMap};
+use crate::solver::HashMap;
+use std::collections::BTreeMap;
 
 
 
@@ -63,7 +64,7 @@ struct Asked {
 }
 
 thread_local! {
-    static ASKED: std::cell::RefCell<HashMap<u32, Asked>> = std::cell::RefCell::new(HashMap::new());
+    static ASKED: std::cell::RefCell<HashMap<u32, Asked>> = std::cell::RefCell::new(HashMap::default());
     static ROUNDS_BEGUN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
@@ -174,7 +175,7 @@ impl<K: Kinds> Value<K> {
                         named(h, Read::Slot(seq.form, at))
                     })
                     .collect();
-                T::Sequence(seq.with_slots(slots.into()))
+                seq.with_slots(slots.into())
             }
             T::Union(arms) => T::Union(v::UnionArms::of(arms.iter().map(|a| a.opened(pass, part, copies)).collect())),
             T::Optional(t) => T::Optional(Box::new(t.opened(pass, part, copies))),
@@ -295,7 +296,7 @@ impl<K: Kinds> Value<K> {
                 let elems = seq.slots();
                 let new: Vec<Option<v::Held<K>>> = elems.iter().map(|s| f(s)).collect();
                 new.iter().any(Option::is_some).then(|| {
-                    T::Sequence(seq.with_slots(elems.iter().zip(new).map(|(s, n)| n.unwrap_or_else(|| s.clone())).collect()))
+                    seq.with_slots(elems.iter().zip(new).map(|(s, n)| n.unwrap_or_else(|| s.clone())).collect())
                 })
             }
             T::Union(arms) => all(arms, f).map(|arms| T::Union(v::UnionArms::of(arms))),
@@ -349,7 +350,7 @@ impl<K: Kinds> Value<K> {
     /// What a read into this value reads: a pass's value as far as the pass
     /// has solved it, beside whatever else the value may be; any other
     /// value as it is. A pass not yet solved at all reads as nothing known.
-    pub fn so_far(&self) -> std::borrow::Cow<'_, Value<K>> {
+    pub fn so_far(&self, order: &dyn TypeOrder) -> std::borrow::Cow<'_, Value<K>> {
         use std::borrow::Cow;
         match self {
             Value::Pending { pass, so_far: Some(t), part } => {
@@ -360,18 +361,18 @@ impl<K: Kinds> Value<K> {
                 Cow::Owned(Value::Unknown)
             }
             Value::Union(arms) if arms.iter().any(Value::is_pending) => {
-                let read: Vec<Value<K>> = arms.iter().map(|a| a.so_far().into_owned()).collect();
-                Cow::Owned(super::join::join_all(&read, &Unordered).unwrap_or(Value::Unknown))
+                let read: Vec<Value<K>> = arms.iter().map(|a| a.so_far(order).into_owned()).collect();
+                Cow::Owned(super::join::join_all(&read, order).unwrap_or(Value::Unknown))
             }
-            Value::Optional(inner) => match inner.so_far() {
-                Cow::Owned(t) => Cow::Owned(super::join::join(&t, &Value::Undef, &Unordered)),
+            Value::Optional(inner) => match inner.so_far(order) {
+                Cow::Owned(t) => Cow::Owned(super::join::join(&t, &Value::Undef, order)),
                 Cow::Borrowed(_) => Cow::Borrowed(self),
             },
-            Value::Open(inner) => match inner.so_far() {
-                Cow::Owned(t) => Cow::Owned(super::join::join(&t, &Value::Unknown, &Unordered)),
+            Value::Open(inner) => match inner.so_far(order) {
+                Cow::Owned(t) => Cow::Owned(super::join::join(&t, &Value::Unknown, order)),
                 Cow::Borrowed(_) => Cow::Borrowed(self),
             },
-            Value::Hopefully(inner) => match inner.so_far() {
+            Value::Hopefully(inner) => match inner.so_far(order) {
                 Cow::Owned(t) => Cow::Owned(Value::hoped(t)),
                 Cow::Borrowed(_) => Cow::Borrowed(self),
             },
@@ -432,15 +433,15 @@ impl<K: Kinds> Value<K> {
         }
     }
 
-    /// [`Self::so_far`], owned.
     /// A frame still being solved, held by name with no copy of its value:
     /// what an operation on it must leave to the solver.
     pub fn is_unsolved_name(&self) -> bool {
         matches!(self, Value::Pending { so_far: None, part, .. } if part.is_empty())
     }
 
-    pub fn into_so_far(self) -> Value<K> {
-        match self.so_far() {
+    /// [`Self::so_far`], owned.
+    pub fn into_so_far(self, order: &dyn TypeOrder) -> Value<K> {
+        match self.so_far(order) {
             std::borrow::Cow::Owned(t) => t,
             std::borrow::Cow::Borrowed(_) => self,
         }
@@ -457,8 +458,9 @@ impl<K: Kinds> Value<K> {
     /// is made while the pass holds `so_far`, where what was asked of the
     /// two is the same (`round_asked`): each whole hold of the pass with
     /// its value carries this one.
-    pub fn reseeded(&self, pass: u32, so_far: &Value<K>) -> Value<K> {
+    pub fn reseeded(&self, pass: u32, so_far: &Value<K>, order: &dyn TypeOrder) -> Value<K> {
         self.rewrite(
+            order,
             &mut |t| match t {
                 Value::Pending { pass: p, so_far: Some(_), part } if *p == pass && part.is_empty() => {
                     Some(Value::pending(pass, Some(so_far.clone())))
@@ -855,10 +857,12 @@ pub fn close_passes<K: Kinds>(passes: &[(u32, Option<Value<K>>)], holders: &[&Va
 }
 
 /// The canonical recursion of each def of `defs`, which a rewrite changed:
-/// two of its shapes may now be the same value.
-pub(super) fn recanon<K: Kinds>(defs: &Shared<Value<K>>, of: &v::Recursion<K>) -> Vec<Value<K>> {
+/// two of its shapes may now be the same value, and the arms of a union it
+/// left gathered are joined under `order`.
+pub(super) fn recanon<K: Kinds>(defs: &Shared<Value<K>>, of: &v::Recursion<K>, order: &dyn TypeOrder) -> Vec<Value<K>> {
     let mut ignore = |_: &dyn Fn() -> Widening<K>| {};
-    let mut g = Graph::new(&Unordered, &mut ignore);
+    let mut g = Graph::new(order, &mut ignore);
+    g.gathered = true;
     g.def_names.insert(defs.addr(), of.names.clone());
     let roots: Vec<usize> = (0..defs.len() as u32).map(|i| g.def_node(defs, i)).collect();
     let Some(settled) = g.settle(&roots) else {
@@ -949,29 +953,33 @@ struct Graph<'o, 't, K: Kinds> {
     nodes: Vec<Node<K>>,
     /// By the recursion a term stands in and the term's address: one node
     /// however many paths lead to the list that holds it.
-    terms: HashMap<(usize, usize), usize, crate::solver::FixedState>,
-    defs: HashMap<(usize, u32), usize, crate::solver::FixedState>,
+    terms: HashMap<(usize, usize), usize>,
+    defs: HashMap<(usize, u32), usize>,
     /// The node of each value that holds no recursion (`value_node`).
-    atoms: HashMap<Value<K>, usize, crate::solver::FixedState>,
+    atoms: HashMap<Value<K>, usize>,
     /// The defs that stand for each recursion met, by its own defs
     /// (`standing_for`), and each recursion that stands, by how it is
     /// written.
-    same_as: HashMap<usize, Shared<Value<K>>, crate::solver::FixedState>,
-    written: HashMap<Vec<u8>, Shared<Value<K>>, crate::solver::FixedState>,
-    joins: HashMap<Vec<usize>, usize, crate::solver::FixedState>,
-    reads: HashMap<(usize, Read), usize, crate::solver::FixedState>,
+    same_as: HashMap<usize, Shared<Value<K>>>,
+    written: HashMap<Vec<u8>, Shared<Value<K>>>,
+    joins: HashMap<Vec<usize>, usize>,
+    reads: HashMap<(usize, Read), usize>,
     /// What each read's reader took, as far as its pass was solved then.
-    copies: HashMap<usize, Copies<K>, crate::solver::FixedState>,
+    copies: HashMap<usize, Copies<K>>,
     /// Every value a skeleton was made of. `terms` knows a slot by where
     /// its term lies, and a copy's rest slots lie in the copy: freed, the
     /// next value to lie there would be taken for the same node.
     kept: Vec<Value<K>>,
     /// The passes being closed over, each the node of its value.
-    env: HashMap<u32, usize, crate::solver::FixedState>,
+    env: HashMap<u32, usize>,
     /// Lists found to hold a recursion or a closing pass, or none.
-    recursive: HashMap<usize, bool, crate::solver::FixedState>,
+    recursive: HashMap<usize, bool>,
     /// Each recursion's names, by its defs.
-    def_names: HashMap<usize, v::DefNames<K>, crate::solver::FixedState>,
+    def_names: HashMap<usize, v::DefNames<K>>,
+    /// The terms may hold arms a rewrite gathered and nothing joined
+    /// (`recanon`): each such value's head is the join of theirs. Every
+    /// other caller's values are joined already.
+    gathered: bool,
 }
 
 struct Settled<K: Kinds> {
@@ -991,6 +999,7 @@ struct Settled<K: Kinds> {
 impl<'o, 't, K: Kinds> Graph<'o, 't, K> {
     fn new(order: &'o dyn TypeOrder, trace: &'t mut dyn FnMut(&dyn Fn() -> Widening<K>)) -> Self {
         Graph {
+            gathered: false,
             order,
             trace,
             nodes: Vec::new(),
@@ -1357,9 +1366,30 @@ impl<'o, 't, K: Kinds> Graph<'o, 't, K> {
         node.expanding = false;
     }
 
+    /// The head of each value `v` may be.
+    fn arm_heads(&mut self, v: Value<K>, ctx: Option<&Shared<Value<K>>>, heads: &mut Vec<Value<K>>) {
+        match v {
+            Value::Union(arms) => arms.0.into_iter().for_each(|a| self.arm_heads(a, ctx, heads)),
+            Value::Optional(t) => {
+                self.arm_heads(*t, ctx, heads);
+                heads.push(Value::Undef);
+            }
+            Value::Open(t) => {
+                self.arm_heads(*t, ctx, heads);
+                heads.push(Value::Unknown);
+            }
+            v => heads.push(self.skeleton_of(v, ctx)),
+        }
+    }
+
     fn expand_term(&mut self, v: Value<K>, ctx: Option<Shared<Value<K>>>) -> (Value<K>, bool) {
         if !self.closes_in_head(&v) {
             return match self.is_recursive(&v) {
+                true if self.gathered => {
+                    let mut heads = Vec::new();
+                    self.arm_heads(v, ctx.as_ref(), &mut heads);
+                    (self.join_skels(heads).unwrap_or_else(nothing), false)
+                }
                 true => (self.skeleton_of(v, ctx.as_ref()), false),
                 false => (v, true),
             };
@@ -1479,7 +1509,7 @@ impl<'o, 't, K: Kinds> Graph<'o, 't, K> {
         let mut live = Vec::new();
         let mut reached = vec![false; self.nodes.len()];
         let mut todo: Vec<usize> = roots.to_vec();
-        let mut kids: HashMap<usize, Vec<usize>, crate::solver::FixedState> = Default::default();
+        let mut kids: HashMap<usize, Vec<usize>> = Default::default();
         while let Some(id) = todo.pop() {
             if crate::util::query_budget::spent().is_some() {
                 return None;
@@ -1516,12 +1546,12 @@ impl<'o, 't, K: Kinds> Graph<'o, 't, K> {
             let next = labels.len() as u32;
             class[id] = *labels.entry(label).or_insert(next);
         }
-        let rank: HashMap<u32, u32, crate::solver::FixedState> =
+        let rank: HashMap<u32, u32> =
             labels.values().enumerate().map(|(rank, &id)| (id, rank as u32)).collect();
-        let label_of: HashMap<usize, u32, crate::solver::FixedState> = live.iter().map(|&id| (id, rank[&class[id]])).collect();
+        let label_of: HashMap<usize, u32> = live.iter().map(|&id| (id, rank[&class[id]])).collect();
         let mut count = labels.len();
         loop {
-            let mut next: HashMap<(u32, Vec<u32>), u32, crate::solver::FixedState> = Default::default();
+            let mut next: HashMap<(u32, Vec<u32>), u32> = Default::default();
             let mut refined = class.clone();
             for &id in &live {
                 let sig = (class[id], kids[&id].iter().map(|&k| class[k]).collect::<Vec<u32>>());
@@ -1573,7 +1603,7 @@ struct Readback<'g, 'o, 't, K: Kinds> {
     cyclic: Vec<bool>,
     terms: Vec<Option<Value<K>>>,
     /// Each cycle's recursion: its defs, and where each class stands in them.
-    recursions: HashMap<u32, (Shared<Value<K>>, HashMap<u32, u32, crate::solver::FixedState>, v::DefNames<K>), crate::solver::FixedState>,
+    recursions: HashMap<u32, (Shared<Value<K>>, HashMap<u32, u32>, v::DefNames<K>)>,
 }
 
 impl<'g, 'o, 't, K: Kinds> Readback<'g, 'o, 't, K> {
@@ -1700,7 +1730,7 @@ impl<'g, 'o, 't, K: Kinds> Readback<'g, 'o, 't, K> {
     /// from is the one whose reading is least: no two shapes of a minimal
     /// cycle read alike, so the order depends on the cycle alone, never on
     /// which shape a value reached it by.
-    fn recursion(&mut self, scc: u32) -> (Shared<Value<K>>, HashMap<u32, u32, crate::solver::FixedState>, v::DefNames<K>) {
+    fn recursion(&mut self, scc: u32) -> (Shared<Value<K>>, HashMap<u32, u32>, v::DefNames<K>) {
         if let Some(known) = self.recursions.get(&scc) {
             return known.clone();
         }
@@ -1712,11 +1742,11 @@ impl<'g, 'o, 't, K: Kinds> Readback<'g, 'o, 't, K> {
         outside.dedup();
         let mut by_value: Vec<(Value<K>, u32)> = outside.iter().map(|&k| (self.term(k), k)).collect();
         by_value.sort();
-        let rank: HashMap<u32, u32, crate::solver::FixedState> =
+        let rank: HashMap<u32, u32> =
             by_value.iter().enumerate().map(|(rank, (_, k))| (*k, rank as u32)).collect();
         let reading = |from: u32| -> (Vec<u32>, Vec<u32>) {
             let mut order = vec![from];
-            let mut at: HashMap<u32, u32, crate::solver::FixedState> = Default::default();
+            let mut at: HashMap<u32, u32> = Default::default();
             at.insert(from, 0);
             let mut key = Vec::new();
             let mut i = 0;
@@ -1752,7 +1782,7 @@ impl<'g, 'o, 't, K: Kinds> Readback<'g, 'o, 't, K> {
             .map(|&c| reading(c))
             .min()
             .expect("the least shape is a shape");
-        let at: HashMap<u32, u32, crate::solver::FixedState> = order.iter().enumerate().map(|(i, &c)| (c, i as u32)).collect();
+        let at: HashMap<u32, u32> = order.iter().enumerate().map(|(i, &c)| (c, i as u32)).collect();
         let defs: Shared<Value<K>> = order
             .iter()
             .map(|&c| {

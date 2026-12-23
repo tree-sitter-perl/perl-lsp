@@ -7,7 +7,8 @@
 
 use super::graph::{Store, N};
 use super::term::{self, subst, val, Fv, Term, T};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+use super::{HashMap, HashSet};
 
 #[derive(Default, Debug, Clone)]
 pub struct SolveStats {
@@ -37,7 +38,7 @@ pub struct Solver<'a> {
 
 impl<'a> Solver<'a> {
     pub fn new(store: &'a mut Store) -> Solver<'a> {
-        Solver { store, fv: Fv::default(), stats: SolveStats::default(), keep: vec![], labels: HashMap::new() }
+        Solver { store, fv: Fv::default(), stats: SolveStats::default(), keep: vec![], labels: HashMap::default() }
     }
 
     pub fn subst(&mut self, t: &T, map: &HashMap<u32, T>) -> T {
@@ -168,7 +169,7 @@ pub fn solve_system(s: &mut Solver, sys: &System, shuffle: Option<&mut Rng>) -> 
     // the positions a write below its base is named by come from the file's
     // keys and lengths, all known before any SCC is built: so no SCC order
     // can change which positions are `Far`
-    let mut seen = HashSet::new();
+    let mut seen = super::HashSet::default();
     for t in sys.eqs.values() {
         note_shapes(t, s.store, &mut seen);
     }
@@ -177,7 +178,7 @@ pub fn solve_system(s: &mut Solver, sys: &System, shuffle: Option<&mut Rng>) -> 
     s.store.settle();
     let mut comps = sccs(sys, &mut s.fv);
     let mut rng = shuffle;
-    let mut solved: HashMap<u32, T> = HashMap::new();
+    let mut solved: HashMap<u32, T> = HashMap::default();
     s.stats.unknowns += sys.unknowns.len() as u64;
     for comp in comps.iter_mut() {
         if s.store.spent() {
@@ -236,7 +237,7 @@ pub fn solve_system(s: &mut Solver, sys: &System, shuffle: Option<&mut Rng>) -> 
             solved.insert(u, val(s.store.resolve(hole)));
         }
     }
-    let mut out = HashMap::new();
+    let mut out = HashMap::default();
     for (u, t) in solved {
         if let Term::Val(n) = &*t {
             out.insert(u, *n);

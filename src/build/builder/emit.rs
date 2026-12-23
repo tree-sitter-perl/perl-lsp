@@ -1,6 +1,7 @@
 //! Expression witness emission: literal typing, `expr_payload`,
 //! `emit_expr_witness`, return/branch-arm witnesses, operator typing.
 
+use super::demand::Way;
 use super::*;
 
 impl<'a> Builder<'a> {
@@ -10,7 +11,7 @@ impl<'a> Builder<'a> {
     /// runs through here. Two categories:
     ///
     /// - **Closed under syntax** (literals, constructors, arithmetic,
-    ///   regexp): walker bakes `InferredType(t)` from the node kind
+    ///   regexp): walker bakes a stated type from the node kind
     ///   alone. There's nothing to resolve — `42` is `Numeric` no
     ///   matter what.
     /// - **Name-dependent / compound** (variables, calls, ternaries):
@@ -116,12 +117,7 @@ impl<'a> Builder<'a> {
         let elems: Vec<Node<'a>> = flat.into_iter().filter(|n| n.is_named()).collect();
         // `[]` is the empty list: writes grow it, an escape opens it.
         if elems.is_empty() {
-            return WitnessPayload::InferredType(InferredType::Sequence(crate::model::file_analysis::Seq::new(
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                crate::model::file_analysis::ListForm::Ref,
-            )));
+            return StatedType::tuple_of(Vec::new(), crate::model::file_analysis::ListForm::Ref).into();
         }
         let parts = elems.into_iter().map(|e| self.list_entry(e)).collect();
         WitnessPayload::Composite(Box::new(Composite::Array(parts)))
@@ -216,22 +212,16 @@ impl<'a> Builder<'a> {
                 }
                 att
             });
-            return Some(WitnessPayload::InferredType(InferredType::RefTagOf {
-                subject,
-                site: node_to_span(node),
-                via,
-                of,
-                names: None,
-            }));
+            return Some(StatedType::ref_tag(subject, node_to_span(node), via, of).into());
         }
         match node.kind_of() {
             // Closed-under-syntax — bake.
             // `a => 1` quotes `a`: the key is a string as `'a'` is.
             Kind::StringLiteral | Kind::InterpolatedStringLiteral | Kind::AutoquotedBareword => {
-                Some(WitnessPayload::InferredType(InferredType::String))
+                Some(StatedType::string().into())
             }
-            Kind::Number => Some(WitnessPayload::InferredType(InferredType::Numeric)),
-            Kind::UndefExpression => Some(WitnessPayload::InferredType(InferredType::Undef)),
+            Kind::Number => Some(StatedType::number().into()),
+            Kind::UndefExpression => Some(StatedType::null().into()),
             Kind::AnonymousHashExpression => {
                 Some(self.hash_literal_payload(node, crate::model::file_analysis::ListForm::Ref))
             }
@@ -298,26 +288,25 @@ impl<'a> Builder<'a> {
                     _ => self.list_literal_payload(node),
                 }
             }
-            Kind::QuotedRegexp => Some(WitnessPayload::InferredType(InferredType::Regexp)),
+            Kind::QuotedRegexp => Some(StatedType::regexp().into()),
             // `qw(a b c)` is a list of its words, each a string.
             Kind::QuotedWordList => {
                 let mut words = Vec::new();
                 crate::cst::qw_word_spans(node, self.source, &mut words);
-                Some(WitnessPayload::InferredType(InferredType::Sequence(
-                    crate::model::file_analysis::Seq::new(
-                        words.iter().map(|_| crate::model::file_analysis::Held::new(InferredType::String)).collect(),
-                        Vec::new(),
-                        Vec::new(),
+                Some(
+                    StatedType::tuple_of(
+                        words.iter().map(|_| StatedType::string()).collect(),
                         crate::model::file_analysis::ListForm::Values,
-                    ),
-                )))
+                    )
+                    .into(),
+                )
             }
             // `\%h` / `\@a` take a container's reference; only `\&name` is
             // code. A `\$x` or `\(...)` is a scalar ref nothing models.
             Kind::RefgenExpression => match crate::cst::refgen_operand(node) {
                 Some(crate::cst::RefgenOperand::Code) => {
                     let return_edge = self.coderef_return_edge_for(node);
-                    Some(WitnessPayload::InferredType(InferredType::CodeRef { return_edge }))
+                    Some(StatedType::callable(return_edge).into())
                 }
                 Some(op @ (crate::cst::RefgenOperand::Hash | crate::cst::RefgenOperand::Array)) => {
                     self.reference_payload(node, matches!(op, crate::cst::RefgenOperand::Hash))
@@ -338,7 +327,7 @@ impl<'a> Builder<'a> {
                 let params = self.extract_params(node);
                 self.ensure_anon_sub_symbol(node, &params);
                 let return_edge = self.coderef_return_edge_for(node);
-                Some(WitnessPayload::InferredType(InferredType::CodeRef { return_edge }))
+                Some(StatedType::callable(return_edge).into())
             }
             // A `shift` of `@_` is the head of the argument window at its
             // point; the walk's `consume_arg_head` advances the window past it.
@@ -369,21 +358,14 @@ impl<'a> Builder<'a> {
                 self.emit_expr_witness(operand);
                 Some(self.slot_value(operand))
             }
-            // A `do` / `eval` block's value is its last statement's, read as
+            // A `do` block's value is its last statement's, read as
             // the demand on the block hands it down (`block_value_holder`).
             Kind::DoExpression => {
                 let last = self.block_value(node)?;
                 self.emit_expr_witness(last);
                 Some(WitnessPayload::Edge(WitnessAttachment::Expr(node_to_span(last))))
             }
-            // An `eval` block's value is its last statement's, or what a die
-            // inside it leaves: undef, the empty list where a list is asked.
-            // Two arms, folded as a ternary's are.
-            Kind::EvalExpression => {
-                let last = self.block_value(node)?;
-                self.emit_expr_witness(last);
-                Some(self.eval_arms(node, last))
-            }
+            Kind::EvalExpression => self.eval_payload(node),
 
             // `map` / `grep` / `sort` over a list, `keys` / `values` /
             // `each` / `reverse` over what they are given: a list made from
@@ -406,7 +388,7 @@ impl<'a> Builder<'a> {
             | Kind::Func0opCallExpression
             | Kind::Func1opCallExpression => self
                 .infer_expression_result_type(node)
-                .map(WitnessPayload::InferredType),
+                .map(WitnessPayload::from),
 
             // Variable — Edge to its Variable attachment. Registry
             // materialization routes through `query_variable_type`
@@ -509,7 +491,7 @@ impl<'a> Builder<'a> {
                     Some(c) => {
                         let c = *c;
                         Some(match self.bless_class_spelled(c) {
-                            Some(class) => WitnessPayload::InferredType(InferredType::ClassName(class)),
+                            Some(class) => StatedType::class(class).into(),
                             None => self.bless_class_value(c),
                         })
                     }
@@ -518,7 +500,7 @@ impl<'a> Builder<'a> {
                     None => self
                         .current_package
                         .clone()
-                        .map(|c| WitnessPayload::InferredType(InferredType::ClassName(c))),
+                        .map(|c| StatedType::class(c).into()),
                 }
             }
 
@@ -567,10 +549,10 @@ impl<'a> Builder<'a> {
                     Some(self.slot_value(rhs))
                 }
                 crate::cst::AssignOp::Append | crate::cst::AssignOp::Repeat => {
-                    Some(WitnessPayload::InferredType(InferredType::String))
+                    Some(StatedType::string().into())
                 }
                 crate::cst::AssignOp::Numeric => {
-                    Some(WitnessPayload::InferredType(InferredType::Numeric))
+                    Some(StatedType::number().into())
                 }
                 crate::cst::AssignOp::Bitwise => {
                     let (left, right) = (node.field(Field::Left)?, node.field(Field::Right)?);
@@ -581,7 +563,7 @@ impl<'a> Builder<'a> {
                         right: WitnessAttachment::Expr(node_to_span(right)),
                     })))
                 }
-                crate::cst::AssignOp::Fallback => None,
+                crate::cst::AssignOp::OrElse | crate::cst::AssignOp::DefinedOr => None,
             },
 
             // `$cb->(…)`: call whatever the operand holds.
@@ -644,11 +626,11 @@ impl<'a> Builder<'a> {
 
     /// The receiver at `span` is the class `class` itself.
     pub(super) fn push_invocant_class(&mut self, span: Span, class: String) {
-        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessSource};
         let w = Witness {
             attachment: WitnessAttachment::Expr(span),
             source: WitnessSource::Builder("invocant_class".into()),
-            payload: WitnessPayload::InferredType(InferredType::ClassName(class)),
+            payload: StatedType::class(class).into(),
             span,
         };
         if !self.bag.for_attachment(&w.attachment).iter().any(|o| o.payload == w.payload && o.source == w.source) {
@@ -930,7 +912,7 @@ impl<'a> Builder<'a> {
     fn list_building_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
         use crate::model::witnesses::{Composite, WitnessPayload};
         if self.get_operator_text(node).as_deref() != Some("x") {
-            return Some(WitnessPayload::InferredType(InferredType::Sequence(self.range_list(node))));
+            return Some(self.range_list(node).into());
         }
         let source = self.list_entry(node.field(Field::Left)?);
         let times = node.field(Field::Right).and_then(|n| self.literal_count(n));
@@ -953,17 +935,17 @@ impl<'a> Builder<'a> {
     /// is computed where both ends are written whole numbers, up to the
     /// cap a computed list keeps by position; otherwise it is unknown. Two
     /// string literals count through strings; anything else is a number.
-    fn range_list(&self, node: Node<'a>) -> crate::model::file_analysis::Seq {
-        use crate::model::file_analysis::{Held, ListForm, Seq, COMPUTED_SLOTS};
+    fn range_list(&self, node: Node<'a>) -> StatedType {
+        use crate::model::file_analysis::{ListForm, COMPUTED_SLOTS};
         let ends = (node.field(Field::Left), node.field(Field::Right));
         let strings = |n: Option<Node<'a>>| n.is_some_and(|n| matches!(n.kind_of(), Kind::StringLiteral | Kind::InterpolatedStringLiteral));
-        let one = if strings(ends.0) && strings(ends.1) { InferredType::String } else { InferredType::Numeric };
+        let one = if strings(ends.0) && strings(ends.1) { StatedType::string() } else { StatedType::number() };
         let count = |n: Option<Node<'a>>| n.and_then(|n| self.literal_count(n)).map(i64::from);
         match (count(ends.0), count(ends.1)) {
             (Some(lo), Some(hi)) if (hi - lo + 1).max(0) as usize <= COMPUTED_SLOTS => {
-                Seq::new(vec![Held::new(one); (hi - lo + 1).max(0) as usize], Vec::new(), Vec::new(), ListForm::Values)
+                StatedType::tuple_of(vec![one; (hi - lo + 1).max(0) as usize], ListForm::Values)
             }
-            _ => Seq::new(Vec::new(), vec![Held::new(one)], Vec::new(), ListForm::Values),
+            _ => StatedType::list_of(one, ListForm::Values),
         }
     }
 
@@ -1131,13 +1113,13 @@ impl<'a> Builder<'a> {
     /// is witnessed by the walk; a `qw` word, which the walk never visits,
     /// is the string literal it is, witnessed here at the word's own span.
     pub(super) fn element_value_span(&mut self, elem: &crate::cst::Element<'a>) -> Span {
-        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessSource};
         let span = elem.span();
         if matches!(elem, crate::cst::Element::Word { .. }) && !self.has_expression_witness(span) {
             self.push_witness(Witness {
                 attachment: WitnessAttachment::Expr(span),
                 source: WitnessSource::Builder("expression".into()),
-                payload: WitnessPayload::InferredType(InferredType::String),
+                payload: StatedType::string().into(),
                 span,
             });
         }
@@ -1154,7 +1136,7 @@ impl<'a> Builder<'a> {
     }
 
     fn emit_expr_witness_inner(&mut self, node: Node<'a>) {
-        use crate::model::witnesses::{tags, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let span = node_to_span(node);
         if node.is(Kind::ConditionalExpression) {
             let arm_att = WitnessAttachment::BranchArm(span);
@@ -1163,38 +1145,7 @@ impl<'a> Builder<'a> {
                 node.field(Field::Alternative),
             ];
             for arm in arms.into_iter().flatten() {
-                // `undef` and the empty list `()` (a `stub_expression`,
-                // which coerces to undef in scalar context) make the ternary
-                // optional; mark either like a `return undef` arm so
-                // `BranchArmFold` lifts `{T, undef}` to `Optional<T>`.
-                let arm_undef = match arm.kind_of() {
-                    Kind::UndefExpression => Some(tags::UndefArm::Scalar),
-                    Kind::StubExpression => Some(tags::UndefArm::EmptyList),
-                    _ => None,
-                };
-                if let Some(spelling) = arm_undef {
-                    self.push_witness(Witness {
-                        attachment: arm_att.clone(),
-                        source: WitnessSource::Builder(tags::FACT_UNDEF_ARM.into()),
-                        payload: WitnessPayload::Fact {
-                            family: tags::FACT_UNDEF_ARM.into(),
-                            key: String::new(),
-                            value: spelling.as_fact_value(),
-                        },
-                        span: node_to_span(arm),
-                    });
-                    continue;
-                }
-                // Make sure the arm's own Expr(span) carries its
-                // payload, then collect it on the BranchArm attachment.
-                self.emit_expr_witness(arm);
-                let payload = self.slot_value(arm);
-                self.push_witness(Witness {
-                    attachment: arm_att.clone(),
-                    source: WitnessSource::Builder("branch_arm".into()),
-                    payload,
-                    span: node_to_span(arm),
-                });
+                self.push_branch_arm(&arm_att, Way::of(arm), arm);
             }
             // The ternary's value IS the agreed arm type: point its
             // Expr(span) at the BranchArm fold.
@@ -1220,14 +1171,16 @@ impl<'a> Builder<'a> {
             node.field(Field::Left)
                 .filter(|lhs| !self.is_param_pull(*lhs))
                 .zip(node.field(Field::Right))
-        } else if crate::cst::assign_op(node) == Some(crate::cst::AssignOp::Fallback) {
+        } else if matches!(crate::cst::assign_op(node), Some(crate::cst::AssignOp::OrElse | crate::cst::AssignOp::DefinedOr)) {
             // `LHS ||= RHS` is `LHS = LHS || RHS`: the same two arms.
             node.field(Field::Left).zip(node.field(Field::Right))
         } else {
             None
         };
         if let Some((lhs, rhs)) = fallback_operands {
-            self.push_fallback_arms(span, lhs, rhs);
+            self.emit_expr_witness(lhs);
+            let left = self.slot_value(lhs);
+            self.push_fallback_arms(span, (left, node_to_span(lhs)), rhs);
             return;
         }
         // Idempotent per span: the walk reaches many expressions twice
@@ -1294,42 +1247,63 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// The arms of `eval`'s value on `BranchArm(eval)`: the block's `last`
-    /// value, and the die path's undef. Once per span, like every
-    /// expression witness.
-    fn eval_arms(&mut self, eval: Node<'a>, last: Node<'a>) -> crate::model::witnesses::WitnessPayload {
-        use crate::model::witnesses::{tags, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-        let arm_att = WitnessAttachment::BranchArm(node_to_span(eval));
-        if self.bag.for_attachment(&arm_att).is_empty() {
-            let payload = self.slot_value(last);
-            self.push_witness(Witness {
-                attachment: arm_att.clone(),
-                source: WitnessSource::Builder("branch_arm".into()),
-                payload,
-                span: node_to_span(last),
-            });
-            self.push_witness(Witness {
-                attachment: arm_att.clone(),
-                source: WitnessSource::Builder(tags::FACT_UNDEF_ARM.into()),
-                payload: WitnessPayload::Fact {
-                    family: tags::FACT_UNDEF_ARM.into(),
-                    key: String::new(),
-                    value: tags::UndefArm::EmptyList.as_fact_value(),
-                },
-                span: node_to_span(eval),
-            });
-        }
-        WitnessPayload::Edge(arm_att)
+    /// `way` as one of the arms on `of`, a [`WitnessAttachment::BranchArm`].
+    /// One with no value of its own (`undef`, `()`, the die path of `eval`)
+    /// is marked like a `return undef` arm, so `BranchArmFold` lifts
+    /// `{T, undef}` to `Optional<T>`, except that `()` where a list is asked
+    /// of the choice, as `asked` stands, gives no values (`tags::UndefArm`).
+    fn push_branch_arm(&mut self, of: &crate::model::witnesses::WitnessAttachment, way: Way<'a>, asked: Node<'a>) {
+        use crate::model::file_analysis::ListForm;
+        use crate::model::witnesses::{tags, CallDemand, SiteDemand, Witness, WitnessPayload, WitnessSource};
+        let (source, payload, at) = match way {
+            Way::Undef(at, tags::UndefArm::EmptyList) if self.call_demand(asked) == Some(SiteDemand::Is(CallDemand::List)) => {
+                ("branch_arm", StatedType::tuple_of(Vec::new(), ListForm::Values).into(), at)
+            }
+            Way::Undef(at, spelling) => (
+                tags::FACT_UNDEF_ARM,
+                WitnessPayload::Fact { family: tags::FACT_UNDEF_ARM.into(), key: String::new(), value: spelling.as_fact_value() },
+                at,
+            ),
+            Way::Value(arm) => {
+                // The arm's own Expr(span) carries its payload first.
+                self.emit_expr_witness(arm);
+                ("branch_arm", self.slot_value(arm), arm)
+            }
+        };
+        self.push_witness(Witness {
+            attachment: of.clone(),
+            source: WitnessSource::Builder(source.into()),
+            payload,
+            span: node_to_span(at),
+        });
     }
 
-    /// Type `Expr(span)` as a short-circuit of `lhs` and `rhs`. The RHS is
+    /// `eval`'s value, its [`Self::eval_ways`] folded as a ternary's arms
+    /// are. Once per span, like every expression witness. `None` for a block
+    /// that states no value.
+    fn eval_payload(&mut self, eval: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
+        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
+        let ways = self.eval_ways(eval);
+        if ways.is_empty() {
+            return None;
+        }
+        let arm_att = WitnessAttachment::BranchArm(node_to_span(eval));
+        if self.bag.for_attachment(&arm_att).is_empty() {
+            for way in ways {
+                self.push_branch_arm(&arm_att, way, eval);
+            }
+        }
+        Some(WitnessPayload::Edge(arm_att))
+    }
+
+    /// Type `Expr(span)` as a short-circuit of the value `left` and `rhs`. The RHS is
     /// the guaranteed FLOOR (`$ENV{X} || 10` returns the literal default
     /// whenever the env var is unset), so it rides a distinct `fallback_arm`
     /// source; `BranchArmFold` prefers it when the arms disagree or the LHS
     /// can't be typed. Reuses the ternary's BranchArm machinery — one speller
     /// for "this expression's value is one of these arms"; `BranchArmFold`
     /// joins them.
-    fn push_fallback_arms(&mut self, span: Span, lhs: Node<'a>, rhs: Node<'a>) {
+    pub(super) fn push_fallback_arms(&mut self, span: Span, (left, left_at): (crate::model::witnesses::WitnessPayload, Span), rhs: Node<'a>) {
         use crate::model::witnesses::{tags, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let arm_att = WitnessAttachment::BranchArm(span);
         // Once per span, like every expression witness: a second copy of the
@@ -1337,11 +1311,10 @@ impl<'a> Builder<'a> {
         if !self.bag.for_attachment(&arm_att).is_empty() {
             return;
         }
-        self.emit_expr_witness(lhs);
         // The left arm's value is the left once it passed the test: the
         // `Defined` projection every guard reads, so a left still being
         // solved is stripped by the solver's term, not kept whole.
-        let payload = match self.slot_value(lhs) {
+        let payload = match left {
             WitnessPayload::Edge(base) => WitnessPayload::Projected {
                 base,
                 step: crate::model::witnesses::ProjectionStep::Defined,
@@ -1352,7 +1325,7 @@ impl<'a> Builder<'a> {
             attachment: arm_att.clone(),
             source: WitnessSource::Builder("branch_arm".into()),
             payload,
-            span: node_to_span(lhs),
+            span: left_at,
         });
         // Whether the fallback leaves is its own answer (`Never`), read at
         // query time; the fact only says this is a short-circuit.
@@ -1398,7 +1371,7 @@ impl<'a> Builder<'a> {
         // which returns the whole constraint value: it is the half
         // that knows whether a name it owns has an expressible inner.
         if let Some(c) = self.fold_constraint(node, self.source, super::frameworks::Spelled::Written) {
-            return Some(crate::model::witnesses::WitnessPayload::InferredType(c));
+            return Some(c.into());
         }
         let sid = self.find_callee_symbol(&called)?;
         Some(self.call_invoke(node, called, Some(sid)))
@@ -1417,7 +1390,7 @@ impl<'a> Builder<'a> {
         let method = io.method.utf8_text(self.source).ok()?.to_string();
         let class = io.class.utf8_text(self.source).ok()?.to_string();
         if crate::model::conventions::is_constructor_name(&method) {
-            return Some(WitnessPayload::InferredType(InferredType::ClassName(class)));
+            return Some(StatedType::class(class).into());
         }
         let method_ref = self.call_refs.get(&node.id()).and_then(|refs| {
             refs.iter().copied().find(|&i| matches!(self.refs[i].kind, RefKind::MethodCall { .. }))
@@ -1500,13 +1473,13 @@ impl<'a> Builder<'a> {
         // the name the module declares (`-as` / a plugin's rename); a bare
         // `use` binds what the module exports, which only the index knows.
         let package = match qualifier {
-            Some(package) => Some((package.to_string(), leaf.to_string())),
             // A builtin's value is its own return slot, the same one the
             // named-unary arm reads; a builtin with none says nothing.
-            None if crate::model::builtins::is_builtin(&called) => {
-                return crate::model::builtins::builtin_return_type(&called)
-                    .map(crate::model::witnesses::WitnessPayload::InferredType);
+            _ if crate::model::builtins::is_builtin(&called) => {
+                return crate::model::builtins::builtin_returns(&called)
+                    .map(|kind| StatedType::from(kind).into());
             }
+            Some(package) => Some((package.to_string(), leaf.to_string())),
             None => self.import_bound_callee(node, &called),
         };
         match package {
@@ -1621,29 +1594,27 @@ impl<'a> Builder<'a> {
             return;
         };
         self.emit_expr_witness(body);
-        for (way, runs) in self.ways_out(body, runs) {
-            let demand = ArmDemand { runs, reads: self.scalar_reads(way) };
-            match way.kind_of() {
-                Kind::UndefExpression => self.push_return_undef_arm(sym_id, node_to_span(way), tags::UndefArm::Scalar, demand),
-                Kind::StubExpression => self.push_return_undef_arm(sym_id, node_to_span(way), tags::UndefArm::EmptyList, demand),
-                _ => {
-                    self.emit_expr_witness(way);
-                    self.push_return_value_arm(sym_id, node_to_span(way), demand)
+        for (way, demand) in self.ways_out(body, runs) {
+            match way {
+                Way::Undef(at, spelling) => self.push_return_undef_arm(sym_id, node_to_span(at), spelling, demand),
+                Way::Value(value) => {
+                    self.emit_expr_witness(value);
+                    self.push_return_value_arm(sym_id, node_to_span(value), demand)
                 }
             }
         }
     }
 
     /// Push a type constraint on a variable node if it's a scalar.
-    pub(super) fn push_var_type_constraint(&mut self, var_node: Node<'a>, context_node: Node<'a>, inferred_type: InferredType) {
+    pub(super) fn push_var_type_constraint(&mut self, var_node: Node<'a>, context_node: Node<'a>, stated: StatedType) {
         if var_node.is(Kind::Scalar) {
             if let Ok(text) = var_node.utf8_text(self.source) {
-                self.push_type_constraint(TypeConstraint {
-                    variable: text.to_string(),
-                    scope: self.current_scope(),
-                    constraint_span: node_to_span(context_node),
-                    inferred_type,
-                });
+                self.push_type_constraint(TypeConstraint::stated(
+                    text.to_string(),
+                    self.current_scope(),
+                    node_to_span(context_node),
+                    stated,
+                ));
             }
         }
     }
@@ -1654,10 +1625,7 @@ impl<'a> Builder<'a> {
         if !node.is(Kind::Func0opCallExpression) {
             return None;
         }
-        match self.infer_expression_result_type(node)? {
-            InferredType::ClassName(c) => Some(c),
-            _ => None,
-        }
+        self.infer_expression_result_type(node)?.bare_class().map(str::to_string)
     }
 
     /// Whether a class operand names the package the walk is in: a token
@@ -1672,13 +1640,13 @@ impl<'a> Builder<'a> {
 
     /// Infer the result type of an expression (not its operands — those are handled elsewhere).
     /// e.g. `$a + $b` produces Numeric, `$a . $b` produces String.
-    pub(super) fn infer_expression_result_type(&self, node: Node<'a>) -> Option<InferredType> {
+    pub(super) fn infer_expression_result_type(&self, node: Node<'a>) -> Option<StatedType> {
         match node.kind_of() {
             Kind::BinaryExpression => {
                 let op = self.get_operator_text(node);
                 match op.as_deref() {
-                    Some("+" | "-" | "*" | "/" | "%" | "**") => Some(InferredType::Numeric),
-                    Some("." | "x") => Some(InferredType::String),
+                    Some("+" | "-" | "*" | "/" | "%" | "**") => Some(StatedType::number()),
+                    Some("." | "x") => Some(StatedType::string()),
                     _ => None,
                 }
             }
@@ -1688,20 +1656,20 @@ impl<'a> Builder<'a> {
             // `lt`/`gt`/… under relational.
             Kind::EqualityExpression | Kind::RelationalExpression => {
                 match self.get_operator_text(node).as_deref() {
-                    Some("<=>" | "cmp") => Some(InferredType::Numeric),
-                    Some(_) => Some(InferredType::Bool),
+                    Some("<=>" | "cmp") => Some(StatedType::number()),
+                    Some(_) => Some(StatedType::boolean()),
                     None => None,
                 }
             }
             // `!$x` / `!!$x` is the boolify idiom; `not $x` its low-prec
             // spelling. `-$x` / `+$x` / `\$x` are also `unary_expression`,
             // so gate on the operator.
-            Kind::LogicalNotExpression => Some(InferredType::Bool),
+            Kind::LogicalNotExpression => Some(StatedType::boolean()),
             Kind::UnaryExpression => match self.get_operator_text(node).as_deref() {
-                Some("!") => Some(InferredType::Bool),
+                Some("!") => Some(StatedType::boolean()),
                 _ => None,
             },
-            Kind::PostincExpression | Kind::PreincExpression => Some(InferredType::Numeric),
+            Kind::PostincExpression | Kind::PreincExpression => Some(StatedType::number()),
             Kind::Func1opCallExpression | Kind::Func0opCallExpression => {
                 let name = node.child(0)?.utf8_text(self.source).ok()?;
                 use crate::model::conventions::CompileTimeToken;
@@ -1710,16 +1678,16 @@ impl<'a> Builder<'a> {
                     // under `package Foo;` sits in the file scope, whose
                     // package is `main`.
                     Some(CompileTimeToken::Package) => {
-                        return self.package_at_pos(node.start_position()).map(|p| InferredType::ClassName(p.to_string()));
+                        return self.package_at_pos(node.start_position()).map(StatedType::class);
                     }
                     Some(CompileTimeToken::Sub) => {
-                        return Some(InferredType::CodeRef { return_edge: Some(self.coderef_return_edge_for(node)?) });
+                        return Some(StatedType::callable(Some(self.coderef_return_edge_for(node)?)));
                     }
-                    Some(CompileTimeToken::File) => return Some(InferredType::String),
-                    Some(CompileTimeToken::Line) => return Some(InferredType::Numeric),
+                    Some(CompileTimeToken::File) => return Some(StatedType::string()),
+                    Some(CompileTimeToken::Line) => return Some(StatedType::number()),
                     None => {}
                 }
-                crate::model::builtins::builtin_return_type(name)
+                crate::model::builtins::builtin_returns(name).map(StatedType::from)
             }
             _ => None,
         }
@@ -1784,7 +1752,7 @@ impl<'a> Builder<'a> {
         let any_off = [VivifyAccess::Fetch, VivifyAccess::Store, VivifyAccess::Exists, VivifyAccess::Delete]
             .into_iter()
             .any(|a| hint_in(&self.scopes, scope, at, LexicalHint::NoVivify(a)));
-        any_off && vivify_dies_in(&self.scopes, scope, at, crate::cst::vivify_context(self.syntax, node))
+        any_off && vivify_dies_in(&self.scopes, scope, at, crate::cst::vivify_context(self.syntax, node, self.source))
     }
 
     /// Infer types from binary operator expressions.

@@ -186,7 +186,6 @@ impl FileAnalysis {
 pub struct SubInfo<'a> {
     analysis: &'a FileAnalysis,
     primary: &'a Symbol,
-    #[allow(dead_code)] // retained for the `param_counts` / `return_type_for_arity` API surface
     overloads: Vec<&'a Symbol>,
     hash_keys: Vec<String>,
     input_keys: Vec<String>,
@@ -244,7 +243,6 @@ impl<'a> SubInfo<'a> {
     }
 
     /// Arity list covering the primary and overloads, in declaration order.
-    #[allow(dead_code)] // public SubInfo accessor; consumed by tooling/future cross-file callers
     pub fn param_counts(&self) -> Vec<usize> {
         std::iter::once(self.primary)
             .chain(self.overloads.iter().copied())
@@ -256,7 +254,6 @@ impl<'a> SubInfo<'a> {
     }
 
     /// Return type for an overload with the given arity, if any matches.
-    #[allow(dead_code)] // public SubInfo accessor; consumed by tooling/future cross-file callers
     pub fn return_type_for_arity(&self, arity: usize, module_index: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
         for sym in std::iter::once(self.primary).chain(self.overloads.iter().copied()) {
             if let SymbolDetail::Sub { params, .. } = &sym.detail {
@@ -269,14 +266,12 @@ impl<'a> SubInfo<'a> {
     }
 
     /// SymbolId of the primary (first matching) sym.
-    #[allow(dead_code)] // public SubInfo accessor; consumed by tooling/future cross-file callers
     pub fn primary_id(&self) -> SymbolId {
         self.primary.id
     }
 
     /// SymbolId of the overload whose param count matches `arity`,
     /// if any.
-    #[allow(dead_code)] // public SubInfo accessor; consumed by tooling/future cross-file callers
     pub fn id_for_arity(&self, arity: usize) -> Option<SymbolId> {
         for sym in std::iter::once(self.primary).chain(self.overloads.iter().copied()) {
             if let SymbolDetail::Sub { params, .. } = &sym.detail {

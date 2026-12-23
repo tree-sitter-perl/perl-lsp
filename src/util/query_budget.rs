@@ -251,11 +251,6 @@ pub fn limits() -> Budgets {
     LIMIT.with(|l| l.get())
 }
 
-/// Nothing charged yet: the outermost query's first step.
-pub fn fresh() -> bool {
-    outermost() && used() == Cost::default() && spent().is_none()
-}
-
 pub fn charge_work(n: u64) {
     charge(Cost { work: n, bytes: 0 });
 }
@@ -333,13 +328,7 @@ pub fn measure<R>(f: impl FnOnce() -> R) -> (R, Cost) {
 /// tune a budget without moving the process's.
 #[cfg(test)]
 pub fn with_budgets<R>(b: Budgets, f: impl FnOnce() -> R) -> R {
-    struct Restore(Option<Budgets>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            OVERRIDE.with(|o| o.set(self.0));
-        }
-    }
-    let _restore = Restore(OVERRIDE.with(|o| o.replace(Some(b))));
+    let _under = super::hold::hold(&OVERRIDE, Some(b));
     f()
 }
 
@@ -420,7 +409,7 @@ pub fn trace_enabled() -> bool {
 fn trace_sink() -> Option<&'static std::sync::Mutex<std::io::BufWriter<std::fs::File>>> {
     static SINK: std::sync::OnceLock<Option<std::sync::Mutex<std::io::BufWriter<std::fs::File>>>> = std::sync::OnceLock::new();
     SINK.get_or_init(|| {
-        let path = std::env::var_os("PERL_LSP_BUDGET_TRACE")?;
+        let path = super::settings::Instrument::BudgetTrace.path()?;
         let file = std::fs::OpenOptions::new().create(true).append(true).open(path).ok()?;
         Some(std::sync::Mutex::new(std::io::BufWriter::new(file)))
     })

@@ -5,7 +5,9 @@
 //! construct that holds it, an arm's from the conditions the document's
 //! control structure (`queries/perl/ctl.scm`) has in force at it.
 
+use super::control::ReturnsFrom;
 use super::*;
+use crate::model::witnesses::tags::UndefArm;
 use crate::model::witnesses::{CallDemand, DemandSet, ScalarReads, SiteDemand};
 
 /// A condition in force at a node: the test, and whether it held on the
@@ -19,6 +21,32 @@ pub(super) struct InForce<'t> {
     pub arm: bool,
 }
 
+/// One way a choice or a block ends: with a value, or with undef.
+#[derive(Clone, Copy)]
+pub(super) enum Way<'a> {
+    Value(Node<'a>),
+    /// Undef, as `UndefArm` spells it, on the path at the node.
+    Undef(Node<'a>, UndefArm),
+}
+
+impl<'a> Way<'a> {
+    /// `expr` as a way: `undef` and the empty list `()` (a
+    /// `stub_expression`, undef in scalar context) end with undef.
+    pub(super) fn of(expr: Node<'a>) -> Self {
+        match expr.kind_of() {
+            Kind::UndefExpression => Way::Undef(expr, UndefArm::Scalar),
+            Kind::StubExpression => Way::Undef(expr, UndefArm::EmptyList),
+            _ => Way::Value(expr),
+        }
+    }
+
+    fn node(self) -> Node<'a> {
+        match self {
+            Way::Value(n) | Way::Undef(n, _) => n,
+        }
+    }
+}
+
 impl<'a> Builder<'a> {
     /// The demand the code around `call` puts on its value. `None` where
     /// the construct holding it states none this reader knows.
@@ -30,7 +58,16 @@ impl<'a> Builder<'a> {
             let parent = self.syntax.parent(node)?;
             let field_is = |f: Field| parent.field(f) == Some(node);
             match parent.kind_of() {
-                Kind::ReturnExpression => return Some(SiteDemand::Caller),
+                // A signature's default fills its scalar.
+                _ if field_is(Field::Default) => return scalar,
+                // A returned value goes where what the `return` ends hands it.
+                Kind::ReturnExpression => match self.returns_from(parent) {
+                    Some(ReturnsFrom::Block(ended)) => {
+                        node = ended;
+                        continue;
+                    }
+                    _ => return Some(SiteDemand::Caller),
+                },
                 // A deref's block (`@{ f() }`, `${ f() }`) gives the
                 // reference it derefs: its last statement is read as one value.
                 Kind::ExpressionStatement if self.ends_deref_block(parent) => return scalar,
@@ -105,6 +142,20 @@ impl<'a> Builder<'a> {
                 _ => return None,
             }
         }
+    }
+
+    /// What a `return` at `node` ends ([`super::control::returns_from`]).
+    pub(super) fn returns_from(&self, node: Node<'a>) -> Option<ReturnsFrom<'a>> {
+        super::control::returns_from(self.syntax, self.control_roles(), node)
+    }
+
+    /// The `return`s that end the block of `ended`, an `eval`, in source order.
+    pub(super) fn returns_ending(&self, ended: Node<'a>) -> Vec<Node<'a>> {
+        let Some(at) = self.syntax.lift(ended) else { return Vec::new() };
+        at.descendants_of_kind(&[Kind::ReturnExpression])
+            .map(|r| r.ts())
+            .filter(|&r| self.returns_from(r) == Some(ReturnsFrom::Block(ended)))
+            .collect()
     }
 
     /// The construct whose value is the value of `stmt`, the last statement
@@ -275,7 +326,7 @@ impl<'a> Builder<'a> {
 
     /// The `shift`s of `@_` that run on every path before the statement of
     /// its callable's body holding `node`: none under a branch, a loop, a
-    /// statement modifier, the right of a short-circuit or a nested
+    /// statement modifier, an arm of a choice or short-circuit or a nested
     /// callable, which may not run.
     fn args_pulled_before(&self, node: Node<'a>) -> u32 {
         let mut stmt = node;
@@ -303,11 +354,12 @@ impl<'a> Builder<'a> {
                     continue;
                 }
                 let kind: Kind = n.kind_of();
-                if crate::cst::is_callable_boundary(kind) || crate::cst::MODIFIER_KINDS.contains(&kind) || kind == Kind::ConditionalExpression {
+                if crate::cst::is_callable_boundary(kind) || crate::cst::MODIFIER_KINDS.contains(&kind) {
                     continue;
                 }
-                if kind == Kind::BinaryExpression && matches!(super::arity::raw_mid_op(n, self.source).as_str(), "||" | "&&" | "//" | "or" | "and") {
-                    stack.extend(n.field(Field::Left));
+                // Of a branch only the test runs on every path.
+                if let Some((cond, _)) = super::control::branch_at(self.syntax, self.control_roles(), n) {
+                    stack.extend(cond);
                     continue;
                 }
                 stack.extend(crate::cst::NodeExt::elements(&n));
@@ -346,9 +398,9 @@ impl<'a> Builder<'a> {
                 list
             }
             Kind::Func1opCallExpression => {
-                let op = cond.child(0)?.utf8_text(self.source).ok()?;
                 let arg = crate::cst::nth_element(cond, 0)?;
-                if op != "defined" || !self.names_demand_test(arg) {
+                let asked = crate::cst::func1op_name(cond, self.source).and_then(crate::model::builtins::asks_of_operand);
+                if asked != Some(crate::model::builtins::Asked::Defined) || !self.names_demand_test(arg) {
                     return None;
                 }
                 some
@@ -382,31 +434,74 @@ impl<'a> Builder<'a> {
     }
 
     /// The ways out a returned `expr` takes, each with the demands it runs
-    /// under: a choice is two where one of its arms runs only under some
-    /// demands or reads otherwise than as one value (`wantarray ? @rows :
-    /// \@rows`); anything else is one.
-    pub(super) fn ways_out(&self, expr: Node<'a>, runs: DemandSet) -> Vec<(Node<'a>, DemandSet)> {
+    /// under and what it gives where one value is asked: one per arm of the
+    /// choices, `do`s and `eval`s it is made of where an arm runs only under
+    /// some demands or reads otherwise than as itself (`wantarray ? @rows :
+    /// \@rows`, `eval { return $err if $bad; @rows }`); anything else is one.
+    pub(super) fn ways_out(&self, expr: Node<'a>, runs: DemandSet) -> Vec<(Way<'a>, ArmDemand)> {
         let mut out = Vec::new();
-        let mut pending = vec![(expr, runs)];
-        while let Some((e, runs)) = pending.pop() {
-            let split = (e.is(Kind::ConditionalExpression))
-                .then(|| Some((e.field(Field::Condition)?, e.field(Field::Consequent)?, e.field(Field::Alternative)?)))
-                .flatten()
-                .filter(|&(cond, then, other)| {
-                    self.demands_where(cond, true).is_some()
-                        || self.scalar_reads(then) != ScalarReads::Value
-                        || self.scalar_reads(other) != ScalarReads::Value
-                });
-            match split {
-                Some((cond, then, other)) => {
-                    let on = |holds| runs.and(self.demands_where(cond, holds).unwrap_or(DemandSet::ALL));
-                    pending.push((other, on(false)));
-                    pending.push((then, on(true)));
+        let mut apart = false;
+        // A worklist, not recursion: choices nest as deep as the source.
+        let mut pending = vec![(Way::of(expr), runs)];
+        while let Some((way, runs)) = pending.pop() {
+            let Way::Value(e) = way else {
+                out.push((way, ArmDemand::runs(runs)));
+                continue;
+            };
+            let at = pending.len();
+            match e.kind_of() {
+                Kind::ConditionalExpression => {
+                    if let (Some(cond), Some(then), Some(other)) = (e.field(Field::Condition), e.field(Field::Consequent), e.field(Field::Alternative)) {
+                        for (arm, holds) in [(other, false), (then, true)] {
+                            let tested = self.demands_where(cond, holds);
+                            apart |= tested.is_some();
+                            pending.push((Way::of(arm), runs.and(tested.unwrap_or(DemandSet::ALL))));
+                        }
+                    }
                 }
-                None => out.push((e, runs)),
+                Kind::DoExpression => pending.extend(self.block_value(e).map(|last| (Way::of(last), runs))),
+                Kind::EvalExpression => {
+                    pending.extend(self.eval_ways(e).into_iter().rev().map(|w| (w, runs.and(self.demands_at(w.node())))))
+                }
+                _ => {}
+            }
+            if pending.len() == at {
+                let reads = self.scalar_reads(e);
+                apart |= reads != ScalarReads::Value;
+                out.push((way, ArmDemand { runs, reads }));
             }
         }
-        out
+        if apart {
+            out
+        } else {
+            vec![(Way::of(expr), ArmDemand::runs(runs))]
+        }
+    }
+
+    /// What `eval`'s block leaves as its value: what each `return` out of it
+    /// hands over, its last statement's value, and what a die inside it
+    /// leaves: undef, the empty list where a list is asked. None for a block
+    /// that states no value, or no block.
+    pub(super) fn eval_ways(&self, eval: Node<'a>) -> Vec<Way<'a>> {
+        let Some(last) = crate::cst::NodeExt::elements(&eval).find(|b| b.is(Kind::Block)).and_then(crate::cst::last_element) else {
+            return Vec::new();
+        };
+        let mut ways: Vec<_> = self
+            .returns_ending(eval)
+            .into_iter()
+            .map(|ret| crate::cst::nth_element(ret, 0).map_or(Way::Undef(ret, UndefArm::EmptyList), Way::of))
+            .collect();
+        match self.block_value(eval) {
+            Some(end) if end.is(Kind::ReturnExpression) => {}
+            Some(end) => ways.push(Way::of(end)),
+            // The end of a block no `return` leaves is its one value, which a
+            // statement that is no expression (`if`, `for`) doesn't state.
+            None if ways.is_empty() => return ways,
+            // Beside a `return`, an arm nothing types: any value.
+            None => ways.push(Way::Value(last)),
+        }
+        ways.push(Way::Undef(eval, UndefArm::EmptyList));
+        ways
     }
 
     /// What `expr` gives where one value is asked of it: the scalar
@@ -428,9 +523,7 @@ impl<'a> Builder<'a> {
             Kind::AssignmentExpression if crate::cst::assigns_list(expr) => ScalarReads::Count,
             // The operator moves inside: the block's last value is read as
             // one, and its own value is an edge to that.
-            Kind::DoExpression | Kind::EvalExpression => {
-                self.block_value(expr).map_or(ScalarReads::Value, |last| self.scalar_reads(last))
-            }
+            Kind::DoExpression => self.block_value(expr).map_or(ScalarReads::Value, |last| self.scalar_reads(last)),
             Kind::MapGrepExpression | Kind::SortExpression | Kind::Func1opCallExpression => self
                 .builtin_call_name(expr)
                 .and_then(|n| crate::model::builtins::builtin_scalar_reads(&n))

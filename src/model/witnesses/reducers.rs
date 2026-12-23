@@ -380,7 +380,7 @@ pub struct Handed {
 /// refcount, and they key by value (`Hash`/`Eq` on `InferredType`), never by
 /// a rendering. `whole`: they are every value the call passes; otherwise a
 /// spread nothing measured follows them, so the list goes on past them.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ArgTypes(std::sync::Arc<[InferredType]>, bool, std::sync::Arc<[EntryGives]>);
 
 /// The values a call passes, one per place as the call counted them, and
@@ -460,9 +460,9 @@ impl ArgTypes {
     }
 }
 
-/// `(bag address, callable)`: a `SymbolId` names a callable only in its own
+/// A callable and the bag it is in: a `SymbolId` names one only in its own
 /// file's bag.
-type CallableAt = (usize, crate::model::file_analysis::SymbolId);
+type CallableAt = (crate::model::file_analysis::SymbolId, super::BagId);
 
 /// `CallArgs::key`: the types and the callable they are bound to.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -485,10 +485,10 @@ impl CallArgsKey {
 /// callable after that — an alias, a default's closure, a bridge into a
 /// sub nobody called — binds nothing, so a window reads only the arguments
 /// of the call that reached it.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct CallArgs(Frame);
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
 enum Frame {
     /// No call: the question is about what the body states.
     #[default]
@@ -548,7 +548,7 @@ impl CallArgs {
         sid: crate::model::file_analysis::SymbolId,
         has_receiver: bool,
     ) -> Option<CallArgs> {
-        let at = (bag as *const _ as usize, sid);
+        let at = (sid, bag.id());
         match &self.0 {
             Frame::None => None,
             Frame::Passed(types) if types.0.is_empty() && !has_receiver => Some(CallArgs::default()),
@@ -560,7 +560,7 @@ impl CallArgs {
 
     /// Were these passed to the callable `sid` of `bag`?
     pub(super) fn binds(&self, bag: &WitnessBag, sid: crate::model::file_analysis::SymbolId) -> bool {
-        matches!(&self.0, Frame::Bound(_, at) if *at == (bag as *const _ as usize, sid))
+        matches!(&self.0, Frame::Bound(_, at) if *at == (sid, bag.id()))
     }
 
     fn types(&self) -> Option<&ArgTypes> {
@@ -766,7 +766,6 @@ pub(crate) fn class_order<'q>(q: &'q ReducerQuery) -> &'q dyn crate::model::file
 /// unproduced and unread; reaching for it does not avoid the above, because a
 /// reducer that starts returning it stops returning `Type` for those callers.
 #[derive(Debug, Clone, PartialEq)]
-#[allow(dead_code)] // FactMap reserved for payload-bearing reducers
 pub enum ReducedValue {
     Type(InferredType),
     FactMap(Vec<(String, FactValue)>),
@@ -785,7 +784,7 @@ impl ReducedValue {
 }
 
 pub trait WitnessReducer: Send + Sync {
-    #[allow(dead_code)] // identity for tracing/debug; see module-level note
+    #[expect(dead_code, reason = "names the reducer in a debugger")]
     fn name(&self) -> &str;
 
     fn claims(&self, w: &Witness) -> bool;
@@ -1835,8 +1834,8 @@ impl WitnessReducer for ReturnExprReducer {
             let call = super::solver::engine::AskCall {
                 question: super::solver::engine::Question::Stated(Box::new(re.clone())),
                 args: q.args().passed_values(),
-                exact: true,
-                demand: Handed { demand: q.keyed().demand, forwarded: false },
+                arity: q.arity_hint(),
+                demand: Handed { demand: q.demand(), forwarded: false },
                 on_receiver: q.receiver().is_some(),
                 answer: None,
                 otherwise: None,

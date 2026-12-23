@@ -471,10 +471,6 @@ impl ModuleEdgeIndexes {
     pub fn children_of(&self, parent: &str) -> Vec<String> {
         self.children.get(parent).map(|b| b.as_slice().to_vec()).unwrap_or_default()
     }
-    #[cfg(test)]
-    pub fn providers_of(&self, pkg: &str) -> Vec<String> {
-        self.providers.get(pkg).map(|b| b.as_slice().to_vec()).unwrap_or_default()
-    }
 
     /// Record `path`'s indexable-name list from a WHOLE analysis so a later
     /// `feed` of its stripped copy replays it — the pre-strip half of the
@@ -809,7 +805,7 @@ pub enum SurfaceWrite {
 pub struct SurfaceDirty {
     /// Rides the answer for callers that gate on FirstSeen vs Unchanged vs
     /// Changed; today's consumers act only on `dirty` (empty ⇒ nothing to do).
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), expect(dead_code, reason = "the tests read it"))]
     pub verdict: crate::model::surface::SurfaceVerdict,
     pub dirty: std::collections::HashSet<std::path::PathBuf>,
 }

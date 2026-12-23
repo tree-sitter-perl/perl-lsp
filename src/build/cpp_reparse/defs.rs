@@ -3,6 +3,7 @@
 //! the body-cleanup + textual-expansion primitives they feed.
 
 use super::*;
+use crate::model::witnesses::StatedType;
 
 pub(super) const MACRO_DEF_QUERY: &str = r#"
 (preproc_def name: (identifier) @oname value: (preproc_arg) @obody)
@@ -207,18 +208,6 @@ impl Macro {
     }
 }
 
-/// The macro identity/navigation lane: every `#define` as a `MacroDef` carrying
-/// its guard trail, def-site span, and — for a direct-delegation wrapper —
-/// the callee it forwards to. Consumed by goto-def (`#define`-preference,
-/// reachability-ranked multi-location, see-through). Parses `source` fresh so
-/// def spans are in ORIGINAL coordinates (the expansion tree splices usages).
-pub fn collect_macro_defs(
-    parser: &mut tree_sitter::Parser,
-    source: &str,
-) -> Vec<crate::model::file_analysis::MacroDef> {
-    collect_file_macros(parser, source).defs
-}
-
 /// One file's own `#define`s, from one parse and one walk: the per-variant
 /// identity lane AND the folded table (`collect_macros`' shape), so the
 /// delegation lane reads a variant's callees from the same `Macro` the
@@ -229,6 +218,11 @@ pub struct FileMacros {
     pub table: BTreeMap<String, Macro>,
 }
 
+/// The macro identity/navigation lane: every `#define` as a `MacroDef` carrying
+/// its guard trail, def-site span, and — for a direct-delegation wrapper —
+/// the callee it forwards to. Consumed by goto-def (`#define`-preference,
+/// reachability-ranked multi-location, see-through). Parses `source` fresh so
+/// def spans are in ORIGINAL coordinates (the expansion tree splices usages).
 pub fn collect_file_macros(parser: &mut tree_sitter::Parser, source: &str) -> FileMacros {
     use crate::model::file_analysis::{MacroDef, Span};
     let mut out = FileMacros::default();
@@ -306,7 +300,7 @@ fn delegation_target(body: &str) -> Option<String> {
 pub fn classify_body_type(
     parser: &mut tree_sitter::Parser,
     body: &str,
-) -> Option<crate::model::file_analysis::InferredType> {
+) -> Option<StatedType> {
     // Wrap so the body parses as an initializer expression the tree exposes
     // cleanly (a bare `((x)*(x))` alone is a MISSING-`;` statement).
     let wrapped = format!("int __macro_ret__ = {body};");
@@ -599,19 +593,18 @@ fn scan_body_name_refs(
     }
 }
 
-fn classify_expr_node(node: tree_sitter::Node) -> Option<crate::model::file_analysis::InferredType> {
-    use crate::model::file_analysis::InferredType;
+fn classify_expr_node(node: tree_sitter::Node) -> Option<StatedType> {
     match node.kind() {
         "number_literal" | "char_literal" | "true" | "false" | "sizeof_expression" => {
-            Some(InferredType::Numeric)
+            Some(StatedType::number())
         }
         "string_literal" | "concatenated_string" | "raw_string_literal" => {
-            Some(InferredType::String)
+            Some(StatedType::string())
         }
         // Every C binary operator (arithmetic / comparison / bitwise / shift /
         // logical) produces a numeric value — the operand types don't change
         // that, so the result is param-independent.
-        "binary_expression" => Some(InferredType::Numeric),
+        "binary_expression" => Some(StatedType::number()),
         "parenthesized_expression" | "unary_expression" => {
             node.named_child(0).and_then(classify_expr_node)
         }

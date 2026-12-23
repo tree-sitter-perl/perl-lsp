@@ -1,6 +1,7 @@
 //! The PHP pack: namespaces, class declarations and the file's use-map.
 
-use crate::model::file_analysis::Acquire;
+#[cfg(feature = "php")]
+use crate::model::file_analysis::{Acquire, InferredType};
 use super::*;
 use crate::build::packs::php_pack;
 use crate::model::file_analysis::{FileAnalysis, SymKind};

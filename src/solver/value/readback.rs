@@ -40,11 +40,12 @@ impl<K: Kinds> Value<K> {
                 },
                 form: ListForm::try_from(*form).ok()?,
             },
-            Ty::Seq { form, slots, layout } => Value::Sequence(Seq::from_wire_parts(
+            Ty::Seq { form, slots, layout } => Seq::from_wire_parts(
                 Shared::new(slots.iter().map(|s| held(s, names)).collect::<Option<Vec<_>>>()?),
                 *layout,
                 ListForm::try_from(*form).ok()?,
-            )),
+            )
+            .into_value(),
             Ty::Optional(t) => Value::Optional(Box::new(Value::from_solver(t, names)?)),
             Ty::Hopefully(t) => Value::Hopefully(Box::new(Value::from_solver(t, names)?)),
             Ty::Open(t) => Value::Open(Box::new(Value::from_solver(t, names)?)),
@@ -84,7 +85,7 @@ pub(crate) struct Reader<'w, 'a, 'n, K: Kinds> {
     names: Option<DefNameOf<'n, K>>,
     /// Per node: its value (`None`: the engine has no spelling for it) and
     /// the budget its tree charged.
-    read: std::cell::RefCell<std::collections::HashMap<usize, (Option<Value<K>>, usize)>>,
+    read: std::cell::RefCell<crate::solver::HashMap<usize, (Option<Value<K>>, usize)>>,
 }
 
 use crate::solver::graph::{Arm, Slot, Writer};
@@ -224,7 +225,7 @@ impl<'w, 'a, 'n, K: Kinds> Reader<'w, 'a, 'n, K> {
                     false => hash,
                 }
             }
-            Arm::Seq { form, slots, rest, suffix } => {
+            Arm::Seq { form, slots, rest, suffix, .. } => {
                 let held = slots.iter().map(|s| self.held(*s)).collect::<Option<Vec<_>>>()?;
                 let seq = Seq::from_wire_parts(Shared::new(held), (*rest > 0).then_some((*rest, *suffix)), ListForm::try_from(*form).ok()?);
                 seq.into_value()

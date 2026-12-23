@@ -157,3 +157,12 @@ fn a_chain_of_set_aside_systems_closes_without_growing_the_stack() {
     assert!((1..=LINKS).all(|k| !eng::is_deferred(k)), "every frame of the chain is closed");
     assert_eq!(state.settled.get(&LINKS), Some(&Some(InferredType::Numeric)));
 }
+
+/// A panic is caught per file: the thread that caught it reads the next one
+/// with its declared bounds.
+#[test]
+fn a_panic_with_bounds_set_aside_brings_them_back() {
+    let ended = std::panic::catch_unwind(|| with_bounds_unfilled(|| panic!("a file's analysis panicked")));
+    assert!(ended.is_err());
+    assert!(!bounds_unfilled());
+}

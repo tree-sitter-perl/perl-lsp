@@ -10,8 +10,9 @@
 use super::lower::{Lower, LowerMemo};
 use super::lower::{held_size, printed_size};
 use super::{Kinds, Value};
+use crate::solver::arms::Arms;
 use crate::solver::graph::{SolveConfig, Step, Store, N};
-use std::collections::HashMap;
+use crate::solver::HashMap;
 
 /// Bytes a store's cells may hold before it starts afresh: a store is a
 /// memo, so starting afresh costs time, never an answer. Every worker holds
@@ -344,7 +345,7 @@ pub fn join_traced<K: Kinds>(values: &[&Value<K>], order: &dyn crate::solver::or
     let mut read = |arms: Vec<crate::solver::graph::Arm>| -> Option<Vec<Value<K>>> {
         arms.into_iter()
             .map(|a| {
-                let n = vs.store.done(Val { arms: vec![a], ..Val::default() });
+                let n = vs.store.done(Val { arms: Arms::one(a), ..Val::default() });
                 vs.read(n, usize::MAX).flatten()
             })
             .collect()

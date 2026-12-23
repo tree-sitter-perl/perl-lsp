@@ -19,12 +19,11 @@ pub(crate) fn fa_completion_kind(kind: &FaSymKind) -> CompletionItemKind {
     }
 }
 
-/// Rank scope-variable candidates whose inferred type matches `expected`
-/// first, keeping every other candidate in place (never prunes). A matching
-/// variable keeps its `PRIORITY_LOCAL` slot while the non-matching locals it
+/// Rank scope-variable candidates whose value suits `expected`
+/// (`Value::suits`) first, keeping every other candidate in place (never
+/// prunes). A matching variable keeps its `PRIORITY_LOCAL` slot while the non-matching locals it
 /// leads are nudged one tier down, so the client's sort_text agrees with the
-/// stable reorder the CLI/gold sees. Exact `InferredType` equality, or same
-/// class name (a `ClassName` matches by class).
+/// stable reorder the CLI/gold sees.
 fn rank_candidates_by_expected_type(
     candidates: &mut Vec<CompletionCandidate>,
     expected: &InferredType,
@@ -32,11 +31,12 @@ fn rank_candidates_by_expected_type(
     point: Point,
     module_index: Option<&dyn CrossFileLookup>,
 ) {
+    let order = analysis.type_order(module_index);
     let is_match = |c: &CompletionCandidate| -> bool {
         matches!(c.kind, FaSymKind::Variable)
             && analysis
                 .inferred_type_via_bag_ctx(&c.label, crate::model::witnesses::ReadPoint::position(point), module_index)
-                .is_some_and(|t| inferred_type_matches(expected, &t))
+                .is_some_and(|t| t.suits(expected, &order))
     };
     let mut tagged: Vec<(bool, CompletionCandidate)> =
         candidates.drain(..).map(|c| (is_match(&c), c)).collect();
@@ -59,16 +59,6 @@ fn rank_candidates_by_expected_type(
     }
     tagged.sort_by_key(|(m, _)| !*m); // stable: matches (key false) lead
     *candidates = tagged.into_iter().map(|(_, c)| c).collect();
-}
-
-/// Does `actual` satisfy the `expected` slot type — exact enum equality, or
-/// (for object types) the same class name.
-fn inferred_type_matches(expected: &InferredType, actual: &InferredType) -> bool {
-    expected == actual
-        || matches!(
-            (expected.class_name(), actual.class_name()),
-            (Some(a), Some(b)) if a == b
-        )
 }
 
 /// Payload ceiling for one completion response. The unbounded tiers (the
@@ -539,9 +529,9 @@ fn completion_items_native(
                 labels
             } else {
             let used = cursor_context::used_keys_in_enclosing_hash(tree, source.as_bytes(), point);
-            let class_name = owner.owner_type.as_ref().and_then(|t| t.class_name());
+            let class_name = owner.owner_type.as_ref().and_then(|t| analysis.key_class_of(t, Some(module_index)));
             let candidates = if let Some(cn) = class_name {
-                analysis.complete_hash_keys_for_class(cn, point, Some(module_index))
+                analysis.complete_hash_keys_for_class(&cn, point, Some(module_index))
             } else if let Some(held) = &owner.held {
                 analysis.complete_hash_keys_for_owners(held, Some(module_index))
             } else if let Some(ref sub_name) = owner.source_sub {
@@ -702,11 +692,8 @@ fn completion_items_native(
 
     // Ref-type deref snippets when completing after ->
     if let Slot::Member { ref receiver, .. } = slot {
-        if let Some(ref ty) = receiver.receiver_type {
-            if !ty.is_object() {
-                items.extend(ref_type_snippet_completions(ty));
-            }
-        }
+        let kinds = receiver.receiver_type.as_ref().map(InferredType::reference_kinds);
+        items.extend(kinds.into_iter().flatten().map(deref_snippet));
     }
 
     // Payload cap over the assembled universe (the identifier slot's
@@ -729,37 +716,22 @@ fn import_list_loading_placeholder(module_name: &str) -> CompletionItem {
     }
 }
 
-/// Returns snippet completions for ref-type dereference after `->`.
-fn ref_type_snippet_completions(ty: &InferredType) -> Vec<CompletionItem> {
-    match ty {
-        InferredType::ArrayRef => vec![CompletionItem {
-            label: "[index]".to_string(),
-            kind: Some(CompletionItemKind::SNIPPET),
-            detail: Some("array dereference".to_string()),
-            insert_text: Some("[$0]".to_string()),
-            insert_text_format: Some(InsertTextFormat::SNIPPET),
-            sort_text: Some("000".to_string()),
-            ..Default::default()
-        }],
-        InferredType::CodeRef { .. } => vec![CompletionItem {
-            label: "(args)".to_string(),
-            kind: Some(CompletionItemKind::SNIPPET),
-            detail: Some("code dereference".to_string()),
-            insert_text: Some("($0)".to_string()),
-            insert_text_format: Some(InsertTextFormat::SNIPPET),
-            sort_text: Some("000".to_string()),
-            ..Default::default()
-        }],
-        InferredType::HashRef => vec![CompletionItem {
-            label: "{key}".to_string(),
-            kind: Some(CompletionItemKind::SNIPPET),
-            detail: Some("hash dereference".to_string()),
-            insert_text: Some("{$0}".to_string()),
-            insert_text_format: Some(InsertTextFormat::SNIPPET),
-            sort_text: Some("000".to_string()),
-            ..Default::default()
-        }],
-        _ => Vec::new(),
+/// How a `->` after a reference of this kind goes on.
+fn deref_snippet(kind: crate::solver::graph::NeedRep) -> CompletionItem {
+    use crate::solver::graph::NeedRep;
+    let (label, detail, insert) = match kind {
+        NeedRep::Array => ("[index]", "array dereference", "[$0]"),
+        NeedRep::Code => ("(args)", "code dereference", "($0)"),
+        NeedRep::Hash => ("{key}", "hash dereference", "{$0}"),
+    };
+    CompletionItem {
+        label: label.to_string(),
+        kind: Some(CompletionItemKind::SNIPPET),
+        detail: Some(detail.to_string()),
+        insert_text: Some(insert.to_string()),
+        insert_text_format: Some(InsertTextFormat::SNIPPET),
+        sort_text: Some("000".to_string()),
+        ..Default::default()
     }
 }
 
@@ -881,7 +853,7 @@ pub(super) fn format_imported_signature(
         .collect::<Vec<_>>()
         .join(", ");
     let mut sig = format!("sub {}({})", name, params_str);
-    if let Some(rt) = sub_info.return_type(None).filter(InferredType::is_known) {
+    if let Some(rt) = sub_info.return_type(None).and_then(crate::model::file_analysis::Shown::known) {
         sig.push_str(&format!(" → {}", analysis.render_type(&rt)));
     }
     sig

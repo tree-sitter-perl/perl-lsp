@@ -410,3 +410,41 @@ sub f1 { my ($x, $y);
 1;
 "#);
 }
+
+/// `n` subs that each write and read one file variable, the writes of the
+/// kinds in `kinds` in turn, and with `closures` one made after every tenth.
+fn subs_sharing_a_variable(n: usize, kinds: &[&str], closures: bool) -> String {
+    let mut src = "my $x = 0;\nmy @made;\n".to_string();
+    for i in 0..n {
+        src += &format!("sub f{i} {{ $x = {}; return $x; }}\n", kinds[i % kinds.len()]);
+        if closures && i % 10 == 9 {
+            src += &format!("push @made, sub {{ $x = {}; return $x; }};\n", kinds[i % kinds.len()]);
+        }
+    }
+    src + "sub last_one { return $x; }\n1;\n"
+}
+
+/// Bodies that see many writes of one variable share the joins of them
+/// (`body_joins`): each write is an arm once per block size, not once per
+/// body, and what a body reads is what it reads where every write is an arm
+/// of its own, whichever question comes first.
+#[test]
+fn bodies_that_share_a_variables_writes_read_what_each_would_alone() {
+    use crate::model::witnesses::{JoinRole, ReadPoint, WitnessAttachment};
+    // no closure beside a list that holds itself: a file of those is slow
+    // to solve with or without the sharing
+    for (kinds, closures) in [(&["$x + 1"][..], true), (&["$x + 1", "'a'"], true), (&["Foo->new", "undef"], true), (&["$x + 1", "[$x]", "unknown()"], false)] {
+        let read = |n: usize| {
+            let src = subs_sharing_a_variable(n, kinds, closures);
+            let fa = same_from_either_end(&src);
+            let answer = fa.inferred_type_via_bag_ctx("$x", ReadPoint::position(at(&src, "$x;")), None);
+            let arms = fa.witnesses.all().iter().filter(|w| matches!(&w.attachment, WitnessAttachment::Join { role: JoinRole::Entry, .. })).count();
+            (answer, arms)
+        };
+        let (alone, _) = read(12);
+        let (shared, arms) = read(60);
+        assert!(alone.is_some(), "{kinds:?}: a value");
+        assert_eq!(shared, alone, "{kinds:?}");
+        assert!(arms < 60 * 20, "{kinds:?}: {arms} arms for 60 subs");
+    }
+}

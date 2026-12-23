@@ -175,7 +175,7 @@ impl Backend {
         let index_ready = Arc::clone(&self.index_ready);
         let heal_ctx = self.pack_heal_ctx();
         let bag_cache_bytes =
-            self.max_cache_mb.load(std::sync::atomic::Ordering::Relaxed) as usize * 1024 * 1024;
+            self.max_cache_mb.load(std::sync::atomic::Ordering::Relaxed).saturating_mul(1024 * 1024);
         // H9-2: mark the pack index in flight BEFORE it is scheduled, so a save
         // racing the scheduling defers into the invalidator's reconcile set
         // instead of hitting an unattached (no-op) invalidation. Perl uses the

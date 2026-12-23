@@ -48,7 +48,7 @@ pub enum Lang {
     /// (a superset for include roots; the predefined-macro delta is small).
     /// The variant is the seam for a per-language probe when that stops
     /// being good enough.
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "the seam for a C probe of its own")]
     C,
     Cpp,
 }
@@ -141,11 +141,12 @@ pub fn probe_full(
 /// then the conventional names in preference order. Returns the name to
 /// pass to `probe*` (resolution to an abs path happens inside).
 pub fn default_compiler(lang: Lang) -> Option<String> {
+    use crate::util::settings::Host;
     let (driver, candidates): (_, &[&str]) = match lang {
-        Lang::Cpp => (std::env::var("CXX"), &["c++", "clang++", "g++", "cc", "clang", "gcc"]),
-        Lang::C => (std::env::var("CC"), &["cc", "clang", "gcc"]),
+        Lang::Cpp => (Host::Cxx.value(), &["c++", "clang++", "g++", "cc", "clang", "gcc"]),
+        Lang::C => (Host::Cc.value(), &["cc", "clang", "gcc"]),
     };
-    if let Ok(v) = driver {
+    if let Some(v) = driver {
         let v = v.trim();
         if !v.is_empty() {
             return Some(v.to_string());
@@ -154,7 +155,7 @@ pub fn default_compiler(lang: Lang) -> Option<String> {
     // `$CC` is the traditional override even for a C++ build's driver
     // discovery when `$CXX` is unset — check it as a secondary.
     if lang == Lang::Cpp {
-        if let Ok(v) = std::env::var("CC") {
+        if let Some(v) = Host::Cc.value() {
             let v = v.trim();
             if !v.is_empty() {
                 return Some(v.to_string());
@@ -339,8 +340,7 @@ fn resolve_compiler(name: &str) -> Option<PathBuf> {
     if p.components().count() > 1 || p.is_absolute() {
         return p.canonicalize().ok().filter(|c| c.is_file());
     }
-    let path = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path) {
+    for dir in crate::util::settings::Host::Path.paths() {
         let cand = dir.join(name);
         if cand.is_file() {
             if let Ok(abs) = cand.canonicalize() {

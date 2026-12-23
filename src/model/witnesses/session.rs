@@ -94,6 +94,8 @@ impl ConsultVerdictKey {
 }
 
 struct SessionState {
+    /// Unlike any other walk's of the process.
+    serial: u64,
     /// Data address of the lookup this session was opened on. Entries are
     /// only valid under it (see the visibility-scope gate above).
     index_id: usize,
@@ -159,19 +161,15 @@ thread_local! {
 /// this is ~two orders of margin over a healthy query and still bounds
 /// the pathological one. `PERL_LSP_RESOLVE_FUEL=0` disables the budget.
 fn default_fuel() -> u64 {
-    std::env::var("PERL_LSP_RESOLVE_FUEL")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
+    crate::util::settings::Budget::ResolveFuel
+        .number()
         .map(|v| if v == 0 { u64::MAX } else { v })
         .unwrap_or(5_000_000)
 }
 
 /// Wall-clock half of the budget. `0` = unbounded.
 fn default_budget_ms() -> u64 {
-    std::env::var("PERL_LSP_RESOLVE_BUDGET_MILLISECONDS")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(30_000)
+    crate::util::settings::Budget::ResolveMilliseconds.number().unwrap_or(30_000)
 }
 
 /// RAII handle. Only the OUTERMOST guard owns the session — a nested
@@ -204,7 +202,9 @@ impl ResolutionSession {
             if slot.is_some() {
                 return ResolutionSession { owns: false };
             }
+            static WALKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             *slot = Some(SessionState {
+                serial: WALKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
                 index_id: id,
                 epoch,
                 paths: HashMap::new(),
@@ -520,15 +520,17 @@ pub(super) fn budget_available(idx: &dyn CrossFileLookup) -> bool {
     .unwrap_or(true)
 }
 
-/// Has this walk run out of consult budget? `budget_available` without its
-/// side effects, for a caller deciding whether an answer is whole.
-/// No walk open (or one on another lookup) has no budget to spend.
-pub(super) fn budget_spent(idx: &dyn CrossFileLookup) -> bool {
+/// The walk open on `idx`, by serial, once it is out of consult budget. It
+/// stays out until it ends, so an answer one refusal cut short is what any
+/// later question of that walk would get again.
+pub(super) fn spent_walk(idx: &dyn CrossFileLookup) -> Option<u64> {
     let id = idx.identity();
     SESSION.with(|s| {
-        s.borrow().as_ref().filter(|st| st.index_id == id).is_some_and(|st| {
-            st.exhausted || st.fuel == 0 || st.deadline.is_some_and(|d| std::time::Instant::now() >= d)
-        })
+        s.borrow()
+            .as_ref()
+            .filter(|st| st.index_id == id)
+            .filter(|st| st.exhausted || st.fuel == 0 || st.deadline.is_some_and(|d| std::time::Instant::now() >= d))
+            .map(|st| st.serial)
     })
 }
 
@@ -647,14 +649,7 @@ impl SweepReceivers {
         };
         once.get_or_init(|| {
             crate::util::ghost_stats::count("sweep.receiver_file_pass");
-            FILE_PASS_RUNNING.with(|r| r.set(true));
-            struct Reset;
-            impl Drop for Reset {
-                fn drop(&mut self) {
-                    FILE_PASS_RUNNING.with(|r| r.set(false));
-                }
-            }
-            let _reset = Reset;
+            let _running = crate::util::hold::hold(&FILE_PASS_RUNNING, true);
             pass();
         });
     }

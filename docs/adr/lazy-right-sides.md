@@ -17,9 +17,9 @@ answers what the eager lay would. The binders travel with the term, so the
 laying frame reads none of them for the term's sake and its memo key stays
 exact.
 
-The term names its bag by generation, which names the bag's content, so a
-copy of the analysis moved or cloned between laying and forcing is the same
-bag (an unstamped bag, generation 0, by its address). A chase over any other bag
+The term names its bag by `BagId`, its file and content, so a copy of the
+analysis moved, cloned or read back from disk between laying and forcing is
+the same bag. A chase over any other bag
 cannot force it: it reads the top (`lazy_rhs.foreign_bag`, a debug assert),
 which is why every value crossing a bag is forced first.
 

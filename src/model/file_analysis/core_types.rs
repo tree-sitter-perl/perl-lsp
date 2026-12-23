@@ -76,7 +76,6 @@ pub struct FoldRange {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[allow(dead_code)]
 pub enum FoldKind {
     Region,
     Comment,
@@ -210,6 +209,9 @@ pub enum LexicalHint {
     /// 'refs'`). Off everywhere else, even where no `use strict` is in
     /// force: code that wants symbolic references says so.
     SymbolicRefs,
+    /// A pattern runs the code blocks held in the variables it interpolates
+    /// (`use re 'eval'`).
+    PatternsRunText,
 }
 
 /// An autovivification category: how an element access reaches through
@@ -237,7 +239,6 @@ pub enum VivifyContext {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[allow(dead_code)]
 pub enum ScopeKind {
     File,
     /// `class Foo { ... }` block.
@@ -847,6 +848,8 @@ pub enum FamilyReach {
     /// of a class either one descends from (`is_protected_compatible_scope`,
     /// `zend_check_protected`), so a parent's method sets a `protected(set)`
     /// member its child declares.
+    // The PHP pack is feature-gated.
+    #[cfg_attr(not(feature = "php"), allow(dead_code))]
     Lineage,
 }
 
@@ -1382,8 +1385,8 @@ impl FlowEdge {
                 step: ProjectionStep::HashKey(k.clone()),
             },
             // A bare bind clears to undef — a value the bind uniquely knows
-            // (like a literal), so a direct `InferredType`, not an edge.
-            Extraction::Cleared => WitnessPayload::InferredType(InferredType::Undef),
+            // (like a literal), so a stated type, not an edge.
+            Extraction::Cleared => crate::model::witnesses::StatedType::null().into(),
             // Rebind-only: recorded in `flow_edges` for the cutoff, no type.
             Extraction::Rebind => return None,
         };
@@ -1528,10 +1531,10 @@ impl Symbol {
     }
 
     /// Whether this variable's sigil already says it holds `ty`.
-    pub fn sigil_states(&self, ty: &InferredType) -> bool {
+    pub fn sigil_states(&self, ty: &super::Shown) -> bool {
         match &self.detail {
             SymbolDetail::Variable { sigil, .. } | SymbolDetail::Field { sigil, .. } => {
-                crate::model::conventions::sigil_states(*sigil, ty)
+                ty.bare_container().is_some_and(|c| crate::model::conventions::sigil_states(*sigil, c))
             }
             _ => false,
         }
@@ -1542,36 +1545,25 @@ impl Symbol {
     /// (`Box**`, `const Box*`). THE single "name: type" projection — hover,
     /// member hover, inlay hints, and signature help all render through it, so
     /// the pointer stars can't vanish on some surfaces and not others.
-    pub fn display_type(&self, ty: &InferredType) -> String {
+    pub fn display_type(&self, ty: impl Into<super::Shown>) -> String {
         self.display_type_with(ty, &super::shown::EngineWords)
     }
 
     /// `display_type` through a language's type vocabulary
     /// (`FileAnalysis::display_type_of` supplies the file's).
-    pub fn display_type_with(&self, ty: &InferredType, vocab: super::shown::TypeVocab) -> String {
+    pub fn display_type_with(&self, ty: impl Into<super::Shown>, vocab: super::shown::TypeVocab) -> String {
         self.display_type_in(ty, vocab, super::shown::TypeDetail::Label).to_string()
     }
 
     /// `display_type_with` writing a shape at `detail`, as its parts.
     pub fn display_type_in(
         &self,
-        ty: &InferredType,
+        ty: impl Into<super::Shown>,
         vocab: super::shown::TypeVocab,
         detail: super::shown::TypeDetail,
     ) -> super::shown::TypeLabel {
-        use super::shown::{LabelTarget, TypeLabel};
-        // A template instance displays its full spelling (`Box<Widget>`)
-        // — presentation keeps the args even though dispatch keys the
-        // base. Other flavors keep the dispatch-class display.
-        let base = match ty.as_parametric() {
-            Some(p @ ParametricType::Instance { .. }) => super::shown::parametric_label(p, vocab),
-            _ => match ty.class_name() {
-                Some(class) => TypeLabel::named(class, LabelTarget::Class(InferredType::ClassName(class.to_string()))),
-                None => super::shown::type_label_in(ty, vocab, detail),
-            },
-        };
         let stars: String = self.deref_stack.iter().map(|s| s.render()).collect();
-        base.then_str(&stars)
+        ty.into().declared_label(vocab, detail).then_str(&stars)
     }
 
     /// This callable's declared parameter arity, from whichever source carries
@@ -1968,7 +1960,6 @@ impl KeysOf {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[allow(dead_code)]
 pub enum SymbolDetail {
     Variable {
         sigil: char,
@@ -2375,7 +2366,6 @@ impl ParamPass {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[allow(dead_code)]
 pub struct FieldDetail {
     pub name: String,
     pub sigil: char,
@@ -2884,81 +2874,6 @@ pub fn sym_kind_code(k: &SymKind) -> u8 {
     }
 }
 
-/// The classes a member access may dispatch on — one per value its
-/// receiver may be, deduplicated in arm order. A union receiver has
-/// several; nothing pins an empty one.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ReceiverClasses(Vec<String>, bool);
-
-impl ReceiverClasses {
-    /// Some path holds a value nothing names (an `X | …` receiver): the
-    /// classes are possibilities, so none of them is THE class.
-    pub fn is_open(&self) -> bool {
-        self.1
-    }
-
-    pub fn mark_open(&mut self) {
-        self.1 = true;
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = &str> {
-        self.0.iter().map(String::as_str)
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    pub fn contains(&self, class: &str) -> bool {
-        self.0.iter().any(|c| c == class)
-    }
-
-    /// The class, when the receiver can only be one. For a consumer whose
-    /// answer IS one class (a frozen edge, an owner key); each caller says
-    /// why at its call. A union has none.
-    pub fn single(&self) -> Option<&str> {
-        match self.0.as_slice() {
-            [one] if !self.1 => Some(one),
-            _ => None,
-        }
-    }
-
-    /// The one class the receiver names, also when some path holds a
-    /// value nothing names (`Foo|…`): a hope, for a feature that offers
-    /// what the class would answer (an owner key, a rename's kind, a
-    /// slot's subject). Never proof: a diagnostic asks [`Self::single`].
-    pub fn hoped(&self) -> Option<&str> {
-        match self.0.as_slice() {
-            [one] => Some(one),
-            _ => None,
-        }
-    }
-
-    pub fn push(&mut self, class: String) {
-        if !self.contains(&class) {
-            self.0.push(class);
-        }
-    }
-}
-
-impl FromIterator<String> for ReceiverClasses {
-    fn from_iter<I: IntoIterator<Item = String>>(it: I) -> Self {
-        let mut out = ReceiverClasses::default();
-        for c in it {
-            out.push(c);
-        }
-        out
-    }
-}
-
-impl IntoIterator for ReceiverClasses {
-    type Item = String;
-    type IntoIter = std::vec::IntoIter<String>;
-    fn into_iter(self) -> Self::IntoIter {
-        self.0.into_iter()
-    }
-}
-
 /// What a reader takes as a receiver's classes: which freezes answer it,
 /// and whether the enclosing-class guess counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3243,7 +3158,6 @@ pub enum RenameKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[allow(dead_code)]
 pub enum RefKind {
     Variable,
     /// Bare `foo()` or `Pkg::foo()` call. The build-time package pin
