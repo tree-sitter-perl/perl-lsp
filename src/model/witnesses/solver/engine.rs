@@ -367,6 +367,10 @@ impl AuxTable {
         self.map.len()
     }
 
+    fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
     fn get(&self, k: &u32) -> Option<&Aux> {
         self.map.get(k)
     }
@@ -560,15 +564,70 @@ pub struct Scope {
     depth: usize,
 }
 
+/// The questions one run left for other files, for the next run over the
+/// same bag to name alike (`Scope::keep_exits`).
+#[derive(Default)]
+pub struct Exits(AuxTable);
+
+impl Exits {
+    /// Whether `name` stands for the same value in every run given these.
+    pub fn hold(&self, name: u32) -> bool {
+        is_free(name) || self.0.map.contains_key(&name)
+    }
+}
+
+/// Where a run's own questions begin, and how many it was given.
+#[derive(Clone, Copy)]
+pub struct Before {
+    next: u32,
+    len: usize,
+}
+
+/// The name the next aux unknown takes.
+fn aux_next() -> u32 {
+    AUX_NEXT.with(|n| n.get())
+}
+
 impl Scope {
-    /// Forget every unknown this scope minted, its aux and the frames it
-    /// set aside: a run whose answer was copied out (a stored system) owns
-    /// no name another query reads.
-    pub fn forget_minted(&self) {
-        assert_eq!(OUTER.with(|o| o.borrow().len()), self.depth, "forget_minted on a scope that is not the innermost");
+    /// Forget what this scope minted, its aux and the frames it set aside: a
+    /// run whose answer was copied out (a stored system) owns no name another
+    /// query reads. All but the exits: each question another file answers
+    /// (`outside`), asked of nothing the run minted but such questions. No
+    /// close solves one, so it reads in the next run as in
+    /// this. `before` are those this run was given (`Scope::with_exits`).
+    pub fn keep_exits(&self, before: Before) -> Exits {
+        assert_eq!(OUTER.with(|o| o.borrow().len()), self.depth, "keep_exits on a scope that is not the innermost");
         let frames = FRAMES_OPEN.with(|f| std::mem::take(&mut *f.borrow_mut()));
-        drop(Tables::take());
+        let mut aux = Tables::take().aux;
         FRAMES_OPEN.with(|f| *f.borrow_mut() = frames);
+        aux.solved.clear();
+        let new: Vec<u32> = match before.next <= aux_next() {
+            true if ((aux_next() - before.next) as usize) < aux.len() => (before.next..aux_next()).filter(|k| aux.map.contains_key(k)).collect(),
+            _ => aux.map.keys().copied().filter(|k| *k >= before.next).collect::<std::collections::BTreeSet<u32>>().into_iter().collect(),
+        };
+        assert_eq!(aux.len() - new.len(), before.len, "a run let go of a question it was given");
+        // In the order they were minted, so what one is asked of is settled
+        // before it.
+        for k in new {
+            let answered = aux.map.get(&k).is_some_and(|a| matches!(&a.op, AuxOp::Ask(ask) if ask.answer.as_ref() == Some(&outside())));
+            let settled = answered && aux.names.get(&k).is_none_or(|ns| ns.iter().all(|n| is_free(*n) || (*n < k && aux.map.contains_key(n))));
+            if !settled {
+                aux.remove(&k);
+            }
+        }
+        RETEST.with(|r| r.borrow_mut().clear());
+        Exits(aux)
+    }
+
+    /// This scope, just entered, holds `exits` as if it had minted them.
+    pub fn with_exits(&self, exits: Exits) -> Before {
+        let before = Before { next: aux_next(), len: exits.0.len() };
+        AUX.with(|a| {
+            let mut a = a.borrow_mut();
+            assert!(a.is_empty(), "exits come into a scope before it mints");
+            *a = exits.0;
+        });
+        before
     }
 
     pub fn enter() -> Scope {

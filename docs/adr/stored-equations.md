@@ -139,6 +139,13 @@ the key's system (`FileAnalysis::edge_answers`, `StoredRow::digest`):
   a change: more is redone than needed, never less.
 - A key the file answers nothing for has the system that asks the index
   that same key, and digests like any other.
+- The keys of one file are asked one after another, and each takes what the
+  ones before it answered (`EdgeMemo`). What another file answers keeps one
+  name for the whole file (`Exits`), so an answer that waits on it is taken
+  too. An answer is also found by what it read of how it was asked, as the
+  fold memo finds one (`answer-memo.md` §Shared by recorded reads): the
+  subs that read one variable each ask under their own arguments, and what
+  was written to it reads none of them. Freed when the file is done.
 
 ## Constraints
 

@@ -284,3 +284,23 @@ fn parents_in_another_order_show_in_the_surface() {
     assert_ne!(file("'Mid1', 'Mid2'"), file("'Mid2', 'Mid1'"));
     assert_eq!(file("'Mid1', 'Mid2'"), file("'Mid1', 'Mid2', 'Mid1'"));
 }
+
+/// Every sub that reads a variable reads each write to it, and what a write
+/// answers does not turn on which sub reads it: it is worked out once for
+/// the file, whether it waits on a class of another file or not.
+#[test]
+fn a_write_many_subs_read_is_answered_once() {
+    let work = |n: usize, elsewhere: bool| {
+        let classes: String = (0..n).filter(|_| !elsewhere).map(|i| format!("package C{i};\nsub new {{ bless {{}}, shift }}\nsub m{i} {{ 1 }}\n")).collect();
+        let subs: String = (0..n).map(|i| format!("sub set{i} {{ $h = C{i}->new }}\nsub get{i} {{ $h->m{i} }}\n")).collect();
+        let fa = analyze(&format!("{classes}package main;\nmy $h;\n{subs}1;\n"));
+        let before = crate::model::witnesses::query_rec_bodies();
+        fa.edge_answers(&Spell { nameless: &[] });
+        crate::model::witnesses::query_rec_bodies() - before
+    };
+    for elsewhere in [false, true] {
+        let (few, many) = (work(4, elsewhere), work(12, elsewhere));
+        println!("elsewhere {elsewhere}: {few} then {many}");
+        assert!(many < few * 4, "three times the subs is {few} then {many} answers worked out (elsewhere: {elsewhere})");
+    }
+}
