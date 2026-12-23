@@ -33,7 +33,9 @@ at build time; types reach arms through edges at query time, so a join sees
 across files like every other edge. Joins are minted once, after
 `resolve_variable_refs` (Perl) or after variable binding (packs), and are not
 re-emitted by the fold. They are sparse: none is minted where no arm can
-change the place.
+change the place. Where a construct ends with one inside it (`$f or do {
+… }`, an `if` closing a Python suite) both joins land on one point, and only
+the outer one is laid there (`Landings`): its paths hold the inner one's.
 
 An arm control never comes out of is no arm of the join: one holding a
 leaving statement with no arm between them, or a branch with both ways
