@@ -615,6 +615,8 @@ fn a_call_opens_a_scalar_only_when_its_callee_may_write_it() {
         "sub tails { my $x = 'a'; tail($x); return $x }\n",
         "sub unseen { my $x = 'a'; nowhere($x); return $x }\n",
         "sub reads { read(STDIN, my $buf, 10); return $buf }\n",
+        "sub stats { my $x = 'a'; r() if -d $x; r() if -e $x && -f -r $x; return $x }\n",
+        "sub stats_part { my $h = { p => 'a' }; r() if -s $h->{p}; return $h->{p} }\n",
         "sub fresh { my $x; return $x }\n",
         "sub explicit { my $x = undef; return $x }\n",
     ));
@@ -630,6 +632,9 @@ fn a_call_opens_a_scalar_only_when_its_callee_may_write_it() {
     assert_eq!(ret("unseen").as_deref(), Some("String|…"));
     // A builtin writes the positions its row names.
     assert_ne!(ret("reads").as_deref(), Some("Undef"));
+    // A file test asks about the name it is handed.
+    assert_eq!(ret("stats").as_deref(), Some("String"));
+    assert_eq!(ret("stats_part").as_deref(), Some("String"));
     assert_eq!(ret("fresh").as_deref(), Some("Undef"));
     assert_eq!(ret("explicit").as_deref(), Some("Undef"));
 }
