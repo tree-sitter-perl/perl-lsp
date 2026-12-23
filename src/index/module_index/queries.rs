@@ -266,13 +266,7 @@ impl ModuleIndex {
     /// a server's diagnostics, which publish once and would otherwise show
     /// hints a landing then takes back. Hover and completion answer now.
     pub fn waiting<R>(&self, read: impl FnOnce() -> R) -> R {
-        struct Restore(bool);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                WAIT_HERE.with(|w| w.set(self.0));
-            }
-        }
-        let _restore = Restore(WAIT_HERE.with(|w| w.replace(true)));
+        let _waiting = crate::util::hold::hold(&WAIT_HERE, true);
         read()
     }
 

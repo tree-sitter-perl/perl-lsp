@@ -597,25 +597,24 @@ fn only_the_solver_and_presentation_destructure_types() {
         &["model/file_analysis/types.rs", "model/file_analysis/list_reads.rs", "model/file_analysis/shown.rs"];
     const SITES: &[(&str, usize, &str)] = &[
         ("build/builder/extract.rs", 2, "minted payloads and literal types: layer 4 (the bag speaks it)"),
-        ("build/cursor_sentinel.rs", 6, "(a) receivers and dispatch: the pack cursor's receiver; the domain slot is (d) completion by expected type"),
+        ("build/cursor_sentinel.rs", 4, "(a) receivers and dispatch: the pack cursor's receiver; the domain slot is (d) completion by expected type"),
         ("build/plugin/mod.rs", 12, "(c) packs and the plugin API's declarations"),
         ("build/plugin/rhai_host.rs", 33, "(c) packs and the plugin API's declarations: the type constructors the plugin engine registers"),
         ("index/module_index/lookup.rs", 1, "(c) packs and the plugin API's declarations: loader shapes"),
         ("index/module_index/queries.rs", 1, "(a) receivers and dispatch: a cached sub return"),
         ("index/module_index/mod.rs", 1, "(a) receivers and dispatch: the test-only cached sub return's import"),
         ("index/module_resolver/thread.rs", 2, "(a) receivers and dispatch: descent asks for the classes a gated emission names"),
-        ("index/resolve/definitions.rs", 1, "(a) receivers and dispatch: goto-def dispatch on a parametric receiver"),
         ("index/resolve/hierarchy.rs", 1, "(a) receivers and dispatch"),
         ("lsp/backend/completion.rs", 1, "(d) completion by expected type: an enum-typed slot"),
-        ("lsp/cursor_context.rs", 12, "(a) receivers and dispatch: completion's receiver"),
+        ("lsp/cursor_context.rs", 6, "(a) receivers and dispatch: completion's receiver"),
         ("lsp/cursor_slot.rs", 6, "(d) completion by expected type"),
         ("lsp/cli/query.rs", 1, "minted payloads: layer 4 (the bag speaks it) (`--dump-package` lists the writes whose payload is a type)"),
         ("lsp/plugin_cli.rs", 2, "minted payloads: layer 4 (the bag speaks it) (`--plugin-run` prints the payloads a plugin added)"),
         ("lsp/symbols/completion.rs", 7, "(d) completion by expected type; member completion on a receiver is (a) receivers and dispatch"),
         ("lsp/symbols/diagnostics.rs", 4, "(b) key owners, narrowing and the lints they decide: the adapter decides the lint by the variant (rule #3)"),
-        ("lsp/symbols/hover.rs", 4, "(a) receivers and dispatch: hover picks the receiver's arm and substitutes a template"),
+        ("lsp/symbols/hover.rs", 1, "(a) receivers and dispatch: hover picks the receiver's arm and substitutes a template"),
         ("lsp/symbols/mod.rs", 1, "a re-export"),
-        ("model/file_analysis/class_queries.rs", 18, "(a) receivers and dispatch; misplaced writes and field domains are (b) key owners, narrowing and the lints they decide"),
+        ("model/file_analysis/class_queries.rs", 11, "(a) receivers and dispatch; misplaced writes and field domains are (b) key owners, narrowing and the lints they decide"),
         ("model/file_analysis/completion.rs", 4, "(d) completion by expected type: signature param types"),
         ("model/file_analysis/control.rs", 3, "minted payloads and literal types: layer 4 (the bag speaks it)"),
         ("model/file_analysis/core_types.rs", 1, "minted payloads and literal types: layer 4 (the bag speaks it) (an extraction's witness)"),
@@ -623,12 +622,11 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/file_analysis/dispatch.rs", 7, "(b) key owners, narrowing and the lints they decide: deref verdicts and guard predicates; receiver owners are (a) receivers and dispatch"),
         ("model/file_analysis/enrichment.rs", 10, "(b) key owners, narrowing and the lints they decide: guard redundancy, deref verdicts; loader config params are (c) packs and the plugin API's declarations"),
         ("model/file_analysis/hover.rs", 1, "hover applies the use to the read (`used`): (b) key owners, narrowing and the lints they decide"),
-        ("model/file_analysis/invocants.rs", 42, "(a) receivers and dispatch: the invocant ladder and dispatch projections"),
+        ("model/file_analysis/invocants.rs", 22, "(a) receivers and dispatch: the invocant ladder and dispatch projections"),
         ("model/file_analysis/mod.rs", 10, "the `DefNameOf`, `KTerm`, `Keyer` and `Lower` aliases, the resolve memo ((a) receivers and dispatch) and plugin loader config ((c) packs and the plugin API's declarations)"),
-        ("model/file_analysis/queries.rs", 26, "(a) receivers and dispatch: the query front doors shape their answers"),
+        ("model/file_analysis/queries.rs", 23, "(a) receivers and dispatch: the query front doors shape their answers"),
         ("model/file_analysis/recursion.rs", 5, "the engine's aliases for the solver's recursion types: go with the alias at layer 6"),
         ("model/file_analysis/solver_rules.rs", 20, "the typed bridge: deleted at layer 6 (the engine-kind rules)"),
-        ("model/file_analysis/type_hints.rs", 2, "(a) receivers and dispatch: the inlay probe builds a branded receiver"),
         ("model/surface.rs", 10, "the stored form: layer 6"),
         ("model/witnesses/index_reads.rs", 2, "(c) packs and the plugin API's declarations: loader shapes"),
         ("model/witnesses/lazy.rs", 3, "minted payloads and literal types: layer 4 (the bag speaks it)"),
@@ -3010,6 +3008,38 @@ fn source_files_are_read_through_read_source() {
         "read source text with crate::util::text::read_source, not read_to_string:\n{}",
         violations.join("\n")
     );
+}
+
+/// A thread-local flag is set with `util::hold::hold`, whose guard puts it
+/// back. A panic is caught per file and the thread goes on to the next one,
+/// so a flag set and put back by two statements stays set for every file
+/// after a panic between them.
+#[test]
+fn thread_flags_are_held_by_a_guard() {
+    const SET_BY_HAND: &[(&str, usize, &str)] = &[
+        ("index/module_resolver/thread.rs", 1, "set once, for the resolver thread's life"),
+        ("model/witnesses/registry.rs", 2, "TOUCHED_EXPR, a counter's own mark, cleared by each query that starts"),
+        ("solver/value/join.rs", 5, "IN_STORE and ONE_JOIN, put back by guards of their own"),
+    ];
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut seen = HashMap::new();
+    for (f, _layer, _module) in source_files() {
+        let rel = f.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
+        let code = without_test_modules(&code_only(&fs::read_to_string(&f).expect("read source")));
+        // `KEY.with(|c| c.set(true))`, or `KEY.set(true)`
+        let of_a_thread_local = |l: &str| {
+            l.contains(".with(|") || l.split(".set(").next().is_some_and(|key| {
+                let name = key.rsplit(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("");
+                name.len() > 1 && !name.chars().any(char::is_lowercase)
+            })
+        };
+        let n = code.lines().filter(|l| (l.contains(".set(true)") || l.contains(".set(false)")) && of_a_thread_local(l)).count();
+        if n > 0 {
+            seen.insert(rel, n);
+        }
+    }
+    let drift = allowlist_drift("a thread-local flag set by hand", &seen, SET_BY_HAND);
+    assert!(drift.is_empty(), "{}", drift.join("\n"));
 }
 
 /// A bag walk that recurses on its own — directly, or through one helper in
