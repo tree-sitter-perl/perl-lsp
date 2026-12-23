@@ -2371,7 +2371,7 @@ fn positional_reads_skip_grammar_extras() {
     });
     let allow: &[(&str, usize, &str)] = &[
         ("build/builder/arity.rs", 7, "legacy: inside nodes that hold no extra, or kind-gated"),
-        ("build/builder/emit.rs", 10, "legacy: inside nodes that hold no extra, or kind-gated"),
+        ("build/builder/emit.rs", 9, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/extract.rs", 6, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/frameworks.rs", 5, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/narrowing.rs", 1, "legacy: inside nodes that hold no extra, or kind-gated"),

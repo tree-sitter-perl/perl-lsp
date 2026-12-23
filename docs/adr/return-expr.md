@@ -321,7 +321,8 @@ one: `my ($self, $name) = (shift, shift); return … unless @_` is
 A call's `arity_hint` is the length of the list it passes, measured where
 the call is read: a spread argument (`f(@pair)`, `f(%h)`) gives its values
 when its list is exact, and leaves the arity unknown otherwise — never a
-guess. `@_` is one more such list. The build mints it as
+guess. `@_` is one more such list, passed by `f(@_)` and by a call by sigil
+with no parentheses (`&f;`, `goto &f`). The build mints it as
 `CallArg::Window` (the syntax fact: this entry is the callable's own
 argument array); under the call that entered that callable its length is
 what the call passed less the shifts the window has pulled where `@_` is
