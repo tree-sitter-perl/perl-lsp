@@ -560,7 +560,7 @@ fn a_part_of_an_object_held_whole_reads_as_a_class_s_does() {
     use crate::model::file_analysis::{opaque_text, InferredType, Mark, ParametricType, RefTagFn, Span};
     use graph::{PStep, Step};
     let mut s = graph::Store::new(&SOLVER_RULES);
-    let mut held = |s: &mut graph::Store, t: InferredType| {
+    let held = |s: &mut graph::Store, t: InferredType| {
         let text = opaque_text(&t).expect("a closed value has a spelling");
         s.opaque(&ty::Opaque::of(text, std::sync::Arc::new(t)))
     };
@@ -591,7 +591,7 @@ fn a_part_of_an_object_held_whole_reads_as_a_class_s_does() {
         Step::P(PStep::Deref(true)),
     ];
     for st in &steps {
-        let mut read = |s: &mut graph::Store, n| {
+        let read = |s: &mut graph::Store, n| {
             let r = s.read(n, std::slice::from_ref(st));
             s.settle();
             s.finalize(&[r]).pop().flatten().map(|t| t.to_json().to_string())

@@ -1736,7 +1736,7 @@ impl Store {
     /// Counts the evaluations `==` found not above the last one that are
     /// not above it by meaning either.
     fn judge_mono(&mut self, list: Vec<(N, Val, Val, u64)>) {
-        for (c, before, after, round) in list {
+        for (_, before, after, _) in list {
             // the order the rounds need is the join's own: before | after is
             // after, as one bisimulation class (le, the meaning order, is
             // coarser and would pass an arm the join keeps but a round lost)
@@ -4114,7 +4114,7 @@ impl Core {
             match ps {
                 PStep::ListElement { at, every } => {
                     let stride = Stride { at: *at as usize, every: *every as usize };
-                    if stride.runs_out(n, rest as usize, suffix as usize) {
+                    if stride.runs_out(n, rest as usize) {
                         out.hope();
                     }
                     for (i, s) in slots.iter().enumerate() {
@@ -6752,7 +6752,7 @@ impl Stride {
     }
 
     /// Whether the last pass may find the list at its end already.
-    pub fn runs_out(self, n: usize, rest: usize, suffix: usize) -> bool {
+    pub fn runs_out(self, n: usize, rest: usize) -> bool {
         let step = gcd(self.every, rest);
         match (n - rest) % step {
             // whole passes, or short by a multiple of the step

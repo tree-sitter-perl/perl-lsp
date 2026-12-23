@@ -258,22 +258,6 @@ impl<K: Kinds> Value<K> {
         }
     }
 
-    /// The shape of what this gives in a place of a call's arguments, each
-    /// value of it handed to `value` in order: one value or a list by the
-    /// rule `measured_places` counts the same place by.
-    pub fn place_shape(&self, order: &dyn TypeOrder, value: &mut dyn FnMut(Value<K>)) -> PlaceShape {
-        let list = if self.holds_solver_name() && !matches!(self, Value::Sequence(_)) { None } else { self.spread(order) };
-        let Some(list) = list else {
-            value(self.clone());
-            return PlaceShape::One;
-        };
-        let mut part = |held: &[v::Held<K>]| {
-            held.iter().for_each(|h| value(h.open().into_owned()));
-            held.len() as u32
-        };
-        PlaceShape::List { prefix: part(list.prefix()), rest: part(list.rest()), suffix: part(list.suffix()) }
-    }
-
     /// What `->[i]` reads off this value (`Seq::element_at`); through a list
     /// that may be absent, a value that may be. `None` for a value that is
     /// no list, or a slot nothing types.
@@ -359,7 +343,7 @@ impl<K: Kinds> Value<K> {
         let (n, rest, suffix) = (list.slots().len(), list.rest().len(), list.suffix().len());
         let taken: Vec<Value<K>> =
             list.slots().iter().enumerate().filter(|(i, _)| stride.takes(n, rest, suffix, *i)).map(|(_, s)| present(s)).collect();
-        match (join_all(&taken, order), stride.runs_out(n, rest, suffix)) {
+        match (join_all(&taken, order), stride.runs_out(n, rest)) {
             (Some(t), true) => Some(Value::hoped(t)),
             (None, true) => Some(Value::Undef),
             (t, false) => t,
@@ -508,6 +492,18 @@ impl<K: Kinds> Value<K> {
             Value::Hopefully(inner) => inner.dereferenced(hash).map(Value::hoped),
             _ => None,
         }
+    }
+
+    /// What a subscript reaches through this outside `strict refs`, where it
+    /// may be a string (a number is one): the container a string names is out
+    /// of sight, and every other arm is itself. `None` where no arm names one.
+    pub fn named_container(&self, order: &dyn TypeOrder) -> Option<Value<K>> {
+        let names = |t: &Value<K>| t.is_string() || matches!(t, Value::Numeric | Value::Bool);
+        if !self.receiver_arms().iter().any(|t| names(t)) {
+            return None;
+        }
+        let others = self.join_over_arms(order, |t| (!names(t)).then(|| t.clone()));
+        Some(others.map_or(Value::Unknown, |t| super::join::join(&t, &Value::Unknown, order)))
     }
 
     /// The container `@$r` / `%$r` reads where `$r` holds no reference

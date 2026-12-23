@@ -196,7 +196,7 @@ impl<'a, K: Kinds> Keyer<'a, K> {
             return;
         }
         with_stack_headroom(|| {
-            let mut met = |p: &mut Self, key: ListKey| {
+            let met = |p: &mut Self, key: ListKey| {
                 let c = &mut p.lists.entry(key).or_insert((0, None)).0;
                 *c += 1;
                 *c == 1

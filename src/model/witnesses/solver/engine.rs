@@ -678,7 +678,7 @@ fn aux_terms(a: &Aux) -> Vec<&InferredType> {
     ts
 }
 
-fn aux_names(a: &Aux) -> Vec<u32> {
+pub fn aux_names(a: &Aux) -> Vec<u32> {
     aux_terms(a).into_iter().flat_map(InferredType::passes_named).collect()
 }
 

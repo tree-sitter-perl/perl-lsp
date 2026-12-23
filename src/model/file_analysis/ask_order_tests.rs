@@ -564,5 +564,5 @@ fn an_object_keeps_its_slots_outside_strict_refs() {
     let shown = |f: &str| fa.sub_return_type_at_arity_ctx(f, None, None).map(|t| crate::model::file_analysis::format_inferred_type(&t));
     assert_eq!(shown("n").as_deref(), Some("Numeric|…"));
     assert_eq!(shown("m").as_deref(), Some("Numeric|…"));
-    assert_eq!(shown("k"), None);
+    assert_eq!(shown("k").as_deref(), Some("unknown"));
 }

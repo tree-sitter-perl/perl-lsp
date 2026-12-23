@@ -2,7 +2,6 @@
 //! `WitnessReducer`) and the built-in reducer implementations.
 
 use crate::model::file_analysis::EntryGives;
-use crate::model::file_analysis::Acquire;
 use super::*;
 
 // ---- Reducers ----
@@ -423,20 +422,6 @@ impl PassedArgs {
             self.gives.push(gives);
         }
         self.values.push(t);
-        self.settle();
-    }
-
-    /// A place no longer held by name counts as one written with its value.
-    fn settle(&mut self) {
-        let values = &mut self.values;
-        self.lists.retain(|&n| {
-            let t = &mut values[n as usize];
-            let held = t.holds_solver_name();
-            if !held {
-                *t = t.clone().as_entry(crate::model::file_analysis::EntryGives::List);
-            }
-            held
-        });
     }
 
     /// The first place, taken off as a receiver (`$cb->($obj, …)`).
@@ -524,8 +509,7 @@ impl CallArgs {
     }
 
     /// `passed`, each place as the call counted it (`PassedArgs`).
-    pub fn passed_args(mut args: PassedArgs, arity: Option<u32>) -> Self {
-        args.settle();
+    pub fn passed_args(args: PassedArgs, arity: Option<u32>) -> Self {
         let whole = arity == Some(args.values.len() as u32);
         CallArgs(Frame::Passed(ArgTypes(args.values.into(), whole, args.gives.into())))
     }

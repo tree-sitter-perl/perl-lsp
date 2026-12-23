@@ -5253,7 +5253,7 @@ impl ReducerRegistry {
             match ctx.index.answering() {
                 _ if !ladder.cross_file => {}
                 Some(idx) => {
-                    let v = self.class_candidates(bag, q, state, ctx, idx, ladder, CandidateHop::Bridging, None);
+                    let v = self.class_candidates(bag, q, state, idx, ladder, CandidateHop::Bridging, None);
                     if let ControlFlow::Break(v) = rungs.offer(ladder, state, v.unwrap_or(ReducedValue::None)) {
                         return v;
                     }
@@ -5288,7 +5288,7 @@ impl ReducerRegistry {
         );
         let returns = q.attachment.answers_a_return().then(|| Closing::of(q));
         state.fan_out_node(Some(q), key, q.keyed().args_types_key(), returns, Some((self, bag, q)), |state, pos| {
-            self.class_candidates(bag, q, state, ctx, idx, ladder, CandidateHop::Declarers, Some(pos))
+            self.class_candidates(bag, q, state, idx, ladder, CandidateHop::Declarers, Some(pos))
         })
     }
 
@@ -5339,7 +5339,6 @@ impl ReducerRegistry {
         bag: &WitnessBag,
         q: &ReducerQuery,
         state: &mut QueryState,
-        ctx: &BagContext,
         idx: &dyn crate::model::file_analysis::CrossFileLookup,
         ladder: &ClassLadder,
         hop: CandidateHop,
@@ -5532,7 +5531,7 @@ impl ReducerRegistry {
             let row = match stored_key.as_ref() {
                 Some((sk, stamp)) if idx.reserve_stored_row(&cached.path, *stamp, sk) => {
                     let f = crate::util::ghost_stats::timed("consult.bag_present", || idx.bag_present(cached));
-                    let row = crate::util::ghost_stats::timed("consult.stored_record", || self.residual_row(&f, q, sk, ladder));
+                    let row = crate::util::ghost_stats::timed("consult.stored_record", || self.residual_row(&f, q, ladder));
                     idx.record_stored_row(&cached.path, *stamp, sk, row.clone());
                     full = Some(f);
                     Some(std::sync::Arc::new(row))
@@ -7319,7 +7318,6 @@ impl ReducerRegistry {
                     // wrong type at an index. Opaque frames throughout — the
                     // value is assembled here, no sub-chase names it.
                     let mut types = Vec::with_capacity(elems.len());
-                    let mut unbuilt = false;
                     for el in elems {
                         let sub_q = q.derive(&el.value)
                             .with_arity(None).with_demand(None);
@@ -7903,7 +7901,7 @@ impl ReducerRegistry {
                 // call that entered the body); any other spread leaves the
                 // places after it, and the arity, unknown.
                 // TODO(held-spread): one the solver still holds by name is
-                // measured once it closes (`PassedArgs::settle`), so a stored
+                // an entry of the list the call passes (`PassedArgs::push_entry`), so a stored
                 // answer that passes it on keeps the places after it.
                 CallArg::Spread(att) => match self.operand_type(bag, q, state, site, att).and_then(|t| measured_spread(&t, class_order(q))) {
                     Some(values) => arg_types.extend(values),
@@ -9430,7 +9428,7 @@ impl ReducerRegistry {
     pub(super) fn answer_residual(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, t: &InferredType) -> Result<Option<InferredType>, &'static str> {
         use super::solver::engine as eng;
         let receiver = q.keyed().receiver.clone();
-        let (_, args) = q.args().by_shape(class_order(q));
+        let args = q.args().passed_values();
         let mut t = eng::instantiate(t, class_order(q), &|k| match k {
             0 => receiver.clone(),
             n => args.get(n as usize - 1).cloned(),
@@ -9946,16 +9944,7 @@ impl ReducerRegistry {
                     ProjectionStep::Entries { form, .. } => Some(entries_listed(&base_ty, step, *form, class_order(q))),
                     // A string names a container out of sight; every other
                     // arm is itself.
-                    ProjectionStep::Named => {
-                        let names = |t: &InferredType| t.is_string() || matches!(t, InferredType::Numeric | InferredType::Bool);
-                        match base_ty.receiver_arms().iter().any(|t| names(t)) {
-                            false => Some(base_raw),
-                            true => Some(match base_ty.join_over_arms(class_order(q), |t| (!names(t)).then(|| t.clone())) {
-                                Some(t) => crate::model::file_analysis::join(&t, &InferredType::Unknown, class_order(q)),
-                                None => InferredType::Unknown,
-                            }),
-                        }
-                    }
+                    ProjectionStep::Named => Some(base_ty.named_container(class_order(q)).unwrap_or(base_raw)),
                     ProjectionStep::Constructed => match base_ty.is_open() {
                         true => base_ty
                             .join_over_arms(class_order(q), |t| project(t, state))
