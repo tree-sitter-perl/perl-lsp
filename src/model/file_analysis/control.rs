@@ -1642,6 +1642,7 @@ pub fn body_joins(
     };
     let mut seen: HashSet<(super::SymbolId, super::ScopeId)> = HashSet::new();
     let mut entries: HashMap<super::SymbolId, EntryWrites> = HashMap::new();
+    let mut minted: HashSet<(super::SymbolId, Run)> = HashSet::new();
     for r in refs {
         if !matches!(r.kind, RefKind::Variable | RefKind::ContainerAccess) || !matches!(r.access, super::AccessKind::Read) {
             continue;
@@ -1668,18 +1669,24 @@ pub fn body_joins(
                 out.push(Witness { attachment: read_of(sid), source: source(), payload, span: Span { start: body.span.start, end: made.end } });
             }
             out.push(arm(&join, sid, from, None));
-            for run in entry.runs(first) {
-                let ws = entry.writes(&run);
-                if matches!(run, Run::Grown(_)) || ws.len() < SHARED_ENTRY_MIN {
-                    out.extend(ws.iter().map(|w| arm(&join, sid, w.at, w.value)));
-                    continue;
+            // The entry's own arms, and those of each run it is first to share.
+            let mut joins = vec![(join, from, entry.arms_from(first))];
+            while let Some((join, at, arms)) = joins.pop() {
+                for a in arms {
+                    let run = match a {
+                        EntryArm::Writes(ws) => {
+                            out.extend(ws.iter().map(|w| arm(&join, sid, w.at, w.value)));
+                            continue;
+                        }
+                        EntryArm::Shared(run) => run,
+                    };
+                    let of = entry.span(run);
+                    let part = WitnessAttachment::Join { place: Box::new(Place::variable(Binding::Lexical(sid))), of, role: JoinRole::Shared };
+                    out.push(Witness { attachment: join.clone(), source: source(), payload: WitnessPayload::Edge(part.clone()), span: Span { start: at, end: at } });
+                    if minted.insert((sid, run)) {
+                        joins.push((part, of.start, entry.arms_of(run)));
+                    }
                 }
-                let of = Span { start: ws[0].at, end: ws[ws.len() - 1].at };
-                let shared = WitnessAttachment::Join { place: Box::new(Place::variable(Binding::Lexical(sid))), of, role: JoinRole::Shared };
-                if entry.minted.insert(run.clone()) {
-                    out.extend(entry.writes(&run).iter().map(|w| arm(&shared, sid, w.at, w.value)));
-                }
-                out.push(Witness { attachment: join.clone(), source: source(), payload: WitnessPayload::Edge(shared), span: Span { start: from, end: from } });
             }
         }
     }
@@ -1748,9 +1755,10 @@ const SHARED_ENTRY_MIN: usize = 16;
 /// The writes to one variable that the bodies reading it may see at their
 /// entry. A named sub sees all of them and a body made at a point those from
 /// there on, so a file whose N subs each write and read one variable has
-/// N × N (body, write) pairs. The bodies share them instead, as runs that
-/// are one `Shared` join each ([`Run`]), named by the span from its first
-/// write to its last (no body's span starts where a write lands).
+/// N × N (body, write) pairs. The bodies share them instead, as runs to the
+/// last write that are one `Shared` join each ([`Run`]), named by the span
+/// from its first write to its last (no body's span starts where a write
+/// lands).
 struct EntryWrites<'w> {
     /// Some later-running body writes a part of the variable: every entry
     /// reads open, and such a write is no arm.
@@ -1761,22 +1769,28 @@ struct EntryWrites<'w> {
     fresh: Vec<&'w BoundWrite>,
     grown: Vec<&'w BoundWrite>,
     any_reassigns: bool,
-    minted: HashSet<Run>,
 }
 
-/// Writes that stand together as arms of an entry.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// A run of writes the entries share as one join.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Run {
     /// Every write: what a body that sees them all reads, so the recursion
     /// through the writes that grow the value is one, solved once.
     All,
-    /// A block of the fresh writes: a power of two long, starting at a
-    /// multiple of its length, so a suffix of them is at most log N blocks.
-    Fresh(std::ops::Range<usize>),
-    /// The writes from one on that may grow the value, never shared: each
-    /// waits on its own body's entry, and a join of them between the two is
-    /// one more recursion inside every entry's.
-    Grown(usize),
+    /// The fresh writes from one on: a block of them, and the run from the
+    /// block's end. A block is a power of two long and starts at a multiple
+    /// of its length, so a run is at most log N blocks deep and N runs hold
+    /// N log N writes between them. Runs nest rather than stand side by side
+    /// in an entry: a run's values are weighed against each other once,
+    /// where it is joined, and not again in every body.
+    FreshFrom(usize),
+}
+
+/// Arms of an entry, or of a run.
+enum EntryArm<'e, 'w> {
+    /// Each write an arm of its own.
+    Writes(&'e [&'w BoundWrite]),
+    Shared(Run),
 }
 
 impl<'w> EntryWrites<'w> {
@@ -1784,7 +1798,7 @@ impl<'w> EntryWrites<'w> {
         let mut kept: Vec<&BoundWrite> = ws.iter().copied().filter(|w| !inner_part(w)).collect();
         kept.sort_by_key(|w| w.at);
         let (grown, fresh) = kept.iter().copied().partition(|w| grows(w));
-        EntryWrites { opened: kept.len() < ws.len(), any_reassigns: kept.iter().any(|w| w.reassigns), kept, fresh, grown, minted: HashSet::new() }
+        EntryWrites { opened: kept.len() < ws.len(), any_reassigns: kept.iter().any(|w| w.reassigns), kept, fresh, grown }
     }
 
     fn first_at(&self, from: Point) -> usize {
@@ -1797,29 +1811,53 @@ impl<'w> EntryWrites<'w> {
         first < self.kept.len() && (self.any_reassigns || self.kept[self.kept.len() - 1].at >= from)
     }
 
-    /// The runs that make up the writes from `first` on.
-    fn runs(&self, first: usize) -> Vec<Run> {
+    /// The writes from `first` on, as arms. Those that may grow the value are
+    /// never shared short of [`Run::All`]: each waits on its own body's
+    /// entry, and a join of them between the two is one more recursion inside
+    /// every entry's.
+    fn arms_from(&self, first: usize) -> Vec<EntryArm<'_, 'w>> {
         let Some(from) = self.kept.get(first).map(|w| w.at) else { return Vec::new() };
         if first == 0 {
-            return vec![Run::All];
+            return vec![if self.kept.len() < SHARED_ENTRY_MIN { EntryArm::Writes(&self.kept) } else { EntryArm::Shared(Run::All) }];
         }
-        let n = self.fresh.len();
-        let mut out = vec![Run::Grown(self.grown.partition_point(|w| w.at < from))];
-        let mut at = self.fresh.partition_point(|w| w.at < from);
-        while at < n {
-            let len = 1usize << at.trailing_zeros().min((n - at).ilog2());
-            out.push(Run::Fresh(at..at + len));
-            at += len;
-        }
-        out
+        let grown = &self.grown[self.grown.partition_point(|w| w.at < from)..];
+        [EntryArm::Writes(grown)].into_iter().chain(self.fresh_from(self.fresh.partition_point(|w| w.at < from))).collect()
     }
 
-    fn writes(&self, run: &Run) -> &[&'w BoundWrite] {
-        match run {
-            Run::All => &self.kept,
-            Run::Fresh(of) => &self.fresh[of.clone()],
-            Run::Grown(first) => &self.grown[*first..],
+    /// The fresh writes from `at` on: block after block up to the first one
+    /// long enough to share, and the run from there.
+    fn fresh_from(&self, at: usize) -> Vec<EntryArm<'_, 'w>> {
+        let mut end = at;
+        while end < self.fresh.len() && self.block(end) < SHARED_ENTRY_MIN {
+            end += self.block(end);
         }
+        let run = (end < self.fresh.len()).then_some(EntryArm::Shared(Run::FreshFrom(end)));
+        [EntryArm::Writes(&self.fresh[at..end])].into_iter().chain(run).collect()
+    }
+
+    /// How long the block of fresh writes starting at `at` is.
+    fn block(&self, at: usize) -> usize {
+        1 << at.trailing_zeros().min((self.fresh.len() - at).ilog2())
+    }
+
+    /// The arms of a run's own join.
+    fn arms_of(&self, run: Run) -> Vec<EntryArm<'_, 'w>> {
+        match run {
+            Run::All => vec![EntryArm::Writes(&self.kept)],
+            Run::FreshFrom(at) => {
+                let end = at + self.block(at);
+                [EntryArm::Writes(&self.fresh[at..end])].into_iter().chain(self.fresh_from(end)).collect()
+            }
+        }
+    }
+
+    /// From a run's first write to its last.
+    fn span(&self, run: Run) -> Span {
+        let ws = match run {
+            Run::All => &self.kept[..],
+            Run::FreshFrom(at) => &self.fresh[at..],
+        };
+        Span { start: ws[0].at, end: ws[ws.len() - 1].at }
     }
 }
 
