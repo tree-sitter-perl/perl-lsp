@@ -169,6 +169,14 @@ pub enum StoredRow {
 }
 
 impl StoredRow {
+    /// How many equations the row writes out.
+    pub fn equations(&self) -> usize {
+        match self {
+            StoredRow::System(sys) => sys.eqs.len(),
+            StoredRow::Nothing | StoredRow::Decode(_) => 0,
+        }
+    }
+
     /// A digest of what the row says, each type in it as `spell` spells it:
     /// two rows with one digest answer every reader alike. The names of a
     /// recursion's defs are presentation and take no part (`InferredType`'s

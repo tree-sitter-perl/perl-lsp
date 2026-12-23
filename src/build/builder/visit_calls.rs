@@ -1452,6 +1452,7 @@ impl<'a> Builder<'a> {
                 Namespace::Language,
                 target_pkg,
             );
+            self.glob_installs.push(alias);
             if let Some(source) = source {
                 let spellings = &crate::model::conventions::PERL_SPELLINGS;
                 let (pkg, sub) = match crate::model::file_analysis::split_qualified(&source, spellings) {
@@ -1509,7 +1510,7 @@ impl<'a> Builder<'a> {
                     dst_pkg,
                 )),
                 None => {
-                    self.add_symbol_in_package(
+                    let alias = self.add_symbol_in_package(
                         local,
                         SymKind::Sub,
                         def_span,
@@ -1526,6 +1527,7 @@ impl<'a> Builder<'a> {
                         Namespace::Language,
                         Some(dst_pkg),
                     );
+                    self.glob_installs.push(alias);
                 }
             }
         }
