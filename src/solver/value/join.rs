@@ -1562,11 +1562,16 @@ fn refines<K: Kinds>(value: &Value<K>, bound: &Value<K>, order: &dyn TypeOrder) 
             let elem = b.rest()[0].open();
             s.slots().iter().all(|v| fits(&v.open(), &elem))
         }
-        // A shaped hash is a hash: it sits under a bare `HashRef` though the
-        // join keeps it beside one (its keys stay readable). So is a list
-        // where every list is a map.
-        (Value::HashWithKeys { .. }, Value::HashRef) => true,
-        (Value::Sequence(_) | Value::ArrayRef, Value::HashRef) => order.holds(Subsumption::ListIntoMap),
+        // What is known of a reference's inside keeps it under the bare kind
+        // of reference, though the join leaves the two apart (its keys, slots
+        // or return stay readable). The values of a hash or a list spread
+        // out (`%h`, `@a`) are no reference to it.
+        (Value::HashWithKeys { form, .. }, Value::HashRef) => *form == ListForm::Ref,
+        (Value::Sequence(s), Value::ArrayRef) => s.form == ListForm::Ref,
+        (Value::CodeRef { .. }, Value::CodeRef { return_edge: None }) => true,
+        // Where every list is a map, so is a list.
+        (Value::Sequence(s), Value::HashRef) => s.form == ListForm::Ref && order.holds(Subsumption::ListIntoMap),
+        (Value::ArrayRef, Value::HashRef) => order.holds(Subsumption::ListIntoMap),
         // An instance of the class a generic bound names, its arguments
         // unwritten, is one of the bound's.
         (v, Value::Parametric(v::ParametricType::Instance { base, .. }))
