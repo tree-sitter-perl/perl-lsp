@@ -501,6 +501,20 @@ impl<'a> Builder<'a> {
                 }
             }
 
+            // `$cb->(…)`, `&$cb(…)`: call whatever the operand holds.
+            Kind::CoderefCallExpression | Kind::FunctionCallExpression if crate::cst::called_value(node).is_some() => {
+                let operand = crate::cst::called_value(node)?;
+                self.emit_expr_witness(operand);
+                Some(WitnessPayload::Invoke {
+                    callee: crate::model::witnesses::Callee::Value(WitnessAttachment::Expr(
+                        node_to_span(operand),
+                    )),
+                    receiver: None,
+                    args: Some(self.passed_to_sub(node)),
+                    demand: self.call_demand(node),
+                })
+            }
+
             Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression
                 if self.is_bless_call(node) =>
             {
@@ -585,21 +599,6 @@ impl<'a> Builder<'a> {
                 crate::cst::AssignOp::OrElse | crate::cst::AssignOp::DefinedOr => None,
             },
 
-            // `$cb->(…)`: call whatever the operand holds.
-            Kind::CoderefCallExpression => {
-                let operand = node.named_child(0)?;
-                self.emit_expr_witness(operand);
-                let args = self.extract_call_args(node);
-                Some(WitnessPayload::Invoke {
-                    callee: crate::model::witnesses::Callee::Value(WitnessAttachment::Expr(
-                        node_to_span(operand),
-                    )),
-                    receiver: None,
-                    args: Some(self.call_operands(&args)),
-                    demand: self.call_demand(node),
-                })
-            }
-
             // Ternary — Edge to its own Expr(span). The per-arm
             // `branch_arm`-source witnesses live on that attachment;
             // the registry's edge chase + BranchArmFold agree them.
@@ -661,10 +660,6 @@ impl<'a> Builder<'a> {
     /// Grouping parens are peeled; an aggregate flattens into any number of
     /// values, so it is a `Spread`, and any other operand whose syntax can
     /// give a list is measured by its value (`MayGiveList`).
-    // TODO(ampersand-forwarding, array-types stack): `&name;` (no parens)
-    // and `goto &name` pass the caller's `@_` as it stands, not an empty
-    // list. Rule: mint their operands as one `CallArg::Window` read at the
-    // site, so the call's arity is that window's length, as `name(@_)`'s is.
     pub(super) fn call_operands(&mut self, args: &[Node<'a>]) -> Vec<crate::model::witnesses::CallArg> {
         use crate::model::witnesses::{CallArg, WitnessAttachment};
         let flat = self.flat_call_args(args.to_vec());
@@ -672,7 +667,7 @@ impl<'a> Builder<'a> {
             .map(|a| {
                 self.emit_expr_witness(a);
                 let att = WitnessAttachment::Expr(node_to_span(a));
-                let window = crate::cst::names_arg_array(a, self.source).then(|| self.enclosing_sub_scope()).flatten();
+                let window = crate::cst::names_arg_array(a, self.source).then(|| self.sub_scope_of(a)).flatten();
                 if let Some(scope) = window {
                     CallArg::Window { value: att, scope }
                 } else if crate::cst::is_flattening(a) {
@@ -685,6 +680,23 @@ impl<'a> Builder<'a> {
                 }
             })
             .collect()
+    }
+
+    /// What a call passes its sub: its operands, or for `&f;` the
+    /// caller's own `@_` as it stands at the call.
+    fn passed_to_sub(&mut self, call: Node<'a>) -> Vec<crate::model::witnesses::CallArg> {
+        use crate::model::witnesses::{CallArg, WitnessAttachment};
+        if !crate::cst::hands_args_on(call, self.source) {
+            let args = self.extract_call_args(call);
+            return self.call_operands(&args);
+        }
+        vec![match self.sub_scope_of(call) {
+            Some(scope) => CallArg::Window {
+                value: WitnessAttachment::Place(Box::new(Place::variable(crate::model::file_analysis::Binding::Arguments(scope)))),
+                scope,
+            },
+            None => CallArg::Spread(WitnessAttachment::Variable { name: "@_".into(), scope: self.scope_of(call) }),
+        }]
     }
 
     /// Emit the `Expr(span)` witnesses for `node` and (recursively)
@@ -1374,7 +1386,7 @@ impl<'a> Builder<'a> {
     /// further down resolves locally there, and only what is still
     /// unresolved is looked up across files.
     fn local_function_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
-        let called = self.forward_callee_name(node)?;
+        let called = self.called_sub_name(node)?;
         // Type::Tiny constraint constructor (`InstanceOf['Foo']`): the
         // call is a *value* of type `TypeConstraintOf(inner)` — you
         // call `->check` on it, not Foo's methods. Its spelling is
@@ -1445,11 +1457,10 @@ impl<'a> Builder<'a> {
         name: String,
         local: Option<SymbolId>,
     ) -> crate::model::witnesses::WitnessPayload {
-        let args = self.extract_call_args(node);
         crate::model::witnesses::WitnessPayload::Invoke {
             callee: crate::model::witnesses::Callee::Function { name, local, member_of: None, constructs: None, fallback: None },
             receiver: None,
-            args: Some(self.call_operands(&args)),
+            args: Some(self.passed_to_sub(node)),
             demand: self.call_demand(node),
         }
     }
@@ -1482,7 +1493,8 @@ impl<'a> Builder<'a> {
 
     /// A free call's value where the callee is no sub of this file.
     fn imported_function_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
-        let called = self.forward_callee_name(node)?;
+        let written = self.forward_callee_name(node)?;
+        let called = self.called_sub_name(node)?;
         let (qualifier, leaf) =
             crate::model::file_analysis::split_qualified(&called, &crate::model::conventions::PERL_SPELLINGS);
         // A `use` that names the callee binds it to its module's sub, under
@@ -1491,8 +1503,8 @@ impl<'a> Builder<'a> {
         let package = match qualifier {
             // A builtin's value is its own return slot, the same one the
             // named-unary arm reads; a builtin with none says nothing.
-            _ if crate::model::builtins::is_builtin(&called) => {
-                return crate::model::builtins::builtin_returns(&called)
+            _ if crate::model::builtins::is_builtin(&written) => {
+                return crate::model::builtins::builtin_returns(&written)
                     .map(|kind| StatedType::from(kind).into());
             }
             Some(package) => Some((package.to_string(), leaf.to_string())),
@@ -1500,11 +1512,10 @@ impl<'a> Builder<'a> {
         };
         match package {
             Some((package, name)) => {
-                let args = self.extract_call_args(node);
                 Some(crate::model::witnesses::WitnessPayload::Invoke {
                     callee: crate::model::witnesses::Callee::Package { package, name },
                     receiver: None,
-                    args: Some(self.call_operands(&args)),
+                    args: Some(self.passed_to_sub(node)),
                     demand: self.call_demand(node),
                 })
             }
@@ -1536,6 +1547,13 @@ impl<'a> Builder<'a> {
             _ => return None,
         };
         Some(raw.to_string())
+    }
+
+    /// The sub `node` calls: its name as written, a sigil aside (`&f` runs
+    /// the sub `f`). Whether the name may be a builtin's is asked of
+    /// `forward_callee_name`, which keeps the sigil.
+    pub(super) fn called_sub_name(&self, node: Node<'a>) -> Option<String> {
+        crate::cst::sub_by_sigil(node, self.source).map(str::to_string).or_else(|| self.forward_callee_name(node))
     }
 
     /// Post-walk: re-call `expr_payload` on every queued node. By

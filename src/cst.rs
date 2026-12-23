@@ -615,6 +615,39 @@ pub(crate) fn handed_back<'a>(node: Node<'a>) -> Option<HandedBack<'a>> {
     }
 }
 
+/// The code value a call runs: `$f` in `$f->(1)`, `&$f(1)`, `&{ $f };`.
+/// `None` for a call by name.
+pub(crate) fn called_value<'a>(call: Node<'a>) -> Option<Node<'a>> {
+    match call.kind_of() {
+        Kind::CoderefCallExpression => nth_element(call, 0),
+        Kind::FunctionCallExpression => {
+            let by = nth_element(call.field(Field::Function)?, 0)?;
+            match by.is(Kind::CodeDerefExpression) {
+                true => lone_expression(nth_element(by, 0)?),
+                false => nth_element(by, 0).filter(|v| v.is(Kind::Scalar)),
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The sub a call names with its sigil (`&f`, `&f(1)`, `&Foo::f;`), without
+/// it: always a sub, never the builtin of that name. `None` for a call by
+/// its word, and for one of a value (`&$f`, `&{..}`).
+pub(crate) fn sub_by_sigil<'a>(call: Node<'a>, src: &'a [u8]) -> Option<&'a str> {
+    let named = call.is(Kind::FunctionCallExpression).then(|| call.field_text(Field::Function, src)).flatten()?;
+    named.strip_prefix('&').filter(|n| !n.is_empty() && n.chars().all(|c| c.is_alphanumeric() || c == '_' || c == ':'))
+}
+
+/// `&f;` / `&$f;`: a call by sigil with no parentheses, which runs its sub on
+/// the caller's own `@_`. `&f()` passes an empty list.
+pub(crate) fn hands_args_on(call: Node<'_>, src: &[u8]) -> bool {
+    call.is(Kind::FunctionCallExpression)
+        && call.field_text(Field::Function, src).is_some_and(|f| f.starts_with('&'))
+        && call.field(Field::Arguments).is_none()
+        && !call.utf8_text(src).is_ok_and(|t| t.ends_with(')'))
+}
+
 /// The word a call names its callee by (`f(..)`, `f ..`, a named unary);
 /// `None` for a method, a coderef call or a use line, whose callee is a
 /// value or a class's `import`.
@@ -1282,10 +1315,15 @@ pub(crate) fn deref_operand<'a>(node: Node<'a>) -> Option<Node<'a>> {
 /// that is more than one expression.
 pub(crate) fn deref_operand_expr<'a>(node: Node<'a>) -> Option<Node<'a>> {
     let operand = deref_operand(node)?;
-    if !operand.is(Kind::Block) {
-        return Some(operand);
+    match operand.is(Kind::Block) {
+        true => lone_expression(operand),
+        false => Some(operand),
     }
-    let mut stmts = operand.elements();
+}
+
+/// The one expression `block` holds; `None` for a block that is more.
+fn lone_expression<'a>(block: Node<'a>) -> Option<Node<'a>> {
+    let mut stmts = block.elements();
     let stmt = stmts.next().filter(|s| s.is(Kind::ExpressionStatement))?;
     let mut exprs = stmt.elements();
     let expr = exprs.next()?;

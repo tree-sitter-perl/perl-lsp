@@ -4026,12 +4026,17 @@ fn measured_spread(t: &InferredType, order: &dyn crate::model::file_analysis::Ty
 }
 
 /// How many values the argument array of `scope` holds where `read` reads
-/// it, under the call `q` entered that callable through: what the call
+/// it (a place, `&f;`'s own `@_`, where the call at `site` does), under the
+/// call `q` entered that callable through: what the call
 /// passed, less the shifts the window there has pulled. `None` without such
 /// a call, past a spread nothing measured, or once a shift that may not have
 /// run leaves the window's position unknown.
-fn window_length(bag: &WitnessBag, q: &ReducerQuery, read: &WitnessAttachment, scope: crate::model::file_analysis::ScopeId) -> Option<usize> {
-    let WitnessAttachment::Expr(at) = read else { return None };
+fn window_length(bag: &WitnessBag, q: &ReducerQuery, site: Point, read: &WitnessAttachment, scope: crate::model::file_analysis::ScopeId) -> Option<usize> {
+    let at = match read {
+        WitnessAttachment::Expr(at) => at.start,
+        place if place.is_temporal() => site,
+        _ => return None,
+    };
     let owner = q.context?.scopes.get(scope.0 as usize)?.owner?;
     if !q.args().binds(bag, owner) || !q.args().whole() {
         return None;
@@ -4042,7 +4047,7 @@ fn window_length(bag: &WitnessBag, q: &ReducerQuery, read: &WitnessAttachment, s
     let from = bag
         .for_attachment(&att)
         .into_iter()
-        .filter(|w| w.span.start <= at.start)
+        .filter(|w| w.span.start <= at)
         .filter_map(|w| match &w.payload {
             WitnessPayload::ReturnExpr(ReturnExpr::Passed { from, .. }) => Some((w.span.start, *from)),
             _ => None,
@@ -8079,7 +8084,7 @@ impl ReducerRegistry {
                 CallArg::Window { value, scope } => {
                     match self.operand_type(bag, q, state, site, value).and_then(|t| measured_spread(&t, class_order(q))) {
                         Some(values) => arg_types.extend(values),
-                        None => match window_length(bag, q, value, *scope) {
+                        None => match window_length(bag, q, site, value, *scope) {
                             Some(n) => arg_types.extend(std::iter::repeat_n(InferredType::Unknown, n)),
                             None => {
                                 spread = true;
