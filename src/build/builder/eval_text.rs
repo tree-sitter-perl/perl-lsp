@@ -32,7 +32,8 @@ pub(super) fn variables_named(text: String, mut patterns_run_text: bool) -> Opti
         // reads the text.
         super::pipeline::survey(root, |n| patterns_run_text |= n.is(Kind::UseStatement));
         super::pipeline::survey(root, |n| {
-            unseen |= runs_text(&syntax, n, src, || patterns_run_text);
+            // The lines a format fills in are code no tree says anything of.
+            unseen |= n.is(Kind::FormatContent) || runs_text(&syntax, n, src, || patterns_run_text);
             names.extend(crate::cst::variable_named(&syntax, n, src));
             // An `s///e` replacement is code the grammar reads as a string.
             if let Some(code) = crate::cst::eval_replacement(n, src) {
@@ -46,8 +47,9 @@ pub(super) fn variables_named(text: String, mut patterns_run_text: bool) -> Opti
     Some(names)
 }
 
-/// Whether `n` runs text as code where it stands, or keeps code the grammar
-/// hands over as text. The one answer for a file's own nodes and for those
+/// Whether `n` runs text as code where it stands. A `format`'s lines run at
+/// its `write`, and only leave a string in the variables they cut (`^<<<`).
+/// The one answer for a file's own nodes and for those
 /// of a text it runs.
 pub(super) fn runs_text<'t>(
     syn: &SyntaxForest<'t>,
@@ -69,11 +71,9 @@ pub(super) fn runs_text<'t>(
         // A pattern's `(?{ … })` is code, and one may come out of a variable
         // where a pragma lets it.
         Kind::RegexpContent => {
-            n.text(src).is_some_and(|t| t.contains("(?{") || t.contains("(??{"))
+            n.text(src).is_some_and(crate::model::conventions::pattern_holds_code)
                 || n.elements().next().is_some() && patterns_run_text()
         }
-        // The lines a format fills in are code.
-        Kind::FormatContent => true,
         _ => false,
     }
 }

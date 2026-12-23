@@ -796,7 +796,7 @@ impl ReducedValue {
 }
 
 pub trait WitnessReducer: Send + Sync {
-    #[expect(dead_code, reason = "names the reducer in a debugger")]
+    #[cfg_attr(not(test), expect(dead_code, reason = "names the reducer in a debugger"))]
     fn name(&self) -> &str;
 
     fn claims(&self, w: &Witness) -> bool;

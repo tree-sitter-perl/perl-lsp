@@ -132,17 +132,8 @@ impl<'a> Builder<'a> {
 
     /// What builtin `call` is handed first, and the builtin's name.
     pub(super) fn first_handed(&self, call: Node<'a>) -> Option<(Node<'a>, &'a str)> {
-        match call.kind_of() {
-            Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => {
-                let name = call.field(Field::Function).and_then(|f| f.utf8_text(self.source).ok())?;
-                crate::cst::call_args(call).into_iter().next().map(|first| (first, name))
-            }
-            Kind::Func1opCallExpression => {
-                let name = call.child(0).and_then(|k| k.utf8_text(self.source).ok())?;
-                crate::cst::nth_element(call, 0).map(|first| (first, name))
-            }
-            _ => None,
-        }
+        let name = crate::cst::callee_word(call, self.source)?;
+        crate::cst::call_args(call).into_iter().next().map(|first| (first, name))
     }
 
     /// An element whose array a builtin edits at an end (`push @{$h->{k}},
@@ -571,9 +562,8 @@ impl<'a> Builder<'a> {
                 }
                 // `\shift`, `\pop @_`: the element taken off is the caller's
                 // value itself, and a reference to it writes it.
-                Kind::Func1opCallExpression => {
-                    crate::cst::func1op_name(n, self.source).and_then(crate::model::builtins::takes_list_end).is_some()
-                        && crate::cst::nth_element(n, 0).is_none_or(|a| a.utf8_text(self.source).ok() == Some("@_"))
+                _ if crate::cst::callee_word(n, self.source).and_then(crate::model::builtins::takes_list_end).is_some() => {
+                    crate::cst::call_args(n).first().is_none_or(|a| a.utf8_text(self.source).ok() == Some("@_"))
                         && self.syntax.parent(n).is_some_and(|p| p.is(Kind::RefgenExpression))
                 }
                 // `&f;`: the call hands the caller's `@_` on as it is.
@@ -829,8 +819,7 @@ impl<'a> Builder<'a> {
     /// Whether `elem` is what a builtin takes out of its container.
     fn deleted(&self, elem: Node<'a>) -> bool {
         self.syntax.parent(elem).is_some_and(|p| {
-            p.is(Kind::Func1opCallExpression)
-                && p.child(0).and_then(|k| k.utf8_text(self.source).ok()).is_some_and(crate::model::builtins::removes_its_element_argument)
+            crate::cst::callee_word(p, self.source).is_some_and(crate::model::builtins::removes_its_element_argument)
         })
     }
 

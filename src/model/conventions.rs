@@ -554,6 +554,38 @@ fn invocant_word(name: &str) -> &str {
     name.strip_prefix('$').unwrap_or(name)
 }
 
+/// Whether a pattern's text holds code (`(?{ … })`, `(??{ … })`,
+/// `(*{ … })`), read as perl's lexer looks for it: past an escape
+/// (`\(?{`), a character class (`[(?{]`) and a comment (`(?#…)`). A `[`
+/// nothing closes opens no class.
+pub fn pattern_holds_code(text: &str) -> bool {
+    let mut rest = text;
+    while let Some(at) = rest.find(['\\', '[', '(']) {
+        let from = &rest[at + 1..];
+        rest = match rest.as_bytes()[at] {
+            b'\\' => from.strip_prefix(|_: char| true).unwrap_or(from),
+            b'[' => class_end(from).map_or(from, |end| &from[end..]),
+            _ if ["?{", "??{", "*{"].iter().any(|open| from.starts_with(open)) => return true,
+            _ if from.starts_with("?#") => from.find(')').map_or("", |end| &from[end + 1..]),
+            _ => from,
+        };
+    }
+    false
+}
+
+/// Where a character class ends, `body` being the text past its `[`. A `]`
+/// that comes first (`[]a]`, `[^]a]`) is one of its characters.
+fn class_end(body: &str) -> Option<usize> {
+    let negated = usize::from(body.starts_with('^'));
+    let first = negated + usize::from(body[negated..].starts_with(']'));
+    let mut escaped = false;
+    body[first..].char_indices().find_map(|(i, c)| {
+        let ends = c == ']' && !escaped;
+        escaped = c == '\\' && !escaped;
+        ends.then_some(first + i + 1)
+    })
+}
+
 /// Perl's `@_`: each call's own arguments, so it names a different array
 /// in every callable rather than one package variable.
 pub fn is_argument_array(name: &str) -> bool {
@@ -1192,6 +1224,17 @@ impl<'a> MethodToken<'a> {
 mod tests {
     use super::{is_bareword_class_name, InvocantText, MethodToken, PERL_SPELLINGS};
     use crate::model::file_analysis::{ClassSpelling, NameSpellings};
+
+    #[test]
+    fn a_pattern_holds_code_where_perl_reads_it() {
+        use super::pattern_holds_code;
+        for code in ["(?{ 1 })", "a(??{ $r })", "(*{ 1 })", "[a](?{1})", r"\\(?{1})", "(?# note )(?{1})", r"[\]](?{1})", "[]a](?{1})", "[^]](?{1})", "[(?{1})", "[[:alpha:]](?{1})"] {
+            assert!(pattern_holds_code(code), "{code}");
+        }
+        for text in [r"\(?{", r"\\\(?{", "[(?{]", "[](?{]", r"[\](?{]", "(?# (?{ )", "(?:a)", "(a)?{2}", "", r"\"] {
+            assert!(!pattern_holds_code(text), "{text}");
+        }
+    }
 
     #[test]
     fn a_sub_name_states_its_role() {
