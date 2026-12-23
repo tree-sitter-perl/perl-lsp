@@ -270,12 +270,19 @@ impl Unstorable {
 /// expression of the stored file, which only a read in that file's bag can
 /// ask again, and a row is read in the asker's.
 fn rename(x: &InferredType, map: &dyn Fn(u32) -> Option<u32>) -> InferredType {
-    x.rewrite(&mut |_| None, &mut |n| match n {
-        InferredType::Pending { pass, so_far, part } => {
-            map(*pass).map(|p| InferredType::Pending { pass: p, so_far: so_far.clone(), part: part.clone() })
-        }
-        _ => None,
-    })
+    // Named before its parts are read, so a name `map` gives is never put
+    // through `map` again: the two ranges overlap, and a join of what the
+    // parts became can be one of them alone.
+    x.rewrite(
+        &mut |n| match n {
+            InferredType::Pending { pass, so_far, part } => {
+                let so_far = so_far.as_ref().map(|t| Box::new(rename(t, map)));
+                Some(InferredType::Pending { pass: map(*pass).unwrap_or(*pass), so_far, part: part.clone() })
+            }
+            _ => None,
+        },
+        &mut |_| None,
+    )
     .unwrap_or_else(|| x.clone())
 }
 
