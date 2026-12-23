@@ -25,9 +25,11 @@ package VB; sub new { bless {}, shift }
 1;
 ";
 
+// `@ISA` rather than `use parent`: following parent.pm's use lines lands
+// nine core modules on every cold run, none of which the question reads.
 const CHILD: &str = "\
 package VChild;
-use parent 'VBase';
+our @ISA = ('VBase');
 sub thing { return VB->new }
 1;
 ";
