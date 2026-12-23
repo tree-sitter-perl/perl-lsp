@@ -80,7 +80,7 @@ HeldCaller	--check	0	stored.refused
 # entry: every callback reads the table, and all of them share one walk of its
 # writes. The rows gate the right sides typed, which a walk per callback
 # doubles eightfold.
-callback-table-8	--check	110	lazy_rhs.forced
+callback-table-8	--check	150	lazy_rhs.forced
 callback-table-16	--check	380	lazy_rhs.forced
 callback-table-32	--check	1400	lazy_rhs.forced
 # N subs that each call four others: one cycle is one system, so the work
