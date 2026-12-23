@@ -580,7 +580,9 @@ fn is_unknown(name: u32) -> bool {
     is_aux(name) || is_deferred(name)
 }
 
-fn aux_names(a: &Aux) -> Vec<u32> {
+/// The names the equation `a` holds: its base's, and those of what the
+/// operation is given.
+pub fn aux_names(a: &Aux) -> Vec<u32> {
     let mut n = a.base.passes_named();
     match &a.op {
         AuxOp::Extend { value: Some(v), .. } => n.extend(v.passes_named()),
@@ -1801,7 +1803,7 @@ mod tests {
         AuxOp::Send(Box::new(SendCall {
             site: tree_sitter::Point::default(),
             callee: crate::model::witnesses::Callee::Method { name: "m".into(), lookup: crate::model::witnesses::Lookup::Receiver, constructs: false },
-            args: crate::model::witnesses::reducers::PassedArgs::from_places(args, None),
+            args: crate::model::witnesses::reducers::PassedArgs::from_places(args, Vec::new()),
             exact: true,
             demand: crate::model::witnesses::reducers::Handed { demand: None, forwarded: false },
             home: SendHome::Index,

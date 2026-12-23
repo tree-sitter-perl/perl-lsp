@@ -150,10 +150,10 @@ impl<K: Kinds> v::Seq<K> {
 
     /// The values a call passes, each entry one place as the call counted
     /// it: a value the solver still holds by name is one value, since the
-    /// syntax of its place gave one, up to `lists_from`, the first place
-    /// that may give a list nothing has measured yet (`PassedArgs`).
-    pub fn measured_places(entries: Vec<Value<K>>, lists_from: Option<usize>, form: ListForm, order: &dyn TypeOrder) -> v::Seq<K> {
-        v::Seq::measure(entries, form, order, &|i, _| lists_from.is_some_and(|n| i >= n))
+    /// syntax of its place gave one, except at a place that `may_give_list`
+    /// and that nothing has measured yet (`PassedArgs`).
+    pub fn measured_places(entries: Vec<Value<K>>, may_give_list: &dyn Fn(usize) -> bool, form: ListForm, order: &dyn TypeOrder) -> v::Seq<K> {
+        v::Seq::measure(entries, form, order, &|i, _| may_give_list(i))
     }
 
     /// `measured`, a value the solver holds by name taken for a list of any
@@ -333,6 +333,22 @@ impl<K: Kinds> Value<K> {
             Value::Hopefully(inner) => inner.list_values(),
             other => other.spread(&Unordered).map_or(ListValues::Exactly(1), |s| s.values_given()),
         }
+    }
+
+    /// The shape of what this gives in a place of a call's arguments, each
+    /// value of it handed to `value` in order: one value or a list by the
+    /// rule `measured_places` counts the same place by.
+    pub fn place_shape(&self, order: &dyn TypeOrder, value: &mut dyn FnMut(Value<K>)) -> PlaceShape {
+        let list = if self.holds_solver_name() && !matches!(self, Value::Sequence(_)) { None } else { self.spread(order) };
+        let Some(list) = list else {
+            value(self.clone());
+            return PlaceShape::One;
+        };
+        let mut part = |held: &[v::Held<K>]| {
+            held.iter().for_each(|h| value(h.open().into_owned()));
+            held.len() as u32
+        };
+        PlaceShape::List { prefix: part(list.prefix()), rest: part(list.rest()), suffix: part(list.suffix()) }
     }
 
     /// What `->[i]` reads off this value (`Seq::element_at`); through a list
@@ -773,3 +789,28 @@ impl<K: Kinds> Value<K> {
     }
 }
 
+
+/// What one place of a call gives the callee's list of arguments
+/// (`Value::place_shape`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum PlaceShape {
+    /// One value.
+    One,
+    /// A list, by how many values each part of it holds.
+    List { prefix: u32, rest: u32, suffix: u32 },
+}
+
+impl PlaceShape {
+    /// A value of this shape, filled from `next` in the order
+    /// `Value::place_shape` hands them out.
+    pub fn filled<K: Kinds>(&self, next: &mut dyn FnMut() -> Value<K>) -> Value<K> {
+        match *self {
+            PlaceShape::One => next(),
+            PlaceShape::List { prefix, rest, suffix } => {
+                let mut part = |n: u32| (0..n).map(|_| v::Held::new(next())).collect::<Vec<_>>();
+                let (prefix, rest, suffix) = (part(prefix), part(rest), part(suffix));
+                Value::Sequence(v::Seq::new(prefix, rest, suffix, ListForm::Values))
+            }
+        }
+    }
+}
