@@ -1300,7 +1300,7 @@ fn keys_complete_by_place() {
 fn sig_help_past_a_unary_argument_is_the_enclosing_calls() {
     let before = "package A;\nsub one($) { $_[0] }\nsub make { my (%o) = @_; [$o{name}, $o{size}] }\nsub t { make(name => one 1) }\n1;\n";
     let after = before.replace("one 1)", "one 1, s)");
-    let mut doc = crate::index::document::Document::new(before.to_string()).unwrap();
+    let mut doc = crate::index::document::Document::new(before.to_string(), None).unwrap();
     doc.update(after.clone());
     let idx = ModuleIndex::new_for_test();
     let col = after.lines().nth(3).unwrap().find(", s)").unwrap() + 3;
@@ -1386,7 +1386,7 @@ sub later { my ($x) = @_; $x->plugin('Untyped', { c => 1 }); }
 #[test]
 fn sig_help_a_rest_parameter_takes_every_later_argument() {
     let src = "use v5.36;\nsub f ($x, %opt) { }\nsub g { my ($p, @rest) = @_; }\nsub h ($y) { }\nf(1, a => 2, b => 3);\ng(1, 2, 3);\nh(1, 2);\n";
-    let doc = crate::index::document::Document::new(src.to_string()).unwrap();
+    let doc = crate::index::document::Document::new(src.to_string(), None).unwrap();
     let idx = ModuleIndex::new_for_test();
     let active = |line: u32, character: u32| {
         signature_help(&doc.analysis, &doc.tree, src, Position { line, character }, &idx)
@@ -1407,7 +1407,7 @@ fn sig_help_a_rest_parameter_takes_every_later_argument() {
 #[test]
 fn sig_help_on_a_callee_name_shows_it_with_nothing_lit() {
     let src = "use v5.36;\npackage O { sub new { bless {}, shift } sub meth ($self, $y) { $y } }\nsub foo ($a, $b) { }\nsub bar ($x) { }\nmy $o = O->new;\nfoo(bar(3), 2);\nfoo($o->meth(1), 2);\n";
-    let doc = crate::index::document::Document::new(src.to_string()).unwrap();
+    let doc = crate::index::document::Document::new(src.to_string(), None).unwrap();
     let idx = ModuleIndex::new_for_test();
     let sig = |line: u32, character: u32| {
         let s = signature_help(&doc.analysis, &doc.tree, src, Position { line, character }, &idx).expect("sig help");
@@ -1426,7 +1426,7 @@ fn sig_help_on_a_callee_name_shows_it_with_nothing_lit() {
 #[test]
 fn sig_help_on_an_unknown_name_is_the_enclosing_calls() {
     let src = "use v5.36;\nsub foo ($a, $b) { }\nfoo(nope(3), 2);\n";
-    let doc = crate::index::document::Document::new(src.to_string()).unwrap();
+    let doc = crate::index::document::Document::new(src.to_string(), None).unwrap();
     let idx = ModuleIndex::new_for_test();
     let s = signature_help(&doc.analysis, &doc.tree, src, Position { line: 2, character: 5 }, &idx).expect("sig help");
     assert!(s.signatures[0].label.starts_with("foo("), "{}", s.signatures[0].label);

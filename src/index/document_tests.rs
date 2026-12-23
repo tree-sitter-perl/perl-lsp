@@ -2,14 +2,14 @@ use super::*;
 
 #[test]
 fn test_document_new() {
-    let doc = Document::new("my $x = 1;".to_string()).unwrap();
+    let doc = Document::new("my $x = 1;".to_string(), None).unwrap();
     assert_eq!(doc.text, "my $x = 1;");
     assert_eq!(doc.tree.root_node().kind(), "source_file");
 }
 
 #[test]
 fn test_document_update() {
-    let mut doc = Document::new("my $x = 1;".to_string()).unwrap();
+    let mut doc = Document::new("my $x = 1;".to_string(), None).unwrap();
     doc.update("my $y = 2;".to_string());
     assert_eq!(doc.text, "my $y = 2;");
     assert_eq!(doc.tree.root_node().kind(), "source_file");
@@ -27,7 +27,7 @@ fn test_byte_to_point() {
 fn test_incremental_update_preserves_tree() {
     // Simulate typing `$self->` mid-line in a sub body
     let original = "sub add {\n    my ($self, $a, $b) = @_;\n    my $result = $a + $b;\n    return $result;\n}\n";
-    let mut doc = Document::new(original.to_string()).unwrap();
+    let mut doc = Document::new(original.to_string(), None).unwrap();
 
     // Insert `$self->` at beginning of line 3 (after "    ")
     let edited = "sub add {\n    my ($self, $a, $b) = @_;\n    $self->my $result = $a + $b;\n    return $result;\n}\n";
@@ -74,7 +74,7 @@ const TYPED_ATTRS: &str = "package Shop;\nuse Moo;\nuse Types::Standard qw(Array
 /// the attribute's.
 #[test]
 fn the_document_tree_is_the_tree_perl_reads() {
-    let doc = Document::new(TYPED_ATTRS.to_string()).unwrap();
+    let doc = Document::new(TYPED_ATTRS.to_string(), None).unwrap();
     // Parenless calls: the two `has` in the held tree, and the two
     // constraints as well in the tree as written.
     let parenless = |t: &Tree| t.root_node().to_sexp().matches("ambiguous_function_call_expression").count();
@@ -106,12 +106,12 @@ fn an_edited_document_reads_like_a_fresh_one() {
         ("sub one($)", "sub one($$)"),
     ];
     let mut text = TYPED_ATTRS.to_string();
-    let mut doc = Document::new(text.clone()).unwrap();
+    let mut doc = Document::new(text.clone(), None).unwrap();
     for (from, to) in steps {
         assert!(text.contains(from), "step `{from}` does not apply");
         text = text.replacen(from, to, 1);
         doc.update(text.clone());
-        let fresh = Document::new(text.clone()).unwrap();
+        let fresh = Document::new(text.clone(), None).unwrap();
         assert_eq!(tree_rows(&doc.tree), tree_rows(&fresh.tree), "tree after `{from}` -> `{to}`");
         assert_eq!(
             doc.analysis.canonical_value(),

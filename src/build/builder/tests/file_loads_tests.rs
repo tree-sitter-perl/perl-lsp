@@ -69,6 +69,19 @@ fn a_load_is_part_of_the_surface() {
     assert_ne!(with, Surface::project(&build_fa("package P;\ndo 'a.pl';\nsub f { 1 }\n")));
 }
 
+/// A package's `use` lines are every file of the package's to call.
+#[test]
+fn what_a_use_brings_is_part_of_the_surface() {
+    use crate::model::surface::Surface;
+    let surface = |src: &str| Surface::project(&build_fa(src));
+    let with = surface("package P;\nuse A 'f';\nuse B;\n1;\n");
+    assert_eq!(with, surface("package P;\n\nuse A 'f';\nuse B;\n1;\n"), "moving a line changes nothing");
+    assert_ne!(with, surface("package P;\nuse A 'g';\nuse B;\n1;\n"));
+    assert_ne!(with, surface("package P;\nuse A 'f';\nuse B ();\n1;\n"));
+    assert_ne!(with, surface("package Q;\nuse A 'f';\nuse B;\n1;\n"));
+    assert_ne!(with, surface("package P;\nuse B;\nuse A 'f';\n1;\n"), "the later of two lines wins a name");
+}
+
 /// A file run by `do` sees none of the lexicals in force, where a string
 /// `eval` may write any of them.
 #[test]

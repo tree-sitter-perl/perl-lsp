@@ -28,11 +28,14 @@ use super::joined_packages::Joins;
 pub(crate) struct HeldFiles {
     files: DashMap<CanonicalPath, Arc<CachedModule>>,
     graph: std::sync::RwLock<Option<Arc<LoadGraph>>>,
+    /// The graph the last change dropped: who ran with the changed file
+    /// before it, which is who a dropped load leaves behind.
+    before: std::sync::RwLock<Option<Arc<LoadGraph>>>,
 }
 
 impl HeldFiles {
     pub(crate) fn new() -> Self {
-        HeldFiles { files: DashMap::new(), graph: Default::default() }
+        HeldFiles { files: DashMap::new(), graph: Default::default(), before: Default::default() }
     }
 
     pub(crate) fn insert(&self, file: Arc<CachedModule>, role: FileRole) {
@@ -69,7 +72,22 @@ impl HeldFiles {
     }
 
     fn forget_graph(&self) {
-        *self.graph.write().unwrap_or_else(|e| e.into_inner()) = None;
+        if let Some(dropped) = self.graph.write().unwrap_or_else(|e| e.into_inner()).take() {
+            *self.before.write().unwrap_or_else(|e| e.into_inner()) = Some(dropped);
+        }
+    }
+
+    /// Whether `file` runs with one of `others`, or did before the last
+    /// change.
+    pub(crate) fn runs_with_any(
+        &self,
+        file: &CanonicalPath,
+        others: &HashSet<CanonicalPath>,
+        is_project: impl Fn(&CanonicalPath) -> bool,
+        roots: &LoadRoots,
+    ) -> bool {
+        let before = self.before.read().unwrap_or_else(|e| e.into_inner()).clone();
+        [Some(self.graph(is_project, roots)), before].into_iter().flatten().any(|g| others.iter().any(|o| g.run_together(file, o)))
     }
 
     /// The graph over the files `is_project` holds, built on the first ask

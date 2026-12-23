@@ -141,6 +141,11 @@ pub struct Surface {
     /// DEPENDENCY half of the freshness edge: this file's enrichment
     /// depends on the Surface of each import ∪ parent ∪ bridge.
     pub imports: Vec<String>,
+    /// What each `use` line brings the package it is in, a name another file
+    /// of the package can call: the package, the module, whether it calls no
+    /// `import`, the names. Sorted by package, each
+    /// package's in the order written.
+    pub brought: Vec<(String, String, bool, Vec<crate::model::file_analysis::ImportedSymbol>)>,
     /// Files this file runs by path, each with the package it runs in,
     /// sorted. A load joins two files' packages, so adding or dropping one
     /// changes what a bare name means in both.
@@ -437,6 +442,17 @@ impl Surface {
             .collect();
         imports.sort_unstable();
         imports.dedup();
+        let mut brought: Vec<_> = feed
+            .imports
+            .iter()
+            .map(|i| {
+                let (module, names) = i.brings();
+                (i.package.clone(), module.to_string(), i.empty_import, names.to_vec())
+            })
+            .collect();
+        // Stable: where two lines bring one name, the later wins.
+        brought.sort_by(|a, b| a.0.cmp(&b.0));
+        brought.dedup();
         let mut file_loads: Vec<(crate::model::file_analysis::StringPattern, String)> =
             feed.file_loads.iter().map(|l| (l.path.clone(), l.package.clone())).collect();
         file_loads.sort_unstable();
@@ -524,6 +540,7 @@ impl Surface {
             includes,
             imports,
             file_loads,
+            brought,
             exports: sorted(feed.export),
             exports_ok: sorted(feed.export_ok),
             loader_shapes,
@@ -754,6 +771,12 @@ impl FreshnessIndex {
                 }
             }
         }
+    }
+
+    /// The packages `path` fills by its last record, and the ones the record
+    /// before had and it dropped.
+    pub fn filled_by(&self, path: &std::path::Path) -> Vec<String> {
+        self.surfaces.get(path).map_or_else(Vec::new, |r| r.provided.iter().chain(&r.stale_provided).cloned().collect())
     }
 
     /// The transitive dirty closure after `changed_path`'s surface changed:

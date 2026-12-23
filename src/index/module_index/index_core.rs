@@ -157,7 +157,7 @@ pub(crate) struct IndexCore {
     /// flag is what `Background` suppression tests: yielding to "a doc is
     /// open here" yields to a writer that may not exist. Marked by the
     /// backend on didOpen, cleared + reconciled on didClose.
-    pub(crate) open_doc_paths: DashMap<std::path::PathBuf, bool>,
+    pub(crate) open_doc_paths: DashMap<std::path::PathBuf, OpenRecord>,
 }
 
 impl IndexCore {
@@ -699,9 +699,9 @@ impl IndexCore {
     }
 
     /// The ONE freshness write (`canon` pre-canonicalized): applies the
-    /// `SurfaceWrite` provenance rule — a `Background` write is suppressed on
-    /// a path the OPEN-DOC lane has already recorded, because consumers read
-    /// that buffer and what they read didn't move.
+    /// `SurfaceWrite` provenance rule — a write from disk leaves the record of
+    /// a path the OPEN-DOC lane has already recorded alone. A `Saved` one
+    /// still says whether the copy other files read moved.
     ///
     /// Keyed on "an open-doc write has landed", NOT on "a doc is open here".
     /// The protection only means something once there is an open-doc baseline
@@ -718,14 +718,22 @@ impl IndexCore {
         surface: crate::model::surface::Surface,
         write: SurfaceWrite,
     ) -> crate::model::surface::SurfaceVerdict {
-        if write == SurfaceWrite::Background
-            && self.open_doc_paths.get(canon).is_some_and(|r| *r)
-        {
-            return crate::model::surface::SurfaceVerdict::Unchanged;
+        if write != SurfaceWrite::OpenDoc {
+            if let Some(mut open) = self.open_doc_paths.get_mut(canon) {
+                let saved = Some(crate::model::surface::surface_fingerprint(&surface));
+                let before = std::mem::replace(&mut open.read, saved);
+                if open.written {
+                    return if write == SurfaceWrite::Saved && before != saved {
+                        crate::model::surface::SurfaceVerdict::Changed
+                    } else {
+                        crate::model::surface::SurfaceVerdict::Unchanged
+                    };
+                }
+            }
         }
         if write == SurfaceWrite::OpenDoc {
             if let Some(mut e) = self.open_doc_paths.get_mut(canon) {
-                *e = true;
+                e.written = true;
             }
         }
         let verdict = self.freshness.record(canon, surface);

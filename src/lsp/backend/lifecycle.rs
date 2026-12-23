@@ -371,7 +371,7 @@ impl Backend {
     /// didClose/watcher spelling. Never awaited by a handler: each publish
     /// re-enriches, and enrichment must not run (or be waited on) inside the
     /// message pipeline.
-    pub(super) fn spawn_republish(&self, dirty: std::collections::HashSet<std::path::PathBuf>) {
+    pub(super) fn spawn_republish(&self, dirty: crate::index::module_index::Stale) {
         if dirty.is_empty() {
             return;
         }
@@ -431,18 +431,20 @@ impl DiagCtx {
     /// the in-editor verdict path and the watcher's aggregated closure.
     pub(super) async fn republish_dirty(
         &self,
-        dirty: &std::collections::HashSet<std::path::PathBuf>,
+        dirty: &crate::index::module_index::Stale,
     ) {
         if dirty.is_empty() {
             return;
         }
-        let mut to_refresh: Vec<Url> = Vec::new();
+        let mut to_refresh: Vec<(Url, crate::util::canonical_path::CanonicalPath)> = Vec::new();
         self.open_docs.for_each_open(|u, doc| {
-            if u.to_file_path().is_ok() && dirty.contains(doc.canonical_path.as_path()) {
-                to_refresh.push(u.clone());
+            if u.to_file_path().is_ok() {
+                to_refresh.push((u.clone(), doc.canonical_path.clone()));
             }
         });
-        for u in to_refresh {
+        // Outside the walk over the open files, which holds their locks.
+        to_refresh.retain(|(_, path)| self.module_index.is_stale(path, dirty));
+        for (u, _) in to_refresh {
             self.publish(&u).await;
         }
     }

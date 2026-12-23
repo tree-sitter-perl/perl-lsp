@@ -2459,7 +2459,7 @@ fn a_background_write_lands_until_the_open_doc_lane_has_recorded() {
          has never seen"
     );
     assert!(
-        idx.dirty_consumers(&provider).contains(&consumer),
+        idx.stale_after(&provider).dependents.contains(&crate::util::canonical_path::CanonicalPath::resolve(&consumer)),
         "the consumer edge must exist as soon as the record does — without \
          it a wave over Prov marks nobody, which is 6a's whole inert lane"
     );

@@ -215,7 +215,7 @@ fn cli_open_document(file: &str, idx: &module_index::ModuleIndex) -> Result<docu
         return tphase!("Document::new_routed", document::Document::new_routed(text, driver, Some(std::path::PathBuf::from(file))))
             .ok_or_else(|| format!("Parse failed: {}", file));
     }
-    let mut doc = tphase!("Document::new (parse+build)", document::Document::new(text))
+    let mut doc = tphase!("Document::new (parse+build)", document::Document::new(text, Some(std::path::PathBuf::from(file))))
         .ok_or_else(|| format!("Parse failed: {}", file))?;
     tphase!("enrich_imported_types", std::sync::Arc::make_mut(&mut doc.analysis).enrich_imported_types_with_keys(Some(idx)));
     Ok(doc)

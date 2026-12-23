@@ -421,6 +421,17 @@ impl ModuleIndex {
     }
 }
 
+impl ModuleIndex {
+    /// The files whose loads the load graph is over.
+    pub(super) fn is_project_file(&self, path: &crate::util::canonical_path::CanonicalPath) -> bool {
+        self.core.records.role_of(path) == Some(crate::model::file_analysis::FileRole::Workspace)
+    }
+
+    pub(super) fn load_roots(&self) -> load_graph::LoadRoots {
+        load_graph::LoadRoots { workspace: self.workspace_root_path(), search: self.search_roots() }
+    }
+}
+
 impl CrossFileLookup for ModuleIndex {
     crate::model::file_analysis::lookup_defaults!(
         identity,
@@ -787,13 +798,10 @@ impl CrossFileLookup for ModuleIndex {
         origin: &FileAnalysis,
         path: &crate::util::canonical_path::CanonicalPath,
     ) -> Option<Arc<dyn crate::model::file_analysis::Program>> {
-        use crate::model::file_analysis::FileRole;
-        let project = |p: &crate::util::canonical_path::CanonicalPath| self.core.records.role_of(p) == Some(FileRole::Workspace);
-        if self.core.records.role_of(path) == Some(FileRole::Dependency) {
+        if self.core.records.role_of(path) == Some(crate::model::file_analysis::FileRole::Dependency) {
             return None;
         }
-        let roots = load_graph::LoadRoots { workspace: self.workspace_root_path(), search: self.search_roots() };
-        let graph = self.core.all_files.graph_with(path, origin, project, &roots);
+        let graph = self.core.all_files.graph_with(path, origin, |p| self.is_project_file(p), &self.load_roots());
         Some(Arc::new(load_graph::ProgramOf { graph, file: path.clone() }))
     }
 
