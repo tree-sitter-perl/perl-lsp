@@ -240,16 +240,22 @@ struct RungAnswers {
 }
 
 impl RungAnswers {
-    /// `Some` when `v` ends the walk.
-    fn offer(&mut self, ladder: &ClassLadder, v: ReducedValue) -> Option<ReducedValue> {
-        if v == ReducedValue::None {
-            return None;
+    /// What the rung just asked answered; `Break` when the walk ends with
+    /// it: the rung settled the question, or it was refused a consult
+    /// (`QueryState::noting_refusal`), and what it left unsaid is not known
+    /// to be nothing.
+    fn offer(&mut self, ladder: &ClassLadder, state: &mut QueryState, v: ReducedValue) -> std::ops::ControlFlow<Option<ReducedValue>> {
+        use std::ops::ControlFlow;
+        if v != ReducedValue::None {
+            if ladder.settles(&v) {
+                return ControlFlow::Break(Some(v));
+            }
+            self.unsettled.get_or_insert(v);
         }
-        if ladder.settles(&v) {
-            return Some(v);
+        match state.open_effect().effect.refused {
+            true => ControlFlow::Break(self.unsettled.take()),
+            false => ControlFlow::Continue(()),
         }
-        self.unsettled.get_or_insert(v);
-        None
     }
 
     fn rest(self) -> Option<ReducedValue> {
@@ -1577,7 +1583,6 @@ impl FoldMemoStamp {
 #[inline(never)]
 fn fold_memo_store(
     fk: Box<FoldPending>,
-    q: &ReducerQuery,
     result: &std::sync::Arc<ReducedValue>,
     effect: &std::sync::Arc<ChaseTrace>,
     paid: Paid,
@@ -3167,7 +3172,7 @@ impl QueryState {
     /// its key computes, and the fold memo shares it. Without this, every
     /// question entering a recursion at another member solves it again.
     /// An answer computed beneath a pass that ended short is left out.
-    fn promote_solved(&mut self, q: &ReducerQuery, taint: u32, mark: usize) {
+    fn promote_solved(&mut self, taint: u32, mark: usize) {
         if self.solved_inside.len() <= mark {
             return;
         }
@@ -3185,7 +3190,7 @@ impl QueryState {
             crate::util::ghost_stats::count("fold_memo.solved_shared");
             // The frames it was cut at have all closed: it reads what they read.
             let effect = self.settled(&solved.effect);
-            fold_memo_store(solved.fold_key, q, &solved.value, &effect, solved.paid);
+            fold_memo_store(solved.fold_key, &solved.value, &effect, solved.paid);
         }
         self.solved_inside.extend(kept);
     }
@@ -3296,6 +3301,30 @@ impl QueryState {
     fn refuse_consult(&mut self) {
         crate::util::ghost_stats::count("session.refused_walk");
         self.open_effect().effect.refused = true;
+    }
+
+    /// `f`, and whether anything beneath it was refused a consult. Inside it
+    /// the open effect's `refused` is `f`'s alone.
+    fn noting_refusal<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> (R, bool) {
+        let before = std::mem::take(&mut self.open_effect().effect.refused);
+        let r = f(self);
+        let refused = &mut self.open_effect().effect.refused;
+        let short = *refused;
+        *refused |= before;
+        (r, short)
+    }
+
+    /// The first of `among` that answers `ask`. One that answers nothing
+    /// after a refused consult ends the search: it may hold the answer, and
+    /// the next would speak in its place.
+    fn first_answering<T, R>(&mut self, among: impl IntoIterator<Item = T>, mut ask: impl FnMut(&mut Self, T) -> Option<R>) -> Option<R> {
+        for one in among {
+            let (answer, short) = self.noting_refusal(|state| ask(state, one));
+            if answer.is_some() || short {
+                return answer;
+            }
+        }
+        None
     }
 
     /// Settle what `q`'s own frame read of an invocant no caller supplied
@@ -4513,7 +4542,7 @@ impl ReducerRegistry {
         let fold_key = fold_key.filter(|_| !re_asked);
         // A cycle closed at this frame or beneath it is part of this key's
         // own answer: a fresh query of the key cuts in the same place.
-        state.promote_solved(q, taint, solved_mark);
+        state.promote_solved(taint, solved_mark);
         if let Some(pending) = fold_key.as_ref().filter(|pending| pending.audited.is_some()) {
             pending.audit(q, &result, &state.settled(&effect), taint == Taint::CLEAN);
         }
@@ -4536,8 +4565,8 @@ impl ReducerRegistry {
             // An answer that names a pass is the pass's until it closes:
             // nothing outlives the query holding a name.
             (Some(_), _) if matches!(&*result, ReducedValue::Type(t) if t.names_a_pass()) => {}
-            (Some(fk), Taint::CLEAN) => fold_memo_store(fk, q, &result, &state.settled(&effect), paid),
-            (Some(fk), _) if own_cut && !lane_tainted() => fold_memo_store(fk, q, &result, &state.settled(&effect), Paid { cut_under: Some(crate::util::query_budget::limits()), ..paid }),
+            (Some(fk), Taint::CLEAN) => fold_memo_store(fk, &result, &state.settled(&effect), paid),
+            (Some(fk), _) if own_cut && !lane_tainted() => fold_memo_store(fk, &result, &state.settled(&effect), Paid { cut_under: Some(crate::util::query_budget::limits()), ..paid }),
             (Some(fold_key), Taint::PATH) if cut != Taint::TRUNCATED && !short => {
                 state.solved_inside.push(SolvedInside { cut, paid, fold_key, value: std::sync::Arc::clone(&result), effect: std::sync::Arc::clone(&effect) })
             }
@@ -4770,6 +4799,11 @@ impl ReducerRegistry {
             if let Some(answer) = presence(state, &v) {
                 return answer;
             }
+            // Refused, nothing above is known to be absent, an alias's
+            // target no more than a member.
+            if state.open_effect().effect.refused {
+                return v;
+            }
         }
 
         // An unresolved alias IS a type of that name: the one-alias-graph
@@ -4925,7 +4959,7 @@ impl ReducerRegistry {
         if part == IteratedPart::Key {
             return None;
         }
-        protocol.through.iter().find_map(|chain| {
+        state.first_answering(&protocol.through, |state, chain| {
             chain.iter().try_fold(t.clone(), |receiver, method| {
                 let owner = receiver.class_name()?.to_string();
                 let att = WitnessAttachment::returns_of(owner, method.clone());
@@ -5021,15 +5055,19 @@ impl ReducerRegistry {
         ladder: &ClassLadder,
         otherwise: Option<InferredType>,
     ) -> Option<ReducedValue> {
+        use std::ops::ControlFlow;
+        // The class's own answer was cut short: a rung would speak over it.
+        if state.open_effect().effect.refused {
+            return None;
+        }
         let ctx = q.context?;
         let mut rungs = RungAnswers::default();
         match ctx.index.answering() {
             _ if !ladder.cross_file => {}
             Some(idx) => {
-                if let Some(v) = self.class_candidates_node(bag, q, state, ctx, idx, ladder) {
-                    if let Some(v) = rungs.offer(ladder, v) {
-                        return Some(v);
-                    }
+                let v = self.class_candidates_node(bag, q, state, ctx, idx, ladder);
+                if let ControlFlow::Break(v) = rungs.offer(ladder, state, v.unwrap_or(ReducedValue::None)) {
+                    return v;
                 }
             }
             None => {
@@ -5052,20 +5090,18 @@ impl ReducerRegistry {
             }
         }
         if let Some(rekey) = ladder.rekey {
-            if let Some(v) = self.class_ancestry(bag, q, state, ctx, ladder, rekey) {
-                if let Some(v) = rungs.offer(ladder, v) {
-                    return Some(v);
-                }
+            let v = self.class_ancestry(bag, q, state, ctx, ladder, rekey);
+            if let ControlFlow::Break(v) = rungs.offer(ladder, state, v.unwrap_or(ReducedValue::None)) {
+                return v;
             }
         }
         if ladder.callable.is_some() {
             match ctx.index.answering() {
                 _ if !ladder.cross_file => {}
                 Some(idx) => {
-                    if let Some(v) = self.class_candidates(bag, q, state, ctx, idx, ladder, CandidateHop::Bridging, None) {
-                        if let Some(v) = rungs.offer(ladder, v) {
-                            return Some(v);
-                        }
+                    let v = self.class_candidates(bag, q, state, ctx, idx, ladder, CandidateHop::Bridging, None);
+                    if let ControlFlow::Break(v) = rungs.offer(ladder, state, v.unwrap_or(ReducedValue::None)) {
+                        return v;
                     }
                 }
                 // A bridging file is a candidate no index-less chase can
@@ -5136,8 +5172,8 @@ impl ReducerRegistry {
             let parent_att = rekey(q.attachment, p);
             let sub_q = ladder.keep_arity(q.derive(&parent_att));
             let v = self.query_rec(bag, &sub_q, state);
-            if let Some(v) = rungs.offer(ladder, (*v).clone()) {
-                return Some(v);
+            if let std::ops::ControlFlow::Break(v) = rungs.offer(ladder, state, (*v).clone()) {
+                return v;
             }
         }
         rungs.rest()
@@ -5189,6 +5225,7 @@ impl ReducerRegistry {
         fan_out: Option<u32>,
         held: &mut OpenReads,
     ) -> Option<ReducedValue> {
+        use std::ops::ControlFlow;
         let package = ladder.owner;
         let mut rungs = RungAnswers::default();
         // A bridged entity lives under the plugin's home package, so a
@@ -5293,8 +5330,8 @@ impl ReducerRegistry {
                 if let Some(effect) = &hit.effect {
                     state.replay(Some(q), effect);
                 }
-                if let Some(v) = rungs.offer(ladder, (*hit.value).clone()) {
-                    return Some(v);
+                if let ControlFlow::Break(v) = rungs.offer(ladder, state, (*hit.value).clone()) {
+                    return v;
                 }
                 continue;
             }
@@ -5307,8 +5344,8 @@ impl ReducerRegistry {
             {
                 q.read(read);
                 super::session::remember_candidate_answer(idx, &cached.path, &memo_q, &hit, read, None, paid);
-                if let Some(v) = rungs.offer(ladder, (*hit).clone()) {
-                    return Some(v);
+                if let ControlFlow::Break(v) = rungs.offer(ladder, state, (*hit).clone()) {
+                    return v;
                 }
                 continue;
             }
@@ -5388,9 +5425,9 @@ impl ReducerRegistry {
                     crate::util::ghost_stats::count("consult.stored_answer");
                     let read = state.open_reads_since_aside(q, keyed);
                     state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)), crate::util::query_budget::Walk::Whole)), &v, read, None);
-                    match rungs.offer(ladder, v) {
-                        Some(v) => return Some(v),
-                        None => continue,
+                    match rungs.offer(ladder, state, v) {
+                        ControlFlow::Break(v) => return v,
+                        ControlFlow::Continue(()) => continue,
                     }
                 }
                 crate::util::ghost_stats::count("consult.stored_unanswered");
@@ -5451,8 +5488,8 @@ impl ReducerRegistry {
             };
             let read = state.open_reads_since_aside(q, keyed);
             state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)), crate::util::query_budget::Walk::Whole)), &v, read, walk_effect);
-            if let Some(v) = rungs.offer(ladder, v) {
-                return Some(v);
+            if let ControlFlow::Break(v) = rungs.offer(ladder, state, v) {
+                return v;
             }
         }
 
@@ -7813,7 +7850,7 @@ impl ReducerRegistry {
         // SUPER walks the writer's parents in MRO order: the first that
         // answers is the method Perl would run.
         let looked_up = lookups;
-        let found = looked_up.iter().find_map(|att| {
+        let found = state.first_answering(&looked_up, |state, att| {
             let sub_q = q.derive(att)
                 .with_arity(arity)
                 .handed(demand)
@@ -8091,9 +8128,10 @@ impl ReducerRegistry {
                     continue;
                 };
                 declared = true;
-                match ask(&full, sym, state) {
-                    Some(t) => return Some(Some(t)),
-                    None => retryable.push(cached),
+                match state.noting_refusal(|state| ask(&full, sym, state)) {
+                    (Some(t), _) => return Some(Some(t)),
+                    (None, true) => return Some(None),
+                    (None, false) => retryable.push(cached),
                 }
             }
         }
@@ -8114,8 +8152,10 @@ impl ReducerRegistry {
             let Some(sym) = enriched.symbols().iter().find(|s| declares(&enriched, s)).map(|s| s.id) else {
                 continue;
             };
-            if let Some(t) = ask(&enriched, sym, state) {
-                return Some(Some(t));
+            match state.noting_refusal(|state| ask(&enriched, sym, state)) {
+                (Some(t), _) => return Some(Some(t)),
+                (None, true) => return Some(None),
+                (None, false) => {}
             }
         }
         // A pack callee defined in an INCLUDED file carries no export edge (C
@@ -8168,7 +8208,9 @@ impl ReducerRegistry {
                 continue;
             };
             declared = true;
-            match (ask(&full, sym, state), &answer) {
+            let (t, short) = state.noting_refusal(|state| ask(&full, sym, state));
+            match (t, &answer) {
+                (None, _) if short => return Some(None),
                 (Some(t), Some(existing)) if *existing != t => return Some(None),
                 (Some(t), None) => answer = Some(t),
                 _ => {}
@@ -9489,7 +9531,7 @@ impl ReducerRegistry {
                             // answers, typed or not: an untyped legal
                             // member is still the one the read
                             // reaches, and its `Unknown` flows.
-                            spaces.in_order().find_map(|space| {
+                            state.first_answering(spaces.in_order(), |state, space| {
                                 let att = WitnessAttachment::holds_of(class.clone(), space, member.clone());
                                 let sub_q = q.derive(&att)
                                     .with_arity(None).with_demand(None)

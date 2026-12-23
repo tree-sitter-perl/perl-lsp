@@ -182,6 +182,14 @@ more than having none: with the clock at 0.5 s, `ExtUtils/ParseXS.pm` took
 54 s that way against 9 s with no clock, and 4.8 s with the answers kept
 (2026-12-23, 4 cores).
 
+**A search ends where it was refused.** A question asks several holders in
+order: the class's files, its parents, a member's namespaces, the modules
+exporting a name. One that says nothing after a refused consult may still hold
+the answer, so the next is not asked: with `@ISA = ('Mid', 'Me')` and `Mid`
+refused, `Me`'s method is the wrong one. The answer is what was known so far.
+`RungAnswers::offer` and `QueryState::first_answering` are where such a search
+moves on, and both ask.
+
 The gate sits at the entry to the cross-file fallback region, so a spent walk
 still answers from what each bag knows locally and only stops CHASING.
 

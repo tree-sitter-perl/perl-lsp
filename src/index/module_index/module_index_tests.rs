@@ -4048,3 +4048,35 @@ fn a_class_handed_up_within_one_file_is_the_callers() {
         }
     }
 }
+
+/// A parent whose files the walk was refused may hold the method, so the
+/// next parent in `@ISA` does not answer for it, asked for the method or
+/// through `SUPER`.
+#[test]
+fn a_search_ends_where_the_walk_was_refused() {
+    use crate::model::witnesses::ResolutionSession;
+    let idx = ModuleIndex::new_for_test();
+    for (name, src) in [
+        ("Far", "package Far;\nsub far { return {} }\n1;\n"),
+        ("Mid", "package Mid;\nuse Far;\nsub s0 { return Far->far }\n1;\n"),
+        ("Alt", "package Alt;\nour @ISA = ('Mid', 'Me');\nsub new { return bless {}, shift }\nsub up { my $self = shift; return $self->SUPER::s0 }\n1;\n"),
+    ] {
+        let m = parse_source_to_cached(src, name);
+        idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
+    }
+    let src = "package Me;\nsub s0 { return [] }\nmy $o = Alt->new;\nmy $r = $o->s0;\nmy $u = $o->up;\n1;\n";
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+    let fa = crate::build::builder::build(&parser.parse(src, None).unwrap(), src.as_bytes());
+    let lookup: &dyn crate::model::file_analysis::CrossFileLookup = &idx;
+    let mut whole = [false; 2];
+    for fuel in 0..16 {
+        for (i, var) in ["$r", "$u"].into_iter().enumerate() {
+            let _s = ResolutionSession::enter_with_budget(Some(lookup), fuel);
+            let t = fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(5, 0)), Some(lookup));
+            assert!(!t.as_ref().is_some_and(|t| t.is_array_shaped()), "{var} with fuel {fuel}: {t:?}, the second parent's");
+            whole[i] = !ResolutionSession::degraded() && t.as_ref().is_some_and(|t| t.is_known());
+        }
+    }
+    assert_eq!(whole, [true; 2], "with fuel enough both are the first parent's hash");
+}
