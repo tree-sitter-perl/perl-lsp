@@ -9597,9 +9597,10 @@ mod stored {
         }
     }
 
-    /// Whose answers a kept memo holds: a file, at one state of its bag. An
-    /// entry names its bag by address, which the file's next bag can be
-    /// given, so the path alone would serve an edited file its old answers.
+    /// Whose answers a kept memo holds: a file, at one state of what it
+    /// answers from. The entries name their bag by content (`BagId`), so an
+    /// earlier state's are never served; they are dropped here, or every
+    /// edit of an open file would leave a map behind.
     #[derive(Clone, PartialEq, Eq)]
     pub(super) struct BagState {
         file: Option<std::path::PathBuf>,
@@ -9612,7 +9613,7 @@ mod stored {
         }
     }
 
-    /// One state per file, its latest: an earlier one is never asked again.
+    /// One state per file, its latest.
     type Clean = crate::model::witnesses::QueryMap<Option<std::path::PathBuf>, (Option<u64>, crate::model::witnesses::QueryMap<super::PathMemoKey, super::MemoEntry>)>;
 
     thread_local! {
