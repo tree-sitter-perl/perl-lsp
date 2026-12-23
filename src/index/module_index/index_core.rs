@@ -632,10 +632,13 @@ impl IndexCore {
 
     /// Whether a load of `name` finds `c`: it sits at the module's path,
     /// under a root the map searches or a project file names (`KnownRoots`).
+    /// An installed file was found through the map, so its root is known.
     pub(crate) fn loadable(&self, c: &CachedModule, name: &str) -> bool {
         c.loads_as(name)
             && c.load_root(name).is_none_or(|root| {
-                self.known_roots.is_named(root) || self.current_map().0.search_roots().iter().any(|r| r == root)
+                self.known_roots.is_named(root)
+                    || self.current_map().0.search_roots().iter().any(|r| r == root)
+                    || self.records.role_of(&c.path) == Some(crate::model::file_analysis::FileRole::Dependency)
             })
     }
 
