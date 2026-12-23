@@ -503,7 +503,9 @@ asker's budget.
   exact charge later (`settle`), in that order, so the charge comes out as
   a walk at the time would have made it. It settles when something needs
   the exact spend: a charge that puts both upper counts past the limit, a
-  hit no bound fits (walked then), a replayed charge that fits under
+  hit no bound fits (walked then, and only until it has counted more than
+  is left: such a query is refused at one answer after another, each over
+  most of the graph it cannot afford), a replayed charge that fits under
   neither count (`affords`), the query's `used`, and the trace line. The
   solver's solve and closed-write memos replay what a solve charged,
   measured as the difference in the charged count (`measure`): exact

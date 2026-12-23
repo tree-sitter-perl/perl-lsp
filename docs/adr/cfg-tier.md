@@ -373,7 +373,9 @@ bitflags! { pub struct Ends: u8 { const COMPLETES = 1; const UNWINDS = 2; const 
   other callee another file defines.
 - **Inference.** A callable mints how it ends from its body: each leave
   in it, any `return` anywhere in it, and its end where control reaches
-  it, gated by the calls it makes there. What sits in a body nested inside
+  it, gated by the calls it makes there. Perl's `goto &f` leaves with what
+  `f` hands back (`cst::handed_back`), and a `goto LABEL` stays in the code
+  around it. What sits in a body nested inside
   it is the nested callable's. A body the parser could not read states
   nothing. A pack document names the bodies (`@ctl.body`) and the calls
   its statements run (`@ctl.gate`, each led out to its statement by the

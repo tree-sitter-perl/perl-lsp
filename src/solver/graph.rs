@@ -3566,6 +3566,12 @@ impl Core {
     /// any length of anything. Joins, reads, writes and the order all see
     /// the atom as this, or an answer would hang on the spelling a value
     /// arrived in.
+    ///
+    /// TODO(list-any-positions): an exact list joined with this list loses its
+    /// positions (`$s->{pair} = [1, 'a']; $s->{pair}[0]` is `Numeric|String|…`,
+    /// because the read makes the slot an empty list where nothing set it).
+    /// Rule: the list a read makes is the empty list, so `$s->{pair}[0]` is
+    /// `Hopefully<Numeric>`. Owner: the solver/engine unification.
     fn spelled_out(&self, a: &Arm) -> Option<Arm> {
         let any = Slot { n: self.unknown };
         match a {
