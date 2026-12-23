@@ -488,7 +488,7 @@ impl Step {
             Step::Key(_) | Step::Index(_) | Step::Elem | Step::AnyKey => true,
             Step::EKey(_) | Step::ERestKey | Step::ERestValue | Step::ESlot(..) => true,
             Step::P(PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Slot(_)) => true,
-            Step::Deref | Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Tail(_) | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::RefTag(_) | PStep::List(_) | PStep::Entries(..) | PStep::Other(_)) => false,
+            Step::Deref | Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Tail(_) | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::RefTag(_) | PStep::List(_) | PStep::Entries(..) | PStep::Named | PStep::Other(_)) => false,
         }
     }
 
@@ -619,6 +619,9 @@ pub enum PStep {
     /// the base holds one per slot give, each as its syntax says
     /// (`InferredType::listed`).
     Entries(u8, Box<[EntryGives]>),
+    /// `ProjectionStep::Named`: the base, or where it is a string the
+    /// container it names, which nothing types.
+    Named,
     Other(String),
 }
 
@@ -629,7 +632,7 @@ impl PStep {
     /// (`keeps_container`).
     pub(super) fn keeps_its_base(&self) -> bool {
         match self {
-            PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Scalar(_) => true,
+            PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Scalar(_) | PStep::Named => true,
             PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Values | PStep::Deref(_) | PStep::Slot(_) | PStep::Tail(_) => false,
             PStep::Reference(_) | PStep::Constructed | PStep::RefTag(_) | PStep::List(_) | PStep::Entries(..) | PStep::Other(_) => false,
         }
@@ -3992,6 +3995,13 @@ impl Core {
         if let PStep::Present = ps {
             let kept = Val { abs: Abs::from_flags(false, v.abs.undef()), ..v.clone() };
             return (self.norm(kept), vec![]);
+        }
+        if let PStep::Named = ps {
+            let arms = v.arms.kept(|a| !self.names_a_variable(a));
+            if arms.len() == v.arms.len() {
+                return (v.clone(), vec![]);
+            }
+            return (self.norm(Val { arms, open: true, ..v.clone() }), vec![]);
         }
         if let PStep::Unblessed = ps {
             if v.top {

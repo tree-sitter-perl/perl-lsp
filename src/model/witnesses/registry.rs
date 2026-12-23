@@ -9786,6 +9786,7 @@ impl ReducerRegistry {
                         ProjectionStep::Defined => Some(t.clone()),
                         ProjectionStep::Admits(by) => Some(t.used(*by, class_order(q))),
                         ProjectionStep::ConstrainedInner => t.constrained_inner().cloned(),
+                        ProjectionStep::Named => Some(t.clone()),
                         ProjectionStep::Constructed => Some(t.clone().new_object().unwrap_or(InferredType::Unknown)),
                         ProjectionStep::RefTag { via, site, subject } => Some(t.ref_tag(*via, *site, subject.clone(), class_order(q))),
                         ProjectionStep::List(op) => Some(list_made(t, *op, class_order(q))),
@@ -9930,6 +9931,18 @@ impl ReducerRegistry {
                     // does.
                     ProjectionStep::List(op) => Some(list_made(&base_ty, *op, class_order(q))),
                     ProjectionStep::Entries { form, .. } => Some(entries_listed(&base_ty, step, *form, class_order(q))),
+                    // A string names a container out of sight; every other
+                    // arm is itself.
+                    ProjectionStep::Named => {
+                        let names = |t: &InferredType| t.is_string() || matches!(t, InferredType::Numeric | InferredType::Bool);
+                        match base_ty.receiver_arms().iter().any(|t| names(t)) {
+                            false => Some(base_raw),
+                            true => Some(match base_ty.join_over_arms(class_order(q), |t| (!names(t)).then(|| t.clone())) {
+                                Some(t) => crate::model::file_analysis::join(&t, &InferredType::Unknown, class_order(q)),
+                                None => InferredType::Unknown,
+                            }),
+                        }
+                    }
                     ProjectionStep::Constructed => match base_ty.is_open() {
                         true => base_ty
                             .join_over_arms(class_order(q), |t| project(t, state))

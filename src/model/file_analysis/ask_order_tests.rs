@@ -553,3 +553,16 @@ fn a_store_in_a_block_runs_after_the_construct_it_stores() {
         assert_eq!(got.as_deref(), Some(want), "{body}");
     }
 }
+
+/// Where a string names a container (`no strict 'refs'`), an object is still
+/// the object: its slot is its class's.
+#[test]
+fn an_object_keeps_its_slots_outside_strict_refs() {
+    let fa = analyze(
+        "package Num;\nno strict 'refs';\nsub new { my $c = shift; return bless { n => 1 }, $c }\nsub n { my $self = shift; return $self->{n} }\nsub m { my $c = shift; return ref($c) ? Num->new->{n} : ${\"${c}::n\"} }\nsub k { my $h = 'Num'; return $h->{n} }\n1;\n",
+    );
+    let shown = |f: &str| fa.sub_return_type_at_arity_ctx(f, None, None).map(|t| crate::model::file_analysis::format_inferred_type(&t));
+    assert_eq!(shown("n").as_deref(), Some("Numeric|…"));
+    assert_eq!(shown("m").as_deref(), Some("Numeric|…"));
+    assert_eq!(shown("k"), None);
+}

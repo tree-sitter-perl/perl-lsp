@@ -191,7 +191,7 @@ impl<'a> Builder<'a> {
     /// What an element access through the reference `base` reads its part of:
     /// `base` itself, or where a string is a symbolic reference
     /// (`no strict 'refs'`), the container it names (`$n->{k}` is `${$n}{k}`).
-    fn element_container(&mut self, base: Node<'a>, hash: bool) -> crate::model::witnesses::WitnessAttachment {
+    fn element_container(&mut self, base: Node<'a>) -> crate::model::witnesses::WitnessAttachment {
         use crate::model::file_analysis::{hint_in, LexicalHint};
         use crate::model::witnesses::{ProjectionStep, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         self.emit_expr_witness(base);
@@ -206,7 +206,7 @@ impl<'a> Builder<'a> {
             self.push_witness(Witness {
                 attachment: container.clone(),
                 source: WitnessSource::Builder("expression".into()),
-                payload: WitnessPayload::Projected { base: read, step: ProjectionStep::Deref { hash } },
+                payload: WitnessPayload::Projected { base: read, step: ProjectionStep::Named },
                 span: between,
             });
         }
@@ -276,7 +276,7 @@ impl<'a> Builder<'a> {
                 }
                 let base = node.named_child(0)?;
                 Some(WitnessPayload::Projected {
-                    base: self.element_container(base, true),
+                    base: self.element_container(base),
                     step: crate::model::witnesses::ProjectionStep::HashKey(key),
                 })
             }
@@ -287,7 +287,7 @@ impl<'a> Builder<'a> {
                 let idx_node = node.field(Field::Index)?;
                 let idx: i32 = idx_node.utf8_text(self.source).ok()?.parse().ok()?;
                 Some(WitnessPayload::Projected {
-                    base: self.element_container(base, false),
+                    base: self.element_container(base),
                     step: crate::model::witnesses::ProjectionStep::ArrayIndex(idx),
                 })
             }

@@ -1767,6 +1767,11 @@ pub enum ProjectionStep {
     /// name `at` binds the values at `at`, `at + every`, …. Kept at the END
     /// for bincode variant-index stability (bump `EXTRACT_VERSION`).
     ListElement { at: u32, every: u32 },
+    /// What a subscript reaches through the base outside `strict refs`: the
+    /// base, or where it is a string the container it names, out of sight.
+    /// Kept at the END for bincode variant-index stability (bump
+    /// `EXTRACT_VERSION`).
+    Named,
 }
 
 /// A use of a value ([`ProjectionStep::Admits`], `WitnessPayload::Used`).
@@ -1866,6 +1871,7 @@ impl ProjectionStep {
                 | ProjectionStep::Defined
                 | ProjectionStep::Admits(_)
                 | ProjectionStep::Constructed
+                | ProjectionStep::Named
                 | ProjectionStep::List(_)
                 | ProjectionStep::Entries { .. }
         )
@@ -1892,7 +1898,7 @@ impl ProjectionStep {
     pub(in crate::model::witnesses) fn reads_a_part(&self) -> bool {
         !matches!(
             self,
-            ProjectionStep::Defined | ProjectionStep::Admits(_) | ProjectionStep::ConstrainedInner | ProjectionStep::Constructed | ProjectionStep::RefTag { .. } | ProjectionStep::List(_) | ProjectionStep::Entries { .. }
+            ProjectionStep::Defined | ProjectionStep::Admits(_) | ProjectionStep::ConstrainedInner | ProjectionStep::Constructed | ProjectionStep::Named | ProjectionStep::RefTag { .. } | ProjectionStep::List(_) | ProjectionStep::Entries { .. }
         )
     }
 

@@ -62,6 +62,7 @@ pub fn projection_step(s: &crate::model::witnesses::ProjectionStep) -> PStep {
         P::Values => PStep::Values,
         P::Defined => PStep::Defined,
         P::Constructed => PStep::Constructed,
+        P::Named => PStep::Named,
         P::ValueHop { .. } | P::Key | P::ParamOf { .. } | P::ConstrainedInner | P::ElementOrKey | P::Splice => PStep::Other(format!("{s:?}")),
     }
 }
