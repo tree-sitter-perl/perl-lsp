@@ -382,7 +382,7 @@ pub struct Handed {
 /// places that may give a list are few and rare, so they cost every other
 /// key one word.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ArgTypes(std::sync::Arc<[InferredType]>, bool, std::sync::Arc<[EntryGives]>);
+pub struct ArgTypes(std::sync::Arc<[InferredType]>, bool, std::sync::Arc<[EntryGives]>, Option<u32>);
 
 /// The values a call passes, one per place as the call counted them, and
 /// what each place's syntax gives where its value does not say
@@ -393,17 +393,20 @@ pub struct ArgTypes(std::sync::Arc<[InferredType]>, bool, std::sync::Arc<[EntryG
 pub struct PassedArgs {
     values: Vec<InferredType>,
     gives: Vec<EntryGives>,
+    /// Set where the values are unknowns standing for what every call that
+    /// comes back round passes (`RoundCall`): the first of them.
+    round: Option<u32>,
 }
 
 impl PassedArgs {
     /// Places that each hold one value, or the list their type says.
     pub fn new(values: Vec<InferredType>) -> Self {
-        PassedArgs { values, gives: Vec::new() }
+        PassedArgs { values, gives: Vec::new(), round: None }
     }
 
     /// Places as counted before (`PassedArgs::gives`), holding `values`.
     pub fn from_places(values: Vec<InferredType>, gives: &[EntryGives]) -> Self {
-        PassedArgs { values, gives: gives.to_vec() }
+        PassedArgs { values, gives: gives.to_vec(), round: None }
     }
 
     pub fn push_one(&mut self, t: InferredType) {
@@ -422,6 +425,11 @@ impl PassedArgs {
             self.gives.push(gives);
         }
         self.values.push(t);
+    }
+
+    /// The same places, holding the unknowns `names` of a round call.
+    pub(super) fn held(&self, names: &[u32]) -> PassedArgs {
+        PassedArgs { values: names.iter().map(|&n| InferredType::pending(n, None)).collect(), gives: self.gives.clone(), round: names.first().copied() }
     }
 
     /// The first place, taken off as a receiver (`$cb->($obj, …)`).
@@ -511,12 +519,12 @@ impl CallArgs {
     /// `passed`, each place as the call counted it (`PassedArgs`).
     pub fn passed_args(args: PassedArgs, arity: Option<u32>) -> Self {
         let whole = arity == Some(args.values.len() as u32);
-        CallArgs(Frame::Passed(ArgTypes(args.values.into(), whole, args.gives.into())))
+        CallArgs(Frame::Passed(ArgTypes(args.values.into(), whole, args.gives.into(), args.round)))
     }
 
     /// The values passed, each place as the call counted it.
     pub(super) fn passed_values(&self) -> PassedArgs {
-        PassedArgs { values: self.types().map_or_else(Vec::new, |t| t.0.to_vec()), gives: self.gives().to_vec() }
+        PassedArgs { values: self.types().map_or_else(Vec::new, |t| t.0.to_vec()), gives: self.gives().to_vec(), round: self.round() }
     }
 
     /// What each place gives (`PassedArgs::gives`).
@@ -526,12 +534,17 @@ impl CallArgs {
 
     /// These arguments, each value as `f` reads it, in the same frame.
     pub(super) fn map_types(&self, mut f: impl FnMut(&InferredType) -> InferredType) -> CallArgs {
-        let map = |t: &ArgTypes, f: &mut dyn FnMut(&InferredType) -> InferredType| ArgTypes(t.0.iter().map(f).collect(), t.1, t.2.clone());
+        let map = |t: &ArgTypes, f: &mut dyn FnMut(&InferredType) -> InferredType| ArgTypes(t.0.iter().map(f).collect(), t.1, t.2.clone(), t.3);
         CallArgs(match &self.0 {
             Frame::None => Frame::None,
             Frame::Passed(t) => Frame::Passed(map(t, &mut f)),
             Frame::Bound(t, at) => Frame::Bound(map(t, &mut f), *at),
         })
+    }
+
+    /// `PassedArgs::round`.
+    pub(super) fn round(&self) -> Option<u32> {
+        self.types().and_then(|t| t.3)
     }
 
     /// Are these every value the call passed (`ArgTypes`)?

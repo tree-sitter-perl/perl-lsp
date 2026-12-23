@@ -230,6 +230,7 @@ perl-lsp --check [<root>] [--severity error|warning] [--format json|human]
 #   Opt-in flow-narrowing lints (default off; LSP: initializationOptions.diagnostics):
 #     --optional-deref               unguarded Optional<T> dereference  (optionalDeref)
 #     --redundant-guard              always-true / always-false guard   (redundantGuard)
+#     --misspelled-class             class test naming no class, beside a near name (misspelledClass)
 #     --deref-shape                  hash deref on a guarded array/code ref (derefShape)
 #     --override-breaks-parent       a child returns what its parent's own code dies on (overrideBreaksParent)
 #     --unchecked-index              unguarded deref of a value an index may not reach (uncheckedIndex)
@@ -269,6 +270,7 @@ Editor-agnostic settings, passed to the server via LSP `initializationOptions`
 | `diagnostics.unresolvedDispatch` | `false` | Enables the `unresolved-dispatch` diagnostic — flags string-dispatched calls (Mojo events, etc.) whose handler can't be resolved. A QA / plugin-author channel. |
 | `diagnostics.optionalDeref` | `false` | `optional-deref` (D2) — a method/key/index deref on a receiver that's `Optional<T>` at an unguarded point (the strictNullChecks analog). Comes with a guard-insertion quick-fix. "May be undef", so opt-in. |
 | `diagnostics.redundantGuard` | `false` | `redundant-guard` / `contradictory-guard` (D3/D4) — a `defined`/`isa` guard whose outcome is constant given the subject's already-known type. Needs confident prior types + MRO relatedness, so it earns trust before default-on. |
+| `diagnostics.misspelledClass` | `false` | `misspelled-class` — a class test (`$x->isa('PPI::Token::Subscript')`, `ref $x eq '...'`, `$x isa ...`) naming a class nothing declares while one with nearly its name exists (`PPI::Structure::Subscript`): the test can only fail. The object's type is not needed. |
 | `diagnostics.derefShape` | `false` | `deref-shape-mismatch` (D6) — a deref whose form demands one container rep while a `ref … eq` guard proved another (`$x->{k}` on an array/code ref, etc.) — a guaranteed runtime die. Guard-narrowed reps only. |
 | `diagnostics.overrideBreaksParent` | `false` | `override-breaks-parent` — (Perl) a method returns something its parent class's own code dies on (`$self->render->{html}` in the parent, `return []` in the child). Shown on the child's `return` |
 | `diagnostics.uncheckedIndex` | `false` | `unchecked-index` — a deref of a value read at an index the list may not reach (`Hopefully<T>`: past a list's known prefix), with no `defined` guard. The guard-insertion quick-fix applies. Hover prints `Hopefully<T>` whether or not this is on. |

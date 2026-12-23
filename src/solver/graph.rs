@@ -174,6 +174,10 @@ pub trait EngineRules: Sync {
     /// each a class or a value held whole, and whether the value stays
     /// open. `None` where the value names no class.
     fn new_object(&self, v: &super::ty::OpaqueValue) -> Option<(Vec<Made>, bool)>;
+    /// What a method called on the string `v` runs on
+    /// (`InferredType::into_invocant`): each class it names, and whether it
+    /// may name others. `None` where the value is no string naming a class.
+    fn invocants(&self, v: &super::ty::OpaqueValue) -> Option<(Vec<Made>, bool)>;
     /// The string `ref` makes of a value of the arms `arms` (`top`: it may
     /// be anything; `open`: it may also be a value nothing types), by the
     /// step's own fields (`InferredType::ref_tag`). `None` where the tag
@@ -449,7 +453,7 @@ impl Step {
             Step::Key(_) | Step::Index(_) | Step::Elem | Step::AnyKey => true,
             Step::EKey(_) | Step::ERestKey | Step::ERestValue | Step::ESlot(..) => true,
             Step::P(PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Slot(_)) => true,
-            Step::Deref | Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Tail(_) | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::RefTag(_) | PStep::List(_) | PStep::Entries(..) | PStep::Named | PStep::Other(_)) => false,
+            Step::Deref | Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Tail(_) | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Entries(..) | PStep::Named | PStep::Other(_)) => false,
         }
     }
 
@@ -576,6 +580,11 @@ pub enum PStep {
     /// `ProjectionStep::Constructed`: per arm, a new object of the class
     /// it names (`InferredType::new_object`); an arm naming none, the top.
     Constructed,
+    /// What a method called on the base runs on: a string naming classes is
+    /// each class it names (`InferredType::into_invocant`), any other value
+    /// itself. A call's guards read its receiver through this, so its cases
+    /// are told apart by class however the receiver spells them.
+    Invocant,
     /// `ProjectionStep::RefTag`, held whole: the string `ref` makes of the
     /// base (`InferredType::ref_tag`).
     RefTag(super::ty::Opaque),
@@ -601,7 +610,7 @@ impl PStep {
         match self {
             PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Named => true,
             PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Values | PStep::Deref(_) | PStep::Slot(_) | PStep::Tail(_) => false,
-            PStep::Reference(_) | PStep::Constructed | PStep::RefTag(_) | PStep::List(_) | PStep::Entries(..) | PStep::Other(_) => false,
+            PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Entries(..) | PStep::Other(_) => false,
         }
     }
 }
@@ -777,6 +786,8 @@ struct Entry {
 enum In<'a> {
     Key(&'a str),
     Index(usize),
+    /// Under no key by name: what a map's rest holds.
+    Rest,
 }
 
 #[derive(Clone, Debug)]
@@ -3129,6 +3140,7 @@ impl Core {
         let far = match &at {
             In::Key(k) => !self.keys.contains(*k),
             In::Index(j) => *j >= self.lclamp(),
+            In::Rest => true,
         };
         if far {
             self.stats.pos_clamped += 1;
@@ -3137,6 +3149,7 @@ impl Core {
         match at {
             In::Key(k) => Pos::Key(c, k.to_string()),
             In::Index(j) => Pos::Slot(c, j as u32),
+            In::Rest => Pos::Far,
         }
     }
 
@@ -3159,6 +3172,66 @@ impl Core {
                 self.below_memo.insert(key, n);
                 n
             }
+        }
+    }
+
+    /// What a write that goes on by `rest` leaves in the slot `held` of arm
+    /// `a`: the cell of the write there, or what the slot holds opened,
+    /// where the write is an escape that ends on it.
+    fn written_in(&mut self, vals: &[Val], site: &Site, a: &Arm, at: In, held: N, rest: &[Hop], vt: Option<N>) -> N {
+        if vt.is_none() && *rest == [Hop::Unknown] {
+            return self.escaped(vals, held);
+        }
+        let at = self.pos_in(a, at);
+        self.below(site, at)
+    }
+
+    /// What a slot holds once an escape ended on it: each of its members
+    /// opened, by one cell for the member wherever it is held. Opening is
+    /// the same arm by arm and adds nothing the second time, so a member
+    /// that stands opened stays, and an escape over every key of a hash
+    /// (`$h{$k} =~ s/…//`) makes cells for the values nothing opened yet,
+    /// not one for each key at each such write.
+    ///
+    /// The cells stay finite: one for each cell a slot may hold, and none for
+    /// an opened one, stored again since or not.
+    fn escaped(&mut self, vals: &[Val], slot: N) -> N {
+        let slot = self.resolve(slot);
+        let members = self.join_base.get(&slot).cloned().unwrap_or_else(|| vec![slot]);
+        let opened: Vec<N> = members
+            .into_iter()
+            .map(|m| match self.stands_opened(vals, m) {
+                true => m,
+                false => self.opening(m),
+            })
+            .collect();
+        self.join(&opened)
+    }
+
+    /// `n` once an escape ended on it.
+    fn opening(&mut self, n: N) -> N {
+        self.extend(n, vec![Step::W(Hop::Unknown)], self.novalue)
+    }
+
+    /// Whether an escape of `m` adds nothing to it: it is one already, or
+    /// its final value holds nothing to write to. A step on the marks alone
+    /// leaves the arms, so an opened value stored is still opened: a loop
+    /// that copies what it opens would name a new cell at each otherwise.
+    fn stands_opened(&self, vals: &[Val], m: N) -> bool {
+        let scalar = |a: &Arm| match a {
+            Arm::Class(_) => true,
+            Arm::Atom(x) => !self.lazy.contains(x) && !is_map(a) && !is_list(a),
+            Arm::Hash { .. } | Arm::Seq { .. } | Arm::Loc { .. } => false,
+        };
+        let mut m = self.resolve(m);
+        let mut past: Vec<N> = Vec::new();
+        while let (Op::Read(of, Step::P(PStep::Stored | PStep::Present)), false) = (&self.ops[m as usize], past.contains(&m)) {
+            past.push(m);
+            m = self.resolve(*of);
+        }
+        match &self.ops[m as usize] {
+            Op::Extend(_, path, v) if *v == self.novalue && matches!(path[..], [Step::W(Hop::Unknown)]) => true,
+            _ => self.frozen[m as usize] && self.get(vals, m).arms.iter().all(scalar),
         }
     }
 
@@ -3926,6 +3999,10 @@ impl Core {
             let c = self.constructed(v);
             return (self.norm(c), vec![]);
         }
+        if let PStep::Invocant = ps {
+            let i = self.invocants(v);
+            return (self.norm(i), vec![]);
+        }
         if let PStep::RefTag(step) = ps {
             let r = self.ref_tag(v, step);
             return (self.norm(r), vec![]);
@@ -4086,7 +4163,7 @@ impl Core {
         if self.resolve(s.n) == self.unknown {
             return;
         }
-        let mut opened = self.extend(s.n, vec![Step::W(Hop::Unknown)], self.novalue);
+        let mut opened = self.opening(s.n);
         for r in rest {
             if self.resolve(r) != self.unknown {
                 opened = self.when(r, Guard::Open, opened);
@@ -4138,21 +4215,47 @@ impl Core {
                 continue;
             };
             out.open |= open;
-            for m in made {
-                let arm = match m {
-                    Made::Class(c) => Arm::Class(c.as_str().into()),
-                    Made::Whole(o) => {
-                        self.keep_opaque(&o);
-                        Arm::Atom(o.text.as_str().into())
-                    }
-                };
-                self.insert_arm(&mut out.arms, arm);
-            }
+            self.insert_made(&mut out.arms, made);
         }
         if out.arms.len() > self.cfg.width_cap {
             out = self.widened(out);
         }
         out.never = !out.open && out.arms.is_empty();
+        out
+    }
+
+    fn insert_made(&mut self, arms: &mut Arms, made: Vec<Made>) {
+        for m in made {
+            let arm = match m {
+                Made::Class(c) => Arm::Class(c.as_str().into()),
+                Made::Whole(o) => {
+                    self.keep_opaque(&o);
+                    Arm::Atom(o.text.as_str().into())
+                }
+            };
+            self.insert_arm(arms, arm);
+        }
+    }
+
+    /// `PStep::Invocant`: each string arm as the classes it names.
+    fn invocants(&mut self, v: &Val) -> Val {
+        let mut out = Val { arms: Arms::default(), ..v.clone() };
+        for a in &v.arms {
+            let named = match a {
+                Arm::Atom(x) => self.opaque.get(&**x).and_then(Option::as_ref).and_then(|value| self.cfg.engine.invocants(value)),
+                _ => None,
+            };
+            match named {
+                Some((made, open)) => {
+                    out.open |= open;
+                    self.insert_made(&mut out.arms, made);
+                }
+                None => self.insert_arm(&mut out.arms, a.clone()),
+            }
+        }
+        if out.arms.len() > self.cfg.width_cap {
+            out = self.widened(out);
+        }
         out
     }
 
@@ -4841,7 +4944,7 @@ impl Core {
     /// opened: the escape looks into nothing, so typing them can wait for a
     /// read.
     fn lazy_escaped(&mut self, v: &Val) -> Option<Val> {
-        if v.open || !self.holds_lazy(v) {
+        if !self.holds_lazy(v) {
             return None;
         }
         let mut arms = Arms::default();
@@ -5284,9 +5387,8 @@ impl Core {
                             // already: written below, or made. An escape
                             // makes no key, so one that was missing still is
                             let n = match (made, krest, rest.is_empty()) {
-                                (made, Some(_), false) => {
-                                    let at = self.pos_in(a, In::Key(k));
-                                    let m = self.below(site, at);
+                                (made, Some((_, v)), false) => {
+                                    let m = self.written_in(vals, site, a, In::Key(k), v.n, rest, vt);
                                     match made {
                                         Some(v) => self.join(&[v, m]),
                                         None => self.with_hope(m),
@@ -5307,8 +5409,7 @@ impl Core {
                             keys[i].1 = Self::lslot(vt.unwrap_or(unk));
                         }
                         Some(i) => {
-                            let at = self.pos_in(a, In::Key(k));
-                            let mut n = self.below(site, at);
+                            let mut n = self.written_in(vals, site, a, In::Key(k), keys[i].1.n, rest, vt);
                             // a hoped key may be missing: the write makes it
                             // (made as an absent key is made, so the two agree)
                             if self.cur(vals, keys[i].1.n).abs.absent() {
@@ -5350,18 +5451,16 @@ impl Core {
                         krest = self.open_rest(krest);
                     }
                     // an escape through a computed key: each key it may be
-                    // opens what it holds (each at its own site), and so does
-                    // the rest, if there is one
+                    // opens what it holds, and so does the rest, if there is
+                    // one
                     Hop::AnyKey if escapes(rest, vt) => {
-                        for j in 0..keys.len() {
-                            let at = self.pos_in(a, In::Key(&keys[j].0));
-                            let m = self.below(site, at);
-                            keys[j].1 = Slot { n: self.join(&[keys[j].1.n, m]) };
+                        for (k, s) in keys.iter_mut() {
+                            let m = self.written_in(vals, site, a, In::Key(k), s.n, rest, vt);
+                            *s = Slot { n: self.join(&[s.n, m]) };
                         }
-                        if let Some((ks, vs)) = krest {
-                            self.stats.pos_clamped += 1;
-                            let m = self.below(site, Pos::Far);
-                            krest = Some((ks, Slot { n: self.join(&[vs.n, m]) }));
+                        if let Some((_, v)) = &mut krest {
+                            let m = self.written_in(vals, site, a, In::Rest, v.n, rest, vt);
+                            *v = Slot { n: self.join(&[v.n, m]) };
                         }
                     }
                     // a computed key with hops below (NamedKeys::Computed): each named key may hold anything
@@ -5442,8 +5541,7 @@ impl Core {
                         // or the write lands past the end and makes an element
                         Hop::AnyIndex => {
                             for j in 0..n {
-                                let at = self.pos_in(a, In::Index(j));
-                                let m = self.below(site, at);
+                                let m = self.written_in(vals, site, a, In::Index(j), slots[j].n, rest, vt);
                                 slots[j] = Slot { n: self.join(&[slots[j].n, m]) };
                             }
                             // an escape makes no element
@@ -5467,8 +5565,7 @@ impl Core {
                     };
                     return match usize::try_from(*i) {
                         Ok(i) if i < p => {
-                            let at = self.pos_in(a, In::Index(i));
-                            let m = self.below(site, at);
+                            let m = self.written_in(vals, site, a, In::Index(i), slots[i].n, rest, vt);
                             slots[i] = Slot { n: m };
                             vec![seq(slots, r, sf)]
                         }
@@ -5491,8 +5588,7 @@ impl Core {
                         }
                         Err(_) if exact && (i.unsigned_abs() as usize) <= n => {
                             let j = n - i.unsigned_abs() as usize;
-                            let at = self.pos_in(a, In::Index(j));
-                            let m = self.below(site, at);
+                            let m = self.written_in(vals, site, a, In::Index(j), slots[j].n, rest, vt);
                             slots[j] = Slot { n: m };
                             vec![seq(slots, 0, 0)]
                         }
@@ -5508,8 +5604,7 @@ impl Core {
                         _ => {
                             let from = if *i >= 0 { p } else { 0 };
                             for j in from..n {
-                                let at = self.pos_in(a, In::Index(j));
-                                let m = self.below(site, at);
+                                let m = self.written_in(vals, site, a, In::Index(j), slots[j].n, rest, vt);
                                 slots[j] = Slot { n: self.join(&[slots[j].n, m]) };
                             }
                             let Some(mut e) = self.vivify(vals, site.e, rest, vt, false) else {
