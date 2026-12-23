@@ -1017,6 +1017,11 @@ fn an_isa_past_what_is_declared_is_not_decided() {
     assert_eq!(guard(&format!("package Foo;\nour @ISA = ('Not::Installed');\n{new}\npackage Bar;"), "Foo", "Bar"), vec![]);
     // Nor is the tested class: it may be a child of Foo.
     assert_eq!(guard(&format!("package Foo;\n{new}"), "Foo", "Not::Installed"), vec![]);
+    // Both are declared, and so is a class below both.
+    assert_eq!(
+        guard(&format!("package Foo;\n{new}\npackage Bar;\npackage Both;\nour @ISA = ('Foo', 'Bar');"), "Foo", "Bar"),
+        vec![]
+    );
     // An edge that is declared decides, whatever else is missing.
     let above = guard(&format!("package Foo;\nour @ISA = ('Bar', 'Not::Installed');\n{new}\npackage Bar;"), "Foo", "Bar");
     assert_eq!(above.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>(), ["redundant-guard"]);

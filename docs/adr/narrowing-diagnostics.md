@@ -102,6 +102,9 @@ that disagree, and a class with an ancestor nobody declares: with
 `package Foo; use parent 'Not::Installed';`, `Foo->new->isa('Bar')` may
 well pass, so it is not reported.
 
+A type names the class a value has at least, and its own class may be one
+below. So "never" also needs that no known class sits under both.
+
 ## D5 is D3 on a narrowed prior
 
 Redundant re-narrowing (two guards, same subject, same type, no

@@ -22,12 +22,13 @@ pub enum Undefness {
 }
 
 /// What a value says of being an instance of a class.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IsA {
     /// Every value it may be is one.
     Always,
-    /// No value it may be is one.
-    Never,
+    /// No class it names is one. A type names the class a value has at
+    /// least, so these are carried for a reader that knows what sits below.
+    Never(Vec<String>),
     /// Some may be, or an ancestor nobody declares could make it so.
     Unsaid,
 }
@@ -96,16 +97,18 @@ impl<K: Kinds> Value<K> {
         if !self.is_known() || self.receiver_is_open() {
             return IsA::Unsaid;
         }
-        let arm = |arm: &Value<K>| match arm.class_name() {
-            None => IsA::Unsaid,
-            Some(c) if order.isa(c, class) => IsA::Always,
-            Some(c) if order.isa(class, c) || !order.ancestry_closed(c) || !order.ancestry_closed(class) => IsA::Unsaid,
-            Some(_) => IsA::Never,
-        };
-        let mut verdicts = self.receiver_arms().into_iter().map(arm);
-        match verdicts.next() {
-            Some(IsA::Always) if self.undefness() != Undefness::Defined => IsA::Unsaid,
-            Some(first) if verdicts.all(|v| v == first) => first,
+        let mut apart = Vec::new();
+        let mut under = 0;
+        for arm in self.receiver_arms() {
+            match arm.class_name() {
+                Some(c) if order.isa(c, class) => under += 1,
+                Some(c) if !order.isa(class, c) && order.ancestry_closed(c) && order.ancestry_closed(class) => apart.push(c.to_string()),
+                _ => return IsA::Unsaid,
+            }
+        }
+        match (under, apart.is_empty()) {
+            (0, false) => IsA::Never(apart),
+            (1.., true) if self.undefness() == Undefness::Defined => IsA::Always,
             _ => IsA::Unsaid,
         }
     }

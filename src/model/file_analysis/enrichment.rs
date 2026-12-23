@@ -977,7 +977,9 @@ impl FileAnalysis {
                     let Some(target) = tested.class_name() else { continue };
                     match prior.isa(target, &ctx) {
                         IsA::Always => (true, false),
-                        IsA::Never => (false, true),
+                        // Its own class may be one below, under both.
+                        IsA::Never(classes) if self.one_below_isa(&classes, target, module_index) => continue,
+                        IsA::Never(_) => (false, true),
                         IsA::Unsaid => continue,
                     }
                 }
@@ -1002,6 +1004,14 @@ impl FileAnalysis {
             });
         }
         out
+    }
+
+    /// Whether some known class below one of `classes` inherits from `class`.
+    fn one_below_isa(&self, classes: &[String], class: &str, module_index: Option<&dyn CrossFileLookup>) -> bool {
+        classes
+            .iter()
+            .flat_map(|c| self.classes_below(c, module_index))
+            .any(|below| self.class_isa(&below, class, module_index))
     }
 
     /// What the deref at `site` makes of its receiver ([`DerefVerdict`]):
