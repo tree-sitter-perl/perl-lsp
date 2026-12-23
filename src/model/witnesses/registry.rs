@@ -4341,6 +4341,9 @@ impl ReducerRegistry {
         q: &ReducerQuery,
         state: &mut QueryState,
     ) -> std::sync::Arc<ReducedValue> {
+        if let Some(question) = another_key(q, state) {
+            return std::sync::Arc::new(ReducedValue::Type(hold_asked(question, q, None)));
+        }
         // A call's arguments belong to the callable the call reaches
         // (`CallArgs::entering`).
         // The entered query is another value, so `q`'s own effect frame
@@ -5145,14 +5148,7 @@ impl ReducerRegistry {
                     // The exit is a question the reader asks its own index,
                     // held as an unknown of the system: a call when the
                     // member is a callable's return, else the read itself.
-                    let question = match q.attachment {
-                        WitnessAttachment::Member { owner, name, aspect: MemberAspect::Returns, .. } => {
-                            super::solver::engine::Question::Call(super::Callee::Method { name: name.clone(), lookup: super::Lookup::Named(owner.clone()), constructs: false })
-                        }
-                        att => super::solver::engine::Question::Read(att.clone()),
-                    };
-                    let demand = super::reducers::Handed { demand: q.keyed().demand, forwarded: true };
-                    return Some(ReducedValue::Type(hold_exit(question, q.receiver().clone(), q.args().passed_values(), demand, otherwise)));
+                    return Some(ReducedValue::Type(hold_asked(question_of(q.attachment), q, otherwise)));
                 }
                 // Index-less (a Surface projection, a hand-built FA): the
                 // candidates are an exit of the chase, nameable iff a key
@@ -8914,6 +8910,10 @@ fn scope_point(scopes: &[Scope], scope: ScopeId) -> tree_sitter::Point {
 mod consult_prefilter_tests;
 
 #[cfg(test)]
+#[path = "kept_answers_tests.rs"]
+mod kept_answers_tests;
+
+#[cfg(test)]
 #[path = "cut_closure_tests.rs"]
 mod cut_closure_tests;
 
@@ -9103,34 +9103,39 @@ impl ReducerRegistry {
     /// receiver and each argument free and every exit held as a question
     /// (`IndexReads::residual`), in a scope and a memo of its own.
     fn residual_row(&self, full: &crate::model::file_analysis::FileAnalysis, q: &ReducerQuery, ladder: &ClassLadder) -> super::solver::stored::StoredRow {
-        let of = stored::CleanKey::of(full);
+        let of = stored::BagState::of(full);
         let mut solved = stored::clean_entries(&of);
-        let (row, _) = self.edge_row(full, &q.derive(q.attachment), |q| ladder.keep_arity(q), &mut solved);
+        let (row, _) = self.edge_row(full, super::IndexReads::residual(), &q.derive(q.attachment), |q| ladder.keep_arity(q), &mut solved);
         stored::keep_clean(of, solved);
         row
     }
 
     /// `ask`'s system on `full`: its receiver, where it has one, and each
-    /// place it passes free, asked as `shape` keeps it. `solved` holds what
+    /// place it passes free, asked as `shape` keeps it, with `reads` saying
+    /// where it stops. `solved` holds what
     /// other keys of the same bag answered, and takes what this one adds.
     /// With the row, what the answer read of how it was asked: an ask that
     /// differs only in the rest has the same system.
     pub(crate) fn edge_row(
         &self,
         full: &crate::model::file_analysis::FileAnalysis,
+        reads: super::IndexReads,
         ask: &ReducerQuery,
         shape: impl for<'q> Fn(ReducerQuery<'q>) -> ReducerQuery<'q>,
         solved: &mut EdgeMemo,
     ) -> (super::solver::stored::StoredRow, super::Binders) {
         use super::solver::engine as eng;
-        let ctx = full.bag_context_reading(super::IndexReads::residual());
+        let ctx = full.bag_context_reading(reads);
         let nargs = ask.args().iter().count() as u32;
         let frees = super::reducers::PassedArgs::from_places((0..nargs).map(|i| eng::free(1 + i)).collect(), ask.args().lists_from());
         let free_q = shape(ask.derive(ask.attachment))
             .at(None)
             .with_receiver(ask.receiver().is_some().then(|| eng::free(0)))
             .with_args(super::reducers::CallArgs::passed_args(frees, ask.arity_hint()))
-            .with_context(Some(&ctx));
+            .with_context(Some(&ctx))
+            // A right side left lazy is typed by its site in this bag, which
+            // no row can name.
+            .forced();
         // The answers one residual run computed that a fresh run computes
         // the same (clean, naming no unknown but the free ones) seed the
         // next run over the same bag.
@@ -9743,6 +9748,58 @@ impl ReducerRegistry {
     }
 }
 
+/// What asks an index for `att`: a call when it is a callable's return, else
+/// the read itself.
+fn question_of(att: &WitnessAttachment) -> super::solver::engine::Question {
+    match att {
+        WitnessAttachment::Member { owner, name, aspect: MemberAspect::Returns, .. } => {
+            super::solver::engine::Question::Call(super::Callee::Method { name: name.clone(), lookup: super::Lookup::Named(owner.clone()), constructs: false })
+        }
+        att => super::solver::engine::Question::Read(att.clone()),
+    }
+}
+
+/// `question` held for `q`'s receiver, arguments and demand.
+fn hold_asked(question: super::solver::engine::Question, q: &ReducerQuery, otherwise: Option<InferredType>) -> InferredType {
+    let demand = super::reducers::Handed { demand: q.keyed().demand, forwarded: true };
+    hold_exit(question, q.receiver().clone(), q.args().passed_values(), demand, otherwise)
+}
+
+/// Under a chase of one key (`IndexReads::residual_of`), the question `q` is
+/// when it is another key's: the key's own system answers it. The key itself,
+/// met again beneath its own frame, is one too: its recurrence.
+fn another_key(q: &ReducerQuery, state: &QueryState) -> Option<super::solver::engine::Question> {
+    let ctx = q.context?;
+    let of = ctx.index.one_key()?;
+    let own = |att: &WitnessAttachment| att == of && !state.visited.keys().any(|k| k.1 == *q.attachment);
+    match q.attachment {
+        WitnessAttachment::Symbol(sid) => {
+            let sym = ctx.symbols.get(sid.0 as usize)?;
+            if matches!(sym.detail, crate::model::file_analysis::SymbolDetail::Sub { lexical: true, .. }) {
+                return None;
+            }
+            let (att, question) = match &sym.package {
+                Some(package) => {
+                    let att = super::ConclusionKey::returns_of(package.clone(), sym.name.clone()).to_attachment()?;
+                    let question = question_of(&att);
+                    (att, question)
+                }
+                None => (
+                    q.attachment.clone(),
+                    super::solver::engine::Question::Call(super::Callee::Function {
+                        name: sym.name.clone(), local: None, member_of: None, constructs: None, fallback: None,
+                    }),
+                ),
+            };
+            (!own(&att)).then_some(question)
+        }
+        att => {
+            super::ConclusionKey::from_attachment(att)?;
+            (!own(att)).then(|| question_of(att))
+        }
+    }
+}
+
 /// An exit of a chase whose index holds its exits (`IndexReads::residual`):
 /// the question, held as an unknown of the answer's system, with the
 /// receiver it carries as the unknown's base.
@@ -9816,39 +9873,46 @@ mod stored {
         }
     }
 
-    /// Whose answers a kept memo holds: a file at one state of its bag. An
-    /// entry names its bag by address, which a later state of the file can
-    /// be given again, so the path alone would serve it the old answers.
-    #[derive(Clone, PartialEq, Eq, Hash)]
-    pub(super) struct CleanKey(Option<std::path::PathBuf>, Option<u64>);
+    /// Whose answers a kept memo holds: a file, at one state of its bag. An
+    /// entry names its bag by address, which the file's next bag can be
+    /// given, so the path alone would serve an edited file its old answers.
+    #[derive(Clone, PartialEq, Eq)]
+    pub(super) struct BagState {
+        file: Option<std::path::PathBuf>,
+        stamp: Option<u64>,
+    }
 
-    impl CleanKey {
-        pub(super) fn of(full: &crate::model::file_analysis::FileAnalysis) -> CleanKey {
-            CleanKey(full.origin().map(|p| p.to_path_buf()), full.equations_stamp())
+    impl BagState {
+        pub(super) fn of(full: &crate::model::file_analysis::FileAnalysis) -> BagState {
+            BagState { file: full.origin().map(|p| p.to_path_buf()), stamp: full.equations_stamp() }
         }
     }
+
+    /// One state per file, its latest: an earlier one is never asked again.
+    type Clean = HashMap<Option<std::path::PathBuf>, (Option<u64>, super::EdgeMemo)>;
 
     thread_local! {
         // Never dropped: an entry's drop may read thread-locals already
         // gone when the thread ends.
-        static CLEAN: std::cell::RefCell<std::mem::ManuallyDrop<HashMap<CleanKey, super::EdgeMemo>>> = Default::default();
+        static CLEAN: std::cell::RefCell<std::mem::ManuallyDrop<Clean>> = Default::default();
     }
 
     /// Taken, not copied: a nested run of the same file starts empty.
-    pub(super) fn clean_entries(of: &CleanKey) -> super::EdgeMemo {
-        CLEAN.with(|c| c.borrow_mut().remove(of).unwrap_or_default())
+    pub(super) fn clean_entries(of: &BagState) -> super::EdgeMemo {
+        let kept = CLEAN.with(|c| c.borrow_mut().remove(&of.file));
+        kept.filter(|(stamp, _)| *stamp == of.stamp).map(|(_, entries)| entries).unwrap_or_default()
     }
 
     /// Back after the run; a nested run's map kept meanwhile is merged in.
-    pub(super) fn keep_clean(of: CleanKey, mut entries: super::EdgeMemo) {
+    pub(super) fn keep_clean(of: BagState, mut entries: super::EdgeMemo) {
         CLEAN.with(|c| {
             let mut c = c.borrow_mut();
-            if let Some(nested) = c.remove(&of) {
+            if let Some((_, nested)) = c.remove(&of.file).filter(|(stamp, _)| *stamp == of.stamp) {
                 for (k, e) in nested.0 {
                     entries.0.entry(k).or_insert(e);
                 }
             }
-            c.insert(of, entries);
+            c.insert(of.file, (of.stamp, entries));
         });
     }
 }

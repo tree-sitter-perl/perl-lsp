@@ -247,9 +247,9 @@ impl FileAnalysis {
             let _g = crate::util::ghost_stats::ScopedNs::start("finalize::seal_unrowed");
             self.seal_unrowed_attachment_names();
         }
-        self.seal_witness_baseline();
         self.symbols.seal_baseline();
         self.refs.seal_baseline();
+        self.seal_witness_baseline();
     }
 
     /// Adopt build-time witnesses minted after assembly (a pack's slot
@@ -265,14 +265,38 @@ impl FileAnalysis {
 
     /// Seal the bag as built: the enrichment baseline and the stamp its
     /// stored rows carry describe the same witnesses by construction.
-    fn seal_witness_baseline(&mut self) {
+    pub(super) fn seal_witness_baseline(&mut self) {
         self.base_witness_count = self.witnesses.len();
-        self.equations_stamp = Some(self.witnesses.content_fingerprint());
+        self.equations_stamp = Some(self.answers_stamp());
     }
 
-    /// The stamp of the bag this copy reads: `None` once enrichment has
-    /// added to it, since what an enriched bag solves to depends on other
-    /// files too (an evicted bag rehydrates sealed).
+    /// A hash of everything an answer reads of this file: its witnesses, and
+    /// what the query context hands out beside them (a question can turn on
+    /// whether a class is declared here, which no witness says).
+    fn answers_stamp(&self) -> u64 {
+        use crate::model::witnesses::{wire_hash, BagContext};
+        // A new field of the context is hashed here or does not compile.
+        let BagContext {
+            file: _, // names a recursion's declarations: presentation
+            scopes,
+            symbols,
+            package_framework: _, // `packages`, below
+            index: _,             // other files' answers, never the row's
+            package_parents: _,   // `packages`, below
+            app_surface_consumers,
+            // The language's own, the same for each of its files.
+            lattice: _,
+            member_spaces: _,
+            iteration: _,
+        } = self.bag_context(None);
+        // Order-free: the table is a map.
+        let packages = self.packages.iter().fold(0u64, |acc, p| acc.wrapping_add(wire_hash(&p)));
+        wire_hash(&(self.witnesses.content_fingerprint(), scopes, symbols, packages, app_surface_consumers, &self.language))
+    }
+
+    /// The stamp of what this copy answers from: `None` once enrichment has
+    /// added to its bag, since what an enriched bag solves to depends on
+    /// other files too (an evicted copy rehydrates sealed).
     pub fn equations_stamp(&self) -> Option<u64> {
         let enriched = !self.bag_evicted && self.witnesses.len() != self.base_witness_count;
         self.equations_stamp.filter(|_| !enriched)

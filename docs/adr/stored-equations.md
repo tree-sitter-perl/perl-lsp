@@ -51,8 +51,9 @@ asks never solve one key at once; others read the bag meanwhile), records
 the residual, writes the row at once and answers from it. A hit reads the
 row and no bag.
 
-A row is stamped with `FileAnalysis::equations_stamp`: the content
-fingerprint of the file's bag as sealed at build. An enriched copy has no
+A row is stamped with `FileAnalysis::equations_stamp`: a hash of the
+file's bag as sealed at build and of what the query context hands out
+beside it (scopes, symbols, packages), since an answer reads those too. An enriched copy has no
 stamp (its bag is not the one a row was solved from), so it neither reads
 nor writes rows. A row whose stamp differs is not read. Rows of a file the
 store forgets go with it (`forget_stored_rows`). The derivation fingerprint
@@ -69,10 +70,22 @@ the key's system (`FileAnalysis::edge_answers`, `StoredRow::digest`):
   digest says whether that moved. An open document compares surfaces, so an
   edit to what a sub does with an argument, or to what a slot holds, dirties
   the files that read it.
+- Each system stops at the file's other keys too
+  (`IndexReads::residual_of`): a call to another sub of the file is an `Ask`
+  of its key, which has a digest of its own beside this one. Inlined, subs
+  that call each other with untyped arguments each carry a copy of all the
+  rest (FHEM's `98_DOIF.pm`: up to 10,000 equations a sub).
 - Rows are asked lazily, per shape. The digest cannot wait to be asked, so
-  it asks each key once with a place for every argument the file reads by
-  position. A key whose answer read its arity or its demand is asked again
-  on each side of every count the file tests, and in each context.
+  it asks each key with a place for every argument the file reads by
+  position, a callable with and without a receiver. A key whose answer read
+  its arity or its demand is asked again on each side of every count the
+  file tests, and in each context. Each row is hashed with the shape it was
+  asked at: `@_ > 3` and `@_ > 4` give the same rows at other counts. A shape
+  may be left out only when it looks like an asked one to everything the
+  file reads (formalisms `Solver/Edge.lean`, `shapes_cover`).
+- The digest says what a file offers. Whom it reads is `Surface::uses`
+  (every class it names or its values are of), which draws the edges a
+  change travels and takes no part in the digest.
 - Types are spelled without what only a position in the file decides
   (`Spell`), and the names of a recursion take no part.
 - A key whose row is `Decode` has no system to digest. The surface then

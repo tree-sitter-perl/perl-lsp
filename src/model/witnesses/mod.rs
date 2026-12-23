@@ -141,6 +141,11 @@ pub(crate) fn next_generation() -> u64 {
 /// One witness's hash, over its serialized form (the payload types carry
 /// no `Hash`).
 fn witness_hash(w: &Witness) -> u64 {
+    wire_hash(w)
+}
+
+/// A stable hash of a value's wire form.
+pub(crate) fn wire_hash(w: &(impl Serialize + ?Sized)) -> u64 {
     use std::hash::Hasher;
     struct HashWriter(std::collections::hash_map::DefaultHasher);
     impl std::io::Write for HashWriter {

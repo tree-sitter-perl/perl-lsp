@@ -12,7 +12,7 @@
 use crate::model::file_analysis::Acquire;
 use std::sync::Arc;
 
-use super::Exit;
+use super::{Exit, WitnessAttachment};
 use crate::model::file_analysis::{
     CachedModule, CandidateVerdict, CrossFileLookup, FileAnalysis, FileRole, InferredType, MemberEnds, Symbol,
 };
@@ -24,6 +24,9 @@ enum Reach<'a> {
     /// Withheld, and each exit is held as an unknown of the answer's
     /// system: a question the reader's own index answers (`holds_exits`).
     Residual,
+    /// `Residual`, and the file's own other keys are exits too: a system
+    /// that stops at every question something else already answers.
+    OneKey(WitnessAttachment),
     Absent,
 }
 
@@ -51,9 +54,25 @@ impl<'a> IndexReads<'a> {
         Self { reach: Reach::Residual, log: Default::default() }
     }
 
+    /// [`IndexReads::residual`] for the key `of` alone: what the file itself
+    /// answers under another key is held as a question too. For a reader
+    /// that takes every key of the file together, so each system says its
+    /// own part once, however the file's subs call each other.
+    pub fn residual_of(of: WitnessAttachment) -> Self {
+        Self { reach: Reach::OneKey(of), log: Default::default() }
+    }
+
+    /// The one key this chase answers, when every other is held.
+    pub(super) fn one_key(&self) -> Option<&WitnessAttachment> {
+        match &self.reach {
+            Reach::OneKey(of) => Some(of),
+            _ => None,
+        }
+    }
+
     /// Is each exit held as a question rather than left unanswered?
     pub fn holds_exits(&self) -> bool {
-        matches!(self.reach, Reach::Residual)
+        matches!(self.reach, Reach::Residual | Reach::OneKey(_))
     }
 
     /// The index, read through this handle; `None` only when no index is in

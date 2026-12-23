@@ -133,6 +133,12 @@ pub struct Surface {
     /// DEPENDENCY half of the freshness edge: this file's enrichment
     /// depends on the Surface of each import ∪ parent ∪ bridge.
     pub imports: Vec<String>,
+    /// Every class the file names or its values are of, and declares none
+    /// of (`FileAnalysis::used_identities`), sorted: the files whose change
+    /// can move an answer of this one. Perl needs no `use` to call
+    /// `Pg->new`, so the imports alone miss some. Says whom this file reads,
+    /// not what it offers, so it takes no part in the fingerprint.
+    pub uses: Vec<String>,
     pub exports: Vec<String>,
     pub exports_ok: Vec<String>,
     /// Plugin loads that carry a config value: load-name → the value's shape,
@@ -174,7 +180,7 @@ pub struct Surface {
     /// type (`…` before and after) would not show. Empty at
     /// `SurfaceDepth::Equations`.
     pub answers: Vec<(crate::model::witnesses::ConclusionKey, u64)>,
-    /// The content fingerprint of the file's equations (its witness bag),
+    /// The stamp of the file's equations (`FileAnalysis::equations_stamp`),
     /// where `answers` does not say all: at `SurfaceDepth::Equations`, and
     /// where some answer is no system of its own.
     pub equations: Option<u64>,
@@ -417,6 +423,8 @@ impl Surface {
         }
         sort_values(&mut free_values);
         sort_methods(&mut free_methods);
+        let mut sorted_uses = fa.used_identities();
+        sorted_uses.sort_unstable();
         let mut imports: Vec<String> = feed
             .imports
             .iter()
@@ -519,6 +527,7 @@ impl Surface {
             macros,
             includes,
             imports,
+            uses: sorted_uses,
             exports: sorted(feed.export),
             exports_ok: sorted(feed.export_ok),
             loader_shapes,
@@ -529,7 +538,7 @@ impl Surface {
             app_surface_consumers: sorted(feed.app_surface_consumers),
             dbic_source_name: feed.dbic_source_name.clone(),
             answers,
-            equations: (!says_all).then(|| fa.witnesses.content_fingerprint()),
+            equations: (!says_all).then(|| fa.equations_stamp().unwrap_or_else(|| fa.witnesses.content_fingerprint())),
         }
     }
 }
@@ -606,7 +615,18 @@ pub fn surface_fingerprint(s: &Surface) -> u64 {
         }
     }
     let mut w = HashWriter(std::collections::hash_map::DefaultHasher::new());
-    let _ = bincode::serialize_into(&mut w, s);
+    // Every field but `uses`; a new one is named here or does not compile.
+    let Surface {
+        packages, free_values, free_methods, macros, includes, imports, uses: _, exports, exports_ok, loader_shapes,
+        export_tags, reexports, plugin_bridges, gated, app_surface_consumers, dbic_source_name, answers, equations,
+    } = s;
+    let _ = bincode::serialize_into(
+        &mut w,
+        &(
+            (packages, free_values, free_methods, macros, includes, imports, exports, exports_ok, loader_shapes),
+            (export_tags, reexports, plugin_bridges, gated, app_surface_consumers, dbic_source_name, answers, equations),
+        ),
+    );
     w.0.finish()
 }
 
@@ -626,7 +646,8 @@ pub struct FreshnessIndex {
     /// (the removal half — edges must not accumulate across re-records).
     deps_of: dashmap::DashMap<std::path::PathBuf, Vec<String>>,
     /// Monotone count of MUTATING writes (Changed/FirstSeen records and
-    /// removes; an Unchanged record touches nothing and doesn't count).
+    /// removes, and a record that moves the names it reads; any other
+    /// Unchanged record touches nothing and doesn't count).
     /// One leg of the enrichment-key memo's validity epoch: any freshness
     /// mutation funnels through `record`/`remove` by construction, so the
     /// bump cannot be forgotten at a call site.
@@ -634,10 +655,11 @@ pub struct FreshnessIndex {
 }
 
 impl FreshnessIndex {
-    /// Names `s` DEPENDS on: its imports, every package's parents, and the
+    /// Names `s` DEPENDS on: its imports, the classes it uses, every
+    /// package's parents, and the
     /// classes its plugins bridge onto.
     fn dep_names(s: &Surface) -> Vec<String> {
-        let mut names: Vec<String> = s.imports.clone();
+        let mut names: Vec<String> = s.imports.iter().chain(&s.uses).cloned().collect();
         for p in &s.packages {
             names.extend(p.parents.iter().cloned());
         }
@@ -653,6 +675,25 @@ impl FreshnessIndex {
         s.packages.iter().map(|p| p.name.as_str())
     }
 
+    /// Whom `path` reads now. Its own surface can stand while this moves (a
+    /// body that calls one more class), so no verdict gates it.
+    fn record_deps(&self, path: &std::path::Path, new: Vec<String>) {
+        let old = self.deps_of.get(path).map(|d| d.clone()).unwrap_or_default();
+        if old == new && self.deps_of.contains_key(path) {
+            return;
+        }
+        self.writes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        for gone in old.iter().filter(|d| new.binary_search(d).is_err()) {
+            if let Some(mut set) = self.consumers.get_mut(gone) {
+                set.remove(path);
+            }
+        }
+        for dep in &new {
+            self.consumers.entry(dep.clone()).or_default().insert(path.to_path_buf());
+        }
+        self.deps_of.insert(path.to_path_buf(), new);
+    }
+
     /// Record `path`'s freshly-built surface; maintain its outgoing edges;
     /// return what changed. Call with the WHOLE analysis's projection at
     /// registration/rebuild time.
@@ -663,24 +704,9 @@ impl FreshnessIndex {
             Some(old) if old.fingerprint == fingerprint => SurfaceVerdict::Unchanged,
             Some(_) => SurfaceVerdict::Changed,
         };
+        self.record_deps(path, Self::dep_names(&surface));
         if verdict != SurfaceVerdict::Unchanged {
             self.writes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let new_deps = Self::dep_names(&surface);
-            let old_deps = self
-                .deps_of
-                .insert(path.to_path_buf(), new_deps.clone())
-                .unwrap_or_default();
-            for gone in old_deps.iter().filter(|d| !new_deps.contains(d)) {
-                if let Some(mut set) = self.consumers.get_mut(gone) {
-                    set.remove(path);
-                }
-            }
-            for dep in &new_deps {
-                self.consumers
-                    .entry(dep.clone())
-                    .or_default()
-                    .insert(path.to_path_buf());
-            }
             let provided: Vec<String> =
                 Self::provided_names(&surface).map(str::to_owned).collect();
             let stale_provided: Vec<String> = match self.surfaces.get(path) {

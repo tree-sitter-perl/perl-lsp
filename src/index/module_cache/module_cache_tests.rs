@@ -2469,7 +2469,8 @@ fn a_dependency_row_keeps_its_equations_unsolved() {
         "the dependency's members, with nothing solved"
     );
     assert!(methods(&ws_surface).iter().all(|(_, answered, ends)| *answered && *ends), "the workspace file's members are solved");
-    assert_eq!(dep_surface.equations, Some(dep.analysis.witnesses.content_fingerprint()));
+    assert_eq!(dep_surface.equations, dep.analysis.equations_stamp());
+    assert!(dep_surface.equations.is_some());
     assert_eq!(ws_surface.equations, None);
     assert_eq!(
         load_surface(&conn, "/demand/Dep.pm"),

@@ -444,6 +444,37 @@ fn an_edit_to_an_arm_some_calls_take_changes_the_surface() {
     }
 }
 
+/// The count an arm asks for is the caller's to meet, and a callable called
+/// as a plain function has no receiver.
+#[test]
+fn an_edit_to_a_count_or_to_the_first_argument_changes_the_surface() {
+    let a = "package Acme::N;\n\
+             sub most { return 1 if @_ > 3; return 'a' }\n\
+             sub just { return 1 if @_ == 2; return 'a' }\n\
+             sub first { my $s = shift; return $s }\n1;\n";
+    for (from, to) in [("> 3", "> 4"), ("== 2", "== 3"), ("my $s = shift; return $s", "return $_[0]")] {
+        assert_ne!(surface(a), surface(&a.replace(from, to)), "`{from}` -> `{to}` must change the surface");
+    }
+}
+
+/// A file reads every class it calls, `use`d or not: a change in one reaches
+/// it, and the files that read it in turn. Which classes those are is no
+/// part of what it offers.
+#[test]
+fn a_class_called_without_a_use_dirties_its_callers() {
+    use std::path::PathBuf;
+    let idx = FreshnessIndex::default();
+    let [pg, a, r] = ["/w/Pg.pm", "/w/A.pm", "/w/R.pm"].map(PathBuf::from);
+    idx.record(&pg, surface("package Pg;\nsub new { bless {}, shift }\nsub m { return 1 }\n1;\n"));
+    idx.record(&a, surface("package A;\nsub db { return 1 }\n1;\n"));
+    idx.record(&r, surface("package R;\nuse A;\nsub r { return A->db->m }\n1;\n"));
+    let noted = "package A;\nsub db { Pg->new; return 1 }\n1;\n";
+    assert_eq!(idx.record(&a, surface(noted)), SurfaceVerdict::Unchanged, "what A offers stands");
+    assert!(idx.dirty_consumers(&pg).contains(&a), "and it reads Pg now");
+    idx.record(&a, surface("package A;\nsub db { return Pg->new }\n1;\n"));
+    assert_eq!(idx.dirty_consumers(&pg), [a, r].into_iter().collect());
+}
+
 /// A slot another file reads (`$obj->{db}`) is as visible as a return.
 #[test]
 fn an_edit_to_what_a_slot_holds_changes_the_surface() {
@@ -459,4 +490,19 @@ fn moving_a_recursive_type_keeps_its_fingerprint() {
     let a = "package Acme::List;\nsub list { my $n = {}; $n->{next} = $n; return $n }\n1;\n";
     let moved = format!("\n\n{a}");
     assert_eq!(surface_fingerprint(&surface(a)), surface_fingerprint(&surface(&moved)));
+}
+
+/// An answer reads what a file declares, not only its equations: whether a
+/// class is declared here decides where a call lands, so a stored answer
+/// does not outlive the declaration.
+#[test]
+fn a_renamed_package_moves_the_stamp_its_stored_answers_carry() {
+    let build = |src: &str| {
+        let mut p = crate::build::builder::create_parser();
+        crate::build::builder::build(&p.parse(src, None).unwrap(), src.as_bytes()).equations_stamp()
+    };
+    let a = "package P;\nour @ISA = ('B', 'C');\nsub f { my $s = shift; $s->SUPER::gone(); return 1 }\npackage C;\nsub gone { die 'x' }\npackage B;\n";
+    assert!(build(a).is_some());
+    assert_eq!(build(a), build(a));
+    assert_ne!(build(a), build(&a.replace("package B;", "package D;")));
 }
