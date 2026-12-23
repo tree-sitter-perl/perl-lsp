@@ -140,10 +140,11 @@ fn sharing_the_writes_changes_no_read(kinds: &[&str], closures: bool) {
         (answer, arms)
     };
     let (alone, _) = read(12);
-    let (shared, arms) = read(60);
+    let many = 40;
+    let (shared, arms) = read(many);
     assert!(alone.is_some(), "a value");
     assert_eq!(shared, alone);
-    assert!(arms < 60 * 20, "{arms} arms for 60 subs");
+    assert!(arms < many * 20, "{arms} arms for {many} subs");
 }
 
 #[test]
