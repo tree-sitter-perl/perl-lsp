@@ -36,6 +36,8 @@ re-emitted by the fold. They are sparse: none is minted where no arm can
 change the place. Where a construct ends with one inside it (`$f or do {
 … }`, an `if` closing a Python suite) both joins land on one point, and only
 the outer one is laid there (`Landings`): its paths hold the inner one's.
+Nor is a join laid where an assignment of the place, whose value holds the
+construct, stores as the construct ends (`$x = do { $x = 5; Foo->new }`).
 
 A path that runs no arm, and an arm that starts over from the value entering
 its construct, read the place where control left the **test**, one arm per

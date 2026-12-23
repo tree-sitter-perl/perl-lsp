@@ -6,7 +6,7 @@
 
 use super::control::ReturnsFrom;
 use super::*;
-use crate::model::file_analysis::{body_joins, BoundWrite, guard_region_witnesses, join_arms, Binding, BranchJoin, Construct, ControlKind, WriteScopes, JoinPlan, Landings, Place, Proofs, Reach, Writes, Written};
+use crate::model::file_analysis::{body_joins, BoundWrite, guard_region_witnesses, join_arms, Binding, BranchJoin, Construct, ControlKind, WriteScopes, JoinPlan, Landings, Place, Proofs, Reach, Stored, Writes, Written};
 use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment, WitnessPayload, WitnessSource, JOIN_SOURCE};
 use std::collections::{HashMap, HashSet};
 
@@ -286,7 +286,12 @@ impl<'a> Builder<'a> {
             // variable past the callable as a `MayBe` (`body_joins`).
         }
 
-        witnesses.extend(landings.into_witnesses());
+        let stored = self.flow_edges.iter().map(|fe| Stored {
+            place: Place::variable(self.binding_of(&fe.target_name, fe.target_at, fe.target_scope).0),
+            value: fe.source,
+            at: fe.target_at,
+        });
+        witnesses.extend(landings.into_witnesses(stored));
         witnesses.extend(self.partitioned_heads(&plan, &heads, &defined_by, &proofs));
 
         // A test changes nothing a place holds, so its joins never replace
