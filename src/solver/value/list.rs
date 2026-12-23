@@ -425,7 +425,10 @@ impl<K: Kinds> Value<K> {
             }
             // Whatever else the container may hold, the reference is one to a
             // container of its kind (the solver's `referenced`).
-            Value::Open(inner) => inner.referenced(hash, order).map(|t| super::join::join(&t, &Self::bare_reference(hash), order)),
+            Value::Open(inner) | Value::Optional(inner) | Value::Hopefully(inner) => inner.referenced(hash, order).map(|t| super::join::join(&t, &Self::bare_reference(hash), order)),
+            Value::Union(_) => self.join_over_arms(order, |a| Some(a.referenced(hash, order).unwrap_or_else(|| Self::bare_reference(hash)))),
+            // A container never made has no reference taken to it.
+            Value::Never => Some(Value::Never),
             // A reference taken to a pass still being solved holds the
             // container as far as it is solved, as a spread reads it.
             Value::Pending { so_far: Some(_), .. } => self.so_far().referenced(hash, order),

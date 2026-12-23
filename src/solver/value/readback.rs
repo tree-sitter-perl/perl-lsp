@@ -130,9 +130,17 @@ impl<'w, 'a, 'n, K: Kinds> Reader<'w, 'a, 'n, K> {
         v
     }
 
+    /// `Writer::past_budget`, as a value.
+    fn past_budget(&self, c: usize) -> Value<K> {
+        match self.w.may_be_missing(c) {
+            true => Value::Hopefully(Box::new(Value::Unknown)),
+            false => Value::Unknown,
+        }
+    }
+
     fn head_fresh(&self, c: usize) -> Option<Value<K>> {
         if !self.take() {
-            return Some(Value::Unknown);
+            return Some(self.past_budget(c));
         }
         let v = &self.w.g[c];
         let mut arms: Vec<Value<K>> = Vec::with_capacity(v.arms.len());
@@ -177,7 +185,7 @@ impl<'w, 'a, 'n, K: Kinds> Reader<'w, 'a, 'n, K> {
             return Value::from_solver(&t.hope_outermost().engine_top(), self.names);
         }
         if !self.take() {
-            return Some(Value::Unknown);
+            return Some(self.past_budget(n));
         }
         self.head(n)
     }
