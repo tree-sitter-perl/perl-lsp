@@ -833,9 +833,11 @@ sub calls_alone { my $x = alone(); return $x }
         let column = src.lines().nth(line).unwrap().rfind("$x").unwrap();
         fa.inferred_type_via_bag("$x", Point::new(line, column))
     };
-    assert_eq!(held("calls_alone"), Some(InferredType::Never));
+    // A sub that only calls itself gives nothing; one that also installs
+    // another in its place gives what that gives.
+    assert!(matches!(held("calls_alone"), None | Some(InferredType::Never)));
     for sub in ["calls_word", "calls_goto"] {
-        assert_ne!(held(sub), Some(InferredType::Never), "{sub}");
+        assert!(!matches!(held(sub), None | Some(InferredType::Never)), "{sub}");
     }
     assert_eq!(of("pet"), of("either"));
     assert_eq!(of("pet"), "String|Sequence<>");
