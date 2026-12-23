@@ -26,7 +26,10 @@ value has one spelling. The rules are L1-L8:
 - L3: past 4 kinds a value is top. Top absorbs every arm, but never absence
   it does not say.
 - L4: an exact list joins an open one through the open side's layout.
-- L5: an open list is a prefix plus a repeated group, with no suffix.
+- L5: an open list is a prefix plus a repeated group, with no suffix. A
+  suffix folds into a group of gcd(group, suffix) slots, each position a lap
+  apart (`Core::folded`): `reverse` of pairs is pairs, and folding to one slot
+  would say less at a position than a wider list with no suffix does.
 - L6: a read off undef is undef.
 - L7: the least list join is prefix = min, group = gcd.
 - L8: list forms count once toward the cap of 4.
