@@ -78,6 +78,8 @@ mod key_owners;
 pub use key_owners::KeyOwners;
 pub(crate) use key_owners::{KeyOwnersEntry, KeyOwnersQuestion};
 pub use completion::*;
+mod shown;
+pub use shown::*;
 mod equiv_dump;
 
 // ---- FileAnalysis ----

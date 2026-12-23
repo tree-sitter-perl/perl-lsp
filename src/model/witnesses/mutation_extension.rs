@@ -36,7 +36,7 @@ pub(crate) fn emit_mutation_extension_witnesses(
     debug_assert_eq!(bindings.len(), key_writes.len());
     for (w, (binding, home)) in key_writes.iter().zip(bindings) {
         let place = crate::model::file_analysis::Place::variable(binding.clone());
-        let value = w.rhs.clone().map(|expr| WrittenValue { expr, slot: w.rhs_slot });
+        let value = w.rhs.clone();
         let source = WitnessSource::Builder("mutation_extension".into());
         // Zero-width at the write: invisible to reads before it.
         // TODO(escape-own-read): an escape stands at the start of the read
@@ -662,8 +662,7 @@ fn extend_on_stack(
             as_values.form = ListForm::Values;
             match first {
                 WriteKey::Prepend => {
-                    *seq = Seq::measured(vec![vtype.cloned().unwrap_or(InferredType::Unknown), InferredType::Sequence(as_values)], seq.form, order);
-                    true
+                    grown(shape, vec![vtype.cloned().unwrap_or(InferredType::Unknown), InferredType::Sequence(as_values)], order)
                 }
                 WriteKey::Extend => extend_in_place(shape, &[WriteKey::Append], Some(&values(vtype)), replaces, order),
                 WriteKey::Insert => {
@@ -699,13 +698,10 @@ fn extend_on_stack(
                 WriteKey::Merge | WriteKey::Default(_) | WriteKey::Admits(_) | WriteKey::Remove => false,
                 WriteKey::Append => {
                     let v = vtype.cloned().unwrap_or(InferredType::Unknown);
-                    *seq = if seq.is_exact() {
-                        // The pushed values spliced in after the slots, as a
-                        // list reads them.
-                        let mut values = seq.clone();
-                        values.form = ListForm::Values;
-                        Seq::measured(vec![InferredType::Sequence(values), v], seq.form, order)
-                    } else {
+                    if seq.is_exact() {
+                        return grown(shape, vec![InferredType::Sequence(as_values), v], order);
+                    }
+                    *seq = {
                         let v = v.spread(order).map_or(v, |s| s.any_element(order).unwrap_or(InferredType::Unknown));
                         let joined: Vec<InferredType> = seq.rest().iter().chain(seq.suffix()).map(|h| h.open().into_owned()).chain([v]).collect();
                         let one = crate::model::file_analysis::join_all(&joined, order).unwrap_or(InferredType::Unknown);
@@ -970,6 +966,14 @@ pub(crate) fn append_on_head(
     true
 }
 
+/// The list `shape`, holding `entries` one after the other: an end edit's
+/// values beside those it had.
+fn grown(shape: &mut InferredType, entries: Vec<InferredType>, order: &dyn crate::model::file_analysis::TypeOrder) -> bool {
+    let InferredType::Sequence(seq) = &*shape else { return false };
+    *shape = InferredType::listed(entries.into_iter().map(InferredType::entry).collect(), seq.form, order);
+    true
+}
+
 /// A write to a position the list can't place: it joins into every slot it
 /// may be (past the prefix, or every slot for a computed index, which may
 /// also grow the list).
@@ -1112,11 +1116,17 @@ pub(super) fn vivify(hops: &[WriteKey], vtype: Option<&InferredType>, open: bool
         }),
         WriteKey::AnyIndex => Some(list_holding(vivify(rest, vtype, open))),
         // A push or unshift onto nothing is a list of what it added.
-        WriteKey::Append | WriteKey::Prepend => Some(InferredType::listed(
-            vec![vtype.cloned().unwrap_or(InferredType::Unknown)],
-            ListForm::Ref,
-            &crate::model::file_analysis::Unordered,
-        )),
+        WriteKey::Append | WriteKey::Prepend => {
+            let v = vtype.cloned().unwrap_or(InferredType::Unknown);
+            // How many values one the solver holds by name gives is its
+            // solved value's to say: the push is a term of its system.
+            if v.holds_solver_name() {
+                let none = InferredType::Sequence(Seq::tuple(Vec::<InferredType>::new().into(), ListForm::Ref));
+                let push = super::solver::engine::AuxOp::Extend { hops: vec![WriteKey::Append], value: Some(v), replaces: false };
+                return Some(super::solver::engine::mint_aux(none, push));
+            }
+            Some(InferredType::listed(vec![v.entry()], ListForm::Ref, &crate::model::file_analysis::Unordered))
+        }
         // A shift, pop or clear of nothing makes the list it edits, empty.
         WriteKey::Shift | WriteKey::Pop | WriteKey::Clear => Some(InferredType::Sequence(Seq::tuple(Vec::<InferredType>::new().into(), ListForm::Ref))),
         // Nothing there is what the use makes of undef.

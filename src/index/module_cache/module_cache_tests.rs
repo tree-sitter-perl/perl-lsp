@@ -1971,7 +1971,7 @@ fn test_stored_key() -> crate::model::witnesses::solver::stored::StoredKey {
         key: crate::model::witnesses::ConclusionKey::returns_of("CF", "f"),
         receiver: true,
         nargs: 0,
-        lists_from: None,
+        gives: Vec::new(),
         arity: None,
         demand: None,
     }

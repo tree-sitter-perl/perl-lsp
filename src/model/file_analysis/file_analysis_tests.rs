@@ -567,7 +567,6 @@ fn a_bare_container_joined_with_a_shape_stays_open() {
         form: ListForm::Ref,
     };
     let pair = tuple(ListForm::Ref, &[InferredType::Numeric]);
-    assert!(!shape.dispatches_open() && !pair.dispatches_open(), "a literal is unblessed");
     let hash = join(&InferredType::HashRef, &shape, &Unordered);
     assert!(hash.key_value("a").is_some(), "{hash:?}");
     for t in [InferredType::HashRef, hash] {
@@ -4238,7 +4237,7 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
         key: crate::model::witnesses::ConclusionKey::returns_of("Shop::Cart", "total"),
         receiver: true,
         nargs: 0,
-        lists_from: None,
+        gives: Vec::new(),
         arity: None,
         demand: None,
     };

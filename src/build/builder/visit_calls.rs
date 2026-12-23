@@ -1255,34 +1255,48 @@ impl<'a> Builder<'a> {
 
     /// An edit of an end of an array (`push @q, v`, `shift @q`, `pop @q`) is
     /// a write to a part of it: one delta per pushed value, in order, each
-    /// value read where the list is read. The array is a named one, the
+    /// value read where the list is read, or where one of them may give a
+    /// list (`push @q, f(), 3`), one delta of the list they are written as.
+    /// The array is a named one, the
     /// array a scalar refers to (`@$r`, `@{$r}`), or the one an element holds
     /// (`@{ $h->{k} }`, `$h->{k}->@*`), which the edit writes below.
     pub(super) fn record_list_edit(&mut self, call: Node<'a>, array: Node<'a>, key: crate::model::file_analysis::WriteKey, values: &[Node<'a>]) {
-        use crate::model::file_analysis::{KeyWrite, WriteKey};
+        use crate::model::file_analysis::{EntryGives, KeyWrite, WriteKey};
+        use crate::model::witnesses::WrittenValue;
         let scope = self.current_scope();
         // One delta per value, in the order the values stand once added:
         // `unshift @a, 1, 2` puts 2 in front first. `splice`'s values follow
         // its offset and length.
-        let one_each: Vec<Option<Node<'a>>> = match key {
-            WriteKey::Append => values.iter().copied().map(Some).collect(),
-            WriteKey::Prepend => values.iter().rev().copied().map(Some).collect(),
-            WriteKey::Insert => match values.get(2..) {
-                Some(added) if !added.is_empty() => added.iter().copied().map(Some).collect(),
-                _ => vec![None],
-            },
-            _ => vec![None],
-        };
         for v in values {
             self.emit_expr_witness(*v);
         }
+        let added = match key {
+            WriteKey::Append | WriteKey::Prepend => values,
+            WriteKey::Insert => values.get(2..).unwrap_or_default(),
+            _ => &[],
+        };
+        let entries: Vec<_> = added.iter().map(|v| self.list_entry(*v)).collect();
+        let writes: Vec<(Option<WrittenValue>, Span)> = if added.is_empty() {
+            vec![(None, node_to_span(call))]
+        } else if entries.iter().all(|e| e.gives == EntryGives::One) {
+            let mut ones: Vec<_> = entries.into_iter().map(|e| Some(WrittenValue::Of(e.value))).collect();
+            if key == WriteKey::Prepend {
+                ones.reverse();
+            }
+            // Deltas apply in the order of where they land, so the values an
+            // `unshift` puts in front land in source order but carry the
+            // values last to first.
+            ones.into_iter().zip(added.iter().map(|v| node_to_span(*v))).collect()
+        } else {
+            vec![(Some(WrittenValue::List(entries)), node_to_span(added[0]))]
+        };
         let held = match array.kind_of() {
             Kind::ArrayDerefExpression => array.elements().next(),
             _ => crate::cst::deref_operand_expr(array),
         };
         if let Some(elem) = held.filter(|h| matches!(h.kind_of(), Kind::HashElementExpression | Kind::ArrayElementExpression)) {
-            for v in one_each {
-                self.record_key_write_through(elem, v, None, false, scope, Some(key.clone()), Some(call));
+            for (v, _) in writes {
+                self.record_key_write_through(elem, v, false, scope, Some(key.clone()), Some(call));
             }
             return;
         }
@@ -1292,9 +1306,8 @@ impl<'a> Builder<'a> {
             // values land in the slot it reads.
             Some(r) => {
                 if let Some(root) = self.stored_root(r) {
-                    for v in one_each {
-                        let span = v.map_or_else(|| node_to_span(call), node_to_span);
-                        self.record_stored_write(root.clone(), vec![key.clone()], v, None, false, span);
+                    for (v, span) in writes {
+                        self.record_stored_write(root.clone(), vec![key.clone()], v, false, span);
                     }
                 }
                 return;
@@ -1307,20 +1320,14 @@ impl<'a> Builder<'a> {
         if var_text == "@_" {
             return;
         }
-        // Deltas apply in the order of where they land, so the values a
-        // `unshift` puts in front land in source order but carry the values
-        // last to first.
-        let mut lands: Vec<Span> = one_each.iter().map(|v| v.map_or_else(|| node_to_span(call), node_to_span)).collect();
-        lands.sort_by_key(|s| s.start);
-        for (v, span) in one_each.into_iter().zip(lands) {
+        for (rhs, span) in writes {
             self.key_writes.push(KeyWrite {
                 var_text: var_text.to_string(),
                 key: key.clone(),
                 path: Vec::new(),
                 scope,
                 span,
-                rhs: v.map(|v| crate::model::witnesses::WitnessAttachment::Expr(node_to_span(v))),
-                rhs_slot: None,
+                rhs,
                 replaces: false,
                 written_by: None,
             });

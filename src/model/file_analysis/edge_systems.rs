@@ -132,7 +132,7 @@ struct Shape {
 }
 
 fn ask(fa: &FileAnalysis, att: &WitnessAttachment, shape: Shape, solved: &mut EdgeMemo) -> (StoredRow, Binders) {
-    let args = PassedArgs::from_places(vec![InferredType::Unknown; shape.places as usize], None);
+    let args = PassedArgs::from_places(vec![InferredType::Unknown; shape.places as usize], &[]);
     let q = ReducerQuery::new(att, None)
         .with_receiver(shape.receiver.then_some(InferredType::Unknown))
         .with_arity(shape.arity)
