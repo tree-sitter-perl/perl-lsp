@@ -2098,8 +2098,11 @@ pub(super) struct QueryState {
     /// into `holder_table`: when it closes, each hold becomes the pass's
     /// value (`close_pass`).
     holders: super::QueryMap<u32, Vec<u32>>,
-    /// The value of each unknown a system has solved (or topped): a value
-    /// still in hand that names one reads it there, whichever frame asked.
+    /// The value of each name closed so far (a frame's, or an unknown a
+    /// system solved or topped), written where the name closes
+    /// (`QueryState::names_closed`): a value still in hand that names one, or
+    /// a value here that named a frame open when it was solved, reads it
+    /// there, whichever frame asked.
     settled: super::QueryMap<u32, Option<InferredType>>,
     /// Each remembered answer that has held a pass, once, so a pass's list
     /// is a list of small ids that dedup without hashing a key.
@@ -2297,7 +2300,7 @@ impl CloseStep {
     /// The unknowns a system solved: no longer set aside, then closed, once.
     /// The one way a solved unknown leaves the tables.
     fn solved(values: Vec<(u32, Option<InferredType>)>) -> CloseStep {
-        super::solver::engine::forget_aux(&values.iter().map(|(k, _)| *k).collect::<Vec<_>>());
+        super::solver::engine::forget_solved(&values.iter().map(|(k, _)| *k).collect::<Vec<_>>());
         CloseStep::Names(values)
     }
 }
@@ -2805,13 +2808,11 @@ impl QueryState {
             }
             return Err(result);
         }
-        let result = match result {
-            ReducedValue::Type(t) if !self.settled.is_empty() => ReducedValue::Type(self.settle_system(name, t, q)),
-            other => other,
-        };
         // A lazy right side the system holds stays a term until the solve
         // looks into it (`Unspelled::Lazy`, below).
-        let ReducedValue::Type(t) = &result else { return Err(result) };
+        let ReducedValue::Type(mut t) = result else { return Err(result) };
+        self.settle_body(name, &mut t, q);
+        let t = &mut t;
         let holding = eng::aux_holding(name);
         // A frame that recurs outside any loop closes as its body's μ
         // (`close_pass`, exact for a term in its own name) unless an
@@ -2823,7 +2824,7 @@ impl QueryState {
             t.without_pass(name).is_some_and(|rest| rest.passes_named().contains(&name)) && eng::holds_frame_open_above(name, t)
         };
         if !rounds && holding.is_empty() && eng::aux_reached(t).is_empty() && !binds_beside_open(t) {
-            return Err(result);
+            return Err(ReducedValue::Type(t.clone()));
         }
         // A system holding a frame still open above is one of that frame's
         // systems, whatever else it is: set aside, solved with it (or given
@@ -2940,8 +2941,22 @@ impl QueryState {
     /// Fill the cases of each call and member read in the system of frame
     /// `name`: it is dispatched on each receiver its base can be
     /// (`engine::send_receivers`), closed under what the calls answer.
-    /// `Err` with the reason where a case can't be had.
-    fn fill_sends(&mut self, reg: &ReducerRegistry, bag: &WitnessBag, name: u32, body: &InferredType, q: &ReducerQuery) -> Result<(), SendGap> {
+    /// `Err` with the reason where a case can't be had. A dispatch may close
+    /// a name `body` holds, so `body` comes back read through what has.
+    fn fill_sends(&mut self, reg: &ReducerRegistry, bag: &WitnessBag, name: u32, body: &mut InferredType, q: &ReducerQuery) -> Result<(), SendGap> {
+        let filled = self.fill_sends_of(reg, bag, name, body, q);
+        self.settle_body(name, body, q);
+        filled
+    }
+
+    /// `body`, the body of frame `name` in hand, read through what has closed.
+    fn settle_body(&self, name: u32, body: &mut InferredType, q: &ReducerQuery) {
+        if !self.settled.is_empty() {
+            *body = self.settle_system(name, std::mem::replace(body, InferredType::Unknown), q);
+        }
+    }
+
+    fn fill_sends_of(&mut self, reg: &ReducerRegistry, bag: &WitnessBag, name: u32, body: &mut InferredType, q: &ReducerQuery) -> Result<(), SendGap> {
         use super::solver::engine as eng;
         const CLASS_CAP: usize = 64;
         let (sends, mut inside) = eng::system_sends(name, body);
@@ -2963,6 +2978,7 @@ impl QueryState {
         loop {
             let mut grew = false;
             for i in 0..sends.len() {
+                self.settle_body(name, body, q);
                 let receivers = {
                     let filling = |k: u32| sends.iter().position(|(s, _)| *s == k).map(|j| cases[j].values().flatten().cloned().collect());
                     eng::send_receivers(sends[i].0, Some((name, body)), &filling)
@@ -3126,8 +3142,7 @@ impl QueryState {
                             assert!(!super::solver::engine::is_deferred(*k), "closed name {k} is set aside for an outer system");
                         }
                     }
-                    self.settled.extend(auxes.iter().cloned());
-                    close_live(&auxes, closing.order);
+                    self.names_closed(&auxes, closing.order);
                     left.push(CloseStep::Holders(auxes));
                     left.push(CloseStep::SetAside);
                 }
@@ -3223,6 +3238,13 @@ impl QueryState {
         }
     }
 
+    /// `closed` have values: every live equation reads them, and so does any
+    /// value in hand that names one (`settled`).
+    fn names_closed(&mut self, closed: &[(u32, Option<InferredType>)], order: &dyn crate::model::file_analysis::TypeOrder) {
+        self.settled.extend(closed.iter().cloned());
+        close_live(closed, order);
+    }
+
     fn close_pass_over(
         &mut self,
         name: u32,
@@ -3242,7 +3264,7 @@ impl QueryState {
             // value before it stand), and none of them met it: each took the
             // name for a value. They are asked again, now that it is known.
             self.forget_holders(&holders);
-            close_live(&[(name, body)], closing.order);
+            self.names_closed(&[(name, body)], closing.order);
             return None;
         }
         // One answer reaches a pass's list more than once: when it is
@@ -3259,7 +3281,7 @@ impl QueryState {
             }
         }
         if held.is_empty() && !body.as_ref().is_some_and(|t| t.passes_named().contains(&name)) {
-            close_live(&[(name, body.clone())], closing.order);
+            self.names_closed(&[(name, body.clone())], closing.order);
             return body;
         }
         let values: Vec<&InferredType> = held
@@ -3274,7 +3296,7 @@ impl QueryState {
             holders: held.iter().map(|&(id, _)| self.holder_names[id as usize].clone()).collect(),
         };
         let closed = crate::model::file_analysis::close_pass(name, body.as_ref(), &values, &naming, closing.order);
-        close_live(&[(name, closed.value.clone())], closing.order);
+        self.names_closed(&[(name, closed.value.clone())], closing.order);
         // The value may itself hold a pass open above this one, and then so
         // does each holder now.
         let outer = closed.value.as_ref().map(InferredType::passes_named).unwrap_or_default();
@@ -9633,11 +9655,13 @@ impl ReducerRegistry {
                         // term for the whole system's solve below, which
                         // closes it or refuses the row with the reason.
                         let one = state.name_pass();
-                        let me = InferredType::Pending { pass: k, so_far: None, part: Default::default() };
-                        if state.fill_sends(self, bag, one, &me, q).is_err() {
+                        let mut me = InferredType::Pending { pass: k, so_far: None, part: Default::default() };
+                        if state.fill_sends(self, bag, one, &mut me, q).is_err() {
                             continue;
                         }
+                        // Closed by a dispatch: the send has its value.
                         match eng::solve_frame(one, &me, eng::lang_rules(super::reducers::class_order(q)), eng::Untyped::Anything, &|_| None) {
+                            _ if !me.is_unsolved_name() => me,
                             // The solver's no value is the bottom.
                             Ok((_, auxes)) => match auxes.into_iter().find(|(n, _)| *n == k) {
                                 Some((_, v)) => v.unwrap_or(InferredType::Never),
@@ -9748,7 +9772,7 @@ impl ReducerRegistry {
             // A system holding a frame open above it is one of that frame's,
             // as a body holding it is: its unknowns stay live, and that
             // frame's system solves them when it closes.
-            let open_above = match state.fill_sends(self, bag, inst, &t, q) {
+            let open_above = match state.fill_sends(self, bag, inst, &mut t, q) {
                 Ok(()) => eng::holds_frame_open_above(inst, &t),
                 Err(SendGap::Open) => true,
                 Err(SendGap::Why(w)) => return Err(w),

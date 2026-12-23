@@ -251,6 +251,8 @@ struct AuxTable {
     /// Who holds whom: for each name, the aux whose equation names it.
     held_by: HashMap<u32, Holders>,
     by_shape: HashMap<u64, Vec<u32>>,
+    /// The names this question gave a value (`forget_solved`).
+    solved: HashSet<u32>,
 }
 
 /// The frames set aside for a later system, each with the names its body
@@ -584,9 +586,10 @@ impl Drop for Scope {
         }
         // A question closes every name it opened (`system` takes each
         // set-aside equation whose names all lie in a solved system). An
-        // aux whose equations name nothing but each other waits on nothing:
-        // a step no answer took in the end, and nothing holds it.
-        let waits = mine.aux.names.values().flatten().any(|n| mine.aux.get(n).is_none() && !mine.deferred.contains_key(n));
+        // aux whose equations name nothing but each other, or a name that has
+        // a value by now, waits on nothing: a step no answer took in the end
+        // (one that did is read through what was solved, `settle_system`).
+        let waits = mine.aux.names.values().flatten().any(|n| mine.aux.get(n).is_none() && !mine.deferred.contains_key(n) && !mine.aux.solved.contains(n));
         for (left, what) in [(!mine.deferred.is_empty(), "deferred"), (waits, "aux")] {
             if !left {
                 continue;
@@ -1541,7 +1544,13 @@ pub(crate) fn set_aux(name: u32, aux: Aux) {
     AUX.with(|a| a.borrow_mut().insert(name, aux));
 }
 
-/// The aux unknowns a system solved are gone with it.
+/// The unknowns a system solved: gone with it, and known to have a value.
+pub fn forget_solved(names: &[u32]) {
+    forget_aux(names);
+    AUX.with(|a| a.borrow_mut().solved.extend(names));
+}
+
+/// Unknowns nothing asks for any more.
 pub fn forget_aux(names: &[u32]) {
     AUX.with(|a| {
         let mut a = a.borrow_mut();
