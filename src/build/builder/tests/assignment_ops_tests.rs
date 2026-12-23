@@ -427,6 +427,36 @@ fn a_package_variable_opens_past_entry_and_each_untraced_write() {
     assert!(!open(&topic), "{topic}");
 }
 
+/// `$@` is set by the end of an `eval`, `$!` and its like by an operation
+/// that may fail, and any package variable by text run as code: none of the
+/// three is an assignment the file spells.
+#[test]
+fn what_perl_or_run_text_sets_opens_a_package_variable() {
+    let v = |body: &str, var: &str| {
+        let src = format!("package Bar; sub new {{ bless {{}}, shift }}\nour $G;\n{body}\n{var};\n");
+        build_fa(&src).inferred_type_via_bag(var, Point::new(3, 0)).as_ref().map_or_else(|| "-".into(), crate::model::file_analysis::format_type_shape)
+    };
+    for (body, var, want) in [
+        ("$@ = ''; eval { die { code => 1 } };", "$@", "String|…"),
+        ("$@ = ''; eval 'die';", "$@", "String|…"),
+        ("$@ = ''; my $t = eval { 1 } || $@;", "$@", "String|…"),
+        ("$! = 0; open(my $f, '<', 'x');", "$!", "Numeric|…"),
+        ("$? = 0; my $o = `ls`;", "$?", "Numeric|…"),
+        ("$. = 0; my $l = <STDIN>;", "$.", "Numeric|…"),
+        ("$G = 1; eval '$G = Bar->new';", "$G", "Numeric|…"),
+        ("$G = 1; my $c = '1'; eval $c;", "$G", "Numeric|…"),
+        ("$G = 1; evalbytes('$G = 2');", "$G", "Numeric|…"),
+        // Each sets its own and nothing else.
+        ("$G = 1; eval { die };", "$G", "Numeric"),
+        ("$G = 1; open(my $f, '<', 'x');", "$G", "Numeric"),
+        ("$@ = ''; open(my $f, '<', 'x');", "$@", "String"),
+        ("$! = 0; my $d = defined $!;", "$!", "Numeric"),
+        ("eval { die }; $@ = '';", "$@", "String"),
+    ] {
+        assert_eq!(v(body, var), want, "{body}");
+    }
+}
+
 #[test]
 fn a_call_on_the_right_side_runs_before_its_store() {
     let pre = "my @stash; sub keep { push @stash, $_[0]; return }";

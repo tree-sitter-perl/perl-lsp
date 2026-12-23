@@ -232,6 +232,17 @@ diagnostic fires on it. A nested shape read out of the open one is
 opened at that read. The rule and its list half are in
 `sequence-types.md` §Reads.
 
+### What sets a package variable without an assignment
+
+A package variable holds what it held or anything past each site the file
+cannot follow (`Builder::untraced_write_sites`): a call into code, text
+run as code (`eval $s`, `evalbytes`), a write through a scalar reference.
+Perl sets a few by itself to report how something went, so each of those
+has sites of its own (`conventions::status_set_by`): `$@` at the end of
+every `eval`, `$!`, `$?`, `$^E` and `$.` at every builtin, command and
+line read. A site opens only what it may set, so an `eval` block whose
+code makes no call leaves the other package variables as they were.
+
 ### A write through a value read out of storage lands on the slot
 
 A `has` getter returns what its slot holds (`ReturnExpr::StoredDefault`
