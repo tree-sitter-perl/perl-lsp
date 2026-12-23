@@ -729,15 +729,6 @@ impl ModuleIndex {
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// `PERL_LSP_LONG_LIVED=1` forces the long-lived behaviors in one-shot
-    /// CLI processes — the harness lane that keeps the server-only paths
-    /// (enriched retries) under a regression net.
-    pub fn mark_long_lived_from_env(&self) {
-        if crate::util::settings::PendingRuling::LongLived.choice().as_deref() == Some("1") {
-            self.mark_long_lived();
-        }
-    }
-
     // ---- Test-only methods ----
 
     /// Test-only: publish an `@INC` without a resolver thread (discovery

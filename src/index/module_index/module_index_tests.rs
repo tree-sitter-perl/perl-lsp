@@ -2382,8 +2382,7 @@ fn provider_edges_replay_for_a_symbol_evicted_copy() {
 /// `bag_present` — never a distinct view — so `serves_enriched` must say no,
 /// or every R4 escalation pays a fetch to learn nothing (measured: 706k
 /// no-op fetches, 5.3% of a cold `--check` wall on a script-heavy corpus).
-/// Marking long-lived (the server, or `PERL_LSP_LONG_LIVED=1` — the A/B
-/// control) turns the retries back on.
+/// Marking long-lived (the server) turns the retries back on.
 #[test]
 fn serves_enriched_follows_the_long_lived_mark() {
     use crate::model::file_analysis::CrossFileLookup;

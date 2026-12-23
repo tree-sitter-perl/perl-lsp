@@ -367,3 +367,44 @@ fn positional_definition_renders_engine_coordinates() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+const FAMILY: &str = "package Base;\nsub run { 1 }\npackage Kid;\nour @ISA = ('Base');\nsub run { 2 }\npackage main;\nBase->run;\nKid->run;\n";
+
+/// `--override-scope` reaches the rename from either position and spelling,
+/// and from a `--batch` request; a scope that is neither word is refused.
+#[test]
+fn rename_takes_the_editors_override_scope() {
+    let dir = write_fixture("rename-scope");
+    std::fs::write(dir.join("family.pl"), FAMILY).unwrap();
+    let root = dir.to_str().unwrap();
+    let perl_lsp = |args: &[&str]| {
+        let mut c = Command::new(BIN);
+        c.args(args).current_dir(&dir).env("XDG_CACHE_HOME", dir.join(".test-cache"));
+        c
+    };
+    let rename = |extra: &[&str]| {
+        let args = [&["--rename"], extra, &[root, "family.pl", "1", "4", "go"]].concat();
+        let out = perl_lsp(&args).output().expect("run perl-lsp --rename");
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap().matches("\"go\"").count()
+    };
+    let family = rename(&[]);
+    assert_eq!(family, 4, "both definitions and both calls");
+    assert_eq!(rename(&["--override-scope", "hierarchy"]), family);
+    assert_eq!(rename(&["--override-scope", "dispatch"]), 2, "Base's definition and its call");
+    assert_eq!(rename(&["--override-scope=dispatch"]), 2);
+
+    let refused = perl_lsp(&["--rename", root, "family.pl", "1", "4", "go", "--override-scope", "wide"]).output().unwrap();
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("wide"), "{refused:?}");
+
+    let asks = dir.join("asks.jsonl");
+    let ask = |id: &str, scope: &str| format!(r#"{{"id":"{id}","q":"rename","file":"{root}/family.pl","line":1,"col":4,"newname":"go"{scope}}}"#);
+    std::fs::write(&asks, [ask("one", r#","overrideScope":"dispatch""#), ask("all", "")].join("\n")).unwrap();
+    let out = perl_lsp(&["--batch", root]).stdin(std::fs::File::open(&asks).unwrap()).output().unwrap();
+    let edits: Vec<usize> = String::from_utf8(out.stdout).unwrap().lines().map(|l| {
+        let answer: serde_json::Value = serde_json::from_str(l).unwrap();
+        answer["out"].as_str().unwrap_or_else(|| panic!("{answer}")).matches("\"go\"").count()
+    }).collect();
+    assert_eq!(edits, [2, 4], "each request has its own scope");
+}
