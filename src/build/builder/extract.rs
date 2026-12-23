@@ -1784,10 +1784,10 @@ impl<'a> Builder<'a> {
     /// file declares it and names them all (no guessed head).
     pub(super) fn local_params_of(&self, owner: &HashKeyOwner) -> Option<Vec<crate::model::file_analysis::ParamInfo>> {
         // A guessed head leaves the parameters unnamed here: whether a
-        // call's first argument fills it is its body's to say, at the read.
+        // call's first argument fills it is the read's to say.
         let params = |s: &Symbol| match &s.detail {
             SymbolDetail::Sub { params, .. } | SymbolDetail::Handler { params, .. } => {
-                (!params.iter().any(|p| matches!(p.invocant, crate::model::file_analysis::Invocant::Guessed(_)))).then(|| params.clone())
+                (!params.iter().any(|p| matches!(p.invocant, crate::model::file_analysis::Invocant::Guessed))).then(|| params.clone())
             }
             _ => None,
         };

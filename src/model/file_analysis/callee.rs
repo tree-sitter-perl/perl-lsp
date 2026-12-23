@@ -53,8 +53,8 @@ impl Callee {
     }
 
     /// The callee's parameters as its own file reads them
-    /// (`FileAnalysis::params_of`): a call binds a head its body reads as
-    /// the invocant past its written arguments, as it does a stated one.
+    /// (`FileAnalysis::params_of`): a call binds a guessed invocant past
+    /// its written arguments, as it does a stated one.
     /// `None` when no source declares the callee.
     pub fn params(&self, origin: &FileAnalysis, index: Option<&dyn CrossFileLookup>) -> Option<Vec<ParamInfo>> {
         let declared = |s: &Symbol| matches!(s.detail, SymbolDetail::Sub { .. } | SymbolDetail::Handler { .. });
@@ -63,15 +63,9 @@ impl Callee {
             CalleeAt::Installed { .. } => None,
             CalleeAt::There { module, span } => {
                 let idx = index?;
-                let find = |fa: &FileAnalysis| fa.symbols().iter().find(|s| s.selection_span == *span && declared(s)).map(|s| fa.params_of(s).into_owned());
-                // Only a guessed head reads the body: the bag comes along
-                // only then.
-                let symbols = idx.symbols_present(module);
-                let guessed = symbols.symbols().iter().find(|s| s.selection_span == *span && declared(s)).is_some_and(|s| match &s.detail {
-                    SymbolDetail::Sub { params, .. } => params.iter().any(|p| matches!(p.invocant, Invocant::Guessed(_))),
-                    _ => false,
-                });
-                if guessed { find(&idx.whole_present(module)) } else { find(&symbols) }
+                let theirs = idx.symbols_present(module);
+                let callee = theirs.symbols().iter().find(|s| s.selection_span == *span && declared(s))?;
+                Some(theirs.params_of(callee).into_owned())
             }
         }
     }

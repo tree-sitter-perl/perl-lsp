@@ -1741,18 +1741,6 @@ pub enum Use {
     Scalar(ScalarUse),
 }
 
-impl Use {
-    /// Whether an object of some class passes the use: a scalar context
-    /// takes every value, a reference use only where it reaches through a
-    /// blessing (`@$o`), never where it tests the kind (`ref $o eq 'ARRAY'`).
-    pub fn passes_objects(self) -> bool {
-        match self {
-            Use::Ref(needs) => needs.objects,
-            Use::Scalar(_) => true,
-        }
-    }
-}
-
 /// What a scalar context makes of the value it reads (`$x + 1`, `$x . ''`,
 /// `$x =~ $re`). Ordered by how much the context says: of the scalar uses
 /// holding at a read, the greatest names the untyped part.

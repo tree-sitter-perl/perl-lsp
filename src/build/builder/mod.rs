@@ -317,7 +317,7 @@ struct Builder<'a> {
     /// The argument windows the walk saw a head for (a declared invocant):
     /// `(sub scope, where the window opens, its values)`, laid with the
     /// rest by `seed_arg_windows`.
-    arg_window_seeds: Vec<(ScopeId, Span, Vec<StatedType>, Option<InvocantGuess>)>,
+    arg_window_seeds: Vec<(ScopeId, Span, Vec<StatedType>, Option<InvocantSaid>)>,
     /// `(package, name)` of each sub the file calls as a plain function
     /// (`name(...)`; a `\&name` reference is not a call).
     plain_called_subs: std::collections::HashSet<(String, String)>,

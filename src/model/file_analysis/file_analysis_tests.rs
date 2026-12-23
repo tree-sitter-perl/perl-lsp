@@ -4850,43 +4850,52 @@ fn delete_takes_the_element_out() {
 }
 
 #[test]
-fn a_guessed_invocant_holds_only_where_the_body_takes_an_object() {
+fn a_guard_takes_a_guessed_invocant_away_on_its_own_side() {
     // No caller is in hand in a sub's body, so its first argument is
-    // guessed to be the invocant, and the body decides: `ref $e eq
-    // 'ARRAY'` refuses an object, `$s->{x}` reaches through one.
-    let fa = build_fa_from_source(
-        "package T;\nsub new { bless {}, shift }\n\
+    // guessed to be the invocant. `ref $e eq 'ARRAY'` says what one branch
+    // holds, and nothing of the rest of the body.
+    let src = "package T;\nsub new { bless {}, shift }\n\
          sub meth { my ($s) = @_; return $s->{x} }\n\
-         sub plain { my ($e) = @_; return 1 if ref $e eq 'ARRAY'; $e }\n1;\n",
-    );
-    let at = |var: &str, row| fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(Point { row, column: 26 }), None);
-    assert_eq!(at("$s", 2), Some(InferredType::ClassName("T".into())));
-    assert_ne!(at("$e", 3), Some(InferredType::ClassName("T".into())));
+         sub guarded { my ($e) = @_; if (ref $e eq 'ARRAY') { $e; 1 } else { $e; 2 } $e; 3 }\n1;\n";
+    let fa = build_fa_from_source(src);
+    let class_before = |mark: &str, row: usize, var: &str| {
+        let line = src.lines().nth(row).unwrap();
+        let col = line[..line.find(mark).unwrap()].rfind(var).unwrap();
+        let t = fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(Point { row, column: col }), None);
+        t.and_then(|t| t.class_name().map(str::to_string))
+    };
+    assert_eq!(class_before("->{x}", 2, "$s").as_deref(), Some("T"));
+    assert_eq!(class_before("; 1", 3, "$e"), None, "the array side");
+    assert_eq!(class_before("; 2", 3, "$e").as_deref(), Some("T"), "the other side");
+    assert_eq!(class_before("; 3", 3, "$e").as_deref(), Some("T"), "past the guard");
 }
 
 #[test]
-fn a_guessed_head_shows_as_the_invocant_only_where_the_body_reads_one() {
-    // Outline, signature help and the receiver flag ask the body the
-    // question the head's type asks: `meth`'s `$s` is its receiver and is
-    // left out of what a caller writes; `plain`'s `$e` is a parameter.
+fn a_guessed_head_shows_as_the_invocant() {
+    // Outline, signature help and the receiver flag answer as the head's
+    // type does: a guard in the body changes none of them, and a sub the
+    // file only calls plainly has no invocant.
     let src = "package T;\nsub new { bless {}, shift }\n\
                sub meth { my ($s, $y) = @_; return $s->{x} }\n\
-               sub plain { my ($e, $y) = @_; return 1 if ref $e eq 'ARRAY'; $e }\n1;\n";
+               sub guarded { my ($g, $y) = @_; return 1 if ref $g eq 'ARRAY'; $g }\n\
+               sub plain { my ($e, $y) = @_; $e }\nplain(1, 2);\n1;\n";
     let fa = build_fa_from_source(src);
     let names = |sub: &str| {
         let sym = fa.symbols().iter().find(|s| s.name == sub).expect(sub);
         fa.params_of(sym).iter().filter(|p| !p.is_invocant()).map(|p| p.name.clone()).collect::<Vec<_>>()
     };
     assert_eq!(names("meth"), ["$y"]);
+    assert_eq!(names("guarded"), ["$y"]);
     assert_eq!(names("plain"), ["$e", "$y"]);
     let receiver = |name: &str, row: usize| {
         let col = src.lines().nth(row).unwrap().find(name).unwrap();
         fa.is_receiver_at(name, Point::new(row, col))
     };
     assert!(receiver("$s", 2));
-    assert!(!receiver("$e", 3));
+    assert!(receiver("$g", 3));
+    assert!(!receiver("$e", 4));
     let arity = |sub: &str| fa.param_arity(fa.symbols().iter().find(|s| s.name == sub).unwrap()).unwrap().total;
-    assert_eq!((arity("meth"), arity("plain")), (1, 2));
+    assert_eq!((arity("meth"), arity("guarded"), arity("plain")), (1, 1, 2));
 }
 
 #[test]

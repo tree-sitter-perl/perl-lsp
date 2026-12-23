@@ -220,35 +220,36 @@ and that read decides it (`Question::ReadsAsMethod`, under a
 - otherwise the sub is a method only in a class, as its own file shows
   the package (`PackageFacts::is_class`). Another file declaring the
   package does not count: in a tree of `package main` scripts one `bless`
-  would turn every helper into a method;
-- then the body: the guess holds unless a guard or use of what the
-  argument's holders hold from entry (`$_[0]` until the first `shift`, the
-  named parameter until a write) refuses an object (`Use::passes_objects`).
-  The first that refuses decides, so the test stops at the first
-  contradiction.
+  would turn every helper into a method.
 
-So
+A guard in the body does not decide it. `ref $e eq 'ARRAY'` says what one
+branch takes, not how the sub is called: the guard's proof types its own
+side, where the class is gone, and every read outside that side keeps the
+guess, so goto-def, references and rename still find the calls there.
+A call on the guarded side has no class: the enclosing class answers for a
+sub's receiver only where its type says nothing
+(`Value::leaves_class_unsaid`), never over what a guard proved.
 
 ```perl
-package T; sub new { bless {}, shift }
-sub f { my ($e) = @_; if (ref $e eq 'ARRAY') { $e->[0] } }
+package T; sub new { bless {}, shift } sub tmpl { 1 }
+sub f { my ($e) = @_; if (ref $e eq 'ARRAY') { $e->[0] } else { $e->tmpl } }
 ```
 
-reads `$e` as what a caller passes, never as a `T`, where a meet with the
-guessed `T` left nothing. A declared bound is what the value is meant to
-be, so a guard under one still meets it.
+reads `$e` as an array under the guard and as a `T` in the `else`, where a
+meet with the guessed `T` left nothing under the guard. A declared bound is
+what the value is meant to be, so a guard under one still meets it.
 
 Whether the first parameter is the invocant is the same question wherever
-it is asked. The parameter carries `Invocant::Guessed`, and every reader
-settles it with the sub's own bag: signature help, completion, the outline
-and the dump through `FileAnalysis::params_of`, inlay hints and semantic
-tokens through `FileAnalysis::is_receiver` (a stated receiver keeps
-`SymbolFlags::RECEIVER`), arity through `FileAnalysis::param_arity`, and a
-call binding its arguments through `Callee::params`, so a plain call skips
-a head the body reads as the invocant just as it skips a stated one. The
-build cannot ask: it places a call's keys past a guessed head only at the
-read (the callee is left unnamed, as for one another file declares), and
-keys no input off one.
+it is asked. The parameter carries `Invocant::Guessed`, and a reader with
+no call in hand takes it as the invocant: signature help, completion, the
+outline and the dump through `FileAnalysis::params_of`, inlay hints and
+semantic tokens through `FileAnalysis::is_receiver` (a stated receiver
+keeps `SymbolFlags::RECEIVER`), arity through `FileAnalysis::param_arity`,
+and a call binding its arguments through `Callee::params`, so a plain call
+skips a guessed head just as it skips a stated one. The build does not
+conclude it: it places a call's keys past a guessed head only at the read
+(the callee is left unnamed, as for one another file declares), and keys no
+input off one.
 
 ## What a parameter takes
 

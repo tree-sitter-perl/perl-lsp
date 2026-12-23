@@ -380,3 +380,83 @@ fn rename_package_leaves_current_package_token() {
     let local: Vec<usize> = fa.rename_package("Foo::Bar", "Qux::Zed").iter().map(|(s, _)| s.start.row).collect();
     assert!(!local.contains(&2), "the in-file rename leaves __PACKAGE__ too: {local:?}");
 }
+
+/// A kind guard takes a guessed invocant's class away on its own side only:
+/// references and rename from the method find every call the guard lets an
+/// object reach (`KEPT`), and none on the side that holds a plain array or
+/// hash (`GONE`).
+#[test]
+fn a_kind_guard_drops_a_guessed_invocant_only_on_its_own_side() {
+    use crate::index::module_index::ModuleIndex;
+
+    let bodies = [
+        "if (ref $f eq 'HASH') { GONE } else { KEPT }",
+        "if (ref $f eq 'HASH') { GONE } KEPT;",
+        // `ne` is no guard yet (TODO(ne-kind-guards)), so its `else` is not asked.
+        "if (ref $f ne 'HASH') { KEPT } else { 1 }",
+        "if (ref $f eq 'HASH') { return 1 } KEPT;",
+        "if (ref $f eq 'HASH') { GONE } elsif (ref $f eq 'ARRAY') { GONE } else { KEPT }",
+        "die 'bad' if ref $f eq 'ARRAY'; KEPT;",
+        "return 1 if ref $f eq 'ARRAY'; KEPT;",
+        "return 1 if ref($f) eq 'ARRAY'; KEPT;",
+        "return 1 if ref $f && ref $f eq 'ARRAY'; KEPT;",
+        "return 1 unless ref $f ne 'ARRAY'; KEPT;",
+        "return 1 unless ref $f eq 'ARRAY'; GONE;",
+        "unless (ref $f eq 'HASH') { KEPT } else { GONE }",
+        "unless (ref $f eq 'HASH') { KEPT } 1;",
+        "ref $f eq 'HASH' && GONE; KEPT;",
+        "ref $f eq 'HASH' || KEPT;",
+        "ref $f eq 'HASH' and return 1; KEPT;",
+        "ref $f ne 'HASH' or return 1; KEPT;",
+        "my $r = ref $f eq 'CODE' ? GONE : KEPT;",
+        "for my $i (1 .. 3) { next if ref $f eq 'ARRAY'; KEPT } KEPT;",
+        "while (ref $f eq 'ARRAY') { GONE; last } KEPT;",
+        "my $k = sub { return 1 if ref $f eq 'ARRAY'; KEPT };",
+    ];
+    // How the sub takes its first argument, and what a call on it spells.
+    let heads = [("my ($f) = @_;", "$f"), ("my $f = shift;", "$f"), ("", "$_[0]")];
+    let mut src = String::from("package R;\nsub new { my $c = shift; return bless {}, $c }\nsub tmpl { 1 }\n");
+    let (mut kept, mut gone) = (Vec::new(), Vec::new());
+    for (head, var) in heads {
+        for (i, body) in bodies.iter().enumerate() {
+            // A closure has its own `@_`.
+            if var == "$_[0]" && body.contains("sub {") {
+                continue;
+            }
+            let row = src.matches('\n').count();
+            let mut line = format!("sub s{row}_{i} {{ {head} ");
+            let mut rest = body.replace("$f", var);
+            while let Some(at) = rest.find("KEPT").into_iter().chain(rest.find("GONE")).min() {
+                let sites = if rest[at..].starts_with("KEPT") { &mut kept } else { &mut gone };
+                line.push_str(&rest[..at]);
+                line.push_str(var);
+                line.push_str("->");
+                sites.push((row, line.len()));
+                line.push_str("tmpl");
+                rest = rest[at + 4..].to_string();
+            }
+            src.push_str(&line);
+            src.push_str(&rest);
+            src.push_str(" }\n");
+        }
+    }
+    src.push_str("1;\n");
+
+    let idx = ModuleIndex::new_for_test();
+    let path = PathBuf::from("/tmp/guarded_side/R.pm");
+    let fa = parse(&src);
+    idx.insert_workspace_for_test(path.clone(), fa.clone());
+    let store = OpenDocs::new();
+    let key = FileKey::Path(crate::util::canonical_path::CanonicalPath::resolve(&path));
+    let set = resolve(&store, &fa, key, tree_sitter::Point { row: 2, column: 5 }, Some(&idx), OverrideScope::default());
+    let line = |row: usize| src.lines().nth(row).unwrap();
+    let references: Vec<(usize, usize)> = set.references().iter().map(|r| (r.span.start.row, r.span.start.column)).collect();
+    let renamed: Vec<(usize, usize)> =
+        set.rename_edits("zork").unwrap().iter().map(|(l, _)| (l.span.start.row, l.span.start.column)).collect();
+    let mut wrong = Vec::new();
+    for (verb, sites) in [("references", &references), ("rename", &renamed)] {
+        wrong.extend(kept.iter().filter(|s| !sites.contains(s)).map(|s| format!("{verb} misses {}: {}", s.1, line(s.0))));
+        wrong.extend(gone.iter().filter(|s| sites.contains(s)).map(|s| format!("{verb} takes {}: {}", s.1, line(s.0))));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
