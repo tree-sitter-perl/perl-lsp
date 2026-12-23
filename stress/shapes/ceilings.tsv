@@ -44,11 +44,13 @@ merge-8	--check	3700	solver.system_equations
 mutator-1	--check	23000
 mutator-3	--check	91000
 mutator-5	--check	230000
-ring-1	--check	43000
+# A ring's --check also takes the systems of the file's surface, each sub
+# asked once more for any caller: under twice the hops at every size.
+ring-1	--check	64000
 ring-1	--heatmap	25000
-ring-2	--check	130000
+ring-2	--check	220000
 ring-2	--heatmap	74000
-ring-3	--check	240000
+ring-3	--check	460000
 ring-3	--heatmap	150000
 stages-1	--check	56000
 stages-1	--equiv-dump	2400000

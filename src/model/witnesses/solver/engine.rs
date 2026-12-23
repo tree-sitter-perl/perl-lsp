@@ -1796,6 +1796,8 @@ impl SysKey {
                 x if x >= k.asked => crate::util::stack::with_stack_headroom(|| of(k, x, known)),
                 _ => 1,
             };
+            // A recursion's own unknowns come round: each is one node there.
+            known.borrow_mut().insert(i, 1);
             let n = k.eqs[i].0.nodes_by(&shared);
             known.borrow_mut().insert(i, n);
             n
