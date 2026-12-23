@@ -526,7 +526,7 @@ impl FileAnalysis {
     /// The shared descendant-walk tail of `member_override_family` and
     /// `owned_accessor_family`; the two differ only in how they choose the
     /// root (contract-root search UP vs the owning class itself).
-    fn descendant_family(
+    pub(super) fn descendant_family(
         &self,
         root: String,
         module_index: Option<&dyn CrossFileLookup>,

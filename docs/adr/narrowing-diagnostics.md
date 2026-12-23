@@ -110,6 +110,9 @@ itself. With every arm below Base the test never passes
 (`Value::is_never_exactly`), and it is never sure to pass, because a type
 names the class an object has at least.
 
+A type names the class a value has at least, and its own class may be one
+below. So "never" also needs that no known class sits under both.
+
 ## D5 is D3 on a narrowed prior
 
 Redundant re-narrowing (two guards, same subject, same type, no
