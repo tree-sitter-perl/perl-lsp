@@ -12,34 +12,23 @@ thread_local! {
 }
 
 /// This thread is warming a chain (`warm_chain_prefix`), whose own links must
-/// not warm again. Leaves on drop: a file that panics here is caught, and its
-/// worker goes on to other files.
-struct Warming(());
-
-impl Warming {
-    fn enter() -> Option<Self> {
-        (!WARMING.replace(true)).then(|| Warming(()))
-    }
-}
-
-impl Drop for Warming {
-    fn drop(&mut self) {
-        WARMING.set(false);
-    }
+/// not warm again: `None` for one of them.
+fn warming() -> Option<crate::util::hold::Held<bool>> {
+    (!WARMING.get()).then(|| crate::util::hold::hold(&WARMING, true))
 }
 
 #[cfg(test)]
 #[test]
 fn a_panic_while_warming_leaves_the_thread_able_to_warm() {
     let caught = std::panic::catch_unwind(|| {
-        let _warming = Warming::enter().expect("not warming yet");
+        let _warming = warming().expect("not warming yet");
         for _ in 0..2 {
-            assert!(Warming::enter().is_none(), "a chain's own links do not warm again");
+            assert!(warming().is_none(), "a chain's own links do not warm again");
         }
         std::panic::resume_unwind(Box::new(()));
     });
     assert!(caught.is_err());
-    assert!(Warming::enter().is_some());
+    assert!(warming().is_some());
 }
 
 impl FileAnalysis {
@@ -366,7 +355,7 @@ impl FileAnalysis {
         r: &Ref,
         module_index: Option<&'a dyn CrossFileLookup>,
     ) -> Option<(crate::model::witnesses::FoldMemoScope<'a>, Option<super::ResolvePass<'a>>)> {
-        let _warming = Warming::enter()?;
+        let _warming = warming()?;
         let answers = self.query_pass(module_index);
         let pass = super::ResolvePass::open(self, module_index);
         let mut prefix: Vec<&Ref> = self

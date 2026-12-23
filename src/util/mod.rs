@@ -6,6 +6,7 @@
 pub mod ghost_stats;
 pub mod cache_epochs;
 pub mod canonical_path;
+pub mod hold;
 pub mod json_sink;
 #[cfg(test)]
 mod nextest_only;

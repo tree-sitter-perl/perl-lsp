@@ -102,7 +102,7 @@ impl EngineRules for SolverRules {
             (false, Some(t)) => t,
             _ => InferredType::Unknown,
         };
-        whole(one.ref_tag(*via, *site, subject.clone()))
+        whole(one.ref_tag(*via, *site, subject.clone(), &Unordered))
     }
 
     fn code_ref(&self) -> Opaque {

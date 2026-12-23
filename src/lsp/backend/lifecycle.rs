@@ -241,12 +241,11 @@ impl Backend {
             // background gather refresh below. The flag is a thread-local no-op
             // for perl. See docs/open-forks.md.
             let analysis = tokio::task::spawn_blocking(move || {
-                crate::build::cpp_reparse::set_gather_cached_only(true);
-                let a = crate::build::language_driver::LanguageRegistry::compiled()
-                    .for_id(language)
-                    .map(|d| d.analyze_with_path(&text, path.as_deref()));
-                crate::build::cpp_reparse::set_gather_cached_only(false);
-                a
+                crate::build::cpp_reparse::gathering_cached_only(|| {
+                    crate::build::language_driver::LanguageRegistry::compiled()
+                        .for_id(language)
+                        .map(|d| d.analyze_with_path(&text, path.as_deref()))
+                })
             })
             .await
             .ok()
