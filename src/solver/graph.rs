@@ -187,6 +187,9 @@ pub trait EngineRules: Sync {
     fn invocant_class(&self, v: &super::ty::OpaqueValue) -> Option<String>;
     /// Whether the value is a right side nobody has typed yet.
     fn is_lazy(&self, v: &super::ty::OpaqueValue) -> bool;
+    /// A right side nobody has typed yet, once an escape opened it: what it
+    /// is typed as is opened then.
+    fn lazy_escaped(&self, v: &super::ty::OpaqueValue) -> Option<super::ty::Opaque>;
     /// A lab document's atom read from its spelling.
     fn read_spelled(&self, text: &str) -> Option<super::ty::OpaqueValue>;
     /// The class the value is an object of (`InferredType::class_name`):
@@ -258,6 +261,9 @@ impl EngineRules for NoRules {
     }
     fn is_lazy(&self, _: &super::ty::OpaqueValue) -> bool {
         false
+    }
+    fn lazy_escaped(&self, _: &super::ty::OpaqueValue) -> Option<super::ty::Opaque> {
+        None
     }
     fn read_spelled(&self, _: &str) -> Option<super::ty::OpaqueValue> {
         None
@@ -4915,7 +4921,37 @@ impl Core {
         }
     }
 
+    /// `v`, where an escape ends on it, with its lazy right sides noted as
+    /// opened: the escape looks into nothing, so typing them can wait for a
+    /// read.
+    fn lazy_escaped(&mut self, v: &Val) -> Option<Val> {
+        if v.open || !self.holds_lazy(v) {
+            return None;
+        }
+        let mut arms = Arms::default();
+        for a in &v.arms {
+            let Arm::Atom(x) = a else {
+                self.insert_arm(&mut arms, a.clone());
+                continue;
+            };
+            let opened = match self.lazy.contains(&**x) {
+                true => Some(self.opaque.get(&**x)?.as_ref().and_then(|v| self.cfg.engine.lazy_escaped(v))?),
+                false => None,
+            };
+            if let Some(o) = &opened {
+                self.keep_opaque(o);
+            }
+            self.insert_arm(&mut arms, opened.map_or_else(|| a.clone(), |o| Arm::Atom(o.text.as_str().into())));
+        }
+        Some(Val { arms, ..v.clone() })
+    }
+
     fn write_val(&mut self, vals: &[Val], v: &Val, hops: &[Hop], vt: Option<N>, replaces: bool, site: &Site) -> Val {
+        if let ([Hop::Unknown], None) = (hops, vt) {
+            if let Some(v) = self.lazy_escaped(v) {
+                return self.write_one(vals, &v, hops, vt, replaces, site);
+            }
+        }
         if !v.open {
             for a in &v.arms {
                 if let Arm::Atom(x) = a {

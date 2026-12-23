@@ -806,11 +806,7 @@ pub(crate) fn is_value_reset_target<'t>(syn: &SyntaxForest<'t>, node: Node<'t>, 
     }
     parent.is_some_and(|p| match p.kind_of() {
         Kind::UndefExpression | Kind::LocalizationExpression => true,
-        Kind::Func1opCallExpression => p
-            .child(0)
-            .and_then(|k| k.utf8_text(source).ok())
-            .is_some_and(crate::model::builtins::removes_its_element_argument),
-        _ => false,
+        _ => callee_word(p, source).is_some_and(crate::model::builtins::removes_its_element_argument),
     })
 }
 
@@ -1126,20 +1122,13 @@ pub(crate) fn is_positional_receiver(node: Node, src: &[u8]) -> bool {
     arg_slot_index(node, src).is_some_and(|i| i.utf8_text(src).ok() == Some("0"))
 }
 
-/// The keyword of a call the grammar reads as a one-operand builtin
-/// (`shift @q`, `defined $x`).
-pub(crate) fn func1op_name<'a>(node: Node, src: &'a [u8]) -> Option<&'a str> {
-    node.is(Kind::Func1opCallExpression).then(|| node.child(0)?.utf8_text(src).ok()).flatten()
-}
-
 /// The end of the argument array (`0` its first slot, `-1` its last) a
 /// `shift` or `pop` written with no argument takes off (`shift`,
-/// `shift()`): it defaults to that array.
+/// `shift()`, `CORE::shift`): it defaults to that array.
 pub(crate) fn bare_list_end_taken(node: Node, src: &[u8]) -> Option<i32> {
     let name = match node.kind_of() {
         Kind::Bareword => node.utf8_text(src).ok(),
-        Kind::Func1opCallExpression if nth_element(node, 0).is_none() => func1op_name(node, src),
-        Kind::AmbiguousFunctionCallExpression | Kind::FunctionCallExpression => node.field_text(Field::Function, src),
+        _ if argument_list(node).is_none() => callee_word(node, src),
         _ => None,
     };
     name.and_then(crate::model::builtins::takes_list_end)
@@ -1151,9 +1140,8 @@ pub(crate) fn shifts_arg_array(node: Node, src: &[u8]) -> bool {
     if bare_list_end_taken(node, src) == Some(0) {
         return true;
     }
-    func1op_name(node, src).and_then(crate::model::builtins::takes_list_end) == Some(0)
-        && nth_element(node, 1).is_none()
-        && nth_element(node, 0).is_some_and(|a| a.is(Kind::Array) && names_arg_array(a, src))
+    callee_word(node, src).and_then(crate::model::builtins::takes_list_end) == Some(0)
+        && matches!(call_args(node)[..], [a] if a.is(Kind::Array) && names_arg_array(a, src))
 }
 
 /// `no Module LIST`: a `use_statement` led by the `no` keyword (the grammar
@@ -1272,6 +1260,43 @@ pub(crate) fn deref_operand_expr<'a>(node: Node<'a>) -> Option<Node<'a>> {
     let mut exprs = stmt.elements();
     let expr = exprs.next()?;
     (stmts.next().is_none() && exprs.next().is_none()).then_some(expr)
+}
+
+/// The reference an array or hash, a slice of one or its length is reached
+/// through: `$r` in `@$r`, `%{ $r }`, `$r->%*`, `@$r{…}`, `$r->@[0]` and
+/// `$#$r`. `None` for a named one.
+pub(crate) fn container_reference<'a>(node: Node<'a>) -> Option<Node<'a>> {
+    match node.kind_of() {
+        Kind::ArrayDerefExpression | Kind::HashDerefExpression | Kind::ArraylenDerefExpression => node.elements().next(),
+        Kind::SliceExpression | Kind::KeyvalExpression => {
+            let through = node.field(Field::Hashref).or_else(|| node.field(Field::Arrayref));
+            through.or_else(|| node.field(Field::Hash).or_else(|| node.field(Field::Array)).and_then(deref_operand_expr))
+        }
+        _ => deref_operand_expr(node),
+    }
+}
+
+/// The sigil of the array or hash `node` is the whole of (`@a`, `%$r`,
+/// `$r->@*`), however it is reached.
+pub(crate) fn whole_container(node: Node) -> Option<Sigil> {
+    match node.kind_of() {
+        Kind::Array | Kind::ArrayDerefExpression => Some(Sigil::Array),
+        Kind::Hash | Kind::HashDerefExpression => Some(Sigil::Hash),
+        _ => None,
+    }
+}
+
+/// The sigil of the array or hash an assignment to `left` stores whole
+/// (`@a = …`, `my %h = …`, `local @a = …`, `%$r = …`).
+pub(crate) fn assigned_container(left: Node) -> Option<Sigil> {
+    let declared = left.field(Field::Variable).filter(|_| left.is(Kind::VariableDeclaration));
+    whole_container(declared.unwrap_or_else(|| localized_target(left)))
+}
+
+/// [`whole_container`] reached through a reference (`%$r`): a write of it
+/// is a write to what the reference holds, and names no variable.
+pub(crate) fn whole_referent(node: Node) -> Option<Sigil> {
+    whole_container(node).filter(|_| !matches!(node.kind_of(), Kind::Array | Kind::Hash) || deref_operand(node).is_some())
 }
 
 /// The deref `node` is the operand of (`@$r`, `@{ $r }`, `$r->@*`), if
@@ -1420,9 +1445,9 @@ pub(crate) fn vivify_context<'t>(syn: &SyntaxForest<'t>, node: Node<'t>, src: &[
     match parent.kind_of() {
         Kind::AssignmentExpression if is_left => VivifyContext::Is(VivifyAccess::Store),
         Kind::AssignmentExpression => VivifyContext::Is(VivifyAccess::Fetch),
-        Kind::Func1opCallExpression => {
+        Kind::Func1opCallExpression | Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => {
             use crate::model::builtins::{asks_of_operand, removes_its_element_argument, Asked};
-            match func1op_name(parent, src) {
+            match callee_word(parent, src) {
                 Some(op) if asks_of_operand(op) == Some(Asked::Exists) => VivifyContext::Is(VivifyAccess::Exists),
                 Some(op) if removes_its_element_argument(op) => VivifyContext::Is(VivifyAccess::Delete),
                 _ => VivifyContext::FetchOrStore,
@@ -2094,25 +2119,6 @@ pub(crate) fn modifier_runs_head_first<'a>(modifier: Node<'a>) -> Option<(Node<'
     // `STMT while G` has; a node of its own would make this a kind.
     let body_first = modifier.is(Kind::PostfixLoopExpression) && stmt.is(Kind::DoExpression);
     (!body_first).then_some((stmt, head))
-}
-
-/// The scalar wrapped by a container node's deref varname (`@$h{…}` —
-/// `slice_container_variable > varname > scalar`). `None` for plain
-/// (non-deref) containers, whose varname is a leaf.
-pub(crate) fn varname_inner_scalar_text<'a>(node: Node<'a>, src: &'a [u8]) -> Option<String> {
-    for i in 0..node.named_child_count() {
-        let c = node.named_child(i)?;
-        if !c.is(Kind::Varname) {
-            continue;
-        }
-        for j in 0..c.named_child_count() {
-            let gc = c.named_child(j)?;
-            if gc.is(Kind::Scalar) {
-                return gc.text(src).map(|s| s.to_string());
-            }
-        }
-    }
-    None
 }
 
 /// `$v->{k}` (arrow deref of the scalar's referent) vs `$foo{k}`

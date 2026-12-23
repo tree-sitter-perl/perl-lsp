@@ -4,6 +4,15 @@
 use super::*;
 use crate::cst::LiteralShape;
 
+/// What a write of a whole array or hash puts in it.
+pub(super) enum Assigned<'a> {
+    Nothing,
+    /// The list `Expr` of this node gives, as the target's sigil reads it.
+    Values(Node<'a>),
+    /// Values the file does not follow.
+    Unseen,
+}
+
 impl<'a> Builder<'a> {
     pub(super) fn visit_var_ref(&mut self, node: Node<'a>) {
         // Skip if parent is a variable_declaration (handled by visit_variable_decl)
@@ -650,19 +659,15 @@ impl<'a> Builder<'a> {
     /// extend the package's parents; `push @EXPORT, 'foo', 'bar'` appends
     /// to the export lists.
     pub(super) fn visit_array_edit_call(&mut self, node: Node<'a>, edit: WriteKey) {
-        let args = match node.field(Field::Arguments) {
-            Some(a) => a,
-            None => return,
-        };
-        // First arg should be the array, rest are values
-        // `push (@a), (x, y)` is `push @a, x, y`: groups splice.
+        // The array, then the values: `push (@a), (x, y)` is
+        // `push @a, x, y`, groups splice.
+        let Some(args) = crate::cst::argument_list(node) else { return };
         let children: Vec<Node> = if crate::cst::is_list_literal(args) {
             crate::cst::list_elements(args)
         } else {
-            return;
+            vec![args]
         };
-        if children.is_empty() { return; }
-        let first = children[0];
+        let Some(&first) = children.first() else { return };
         self.record_list_edit(node, first, edit.clone(), &children[1..]);
         if !first.is(Kind::Array) { return; }
         let arr_name = match first.utf8_text(self.source) {
@@ -1263,9 +1268,8 @@ impl<'a> Builder<'a> {
     /// array a scalar refers to (`@$r`, `@{$r}`), or the one an element holds
     /// (`@{ $h->{k} }`, `$h->{k}->@*`), which the edit writes below.
     pub(super) fn record_list_edit(&mut self, call: Node<'a>, array: Node<'a>, key: crate::model::file_analysis::WriteKey, values: &[Node<'a>]) {
-        use crate::model::file_analysis::{EntryGives, KeyWrite, WriteKey};
+        use crate::model::file_analysis::{EntryGives, WriteKey};
         use crate::model::witnesses::WrittenValue;
-        let scope = self.current_scope();
         // One delta per value, in the order the values stand once added:
         // `unshift @a, 1, 2` puts 2 in front first. `splice`'s values follow
         // its offset and length.
@@ -1278,8 +1282,6 @@ impl<'a> Builder<'a> {
             _ => &[],
         };
         let entries: Vec<_> = added.iter().map(|v| self.list_entry(*v)).collect();
-        // Every value given lands as the call ends, in this order.
-        let lands = super::extract::past_node(call);
         let writes: Vec<Option<WrittenValue>> = if added.is_empty() {
             vec![None]
         } else if entries.iter().all(|e| e.gives == EntryGives::One) {
@@ -1291,40 +1293,58 @@ impl<'a> Builder<'a> {
         } else {
             vec![Some(WrittenValue::List(entries))]
         };
-        let held = match array.kind_of() {
-            Kind::ArrayDerefExpression => array.elements().next(),
-            _ => crate::cst::deref_operand_expr(array),
-        };
-        if let Some(elem) = held.filter(|h| matches!(h.kind_of(), Kind::HashElementExpression | Kind::ArrayElementExpression)) {
-            for v in writes {
-                self.record_key_write_through(elem, v, false, scope, Some(key.clone()), Some(call));
+        let edits = writes.into_iter().map(|v| (key.clone(), v)).collect();
+        self.record_container_edits(call, array, self.current_scope(), edits);
+    }
+
+    /// Record edits of a whole array or hash as writes to a part of what
+    /// names it, each with the value it stores: a named one, the one a
+    /// scalar refers to (`@$r`, `$r->%*`), one an element holds, or one an
+    /// accessor hands out. `write` makes them, and all land as it ends, in
+    /// this order.
+    pub(super) fn record_container_edits(
+        &mut self,
+        write: Node<'a>,
+        container: Node<'a>,
+        scope: crate::model::file_analysis::ScopeId,
+        edits: Vec<(crate::model::file_analysis::WriteKey, Option<crate::model::witnesses::WrittenValue>)>,
+    ) {
+        use crate::model::file_analysis::KeyWrite;
+        let lands = super::extract::past_node(write);
+        let name = match crate::cst::container_reference(container) {
+            Some(elem) if matches!(elem.kind_of(), Kind::HashElementExpression | Kind::ArrayElementExpression) => {
+                for (key, value) in edits {
+                    self.record_key_write_through(elem, value, false, scope, Some(super::extract::ContainerEdit { key, write }));
+                }
+                return;
             }
-            return;
-        }
-        let var = match held {
-            Some(r) if r.is(Kind::Scalar) => r,
+            Some(r) if crate::cst::is_plain_scalar(r) => r.utf8_text(self.source).ok().map(str::to_string),
             // An accessor's result (`push @{ $self->items }, $x`): the
             // values land in the slot it reads.
             Some(r) => {
                 if let Some(root) = self.stored_root(r) {
-                    for v in writes {
-                        self.record_stored_write(root.clone(), vec![key.clone()], v, false, lands);
+                    for (key, value) in edits {
+                        self.record_stored_write(root.clone(), vec![key], value, false, lands);
                     }
                 }
                 return;
             }
-            None if array.is(Kind::Array) => array,
-            None => return,
+            None => match container.kind_of() {
+                Kind::Array | Kind::Hash => container.utf8_text(self.source).ok().map(str::to_string),
+                Kind::SliceExpression | Kind::KeyvalExpression => container
+                    .field(Field::Hash)
+                    .or_else(|| container.field(Field::Array))
+                    .and_then(|c| crate::cst::canonical_container_name(self.syntax, c, self.source)),
+                _ => crate::cst::canonical_container_name(self.syntax, container, self.source),
+            },
         };
-        let Ok(var_text) = var.utf8_text(self.source) else { return };
         // `@_` is the argument window's (`consume_arg_head`).
-        if var_text == "@_" {
-            return;
-        }
-        for rhs in writes {
+        let Some(var_text) = name.filter(|n| !crate::model::conventions::is_argument_array(n)) else { return };
+        let in_place = edits.iter().any(|(key, _)| *key == crate::model::file_analysis::WriteKey::Clear);
+        for (key, rhs) in edits {
             self.key_writes.push(KeyWrite {
-                var_text: var_text.to_string(),
-                key: key.clone(),
+                var_text: var_text.clone(),
+                key,
                 path: Vec::new(),
                 scope,
                 span: lands,
@@ -1333,7 +1353,30 @@ impl<'a> Builder<'a> {
                 written_by: None,
             });
         }
-        self.part_writes.push((call, var_text.to_string()));
+        self.place_rewritten(&var_text, &[], in_place, write, lands.start);
+        self.part_writes.push((write, var_text));
+    }
+
+    /// What a whole array or hash behind a reference holds once `write`
+    /// assigns it: nothing it held, then what is assigned.
+    pub(super) fn record_referent_write(&mut self, write: Node<'a>, target: Node<'a>, assigned: Assigned<'a>, scope: crate::model::file_analysis::ScopeId) {
+        use crate::model::conventions::Sigil;
+        use crate::model::file_analysis::{EntryGives, WriteKey};
+        use crate::model::witnesses::{ListEntry, WitnessAttachment, WrittenValue};
+        let Some(sigil) = crate::cst::whole_referent(target) else { return };
+        let mut edits = vec![(WriteKey::Clear, None)];
+        match assigned {
+            Assigned::Nothing => {}
+            Assigned::Values(list) => {
+                let value = WitnessAttachment::Expr(node_to_span(list));
+                edits.push(match sigil {
+                    Sigil::Hash => (WriteKey::Merge, Some(WrittenValue::Of(value))),
+                    _ => (WriteKey::Append, Some(WrittenValue::List(vec![ListEntry { value, gives: EntryGives::List }]))),
+                });
+            }
+            Assigned::Unseen => edits.push((WriteKey::Unknown, None)),
+        }
+        self.record_container_edits(write, target, scope, edits);
     }
 
     /// Extract exported function name(s) from a glob assignment in `sub import`.

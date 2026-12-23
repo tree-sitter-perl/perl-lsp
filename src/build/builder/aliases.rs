@@ -411,10 +411,10 @@ impl<'a> Builder<'a> {
 /// variable (an element, every element of an array, every value of a hash).
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum NamedPlace {
-    /// The scalar as written, and where: a name declared in place
-    /// (`\my $v`) binds from its own token on.
-    Whole(String, tree_sitter::Point),
-    Part { var_text: String, key: WriteKey, path: Vec<WriteKey> },
+    /// The scalar as written.
+    Whole { var_text: String, binding: Binding },
+    /// A part below the variable written `var_text`.
+    Part { var_text: String, binding: Binding, key: WriteKey, path: Vec<WriteKey> },
 }
 
 /// A second name of the places `operand` hands on that the file stops
@@ -440,6 +440,9 @@ impl<'a> Builder<'a> {
     pub(super) fn named_places(&self, list: Node<'a>) -> Vec<NamedPlace> {
         let mut out = Vec::new();
         let mut stack = vec![list];
+        // A name declared in place (`\my $v`, `tie my %h, …`) binds from its
+        // own token on.
+        let bound = |var_text: &str, n: Node<'a>| self.binding_key_in(var_text, n.start_position(), self.scope_at_point(n.start_position()));
         while let Some(n) = stack.pop() {
             match n.kind_of() {
                 _ if crate::cst::is_list_literal(n) => stack.extend(crate::cst::list_elements(n)),
@@ -448,7 +451,7 @@ impl<'a> Builder<'a> {
                 Kind::LocalizationExpression => stack.extend(n.elements()),
                 Kind::HashElementExpression | Kind::ArrayElementExpression => {
                     if let super::extract::ElementPlace::Variable { var_text, key, path, typed: true } = self.element_place(n) {
-                        out.push(NamedPlace::Part { var_text, key, path });
+                        out.push(NamedPlace::Part { binding: bound(&var_text, n), var_text, key, path });
                     }
                 }
                 Kind::Scalar | Kind::Array | Kind::Hash => {
@@ -465,13 +468,13 @@ impl<'a> Builder<'a> {
                             match operand.kind_of() {
                                 Kind::Scalar => {
                                     if let Ok(t) = operand.utf8_text(self.source) {
-                                        out.push(NamedPlace::Part { var_text: t.to_string(), key: each, path: Vec::new() });
+                                        out.push(NamedPlace::Part { binding: bound(t, n), var_text: t.to_string(), key: each, path: Vec::new() });
                                     }
                                 }
                                 Kind::HashElementExpression | Kind::ArrayElementExpression => {
                                     if let super::extract::ElementPlace::Variable { var_text, key, mut path, typed: true } = self.element_place(operand) {
                                         path.push(each);
-                                        out.push(NamedPlace::Part { var_text, key, path });
+                                        out.push(NamedPlace::Part { binding: bound(&var_text, n), var_text, key, path });
                                     }
                                 }
                                 _ => {}
@@ -482,19 +485,20 @@ impl<'a> Builder<'a> {
                             if crate::model::conventions::is_argument_array(t) {
                                 continue;
                             }
-                            match crate::cst::deref_sigil(self.syntax, n).and_then(every) {
-                                Some(each) => out.push(NamedPlace::Part { var_text: t.to_string(), key: each, path: Vec::new() }),
-                                None => out.push(NamedPlace::Whole(t.to_string(), n.start_position())),
-                            }
+                            let (var_text, binding) = (t.to_string(), bound(t, n));
+                            out.push(match crate::cst::deref_sigil(self.syntax, n).and_then(every) {
+                                Some(key) => NamedPlace::Part { var_text, binding, key, path: Vec::new() },
+                                None => NamedPlace::Whole { var_text, binding },
+                            });
                         }
                     }
                 }
                 // `values %h` hands on the values themselves.
-                Kind::Func1opCallExpression
-                    if crate::cst::func1op_name(n, self.source).and_then(crate::model::builtins::builtin_list_op)
+                _
+                    if crate::cst::callee_word(n, self.source).and_then(crate::model::builtins::builtin_list_op)
                         == Some(crate::model::file_analysis::ListOp::Values) =>
                 {
-                    stack.extend(crate::cst::nth_element(n, 0));
+                    stack.extend(crate::cst::call_args(n));
                 }
                 _ => {}
             }
@@ -515,10 +519,8 @@ impl<'a> Builder<'a> {
         written_by: Option<crate::model::witnesses::WitnessAttachment>,
     ) {
         let at = site.start_position();
-        let scope = self.scope_at_point(at);
         match place {
-            NamedPlace::Whole(var_text, named) => {
-                let binding = self.binding_key_in(&var_text, named, self.scope_at_point(named));
+            NamedPlace::Whole { var_text, binding } => {
                 let span = crate::cst::node_to_span(site);
                 let written = match written_by {
                     Some(call) => crate::model::witnesses::WitnessPayload::ArgWritten { call, arm: Box::new(written.clone()) },
@@ -528,9 +530,9 @@ impl<'a> Builder<'a> {
                 let opens = written == crate::model::witnesses::StatedType::unknown().into();
                 self.name_writes.push(NameWrite { site, var_text, binding, opens });
             }
-            NamedPlace::Part { var_text, key, path } => {
+            NamedPlace::Part { var_text, binding, key, path } => {
                 use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment, WitnessSource};
-                let (binding, _) = self.binding_of(&var_text, at, scope);
+                let scope = self.scope_at_point(at);
                 let lands = site.end_position();
                 let span = crate::model::file_analysis::Span { start: lands, end: lands };
                 // What the second name stored in the part, read where the
@@ -639,7 +641,9 @@ impl<'a> Builder<'a> {
                     continue;
                 }
                 let name = self.argument_of(arg).and_then(|(_, _, name, _)| name);
-                let flattened = matches!(arg.kind_of(), Kind::Array | Kind::Hash);
+                // `tie my %h, …` hands over the container it declares.
+                let handed = arg.field(Field::Variable).filter(|_| arg.is(Kind::VariableDeclaration)).unwrap_or(arg);
+                let flattened = matches!(handed.kind_of(), Kind::Array | Kind::Hash);
                 let mut written = top.clone();
                 let written_by = match name.filter(|n| crate::model::builtins::is_builtin(n)) {
                     Some(n) if flattened => match crate::model::builtins::assigns_a_flattened_argument(n, pos) {
@@ -719,23 +723,18 @@ impl<'a> Builder<'a> {
         let mut laid: std::collections::HashSet<(NamedPlace, usize, usize)> = std::collections::HashSet::new();
         for escape in escapes {
             for place in self.named_places(escape.operand) {
-                let (home, named, whole) = match &place {
-                    NamedPlace::Whole(var_text, named) => {
-                        let binding = self.binding_key_in(var_text, *named, self.scope_at_point(*named));
-                        (self.home_of(&binding, self.scope_at_point(*named)), *named, Some(binding))
-                    }
-                    NamedPlace::Part { var_text, .. } => {
-                        let at = escape.site.start_position();
-                        (self.binding_of(var_text, at, self.scope_at_point(at)).1, at, None)
-                    }
+                let (binding, whole) = match &place {
+                    NamedPlace::Whole { binding, .. } => (binding, Some(binding)),
+                    NamedPlace::Part { binding, .. } => (binding, None),
                 };
-                let home_span = self.scopes[home.0 as usize].span;
+                let named = escape.site.start_position();
+                let home_span = self.scopes[self.home_of(binding, self.scope_at_point(named)).0 as usize].span;
                 let callable = self.enclosing_callable(named);
                 let in_loop = |u: Node<'a>| loops.iter().any(|l| holds(*l, u) && holds(*l, escape.site) && home_span.start <= l.start_position() && l.end_position() <= home_span.end);
                 for &u in &sites {
                     let later = u.end_byte() > escape.site.end_byte() || in_loop(u);
                     let reaches = home_span.start <= u.start_position() && u.end_position() <= home_span.end && self.enclosing_callable(u.start_position()) == callable;
-                    let stored_over = whole.as_ref().is_some_and(|b| replaced(b, u));
+                    let stored_over = whole.is_some_and(|b| replaced(b, u));
                     if !later || !reaches || stored_over || !laid.insert((place.clone(), u.start_byte(), u.end_byte())) {
                         continue;
                     }
@@ -754,8 +753,7 @@ impl<'a> Builder<'a> {
             let n = n.ts();
             let (Some(left), Some(right)) = (n.field(Field::Left), n.field(Field::Right)) else { continue };
             for place in self.named_places(left) {
-                if let NamedPlace::Whole(var_text, named) = place {
-                    let binding = self.binding_key_in(&var_text, named, self.scope_at_point(named));
+                if let NamedPlace::Whole { binding, .. } = place {
                     out.entry(binding).or_default().push((right.start_byte(), right.end_byte()));
                 }
             }
@@ -772,7 +770,7 @@ impl<'a> Builder<'a> {
             .filter_map(|p| p.field(Field::Left))
             .any(|left| {
                 self.named_places(left).into_iter().any(|place| match place {
-                    NamedPlace::Whole(var_text, named) => self.binding_key_in(&var_text, named, self.scope_at_point(named)) == *binding,
+                    NamedPlace::Whole { binding: b, .. } => b == *binding,
                     NamedPlace::Part { .. } => false,
                 })
             })
@@ -848,7 +846,7 @@ impl<'a> Builder<'a> {
                     }
                     crate::model::file_analysis::UntracedAt::Site(k) => match own[k].0.when {
                         When::Opening => opening(self, own[k].0.site),
-                        When::Done => self.lay_second_name_write(NamedPlace::Whole(var_text.clone(), named), own[k].0.site, &top, None),
+                        When::Done => self.lay_second_name_write(NamedPlace::Whole { var_text: var_text.clone(), binding: binding.clone() }, own[k].0.site, &top, None),
                     },
                 }
             }

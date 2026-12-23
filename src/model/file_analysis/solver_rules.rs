@@ -136,6 +136,13 @@ impl EngineRules for SolverRules {
         matches!(value_of(v), Some(InferredType::Lazy(_)))
     }
 
+    fn lazy_escaped(&self, v: &OpaqueValue) -> Option<Opaque> {
+        let Some(InferredType::Lazy(l)) = value_of(v) else { return None };
+        let mut l = l.clone();
+        l.opened = true;
+        whole(InferredType::Lazy(l))
+    }
+
     fn class_name(&self, v: &OpaqueValue) -> Option<String> {
         value_of(v)?.class_name().map(str::to_string)
     }

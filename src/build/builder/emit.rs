@@ -374,10 +374,10 @@ impl<'a> Builder<'a> {
                 })
             }
             // `scalar EXPR` is its operand read as one value.
-            Kind::Func1opCallExpression
-                if self.builtin_call_name(node).is_some_and(|n| crate::model::builtins::gives_operand_as_one_value(&n)) =>
+            Kind::Func1opCallExpression | Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression
+                if crate::cst::callee_word(node, self.source).is_some_and(crate::model::builtins::gives_operand_as_one_value) =>
             {
-                let operand = node.elements().next()?;
+                let operand = crate::cst::argument_list(node)?;
                 self.emit_expr_witness(operand);
                 Some(self.slot_value(operand))
             }
@@ -560,11 +560,7 @@ impl<'a> Builder<'a> {
             Kind::AssignmentExpression => match crate::cst::assign_op(node)? {
                 crate::cst::AssignOp::Plain | crate::cst::AssignOp::AndThen => {
                     let left = node.field(Field::Left)?;
-                    if self.lhs_list_targets(left).is_some()
-                        || self
-                            .get_var_text_from_lhs(left)
-                            .is_some_and(|v| v.starts_with(['@', '%']))
-                    {
+                    if self.lhs_list_targets(left).is_some() || crate::cst::assigned_container(left).is_some() {
                         return None;
                     }
                     let rhs = node.field(Field::Right)?;
@@ -1063,8 +1059,8 @@ impl<'a> Builder<'a> {
     /// A `shift` / `pop` of a named array and the index of the slot it
     /// takes (`@_`'s are the argument window's, `is_shift_call`).
     fn list_end_take(&self, node: Node<'a>) -> Option<(Node<'a>, i32)> {
-        let index = crate::model::builtins::takes_list_end(&self.builtin_call_name(node)?)?;
-        let array = crate::cst::nth_element(node, 0)?;
+        let index = crate::model::builtins::takes_list_end(crate::cst::callee_word(node, self.source)?)?;
+        let array = crate::cst::call_args(node).into_iter().next()?;
         matches!(array.kind_of(), Kind::Array | Kind::ArrayDerefExpression).then_some((array, index))
     }
 
@@ -1459,8 +1455,13 @@ impl<'a> Builder<'a> {
     /// package's member it names. A builtin is not a sub: it answers its
     /// return slot from `model::builtins`.
     fn imported_call_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
-        if !matches!(node.kind_of(), Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression)
-            || self.is_bless_call(node)
+        let calls = match node.kind_of() {
+            Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => true,
+            // `CORE::defined;`, a word no sub of any file can take.
+            Kind::Bareword => node.text(self.source).is_some_and(crate::model::builtins::is_builtin),
+            _ => false,
+        };
+        if !calls || self.is_bless_call(node)
         {
             return None;
         }

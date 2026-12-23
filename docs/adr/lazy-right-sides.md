@@ -34,6 +34,11 @@ receiver and the arguments name no pass). Everything else is typed as laid:
 writes whose value decides structure (push, merge, splice, escapes) and
 writes onto a pass, which are already terms of the system.
 
+A write or an escape that goes *through* a slot holding a term types the term
+first. An escape that *ends* on one (`$h{k} = f(); g($h{k})`) looks into
+nothing: the term stays, marked `opened`, and the value is opened when a read
+types it.
+
 A slot right side that answers nothing writes the top, laid lazily or not: a
 value nothing names is the top, as the solver reads it.
 

@@ -14,6 +14,8 @@ pub(super) enum ListSlot<'a> {
     Var(String, crate::model::file_analysis::Extraction),
     /// A written element and its position, `None` past a slurpy target.
     Element(Node<'a>, Option<usize>),
+    /// A whole array or hash written through a reference (`(…, @$r) = f()`).
+    Referent(Node<'a>),
 }
 
 /// Where what `node` stores lands: past everything `node` evaluates.
@@ -136,17 +138,8 @@ impl<'a> Builder<'a> {
 
     /// What builtin `call` is handed first, and the builtin's name.
     pub(super) fn first_handed(&self, call: Node<'a>) -> Option<(Node<'a>, &'a str)> {
-        match call.kind_of() {
-            Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => {
-                let name = call.field(Field::Function).and_then(|f| f.utf8_text(self.source).ok())?;
-                crate::cst::call_args(call).into_iter().next().map(|first| (first, name))
-            }
-            Kind::Func1opCallExpression => {
-                let name = call.child(0).and_then(|k| k.utf8_text(self.source).ok())?;
-                crate::cst::nth_element(call, 0).map(|first| (first, name))
-            }
-            _ => None,
-        }
+        let name = crate::cst::callee_word(call, self.source)?;
+        crate::cst::call_args(call).into_iter().next().map(|first| (first, name))
     }
 
     /// An element whose array a builtin edits at an end (`push @{$h->{k}},
@@ -173,20 +166,41 @@ impl<'a> Builder<'a> {
     /// scopes nested in it: past its scope it holds only where a join
     /// carries it out, so an escape in another branch is a write of its own.
     pub(super) fn first_escape_of(&mut self, binding: crate::model::file_analysis::Binding, node: Node<'a>) -> bool {
-        self.first_escape_at((binding, Vec::new()), node)
+        self.first_escape_at(binding, vec![crate::model::file_analysis::WriteKey::Unknown], node)
     }
 
     /// [`Self::first_escape_of`] for a place below a variable.
-    fn first_escape_at(&mut self, place: super::EscapedPlace, node: Node<'a>) -> bool {
+    fn first_escape_at(&mut self, binding: crate::model::file_analysis::Binding, hops: Vec<crate::model::file_analysis::WriteKey>, node: Node<'a>) -> bool {
         let scope = self.escape_scope(node);
         let span = |s: crate::model::file_analysis::ScopeId| self.scopes[s.0 as usize].span;
         let here = span(scope);
-        let recorded = self.escape_recorded.entry(place).or_default();
+        let recorded = self.escape_recorded.entry(binding).or_default().entry(hops).or_default();
         let covered = recorded.iter().any(|&r| span(r).start <= here.start && here.end <= span(r).end);
         if !covered {
             recorded.push(scope);
         }
         !covered
+    }
+
+    /// The place `hops` below `var_text` holds a new value from `at` on,
+    /// written by `write`. An escape recorded of it, or of a place below it,
+    /// opened the value that is gone, so the next one is recorded again. A
+    /// container written `in_place` (`%h = …`, `@$r = …`) is still what
+    /// whoever holds a reference to it holds: its own escape is laid again
+    /// past the write.
+    pub(super) fn place_rewritten(&mut self, var_text: &str, hops: &[crate::model::file_analysis::WriteKey], in_place: bool, write: Node<'a>, at: Point) {
+        use crate::model::file_analysis::WriteKey;
+        let binding = self.binding_key_here(var_text, at);
+        let Some(recorded) = self.escape_recorded.get_mut(&binding) else { return };
+        let named = |k: &WriteKey| matches!(k, WriteKey::Hash(_) | WriteKey::Index(_));
+        let below = |e: &[WriteKey]| e.len() > hops.len() && e.iter().zip(hops).all(|(a, b)| a == b || !named(a) || !named(b));
+        let whole: Vec<WriteKey> = hops.iter().cloned().chain([WriteKey::Unknown]).collect();
+        let held = in_place && recorded.contains_key(&whole);
+        recorded.retain(|e, _| held && *e == whole || !below(e));
+        if held {
+            self.first_escape_at(binding, whole.clone(), write);
+            self.push_escape_write(var_text.to_string(), whole, write, Span { start: at, end: at });
+        }
     }
 
     /// The scope an escape at `node` is made in: the innermost one holding
@@ -236,7 +250,7 @@ impl<'a> Builder<'a> {
         }
         let mut hops = vec![key.clone()];
         hops.extend(path.iter().cloned());
-        if !self.first_escape_at((binding, hops), node) {
+        if !self.first_escape_at(binding, hops, node) {
             return;
         }
         let at = node.start_position();
@@ -580,9 +594,8 @@ impl<'a> Builder<'a> {
                 }
                 // `\shift`, `\pop @_`: the element taken off is the caller's
                 // value itself, and a reference to it writes it.
-                Kind::Func1opCallExpression => {
-                    crate::cst::func1op_name(n, self.source).and_then(crate::model::builtins::takes_list_end).is_some()
-                        && crate::cst::nth_element(n, 0).is_none_or(|a| a.utf8_text(self.source).ok() == Some("@_"))
+                _ if crate::cst::callee_word(n, self.source).and_then(crate::model::builtins::takes_list_end).is_some() => {
+                    crate::cst::call_args(n).first().is_none_or(|a| a.utf8_text(self.source).ok() == Some("@_"))
                         && self.syntax.parent(n).is_some_and(|p| p.is(Kind::RefgenExpression))
                 }
                 // `&f;`: the call hands the caller's `@_` on as it is.
@@ -642,18 +655,25 @@ impl<'a> Builder<'a> {
     }
 
     pub(super) fn record_escape_write(&mut self, var_text: String, node: Node<'a>) {
-        let span = node_to_span(node);
+        self.push_escape_write(var_text.clone(), vec![crate::model::file_analysis::WriteKey::Unknown], node, node_to_span(node));
+        self.escape_joins(node, var_text);
+    }
+
+    /// The write an escape of the place at `hops` is, each ending in
+    /// `WriteKey::Unknown`.
+    fn push_escape_write(&mut self, var_text: String, hops: Vec<crate::model::file_analysis::WriteKey>, node: Node<'a>, span: Span) {
+        let mut path = hops.into_iter();
+        let Some(key) = path.next() else { return };
         self.key_writes.push(crate::model::file_analysis::KeyWrite {
-            var_text: var_text.clone(),
-            key: crate::model::file_analysis::WriteKey::Unknown,
-            path: Vec::new(),
+            var_text,
+            key,
+            path: path.collect(),
             scope: self.escape_scope(node),
             span,
             rhs: None,
             replaces: false,
             written_by: None,
         });
-        self.escape_joins(node, var_text);
     }
 
     /// An element on the path of an element written in place, below it:
@@ -705,7 +725,7 @@ impl<'a> Builder<'a> {
             // way, which vivifies it.
             Some(ElementWrite::Reset) if self.deleted(elem) => {
                 self.record_read_vivify(elem);
-                self.record_key_write_through(elem, None, false, self.current_scope(), Some(crate::model::file_analysis::WriteKey::Remove), None);
+                self.record_key_write_through(elem, None, false, self.current_scope(), Some(ContainerEdit { key: crate::model::file_analysis::WriteKey::Remove, write: elem }));
             }
             // Stores no value, as `$h{k} = undef` stores none a type names.
             Some(ElementWrite::Reset) => self.record_key_write(elem, None, true, self.current_scope()),
@@ -838,8 +858,7 @@ impl<'a> Builder<'a> {
     /// Whether `elem` is what a builtin takes out of its container.
     fn deleted(&self, elem: Node<'a>) -> bool {
         self.syntax.parent(elem).is_some_and(|p| {
-            p.is(Kind::Func1opCallExpression)
-                && p.child(0).and_then(|k| k.utf8_text(self.source).ok()).is_some_and(crate::model::builtins::removes_its_element_argument)
+            crate::cst::callee_word(p, self.source).is_some_and(crate::model::builtins::removes_its_element_argument)
         })
     }
 
@@ -875,26 +894,27 @@ impl<'a> Builder<'a> {
         replaces: bool,
         scope: crate::model::file_analysis::ScopeId,
     ) {
-        self.record_key_write_through(left, rhs, replaces, scope, None, None);
+        self.record_key_write_through(left, rhs, replaces, scope, None);
     }
 
     /// [`Self::record_key_write`] with one more hop past the element (`push
-    /// @{$h->{k}}, v` appends below `k`), made by `write` when it is not the
-    /// element's own assignment.
-    #[allow(clippy::too_many_arguments)]
+    /// @{$h->{k}}, v` appends below `k`), when it is not the element's own
+    /// assignment.
     pub(super) fn record_key_write_through(
         &mut self,
         left: Node<'a>,
         rhs: Option<crate::model::witnesses::WrittenValue>,
         replaces: bool,
         scope: crate::model::file_analysis::ScopeId,
-        tail: Option<crate::model::file_analysis::WriteKey>,
-        write: Option<Node<'a>>,
+        below: Option<ContainerEdit<'a>>,
     ) {
-        use crate::model::file_analysis::KeyWrite;
-        // The CFG joins past every construct holding the write: the
-        // assignment that makes it, or the element expression itself.
-        let write = write.unwrap_or_else(|| crate::cst::assignment_targeting(self.syntax, left).unwrap_or(left));
+        use crate::model::file_analysis::{KeyWrite, WriteKey};
+        let (tail, write) = match below {
+            Some(ContainerEdit { key, write }) => (Some(key), write),
+            // The CFG joins past every construct holding the write: the
+            // assignment that makes it, or the element expression itself.
+            None => (None, crate::cst::assignment_targeting(self.syntax, left).unwrap_or(left)),
+        };
         // It lands once its target and the value it stores are evaluated.
         let lands = past_node(write);
         let (var_text, key, mut path, typed) = match self.element_place(left) {
@@ -905,6 +925,8 @@ impl<'a> Builder<'a> {
             }
             ElementPlace::Unknown => return,
         };
+        let place: Vec<WriteKey> = std::iter::once(key.clone()).chain(path.iter().cloned()).collect();
+        let in_place = tail == Some(WriteKey::Clear);
         if let Some(tail) = tail.filter(|_| typed) {
             path.push(tail);
         }
@@ -919,6 +941,7 @@ impl<'a> Builder<'a> {
             written_by: None,
         });
         let var = self.key_writes.last().expect("pushed above").var_text.clone();
+        self.place_rewritten(&var, &place, in_place, write, lands.start);
         self.part_writes.push((write, var));
     }
 
@@ -1175,7 +1198,7 @@ impl<'a> Builder<'a> {
             // RHS.
             return None;
         }
-        if matches!(lhs.kind_of(), Kind::Scalar | Kind::Array | Kind::Hash) {
+        if matches!(lhs.kind_of(), Kind::Scalar | Kind::Array | Kind::Hash) && crate::cst::whole_referent(lhs).is_none() {
             return lhs.utf8_text(self.source).ok().map(|s| s.to_string());
         }
         // `local $x = …` assigns the variable it localizes.
@@ -1200,7 +1223,7 @@ impl<'a> Builder<'a> {
             .into_iter()
             .filter_map(|slot| match slot {
                 ListSlot::Var(name, extraction) => Some((name, extraction)),
-                ListSlot::Element(..) => None,
+                ListSlot::Element(..) | ListSlot::Referent(_) => None,
             })
             .collect();
         (!out.is_empty()).then_some(out)
@@ -1230,6 +1253,10 @@ impl<'a> Builder<'a> {
         let mut slurped = false;
         for (pos, child) in elems.into_iter().enumerate() {
             match child.kind_of() {
+                _ if crate::cst::whole_referent(child).is_some() => {
+                    out.push(ListSlot::Referent(child));
+                    slurped = true;
+                }
                 Kind::Scalar | Kind::Array | Kind::Hash => {
                     let slurpy = !child.is(Kind::Scalar);
                     let extraction =
@@ -1911,6 +1938,13 @@ impl<'a> Builder<'a> {
             .ok()
             .map(str::to_string)
     }
+}
+
+/// One edit of an array or hash: what it does and the expression that makes
+/// it.
+pub(super) struct ContainerEdit<'a> {
+    pub(super) key: crate::model::file_analysis::WriteKey,
+    pub(super) write: Node<'a>,
 }
 
 /// What an element expression names (`Builder::element_place`).

@@ -188,3 +188,33 @@ fn an_argument_the_caller_left_out_is_passed_on_as_undef() {
     assert_eq!(returns(subs, "top"), "Sequence<Undef, Numeric>");
     assert_eq!(returns(subs, "top2"), "Sequence<String, Numeric>");
 }
+
+/// A list copied or added from something nothing types has no known length:
+/// no slot past it reads as undef, and none is dropped. Each want is perl's.
+#[test]
+fn a_list_nothing_types_has_no_known_length() {
+    let holds = |body: &str| {
+        let src = format!("package A; sub new {{ bless {{}}, shift }}\nsub f {{ my ($q) = @_; {body} }}\n");
+        let fa = build_fa(&src);
+        fa.sub_return_type_at_arity("f", None).as_ref().map_or_else(|| "-".into(), crate::model::file_analysis::format_type_shape)
+    };
+    for (body, want) in [
+        ("my @l = @$q; return $l[3];", "unknown"),
+        ("my @l = @{$q->{k}}; return $l[3];", "unknown"),
+        ("my @l = $q->m; return $l[3];", "unknown"),
+        ("my @l; push @l, @$q; return $l[3];", "unknown"),
+        ("my @l; unshift @l, @$q; return $l[1];", "unknown"),
+        ("my @l = (1); splice @l, 0, 1, @$q; return $l[1];", "Numeric|…"),
+        ("my $l = ['a']; push @$l, @$q; return $l;", "Sequence<String, unknown…>"),
+        ("my $h = {}; push @{$h->{l}}, @$q; return $h->{l}[1];", "unknown"),
+        // One value is one slot, whatever it is.
+        ("my @l = $q; return $l[1];", "Undef"),
+        ("my @l; push @l, $q; return $l[1];", "Undef"),
+        ("my @l; push @l, A->new; return $l[1];", "Undef"),
+        // A push into a missing list splices as one onto a standing list.
+        ("my @k = (1, A->new); my $h = {}; push @{$h->{l}}, @k; return $h->{l}[1];", "A"),
+        ("my @k = (1, A->new); my $h = {}; unshift @{$h->{a}{b}}, @k; return $h->{a}{b};", "Sequence<Numeric, A>"),
+    ] {
+        assert_eq!(holds(body), want, "{body}");
+    }
+}

@@ -578,7 +578,8 @@ fn reads_are_monotone(rounds: usize, seed: u64) {
         None,
         Some(P::Deref { hash: true }),
         Some(P::Deref { hash: false }),
-        Some(P::Values),
+        Some(P::Values { gives: crate::model::file_analysis::EntryGives::List }),
+        Some(P::Named),
         Some(P::EACH_LISTED),
         Some(P::ListElement { at: 0, every: 2 }),
         Some(P::ListElement { at: 1, every: 2 }),
@@ -623,7 +624,7 @@ fn reads_are_monotone(rounds: usize, seed: u64) {
             // TODO(list-of-top): an unknown value read as a list is one with
             // no slot missing, so it is not above a list that may miss one
             // (owner: the solver port thread).
-            if matches!(st, Some(P::Deref { .. } | P::Values | P::Tail(_) | P::List(_))) && matches!(ab.without_hope(), InferredType::Unknown) {
+            if matches!(st, Some(P::Deref { .. } | P::Values { .. } | P::Tail(_) | P::List(_))) && matches!(ab.without_hope(), InferredType::Unknown) {
                 continue;
             }
             let (Some(ra), Some(rb), Some(rab)) = (f(&a), f(&b), f(&ab)) else { continue };
@@ -675,12 +676,12 @@ fn a_value_that_is_no_list_is_given_as_a_list_of_one() {
     let maybe = T::Optional(Box::new(T::Numeric));
     for one in [T::Numeric, T::Undef, class, maybe, T::HashRef, list(vec![T::Numeric, T::String], ListForm::Ref)] {
         let read = |step: P| read_closed(&one, &step, order);
-        assert_eq!(read(P::Values), Some(given(vec![one.clone()])), "{}", show(&one));
+        assert_eq!(read(P::Values { gives: crate::model::file_analysis::EntryGives::List }), Some(given(vec![one.clone()])), "{}", show(&one));
         assert_eq!(read(P::Tail(1)), Some(given(vec![])), "{}", show(&one));
         assert_eq!(read(P::Slot(0)), Some(one.clone()), "{}", show(&one));
     }
     let missing = T::hoped(T::Numeric);
-    assert_eq!(read_closed(&missing, &P::Values, order), Some(given(vec![T::Optional(Box::new(T::Numeric))])), "stored, so undef where it was missing");
+    assert_eq!(read_closed(&missing, &P::Values { gives: crate::model::file_analysis::EntryGives::List }, order), Some(given(vec![T::Optional(Box::new(T::Numeric))])), "stored, so undef where it was missing");
     assert_eq!(read_closed(&missing, &P::Tail(1), order), Some(given(vec![])));
 }
 
@@ -736,7 +737,7 @@ fn a_written_list_grows_with_its_entries(rounds: usize, seed: u64) {
                 break t;
             }
         };
-        let gives = |rng: &mut Rng| [EntryGives::One, EntryGives::List, EntryGives::Call, EntryGives::Call][rng.below(4)];
+        let gives = |rng: &mut Rng| [EntryGives::One, crate::model::file_analysis::EntryGives::List, EntryGives::Call, EntryGives::Call][rng.below(4)];
         let entries: Vec<(InferredType, EntryGives)> = (0..1 + rng.below(4)).map(|_| (entry(&mut rng), gives(&mut rng))).collect();
         let at = rng.below(entries.len());
         let other = match rng.below(3) {
@@ -797,7 +798,7 @@ fn a_long_list_is_cut_by_whole_groups() {
                 let small = list(n, g);
                 let big = join(&small, &list(n - less * g, g), order);
                 let mut reads: Vec<(String, InferredType, InferredType)> = vec![("map".into(), mapped(&small), mapped(&big))];
-                for gives in [EntryGives::List, EntryGives::Call] {
+                for gives in [crate::model::file_analysis::EntryGives::List, EntryGives::Call] {
                     for lead in 0..2 {
                         let written = |t: &InferredType| {
                             let mut entries = vec![(number.clone(), EntryGives::One); lead];

@@ -22,6 +22,7 @@ fn lazy(row: usize) -> InferredType {
         demand: None,
         receiver: None,
         args: CallArgs::default(),
+        opened: false,
     }))
 }
 
@@ -121,4 +122,34 @@ fn a_value_larger_than_the_cap_is_laid_once_for_a_run_of_questions() {
     }
     assert!(held[0] > 1 << 16, "the value alone passes the cap: {held:?}");
     assert!(held.iter().all(|h| *h == held[0]), "asked again, the store answers from what it holds: {held:?}");
+}
+
+/// An escape that ends on a right side nobody has typed looks into nothing:
+/// the term stays, noted as opened, and typing waits for a read. One that
+/// goes through it types it.
+#[test]
+fn an_escape_leaves_the_right_side_it_opens_untyped() {
+    use crate::model::file_analysis::WriteKey;
+    let holding = |v: InferredType| InferredType::HashWithKeys {
+        keys: SharedKeys::new(vec![("k".into(), Some(Held::new(v)))]),
+        rest: None,
+        form: Default::default(),
+    };
+    let asked = |hops: &[WriteKey]| {
+        spelling_opens();
+        let (mut t, mut asked) = (holding(lazy(1)), 0);
+        super::mutation_extension::extend_in_place_typing(&mut t, hops, None, false, &Unordered, Some(&mut |_| {
+            asked += 1;
+            holding(InferredType::Numeric)
+        }));
+        spelling_closes();
+        (t, asked)
+    };
+    let k = || WriteKey::Hash("k".into());
+    let mut opened = lazy(1);
+    if let InferredType::Lazy(l) = &mut opened {
+        l.opened = true;
+    }
+    assert_eq!(asked(&[k(), WriteKey::Unknown]), (holding(opened), 0));
+    assert_eq!(asked(&[k(), k(), WriteKey::Unknown]).1, 1);
 }

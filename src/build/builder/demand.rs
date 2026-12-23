@@ -105,7 +105,8 @@ impl<'a> Builder<'a> {
                 Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression | Kind::MethodCallExpression
                     if field_is(Field::Arguments) =>
                 {
-                    return list
+                    let one = crate::cst::callee_word(parent, self.source).is_some_and(crate::model::builtins::gives_operand_as_one_value);
+                    return if one { scalar } else { list };
                 }
                 Kind::AnonymousArrayExpression
                 | Kind::AnonymousHashExpression
@@ -397,9 +398,9 @@ impl<'a> Builder<'a> {
             {
                 list
             }
-            Kind::Func1opCallExpression => {
-                let arg = crate::cst::nth_element(cond, 0)?;
-                let asked = crate::cst::func1op_name(cond, self.source).and_then(crate::model::builtins::asks_of_operand);
+            Kind::Func1opCallExpression | Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => {
+                let arg = crate::cst::call_args(cond).into_iter().next()?;
+                let asked = crate::cst::callee_word(cond, self.source).and_then(crate::model::builtins::asks_of_operand);
                 if asked != Some(crate::model::builtins::Asked::Defined) || !self.names_demand_test(arg) {
                     return None;
                 }

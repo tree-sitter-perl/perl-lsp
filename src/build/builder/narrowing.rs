@@ -340,11 +340,11 @@ fn is_subject_node_kind(kind: Kind) -> bool {
     )
 }
 
-/// The subject argument of a `func1op_call_expression` (`ref($x)` /
-/// `ref $self->{x}`) — the first scalar/place operand, groups peeled.
+/// The subject a one-argument call asks about (`defined($x)` /
+/// `defined $self->{x}`) — the first scalar/place operand, groups peeled.
 /// Does NOT descend into a call/deref (`ref(f($x))` is `f`'s return, not
 /// `$x`), so the group-peeling child finder is exactly right.
-fn func1op_subject_arg<'a>(node: Node<'a>) -> Option<Node<'a>> {
+fn call_subject<'a>(node: Node<'a>) -> Option<Node<'a>> {
     crate::cst::first_named_child_where(node, is_subject_node_kind)
 }
 
@@ -460,9 +460,10 @@ fn recognize_atom<'a>(builder: &Builder<'a>, cond: Node<'a>) -> Option<GuardFact
             recognize_isa_guard(builder, cond, source).or_else(|| recognize_type_check(builder, cond).map(|(f, _)| f))
         }
         Kind::EqualityExpression => recognize_ref_eq_guard(builder, cond, source),
-        Kind::Func1opCallExpression => recognize_defined_guard(builder, cond, source),
-        Kind::AmbiguousFunctionCallExpression | Kind::FunctionCallExpression => {
-            recognize_blessed_guard(builder, cond).or_else(|| recognize_type_check(builder, cond).map(|(f, _)| f))
+        Kind::Func1opCallExpression | Kind::AmbiguousFunctionCallExpression | Kind::FunctionCallExpression => {
+            recognize_defined_guard(builder, cond, source)
+                .or_else(|| recognize_blessed_guard(builder, cond))
+                .or_else(|| recognize_type_check(builder, cond).map(|(f, _)| f))
         }
         kind if is_subject_node_kind(kind) => Some(GuardFact {
             subject: builder.narrow_subject_of(cond)?,
@@ -525,10 +526,10 @@ pub(super) fn recognize_type_check<'a>(builder: &Builder<'a>, call: Node<'a>) ->
 
 /// `defined $x` / `defined($x)` → strip `Optional` off the subject.
 fn recognize_defined_guard<'a>(builder: &Builder<'a>, call: Node<'a>, source: &[u8]) -> Option<GuardFact<'a>> {
-    if crate::model::builtins::asks_of_operand(crate::cst::func1op_name(call, source)?) != Some(crate::model::builtins::Asked::Defined) {
+    if crate::model::builtins::asks_of_operand(crate::cst::callee_word(call, source)?) != Some(crate::model::builtins::Asked::Defined) {
         return None;
     }
-    let arg = func1op_subject_arg(call)?;
+    let arg = call_subject(call)?;
     Some(GuardFact {
         subject: builder.narrow_subject_of(arg)?,
         op: NarrowOp::Defined { read: node_to_span(arg) },
@@ -1530,6 +1531,11 @@ impl<'a> Builder<'a> {
                     for slot in slots {
                         let (vt, extraction) = match slot {
                             ListSlot::Var(vt, extraction) => (vt, extraction),
+                            ListSlot::Referent(target) => {
+                                let write = self.syntax.parent(src).unwrap_or(target);
+                                self.record_referent_write(write, target, super::visit_calls::Assigned::Unseen, self.scope_of(target));
+                                continue;
+                            }
                             ListSlot::Element(elem, n) => {
                                 let scope = self.scope_of(elem);
                                 let n = n.filter(|_| plain);

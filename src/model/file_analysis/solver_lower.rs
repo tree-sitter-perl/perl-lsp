@@ -59,7 +59,7 @@ pub fn projection_step(s: &crate::model::witnesses::ProjectionStep) -> PStep {
         P::RefTag { .. } => PStep::RefTag(Opaque::of(serde_json::to_string(s).expect("a ref tag step has a spelling"), Arc::new(s.clone()))),
         P::Element => PStep::Element,
         P::ListElement { at, every } => PStep::ListElement { at: *at, every: *every },
-        P::Values => PStep::Values,
+        P::Values { .. } => PStep::Values,
         P::Defined => PStep::Defined,
         P::Constructed => PStep::Constructed,
         P::Named => PStep::Named,

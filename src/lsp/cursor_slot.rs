@@ -70,7 +70,7 @@ pub enum Slot {
     /// `expected_type`.
     Member {
         receiver: ReceiverCtx,
-        #[expect(dead_code, reason = "no consumer branches on the operator yet")]
+        #[cfg_attr(not(test), expect(dead_code, reason = "no consumer branches on the operator yet"))]
         op: MemberOp,
         /// The member name typed so far (`$o->_bu|` → `_bu`).
         prefix: String,

@@ -4834,7 +4834,7 @@ impl ReducerRegistry {
         }
         let materialized = self.materialize(bag, q, state);
         let v = self.reduce_materialized(&materialized, q);
-        let v = self.opened_by_escapes(bag, q, &materialized, v);
+        let v = self.opened_by_escapes(bag, q, state, &materialized, v);
 
         // An arm that came back untyped (a return arm, a member's write) is
         // an arm of the value like any other: what the typed arms fold to
@@ -5229,7 +5229,7 @@ impl ReducerRegistry {
         match ctx.index.answering() {
             _ if !ladder.cross_file => {}
             Some(idx) => {
-                let v = self.class_candidates_node(bag, q, state, ctx, idx, ladder);
+                let v = self.class_candidates_node(bag, q, state, idx, ladder);
                 if let ControlFlow::Break(v) = rungs.offer(ladder, state, v.unwrap_or(ReducedValue::None)) {
                     return v;
                 }
@@ -5276,7 +5276,6 @@ impl ReducerRegistry {
         bag: &WitnessBag,
         q: &ReducerQuery,
         state: &mut QueryState,
-        ctx: &BagContext,
         idx: &dyn crate::model::file_analysis::CrossFileLookup,
         ladder: &ClassLadder,
     ) -> Option<ReducedValue> {
@@ -5717,13 +5716,15 @@ impl ReducerRegistry {
     /// when every escape on a path to the read opens it).
     ///
     /// The read stands on the latest whole value it reaches: a write (a
-    /// reset names a container no earlier escape held) or a flow join, which
+    /// reset names a container no earlier escape held; one written in place
+    /// while it is held states that escape again at the reset,
+    /// `Builder::place_rewritten`) or a flow join, which
     /// read its arms at their ends and so holds the escapes on them. Only
     /// the escapes past it are this read's: one in an arm that always leaves
     /// reaches no join past the arm, and one later in a loop reaches the
     /// head's read of the back edge. A read at no point reads the place
     /// whole, and every escape stands.
-    fn opened_by_escapes(&self, bag: &WitnessBag, q: &ReducerQuery, materialized: &[Witness], v: ReducedValue) -> ReducedValue {
+    fn opened_by_escapes(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, materialized: &[Witness], v: ReducedValue) -> ReducedValue {
         let ReducedValue::Type(t) = v else { return v };
         let WitnessAttachment::Place(place) = q.attachment else { return ReducedValue::Type(t) };
         if q.identity() {
@@ -5739,16 +5740,18 @@ impl ReducerRegistry {
                 let stands = materialized
                     .iter()
                     .filter(|w| matches!(&w.payload, WitnessPayload::Reset | WitnessPayload::Unbind | WitnessPayload::Edge(WitnessAttachment::Join { .. })))
-                    // Of facts at one site a join comes first: a store
-                    // landing with it stores what the construct gives.
-                    .map(|w| (w.span.start, !matches!(w.payload, WitnessPayload::Edge(WitnessAttachment::Join { .. }))))
+                    // A join comes before the writes at its own site: a store
+                    // landing with it stores what the construct gives. So
+                    // does a reset: a container written in place states the
+                    // escape it is still under there.
+                    .map(|w| (w.span.start, matches!(w.payload, WitnessPayload::Unbind)))
                     .filter(|(at, _)| p.reaches(*at))
                     .max();
                 match stands {
-                    Some((from, whole)) => bag
+                    Some((from, past)) => bag
                         .starting_in(&writes_at, from, p.at)
                         .into_iter()
-                        .filter(|w| (w.span.start > from || !whole) && p.reaches(w.span.start))
+                        .filter(|w| (w.span.start > from || !past) && p.reaches(w.span.start))
                         .collect(),
                     None => bag.iter_attachment(&writes_at).filter(|w| p.reaches(w.span.start)).collect(),
                 }
@@ -5759,8 +5762,12 @@ impl ReducerRegistry {
         for w in reaching.into_iter().filter(|w| is_escape(w)) {
             let WitnessPayload::Extend(x) = &w.payload else { continue };
             // What the place held, or anything the holder wrote there
-            // (Lean: `n(v ⊔ open_e(v))`).
-            t = super::weakly_extended(&t, &x.hops, None, x.replaces, order);
+            // (Lean: `n(v ⊔ open_e(v))`). A right side put off is typed
+            // where the escape goes through it, or it would stay closed.
+            let mut open = t.clone();
+            if super::mutation_extension::extend_in_place_typing(&mut open, &x.hops, None, x.replaces, order, Some(&mut |l| self.force_lazy(bag, q.context, state, l))) {
+                t = crate::model::file_analysis::join(&t, &open, order);
+            }
         }
         ReducedValue::Type(t)
     }
@@ -6408,6 +6415,7 @@ impl ReducerRegistry {
             demand: None,
             receiver,
             args,
+            opened: false,
         })))
     }
 
@@ -6456,7 +6464,11 @@ impl ReducerRegistry {
         if t.is_none() {
             crate::util::ghost_stats::count("lazy_rhs.forced_nothing");
         }
-        t.unwrap_or(InferredType::Unknown).stored()
+        let mut t = t.unwrap_or(InferredType::Unknown).stored();
+        if l.opened {
+            super::mutation_extension::extend_in_place(&mut t, &[crate::model::file_analysis::WriteKey::Unknown], None, false, class_order(&fq));
+        }
+        t
     }
 
     /// `t` as it leaves its bag for a reader that reads `reads` of it: with
@@ -7297,7 +7309,15 @@ impl ReducerRegistry {
                     // a value nothing types is still one the use took.
                     let base_t = match self.bound_stood_in(bag, q, state, base_t) {
                         None if matches!(step, ProjectionStep::Admits(_)) => Some(crate::model::file_analysis::InferredType::Unknown),
-                        base_t => base_t,
+                        base_t => match step {
+                            // What nothing types is as many values as its syntax can give.
+                            ProjectionStep::Values { gives } => match base_t {
+                                Some(t) if t.is_known() => Some(t),
+                                None if gives.is_one() => None,
+                                _ => Some(InferredType::listed(vec![(InferredType::Unknown, *gives)], crate::model::file_analysis::ListForm::Values, class_order(q))),
+                            },
+                            _ => base_t,
+                        },
                     };
                     let answered = base_t.and_then(|base_raw| self.read_step(bag, q, state, base_raw, step));
                     // An arm of a join is a way in, as an edge arm is: one
@@ -9789,7 +9809,7 @@ impl ReducerRegistry {
                         ProjectionStep::Tail(n) => Some(t.values(class_order(q)).tail(*n as usize, class_order(q)).into_value()),
                         ProjectionStep::Slot(n) => t.slot(*n, class_order(q)),
                         ProjectionStep::Splice => Some(t.splice(class_order(q))),
-                        ProjectionStep::Values => Some(t.values(class_order(q)).into_value()),
+                        ProjectionStep::Values { .. } => Some(t.values(class_order(q)).into_value()),
                         ProjectionStep::Deref { hash } => t.dereferenced(*hash),
                         // Each arm is a value the base may be once
                         // set, so the arm distribution below IS the

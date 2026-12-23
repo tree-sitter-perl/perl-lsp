@@ -788,7 +788,7 @@ impl ReducedValue {
 }
 
 pub trait WitnessReducer: Send + Sync {
-    #[expect(dead_code, reason = "names the reducer in a debugger")]
+    #[cfg_attr(not(test), expect(dead_code, reason = "names the reducer in a debugger"))]
     fn name(&self) -> &str;
 
     fn claims(&self, w: &Witness) -> bool;
@@ -1033,20 +1033,13 @@ impl WitnessReducer for FrameworkAwareTypeFold {
                     b @ InferredType::Branded { base, .. } if base.class_name().is_some() => {
                         branded = Some(b.clone())
                     }
-                    // Latest wins UNLESS the standing answer subsumes the
-                    // newcomer — structure dominates rep (`HashWithKeys` is
-                    // not downgraded by a deref's re-derived `HashRef`),
-                    // mirroring class-over-rep. A declared type is no
-                    // witness here: it bounds what this fold answers
+                    // The latest value stands: what a use shows of a value is
+                    // no value (`registry::meet_uses`), and a declared type
+                    // bounds what this fold answers
                     // (`ReducerRegistry::cap_by_bound`).
                     other => {
-                        let subsumed = plain_type
-                            .as_ref()
-                            .is_some_and(|have| have.subsumes_narrowing(other));
-                        if !subsumed {
-                            plain_type = Some(other.clone());
-                            plain_type_at = Some(w.span.start);
-                        }
+                        plain_type = Some(other.clone());
+                        plain_type_at = Some(w.span.start);
                     }
                 },
                 // A reset's `Unknown` has supremacy over its PAST only: it

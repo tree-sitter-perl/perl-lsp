@@ -32,9 +32,11 @@ guarded-scalar-16	--check	630
 guarded-scalar-64	--check	2300
 # A callable's frame on a call cycle is its own equation (`name = body`), +108
 # on each merge curve, the same at every size.
-merge-2	--check	1800	solver.system_equations
-merge-4	--check	2200	solver.system_equations
-merge-8	--check	2400	solver.system_equations
+# `@{ $self->{first} } = (…)` is a write to the slot: four of them in `first`
+# and `last`, +370 to +400 on each merge curve.
+merge-2	--check	2300	solver.system_equations
+merge-4	--check	2700	solver.system_equations
+merge-8	--check	3400	solver.system_equations
 mutator-1	--check	23000
 mutator-3	--check	91000
 mutator-5	--check	230000
