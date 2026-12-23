@@ -445,6 +445,7 @@ fn build_pass(
         framework_modes: std::collections::HashMap::new(),
         consts: Default::default(),
         glob_aliases: Vec::new(),
+        glob_installs: Vec::new(),
         var_decls: std::collections::HashMap::new(),
         declared_constants: std::collections::HashMap::new(),
         export_member_sites: Vec::new(),
@@ -1069,6 +1070,7 @@ impl<'a> Builder<'a> {
     /// name stating nothing.
     fn seed_glob_aliases(&mut self) {
         use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        let every = super::ArmDemand::runs(crate::model::witnesses::DemandSet::ALL);
         let aliases = std::mem::take(&mut self.glob_aliases);
         let installed: std::collections::HashSet<SymbolId> = aliases.iter().map(|(a, _, _)| *a).collect();
         for (alias, pkg, name) in &aliases {
@@ -1081,17 +1083,47 @@ impl<'a> Builder<'a> {
                 continue;
             };
             let (source, span) = (source.id, self.symbols[alias.0 as usize].span);
-            for (from, to) in [
-                (WitnessAttachment::Symbol(*alias), WitnessAttachment::Symbol(source)),
-                (WitnessAttachment::SymbolEffects(*alias), WitnessAttachment::SymbolEffects(source)),
-            ] {
-                self.push_witness(Witness {
-                    attachment: from,
-                    source: WitnessSource::Builder("glob_alias".into()),
-                    payload: WitnessPayload::Edge(to),
-                    span,
-                });
+            self.push_return_arm(*alias, span, WitnessPayload::Edge(WitnessAttachment::Symbol(source)), every);
+            self.push_witness(Witness {
+                attachment: WitnessAttachment::SymbolEffects(*alias),
+                source: WitnessSource::Builder("glob_alias".into()),
+                payload: WitnessPayload::Edge(WitnessAttachment::SymbolEffects(source)),
+                span,
+            });
+        }
+    }
+
+    /// A name the file gives its sub more than once (`sub f {…}` beside
+    /// `*f = sub {…}`, or two installs) runs whichever was given last, and
+    /// when that was is not ours to order: a call reaches the first symbol of
+    /// the name, so every later install is one more way out of it. An install
+    /// that states nothing leaves the answer open, never what the others say.
+    fn join_glob_installs(&mut self) {
+        use crate::model::witnesses::{Effect, Ends, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        let mut first: std::collections::HashMap<(Option<String>, String), SymbolId> = std::collections::HashMap::new();
+        for s in self.symbols.iter().filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method)) {
+            first.entry((s.package.clone(), s.name.clone())).or_insert(s.id);
+        }
+        let every = super::ArmDemand::runs(crate::model::witnesses::DemandSet::ALL);
+        let installs = std::mem::take(&mut self.glob_installs);
+        let by_glob: std::collections::HashSet<SymbolId> = installs.iter().copied().collect();
+        for installed in installs {
+            let s = &self.symbols[installed.0 as usize];
+            let (named, span) = (first[&(s.package.clone(), s.name.clone())], s.span);
+            if named == installed {
+                continue;
             }
+            let arms = WitnessAttachment::SymbolReturnArm(named);
+            if by_glob.contains(&named) && self.bag.iter_attachment(&arms).next().is_none() {
+                self.push_return_arm(named, self.symbols[named.0 as usize].span, crate::model::witnesses::StatedType::unknown().into(), every);
+            }
+            self.push_return_arm(named, span, WitnessPayload::Edge(WitnessAttachment::Symbol(installed)), every);
+            self.push_witness(Witness {
+                attachment: WitnessAttachment::SymbolEffects(named),
+                source: WitnessSource::Builder("glob_install".into()),
+                payload: WitnessPayload::Effect(Effect::Ends(Ends::all())),
+                span,
+            });
         }
     }
 
@@ -1141,6 +1173,7 @@ impl<'a> Builder<'a> {
         };
         self.seed_arg_windows();
         self.seed_glob_aliases();
+        self.join_glob_installs();
         let bindings: Vec<_> =
             self.key_writes.iter().map(|w| self.binding_of(&w.var_text, w.span.start, w.scope)).collect();
         crate::model::witnesses::emit_mutation_extension_witnesses(
