@@ -89,8 +89,25 @@ impl FileAnalysis {
                 }
             }
         }
-        // A key can be held with no equation of its own (a slot only written
-        // to), and answering one can hold another.
+        // A write files a slot under its name alone (`SlotWrites`) where the
+        // class of its object is the read's to say: another file can ask it
+        // of any class of this one, and no read here need name the slot.
+        let declared = self.symbols().iter().filter(|s| matches!(s.kind, SymKind::Package | SymKind::Class)).map(|s| &s.name);
+        let classes: std::collections::BTreeSet<&String> = declared.chain(self.packages.keys()).collect();
+        for att in self.witnesses.attachments() {
+            let WitnessAttachment::SlotWrites { space, name } = att else { continue };
+            for class in &classes {
+                let att = WitnessAttachment::holds_of(class.to_string(), *space, name.clone());
+                if let Some(key) = ConclusionKey::from_attachment(&att).filter(|_| asked.insert(att.clone())) {
+                    crate::util::ghost_stats::count("edge.slot_only_written");
+                    take(&att, key);
+                    if shapes.spent() {
+                        return None;
+                    }
+                }
+            }
+        }
+        // Answering one key can hold another.
         let mut next = 0;
         while let Some(att) = { let k = reads.keys.borrow().get(next).cloned(); k } {
             next += 1;

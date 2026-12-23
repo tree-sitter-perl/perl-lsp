@@ -10010,7 +10010,9 @@ impl ReducerRegistry {
             ReducedValue::None => super::solver::stored::StoredRow::Nothing,
             ReducedValue::FactMap(_) | ReducedValue::Effects(_) => super::solver::stored::StoredRow::Decode(super::solver::stored::Unstorable::Filled),
         };
-        let exits = own.solver_scope.keep_exits(before);
+        // Rows read one by one (`residual_row`) hand on their answers alone,
+        // so none of those may name what this run made.
+        let exits = Some(own.solver_scope.keep_exits(before)).filter(|_| ctx.index.left_open().is_some()).unwrap_or_default();
         // A file read key by key is told of a cut once, for all its keys.
         if !cut_early || ctx.index.left_open().is_some() {
             *solved = own.take_edge_memo(free_q.context.is_some_and(|ctx| !ctx.scopes.is_empty()), exits);

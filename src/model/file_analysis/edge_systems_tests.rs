@@ -61,12 +61,26 @@ fn answers(fa: &FileAnalysis, idx: Option<&dyn CrossFileLookup>) -> std::collect
             }
         }
     }
+    // Each slot the file names, read off each of its classes.
+    for att in fa.witnesses.attachments() {
+        let (WitnessAttachment::SlotWrites { space, name } | WitnessAttachment::Member { space, name, aspect: MemberAspect::Holds, .. }) = att else { continue };
+        for class in fa.symbols().iter().filter(|s| matches!(s.kind, SymKind::Package | SymKind::Class)).map(|s| &s.name) {
+            let slot = WitnessAttachment::holds_of(class.clone(), *space, name.clone());
+            let held = ReducerRegistry::with_defaults().query(&fa.witnesses, &ReducerQuery::new(&slot, Some(&ctx)));
+            match held {
+                ReducedValue::Type(t) => {
+                    out.insert(format!("{class}{{{name}}} = {}", format_type_shape(&t)));
+                }
+                ReducedValue::None | ReducedValue::Effects(_) | ReducedValue::FactMap(_) => {}
+            }
+        }
+    }
     out
 }
 
 /// Files whose subs read each other, their own slots, a caller's arguments,
 /// a class of another file and a call that may not come back.
-const BASES: [&str; 7] = [
+const BASES: [&str; 8] = [
     "package P;\nour @ISA = ('Base');\nsub new { return bless {}, shift }\nsub f { my ($s, $x) = @_; my $o = Ext->new; if ($x) { $o->stop; return 1 } return 'a' }\nsub g { my $s = shift; return $s->f(1) }\nsub h { my ($s, $x) = @_; if ($x) { $s->leaf; return [] } return g($s) }\nsub leaf { return 1 }\nsub i { return $_[0]->h(2) }\n1;\n",
     "package P;\nsub a { my $n = shift; return $n if $n > 3; return b($n + 1) }\nsub b { my $n = shift; return 'x' if $n > 5; return a($n, 1) }\nsub c { return [ a(1), b('q') ] }\nsub d { my @l = (a(1), b(2)); return $l[1] }\nsub e { return wantarray ? c() : d() }\n1;\n",
     "package P;\nsub f { return 1 }\nsub f { return 'a' }\nsub g { return f() }\nsub k { my $h = { a => g(), b => f() }; return $h->{a} }\nsub m { return k()->{b} }\n1;\n",
@@ -74,6 +88,7 @@ const BASES: [&str; 7] = [
     "my $top = 1;\nour $pk = 'a';\nsub f { return $top }\nsub g { return $pk }\nmy sub l { die 'x' }\nsub h { if ($_[0]) { l(); return 1 } return 'b' }\nsub i { my $c = sub { return f() }; return $c->() }\nsub j { return &h(@_) }\n1;\n",
     "package P;\nsub die2 { die 'x' }\nsub maybe { die2() if $_[0]; return 1 }\nsub f { my $x = shift; die2() unless defined $x; return $x }\nsub g { my $x = 'a'; if ($_[1]) { die2(); $x = 1 } return $x }\nsub h { my $x = 'a'; if ($_[1]) { Ext->stop; $x = 1 } return $x }\nsub i { my $x = 'a'; if ($_[1]) { Base::gone(); $x = 1 } return $x }\npackage Q;\nour @ISA = ('P');\nsub die2 { return 2 }\nsub z { my $s = shift; return $s->g(1, 2) }\n1;\n",
     "package P;\nsub s1 { Ext->stop }\nsub s2 { my $o = Ext->new; $o->go }\nsub f { my $x = 'a'; my $y = 'a'; while ($_[1]) { if ($_[2]) { s1(); $x = [$x] } $y = Ext->me($y) } return { x => $x, y => $y } }\nsub g { my $x = shift; unless (ref $x eq 'HASH') { Ext->stop } my $y = 1; if ($_[1]) { s2(); $y = 'b' } return [$x, $y] }\nsub h { my $x = shift; unless (ref $x eq 'ARRAY') { Ext->go } my $y = 1; if ($_[1]) { s1(); $y = 'b' } return [$x, $y] }\n1;\n",
+    "package P;\nsub new { return bless { b => 1, c => Ext->num }, 'P' }\nsub set { my $s = shift; $s->{a} = Ext->str; $_[0]{d} = 2; return 1 }\nsub a { return $_[0]{a} }\nsub b { return $_[1]{b} }\nsub put { my ($s, $o) = @_; $o->{e} = 'a'; Ext->me($s)->{f} = [1] }\nsub f { return $_[0]{f} }\n1;\n",
 ];
 
 /// An edit that leaves the surface as it was leaves every answer as it was,
@@ -367,4 +382,26 @@ fn keys_that_share_one_system_are_cut_by_what_they_write() {
     let needed = |fa: &FileAnalysis| (1..).find(|&copies| fa.edge_answers_within(&Spell { nameless: &[] }, copies).is_some());
     let (few, many) = (needed(&file(1)), needed(&file(3)));
     assert!(few < many && few <= Some(MOST_COPIES), "{few:?} copies, then {many:?}");
+}
+
+/// A slot the file only writes to is asked by the files that read it, and so
+/// is one whose accessor leaves the object to its caller (`$_[0]{a}`): what
+/// each holds is in the surface.
+#[test]
+fn what_an_edit_puts_in_a_slot_no_read_here_names_shows_in_the_surface() {
+    let surface = |src: String| surface_fingerprint(&Surface::project(&analyze(&src)));
+    let shapes = [
+        "sub new { bless {}, shift }\nsub set { my $s = shift; $s->{a} = VALUE; 1 }\nsub a { $_[0]{a} }",
+        "sub new { bless { a => VALUE }, 'P' }\nsub a { $_[0]{a} }",
+        "sub new { bless {}, shift }\nsub set { my $s = shift; $s->{a} = VALUE; 1 }\nsub a { $_[1]{a} }",
+        "sub new { bless {}, shift }\nsub set { my $s = shift; $s->{a} = VALUE; 1 }",
+        "sub new { bless { a => VALUE }, shift }",
+    ];
+    for shape in shapes {
+        let with = |value: &str| surface(format!("package P;\n{}\n1;\n", shape.replace("VALUE", value)));
+        for (from, to) in [("Aa->new", "Bb->new"), ("5", "'a'"), ("undef", "Aa->new")] {
+            assert_ne!(with(from), with(to), "{from} -> {to} in {shape}");
+        }
+        assert_eq!(with("Aa->new"), with("Aa->new"), "{shape}");
+    }
 }
