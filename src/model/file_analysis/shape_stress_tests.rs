@@ -1044,7 +1044,7 @@ fn slot_copies_of_caching_accessors() {
 }
 
 /// A guard on a parameter named `$self` or `$class` says which values one
-/// branch takes, not that the sub is no method: the name decides, so the
+/// branch takes, not that the sub is no method, so the
 /// calls after the guard keep their class (goto-def and rename read it).
 #[test]
 fn a_kind_guard_keeps_a_named_invocants_class() {
@@ -1069,21 +1069,4 @@ fn a_kind_guard_keeps_a_named_invocants_class() {
     for (i, t) in calls.iter().enumerate() {
         assert_eq!(t.as_ref().and_then(|t| t.class_name()), Some("S"), "call {i}: {t:?}");
     }
-}
-
-/// A return hint names the sub's own receiver, read off its parameters: a
-/// file of subs that hand theirs back settles each guess a few times, not
-/// once per sub that asks.
-#[test]
-fn return_hints_settle_each_guess_once() {
-    let n = 60;
-    let subs: String = (0..n)
-        .map(|i| format!("sub m{i} {{ my ($obj, $v) = @_; $obj->{{a{i}}} = $v; return $obj }}\n"))
-        .collect();
-    let fa = pkg(&subs);
-    let before = super::deferral::guesses_decided();
-    let hints = fa.type_hints(Point { row: 0, column: 0 }..=Point { row: usize::MAX, column: usize::MAX }, None);
-    let decided = super::deferral::guesses_decided() - before;
-    assert_eq!(hints.iter().filter(|h| h.label.to_string() == "→ $obj").count(), n);
-    assert!(decided <= 40 * n as u64, "{n} subs decided {decided} guesses");
 }

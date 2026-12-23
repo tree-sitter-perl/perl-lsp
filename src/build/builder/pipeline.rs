@@ -1039,8 +1039,7 @@ impl<'a> Builder<'a> {
                 } else {
                     crate::model::file_analysis::InvocantSaid::Unsaid { local_class: class_pkg }
                 };
-                let guess = self.invocant_guess(&pkg, id, None, said);
-                heads.push((id, span, Some(pkg), Some(guess)));
+                heads.push((id, span, Some(pkg), Some(said)));
             } else {
                 heads.push((id, span, None, None));
             }

@@ -1505,9 +1505,9 @@ impl<'a> Builder<'a> {
     /// at `span` is called on. Nothing states it, so it is also an assumed
     /// bound on the parameter: a guard there tests what a caller passed,
     /// never the guess (docs/adr/declared-bounds.md §Assumed bounds). Under
-    /// a `guess`, the value holds only where the body reads as a method
+    /// a `guess`, the value holds only where the sub reads as a method
     /// (`Question::ReadsAsMethod`).
-    pub(super) fn push_invocant_type(&mut self, invocant: &ParamInfo, pkg: String, scope: ScopeId, span: Span, guess: Option<&InvocantGuess>) {
+    pub(super) fn push_invocant_type(&mut self, invocant: &ParamInfo, pkg: String, scope: ScopeId, span: Span, guess: Option<InvocantSaid>) {
         use crate::model::witnesses::{Evidence, Extent, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let head = StatedType::first_param(pkg);
         // Anchored at the invocant's binding token: the declaration's
@@ -1530,26 +1530,7 @@ impl<'a> Builder<'a> {
         });
         // `@_`'s argument window for this scope, headed by the same
         // invocant, laid after the walk with the scopes that have none.
-        self.arg_window_seeds.push((scope, span, vec![head], guess.cloned()));
-    }
-
-    /// The guess that `scope`'s sub, in `package`, is a method: its first
-    /// argument, held from entry by its named parameter (if any) and by
-    /// `$_[0]` until the first `shift`.
-    pub(super) fn invocant_guess(&self, package: &str, scope: ScopeId, param: Option<&ParamInfo>, said: InvocantSaid) -> InvocantGuess {
-        use crate::model::file_analysis::{Binding, EntryHolder, PathStep, Place, Slot, Slots};
-        let entry = self.scopes[scope.0 as usize].span.start;
-        let shifted = self.arg_head_consumes.iter().filter(|(s, ..)| *s == scope).map(|(_, at, _)| *at).min();
-        let mut holders = vec![EntryHolder {
-            place: Place { root: Binding::Arguments(scope), path: vec![PathStep::Array(Slots::One(Slot::Const(0)))] },
-            from: entry,
-            until: shifted,
-        }];
-        if let Some(p) = param.filter(|p| p.name.starts_with('$')) {
-            let site = p.binding_site.unwrap_or(entry);
-            holders.push(EntryHolder { place: Place::variable(self.binding_of(&p.name, site, scope).0), from: site, until: None });
-        }
-        InvocantGuess { package: package.to_string(), holders, said }
+        self.arg_window_seeds.push((scope, span, vec![head], guess));
     }
 
     /// Whether `pkg`'s sub `name` is a plain function, which is what decides
@@ -1573,8 +1554,7 @@ impl<'a> Builder<'a> {
 
     /// Post-walk: every named sub of a package guesses that its first
     /// argument is its invocant, with what the file says of how it is
-    /// called (`InvocantSaid`); the read decides, with the index and the
-    /// sub's body (`Question::ReadsAsMethod`).
+    /// called (`InvocantSaid`); the read decides (`Question::ReadsAsMethod`).
     pub(super) fn guess_invocants(&mut self) {
         let pending = std::mem::take(&mut self.method_or_helper_subs);
         let mut guessed = Vec::new();
@@ -1603,25 +1583,24 @@ impl<'a> Builder<'a> {
             // With no named first parameter the window alone holds the
             // argument, guessed with the scopes that have none.
             let Some(mut invocant) = params.first().filter(|p| p.name.starts_with('$')).cloned() else { continue };
-            let guess = self.invocant_guess(&c.package, c.scope, Some(&invocant), said);
-            // A sub the file says is plain has none. A guess the name
-            // decides is still a guess, asked where it is read, so the
-            // build places no call's keys by it.
-            invocant.invocant = match guess.said_verdict() {
-                Some(Verdict::No) => Invocant::No,
-                Some(Verdict::Yes) | None => Invocant::Guessed(c.scope),
+            // A sub the file says is plain has none. The rest are asked
+            // where they are read, so the build places no call's keys by
+            // one.
+            invocant.invocant = match said.verdict() {
+                Verdict::No => Invocant::No,
+                Verdict::Yes => Invocant::Guessed,
             };
             if let SymbolDetail::Sub { params, .. } = &mut self.symbols[c.sub_id.0 as usize].detail {
                 params[0].invocant = invocant.invocant;
             }
-            self.push_invocant_type(&invocant, c.package, c.scope, c.span, Some(&guess));
+            self.push_invocant_type(&invocant, c.package, c.scope, c.span, Some(said));
         }
     }
 
     /// Every callable's stated invocant is a `RECEIVER` symbol: the
-    /// variable its binding site declares. A guessed head is asked of its
-    /// body at read (`FileAnalysis::is_receiver`); consumers ask that,
-    /// never the name.
+    /// variable its binding site declares. A guessed head is asked at
+    /// read (`FileAnalysis::is_receiver`); consumers ask that, never the
+    /// name.
     pub(super) fn flag_receiver_symbols(&mut self) {
         let receivers: Vec<(String, Point)> = self
             .symbols

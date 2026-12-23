@@ -1618,9 +1618,8 @@ impl Symbol {
         None
     }
 
-    /// The arity the source states, with no body read: a guessed head is
-    /// a place, as a call that says nothing of it fills it. What the
-    /// Surface projects, which a bag-evicted copy must project alike.
+    /// The arity the source states: a guessed head is a place, as a call
+    /// that says nothing of it fills it. What the Surface projects.
     pub fn stated_param_arity(&self) -> Option<ParamArity> {
         match &self.detail {
             SymbolDetail::Sub { params, .. } => self.param_arity_with(Some(params)),
@@ -2183,10 +2182,9 @@ pub enum Invocant {
     /// signature, a name that says invocant.
     Stated,
     /// A named sub's first parameter that only the package says is its
-    /// invocant: a call says what it passes, and every other reader asks
-    /// the sub's body (`FileAnalysis::params_of`, `Question::ReadsAsMethod`,
-    /// whose witnesses sit on this scope).
-    Guessed(ScopeId),
+    /// invocant: a call says what it passes, and every other reader takes
+    /// it as one (`FileAnalysis::params_of`, `Question::ReadsAsMethod`).
+    Guessed,
 }
 
 impl ParamInfo {
@@ -2911,8 +2909,8 @@ pub enum ReceiverPolicy {
     Edge,
     /// Navigation wanting the answer its own view resolves: only a freeze
     /// stamped under that view answers. A conventional invocant
-    /// (`$self`) whose value names no class dispatches on the enclosing
-    /// class.
+    /// (`$self`) whose value says nothing of its class dispatches on the
+    /// enclosing class.
     Navigate,
     /// `Navigate` without the enclosing-class guess: a diagnostic must not
     /// warn about a class the code never named.
@@ -2925,8 +2923,9 @@ pub enum ReceiverPolicy {
 pub enum ReceiverSource {
     /// The receiver's value (or a qualified method token) names them.
     Stated,
-    /// A conventional invocant whose value names no class, dispatched on
-    /// the enclosing class. `ReceiverPolicy::Stated` reads this as empty.
+    /// A sub's receiver whose value says nothing of its class
+    /// (`Value::leaves_class_unsaid`), dispatched on the enclosing class.
+    /// `ReceiverPolicy::Stated` reads this as empty.
     EnclosingClass,
 }
 

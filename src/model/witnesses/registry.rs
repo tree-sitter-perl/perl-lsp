@@ -7163,10 +7163,10 @@ impl ReducerRegistry {
                 }
                 WitnessPayload::Where { question, then, otherwise } => {
                     use crate::model::file_analysis::Verdict;
-                    let verdict = question.decide_in(bag).unwrap_or_else(|| match q.context {
+                    let verdict = match q.context {
                         Some(ctx) => question.decide(ctx),
                         None => question.undecided(),
-                    });
+                    };
                     match verdict {
                         Verdict::Yes => Some((**then).clone()),
                         Verdict::No => otherwise.as_deref().cloned(),
@@ -9166,10 +9166,10 @@ fn bound_in_force<'b>(
         // the question does, as the value beside it does.
         let payload = match &w.payload {
             WitnessPayload::Where { question, then, otherwise } => {
-                let verdict = question.decide_in(bag).unwrap_or_else(|| match q.context {
+                let verdict = match q.context {
                     Some(ctx) => question.decide(ctx),
                     None => question.undecided(),
-                });
+                };
                 match (verdict, otherwise) {
                     (crate::model::file_analysis::Verdict::Yes, _) => &**then,
                     (_, Some(arm)) => &**arm,
