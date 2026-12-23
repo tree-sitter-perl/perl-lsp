@@ -430,6 +430,7 @@ impl CrossFileLookup for ModuleIndex {
         candidate_defining_sub_in_package,
         prefetch_refs,
         parents_cached,
+        imported_elsewhere,
         is_scoped,
         visibility_scope,
         flat_scope,

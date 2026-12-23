@@ -1025,7 +1025,8 @@ impl FileAnalysis {
     /// (no `Function` binding) actually targets: the `use`d module that
     /// binds the name (a bare `use Bank;` auto-imports `Bank`'s `@EXPORT`),
     /// else the namespace the call is written in, when another file declares
-    /// the name there. Both are facts only the index knows, so the
+    /// the name there, else the module another file of that namespace
+    /// imports it from. All are facts only the index knows, so the
     /// single-file walk left the call unpinned. The lazy re-resolution seam
     /// method dispatch (an unstamped `Method` binding) and deferred hash-key
     /// owners already use. `None` when neither holds (builtin / unresolved).
@@ -1048,10 +1049,7 @@ impl FileAnalysis {
         {
             return Some(module);
         }
-        // The namespace a free name binds in, never an enclosing class:
-        // a bare call in a method body names no method.
-        let package = self.import_scope_at(call_ref.span.start).package();
-        (!package.is_empty() && self.declares_callable(package, name, module_index)).then(|| package.to_string())
+        self.package_callable(name, call_ref.span.start, module_index).map(|(package, _)| package)
     }
 
     /// The cross-file-facing view of the field group at `point`: the

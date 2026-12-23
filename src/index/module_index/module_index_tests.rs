@@ -858,6 +858,7 @@ fn enriched_present_default_is_the_raw_bag() {
         declaring_files,
         exports_of,
         program_of,
+        imported_elsewhere,
             stored_rows,
             identity,
             resolution_epoch,

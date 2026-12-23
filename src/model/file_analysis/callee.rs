@@ -256,6 +256,9 @@ impl FileAnalysis {
         if let Some(package) = call.resolved_package() {
             return Some(self.packaged_callee(package, name, index));
         }
+        if let Some((package, declared)) = self.package_callable(name, call.span.start, index) {
+            return Some(self.packaged_callee(&package, &declared, index));
+        }
         Some(Callee { input: HashKeyOwner::named_input(None, name), at: None, receiver: None })
     }
 
@@ -483,6 +486,23 @@ impl FileAnalysis {
         })
     }
 
+    /// What the package a bare call at `at` is written in gives `name`,
+    /// whichever files fill it: its own declaration, else what another file
+    /// of it imports. The package that declares it, and the name there.
+    pub(crate) fn package_callable(&self, name: &str, at: Point, index: Option<&dyn CrossFileLookup>) -> Option<(String, String)> {
+        // The namespace a free name binds in, never an enclosing class: a
+        // bare call in a method body names no method.
+        let package = self.import_scope_at(at).package();
+        if package.is_empty() {
+            return None;
+        }
+        if self.declares_callable(package, name, index) {
+            return Some((package.to_string(), name.to_string()));
+        }
+        // A keyword has no sub behind it for the call to reach.
+        index?.imported_elsewhere(package, name).filter(|s| !s.keyword).map(|s| (s.module, s.remote))
+    }
+
     /// The `use` at `at` that explains `name`: the last one that brings it,
     /// as Perl lets a later import replace an earlier, else one whose module
     /// exports it and that leaves it out. With it, the name the module
@@ -542,7 +562,9 @@ impl FileAnalysis {
             return true;
         }
         let package = scope.package();
-        !package.is_empty() && self.declares_callable_before(package, name, at, index)
+        !package.is_empty()
+            && (self.declares_callable_before(package, name, at, index)
+                || index.is_some_and(|idx| idx.imported_elsewhere(package, name).is_some()))
     }
 
     /// Whether `package` declares a callable `name` that a bare word at `at`
@@ -565,7 +587,12 @@ impl FileAnalysis {
     /// Whether `package` declares a callable `name`, here or in a file the
     /// index holds.
     pub(super) fn declares_callable(&self, package: &str, name: &str, index: Option<&dyn CrossFileLookup>) -> bool {
-        self.packaged_callee(package, name, index).at.is_some()
+        self.symbols_named(name).iter().map(|&sid| self.symbol(sid)).any(|s| {
+            matches!(s.kind, SymKind::Sub | SymKind::Method) && s.package.as_deref() == Some(package)
+        }) || index.is_some_and(|idx| {
+            // The records first: they say who declares it without a decode.
+            idx.candidate_defining_sub(package, name).is_some() || idx.defining_module_cached(package, name).is_some()
+        })
     }
 }
 

@@ -293,6 +293,11 @@ fn collect_diagnostics_once(
     let path = analysis.origin().map(crate::util::canonical_path::CanonicalPath::resolve);
     let scoped = crate::index::resolve::origin_scope(module_index, analysis, path.as_ref());
 
+    let imported_elsewhere = |r: &crate::model::file_analysis::Ref, name: &str| {
+        use crate::model::file_analysis::CrossFileLookup;
+        scoped.imported_elsewhere(analysis.import_scope_at(r.span.start).package(), name).is_some()
+    };
+
     let _g_fn = crate::util::ghost_stats::ScopedNs::start("diag.2_unresolved_fn_loop");
     for r in analysis.refs() {
         if !matches!(r.kind, RefKind::FunctionCall { .. }) {
@@ -362,6 +367,8 @@ fn collect_diagnostics_once(
             }
             // Another file declares it in this call's package.
             None if analysis.deferred_call_package(r, Some(&scoped)).is_some() => continue,
+            // Another file's `use` brings it, a keyword included.
+            None if imported_elsewhere(r, name) => continue,
             None => {
                 // Search ALL cached modules for this function.
                 let exporters = module_index.find_exporters(name);
@@ -428,7 +435,7 @@ fn collect_diagnostics_once(
             }
             let glob = crate::model::conventions::glob_of_variable(&r.target_name);
             let brought = |n: &str| matches!(analysis.import_of(n, r.span.start, module_index), Some((_, _, ImportResolution::Brought)));
-            if brought(&r.target_name) || brought(&glob) {
+            if brought(&r.target_name) || brought(&glob) || imported_elsewhere(r, &r.target_name) || imported_elsewhere(r, &glob) {
                 continue;
             }
             diagnostics.push(Diagnostic {

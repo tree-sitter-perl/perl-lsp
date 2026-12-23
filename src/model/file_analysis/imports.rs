@@ -130,6 +130,12 @@ impl Import {
                 }))
     }
 
+    /// The module and names, which with the package say what the statement
+    /// binds wherever it is written.
+    pub(crate) fn brings(&self) -> (&str, &[ImportedSymbol]) {
+        (&self.module_name, &self.imported_symbols)
+    }
+
     /// The names as written, for a dump that prints the statement. A binding
     /// question asks `ImportTable::binding`, which knows the package.
     pub fn names_as_written(&self) -> impl Iterator<Item = &str> {
@@ -193,6 +199,18 @@ impl<'a> std::ops::Deref for ScopedImport<'a> {
 }
 
 impl<'a> ScopedImport<'a> {
+    /// `import` read for its own package: the caller found it by that.
+    pub(crate) fn of(import: &'a Import) -> Self {
+        ScopedImport(import)
+    }
+
+    /// What the statement makes `local` for the other files of its package.
+    pub(crate) fn shared(&self, local: &str, index: &dyn CrossFileLookup) -> Option<SharedImport> {
+        let keyword = self.explicit(local).is_some_and(|s| s.keyword);
+        let remote = self.binds(local, index.exports_of(&self.0.module_name).as_deref())?.to_string();
+        Some(SharedImport { module: self.0.module_name.clone(), remote, keyword })
+    }
+
     /// The explicitly named binding for `local`, if this statement names it.
     pub fn explicit(&self, local: &str) -> Option<&'a ImportedSymbol> {
         self.0.imported_symbols.iter().find(|s| s.local_name == local)
@@ -428,6 +446,15 @@ impl<'a> ExportSurface<'a> {
         }
         self.analysis.exports_name(name)
     }
+}
+
+/// A name a `use` in another file brings into a package: the module, the name
+/// it declares it under, and whether it is a keyword no sub stands behind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedImport {
+    pub module: String,
+    pub remote: String,
+    pub keyword: bool,
 }
 
 /// How a name relates to an importing `use` statement. Go to definition and
