@@ -191,6 +191,8 @@ pub trait LanguageDriver: Send + Sync {
 
 /// A language's reader of the dependency map: the read itself, and every
 /// spelling the lanes it builds use.
+// The packs that have one are feature-gated.
+#[cfg_attr(not(any(feature = "php", feature = "python")), allow(dead_code))]
 #[derive(Clone, Copy)]
 pub struct DependencyReader {
     pub read: fn(Option<&Path>) -> Option<crate::build::dependency_map::DependencyMap>,
@@ -219,9 +221,9 @@ pub struct FileModuleRule {
 /// asserts the verb surface and regressions are caught; `Beta` = broad gold
 /// coverage, known gaps documented; `Alpha` = it parses and answers, with
 /// little or no net watching it — expect wrong answers.
-// The pack drivers that construct `Beta` and `Alpha` are feature-gated, so a
-// build without them sees only `Stable`.
-#[cfg_attr(not(feature = "pack-langs"), allow(dead_code))]
+// The pack drivers that construct `Beta` (C++) and `Alpha` (the rest) are
+// feature-gated.
+#[cfg_attr(not(all(feature = "cpp", any(feature = "php", feature = "python", feature = "r", feature = "cmake"))), allow(dead_code))]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Maturity {
     Stable,
@@ -977,7 +979,7 @@ fn macro_return_hints(
 fn inject_member_blocks(
     skel: &mut crate::build::query_extract::SkeletonAnalysis,
     plan: &crate::build::cpp_reparse::MemberBlockPlan,
-    annot_type: fn(&str) -> Option<crate::model::file_analysis::InferredType>,
+    annot_type: fn(&str) -> Option<crate::model::witnesses::StatedType>,
     annot_enforcement: crate::model::witnesses::Enforcement,
 ) {
     use crate::model::file_analysis::{Scope, ScopeId, ScopeKind};
@@ -1108,7 +1110,7 @@ fn stamp_access_regions(fa: &mut FileAnalysis, regions: &[crate::build::cpp_repa
 fn emit_external_type_aliases(
     witnesses: &mut Vec<crate::model::witnesses::Witness>,
     external: &crate::build::cpp_reparse::PreExpandedExternal,
-    annot_type: fn(&str) -> Option<crate::model::file_analysis::InferredType>,
+    annot_type: fn(&str) -> Option<crate::model::witnesses::StatedType>,
 ) {
     use crate::model::file_analysis::Span;
     use tree_sitter::Point;

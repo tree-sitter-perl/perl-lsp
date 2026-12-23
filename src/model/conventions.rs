@@ -177,6 +177,8 @@ pub enum FileIdentity {
     /// a namespace or a function only lives inside one.
     Classes,
     /// The module its place on disk names (`PackFacts::file_module`).
+    // Python's, and its pack is feature-gated.
+    #[cfg_attr(not(feature = "python"), allow(dead_code))]
     FileModule,
 }
 

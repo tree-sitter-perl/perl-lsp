@@ -8751,6 +8751,10 @@ fn scope_point(scopes: &[Scope], scope: ScopeId) -> tree_sitter::Point {
 mod consult_prefilter_tests;
 
 #[cfg(test)]
+#[path = "kept_answers_tests.rs"]
+mod kept_answers_tests;
+
+#[cfg(test)]
 #[path = "cut_closure_tests.rs"]
 mod cut_closure_tests;
 
@@ -8953,10 +8957,10 @@ impl ReducerRegistry {
         // the same (clean, naming no unknown but the free ones) seed the
         // next run of the same file.
         let mut own = QueryState::new();
-        let file = full.origin().map(|p| p.to_path_buf());
-        own.seed_memo(stored::clean_entries(&file));
+        let of = stored::BagState::of(full);
+        own.seed_memo(stored::clean_entries(&of));
         let raw = (*self.query_rec(&full.witnesses, &free_q, &mut own)).clone();
-        stored::keep_clean(file, own.take_clean_memo());
+        stored::keep_clean(of, own.take_clean_memo());
         let row = match &raw {
             ReducedValue::Type(t) => match super::solver::stored::store(t) {
                 Ok(sys) => super::solver::stored::StoredRow::System(sys),
@@ -9112,11 +9116,19 @@ impl ReducerRegistry {
                                 super::reducers::eval_return_expr(re, &ask.asked(q.derive(q.attachment)).with_receiver(recv))
                             }
                             eng::Question::Read(att) => {
-                                let rq = ask.asked(q.derive(att)).with_receiver(self_receiver(recv.clone()));
-                                match &*self.query_rec(bag, &rq, state) {
-                                    ReducedValue::Type(t) => Some(settle_invocant(t.clone(), &recv)),
+                                // A callable is entered under its receiver's
+                                // `Self`, as every dispatch enters one; a
+                                // slot is read under the receiver as held,
+                                // so a read of the slot being read is the
+                                // same question and closes its loop.
+                                let returns = matches!(att, WitnessAttachment::Member { aspect: MemberAspect::Returns, .. });
+                                let under = if returns { self_receiver(recv.clone()) } else { recv.clone() };
+                                let rq = ask.asked(q.derive(att)).with_receiver(under);
+                                let read = state.in_opaque_frame(|state| match &*self.query_rec(bag, &rq, state) {
+                                    ReducedValue::Type(t) => Some(t.clone()),
                                     ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
-                                }
+                                });
+                                if returns { read.map(|t| settle_invocant(t, &recv)) } else { read }
                             }
                         };
                         // The index answering nothing leaves the file's own
@@ -9585,27 +9597,46 @@ mod stored {
         }
     }
 
+    /// Whose answers a kept memo holds: a file, at one state of its bag. An
+    /// entry names its bag by address, which the file's next bag can be
+    /// given, so the path alone would serve an edited file its old answers.
+    #[derive(Clone, PartialEq, Eq)]
+    pub(super) struct BagState {
+        file: Option<std::path::PathBuf>,
+        stamp: Option<u64>,
+    }
+
+    impl BagState {
+        pub(super) fn of(full: &crate::model::file_analysis::FileAnalysis) -> BagState {
+            BagState { file: full.origin().map(|p| p.to_path_buf()), stamp: full.equations_stamp() }
+        }
+    }
+
+    /// One state per file, its latest: an earlier one is never asked again.
+    type Clean = crate::model::witnesses::QueryMap<Option<std::path::PathBuf>, (Option<u64>, crate::model::witnesses::QueryMap<super::PathMemoKey, super::MemoEntry>)>;
+
     thread_local! {
         // Never dropped: an entry's drop may read thread-locals already
         // gone when the thread ends.
-        static CLEAN: std::cell::RefCell<std::mem::ManuallyDrop<crate::model::witnesses::QueryMap<Option<std::path::PathBuf>, crate::model::witnesses::QueryMap<super::PathMemoKey, super::MemoEntry>>>> = Default::default();
+        static CLEAN: std::cell::RefCell<std::mem::ManuallyDrop<Clean>> = Default::default();
     }
 
     /// Taken, not copied: a nested run of the same file starts empty.
-    pub(super) fn clean_entries(p: &Option<std::path::PathBuf>) -> crate::model::witnesses::QueryMap<super::PathMemoKey, super::MemoEntry> {
-        CLEAN.with(|c| c.borrow_mut().remove(p).unwrap_or_default())
+    pub(super) fn clean_entries(of: &BagState) -> crate::model::witnesses::QueryMap<super::PathMemoKey, super::MemoEntry> {
+        let kept = CLEAN.with(|c| c.borrow_mut().remove(&of.file));
+        kept.filter(|(stamp, _)| *stamp == of.stamp).map(|(_, entries)| entries).unwrap_or_default()
     }
 
     /// Back after the run; a nested run's map kept meanwhile is merged in.
-    pub(super) fn keep_clean(p: Option<std::path::PathBuf>, mut entries: crate::model::witnesses::QueryMap<super::PathMemoKey, super::MemoEntry>) {
+    pub(super) fn keep_clean(of: BagState, mut entries: crate::model::witnesses::QueryMap<super::PathMemoKey, super::MemoEntry>) {
         CLEAN.with(|c| {
             let mut c = c.borrow_mut();
-            if let Some(nested) = c.remove(&p) {
+            if let Some((_, nested)) = c.remove(&of.file).filter(|(stamp, _)| *stamp == of.stamp) {
                 for (k, e) in nested {
                     entries.entry(k).or_insert(e);
                 }
             }
-            c.insert(p, entries);
+            c.insert(of.file, (of.stamp, entries));
         });
     }
 }

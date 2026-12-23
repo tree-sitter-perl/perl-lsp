@@ -566,7 +566,7 @@ impl FileAnalysis {
         let mut to_push: Vec<TypeConstraint> = Vec::new();
         for (variable, func, binding) in self.variable_function_calls(module_index) {
             if self.sub_return_type_local(func).is_some()
-                || crate::model::builtins::builtin_return_type(func).is_some()
+                || crate::model::builtins::builtin_returns(func).is_some()
             {
                 continue;
             }
@@ -657,14 +657,7 @@ impl FileAnalysis {
     /// witness construction. Builder has a parallel helper that does
     /// the same thing during the walk.
     pub(crate) fn push_type_constraint(&mut self, tc: TypeConstraint) {
-        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-        let TypeConstraint { variable, scope, constraint_span: span, inferred_type: ty } = tc;
-        let mut w = Witness {
-            attachment: WitnessAttachment::Variable { name: variable, scope },
-            source: WitnessSource::Builder("type_constraint".into()),
-            payload: WitnessPayload::InferredType(ty),
-            span: Span { start: span.start, end: span.start },
-        };
+        let mut w = tc.witness(crate::model::witnesses::WitnessSource::Builder("type_constraint".into()));
         bind_variable_witness(&mut w, &self.scopes, |n, at, sc| self.variable_binding_of(n, at, sc));
         self.witnesses.push(w);
     }

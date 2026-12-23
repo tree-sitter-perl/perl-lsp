@@ -107,11 +107,6 @@ impl GatedViews {
             }
         }
     }
-
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
-        self.entries.len()
-    }
 }
 
 /// A per-file answer settled with the index, valid at the registration

@@ -27,7 +27,8 @@
 //! `query_extract_tests.rs` also measures it differentially against the
 //! real Perl builder as an accuracy net.
 
-use crate::model::file_analysis::{InferredType, Span};
+use crate::model::file_analysis::Span;
+use crate::model::witnesses::{StatedReturn, StatedType};
 use tree_sitter::{Language, Point, Query, QueryCursor, StreamingIterator, Tree};
 
 /// A pack's compiled skeleton query and its capture table, indexed by

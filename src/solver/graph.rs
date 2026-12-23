@@ -17,6 +17,7 @@
 //! finite set of cells and every change raises a bounded rank (`rank`):
 //! the rounds end without a cap.
 
+use super::arms::Arms;
 use std::collections::BTreeSet;
 use super::ty::Ty;
 use super::{HashMap, HashSet};
@@ -393,7 +394,7 @@ pub enum Shape<'a> {
 pub struct Val {
     pub open: bool,
     pub abs: Abs,
-    pub arms: Vec<Arm>,
+    pub arms: Arms,
     /// `Never` reached it: still the join's identity, but an answer that is
     /// nothing else says `Never` (a path that does not complete), not "no answer".
     pub never: bool,
@@ -1064,7 +1065,7 @@ impl Store {
             None => &self.vals[n as usize],
             Some(i) => &self.core.fresh[i],
         };
-        match (v.open, v.top, v.never, v.abs, v.arms.as_slice()) {
+        match (v.open, v.top, v.never, v.abs, &*v.arms) {
             (false, false, false, Abs::Proven, [Arm::Seq { form, slots, rest: 0, suffix: 0 }]) => Some((*form, slots.iter().map(|s| s.n).collect())),
             _ => None,
         }
@@ -1391,7 +1392,7 @@ impl Store {
                 self.seen.1 = self.seen.1.max(slots.len() as u64);
             }
         }
-        let grew = v.arms.capacity().saturating_sub(old.arms.capacity()) * std::mem::size_of::<Arm>();
+        let grew = v.arms.heap_bytes().saturating_sub(old.arms.heap_bytes());
         self.vals[c as usize] = v;
         self.core.charge(0, grew as u64);
         if cfg!(debug_assertions) || self.core.cfg.check_mono {
@@ -1786,7 +1787,7 @@ impl Core {
     }
 
     fn push(&mut self, op: Op, v: Val, frozen: bool) -> N {
-        let bytes = std::mem::size_of::<Op>() + std::mem::size_of::<Val>() + v.arms.capacity() * std::mem::size_of::<Arm>() + 5;
+        let bytes = std::mem::size_of::<Op>() + std::mem::size_of::<Val>() + v.arms.heap_bytes() + 5;
         self.charge(1, bytes as u64);
         self.ops.push(op);
         self.cell_evals.push(0);
@@ -1817,7 +1818,7 @@ impl Core {
             // it prints in too, or a round compares a raw value with its join
             return self.widened(v);
         }
-        let mut out = Val { arms: vec![], ..v.clone() };
+        let mut out = Val { arms: Arms::default(), ..v.clone() };
         for a in v.arms {
             let a = match a {
                 Arm::Seq { form, mut slots, rest, suffix } if rest > 0 && suffix > 0 => {
@@ -1831,7 +1832,7 @@ impl Core {
                 }
                 a => a,
             };
-            let one = Val { arms: vec![a], ..Val::default() };
+            let one = Val { arms: Arms::one(a), ..Val::default() };
             self.join_arms(&mut out, &one);
         }
         self.widened(out)
@@ -1921,7 +1922,7 @@ impl Core {
             match self.ops[c].clone() {
                 Op::Const if c >= first_fresh => {
                     let v = std::mem::take(&mut self.fresh[c - first_fresh]);
-                    let arms = v.arms.iter().map(|a| a.map_slots(&mut |sl| Slot { n: r(self, sl.n), ..sl })).collect();
+                    let arms = v.arms.renamed(|a| a.map_slots(&mut |sl| Slot { n: r(self, sl.n), ..sl }));
                     self.fresh[c - first_fresh] = Val { arms, ..v };
                 }
                 _ if self.frozen[c] => {}
@@ -2121,7 +2122,7 @@ impl Core {
             "Top" => self.top,
             "Never" => self.never,
             "Undef" => self.undef,
-            _ => self.done_keyed(Val { arms: vec![Arm::Atom(a.into())], ..Val::default() }),
+            _ => self.done_keyed(Val { arms: Arms::one(Arm::Atom(a.into())), ..Val::default() }),
         };
         self.atom_memo.insert(a.to_string(), n);
         n
@@ -2205,7 +2206,7 @@ impl Core {
         if let Some(n) = self.class_memo.get(c) {
             return *n;
         }
-        let n = self.done_keyed(Val { arms: vec![Arm::Class(c.into())], ..Val::default() });
+        let n = self.done_keyed(Val { arms: Arms::one(Arm::Class(c.into())), ..Val::default() });
         self.class_memo.insert(c.to_string(), n);
         n
     }
@@ -2439,13 +2440,13 @@ impl Core {
     /// A hash over slots whose values exist (a write's result, a constant).
     pub fn hash(&mut self, form: u8, keys: Vec<(String, Slot)>, rest: Option<(Slot, Slot)>) -> N {
         let arm = Self::hash_arm(form, keys.into_iter().map(|(k, s)| (k.into(), s)).collect(), rest);
-        self.done(Val { arms: vec![arm], ..Val::default() })
+        self.done(Val { arms: Arms::one(arm), ..Val::default() })
     }
 
     /// A list over slots whose values exist.
     pub fn seq(&mut self, form: u8, slots: Vec<Slot>, rest: u32, suffix: u32) -> N {
         let arm = Self::seq_arm(form, slots, rest, suffix);
-        self.done(Val { arms: vec![arm], ..Val::default() })
+        self.done(Val { arms: Arms::one(arm), ..Val::default() })
     }
 
     fn hash_arm(form: u8, mut keys: Vec<(Name, Slot)>, rest: Option<(Slot, Slot)>) -> Arm {
@@ -2527,7 +2528,7 @@ impl Core {
             }
             a => a,
         };
-        Val { arms: vec![arm], ..Val::default() }
+        Val { arms: Arms::one(arm), ..Val::default() }
     }
 
     // ---------- evaluation ----------
@@ -2750,11 +2751,11 @@ impl Core {
             }
             let slots: Vec<N> = match p {
                 Pos::New(Fresh::Hash) => {
-                    v = Val { arms: vec![Arm::Hash { form: 0, keys: vec![], rest: None }], ..Val::default() };
+                    v = Val { arms: Arms::one(Arm::Hash { form: 0, keys: vec![], rest: None }), ..Val::default() };
                     continue;
                 }
                 Pos::New(Fresh::Seq) => {
-                    v = Val { arms: vec![Arm::Seq { form: 0, slots: vec![], rest: 0, suffix: 0 }], ..Val::default() };
+                    v = Val { arms: Arms::one(Arm::Seq { form: 0, slots: vec![], rest: 0, suffix: 0 }), ..Val::default() };
                     continue;
                 }
                 Pos::Far => {
@@ -2845,7 +2846,7 @@ impl Core {
         if !v.arms.iter().any(|a| matches!(a, Arm::Loc { .. })) {
             return v;
         }
-        let mut out = Val { arms: vec![], ..v.clone() };
+        let mut out = Val { arms: Arms::default(), ..v.clone() };
         for a in &v.arms {
             match a {
                 Arm::Loc { hash, cell } => {
@@ -2854,7 +2855,7 @@ impl Core {
                     self.join_arms(&mut out, &r);
                 }
                 a => {
-                    let one = Val { arms: vec![a.clone()], ..Val::default() };
+                    let one = Val { arms: Arms::one(a.clone()), ..Val::default() };
                     self.join_arms(&mut out, &one);
                 }
             }
@@ -3010,7 +3011,7 @@ impl Core {
         // Top absorbs every shape, never absence
         if acc.top || v.top {
             let abs = acc.abs.join(v.abs).without_undef();
-            *acc = Val { open: true, abs, arms: vec![], never: false, top: true };
+            *acc = Val { open: true, abs, arms: Arms::default(), never: false, top: true };
             return;
         }
         // the join's identity takes the other side whole where its arms are
@@ -3034,31 +3035,13 @@ impl Core {
         }
     }
 
-    fn insert_arm(&mut self, out: &mut Vec<Arm>, mut t: Arm) {
+    fn insert_arm(&mut self, out: &mut Arms, mut t: Arm) {
         // one value, one spelling: the any-hash is `HashRef`, which keeps
         // beside a shape (`precise`), so the spelled-out one must too
         if self.is_any_hash_arm(&t) {
             t = Arm::Atom("HashRef".into());
         }
-        loop {
-            let mut hit = None;
-            for (i, u) in out.iter().enumerate() {
-                if let Some(j) = self.precise(u, &t) {
-                    hit = Some((i, j));
-                    break;
-                }
-            }
-            match hit {
-                Some((i, j)) => {
-                    // in order, so the place `t` goes is a search away
-                    out.remove(i);
-                    t = j;
-                }
-                None => break,
-            }
-        }
-        let at = out.partition_point(|a| a.key_cmp(&t).is_lt());
-        out.insert(at, t);
+        out.join_in(t, |held, new| self.precise(held, new));
     }
 
     fn slot_join(&mut self, a: Slot, b: Slot) -> Slot {
@@ -3339,11 +3322,11 @@ impl Core {
     /// made for the value read.
     fn read_val(&mut self, v: &Val, st: &Step, base: N) -> (Val, Vec<N>) {
         if let Step::Refs = st {
-            let arms = v.arms.iter().filter(|a| matches!(a, Arm::Seq { form: 0, .. } | Arm::Hash { form: 0, .. })).cloned().collect();
+            let arms = v.arms.kept(|a| matches!(a, Arm::Seq { form: 0, .. } | Arm::Hash { form: 0, .. }));
             return (self.norm(Val { arms, ..Val::default() }), vec![]);
         }
         if let Step::Single = st {
-            let arms = v.arms.iter().filter(|a| !matches!(a, Arm::Seq { form: 1, .. })).cloned().collect();
+            let arms = v.arms.kept(|a| !matches!(a, Arm::Seq { form: 1, .. }));
             return (self.norm(Val { arms, ..v.clone() }), vec![]);
         }
         let v = &*self.lazy_opened(v);
@@ -3564,11 +3547,7 @@ impl Core {
                 return (v.clone(), vec![]);
             }
             let mut u = v.clone();
-            let arm = Arm::Atom(made.as_ref().into());
-            if !u.arms.contains(&arm) {
-                u.arms.push(arm);
-                u.arms.sort_by(|a, b| a.key_cmp(b));
-            }
+            self.insert_arm(&mut u.arms, Arm::Atom(made.as_ref().into()));
             return (self.norm(u), vec![]);
         }
         if let PStep::Constructed = ps {
@@ -3587,7 +3566,7 @@ impl Core {
             if v.top {
                 return (v.clone(), vec![]);
             }
-            let r = Val { arms: vec![Arm::Loc { hash: *hash, cell: Slot { n: base } }], ..Val::default() };
+            let r = Val { arms: Arms::one(Arm::Loc { hash: *hash, cell: Slot { n: base } }), ..Val::default() };
             return (self.norm(r), vec![]);
         }
         if v.open {
@@ -3680,7 +3659,7 @@ impl Core {
             return v.clone();
         }
         let bare = || Arm::Atom(if hash { "HashRef" } else { "ArrayRef" }.into());
-        let mut out = Val { open: false, abs: Abs::Proven, arms: vec![], never: false, top: false };
+        let mut out = Val { open: false, abs: Abs::Proven, arms: Arms::default(), never: false, top: false };
         if v.open {
             self.insert_arm(&mut out.arms, bare());
         }
@@ -3704,7 +3683,7 @@ impl Core {
         if v.top {
             return v.clone();
         }
-        let mut out = Val { open: v.open || v.abs.undef() || v.abs.absent(), abs: Abs::Proven, arms: vec![], never: false, top: false };
+        let mut out = Val { open: v.open || v.abs.undef() || v.abs.absent(), abs: Abs::Proven, arms: Arms::default(), never: false, top: false };
         for a in &v.arms {
             let made = match a {
                 Arm::Class(c) => Some((vec![Made::Class(c.to_string())], false)),
@@ -3763,7 +3742,7 @@ impl Core {
         match tag {
             Some(o) => {
                 self.keep_opaque(&o);
-                Val { arms: vec![Arm::Atom(o.text.as_str().into())], ..Val::default() }
+                Val { arms: Arms::one(Arm::Atom(o.text.as_str().into())), ..Val::default() }
             }
             None => Val { top: true, ..Val::default() },
         }
@@ -3791,7 +3770,7 @@ impl Core {
         // of `T|…` (or of a value nothing names), any list.
         let arms = self.read_arms(v);
         let of_unknown = v.open || arms.is_empty();
-        let mut out = Val { open: false, abs: Abs::Proven, arms: vec![], never: false, top: false };
+        let mut out = Val { open: false, abs: Abs::Proven, arms: Arms::default(), never: false, top: false };
         for a in &arms {
             let made = match op {
                 L::Keys | L::Values | L::Each => {
@@ -3915,11 +3894,11 @@ impl Core {
                 Arm::Atom(code.text.as_str().into())
             }
         };
-        let mut out = Val { open: false, abs: Abs::Proven, arms: vec![], never: false, top: false };
+        let mut out = Val { open: false, abs: Abs::Proven, arms: Arms::default(), never: false, top: false };
         if v.abs.undef() || v.abs.absent() {
             match (n.undef, n.rep) {
-                (NeedUndef::Vivifies, NeedRep::Hash) => out.arms.push(Arm::Hash { form: 0, keys: vec![], rest: None }),
-                (NeedUndef::Vivifies, NeedRep::Array) => out.arms.push(Arm::Seq { form: 0, slots: vec![], rest: 0, suffix: 0 }),
+                (NeedUndef::Vivifies, NeedRep::Hash) => self.insert_arm(&mut out.arms, Arm::Hash { form: 0, keys: vec![], rest: None }),
+                (NeedUndef::Vivifies, NeedRep::Array) => self.insert_arm(&mut out.arms, Arm::Seq { form: 0, slots: vec![], rest: 0, suffix: 0 }),
                 (NeedUndef::Vivifies, NeedRep::Code) | (NeedUndef::Fails, _) => {}
                 (NeedUndef::Stays, _) => out.abs = v.abs,
             }
@@ -3927,7 +3906,7 @@ impl Core {
         if v.open {
             match n.strings {
                 true => out.open = true,
-                false => out.arms.push(bare),
+                false => self.insert_arm(&mut out.arms, bare),
             }
         }
         for a in &v.arms {
@@ -3955,13 +3934,8 @@ impl Core {
                 },
             };
             if kept {
-                out.arms.push(a.clone());
+                self.insert_arm(&mut out.arms, a.clone());
             }
-        }
-        // the arms left stand as a join holds them (a bare `ArrayRef` beside
-        // a list merges into it), so one more evaluation moves nothing
-        for a in std::mem::take(&mut out.arms) {
-            self.insert_arm(&mut out.arms, a);
         }
         if out.arms.len() > self.cfg.width_cap {
             out = self.widened(out);
@@ -4046,7 +4020,7 @@ impl Core {
     /// The value a write makes where nothing was (`my $h; $h->{k} = 1`): its
     /// slots below are `vivify` constants. `None`: the hops make nothing.
     fn vivify_val(&mut self, vals: &[Val], e: N, hops: &[Hop], vt: Option<N>, open: bool) -> Option<Val> {
-        let one = |a: Arm| Some(Val { arms: vec![a], ..Val::default() });
+        let one = |a: Arm| Some(Val { arms: Arms::one(a), ..Val::default() });
         if escapes(hops, vt) || removes(hops) {
             return None;
         }
@@ -4150,7 +4124,7 @@ impl Core {
         if lists.is_empty() {
             return self.write_one(vals, v, &[h.clone()], Some(x), replaces, site);
         }
-        let mut out = Val { open: v.open, abs: v.abs, arms: vec![], never: v.never, top: false };
+        let mut out = Val { open: v.open, abs: v.abs, arms: Arms::default(), never: v.never, top: false };
         // an open value counts as one value beside its lists, as an entry
         // that says nothing does (docs/adr/sequence-types.md, "Measuring")
         let ones = xv.top || xv.open || xv.never || xv.arms.iter().any(|a| !matches!(a, Arm::Seq { form: 1, .. }));
@@ -4166,7 +4140,7 @@ impl Core {
             self.join_arms(&mut out, &w);
         }
         for (ls, lr, lf) in lists {
-            let mut w = Val { open: v.open, abs: v.abs, arms: vec![], never: v.never, top: false };
+            let mut w = Val { open: v.open, abs: v.abs, arms: Arms::default(), never: v.never, top: false };
             for a in &self.read_arms(v) {
                 for a2 in self.splice_arm(a, h, &ls, lr, lf) {
                     self.insert_arm(&mut w.arms, a2);
@@ -4256,7 +4230,7 @@ impl Core {
     }
 
     fn write_one(&mut self, vals: &[Val], v: &Val, hops: &[Hop], vt: Option<N>, replaces: bool, site: &Site) -> Val {
-        let mut out = Val { open: v.open, abs: v.abs, arms: vec![], never: v.never, top: false };
+        let mut out = Val { open: v.open, abs: v.abs, arms: Arms::default(), never: v.never, top: false };
         // a write sees the arms as a read does (`ArrayRef` a list of anything)
         for a in &self.read_arms(v) {
             for a2 in self.write_arm(vals, a, hops, vt, replaces, site) {
@@ -5054,7 +5028,7 @@ impl Core {
             return v;
         }
         let kinds = self.kinds_of(&v.arms);
-        let mut arms: Vec<Arm> = Vec::new();
+        let mut arms = Arms::default();
         for form in [0u8, 1] {
             let seqs: Vec<(Vec<Slot>, u32, u32)> = v
                 .arms
@@ -5074,9 +5048,11 @@ impl Core {
                         log.push(step);
                     }
                 }
-                arms.push(merged);
+                self.insert_arm(&mut arms, merged);
             } else {
-                arms.extend(seqs.into_iter().map(|(slots, rest, suffix)| Arm::Seq { form, slots, rest, suffix }));
+                for (slots, rest, suffix) in seqs {
+                    self.insert_arm(&mut arms, Arm::Seq { form, slots, rest, suffix });
+                }
             }
         }
         let (tags, mut others): (Vec<Arm>, Vec<Arm>) = v.arms.iter().filter(|a| !matches!(a, Arm::Seq { .. })).cloned().partition(|a| self.is_tag(a));
@@ -5096,15 +5072,16 @@ impl Core {
         if kinds > self.cfg.width_cap {
             self.stats.widened_top += 1;
             if let Some(log) = &mut self.widen_log {
-                let step = Widened::Top(v.arms.clone());
+                let step = Widened::Top(v.arms.to_vec());
                 if !log.contains(&step) {
                     log.push(step);
                 }
             }
-            return Val { open: true, abs: v.abs.without_undef(), arms: vec![], never: false, top: true };
+            return Val { open: true, abs: v.abs.without_undef(), arms: Arms::default(), never: false, top: true };
         }
-        arms.extend(others);
-        arms.sort_by(|a, b| a.key_cmp(b));
+        for a in others {
+            self.insert_arm(&mut arms, a);
+        }
         Val { open: v.open, abs: v.abs, arms, never: v.never, top: v.top }
     }
 }
@@ -5327,7 +5304,7 @@ impl Store {
                 };
                 arms.push(a.map_slots(&mut |s| Slot { n: res(self, s.n) }));
             }
-            pruned.insert(*n, Val { open: v.open, abs: v.abs, arms, never: false, top: v.top });
+            pruned.insert(*n, Val { open: v.open, abs: v.abs, arms: Arms::of_answer(arms), never: false, top: v.top });
         }
         // 3b. a location is its cell's arms held by reference: inhabited
         // whatever the cell holds (pruning kept it), and a cell met again
@@ -5354,9 +5331,9 @@ impl Store {
                     });
                 }
             }
-            out.sort_by(|a, b| a.key_cmp(b));
-            out.dedup();
-            pruned.get_mut(&n).expect("located").arms = out;
+            let mut seen = HashSet::default();
+            out.retain(|a| seen.insert(a.clone()));
+            pruned.get_mut(&n).expect("located").arms = Arms::of_answer(out);
         }
         // 4. minimise (Moore refinement over the finite graph). Absence is
         // read as a mark on the edge, as the engine keeps it on the slot
@@ -5427,8 +5404,7 @@ impl Store {
             let c = class[i];
             if rep[c].is_none() {
                 let v = &pruned[n];
-                let mut arms: Vec<Arm> = v.arms.iter().map(|a| a.map_slots(&mut |s| Slot { n: node_of(idx[&s.n], &mut twin) as N })).collect();
-                arms.sort_by(|a, b| a.key_cmp(b));
+                let arms = Arms::of_answer(v.arms.iter().map(|a| a.map_slots(&mut |s| Slot { n: node_of(idx[&s.n], &mut twin) as N })).collect());
                 rep[c] = Some(Val { open: v.open, abs: v.abs.without_absent(), arms, never: false, top: v.top });
             }
         }
@@ -5814,7 +5790,7 @@ impl Parts {
         let v = Val { open: self.open, top: self.top, abs: Abs::from_flags(self.absent, self.undef), ..Val::default() };
         let mut acc = st.norm(v);
         for a in self.arms {
-            let one = Val { arms: vec![a], ..Val::default() };
+            let one = Val { arms: Arms::one(a), ..Val::default() };
             st.join_arms(&mut acc, &one);
         }
         (acc, self.ids)

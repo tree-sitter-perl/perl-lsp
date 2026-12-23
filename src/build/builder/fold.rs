@@ -376,7 +376,7 @@ impl<'a> Builder<'a> {
             std::collections::HashSet::new();
         // An arm that returns `undef` is that value, not an `Expr` read.
         let arm = |span: Span, undef: bool| match undef {
-            true => ReturnExpr::Concrete(InferredType::Undef),
+            true => StatedType::null().into(),
             false => ReturnExpr::Of(WitnessAttachment::Expr(span)),
         };
         for ri in &self.return_infos {

@@ -10,6 +10,7 @@
 use super::lower::{Lower, LowerMemo};
 use super::lower::{held_size, printed_size};
 use super::{Kinds, Value};
+use crate::solver::arms::Arms;
 use crate::solver::graph::{SolveConfig, Step, Store, N};
 use crate::solver::HashMap;
 
@@ -321,7 +322,7 @@ pub fn join_traced<K: Kinds>(values: &[&Value<K>], order: &dyn crate::solver::or
     let mut read = |arms: Vec<crate::solver::graph::Arm>| -> Option<Vec<Value<K>>> {
         arms.into_iter()
             .map(|a| {
-                let n = vs.store.done(Val { arms: vec![a], ..Val::default() });
+                let n = vs.store.done(Val { arms: Arms::one(a), ..Val::default() });
                 vs.read(n, usize::MAX).flatten()
             })
             .collect()

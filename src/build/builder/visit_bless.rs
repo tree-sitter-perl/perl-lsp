@@ -67,7 +67,7 @@ impl<'a> Builder<'a> {
                 None => return,
             },
         };
-        self.push_var_type_constraint(obj, node, InferredType::ClassName(class));
+        self.push_var_type_constraint(obj, node, crate::model::witnesses::StatedType::class(class));
     }
 
     /// The class a `bless`'s class argument spells: `__PACKAGE__`, or a
