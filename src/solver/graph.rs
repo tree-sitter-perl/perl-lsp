@@ -201,6 +201,16 @@ pub trait EngineRules: Sync {
     fn is_placeholder(&self, v: &super::ty::OpaqueValue) -> bool;
 }
 
+/// What the join asks of a value held whole.
+struct OpaqueFacts {
+    /// The class it is an object of (`EngineRules::class_name`).
+    class: Option<Name>,
+    /// The class it names (`EngineRules::names_class`).
+    names: Option<Name>,
+    /// Whether it is a string (`WholeKind::String`).
+    string: bool,
+}
+
 /// One object `EngineRules::new_object` builds.
 pub enum Made {
     Class(String),
@@ -856,8 +866,9 @@ pub struct Core {
     below_class: HashMap<Name, Vec<Name>>,
     /// Every pair of classes the holder has answered, either way.
     isa_asked: HashMap<(Name, Name), bool>,
-    /// The class each opaque atom is an object of (`EngineRules::class_name`).
-    opaque_class: HashMap<Name, Option<Name>>,
+    /// What the join asks of each atom in `opaque`, answered once
+    /// (`keep_opaque`).
+    opaque_facts: HashMap<Name, OpaqueFacts>,
     /// The atoms that stand for a value still to come
     /// (`EngineRules::is_placeholder`): no width counts them.
     placeholders: HashSet<Name>,
@@ -1715,7 +1726,7 @@ impl Core {
             isa: HashSet::default(),
             below_class: HashMap::default(),
             isa_asked: HashMap::default(),
-            opaque_class: HashMap::default(),
+            opaque_facts: HashMap::default(),
             placeholders: HashSet::default(),
             sites: Sites::default(),
             below_memo: HashMap::default(),
@@ -2160,6 +2171,11 @@ impl Core {
         if v.as_ref().is_some_and(|v| self.cfg.engine.is_placeholder(v)) {
             self.placeholders.insert(name.clone());
         }
+        let engine = self.cfg.engine;
+        let class = v.as_ref().and_then(|v| engine.class_name(v)).map(|c| Name::from(c.as_str()));
+        let names = v.as_ref().and_then(|v| engine.names_class(v)).map(|c| Name::from(c.as_str()));
+        let string = v.as_ref().is_some_and(|v| matches!(engine.kind(v), WholeKind::String));
+        self.opaque_facts.insert(name.clone(), OpaqueFacts { class, names, string });
         self.opaque.insert(name, v);
     }
 
@@ -2704,11 +2720,11 @@ impl Core {
                     sum += many * many;
                     continue;
                 }
-                Arm::Atom(x) => self.opaque.get(&**x).and_then(Option::as_ref).and_then(|v| self.cfg.engine.class_name(v)),
+                Arm::Atom(_) => self.opaque_facts(a).and_then(|f| f.class.as_ref()),
                 _ => continue,
             };
             if let Some(c) = held {
-                under.extend(self.below_class.get(&Name::from(c.as_str())).into_iter().flatten());
+                under.extend(self.below_class.get(c).into_iter().flatten());
                 sum += many;
             } else if self.is_tag(a) {
                 sum += 1;
@@ -3038,44 +3054,54 @@ impl Core {
         if self.is_any_hash_arm(&t) {
             t = Arm::Atom("HashRef".into());
         }
-        out.join_in(t, |held, new| self.precise(held, new));
+        if self.stands_alone(&t) {
+            if cfg!(debug_assertions) {
+                for held in out.iter() {
+                    assert!(*held == t || self.precise(held, &t).is_none(), "{t:?} stands alone, yet joins {held:?}");
+                }
+            }
+            return out.place(t);
+        }
+        out.join_in(t, |held, new| if self.stands_alone(held) { None } else { self.precise(held, new) });
     }
 
     fn slot_join(&mut self, a: Slot, b: Slot) -> Slot {
         Slot { n: self.join(&[a.n, b.n]) }
     }
 
-    /// The class `a` is an object of: its own, or an opaque atom's
-    /// (`EngineRules::class_name`, asked once per atom).
-    fn class_of(&mut self, a: &Arm) -> Option<Name> {
+    /// What the engine says of the value `a` holds whole; `None` for any
+    /// other arm.
+    fn opaque_facts(&self, a: &Arm) -> Option<&OpaqueFacts> {
+        match a {
+            Arm::Atom(x) => self.opaque_facts.get(x),
+            Arm::Class(_) | Arm::Hash { .. } | Arm::Seq { .. } | Arm::Loc { .. } => None,
+        }
+    }
+
+    /// Whether no arm but itself joins `a` precisely: a value held whole
+    /// that is no object of a class and no string (a pass's name, a code
+    /// reference). A union may hold hundreds of these, one for each unsolved
+    /// write to a slot, so a join must not weigh each against every other.
+    fn stands_alone(&self, a: &Arm) -> bool {
+        self.opaque_facts(a).is_some_and(|f| f.class.is_none() && f.names.is_none() && !f.string)
+    }
+
+    /// The class `a` is an object of: its own, or an opaque atom's.
+    fn class_of(&self, a: &Arm) -> Option<Name> {
         match a {
             Arm::Class(c) => Some(c.clone()),
-            Arm::Atom(x) if self.opaque.contains_key(&**x) => {
-                if let Some(c) = self.opaque_class.get(x) {
-                    return c.clone();
-                }
-                let c = self.opaque.get(&**x).and_then(Option::as_ref).and_then(|v| self.cfg.engine.class_name(v)).map(|c| Name::from(c.as_str()));
-                self.opaque_class.insert(x.clone(), c.clone());
-                c
-            }
-            _ => None,
+            a => self.opaque_facts(a)?.class.clone(),
         }
     }
 
     /// The class a string tag names (`EngineRules::names_class`).
-    fn names_class(&self, a: &Arm) -> Option<Name> {
-        let Arm::Atom(x) = a else { return None };
-        let v = self.opaque.get(&**x)?.as_ref()?;
-        self.cfg.engine.names_class(v).map(|c| Name::from(c.as_str()))
+    fn names_class(&self, a: &Arm) -> Option<&Name> {
+        self.opaque_facts(a)?.names.as_ref()
     }
 
     /// A string: `String`, or an atom the engine holds as one (a tag).
     fn is_string_arm(&self, a: &Arm) -> bool {
-        match a {
-            Arm::Atom(x) if &**x == "String" => true,
-            Arm::Atom(x) => self.opaque.get(&**x).and_then(Option::as_ref).is_some_and(|v| matches!(self.cfg.engine.kind(v), WholeKind::String)),
-            _ => false,
-        }
+        matches!(a, Arm::Atom(x) if &**x == "String") || self.opaque_facts(a).is_some_and(|f| f.string)
     }
 
     /// A string that says what it names (`ref $x`), short of `String`.
@@ -3134,7 +3160,7 @@ impl Core {
             (Some(c), Some(d)) => c != d && self.isa.contains(&(c, d)),
             // a string stands under the class it names, and so under that
             // class's ancestors
-            (None, Some(d)) => self.cfg.rules.class_name_is_class && self.names_class(x).is_some_and(|c| c == d || self.isa.contains(&(c, d))),
+            (None, Some(d)) => self.cfg.rules.class_name_is_class && self.names_class(x).is_some_and(|c| *c == d || self.isa.contains(&(c.clone(), d.clone()))),
             (Some(_), None) => false,
             (None, None) => match y {
                 Arm::Atom(q) if &**q == "String" => self.is_string_arm(x),
