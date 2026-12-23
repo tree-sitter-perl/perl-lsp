@@ -105,7 +105,8 @@ impl FileAnalysis {
     pub fn child_contract_breaches(&self, idx: Option<&dyn CrossFileLookup>) -> Vec<ContractBreach> {
         let mut classes: Vec<&String> = self.package_parent_edges().filter(|(_, p)| !p.is_empty()).map(|(c, _)| c).collect();
         classes.sort();
-        let mut uses: HashMap<String, Arc<Vec<(ClassFile, Vec<OwnUse>)>>> = HashMap::new();
+        let mut files: HashMap<String, Arc<Vec<ClassFile>>> = HashMap::new();
+        let mut defined_by: HashMap<(String, String), Option<String>> = HashMap::new();
         let mut out = Vec::new();
         for class in classes {
             let mut above: Vec<String> = Vec::new();
@@ -115,31 +116,31 @@ impl FileAnalysis {
                 }
                 std::ops::ControlFlow::Continue(())
             });
+            let mut definer = |on: &str, method: &str| {
+                defined_by
+                    .entry((on.to_string(), method.to_string()))
+                    .or_insert_with(|| self.resolve_method_in_ancestors(on, method, idx).map(|r| r.class().to_string()))
+                    .clone()
+            };
             for parent in &above {
-                let files = uses.entry(parent.clone()).or_insert_with(|| Arc::new(self.own_uses_of(parent, idx))).clone();
-                for (file, uses) in files.iter() {
-                    self.breaches_of(class, parent, file, uses, idx, &mut out);
+                let files = files.entry(parent.clone()).or_insert_with(|| Arc::new(self.files_of(parent, idx))).clone();
+                for file in files.iter() {
+                    self.breaches_of(class, parent, file, &mut definer, idx, &mut out);
                 }
             }
         }
         out
     }
 
-    /// The files that write `class`, with what its own methods do with the
-    /// results of the methods they call on their object.
-    fn own_uses_of<'a>(&'a self, class: &str, idx: Option<&dyn CrossFileLookup>) -> Vec<(ClassFile<'a>, Vec<OwnUse>)> {
+    /// The files that write `class`.
+    fn files_of<'a>(&'a self, class: &str, idx: Option<&dyn CrossFileLookup>) -> Vec<ClassFile<'a>> {
         if self.packages.contains_key(class) {
-            return vec![(ClassFile::Here(self), self.own_uses(class))];
+            return vec![ClassFile::Here(self)];
         }
         let Some(idx) = idx else { return Vec::new() };
         idx.visible_def_candidates(class, Acquire::Land)
             .iter()
-            .map(|cached| {
-                let analysis = idx.whole_present(cached);
-                let uses = analysis.own_uses(class);
-                (ClassFile::There { path: cached.path.to_path_buf(), analysis }, uses)
-            })
-            .filter(|(_, uses)| !uses.is_empty())
+            .map(|cached| ClassFile::There { path: cached.path.to_path_buf(), analysis: idx.whole_present(cached) })
             .collect()
     }
 
@@ -148,25 +149,25 @@ impl FileAnalysis {
         class: &str,
         parent: &str,
         file: &ClassFile,
-        uses: &[OwnUse],
+        definer: &mut dyn FnMut(&str, &str) -> Option<String>,
         idx: Option<&dyn CrossFileLookup>,
         out: &mut Vec<ContractBreach>,
     ) {
-        let definer = |on: &str, method: &str| self.resolve_method_in_ancestors(on, method, idx).map(|r| r.class().to_string());
         let theirs = file.analysis();
+        // Most of what a parent calls is what every class below it gets too,
+        // so the methods this one answers itself pick the uses to look at.
+        let mut answers_itself = |method: &str| definer(class, method).is_some_and(|p| definer(parent, method).as_deref() != Some(&p));
+        let uses = theirs.own_uses(parent, &mut answers_itself);
         // The same value read at several uses is one finding, at the first.
         let mut said: HashSet<(String, String)> = HashSet::new();
-        for u in uses {
+        for u in &uses {
             let Some(provider) = definer(class, &u.method) else { continue };
-            if definer(parent, &u.method).as_deref() == Some(&provider) {
-                continue;
-            }
             let Some(caller) = theirs.enclosing_callable_at(u.site.start).map(|s| s.name.clone()) else { continue };
             // A class that replaced the caller runs none of its uses.
             if definer(class, &caller).as_deref() != Some(parent) {
                 continue;
             }
-            let pairs_up = |c: &str| definer(c, &caller).as_deref() == Some(parent) && definer(c, &u.method).as_deref() == Some(&provider);
+            let mut pairs_up = |c: &str| definer(c, &caller).as_deref() == Some(parent) && definer(c, &u.method).as_deref() == Some(&provider);
             if provider != class && (pairs_up(&provider) || self.declared_parents(class).iter().any(|p| pairs_up(p))) {
                 continue;
             }
@@ -287,9 +288,9 @@ impl FileAnalysis {
         at
     }
 
-    /// Every use of what a method of `class` called on its own object
-    /// returned, in source order.
-    fn own_uses(&self, class: &str) -> Vec<OwnUse> {
+    /// Every use of what a `wanted` method that `class` called on its own
+    /// object returned, in source order.
+    fn own_uses(&self, class: &str, wanted: &mut dyn FnMut(&str) -> bool) -> Vec<OwnUse> {
         // The calls, by their span and by the variable that keeps the result.
         let mut calls: HashMap<Span, OwnCall> = HashMap::new();
         for w in self.witnesses.all() {
@@ -301,6 +302,9 @@ impl FileAnalysis {
             else {
                 continue;
             };
+            if !wanted(name) {
+                continue;
+            }
             let within = self.enclosing_callable_at(w.span.start).and_then(|s| s.package.as_deref());
             if within != Some(class) {
                 continue;

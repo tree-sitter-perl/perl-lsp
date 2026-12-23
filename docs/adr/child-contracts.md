@@ -53,7 +53,12 @@ to the child's value because they are the same witnesses.
 ## Cost
 
 The check runs per open file, over the classes it declares. It keeps nothing
-between runs: a parent's uses are listed once per check and dropped with it.
+between runs. Each method name a parent calls is resolved once from the class and
+once from the parent, and only the names the two answer differently are read
+further, so the cost follows the overrides, not the size of the parents.
+A warm `--check` with the option on takes Conch from 2.3 s to 2.5 s and leaves
+Bugzilla's 6.7 s where it was, for up to 60 MB more at the peak (2026-12-23,
+three runs each).
 The two asks per use go through the answer memo like any hover.
 
 ## What it finds
