@@ -3069,3 +3069,32 @@ fn a_module_global_opens_past_entry_and_each_call() {
     assert_eq!(fa.inferred_type_via_bag("k", Point { row: 3, column: 0 }), Some(InferredType::Undef), "module code keeps what it writes");
 }
 
+
+/// Every write python's list and dict methods and subscripts make is the
+/// solver's: a subscript no syntax says the container of keeps what the
+/// container is, a default lands only where the key may be missing, and an
+/// extend by something whose values nothing names adds any number of them.
+#[test]
+fn list_and_dict_edits_say_what_they_leave() {
+    let shown = |body: &str| {
+        let fa = py_in(&format!("def f(k, c, ys):\n{body}    return v\n"), None);
+        fa.sub_return_type_at_arity("f", None).map(|t| fa.render_type(&t)).unwrap_or_default()
+    };
+    let lines = |ls: &[&str]| ls.iter().map(|l| format!("    {l}\n")).collect::<String>();
+    // The caller holds what is returned, so each part reads open beside it.
+    let all = [
+        (lines(&["v = {'a': 1}", "v.setdefault('a', 'x')"]), "{ a: Hopefully<Numeric|…>, … }"),
+        (lines(&["v = {'a': 1}", "v.setdefault('b', 'x')"]), "{ a: Hopefully<Numeric|…>, b: Hopefully<String|…>, … }"),
+        (lines(&["v = {}", "if c: v['a'] = 1", "v.setdefault('a', 'x')"]), "{ a: Hopefully<Numeric|String|…>, … }"),
+        (lines(&["v = [1]", "v.extend(['x'])"]), "tuple[Numeric|…, String|…, …]"),
+        (lines(&["v = [1]", "v.extend(ys)"]), "tuple[Numeric|…, …]"),
+        (lines(&["v = [1]", "for y in ys: v.extend(['x'])"]), "Sequence<Numeric|…, (String|…)…>"),
+        (lines(&["v = ['b', 1]", "v.sort()"]), "tuple[Numeric|String|…, Numeric|String|…, …]"),
+        (lines(&["v = {'a': 1}", "v[k] = 'x'"]), "{ a: Hopefully<Numeric|String|…>, … }"),
+        (lines(&["v = [1, 2]", "v[k] = 'x'"]), "Sequence<Numeric|String|…, Numeric|String|…, (String|…)…>"),
+        (lines(&["v = {'p': {}}", "v['p'][k] = 'x'"]), "{ p: Hopefully<dict[String, String]|…>, … }"),
+    ];
+    for (body, want) in &all {
+        assert_eq!(shown(body), *want, "{body}");
+    }
+}

@@ -1798,23 +1798,12 @@ impl From<Unlowered> for Unspelled {
 /// An engine write's hops as the solver lays them (`replaces` closing the
 /// path, as `lay_closed` reads one).
 fn write_path(hops: &[crate::model::file_analysis::WriteKey], replaces: bool) -> Vec<crate::solver::graph::Step> {
-    write_path_spelled(hops, replaces).0
-}
-
-/// `write_path`, and whether every hop has a spelling of its own (one the
-/// solver has none for is laid as a write of anything).
-fn write_path_spelled(hops: &[crate::model::file_analysis::WriteKey], replaces: bool) -> (Vec<crate::solver::graph::Step>, bool) {
-    let mut spelled = true;
     let mut path = Vec::with_capacity(hops.len() + 1);
-    for h in hops {
-        let (hop, own) = crate::model::file_analysis::solver_write_hop(h);
-        spelled &= own;
-        path.push(crate::solver::graph::Step::W(hop));
-    }
+    path.extend(hops.iter().map(|h| crate::solver::graph::Step::W(crate::model::file_analysis::solver_write_hop(h))));
     if replaces {
         path.push(crate::solver::graph::Step::W(crate::solver::graph::Hop::Replaces));
     }
-    (path, spelled)
+    path
 }
 
 impl SysKey {
@@ -2121,13 +2110,7 @@ pub fn lazy_named<'t>(x: &'t InferredType, names: &[String]) -> Option<&'t crate
 
 /// `write_closed`'s write, laid by the solver.
 fn lay_closed(base: &InferredType, value: Option<&InferredType>, hops: &[crate::model::file_analysis::WriteKey], replaces: bool, rules: LangRules) -> Closed {
-    let (path, spelled) = write_path_spelled(hops, replaces);
-    // The solver lays a write it has no hop for as a write of anything
-    // (`solver_write_hop`); the registry keeps its own rule there.
-    if !spelled {
-        crate::util::ghost_stats::count("extend.native_unspelled");
-        return Closed::Declined;
-    }
+    let path = write_path(hops, replaces);
     // The write widens nothing: the joins its answer meets do. A print the
     // budget cuts would lose what the registry holds whole, so that write
     // stays the registry's.
