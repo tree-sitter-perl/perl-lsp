@@ -180,6 +180,10 @@ pub struct Surface {
     /// type (`…` before and after) would not show. Empty at
     /// `SurfaceDepth::Equations`.
     pub answers: Vec<(crate::model::witnesses::ConclusionKey, u64)>,
+    /// A digest of what `answers` went on without (`EdgeAnswers::asked`,
+    /// `EdgeAnswers::receivers`), and of the answers under a class no other
+    /// file can name. `None` at `SurfaceDepth::Equations`.
+    pub assumed: Option<u64>,
     /// The stamp of the file's equations (`FileAnalysis::equations_stamp`),
     /// where `answers` does not say all: at `SurfaceDepth::Equations`, and
     /// where some answer is no system of its own.
@@ -484,20 +488,34 @@ impl Surface {
             (&a.package, &a.member.name, a.member.kind).cmp(&(&b.package, &b.member.name, b.member.kind))
         });
         gated.dedup();
-        // An anonymous class's name is where it is written, so a value that
-        // may be one of it reads as anything here.
-        let spell = |t: &InferredType| {
-            let t = despan(t);
-            t.rewrite(&mut |n| n.class_name().is_some_and(|c| anonymous.contains(c)).then_some(InferredType::Unknown), &mut |_| None).unwrap_or(t)
-        };
-        let mut asked = match solved {
-            true => fa.edge_answers(&spell),
-            false => Vec::new(),
-        };
-        // No other file can name an anonymous class, so none asks these.
-        asked.retain(|(k, _)| !matches!(k, crate::model::witnesses::ConclusionKey::Member { owner, .. } if anonymous.contains(owner.as_str())));
-        let says_all = solved && asked.iter().all(|(_, d)| d.is_some());
-        let answers = asked.into_iter().filter_map(|(k, d)| Some((k, d?))).collect();
+        // An anonymous class's name is where it is written: its place among
+        // the file's says which it is, and an edit that moves it leaves
+        // that alone.
+        let mut nameless: Vec<&str> = anonymous.iter().copied().collect();
+        nameless.sort_by_cached_key(|n| feed.symbols.iter().position(|s| s.name == *n));
+        let spell = crate::model::witnesses::solver::stored::Spell { nameless: &nameless };
+        let edge = solved.then(|| fa.edge_answers(&spell));
+        let says_all = edge.as_ref().is_some_and(|e| e.keys.iter().all(|(_, d)| d.is_some()) && !e.receivers.contains(&None));
+        let mut answers = Vec::new();
+        let assumed = edge.map(|e| {
+            let mut unnamed: Vec<(String, String, u64)> = Vec::new();
+            for (k, d) in e.keys {
+                let Some(d) = d else { continue };
+                match &k {
+                    crate::model::witnesses::ConclusionKey::Member { owner, name, aspect, .. } if anonymous.contains(owner.as_str()) => {
+                        unnamed.extend(spell.name(owner).map(|o| (o, format!("{name} {aspect:?}"), d)));
+                    }
+                    _ => answers.push((k, d)),
+                }
+            }
+            unnamed.sort_unstable();
+            let asked: std::collections::BTreeSet<String> = e
+                .asked
+                .into_iter()
+                .map(|s| nameless.iter().enumerate().fold(s, |s, (n, a)| s.replace(a, &format!("#{n}"))))
+                .collect();
+            crate::model::witnesses::wire_hash(&(asked, e.receivers, unnamed))
+        });
         let mut macros: Vec<MacroSurface> = feed
             .macro_defs
             .iter()
@@ -538,6 +556,7 @@ impl Surface {
             app_surface_consumers: sorted(feed.app_surface_consumers),
             dbic_source_name: feed.dbic_source_name.clone(),
             answers,
+            assumed,
             equations: (!says_all).then(|| fa.equations_stamp().unwrap_or_else(|| fa.witnesses.content_fingerprint())),
         }
     }
@@ -549,7 +568,7 @@ impl Surface {
 /// shifts on unrelated edits AND is meaningless to another file — only the
 /// `Member` edge is both stable and cross-file-resolvable. Container
 /// variants recurse.
-fn despan(t: &InferredType) -> InferredType {
+pub(crate) fn despan(t: &InferredType) -> InferredType {
     use crate::model::witnesses::{MemberAspect, WitnessAttachment};
     let despanned = t.rewrite(
         &mut |t| match t {
@@ -577,21 +596,37 @@ pub enum SurfaceVerdict {
     Changed,
 }
 
+/// What one file reads of others: the files that declare a name, or those
+/// that declare a subclass of it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Read {
+    Name(String),
+    Below(String),
+}
+
+impl Read {
+    fn name(&self) -> &str {
+        match self {
+            Read::Name(n) | Read::Below(n) => n,
+        }
+    }
+}
+
 /// What the index retains per file: enough to answer "did the surface
-/// change?" (the fingerprint) and "who consumes what this file provides?"
-/// (the provided names) — NOT the surface itself. Full surfaces resident
+/// change?" (the fingerprint) and "who reads this file?"
+/// (the names it is read under) — NOT the surface itself. Full surfaces resident
 /// for every indexed file would rebuild the payload the eviction axes
 /// stripped (cpp macro BODIES ride the surface); persistence of full
 /// surfaces belongs to the warm-start blob, not this index.
 struct SurfaceRecord {
     fingerprint: u64,
-    /// Names the file provides (its declared packages).
-    provided: Vec<String>,
+    /// What the file is read as (`FreshnessIndex::reached_by`).
+    reached_by: Vec<Read>,
     /// Names the LAST re-record dropped (renamed/deleted packages).
     /// Consumers of a departed name are exactly the ones its removal
-    /// breaks, so the dirty walk seeds from `provided ∪ stale_provided`
+    /// breaks, so the dirty walk seeds from `reached_by ∪ stale_reached_by`
     /// until the next re-record replaces the set.
-    stale_provided: Vec<String>,
+    stale_reached_by: Vec<Read>,
 }
 
 /// The value `FreshnessIndex` records for a surface.
@@ -618,13 +653,13 @@ pub fn surface_fingerprint(s: &Surface) -> u64 {
     // Every field but `uses`; a new one is named here or does not compile.
     let Surface {
         packages, free_values, free_methods, macros, includes, imports, uses: _, exports, exports_ok, loader_shapes,
-        export_tags, reexports, plugin_bridges, gated, app_surface_consumers, dbic_source_name, answers, equations,
+        export_tags, reexports, plugin_bridges, gated, app_surface_consumers, dbic_source_name, answers, assumed, equations,
     } = s;
     let _ = bincode::serialize_into(
         &mut w,
         &(
             (packages, free_values, free_methods, macros, includes, imports, exports, exports_ok, loader_shapes),
-            (export_tags, reexports, plugin_bridges, gated, app_surface_consumers, dbic_source_name, answers, equations),
+            (export_tags, reexports, plugin_bridges, gated, app_surface_consumers, dbic_source_name, (answers, assumed, equations)),
         ),
     );
     w.0.finish()
@@ -640,11 +675,11 @@ pub fn surface_fingerprint(s: &Surface) -> u64 {
 #[derive(Default)]
 pub struct FreshnessIndex {
     surfaces: dashmap::DashMap<std::path::PathBuf, SurfaceRecord>,
-    /// provider NAME (package/module) → consumer paths.
-    consumers: dashmap::DashMap<String, std::collections::HashSet<std::path::PathBuf>>,
-    /// consumer path → the provider names it last declared edges to
+    /// what is read → consumer paths.
+    consumers: dashmap::DashMap<Read, std::collections::HashSet<std::path::PathBuf>>,
+    /// consumer path → what it last declared edges to
     /// (the removal half — edges must not accumulate across re-records).
-    deps_of: dashmap::DashMap<std::path::PathBuf, Vec<String>>,
+    deps_of: dashmap::DashMap<std::path::PathBuf, Vec<Read>>,
     /// Monotone count of MUTATING writes (Changed/FirstSeen records and
     /// removes, and a record that moves the names it reads; any other
     /// Unchanged record touches nothing and doesn't count).
@@ -656,28 +691,39 @@ pub struct FreshnessIndex {
 
 impl FreshnessIndex {
     /// Names `s` DEPENDS on: its imports, the classes it uses, every
-    /// package's parents, and the
-    /// classes its plugins bridge onto.
-    fn dep_names(s: &Surface) -> Vec<String> {
-        let mut names: Vec<String> = s.imports.iter().chain(&s.uses).cloned().collect();
+    /// package's parents, and the classes its plugins bridge onto; and the
+    /// subclasses of its own packages, because a call on a method's own
+    /// receiver runs their overrides.
+    fn deps(s: &Surface) -> Vec<Read> {
+        let mut deps: Vec<Read> = s.imports.iter().chain(&s.uses).chain(&s.plugin_bridges).cloned().map(Read::Name).collect();
         for p in &s.packages {
-            names.extend(p.parents.iter().cloned());
+            deps.push(Read::Below(p.name.clone()));
+            deps.extend(p.parents.iter().cloned().map(Read::Name));
         }
-        names.extend(s.plugin_bridges.iter().cloned());
-        names.sort_unstable();
-        names.dedup();
-        names
+        deps.sort_unstable();
+        deps.dedup();
+        deps
     }
 
-    /// Names `s` PROVIDES: its declared packages (the keys consumers'
-    /// edges point at — Perl imports/extends by package name).
-    fn provided_names(s: &Surface) -> impl Iterator<Item = &str> {
-        s.packages.iter().map(|p| p.name.as_str())
+    /// What a file that reads `s` reads it as: each of its packages, and a
+    /// subclass of each class they extend, which that class's own readers
+    /// read through it.
+    fn reached_by(s: &Surface) -> Vec<Read> {
+        let mut reached: Vec<Read> = Vec::new();
+        for p in &s.packages {
+            reached.push(Read::Name(p.name.clone()));
+            for parent in &p.parents {
+                reached.extend([Read::Name(parent.clone()), Read::Below(parent.clone())]);
+            }
+        }
+        reached.sort_unstable();
+        reached.dedup();
+        reached
     }
 
     /// Whom `path` reads now. Its own surface can stand while this moves (a
     /// body that calls one more class), so no verdict gates it.
-    fn record_deps(&self, path: &std::path::Path, new: Vec<String>) {
+    fn record_deps(&self, path: &std::path::Path, new: Vec<Read>) {
         let old = self.deps_of.get(path).map(|d| d.clone()).unwrap_or_default();
         if old == new && self.deps_of.contains_key(path) {
             return;
@@ -704,23 +750,22 @@ impl FreshnessIndex {
             Some(old) if old.fingerprint == fingerprint => SurfaceVerdict::Unchanged,
             Some(_) => SurfaceVerdict::Changed,
         };
-        self.record_deps(path, Self::dep_names(&surface));
+        self.record_deps(path, Self::deps(&surface));
         if verdict != SurfaceVerdict::Unchanged {
             self.writes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let provided: Vec<String> =
-                Self::provided_names(&surface).map(str::to_owned).collect();
-            let stale_provided: Vec<String> = match self.surfaces.get(path) {
+            let reached_by = Self::reached_by(&surface);
+            let stale_reached_by: Vec<Read> = match self.surfaces.get(path) {
                 Some(old) => old
-                    .provided
+                    .reached_by
                     .iter()
-                    .filter(|n| !provided.contains(n))
+                    .filter(|n| reached_by.binary_search(n).is_err())
                     .cloned()
                     .collect(),
                 None => Vec::new(),
             };
             self.surfaces.insert(
                 path.to_path_buf(),
-                SurfaceRecord { fingerprint, provided, stale_provided },
+                SurfaceRecord { fingerprint, reached_by, stale_reached_by },
             );
         }
         verdict
@@ -737,7 +782,8 @@ impl FreshnessIndex {
     /// — the other half of the overlay key: enrichment reads exactly
     /// these providers' surfaces.
     pub fn deps_of_names(&self, path: &std::path::Path) -> Vec<String> {
-        self.deps_of.get(path).map(|v| v.clone()).unwrap_or_default()
+        let Some(deps) = self.deps_of.get(path) else { return Vec::new() };
+        deps.iter().filter_map(|d| match d { Read::Name(n) => Some(n.clone()), Read::Below(_) => None }).collect()
     }
 
     /// Records held and a heap estimate in bytes: the path, name and
@@ -746,16 +792,16 @@ impl FreshnessIndex {
     pub fn heap_estimate(&self) -> (usize, usize) {
         use std::mem::size_of;
         let path = |p: &std::path::Path| p.as_os_str().len() + size_of::<std::path::PathBuf>();
-        let names = |v: &[String]| v.iter().map(|n| n.len() + size_of::<String>()).sum::<usize>();
+        let names = |v: &[Read]| v.iter().map(|n| n.name().len() + size_of::<Read>()).sum::<usize>();
         let mut bytes = 0;
         for r in self.surfaces.iter() {
-            bytes += path(r.key()) + size_of::<SurfaceRecord>() + names(&r.provided) + names(&r.stale_provided);
+            bytes += path(r.key()) + size_of::<SurfaceRecord>() + names(&r.reached_by) + names(&r.stale_reached_by);
         }
         for d in self.deps_of.iter() {
-            bytes += path(d.key()) + size_of::<Vec<String>>() + names(d.value());
+            bytes += path(d.key()) + size_of::<Vec<Read>>() + names(d.value());
         }
         for c in self.consumers.iter() {
-            bytes += c.key().len() + size_of::<String>() + c.value().iter().map(|p| path(p)).sum::<usize>();
+            bytes += c.key().name().len() + size_of::<Read>() + c.value().iter().map(|p| path(p)).sum::<usize>();
         }
         (self.surfaces.len(), bytes)
     }
@@ -787,25 +833,25 @@ impl FreshnessIndex {
         changed_path: &std::path::Path,
     ) -> std::collections::HashSet<std::path::PathBuf> {
         let mut dirty: std::collections::HashSet<std::path::PathBuf> = Default::default();
-        let mut frontier: Vec<String> = match self.surfaces.get(changed_path) {
-            // stale_provided too: a RENAMED/DELETED package's consumers are
+        let mut frontier: Vec<Read> = match self.surfaces.get(changed_path) {
+            // stale_reached_by too: a RENAMED/DELETED package's consumers are
             // exactly the ones its departure broke.
             Some(r) => {
-                r.provided.iter().chain(r.stale_provided.iter()).cloned().collect()
+                r.reached_by.iter().chain(r.stale_reached_by.iter()).cloned().collect()
             }
             None => return dirty,
         };
-        let mut seen_names: std::collections::HashSet<String> = frontier.iter().cloned().collect();
+        let mut seen_names: std::collections::HashSet<Read> = frontier.iter().cloned().collect();
         while let Some(name) = frontier.pop() {
             let Some(consumers) = self.consumers.get(&name) else { continue };
             for c in consumers.iter() {
                 if c == changed_path || !dirty.insert(c.clone()) {
                     continue;
                 }
-                // A dirty consumer's OWN providers propagate: its enriched
-                // result feeds files that depend on IT.
+                // A dirty consumer's own names propagate: its enriched
+                // result feeds the files that read IT.
                 if let Some(r) = self.surfaces.get(c.as_path()) {
-                    for p in &r.provided {
+                    for p in &r.reached_by {
                         if seen_names.insert(p.clone()) {
                             frontier.push(p.clone());
                         }

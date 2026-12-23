@@ -1374,7 +1374,10 @@ impl Drop for ChainReading {
 fn fold_memo_stamp(bag: &WitnessBag, q: &ReducerQuery) -> Option<FoldMemoStamp> {
     let index = q.context.and_then(|ctx| ctx.index.answering());
     // Generation 0 is a bag no mutation has named yet; it names nothing.
+    // A run that holds its exits answers with questions where another answers
+    // nothing, so it shares with none (its own memo is `EdgeMemo`).
     if bounds_unfilled()
+        || q.context.is_some_and(|ctx| ctx.index.holds_exits())
         || bag.generation() == 0
         || !FOLD_MEMO.with(|m| m.borrow().as_ref().is_some_and(|memo| memo.admits(bag, index)))
     {
@@ -5552,7 +5555,11 @@ impl ReducerRegistry {
         let written = match &w.payload {
             WitnessPayload::Extend(x) => {
                 if let Some(call) = &x.written_by {
-                    if self.expr_ends(bag, q, state, call, EndsAsk::ArgWrites).is_some_and(|e| !e.contains(super::types::Ends::WRITES_ARGS)) {
+                    let ends = self.expr_ends(bag, q, state, call, EndsAsk::ArgWrites);
+                    if ends.is_none() {
+                        note_open_call(bag, q, "written by", 0, call);
+                    }
+                    if ends.is_some_and(|e| !e.contains(super::types::Ends::WRITES_ARGS)) {
                         return None;
                     }
                 }
@@ -5805,7 +5812,11 @@ impl ReducerRegistry {
             // A call's write through an alias is no write where its callee
             // writes no argument it is handed.
             if let Some(call) = &x.written_by {
-                if self.expr_ends(bag, q, state, call, EndsAsk::ArgWrites).is_some_and(|e| !e.contains(super::types::Ends::WRITES_ARGS)) {
+                let ends = self.expr_ends(bag, q, state, call, EndsAsk::ArgWrites);
+                if ends.is_none() {
+                    note_open_call(bag, q, "written by", i, call);
+                }
+                if ends.is_some_and(|e| !e.contains(super::types::Ends::WRITES_ARGS)) {
                     continue;
                 }
             }
@@ -6670,7 +6681,7 @@ impl ReducerRegistry {
         let mut dropped = vec![false; if gated { raw.len() } else { 0 }];
         for (i, w) in raw.iter().enumerate().take_while(|_| gated) {
             let payload = match &w.payload {
-                WitnessPayload::Gated { gates, arm } => match (self.closed_gate(bag, q, state, gates), arm) {
+                WitnessPayload::Gated { gates, arm } => match (self.closed_gate(bag, q, state, gates, i), arm) {
                     (None, Some(a)) => Some((**a).clone()),
                     (None, None) => return Vec::new(),
                     (Some(ends), Some(a)) if matches!(**a, WitnessPayload::Effect(_)) => Some(WitnessPayload::Effect(super::types::Effect::Ends(ends))),
@@ -6678,6 +6689,9 @@ impl ReducerRegistry {
                 },
                 WitnessPayload::ArgWritten { call, arm } => {
                     let ends = self.expr_ends(bag, q, state, call, EndsAsk::ArgWrites);
+                    if ends.is_none() {
+                        note_open_call(bag, q, "written by", i, call);
+                    }
                     ends.is_none_or(|e| e.contains(super::types::Ends::WRITES_ARGS)).then(|| (**arm).clone())
                 }
                 WitnessPayload::Where { question, then, otherwise } => {
@@ -8048,11 +8062,16 @@ impl ReducerRegistry {
 
     /// How the first call in `gates` (each its `Expr`) that control does not
     /// come back from ends, or `None` when it comes back from all of them:
-    /// no evidence about one is the top, which comes back.
-    fn closed_gate(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, gates: &[WitnessAttachment]) -> Option<Ends> {
+    /// no evidence about one is the top, which comes back. `arm` is which of
+    /// `q`'s facts they gate.
+    fn closed_gate(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, gates: &[WitnessAttachment], arm: usize) -> Option<Ends> {
         gates.iter().find_map(|g| {
             crate::util::ghost_stats::count("effect.gate");
-            let ends = self.expr_ends(bag, q, state, g, EndsAsk::Ends).filter(|e| !e.contains(super::types::Ends::COMPLETES));
+            let ends = self.expr_ends(bag, q, state, g, EndsAsk::Ends);
+            if ends.is_none() {
+                note_open_call(bag, q, "gate", arm, g);
+            }
+            let ends = ends.filter(|e| !e.contains(super::types::Ends::COMPLETES));
             if ends.is_some() {
                 crate::util::ghost_stats::count("effect.gate_closed");
             }
@@ -8229,6 +8248,12 @@ impl ReducerRegistry {
                 // Asked how it ends, a name every known callable of comes
                 // back from keeps the arm the top keeps, unresolved.
                 if want == EndsAsk::Ends && !self.name_may_not_complete(bag, q, state, name) {
+                    if let (Some(reads), Some(r)) = (q.context.and_then(|c| c.index.left_open()), receiver) {
+                        let mut receivers = reads.receivers.borrow_mut();
+                        if !receivers.iter().any(|(a, at)| a == r && (*at == site || !a.is_temporal())) {
+                            receivers.push((r.clone(), site));
+                        }
+                    }
                     return None;
                 }
                 let t = self.operand_type(bag, q, state, site, receiver?)?;
@@ -8903,8 +8928,7 @@ impl ReducerRegistry {
         let ctx = full.bag_context_reading(reads);
         let nargs = ask.args().iter().count() as u32;
         let frees = super::reducers::PassedArgs::from_places((0..nargs).map(|i| eng::free(1 + i)).collect(), ask.args().gives());
-        let free_q = shape(ask.derive(ask.attachment))
-            .at(None)
+        let free_q = shape(ask.derive(ask.attachment).at(None))
             .with_receiver(ask.receiver().is_some().then(|| eng::free(0)))
             .with_args(super::reducers::CallArgs::passed_args(frees, ask.arity_hint()))
             .with_context(Some(&ctx))
@@ -9550,6 +9574,20 @@ fn hold_asked(question: super::solver::engine::Question, q: &ReducerQuery, other
 fn another_key(q: &ReducerQuery, state: &QueryState) -> Option<super::solver::engine::Question> {
     let ctx = q.context?;
     let of = ctx.index.one_key()?;
+    // How a callable ends is read off this file's bodies, never held: what it
+    // waits on elsewhere is asked of the index.
+    if q.attachment.asks_effects() {
+        return None;
+    }
+    let held = |att: WitnessAttachment, question| {
+        if let Some(reads) = ctx.index.left_open() {
+            let mut keys = reads.keys.borrow_mut();
+            if !keys.contains(&att) {
+                keys.push(att);
+            }
+        }
+        question
+    };
     let own = |att: &WitnessAttachment| att == of && !state.visited.keys().any(|k| k.1 == *q.attachment);
     match q.attachment {
         WitnessAttachment::Symbol(sid) => {
@@ -9570,13 +9608,52 @@ fn another_key(q: &ReducerQuery, state: &QueryState) -> Option<super::solver::en
                     }),
                 ),
             };
-            (!own(&att)).then_some(question)
+            (!own(&att)).then(|| held(att, question))
         }
         att => {
             super::ConclusionKey::from_attachment(att)?;
-            (!own(att)).then(|| question_of(att))
+            (!own(att)).then(|| held(att.clone(), question_of(att)))
         }
     }
+}
+
+/// In a run of one key (`IndexReads::residual_of`), record that the `nth` fact
+/// of what `q` asks stands or falls with how the call `call` ends, which this
+/// file does not say. Named by what an edit elsewhere in the file leaves alone.
+fn note_open_call(bag: &WitnessBag, q: &ReducerQuery, how: &str, nth: usize, call: &WitnessAttachment) {
+    let Some(ctx) = q.context else { return };
+    let Some(reads) = ctx.index.left_open() else { return };
+    let sub = |sid: &SymbolId| ctx.symbols.get(sid.0 as usize).map_or("", |s| s.name.as_str());
+    let place = |p: &crate::model::file_analysis::Place| {
+        use crate::model::file_analysis::Binding;
+        let root = match &p.root {
+            Binding::Lexical(sid) | Binding::Receiver(sid) => sub(sid).to_string(),
+            Binding::Package(package, name) => format!("{package} {name}"),
+            Binding::Arguments(_) => "@_".to_string(),
+        };
+        format!("{root} {:?}", p.path)
+    };
+    let of = match q.attachment {
+        WitnessAttachment::Variable { name, .. } => name.clone(),
+        WitnessAttachment::Join { place: p, .. } | WitnessAttachment::Place(p) | WitnessAttachment::PlaceWrites(p) => place(p),
+        WitnessAttachment::Symbol(sid) | WitnessAttachment::SymbolEffects(sid) | WitnessAttachment::SymbolReturnArm(sid) => sub(sid).to_string(),
+        WitnessAttachment::Member { owner, name, .. } => format!("{owner} {name}"),
+        other => other.kind_name().to_string(),
+    };
+    let mut calls = vec![call];
+    let mut callees = Vec::new();
+    while let Some(c) = calls.pop().filter(|_| callees.len() < 8) {
+        for w in bag.iter_attachment(c) {
+            match &w.payload {
+                WitnessPayload::Edge(t @ WitnessAttachment::Expression(_)) => calls.push(t),
+                WitnessPayload::Invoke { callee: Callee::Function { name, local: Some(sid), .. }, .. } => callees.push(format!("{name} {}", sub(sid))),
+                WitnessPayload::Invoke { callee: Callee::Value(_), .. } => callees.push("value".to_string()),
+                WitnessPayload::Invoke { callee, .. } => callees.push(format!("{callee:?}")),
+                _ => {}
+            }
+        }
+    }
+    reads.asked.borrow_mut().insert(format!("{how} {of} {nth} {}", callees.join(", ")));
 }
 
 /// An exit of a chase whose index holds its exits (`IndexReads::residual`):

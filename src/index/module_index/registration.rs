@@ -1064,6 +1064,14 @@ impl ModuleIndex {
         }
     }
 
+    /// The files that extend `class`: a call on a class's own receiver runs
+    /// their overrides, so whoever reads the class reads them.
+    fn push_children(&self, class: &str, into: &mut Vec<String>) {
+        if let Some(children) = self.core.edges.children.get(class) {
+            into.extend(children.as_slice().iter().cloned());
+        }
+    }
+
     fn enrichment_key(&self, cached: &Arc<CachedModule>) -> u64 {
         crate::util::ghost_stats::count("enrichment_key");
         use std::hash::{Hash, Hasher};
@@ -1093,6 +1101,9 @@ impl ModuleIndex {
         }
         let mut seen: std::collections::HashSet<String> = Default::default();
         let mut frontier: Vec<String> = self.core.freshness.deps_of_names(&cached.path);
+        for pkg in &own {
+            self.push_children(pkg, &mut frontier);
+        }
         frontier.sort_unstable();
         frontier.dedup();
         // Same bound as `resolve_method_in_ancestors` — enrichment's own
@@ -1108,6 +1119,7 @@ impl ModuleIndex {
                 }
                 dep.hash(&mut h);
                 self.hash_relations_for(&dep, &mut h);
+                self.push_children(&dep, &mut next);
                 // EVERY candidate file of the dep rides the key — a losing
                 // file's re-registration must move consumers' keys too
                 // (over-invalidation, never staleness).

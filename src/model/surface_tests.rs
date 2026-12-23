@@ -222,9 +222,12 @@ fn freshness_dirty_closure_walks_imports_and_parent_chains() {
     assert!(!dirty.contains(&mid), "edge removed with the parent");
     assert!(!dirty.contains(&app), "chain broken");
 
+    // Base lost a subclass its own calls could run, until Mid's next record.
+    assert_eq!(idx.dirty_consumers(&mid), [base.clone(), app.clone()].into_iter().collect());
+
     // Removal drops records + edges.
     idx.remove(&app);
-    assert!(idx.dirty_consumers(&mid).is_empty());
+    assert_eq!(idx.dirty_consumers(&mid), [base].into_iter().collect());
 }
 
 /// cpp surfaces: file-scope values, class fields, and enum constants are
@@ -505,4 +508,54 @@ fn a_renamed_package_moves_the_stamp_its_stored_answers_carry() {
     assert!(build(a).is_some());
     assert_eq!(build(a), build(a));
     assert_ne!(build(a), build(&a.replace("package B;", "package D;")));
+}
+
+/// A slot one method reads and another writes is answered by the write,
+/// though the read holds it as another key's answer.
+#[test]
+fn an_edit_to_a_slot_only_written_changes_the_surface() {
+    let a = "package Acme::Slot;\nuse Moo;\n\
+             sub get { my $s = shift; return $s->{z} }\n\
+             sub set { my $s = shift; $s->{z} = 1; return 1 }\n1;\n";
+    assert_ne!(surface(a), surface(&a.replace("= 1;", "= 'a';")), "what the slot holds changed");
+    assert_ne!(surface(a), surface(&a.replace("$s->{z} = 1; ", "")), "nothing writes the slot now");
+}
+
+/// A write behind a call that may not come back counts only if it does,
+/// which another file says: which call it stands behind is in the surface.
+#[test]
+fn an_edit_to_the_call_a_write_stands_behind_changes_the_surface() {
+    let a = "package Acme::Gate;\n\
+             sub new { return bless {}, shift }\n\
+             sub leaf { return 1 }\n\
+             sub h { my $x = 'a'; if ($_[1]) { Ext->stop; $x = 1 } return $x }\n\
+             sub f { my $x = 'a'; if ($_[1]) { Ext::stop(1); $x = 1 } return $x }\n\
+             sub own { my $s = shift; my $x = 'a'; if ($_[0]) { $s->leaf; $x = 1 } return $x }\n\
+             sub held { my $x = 'a'; my $o = Ext->new; if ($_[1]) { $o->stop; $x = 1 } return $x }\n1;\n";
+    for (from, to) in [("Ext->stop", "Ext->go"), ("Ext::stop(1)", "Ext::go(1)"), ("$s->leaf", "$s->twig"), ("$o->stop", "$o->go"), ("Ext->new", "Alt->new"), ("{ Ext->stop; $x = 1 }", "{ $x = 1 } Ext->stop if $_[2];")] {
+        assert_ne!(surface(a), surface(&a.replace(from, to)), "`{from}` -> `{to}` must change the surface");
+    }
+    assert_eq!(surface(a), surface(&format!("# moved down a line\n{a}")), "moving the file down a line changes nothing");
+}
+
+/// A call on a method's own receiver runs a subclass's override, so an edit
+/// to a subclass, a new one and a removed one reach the class it extends,
+/// and whoever reads that.
+#[test]
+fn a_changed_subclass_dirties_the_classes_it_extends_and_their_readers() {
+    use std::path::PathBuf;
+    let idx = FreshnessIndex::default();
+    let [top, p, kid, r, other] = ["/w/Top.pm", "/w/P.pm", "/w/Kid.pm", "/w/R.pm", "/w/Other.pm"].map(PathBuf::from);
+    let kid_src = "package Kid;\nuse parent 'P';\nsub f { return 1 }\n1;\n";
+    idx.record(&top, surface("package Top;\nsub t { my $s = shift; return $s->f }\n1;\n"));
+    idx.record(&p, surface("package P;\nuse parent 'Top';\nsub f { return 1 }\nsub g { my $s = shift; return $s->f }\n1;\n"));
+    idx.record(&r, surface("package R;\nsub r { return P->g }\n1;\n"));
+    idx.record(&other, surface("package Other;\nsub o { return 1 }\n1;\n"));
+    let readers: std::collections::HashSet<PathBuf> = [top, p, r].into_iter().collect();
+    idx.record(&kid, surface(kid_src));
+    assert_eq!(idx.dirty_consumers(&kid), readers, "a new subclass");
+    assert_eq!(idx.record(&kid, surface(&kid_src.replace("return 1", "return []"))), SurfaceVerdict::Changed);
+    assert_eq!(idx.dirty_consumers(&kid), readers, "a changed one");
+    idx.record(&kid, surface(&kid_src.replace("use parent 'P';", "")));
+    assert_eq!(idx.dirty_consumers(&kid), readers, "one that extends it no more");
 }

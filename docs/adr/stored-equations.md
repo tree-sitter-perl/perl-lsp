@@ -83,11 +83,25 @@ the key's system (`FileAnalysis::edge_answers`, `StoredRow::digest`):
   asked at: `@_ > 3` and `@_ > 4` give the same rows at other counts. A shape
   may be left out only when it looks like an asked one to everything the
   file reads (formalisms `Solver/Edge.lean`, `shapes_cover`).
+- The keys digested are every key a system holds as a question, not only
+  those with an equation: a slot one method reads and another only writes to
+  has none (`EdgeReads::keys`). Asking is repeated until no new key turns up,
+  so an answer that keeps every digest keeps every answer (formalisms
+  `Solver/KeyByKey.lean`, `alike_every_key`).
+- What a system goes on without is part of the surface too
+  (`Surface::assumed`). A fact asked of another file, a receiver a call waits
+  on, and a write behind a call that may not come back leave no term in the
+  system, so the run of one key records them (`EdgeReads`): in
+  `if ($_[1]) { Ext->stop; $x = 1 }` which call the write stands behind is
+  as much the answer as `$x`.
 - The digest says what a file offers. Whom it reads is `Surface::uses`
   (every class it names or its values are of), which draws the edges a
-  change travels and takes no part in the digest.
+  change travels and takes no part in the digest. A class is read through its
+  subclasses as well, because `$self->f` runs an override, so a file also
+  reads whatever extends its packages (`surface::Read::Below`).
 - Types are spelled without what only a position in the file decides
-  (`Spell`), and the names of a recursion take no part.
+  (`Spell`): an anonymous class goes by its place among the file's. The
+  names of a recursion take no part.
 - A key whose row is `Decode` has no system to digest. The surface then
   carries the bag's fingerprint too, so any edit to the file's equations is
   a change: more is redone than needed, never less.

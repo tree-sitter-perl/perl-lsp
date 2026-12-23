@@ -19,8 +19,23 @@ enum Reach<'a> {
     Residual,
     /// `Residual`, and the file's own other keys are exits too: a system
     /// that stops at every question something else already answers.
-    OneKey(WitnessAttachment),
+    OneKey(WitnessAttachment, &'a EdgeReads),
     Absent,
+}
+
+/// What answering a file's keys one at a time (`IndexReads::residual_of`)
+/// left for something else to say, over all of them.
+#[derive(Default)]
+pub struct EdgeReads {
+    /// The keys of the file held as questions.
+    pub keys: std::cell::RefCell<Vec<WitnessAttachment>>,
+    /// Each fact of another file an answer went on without, by what was
+    /// asked: a chase that finds none takes the branch an absent one takes,
+    /// so an edit that asks another is an edit of what the file answers.
+    pub asked: std::cell::RefCell<std::collections::BTreeSet<String>>,
+    /// The receiver of each call whose callee, and so whether control comes
+    /// back from it, waits on what the receiver is: where the call is.
+    pub receivers: std::cell::RefCell<Vec<(WitnessAttachment, tree_sitter::Point)>>,
 }
 
 pub struct IndexReads<'a> {
@@ -45,21 +60,22 @@ impl<'a> IndexReads<'a> {
     /// answers under another key is held as a question too. For a reader
     /// that takes every key of the file together, so each system says its
     /// own part once, however the file's subs call each other.
-    pub fn residual_of(of: WitnessAttachment) -> Self {
-        Self { reach: Reach::OneKey(of) }
+    /// `reads` takes what the run left to them and to other files.
+    pub fn residual_of(of: WitnessAttachment, reads: &'a EdgeReads) -> Self {
+        Self { reach: Reach::OneKey(of, reads) }
     }
 
     /// The one key this chase answers, when every other is held.
     pub(super) fn one_key(&self) -> Option<&WitnessAttachment> {
         match &self.reach {
-            Reach::OneKey(of) => Some(of),
+            Reach::OneKey(of, _) => Some(of),
             _ => None,
         }
     }
 
     /// Is each exit held as a question rather than left unanswered?
     pub fn holds_exits(&self) -> bool {
-        matches!(self.reach, Reach::Residual | Reach::OneKey(_))
+        matches!(self.reach, Reach::Residual | Reach::OneKey(..))
     }
 
     /// The index, read through this handle; `None` only when no index is in
@@ -77,6 +93,20 @@ impl<'a> IndexReads<'a> {
         match self.reach {
             Reach::Live(_) => Some(self),
             _ => None,
+        }
+    }
+
+    /// Where a one-key run records what it leaves open.
+    pub(super) fn left_open(&self) -> Option<&'a EdgeReads> {
+        match self.reach {
+            Reach::OneKey(_, reads) => Some(reads),
+            _ => None,
+        }
+    }
+
+    fn asked(&self, what: &str, of: &[&str]) {
+        if let Some(reads) = self.left_open() {
+            reads.asked.borrow_mut().insert(format!("{what} {}", of.join(" ")));
         }
     }
 
@@ -195,45 +225,59 @@ impl CrossFileLookup for IndexReads<'_> {
     }
 
     fn member_ends(&self, class: &str, name: &str) -> MemberEnds {
+        self.asked("member_ends", &[class, name]);
         self.inner().map_or(MemberEnds::Unknown, |i| i.member_ends(class, name))
     }
     fn get_cached(&self, module_name: &str, acquire: Acquire) -> Option<Arc<CachedModule>> {
+        self.asked("get_cached", &[module_name]);
         self.inner().and_then(|i| i.get_cached(module_name, acquire))
     }
     fn get_cached_scoped(&self, module_name: &str, visible: &std::collections::HashSet<String>, acquire: Acquire) -> Option<Arc<CachedModule>> {
+        self.asked("get_cached_scoped", &[module_name]);
         self.inner().and_then(|i| i.get_cached_scoped(module_name, visible, acquire))
     }
     fn def_candidates(&self, name: &str, acquire: Acquire) -> Vec<Arc<CachedModule>> {
+        self.asked("def_candidates", &[name]);
         self.inner().map_or_else(Vec::new, |i| i.def_candidates(name, acquire))
     }
     fn leaf_def_candidates(&self, leaf: &str) -> Vec<Arc<CachedModule>> {
+        self.asked("leaf_def_candidates", &[leaf]);
         self.inner().map_or_else(Vec::new, |i| i.leaf_def_candidates(leaf))
     }
     fn module_member_target(&self, member: &str) -> Option<String> {
+        self.asked("module_member_target", &[member]);
         self.inner().and_then(|i| i.module_member_target(member))
     }
     fn visible_def_candidates(&self, name: &str, acquire: Acquire) -> Vec<Arc<CachedModule>> {
+        self.asked("visible_def_candidates", &[name]);
         self.inner().map_or_else(Vec::new, |i| i.visible_def_candidates(name, acquire))
     }
     fn visible_def_candidates_widening(&self, name: &str, acquire: Acquire) -> (Vec<Arc<CachedModule>>, CandidateVerdict) {
+        self.asked("visible_def_candidates_widening", &[name]);
         self.inner().map_or_else(|| (Vec::new(), CandidateVerdict::Exact), |i| i.visible_def_candidates_widening(name, acquire))
     }
     fn candidate_defining_sub(&self, pkg: &str, member: &str) -> Option<Arc<CachedModule>> {
+        self.asked("candidate_defining_sub", &[pkg, member]);
         self.inner().and_then(|i| i.candidate_defining_sub(pkg, member))
     }
     fn candidate_defining_sub_in_package(&self, module_key: &str, pkg: &str, member: &str) -> Option<Arc<CachedModule>> {
+        self.asked("candidate_defining_sub_in_package", &[module_key, pkg, member]);
         self.inner().and_then(|i| i.candidate_defining_sub_in_package(module_key, pkg, member))
     }
     fn parents_cached(&self, module_name: &str) -> Vec<String> {
+        self.asked("parents_cached", &[module_name]);
         self.inner().map_or_else(Vec::new, |i| i.parents_cached(module_name))
     }
     fn defining_module_cached(&self, entry: &str, name: &str) -> Option<Arc<CachedModule>> {
+        self.asked("defining_module_cached", &[entry, name]);
         self.inner().and_then(|i| i.defining_module_cached(entry, name))
     }
     fn module_declaring_method_in_package(&self, name: &str, class: &str) -> Option<String> {
+        self.asked("module_declaring_method_in_package", &[name, class]);
         self.inner().and_then(|i| i.module_declaring_method_in_package(name, class))
     }
     fn module_path_cached(&self, module_name: &str) -> Option<CanonicalPath> {
+        self.asked("module_path_cached", &[module_name]);
         self.inner().and_then(|i| i.module_path_cached(module_name))
     }
     fn for_each_reexport_module(
@@ -241,6 +285,7 @@ impl CrossFileLookup for IndexReads<'_> {
         start: Vec<String>,
         visit: &mut dyn FnMut(&Arc<CachedModule>) -> std::ops::ControlFlow<()>,
     ) {
+        self.asked("for_each_reexport_module", &start.iter().map(String::as_str).collect::<Vec<_>>());
         if let Some(i) = self.inner() {
             i.for_each_reexport_module(start, visit)
         }
@@ -250,6 +295,7 @@ impl CrossFileLookup for IndexReads<'_> {
         class_name: &str,
         f: &mut dyn FnMut(&str, &Arc<CachedModule>, &Symbol) -> std::ops::ControlFlow<()>,
     ) {
+        self.asked("for_each_entity_bridged_to", &[class_name]);
         if let Some(i) = self.inner() {
             i.for_each_entity_bridged_to(class_name, f)
         }
@@ -260,6 +306,7 @@ impl CrossFileLookup for IndexReads<'_> {
         name: &str,
         f: &mut dyn FnMut(&str, &Arc<CachedModule>, &Symbol) -> std::ops::ControlFlow<()>,
     ) {
+        self.asked("for_each_entity_bridged_to_named", &[class_name, name]);
         if let Some(i) = self.inner() {
             i.for_each_entity_bridged_to_named(class_name, name, f)
         }
@@ -269,65 +316,81 @@ impl CrossFileLookup for IndexReads<'_> {
         class_name: &str,
         f: &mut dyn FnMut(&str, &Arc<CachedModule>, &Symbol) -> std::ops::ControlFlow<()>,
     ) {
+        self.asked("for_each_handler_bridged_to", &[class_name]);
         if let Some(i) = self.inner() {
             i.for_each_handler_bridged_to(class_name, f)
         }
     }
     fn direct_children_of(&self, class: &str) -> Vec<(String, String)> {
+        self.asked("direct_children_of", &[class]);
         self.inner().map_or_else(Vec::new, |i| i.direct_children_of(class))
     }
     fn direct_specializations_of(&self, primary: &str) -> Vec<(String, String)> {
+        self.asked("direct_specializations_of", &[primary]);
         self.inner().map_or_else(Vec::new, |i| i.direct_specializations_of(primary))
     }
     fn includers_of(&self, header: &str) -> Vec<Arc<CachedModule>> {
+        self.asked("includers_of", &[header]);
         self.inner().map_or_else(Vec::new, |i| i.includers_of(header))
     }
 
     // A plain function or free value by name.
     fn callable_ends(&self, name: &str) -> Option<crate::model::witnesses::Ends> {
+        self.asked("callable_ends", &[name]);
         self.inner().and_then(|i| i.callable_ends(name))
     }
     fn callable_never_completes(&self, name: &str) -> bool {
+        self.asked("callable_never_completes", &[name]);
         self.inner().is_some_and(|i| i.callable_never_completes(name))
     }
     fn modules_with_symbol(&self, name: &str) -> Vec<String> {
+        self.asked("modules_with_symbol", &[name]);
         self.inner().map_or_else(Vec::new, |i| i.modules_with_symbol(name))
     }
     fn module_has_symbol(&self, name: &str, module: &str) -> bool {
+        self.asked("module_has_symbol", &[name, module]);
         self.inner().is_some_and(|i| i.module_has_symbol(name, module))
     }
     fn find_exporters(&self, func_name: &str) -> Vec<String> {
+        self.asked("find_exporters", &[func_name]);
         self.inner().map_or_else(Vec::new, |i| i.find_exporters(func_name))
     }
     fn ref_candidate_paths(&self, keys: &[String]) -> Vec<CanonicalPath> {
+        self.asked("ref_candidate_paths", &keys.iter().map(String::as_str).collect::<Vec<_>>());
         self.inner().map_or_else(Vec::new, |i| i.ref_candidate_paths(keys))
     }
 
     // The whole index.
     fn ref_indexed_paths(&self) -> std::collections::HashSet<CanonicalPath> {
+        self.asked("ref_indexed_paths", &[]);
         self.inner().map_or_else(Default::default, |i| i.ref_indexed_paths())
     }
     fn for_each_cached(&self, f: &mut dyn FnMut(&str, &Arc<CachedModule>)) {
+        self.asked("for_each_cached", &[]);
         if let Some(i) = self.inner() {
             i.for_each_cached(f)
         }
     }
     fn for_each_cached_file(&self, f: &mut dyn FnMut(&Arc<CachedModule>)) {
+        self.asked("for_each_cached_file", &[]);
         if let Some(i) = self.inner() {
             i.for_each_cached_file(f)
         }
     }
     fn for_each_workspace_file(&self, f: &mut dyn FnMut(&Arc<CachedModule>)) {
+        self.asked("for_each_workspace_file", &[]);
         if let Some(i) = self.inner() {
             i.for_each_workspace_file(f)
         }
     }
     fn for_each_loader_shape(&self, f: &mut dyn FnMut(&str, &InferredType)) {
+        self.asked("for_each_loader_shape", &[]);
         if let Some(i) = self.inner() {
             i.for_each_loader_shape(f)
         }
     }
     fn complete_module_names(&self, prefix: &str) -> Vec<(String, Option<crate::model::file_analysis::FileRole>)> {
+        self.asked("complete_module_names", &[prefix]);
         self.inner().map_or_else(Vec::new, |i| i.complete_module_names(prefix))
     }
     fn visible_defs_with_prefix(
@@ -335,9 +398,11 @@ impl CrossFileLookup for IndexReads<'_> {
         prefix: &str,
         visible: &std::collections::HashSet<String>,
     ) -> Vec<(String, Arc<CachedModule>)> {
+        self.asked("visible_defs_with_prefix", &[prefix]);
         self.inner().map_or_else(Vec::new, |i| i.visible_defs_with_prefix(prefix, visible))
     }
     fn defs_with_prefix(&self, prefix: &str) -> Vec<(String, Vec<Arc<CachedModule>>)> {
+        self.asked("defs_with_prefix", &[prefix]);
         self.inner().map_or_else(Vec::new, |i| i.defs_with_prefix(prefix))
     }
 }

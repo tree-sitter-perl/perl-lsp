@@ -115,8 +115,38 @@ pub struct StoredKey {
     pub demand: Option<CallDemand>,
 }
 
-/// How a digest spells a type: less what only a position in the file decides.
-pub type Spell<'s> = dyn Fn(&InferredType) -> InferredType + 's;
+/// How a digest spells what a row says: less what only a position in the
+/// file decides.
+pub struct Spell<'s> {
+    /// The file's classes whose names say where they are written, in the
+    /// order it declares them: each is spelled by its place among them.
+    pub nameless: &'s [&'s str],
+}
+
+impl Spell<'_> {
+    pub fn name(&self, name: &str) -> Option<String> {
+        self.nameless.iter().position(|n| *n == name).map(|n| format!("#{n}"))
+    }
+
+    pub fn ty(&self, t: &InferredType) -> InferredType {
+        let t = crate::model::surface::despan(t);
+        if self.nameless.is_empty() {
+            return t;
+        }
+        t.rewrite(&mut |n| n.class_name().and_then(|c| self.name(c)).map(InferredType::ClassName), &mut |_| None).unwrap_or(t)
+    }
+
+    /// `x` with every string in it that is such a name respelled.
+    fn names_in(&self, x: &mut serde_json::Value) {
+        use serde_json::Value;
+        match x {
+            Value::String(s) => s.clone_from(&self.name(s).unwrap_or_else(|| s.clone())),
+            Value::Array(xs) => xs.iter_mut().for_each(|x| self.names_in(x)),
+            Value::Object(o) => o.values_mut().for_each(|x| self.names_in(x)),
+            Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        }
+    }
+}
 
 /// What a file keeps for one key.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -151,7 +181,7 @@ impl StoredRow {
         }
         impl Digest<'_> {
             fn ty(&mut self, t: &InferredType) {
-                (self.spell)(t).hash(&mut self.h);
+                self.spell.ty(t).hash(&mut self.h);
             }
             fn opt(&mut self, t: &Option<InferredType>) {
                 t.is_some().hash(&mut self.h);
@@ -159,7 +189,12 @@ impl StoredRow {
             }
             /// What names no type, by its wire form.
             fn plain(&mut self, x: &impl Serialize) {
-                let _ = bincode::serialize_into(&mut *self, x);
+                if self.spell.nameless.is_empty() {
+                    let _ = bincode::serialize_into(&mut *self, x);
+                } else if let Ok(mut x) = serde_json::to_value(x) {
+                    self.spell.names_in(&mut x);
+                    x.to_string().hash(&mut self.h);
+                }
             }
             fn args(&mut self, a: &StoredArgs) {
                 a.values.len().hash(&mut self.h);

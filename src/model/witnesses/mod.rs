@@ -40,7 +40,7 @@ pub use session::*;
 mod keys;
 pub use keys::*;
 mod index_reads;
-pub use index_reads::IndexReads;
+pub use index_reads::{EdgeReads, IndexReads};
 pub(crate) mod read_audit;
 
 // ---- Witness bag ----

@@ -693,7 +693,7 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/file_analysis/solver_rules.rs", 20, "the typed bridge: deleted at layer 6 (the engine-kind rules)"),
         ("model/file_analysis/type_hints.rs", 2, "(a) receivers and dispatch: the inlay probe builds a branded receiver"),
         ("model/file_analysis/edge_systems.rs", 2, "the stored form: layer 6 (a place is passed: which type is no matter)"),
-        ("model/surface.rs", 11, "the stored form: layer 6 (+1 an anonymous class reads as anything)"),
+        ("model/surface.rs", 9, "the stored form: layer 6"),
         ("model/witnesses/index_reads.rs", 2, "(c) packs and the plugin API's declarations: loader shapes"),
         ("model/witnesses/lazy.rs", 3, "minted payloads and literal types: layer 4 (the bag speaks it)"),
         ("model/witnesses/mod.rs", 2, "minted payloads and literal types: layer 4 (the bag speaks it)"),
@@ -703,7 +703,7 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/witnesses/registry.rs", 327, "engine value rules: layer 3 (one join, write, part read); payload reads: layer 4"),
         ("model/witnesses/solver/engine.rs", 73, "the typed bridge: deleted at layer 6 (+2 `Closed::Lazy`: which right sides a write looks into)"),
         ("model/witnesses/solver/mod.rs", 5, "the typed bridge: deleted at layer 6"),
-        ("model/witnesses/solver/stored.rs", 24, "the stored form: layer 6 (+3 what a digest reads of a row)"),
+        ("model/witnesses/solver/stored.rs", 25, "the stored form: layer 6 (+4 what a digest reads of a row)"),
         ("model/witnesses/types.rs", 28, "minted payloads and literal types: layer 4 (the bag speaks it) (the payload enum)"),
     ];
 
