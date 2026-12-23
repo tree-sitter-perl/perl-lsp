@@ -233,7 +233,7 @@ sub Init {
 1;
 "#,
     );
-    let e = fa.edge_answers(&Spell { nameless: &[] });
+    let e = fa.edge_answers(&Spell { nameless: &[] }).expect("within the file's worth");
     let without: Vec<_> = e.keys.iter().filter(|(_, d)| d.is_none()).collect();
     assert!(e.whole, "no digest for {without:?}");
 }
@@ -303,4 +303,20 @@ fn a_write_many_subs_read_is_answered_once() {
         println!("elsewhere {elsewhere}: {few} then {many}");
         assert!(many < few * 4, "three times the subs is {few} then {many} answers worked out (elsewhere: {elsewhere})");
     }
+}
+
+/// A file variable that every sub reads through a level is one system, which
+/// each key would write out whole: what the keys write grows with the square
+/// of the reads, the file's facts with the reads, so some number of copies
+/// ends it at every size.
+#[test]
+fn keys_that_share_one_system_are_cut_by_what_they_write() {
+    let file = |subs: usize| {
+        let reads = |i: usize| (0..3).map(|k| format!("my $v{k} = $own{{T}}{{data}}{{k{i}_{k}}};\n")).collect::<String>();
+        let subs: String = (0..subs).map(|i| format!("sub p{i} {{\n{}}}\n", reads(i))).collect();
+        analyze(&format!("package P;\nmy %own;\nsub load {{ $own{{T}} = decode($_[0]); }}\n{subs}1;\n"))
+    };
+    let needed = |fa: &FileAnalysis| (1..).find(|&copies| fa.edge_answers_within(&Spell { nameless: &[] }, copies).is_some());
+    let (few, many) = (needed(&file(1)), needed(&file(3)));
+    assert!(few < many && few <= Some(MOST_COPIES), "{few:?} copies, then {many:?}");
 }
