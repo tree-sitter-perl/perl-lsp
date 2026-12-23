@@ -335,6 +335,11 @@ impl ModuleEdgeIndexes {
             self.name_records.insert(path.to_path_buf(), rec.clone());
             rec
         };
+        // What filing costs: the names this one feed writes. It grows with
+        // names times packages for a file of many packages, and with files
+        // squared for a package of many files (`stress/shapes` `ManyPackages`,
+        // `OnePackage`).
+        crate::util::ghost_stats::count_by("edges.names_fed", (names.len() + providers.len()) as u64);
         // Built locally and merged once: holding a `fed_modules` entry across
         // the edge-map writes would nest two DashMap locks on the bulk path
         // for no reason.

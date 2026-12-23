@@ -1,6 +1,7 @@
 #!/usr/bin/env perl
 # Writes the generated cases of the shape stress corpus into lib/: the ones
-# whose size is the point (a chain is as long as its source).
+# whose size is the point (a chain is as long as its source), and the ones
+# made of several files.
 use strict;
 use warnings;
 my $lib = shift // 'lib';
@@ -144,4 +145,30 @@ for my $n (2, 3, 60) {
 {
     my $n = 10000;
     emit('ManyUses', "sub run { my (\$h) = \@_;\n" . join('', map { "    ManyUses::Ext::log_it(\$h, $_);\n    my \$v$_ = \$h->{k$_};\n" } 1 .. $n) . "    return \$h;\n}\n");
+}
+
+# A case of several files is a directory of its own.
+sub emit_files { my ($name, $files) = @_; mkdir "$lib/$name" or die $!; for my $file (sort keys %$files) { open my $fh, '>', "$lib/$name/$file" or die $!; print $fh $files->{$file}; close $fh } }
+
+# One file that declares N packages (Camelcade's `_Deparsed_XSubs.pm`
+# declares about a thousand): filing it must not write every name it
+# declares under every package it declares.
+for my $n (250, 1000) {
+    my $out = '';
+    for my $i (1 .. $n) {
+        $out .= "package Many::P$i;\n" . join('', map { "sub f${i}_$_ { $_ }\n" } 1 .. 10);
+    }
+    emit_files("ManyPackages$n", { 'Declared.pm' => "${out}1;\n" });
+}
+
+# One package filled by N files, each calling into the next (FHEM's `main`,
+# 534 files): registering a file must not file all the others again.
+{
+    my $n = 250;
+    my %files;
+    for my $i (1 .. $n) {
+        my $next = $i % $n + 1;
+        $files{"m$i.pm"} = "package main;\n" . join('', map { "sub m${i}_$_ { m${next}_$_() }\n" } 1 .. 10) . "1;\n";
+    }
+    emit_files('OnePackage', \%files);
 }

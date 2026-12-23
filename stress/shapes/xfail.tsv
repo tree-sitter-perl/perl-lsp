@@ -3,3 +3,7 @@
 # 49_SSCam.pm's shape: every read re-solves the K-sub system and a cut
 # answer is walked again by the next read. Waits on the solver unification.
 SharedLexicalArms	--check	30
+# Every name of a file of 1,000 packages filed under every package: 3.4 GB,
+# over the memory bound.
+ManyPackages1000	--check	30
+ManyPackages1000	--heatmap	30
