@@ -25,6 +25,31 @@ pub mod codes {
     pub const LIST_IN_PAIRS: &str = "list-in-pairs";
     pub const UNCHECKED_INDEX: &str = "unchecked-index";
     pub const UNCHECKED_KEY: &str = "unchecked-key";
+    pub const MODULE_NOT_INSTALLED: &str = "module-not-installed";
+}
+
+/// `module-not-installed`: a `use` line that brings names nobody can list,
+/// because its module is neither installed nor in the project. Said once, at
+/// the line, in place of a warning at every call it may explain
+/// (`OpenCause::MissingImport`).
+fn missing_module_diagnostics(analysis: &FileAnalysis, scoped: &dyn CrossFileLookup, module_index: &ModuleIndex) -> Vec<Diagnostic> {
+    let missing = analysis.missing_imports(scoped);
+    let missing = missing.into_iter().filter(|import| module_index.is_not_installed(import.module_name()));
+    missing
+        .map(|import| {
+            let name = import.module_name();
+            let inside = |s: Span| import.span.start <= s.start && s.end <= import.span.end;
+            let spelled = analysis.refs().iter().find(|r| r.target_name == name && inside(r.span));
+            Diagnostic {
+                range: span_to_range(spelled.map_or(import.span, |r| r.span)),
+                severity: Some(DiagnosticSeverity::HINT),
+                code: Some(NumberOrString::String(codes::MODULE_NOT_INSTALLED.into())),
+                source: Some("perl-lsp".into()),
+                message: format!("'{name}' isn't installed, so the names this line brings are unknown"),
+                ..Default::default()
+            }
+        })
+        .collect()
 }
 
 /// `list-in-pairs`: a call among a call's key/value arguments that gives
@@ -427,6 +452,7 @@ fn collect_diagnostics_once(
     }
 
     drop(_g_fn);
+    diagnostics.extend(missing_module_diagnostics(analysis, &scoped, module_index));
 
     // Undeclared variables — what `use strict 'vars'` rejects. On by default:
     // a global nobody declared is the typo-shaped bug strict exists to catch.

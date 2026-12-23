@@ -3011,6 +3011,21 @@ fn a_project_file_that_answers_is_descended_from() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// "Isn't installed" needs an answer and someone who could give it: with no
+/// `perl` to name its `@INC`, a name nothing places may well be installed.
+#[test]
+fn not_installed_needs_a_map_that_sees_what_is() {
+    use crate::build::dependency_map::{Ask, DependencyMap};
+    for (map, says) in [(DependencyMap::empty(), true), (DependencyMap::empty().without_installed(), false)] {
+        let idx = ModuleIndex::new_for_test();
+        idx.core.publish_dependency_map(Arc::new(map));
+        assert!(!idx.is_not_installed("NotHere"), "nobody looked yet");
+        idx.request(Ask::Name("NotHere".into()));
+        idx.wait_idle();
+        assert_eq!(idx.is_not_installed("NotHere"), says);
+    }
+}
+
 /// A name a project file holds is the project's answer: the tier neither
 /// locates nor parses the installed twin the slot would never pick. When the
 /// project file goes, the ask reopens and the installed copy lands.

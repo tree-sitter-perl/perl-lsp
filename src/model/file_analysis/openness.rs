@@ -145,6 +145,7 @@ impl FileAnalysis {
                 self.declares_callable(package, AUTOLOAD, Some(index)).then(|| OpenCause::Autoload { package: package.to_string() })
             })
             .or_else(|| self.import_may_bring(scope, name, index))
+            .or_else(|| self.missing_import(scope, index))
             .or_else(|| (package == PERL_ROOT_PACKAGE && index.is_unloaded_module()).then_some(OpenCause::UnloadedModule))
     }
 
@@ -260,10 +261,16 @@ impl FileAnalysis {
     /// A `use` line of `scope` that takes the defaults or a tag of a module no
     /// file provides.
     pub fn missing_import(&self, scope: ImportScope<'_>, index: &dyn CrossFileLookup) -> Option<OpenCause> {
-        let mut asking = self.imports.in_scope(scope).filter(|import| !import.empty_import && import.needs_surface());
-        asking
-            .find(|import| index.exports_of(import.module_name()).is_none())
+        self.imports
+            .in_scope(scope)
+            .find(|import| asks_missing_module(import, index))
             .map(|import| OpenCause::MissingImport { module: import.module_name().to_string() })
+    }
+
+    /// Every such line of the file, the first for each module.
+    pub fn missing_imports(&self, index: &dyn CrossFileLookup) -> Vec<&Import> {
+        let mut seen = std::collections::HashSet::new();
+        self.imports.iter().filter(|i| asks_missing_module(i, index) && seen.insert(i.module_name())).collect()
     }
 
     fn computed_as(&self, package: &str, name: &str, index: Option<&dyn CrossFileLookup>) -> Option<OpenCause> {
@@ -286,4 +293,10 @@ impl FileAnalysis {
         let files = index.map_or_else(Vec::new, |i| i.files_computing_subs(package));
         let _ = files.iter().try_for_each(|f| each(&f.analysis.computed_subs));
     }
+}
+
+/// Whether the names `import` brings can't be told because no file provides
+/// its module: `use CGI;` does, `use CGI qw(param);` says what it brings.
+fn asks_missing_module(import: &Import, index: &dyn CrossFileLookup) -> bool {
+    !import.empty_import && import.needs_surface() && index.exports_of(import.module_name()).is_none()
 }

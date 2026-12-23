@@ -37,7 +37,7 @@ any other. Three readers ask, and none of them knows a cause:
 | `Computed` by a glob | the names the glob's spelling may be: `*{"get_$f"}` covers `get_x`, not `put_x` |
 | `Computed` by an eval | a sub declared in a string `eval`, whole (`eval 'sub x {}'`) or with gaps (`eval "sub get_$f {}"`) |
 | `UnseenParent` | any method: a parent is in no file, or is computed |
-| `MissingImport` | any variable, in a file that takes the defaults or a tag from a module no file provides |
+| `MissingImport` | any function or variable, in a file that takes the defaults or a tag from a module no file provides |
 | `UnreadImport` | any function, in a file that asks for a part of an export list the analysis can't read |
 | `Guarded` | one name, in code that runs only where a test found it |
 | `UnloadedModule` | any function, in the `main` of a `.pm` no program loads |
@@ -85,10 +85,24 @@ its spelling fits. A spelling with no fixed part (`*{"${to}::$name"}`) opens
 nothing there: it is how `constant`, `vars` and Exporter install what the
 `use` line or an export list names, so it says nothing about a missing one.
 
-A module no file provides quiets the undeclared-variable check for a `use`
-that takes its defaults or a tag. Functions are still reported there: in a
-project whose modules aren't installed nearly every file has such a `use`, so
-one cause would silence the whole project, its real mistakes with it.
+A module no file provides quiets functions and undeclared variables for a
+`use` that takes its defaults or a tag, in that file and package. The gap is
+said once, where it is: `module-not-installed`, a hint at the `use` line.
+
+```perl
+use CGI;             # hint: 'CGI' isn't installed, so the names this line brings are unknown
+print header();      # quiet: CGI may bring it
+
+use CGI qw(param);   # says what it brings: no hint, and `header()` is reported
+```
+
+The hint waits for a settled answer (`ModuleIndex::is_not_installed`): the
+module was looked for under the current map and is nowhere. Where there is no
+`perl` to say where installed modules are, as in the browser, there is no
+hint, since the module may well be installed.
+
+The cost is real: in a project whose modules aren't installed nearly every
+file has such a `use`, and its real misspelled calls go quiet with the rest.
 
 ## Where a test found it
 

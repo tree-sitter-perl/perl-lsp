@@ -284,6 +284,16 @@ impl ModuleIndex {
             && !self.core.asked_now(&crate::build::dependency_map::Ask::Name(name.to_string()))
     }
 
+    /// Whether `name` was looked for everywhere a load would and is nowhere:
+    /// not while the ask is still open, and not where nobody could say where
+    /// installed modules are (`DependencyMap::without_installed`).
+    pub fn is_not_installed(&self, name: &str) -> bool {
+        use crate::build::dependency_map::Ask;
+        let (map, map_gen) = self.core.current_map();
+        let answer = self.core.asked.get(&Ask::Name(name.to_string())).map(|e| *e);
+        map.sees_installed() && matches!(answer, Some((at, Outcome::Miss)) if at == map_gen)
+    }
+
     /// Readers of this index wait in place for what they miss: a one-shot
     /// run, once its startup demand has landed, has no refresh to correct a
     /// partial answer later.
