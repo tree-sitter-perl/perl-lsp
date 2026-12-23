@@ -1,12 +1,11 @@
 # Epic 11 — Program boundaries: file→program assignment + `main::` unification
 
-> **Status:** the load facts, the program relation, and functions, references
-> and rename through it landed (`docs/adr/program-boundaries.md`). Left: the
-> names a file of the program imports into `main` or declares with `use vars`
-> or `our`, a package-less file joining the package of the file that loads
-> it, and open files refreshing when another file's loads change. The
-> instance-brand consumer additionally waits on Epic 4 plus constructor/field
-> flow.
+> **Status:** landed (`docs/adr/program-boundaries.md`): the load facts, the
+> program relation, functions, variables and imports a program shares,
+> references and rename through it, package-less files joining the package
+> that loads them, and open files refreshing when another file's loads
+> change. Left: the instance-brand consumer, which waits on Epic 4 plus
+> constructor/field flow.
 > **Design owner-doc:** `docs/adr/program-boundaries.md`; the parked half is
 > `docs/prompt-entrypoint-analysis.md`.
 
