@@ -561,9 +561,11 @@ impl Drop for Scope {
             outer.put();
         }
         // A question closes every name it opened (`system` takes each
-        // set-aside equation whose names all lie in a solved system), and
-        // solves every aux unknown it minted.
-        for (left, what) in [(!mine.deferred.is_empty(), "deferred"), (mine.aux.len() != 0, "aux")] {
+        // set-aside equation whose names all lie in a solved system). An
+        // aux whose equations name nothing but each other waits on nothing:
+        // a step no answer took in the end, and nothing holds it.
+        let waits = mine.aux.names.values().flatten().any(|n| mine.aux.get(n).is_none() && !mine.deferred.contains_key(n));
+        for (left, what) in [(!mine.deferred.is_empty(), "deferred"), (waits, "aux")] {
             if !left {
                 continue;
             }

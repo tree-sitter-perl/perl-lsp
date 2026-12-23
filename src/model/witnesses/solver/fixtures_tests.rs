@@ -275,6 +275,7 @@ fn a_lazy_term_is_carried_and_reads_anything() {
     // the solver holds it only as the engine hands it over, value and all.
     let term = crate::model::witnesses::LazyRhs {
         bag: (0, 0),
+        file: None,
         expr: crate::model::witnesses::WitnessAttachment::Expression(crate::model::witnesses::RefIdx(0)),
         slot: None,
         point: None,

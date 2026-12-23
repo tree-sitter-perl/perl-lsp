@@ -11,8 +11,10 @@ use crate::model::file_analysis::InferredType;
 #[derive(Debug, Clone, PartialEq)]
 pub struct LazyRhs {
     /// The bag the write is in (`registry::lazy_bag_key`): only a chase
-    /// over that bag, unchanged since, can force the term.
+    /// over that bag, or a copy the index has of its file, can force the term.
     pub bag: (usize, u64),
+    /// The file the bag is of, where its analysis knows it.
+    pub file: Option<std::sync::Arc<std::path::Path>>,
     pub expr: WitnessAttachment,
     /// The element of the right side the slot takes (a list assignment's
     /// n-th value).
