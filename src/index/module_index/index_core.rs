@@ -70,6 +70,8 @@ pub(crate) struct IndexCore {
     /// both sides land files — the front doors the project's, the resolver
     /// thread the `@INC` tier's.
     pub(crate) records: FileRecords,
+    /// The roots that decide which project files hide an installed module.
+    pub(crate) known_roots: super::known_roots::KnownRoots,
     /// The path home: every held file, keyed by canonical path, whatever its
     /// role — including files that declare NOTHING registrable (a header-only
     /// `#include` shim, a packageless entrypoint), which the name-keyed views
@@ -171,14 +173,7 @@ impl IndexCore {
                 return Arc::clone(names);
             }
         }
-        let workspace = self
-            .workspace_root
-            .root
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-            .flatten()
-            .map(|r| r.dir().to_path_buf());
+        let workspace = self.workspace_dir();
         let extensions = crate::build::language_driver::LanguageRegistry::served().extensions();
         let mut names: std::collections::HashSet<String> = std::collections::HashSet::new();
         crate::util::ghost_stats::timed("resolver.list_names", || {
@@ -202,6 +197,7 @@ impl IndexCore {
             all_defs: DashMap::new(),
             leaf_defs: DashMap::new(),
             records: FileRecords::default(),
+            known_roots: Default::default(),
             all_files: load_graph::HeldFiles::new(),
             dependency_map: std::sync::RwLock::new(None),
             map_read: Mutex::new(()),
@@ -339,8 +335,11 @@ impl IndexCore {
                 true
             }
         };
-        *slot = Some(PublishedMap { map, stamp });
+        let before = slot.replace(PublishedMap { map: Arc::clone(&map), stamp });
         drop(slot);
+        let held = before.as_ref().map(|b| b.map.search_roots()).unwrap_or_default();
+        let now = map.search_roots();
+        self.rederive_under(now.iter().filter(|r| !held.contains(r)).chain(held.iter().filter(|r| !now.contains(r))));
         if moved {
             crate::util::ghost_stats::count("dependency.map_moved");
             self.note_shape_change();
@@ -622,13 +621,39 @@ impl IndexCore {
 
     /// The project file that loads as `name`, when one does.
     pub(crate) fn project_answer(&self, name: &str) -> Option<Arc<CachedModule>> {
-        self.project_slot(name).filter(|c| c.loads_as(name))
+        self.project_slot(name).filter(|c| self.loadable(c, name))
     }
 
     /// The project file holding `name`'s slot only because it reopens the
     /// package: it hides no installed copy, so the tier is still asked.
     pub(crate) fn project_reopens(&self, name: &str) -> Option<Arc<CachedModule>> {
-        self.project_slot(name).filter(|c| !c.loads_as(name))
+        self.project_slot(name).filter(|c| !self.loadable(c, name))
+    }
+
+    /// Whether a load of `name` finds `c`: it sits at the module's path,
+    /// under a root the map searches or a project file names (`KnownRoots`).
+    pub(crate) fn loadable(&self, c: &CachedModule, name: &str) -> bool {
+        c.loads_as(name)
+            && c.load_root(name).is_none_or(|root| {
+                self.known_roots.is_named(root) || self.current_map().0.search_roots().iter().any(|r| r == root)
+            })
+    }
+
+    /// These roots became known or unknown: what each decides is derived
+    /// again, and an ask a project file answered or lost is open again.
+    fn rederive_under<'a>(&self, roots: impl IntoIterator<Item = &'a std::path::PathBuf>) {
+        for root in roots {
+            let names = self.known_roots.names_under(root);
+            if names.is_empty() {
+                continue;
+            }
+            self.note_shape_change();
+            crate::util::ghost_stats::count_by("roots.names_rederived", names.len() as u64);
+            for name in &names {
+                self.asked.remove(&crate::build::dependency_map::Ask::Name(name.clone()));
+                self.derive_slot(name);
+            }
+        }
     }
 
     /// The project file holding `name`'s slot, when one does.
@@ -643,7 +668,7 @@ impl IndexCore {
 
     /// A project file that answered asks went away: those asks are open
     /// again, so the tier is asked for an installed copy next time.
-    pub(crate) fn forget_project_answers(&self, names: &[(String, bool)]) {
+    fn forget_project_answers(&self, names: &[(String, bool)]) {
         for (name, _) in names {
             self.asked.remove(&crate::build::dependency_map::Ask::Name(name.clone()));
         }
@@ -664,9 +689,11 @@ impl IndexCore {
         (!providers.is_empty()).then_some(providers)
     }
 
-    /// Re-derive `name`'s slot from its candidates: a workspace file that
-    /// loads as `name` shadows an installed one, and an installed one stands
-    /// ahead of a workspace file that only reopens the package. Among
+    /// Re-derive `name`'s slot from its candidates: a workspace file a load
+    /// of `name` finds shadows an installed one, and an installed one stands
+    /// ahead of every other workspace file. Of those, one at the module's
+    /// path under a root nobody names is still likelier what a load meant
+    /// than a file that only reopens the package. Among
     /// workspace files the class-rank/path tie-break decides; among
     /// dependencies the map's precedence does (what `require` would load).
     /// No candidate leaves the slot alone — a remembered miss, or a name
@@ -681,7 +708,9 @@ impl IndexCore {
             .filter(|c| self.placed_now(&c.path, name))
             .partition(|c| self.records.role_of(&c.path) == Some(FileRole::Workspace));
         let (loaded, reopening): (Vec<&Arc<CachedModule>>, Vec<&Arc<CachedModule>>) =
-            workspace.into_iter().partition(|c| c.loads_as(name));
+            workspace.into_iter().partition(|c| self.loadable(c, name));
+        let (placed, reopening): (Vec<&Arc<CachedModule>>, Vec<&Arc<CachedModule>>) =
+            reopening.into_iter().partition(|c| c.loads_as(name));
         let best = |files: &[&Arc<CachedModule>]| best_candidate(files, name, &|m, n| self.defines_class(m, n));
         let winner = best(&loaded)
             .or_else(|| {
@@ -689,6 +718,7 @@ impl IndexCore {
                     .min_by_key(|c| (self.records.precedence(&c.path, name).unwrap_or(usize::MAX), c.path.clone()))
                     .cloned()
             })
+            .or_else(|| best(&placed))
             .or_else(|| best(&reopening));
         if let Some(w) = winner {
             let held = matches!(self.cache.get(name).as_deref(), Some(Some(c)) if Arc::ptr_eq(c, &w));
@@ -943,7 +973,31 @@ impl IndexCore {
     ) -> Option<Vec<(String, bool)>> {
         self.retire_dependency(path);
         let identities = analysis.identity_names(&names);
-        self.records.register_workspace(path, names, identities)
+        let workspace = self.workspace_dir();
+        let before = self.records.register_workspace(path, names.clone(), identities);
+        let moved =
+            self.known_roots.register(path, analysis, &names, before.as_deref().unwrap_or_default(), workspace.as_deref());
+        self.rederive_under(&moved);
+        before
+    }
+
+    /// A project file leaves: `claim_for_workspace`'s inverse. The names it
+    /// held, whose asks are open again.
+    pub(crate) fn release_from_workspace(
+        &self,
+        path: &crate::util::canonical_path::CanonicalPath,
+        language: &str,
+    ) -> Option<Vec<(String, bool)>> {
+        let names = self.records.forget_workspace(path)?;
+        let moved = self.known_roots.forget(path, language, &names);
+        self.rederive_under(&moved);
+        self.forget_project_answers(&names);
+        Some(names)
+    }
+
+    fn workspace_dir(&self) -> Option<std::path::PathBuf> {
+        let root = self.workspace_root.root.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        root.flatten().map(|r| r.dir().to_path_buf())
     }
 
     /// Does `m` declare a `Class`/type named `name`? Rank source for the

@@ -39,16 +39,22 @@ index copy: walks claim open paths first and skip the index entry, and
 closing a document leaves the index copy (the on-disk text) answering.
 
 A project file hides an installed one BY PATH, as `require` picks a file: only
-where a load of the name finds it (`FileIdentity::loads_from`, read as
-`CachedModule::loads_as`). A patched `lib/Class/DBI.pm` hides the installed
+where a load of the name finds it: at the module's path
+(`CachedModule::loads_as`) under a root somebody names (`IndexCore::loadable`).
+A patched `lib/Class/DBI.pm` hides the installed
 `Class::DBI`, and the tier is never asked for it. A file elsewhere that says
 `package Class::DBI;` adds to the package: the installed file lands, takes the
 name slot and comes first among the candidates, with the project's additions
-behind it (`CrossFileLookup::def_candidates_split`). "Finds it" means some
-directory above the file would be the search root. The roots a project really
-runs with are often computed (`use lib "$FindBin::Bin/../lib"`) or set outside
-the source, so asking for a known root would let an installed copy hide a
-project's own modules. The rule moves nothing between two project files.
+behind it (`CrossFileLookup::def_candidates_split`). A root is known when the
+dependency map searches it (`@INC`, `lib/`, `local/lib/perl5`) or a project
+file names it with `use lib` (`index/module_index/known_roots.rs`); it may
+become known long after the files under it were registered, so a root that
+comes or goes derives again exactly the names it decides. `t/old/Class/DBI.pm`
+that nobody names hides nothing, and still answers where nothing is installed.
+
+A root the source computes (`use lib "$FindBin::Bin/../perllib"`) or sets
+outside itself is not known, so an installed copy of a project's own module
+comes ahead of the project's there.
 
 Rule: **don't add a third home**. New file sources (REPL buffers, virtual
 docs, whatever) become a new `FileRole`, not a new map.

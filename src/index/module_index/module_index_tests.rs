@@ -3049,7 +3049,7 @@ fn a_name_the_project_holds_is_answered_without_the_tier() {
     std::fs::write(&mine, src).unwrap();
 
     let idx = ModuleIndex::new_for_test();
-    idx.set_search_roots_for_test(&[base.join("inc")]);
+    idx.set_search_roots_for_test(&[base.join("proj/lib"), base.join("inc")]);
     idx.set_workspace_root(Some(&crate::util::canonical_path::WorkspaceRoot::resolve(base.join("proj"))));
     let mut parser = crate::index::module_resolver::create_parser();
     let tree = parser.parse(src, None).unwrap();
@@ -3062,6 +3062,7 @@ fn a_name_the_project_holds_is_answered_without_the_tier() {
     assert_eq!(idx.file_role(&installed), None, "the installed twin is not landed");
     assert_eq!(idx.core.asked.get(&Ask::Name("Twin".into())).map(|e| e.1), Some(Outcome::Landed));
 
+    std::fs::remove_file(&mine).unwrap();
     idx.unregister_workspace_path(&mine);
     idx.request(Ask::Name("Twin".into()));
     idx.wait_idle();
@@ -3085,7 +3086,7 @@ fn only_a_file_at_the_module_s_path_hides_an_installed_one() {
         std::process::id(),
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
     ));
-    for d in ["inc/Installed", "inc/Extras", "proj/lib/My", "proj/patched/Installed"] {
+    for d in ["inc/Installed", "inc/Extras", "proj/lib/My", "proj/patched/Installed", "proj/patched/Only", "proj/a"] {
         std::fs::create_dir_all(base.join(d)).unwrap();
     }
     let base = CanonicalPath::resolve(base).into_path_buf();
@@ -3131,11 +3132,32 @@ fn only_a_file_at_the_module_s_path_hides_an_installed_one() {
     let parent = CanonicalPath::resolve(base.join("inc/Extras/Base.pm"));
     assert_eq!(idx.file_role(&parent), Some(FileRole::Dependency), "the parent the project's file names lands");
 
-    // A patched copy sits where the module does, under a root we don't know.
+    // A copy where the module would be, under a root nobody names: a load
+    // finds the installed one. A script that names the root makes it the
+    // patched copy that hides the module, and takes that back when it goes.
+    let slot = || idx.get_cached("Installed::Thing", Acquire::Land).map(|c| c.path.clone());
     let patched = register("proj/patched/Installed/Thing.pm", "package Installed::Thing;\nsub theirs { 2 }\n1;\n");
-    assert_eq!(idx.get_cached("Installed::Thing", Acquire::Land).map(|c| c.path.clone()), Some(patched.clone()));
+    assert_eq!(slot(), Some(installed.clone()));
+    assert_eq!(idx.def_candidates("Installed::Thing", Acquire::Land).first().map(|c| c.path.clone()), Some(installed.clone()));
+    let script = register("proj/run.pl", "use lib 'patched';\nuse Installed::Thing;\n");
+    assert_eq!(slot(), Some(patched.clone()));
+    // A second file naming it keeps it known when the first goes.
+    let second = register("proj/again.pl", "use lib 'patched';\n");
+    idx.unregister_workspace_path(script.as_path());
+    assert_eq!(slot(), Some(patched.clone()));
+    register("proj/again.pl", "print 1;\n");
+    assert_eq!(slot(), Some(installed.clone()));
+    register("proj/again.pl", "use lib 'patched';\n");
+    assert_eq!(slot(), Some(patched.clone()));
+    idx.unregister_workspace_path(second.as_path());
     idx.unregister_workspace_path(patched.as_path());
-    assert_eq!(idx.get_cached("Installed::Thing", Acquire::Land).map(|c| c.path.clone()), Some(installed));
+    assert_eq!(slot(), Some(installed));
+
+    // Nobody installed it: the project's copy answers from where it is.
+    let alone = register("proj/patched/Only/Here.pm", "package Only::Here;\nsub h { 1 }\n1;\n");
+    let adds = register("proj/a/Adds.pm", "package Only::Here;\nsub more { 1 }\n1;\n");
+    assert_eq!(idx.get_cached("Only::Here", Acquire::Land).map(|c| c.path.clone()), Some(alone.clone()));
+    assert_eq!(paths(idx.def_candidates("Only::Here", Acquire::Land)), [alone, adds]);
     let _ = std::fs::remove_dir_all(&base);
 }
 

@@ -829,16 +829,19 @@ impl CrossFileLookup for ModuleIndex {
         }
         // Copied out before the fallback: a guard held into `get_cached`
         // would block the landing it may wait for.
-        let held = self.core.all_defs.get(name).map(|cands| (cands.to_vec(), cands.has_additions()));
+        let held = self.core.all_defs.get(name).map(|cands| (cands.to_vec(), cands.may_have_additions()));
         match held {
-            Some((mut cands, has_additions)) if !cands.is_empty() => {
+            Some((mut cands, may_have_additions)) if !cands.is_empty() => {
                 cands.retain(|c| self.core.placed_now(&c.path, name));
                 // A project file a load finds hides the installed ones, and
                 // what the project declares beside it keeps its order.
-                if !has_additions || self.core.project_answers(name) {
+                if !may_have_additions || self.core.project_answers(name) {
                     return (cands, Vec::new());
                 }
-                cands.into_iter().partition(|c| c.loads_as(name))
+                let (found, added): (Vec<_>, Vec<_>) = cands.into_iter().partition(|c| self.core.loadable(c, name));
+                // Nothing a load is known to find: the files at the module's
+                // path are likelier what it meant than those that only add.
+                if found.is_empty() { added.into_iter().partition(|c| c.loads_as(name)) } else { (found, added) }
             }
             // No workspace candidates: fall back to the name-slot winner.
             // The @INC tier lands here — single-provider by CURRENT

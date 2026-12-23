@@ -194,6 +194,18 @@ impl FileIdentity {
             FileIdentity::Classes | FileIdentity::FileModule => true,
         }
     }
+
+    /// The search root a load of `name` must start from to find `path`, for a
+    /// language that finds a module by path. `None` where no root decides it,
+    /// and for a file no load of `name` finds.
+    pub fn load_root<'a>(self, path: &'a std::path::Path, name: &str) -> Option<&'a std::path::Path> {
+        match self {
+            FileIdentity::Packages if perl_path_spells_module(path, name) => {
+                path.ancestors().nth(std::path::Path::new(&perl_module_rel_path(name)).components().count())
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Where a bare free name — a function or a constant spelling — no import
