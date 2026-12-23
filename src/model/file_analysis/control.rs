@@ -1292,31 +1292,22 @@ impl<'v> JoinPlan<'v> {
     /// (`None`: either). Read at the test's end alone, the place would hold
     /// what `A` proves over `B` in `A && B` also where `A` failed.
     fn tested_paths(&self, c: &'v Construct, cond: Span, went: Option<bool>, writes: Writes<'_>) -> Vec<JoinArm> {
-        self.value_paths(cond, c.cond_tail.unwrap_or(cond.end), went, writes)
+        self.value_paths(c, cond, c.cond_tail.unwrap_or(cond.end), went, writes)
     }
 
-    /// Each path out of the value `of`, ending at `tail`, on which it went
-    /// the way `went` says. A branch that closes it (`A && B`, `p ? A : B`)
-    /// leaves by the end of an operand, or past one it never ran. `A && B`
-    /// holds only by the end of `B`, and `A || B` fails only there. `A // B`
-    /// fails there, or where `A` is set and false. A branch
+    /// Each path out of the value `of` inside `c`, ending at `tail`, on
+    /// which it went the way `went` says. A branch that closes it (`A && B`,
+    /// `p ? A : B`) leaves by the end of an operand, or past one it never
+    /// ran. `A && B` holds only by the end of `B`, and `A || B` fails only
+    /// there; `A // B` fails there, or where `A` is set and false. A branch
     /// under anything else (`!(A && B)`) may have gone either way.
-    fn value_paths(&self, of: Span, tail: Point, went: Option<bool>, writes: Writes<'_>) -> Vec<JoinArm> {
-        let closing = self
-            .ends
-            .get(&tail)
-            .into_iter()
-            .flatten()
-            .map(|&i| &self.view.constructs[i])
-            .filter(|k| k.kind == ControlKind::Branch && contains(of, k.span))
-            // `$x = (A && B)` writes past every way out of the branch.
-            .filter(|k| !writes.any_past(k, of))
-            .min_by_key(|k| k.span.start);
-        let Some(k) = closing else { return vec![read(of.end)] };
+    fn value_paths(&self, c: &'v Construct, of: Span, tail: Point, went: Option<bool>, writes: Writes<'_>) -> Vec<JoinArm> {
+        let ending = self.ending(c, of, tail, writes).filter(|k| k.kind == ControlKind::Branch);
+        let Some(k) = ending.min_by_key(|k| k.span.start) else { return vec![read(of.end)] };
         let went = went.filter(|_| k.span == of);
         if let [arm] = k.arms.as_slice() {
             if went.is_some_and(|w| arm.role == ArmRole::When(w)) {
-                return self.value_paths(arm.span, arm.tail, went, writes);
+                return self.value_paths(k, arm.span, arm.tail, went, writes);
             }
         }
         let mut out = Vec::new();
@@ -1330,18 +1321,29 @@ impl<'v> JoinPlan<'v> {
 
     /// The outermost branch or loop inside arm `a` of `c` that ends where
     /// `a` does: its paths are the arm's, since nothing in the arm runs
-    /// after it. A write landing there that it does not hold
-    /// (`$x = f() || return`) does run after it, on every path out of it,
-    /// so the arm ends at the write; one in its test (`return unless
-    /// defined $r`, which hands `$r` on) runs before its arms.
+    /// after it.
     fn closing(&self, c: &Construct, a: &Arm, writes: Writes<'_>) -> Option<&'v Construct> {
+        self.ending(c, a.span, a.tail, writes).min_by_key(|k| k.span.start)
+    }
+
+    /// The constructs in `of`, a part of `c`, that end where it does, at
+    /// `tail`: the one way a walk goes from a construct into another. Each
+    /// is strictly smaller than `c`, so a walk ends. Being in `of` says less:
+    /// all of a macro's code stands at its one token, where the test of an
+    /// `if` holds the `if`.
+    ///
+    /// A write landing at the end that the construct does not hold
+    /// (`$x = f() || return`, `$x = (A && B)`) runs after it, on every path
+    /// out of it, so `of` ends at the write; one in its test (`return unless
+    /// defined $r`, which hands `$r` on) runs before its arms.
+    fn ending<'s>(&'s self, c: &'s Construct, of: Span, tail: Point, writes: Writes<'s>) -> impl Iterator<Item = &'v Construct> + 's {
         self.ends
-            .get(&a.tail)?
-            .iter()
+            .get(&tail)
+            .into_iter()
+            .flatten()
             .map(|&i| &self.view.constructs[i])
-            .filter(|k| !std::ptr::eq(*k, c) && k.span != c.span && contains(a.span, k.span))
-            .filter(|k| !writes.any_past(k, a.span))
-            .min_by_key(|k| k.span.start)
+            .filter(move |k| k.span != c.span && contains(c.span, k.span) && contains(of, k.span))
+            .filter(move |k| !writes.any_past(k, of))
     }
 }
 
