@@ -9600,18 +9600,17 @@ mod stored {
         }
     }
 
-    type Answers = crate::model::witnesses::QueryMap<super::PathMemoKey, super::MemoEntry>;
-    type ByBag = crate::model::witnesses::QueryMap<crate::model::witnesses::BagId, (Answers, usize)>;
+    type Answers = QueryMap<super::PathMemoKey, super::MemoEntry>;
+    type ByBag = QueryMap<crate::model::witnesses::BagId, (Answers, usize)>;
 
     /// Bytes each half of `Kept` may hold, an estimate (`path_memo_entry_bytes`).
     /// Solving Math::BigFloat's rows with nothing kept takes twice the time.
     const KEPT_BYTES: usize = 64 << 20;
 
     /// The clean answers the residual runs of one memo scope hand each other,
-    /// by the bag they are over. An entry names its bag by its witnesses, and
-    /// an answer reads the file's packages and symbols too, so none is kept
-    /// past the scope, within which a file stands still. Full, it ages as the
-    /// fold memo does.
+    /// by the bag they are over, whose name covers all they read of the file.
+    /// Full, it ages as the fold memo does; an edited file's earlier answers
+    /// go with the scope.
     #[derive(Default)]
     pub(super) struct Kept {
         young: ByBag,
