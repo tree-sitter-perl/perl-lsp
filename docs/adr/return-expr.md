@@ -211,7 +211,11 @@ states, exactly as before.
   (`None`), so nothing past it substitutes. A signature parameter is a
   `Projected` edge to its `@_` slot (`visit_decl.rs::push_param_slot`;
   a `method` signature starts at slot 1), so every binding spelling —
-  list assign, `shift`, `$_[N]`, signature — reads the one window.
+  list assign, `shift`, `$_[N]`, signature — reads the one window. One
+  with a default (`$d = D`) is the first value of the list `(@_[N..], D)`:
+  what was passed, undef among it, else the default; `//=` and `||=` read
+  as `$_[N] // D` and `$_[N] || D`. The default runs only where the
+  argument is missing, so `queries/perl/ctl.scm` makes it a branch's arm.
 - **The query substitutes.** `ReducerQuery::args` is a `CallArgs`, a
   typed call frame: only a call mints one (`CallArgs::passed` — an
   `Invoke`, a free-name ask, or a question that is itself a call, like a
