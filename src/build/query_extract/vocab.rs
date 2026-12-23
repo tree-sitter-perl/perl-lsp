@@ -482,6 +482,8 @@ spelled! {
         LeaveBreak = "leave.break",
         /// … to the next test of the loop around it.
         LeaveContinue = "leave.continue",
+        /// … to the start of the body it is in, past any test (`redo`).
+        LeaveRedo = "leave.redo",
         /// … to a target the statement names (`goto`).
         LeaveJump = "leave.jump",
         /// A callable's body: its statements run in sequence, and how it
@@ -526,6 +528,7 @@ impl CtlCap {
                 | CtlCap::LeaveExit
                 | CtlCap::LeaveBreak
                 | CtlCap::LeaveContinue
+                | CtlCap::LeaveRedo
                 | CtlCap::LeaveJump
         )
     }

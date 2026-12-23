@@ -15,7 +15,7 @@ use tree_sitter::{InputEdit, Node, Parser, Point, Tree};
 use crate::build::plugin::PluginRegistry;
 use crate::cst::perl::{Field, Kind};
 use crate::cst::NodeExt;
-use crate::model::conventions::{prototype_is_unary, prototype_takes_block};
+use crate::model::conventions::{prototype_is_unary, prototype_slots, prototype_takes_block, PrototypeSlot};
 
 /// What the pre-walk pass collects for the plan: the prototypes the file
 /// declares, the modules it uses, and its parenless calls.
@@ -27,15 +27,28 @@ pub(super) struct PrototypeSurvey<'t> {
     /// where the grammar read them as a prototype. Whether `signatures` is
     /// on there is the grammar's call: the feature mostly arrives through a
     /// module that re-imports it, which no `use` line in the file names.
-    declared: HashMap<&'t str, Declared>,
+    declared: HashMap<&'t str, Declared<'t>>,
     modules: HashSet<&'t str>,
     calls: Vec<Node<'t>>,
+    /// Its calls with parentheses: they say where the arguments end, and a
+    /// prototype still says which are passed by reference.
+    closed_calls: Vec<Node<'t>>,
 }
 
 #[derive(Default, Clone, Copy)]
-struct Declared {
+struct Declared<'t> {
     attribute: Option<Shape>,
     parens: Option<Shape>,
+    /// The prototype, by whichever spelling, where one of its slots takes
+    /// its argument by reference, and where the declaration starts: perl
+    /// checks no call before it.
+    by_reference: Option<(&'t str, usize)>,
+}
+
+impl<'t> Declared<'t> {
+    fn references(&mut self, slots: &'t str, at: usize) {
+        self.by_reference = prototype_slots(slots).iter().any(|s| matches!(s, PrototypeSlot::Reference | PrototypeSlot::ContainerReference)).then_some((slots, at));
+    }
 }
 
 /// What a prototype makes of a parenless call of its sub.
@@ -72,16 +85,20 @@ impl<'t> PrototypeSurvey<'t> {
     pub(super) fn visit(&mut self, n: Node<'t>, src: &'t [u8]) {
         match n.kind_of() {
             Kind::AmbiguousFunctionCallExpression => self.calls.push(n),
+            Kind::FunctionCallExpression => self.closed_calls.push(n),
             Kind::SubroutineDeclarationStatement => {
                 let Some(name) = n.field_text(Field::Name, src) else { return };
                 let d = self.declared.entry(name).or_default();
                 if let Some(text) = n.elements().find(|c| c.is(Kind::Prototype)).and_then(|p| p.text(src)) {
                     let slots = text.trim().trim_start_matches('(').trim_end_matches(')');
                     d.parens = Some(Shape::of(slots));
+                    d.references(slots, n.start_byte());
                 }
                 for attr in n.field(Field::Attributes).into_iter().flat_map(|l| l.elements()) {
                     if attr.field_text(Field::Name, src) == Some("prototype") {
-                        d.attribute = Some(attr.field_text(Field::Value, src).map_or(Shape::Other, Shape::of));
+                        let slots = attr.field_text(Field::Value, src);
+                        d.attribute = Some(slots.map_or(Shape::Other, Shape::of));
+                        d.references(slots.unwrap_or_default(), n.start_byte());
                     }
                 }
             }
@@ -95,11 +112,12 @@ impl<'t> PrototypeSurvey<'t> {
     }
 
     /// The text the prototypes in force imply: parentheses around a unary
-    /// call's argument, and `sub` before a block-first call's block (with a
-    /// comma past it when arguments follow); empty when no call reads
-    /// differently with them.
+    /// call's argument, `sub` before a block-first call's block (with a
+    /// comma past it when arguments follow), and `\` before an array, hash or
+    /// scalar a slot takes by reference (`sub mypush(\@@)`: `mypush @l, 1`
+    /// passes `\@l`); empty when no call reads differently with them.
     pub(super) fn plan(&self, src: &[u8], plugins: &PluginRegistry) -> Insertions {
-        if self.calls.is_empty() {
+        if self.calls.is_empty() && self.closed_calls.is_empty() {
             return Vec::new();
         }
         // TODO(cross-file-prototypes), owner: the whole-program epic. A unary
@@ -122,10 +140,22 @@ impl<'t> PrototypeSurvey<'t> {
             names
         };
         let (unary, block) = (shaped(Shape::Unary), shaped(Shape::Block));
-        if unary.is_empty() && block.is_empty() {
-            return Vec::new();
-        }
         let mut out: Insertions = Vec::new();
+        for call in self.calls.iter().chain(&self.closed_calls) {
+            let Some(d) = call.field_text(Field::Function, src).and_then(|name| self.declared.get(name)) else { continue };
+            let Some((slots, _)) = d.by_reference.filter(|(_, at)| *at < call.start_byte()) else { continue };
+            for (arg, slot) in crate::cst::call_args(*call).into_iter().zip(prototype_slots(slots)) {
+                let referenced = match slot {
+                    PrototypeSlot::Rest => break,
+                    PrototypeSlot::Value => false,
+                    PrototypeSlot::Reference => crate::cst::whole_container(arg).is_some() || arg.is(Kind::Scalar),
+                    PrototypeSlot::ContainerReference => crate::cst::whole_container(arg).is_some(),
+                };
+                if referenced {
+                    out.push((arg.start_byte(), "\\"));
+                }
+            }
+        }
         for call in &self.calls {
             if let Some((body, more)) = block_argument(*call, src, &block) {
                 out.push((body.start_byte(), "sub "));
@@ -145,7 +175,11 @@ impl<'t> PrototypeSurvey<'t> {
             out.push((end, ")"));
         }
         // At one offset a close comes before an open.
-        out.sort_by_key(|(at, text)| (*at, matches!(*text, "(" | "sub ")));
+        out.sort_by_key(|(at, text)| (*at, match *text {
+            "\\" => 2,
+            "(" | "sub " => 1,
+            _ => 0,
+        }));
         out
     }
 }

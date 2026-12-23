@@ -14,8 +14,9 @@ impl<'a> Builder<'a> {
             self.take_arg_end(node, end);
         }
         if super::eval_text::runs_text(&self.syntax, node, self.source, || self.patterns_run_text_at(node)) {
-            self.text_runs.push(node);
             self.record_run_text_writes(node);
+        } else if node.is(Kind::SubstitutionRegexp) {
+            self.record_replacement_writes(node);
         }
         match node.kind_of() {
             Kind::PackageStatement => self.visit_package(node),
@@ -178,6 +179,7 @@ impl<'a> Builder<'a> {
             Kind::HashElementExpression => self.visit_hash_element(node),
             Kind::SliceExpression | Kind::KeyvalExpression => {
                 self.visit_hash_slice(node);
+                self.record_slice_copy_out(node);
                 // A slice through a reference (`$h{n}->@{qw(a b)}`) makes it.
                 if let Some(b) = node.field(Field::Hashref) {
                     self.lay_vivify(b, crate::model::witnesses::RefRep::Hash, node);
