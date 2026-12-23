@@ -71,6 +71,10 @@ try {
         console.log(`  ✓ ${id}`);
         continue;
       }
+      // One try's wait. The debug build takes 2.8 s over the slowest scene on
+      // a fast runner, and giving up on an answer that is on its way asks for
+      // it again from the start.
+      const ATTEMPT = 10000;
       await assert.doesNotReject(async () => {
         for (const deadline = Date.now() + 30000; ;) {
           await page.keyboard.press('Escape');
@@ -78,13 +82,13 @@ try {
           await page.click(`[data-scene="${id}"]`);
           try {
             if (Array.isArray(expected)) {
-              await page.locator(expected[0]).filter({ hasText: expected[1].replaceAll(' ', ' ') }).or(page.locator(expected[0]).filter({ hasText: expected[1] })).first().waitFor({ state: 'visible', timeout: 3000 });
+              await page.locator(expected[0]).filter({ hasText: expected[1].replaceAll(' ', ' ') }).or(page.locator(expected[0]).filter({ hasText: expected[1] })).first().waitFor({ state: 'visible', timeout: ATTEMPT });
             } else {
               await page.waitForFunction(({ file, line }) => {
                 const current = document.querySelector('nav [aria-current="true"]')?.dataset.path;
                 const editor = window.monaco.editor.getEditors()[0];
                 return current === file && editor.getModel().getLineContent(editor.getPosition().lineNumber).includes(line);
-              }, expected, { timeout: 3000 });
+              }, expected, { timeout: ATTEMPT });
             }
             return;
           } catch (e) {
