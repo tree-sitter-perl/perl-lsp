@@ -75,6 +75,8 @@ pub enum StoredQuestion {
     /// as long as the bag stamp is, which covers the plugin witnesses that
     /// state it, and a change of plugin set clears every row.
     Stated(Box<crate::model::witnesses::ReturnExpr>),
+    /// `Question::HoldsIf`.
+    HoldsIf(Vec<u32>),
 }
 
 /// Why a system stays with its file.
@@ -136,6 +138,11 @@ impl Spell<'_> {
         t.rewrite(&mut |n| n.class_name().and_then(|c| self.name(c)).map(InferredType::ClassName), &mut |_| None).unwrap_or(t)
     }
 
+    /// `s` with each such name in it respelled.
+    pub fn text(&self, s: String) -> String {
+        self.nameless.iter().enumerate().fold(s, |s, (n, name)| s.replace(name, &format!("#{n}")))
+    }
+
     /// `x` with every string in it that is such a name respelled.
     fn names_in(&self, x: &mut serde_json::Value) {
         use serde_json::Value;
@@ -164,7 +171,11 @@ impl StoredRow {
     /// recursion's defs are presentation and take no part (`InferredType`'s
     /// `Hash`). `None` for a row that is no system of its own: what the key
     /// answers is then the file's to say.
-    pub fn digest(&self, spell: &Spell) -> Option<u64> {
+    ///
+    /// `waits` takes the calls the row's values wait on (`HoldsIf`) in the
+    /// order it meets them, and the digest says only which is which: what
+    /// each call is belongs to the asker, who digests it beside this.
+    pub fn digest(&self, spell: &Spell, waits: &mut Vec<u32>) -> Option<u64> {
         use std::hash::{Hash, Hasher};
         struct Digest<'s> {
             h: std::collections::hash_map::DefaultHasher,
@@ -181,7 +192,7 @@ impl StoredRow {
         }
         impl Digest<'_> {
             fn ty(&mut self, t: &InferredType) {
-                self.spell.ty(t).hash(&mut self.h);
+                crate::solver::shared::hashed_whole(&self.spell.ty(t), &mut self.h);
             }
             fn opt(&mut self, t: &Option<InferredType>) {
                 t.is_some().hash(&mut self.h);
@@ -224,7 +235,19 @@ impl StoredRow {
                 StoredOp::Project(step) => d.plain(step),
                 StoredOp::Reference { hash } => d.plain(hash),
                 StoredOp::Ask { question, args, exact, demand, on_receiver, otherwise } => {
-                    d.plain(&(question, exact, demand, on_receiver));
+                    match question {
+                        StoredQuestion::HoldsIf(on) => {
+                            let mut place = |w: &u32| {
+                                waits.iter().position(|x| x == w).unwrap_or_else(|| {
+                                    waits.push(*w);
+                                    waits.len() - 1
+                                }) as u32
+                            };
+                            let on: Vec<u32> = on.iter().map(&mut place).collect();
+                            d.plain(&(StoredQuestion::HoldsIf(on), exact, demand, on_receiver));
+                        }
+                        question => d.plain(&(question, exact, demand, on_receiver)),
+                    }
                     d.args(args);
                     d.opt(otherwise);
                 }
@@ -378,7 +401,7 @@ pub fn store(t: &InferredType) -> Result<StoredSystem, Unstorable> {
                 engine::SendHome::Bag(_) => return Err(Unstorable::Send),
             },
             AuxOp::Ask(ask) => {
-                if ask.answer.is_some() {
+                if ask.answer.as_ref().is_some_and(|a| *a != engine::outside()) {
                     return Err(Unstorable::Filled);
                 }
                 let question = match ask.question {
@@ -388,6 +411,7 @@ pub fn store(t: &InferredType) -> Result<StoredSystem, Unstorable> {
                     Question::Read(_) => return Err(Unstorable::LocalRead),
                     Question::Stated(re) if re.stands_alone() => StoredQuestion::Stated(re),
                     Question::Stated(_) => return Err(Unstorable::Stated),
+                    Question::HoldsIf(waits) => StoredQuestion::HoldsIf(waits),
                 };
                 StoredOp::Ask {
                     question,
@@ -446,6 +470,7 @@ pub fn load(s: &StoredSystem) -> Option<InferredType> {
                     StoredQuestion::Call(c) => Question::Call(c.clone()),
                     StoredQuestion::Read(att) => Question::Read(att.clone()),
                     StoredQuestion::Stated(re) => Question::Stated(re.clone()),
+                    StoredQuestion::HoldsIf(waits) => Question::HoldsIf(waits.clone()),
                 },
                 args: args(a),
                 exact: *exact,

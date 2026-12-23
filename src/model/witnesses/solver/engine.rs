@@ -167,6 +167,11 @@ pub enum Question {
     /// and arguments the asker fills in: what the dispatched callee answers
     /// once they are known, read by the reader with no decode of the file.
     Stated(Box<crate::model::witnesses::ReturnExpr>),
+    /// Whether each of these calls comes back, or writes what it is handed
+    /// (`EdgeReads::nth_wait`): the value is `AskCall::otherwise` where they
+    /// do, and the one argument, or no value at all, where one does not.
+    /// Only a run whose answer is compared, never read, holds one.
+    HoldsIf(Vec<u32>),
 }
 
 /// What an operation answers on each receiver it was dispatched on.
@@ -730,6 +735,12 @@ pub const FREE_BASE: u32 = 1 << 29;
 /// The free unknown `k` (0 = the receiver, 1 + n = argument n).
 pub fn free(k: u32) -> InferredType {
     InferredType::pending(FREE_BASE + k, None)
+}
+
+/// The free unknown an exit is answered by while its file alone is read: what
+/// other files say, which nothing here closes.
+pub fn outside() -> InferredType {
+    InferredType::pending(AUX_BASE - 1, None)
 }
 
 pub fn is_free(name: u32) -> bool {

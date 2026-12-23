@@ -21,9 +21,17 @@ pub(crate) struct EdgeAnswers {
     /// What the answers went on without, as another file would say it
     /// (`EdgeReads::asked`).
     pub asked: std::collections::BTreeSet<String>,
-    /// The digest of each receiver a call's callee waits on, as in `keys`.
-    pub receivers: std::collections::BTreeSet<Option<u64>>,
+    /// How each callable of the file ends where a call decides it: the arm
+    /// of it, and the call's digest.
+    pub ends: std::collections::BTreeSet<(String, u64)>,
+    /// Whether the rest says all the file answers; what it leaves out only
+    /// the file's equations say.
+    pub whole: bool,
 }
+
+/// A row's digest, and the calls its values wait on in the order it names
+/// them (`StoredRow::digest`).
+type Skeleton = (u64, Vec<u32>);
 
 impl FileAnalysis {
     /// Every type question another file can ask of this one, with a digest
@@ -38,7 +46,7 @@ impl FileAnalysis {
         let shapes = Shapes::of(self);
         let mut solved = EdgeMemo::default();
         let reads = EdgeReads::default();
-        let mut keys: Vec<(ConclusionKey, Option<u64>)> = Vec::new();
+        let mut keys: Vec<(ConclusionKey, Option<Skeleton>)> = Vec::new();
         let mut take = |att: &WitnessAttachment, key: ConclusionKey| {
             let digest = shapes.digest(self, att, None, &reads, &mut solved, spell);
             keys.push((key, digest));
@@ -66,16 +74,53 @@ impl FileAnalysis {
                 take(&att, key);
             }
         }
-        // A receiver's value is no key, and it decides whether control comes
-        // back from the call.
-        let mut receivers = std::collections::BTreeSet::new();
-        let mut next = 0;
-        while let Some((att, site)) = { let r = reads.receivers.borrow().get(next).cloned(); r } {
-            next += 1;
-            receivers.insert(shapes.digest(self, &att, Some(site), &reads, &mut solved, spell));
+        // A receiver's value is no key, and it decides which callee runs, so
+        // whether control comes back from the call. One can wait on calls of
+        // its own.
+        let mut waits: Vec<(String, Option<Skeleton>)> = Vec::new();
+        let mut whole = true;
+        while let Some(wait) = reads.nth_wait(waits.len()) {
+            let receiver = wait.receiver.map(|(att, site)| shapes.digest(self, &att, Some(site), &reads, &mut solved, spell));
+            whole &= receiver != Some(None);
+            waits.push((spell.text(wait.what), receiver.flatten()));
         }
+        let waits = digest_waits(&waits);
+        let ends = reads.ends.take().into_iter().map(|(arm, call)| (spell.text(arm), waits[call as usize])).collect();
+        let mut keys: Vec<(ConclusionKey, Option<u64>)> = keys.into_iter().map(|(k, d)| (k, d.map(|d| over(&d, &waits)))).collect();
+        whole &= !reads.unsaid.get() && keys.iter().all(|(_, d)| d.is_some());
         keys.sort_unstable();
-        EdgeAnswers { keys, asked: reads.asked.into_inner(), receivers }
+        for (n, on) in [("edge.unsaid", reads.unsaid.get()), ("edge.not_whole", !whole)] {
+            if on { crate::util::ghost_stats::count(n); }
+        }
+        crate::util::ghost_stats::count_by("edge.waits", waits.len() as u64);
+        let asked = reads.asked.into_inner().into_iter().map(|s| spell.text(s)).collect();
+        EdgeAnswers { keys, asked, ends, whole }
+    }
+}
+
+/// `row` with each call it waits on told by `waits`.
+fn over(row: &Skeleton, waits: &[u64]) -> u64 {
+    let on: Vec<u64> = row.1.iter().map(|w| waits[*w as usize]).collect();
+    crate::model::witnesses::wire_hash(&(row.0, on))
+}
+
+/// A digest of each call waited on: what it calls, and its receiver's system,
+/// whose own calls are told by theirs. They can name each other in a circle,
+/// so each round tells apart what the last one did not, until one tells
+/// nothing more apart.
+fn digest_waits(waits: &[(String, Option<Skeleton>)]) -> Vec<u64> {
+    let kinds = |ds: &[u64]| ds.iter().collect::<std::collections::HashSet<_>>().len();
+    let mut now: Vec<u64> = waits.iter().map(|(what, _)| crate::model::witnesses::wire_hash(what)).collect();
+    loop {
+        let next: Vec<u64> = waits
+            .iter()
+            .map(|(what, receiver)| crate::model::witnesses::wire_hash(&(what, receiver.as_ref().map(|r| over(r, &now)))))
+            .collect();
+        let settled = kinds(&next) == kinds(&now);
+        now = next;
+        if settled {
+            return now;
+        }
     }
 }
 
@@ -120,10 +165,11 @@ impl Shapes {
         Shapes { places, arities: arities.into_iter().collect() }
     }
 
-    fn digest(&self, fa: &FileAnalysis, att: &WitnessAttachment, site: Option<Point>, reads: &EdgeReads, solved: &mut EdgeMemo, spell: &Spell) -> Option<u64> {
+    fn digest(&self, fa: &FileAnalysis, att: &WitnessAttachment, site: Option<Point>, reads: &EdgeReads, solved: &mut EdgeMemo, spell: &Spell) -> Option<Skeleton> {
         use std::hash::{Hash, Hasher};
         let places = self.places?;
         let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut waits = Vec::new();
         // A callable is also called as a plain function, whose first
         // argument is then no receiver.
         let receivers: &[bool] = match att {
@@ -137,7 +183,7 @@ impl Shapes {
                 let shape = Shape { receiver, places: arity.unwrap_or(places), arity, demand };
                 let (row, read) = ask(fa, att, site, shape, reads, solved);
                 shape.hash(&mut h);
-                row.digest(spell)?.hash(&mut h);
+                row.digest(spell, &mut waits)?.hash(&mut h);
                 Some(read)
             };
             let read = take(None, None)?;
@@ -154,7 +200,7 @@ impl Shapes {
                 }
             }
         }
-        Some(h.finish())
+        Some((h.finish(), waits))
     }
 }
 

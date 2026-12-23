@@ -497,7 +497,7 @@ impl Surface {
         nameless.sort_by_cached_key(|n| feed.symbols.iter().position(|s| s.name == *n));
         let spell = crate::model::witnesses::solver::stored::Spell { nameless: &nameless };
         let edge = solved.then(|| fa.edge_answers(&spell));
-        let says_all = edge.as_ref().is_some_and(|e| e.keys.iter().all(|(_, d)| d.is_some()) && !e.receivers.contains(&None));
+        let says_all = edge.as_ref().is_some_and(|e| e.whole);
         let mut answers = Vec::new();
         let assumed = edge.map(|e| {
             let mut unnamed: Vec<(String, String, u64)> = Vec::new();
@@ -511,12 +511,7 @@ impl Surface {
                 }
             }
             unnamed.sort_unstable();
-            let asked: std::collections::BTreeSet<String> = e
-                .asked
-                .into_iter()
-                .map(|s| nameless.iter().enumerate().fold(s, |s, (n, a)| s.replace(a, &format!("#{n}"))))
-                .collect();
-            crate::model::witnesses::wire_hash(&(asked, e.receivers, unnamed))
+            crate::model::witnesses::wire_hash(&(e.asked, e.ends, unnamed))
         });
         let mut macros: Vec<MacroSurface> = feed
             .macro_defs

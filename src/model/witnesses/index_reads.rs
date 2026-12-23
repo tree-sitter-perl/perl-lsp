@@ -4,6 +4,7 @@
 //! put to it as an unknown (`IndexReads::residual`).
 
 use crate::model::file_analysis::Acquire;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::WitnessAttachment;
@@ -33,9 +34,40 @@ pub struct EdgeReads {
     /// asked: a chase that finds none takes the branch an absent one takes,
     /// so an edit that asks another is an edit of what the file answers.
     pub asked: std::cell::RefCell<std::collections::BTreeSet<String>>,
-    /// The receiver of each call whose callee, and so whether control comes
-    /// back from it, waits on what the receiver is: where the call is.
-    pub receivers: std::cell::RefCell<Vec<(WitnessAttachment, tree_sitter::Point)>>,
+    /// The calls whose ends this file does not say, each once: what a value
+    /// that stands or falls with one is held under
+    /// (`Question::HoldsIf`, by its index here).
+    waits: std::cell::RefCell<(Vec<Wait>, HashMap<Wait, u32>)>,
+    /// How a callable of the file ends, where a call decides it: the arm of
+    /// the callable, and the call.
+    pub ends: std::cell::RefCell<std::collections::BTreeSet<(String, u32)>>,
+    /// Something stood or fell with a call and no term says which: only the
+    /// file's equations say what it answers.
+    pub unsaid: std::cell::Cell<bool>,
+}
+
+/// A call whose ends wait on another file, named by what an edit elsewhere in
+/// this one leaves alone.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Wait {
+    pub what: String,
+    /// The receiver that picks the callee, and where it is read: its own
+    /// system says what it is.
+    pub receiver: Option<(WitnessAttachment, tree_sitter::Point)>,
+}
+
+impl EdgeReads {
+    pub(super) fn wait(&self, wait: Wait) -> u32 {
+        let (list, at) = &mut *self.waits.borrow_mut();
+        *at.entry(wait).or_insert_with_key(|w| {
+            list.push(w.clone());
+            list.len() as u32 - 1
+        })
+    }
+
+    pub fn nth_wait(&self, n: usize) -> Option<Wait> {
+        self.waits.borrow().0.get(n).cloned()
+    }
 }
 
 pub struct IndexReads<'a> {
