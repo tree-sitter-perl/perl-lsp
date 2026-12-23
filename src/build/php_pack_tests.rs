@@ -3427,6 +3427,35 @@ function f($x, $y) {
     assert_eq!(fa.inferred_type_via_bag("y", at(src, "return", 0)), None, "not the exit's own arm");
 }
 
+/// A test of an assignment tests what it wrote, and each later clause of an
+/// `if` starts from the last test that ran, with what that test wrote.
+#[cfg(feature = "php")]
+#[test]
+fn a_test_that_assigns_proves_what_it_wrote() {
+    let read = |body: &str| {
+        let src = format!(
+            "<?php\nclass Foo {{}}\nclass Bar {{}}\nfunction nx(): ?Foo {{ return r() ? new Foo() : null; }}\nfunction f() {{\n    $x = new Bar();\n    {body}\n}}\n"
+        );
+        php(&src).inferred_type_via_bag("x", at(&src, "$x->run", 0)).as_ref().map(crate::model::file_analysis::format_inferred_type)
+    };
+    for body in [
+        "if ($x = nx()) { $x->run(); }",
+        "if (!$x = nx()) { return; } $x->run();",
+        "if (($x = nx()) === null) { return; } $x->run();",
+        "if (null !== ($x = nx())) { $x->run(); }",
+        "if (is_null($x = nx())) { return; } $x->run();",
+        "if (r() && $x = nx()) { $x->run(); }",
+        "if (r() || !($x = nx())) { return; } $x->run();",
+        "$x = nx(); if (!$x || !($x = nx())) { return; } $x->run();",
+        "if (r()) { } elseif (!($x = nx())) { } else { $x->run(); }",
+        "for (; r() && ($x = new Foo()); r()) { $x->run(); }",
+    ] {
+        assert_eq!(read(body).as_deref(), Some("Foo"), "{body}");
+    }
+    assert_eq!(read("if (r()) { } elseif ($x = null) { } elseif (r()) { } else { $x->run(); }").as_deref(), Some("Undef"));
+    assert_eq!(read("if (r() && ($x = new Foo())) { } else if (r()) { $x = null; } else { $x->run(); }").as_deref(), Some("Bar|Foo"));
+}
+
 /// A write that runs after a test, in the rest of its condition, leaves a
 /// value the test never saw.
 #[cfg(feature = "php")]
