@@ -643,14 +643,7 @@ impl SweepReceivers {
         };
         once.get_or_init(|| {
             crate::util::ghost_stats::count("sweep.receiver_file_pass");
-            FILE_PASS_RUNNING.with(|r| r.set(true));
-            struct Reset;
-            impl Drop for Reset {
-                fn drop(&mut self) {
-                    FILE_PASS_RUNNING.with(|r| r.set(false));
-                }
-            }
-            let _reset = Reset;
+            let _running = crate::util::hold::hold(&FILE_PASS_RUNNING, true);
             pass();
         });
     }

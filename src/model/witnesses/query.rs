@@ -139,7 +139,7 @@ pub fn query_place_type(
     point: ReadPoint,
     reads: Reads,
 ) -> Option<InferredType> {
-    query_place_value(bag, ctx, place, point, reads).map(|t| super::registry::settle_invocant(t, &None))
+    query_place_value(bag, ctx, place, point, reads).map(|t| super::registry::settle_invocant(t, &None, ctx))
 }
 
 /// `query_place_type` with each method invocant it holds left as the

@@ -12,7 +12,7 @@ pub use crate::solver::graph::LangRules;
 use crate::solver::ir;
 use crate::solver::ty::Ty;
 use crate::solver::graph::N;
-use crate::model::file_analysis::{DefName, InferredType, KTerm, Keyer, Lower, Unlowered};
+use crate::model::file_analysis::{DefName, InferredType, KTerm, Keyer, Lower, TypeOrder, Unlowered};
 use crate::solver::{HashMap, HashSet};
 
 /// Why a system could not be spelled as the solver's terms.
@@ -669,44 +669,48 @@ pub fn is_free(name: u32) -> bool {
 /// the term and each aux equation it reaches, rewritten in place. What a
 /// stored system says once a caller supplies its receiver and arguments,
 /// before its calls are filled and it is solved.
-pub fn instantiate(t: &InferredType, bind: &dyn Fn(u32) -> Option<InferredType>) -> InferredType {
-    bind_names(t, &|n| if is_free(n) { bind(n - FREE_BASE) } else { None })
+pub fn instantiate(t: &InferredType, order: &dyn TypeOrder, bind: &dyn Fn(u32) -> Option<InferredType>) -> InferredType {
+    bind_names(t, order, &|n| if is_free(n) { bind(n - FREE_BASE) } else { None })
 }
 
 /// Read each name `bind` gives a value for as that value, in `t` and in
 /// every equation of its system.
-pub fn bind_names(t: &InferredType, bind: &dyn Fn(u32) -> Option<InferredType>) -> InferredType {
-    rewrite_system(t, &|n| match n {
+pub fn bind_names(t: &InferredType, order: &dyn TypeOrder, bind: &dyn Fn(u32) -> Option<InferredType>) -> InferredType {
+    rewrite_system(t, order, &|n| match n {
         InferredType::Pending { pass, so_far: None, part } if part.is_empty() => bind(*pass),
         _ => None,
     })
 }
 
 /// `t` and every equation of its system rewritten bottom-up by `post`.
-pub fn rewrite_system(t: &InferredType, post: &dyn Fn(&InferredType) -> Option<InferredType>) -> InferredType {
+pub fn rewrite_system(t: &InferredType, order: &dyn TypeOrder, post: &dyn Fn(&InferredType) -> Option<InferredType>) -> InferredType {
     let mut sub = |n: &InferredType| post(n);
-    let mut read = |x: &InferredType| x.rewrite(&mut |_| None, &mut sub).unwrap_or_else(|| x.clone());
+    let mut read = |x: &InferredType| x.rewrite(order, &mut |_| None, &mut sub).unwrap_or_else(|| x.clone());
     for k in aux_reached(t) {
-        AUX.with(|a| {
-            a.borrow_mut().edit(k, |aux| {
-                aux.base = read(&aux.base);
-                match &mut aux.op {
-                    AuxOp::Extend { value: Some(v), .. } => *v = read(v),
-                    AuxOp::Send(call) => {
-                        call.args.iter_mut().for_each(|v| *v = read(v));
-                        call.cases.iter_mut().filter_map(|(_, c)| c.as_mut()).for_each(|v| *v = read(v));
-                    }
-                    AuxOp::Ask(ask) => {
-                        ask.args.iter_mut().for_each(|v| *v = read(v));
-                        ask.answer.iter_mut().for_each(|v| *v = read(v));
-                        ask.otherwise.iter_mut().for_each(|v| *v = read(v));
-                    }
-                    AuxOp::Relay { writes } => writes.iter_mut().filter_map(|(_, v)| v.as_mut()).for_each(|v| *v = read(v)),
-                    AuxOp::Extend { value: None, .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
+        // Read outside the tables: a join asks the class order, which reads
+        // the index.
+        if let Some(mut aux) = aux_of(k) {
+            aux.base = read(&aux.base);
+            match &mut aux.op {
+                AuxOp::Extend { value: Some(v), .. } => *v = read(v),
+                AuxOp::Send(call) => {
+                    call.args.iter_mut().for_each(|v| *v = read(v));
+                    call.cases.iter_mut().filter_map(|(_, c)| c.as_mut()).for_each(|v| *v = read(v));
                 }
-            });
-        });
-        DEFERRED.with(|d| d.borrow_mut().edit(k, |b| *b = read(b)));
+                AuxOp::Ask(ask) => {
+                    ask.args.iter_mut().for_each(|v| *v = read(v));
+                    ask.answer.iter_mut().for_each(|v| *v = read(v));
+                    ask.otherwise.iter_mut().for_each(|v| *v = read(v));
+                }
+                AuxOp::Relay { writes } => writes.iter_mut().filter_map(|(_, v)| v.as_mut()).for_each(|v| *v = read(v)),
+                AuxOp::Extend { value: None, .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
+            }
+            AUX.with(|a| a.borrow_mut().edit(k, |held| *held = aux));
+        }
+        if let Some(body) = deferred_body(k) {
+            let body = read(&body);
+            DEFERRED.with(|d| d.borrow_mut().edit(k, |b| *b = body));
+        }
     }
     read(t)
 }
@@ -1856,7 +1860,7 @@ mod tests {
     /// operations are minted, names close, and stored rows are read, step
     /// and are done in.
     #[test]
-    fn a_look_at_what_was_written_finds_what_a_look_at_everything_does() {
+    fn fuzz_a_look_at_what_was_written_finds_what_a_look_at_everything_does() {
         let found: usize = (1..400).map(|seed| a_random_run(seed).0).sum();
         assert!(found > 400, "{found}");
     }
@@ -1864,9 +1868,20 @@ mod tests {
     /// What the looks charge is the same every time: a question near its
     /// limit is cut in every run or in none.
     #[test]
-    fn the_looks_of_one_run_charge_the_same_every_time() {
+    fn fuzz_the_looks_of_one_run_charge_the_same_every_time() {
         for seed in 1..200 {
             assert_eq!(a_random_run(seed).1, a_random_run(seed).1, "seed {seed}");
+        }
+    }
+
+    /// Four fixed runs of the two sweeps above, so a change that breaks
+    /// either rule fails here and not only in the nightly's.
+    #[test]
+    fn four_runs_look_only_at_what_was_written_and_charge_alike() {
+        for seed in 1..=4 {
+            let (found, work) = a_random_run(seed);
+            assert!(found > 0, "seed {seed} sets no system aside");
+            assert_eq!(a_random_run(seed), (found, work), "seed {seed}");
         }
     }
 

@@ -639,20 +639,13 @@ thread_local! {
 /// A term as text, cut past a few thousand nodes (a term is a DAG; printed
 /// as a tree it can be exponential).
 pub fn show(t: &T) -> String {
-    let outer = SHOW_BUDGET.with(|b| b.get()) < 0;
-    if outer {
-        SHOW_BUDGET.with(|b| b.set(4000));
-    }
+    let _budget = (SHOW_BUDGET.get() < 0).then(|| crate::util::hold::hold(&SHOW_BUDGET, 4000));
     let left = SHOW_BUDGET.with(|b| {
         let v = b.get();
         b.set(v - 1);
         v
     });
-    let out = if left <= 0 { "…".to_string() } else { show_node(t) };
-    if outer {
-        SHOW_BUDGET.with(|b| b.set(-1));
-    }
-    out
+    if left <= 0 { "…".to_string() } else { show_node(t) }
 }
 
 fn show_node(t: &T) -> String {

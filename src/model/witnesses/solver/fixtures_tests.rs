@@ -386,16 +386,16 @@ fn a_ref_tag_spells_the_class_of_a_held_value() {
     let o = ir::run(&doc, None, &SOLVER_RULES).unwrap();
     let got = |k: &str| o.answers.iter().find(|(kk, _)| kk == k).and_then(|(_, t)| t.clone()).map(|t| t.to_json());
     assert_eq!(got("x0"), Some(serde_json::json!({ "ClassName": "A" })));
-    let spelled = InferredType::ClassName("A".into()).ref_tag(RefTagFn::Ref, site, None);
+    let spelled = InferredType::ClassName("A".into()).ref_tag(RefTagFn::Ref, site, None, &crate::model::file_analysis::Unordered);
     assert_eq!(got("x2"), Some(serde_json::to_value(&spelled).unwrap()));
     let two = crate::model::file_analysis::join(
         &InferredType::ClassName("A".into()),
         &InferredType::ClassName("B".into()),
         &crate::model::file_analysis::Unordered,
     );
-    assert!(matches!(two.ref_tag(RefTagFn::Ref, site, None), InferredType::RefTagOf { names: Some(n), .. } if *n == two));
+    assert!(matches!(two.ref_tag(RefTagFn::Ref, site, None, &crate::model::file_analysis::Unordered), InferredType::RefTagOf { names: Some(n), .. } if *n == two));
     let unblessed = crate::model::file_analysis::join(&InferredType::ClassName("A".into()), &InferredType::HashRef, &crate::model::file_analysis::Unordered);
-    assert!(matches!(unblessed.ref_tag(RefTagFn::Ref, site, None), InferredType::RefTagOf { names: None, .. }));
+    assert!(matches!(unblessed.ref_tag(RefTagFn::Ref, site, None, &crate::model::file_analysis::Unordered), InferredType::RefTagOf { names: None, .. }));
 }
 
 /// `my $n = { a => $v }; $n->{tail} = $n`: the value is the container the
@@ -556,7 +556,7 @@ fn a_part_of_an_object_held_whole_reads_as_a_class_s_does() {
         held(&mut s, InferredType::Parametric(ParametricType::ResultSet { base: "Foo".into(), row: crate::model::file_analysis::RowSource::Class("Bar".into()) })),
     ];
     let at = tree_sitter::Point::new(0, 0);
-    let tag = InferredType::ClassName("Foo".into()).ref_tag(RefTagFn::Ref, Span { start: at, end: at }, None);
+    let tag = InferredType::ClassName("Foo".into()).ref_tag(RefTagFn::Ref, Span { start: at, end: at }, None, &crate::model::file_analysis::Unordered);
     let string = s.atom("String");
     let not_objects = [held(&mut s, tag), held(&mut s, InferredType::CodeRef { return_edge: None })];
     let key = || "k".to_string();

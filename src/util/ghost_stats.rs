@@ -658,17 +658,11 @@ thread_local! {
 }
 
 /// Attribute downstream `count_attributed` events to `tag` for this scope.
-pub struct Attribute(Option<&'static str>);
+pub struct Attribute(#[allow(dead_code)] super::hold::Held<Option<&'static str>>);
 
 impl Attribute {
     pub fn start(tag: &'static str) -> Self {
-        Attribute(ATTRIB.with(|a| a.replace(Some(tag))))
-    }
-}
-
-impl Drop for Attribute {
-    fn drop(&mut self) {
-        ATTRIB.with(|a| a.set(self.0));
+        Attribute(super::hold::hold(&ATTRIB, Some(tag)))
     }
 }
 
@@ -1391,19 +1385,17 @@ thread_local! {
     /// miss count have different denominators: most fetches are absorbed by
     /// the sweep memo and never pay a rehydrate. Only the miss site can say
     /// which misses the loop owns.
-    static ANCESTOR_WALK: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static ANCESTOR_WALK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Run `f` marked as the ancestor walk's candidate fetch.
 pub fn in_ancestor_walk<R>(f: impl FnOnce() -> R) -> R {
-    ANCESTOR_WALK.with(|c| c.set(c.get() + 1));
-    let out = f();
-    ANCESTOR_WALK.with(|c| c.set(c.get() - 1));
-    out
+    let _walking = super::hold::hold(&ANCESTOR_WALK, true);
+    f()
 }
 
 pub fn inside_ancestor_walk() -> bool {
-    ANCESTOR_WALK.with(|c| c.get()) > 0
+    ANCESTOR_WALK.get()
 }
 
 thread_local! {
