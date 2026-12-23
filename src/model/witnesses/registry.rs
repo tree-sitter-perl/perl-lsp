@@ -9112,11 +9112,19 @@ impl ReducerRegistry {
                                 super::reducers::eval_return_expr(re, &ask.asked(q.derive(q.attachment)).with_receiver(recv))
                             }
                             eng::Question::Read(att) => {
-                                let rq = ask.asked(q.derive(att)).with_receiver(self_receiver(recv.clone()));
-                                match &*self.query_rec(bag, &rq, state) {
-                                    ReducedValue::Type(t) => Some(settle_invocant(t.clone(), &recv)),
+                                // A callable is entered under its receiver's
+                                // `Self`, as every dispatch enters one; a
+                                // slot is read under the receiver as held,
+                                // so a read of the slot being read is the
+                                // same question and closes its loop.
+                                let returns = matches!(att, WitnessAttachment::Member { aspect: MemberAspect::Returns, .. });
+                                let under = if returns { self_receiver(recv.clone()) } else { recv.clone() };
+                                let rq = ask.asked(q.derive(att)).with_receiver(under);
+                                let read = state.in_opaque_frame(|state| match &*self.query_rec(bag, &rq, state) {
+                                    ReducedValue::Type(t) => Some(t.clone()),
                                     ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
-                                }
+                                });
+                                if returns { read.map(|t| settle_invocant(t, &recv)) } else { read }
                             }
                         };
                         // The index answering nothing leaves the file's own
