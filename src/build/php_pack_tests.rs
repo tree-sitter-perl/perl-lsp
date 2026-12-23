@@ -4135,8 +4135,8 @@ fn a_literal_types_and_an_initializer_flows_into_its_property() {
     assert_eq!(ty("a"), Some(T::Numeric));
     assert_eq!(ty("b"), Some(T::String));
     assert_eq!(ty("c"), Some(T::Bool));
-    assert_eq!(ty("d"), Some(T::String), "the initializer of an untyped property");
-    assert_eq!(ty("e"), Some(T::Numeric));
+    assert_eq!(ty("d"), Some(T::Open(Box::new(T::String))), "the initializer of an untyped property, or what another file writes");
+    assert_eq!(ty("e"), Some(T::Open(Box::new(T::Numeric))));
 }
 
 const FLOWING_LITERALS: &str = "<?php
@@ -6319,11 +6319,33 @@ class F {
     // No code writes a constant: what it declares is all it holds.
     let closed: Vec<String> = ["x", "o", "fr", "d"].iter().map(|v| shown(v)).collect();
     assert_eq!(closed, ["array{string, string}"; 4]);
-    // A property is written by code this file need not hold, and its open
-    // tuple ends as an open shape does; a static one is the class's, set
-    // past whatever ran before, so the whole value is open too.
+    // A property, static or not, is written by code this file need not
+    // hold: the whole value is open, and so is each part of it. An open
+    // tuple ends as an open shape does.
     let open: Vec<String> = ["s", "b", "m"].iter().map(|v| shown(v)).collect();
-    assert_eq!(open, ["array{string|…, string|…, …}|…", "array{string|…, string|…, …}", "array{k: Hopefully<int|float|…>, …}"]);
+    assert_eq!(open, ["array{string|…, string|…, …}|…", "array{string|…, string|…, …}|…", "array{k: Hopefully<int|float|…>, …}|…"]);
+}
+
+/// A property's default is one write among those other files may make, so a
+/// read is what the writes seen leave or anything; a declared type holds
+/// whoever writes, and no code writes a constant.
+#[cfg(feature = "php")]
+#[test]
+fn a_property_default_is_one_write_among_others() {
+    use crate::model::file_analysis::InferredType as T;
+    let ret = |member: &str, read: &str| {
+        php(&format!("<?php\nclass C {{ {member}\nfunction f() {{ return {read}; }} }}\n")).sub_return_type_at_arity("f", Some(0))
+    };
+    let open = |t: T| Some(T::Open(Box::new(t)));
+    assert_eq!(ret("public $p = null;", "$this->p"), Some(T::Unknown), "null, or anything");
+    assert_eq!(ret("public $p = '';", "$this->p"), open(T::String));
+    assert_eq!(ret("public $p = 1;", "$this->p"), ret("public static $p = 1;", "self::$p"), "an instance property reads as a static one");
+    assert_eq!(ret("function w() { $this->q = 1; }", "$this->q"), open(T::Numeric), "a property no declaration names");
+    assert_eq!(ret("public int $p = 1;", "$this->p"), Some(T::Numeric), "a declared type");
+    assert_eq!(ret("const P = 1;", "self::P"), Some(T::Numeric), "a constant");
+    let looped = php("<?php\nclass C { public $p = null;\nfunction f() { foreach ($this->p as $x) { return $x; } return 1; } }\n");
+    assert_ne!(looped.sub_return_type_at_arity("f", Some(0)), Some(T::Never));
+    assert_ne!(looped.inferred_type_via_bag("x", tree_sitter::Point { row: 2, column: 52 }), Some(T::Never), "the loop may run");
 }
 
 /// A static property, a global and a function's static local are places
