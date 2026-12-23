@@ -1006,7 +1006,7 @@ impl ModuleIndex {
             }
         }
         let key = crate::util::ghost_stats::timed("enrichment_key.compute", || {
-            self.enrichment_key(cached)
+            self.enrichment_key(cached, epoch)
         });
         if self.enrichment_epoch() == epoch {
             // One overwritten-in-place entry per consulted path: bounded by
@@ -1046,7 +1046,77 @@ impl ModuleIndex {
         }
     }
 
-    fn enrichment_key(&self, cached: &Arc<CachedModule>) -> u64 {
+    /// The files that extend `class`: a call on a class's own receiver runs
+    /// their overrides, so whoever reads the class reads them.
+    fn push_children(&self, class: &str, into: &mut Vec<String>) {
+        if let Some(children) = self.core.edges.children.get(class) {
+            into.extend(children.as_slice().iter().cloned());
+        }
+    }
+
+    /// What the name `dep` puts on the key of every file whose walk reaches
+    /// it, and whom the walk reaches through it. Kept for the epoch, as the
+    /// key is and under its rule (`enrichment_key_memoized`): the walks of a
+    /// project's files reach mostly the same names.
+    fn key_share(&self, dep: &str, epoch: u64) -> Arc<super::KeyShare> {
+        if let Some(kept) = self.key_shares.get(dep) {
+            if kept.epoch == epoch {
+                return kept.clone();
+            }
+        }
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut reads: Vec<String> = Vec::new();
+        dep.hash(&mut h);
+        self.hash_relations_for(dep, &mut h);
+        self.push_children(dep, &mut reads);
+        // EVERY candidate file of the dep rides the key — a losing
+        // file's re-registration must move consumers' keys too
+        // (over-invalidation, never staleness).
+        // Held: the key describes the index as it stands. A name
+        // that lands later moves the key (absent hashes apart from
+        // any candidate), so the overlay re-enriches then; acquiring
+        // here would land every dependency's dependencies.
+        let cands = crate::model::file_analysis::CrossFileLookup::def_candidates(self, dep, Acquire::Held);
+        if cands.is_empty() {
+            0u8.hash(&mut h);
+        }
+        for cm in &cands {
+            // Generation ALWAYS on the key, fingerprint too when
+            // recorded: enrichment's ctx-ful passes bake
+            // BODY-dependent provider facts the span-free
+            // fingerprint deliberately ignores, so a provider
+            // re-registration must move every consumer's key.
+            self.registration_gen_of(&cm.path).hash(&mut h);
+            match self.core.freshness.fingerprint_of(&cm.path) {
+                Some(fp) => {
+                    1u8.hash(&mut h);
+                    fp.hash(&mut h);
+                    reads.extend(self.core.freshness.deps_of_names(&cm.path));
+                }
+                None => {
+                    2u8.hash(&mut h);
+                    // A copy with no record (one that landed
+                    // already stripped): its registration
+                    // generation already rode the key above — a
+                    // re-landing bumps it. No deps_of record; its
+                    // parents ride the analysis itself.
+                    for (_pkg, parents) in cm.analysis.package_parent_edges() {
+                        reads.extend(parents.iter().cloned());
+                    }
+                }
+            }
+        }
+        reads.sort_unstable();
+        reads.dedup();
+        let share = Arc::new(super::KeyShare { epoch, hash: h.finish(), reads: reads.into() });
+        if self.enrichment_epoch() == epoch {
+            self.key_shares.insert(dep.to_string(), share.clone());
+        }
+        share
+    }
+
+    fn enrichment_key(&self, cached: &Arc<CachedModule>, epoch: u64) -> u64 {
         crate::util::ghost_stats::count("enrichment_key");
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -1075,6 +1145,9 @@ impl ModuleIndex {
         }
         let mut seen: std::collections::HashSet<String> = Default::default();
         let mut frontier: Vec<String> = self.core.freshness.deps_of_names(&cached.path);
+        for pkg in &own {
+            self.push_children(pkg, &mut frontier);
+        }
         frontier.sort_unstable();
         frontier.dedup();
         // Same bound as `resolve_method_in_ancestors` — enrichment's own
@@ -1088,45 +1161,9 @@ impl ModuleIndex {
                 if !seen.insert(dep.clone()) {
                     continue;
                 }
-                dep.hash(&mut h);
-                self.hash_relations_for(&dep, &mut h);
-                // EVERY candidate file of the dep rides the key — a losing
-                // file's re-registration must move consumers' keys too
-                // (over-invalidation, never staleness).
-                // Held: the key describes the index as it stands. A name
-                // that lands later moves the key (absent hashes apart from
-                // any candidate), so the overlay re-enriches then; acquiring
-                // here would land every dependency's dependencies.
-                let cands = crate::model::file_analysis::CrossFileLookup::def_candidates(self, &dep, Acquire::Held);
-                if cands.is_empty() {
-                    0u8.hash(&mut h);
-                }
-                for cm in &cands {
-                    // Generation ALWAYS on the key, fingerprint too when
-                    // recorded: enrichment's ctx-ful passes bake
-                    // BODY-dependent provider facts the span-free
-                    // fingerprint deliberately ignores, so a provider
-                    // re-registration must move every consumer's key.
-                    self.registration_gen_of(&cm.path).hash(&mut h);
-                    match self.core.freshness.fingerprint_of(&cm.path) {
-                        Some(fp) => {
-                            1u8.hash(&mut h);
-                            fp.hash(&mut h);
-                            next.extend(self.core.freshness.deps_of_names(&cm.path));
-                        }
-                        None => {
-                            2u8.hash(&mut h);
-                            // A copy with no record (one that landed
-                            // already stripped): its registration
-                            // generation already rode the key above — a
-                            // re-landing bumps it. No deps_of record; its
-                            // parents ride the analysis itself.
-                            for (_pkg, parents) in cm.analysis.package_parent_edges() {
-                                next.extend(parents.iter().cloned());
-                            }
-                        }
-                    }
-                }
+                let share = self.key_share(&dep, epoch);
+                share.hash.hash(&mut h);
+                next.extend(share.reads.iter().filter(|n| !seen.contains(*n)).cloned());
             }
             next.sort_unstable();
             next.dedup();

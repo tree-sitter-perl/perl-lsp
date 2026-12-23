@@ -43,7 +43,7 @@ fn ask_returns(fa: &FileAnalysis, package: &str, sub: &str, budgets: Budgets) ->
     let ctx = fa.bag_context(None);
     let att = WitnessAttachment::returns_of(package.to_string(), sub.to_string());
     let q = ReducerQuery::new(&att, Some(&ctx));
-    let (value, _, effect) = budget::with_budgets(budgets, || ReducerRegistry::with_defaults().query_traced(&fa.witnesses, &q));
+    let (value, effect) = budget::with_budgets(budgets, || ReducerRegistry::with_defaults().query_traced(&fa.witnesses, &q));
     // The meter keeps the last query's count until the next one opens.
     (value, effect, budget::used())
 }

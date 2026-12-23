@@ -1819,7 +1819,7 @@ fn a_remembered_candidate_answer_reads_what_its_consult_read() {
         let q = ReducerQuery::new(&att, Some(&ctx))
             .with_receiver(Some(InferredType::ClassName("Kid".to_string())))
             .with_args(CallArgs::passed(Vec::new(), None));
-        let (value, _, effect) = ReducerRegistry::with_defaults().query_traced(&fa.witnesses, &q);
+        let (value, effect) = ReducerRegistry::with_defaults().query_traced(&fa.witnesses, &q);
         (format!("{value:?}"), effect.reads)
     };
 

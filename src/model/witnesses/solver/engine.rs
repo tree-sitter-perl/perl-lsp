@@ -180,6 +180,11 @@ pub enum Question {
     /// and arguments the asker fills in: what the dispatched callee answers
     /// once they are known, read by the reader with no decode of the file.
     Stated(Box<crate::model::witnesses::ReturnExpr>),
+    /// Whether each of these calls comes back, or writes what it is handed
+    /// (`EdgeReads::nth_wait`): the value is `AskCall::otherwise` where they
+    /// do, and the one argument, or no value at all, where one does not.
+    /// Only a run whose answer is compared, never read, holds one.
+    HoldsIf(Vec<u32>),
 }
 
 /// What an operation answers on each receiver it was dispatched on.
@@ -747,6 +752,12 @@ pub fn free(k: u32) -> InferredType {
     InferredType::pending(FREE_BASE + k, None)
 }
 
+/// The free unknown an exit is answered by while its file alone is read: what
+/// other files say, which nothing here closes.
+pub fn outside() -> InferredType {
+    InferredType::pending(AUX_BASE - 1, None)
+}
+
 pub fn is_free(name: u32) -> bool {
     (FREE_BASE..AUX_BASE).contains(&name)
 }
@@ -781,33 +792,36 @@ fn bound(n: &InferredType, bind: Bind) -> Option<InferredType> {
     }
 }
 
-/// What a rewrite of a system reads at each node, bottom-up.
-type Post<'a> = &'a dyn Fn(&InferredType) -> Option<InferredType>;
+/// What a rewrite of a system puts in for a node, where it does. A node is
+/// asked about as it stands, never once what holds it is rebuilt: an answer
+/// may itself hold what is answered for (a caller's own free receiver), and a
+/// join of what the arms became can be that answer alone.
+type At<'a> = &'a dyn Fn(&InferredType) -> Option<InferredType>;
 
-/// `t` and every equation of its system rewritten bottom-up by `post`.
-pub fn rewrite_system(t: &InferredType, order: &dyn TypeOrder, post: Post) -> InferredType {
-    rewrite_equations(aux_reached(t), order, post);
+/// `t` and every equation of its system rewritten by `at`.
+pub fn rewrite_system(t: &InferredType, order: &dyn TypeOrder, at: At) -> InferredType {
+    rewrite_equations(aux_reached(t), order, at);
     let mut now = t.clone();
-    rewrite_in(&mut now, order, post);
+    rewrite_in(&mut now, order, at);
     now
 }
 
-/// The equations of `names` rewritten bottom-up by `post`.
-fn rewrite_equations(names: Vec<u32>, order: &dyn TypeOrder, post: Post) {
+/// The equations of `names` rewritten by `at`.
+fn rewrite_equations(names: Vec<u32>, order: &dyn TypeOrder, at: At) {
     for k in names {
-        rewrite_aux(k, order, post);
+        rewrite_aux(k, order, at);
         if let Some(mut body) = deferred_body(k) {
-            if rewrite_in(&mut body, order, post) {
+            if rewrite_in(&mut body, order, at) {
                 DEFERRED.with(|d| d.borrow_mut().edit(k, |b| *b = body));
             }
         }
     }
 }
 
-/// The equation of the aux `k` rewritten by `post`: as it now stands.
-fn rewrite_aux(k: u32, order: &dyn TypeOrder, post: Post) -> Option<Aux> {
+/// The equation of the aux `k` rewritten by `at`: as it now stands.
+fn rewrite_aux(k: u32, order: &dyn TypeOrder, at: At) -> Option<Aux> {
     let mut moved = false;
-    let mut read = |x: &mut _| moved |= rewrite_in(x, order, post);
+    let mut read = |x: &mut _| moved |= rewrite_in(x, order, at);
     // Read outside the tables: a join asks the class order, which reads
     // the index.
     let mut aux = aux_of(k)?;
@@ -833,9 +847,9 @@ fn rewrite_aux(k: u32, order: &dyn TypeOrder, post: Post) -> Option<Aux> {
     Some(aux)
 }
 
-/// The value `x` rewritten by `post`; whether that changed it.
-fn rewrite_in(x: &mut InferredType, order: &dyn TypeOrder, post: Post) -> bool {
-    let now = x.rewrite(order, &mut |_| None, &mut |n| post(n));
+/// The value `x` rewritten by `at`; whether that changed it.
+fn rewrite_in(x: &mut InferredType, order: &dyn TypeOrder, at: At) -> bool {
+    let now = x.rewrite(order, &mut |n| at(n), &mut |_| None);
     now.map(|now| *x = now).is_some()
 }
 
@@ -868,9 +882,9 @@ pub fn lazies_reached(t: &InferredType) -> Vec<crate::model::witnesses::LazyRhs>
     out
 }
 
-/// The set-aside equations the names of `t` reach, rewritten by `post`.
-pub fn read_reached(t: &InferredType, order: &dyn TypeOrder, post: &dyn Fn(&InferredType) -> Option<InferredType>) {
-    rewrite_equations(aux_reached(t), order, post);
+/// The set-aside equations the names of `t` reach, rewritten by `at`.
+pub fn read_reached(t: &InferredType, order: &dyn TypeOrder, at: At) {
+    rewrite_equations(aux_reached(t), order, at);
 }
 
 /// The body `t` and the equations of the system of frame `name`, with each
@@ -932,7 +946,7 @@ pub fn type_lazies(name: u32, t: &InferredType, names: &[String], more: usize, o
             .collect();
         let read = |n: &InferredType| typed.iter().find(|(l, _)| l == n).map(|(_, v)| v.clone());
         rewrite_equations(equations, order, &read);
-        t = t.rewrite(order, &mut |_| None, &mut |n| read(n)).unwrap_or(t);
+        rewrite_in(&mut t, order, &read);
         if left == 0 {
             return Some(t);
         }

@@ -75,6 +75,8 @@ pub enum StoredQuestion {
     /// as long as the bag stamp is, which covers the plugin witnesses that
     /// state it, and a change of plugin set clears every row.
     Stated(Box<crate::model::witnesses::ReturnExpr>),
+    /// `Question::HoldsIf`.
+    HoldsIf(Vec<u32>),
 }
 
 /// Why a system stays with its file.
@@ -115,6 +117,44 @@ pub struct StoredKey {
     pub demand: Option<CallDemand>,
 }
 
+/// How a digest spells what a row says: less what only a position in the
+/// file decides.
+pub struct Spell<'s> {
+    /// The file's classes whose names say where they are written, in the
+    /// order it declares them: each is spelled by its place among them.
+    pub nameless: &'s [&'s str],
+}
+
+impl Spell<'_> {
+    pub fn name(&self, name: &str) -> Option<String> {
+        self.nameless.iter().position(|n| *n == name).map(|n| format!("#{n}"))
+    }
+
+    pub fn ty(&self, t: &InferredType) -> InferredType {
+        let t = crate::model::surface::despan(t);
+        if self.nameless.is_empty() {
+            return t;
+        }
+        t.rewrite(&crate::model::file_analysis::Unordered, &mut |n: &InferredType| n.class_name().and_then(|c| self.name(c)).map(InferredType::ClassName), &mut |_| None).unwrap_or(t)
+    }
+
+    /// `s` with each such name in it respelled.
+    pub fn text(&self, s: String) -> String {
+        self.nameless.iter().enumerate().fold(s, |s, (n, name)| s.replace(name, &format!("#{n}")))
+    }
+
+    /// `x` with every string in it that is such a name respelled.
+    fn names_in(&self, x: &mut serde_json::Value) {
+        use serde_json::Value;
+        match x {
+            Value::String(s) => s.clone_from(&self.name(s).unwrap_or_else(|| s.clone())),
+            Value::Array(xs) => xs.iter_mut().for_each(|x| self.names_in(x)),
+            Value::Object(o) => o.values_mut().for_each(|x| self.names_in(x)),
+            Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        }
+    }
+}
+
 /// What a file keeps for one key.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum StoredRow {
@@ -126,6 +166,105 @@ pub enum StoredRow {
 }
 
 impl StoredRow {
+    /// A digest of what the row says, each type in it as `spell` spells it:
+    /// two rows with one digest answer every reader alike. The names of a
+    /// recursion's defs are presentation and take no part (`InferredType`'s
+    /// `Hash`). `None` for a row that is no system of its own: what the key
+    /// answers is then the file's to say.
+    ///
+    /// `waits` takes the calls the row's values wait on (`HoldsIf`) in the
+    /// order it meets them, and the digest says only which is which: what
+    /// each call is belongs to the asker, who digests it beside this.
+    pub fn digest(&self, spell: &Spell, waits: &mut Vec<u32>) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
+        struct Digest<'s> {
+            h: std::collections::hash_map::DefaultHasher,
+            spell: &'s Spell<'s>,
+        }
+        impl std::io::Write for Digest<'_> {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.h.write(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl Digest<'_> {
+            fn ty(&mut self, t: &InferredType) {
+                crate::solver::shared::hashed_whole(&self.spell.ty(t), &mut self.h);
+            }
+            fn opt(&mut self, t: &Option<InferredType>) {
+                t.is_some().hash(&mut self.h);
+                t.iter().for_each(|t| self.ty(t));
+            }
+            /// What names no type, by its wire form.
+            fn plain(&mut self, x: &impl Serialize) {
+                if self.spell.nameless.is_empty() {
+                    let _ = bincode::serialize_into(&mut *self, x);
+                } else if let Ok(mut x) = serde_json::to_value(x) {
+                    self.spell.names_in(&mut x);
+                    x.to_string().hash(&mut self.h);
+                }
+            }
+            fn args(&mut self, a: &StoredArgs) {
+                a.values.len().hash(&mut self.h);
+                a.values.iter().for_each(|t| self.ty(t));
+                self.plain(&a.gives);
+            }
+        }
+        let sys = match self {
+            StoredRow::Nothing => return Some(0),
+            StoredRow::Decode(_) => return None,
+            StoredRow::System(sys) => sys,
+        };
+        let mut d = Digest { h: Default::default(), spell };
+        d.ty(&sys.term);
+        for StoredEq { base, op } in &sys.eqs {
+            d.ty(base);
+            std::mem::discriminant(op).hash(&mut d.h);
+            match op {
+                StoredOp::Extend { hops, value, replaces } => {
+                    d.plain(&(hops, replaces));
+                    d.opt(value);
+                }
+                StoredOp::Relay { writes } => writes.iter().for_each(|(hops, v)| {
+                    d.plain(hops);
+                    d.opt(v);
+                }),
+                StoredOp::Project(step) => d.plain(step),
+                StoredOp::Reference { hash } => d.plain(hash),
+                StoredOp::Ask { question, args, arity, demand, on_receiver, otherwise } => {
+                    match question {
+                        StoredQuestion::HoldsIf(on) => {
+                            let mut place = |w: &u32| {
+                                waits.iter().position(|x| x == w).unwrap_or_else(|| {
+                                    waits.push(*w);
+                                    waits.len() - 1
+                                }) as u32
+                            };
+                            let on: Vec<u32> = on.iter().map(&mut place).collect();
+                            d.plain(&(StoredQuestion::HoldsIf(on), arity, demand, on_receiver));
+                        }
+                        question => d.plain(&(question, arity, demand, on_receiver)),
+                    }
+                    d.args(args);
+                    d.opt(otherwise);
+                }
+                StoredOp::Send { callee, args, exact, demand } => {
+                    d.plain(&(callee, exact, demand));
+                    d.args(args);
+                }
+                StoredOp::Frame => {}
+                StoredOp::When { class, value } => {
+                    d.plain(class);
+                    d.ty(value);
+                }
+            }
+        }
+        Some(d.h.finish())
+    }
+
     /// Whether the row says something about the file alone. A solve its
     /// budget cut says how far one query got, so it is kept for none.
     pub fn about_the_file(&self) -> bool {
@@ -154,12 +293,20 @@ impl Unstorable {
 /// expression of the stored file, which only a read in that file's bag can
 /// ask again, and a row is read in the asker's.
 fn rename(x: &InferredType, map: &dyn Fn(u32) -> Option<u32>) -> InferredType {
-    x.rewrite(&crate::model::file_analysis::Unordered, &mut |_| None, &mut |n| match n {
-        InferredType::Pending { pass, so_far, part } => {
-            map(*pass).map(|p| InferredType::Pending { pass: p, so_far: so_far.clone(), part: part.clone() })
-        }
-        _ => None,
-    })
+    // Named before its parts are read, so a name `map` gives is never put
+    // through `map` again: the two ranges overlap, and a join of what the
+    // parts became can be one of them alone.
+    x.rewrite(
+        &crate::model::file_analysis::Unordered,
+        &mut |n| match n {
+            InferredType::Pending { pass, so_far, part } => {
+                let so_far = so_far.as_ref().map(|t| Box::new(rename(t, map)));
+                Some(InferredType::Pending { pass: map(*pass).unwrap_or(*pass), so_far, part: part.clone() })
+            }
+            _ => None,
+        },
+        &mut |_| None,
+    )
     .unwrap_or_else(|| x.clone())
 }
 
@@ -255,7 +402,7 @@ pub fn store(t: &InferredType) -> Result<StoredSystem, Unstorable> {
                 engine::SendHome::Bag(_) => return Err(Unstorable::Send),
             },
             AuxOp::Ask(ask) => {
-                if ask.answer.is_some() {
+                if ask.answer.as_ref().is_some_and(|a| *a != engine::outside()) {
                     return Err(Unstorable::Filled);
                 }
                 let question = match ask.question {
@@ -265,6 +412,7 @@ pub fn store(t: &InferredType) -> Result<StoredSystem, Unstorable> {
                     Question::Read(_) => return Err(Unstorable::LocalRead),
                     Question::Stated(re) if re.stands_alone() => StoredQuestion::Stated(re),
                     Question::Stated(_) => return Err(Unstorable::Stated),
+                    Question::HoldsIf(waits) => StoredQuestion::HoldsIf(waits),
                 };
                 StoredOp::Ask {
                     question,
@@ -323,6 +471,7 @@ pub fn load(s: &StoredSystem) -> Option<InferredType> {
                     StoredQuestion::Call(c) => Question::Call(c.clone()),
                     StoredQuestion::Read(att) => Question::Read(att.clone()),
                     StoredQuestion::Stated(re) => Question::Stated(re.clone()),
+                    StoredQuestion::HoldsIf(waits) => Question::HoldsIf(waits.clone()),
                 },
                 args: args(a),
                 arity: *arity,

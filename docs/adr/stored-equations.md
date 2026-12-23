@@ -61,6 +61,62 @@ store forgets go with it (`forget_stored_rows`). The derivation fingerprint
 answer-steering flags, the query budgets) clears the table when it moves;
 blobs are kept.
 
+### The surface keeps the same form
+
+A file's surface carries, for every key another file can ask, a digest of
+the key's system (`FileAnalysis::edge_answers`, `StoredRow::digest`):
+
+- One form serves both readers. A store row says what a key answers; the
+  digest says whether that moved. An open document compares surfaces, so an
+  edit to what a sub does with an argument, or to what a slot holds, dirties
+  the files that read it.
+- Each system stops at the file's other keys too
+  (`IndexReads::residual_of`): a call to another sub of the file is an `Ask`
+  of its key, which has a digest of its own beside this one. Inlined, subs
+  that call each other with untyped arguments each carry a copy of all the
+  rest (FHEM's `98_DOIF.pm`: up to 10,000 equations a sub).
+- Rows are asked lazily, per shape. The digest cannot wait to be asked, so
+  it asks each key with a place for every argument the file reads by
+  position, a callable with and without a receiver. A key whose answer read
+  its arity or its demand is asked again on each side of every count the
+  file tests, and in each context. Each row is hashed with the shape it was
+  asked at: `@_ > 3` and `@_ > 4` give the same rows at other counts. A shape
+  may be left out only when it looks like an asked one to everything the
+  file reads (formalisms `Solver/Edge.lean`, `shapes_cover`).
+- The keys digested are every key a system holds as a question, not only
+  those with an equation: a slot one method reads and another only writes to
+  has none (`EdgeReads::keys`). Asking is repeated until no new key turns up,
+  so an answer that keeps every digest keeps every answer (formalisms
+  `Solver/KeyByKey.lean`, `alike_every_key`).
+- A value that stands behind a call that may not come back is held with that
+  call: `Ask { HoldsIf(waits), args: the value if it returns, otherwise: the
+  value }`. In `if ($_[1]) { Ext->stop; $x = 1 }` which call the write stands
+  behind is as much the answer as `$x`, and which write stands behind which
+  call as well: an edit that swaps two calls moves no type and no fact, only
+  the pairing (formalisms `Solver/Gates.lean`, `held_exact`, `apart_wrong`).
+  The calls a system waits on wait on each other, so they are digested
+  together, by what each looks like from the others (`digest_waits`).
+- What a system goes on without is part of the surface too
+  (`Surface::assumed`): a fact asked of another file, a receiver a call waits
+  on, and how each callable of the file ends (`EdgeReads`).
+- An exit answers with a free unknown in these runs (`engine::outside`), so a
+  loop over one stays open. Answered by nothing, the loop closes as if
+  nothing were left to ask, and an edit inside it does not show.
+- The digest says what a file offers. Whom it reads is `Surface::uses`
+  (every class it names or its values are of), which draws the edges a
+  change travels and takes no part in the digest. A class is read through its
+  subclasses as well, because `$self->f` runs an override, so a file also
+  reads whatever extends its packages (`surface::Read::Below`).
+- Types are spelled without what only a position in the file decides
+  (`Spell`): an anonymous class goes by its place among the file's. The
+  names of a recursion take no part.
+- A key whose row is `Decode`, or whose system gave up (`EdgeReads::unsaid`),
+  has no system to digest. The surface then
+  carries the bag's fingerprint too, so any edit to the file's equations is
+  a change: more is redone than needed, never less.
+- A key the file answers nothing for has the system that asks the index
+  that same key, and digests like any other.
+
 ## Constraints
 
 - **The build observes.** A row is written only when a reader asks, from
@@ -73,6 +129,10 @@ blobs are kept.
 
 ## Open
 
+- The system a key gets can differ with which keys of the file were solved
+  before it (131 of 10,182 keys over 729 core files, 2026-12-22), and
+  why is not traced. One file always asks in one order, so its digest is
+  stable; an edit that adds a sub can move another's.
 - A reader's solve over a large system costs more than a decode on some
   dependencies (Math::BigFloat); rows that fail to answer at read time
   should be decided when recorded.

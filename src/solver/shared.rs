@@ -330,6 +330,8 @@ mod shared_walk {
         pub written: RefCell<HashMap<usize, u32>>,
         /// Allocations read back, by that number.
         pub read: RefCell<Vec<std::sync::Arc<dyn std::any::Any + Send + Sync>>>,
+        /// The hash of each allocation hashed whole ([`hashed_whole`]).
+        pub hashed: RefCell<HashMap<usize, u64>>,
         /// Allocations printed.
         pub printed: RefCell<HashSet<usize>>,
     }
@@ -337,6 +339,7 @@ mod shared_walk {
     thread_local! {
         static EQ: Tables = Tables::default();
         static SER: Tables = Tables::default();
+        static HASH: Tables = Tables::default();
         static DE: Tables = Tables::default();
         static FMT: Tables = Tables::default();
     }
@@ -345,21 +348,32 @@ mod shared_walk {
     pub(super) enum Kind {
         Eq,
         Ser,
+        Hash,
         De,
         Fmt,
+    }
+
+    /// Whether a walk of `kind` is under way.
+    pub(super) fn under_way(kind: Kind) -> bool {
+        table(kind, |t| t.depth.get() > 0)
+    }
+
+    fn table<R>(kind: Kind, f: impl FnOnce(&Tables) -> R) -> R {
+        let key = match kind {
+            Kind::Eq => &EQ,
+            Kind::Ser => &SER,
+            Kind::Hash => &HASH,
+            Kind::De => &DE,
+            Kind::Fmt => &FMT,
+        };
+        key.with(f)
     }
 
     /// Run `f` inside the walk of `kind`, clearing its tables when the
     /// outermost one ends (an unwind included: a table outliving its walk
     /// would name freed allocations).
     pub(super) fn within<R>(kind: Kind, f: impl FnOnce(&Tables) -> R) -> R {
-        let key = match kind {
-            Kind::Eq => &EQ,
-            Kind::Ser => &SER,
-            Kind::De => &DE,
-            Kind::Fmt => &FMT,
-        };
-        key.with(|t| {
+        table(kind, |t| {
             struct Leave<'a>(&'a Tables);
             impl Drop for Leave<'_> {
                 fn drop(&mut self) {
@@ -368,6 +382,7 @@ mod shared_walk {
                     if d == 0 {
                         self.0.equal.borrow_mut().clear();
                         self.0.written.borrow_mut().clear();
+                        self.0.hashed.borrow_mut().clear();
                         self.0.read.borrow_mut().clear();
                         self.0.printed.borrow_mut().clear();
                     }
@@ -441,14 +456,36 @@ impl<T: Ord + HoldsShared> Ord for Shared<T> {
 
 /// Consistent with `PartialEq`: by content, except that a list nesting
 /// shared lists hashes only its length, since hashing through shared parts
-/// would walk a shape once per path to it.
+/// would walk a shape once per path to it. Such a hash tells two lists apart
+/// only by a comparison that follows; one taken in the place of a comparison
+/// is [`hashed_whole`].
 impl<T: std::hash::Hash + HoldsShared> std::hash::Hash for Shared<T> {
     fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
         self.0.len().hash(h);
         if !self.nests() {
-            self.0.hash(h)
+            return self.0.hash(h);
+        }
+        if shared_walk::under_way(shared_walk::Kind::Hash) {
+            shared_walk::within(shared_walk::Kind::Hash, |t| {
+                let known = t.hashed.borrow().get(&self.addr()).copied();
+                let whole = known.unwrap_or_else(|| {
+                    let mut own = std::collections::hash_map::DefaultHasher::new();
+                    with_stack_headroom(|| self.0.hash(&mut own));
+                    let whole = std::hash::Hasher::finish(&own);
+                    t.hashed.borrow_mut().insert(self.addr(), whole);
+                    whole
+                });
+                h.write_u64(whole)
+            })
         }
     }
+}
+
+/// Hash `x` by all it holds, each shared list walked once: what a digest
+/// kept in place of the value takes. Equal values hash equal, however their
+/// lists are shared.
+pub fn hashed_whole<X: std::hash::Hash>(x: &X, h: &mut impl std::hash::Hasher) {
+    shared_walk::within(shared_walk::Kind::Hash, |_| x.hash(h))
 }
 
 impl<T: PartialEq + HoldsShared> PartialEq for Shared<T> {
