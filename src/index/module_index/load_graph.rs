@@ -405,6 +405,11 @@ impl LoadGraph {
         out
     }
 
+    /// Whether a file sits at `module`'s path, under whatever root.
+    pub(crate) fn holds_module(&self, module: &str) -> bool {
+        !self.ending_in(&PathShape::of(&StringPattern::text(perl_module_rel_path(module)))).is_empty()
+    }
+
     /// Every file whose path ends the way `shape` does.
     fn ending_in(&self, shape: &PathShape) -> Vec<u32> {
         let ends = |f: &u32| shape.start_in(&self.files[*f as usize]).is_some();

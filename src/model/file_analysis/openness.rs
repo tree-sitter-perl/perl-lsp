@@ -274,7 +274,7 @@ impl FileAnalysis {
         self.imports
             .in_scope(scope)
             .filter(|import| !import.empty_import && import.needs_surface())
-            .filter(|import| index.exports_of(import.module_name()).is_none())
+            .filter(|import| index.exports_of(import.module_name()).is_none() && !index.project_file_at(import.module_name()))
     }
 
     fn computed_as(&self, package: &str, name: &str, index: Option<&dyn CrossFileLookup>) -> Option<OpenCause> {

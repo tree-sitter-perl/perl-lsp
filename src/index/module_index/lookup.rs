@@ -801,6 +801,10 @@ impl CrossFileLookup for ModuleIndex {
         project.chain(installed).collect()
     }
 
+    fn project_file_at(&self, module: &str) -> bool {
+        self.core.all_files.graph(|p| self.is_project_file(p), &self.load_roots()).holds_module(module)
+    }
+
     fn imported_elsewhere(&self, package: &str, name: &str) -> Option<crate::model::file_analysis::SharedImport> {
         // Which files share a `main` is a program's to say.
         if package == crate::model::conventions::PERL_ROOT_PACKAGE {

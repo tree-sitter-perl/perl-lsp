@@ -161,6 +161,9 @@ fn a_module_nobody_has_quiets_what_it_may_bring() {
     assert_eq!(unknown_beside("use Gone ':all';", ""), Vec::<String>::new());
     assert_eq!(unknown_beside("use Gone ();", ""), both);
     assert_eq!(unknown_beside("use Gone 'thing';", ""), both);
+    // The file is there and says it is something else: `use` brings nothing.
+    let files = [("/p/x.pl", "use Gone;\nget_x();\n"), ("/p/lib/Gone.pm", "package Other;\nsub put_x { 1 }\n1;\n")];
+    assert_eq!(unknown_in(&files), ["get_x"]);
 }
 
 /// A `.pm` file in `main` that nothing loads runs in a program nobody can
