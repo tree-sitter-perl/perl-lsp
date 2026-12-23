@@ -513,15 +513,7 @@ impl FileAnalysis {
         // chains walk through, whether or not any token spells it
         // (`->resultset('X')` is a `DBIx::Class::ResultSet`).
         for w in self.witnesses.all() {
-            match &w.payload {
-                crate::model::witnesses::WitnessPayload::InferredType(t) => {
-                    t.for_each_class_name(&mut |c| out.push(c.to_string()))
-                }
-                crate::model::witnesses::WitnessPayload::ReturnExpr(re) => {
-                    re.for_each_class_name(&mut |c| out.push(c.to_string()))
-                }
-                _ => {}
-            }
+            w.payload.for_each_class_name(&mut |c| out.push(c.to_string()));
         }
         out.retain(|id| !id.is_empty() && !self.packages.contains_key(id) && self.find_type_decl(id).is_none());
         out.sort();
