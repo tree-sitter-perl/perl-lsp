@@ -120,6 +120,7 @@ pub(crate) fn control_view<'s>(matches: impl IntoIterator<Item = Vec<(CtlCap, us
                 }
                 CtlCap::Then => ArmRole::When(true),
                 CtlCap::Else => ArmRole::When(false),
+                CtlCap::ElseUnset => ArmRole::Unset,
                 CtlCap::LoopBody => ArmRole::Body,
                 CtlCap::LoopStep => ArmRole::Step,
                 CtlCap::TryBody => ArmRole::Tried,
@@ -614,7 +615,7 @@ pub(super) fn arms_around<'t>(syn: &crate::cst::SyntaxForest<'t>, roles: &Contro
             let found = ArmAround {
                 arm: crate::cst::node_to_span(part.node),
                 construct: crate::cst::node_to_span(p.ts()),
-                exclusive: matches!(part.cap, CtlCap::Then | CtlCap::Else),
+                exclusive: matches!(part.cap, CtlCap::Then | CtlCap::Else | CtlCap::ElseUnset),
             };
             if !out.contains(&found) {
                 out.push(found);
@@ -669,7 +670,7 @@ fn branch_parts<'t>(parts: &[Part<'t>]) -> Option<(Option<Node<'t>>, Vec<(bool, 
         let (cond, arms) = found.get_or_insert_with(|| (None, Vec::new()));
         match part.cap {
             CtlCap::Cond => *cond = cond.or(Some(part.node)),
-            CtlCap::Then | CtlCap::Else => {
+            CtlCap::Then | CtlCap::Else | CtlCap::ElseUnset => {
                 let holds = part.cap == CtlCap::Then;
                 if !arms.iter().any(|&(_, n): &(bool, Node<'t>)| n == part.node) {
                     arms.push((holds, part.node));

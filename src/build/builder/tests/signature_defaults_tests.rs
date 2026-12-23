@@ -54,3 +54,12 @@ fn a_default_that_dies_leaves_the_sub_running() {
     assert_eq!(v("sub f ($k = die('needed')) { Bar->new }", "f(1)"), "Bar");
     assert_eq!(v("sub f ($k, :$n = die('needed')) { Bar->new }", "f(1, n => 2)"), "Bar");
 }
+
+/// It takes nothing from the argument that was passed.
+#[test]
+fn a_default_that_dies_leaves_the_argument_its_type() {
+    for d in ["die('no')", "do { die }", "usage()", "exit"] {
+        let sub = format!("sub usage {{ die 'x' }} sub f ($x, $y = {d}) {{ $y }}");
+        assert_eq!(v(&sub, "f(1, Bar->new)"), "Bar", "{d}");
+    }
+}

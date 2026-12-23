@@ -68,10 +68,45 @@ pub(super) struct LexicalCopy<'a> {
     pub escape: Option<usize>,
 }
 
+/// A write a second name makes of a scalar.
+pub(super) struct NameWrite<'a> {
+    pub site: Node<'a>,
+    pub var_text: String,
+    pub binding: Binding,
+    /// Past `site` the scalar may hold anything (`Written::opens`).
+    pub opens: bool,
+}
+
 /// A site past which the file cannot say what a stored place holds.
 struct Untraced<'a> {
     site: Node<'a>,
     sets: Sets,
+    when: When,
+}
+
+/// When an [`Untraced`] site sets what it sets.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum When {
+    /// As a block opens, before anything in it runs.
+    Opening,
+    Done,
+}
+
+impl Untraced<'_> {
+    /// From where the place is still as it stood to where it is set.
+    fn span(&self) -> crate::model::file_analysis::Span {
+        let site = crate::cst::node_to_span(self.site);
+        match self.when {
+            When::Opening => crate::model::file_analysis::Span { start: site.start, end: opened(self.site) },
+            When::Done => site,
+        }
+    }
+}
+
+/// Past the brace that opens `block`: a write as it opens is read before the
+/// brace and lands here, since a read where it lands would read the write.
+fn opened(block: Node<'_>) -> tree_sitter::Point {
+    block.child(0).map_or(block.start_position(), |brace| brace.end_position())
 }
 
 /// The places an [`Untraced`] site may set.
@@ -489,7 +524,8 @@ impl<'a> Builder<'a> {
                     None => written.clone(),
                 };
                 self.lay_weak_write(binding.clone(), site, at, span.end, &written);
-                self.name_writes.push((site, var_text, binding));
+                let opens = written == crate::model::witnesses::StatedType::unknown().into();
+                self.name_writes.push(NameWrite { site, var_text, binding, opens });
             }
             NamedPlace::Part { var_text, key, path } => {
                 use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment, WitnessSource};
@@ -552,8 +588,9 @@ impl<'a> Builder<'a> {
             let binding = self.binding_key_in(&var, at, self.scope_at_point(node.start_position()));
             sites.entry(binding).or_default().push((node, true));
         }
-        for (node, _, binding) in self.call_writes.iter().chain(self.name_writes.iter()) {
-            sites.entry(binding.clone()).or_default().push((*node, false));
+        let named = self.name_writes.iter().map(|w| (w.site, &w.binding));
+        for (node, binding) in self.call_writes.iter().map(|(n, _, b)| (*n, b)).chain(named) {
+            sites.entry(binding.clone()).or_default().push((node, false));
         }
         let topic_edits = self.topic_edit_sites();
         let top = WitnessPayload::from(crate::model::witnesses::StatedType::unknown());
@@ -771,52 +808,71 @@ impl<'a> Builder<'a> {
         if reads.is_empty() {
             return;
         }
-        let mut sites: HashMap<Option<SymbolId>, Vec<&Untraced<'a>>> = HashMap::new();
+        let mut sites: HashMap<Option<SymbolId>, Vec<(&Untraced<'a>, Span)>> = HashMap::new();
         for u in untraced {
-            sites.entry(self.enclosing_callable(u.site.start_position())).or_default().push(u);
+            sites.entry(self.enclosing_callable(u.site.start_position())).or_default().push((u, self.untraced_holds_over(u)));
         }
-        sites.values_mut().for_each(|own| own.sort_by_key(|u| u.site.start_byte()));
         let mut reads: Vec<(usize, Option<SymbolId>)> = reads.into_iter().collect();
         reads.sort_by_key(|(i, c)| (*i, c.map(|s| s.0)));
         for (i, callable) in reads {
             let (binding, var_text, named) = places[i].clone();
             let written = writes.get(&(i, callable)).cloned().unwrap_or_default();
             let body = callable.and_then(|c| self.owner_scope.get(&c)).and_then(|(_, decl)| decl.field(Field::Body));
-            let own: Vec<Node<'a>> =
-                sites.get(&callable).into_iter().flatten().filter(|u| u.sets.reaches(&var_text) && !replaced(&binding, u.site)).map(|u| u.site).collect();
-            let spans: Vec<(Span, Span)> =
-                own.iter().map(|&u| (crate::cst::node_to_span(u), self.scopes[self.scope_at_point(u.start_position()).0 as usize].span)).collect();
+            let own: Vec<(&Untraced<'a>, Span)> =
+                sites.get(&callable).into_iter().flatten().copied().filter(|(u, _)| u.sets.reaches(&var_text) && !replaced(&binding, u.site)).collect();
+            let spans: Vec<(Span, Span)> = own.iter().map(|&(u, holds)| (u.span(), holds)).collect();
+            let opening = |b: &mut Self, block: Node<'a>| {
+                b.lay_weak_write(binding.clone(), block, block.start_position(), opened(block), &top);
+                b.name_writes.push(NameWrite { site: block, var_text: var_text.clone(), binding: binding.clone(), opens: false });
+            };
             for at in crate::model::file_analysis::untraced_points(body.map(crate::cst::node_to_span), &spans, &written) {
                 match at {
                     crate::model::file_analysis::UntracedAt::Entry => {
-                        let body = body.expect("an entry is laid only for a body");
-                        // Read before the brace, landed past it: a read where
-                        // the write lands would read the write itself.
-                        let at = body.start_position();
-                        let lands = body.child(0).map_or(at, |brace| brace.end_position());
-                        self.lay_weak_write(binding.clone(), body, at, lands, &top);
-                        self.name_writes.push((body, var_text.clone(), binding.clone()));
+                        opening(self, body.expect("an entry is laid only for a body"));
                     }
-                    crate::model::file_analysis::UntracedAt::Site(k) => {
-                        self.lay_second_name_write(NamedPlace::Whole(var_text.clone(), named), own[k], &top, None);
-                    }
+                    crate::model::file_analysis::UntracedAt::Site(k) => match own[k].0.when {
+                        When::Opening => opening(self, own[k].0.site),
+                        When::Done => self.lay_second_name_write(NamedPlace::Whole(var_text.clone(), named), own[k].0.site, &top, None),
+                    },
                 }
             }
         }
     }
 
+    /// The code after `u` that sees what it set: the rest of the scope it is
+    /// in, or of the `eval` block, whose end is reached from any call in it
+    /// that dies, before `u` as well as after.
+    fn untraced_holds_over(&self, u: &Untraced<'a>) -> crate::model::file_analysis::Span {
+        let block = match u.when {
+            When::Opening => Some(u.site),
+            When::Done => self.syntax.ancestors(u.site).find(|n| n.is(Kind::EvalExpression)).and_then(|n| n.elements().next()),
+        };
+        let scope = self.scopes[self.scope_at_point(u.site.start_position()).0 as usize].span;
+        match block.map(crate::cst::node_to_span) {
+            // A scope inside the block (a `sub` in it) is the nearer end.
+            Some(b) if scope.start <= b.start && b.end <= scope.end => b,
+            _ => scope,
+        }
+    }
+
     /// Every write the file cannot trace to a place: a call into code that
-    /// is not a builtin's, text run as code, and a write through a scalar
-    /// reference; and what sets a status variable, which no code spells.
+    /// is not a builtin's (a `sort` by a named sub among them), a file or text
+    /// run as code, and a write through a scalar reference; and what sets a
+    /// status variable, which no code spells.
     fn untraced_write_sites(&self) -> Vec<Untraced<'a>> {
         use crate::model::conventions::StatusSetter;
         let mut out = Vec::new();
-        let mut push = |site: Node<'a>, sets: Sets| out.push(Untraced { site, sets });
+        let text_runs: std::collections::HashSet<usize> = self.text_runs.iter().map(|n| n.id()).collect();
+        let mut lay = |site: Node<'a>, sets: Sets, when: When| out.push(Untraced { site, sets, when });
+        let mut push = |site: Node<'a>, sets: Sets| lay(site, sets, When::Done);
+        for &run in &self.text_runs {
+            push(run, Sets::Anything);
+        }
         for call in self.syntax.file_nodes_of_kind(&crate::cst::ARGUMENT_TAKERS) {
             let call = call.ts();
             let word = crate::cst::callee_word(call, self.source).filter(|w| crate::model::builtins::is_builtin(w));
             match word {
-                Some(w) if crate::model::builtins::runs_its_text(w) => push(call, Sets::Anything),
+                _ if text_runs.contains(&call.id()) => {}
                 Some(w) if crate::model::builtins::asks_of_operand(w).is_none() => push(call, Sets::Status(StatusSetter::Operation)),
                 Some(_) => {}
                 // A callee whose contract a library declares writes nothing.
@@ -824,13 +880,27 @@ impl<'a> Builder<'a> {
                 None => push(call, Sets::Anything),
             }
         }
-        for op in self.syntax.file_nodes_of_kind(&[Kind::Func0opCallExpression, Kind::CommandString, Kind::ReadlineExpression]) {
+        for op in
+            self.syntax.file_nodes_of_kind(&[Kind::Func0opCallExpression, Kind::CommandString, Kind::ReadlineExpression, Kind::FileglobExpression])
+        {
             push(op.ts(), Sets::Status(StatusSetter::Operation));
         }
-        for eval in self.syntax.file_nodes_of_kind(&[Kind::EvalExpression]) {
-            let block = eval.ts().elements().next().is_some_and(|o| o.is(Kind::Block));
-            push(eval.ts(), if block { Sets::Status(StatusSetter::Eval) } else { Sets::Anything });
+        for file in self.syntax.file_nodes_of_kind(&[Kind::RequireExpression]) {
+            push(file.ts(), Sets::Anything);
         }
+        for sort in self.syntax.file_nodes_of_kind(&[Kind::SortExpression]) {
+            // A block's own statements are the file's to follow.
+            if sort.ts().field(Field::Callback).is_some_and(|by| !by.is(Kind::Block)) {
+                push(sort.ts(), Sets::Anything);
+            }
+        }
+        for eval in self.syntax.file_nodes_of_kind(&[Kind::EvalExpression]) {
+            if let Some(block) = eval.ts().elements().next().filter(|o| o.is(Kind::Block)) {
+                lay(block, Sets::Status(StatusSetter::Eval), When::Opening);
+                lay(eval.ts(), Sets::Status(StatusSetter::Eval), When::Done);
+            }
+        }
+        let mut push = |site: Node<'a>, sets: Sets| lay(site, sets, When::Done);
         let through_reference = |n: Node<'a>| n.is(Kind::ScalarDerefExpression) || n.is(Kind::Scalar) && crate::cst::deref_operand_expr(n).is_some();
         for write in self.syntax.file_nodes_of_kind(&[Kind::AssignmentExpression, Kind::PostincExpression, Kind::PreincExpression]) {
             let write = write.ts();

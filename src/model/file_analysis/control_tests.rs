@@ -152,7 +152,7 @@ fn a_write_past_the_branch_that_ends_a_body_ends_the_pass() {
     };
     let head = |v: &ControlView, tokens: Span| {
         let plan = JoinPlan::new(v);
-        let joins = plan.loop_joins(&v.constructs[0], None, Writes::of(&[Written { at: end, tokens }]), false);
+        let joins = plan.loop_joins(&v.constructs[0], None, Writes::of(&[Written { at: end, tokens, opens: false }]), false);
         let arms = joins.into_iter().find(|j| j.role == JoinRole::Head).expect("a head").arms;
         arms.into_iter().map(|a| a.at).collect::<Vec<_>>()
     };

@@ -4722,12 +4722,9 @@ impl ReducerRegistry {
         // The class-keyed fallback for an attachment the local bag couldn't
         // answer (or, for a stored member, couldn't type) — `Member{C, m}`
         // of either aspect, `Param{C, f, i}`, `TypeName(T)`: one ladder
-        // (`ClassLadder`, `class_fallback`) for all three. Most cases are
-        // covered by build-time edge emission (local writeback emits
-        // `Member(child, m) → Edge(Member(parent, m))`; enrichment projects the same for
-        // cross-file parents), resolved by the generic edge-chase; the ladder
-        // covers the residual: the class's other files, its ancestry, and
-        // plugin-namespace bridges declared elsewhere.
+        // (`ClassLadder`, `class_fallback`) for all three: the class's other
+        // files, its ancestry, and plugin-namespace bridges declared
+        // elsewhere.
         //
         // Budget gate for EVERY cross-file hop below (candidates, ancestry,
         // bridges). The local reducers above have already run, so a spent
@@ -6916,8 +6913,7 @@ impl ReducerRegistry {
             }
             match &w.payload {
                 // An edge into the effect lane carries how its target ends,
-                // never a type (the `Member{.., Effects}` mirror, an
-                // inheritance hop).
+                // never a type (the `Member{.., Effects}` mirror).
                 WitnessPayload::Edge(target) if target.asks_effects() => {
                     let sub_q = q.derive(target);
                     let ends = state.in_opaque_frame(|state| match &*self.query_rec(bag, &sub_q, state) {
@@ -7083,6 +7079,7 @@ impl ReducerRegistry {
                     // wrong type at an index. Opaque frames throughout — the
                     // value is assembled here, no sub-chase names it.
                     let mut types = Vec::with_capacity(elems.len());
+                    let mut unbuilt = false;
                     for el in elems {
                         let sub_q = q.derive(&el.value)
                             .with_arity(None).with_demand(None);
@@ -7094,12 +7091,14 @@ impl ReducerRegistry {
                         });
                         // A slot nothing types is an unknown slot; its
                         // neighbours keep their types.
-                        types.push(t.unwrap_or(InferredType::Unknown).as_entry(el.gives));
+                        let t = t.unwrap_or(InferredType::Unknown);
+                        // An entry that is evaluated and never completes
+                        // leaves the list unbuilt.
+                        unbuilt |= t.is_never() && el.gives != crate::model::file_analysis::EntryGives::OneIfReached;
+                        types.push(t.as_entry(el.gives));
                     }
                     if !types.is_empty() {
-                        // Each entry is evaluated: one that never completes
-                        // leaves the list unbuilt.
-                        let list = match types.iter().any(InferredType::is_never) {
+                        let list = match unbuilt {
                             true => InferredType::Never,
                             false => crate::model::file_analysis::InferredType::listed(types, crate::model::file_analysis::ListForm::Values, class_order(q)),
                         };
