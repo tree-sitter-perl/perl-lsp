@@ -22,6 +22,7 @@ fn raw_effects(fa: &FileAnalysis, att: &WitnessAttachment) -> ReducedValue {
         scopes: &fa.scopes,
         symbols: fa.symbols(),
         package_framework: &fa.packages,
+        imports: &fa.imports,
         index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &fa.packages,
         app_surface_consumers: &fa.plugin.app_surface_consumers,
@@ -226,21 +227,20 @@ fn a_method_another_file_defines_ends_as_that_file_says() {
     assert_eq!(at(&idx), optional, "D overrides it with one that comes back");
 }
 
-/// A file's answer for a name joins every callable of it the file
-/// defines, in any package: one that comes back keeps the gate open.
+/// A bare call ends as the sub of the module its `use` line names: another
+/// package of that file with a sub of the name is not asked.
 #[test]
-fn a_name_one_package_of_a_file_returns_from_keeps_its_gate_open() {
+fn a_used_modules_sub_decides_the_gate_not_its_files_other_packages() {
     use crate::index::module_index::ModuleIndex;
     use std::sync::Arc;
     let consumer = "package C;\nuse Util;\nsub f {\nmy ($c) = @_;\nmy $x = $c ? Foo->new : undef;\nfatal('no') unless defined $x;\nreturn $x;\n}\n";
     let fa = build_fa(consumer);
-    let optional = Some(InferredType::Optional(Box::new(InferredType::ClassName("Foo".into()))));
     let idx = ModuleIndex::new_for_test();
     idx.register_workspace_module(
         "/tmp/Util.pm".into(),
         Arc::new(build_fa("package Util;\nuse Exporter 'import';\nour @EXPORT = ('fatal');\nsub fatal { die @_ }\npackage Util::Soft;\nsub fatal { warn @_ }\n1;\n")),
     );
-    assert_eq!(fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(Point::new(6, 0)), Some(&idx)), optional);
+    assert_eq!(fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(Point::new(6, 0)), Some(&idx)), Some(InferredType::ClassName("Foo".into())));
 }
 
 /// A `die` whose message comes from a call that may or may not come back

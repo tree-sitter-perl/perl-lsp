@@ -1040,14 +1040,6 @@ sub get_config { return { host => 'h', port => 1 }; }
     );
 }
 
-/// Enrichment's imported-name scan is NEED-driven (call-bindings-keyed):
-/// an imported sub the file never calls contributes nothing to enrichment
-/// — and must not COST anything either. This pins both halves against a
-/// producer exporting a called sub and a never-called one:
-/// the called binding still gets its TC + owner stamp and its hash-key
-/// completion, while the never-called import leaves zero artifacts (no TC,
-/// no owner stamp — there is no receiver variable a completion or rename
-/// could even start from, so nothing user-visible can depend on scanning it).
 /// A delta enrichment adds sits after the build's in the bag, whatever its
 /// line: the shapes a read folds are in source order, so the closed shape
 /// an imported value retypes at line 3 does not outrank the shape the
@@ -1072,8 +1064,10 @@ fn an_enrichment_time_delta_does_not_outrank_a_later_write() {
     assert!(typos.is_empty(), "{:?}", typos);
 }
 
+/// A called import answers its hash keys; one the file never calls leaves
+/// nothing behind.
 #[test]
-fn enrichment_scan_is_call_binding_keyed_uncalled_imports_contribute_nothing() {
+fn an_import_nothing_calls_contributes_nothing() {
     use crate::index::module_index::ModuleIndex;
     use std::sync::Arc;
 
@@ -1123,9 +1117,7 @@ sub get_other  { return { secret => 's', token => 't' }; }
         keys,
     );
 
-    // The NEVER-called import contributes nothing — exactly as before the
-    // narrowing (its map entries were dead weight: every consumer of the
-    // scan's output is keyed by `call_bindings`).
+    // The NEVER-called import contributes nothing.
     assert!(
         !fa.symbols.iter().any(|s| s.name == "secret" || s.name == "token"),
         "no artifacts for an imported sub the file never calls",

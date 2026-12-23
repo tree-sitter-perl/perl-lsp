@@ -1136,13 +1136,10 @@ fn cross_file_slot_type_primary_resolves_hop1() {
     );
 }
 
-/// Seam (c): enrichment is TRANSITIVE through the overlay. A imports `make`
-/// from B; B's `make` types only through B's import of C. Enriching A must
-/// bake `make → Widget` into A's OWN bag — which requires A's import scan to
-/// fall back to B's ENRICHED copy (B's raw bag dead-ends on the imported
-/// `thing()`).
+/// A imports `make` from B, whose `make` returns what it got from C: the read
+/// follows each file's own `use` line.
 #[test]
-fn enrichment_is_transitive_through_the_overlay() {
+fn a_return_is_read_through_two_imports() {
     let c = parse_source_to_cached(
         "package C;\nour @EXPORT_OK = ('thing');\nsub thing { return bless {}, 'Widget' }\n1;\n",
         "C",
@@ -1160,26 +1157,15 @@ fn enrichment_is_transitive_through_the_overlay() {
     idx.register_workspace_module(b.path.to_path_buf(), Arc::clone(&b.analysis));
     idx.register_workspace_module(a.path.to_path_buf(), Arc::clone(&a.analysis));
 
-    // Precondition: A's RAW bag can't type go (make imported, no index).
-    assert_eq!(a.analysis.sub_return_type_at_arity("go", None), None);
-
-    // Enrich A through the overlay; its OWN bag must now answer go → Widget
-    // WITHOUT an index, proving enrichment baked the A→B→C transitive type.
-    let enriched_a = idx.enriched_snapshot(&a).expect("A enriches");
-    let t = enriched_a
-        .sub_return_type_at_arity("go", None)
-        .expect("enrichment must bake make's C-derived return into A");
-    assert_eq!(t.class_name().as_deref(), Some("Widget"), "{t:?}");
+    assert_eq!(a.analysis.sub_return_type_at_arity("go", None), None, "this file alone says nothing");
+    let t = a.analysis.sub_return_type_at_arity_ctx("go", None, Some(&idx));
+    assert_eq!(t.as_ref().and_then(|t| t.class_name()), Some("Widget"), "{t:?}");
 }
 
-/// Seam (c), cycle: mutual imports whose exports type only through each
-/// other exercise the ENRICHING re-entrant guard (enrichment's own import
-/// scan is its first customer). The re-entrant enrich declines to the raw
-/// bag, the cyclic build is tainted → answered as a DECLINE, and the tainted
-/// copy is never cached — so a repeat query re-declines identically and the
-/// call terminates (no hang / stack overflow).
+/// Two modules that import each other, each returning what it got from the
+/// other: the read ends, with no answer, and says so again when asked again.
 #[test]
-fn transitive_enrichment_mutual_import_terminates_without_poison() {
+fn a_return_that_two_modules_hand_back_and_forth_ends() {
     let a = parse_source_to_cached(
         "package CycA;\nuse CycB 'bfn';\nour @EXPORT_OK = ('afn');\nsub afn { my $x = bfn(); return $x }\n1;\n",
         "CycA",
@@ -1192,12 +1178,10 @@ fn transitive_enrichment_mutual_import_terminates_without_poison() {
     idx.register_workspace_module(a.path.to_path_buf(), Arc::clone(&a.analysis));
     idx.register_workspace_module(b.path.to_path_buf(), Arc::clone(&b.analysis));
 
-    // Terminates: the guard declines the re-entrant enrich, the tainted build
-    // answers as a decline (None), never a cached degraded copy.
-    let snap = idx.enriched_snapshot(&a);
-    assert!(snap.is_none(), "mutually-cyclic enrich declines deterministically");
-    // Deterministic + no poison: a second call re-declines identically.
-    assert!(idx.enriched_snapshot(&a).is_none());
+    for _ in 0..2 {
+        let t = a.analysis.sub_return_type_at_arity_ctx("afn", None, Some(&idx));
+        assert!(matches!(t, None | Some(crate::model::file_analysis::InferredType::Unknown)), "{t:?}");
+    }
 }
 
 /// The rehydration-miss tripwire's observable: an evicted registered copy
@@ -1957,13 +1941,11 @@ fn an_answer_refused_a_consult_is_not_remembered_past_its_walk() {
 #[test]
 fn an_evicted_copy_still_answers_its_export_surface() {
     use crate::model::file_analysis::Residency;
-    // The enrichment provider chase skips a candidate that exports none of the
-    // names the consumer needs, and it asks the RESIDENT copy so the skip costs
-    // no rehydrate. That is only sound while the export surface survives the
-    // strip: if eviction ever took `export`/`export_ok`/`export_lookup` with it,
-    // every candidate would answer "exports nothing", the chase would skip
-    // providers it must visit, and imported return types would quietly stop
-    // resolving — no panic, no error, just types going missing.
+    // What a module exports is asked of the RESIDENT copy (`exports_of`), so
+    // it costs no rehydrate. That is only sound while the export surface
+    // survives the strip: if eviction ever took `export`/`export_ok`/
+    // `export_lookup` with it, every candidate would answer "exports nothing",
+    // and imports would quietly stop resolving — no panic, no error.
     let src = "package Widget;\nour @EXPORT = ('make');\nour @EXPORT_OK = ('helper');\n\
                sub make { my $c = shift; return bless {}, $c; }\nsub helper { return 1 }\n1;\n";
     let full = parse_source_to_cached(src, "Widget");

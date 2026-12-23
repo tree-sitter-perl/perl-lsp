@@ -663,6 +663,8 @@ pub struct BagContext<'a> {
     /// carries its asker's, and no reducer reads one today: a fold that
     /// needs a package's framework reads it here.
     pub package_framework: &'a dyn crate::model::file_analysis::PackageFrameworks,
+    /// The bag's file's `use` lines: what a bare call written in it names.
+    pub imports: &'a crate::model::file_analysis::ImportTable,
     /// The index, reachable only through a handle that records each
     /// question as an exit (`IndexReads`).
     pub index: super::IndexReads<'a>,
@@ -681,6 +683,28 @@ pub struct BagContext<'a> {
     /// The bag's language's iteration protocol (`LanguageConventions::iteration`):
     /// what a loop over a class value binds.
     pub iteration: &'a crate::model::conventions::IterationProtocol,
+}
+
+impl BagContext<'_> {
+    /// The package that declares what `package` calls `name`, and the name it
+    /// has there: brought by a `use` in this file, else declared or brought by
+    /// another file of the package. `None` when nothing says.
+    pub(crate) fn declarer_of(&self, package: &str, name: &str) -> Option<(String, String)> {
+        use crate::model::file_analysis::{declaring_package, ImportScope};
+        let idx = self.index.lookup()?;
+        let own = self.imports.in_scope(ImportScope::in_package(package)).rev().find_map(|import| import.shared(name, idx));
+        let from = own.or_else(|| {
+            // A script's `main` is its own program's, which an index asked
+            // for no file in particular can't tell apart.
+            let named = package != crate::model::conventions::PERL_ROOT_PACKAGE;
+            if named && !idx.declaring_files(package, name).is_empty() {
+                return Some(crate::model::file_analysis::SharedImport { module: package.to_string(), remote: name.to_string(), keyword: false });
+            }
+            idx.imported_elsewhere(package, name)
+        })?;
+        let owner = declaring_package(idx, &from.module, &from.remote).unwrap_or(from.module);
+        Some((owner, from.remote))
+    }
 }
 
 /// A deferred question is decided by the same isa graph and index a join

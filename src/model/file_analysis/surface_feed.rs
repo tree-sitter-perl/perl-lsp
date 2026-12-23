@@ -115,7 +115,6 @@ impl FileAnalysis {
             fold_ranges: _fold_ranges,
             unreadable: _unreadable, // where this file fails to parse; no other file reads it
             namespace_ranges: _namespace_ranges, // where this file's own code and spellings sit; its classes' identities already carry the namespace
-            call_bindings: _call_bindings,       // this file's call sites — the CONSUMER half of the edge; the provider names ride `imports`
             guard_sites: _guard_sites,           // own-file narrowing diagnostics
             arrow_deref_sites: _arrow_deref_sites, // own-file deref diagnostics
             reassigned_vars: _reassigned_vars, // own-file shape trust gate

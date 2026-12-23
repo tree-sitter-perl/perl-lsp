@@ -18,10 +18,11 @@ pub(super) struct SharedImports {
 }
 
 /// One package's distinct `use` statements, each with the files that write
-/// it. Hundreds of files of one package say `use strict;`.
+/// it and which of the file's lines it is, the last. Hundreds of files of one
+/// package say `use strict;`.
 #[derive(Default)]
 struct PackageImports {
-    rows: Vec<(Import, Vec<u32>)>,
+    rows: Vec<(Import, Vec<(u32, u32)>)>,
     /// name → the rows that bring it, as of the index epoch it was read at: a
     /// bare `use` brings what its module exports, which another file decides.
     by_name: DashMap<String, (u64, Arc<[(u32, SharedImport)]>)>,
@@ -33,7 +34,7 @@ impl SharedImports {
         let mut packages: HashMap<String, PackageImports> = HashMap::new();
         let mut known = HashMap::new();
         for (id, file) in files.iter().enumerate() {
-            for import in file.analysis.imports.iter().filter(|i| !i.empty_import) {
+            for (line, import) in file.analysis.imports.iter().enumerate().filter(|(_, i)| !i.empty_import) {
                 let rows = &mut match packages.get_mut(&import.package) {
                     Some(p) => p,
                     None => packages.entry(import.package.clone()).or_default(),
@@ -44,8 +45,9 @@ impl SharedImports {
                     rows.len() - 1
                 });
                 let writers = &mut rows[row].1;
-                if writers.last() != Some(&(id as u32)) {
-                    writers.push(id as u32);
+                match writers.last_mut() {
+                    Some(last) if last.0 == id as u32 => last.1 = line as u32,
+                    _ => writers.push((id as u32, line as u32)),
                 }
             }
         }
@@ -53,7 +55,7 @@ impl SharedImports {
     }
 
     /// What `name` is in `package` by a `use` in a file `counts` takes: the
-    /// first in path order.
+    /// first file in path order, and the last of its lines, as Perl runs them.
     pub(super) fn bring(
         &self,
         package: &str,
@@ -74,6 +76,11 @@ impl SharedImports {
             imports.by_name.insert(name.to_string(), (epoch, Arc::clone(&read)));
             read
         });
-        bringing.iter().find(|(row, _)| imports.rows[*row as usize].1.iter().any(|&f| counts(f))).map(|(_, s)| s.clone())
+        let written = |row: u32| imports.rows[row as usize].1.iter().find(|(file, _)| counts(*file));
+        bringing
+            .iter()
+            .filter_map(|(row, shared)| written(*row).map(|&(file, line)| ((file, std::cmp::Reverse(line)), shared)))
+            .min_by_key(|(at, _)| *at)
+            .map(|(_, shared)| shared.clone())
     }
 }

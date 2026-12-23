@@ -596,21 +596,6 @@ impl FileAnalysis {
     }
 }
 
-impl FileAnalysis {
-    /// The bindings of a variable to a function call, with the call's name:
-    /// what the imported-return-type propagation reads.
-    pub(crate) fn variable_function_calls<'a>(
-        &'a self,
-        index: Option<&'a dyn CrossFileLookup>,
-    ) -> impl Iterator<Item = (&'a str, &'a str, &'a CallBinding)> + 'a {
-        self.call_bindings.iter().filter_map(move |b| {
-            let CallHolder::Variable(var) = &b.holder;
-            let call = self.refs.get(b.call.0 as usize)?;
-            self.is_function_call(call, index).then_some((var.as_str(), call.target_name.as_str(), b))
-        })
-    }
-}
-
 fn callee_there(index: &dyn CrossFileLookup, module: Arc<CachedModule>, span: Span) -> Callee {
     let fa = index.symbols_present(&module);
     let sym = fa.symbols().iter().find(|s| s.selection_span == span);

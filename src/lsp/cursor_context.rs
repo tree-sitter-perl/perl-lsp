@@ -413,7 +413,7 @@ module_index: Option<&dyn CrossFileLookup>,
             // arity dispatch (`return X unless @_`) can pick the
             // right branch when the caller's arg count is known.
             let arg_count = crate::cst::call_args(node).len() as u32;
-            analysis.sub_return_type_at_arity_ctx(name, Some(arg_count), module_index)
+            analysis.call_return_type_at(name, crate::cst::NodeExt::span(&func_node).start, arg_count, module_index)
                 .or_else(|| crate::model::builtins::builtin_return_type(name))
         }
         Kind::Func1opCallExpression | Kind::Func0opCallExpression => {

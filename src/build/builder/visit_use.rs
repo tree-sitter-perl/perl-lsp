@@ -1565,24 +1565,9 @@ impl<'a> Builder<'a> {
         // didn't type at walk time) is now minted + lowered by the
         // declarative `@flow` query pass (`mint_flow_edges_via_query`),
         // as a fallback that doesn't override the eager TC above.
-        // Always record the call a value comes from (whether or not the
-        // bag typed it): a key read off the variable is owned by what the
-        // call's callee returns (`FileAnalysis::returned_keys_owner`).
-        let carries_rhs = op.is_some_and(crate::cst::AssignOp::carries_rhs);
         // `.=`/`+=`/…: the target holds the operator's result, so the RHS's
-        // call or ternary says nothing about it.
-        if carries_rhs {
-            if let (Some(calls), Some(vt)) = (self.call_refs.get(&right.id()).cloned(), self.get_var_text_from_lhs(left)) {
-                for call in calls {
-                    self.call_bindings.push(CallBinding {
-                        holder: crate::model::file_analysis::CallHolder::Variable(vt.clone()),
-                        call: crate::model::witnesses::RefIdx(call as u32),
-                        scope: self.current_scope(),
-                        span: Span { start: at, end: node.end_position() },
-                    });
-                }
-            }
-        }
+        // ternary says nothing about it.
+        let carries_rhs = op.is_some_and(crate::cst::AssignOp::carries_rhs);
         // A ternary's arms are witnessed once their refs exist (a method
         // call arm is an edge to its ref); the target reads them through
         // its flow edge, as its sigil reads the value.

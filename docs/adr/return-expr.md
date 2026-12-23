@@ -196,6 +196,21 @@ shape uniformity:
 - `$obj->$cb()` routes through the CodeRef edge with the right
   receiver substitution.
 
+## Who answers a bare call
+
+`foo()` with no `sub foo` in the file is stated as `Callee::Bare { package,
+name }`: which package it is written in is a fact, whose sub it is only the
+index knows. The read asks in Perl's order (`BagContext::declarer_of`): the
+file's own `use` lines, the last one that brings the name first; then the
+package itself, where another file declares the sub; then a `use` line of
+another file that fills the package. The package found is followed to the one
+that declares the sub, and that sub answers. What the call returns and how it
+ends (`die`, `exit`) are read from the same sub.
+
+When nothing says whose sub it is, the read takes the answer of a module that
+exports the name, which is a guess. A `main` that a loaded file shares is one
+such case: the read has the asker's index but not the asker's program.
+
 ## Parameters
 
 A read of a callee's parameter answers the argument the call passed, when

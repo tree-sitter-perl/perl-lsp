@@ -19,7 +19,7 @@ pub struct Witness {
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum WitnessAttachment {
-    /// Variable-in-scope facts — what `TypeConstraint` / `CallBinding`
+    /// Variable-in-scope facts — what `TypeConstraint`s
     /// index by.
     Variable { name: String, scope: ScopeId },
     /// Result type of a method call, keyed by its index into
@@ -629,7 +629,7 @@ impl WitnessPayload {
             WitnessPayload::Invoke { callee, receiver, args, .. } => {
                 match callee {
                     Callee::Value(t) => f(t),
-                    Callee::Method { .. } | Callee::Function { .. } | Callee::Construct { .. } | Callee::Package { .. } => {}
+                    Callee::Method { .. } | Callee::Function { .. } | Callee::Construct { .. } | Callee::Package { .. } | Callee::Bare { .. } => {}
                 }
                 if let Some(t) = receiver {
                     f(t);
@@ -1577,6 +1577,11 @@ pub enum Callee {
     /// `name`, called with the arguments as written and no receiver. Kept at
     /// the END for bincode variant-index stability.
     Package { package: String, name: String },
+    /// A bare call (`foo(…)`) this file declares no sub for, written in
+    /// `package`: what that package's `name` is, by its `use` lines or by
+    /// another file that fills it. Kept at the END for bincode variant-index
+    /// stability.
+    Bare { package: String, name: String },
 }
 
 impl Callee {

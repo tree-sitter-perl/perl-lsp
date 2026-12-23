@@ -1456,9 +1456,14 @@ impl<'a> Builder<'a> {
         name: String,
         local: Option<SymbolId>,
     ) -> crate::model::witnesses::WitnessPayload {
+        use crate::model::witnesses::Callee;
         let args = self.extract_call_args(node);
+        let callee = match local {
+            Some(_) => Callee::Function { name, local, member_of: None, constructs: None, fallback: None },
+            None => Callee::Bare { package: self.import_scope_at(node.start_position()).package().to_string(), name },
+        };
         crate::model::witnesses::WitnessPayload::Invoke {
-            callee: crate::model::witnesses::Callee::Function { name, local, member_of: None, constructs: None, fallback: None },
+            callee,
             receiver: None,
             args: Some(self.call_operands(&args)),
             demand: self.call_demand(node),

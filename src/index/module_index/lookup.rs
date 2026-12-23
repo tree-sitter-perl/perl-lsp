@@ -441,7 +441,6 @@ impl CrossFileLookup for ModuleIndex {
         candidate_defining_sub_in_package,
         prefetch_refs,
         parents_cached,
-        imported_elsewhere,
         is_scoped,
         visibility_scope,
         flat_scope,
@@ -793,6 +792,16 @@ impl CrossFileLookup for ModuleIndex {
         out
     }
 
+    fn imported_elsewhere(&self, package: &str, name: &str) -> Option<crate::model::file_analysis::SharedImport> {
+        // Which files share a `main` is a program's to say.
+        if package == crate::model::conventions::PERL_ROOT_PACKAGE {
+            return None;
+        }
+        let graph = self.core.all_files.graph(|p| self.is_project_file(p), &self.load_roots());
+        graph
+            .brought_to(package, name, self, |_| true)
+            .or_else(|| crate::model::file_analysis::imported_by_installed(self, package, name))
+    }
     fn program_of(
         &self,
         origin: &FileAnalysis,

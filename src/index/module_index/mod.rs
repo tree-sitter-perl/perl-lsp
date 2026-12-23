@@ -6,7 +6,7 @@
 //! pre-scanning.
 //!
 //! The cache stores the full `FileAnalysis` (not a lossy summary), so
-//! cross-file refs, type constraints, call bindings, and framework context
+//! cross-file refs, type constraints, and framework context
 //! all survive the module boundary.
 //!
 //! See also:
