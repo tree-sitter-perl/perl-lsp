@@ -766,6 +766,32 @@ impl CrossFileLookup for ModuleIndex {
         alternatives
     }
 
+    fn declaring_files(&self, package: &str, name: &str) -> Vec<Arc<CachedModule>> {
+        let mut out = Vec::new();
+        for path in self.core.edges.declaring(package, name) {
+            let path = crate::util::canonical_path::CanonicalPath::from_stored(path);
+            if let Some(file) = self.core.all_files.get(&path).map(|f| f.clone()) {
+                out.push(file);
+            }
+        }
+        out
+    }
+
+    fn program_of(
+        &self,
+        origin: &FileAnalysis,
+        path: &crate::util::canonical_path::CanonicalPath,
+    ) -> Option<Arc<dyn crate::model::file_analysis::Program>> {
+        use crate::model::file_analysis::FileRole;
+        let project = |p: &crate::util::canonical_path::CanonicalPath| self.core.records.role_of(p) == Some(FileRole::Workspace);
+        if self.core.records.role_of(path) == Some(FileRole::Dependency) {
+            return None;
+        }
+        let roots = load_graph::LoadRoots { workspace: self.workspace_root_path(), search: self.search_roots() };
+        let graph = self.core.all_files.graph(project, &roots).as_edited(path, origin);
+        Some(Arc::new(load_graph::ProgramOf { graph, file: path.clone() }))
+    }
+
     fn def_candidates_split(&self, name: &str, acquire: Acquire) -> crate::model::file_analysis::SplitCandidates {
         if acquire == Acquire::Land && self.owes_landing(name) {
             self.get_cached(name, acquire);

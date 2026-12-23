@@ -4162,6 +4162,8 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
     struct Holds;
     impl CrossFileLookup for Holds {
         crate::model::file_analysis::lookup_defaults!(
+        declaring_files,
+        program_of,
             identity, resolution_epoch, callable_ends, callable_never_completes, member_ends, get_cached_scoped,
             def_candidates, def_candidates_split, leaf_def_candidates, module_member_target, visible_def_candidates,
             visible_def_candidates_widening, candidate_defining_sub,

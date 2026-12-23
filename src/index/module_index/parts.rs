@@ -205,6 +205,8 @@ pub struct ModuleEdgeIndexes {
     /// (re-feeds are exactly when it's needed); `remove_path_record` drops
     /// it when the file itself goes.
     name_records: DashMap<std::path::PathBuf, FedNames>,
+    /// The callables of those records by the package they fill.
+    fill: super::package_fill::PackageFill,
     /// Every module name `feed` has published edges under, and — the point
     /// — WHICH bucket keys it was published under in each map, so
     /// `purge_module` touches only its own edges.
@@ -289,7 +291,9 @@ struct FedKeys {
 /// touches (bridges through the handlers a file owns).
 #[derive(Default, Clone)]
 struct FedNames {
+    /// Every indexable name that is not one of `callables`.
     names: Vec<String>,
+    callables: super::package_fill::Declared,
     providers: Vec<String>,
     bridges: Vec<String>,
     /// The file's callables by name and package, for each name one of
@@ -327,6 +331,7 @@ impl ModuleEdgeIndexes {
             includers: DashMap::new(),
             members: DashMap::new(),
             name_records: DashMap::new(),
+            fill: Default::default(),
             fed_modules: DashMap::new(),
             ends: DashMap::new(),
         }
@@ -341,7 +346,7 @@ impl ModuleEdgeIndexes {
     /// candidate-set rebuilds (purge + one feed per candidate) can overlap
     /// without accumulation.
     pub fn feed(&self, module_name: &str, path: &std::path::Path, analysis: &FileAnalysis) {
-        let FedNames { names, providers, bridges, ends } = if analysis.symbols_are_evicted() {
+        let FedNames { names, callables, providers, bridges, ends } = if analysis.symbols_are_evicted() {
             match self.name_records.get(path) {
                 Some(rec) => rec.clone(),
                 // No record (a stripped copy fed without ever being fed
@@ -350,10 +355,10 @@ impl ModuleEdgeIndexes {
                 None => Self::symbol_derived_names(analysis),
             }
         } else {
-            let rec = Self::symbol_derived_names(analysis);
-            self.name_records.insert(path.to_path_buf(), rec.clone());
-            rec
+            self.record(path, Self::symbol_derived_names(analysis))
         };
+        let names: Vec<String> =
+            names.into_iter().chain(callables.into_iter().flat_map(|(_, names)| names)).collect();
         // What filing costs: the names this one feed writes. It grows with
         // names times packages for a file of many packages, and with files
         // squared for a package of many files (`stress/shapes` `ManyPackages`,
@@ -506,8 +511,23 @@ impl ModuleEdgeIndexes {
     /// blob COMMIT but only the whole analysis can spell the names.
     pub fn record_names(&self, path: &std::path::Path, analysis: &FileAnalysis) {
         debug_assert!(!analysis.symbols_are_evicted());
-        self.name_records
-            .insert(path.to_path_buf(), Self::symbol_derived_names(analysis));
+        self.record(path, Self::symbol_derived_names(analysis));
+    }
+
+    /// The one write of a file's record.
+    fn record(&self, path: &std::path::Path, names: FedNames) -> FedNames {
+        let before = self.name_records.insert(path.to_path_buf(), names.clone()).map(|r| r.callables).unwrap_or_default();
+        self.fill.note(path, &before, &names.callables);
+        names
+    }
+
+    /// The files declaring a callable `name` in `package`, in path order.
+    pub(crate) fn declaring(&self, package: &str, name: &str) -> Vec<std::path::PathBuf> {
+        self.fill.declaring(package, name, |path, read| {
+            if let Some(rec) = self.name_records.get(path) {
+                read(&rec.callables);
+            }
+        })
     }
 
     /// Remove `module_name` from every bucket of every map. Runs
@@ -616,7 +636,9 @@ impl ModuleEdgeIndexes {
 
     /// Drop `path`'s recorded name list (the file itself is gone).
     pub fn remove_path_record(&self, path: &std::path::Path) {
-        self.name_records.remove(path);
+        if let Some((_, gone)) = self.name_records.remove(path) {
+            self.fill.note(path, &gone.callables, &Vec::new());
+        }
     }
 
     /// The symbol-derived feed parts — the
@@ -625,6 +647,7 @@ impl ModuleEdgeIndexes {
         use crate::model::witnesses::Ends;
         FedNames {
             names: Self::indexable_names(analysis),
+            callables: super::package_fill::PackageFill::declared(analysis),
             providers: analysis.provided_packages(),
             bridges: analysis.bridge_classes(),
             // One row per name: every callable of it the file defines, in
@@ -650,19 +673,22 @@ impl ModuleEdgeIndexes {
         }
     }
 
-    /// Every name `find_exporters` might need to locate a module by:
-    /// declared module-visible symbols plus the export/export_ok lists.
+    /// Every name `find_exporters` might need to locate a module by, past
+    /// the callables its record files by package: declared module-visible
+    /// symbols plus the export/export_ok lists.
     /// Variables and fields are skipped — file-local, not queryable
     /// across files.
     fn indexable_names(analysis: &FileAnalysis) -> Vec<String> {
         let mut names: std::collections::HashSet<String> = std::collections::HashSet::new();
         let gated = analysis.gated_candidates();
         for sym in analysis.symbols().iter().chain(&gated.symbols) {
-            if matches!(
-                sym.kind,
-                SymKind::Sub | SymKind::Method | SymKind::Package | SymKind::Class
-                    | SymKind::Module | SymKind::HashKeyDef | SymKind::Handler,
-            ) {
+            let callable = matches!(sym.kind, SymKind::Sub | SymKind::Method) && sym.package.is_none();
+            if callable
+                || matches!(
+                    sym.kind,
+                    SymKind::Package | SymKind::Class | SymKind::Module | SymKind::HashKeyDef | SymKind::Handler,
+                )
+            {
                 names.insert(sym.name.clone());
             }
         }

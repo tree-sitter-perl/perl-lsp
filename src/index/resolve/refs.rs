@@ -958,6 +958,9 @@ fn walk_refs(
         }
     }
 
+    if let Some(main) = &target.main_of {
+        main.narrow(&mut out);
+    }
     sorted_deduped(out)
 }
 

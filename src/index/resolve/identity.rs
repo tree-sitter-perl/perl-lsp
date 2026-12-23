@@ -192,34 +192,6 @@ pub fn resolve_symbol_scoped(
     // An `our` package global is a cross-file rename (`$Pkg::var` reaches it
     // from anywhere) — claim it before the lexical `Variable => Local` path.
     if let Some((package, name)) = analysis.package_var_at(point) {
-        if package == "main" {
-            // `main` is the catch-all namespace every package-less entry script
-            // shares, so two *unrelated* scripts' `our $x` both land in
-            // `main::x`. Without program-boundary (entrypoint) analysis we can't
-            // tell those apart, so a cross-file fan-out would rename one script's
-            // global from another's. Stay file-local here (a real package fans
-            // out): collect this file's spellings (decl + bare reads + `$main::x`
-            // / `$::x`) as a flat group. Lift this once entrypoint analysis can
-            // group a program's files (docs/prompt-entrypoint-analysis.md — the
-            // same root as multi-app Mojo instance brands).
-            let mut locs = Vec::new();
-            collect_package_var(&FileKey::Path(CanonicalPath::default()), analysis, &package, &name, &mut locs);
-            // A group's spans are all rewritten, so a site with no name
-            // token of its own (`${$n}`) is represented by its literal.
-            let mut spans: Vec<Span> = locs.into_iter().filter(|l| l.rewrite.rewrites()).map(|l| l.span).collect();
-            // The decl token is both a symbol and a self-ref; dedup so a span
-            // isn't rewritten twice.
-            spans.sort_by_key(|s| (s.start.row, s.start.column, s.end.row, s.end.column));
-            spans.dedup();
-            return Some(ResolvedTarget::Group {
-                local_spans: spans,
-                pinned_spans: Vec::new(),
-                // The `our` decl is in the origin file, where goto-def's
-                // local path already lands — no group-level decl to add.
-                decl_spans: Vec::new(),
-                members: Vec::new(),
-            });
-        }
         return Some(ResolvedTarget::Target(TargetRef::new(
             name,
             TargetKind::PackageVar { package },

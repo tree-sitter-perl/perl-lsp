@@ -261,6 +261,13 @@ impl CrossFileLookup for IndexReads<'_> {
         self.named(name);
         self.inner().map_or_else(|| (Vec::new(), CandidateVerdict::Exact), |i| i.visible_def_candidates_widening(name, acquire))
     }
+    fn declaring_files(&self, package: &str, name: &str) -> Vec<Arc<CachedModule>> {
+        self.named(package);
+        self.inner().map_or_else(Vec::new, |i| i.declaring_files(package, name))
+    }
+    fn program_of(&self, origin: &FileAnalysis, path: &CanonicalPath) -> Option<Arc<dyn crate::model::file_analysis::Program>> {
+        self.inner().and_then(|i| i.program_of(origin, path))
+    }
     fn candidate_defining_sub(&self, pkg: &str, member: &str) -> Option<Arc<CachedModule>> {
         self.named(pkg);
         self.inner().and_then(|i| i.candidate_defining_sub(pkg, member))

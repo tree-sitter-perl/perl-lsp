@@ -75,7 +75,7 @@ pub(crate) struct IndexCore {
     /// `#include` shim, a packageless entrypoint), which the name-keyed views
     /// cannot reach. Written beside `records`, record first, so a sweep never
     /// meets a file without its role.
-    pub(crate) all_files: DashMap<crate::util::canonical_path::CanonicalPath, Arc<CachedModule>>,
+    pub(crate) all_files: load_graph::HeldFiles,
     /// The dependency map this process locates from: the one owner of the
     /// search roots (the visibility rank reads them, the landing locates
     /// through it, the walk skips its tier roots). Read by the served
@@ -202,7 +202,7 @@ impl IndexCore {
             all_defs: DashMap::new(),
             leaf_defs: DashMap::new(),
             records: FileRecords::default(),
-            all_files: DashMap::new(),
+            all_files: load_graph::HeldFiles::new(),
             dependency_map: std::sync::RwLock::new(None),
             map_read: Mutex::new(()),
             map_gen: std::sync::atomic::AtomicU64::new(0),
@@ -541,7 +541,7 @@ impl IndexCore {
                 file_records::Placement { name: module_name.to_string(), placed_as, precedence, map_gen },
                 crate::index::module_cache::file_stamp(&m.path),
             );
-            self.all_files.insert(m.path.clone(), m.clone());
+            self.all_files.insert(m.clone(), crate::model::file_analysis::FileRole::Dependency);
             self.all_defs.entry(module_name.to_string()).or_default().upsert(module_name, m.clone());
         }
         // The map's first file takes the slot — what `require` would load —

@@ -1,0 +1,74 @@
+# ADR: `main` belongs to a program, and a program is what files load
+
+## The problem
+
+A Perl package is filled by every file that opens it. For a package with a
+name that is harmless: `package Shop::Cart;` in two files is one package,
+whoever loads them. `main` is different. Every script fills it, and two
+scripts that never load each other share nothing, though both say `main`.
+
+Asking only the file being read makes every function another part of the
+program declares an unknown one: FHEM is one program of hundreds of files, all
+in `main`, and a Webmin script gets most of what it calls from the library it
+`require`s. Asking the whole workspace is worse: a rename in one script
+rewrites another, and a call to a function only an unrelated script declares
+looks fine.
+
+## The decision
+
+1. **A load is a fact.** `do FILE` and `require FILE` land as
+   `FileAnalysis::file_loads`, the path kept as far as the source fixes it
+   (`StringPattern`: `"$dir/FHEM/$m.pm"` is a gap, `/FHEM/`, a gap, `.pm`). A
+   path that fixes no letter of any file or folder name says nothing and
+   records nothing. Module loads are already facts: the imports, and the
+   parents a package declares.
+2. **The load graph is derived** (`index/module_index/load_graph.rs`), over
+   the project's own files, and lives beside the files it is read from
+   (`HeldFiles`): a file that comes, goes or changes what it loads drops it,
+   and the next asker builds it. Nothing of it is stored.
+3. **Two files run together when some starting file reaches both.** A file
+   nothing loads starts a program; files that load each other in a circle
+   start together. A library two scripts load runs with each of them, and that
+   does not make the two scripts run together.
+4. **Only `main` is narrowed by it.** `ScopedLookup` keeps the files of a
+   package that run with the asker when the package is `main`; a named package
+   stays one package. Go to definition, the unknown-function warning, and
+   everything else that reads the asker's scope inherit it.
+5. **References and rename take the tied files.** From a file, the sites of a
+   `main` name are the ones a chain of shared programs reaches, each link a
+   file that itself holds the name (`Program::tied`). Two scripts calling
+   `header()` from one library are tied through the library, because renaming
+   it under one breaks the other. Two scripts that each declare `usage()` are
+   not, unless a file both load calls `usage()` too, where one spelling
+   already serves both.
+
+## Which file a path names
+
+A complete relative path is looked for beside the loader, then in the loader's
+`use lib` directories, the search roots, and the workspace root; a module name
+in the same places with the loader's own directory last. The first base that
+has the file wins. When none has it, the program is started from a directory
+the source does not name, and every file whose path ends that way is taken: a
+missed edge is a page of false warnings, a spare one hides a warning. A path
+that starts with a gap takes every file that ends that way, and an absolute
+one only itself.
+
+An open file's unsaved text is what it loads now (`LoadGraph::as_edited`), so
+typing the `require` line is enough for its functions to be known.
+
+## Who declares it
+
+`ModuleEdgeIndexes::declaring(package, name)` answers which files declare a
+callable of a package from the registration records, without reading a file.
+The table for a package is built the first time a reader asks and dropped when
+a file changes which callables it declares, never written per file added:
+filing every name of `main` again for each file that joins it is quadratic in
+the size of FHEM (`stress/shapes` `OnePackage`).
+
+## The C++ sibling
+
+A header's include closure (`VisibilityAxis::IncludeClosure`) is the same
+idea with another edge: reachability over per-file load facts, asked when a
+name is resolved. The two stay apart because C's rule is one-way (a file sees
+what it includes) and Perl's is mutual (the loaded file sees its loader's
+names). A merge would need the closure to answer both.

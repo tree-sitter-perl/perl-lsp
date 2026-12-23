@@ -1,0 +1,150 @@
+use super::*;
+
+fn file(path: &str) -> CanonicalPath {
+    CanonicalPath::fixture(path)
+}
+
+fn parsed(source: &str) -> FileAnalysis {
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+    crate::build::builder::build(&parser.parse(source, None).unwrap(), source.as_bytes())
+}
+
+/// A project of `(path, source)`, rooted at `/p`.
+fn graph(files: &[(&str, &str)]) -> Arc<LoadGraph> {
+    let files = files.iter().map(|(p, s)| Arc::new(CachedModule::new(file(p), Arc::new(parsed(s))))).collect();
+    Arc::new(LoadGraph::build(files, LoadRoots { workspace: Some("/p".into()), search: Arc::new(vec!["/p/lib".into()]) }))
+}
+
+fn loads(g: &LoadGraph, path: &str) -> Vec<String> {
+    g.loaded_by(&file(path)).iter().map(|p| p.display().to_string()).collect()
+}
+
+fn together(g: &LoadGraph, a: &str, b: &str) -> bool {
+    assert_eq!(g.run_together(&file(a), &file(b)), g.run_together(&file(b), &file(a)), "the relation is symmetric");
+    g.run_together(&file(a), &file(b))
+}
+
+#[test]
+fn a_relative_path_loads_the_file_beside_the_loader() {
+    let g = graph(&[
+        ("/p/bind/index.cgi", "require './lib.pl'; do '../web-lib.pl';"),
+        ("/p/bind/lib.pl", "1;"),
+        ("/p/squid/lib.pl", "1;"),
+        ("/p/web-lib.pl", "1;"),
+        ("/p/squid/web-lib.pl", "1;"),
+    ]);
+    assert_eq!(loads(&g, "/p/bind/index.cgi"), ["/p/bind/lib.pl", "/p/web-lib.pl"]);
+}
+
+#[test]
+fn a_relative_path_falls_back_to_the_roots_then_to_any_file_so_named() {
+    let g = graph(&[
+        ("/p/bin/run.pl", "do 'conf.pl'; do 'lib/shared.pl'; do 'deep.pl';"),
+        ("/p/conf.pl", "1;"),
+        ("/p/t/conf.pl", "1;"),
+        ("/p/lib/shared.pl", "1;"),
+        ("/p/a/deep.pl", "1;"),
+        ("/p/b/deep.pl", "1;"),
+    ]);
+    assert_eq!(loads(&g, "/p/bin/run.pl"), ["/p/a/deep.pl", "/p/b/deep.pl", "/p/conf.pl", "/p/lib/shared.pl"]);
+}
+
+#[test]
+fn a_computed_path_loads_every_file_it_may_spell() {
+    let g = graph(&[
+        ("/p/fhem.pl", "my ($m) = @_; my $f = \"$attr{modpath}/FHEM/$m.pm\"; do $f; do \"$d/00_$n.pl\";"),
+        ("/p/FHEM/10_Cul.pm", "1;"),
+        ("/p/FHEM/lib/Deep.pm", "1;"),
+        ("/p/FHEM/readme.txt", "1;"),
+        ("/p/contrib/Cul.pm", "1;"),
+        ("/p/x/00_a.pl", "1;"),
+        ("/p/x/01_a.pl", "1;"),
+    ]);
+    assert_eq!(loads(&g, "/p/fhem.pl"), ["/p/FHEM/10_Cul.pm", "/p/x/00_a.pl"]);
+}
+
+#[test]
+fn a_module_loads_from_the_search_roots_first() {
+    let g = graph(&[
+        ("/p/bin/a.pl", "use Shop::Cart; require Tool;"),
+        ("/p/t/a.t", "use lib 't/lib'; use Shop::Cart; use parent 'Shop::Base';"),
+        ("/p/lib/Shop/Cart.pm", "1;"),
+        ("/p/t/lib/Shop/Cart.pm", "1;"),
+        ("/p/lib/Shop/Base.pm", "1;"),
+        ("/p/FHEM/Tool.pm", "package main; 1;"),
+    ]);
+    assert_eq!(loads(&g, "/p/bin/a.pl"), ["/p/FHEM/Tool.pm", "/p/lib/Shop/Cart.pm"]);
+    assert_eq!(loads(&g, "/p/t/a.t"), ["/p/lib/Shop/Base.pm", "/p/t/lib/Shop/Cart.pm"]);
+}
+
+#[test]
+fn an_absolute_path_loads_only_that_file() {
+    let g = graph(&[("/p/a.pl", "do '/p/x/c.pl'; do '/etc/app/b.pl';"), ("/p/x/c.pl", "1;"), ("/p/b.pl", "1;")]);
+    assert_eq!(loads(&g, "/p/a.pl"), ["/p/x/c.pl"]);
+}
+
+/// Two programs over one library: the library runs with either, and neither
+/// program runs with the other.
+#[test]
+fn programs_that_share_a_library_stay_apart() {
+    let g = graph(&[
+        ("/p/a.pl", "require './common.pl'; require './a-only.pl';"),
+        ("/p/b.pl", "require './common.pl';"),
+        ("/p/common.pl", "1;"),
+        ("/p/a-only.pl", "1;"),
+        ("/p/alone.pl", "1;"),
+    ]);
+    assert!(together(&g, "/p/a.pl", "/p/common.pl"));
+    assert!(together(&g, "/p/b.pl", "/p/common.pl"));
+    assert!(together(&g, "/p/a-only.pl", "/p/common.pl"), "a.pl runs both");
+    assert!(!together(&g, "/p/a.pl", "/p/b.pl"));
+    assert!(!together(&g, "/p/a-only.pl", "/p/b.pl"));
+    assert!(!together(&g, "/p/alone.pl", "/p/common.pl"));
+    assert!(together(&g, "/p/alone.pl", "/p/alone.pl"));
+    assert!(g.is_loaded(&file("/p/common.pl")) && !g.is_loaded(&file("/p/a.pl")));
+}
+
+#[test]
+fn files_that_load_each_other_are_one_program() {
+    let g = graph(&[
+        ("/p/a.pl", "require './b.pl';"),
+        ("/p/b.pl", "require './c.pl';"),
+        ("/p/c.pl", "require './a.pl'; require './d.pl';"),
+        ("/p/d.pl", "1;"),
+        ("/p/e.pl", "require './d.pl';"),
+    ]);
+    assert!(together(&g, "/p/a.pl", "/p/c.pl"));
+    assert!(together(&g, "/p/a.pl", "/p/d.pl"));
+    assert!(!together(&g, "/p/a.pl", "/p/e.pl"));
+}
+
+#[test]
+fn an_edited_file_loads_what_its_buffer_says() {
+    let g = graph(&[("/p/a.pl", "1;"), ("/p/b.pl", "1;")]);
+    assert!(!together(&g, "/p/a.pl", "/p/b.pl"));
+    let now = g.as_edited(&file("/p/a.pl"), &parsed("require './b.pl';"));
+    assert!(together(&now, "/p/a.pl", "/p/b.pl"));
+    assert!(!together(&g, "/p/a.pl", "/p/b.pl"), "the shared graph is untouched");
+    let new = g.as_edited(&file("/p/new.pl"), &parsed("require './b.pl';"));
+    assert!(together(&new, "/p/new.pl", "/p/b.pl"));
+    assert!(Arc::ptr_eq(&g, &g.as_edited(&file("/p/a.pl"), &parsed("2;"))));
+}
+
+/// Registration keeps the graph current: a saved load joins, its removal
+/// parts, and an edit that loads nothing new rebuilds nothing.
+#[test]
+fn held_files_drop_the_graph_when_a_load_changes() {
+    let held = HeldFiles::new();
+    let put = |p: &str, s: &str| held.insert(Arc::new(CachedModule::new(file(p), Arc::new(parsed(s)))), FileRole::Workspace);
+    let read = || held.graph(|_| true, &LoadRoots::default());
+    put("/p/a.pl", "1;");
+    put("/p/b.pl", "1;");
+    let first = read();
+    put("/p/a.pl", "sub f { 1 }");
+    assert!(Arc::ptr_eq(&first, &read()));
+    put("/p/a.pl", "require './b.pl';");
+    assert!(together(&read(), "/p/a.pl", "/p/b.pl"));
+    held.remove(&file("/p/b.pl"));
+    assert!(!together(&read(), "/p/a.pl", "/p/b.pl"));
+}

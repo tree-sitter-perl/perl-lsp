@@ -63,7 +63,7 @@ Status as of the 2026-11-19 audit (see "Audit at every release" below).
 | 8 | [Heatmap residuals: Handlers + plugin-owned reachability](08-heatmap-residuals.md) | M | interlocks with 7 | not started |
 | 9 | [Mojo polish: routes, stash, hooks, chains](09-mojo-polish.md) | L | — | A landed except Lite auto-names; B–E open |
 | 10 | [CLI analysis subcommands + `--migrate`](10-cli-analysis-and-migrate.md) | L | 7/8 for two lint aliases | A.1 landed (`--completion`); rest open |
-| 11 | [Program boundaries + MAIN-1](11-program-boundaries.md) | M | brands-half waits on 4 | not started |
+| 11 | [Program boundaries + MAIN-1](11-program-boundaries.md) | M | brands-half waits on 4 | functions landed (`adr/program-boundaries.md`), variables and package-less files left |
 | 13 | [Pack-language ceiling: diagnostics, framework tier, calibration](13-pack-language-ceiling.md) | L | — | A open (PHP real-project corpora only, no pack gold rows) and D open; B's first codes shipped with PHP; C is the PHP arc's framework work, 0.11 |
 | 14 | [The per-file stall — C++ beta → GA](14-per-file-stall.md) | M | — | not started; only `is_context_free_safe` of the ranked fixes landed |
 | 15 | [Query paths at scale — Tier 1 residual](15-query-paths-at-scale.md) | L | 1 interlocks (candidate sets) | open; its 138k board dates from 2026-08-17 |
@@ -108,7 +108,6 @@ residuals, or (d) explicitly out of scope. Nothing is unaccounted for.
 | `prompt-mojo-todo.md` | **Epic 9** (route names + `url_for` landed; Lite auto-names remain) |
 | `prompt-cli-tools.md` — analysis subcommands + `--migrate` | **Epic 10** |
 | `prompt-entrypoint-analysis.md` | **Epic 11** (brands-half stays parked) |
-| `open-problems.md` §"`main::` aggregation across `require`" | **Epic 11** (phase C) |
 | Type::Tiny check-guards | **Landed** (Epic 12, retired 2026-11-19): `type_check_functions` / `type_check_methods` in `frameworks/type-tiny.rhai`, the import-scoped name gate and `Maybe[T]` → `Optional<T>` (`adr/type-constraints.md`); `completion-typetiny-imported-blessed` is `gold`. Residuals (coercions, `Enum`/`Dict`/`Tuple`, `ArrayRef[T]` elements) are in `PARKED.md` |
 | `open-problems.md` §"Cross-file `ClassIsa`-trigger emissions" | **LANDED** — `plugin.gated_emissions` + `class_isa_prefix` + `enrichment::apply_gated_emissions`; the doc section is stale and Epic 3 Phase A retires it |
 | `prompt-enrichment-inheritance-residual.md` | Landed with the above; only the `ClassIsa`/`param_types` applicability matrix rows remain, verified in **Epic 3** |

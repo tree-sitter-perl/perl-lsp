@@ -855,6 +855,8 @@ fn enriched_present_default_is_the_raw_bag() {
     struct Bare(Arc<CachedModule>);
     impl crate::model::file_analysis::CrossFileLookup for Bare {
         crate::model::file_analysis::lookup_defaults!(
+        declaring_files,
+        program_of,
             stored_rows,
             identity,
             resolution_epoch,
@@ -3204,7 +3206,7 @@ fn a_settled_gated_copy_serves_unsettled_readers() {
     assert_eq!(applies.get(), 3, "a different gate verdict is a different copy");
 }
 
-/// `defining_module_cached` over a name many files declare (`main`): a
+/// `defining_module_cached` over a name many files declare: a
 /// stripped candidate whose rows prove it declares no sub of the name is
 /// not rehydrated, and the answer is the one a store-less walk gives.
 #[test]
@@ -3213,7 +3215,7 @@ fn defining_module_skips_candidates_whose_rows_prove_absence() {
     use crate::model::file_analysis::Residency;
     let other = "/fake/defprefilter/A.pm";
     let wanted = "/fake/defprefilter/B.pm";
-    let sources = [(other, "package main;\nsub elsewhere { 1 }\n1;\n"), (wanted, "package main;\nsub hw_mapping { return { a => 1 } }\n1;\n")];
+    let sources = [(other, "package Shop;\nsub elsewhere { 1 }\n1;\n"), (wanted, "package Shop;\nsub hw_mapping { return { a => 1 } }\n1;\n")];
     let db = std::env::temp_dir().join(format!("defprefilter-{}.db", std::process::id()));
     let _ = std::fs::remove_file(&db);
     {
@@ -3225,7 +3227,7 @@ fn defining_module_skips_candidates_whose_rows_prove_absence() {
                 .unwrap();
         }
     }
-    let answer = |idx: &ModuleIndex| idx.defining_module_cached("main", "hw_mapping").map(|m| m.path.to_string_lossy().into_owned());
+    let answer = |idx: &ModuleIndex| idx.defining_module_cached("Shop", "hw_mapping").map(|m| m.path.to_string_lossy().into_owned());
 
     // A fresh index per arm, so neither reads the other's decoded copies.
     let index = |rows: Option<PathBuf>| {
@@ -3246,7 +3248,7 @@ fn defining_module_skips_candidates_whose_rows_prove_absence() {
         (idx, rehydrated)
     };
     let (control_idx, control_decoded) = index(None);
-    assert_eq!(control_idx.def_candidates("main", Acquire::Land).len(), 2, "fixture: both files declare main");
+    assert_eq!(control_idx.def_candidates("Shop", Acquire::Land).len(), 2, "fixture: both files declare Shop");
     let control = answer(&control_idx);
     assert!(control.as_deref().is_some_and(|p| p.ends_with("B.pm")), "{control:?}");
     assert!(control_decoded.lock().unwrap().iter().any(|p| p.ends_with("A.pm")), "fixture: without rows A is read");
