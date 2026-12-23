@@ -261,7 +261,7 @@ are scalar; a statement that is not the callable's last is void. A
 (`SiteDemand::Caller`): a tail call forwards the demand it was asked
 under, and forwarding is not a read, so only a callee whose answer turns
 on it makes the caller binder-dependent. The last statement of a `do` /
-`eval` block takes the demand on the block, of a `map` callback a list,
+`eval` block, and a `return` that ends an `eval`, takes the demand on the block, of a `map` callback a list,
 of a `grep` / `sort` callback one value.
 
 Only a call takes a demand. Anything else where one value is asked of it
@@ -277,8 +277,8 @@ a short-circuit read as one value, whose tested side always is. The
 expression's own value stays its value as written. `ScalarReads` is the
 rule, by the expression's kind: an array or hash gives its count, a comma
 list its last slot, a list assignment the count of its right side, a `do`
-/ `eval` block its last statement's read as one (the operator moves
-inside), a builtin what its `model::builtins` row states as one value
+block its last statement's read as one (the operator moves inside), a
+builtin what its `model::builtins` row states as one value
 (`grep`, `map`, `keys`, `values`, `split` a count; `reverse`,
 `localtime`, `caller` a string; `stat` whether it succeeded; `sort`,
 `each`, `unpack` nothing typed), and a call to a sub its value, since it
@@ -289,8 +289,11 @@ A return arm runs under the demands the conditions in force at it leave
 (`Builder::conditions_in_force`, read off `queries/perl/ctl.scm`):
 `wantarray` holding is list, failing is scalar or void; `defined
 wantarray` is list or scalar. An early `return … unless wantarray` leaves
-list holding below it. A returned choice whose test is the demand, or
-whose arms read otherwise as one value, is two arms. The arm also states
+list holding below it. A returned value made of choices, `do`s and
+`eval`s is one arm per way out of it (`Builder::ways_out`) where one of
+them runs only under some demands or reads otherwise as one value; an
+`eval`'s ways are its returns, its end and the undef a die leaves
+(`Builder::eval_ways`, which its own value folds too). The arm also states
 what it gives where one value is asked, by the same rule (`ScalarReads`):
 `return grep …` is a count to a caller asking one value and the list to
 one asking a list. Both ride the arm as

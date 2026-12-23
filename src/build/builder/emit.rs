@@ -1,6 +1,7 @@
 //! Expression witness emission: literal typing, `expr_payload`,
 //! `emit_expr_witness`, return/branch-arm witnesses, operator typing.
 
+use super::demand::Way;
 use super::*;
 
 impl<'a> Builder<'a> {
@@ -353,21 +354,14 @@ impl<'a> Builder<'a> {
                 self.emit_expr_witness(operand);
                 Some(self.slot_value(operand))
             }
-            // A `do` / `eval` block's value is its last statement's, read as
+            // A `do` block's value is its last statement's, read as
             // the demand on the block hands it down (`block_value_holder`).
             Kind::DoExpression => {
                 let last = self.block_value(node)?;
                 self.emit_expr_witness(last);
                 Some(WitnessPayload::Edge(WitnessAttachment::Expr(node_to_span(last))))
             }
-            // An `eval` block's value is its last statement's, or what a die
-            // inside it leaves: undef, the empty list where a list is asked.
-            // Two arms, folded as a ternary's are.
-            Kind::EvalExpression => {
-                let last = self.block_value(node)?;
-                self.emit_expr_witness(last);
-                Some(self.eval_arms(node, last))
-            }
+            Kind::EvalExpression => self.eval_payload(node),
 
             // `map` / `grep` / `sort` over a list, `keys` / `values` /
             // `each` / `reverse` over what they are given: a list made from
@@ -1137,7 +1131,7 @@ impl<'a> Builder<'a> {
     }
 
     fn emit_expr_witness_inner(&mut self, node: Node<'a>) {
-        use crate::model::witnesses::{tags, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let span = node_to_span(node);
         if node.is(Kind::ConditionalExpression) {
             let arm_att = WitnessAttachment::BranchArm(span);
@@ -1146,38 +1140,7 @@ impl<'a> Builder<'a> {
                 node.field(Field::Alternative),
             ];
             for arm in arms.into_iter().flatten() {
-                // `undef` and the empty list `()` (a `stub_expression`,
-                // which coerces to undef in scalar context) make the ternary
-                // optional; mark either like a `return undef` arm so
-                // `BranchArmFold` lifts `{T, undef}` to `Optional<T>`.
-                let arm_undef = match arm.kind_of() {
-                    Kind::UndefExpression => Some(tags::UndefArm::Scalar),
-                    Kind::StubExpression => Some(tags::UndefArm::EmptyList),
-                    _ => None,
-                };
-                if let Some(spelling) = arm_undef {
-                    self.push_witness(Witness {
-                        attachment: arm_att.clone(),
-                        source: WitnessSource::Builder(tags::FACT_UNDEF_ARM.into()),
-                        payload: WitnessPayload::Fact {
-                            family: tags::FACT_UNDEF_ARM.into(),
-                            key: String::new(),
-                            value: spelling.as_fact_value(),
-                        },
-                        span: node_to_span(arm),
-                    });
-                    continue;
-                }
-                // Make sure the arm's own Expr(span) carries its
-                // payload, then collect it on the BranchArm attachment.
-                self.emit_expr_witness(arm);
-                let payload = self.slot_value(arm);
-                self.push_witness(Witness {
-                    attachment: arm_att.clone(),
-                    source: WitnessSource::Builder("branch_arm".into()),
-                    payload,
-                    span: node_to_span(arm),
-                });
+                self.push_branch_arm(&arm_att, Way::of(arm));
             }
             // The ternary's value IS the agreed arm type: point its
             // Expr(span) at the BranchArm fold.
@@ -1277,32 +1240,47 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// The arms of `eval`'s value on `BranchArm(eval)`: the block's `last`
-    /// value, and the die path's undef. Once per span, like every
-    /// expression witness.
-    fn eval_arms(&mut self, eval: Node<'a>, last: Node<'a>) -> crate::model::witnesses::WitnessPayload {
-        use crate::model::witnesses::{tags, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+    /// `way` as one of the arms on `of`, a [`WitnessAttachment::BranchArm`].
+    /// An undef one is marked like a `return undef` arm, so `BranchArmFold`
+    /// lifts `{T, undef}` to `Optional<T>`.
+    fn push_branch_arm(&mut self, of: &crate::model::witnesses::WitnessAttachment, way: Way<'a>) {
+        use crate::model::witnesses::{tags, Witness, WitnessPayload, WitnessSource};
+        let (source, payload, at) = match way {
+            Way::Undef(at, spelling) => (
+                tags::FACT_UNDEF_ARM,
+                WitnessPayload::Fact { family: tags::FACT_UNDEF_ARM.into(), key: String::new(), value: spelling.as_fact_value() },
+                at,
+            ),
+            Way::Value(arm) => {
+                // The arm's own Expr(span) carries its payload first.
+                self.emit_expr_witness(arm);
+                ("branch_arm", self.slot_value(arm), arm)
+            }
+        };
+        self.push_witness(Witness {
+            attachment: of.clone(),
+            source: WitnessSource::Builder(source.into()),
+            payload,
+            span: node_to_span(at),
+        });
+    }
+
+    /// `eval`'s value, its [`Self::eval_ways`] folded as a ternary's arms
+    /// are. Once per span, like every expression witness. `None` for a block
+    /// that states no value.
+    fn eval_payload(&mut self, eval: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
+        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
+        let ways = self.eval_ways(eval);
+        if ways.is_empty() {
+            return None;
+        }
         let arm_att = WitnessAttachment::BranchArm(node_to_span(eval));
         if self.bag.for_attachment(&arm_att).is_empty() {
-            let payload = self.slot_value(last);
-            self.push_witness(Witness {
-                attachment: arm_att.clone(),
-                source: WitnessSource::Builder("branch_arm".into()),
-                payload,
-                span: node_to_span(last),
-            });
-            self.push_witness(Witness {
-                attachment: arm_att.clone(),
-                source: WitnessSource::Builder(tags::FACT_UNDEF_ARM.into()),
-                payload: WitnessPayload::Fact {
-                    family: tags::FACT_UNDEF_ARM.into(),
-                    key: String::new(),
-                    value: tags::UndefArm::EmptyList.as_fact_value(),
-                },
-                span: node_to_span(eval),
-            });
+            for way in ways {
+                self.push_branch_arm(&arm_att, way);
+            }
         }
-        WitnessPayload::Edge(arm_att)
+        Some(WitnessPayload::Edge(arm_att))
     }
 
     /// Type `Expr(span)` as a short-circuit of `lhs` and `rhs`. The RHS is
@@ -1604,14 +1582,12 @@ impl<'a> Builder<'a> {
             return;
         };
         self.emit_expr_witness(body);
-        for (way, runs) in self.ways_out(body, runs) {
-            let demand = ArmDemand { runs, reads: self.scalar_reads(way) };
-            match way.kind_of() {
-                Kind::UndefExpression => self.push_return_undef_arm(sym_id, node_to_span(way), tags::UndefArm::Scalar, demand),
-                Kind::StubExpression => self.push_return_undef_arm(sym_id, node_to_span(way), tags::UndefArm::EmptyList, demand),
-                _ => {
-                    self.emit_expr_witness(way);
-                    self.push_return_value_arm(sym_id, node_to_span(way), demand)
+        for (way, demand) in self.ways_out(body, runs) {
+            match way {
+                Way::Undef(at, spelling) => self.push_return_undef_arm(sym_id, node_to_span(at), spelling, demand),
+                Way::Value(value) => {
+                    self.emit_expr_witness(value);
+                    self.push_return_value_arm(sym_id, node_to_span(value), demand)
                 }
             }
         }

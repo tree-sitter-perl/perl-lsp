@@ -53,6 +53,7 @@ mod comment_trivia_tests;
 mod const_fold_tests;
 mod union_tests;
 mod alias_groups_tests;
+mod eval_returns_tests;
 mod runs_now_tests;
 mod shared_end_tests;
 mod list_reads_tests;

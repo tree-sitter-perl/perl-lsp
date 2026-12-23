@@ -4,6 +4,7 @@
 //! the tests that prove something of a place; the registry folds them at
 //! query time.
 
+use super::control::ReturnsFrom;
 use super::*;
 use crate::model::file_analysis::{body_joins, BoundWrite, guard_region_witnesses, join_arms, Binding, BranchJoin, Construct, ControlKind, WriteScopes, JoinPlan, Landings, Place, Proofs, Reach, Writes, Written};
 use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment, WitnessPayload, WitnessSource, JOIN_SOURCE};
@@ -91,7 +92,21 @@ impl<'a> Builder<'a> {
         drop(local);
         self.gate_calls = gates;
         if !bodies.is_empty() {
-            view.returns = self.syntax.file_nodes_of_kind(&[Kind::ReturnExpression, Kind::GotoExpression]).into_iter().map(|n| node_to_span(n.ts())).collect();
+            // A `goto` may land anywhere; a `return` comes back from its own
+            // callable only, and one that runs in place is no body here.
+            let returns = |n: Node<'a>| match super::control::returns_from(self.syntax, self.control_roles(), n) {
+                Some(ReturnsFrom::Callable(sub)) => sub.field(Field::Body).is_none_or(|b| !now.contains(&b.id())),
+                Some(ReturnsFrom::Block(_)) => false,
+                None => true,
+            };
+            view.returns = self
+                .syntax
+                .file_nodes_of_kind(&[Kind::ReturnExpression, Kind::GotoExpression])
+                .into_iter()
+                .map(|n| n.ts())
+                .filter(|&n| n.is(Kind::GotoExpression) || returns(n))
+                .map(node_to_span)
+                .collect();
         }
         let plan = JoinPlan::new(&view);
         // A loop that binds the topic for its passes (`for (@xs)`, `map`,

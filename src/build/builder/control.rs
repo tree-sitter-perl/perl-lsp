@@ -64,6 +64,7 @@ pub(crate) fn control_view<'s>(matches: impl IntoIterator<Item = Vec<(CtlCap, us
                 CtlCap::LoopThrough => ControlKind::Loop { once: false, catches: Catches::Nothing },
                 CtlCap::Block => ControlKind::Block { catches: Catches::Break },
                 CtlCap::BlockNext => ControlKind::Block { catches: Catches::Both },
+                CtlCap::BlockReturn => ControlKind::Block { catches: Catches::Return },
                 CtlCap::BlockThrough => ControlKind::Block { catches: Catches::Nothing },
                 CtlCap::Try => ControlKind::Try { quiet: false },
                 CtlCap::TryQuiet => ControlKind::Try { quiet: true },
@@ -209,13 +210,7 @@ pub(super) struct ViewWalk<'s> {
     seen: std::collections::HashSet<usize>,
     gates: Vec<Span>,
     bodies: Vec<CallableBody>,
-    /// The bodies [`Self::runs_now`] added.
-    now: Vec<Span>,
 }
-
-/// The label [`ViewWalk::runs_now`] gives a body that runs now, which no
-/// Perl label can spell.
-const RUNS_NOW: &str = "\0runs-now";
 
 impl<'s> ViewWalk<'s> {
     /// Adds the constructs at `nodes`, and every statement a construct
@@ -251,7 +246,7 @@ impl<'s> ViewWalk<'s> {
                 for c in m.captures.iter() {
                     // A bare block runs its statements where it stands, with
                     // no arm between them and the code around it.
-                    if matches!(caps[c.index as usize], CtlCap::Block | CtlCap::BlockNext) {
+                    if matches!(caps[c.index as usize], CtlCap::Block | CtlCap::BlockNext | CtlCap::BlockReturn) {
                         work.extend(statements_of(c.node));
                         continue;
                     }
@@ -285,7 +280,7 @@ impl<'s> ViewWalk<'s> {
     /// Adds `sub {…}`, which `call` runs before it returns, as the
     /// constructs that say how: a branch (`Maybe`) or a loop (`Many`) at the
     /// call, a quiet try where a death in it ends there (`catches`), and its
-    /// body a block a `return` leaves for what follows it ([`Self::finish`]).
+    /// body a block a `return` leaves for what follows it.
     /// Returns the gates in the body, as [`Self::walk`] does.
     pub(super) fn runs_now<'t>(
         &mut self,
@@ -316,11 +311,7 @@ impl<'s> ViewWalk<'s> {
             self.out.push(captured([(CtlCap::TryQuiet, around), (CtlCap::TryBody, body)], source));
             self.out.extend(raises_in(body, source));
         }
-        let mut block = captured([(CtlCap::Block, body), (CtlCap::LoopBody, body)], source);
-        let (_, id, span, _, tail) = block[0];
-        block.push((CtlCap::Label, id, span, RUNS_NOW, tail));
-        self.out.push(block);
-        self.now.push(super::node_to_span(body));
+        self.out.push(captured([(CtlCap::BlockReturn, body), (CtlCap::LoopBody, body)], source));
         self.walk(statements_of(body), source, gate)
     }
 
@@ -328,21 +319,6 @@ impl<'s> ViewWalk<'s> {
         let mut view = control_view(self.out);
         view.gates = self.gates;
         view.bodies = self.bodies;
-        // A `return` in a body that runs now ends that run: control goes on
-        // past its block, as a `last` aimed at it does. One in a callable
-        // inside it is that callable's own.
-        if let Some(label) = view.labels.iter().position(|l| l == RUNS_NOW) {
-            let within = |outer: Span, inner: Span| outer.start <= inner.start && inner.end <= outer.end;
-            for l in view.leaves.iter_mut().filter(|l| l.kind == LeaveKind::Return) {
-                let innermost_now = self.now.iter().filter(|&&b| within(b, l.span)).max_by_key(|b| b.start);
-                let Some(&now) = innermost_now else { continue };
-                if view.bodies.iter().any(|b| within(now, b.span) && within(b.span, l.span)) {
-                    continue;
-                }
-                l.kind = LeaveKind::Break;
-                l.target = LeaveTarget::Label(label as u32);
-            }
-        }
         view
     }
 }
@@ -390,7 +366,7 @@ struct Part<'t> {
 }
 
 fn is_construct(c: CtlCap) -> bool {
-    matches!(c, CtlCap::Branch | CtlCap::Loop | CtlCap::LoopOnce | CtlCap::Try | CtlCap::TryQuiet)
+    matches!(c, CtlCap::Branch | CtlCap::Loop | CtlCap::LoopOnce | CtlCap::Try | CtlCap::TryQuiet | CtlCap::BlockReturn)
 }
 
 impl<'t> ControlRoles<'t> {
@@ -421,7 +397,7 @@ impl<'t> ControlRoles<'t> {
         if catches {
             stated.entry(around).or_default().push(part(body, body_id, CtlCap::TryBody, CtlCap::TryQuiet));
         }
-        stated.entry(body_id).or_default().push(part(body, body_id, CtlCap::LoopBody, CtlCap::Block));
+        stated.entry(body_id).or_default().push(part(body, body_id, CtlCap::LoopBody, CtlCap::BlockReturn));
         self.in_place.borrow_mut().insert(sub_id);
     }
 
@@ -469,6 +445,33 @@ impl<'t> ControlRoles<'t> {
         self.parts.borrow_mut().insert(at.id(), out.clone());
         out
     }
+}
+
+/// What a `return` ends.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReturnsFrom<'t> {
+    /// The callable whose body it sits in, handing the value to the caller.
+    Callable(Node<'t>),
+    /// The expression whose block it leaves (`@ctl.block.return`, an
+    /// `eval`), as that expression's value.
+    Block(Node<'t>),
+}
+
+/// What a `return` at `node` ends: the innermost callable, or block a
+/// `return` leaves, around it. `None` at file level.
+pub(super) fn returns_from<'t>(syn: &crate::cst::SyntaxForest<'t>, roles: &ControlRoles<'t>, node: Node<'t>) -> Option<ReturnsFrom<'t>> {
+    let start = syn.lift(node)?;
+    let mut below = start.id();
+    for p in start.ancestors() {
+        if crate::cst::is_callable_boundary(p.kind_of()) {
+            return Some(ReturnsFrom::Callable(p.ts()));
+        }
+        if roles.parts(syn, p).iter().any(|part| part.construct == Some(CtlCap::BlockReturn) && part.id == below) {
+            return Some(ReturnsFrom::Block(p.ts()));
+        }
+        below = p.id();
+    }
+    None
 }
 
 /// How far [`arm_around`] climbs: to the enclosing sub (or file), or only

@@ -2,6 +2,7 @@
 //! packages/classes/subs, parameter extraction, variable decls and loops.
 
 use crate::model::file_analysis::{Invocant, SymbolFlags, Verdict};
+use super::demand::Way;
 use super::*;
 
 impl<'a> Builder<'a> {
@@ -247,7 +248,12 @@ impl<'a> Builder<'a> {
                 let body = crate::cst::nth_element(node, 0);
                 let body_span = Some(node_to_span(body.unwrap_or(node)));
                 let undef = body.is_none_or(|b| matches!(b.kind_of(), Kind::UndefExpression | Kind::StubExpression));
-                let scope = self.enclosing_sub_scope();
+                // One that ends a block is a way out of that block's value
+                // (`eval_payload`), none of the sub's.
+                let scope = match self.returns_from(node) {
+                    Some(super::control::ReturnsFrom::Block(_)) => None,
+                    _ => self.enclosing_sub_scope(),
+                };
                 if let Some(scope) = scope {
                     let (arity_branch, may_pass) = self.arity_branch_at(node);
                     self.return_infos.push(ReturnInfo {
@@ -881,20 +887,14 @@ impl<'a> Builder<'a> {
                         continue;
                     }
                     let runs = self.demands_at(expr);
-                    for (way, runs) in self.ways_out(expr, runs) {
-                        let demand = ArmDemand { runs, reads: self.scalar_reads(way) };
-                        match way.kind_of() {
-                            Kind::UndefExpression => {
-                                arms.push(TailArm::Undef(node_to_span(way), UndefArm::Scalar, demand))
+                    for (way, demand) in self.ways_out(expr, runs) {
+                        arms.push(match way {
+                            Way::Undef(at, spelling) => TailArm::Undef(node_to_span(at), spelling, demand),
+                            Way::Value(value) => {
+                                self.emit_expr_witness(value);
+                                TailArm::Value(node_to_span(value), demand)
                             }
-                            Kind::StubExpression => {
-                                arms.push(TailArm::Undef(node_to_span(way), UndefArm::EmptyList, demand))
-                            }
-                            _ => {
-                                self.emit_expr_witness(way);
-                                arms.push(TailArm::Value(node_to_span(way), demand))
-                            }
-                        }
+                        });
                     }
                 }
                 Kind::ConditionalStatement => {

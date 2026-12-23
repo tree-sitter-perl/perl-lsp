@@ -428,6 +428,9 @@ spelled! {
         /// (Perl's bare block, a loop that runs once; php's `switch`).
         Block = "block",
         BlockNext = "block.next",
+        /// A block that runs once and that a `return` in it leaves, landing
+        /// past it; no other jump does (Perl's `eval {}`).
+        BlockReturn = "block.return",
         /// A block that runs once and that no jump leaves (Perl's `do {}`).
         BlockThrough = "block.through",
         /// A construct that runs its body and, where the body unwinds, a
