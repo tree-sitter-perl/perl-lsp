@@ -4080,3 +4080,26 @@ fn a_search_ends_where_the_walk_was_refused() {
     }
     assert_eq!(whole, [true; 2], "with fuel enough both are the first parent's hash");
 }
+
+/// The first parent in `@ISA` that has the method answers, whichever of the
+/// parents the asking file declares, enriched or not.
+#[test]
+fn a_parent_in_this_file_does_not_answer_ahead_of_one_in_another() {
+    let idx = ModuleIndex::new_for_test();
+    let m = parse_source_to_cached("package Mid;\nsub s0 { return {} }\n1;\n", "Mid");
+    idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
+    let lookup: &dyn crate::model::file_analysis::CrossFileLookup = &idx;
+    for (isa, hash) in [("'Mid', 'Me'", true), ("'Me', 'Mid'", false)] {
+        let src = format!("package Me;\nsub s0 {{ return [] }}\npackage Alt;\nour @ISA = ({isa});\npackage main;\nmy $o = bless {{}}, 'Alt';\nmy $r = $o->s0;\n1;\n");
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+        let mut fa = crate::build::builder::build(&parser.parse(&src, None).unwrap(), src.as_bytes());
+        for enriched in [false, true] {
+            if enriched {
+                fa.enrich_imported_types_with_keys(Some(lookup));
+            }
+            let t = fa.inferred_type_via_bag_ctx("$r", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(7, 0)), Some(lookup)).unwrap();
+            assert_eq!((t.is_hash_shaped(), t.is_array_shaped()), (hash, !hash), "@ISA = ({isa}), enriched {enriched}: {t:?}");
+        }
+    }
+}
