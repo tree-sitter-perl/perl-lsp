@@ -18,6 +18,39 @@ pub(super) enum ListSlot<'a> {
     Referent(Node<'a>),
 }
 
+/// A place's value handed to whatever holds it: by a read of the place, or
+/// by an assignment whose own value is taken (`f($c = {})`).
+#[derive(Clone, Copy)]
+pub(super) struct Handed<'a> {
+    /// The scalar or element naming the place.
+    pub place: Node<'a>,
+    /// The expression whose value is handed on: the place itself, or the
+    /// assignment that stores into it.
+    pub value: Node<'a>,
+    /// The site of the hand-over: the read, or the point the store is done
+    /// and a use of the name sees it ([`Builder::stored_by`]).
+    pub span: Span,
+}
+
+impl<'a> Handed<'a> {
+    pub(super) fn read(place: Node<'a>) -> Self {
+        Handed { place, value: place, span: node_to_span(place) }
+    }
+
+    /// Where the place holds the value handed on: a read's own site, or the
+    /// end of the store.
+    fn at(&self) -> Point {
+        match self.reads() {
+            true => self.place.start_position(),
+            false => crate::cst::value_end(self.value),
+        }
+    }
+
+    fn reads(&self) -> bool {
+        self.place == self.value
+    }
+}
+
 impl<'a> Builder<'a> {
     pub(super) fn get_decl_keyword(&self, var_decl: Node<'a>) -> Option<String> {
         for i in 0..var_decl.child_count() {
@@ -231,37 +264,37 @@ impl<'a> Builder<'a> {
         var_text: String,
         key: crate::model::file_analysis::WriteKey,
         path: Vec<crate::model::file_analysis::WriteKey>,
-        node: Node<'a>,
+        h: Handed<'a>,
     ) {
         // `@_` holds the caller's arguments, which escaped at the call; its
         // reads are the argument window's (`consume_arg_head`).
         if var_text == "@_" {
             return;
         }
-        let binding = self.binding_key_here(&var_text, node.start_position());
+        let binding = self.binding_key_here(&var_text, h.place.start_position());
         // A return moves what it reads out of the callable's own lexical:
         // nothing here holds the container past it.
-        if self.moves_out(&binding, node) {
+        if self.moves_out(&binding, h.value) {
             return;
         }
         let mut hops = vec![key.clone()];
         hops.extend(path.iter().cloned());
-        if !self.first_escape_at(binding, hops, node) {
+        if !self.first_escape_at(binding, hops, h.place) {
             return;
         }
-        let at = self.write_run_before(node).map_or(node.start_position(), |s| s.start);
+        let at = h.reads().then(|| self.write_run_before(h.place)).flatten().map_or(h.span.start, |s| s.start);
         self.key_writes.push(crate::model::file_analysis::KeyWrite {
             var_text: var_text.clone(),
             key,
             path,
-            scope: self.escape_scope(node),
+            scope: self.escape_scope(h.place),
             span: Span { start: at, end: at },
             rhs: None,
             takes: crate::model::file_analysis::Takes::ONE,
             replaces: false,
             written_by: None,
         });
-        self.escape_joins(node, var_text);
+        self.escape_joins(h.place, var_text);
     }
 
     /// Whether reading `container` (a whole array or hash, or a deref of
@@ -305,6 +338,121 @@ impl<'a> Builder<'a> {
         self.copies_values_out(deref).then(|| vec![each, WriteKey::Unknown])
     }
 
+    /// The value of the scalar `text` handed on to whatever holds it: an
+    /// escape, and where a lexical takes it whole, a copy a name group may
+    /// close over (`aliases.rs`). A returned owned lexical is moved, not
+    /// shared (`moves_out`).
+    pub(super) fn hand_on_scalar(&mut self, text: &str, h: Handed<'a>) {
+        let binding = self.binding_key_here(text, h.place.start_position());
+        if self.moves_out(&binding, h.value) {
+            return;
+        }
+        let copy = self.lexical_copy_target(h.value);
+        let at = self.key_writes.len();
+        if self.first_escape_of(binding.clone(), h.place) {
+            self.escape_scalar(text, h);
+        }
+        match copy {
+            Some(to) => {
+                let escapes = (at..self.key_writes.len()).collect();
+                self.lexical_copies.push(super::aliases::LexicalCopy { to, from: binding, escapes });
+            }
+            None => {
+                self.whole_escapes.insert(binding);
+            }
+        }
+    }
+
+    /// What `assign` stores into the scalar place `place`, handed on. A name
+    /// the assignment declares is seen only past the statement, so the store
+    /// is its from there on.
+    fn stored_by(&self, assign: Node<'a>, place: Node<'a>) -> Handed<'a> {
+        let end = crate::cst::value_end(assign);
+        let declared = place.is(Kind::Scalar) && self.syntax.parent(place).is_some_and(|p| p.is(Kind::VariableDeclaration));
+        let seen = declared
+            .then(|| crate::cst::canonical_var_name(place, self.source))
+            .flatten()
+            .and_then(|text| match self.binding_key_here(&text, place.start_position()) {
+                crate::model::file_analysis::Binding::Lexical(sid) => Some(self.symbols[sid.0 as usize].in_force_from()),
+                _ => None,
+            });
+        let at = seen.map_or(end, |seen| seen.max(end));
+        Handed { place, value: assign, span: Span { start: at, end: at } }
+    }
+
+    fn escape_scalar(&mut self, text: &str, h: Handed<'a>) {
+        self.push_escape_write(text.to_string(), vec![crate::model::file_analysis::WriteKey::Unknown], h.place, h.span);
+        self.escape_joins(h.place, text.to_string());
+    }
+
+    /// An assignment whose value something else takes (`$c = $d = {}`,
+    /// `f($c = {})`, `push @k, $h{k} = []`) hands on what its target now
+    /// holds, as a read of the target right after the store does. A lexical
+    /// taking it is a second name of it; anything else holds the
+    /// assignment's own value, open from the start.
+    pub(super) fn hand_on_assignment(&mut self, assign: Node<'a>) {
+        use crate::model::file_analysis::WriteKey;
+        self.escape_second_name(assign);
+        let Some(h) = crate::cst::scalar_assign_target(assign).map(|place| self.stored_by(assign, place)) else { return };
+        let tail = match crate::cst::deref_of(self.syntax, assign) {
+            Some(d) => self.deref_copies(d),
+            None => self.value_is_held(assign).then(|| vec![WriteKey::Unknown]),
+        };
+        let Some(tail) = tail else { return };
+        let whole = tail == [WriteKey::Unknown];
+        let mut moved = false;
+        if h.place.is(Kind::Scalar) {
+            let Some(text) = crate::cst::canonical_var_name(h.place, self.source) else { return };
+            moved = self.moves_out(&self.binding_key_here(&text, h.place.start_position()), assign);
+            if whole {
+                self.hand_on_scalar(&text, h);
+                self.record_call_out_write(&text, h, |b| b.binding_key_here(&text, h.place.start_position()));
+            } else if let Some((key, path)) = tail.split_first() {
+                self.record_copy_out(text, key.clone(), path.to_vec(), h);
+            }
+        } else {
+            if let ElementPlace::Variable { var_text, .. } = self.element_place(h.place) {
+                moved = self.moves_out(&self.binding_key_here(&var_text, h.place.start_position()), assign);
+            }
+            self.hand_on_element(h, tail.clone());
+        }
+        if !moved && self.lexical_copy_target(assign).is_none() {
+            self.open_expression(assign, tail);
+        }
+    }
+
+    /// `$c = $d = …`: what `$c` now holds, `$d` holds too, so it is escaped
+    /// from the store on. The copy of `$d` takes the escape with it.
+    fn escape_second_name(&mut self, assign: Node<'a>) {
+        let Some(right) = assign.field(Field::Right).filter(|r| crate::cst::scalar_assign_target(*r).is_some()) else { return };
+        let Some(to) = self.lexical_copy_target(right) else { return };
+        let Some(text) = crate::cst::canonical_var_name(to, self.source) else { return };
+        let binding = self.binding_key_here(&text, to.start_position());
+        if !self.first_escape_of(binding, to) {
+            return;
+        }
+        let at = self.key_writes.len();
+        self.escape_scalar(&text, self.stored_by(assign, to));
+        if let Some(c) = self.lexical_copies.iter_mut().rev().find(|c| c.to == to) {
+            c.escapes.push(at);
+        } else if let Some(c) = self.place_copies.iter_mut().rev().find(|c| c.to == to) {
+            c.escapes.push(at);
+        }
+    }
+
+    /// The value of the expression `node` is held elsewhere as well: at
+    /// `hops` it may hold anything the other holder writes.
+    fn open_expression(&mut self, node: Node<'a>, hops: Vec<crate::model::file_analysis::WriteKey>) {
+        use crate::model::witnesses::{KeyExtension, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        let span = node_to_span(node);
+        self.push_witness(Witness {
+            attachment: WitnessAttachment::Expr(span),
+            source: WitnessSource::Builder("held_elsewhere".into()),
+            payload: WitnessPayload::Extend(KeyExtension { hops, value: None, replaces: false, weak: false, written_by: None }),
+            span,
+        });
+    }
+
     /// An element read that copies its value out to a second name records
     /// the escape of that value ([`Self::record_copy_out`]); a read through
     /// it to a deeper element copies nothing yet.
@@ -320,18 +468,24 @@ impl<'a> Builder<'a> {
                 None => return,
             },
         };
-        if let ElementPlace::Variable { var_text, key, mut path, typed: true } = self.element_place(elem) {
+        self.hand_on_element(Handed::read(elem), tail);
+    }
+
+    /// The value of the element `h` names is handed on at the hops `tail`.
+    fn hand_on_element(&mut self, h: Handed<'a>, tail: Vec<crate::model::file_analysis::WriteKey>) {
+        use crate::model::file_analysis::WriteKey;
+        if let ElementPlace::Variable { var_text, key, mut path, typed: true } = self.element_place(h.place) {
             let mut hops = vec![key.clone()];
             hops.extend(path.iter().cloned());
             let plain = tail == [WriteKey::Unknown] && hops.iter().all(|h| matches!(h, WriteKey::Hash(_) | WriteKey::Index(_)));
-            let copy = plain.then(|| self.lexical_copy_target(elem)).flatten();
-            let binding = self.binding_key_here(&var_text, elem.start_position());
+            let copy = plain.then(|| self.lexical_copy_target(h.value)).flatten();
+            let binding = self.binding_key_here(&var_text, h.place.start_position());
             path.extend(tail);
             let at = self.key_writes.len();
-            self.record_copy_out(var_text.clone(), key, path, elem);
-            let escape = (self.key_writes.len() > at).then_some(at);
+            self.record_copy_out(var_text.clone(), key, path, h);
+            let escapes = (at..self.key_writes.len()).collect();
             match copy {
-                Some(to) => self.place_copies.push(super::aliases::PlaceCopy { to, root: binding, var_text, hops, escape }),
+                Some(to) => self.place_copies.push(super::aliases::PlaceCopy { to, root: binding, var_text, hops, escapes }),
                 None => {
                     self.other_copy_outs.insert((binding, hops));
                 }
@@ -433,14 +587,14 @@ impl<'a> Builder<'a> {
     /// The call is a write of the variable: past it the variable holds what
     /// it held or anything, the `Writes` join of the two, until the next
     /// write.
-    pub(super) fn record_call_out_write(&mut self, var_text: &str, node: Node<'a>, binding: impl FnOnce(&Self) -> crate::model::file_analysis::Binding) {
+    pub(super) fn record_call_out_write(&mut self, var_text: &str, h: Handed<'a>, binding: impl FnOnce(&Self) -> crate::model::file_analysis::Binding) {
         use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
         if !var_text.starts_with('$') {
             return;
         }
         // A reference handed on is a second name the reference took
         // (`visit_refgen`), wherever it goes.
-        let Some((call, pos, name, false)) = self.argument_of(node) else { return };
+        let Some((call, pos, name, false)) = self.argument_of(h.value) else { return };
         let builtin = name.filter(|n| crate::model::builtins::is_builtin(n));
         let written = match builtin {
             Some(name) => self.builtin_writes(call, name, pos),
@@ -463,7 +617,7 @@ impl<'a> Builder<'a> {
         // Untouched, it holds what it held as the call read it: an escape
         // the read made (at its start) stands. Read at the start, so a call
         // the argument ends (`chomp $x`) never reads its own write.
-        self.lay_weak_write(binding.clone(), call, node.start_position(), span.end, &written);
+        self.lay_weak_write(binding.clone(), call, h.at(), span.end, &written);
         self.call_writes.push((call, var_text.to_string(), binding));
         // TODO(kept-arguments): a sub that keeps a reference to what it
         // was handed (`push @kept, \$_[0]`) lets every later untraced write

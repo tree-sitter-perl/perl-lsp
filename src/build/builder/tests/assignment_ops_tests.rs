@@ -694,3 +694,50 @@ fn a_whole_write_through_a_reference_is_what_it_holds() {
         assert_eq!(holds(body), want, "{body}");
     }
 }
+
+/// An assignment whose value something else takes gives that value two
+/// names: a write through either is seen by the other, and a key neither
+/// wrote is still missing. Each want is what the two statements it stands
+/// for (`$d = {}; $c = $d`) answer.
+#[test]
+fn an_assignment_hands_on_what_it_stores() {
+    let holds = |body: &str| {
+        let src = format!("package A; sub new {{ bless {{}}, shift }}\nsub fill {{ $_[0]{{m}} = A->new }}\nsub f {{ my ($k) = @_; my ($c, $d, @k); my $h = {{}}; {body} }}\n");
+        let fa = build_fa(&src);
+        fa.sub_return_type_at_arity("f", None).as_ref().map_or_else(|| "-".into(), crate::model::file_analysis::format_type_shape)
+    };
+    const OPEN: &str = "Hopefully<unknown>";
+    for (body, want) in [
+        // The names a chain gives one value.
+        ("$c = $d = {}; fill($c); return $d->{m};", OPEN),
+        ("$c = $d = {}; fill($d); return $c->{m};", OPEN),
+        ("$c = $k ? ($d = {}) : {}; fill($d); return $c->{m};", OPEN),
+        ("$c = do { $d = {} }; fill($d); return $c->{m};", OPEN),
+        ("$h->{k} = my $e = {}; $e->{m} = A->new; return $h->{k}{m};", OPEN),
+        ("my $e = $h->{$k} = {}; $h->{$k}{m} = A->new; return $e->{m};", OPEN),
+        // Nothing but the chain's own names holds it: each reads the
+        // other's writes, and no more.
+        ("my $e = my $g = {}; $g->{m} = A->new; return $e->{m};", "Hopefully<A>"),
+        ("my $e = my $g = {}; $g->{m} = A->new; return $e->{no};", "Undef"),
+        ("my $e = $h->{k} = {}; $e->{m} = A->new; return $h->{k}{m};", "Hopefully<A>"),
+        ("my $e = $h->{k} ||= {}; $h->{k}{m} = A->new; return $e->{m};", "Hopefully<A>"),
+        // Handed to a call, a list or a loop.
+        ("fill($c = {}); return $c->{m};", OPEN),
+        ("fill($c ||= {}); return $c->{m};", OPEN),
+        ("fill(my $e = {}); return $e->{m};", OPEN),
+        ("fill($h->{x} = {}); return $h->{x}{m};", OPEN),
+        ("push @k, $c = {}; fill($c); return $k[0]{m};", OPEN),
+        ("my $r = [$c = {}]; fill($r->[0]); return $c->{m};", OPEN),
+        ("for my $r (@{ $c ||= [{}] }) { fill($r) } return $c->[0]{m};", OPEN),
+        ("for my $q ($c = undef) { $q = A->new } return $c;", "Maybe<A>"),
+        ("my $r = \\(my $e = 5); return $e;", "Numeric|…"),
+        // A test keeps no value, a return moves it, and a value with no
+        // parts has nothing to open.
+        ("if ($c = { a => 1 }) { return $c->{no} }", "Undef"),
+        ("return $c = { a => 1 };", "{ a: Numeric }"),
+        ("$c = $d = 5; return $c;", "Numeric"),
+        ("$c = $d = A->new; return $c;", "A"),
+    ] {
+        assert_eq!(holds(body), want, "{body}");
+    }
+}
