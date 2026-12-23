@@ -383,7 +383,7 @@ the Perl rule above uses decides from there which arms leave. Each test
 records, per construct it decides, the arms it narrows and what it proves
 on a path no arm runs; assembly roots the subject as a place (a member
 through `PackPlaces`, a variable through its binding at the test) and
-mints the same region joins as Perl (`JoinPlan::guard_joins`), each held
+mints the same region joins as Perl (`GuardTest::joins`), each held
 no further than the end of the node the construct runs in, so a test in
 a loop's body or a `try` says nothing past it. A comment is no statement, so where it sits does not matter. A
 call that never returns by its callee's nature (`sys.exit()`,
