@@ -275,6 +275,7 @@ fn a_lazy_term_is_carried_and_reads_anything() {
     // the solver holds it only as the engine hands it over, value and all.
     let term = crate::model::witnesses::LazyRhs {
         bag: crate::model::witnesses::BagId::Unnamed,
+        file: None,
         expr: crate::model::witnesses::WitnessAttachment::Expression(crate::model::witnesses::RefIdx(0)),
         slot: None,
         point: None,
@@ -350,7 +351,8 @@ fn constructed_builds_each_arms_object() {
 
 /// `my $class = ref $self` over a value the solver holds: the tag spells
 /// the class of each arm, and building on it builds that class, round a
-/// cycle too; two classes spell both, an arm that is no object spells none.
+/// cycle too; two classes spell both, and an arm that says no class leaves the
+/// others spelled, open: one more arm never takes a class away.
 #[test]
 fn a_ref_tag_spells_the_class_of_a_held_value() {
     use crate::model::file_analysis::{InferredType, RefTagFn, Span};
@@ -396,7 +398,9 @@ fn a_ref_tag_spells_the_class_of_a_held_value() {
     );
     assert!(matches!(two.ref_tag(RefTagFn::Ref, site, None, &crate::model::file_analysis::Unordered), InferredType::RefTagOf { names: Some(n), .. } if *n == two));
     let unblessed = crate::model::file_analysis::join(&InferredType::ClassName("A".into()), &InferredType::HashRef, &crate::model::file_analysis::Unordered);
-    assert!(matches!(unblessed.ref_tag(RefTagFn::Ref, site, None, &crate::model::file_analysis::Unordered), InferredType::RefTagOf { names: None, .. }));
+    let a_or_more = InferredType::Open(Box::new(InferredType::ClassName("A".into())));
+    assert!(matches!(unblessed.ref_tag(RefTagFn::Ref, site, None, &crate::model::file_analysis::Unordered), InferredType::RefTagOf { names: Some(n), .. } if *n == a_or_more));
+    assert!(matches!(InferredType::HashRef.ref_tag(RefTagFn::Ref, site, None, &crate::model::file_analysis::Unordered), InferredType::RefTagOf { names: None, .. }));
 }
 
 /// `my $n = { a => $v }; $n->{tail} = $n`: the value is the container the
@@ -546,7 +550,7 @@ fn a_part_of_an_object_held_whole_reads_as_a_class_s_does() {
     use crate::model::file_analysis::{opaque_text, InferredType, Mark, ParametricType, RefTagFn, Span};
     use graph::{PStep, Step};
     let mut s = graph::Store::new(&SOLVER_RULES);
-    let mut held = |s: &mut graph::Store, t: InferredType| {
+    let held = |s: &mut graph::Store, t: InferredType| {
         let text = opaque_text(&t).expect("a closed value has a spelling");
         s.opaque(&ty::Opaque::of(text, std::sync::Arc::new(t)))
     };
@@ -559,7 +563,8 @@ fn a_part_of_an_object_held_whole_reads_as_a_class_s_does() {
     let at = tree_sitter::Point::new(0, 0);
     let tag = InferredType::ClassName("Foo".into()).ref_tag(RefTagFn::Ref, Span { start: at, end: at }, None, &crate::model::file_analysis::Unordered);
     let string = s.atom("String");
-    let not_objects = [held(&mut s, tag), held(&mut s, InferredType::CodeRef { return_edge: None })];
+    let tag = held(&mut s, tag);
+    let code = held(&mut s, InferredType::CodeRef { return_edge: None });
     let key = || "k".to_string();
     let steps = [
         Step::Key(key()),
@@ -576,7 +581,7 @@ fn a_part_of_an_object_held_whole_reads_as_a_class_s_does() {
         Step::P(PStep::Deref(true)),
     ];
     for st in &steps {
-        let mut read = |s: &mut graph::Store, n| {
+        let read = |s: &mut graph::Store, n| {
             let r = s.read(n, std::slice::from_ref(st));
             s.settle();
             s.finalize(&[r]).pop().flatten().map(|t| t.to_json().to_string())
@@ -587,15 +592,16 @@ fn a_part_of_an_object_held_whole_reads_as_a_class_s_does() {
             assert_eq!(read(&mut s, o), want, "{st:?}");
         }
         let none = read(&mut s, string);
-        for o in not_objects {
-            assert_eq!(read(&mut s, o), none, "{st:?}");
-        }
+        assert_eq!(read(&mut s, tag), none, "{st:?}");
+        // a string held as a hash names a package variable; code is no hash
+        let none = none.filter(|_| !matches!(st, Step::P(PStep::Deref(true))));
+        assert_eq!(read(&mut s, code), none, "{st:?}");
     }
 }
 
 /// A join that changes a value raises its rank (`Store::commit` asserts it in
 /// every build), however many strings, values held whole and classes one arm
-/// takes in.
+/// takes in, and however many cells one reference names.
 #[test]
 fn the_rank_rises_over_every_name_a_join_drops() {
     use crate::model::file_analysis::{opaque_text, InferredType as T, Mark, ParametricType, RefTagFn, Span};
@@ -625,7 +631,14 @@ fn the_rank_rises_over_every_name_a_join_drops() {
             pool.push(held(&mut s, T::branded(T::ClassName(c.to_string()), vec![mark])));
             pool.extend((0..4).map(|k| held(&mut s, tag(10 + 4 * i + k, Some(c)))));
         }
-        let pool: Vec<graph::Val> = pool.into_iter().map(|n| s.force(n)).collect();
+        // references to four cells, two of each sort
+        let cells = [s.atom("Numeric"), s.class("Leaf"), s.undef, s.unknown];
+        let located = cells.into_iter().enumerate().map(|(i, n)| graph::Val {
+            arms: crate::solver::arms::Arms::one(graph::Arm::Loc { hash: i % 2 == 0, cell: graph::Slot { n } }),
+            ..graph::Val::default()
+        });
+        let mut pool: Vec<graph::Val> = pool.into_iter().map(|n| s.force(n)).collect();
+        pool.extend(located);
         for _ in 0..4_000 {
             let mut acc = graph::Val::default();
             for _ in 0..10 {

@@ -4,7 +4,7 @@
 //! with no text in between.
 
 use super::{Held, Kinds, ParametricType, Read, Value};
-use crate::solver::graph::{Guard, SlotAt, Slot, Step, Store, N};
+use crate::solver::graph::{Guard, PStep, SlotAt, Slot, Step, Store, N};
 use crate::solver::shared::{NodeMark, Shared};
 use crate::solver::term::{self, Term, T};
 use crate::util::stack::with_stack_headroom;
@@ -93,6 +93,17 @@ impl<K: Kinds> KTerm<K> {
         }
     }
 
+    /// Whether the term runs a list operator (`graph::print_room`).
+    pub fn runs_list_op(&self) -> bool {
+        match self {
+            KTerm::Value(_) | KTerm::Const(_) | KTerm::X(_) => false,
+            KTerm::Read(b, path) => crate::solver::graph::runs_list_op(path) || b.runs_list_op(),
+            KTerm::Join(ts) | KTerm::Seq { slots: ts, .. } => ts.iter().any(KTerm::runs_list_op),
+            KTerm::Hash { keys, rest, .. } => keys.iter().any(|(_, t)| t.runs_list_op()) || rest.as_ref().is_some_and(|r| r.0.runs_list_op() || r.1.runs_list_op()),
+            KTerm::Extend(b, _, v) | KTerm::When(b, _, v) => b.runs_list_op() || v.runs_list_op(),
+        }
+    }
+
     pub fn join2(a: KTerm<K>, c: Const) -> KTerm<K> {
         KTerm::Join(vec![a, KTerm::Const(c)])
     }
@@ -176,7 +187,7 @@ impl<'a, K: Kinds> Keyer<'a, K> {
             return;
         }
         with_stack_headroom(|| {
-            let mut met = |p: &mut Self, key: ListKey| {
+            let met = |p: &mut Self, key: ListKey| {
                 let c = &mut p.lists.entry(key).or_insert((0, None)).0;
                 *c += 1;
                 *c == 1
@@ -289,7 +300,9 @@ impl<'a, K: Kinds> Keyer<'a, K> {
             let n = p.tmpl(t)?;
             Ok(match hoped {
                 true => KTerm::join2(n, Const::Hope),
-                false => n,
+                // A slot proven present holds undef where its value turns
+                // out to be missing.
+                false => KTerm::Read(Box::new(n), vec![Step::P(PStep::Stored)]),
             })
         };
         Ok(match t {
@@ -527,7 +540,8 @@ impl<'s, K: Kinds> Lower<'s, K> {
         Lower { store, memo, refused: false }
     }
 
-    /// The memo, for the next lowering into the same store.
+    /// The memo, for the next lowering into the same store. Its names are a
+    /// set (`CellNames`): the read that follows takes each as a root.
     pub fn into_memo(self) -> LowerMemo<K> {
         self.memo
     }
@@ -587,13 +601,13 @@ impl<'s, K: Kinds> Lower<'s, K> {
                     self.store.note_key(k);
                 }
                 let rest = rest.as_ref().map(|r| (self.slot(&r.key, env), self.slot(&r.value, env)));
-                self.store.hash(u8::from(*form), ks, rest)
+                self.store.closed_hash(u8::from(*form), ks, rest)
             }
             I::Sequence(s) => {
                 let slots = self.seq_slots(s.slots(), env);
                 self.store.note_len(slots.len());
                 let (r, sf) = layout(s.rest().len() as u32, s.suffix().len() as u32, slots.len());
-                self.store.seq(u8::from(s.form), slots, r, sf)
+                self.store.closed_seq(u8::from(s.form), slots, r, sf)
             }
             I::Optional(x) => {
                 let n = self.closed_in(x, env);
@@ -602,8 +616,7 @@ impl<'s, K: Kinds> Lower<'s, K> {
             }
             I::Hopefully(x) => {
                 let n = self.closed_in(x, env);
-                let h = self.store.hope;
-                self.store.join(&[n, h])
+                self.store.closed_hoped(n)
             }
             I::Open(x) => {
                 let n = self.closed_in(x, env);
@@ -670,7 +683,7 @@ impl<'s, K: Kinds> Lower<'s, K> {
     fn slot(&mut self, h: &Held<K>, env: &[N]) -> Slot {
         let (hoped, t) = held_parts(h);
         let n = self.closed_in(t, env);
-        Slot { n: if hoped { self.store.with_hope(n) } else { n } }
+        Slot { n: if hoped { self.store.closed_hoped(n) } else { n } }
     }
 
     fn seq_slots(&mut self, list: &SharedSeq<K>, env: &[N]) -> Vec<Slot> {
@@ -880,6 +893,24 @@ pub fn dispatched_in<'a, K: Kinds>(t: &'a Value<K>, f: &mut dyn FnMut(Dispatched
         }
     }
     walk(t, f, &mut Default::default())
+}
+
+/// The classes and atoms `t` itself may be, `named` taking each name it may
+/// stand as: `dispatched_in` short of a container's parts, which are values
+/// of their own and never the one a call or a read is made on.
+pub fn dispatched_as<'a, K: Kinds>(t: &'a Value<K>, f: &mut dyn FnMut(Dispatched<'a, K>), named: &mut dyn FnMut(u32)) {
+    use Value as I;
+    match t {
+        I::ClassName(c) => f(Dispatched::Class(c)),
+        I::Optional(x) | I::Hopefully(x) | I::Open(x) => dispatched_as(x, f, named),
+        I::Union(arms) => arms.iter().for_each(|a| dispatched_as(a, f, named)),
+        // Every def, not the root alone: an arm may stand as another def.
+        I::Rec(r) => r.defs().iter().for_each(|d| dispatched_as(d, f, named)),
+        I::Pending { pass, .. } => named(*pass),
+        I::HashWithKeys { .. } | I::Sequence(_) | I::RecVar(_) => {}
+        t if unit_name(t).is_some() => {}
+        t => f(Dispatched::Atom(t)),
+    }
 }
 
 /// A variant the solver holds as an atom, named by its whole serde form

@@ -61,5 +61,6 @@ fn a_default_that_dies_leaves_the_argument_its_type() {
     for d in ["die('no')", "do { die }", "usage()", "exit"] {
         let sub = format!("sub usage {{ die 'x' }} sub f ($x, $y = {d}) {{ $y }}");
         assert_eq!(v(&sub, "f(1, Bar->new)"), "Bar", "{d}");
+        assert_eq!(v(&sub, "f(1)"), "never", "{d}");
     }
 }

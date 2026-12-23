@@ -1,6 +1,7 @@
 //! The reducer vocabulary (`ReducerQuery` / `BagContext` /
 //! `WitnessReducer`) and the built-in reducer implementations.
 
+use crate::model::file_analysis::EntryGives;
 use super::*;
 
 // ---- Reducers ----
@@ -381,29 +382,28 @@ pub struct Handed {
 /// places that may give a list are few and rare, so they cost every other
 /// key one word.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ArgTypes(std::sync::Arc<[InferredType]>, bool, Option<std::sync::Arc<Vec<u32>>>);
+pub struct ArgTypes(std::sync::Arc<[InferredType]>, bool, std::sync::Arc<[EntryGives]>);
 
-/// The values a call passes, one per place as the call counted them: a
-/// place whose syntax gives one value holds one, even a value the solver
-/// still holds by name. `lists`: the places that may give a list whose
-/// length nothing knows yet (`CallArg::MayGiveList` holding a name the
-/// solver holds). Once the solver closes one, it is what a call written with
-/// that value passes (`settled`).
+/// The values a call passes, one per place as the call counted them, and
+/// what each place's syntax gives where its value does not say
+/// (`InferredType::gives`): the argument window lists them by it
+/// (`InferredType::listed`). `gives` ends at the last place that is not
+/// `One`, so a call whose every place is one value holds none.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct PassedArgs {
     values: Vec<InferredType>,
-    lists: Vec<u32>,
+    gives: Vec<EntryGives>,
 }
 
 impl PassedArgs {
     /// Places that each hold one value, or the list their type says.
     pub fn new(values: Vec<InferredType>) -> Self {
-        PassedArgs { values, lists: Vec::new() }
+        PassedArgs { values, gives: Vec::new() }
     }
 
-    /// Places as a stored system spelled them (`solver::stored`).
-    pub fn from_places(values: Vec<InferredType>, lists: Vec<u32>) -> Self {
-        PassedArgs { values, lists }
+    /// Places as counted before (`PassedArgs::gives`), holding `values`.
+    pub fn from_places(values: Vec<InferredType>, gives: &[EntryGives]) -> Self {
+        PassedArgs { values, gives: gives.to_vec() }
     }
 
     pub fn push_one(&mut self, t: InferredType) {
@@ -414,24 +414,14 @@ impl PassedArgs {
         self.values.extend(ts);
     }
 
-    /// A place that may give a list: what its value gives, once solved.
-    pub fn push_list(&mut self, t: InferredType) {
-        self.lists.push(self.values.len() as u32);
+    /// A place whose syntax may give a list.
+    pub fn push_entry(&mut self, t: InferredType, gives: EntryGives) {
+        let gives = t.gives(gives);
+        if gives != EntryGives::One {
+            self.gives.resize(self.values.len(), EntryGives::One);
+            self.gives.push(gives);
+        }
         self.values.push(t);
-        self.settle();
-    }
-
-    /// A place no longer held by name counts as one written with its value.
-    fn settle(&mut self) {
-        let values = &mut self.values;
-        self.lists.retain(|&n| {
-            let t = &mut values[n as usize];
-            let held = t.holds_solver_name();
-            if !held {
-                *t = t.clone().as_entry(crate::model::file_analysis::EntryGives::List);
-            }
-            held
-        });
     }
 
     /// The first place, taken off as a receiver (`$cb->($obj, …)`).
@@ -439,12 +429,15 @@ impl PassedArgs {
         if self.values.is_empty() {
             return None;
         }
-        self.lists = self.lists.iter().filter_map(|n| n.checked_sub(1)).collect();
+        if !self.gives.is_empty() {
+            self.gives.remove(0);
+        }
         Some(self.values.remove(0))
     }
 
-    pub fn lists(&self) -> &[u32] {
-        &self.lists
+    /// What each place gives, up to the last that is not one value.
+    pub fn gives(&self) -> &[EntryGives] {
+        &self.gives
     }
 }
 
@@ -516,29 +509,19 @@ impl CallArgs {
     }
 
     /// `passed`, each place as the call counted it (`PassedArgs`).
-    pub fn passed_args(mut args: PassedArgs, arity: Option<u32>) -> Self {
-        args.settle();
+    pub fn passed_args(args: PassedArgs, arity: Option<u32>) -> Self {
         let whole = arity == Some(args.values.len() as u32);
-        CallArgs(Frame::Passed(ArgTypes(args.values.into(), whole, (!args.lists.is_empty()).then(|| args.lists.into()))))
+        CallArgs(Frame::Passed(ArgTypes(args.values.into(), whole, args.gives.into())))
     }
 
     /// The values passed, each place as the call counted it.
     pub(super) fn passed_values(&self) -> PassedArgs {
-        PassedArgs { values: self.types().map_or_else(Vec::new, |t| t.0.to_vec()), lists: self.lists().to_vec() }
+        PassedArgs { values: self.types().map_or_else(Vec::new, |t| t.0.to_vec()), gives: self.gives().to_vec() }
     }
 
-    /// What each place gives the callee's `@_`, taken apart: the shape of the
-    /// list it gives, and the values that fill it.
-    pub(super) fn by_shape(&self, order: &dyn crate::model::file_analysis::TypeOrder) -> (Vec<crate::solver::value::list::PlaceShape>, PassedArgs) {
-        let mut values = PassedArgs::default();
-        let shapes = self.iter().map(|t| t.place_shape(order, &mut |v| values.push_one(v))).collect();
-        (shapes, values)
-    }
-
-    /// The places that may give a list of a length nothing knows yet
-    /// (`PassedArgs::lists`).
-    pub(super) fn lists(&self) -> &[u32] {
-        self.types().and_then(|t| t.2.as_deref()).map_or(&[], Vec::as_slice)
+    /// What each place gives (`PassedArgs::gives`).
+    pub(super) fn gives(&self) -> &[EntryGives] {
+        self.types().map_or(&[], |t| &t.2)
     }
 
     /// These arguments, each value as `f` reads it, in the same frame.
@@ -656,9 +639,10 @@ impl ReadPoint {
         site <= self.at && !self.skips_site(site)
     }
 
-    /// Is `site` inside the statement this read is evaluated before?
+    /// Is `site` made by the statement this read is evaluated before: inside
+    /// it, or just past it, where the joins of a construct ending it land?
     pub fn skips_site(&self, site: Point) -> bool {
-        self.skips.is_some_and(|s| s.start <= site && site <= s.end)
+        self.skips.is_some_and(|s| s.start <= site && site <= crate::model::file_analysis::control::past(s))
     }
 }
 
@@ -1041,20 +1025,13 @@ impl WitnessReducer for FrameworkAwareTypeFold {
                     b @ InferredType::Branded { base, .. } if base.class_name().is_some() => {
                         branded = Some(b.clone())
                     }
-                    // Latest wins UNLESS the standing answer subsumes the
-                    // newcomer — structure dominates rep (`HashWithKeys` is
-                    // not downgraded by a deref's re-derived `HashRef`),
-                    // mirroring class-over-rep. A declared type is no
-                    // witness here: it bounds what this fold answers
+                    // The latest value stands: what a use shows of a value is
+                    // no value (`registry::meet_uses`), and a declared type
+                    // bounds what this fold answers
                     // (`ReducerRegistry::cap_by_bound`).
                     other => {
-                        let subsumed = plain_type
-                            .as_ref()
-                            .is_some_and(|have| have.subsumes_narrowing(other));
-                        if !subsumed {
-                            plain_type = Some(other.clone());
-                            plain_type_at = Some(w.span.start);
-                        }
+                        plain_type = Some(other.clone());
+                        plain_type_at = Some(w.span.start);
                     }
                 },
                 // A reset's `Unknown` has supremacy over its PAST only: it
@@ -1284,18 +1261,12 @@ impl WitnessReducer for JoinFold {
     }
 }
 
-/// The arms of a join folded: at a loop head, list arms merge structurally
-/// (pick 25), so the value coming in and each pass's appends are one list
-/// and the passes settle; anywhere else, the lattice join. An arm that is a
-/// shared part of this join (`JoinRole::Shared`) joins as the arms it holds,
-/// so the width cap counts them all once, here.
+/// The arms of a join folded by the lattice join, opened where the join
+/// says its writes are not all in sight. An arm that is a shared
+/// part of this join (`JoinRole::Shared`) joins as the arms it holds, so the
+/// width cap counts them all once, here.
 pub(super) fn join_arms_at(att: &WitnessAttachment, arms: &[InferredType], order: &dyn crate::model::file_analysis::TypeOrder) -> Option<InferredType> {
     match att {
-        WitnessAttachment::Join { role: super::JoinRole::Head, .. } => {
-            if let Some(t) = crate::model::file_analysis::merge_list_arms(arms, order) {
-                return Some(t);
-            }
-        }
         WitnessAttachment::Join { role: super::JoinRole::EntryOpen | super::JoinRole::WritesOpen, .. } => {
             return crate::model::file_analysis::join_with_part(arms, order).map(|t| super::mutation_extension::opened(t, order));
         }

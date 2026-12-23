@@ -1673,7 +1673,8 @@ impl<'a> Builder<'a> {
             target.kind_of(),
             Kind::HashElementExpression | Kind::ArrayElementExpression
         ) {
-            self.record_key_write(target, Some(stored), None, true, self.current_scope());
+            use crate::model::witnesses::{WitnessAttachment, WrittenValue};
+            self.record_key_write(target, Some(WrittenValue::Of(WitnessAttachment::Expr(node_to_span(stored)))), true, self.current_scope());
         }
         if crate::cst::whole_referent(target).is_some() {
             // `x=` repeats what is there: how often, nothing says.
@@ -1682,7 +1683,7 @@ impl<'a> Builder<'a> {
                 true if right.is(Kind::StubExpression) || crate::cst::list_elements_or_self(right).is_empty() => Assigned::Nothing,
                 true => Assigned::Values(node),
             };
-            self.record_referent_write(node, target, stored, at, self.current_scope());
+            self.record_referent_write(node, target, stored, self.current_scope());
         }
         // Slice / keyval writes (`@h{qw(a b)} = …`, `%h{k} = …`,
         // `@$h{…}`) land several keys at once: a write of any key of
@@ -1697,7 +1698,7 @@ impl<'a> Builder<'a> {
             _ => None,
         };
         if let Some(key) = edited {
-            self.record_container_edits(node, target, self.current_scope(), vec![(key, None, node_to_span(target))]);
+            self.record_container_edits(node, target, self.current_scope(), vec![(key, None)]);
         }
         self.hand_on_assignment(node);
         // Visit LHS children (except the variable_declaration we already handled)

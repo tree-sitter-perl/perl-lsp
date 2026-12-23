@@ -175,7 +175,7 @@ impl<K: Kinds> Value<K> {
                         named(h, Read::Slot(seq.form, at))
                     })
                     .collect();
-                T::Sequence(seq.with_slots(slots.into()))
+                seq.with_slots(slots.into())
             }
             T::Union(arms) => T::Union(v::UnionArms::of(arms.iter().map(|a| a.opened(pass, part, copies)).collect())),
             T::Optional(t) => T::Optional(Box::new(t.opened(pass, part, copies))),
@@ -296,7 +296,7 @@ impl<K: Kinds> Value<K> {
                 let elems = seq.slots();
                 let new: Vec<Option<v::Held<K>>> = elems.iter().map(|s| f(s)).collect();
                 new.iter().any(Option::is_some).then(|| {
-                    T::Sequence(seq.with_slots(elems.iter().zip(new).map(|(s, n)| n.unwrap_or_else(|| s.clone())).collect()))
+                    seq.with_slots(elems.iter().zip(new).map(|(s, n)| n.unwrap_or_else(|| s.clone())).collect())
                 })
             }
             T::Union(arms) => all(arms, f).map(|arms| T::Union(v::UnionArms::of(arms))),

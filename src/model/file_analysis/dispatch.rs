@@ -1017,28 +1017,6 @@ pub enum CallHolder {
     Variable(String),
 }
 
-/// What a write takes of its right-hand side.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Takes {
-    /// Its value: one, or where the write adds to a list as many as its
-    /// syntax gives when nothing types it (`push @a, f()` adds a list,
-    /// `push @a, $x` one value).
-    Value(super::EntryGives),
-    /// Element N of it: a list assignment's slot (`($v->{k}, $x) = f()`).
-    Slot(i32),
-}
-
-impl Takes {
-    pub const ONE: Takes = Takes::Value(super::EntryGives::One);
-
-    pub fn slot(self) -> Option<i32> {
-        match self {
-            Takes::Slot(n) => Some(n),
-            Takes::Value(_) => None,
-        }
-    }
-}
-
 /// One `$var->{key} = …` write observed at walk time. The mutation-
 /// extension pass (`witnesses::emit_mutation_extension_witnesses`)
 /// turns these into deltas a read of the variable folds into its
@@ -1058,13 +1036,11 @@ pub struct KeyWrite {
     /// value it stores (`Builder::record_key_write_through`): its temporal
     /// anchor and per-var ordering.
     pub span: Span,
-    /// What types the value written: the right-hand side's expression, or
-    /// the arms a second name of the place may have stored
+    /// What types the value written: the right-hand side, or the arms a
+    /// second name of the place may have stored
     /// (`Builder::lay_second_name_write`). `None`: the write stores nothing
     /// a type names.
-    pub rhs: Option<crate::model::witnesses::WitnessAttachment>,
-    /// What the write takes of `rhs`.
-    pub takes: Takes,
+    pub rhs: Option<crate::model::witnesses::WrittenValue>,
     /// The write leaves the key holding the value it stores, so a value no
     /// type names leaves the key untyped instead of keeping what it held:
     /// an assignment, or `delete`/`undef`/`local`, which store none. False

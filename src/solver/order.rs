@@ -20,6 +20,9 @@ pub enum Subsumption {
     /// meeting a keyed shape joins as the keyed shape its positions make
     /// (`Seq::as_keyed`), so `[1, 2]` and `['k' => 2]` are one array.
     ListIntoMap,
+    /// A string is read by position like a list, its letters strings
+    /// (`$s[0]`, `s[0]`, `for c in s`).
+    StringIntoLetters,
 }
 
 /// What a join reads beyond the types themselves: the class order and the
@@ -44,12 +47,6 @@ pub trait TypeOrder {
     /// `isa` it answers no to is no? An order that holds no declarations
     /// sees none.
     fn ancestry_closed(&self, _class: &str) -> bool {
-        false
-    }
-    /// Two lists join as their structural merge (the engine's `merge_seqs`) rather
-    /// than staying arms: a loop head's join, where each pass's list is one
-    /// value seen at another length.
-    fn merges_lists(&self) -> bool {
         false
     }
 }

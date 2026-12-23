@@ -30,7 +30,7 @@ fn a_pair_list_and_a_hash_convert_both_ways() {
 sub to_list { my %h = (a => 1); my @l = %h; return @l }
 sub to_hash { my @l = (a => 1, b => 'x'); my %h = @l; my $v = $h{zz}; return $v }
 sub one { my @l = 'x'; return @l }";
-    assert_eq!(returns(src, "to_list"), "Sequence<String, Numeric>");
+    assert_eq!(returns(src, "to_list"), "Sequence<String, Numeric…>");
     // The pairs' keys and values, by name unknown.
     assert_eq!(returns(src, "to_hash"), "Hopefully<Numeric|String>");
     assert_eq!(returns(src, "one"), "Sequence<String>");
@@ -91,16 +91,16 @@ sub dl2 { my $r = [1, 'a']; my @l = $r->@*; return @l }";
     assert_eq!(returns(src, "dl2"), "Sequence<Numeric, String>");
 }
 
-/// A computed list past 64 positions keeps a rest instead (pick 7); a
-/// written one keeps every slot.
+/// A computed list past 64 positions keeps those and a rest (pick 7), the
+/// passes of a `map` as a repeated group; a written one keeps every slot.
 #[test]
 fn a_computed_list_past_its_room_folds_into_a_rest() {
     let many = (0..70).map(|_| "1").collect::<Vec<_>>().join(", ");
     let joined = format!("sub g {{ my @a = ({many}); my @b = (@a, 'x'); return @b }}");
-    assert_eq!(returns(&joined, "g"), "ArrayRef[Numeric|String]");
+    assert_eq!(returns(&joined, "g"), "Sequence<Numeric, Numeric, Numeric, Numeric, 61 more…>");
     let xs = (0..40).map(|_| "1").collect::<Vec<_>>().join(", ");
     let src = format!("sub f {{ my @xs = ({xs}); my @m = map {{ ($_, 'a') }} @xs; return @m }}");
-    assert_eq!(returns(&src, "f"), "ArrayRef[Numeric|String]");
+    assert_eq!(returns(&src, "f"), "Sequence<Numeric, String, Numeric, String, 62 more…>");
 }
 
 /// A hash written in a branch stores the hash the list makes, so the join
@@ -177,6 +177,18 @@ sub f { my @w = qw(a b) x 2; my $f = $w[3]; return $f }";
     assert_eq!(returns(src, "f"), "String");
 }
 
+/// `mid(7)` leaves `$more` unset: `count` still gets four values, the
+/// missing one an undef, though how many `other()` gives is not known.
+#[test]
+fn an_argument_the_caller_left_out_is_passed_on_as_undef() {
+    let subs = "sub count { my ($a, $b, $c, $d) = @_; return [$b, $c]; }\n\
+                sub mid { my ($x, $more) = @_; return count(1, $more, $x, other()); }\n\
+                sub top { return mid(7); }\n\
+                sub top2 { return mid(7, 'a'); }";
+    assert_eq!(returns(subs, "top"), "Sequence<Undef, Numeric>");
+    assert_eq!(returns(subs, "top2"), "Sequence<String, Numeric>");
+}
+
 /// A list copied or added from something nothing types has no known length:
 /// no slot past it reads as undef, and none is dropped. Each want is perl's.
 #[test]
@@ -192,7 +204,7 @@ fn a_list_nothing_types_has_no_known_length() {
         ("my @l = $q->m; return $l[3];", "unknown"),
         ("my @l; push @l, @$q; return $l[3];", "unknown"),
         ("my @l; unshift @l, @$q; return $l[1];", "unknown"),
-        ("my @l = (1); splice @l, 0, 1, @$q; return $l[1];", "Hopefully<Numeric|…>"),
+        ("my @l = (1); splice @l, 0, 1, @$q; return $l[1];", "Numeric|…"),
         ("my $l = ['a']; push @$l, @$q; return $l;", "Sequence<String, unknown…>"),
         ("my $h = {}; push @{$h->{l}}, @$q; return $h->{l}[1];", "unknown"),
         // One value is one slot, whatever it is.

@@ -543,6 +543,19 @@ written and carries no order fact. A `while`/`until` modifier's condition
 skips the statement as a prefix loop's condition skips its body: no loop
 join yet (`docs/prompt-cfg-tier.md`).
 
+**A store lands past everything its statement evaluates.** `$h->{v} = EXPR`,
+`push @a, LIST` and `%$r = LIST` change the place last, so their deltas stand
+at the end of the assignment or call (`extract::past_node`), and a read inside
+EXPR stands at its own place, before them. A construct in EXPR joins what its
+arms did at its own end when each arm ends before it does (`do { … }`, `if
+{ … }`), and past its span when an arm's last token is its own (`$c ? A : B`,
+`A && B`) (`control::landing`). Where a join and a store share a site the join
+is first. A reference handed on as the value stored is read past the store
+(`EvaluatedAfter`), because whoever follows it finds the store done: `$n->{t}
+= $n` holds itself. Left out: a store whose value ends in a `?:` or `&&` with
+a part write of the same place in an arm (`$h->{v} = $c && push @{$h->{v}},
+1`); the join past it hides the store.
+
 What the shape cannot say:
 
 - **Nested heads.** A read in a head nested in another's head (`$o =

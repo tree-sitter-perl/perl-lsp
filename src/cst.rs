@@ -542,6 +542,25 @@ pub(crate) fn is_list_literal(node: Node) -> bool {
     literal_shape(node) == Some(LiteralShape::List)
 }
 
+/// The operator a binary expression is written with (`x`, `..`, `or`).
+fn operator_token(node: Node) -> Option<&'static str> {
+    node.field(Field::Operator).map(|o| o.kind())
+}
+
+/// Whether a binary operator makes a list where one is wanted: a range, or
+/// `(LIST) x N` / `qw(…) x N`, which repeats a group of values and not one
+/// string. The paren is what says so, so it is read unpeeled: `('q') x 3` is
+/// three values, `'q' x 3` one.
+pub(crate) fn makes_a_list(node: Node) -> bool {
+    match operator_token(node) {
+        Some(".." | "...") => true,
+        Some("x") => node
+            .field_raw(Field::Left)
+            .is_some_and(|l| matches!(l.kind_of(), Kind::ParenthesizedExpression | Kind::QuotedWordList)),
+        _ => false,
+    }
+}
+
 /// Every kind that hands an argument list to code: the call kinds, and a
 /// `use`/`no` line, which is `Module->import(LIST)` (or `unimport`) run at
 /// compile time.
@@ -564,6 +583,35 @@ pub(crate) fn argument_list<'a>(call: Node<'a>) -> Option<Node<'a>> {
             call.elements().find(|e| !named.contains(&Some(*e)))
         }
         _ => call.field(Field::Arguments),
+    }
+}
+
+/// What an expression that ends its callable hands the caller.
+pub(crate) enum HandedBack<'a> {
+    /// A value it spells: a `return`'s, or that of the sub a `goto &f` runs
+    /// in this one's place. `None` for a bare `return;`.
+    Value(Option<Node<'a>>),
+    /// `goto EXPR` picks a sub or a label as it runs, so its value may be any.
+    Unseen,
+}
+
+/// What `node` hands its callable's caller, for a `return` or a `goto` out of
+/// it. A `goto LABEL` stays in the code around it and hands nothing back.
+pub(crate) fn handed_back<'a>(node: Node<'a>) -> Option<HandedBack<'a>> {
+    match node.kind_of() {
+        Kind::ReturnExpression => Some(HandedBack::Value(nth_element(node, 0))),
+        Kind::GotoExpression => {
+            let to = nth_element(node, 0)?;
+            // `&f`, `&$f`, `&{..}`: a call by its sub. `f()` is one by its
+            // word, whose value is what the `goto` takes.
+            let by_sub = |call: Node<'a>| call.field(Field::Function).is_some_and(|f| nth_element(f, 0).is_some());
+            match to.kind_of() {
+                Kind::Label => None,
+                Kind::FunctionCallExpression if by_sub(to) => Some(HandedBack::Value(Some(to))),
+                _ => Some(HandedBack::Unseen),
+            }
+        }
+        _ => None,
     }
 }
 
@@ -1360,6 +1408,21 @@ fn access_base(node: Node) -> Option<(Node, bool)> {
         }
     }
     Some((node.elements().next()?, true))
+}
+
+/// The element or slice access that subscripts `node`, however the deref
+/// between them is spelled: `$x->{a}{b}`, `${$x->{a}}{b}`, `@{$x->{a}}{..}`
+/// and `$x->{a}->@{..}` all subscript `$x->{a}`.
+pub(crate) fn subscript_of<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -> Option<Node<'t>> {
+    let base_of = |base: Node<'t>| {
+        let access = syn.parent(base)?;
+        let subscripts = matches!(
+            access.kind_of(),
+            Kind::HashElementExpression | Kind::ArrayElementExpression | Kind::SliceExpression | Kind::KeyvalExpression
+        );
+        (subscripts && access_base(access).is_some_and(|(b, _)| b == base)).then_some(access)
+    };
+    base_of(node).or_else(|| base_of(deref_of(syn, node)?))
 }
 
 /// The operand an element access subscripts through the reference it
@@ -2242,7 +2305,7 @@ pub(crate) fn list_count(node: Node) -> ListCount {
         _ if is_list_literal(node) => {
             list_elements(node).into_iter().fold(ListCount::Exactly(0), |n, el| n.then(list_count(el)))
         }
-        _ if is_flattening(node) => ListCount::Unknown,
+        _ if is_flattening(node) || makes_a_list(node) => ListCount::Unknown,
         _ => ListCount::Exactly(1),
     }
 }
@@ -2265,14 +2328,25 @@ pub(crate) fn is_flattening(node: Node) -> bool {
 /// How many values `node` gives as an entry of a list by its syntax alone:
 /// one for a scalar, an element or key read, a literal (an autoquoted
 /// bareword among them: `key => 1`), a reference, and an
-/// operator that makes one value; a list of a length only its value says
-/// for anything else — a call, an array or hash, a dereference, a slice, a
-/// block's last value. `builtin_one` answers for a call of a builtin, whose
-/// table row says whether it gives one value. [`list_count`] asks the other
-/// way round (a call counts as one so a misread pair can be linted).
-pub(crate) fn entry_gives<'a>(node: Node<'a>, builtin_one: &dyn Fn(Node<'a>) -> bool) -> crate::model::file_analysis::EntryGives {
-    use crate::model::file_analysis::EntryGives::{List, One};
-    let one = |n: Option<Node<'a>>| n.is_some_and(|n| entry_gives(n, builtin_one) == One);
+/// operator that makes one value; a call's one value or its list
+/// (`EntryGives::Call`); a list of a length only its value says for
+/// anything else — an array or hash, a dereference, a slice, a block's last
+/// value. `builtin` answers for a call of a builtin, whose table row says
+/// whether it gives one value or a list, and nothing for any other call.
+/// [`list_count`] asks the other way round (a call counts as one so a
+/// misread pair can be linted).
+pub(crate) fn entry_gives<'a>(
+    node: Node<'a>,
+    builtin: &dyn Fn(Node<'a>) -> Option<crate::model::file_analysis::EntryGives>,
+) -> crate::model::file_analysis::EntryGives {
+    use crate::model::file_analysis::EntryGives::{self, Call, List, One};
+    let of = |n: Option<Node<'a>>| n.map_or(List, |n| entry_gives(n, builtin));
+    // What one of several expressions gives, whichever is read.
+    let either = |a: EntryGives, b: EntryGives| match (a, b) {
+        (One, One) => One,
+        (List, _) | (_, List) => List,
+        _ => Call,
+    };
     match node.kind_of() {
         Kind::Scalar
         | Kind::ScalarDerefExpression
@@ -2303,35 +2377,29 @@ pub(crate) fn entry_gives<'a>(node: Node<'a>, builtin_one: &dyn Fn(Node<'a>) -> 
             Some(operand) if is_list_literal(operand) => List,
             _ => One,
         },
-        Kind::BinaryExpression | Kind::LowprecLogicalExpression => match node.field(Field::Operator).map(|o| o.kind()) {
+        Kind::BinaryExpression | Kind::LowprecLogicalExpression => match operator_token(node) {
             // The right side is read where the whole is, so it gives what
             // the whole gives when the left side does not decide.
-            Some("||" | "//" | "&&" | "or" | "and") => {
-                if one(node.field(Field::Right)) { One } else { List }
-            }
-            // A match gives its captures, a range its values, a repeated
-            // group its values again.
-            Some("=~" | "!~" | ".." | "...") => List,
-            Some("x") if node.field(Field::Left).is_some_and(is_list_literal) => List,
+            Some("||" | "//" | "&&" | "or" | "and") => of(node.field(Field::Right)),
+            // A match gives its captures.
+            Some("=~" | "!~") => List,
+            _ if makes_a_list(node) => List,
             _ => One,
         },
         Kind::ConditionalExpression => {
-            if one(node.field(Field::Consequent)) && one(node.field(Field::Alternative)) { One } else { List }
+            either(of(node.field(Field::Consequent)), of(node.field(Field::Alternative)))
         }
         Kind::AssignmentExpression => {
-            if one(node.field(Field::Left)) { One } else { List }
+            of(node.field(Field::Left))
         }
         Kind::VariableDeclaration => {
-            if one(node.field(Field::Variable)) { One } else { List }
+            of(node.field(Field::Variable))
         }
         Kind::FunctionCallExpression
         | Kind::AmbiguousFunctionCallExpression
         | Kind::Func0opCallExpression
-        | Kind::Func1opCallExpression
-            if builtin_one(node) =>
-        {
-            One
-        }
+        | Kind::Func1opCallExpression => builtin(node).unwrap_or(Call),
+        Kind::MethodCallExpression | Kind::CoderefCallExpression => Call,
         _ => List,
     }
 }

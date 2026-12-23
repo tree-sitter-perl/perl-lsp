@@ -189,7 +189,7 @@ impl<'a> Builder<'a> {
 
     /// The order fact a ref or deref site minted for `node` carries.
     pub(super) fn evaluated_before(&self, node: Node<'a>) -> Option<Box<Span>> {
-        self.skipped_statement(node).map(Box::new)
+        self.runs_before(node).map(Box::new)
     }
 
     /// As [`Self::evaluated_before`], for a site that holds only its span (a
@@ -201,7 +201,7 @@ impl<'a> Builder<'a> {
 
     /// Where a read of `node` asks.
     pub(super) fn read_point_of(&self, node: Node<'a>) -> crate::model::witnesses::ReadPoint {
-        crate::model::witnesses::ReadPoint { at: node.start_position(), skips: self.skipped_statement(node) }
+        crate::model::witnesses::ReadPoint { at: node.start_position(), skips: self.runs_before(node) }
     }
 
     /// The scope `node` sits in: the nearest scope its arena chain opens

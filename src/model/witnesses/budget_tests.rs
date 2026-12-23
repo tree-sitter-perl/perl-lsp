@@ -402,7 +402,7 @@ fn a_lane_to_be_thrown_away_starts_no_other() {
     let (_, effect, _) = ask_returns(&fa, "Web", "f1", work(whole / 8));
     assert!(effect.cut, "f1 is cut in the cycle");
     let cuts = budget::cuts() - before;
-    assert!(cuts < 28, "{cuts} walks ran to the budget: 23, or 33 with lanes beneath one to be thrown away");
+    assert!(cuts < 50, "{cuts} walks ran to the budget: 44, or 55 with lanes beneath one to be thrown away");
 }
 
 /// A sub whose answer leaves right sides to force once it is answered, and
