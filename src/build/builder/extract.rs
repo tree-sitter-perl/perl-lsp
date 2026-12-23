@@ -787,7 +787,7 @@ impl<'a> Builder<'a> {
             key,
             path,
             scope,
-            span: Span { start: lands, end: lands },
+            span: self.write_site(level, &var_text, Span { start: lands, end: lands }),
             rhs: None,
             replaces: false,
             written_by: None,
@@ -907,6 +907,7 @@ impl<'a> Builder<'a> {
         if let Some(tail) = tail.filter(|_| typed) {
             path.push(tail);
         }
+        let lands = self.write_site(write.unwrap_or(left), &var_text, lands);
         self.key_writes.push(KeyWrite {
             var_text,
             key,

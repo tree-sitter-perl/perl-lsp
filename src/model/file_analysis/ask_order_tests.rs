@@ -244,3 +244,20 @@ fn a_parent_constructor_blesses_into_the_class_either_arm_names() {
         }
     }
 }
+
+/// A part stored over from a read through itself is what the read gave: the
+/// read makes the slot an array first, and the store lands after it.
+#[test]
+fn a_part_stored_over_holds_the_value_stored() {
+    for (stored, want) in [
+        ("$h->{l}[0]", InferredType::String),
+        ("$h->{l}[0] . 'x'", InferredType::String),
+        ("scalar @{ $h->{l} }", InferredType::Numeric),
+        ("1 + push @{ $h->{l} }, 'b'", InferredType::Numeric),
+    ] {
+        let src = format!("sub f {{ my $h = {{ l => ['a'] }}; $h->{{l}} = {stored}; my $z = $h->{{l}}; return $z }}\n1;\n");
+        let fa = same_from_either_end(&src);
+        let z = fa.inferred_type_via_bag_ctx("$z", crate::model::witnesses::ReadPoint::position(at(&src, "return")), None);
+        assert_eq!(z, Some(want), "{stored}");
+    }
+}

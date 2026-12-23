@@ -2570,7 +2570,12 @@ impl<K: Kinds> v::Held<K> {
                     .map(|now| v::Held::raw(now[r.root() as usize].clone()).hoped(hoped))
             }
             Value::RecVar(_) => None,
-            t => t.rewrite_in(rw).map(|t| v::Held::new(t).hoped(self.hoped)),
+            // A slot proven present holds undef where its value turns out to
+            // be missing, as the solver lays one (`PStep::Stored`).
+            t => t.rewrite_in(rw).map(|t| match self.hoped {
+                true => v::Held::new(t).hoped(true),
+                false => v::Held::new(t.stored()),
+            }),
         }
     }
 

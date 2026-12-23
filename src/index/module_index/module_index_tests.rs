@@ -3791,3 +3791,30 @@ fn a_loop_that_calls_a_method_on_a_ref_string_has_a_value_with_rows_on() {
         assert_eq!(on, off, "{sub}: rows on reads as rows off");
     }
 }
+
+/// `N::first($x)` passes no receiver, kept in a row or not: the row's call
+/// asked it as a method of `N`, so the parameter read the package's name.
+/// From `Encode::find_encoding` called through a second file.
+#[test]
+fn a_function_called_by_its_package_through_two_files_gets_its_own_arguments() {
+    let lib = parse_source_to_cached(
+        "package N;\nsub first { my ($x, $y) = @_; return $x }\nsub through { my ($x, $y) = @_; return first($x, $y) }\n\
+         sub get { my ($class, $x) = @_; return $x }\nsub method { my ($x) = @_; return N->get($x) }\n1;\n",
+        "N",
+    );
+    let mid = parse_source_to_cached(
+        "package R;\nuse N;\nsub first { my ($c) = @_; return N::first($c, 1) }\nsub through { my ($c) = @_; return N::through($c) }\n\
+         sub method { my ($c) = @_; return N::method($c) }\n1;\n",
+        "R",
+    );
+    for package in ["N", "R"] {
+        // The second parameter `first` is not passed is undef in the list it
+        // is handed on in, and no reason for the call to answer nothing.
+        for sub in ["first", "through", "method"] {
+            let src = format!("use N;\nuse R;\nmy $x = {package}::{sub}('u');\n1;\n");
+            let [off, on] = read_rows_off_and_on(&[&lib, &mid], &src, "$x", tree_sitter::Point::new(3, 0));
+            assert_eq!(off, Some(InferredType::String), "{package}::{sub}, rows off");
+            assert_eq!(on, off, "{package}::{sub}: rows on reads as rows off");
+        }
+    }
+}

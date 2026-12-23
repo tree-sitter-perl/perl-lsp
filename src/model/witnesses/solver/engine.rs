@@ -97,7 +97,7 @@ impl AuxOp {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum AuxOp {
     /// `extend_in_place(base, hops, value, replaces)`.
     Extend { hops: Vec<crate::model::file_analysis::WriteKey>, value: Option<InferredType>, replaces: bool },
@@ -132,7 +132,7 @@ pub enum AuxOp {
 
 /// An exit of a chase solved with no index: the question, with what the
 /// reader's index answered once it is asked.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AskCall {
     pub question: Question,
     pub args: crate::model::witnesses::reducers::PassedArgs,
@@ -149,7 +149,7 @@ pub struct AskCall {
 }
 
 /// What an exit asks: a call the index dispatches, or an attachment it reads.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Question {
     Call(crate::model::witnesses::Callee),
     Read(crate::model::witnesses::WitnessAttachment),
@@ -165,7 +165,7 @@ pub type Cases = Vec<(Receiver, Option<InferredType>)>;
 /// A part read (`$obj->{k}`) off a base the solver holds by name. Its cases
 /// are filled as a call's are: one per class the system can reach, each the
 /// step read off that class alone.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MemberRead {
     pub step: crate::model::witnesses::ProjectionStep,
     pub cases: Cases,
@@ -174,7 +174,7 @@ pub struct MemberRead {
 /// A call whose receiver the solver holds by name. Its cases are filled
 /// when its system is solved: one per class the system can reach, each the
 /// call dispatched on that class alone.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SendCall {
     pub site: tree_sitter::Point,
     pub callee: crate::model::witnesses::Callee,
@@ -186,7 +186,7 @@ pub struct SendCall {
 }
 
 /// Which systems can fill a call's cases.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SendHome {
     /// A callee only the bag the call was met in names (a code value, a sub
     /// of the file's own): only a system solved over that bag (its address)
@@ -329,7 +329,7 @@ fn shape_hash(a: &Aux) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     a.base.hash(&mut h);
-    format!("{:?}", a.op).hash(&mut h);
+    a.op.hash(&mut h);
     h.finish()
 }
 
@@ -681,9 +681,9 @@ pub fn mint_aux(base: InferredType, op: AuxOp) -> InferredType {
     // One operation on one value is one unknown, however often the chase
     // meets it; an opening (a write of nothing typed at an unknown key) on
     // a value already so opened leaves it as it is.
-    let same = |a: &Aux| a.base == base && format!("{:?}", a.op) == format!("{op:?}");
+    let same = |a: &Aux| a.base == base && a.op == op;
     if let InferredType::Pending { pass, so_far: None, part } = &base {
-        if part.is_empty() && is_aux(*pass) && op.is_opening() && aux_of(*pass).is_some_and(|a| format!("{:?}", a.op) == format!("{op:?}")) {
+        if part.is_empty() && is_aux(*pass) && op.is_opening() && aux_of(*pass).is_some_and(|a| a.op == op) {
             return base;
         }
     }
@@ -987,7 +987,7 @@ pub type Receivers = std::collections::BTreeMap<Receiver, InferredType>;
 /// A call's case key: what the solver tells the receiver apart by. Keys
 /// order by their text alone, whichever kind they are, so a system's cases
 /// (and so its memo key) stand in one order however its receivers are read.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Receiver {
     /// A class, by its name (the solver's `isa`).
     Class(String),

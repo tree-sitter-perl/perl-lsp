@@ -1321,6 +1321,7 @@ impl<'a> Builder<'a> {
             return;
         }
         for (rhs, span) in writes {
+            let span = self.write_site(call, var_text, span);
             self.key_writes.push(KeyWrite {
                 var_text: var_text.to_string(),
                 key: key.clone(),

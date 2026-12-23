@@ -1485,7 +1485,7 @@ impl Store {
             let now = self.core.get(&self.vals, c).clone();
             let mut acc = now.clone();
             self.core.join_vals_into(&mut acc, &op);
-            assert!(acc == now, "a settled cell {c} moved on one more evaluation: {now:?} -> {acc:?}");
+            assert!(acc == now, "a settled cell {c} ({:?}) moved on one more evaluation: {now:?} -> {acc:?}", self.core.ops[c as usize]);
         }
         if whole {
             assert_eq!(self.core.ops.len(), made, "one more evaluation of a settled store made cells");
@@ -1953,7 +1953,7 @@ impl Core {
     fn norm(&mut self, mut v: Val) -> Val {
         // an arm an evaluation built itself is spelled as a join spells it
         // (`insert_arm`)
-        if v.arms.iter().any(|a| self.respelled(a).is_some()) {
+        if v.arms.iter().any(|a| self.respelled(a).is_some() || Self::past_the_cut(a)) {
             for a in std::mem::take(&mut v.arms) {
                 self.insert_arm(&mut v.arms, a);
             }
@@ -2746,7 +2746,7 @@ impl Core {
     /// of the literal's own cell): a value that holds itself is a value,
     /// the μ, whether it was written or spelled.
     fn ctor_val(&mut self, vals: &[Val], c: N, arm: Arm) -> Val {
-        Self::built(arm, |n| {
+        let mut v = Self::built(arm, |n| {
             let v = self.cur(vals, n);
             match v.is_bottom() {
                 true if self.slot_holds(vals, c, n) => Part::Itself,
@@ -2754,7 +2754,10 @@ impl Core {
                 false if v.is_absent_only() => Part::Absent,
                 false => Part::Value,
             }
-        })
+        });
+        // One spelling of a long open list, the one a join of it has.
+        v.arms = std::mem::take(&mut v.arms).into_iter().map(|a| self.cut_open(a)).collect();
+        v
     }
 
     /// The one constructor of a container over what each of its parts holds.
@@ -3607,9 +3610,17 @@ impl Core {
     /// monotone (it keeps one position more than the join does).
     fn cut_open(&mut self, a: Arm) -> Arm {
         match a {
-            Arm::Seq { form, slots, rest, suffix } if rest > 0 && slots.len() - (rest + suffix) as usize >= COMPUTED_SLOTS + rest as usize => self.merge_seqs(form, &[(slots, rest, suffix)]),
+            Arm::Seq { form, ref slots, rest, suffix } if Self::past_the_cut(&a) => {
+                let slots = slots.clone();
+                self.merge_seqs(form, &[(slots, rest, suffix)])
+            }
             a => a,
         }
+    }
+
+    /// Whether `a` is an open list keeping more positions than one may.
+    fn past_the_cut(a: &Arm) -> bool {
+        matches!(a, Arm::Seq { slots, rest, suffix, .. } if *rest > 0 && slots.len() - (*rest + *suffix) as usize >= COMPUTED_SLOTS + *rest as usize)
     }
 
     /// `types.rs::merge_seqs` (layout from the sides' layouts alone).
@@ -3951,12 +3962,10 @@ impl Core {
             if !v.open || v.top {
                 return (v.clone(), vec![]);
             }
+            // The arm may take in one that stands (a string naming a class
+            // under `String`), as a join of the two does.
             let mut u = v.clone();
-            let arm = Arm::Atom(made.as_ref().into());
-            if !u.arms.contains(&arm) {
-                u.arms.push(arm);
-                u.arms.sort_by(|a, b| a.key_cmp(b));
-            }
+            self.insert_arm(&mut u.arms, Arm::Atom(made.as_ref().into()));
             return (self.norm(u), vec![]);
         }
         if let PStep::Constructed = ps {

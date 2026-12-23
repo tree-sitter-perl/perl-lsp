@@ -5238,8 +5238,13 @@ impl ReducerRegistry {
                     // held as an unknown of the system: a call when the
                     // member is a callable's return, else the read itself.
                     let question = match q.attachment {
+                        // Asked with no receiver it was called as a function
+                        // (`Foo::bar($x)`), which passes none.
                         WitnessAttachment::Member { owner, name, aspect: MemberAspect::Returns, .. } => {
-                            super::solver::engine::Question::Call(super::Callee::Method { name: name.clone(), lookup: super::Lookup::Named(owner.clone()), constructs: false })
+                            super::solver::engine::Question::Call(match q.receiver() {
+                                Some(_) => super::Callee::Method { name: name.clone(), lookup: super::Lookup::Named(owner.clone()), constructs: false },
+                                None => super::Callee::Package { package: owner.clone(), name: name.clone() },
+                            })
                         }
                         att => super::solver::engine::Question::Read(att.clone()),
                     };
