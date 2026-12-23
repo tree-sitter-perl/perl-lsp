@@ -1292,7 +1292,6 @@ impl<'a> Builder<'a> {
         scope: crate::model::file_analysis::ScopeId,
         edits: Vec<(crate::model::file_analysis::WriteKey, Option<crate::model::witnesses::WrittenValue>)>,
     ) {
-        use crate::model::file_analysis::KeyWrite;
         let lands = super::extract::past_node(write);
         let name = match crate::cst::container_reference(container) {
             Some(elem) if matches!(elem.kind_of(), Kind::HashElementExpression | Kind::ArrayElementExpression) => {
@@ -1321,8 +1320,20 @@ impl<'a> Builder<'a> {
                 _ => crate::cst::canonical_container_name(self.syntax, container, self.source),
             },
         };
-        // `@_` is the argument window's (`consume_arg_head`).
-        let Some(var_text) = name.filter(|n| !crate::model::conventions::is_argument_array(n)) else { return };
+        let Some(var_text) = name else { return };
+        self.record_named_edits(write, var_text, scope, edits);
+    }
+
+    /// `record_container_edits` of the array or hash `var_text` names.
+    pub(super) fn record_named_edits(
+        &mut self,
+        write: Node<'a>,
+        var_text: String,
+        scope: crate::model::file_analysis::ScopeId,
+        edits: Vec<(crate::model::file_analysis::WriteKey, Option<crate::model::witnesses::WrittenValue>)>,
+    ) {
+        use crate::model::file_analysis::KeyWrite;
+        let lands = super::extract::past_node(write);
         let in_place = edits.iter().any(|(key, _)| *key == crate::model::file_analysis::WriteKey::Clear);
         for (key, rhs) in edits {
             self.key_writes.push(KeyWrite {

@@ -155,10 +155,10 @@ impl ReturnExpr {
         ReturnExpr::ReceiverOr(fallback.into())
     }
 
-    /// What a call passes from slot `from` on, under what the callable
+    /// What a call passes, under what the callable
     /// states of those slots itself ([`ReturnExpr::Passed`]).
-    pub fn passed(from: Option<u32>, known: Vec<StatedType>) -> ReturnExpr {
-        ReturnExpr::Passed { from, known: known.into_iter().map(BagType::from).collect() }
+    pub fn passed(known: Vec<StatedType>) -> ReturnExpr {
+        ReturnExpr::Passed { known: known.into_iter().map(BagType::from).collect() }
     }
 
     /// `t` as the members of a class template read it: a mention of one of

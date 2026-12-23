@@ -3938,14 +3938,13 @@ impl ReducerRegistry {
 
 /// The argument window `att` holds as the call `q` entered its callable
 /// through passes it: the receiver first where the call has one, then the
-/// arguments, `from` slots in. The slots the callee states (`known`, its
+/// arguments. The slots the callee states (`known`, its
 /// invocant head) stand for the receiver, so they hold only under a call
 /// that has one; a plain call's first argument is its first slot whatever
 /// the callee guessed. Past the values the call was counted to pass the
 /// window ends; past a spread nothing measured it goes on, unknown
-/// (`ArgTypes`). A window of another callable, one whose position no longer
-/// follows the call, or a call that passes nothing past what the callee
-/// states, is left a `Passed` no reducer answers, so the window reads as it
+/// (`ArgTypes`). A window of another callable, or a call that passes
+/// nothing past what the callee states, is left a `Passed` no reducer answers, so the window reads as it
 /// does with no call: a read past the arguments sits under a guard no read
 /// narrows (`@_ > 1 ? $_[1] : …`), so `undef` there would be a guess. How
 /// many values it holds is `window_length`'s.
@@ -3953,22 +3952,19 @@ fn passed_window(
     bag: &WitnessBag,
     q: &ReducerQuery,
     att: &WitnessAttachment,
-    from: Option<u32>,
-    known: &[BagType],
 ) -> ReturnExpr {
-    let unresolved = || ReturnExpr::Passed { from: None, known: Vec::new() };
+    let unresolved = || ReturnExpr::Passed { known: Vec::new() };
     let WitnessAttachment::Place(place) = att else { return unresolved() };
     let crate::model::file_analysis::Binding::Arguments(scope) = place.root else { return unresolved() };
     let owner = q.context.and_then(|ctx| ctx.scopes.get(scope.0 as usize)).and_then(|s| s.owner);
-    let (Some(from), Some(owner)) = (from, owner) else { return unresolved() };
+    let Some(owner) = owner else { return unresolved() };
     if !place.path.is_empty() || !q.args().binds(bag, owner) {
         return unresolved();
     }
     // The window holds the values the call passes, its receiver first: an
     // array argument splices its values in, so places are counted on the
     // measured list. What the sub states its head to be is the read with
-    // no call (`known`), never one a call overrides.
-    let _ = known;
+    // no call (`ReturnExpr::Passed`'s `known`), never one a call overrides.
     let passed = passed_list(q);
     let order = super::reducers::class_order(q);
     let InferredType::Sequence(seq) = &passed else {
@@ -3978,13 +3974,9 @@ fn passed_window(
             true => passed,
             false => InferredType::listed(vec![(passed, EntryGives::List), (InferredType::Unknown, EntryGives::List)], ListForm::Values, order),
         };
-        let past = match from {
-            0 => passed,
-            n => super::solver::engine::mint_aux(passed, super::solver::engine::AuxOp::read(ProjectionStep::Tail(n))),
-        };
-        return ReturnExpr::Concrete(BagType(past));
+        return ReturnExpr::Concrete(BagType(passed));
     };
-    let past = seq.tail(from as usize, order);
+    let past = seq.clone();
     if past.slots().is_empty() {
         return unresolved();
     }
@@ -4023,10 +4015,9 @@ fn measured_spread(t: &InferredType, order: &dyn crate::model::file_analysis::Ty
 
 /// How many values the argument array of `scope` holds where `read` reads
 /// it (a place, `&f;`'s own `@_`, where the call at `site` does), under the
-/// call `q` entered that callable through: what the call
-/// passed, less the shifts the window there has pulled. `None` without such
-/// a call, past a spread nothing measured, or once a shift that may not have
-/// run leaves the window's position unknown.
+/// call `q` entered that callable through: what the call passed. `None`
+/// without such a call, past a spread nothing measured, or once the array
+/// was written, whose value then says how many.
 fn window_length(bag: &WitnessBag, q: &ReducerQuery, site: Point, read: &WitnessAttachment, scope: crate::model::file_analysis::ScopeId) -> Option<usize> {
     let at = match read {
         WitnessAttachment::Expr(at) => at.start,
@@ -4037,21 +4028,20 @@ fn window_length(bag: &WitnessBag, q: &ReducerQuery, site: Point, read: &Witness
     if !q.args().binds(bag, owner) || !q.args().whole() {
         return None;
     }
-    let att = WitnessAttachment::Place(Box::new(crate::model::file_analysis::Place::variable(
-        crate::model::file_analysis::Binding::Arguments(scope),
-    )));
-    let from = bag
-        .for_attachment(&att)
-        .into_iter()
-        .filter(|w| w.span.start <= at)
-        .filter_map(|w| match &w.payload {
-            WitnessPayload::ReturnExpr(ReturnExpr::Passed { from, .. }) => Some((w.span.start, *from)),
-            _ => None,
-        })
-        .max_by_key(|(at, _)| *at)?
-        .1?;
+    let place = Box::new(crate::model::file_analysis::Place::variable(crate::model::file_analysis::Binding::Arguments(scope)));
+    let ws = bag.for_attachment(&WitnessAttachment::Place(place.clone()));
+    let entry = ws.iter().find(|w| matches!(w.payload, WitnessPayload::ReturnExpr(ReturnExpr::Passed { .. })))?.span.start;
+    let edits = bag.for_attachment(&WitnessAttachment::PlaceWrites(place));
+    if ws.iter().any(|w| w.span.start > entry && w.span.start <= at && stands_as_value(w)) || edits.iter().any(|w| w.span.start <= at && !is_escape(w)) {
+        return None;
+    }
     let InferredType::Sequence(passed) = passed_list(q) else { return None };
-    passed.is_exact().then(|| passed.slots().len().saturating_sub(from as usize))
+    passed.is_exact().then(|| passed.slots().len())
+}
+
+/// A value `w`'s place holds from its site on, whatever it held before.
+fn stands_as_value(w: &Witness) -> bool {
+    matches!(w.payload, WitnessPayload::InferredType(_) | WitnessPayload::Reset | WitnessPayload::Edge(_))
 }
 
 fn receiver_key(r: &Option<InferredType>) -> Option<String> {
@@ -7789,11 +7779,16 @@ impl ReducerRegistry {
                         });
                     }
                 }
-                WitnessPayload::ReturnExpr(ReturnExpr::Passed { from, known }) => {
+                WitnessPayload::ReturnExpr(ReturnExpr::Passed { .. }) => {
+                    // What the array holds as the callable is entered: a
+                    // write past it replaces it, as one does any value.
+                    if raw.iter().any(|o| o.span.start > w.span.start && stands_as_value(o)) {
+                        continue;
+                    }
                     out.push(Witness {
                         attachment: w.attachment.clone(),
                         source: w.source.clone(),
-                        payload: WitnessPayload::ReturnExpr(passed_window(bag, q, &w.attachment, *from, known)),
+                        payload: WitnessPayload::ReturnExpr(passed_window(bag, q, &w.attachment)),
                         span: w.span,
                     });
                 }

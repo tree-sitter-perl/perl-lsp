@@ -212,11 +212,9 @@ states, exactly as before.
 
 - **The producer mints the binding.** The `@_` window is stated where it
   is bound (`infra.rs::push_arg_window`): beside the `Sequence` the window
-  holds, a `ReturnExpr::Passed { from, known }` on the same `@_` place says
-  "slots `from..` of this window are the call's arguments past the
-  `known` head". `my (...) = @_` seeds it at slot 0, each unconditional
-  `shift` advances `from`, and a conditional shift leaves `from` unknown
-  (`None`), so nothing past it substitutes. A signature parameter is a
+  holds, a `ReturnExpr::Passed { known }` on the same `@_` place says "this
+  is what the call passes, past the `known` head". It is stated once, at the
+  sub's entry; a `shift` is a write that takes the first slot off. A signature parameter is a
   `Projected` edge to its `@_` slot (`visit_decl.rs::push_param_slot`;
   a `method` signature starts at slot 1), so every binding spelling —
   list assign, `shift`, `$_[N]`, signature — reads the one window. One
@@ -294,11 +292,15 @@ states, exactly as before.
     take in the inner ones (`round_sound`) and false otherwise
     (`round_wrong`), and the top is always sound (`top_sound`).
 - **Limits.** A closure reading its outer sub's parameter does not get the
-  outer call's arguments: the call binds the closure. Slurpy parameters
-  (`@rest`, `%opts`) and `@_` aliasing are not minted —
-  `TODO(arg-window-writes)`: the owner is the window producer, which mints
-  `Passed { from: None }` at a write to `@_` or a `local @_`, and a
-  slurpy parameter is a `Passed` slice, never a consumer branch.
+  outer call's arguments: the call binds the closure. Slurpy signature
+  parameters (`@rest`, `%opts`) are not minted (`TODO(slurpy-parameter)`:
+  a `Tail` read of `@_`), nor is a write that reaches the caller's
+  variable through an element of `@_`.
+- **`@_` is an array.** The window is what the call leaves in it at the
+  sub's entry, once. A bare `shift` or `pop`, `push @_`, `unshift @_`,
+  `splice @_`, `@_ = (…)` and `$_[1] = …` are writes of it like any other
+  array's, so they join at loops and branches as those do, and `&f;` and
+  `goto &f` hand on what it holds there.
 
 ## Demand
 

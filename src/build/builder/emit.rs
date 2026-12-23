@@ -352,14 +352,13 @@ impl<'a> Builder<'a> {
                 let return_edge = self.coderef_return_edge_for(node);
                 Some(StatedType::callable(return_edge).into())
             }
-            // A `shift` of `@_` is the head of the argument window at its
-            // point; the walk's `consume_arg_head` advances the window past it.
-            _ if self.is_shift_call(node) => Some(WitnessPayload::Projected {
+            // A bare `shift` or `pop` gives the end of `@_` it takes off.
+            _ if crate::cst::bare_list_end_taken(node, self.source).is_some() => Some(WitnessPayload::Projected {
                 base: WitnessAttachment::Variable {
                     name: "@_".into(),
                     scope: self.scope_of(node),
                 },
-                step: crate::model::witnesses::ProjectionStep::ArrayIndex(0),
+                step: crate::model::witnesses::ProjectionStep::ArrayIndex(crate::cst::bare_list_end_taken(node, self.source)?),
             }),
 
             // `shift @q` / `pop @q` gives the slot it takes off.

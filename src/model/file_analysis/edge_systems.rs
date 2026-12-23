@@ -170,7 +170,9 @@ struct Shapes {
 
 impl Shapes {
     fn of(fa: &FileAnalysis, copies: usize) -> Shapes {
-        let (mut from, mut index) = (0u32, 0u32);
+        let mut index = 0u32;
+        // How many slots the reads of one argument array may stand past its first.
+        let mut shifts: crate::model::witnesses::QueryMap<&WitnessAttachment, u32> = Default::default();
         let mut arities = std::collections::BTreeSet::from([0u32]);
         for w in fa.witnesses.all() {
             match &w.payload {
@@ -179,7 +181,7 @@ impl Shapes {
                     ProjectionStep::ArrayIndex(n) => index = index.max(n.unsigned_abs() + 1),
                     _ => {}
                 },
-                WitnessPayload::ReturnExpr(ReturnExpr::Passed { from: Some(n), .. }) => from = from.max(*n),
+                WitnessPayload::Extend(x) if x.hops == [crate::model::file_analysis::WriteKey::Shift] && w.attachment.names_arguments() => *shifts.entry(&w.attachment).or_default() += 1,
                 WitnessPayload::ReturnExpr(ReturnExpr::Arg(n)) => index = index.max(*n + 1),
                 WitnessPayload::ReturnExpr(ReturnExpr::UnionOnArgs { branches }) => {
                     for (g, _) in branches {
@@ -193,6 +195,7 @@ impl Shapes {
                 _ => {}
             }
         }
+        let from = shifts.into_values().max().unwrap_or(0);
         let most = arities.last().copied().unwrap_or(0).max(from + index);
         let places = (most <= MOST_PLACES).then_some(from + index);
         Shapes { places, arities: arities.into_iter().collect(), written: Default::default(), most: copies * fa.witnesses.len() }

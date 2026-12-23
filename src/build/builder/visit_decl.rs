@@ -10,9 +10,8 @@ impl<'a> Builder<'a> {
 
     pub(super) fn visit_node(&mut self, node: Node<'a>) {
         self.observe_deref(node);
-        // Every call form, `CORE::shift(@_)` and a bare `CORE::shift` too.
-        if self.is_shift_call(node) {
-            self.consume_arg_head(node);
+        if let Some(end) = crate::cst::bare_list_end_taken(node, self.source) {
+            self.take_arg_end(node, end);
         }
         if super::eval_text::runs_text(&self.syntax, node, self.source, || self.patterns_run_text_at(node)) {
             self.text_runs.push(node);
@@ -1301,9 +1300,9 @@ impl<'a> Builder<'a> {
                                     SymbolDetail::Variable { sigil, decl_kind, initializer: crate::model::file_analysis::Initializer::Opaque, keys_of: None },
                                 );
                                 self.symbols[id.0 as usize].in_force = Some(param_node.end_position());
-                                // TODO(arg-window-writes): a slurpy parameter is the window's
-                                // tail from `slot` on — a `Passed` slice the producer mints here,
-                                // never a branch at the reader.
+                                // TODO(slurpy-parameter): a slurpy parameter is the window's
+                                // tail from `slot` on: a `Tail(slot)` read of `@_` minted here,
+                                // never a branch at the reader. Owner: the unification stack.
                                 // TODO(named-parameter-default): `:$s = D` gives the
                                 // parameter no type. Rule: it holds what a call passes
                                 // by its key (open until TODO(named-arg-binding) binds
