@@ -247,17 +247,22 @@ impl<'a> Builder<'a> {
             // bodies returns `Edge(Expression(refidx))`; finding
             // refidx requires the ref to exist, which requires the
             // walker to have visited the method-call expression.
-            // `next` / `last` / `redo` / `goto`: control leaves to a target
-            // the construct names, so evaluation never ends here.
-            Kind::LoopexExpression | Kind::GotoExpression => {
+            // `goto &f` is one: `f` runs in this sub's place.
+            // `next` / `last` / `redo` / `goto LABEL`: control leaves to a
+            // target the construct names, so evaluation never ends here.
+            Kind::LoopexExpression | Kind::GotoExpression | Kind::ReturnExpression => {
                 self.push_leave_effect(node);
-                self.queue_children(node);
-            }
-            Kind::ReturnExpression => {
-                self.push_leave_effect(node);
-                let body = crate::cst::nth_element(node, 0);
-                let body_span = Some(node_to_span(body.unwrap_or(node)));
-                let undef = body.is_none_or(|b| matches!(b.kind_of(), Kind::UndefExpression | Kind::StubExpression));
+                let Some(back) = crate::cst::handed_back(node) else {
+                    self.queue_children(node);
+                    return;
+                };
+                let (body_span, undef) = match back {
+                    crate::cst::HandedBack::Value(body) => (
+                        Some(node_to_span(body.unwrap_or(node))),
+                        body.is_none_or(|b| matches!(b.kind_of(), Kind::UndefExpression | Kind::StubExpression)),
+                    ),
+                    crate::cst::HandedBack::Unseen => (None, false),
+                };
                 // One that ends a block is a way out of that block's value
                 // (`eval_payload`), none of the sub's.
                 let scope = match self.returns_from(node) {
@@ -893,7 +898,7 @@ impl<'a> Builder<'a> {
                     // A `return` already minted its own arm. A postfix
                     // `return undef if $x` is a `postfix_conditional_expression`,
                     // which is right: the sub can still fall past it.
-                    if expr.is(Kind::ReturnExpression) {
+                    if crate::cst::handed_back(expr).is_some() {
                         continue;
                     }
                     let runs = self.demands_at(expr);

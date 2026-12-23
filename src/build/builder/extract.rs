@@ -18,9 +18,12 @@ pub(super) enum ListSlot<'a> {
     Referent(Node<'a>),
 }
 
-/// Where what `node` stores lands: past everything `node` evaluates.
+/// Where what `node` stores lands: past everything `node` evaluates, where a
+/// construct ending with it lands too (`control::landing`), so what holds
+/// after the construct is joined with the store in it, however the stored
+/// value is grouped.
 pub(super) fn past_node(node: Node<'_>) -> Span {
-    let at = node.end_position();
+    let at = crate::cst::value_end(node);
     Span { start: at, end: at }
 }
 
@@ -831,17 +834,20 @@ impl<'a> Builder<'a> {
     }
 
     /// An element on the path of an element written in place, below it:
-    /// `$m{a}{b}` in `$m{a}{b}{c}{d} = 1`. Perl autovivifies these levels;
-    /// they are the write's path, not reads of keys the shape must have.
+    /// `$m{a}{b}` in `$m{a}{b}{c}{d} = 1`, in `@{$m{a}{b}}{'c', 'd'} = (1, 2)`
+    /// and in `${$m{a}{b}}[0] = 1`. Perl autovivifies these levels; they are
+    /// the write's path, not reads of keys the shape must have.
     pub(super) fn on_write_path(&self, elem: Node<'a>) -> bool {
         let mut top = elem;
-        while let Some(p) = self.syntax.parent(top).filter(|p| {
-            matches!(p.kind_of(), Kind::HashElementExpression | Kind::ArrayElementExpression)
-                && crate::cst::is_element_access_base(self.syntax, top)
-        }) {
+        while let Some(p) = crate::cst::subscript_of(self.syntax, top) {
             top = p;
         }
-        top != elem && self.element_write_kind(top).is_some()
+        match top.kind_of() {
+            _ if top == elem => false,
+            // A slice is written by an assignment alone.
+            Kind::SliceExpression | Kind::KeyvalExpression => crate::cst::assignment_targeting(self.syntax, top).is_some(),
+            _ => self.element_write_kind(top).is_some(),
+        }
     }
 
     /// How a write targets `elem`, if one does.

@@ -61,7 +61,7 @@ impl<'a> Builder<'a> {
                 // A signature's default fills its scalar.
                 _ if field_is(Field::Default) => return scalar,
                 // A returned value goes where what the `return` ends hands it.
-                Kind::ReturnExpression => match self.returns_from(parent) {
+                _ if crate::cst::handed_back(parent).is_some() => match self.returns_from(parent) {
                     Some(ReturnsFrom::Block(ended)) => {
                         node = ended;
                         continue;
@@ -407,9 +407,8 @@ impl<'a> Builder<'a> {
         let (Some(cond), arms) = super::control::branch_at(self.syntax, self.control_roles(), construct)? else { return None };
         let [(holds, arm)] = arms.as_slice() else { return None };
         let leaves = match arm.kind_of() {
-            Kind::ReturnExpression => true,
-            Kind::Block => crate::cst::last_element(*arm).and_then(|s| crate::cst::nth_element(s, 0)).is_some_and(|e| e.is(Kind::ReturnExpression)),
-            _ => false,
+            Kind::Block => crate::cst::last_element(*arm).and_then(|s| crate::cst::nth_element(s, 0)).is_some_and(|e| crate::cst::handed_back(e).is_some()),
+            _ => crate::cst::handed_back(*arm).is_some(),
         };
         leaves.then_some(InForce { cond, holds: !holds, arm: false })
     }

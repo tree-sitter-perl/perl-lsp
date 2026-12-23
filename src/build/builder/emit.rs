@@ -754,13 +754,18 @@ impl<'a> Builder<'a> {
     /// expression never types is indistinguishable from an arm that never
     /// existed. The all-undef verdict turns on exactly that distinction.
     pub(super) fn push_return_value_arm(&mut self, sym_id: SymbolId, span: Span, demand: ArmDemand) {
+        self.push_return_arm(sym_id, span, crate::model::witnesses::WitnessPayload::Edge(crate::model::witnesses::WitnessAttachment::Expr(span)), demand);
+    }
+
+    /// An arm of the sub that hands back `value`.
+    fn push_return_arm(&mut self, sym_id: SymbolId, span: Span, value: crate::model::witnesses::WitnessPayload, demand: ArmDemand) {
         use crate::model::witnesses::{
             tags, FactValue, Witness, WitnessAttachment, WitnessPayload, WitnessSource,
         };
         self.push_witness(Witness {
             attachment: WitnessAttachment::SymbolReturnArm(sym_id),
             source: WitnessSource::Builder("return_arm".into()),
-            payload: demand.guard(WitnessPayload::Edge(WitnessAttachment::Expr(span))),
+            payload: demand.guard(value),
             span,
         });
         self.push_witness(Witness {
@@ -1581,8 +1586,11 @@ impl<'a> Builder<'a> {
     ///   symbol's return walk through to the arm-fold.
     pub(super) fn publish_return_arm_witnesses(&mut self, return_node: Node<'a>, scope: ScopeId) {
         use crate::model::witnesses::tags;
-        let body = crate::cst::nth_element(return_node, 0);
-        let arm_span = body.map(node_to_span).unwrap_or_else(|| node_to_span(return_node));
+        let Some(back) = crate::cst::handed_back(return_node) else { return };
+        let arm_span = match back {
+            crate::cst::HandedBack::Value(Some(body)) => node_to_span(body),
+            crate::cst::HandedBack::Value(None) | crate::cst::HandedBack::Unseen => node_to_span(return_node),
+        };
 
         let Some(sub_name) = self.enclosing_sub_name() else { return };
         let Some(sym_id) = self.find_sub_symbol_for(&sub_name, scope) else { return };
@@ -1600,9 +1608,16 @@ impl<'a> Builder<'a> {
         // the EMPTY list in list context, so it groups with `()`, not with
         // `return undef`.
         let runs = self.demands_at(return_node);
-        let Some(body) = body else {
-            self.push_return_undef_arm(sym_id, arm_span, tags::UndefArm::EmptyList, ArmDemand::runs(runs));
-            return;
+        let body = match back {
+            crate::cst::HandedBack::Value(Some(body)) => body,
+            crate::cst::HandedBack::Value(None) => {
+                self.push_return_undef_arm(sym_id, arm_span, tags::UndefArm::EmptyList, ArmDemand::runs(runs));
+                return;
+            }
+            crate::cst::HandedBack::Unseen => {
+                self.push_return_arm(sym_id, arm_span, StatedType::unknown().into(), ArmDemand::runs(runs));
+                return;
+            }
         };
         self.emit_expr_witness(body);
         for (way, demand) in self.ways_out(body, runs) {

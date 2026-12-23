@@ -740,3 +740,90 @@ fn an_assignment_hands_on_what_it_stores() {
         assert_eq!(holds(body), want, "{body}");
     }
 }
+
+/// `goto &f` runs `f` in the sub's place, so the caller gets what `f`
+/// returns; it is no proof that the sub never comes back.
+#[test]
+fn a_sub_that_hands_over_to_another_returns_what_that_one_does() {
+    let fa = build_fa(
+        "sub g { return 1 }
+sub f { goto &g }
+sub early { if ($_[0]) { goto &g } return 'x' }
+sub by_ref { my $c = \\&g; goto &$c }
+sub picked { goto $_[0] }
+sub again { my $n = 0; AGAIN: $n++; goto AGAIN if $n < 3; return $n }
+sub used { my $x = f(); return $x }
+sub after { f(); return 'x' }
+sub picked_used { my $x = picked(\\&g); return 'x' }
+",
+    );
+    // A call by its sub (`&g`) is typed nowhere, so its value is any.
+    for (sub, want) in [
+        ("f", "-"),
+        ("early", "String|…"),
+        ("by_ref", "-"),
+        ("picked", "unknown"),
+        ("again", "Numeric"),
+        ("used", "-"),
+        ("after", "String"),
+        ("picked_used", "String"),
+    ] {
+        let got = fa.sub_return_type_at_arity(sub, None).as_ref().map_or_else(|| "-".into(), crate::model::file_analysis::format_type_shape);
+        assert_eq!(got, want, "{sub}");
+    }
+}
+
+/// A paren round the stored value moves no store: the construct whose last
+/// statement it is joins it as it joins the bare spelling.
+#[test]
+fn a_grouped_value_is_stored_inside_the_construct_it_ends() {
+    let returns = |stored: &str| {
+        [
+            "for (1, 2) { push @f, STORED } return @f",
+            "for (1, 2) { push @f, STORED; } return @f",
+            "while ($_[0]) { unshift @f, STORED } return @f",
+            "if ($_[0]) { push @f, STORED } return @f",
+            "$_[0] and push @f, STORED; return @f",
+            "for (1, 2) { $f[0] = STORED } return @f",
+            "for (1, 2) { $h{k} = STORED } return \\%h",
+            "for (1, 2) { $s = STORED } return $s",
+            "if ($_[0]) { splice @f, 0, 0, STORED } return @f",
+        ]
+        .map(|body| {
+            let fa = build_fa(&format!("sub f {{ my (@f, %h, $s); {} }}\n", body.replace("STORED", stored)));
+            let t = fa.sub_return_type_at_arity("f", None);
+            format!("{body}: {}", t.as_ref().map_or_else(|| "-".into(), crate::model::file_analysis::format_type_shape))
+        })
+    };
+    let bare = returns("3");
+    assert!(bare.iter().all(|t| t.contains("Numeric")), "{bare:#?}");
+    assert_eq!(returns("(3)"), bare);
+    assert_eq!(returns("((3))"), bare);
+    let choice = returns("$_[1] ? 3 : 4");
+    assert_eq!(returns("($_[1] ? 3 : 4)"), choice);
+}
+
+/// A level a store goes through is made by it, however the store below it is
+/// spelled; reading one is a read of a key the shape must have.
+#[test]
+fn a_level_a_store_goes_through_is_no_missing_key() {
+    let missing = |body: &str| {
+        let fa = build_fa(&format!("sub f {{ my $s = {{ D => 1 }}; {body} 1 }}\n"));
+        fa.closed_shape_key_typos(None).into_iter().map(|t| t.key).collect::<Vec<_>>()
+    };
+    for stores in [
+        "@{$s->{K}}{qw(a b)} = (1, 2);",
+        "@{$s->{K}}[0, 1] = (1, 2);",
+        "$s->{K}->@{qw(a b)} = (1, 2);",
+        "${$s->{K}}[1] = 1;",
+        "${$s->{K}}{a}{b} = 1;",
+        "@{${$s->{K}}{a}}{qw(b)} = 1;",
+        "$s->{K}[1]{b} = 1;",
+        "push @{$s->{K}}, 1;",
+    ] {
+        assert!(missing(stores).is_empty(), "{stores} {:?}", missing(stores));
+    }
+    for reads in ["print @{$s->{K}}{qw(a b)};", "print ${$s->{K}}[1];", "my $x = $s->{K};"] {
+        assert_eq!(missing(reads), ["K"], "{reads}");
+    }
+}
