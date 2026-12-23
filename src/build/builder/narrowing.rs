@@ -873,12 +873,14 @@ impl<'a> Builder<'a> {
     /// `G ? A : B` — A runs where G holds, B where it fails.
     pub(super) fn narrow_ternary(&mut self, expr: Node<'a>) {
         let Some(condition) = expr.field(Field::Condition) else { return };
+        let mut subjects = Vec::new();
         if let Some(a) = expr.field(Field::Consequent) {
-            self.narrow_arm(condition, a, true);
+            subjects.extend(self.narrow_arm(condition, a, true));
         }
         if let Some(b) = expr.field(Field::Alternative) {
-            self.narrow_arm(condition, b, false);
+            subjects.extend(self.narrow_arm(condition, b, false));
         }
+        self.seed_guard_joins(expr, subjects);
     }
 
     /// `L && R` / `L and R` — R runs where L holds; `||` / `or` where it

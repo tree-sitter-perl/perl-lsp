@@ -11,6 +11,7 @@ fn branch(span: Span, cond: Span, arms: &[(Span, bool)]) -> Construct {
         tail: span.end,
         kind: ControlKind::Branch,
         cond: Some(cond),
+        cond_tail: Some(cond.end),
         iterates: None,
         arms: arms.iter().map(|&(span, holds)| Arm { span, role: ArmRole::When(holds), tail: span.end }).collect(),
         label: None,
@@ -76,7 +77,7 @@ fn a_nested_branch_leaves_its_arm_only_when_every_way_leaves() {
 }
 
 fn looped(span: Span, cond: Option<Span>, body: Span, label: Option<u32>) -> Construct {
-    Construct { span, tail: span.end, kind: ControlKind::Loop { once: false, catches: Catches::Both }, cond, iterates: None, arms: vec![Arm { span: body, role: ArmRole::Body, tail: body.end }], label }
+    Construct { span, tail: span.end, kind: ControlKind::Loop { once: false, catches: Catches::Both }, cond, cond_tail: cond.map(|c| c.end), iterates: None, arms: vec![Arm { span: body, role: ArmRole::Body, tail: body.end }], label }
 }
 
 fn joined(plan: &JoinPlan<'_>, c: &Construct, role: JoinRole) -> Vec<Point> {
@@ -90,7 +91,7 @@ fn joined(plan: &JoinPlan<'_>, c: &Construct, role: JoinRole) -> Vec<Point> {
 #[test]
 fn a_jump_leaves_the_construct_it_can_leave() {
     let lp = looped(sp((0, 0), (0, 100)), Some(sp((0, 6), (0, 7))), sp((0, 9), (0, 100)), None);
-    let switch = Construct { span: sp((0, 10), (0, 40)), tail: sp((0, 10), (0, 40)).end, kind: ControlKind::Block { catches: Catches::Break }, cond: None, iterates: None, arms: Vec::new(), label: None };
+    let switch = Construct { span: sp((0, 10), (0, 40)), tail: sp((0, 10), (0, 40)).end, kind: ControlKind::Block { catches: Catches::Break }, cond: None, cond_tail: None, iterates: None, arms: Vec::new(), label: None };
     let jump = |at: usize, kind| Leave { span: sp((0, at), (0, at + 6)), kind, target: LeaveTarget::Nearest };
     let view = ControlView {
         constructs: vec![lp, switch],
@@ -104,7 +105,7 @@ fn a_jump_leaves_the_construct_it_can_leave() {
     let plan = JoinPlan::new(&view);
     let c = &view.constructs[0];
     assert_eq!(joined(&plan, c, JoinRole::Head), vec![Point::new(0, 5), Point::new(0, 30)], "the entry and the `continue`; the body never ends");
-    assert_eq!(joined(&plan, c, JoinRole::Exit), vec![Point::new(0, 8), Point::new(0, 50)], "past the failed test, and the loop's own `break`");
+    assert_eq!(joined(&plan, c, JoinRole::Exit), vec![Point::new(0, 7), Point::new(0, 50)], "where the test failed, and the loop's own `break`");
 }
 
 /// A named jump leaves the loop carrying the name, a counted one the n-th
@@ -139,7 +140,7 @@ fn a_named_or_counted_jump_leaves_the_loop_it_names() {
 fn a_write_past_the_branch_that_ends_a_body_ends_the_pass() {
     let body = sp((0, 10), (0, 40));
     let end = Point::new(0, 38);
-    let lp = Construct { span: sp((0, 0), (0, 40)), tail: end, kind: ControlKind::Loop { once: false, catches: Catches::Both }, cond: None, iterates: None, arms: vec![Arm { span: body, role: ArmRole::Body, tail: end }], label: None };
+    let lp = Construct { span: sp((0, 0), (0, 40)), tail: end, kind: ControlKind::Loop { once: false, catches: Catches::Both }, cond: None, cond_tail: None, iterates: None, arms: vec![Arm { span: body, role: ArmRole::Body, tail: end }], label: None };
     let view = |inner: Construct, leaves: Vec<Leave>| ControlView {
         constructs: vec![lp.clone(), inner],
         leaves,

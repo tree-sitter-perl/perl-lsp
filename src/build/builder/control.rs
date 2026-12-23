@@ -92,7 +92,7 @@ pub(crate) fn control_view<'s>(matches: impl IntoIterator<Item = Vec<(CtlCap, us
             continue;
         };
         let ix = *by_node.entry(node).or_insert_with(|| {
-            view.constructs.push(Construct { span: at, tail, kind, cond: None, iterates: None, arms: Vec::new(), label: None });
+            view.constructs.push(Construct { span: at, tail, kind, cond: None, cond_tail: None, iterates: None, arms: Vec::new(), label: None });
             view.constructs.len() - 1
         });
         // A body that runs before its first test says so in one pattern.
@@ -102,7 +102,10 @@ pub(crate) fn control_view<'s>(matches: impl IntoIterator<Item = Vec<(CtlCap, us
         for &(cap, _, span, text, tail) in &m {
             let role = match cap {
                 CtlCap::Cond => {
-                    view.constructs[ix].cond.get_or_insert(span);
+                    let c = &mut view.constructs[ix];
+                    if c.cond.is_none() {
+                        (c.cond, c.cond_tail) = (Some(span), Some(tail));
+                    }
                     continue;
                 }
                 CtlCap::LoopList => {
@@ -223,28 +226,50 @@ impl<'s> ViewWalk<'s> {
     /// what decides whether an arm comes out at its end, and where a loop's
     /// `last` and `next` land. Each node is tried as a match's root and
     /// nothing below it starts one, so the cost is the nodes' own, not the
-    /// file's. `gate` names the call a statement runs on its way through,
-    /// which control comes back from only if its callee does
-    /// ([`ControlView::gates`]); each is returned.
+    /// file's. A construct's test is walked too, for the branches it leaves
+    /// by (`A && B`). `gate` names the call a statement runs on its way
+    /// through, which control comes back from only if its callee does
+    /// ([`ControlView::gates`]); each is returned. What a test calls gates
+    /// nothing.
     pub(super) fn walk<'t>(
         &mut self,
         nodes: impl IntoIterator<Item = Node<'t>>,
         source: &'s [u8],
         gate: &dyn Fn(Node<'t>) -> Option<Node<'t>>,
     ) -> Vec<Node<'t>> {
+        use crate::cst::NodeExt;
         use tree_sitter::StreamingIterator;
         let (query, caps) = ctl_query();
         let mut cursor = tree_sitter::QueryCursor::new();
         cursor.set_max_start_depth(Some(0));
         let mut gates = Vec::new();
         let mut work: Vec<Node<'t>> = nodes.into_iter().collect();
-        while let Some(node) = work.pop() {
+        // Tests go last, so a node both a statement and part of a test (one
+        // around a write) is gated as the statement.
+        let mut tests: Vec<Node<'t>> = Vec::new();
+        let mut in_test = false;
+        loop {
+            let node = match work.pop() {
+                Some(node) => node,
+                None if tests.is_empty() => break,
+                None => {
+                    in_test = true;
+                    work.append(&mut tests);
+                    continue;
+                }
+            };
             if !self.seen.insert(node.id()) {
                 continue;
             }
-            if let Some(call) = gate(node) {
+            if let Some(call) = (!in_test).then(|| gate(node)).flatten() {
                 self.gates.push(super::node_to_span(call));
                 gates.push(call);
+            }
+            // The branch a test leaves by may stand under what the test
+            // makes of it (`!(A && B)`), ending where the test does.
+            if in_test && !crate::cst::is_callable_boundary(node.kind_of()) {
+                let last = node.elements().last().map(crate::cst::ungrouped);
+                work.extend(last.filter(|n| crate::cst::value_end(*n) == crate::cst::value_end(node)));
             }
             let mut it = cursor.matches(query, node, source);
             while let Some(m) = it.next() {
@@ -254,6 +279,9 @@ impl<'s> ViewWalk<'s> {
                     if matches!(caps[c.index as usize], CtlCap::Block | CtlCap::BlockNext) {
                         work.extend(statements_of(c.node));
                         continue;
+                    }
+                    if caps[c.index as usize] == CtlCap::Cond {
+                        tests.push(crate::cst::ungrouped(c.node));
                     }
                     if !caps[c.index as usize].is_arm() {
                         continue;

@@ -72,6 +72,8 @@ pub struct Construct {
     pub tail: Point,
     pub kind: ControlKind,
     pub cond: Option<Span>,
+    /// Where the test's value ends, as an [`Arm::tail`] reads it.
+    pub cond_tail: Option<Point>,
     /// What a loop iterates: it runs once before the first test, so a
     /// read in it sees the value entering the loop even where it is
     /// written after the loop's variable (`for my $k (keys %$h)`).
@@ -693,9 +695,15 @@ impl<'v> JoinPlan<'v> {
             }
             lands.sort();
             lands.dedup();
+            // The way the test went for every arm that starts over.
+            let mut ways = k.arms.iter().filter(|a| lands.contains(&a.span.start)).map(|a| match a.role {
+                ArmRole::When(holds) => Some(holds),
+                _ => None,
+            });
+            let went = ways.next().flatten().filter(|w| ways.all(|o| o == Some(*w)));
             // Unbound on entry, an arm's read never comes from the entry.
             if !lands.is_empty() && bound(&entry) {
-                out.push(BranchJoin { role: JoinRole::ArmStart, of: k.span, lands, arms: vec![read(entry)] });
+                out.push(BranchJoin { role: JoinRole::ArmStart, of: k.span, lands, arms: self.entry_paths(k, went, writes) });
             }
         }
         out
@@ -820,7 +828,7 @@ impl<'v> JoinPlan<'v> {
                 let mut ended = Vec::new();
                 self.arm_end(c, body, &mut ended, &mut Vec::new(), writes);
                 if !ended.is_empty() {
-                    out.push(read(cond.end));
+                    out.extend(self.tested_paths(c, cond, None, writes));
                 }
             }
             _ => self.arm_end(c, body, out, &mut Vec::new(), writes),
@@ -830,31 +838,19 @@ impl<'v> JoinPlan<'v> {
     /// The paths out of loop `c`: where its test fails (past its `else`,
     /// which runs there) and each `break` aimed at it.
     fn exit_points(&self, c: &'v Construct, writes: Writes<'_>) -> Vec<JoinArm> {
-        let Some(LoopParts { ix, body, step, other, once, heads }) = self.loop_parts(c) else { return Vec::new() };
+        let Some(LoopParts { ix, body, other, once, heads, .. }) = self.loop_parts(c) else { return Vec::new() };
         let mut out = Vec::new();
         match (other, c.cond) {
             (Some(e), _) => self.arm_end(c, e, &mut out, &mut Vec::new(), writes),
             (None, Some(_)) if once => self.pass_end(c, body, &mut out, writes),
-            // Just past the test: what a test holding proves lasts to its
-            // end (`!defined($b) and $n < 9` holds `$b` undef over its
-            // right side), and here it failed. A step written right after
-            // the test (`$i<$n;$i++`) starts there and lands its own join,
-            // which the failed test never reaches, so the read stays short.
             // The test failing is no arm of the loop: what it proves there
             // is the loop's untaken path, as for an `if` with no `else`.
             // A loop that iterates a list tests past it, not past its variable.
-            // A test that ends the loop (`shift @p while @p`) is read at its
-            // end: just past it is where the exit lands, so the read would be
-            // the exit's own.
-            (None, Some(cond)) => {
-                let at = past(cond).max(heads[0]);
-                let stepped = step.is_some_and(|s| c.arms[s].span.start <= at);
-                // A test that ends the loop (`shift @$q while $q->[0]`) ends
-                // where the loop's own exit join stands: read short of it,
-                // or the exit reads itself.
-                let at = if stepped || at >= past(c.span) { cond.end } else { at };
-                out.push(JoinArm { untaken: Some(Untaken { of: c.span, tested: cond.end }), ..read(at) });
-            }
+            (None, Some(cond)) => out.extend(self.tested_paths(c, cond, None, writes).into_iter().map(|p| JoinArm {
+                at: p.at.max(heads[0]),
+                untaken: Some(Untaken { of: c.span, tested: cond.end }),
+                ..p
+            })),
             (None, None) => out.push(read(heads[0])),
         }
         out.extend(self.aimed(ix, LeaveKind::Break));
@@ -1003,11 +999,12 @@ impl<'v> JoinPlan<'v> {
             // wrote. Text order can't put those writes ahead of the arm's,
             // so that path reads past the test, arm writes and all: a
             // wider answer, never a narrower one.
-            let at = match c.cond {
-                Some(cond) if entry_point(c) < cond.end && writes.at.iter().any(|w| contains(cond, w.tokens)) => cond.end,
-                _ => entry_point(c),
+            let went = Some(!has(true));
+            let paths = match c.cond {
+                Some(cond) if entry_point(c) < cond.end && writes.at.iter().any(|w| contains(cond, w.tokens)) => self.tested_paths(c, cond, went, writes),
+                _ => self.entry_paths(c, went, writes),
             };
-            out.push(JoinArm { at, arm: None, untaken: Some(Untaken { of: c.span, tested }), gates: Vec::new(), mute: false });
+            out.extend(paths.into_iter().map(|p| JoinArm { untaken: Some(Untaken { of: c.span, tested }), ..p }));
         }
     }
 
@@ -1107,7 +1104,9 @@ impl<'v> JoinPlan<'v> {
             (None, None) if prior.is_empty() => out.extend(completions.iter().map(gated)),
             // … or as the branch around it began.
             (None, Some((k, _))) if prior.is_empty() && k.kind == ControlKind::Branch => {
-                self.through_finally(fin, JoinArm { at: entry_point(k), ..p.clone() }, completions, writes, out, depth + 1)
+                for e in self.entry_paths(k, None, writes) {
+                    self.through_finally(fin, JoinArm { arm: p.arm, untaken: p.untaken, ..gated(&e) }, completions, writes, out, depth + 1);
+                }
             }
             // A loop's arm is entered from its own end as well.
             // TODO(finally-loop-paths): read here, the point joins the
@@ -1211,6 +1210,55 @@ impl<'v> JoinPlan<'v> {
         out
     }
 
+    /// Each path into `c` as its arms and what follows it see the place:
+    /// where control leaves its test, when the test runs first
+    /// ([`entry_point`]), having gone the way `went` says.
+    fn entry_paths(&self, c: &'v Construct, went: Option<bool>, writes: Writes<'_>) -> Vec<JoinArm> {
+        match c.cond {
+            Some(cond) if entry_point(c) == cond.end => self.tested_paths(c, cond, went, writes),
+            _ => vec![read(entry_point(c))],
+        }
+    }
+
+    /// Each path out of `c`'s test, `cond`, that went the way `went` says
+    /// (`None`: either). Read at the test's end alone, the place would hold
+    /// what `A` proves over `B` in `A && B` also where `A` failed.
+    fn tested_paths(&self, c: &'v Construct, cond: Span, went: Option<bool>, writes: Writes<'_>) -> Vec<JoinArm> {
+        self.value_paths(cond, c.cond_tail.unwrap_or(cond.end), went, writes)
+    }
+
+    /// Each path out of the value `of`, ending at `tail`, on which it went
+    /// the way `went` says. A branch that closes it (`A && B`, `p ? A : B`)
+    /// leaves by the end of an operand, or past one it never ran. `A && B`
+    /// holds only by the end of `B`, and `A || B` fails only there. A branch
+    /// under anything else (`!(A && B)`) may have gone either way.
+    fn value_paths(&self, of: Span, tail: Point, went: Option<bool>, writes: Writes<'_>) -> Vec<JoinArm> {
+        let closing = self
+            .ends
+            .get(&tail)
+            .into_iter()
+            .flatten()
+            .map(|&i| &self.view.constructs[i])
+            .filter(|k| k.kind == ControlKind::Branch && contains(of, k.span))
+            // `$x = (A && B)` writes past every way out of the branch.
+            .filter(|k| !writes.any_past(k, of))
+            .min_by_key(|k| k.span.start);
+        let Some(k) = closing else { return vec![read(of.end)] };
+        let went = went.filter(|_| k.span == of);
+        if let [arm] = k.arms.as_slice() {
+            if went.is_some_and(|w| arm.role == ArmRole::When(w)) {
+                return self.value_paths(arm.span, arm.tail, went, writes);
+            }
+        }
+        let mut out = Vec::new();
+        self.arm_points(k, &mut out, &mut vec![k], writes);
+        // Whether the calls a test makes come back is not asked of what runs
+        // after it, on this path as on any other.
+        out.iter_mut().for_each(|p| p.gates.clear());
+        // A test that never comes out runs nothing after it.
+        if out.is_empty() { vec![read(of.end)] } else { out }
+    }
+
     /// The outermost branch or loop inside arm `a` of `c` that ends where
     /// `a` does: its paths are the arm's, since nothing in the arm runs
     /// after it. A write landing there that it does not hold
@@ -1218,15 +1266,12 @@ impl<'v> JoinPlan<'v> {
     /// so the arm ends at the write; one in its test (`return unless
     /// defined $r`, which hands `$r` on) runs before its arms.
     fn closing(&self, c: &Construct, a: &Arm, writes: Writes<'_>) -> Option<&'v Construct> {
-        let written_after = |k: &Construct| {
-            writes.at.iter().any(|w| w.at == a.tail && !contains(k.span, w.tokens))
-        };
         self.ends
             .get(&a.tail)?
             .iter()
             .map(|&i| &self.view.constructs[i])
             .filter(|k| !std::ptr::eq(*k, c) && k.span != c.span && contains(a.span, k.span))
-            .filter(|k| !written_after(k))
+            .filter(|k| !writes.any_past(k, a.span))
             .min_by_key(|k| k.span.start)
     }
 }
@@ -2106,6 +2151,11 @@ impl<'a> Writes<'a> {
 
     pub fn of(at: &'a [Written]) -> Self {
         Writes { at, kindless: None }
+    }
+
+    /// Whether what stands around `k` in `around` writes once `k` is done.
+    fn any_past(&self, k: &Construct, around: Span) -> bool {
+        self.at.iter().any(|w| k.tail <= w.at && w.at <= around.end && !contains(k.span, w.tokens))
     }
 }
 

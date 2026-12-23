@@ -35,6 +35,18 @@ across files like every other edge. Joins are minted once, after
 re-emitted by the fold. They are sparse: none is minted where no arm can
 change the place.
 
+A path that runs no arm, and an arm that starts over from the value entering
+its construct, read the place where control left the **test**, one arm per
+way out of it (`JoinPlan::value_paths`). `A && B` that failed left by the end
+of `B` or past `A` without running `B`; that it held means `B` ran to its
+end. Read at the test's end alone, the place would hold what `A` proves over
+`B` on the path where `A` failed: `if ($o->isa('P') && $x) { … } else { $o->m }`
+would take `$o` for a `P`. A write that lands past the branch
+(`if ($x = ($p && $q))`) comes after every way out of it, so there the test
+is left at its own end. The rule for `&&`, `||` and `?:`, nested, is proved in
+formalisms `Solver/Tests.lean`; under any other operator the branch is read as
+having gone either way.
+
 An arm control never comes out of is no arm of the join: one holding a
 leaving statement with no arm between them, or a branch with both ways
 covered whose every arm leaves (`JoinPlan`, from the control view's

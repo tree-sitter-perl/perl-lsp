@@ -1460,13 +1460,14 @@ fn remap_spans(
         *span = rspan(*span);
     }
     for c in control.constructs.iter_mut() {
-        let crate::model::file_analysis::Construct { span, tail, kind: _, cond, iterates, arms, label: _ } = c;
+        let crate::model::file_analysis::Construct { span, tail, kind: _, cond, cond_tail, iterates, arms, label: _ } = c;
         *span = rspan(*span);
         // No pack groups a value redundantly, so its value ends with it.
         *tail = span.end;
         for s in cond.iter_mut().chain(iterates.iter_mut()) {
             *s = rspan(*s);
         }
+        *cond_tail = cond.map(|s| s.end);
         for a in arms {
             a.span = rspan(a.span);
         }
