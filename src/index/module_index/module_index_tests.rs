@@ -3142,7 +3142,7 @@ fn only_a_file_at_the_module_s_path_hides_an_installed_one() {
     let alone = register("proj/patched/Only/Here.pm", "package Only::Here;\nsub h { 1 }\n1;\n");
     let adds = register("proj/a/Adds.pm", "package Only::Here;\nsub more { 1 }\n1;\n");
     assert_eq!(idx.get_cached("Only::Here", Acquire::Land).map(|c| c.path.clone()), Some(alone.clone()));
-    assert_eq!(paths(idx.def_candidates("Only::Here", Acquire::Land)), [alone, adds]);
+    assert_eq!(paths(idx.def_candidates("Only::Here", Acquire::Land)), [adds, alone], "neither stands behind the other");
     let _ = std::fs::remove_dir_all(&base);
 }
 
