@@ -69,22 +69,6 @@ impl FileAnalysis {
         self.symbol_return_type_with_receiver(sym_id, arg_count, module_index, receiver)
     }
 
-    /// What this file states a symbol returns (`symbol_return_type_stated`),
-    /// and where answering it would leave the file: the other files' members
-    /// and functions the answer reads, sorted. A callee switched in the body
-    /// changes the second half even when neither answer is known here.
-    pub(crate) fn symbol_return_stated_with_exits(
-        &self,
-        sym_id: SymbolId,
-    ) -> (Option<InferredType>, Vec<crate::model::witnesses::Exit>) {
-        let receiver = self
-            .symbols
-            .get(sym_id.0 as usize)
-            .and_then(|s| s.package.clone())
-            .map(InferredType::ClassName);
-        self.symbol_return_query(sym_id, None, None, receiver, true)
-    }
-
     /// `symbol_return_type_via_bag_ctx` called on `receiver`.
     pub(crate) fn symbol_return_type_with_receiver(
         &self,
@@ -93,29 +77,13 @@ impl FileAnalysis {
         module_index: Option<&dyn CrossFileLookup>,
         receiver: Option<InferredType>,
     ) -> Option<InferredType> {
-        self.symbol_return_query(sym_id, arg_count, module_index, receiver, false).0
-    }
-
-    fn symbol_return_query(
-        &self,
-        sym_id: SymbolId,
-        arg_count: Option<usize>,
-        module_index: Option<&dyn CrossFileLookup>,
-        receiver: Option<InferredType>,
-        with_exits: bool,
-    ) -> (Option<InferredType>, Vec<crate::model::witnesses::Exit>) {
         use crate::model::witnesses::{
             ReducedValue, ReducerQuery, ReducerRegistry,
             WitnessAttachment,
         };
         let att = WitnessAttachment::Symbol(sym_id);
         let reg = ReducerRegistry::with_defaults();
-        // Where the answer leaves the file is asked of the index even when
-        // none is in reach: a withheld one logs each question.
-        let ctx = match (with_exits, module_index) {
-            (true, None) => self.bag_context_reading(crate::model::witnesses::IndexReads::withheld()),
-            _ => self.bag_context(module_index),
-        };
+        let ctx = self.bag_context(module_index);
         // Default the arity hint from the sym's own param count when
         // the caller didn't supply one — the sym's params count IS its
         // native arity. Mojo writer (params=1) answers its
@@ -134,13 +102,9 @@ impl FileAnalysis {
         let q = ReducerQuery::new(&att, Some(&ctx))
             .with_arity(resolved_arity)
             .with_receiver(receiver);
-        let (out, exits) = match with_exits {
-            true => reg.query_with_exits(&self.witnesses, &q),
-            false => (reg.query(&self.witnesses, &q), Vec::new()),
-        };
-        match out {
-            ReducedValue::Type(t) => (Some(t), exits),
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => (None, exits),
+        match reg.query(&self.witnesses, &q) {
+            ReducedValue::Type(t) => Some(t),
+            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
         }
     }
 

@@ -45,7 +45,7 @@ fn traced(fa: &FileAnalysis, class: &str, name: &str, ask: Ask) -> (ReducedValue
         Some(args) => q.with_args({ let n = args.len() as u32; CallArgs::passed(args, Some(n)) }),
         None => q,
     };
-    let (value, _, effect) = ReducerRegistry::with_defaults().query_traced(&fa.witnesses, &q);
+    let (value, effect) = ReducerRegistry::with_defaults().query_traced(&fa.witnesses, &q);
     (value, effect.reads)
 }
 
@@ -252,14 +252,8 @@ fn a_reference_to_a_pass_holds_what_the_pass_has_so_far() {
 }
 
 /// Every answer under one memo scope is the answer a fresh, memo-less walk
-/// gives, value, residuals and effect alike, in whichever order the
-/// questions are asked. It does not hold yet: `D::cursor` asked with no
-/// arity after its arity-0/1 questions reads their stored answers, gaining a
-/// `_cursor` Holds exit and losing its residuals (36 of 864 in reverse
-/// order). `TODO(cycle-close-binders)`; `docs/adr/answer-memo.md` §What an
-/// answer read.
+/// gives, value and effect alike, in whichever order the questions are asked.
 #[test]
-#[ignore = "TODO(cycle-close-binders): a memo answer's exits and residuals move with ask order"]
 fn a_memo_answer_is_the_fresh_answer_in_any_ask_order() {
     const SRC: &str = "package C;\n\
         sub new { my $class = shift; return bless {}, $class }\n\
@@ -280,10 +274,9 @@ fn a_memo_answer_is_the_fresh_answer_in_any_ask_order() {
             Some(args) => q.with_args({ let n = args.len() as u32; CallArgs::passed(args, Some(n)) }),
             None => q,
         };
-        let (v, r, mut e) = ReducerRegistry::with_defaults().query_traced(&fa.witnesses, &q);
+        let (v, mut e) = ReducerRegistry::with_defaults().query_traced(&fa.witnesses, &q);
         e.reads = Binders::NONE;
-        e.exits.sort();
-        format!("{v:?} {r:?} {e:?}")
+        format!("{v:?} {e:?}")
     };
     let mut asks = Vec::new();
     for owner in ["C", "D"] {

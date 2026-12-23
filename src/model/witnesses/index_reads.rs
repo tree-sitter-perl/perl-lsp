@@ -1,18 +1,12 @@
-//! The one way a chase reaches the module index. Every question it puts
-//! to the index is logged as the [`Exit`] it is — where the answer would
-//! leave the file — and the effect frames drain the log
-//! (`QueryState::drain_index_reads`), so no reader can forget to record.
-//!
-//! A bake withholds the index (a stored answer must not freeze another
-//! file's answer) but keeps asking: a [`IndexReads::withheld`] handle
-//! answers as an index that holds nothing and logs each question, so the
-//! bake's chase takes the branches the live chase takes and its exits are
-//! the questions the live chase asks.
+//! The one way a chase reaches the module index. A chase over a file whose
+//! answers another file will read withholds the index (a stored answer must
+//! not freeze another file's answer) and holds each question it would have
+//! put to it as an unknown (`IndexReads::residual`).
 
 use crate::model::file_analysis::Acquire;
 use std::sync::Arc;
 
-use super::{Exit, WitnessAttachment};
+use super::WitnessAttachment;
 use crate::model::file_analysis::{
     CachedModule, CandidateVerdict, CrossFileLookup, FileAnalysis, FileRole, InferredType, MemberEnds, Symbol,
 };
@@ -20,7 +14,6 @@ use crate::util::canonical_path::CanonicalPath;
 
 enum Reach<'a> {
     Live(&'a dyn CrossFileLookup),
-    Withheld,
     /// Withheld, and each exit is held as an unknown of the answer's
     /// system: a question the reader's own index answers (`holds_exits`).
     Residual,
@@ -32,26 +25,20 @@ enum Reach<'a> {
 
 pub struct IndexReads<'a> {
     reach: Reach<'a>,
-    log: std::cell::RefCell<Vec<Exit>>,
 }
 
 impl<'a> IndexReads<'a> {
     /// The index a chase reads, or none for a question with no index in
     /// reach (a build-time fold, a test).
     pub fn new(index: Option<&'a dyn CrossFileLookup>) -> Self {
-        Self { reach: index.map_or(Reach::Absent, Reach::Live), log: Default::default() }
-    }
-
-    /// An index that holds nothing and logs every question: the bake's.
-    pub fn withheld() -> Self {
-        Self { reach: Reach::Withheld, log: Default::default() }
+        Self { reach: index.map_or(Reach::Absent, Reach::Live) }
     }
 
     /// An index that holds nothing, under which each exit of the chase is
     /// held as a question (`AuxOp::Ask`) the reader answers with its own
     /// index: what a dependency's stored answer leaves open.
     pub fn residual() -> Self {
-        Self { reach: Reach::Residual, log: Default::default() }
+        Self { reach: Reach::Residual }
     }
 
     /// [`IndexReads::residual`] for the key `of` alone: what the file itself
@@ -59,7 +46,7 @@ impl<'a> IndexReads<'a> {
     /// that takes every key of the file together, so each system says its
     /// own part once, however the file's subs call each other.
     pub fn residual_of(of: WitnessAttachment) -> Self {
-        Self { reach: Reach::OneKey(of), log: Default::default() }
+        Self { reach: Reach::OneKey(of) }
     }
 
     /// The one key this chase answers, when every other is held.
@@ -85,47 +72,12 @@ impl<'a> IndexReads<'a> {
     }
 
     /// The index, when one answers: `None` for a withheld one as for none at
-    /// all. For a branch that does a bake's work differently (a consult, a
-    /// budget, a memo stamp), not for a question about a file: a question
-    /// asked here is still logged.
+    /// all.
     pub fn answering(&self) -> Option<&dyn CrossFileLookup> {
         match self.reach {
             Reach::Live(_) => Some(self),
             _ => None,
         }
-    }
-
-    /// The exits logged since the last drain.
-    pub(super) fn drain(&self) -> Vec<Exit> {
-        std::mem::take(&mut *self.log.borrow_mut())
-    }
-
-    fn log(&self, exit: Exit) {
-        if !matches!(self.reach, Reach::Absent) {
-            let mut log = self.log.borrow_mut();
-            if !log.contains(&exit) {
-                log.push(exit);
-            }
-        }
-    }
-
-    /// A question about `name` answered from a memo of the index's answers
-    /// is still a question the answer stands on: the memo skips the index,
-    /// not the exit.
-    pub(super) fn asked_of(&self, name: &str) {
-        self.named(name);
-    }
-
-    fn named(&self, name: &str) {
-        self.log(Exit::Named(name.to_string()));
-    }
-
-    fn free(&self, name: &str) {
-        self.log(Exit::Free { name: name.to_string(), fallback: None });
-    }
-
-    fn whole(&self) {
-        self.log(Exit::Whole);
     }
 
     fn inner(&self) -> Option<&'a dyn CrossFileLookup> {
@@ -136,10 +88,8 @@ impl<'a> IndexReads<'a> {
     }
 }
 
-/// Every method is spelled out, never left to the trait's default: a default
-/// re-enters through another method of this handle and logs a question the
-/// index was not asked, or answers from the trait's stand-in instead of the
-/// index's own.
+/// Every method is spelled out, never left to the trait's default, which
+/// answers from the trait's stand-in instead of the index's own.
 impl CrossFileLookup for IndexReads<'_> {
     // Mechanics: when and how the index answers, no fact of a file.
     fn identity(&self) -> usize {
@@ -245,60 +195,45 @@ impl CrossFileLookup for IndexReads<'_> {
     }
 
     fn member_ends(&self, class: &str, name: &str) -> MemberEnds {
-        self.named(class);
         self.inner().map_or(MemberEnds::Unknown, |i| i.member_ends(class, name))
     }
     fn get_cached(&self, module_name: &str, acquire: Acquire) -> Option<Arc<CachedModule>> {
-        self.named(module_name);
         self.inner().and_then(|i| i.get_cached(module_name, acquire))
     }
     fn get_cached_scoped(&self, module_name: &str, visible: &std::collections::HashSet<String>, acquire: Acquire) -> Option<Arc<CachedModule>> {
-        self.named(module_name);
         self.inner().and_then(|i| i.get_cached_scoped(module_name, visible, acquire))
     }
     fn def_candidates(&self, name: &str, acquire: Acquire) -> Vec<Arc<CachedModule>> {
-        self.named(name);
         self.inner().map_or_else(Vec::new, |i| i.def_candidates(name, acquire))
     }
     fn leaf_def_candidates(&self, leaf: &str) -> Vec<Arc<CachedModule>> {
-        self.named(leaf);
         self.inner().map_or_else(Vec::new, |i| i.leaf_def_candidates(leaf))
     }
     fn module_member_target(&self, member: &str) -> Option<String> {
-        self.named(member);
         self.inner().and_then(|i| i.module_member_target(member))
     }
     fn visible_def_candidates(&self, name: &str, acquire: Acquire) -> Vec<Arc<CachedModule>> {
-        self.named(name);
         self.inner().map_or_else(Vec::new, |i| i.visible_def_candidates(name, acquire))
     }
     fn visible_def_candidates_widening(&self, name: &str, acquire: Acquire) -> (Vec<Arc<CachedModule>>, CandidateVerdict) {
-        self.named(name);
         self.inner().map_or_else(|| (Vec::new(), CandidateVerdict::Exact), |i| i.visible_def_candidates_widening(name, acquire))
     }
     fn candidate_defining_sub(&self, pkg: &str, member: &str) -> Option<Arc<CachedModule>> {
-        self.named(pkg);
         self.inner().and_then(|i| i.candidate_defining_sub(pkg, member))
     }
     fn candidate_defining_sub_in_package(&self, module_key: &str, pkg: &str, member: &str) -> Option<Arc<CachedModule>> {
-        self.named(module_key);
-        self.named(pkg);
         self.inner().and_then(|i| i.candidate_defining_sub_in_package(module_key, pkg, member))
     }
     fn parents_cached(&self, module_name: &str) -> Vec<String> {
-        self.named(module_name);
         self.inner().map_or_else(Vec::new, |i| i.parents_cached(module_name))
     }
     fn defining_module_cached(&self, entry: &str, name: &str) -> Option<Arc<CachedModule>> {
-        self.named(entry);
         self.inner().and_then(|i| i.defining_module_cached(entry, name))
     }
     fn module_declaring_method_in_package(&self, name: &str, class: &str) -> Option<String> {
-        self.named(class);
         self.inner().and_then(|i| i.module_declaring_method_in_package(name, class))
     }
     fn module_path_cached(&self, module_name: &str) -> Option<CanonicalPath> {
-        self.named(module_name);
         self.inner().and_then(|i| i.module_path_cached(module_name))
     }
     fn for_each_reexport_module(
@@ -306,9 +241,6 @@ impl CrossFileLookup for IndexReads<'_> {
         start: Vec<String>,
         visit: &mut dyn FnMut(&Arc<CachedModule>) -> std::ops::ControlFlow<()>,
     ) {
-        for s in &start {
-            self.named(s);
-        }
         if let Some(i) = self.inner() {
             i.for_each_reexport_module(start, visit)
         }
@@ -318,7 +250,6 @@ impl CrossFileLookup for IndexReads<'_> {
         class_name: &str,
         f: &mut dyn FnMut(&str, &Arc<CachedModule>, &Symbol) -> std::ops::ControlFlow<()>,
     ) {
-        self.named(class_name);
         if let Some(i) = self.inner() {
             i.for_each_entity_bridged_to(class_name, f)
         }
@@ -329,7 +260,6 @@ impl CrossFileLookup for IndexReads<'_> {
         name: &str,
         f: &mut dyn FnMut(&str, &Arc<CachedModule>, &Symbol) -> std::ops::ControlFlow<()>,
     ) {
-        self.named(class_name);
         if let Some(i) = self.inner() {
             i.for_each_entity_bridged_to_named(class_name, name, f)
         }
@@ -339,83 +269,65 @@ impl CrossFileLookup for IndexReads<'_> {
         class_name: &str,
         f: &mut dyn FnMut(&str, &Arc<CachedModule>, &Symbol) -> std::ops::ControlFlow<()>,
     ) {
-        self.named(class_name);
         if let Some(i) = self.inner() {
             i.for_each_handler_bridged_to(class_name, f)
         }
     }
     fn direct_children_of(&self, class: &str) -> Vec<(String, String)> {
-        self.named(class);
         self.inner().map_or_else(Vec::new, |i| i.direct_children_of(class))
     }
     fn direct_specializations_of(&self, primary: &str) -> Vec<(String, String)> {
-        self.named(primary);
         self.inner().map_or_else(Vec::new, |i| i.direct_specializations_of(primary))
     }
     fn includers_of(&self, header: &str) -> Vec<Arc<CachedModule>> {
-        self.named(header);
         self.inner().map_or_else(Vec::new, |i| i.includers_of(header))
     }
 
     // A plain function or free value by name.
     fn callable_ends(&self, name: &str) -> Option<crate::model::witnesses::Ends> {
-        self.free(name);
         self.inner().and_then(|i| i.callable_ends(name))
     }
     fn callable_never_completes(&self, name: &str) -> bool {
-        self.free(name);
         self.inner().is_some_and(|i| i.callable_never_completes(name))
     }
     fn modules_with_symbol(&self, name: &str) -> Vec<String> {
-        self.free(name);
         self.inner().map_or_else(Vec::new, |i| i.modules_with_symbol(name))
     }
     fn module_has_symbol(&self, name: &str, module: &str) -> bool {
-        self.free(name);
         self.inner().is_some_and(|i| i.module_has_symbol(name, module))
     }
     fn find_exporters(&self, func_name: &str) -> Vec<String> {
-        self.free(func_name);
         self.inner().map_or_else(Vec::new, |i| i.find_exporters(func_name))
     }
     fn ref_candidate_paths(&self, keys: &[String]) -> Vec<CanonicalPath> {
-        for k in keys {
-            self.free(k);
-        }
         self.inner().map_or_else(Vec::new, |i| i.ref_candidate_paths(keys))
     }
 
     // The whole index.
     fn ref_indexed_paths(&self) -> std::collections::HashSet<CanonicalPath> {
-        self.whole();
         self.inner().map_or_else(Default::default, |i| i.ref_indexed_paths())
     }
     fn for_each_cached(&self, f: &mut dyn FnMut(&str, &Arc<CachedModule>)) {
-        self.whole();
         if let Some(i) = self.inner() {
             i.for_each_cached(f)
         }
     }
     fn for_each_cached_file(&self, f: &mut dyn FnMut(&Arc<CachedModule>)) {
-        self.whole();
         if let Some(i) = self.inner() {
             i.for_each_cached_file(f)
         }
     }
     fn for_each_workspace_file(&self, f: &mut dyn FnMut(&Arc<CachedModule>)) {
-        self.whole();
         if let Some(i) = self.inner() {
             i.for_each_workspace_file(f)
         }
     }
     fn for_each_loader_shape(&self, f: &mut dyn FnMut(&str, &InferredType)) {
-        self.whole();
         if let Some(i) = self.inner() {
             i.for_each_loader_shape(f)
         }
     }
     fn complete_module_names(&self, prefix: &str) -> Vec<(String, Option<crate::model::file_analysis::FileRole>)> {
-        self.whole();
         self.inner().map_or_else(Vec::new, |i| i.complete_module_names(prefix))
     }
     fn visible_defs_with_prefix(
@@ -423,11 +335,9 @@ impl CrossFileLookup for IndexReads<'_> {
         prefix: &str,
         visible: &std::collections::HashSet<String>,
     ) -> Vec<(String, Arc<CachedModule>)> {
-        self.whole();
         self.inner().map_or_else(Vec::new, |i| i.visible_defs_with_prefix(prefix, visible))
     }
     fn defs_with_prefix(&self, prefix: &str) -> Vec<(String, Vec<Arc<CachedModule>>)> {
-        self.whole();
         self.inner().map_or_else(Vec::new, |i| i.defs_with_prefix(prefix))
     }
 }

@@ -48,13 +48,10 @@ shared.
 Only answers no frame above them shaped are stored (`Taint::CLEAN`): a
 subtree cut by a cycle that closed above it depends on the path it was
 reached from. A subtree the query's budget cut is asked again on a lane of
-its own and stored under the budgets (Query budgets, Cut answers). Ladders
-longer than 64 rungs are not stored, and the memo ages past 64 MiB per
+its own and stored under the budgets (Query budgets, Cut answers). The
+memo ages past 64 MiB per
 thread (`FoldMemo::age`: the older half is dropped). An entry is charged for
-everything its effect holds (`ChaseTrace::heap_bytes`), the list of exits and
-the set beside it among them: on Math::BigFloat (2026-12-22, cloud box) those
-are a fifth to half of what the cap counts. An exit itself is
-shared by every list naming it and is not charged to any.
+everything its effect holds (`ChaseTrace::heap_bytes`).
 
 A recursion is the exception, once solved (`promote_solved`). An answer cut
 at a frame above it is stored when that frame closes clean: the pass that
@@ -88,15 +85,12 @@ the finished analysis, index withheld.
 
 ## What an entry carries
 
-An answer is not only its value. A chase also records, for the bake, the
-ladder rungs it reached at its own opaque depth (`note_exit`) and whether
-anything beneath it poisoned the chase. These are the frame's `Effect`, built per frame and folded into the parent
-as frames close. Every memo entry (this memo, the per-query memo, the
-fan-out memo) carries its subtree's effect, and a hit replays it at the
-depth it is re-reached from: transparently it records the rungs a fresh
-chase would; under a combining frame (`in_opaque_frame`) any recorded rung
-poisons, as it would fresh. The bake reads the top-level effect from
-`query_with_residuals`.
+An answer is not only its value. A chase also records what it rests on:
+the binders of its question it read, the open frames that shaped it, a
+dispatch through an invocant no caller supplied, and a refused consult.
+These are the frame's `ChaseTrace`, built per frame and folded into the
+parent as frames close. Every memo entry (this memo, the per-query memo, the
+fan-out memo) carries its subtree's, and a hit replays it.
 
 **Every answer is its receiver's.** The receiver is part of the key, so N
 classes reading one inherited slot hold N entries, one per receiver, even
@@ -162,11 +156,10 @@ structural, not a list of sites:
   candidate memo and the sweep's verdict store hold, with each answer, the
   binders of its key the consult read; a hit records exactly those. Both
   are keyed by demand. The session's also holds what the candidate's walk
-  recorded (its exits, its poison, a dispatch through the invocant) and a
+  recorded (a dispatch through the invocant, a refused consult) and a
   hit replays it (`session::CandidateAnswer`): served without it, one
   question had two effects, smaller wherever the session answered first.
-  The sweep's verdicts carry no effect yet. A candidate list served from the session still logs
-  its exit (`IndexReads::asked_of`).
+  The sweep's verdicts carry no effect yet.
 - **The cycle guard is asked before any memo.** A question already on the
   path is that frame's recurrence whatever a memo holds for its key
   (`QueryState::on_path`, the per-query memo, this memo and the fan-out
@@ -185,7 +178,7 @@ structural, not a list of sites:
 - **An answer cut at a frame above owes that frame's effect.** Its trace
   carries the debt (`CutRead`: the frame, and the binders that reached the
   meeting question unchanged); when the frame closes, what it read of
-  those binders, its exits and its poison are the promoted answer's
+  those binders is the promoted answer's
   (`ClosedFrame`, `absorb_cut`). A candidate answer remembered beneath an
   unpaid debt records every binder of its key as read.
 
@@ -228,27 +221,15 @@ Asked with no arity, the `||=` meets itself through the slot and the cycle
 closes above the slot's frame; asked as a call (arity 0) the inner
 expression is another question, the cycle closes at the slot, and the
 slot's class ladder is consulted where the first walk never reached it.
-The exits and the poison differ by arity and no accessor read it. Recording
+No accessor read the arity. Recording
 where a cycle closes as a read of the binders its key compares is the
 sound answer and makes every such callable its caller's; it is not done
 (`TODO(cycle-close-binders)`, owned by the array-types stack).
 
-The same gap makes some answers depend on the order a memo was filled in.
-The memo is keyed exactly, so the `cursor` shape's `D::cursor` asked with no
-arity AFTER its arity-0 and arity-1 questions reads their stored answers
-where a fresh walk reaches the cycle through the slot: 36 of 864 questions
-of the probe (every receiver × arity × demand × arguments of the shape above
-and its neighbours, asked under one scope in reverse order) answer with an
-added `Declarers(Member{C, _cursor, Holds})` exit and no residuals, where
-fresh they carry residuals `[C::cursor, D::cursor]` and no such exit;
-forward order matches fresh throughout, and switching off each layer's own
-sharing leaves the count at 36. The value is the same, but
-the residuals decide whether the bake can mint a `Link`
-(`query_with_residuals`), so for such a callable the bake's choice between
-`Link` and `OpenNone` moves with ask order, and the fresh walk that never
-reaches the slot's class ladder may mint a `Link` without the slot's
-cross-file writers. The fix is the same TODO, owned by the term-algebra
-thread; `read_marks_tests.rs` keeps the probe as an ignored test.
+The value and the effect of every answer are a fresh walk's in whichever
+order the questions are asked: `read_marks_tests.rs` asks the shape above
+and its neighbours at every receiver, arity, demand and argument list under
+one scope, forwards and backwards.
 The audit scores within one bag address for a second reason of the same
 kind: a `Bound` argument frame carries the address, so two addresses of
 one bag hold separate entries computed on separate paths.
@@ -269,8 +250,7 @@ The demand is the exception: an answer is shared only under the demand it
 was asked under, read or not. Two members of one call cycle answer by
 whichever is solved first, which then holds the cycle open while the other
 reads the first's stored answer as a fixed value (Mojo::Server's `app`
-default and `build_app` give `None` one way and `Unknown` the other, with
-other exits). Exact hits meet that order already; serving across demands
+default and `build_app` give `None` one way and `Unknown` the other). Exact hits meet that order already; serving across demands
 reorders it, and no read of the demand is there to record. Across the
 other binders the audit finds no such difference on the corpora measured.
 
