@@ -1268,8 +1268,11 @@ impl WitnessReducer for JoinFold {
 
 /// The arms of a join folded: at a loop head, list arms merge structurally
 /// (pick 25), so the value coming in and each pass's appends are one list
-/// and the passes settle; anywhere else, the lattice join.
+/// and the passes settle; anywhere else, the lattice join. An arm that is a
+/// shared part of this join (`JoinRole::Shared`) joins as the arms it holds,
+/// so the width cap counts them all once, here.
 pub(super) fn join_arms_at(att: &WitnessAttachment, arms: &[InferredType], order: &dyn crate::model::file_analysis::TypeOrder) -> Option<InferredType> {
+    let arms = &arms.iter().cloned().flat_map(|t| t.parts()).collect::<Vec<_>>();
     match att {
         WitnessAttachment::Join { role: super::JoinRole::Head, .. } => {
             if let Some(t) = crate::model::file_analysis::merge_list_arms(arms, order) {
@@ -1278,6 +1281,9 @@ pub(super) fn join_arms_at(att: &WitnessAttachment, arms: &[InferredType], order
         }
         WitnessAttachment::Join { role: super::JoinRole::EntryOpen | super::JoinRole::WritesOpen, .. } => {
             return crate::model::file_analysis::join_all(arms, order).map(|t| super::mutation_extension::opened(t, order));
+        }
+        WitnessAttachment::Join { role: super::JoinRole::Shared, .. } => {
+            return crate::model::file_analysis::join_part(arms, order);
         }
         _ => {}
     }

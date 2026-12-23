@@ -1891,6 +1891,24 @@ impl<K: Kinds> Value<K> {
     /// Split `self` into union arms and what it says of the value's
     /// presence; `open` when some part is a value nothing names (`Unknown`,
     /// or an open union's `…`).
+    /// The values whose join this is, each within the cap: a union past it
+    /// ([`join_part`]) is its arms one by one, so a join over them caps what
+    /// the arms make together. Any other value is itself.
+    pub fn parts(self) -> Vec<Value<K>> {
+        let (mut arms, mut absent, mut open) = (Vec::new(), Absence::Proven, false);
+        self.collect_arms(&mut arms, &mut absent, &mut open);
+        if !over_cap(&arms) {
+            return vec![self];
+        }
+        match absent {
+            Absence::Proven => {}
+            Absence::Unproven => arms[0] = Value::Hopefully(Box::new(arms[0].clone())),
+            Absence::MaybeUndef => arms.push(Value::Undef),
+        }
+        arms.extend(open.then_some(Value::Unknown));
+        arms
+    }
+
     fn collect_arms(&self, arms: &mut Vec<Value<K>>, absent: &mut Absence, open: &mut bool) {
         match self {
             Value::Unknown => *open = true,
@@ -3027,6 +3045,17 @@ pub(super) fn join_all_traced_by<K: Kinds>(
         return Some(v);
     }
     Some(as_one_join(order, trace, |trace| rest.iter().fold(first.clone(), |acc, t| join_exact(&acc, t, order, trace))))
+}
+
+/// `join` over `types` for a join that reads the answer as one of its own
+/// arms: never widened, since the cap is the asking join's to take, once,
+/// over all it joins. Cut here, the part would read `Unknown` there, and the
+/// few arms beside it would be all the answer names. `None` for an empty
+/// list.
+pub fn join_part<K: Kinds>(types: &[Value<K>], order: &dyn TypeOrder) -> Option<Value<K>> {
+    let _exact = Exact::enter();
+    let (first, rest) = types.split_first()?;
+    Some(rest.iter().fold(first.clone(), |acc, t| join_exact(&acc, t, order, &mut |_| {})))
 }
 
 /// Join return/branch arms where some arm may be `undef` (a bare
