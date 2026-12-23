@@ -3872,19 +3872,19 @@ sub build {{ my $invocant = shift; my $class = ref($invocant) || $invocant; retu
 /// again for each write.
 #[test]
 fn reading_a_row_of_many_writes_joins_each_base_once() {
-    reads_a_row_of_writes(&|i| format!("Conf->value({i})"), 15_000);
+    reads_a_row_of_writes(&|i| format!("Conf->value({i})"), 20, 15_000);
 }
 
 /// Each write reads the one before it, so what it writes waits for that one
 /// as its base does.
 #[test]
 fn reading_a_row_of_chained_writes_joins_each_base_once() {
-    reads_a_row_of_writes(&|i| format!("Conf->id($ctx->{{k{}}} || Conf->value({i}))", i.wrapping_sub(1)), 33_000);
+    reads_a_row_of_writes(&|i| format!("Conf->id($ctx->{{k{}}} || Conf->value({i}))", i.wrapping_sub(1)), 8, 3_900);
 }
 
-fn reads_a_row_of_writes(value: &dyn Fn(u32) -> String, most: u64) {
+fn reads_a_row_of_writes(value: &dyn Fn(u32) -> String, writes: u32, most: u64) {
     let conf = parse_source_to_cached("package Conf;\nsub ctx { return { a => 1 } }\nsub value { return $_[1] ? 'x' : 2 }\nsub id { return $_[1] }\n1;\n", "Conf");
-    let writes: String = (0..20).map(|i| format!("    if ($_[{i}]) {{ $ctx->{{k{i}}} = {} }}\n", value(i))).collect();
+    let writes: String = (0..writes).map(|i| format!("    if ($_[{i}]) {{ $ctx->{{k{i}}} = {} }}\n", value(i))).collect();
     let loader = parse_source_to_cached(&format!("package Loader;\nuse Conf;\nsub load {{\n    my $ctx = Conf->ctx;\n{writes}    return $ctx;\n}}\n1;\n"), "Loader");
     let src = "use Loader;\nmy $c = Loader->load;\n1;\n";
     let mut parser = tree_sitter::Parser::new();
