@@ -1544,7 +1544,8 @@ const SHARED_ENTRY_MIN: usize = 16;
 /// N × N (body, write) pairs. The bodies share them instead: in position
 /// order, a suffix of the writes is at most log N blocks, each a power of
 /// two long and starting at a multiple of its length, and each block a body
-/// needs, of [`SHARED_ENTRY_MIN`] writes or more, is one `Entry` join, named by the span from its first write to its
+/// needs, of [`SHARED_ENTRY_MIN`] writes or more, is one `Entry` join, named
+/// by the span from its first write to its
 /// last (no body's span starts where a write lands).
 struct EntryWrites<'w> {
     /// Some later-running body writes a part of the variable: every entry
