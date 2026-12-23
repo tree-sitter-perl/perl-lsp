@@ -53,6 +53,11 @@ impl StringPattern {
         out
     }
 
+    /// The bytes the source fixes.
+    pub fn spelled_len(&self) -> usize {
+        self.0.iter().map(|p| if let Piece::Text(t) = p { t.len() } else { 0 }).sum()
+    }
+
     /// The string itself, when the source fixes all of it.
     pub fn complete(&self) -> Option<&str> {
         match self.0.as_slice() {

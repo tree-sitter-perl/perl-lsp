@@ -79,3 +79,25 @@ fn do_file_writes_no_lexical() {
     assert_eq!(typed("my $n = 1;\ndo $file;\n$n;\n"), kept);
     assert_ne!(typed("my $n = 1;\neval $code;\n$n;\n"), kept);
 }
+
+/// `C ? A : B` is one of two strings, and `A || B` one of two values.
+#[test]
+fn a_choice_between_paths_loads_each() {
+    let lib = "my $f = -r '../lib.pl' ? '../lib.pl' : 'lib.pl'; do $f;";
+    assert_eq!(paths(lib), ["../lib.pl", "lib.pl"]);
+    assert_eq!(paths("do($ENV{LIB} || 'lib.pl');"), ["lib.pl"]);
+    assert_eq!(paths("my $d = $c ? 'a' : 'b'; require \"./$d/x.pl\";"), ["./a/x.pl", "./b/x.pl"]);
+}
+
+/// Each choice doubles the spellings of a string that holds it, and each
+/// append of a string to itself its length.
+#[test]
+fn a_string_of_many_choices_is_read_as_far_as_the_limit() {
+    let choices: String = (0..40).map(|i| format!("my $c{i} = $x ? 'a{i}' : 'b{i}'; ")).collect();
+    let all: String = (0..40).map(|i| format!("$c{i}")).collect();
+    assert!(paths(&format!("{choices} do \"{all}.pl\";")).len() <= 1024);
+    let appends = "$s .= $x ? 'a' : 'b'; ".repeat(40);
+    assert!(paths(&format!("my $s = './'; {appends} do $s;")).len() <= 1024);
+    let doubled = "$d = \"$d$d\"; ".repeat(60);
+    assert!(paths(&format!("my $d = 'x'; {doubled} do $d;")).iter().all(|p| p.len() <= 5000));
+}
