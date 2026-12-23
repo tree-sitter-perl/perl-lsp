@@ -1340,7 +1340,7 @@ impl<'a> Builder<'a> {
         let payload = match left {
             WitnessPayload::Edge(base) => WitnessPayload::Projected {
                 base,
-                step: crate::model::witnesses::ProjectionStep::Defined,
+                step: crate::model::witnesses::ProjectionStep::Defined(crate::model::witnesses::Unstripped::Itself),
             },
             scalar => scalar,
         };
