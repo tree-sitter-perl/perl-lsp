@@ -1449,6 +1449,7 @@ fn a_module_nobody_installed_is_said_at_its_use_line() {
 
     let idx = ModuleIndex::new_for_test();
     idx.set_search_roots_for_test(&[std::env::temp_dir()]);
+    idx.set_workspace_root(None);
     assert_eq!(read(bare, &idx), (vec![], vec![]), "nobody looked yet");
     idx.request(Ask::Name("NotHere".into()));
     idx.wait_idle();

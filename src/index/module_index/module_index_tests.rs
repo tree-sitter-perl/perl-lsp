@@ -3019,6 +3019,7 @@ fn not_installed_needs_a_map_that_sees_what_is() {
     for (map, says) in [(DependencyMap::empty(), true), (DependencyMap::empty().without_installed(), false)] {
         let idx = ModuleIndex::new_for_test();
         idx.core.publish_dependency_map(Arc::new(map));
+        idx.set_workspace_root(None);
         assert!(!idx.is_not_installed("NotHere"), "nobody looked yet");
         idx.request(Ask::Name("NotHere".into()));
         idx.wait_idle();
