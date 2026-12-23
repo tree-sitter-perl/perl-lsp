@@ -248,6 +248,9 @@ pub(crate) fn extend_in_place_typing(shape: &mut InferredType, hops: &[WriteKey]
     // Entered from deep inside a query chase, and its own frame is large in
     // a debug build.
     let changed = crate::util::stack::with_stack_headroom(|| extend_on_stack(shape, hops, vtype, replaces, order, type_lazy));
+    if changed {
+        shape.settle_keys(order);
+    }
     // What the write built is strict too: a reorder can move a slot that may
     // be missing to one proven present.
     if changed && shape.holds_never_part() {

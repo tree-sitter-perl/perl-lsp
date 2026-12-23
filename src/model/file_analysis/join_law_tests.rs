@@ -103,7 +103,8 @@ fn held(rng: &mut Rng, depth: usize, recs: &[InferredType], order: &dyn TypeOrde
 /// union as a join made it.
 /// A container as the registry builds one: what its join alone answers, the
 /// parts with no value dropped or carried up.
-fn built(t: InferredType, order: &dyn TypeOrder) -> InferredType {
+fn built(mut t: InferredType, order: &dyn TypeOrder) -> InferredType {
+    t.settle_keys(order);
     join(&t, &t, order)
 }
 
@@ -114,7 +115,7 @@ fn value(rng: &mut Rng, depth: usize, recs: &[InferredType], order: &dyn TypeOrd
     }
     match rng.below(12) {
         0..=2 => {
-            let mut names = vec!["a", "b", "c", "d"];
+            let mut names = vec!["a", "b", "c", "d", "0", "1", "2", "70"];
             let keys: Vec<(String, Option<Held>)> = (0..rng.below(4))
                 .map(|_| {
                     let k = names.swap_remove(rng.below(names.len())).to_string();
@@ -295,15 +296,35 @@ fn fuzz_the_join_is_a_lattice_join_under_a_class_order() {
     hold("classes", &Classes, &[], equal);
 }
 
-// TODO(list-into-map-laws): two lists met as lists merge to a prefix and a
-// rest and forget the positions past the prefix; met as maps (one joined a
-// keyed shape first) they keep every position as a hoped-for key beside the
-// rest. One value, two spellings, by the order met. Owner: the array-types
-// design thread.
 #[test]
-#[ignore = "a list's positions are kept or dropped by whether it met a map first"]
-fn the_join_is_a_lattice_join_where_a_list_is_a_map() {
+fn fuzz_the_join_is_a_lattice_join_where_a_list_is_a_map() {
     hold("maps", &Maps, &[], equal);
+}
+
+/// A join asked for inside a store question is made on the values
+/// themselves: it is a lattice join there too, under every rule.
+#[test]
+fn fuzz_a_join_on_the_values_is_a_lattice_join() {
+    let rounds = std::env::var("JOIN_LAW_ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(4_000);
+    let mut report = String::new();
+    for (name, order) in [("no order", &Unordered as &dyn TypeOrder), ("classes", &Classes), ("maps", &Maps)] {
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        let mut grouped = Broken::default();
+        for round in 0..rounds {
+            let mut v = || value(&mut rng, 1 + round % 3, &[], order);
+            let (a, b, c) = (v(), v(), v());
+            let _exact = Exact::enter();
+            let j = |x: &InferredType, y: &InferredType| join(x, y, order);
+            let (left, right) = crate::solver::value::join::on_the_values(|| (j(&j(&a, &b), &c), j(&a, &j(&c, &b))));
+            if left != right {
+                grouped.note(|| format!("a = {}\nb = {}\nc = {}\n(a ⊔ b) ⊔ c = {}\na ⊔ (c ⊔ b) = {}", show(&a), show(&b), show(&c), show(&left), show(&right)), size(&[&a, &b, &c]));
+            }
+        }
+        if let Some((_, said)) = grouped.smallest {
+            report += &format!("{name}: {} of {rounds}, e.g.\n{said}\n", grouped.count);
+        }
+    }
+    assert!(report.is_empty(), "{report}");
 }
 
 #[test]
