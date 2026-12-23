@@ -3,6 +3,8 @@
 
 use super::*;
 use crate::cst::LiteralShape;
+use crate::model::file_analysis::{FileLoad, StringPattern};
+use super::consts::complete_strings;
 
 impl<'a> Builder<'a> {
     pub(super) fn visit_use(&mut self, node: Node<'a>) {
@@ -758,11 +760,12 @@ impl<'a> Builder<'a> {
     /// runtime `require` grants no compile-time keyword surface, so
     /// framework/plugin `UsesModule` triggers must not fire. `require
     /// VERSION` is a different node kind (`require_version_expression`)
-    /// and never reaches here; string-path and `$var` operands keep
-    /// their normal visitors (documentLink / variable navigation).
+    /// and never reaches here; any other operand is a path
+    /// (`record_file_load`).
     pub(super) fn visit_require(&mut self, node: Node<'a>) {
         let Some(operand) = node.named_child(0) else { return };
         if !operand.is(Kind::Bareword) {
+            self.record_file_load(operand);
             self.queue_children(node);
             return;
         }
@@ -777,6 +780,18 @@ impl<'a> Builder<'a> {
         self.imports.push(
             Import::new(name.to_string(), vec![], node_to_span(node), package).binding_nothing(true),
         );
+    }
+
+    /// `do PATH` / `require PATH`: the file run, as far as the path is
+    /// spelled. Which file that is, is the reader's question.
+    pub(super) fn record_file_load(&mut self, path: Node<'a>) {
+        let package = self.import_scope_at(path.start_position()).package().to_string();
+        let span = node_to_span(path);
+        for path in self.string_patterns(path) {
+            if path.names_a_file() {
+                self.file_loads.push(FileLoad { path, package: package.clone(), span });
+            }
+        }
     }
 
     /// Strings of a list-ish node, per-word spans included. Syntax
@@ -936,75 +951,6 @@ impl<'a> Builder<'a> {
             }
             _ => vec![],
         }
-    }
-
-    /// Try to resolve an interpolated string to concrete value(s).
-    /// Returns empty vec if any interpolated variable is unknown.
-    /// Returns multiple values if a variable resolves to multiple strings (loop var).
-    pub(super) fn try_fold_interpolated_string(&self, node: Node<'a>) -> Vec<String> {
-        // Find the string_content child
-        let Some(content) = crate::cst::string_content(node) else { return vec![] };
-
-        // Walk the string_content: split into literal text and interpolated variables.
-        // Named children are the scalars; text between/around them is literal.
-        let content_start = content.start_byte();
-        let content_end = content.end_byte();
-        let source_bytes = &self.source[content_start..content_end];
-
-        let mut segments: Vec<Vec<String>> = Vec::new();
-        let mut pos = 0usize; // position within source_bytes
-
-        for i in 0..content.named_child_count() {
-            if let Some(var_node) = content.named_child(i) {
-                if !var_node.is(Kind::Scalar) {
-                    return vec![]; // complex interpolation, bail
-                }
-                // Literal text before this variable
-                let var_start = var_node.start_byte() - content_start;
-                if var_start > pos {
-                    let literal = std::str::from_utf8(&source_bytes[pos..var_start]).unwrap_or("");
-                    if !literal.is_empty() {
-                        segments.push(vec![literal.to_string()]);
-                    }
-                }
-                // Resolve the variable — canonicalize via the `varname`
-                // child so the braced form (`${verb}`) keys the same
-                // `$verb` as the bare `$verb`; the raw scalar text carries
-                // the braces and would miss the loop/lexical binding.
-                let key = match var_node.named_child(0).and_then(|v| v.utf8_text(self.source).ok()) {
-                    Some(bare) if !bare.is_empty() => format!("${bare}"),
-                    _ => return vec![],
-                };
-                match self.resolve_constant_strings(&key, var_node) {
-                    Some(values) if !values.is_empty() => segments.push(values),
-                    _ => return vec![],
-                }
-                pos = var_node.end_byte() - content_start;
-            }
-        }
-        // Literal text after last variable
-        if pos < source_bytes.len() {
-            let literal = std::str::from_utf8(&source_bytes[pos..]).unwrap_or("");
-            if !literal.is_empty() {
-                segments.push(vec![literal.to_string()]);
-            }
-        }
-
-        if segments.is_empty() {
-            return vec![];
-        }
-        // Cartesian product of all segments
-        let mut result = vec![String::new()];
-        for seg in segments {
-            let mut next = Vec::new();
-            for prefix in &result {
-                for val in &seg {
-                    next.push(format!("{}{}", prefix, val));
-                }
-            }
-            result = next;
-        }
-        result
     }
 
     /// Extract `name => { -as => 'local' }` renames from a use statement's
@@ -1377,6 +1323,7 @@ impl<'a> Builder<'a> {
                 match fold {
                     ConstFold::Literal(text, span) => self.write_constant_literal(&var, at, text, span),
                     ConstFold::Values(values) => self.write_constant(&var, at, values),
+                    ConstFold::Partial(patterns) => self.write_partial_strings(&var, at, patterns),
                     ConstFold::Callable(callable) => self.write_constant_callable(&var, at, callable),
                 }
             }
@@ -1438,11 +1385,7 @@ impl<'a> Builder<'a> {
         let appended = (crate::cst::assign_op(node) == Some(crate::cst::AssignOp::Append))
             .then(|| {
                 let right = node.field(Field::Right)?;
-                let tails = match right.kind_of() {
-                    Kind::InterpolatedStringLiteral => self.try_fold_interpolated_string(right),
-                    Kind::StringLiteral => crate::cst::string_content_text(right, self.source).into_iter().collect(),
-                    _ => Vec::new(),
-                };
+                let tails = self.enumerate_string_values(right);
                 if tails.is_empty() {
                     return None;
                 }
@@ -1471,14 +1414,18 @@ impl<'a> Builder<'a> {
             return ConstFold::Values(None);
         }
         match rhs {
-            Some(right) if right.is(Kind::InterpolatedStringLiteral) => {
-                ConstFold::Values(Some(self.try_fold_interpolated_string(right)))
-            }
             Some(right) if right.is(Kind::StringLiteral) => match crate::cst::string_value(right, self.source) {
                 Some((text, span)) => ConstFold::Literal(text, span),
                 None => ConstFold::Values(None),
             },
             Some(right) if crate::cst::is_written_callable(right) => ConstFold::Callable(right),
+            Some(right) if right.is(Kind::InterpolatedStringLiteral) || crate::cst::is_concat(right) => {
+                let patterns = self.string_patterns(right);
+                match complete_strings(&patterns) {
+                    Some(values) => ConstFold::Values(Some(values)),
+                    None => ConstFold::Partial(patterns),
+                }
+            }
             _ => ConstFold::Values(None),
         }
     }
@@ -1872,6 +1819,7 @@ pub(super) fn qualifier_admits_local_sub(qualifier: Option<&str>, sym_package: O
 enum ConstFold<'a> {
     Literal(String, Span),
     Values(Option<Vec<String>>),
+    Partial(Vec<StringPattern>),
     Callable(Node<'a>),
 }
 

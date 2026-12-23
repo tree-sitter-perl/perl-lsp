@@ -73,6 +73,7 @@ impl FileAnalysis {
             export_tags,
             reexport_modules,
             lib_roots,
+            file_loads,
             type_provenance,
             namespace_ranges,
             mut witnesses,
@@ -106,6 +107,7 @@ impl FileAnalysis {
             export_tags,
             reexport_modules,
             lib_roots,
+            file_loads,
             origin: None,
             referenced_identities: Vec::new(),
             type_provenance,
@@ -970,6 +972,7 @@ impl FileAnalysis {
         h.bindings = self.imports.heap_bytes()
             + vcap(&self.call_bindings)
             + vcap(&self.fold_ranges)
+            + vcap(&self.file_loads)
             + vcap(&self.unreadable);
 
         // flat fact vectors. The pack and plugin lanes add their own.

@@ -10,7 +10,8 @@
 //! write in source order, with no branch or loop joins.
 
 use super::*;
-use crate::model::file_analysis::Binding;
+use crate::cst::LiteralShape;
+use crate::model::file_analysis::{Binding, StringPattern};
 use crate::model::witnesses::ReadPoint;
 use crate::model::conventions::{name_match_key, split_qualified, split_qualified_var, PERL_SPELLINGS};
 
@@ -18,6 +19,9 @@ use crate::model::conventions::{name_match_key, split_qualified, split_qualified
 pub(super) enum Folded<'a> {
     /// The strings the name may hold (one per iteration for a loop binding).
     Strings(Vec<String>),
+    /// Strings with a part the source does not fix (`"$dir/web-lib.pl"`).
+    /// No reader of `Strings` sees one.
+    Partial(Vec<StringPattern>),
     /// The one callable written into it, as written: `sub {...}` or
     /// `\&name`. A reader takes it as if written at the read.
     Callable(Node<'a>),
@@ -159,7 +163,7 @@ impl<'a> Builder<'a> {
         }
         match self.visible_constant(name, read)?.value.as_ref()? {
             Folded::Strings(values) => Some(values.clone()),
-            Folded::Callable(_) => None,
+            Folded::Partial(_) | Folded::Callable(_) => None,
         }
     }
 
@@ -168,8 +172,71 @@ impl<'a> Builder<'a> {
     pub(super) fn resolve_constant_callable(&self, name: &str, read: Node<'a>) -> Option<Node<'a>> {
         match self.visible_constant(name, read)?.value.as_ref()? {
             Folded::Callable(node) => Some(*node),
-            Folded::Strings(_) => None,
+            Folded::Strings(_) | Folded::Partial(_) => None,
         }
+    }
+
+    /// The strings `name` may hold where `read` is, each as far as the source
+    /// fixes it: one gap for a name the fold knows nothing about.
+    fn resolve_string_patterns(&self, name: &str, read: Node<'a>) -> Vec<StringPattern> {
+        if let Some(values) = self.resolve_constant_strings(name, read) {
+            return values.into_iter().map(StringPattern::text).collect();
+        }
+        match self.visible_constant(name, read).and_then(|w| w.value.as_ref()) {
+            Some(Folded::Partial(patterns)) => patterns.clone(),
+            _ => vec![StringPattern::gap()],
+        }
+    }
+
+    /// The strings `expr` may spell, each as far as the source fixes it.
+    /// THE reader of a string expression: literals, interpolation,
+    /// `.`-concatenation, and names the fold knows. One value per
+    /// combination of its parts' values; anything else is a gap.
+    pub(super) fn string_patterns(&self, expr: Node<'a>) -> Vec<StringPattern> {
+        let expr = crate::cst::peel_groups(expr);
+        match expr.kind_of() {
+            Kind::InterpolatedStringLiteral => self.interpolated_patterns(expr),
+            _ if crate::cst::literal_shape(expr) == Some(LiteralShape::Str) => {
+                vec![StringPattern::text(crate::cst::string_content_text(expr, self.source).unwrap_or_default())]
+            }
+            Kind::BinaryExpression if crate::cst::is_concat(expr) => each_combination(
+                [Field::Left, Field::Right]
+                    .into_iter()
+                    .map(|side| expr.field(side).map_or_else(|| vec![StringPattern::gap()], |o| self.string_patterns(o))),
+            ),
+            Kind::Scalar => match self.scalar_name(expr) {
+                Some(name) => self.resolve_string_patterns(&name, expr),
+                None => vec![StringPattern::gap()],
+            },
+            Kind::Bareword => self.resolve_string_patterns(expr.utf8_text(self.source).unwrap_or_default(), expr),
+            _ => vec![StringPattern::gap()],
+        }
+    }
+
+    fn interpolated_patterns(&self, node: Node<'a>) -> Vec<StringPattern> {
+        let Some(content) = crate::cst::string_content(node) else { return vec![StringPattern::default()] };
+        let text = |from: usize, to: usize| {
+            vec![StringPattern::text(String::from_utf8_lossy(&self.source[from..to]).into_owned())]
+        };
+        let mut parts = Vec::new();
+        let mut at = content.start_byte();
+        for part in content.named() {
+            parts.push(text(at, part.start_byte()));
+            parts.push(match part.kind_of() {
+                Kind::Scalar => self.string_patterns(part),
+                _ => vec![StringPattern::gap()],
+            });
+            at = part.end_byte();
+        }
+        parts.push(text(at, content.end_byte()));
+        each_combination(parts)
+    }
+
+    /// A scalar as the fold keys it: `${name}` is `$name`. `None` for a
+    /// dereference, which names no variable.
+    fn scalar_name(&self, scalar: Node<'a>) -> Option<String> {
+        let name = crate::cst::varname_child(scalar).filter(|n| n.named().next().is_none())?;
+        name.utf8_text(self.source).ok().filter(|n| !n.is_empty()).map(|n| format!("${n}"))
     }
 
     /// `read` evaluated once per iteration of the innermost loop binding in
@@ -236,6 +303,12 @@ impl<'a> Builder<'a> {
         self.push_constant(name, at, Some(Folded::Strings(values)), None, true);
     }
 
+    /// After `write`, `name` holds one of `patterns`: strings the source
+    /// fixes only in part.
+    pub(super) fn write_partial_strings(&mut self, name: &str, write: Node<'_>, patterns: Vec<StringPattern>) {
+        self.push_constant(name, write.end_position(), Some(Folded::Partial(patterns)), None, false);
+    }
+
     /// `write_constant` for a scalar bound to exactly one string literal,
     /// keeping the literal's span for rename.
     pub(super) fn write_constant_literal(&mut self, name: &str, write: Node<'_>, value: String, source: Span) {
@@ -262,4 +335,18 @@ impl<'a> Builder<'a> {
         let key = self.const_key(name, at);
         self.consts.writes.entry(key).or_default().push(Write { at, value, source, iterates });
     }
+}
+
+/// The strings `parts` spell in order, one per combination of their values.
+fn each_combination(parts: impl IntoIterator<Item = Vec<StringPattern>>) -> Vec<StringPattern> {
+    parts.into_iter().fold(vec![StringPattern::default()], |heads, tails| {
+        heads.iter().flat_map(|head| tails.iter().map(move |tail| head.then(tail))).collect()
+    })
+}
+
+/// The strings themselves, when the source fixes all of every one. An empty
+/// string names nothing.
+pub(super) fn complete_strings(patterns: &[StringPattern]) -> Option<Vec<String>> {
+    let values: Option<Vec<String>> = patterns.iter().map(|p| p.complete().map(str::to_string)).collect();
+    values.map(|v| v.into_iter().filter(|s| !s.is_empty()).collect())
 }

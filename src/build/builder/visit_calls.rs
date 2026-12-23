@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::cst::LiteralShape;
+use super::consts::complete_strings;
 
 impl<'a> Builder<'a> {
     pub(super) fn visit_var_ref(&mut self, node: Node<'a>) {
@@ -1610,53 +1611,14 @@ impl<'a> Builder<'a> {
     /// plugin registration names (`$app->helper("get_$name" => …)`).
     pub(super) fn enumerate_string_values(&self, expr: Node<'a>) -> Vec<String> {
         match (crate::cst::literal_shape(expr), expr.kind_of()) {
-            // An interpolating string folds its parts; a plain one is its text.
-            (Some(LiteralShape::Str), Kind::InterpolatedStringLiteral) => {
-                self.try_fold_interpolated_string(expr)
-            }
-            (Some(LiteralShape::Str), _) => crate::cst::string_content_text(expr, self.source).into_iter().collect(),
             (Some(LiteralShape::List), _) => crate::cst::nth_element(expr, 0)
                 .map(|c| self.enumerate_string_values(c))
                 .unwrap_or_default(),
-            (None, Kind::BinaryExpression) => self.try_fold_string_concat(expr),
-            (None, Kind::Scalar | Kind::Array | Kind::Hash | Kind::Bareword) => self
+            (None, Kind::Array | Kind::Hash) => self
                 .resolve_constant_strings(expr.utf8_text(self.source).unwrap_or(""), expr)
                 .unwrap_or_default(),
-            _ => vec![],
+            _ => complete_strings(&self.string_patterns(expr)).unwrap_or_default(),
         }
-    }
-
-    /// Fold a `.`-concatenation of constant-resolvable operands into name(s).
-    /// Returns empty if any operand can't be resolved to a concrete string —
-    /// the "don't fabricate a partial name" boundary.
-    pub(super) fn try_fold_string_concat(&self, node: Node<'a>) -> Vec<String> {
-        // Cartesian product across operands so a loop-var operand expands.
-        let mut acc: Vec<String> = vec![String::new()];
-        for child in crate::cst::NodeExt::elements(&node) {
-            let pieces: Vec<String> = match child.kind_of() {
-                Kind::StringLiteral => crate::cst::string_content_text(child, self.source).into_iter().collect(),
-                Kind::InterpolatedStringLiteral => self.try_fold_interpolated_string(child),
-                Kind::BinaryExpression => self.try_fold_string_concat(child),
-                Kind::Scalar => {
-                    let varname = child.named_child(0);
-                    match varname.and_then(|v| v.utf8_text(self.source).ok()) {
-                        Some(bare) if !bare.is_empty() => self
-                            .resolve_constant_strings(&format!("${}", bare), child)
-                            .unwrap_or_default(),
-                        _ => vec![],
-                    }
-                }
-                _ => vec![],
-            };
-            if pieces.is_empty() {
-                return vec![]; // unresolvable operand → don't guess
-            }
-            acc = acc
-                .iter()
-                .flat_map(|prefix| pieces.iter().map(move |p| format!("{}{}", prefix, p)))
-                .collect();
-        }
-        acc.into_iter().filter(|s| !s.is_empty()).collect()
     }
 
     /// Walk the glob's interpolated string AST to find the exported name(s) after "::".

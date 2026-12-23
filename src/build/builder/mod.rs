@@ -462,6 +462,8 @@ struct Builder<'a> {
     /// `use lib` arguments, as written. Flushed into
     /// `FileAnalysis.lib_roots` — the per-asker half of module visibility.
     lib_roots: Vec<String>,
+    /// Flushed into `FileAnalysis.file_loads`.
+    file_loads: Vec<crate::model::file_analysis::FileLoad>,
     /// Plugin-declared namespaces collected during the walk via
     /// `EmitAction::PluginNamespace`. Flushed into the final
     /// `FileAnalysis.plugin.namespaces`.
