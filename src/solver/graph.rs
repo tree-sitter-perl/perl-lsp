@@ -1331,10 +1331,11 @@ impl Store {
             dirty = next;
         }
         self.judge_mono(unmono);
+        let reach = self.reached(&cells[..roots], &rd.deps);
         if cfg!(any(test, debug_assertions)) {
-            self.check_idempotent(&cells, !incremental);
+            self.check_idempotent(&cells, !incremental, &reach);
         }
-        self.close_rounds(&cells, roots, &rd.deps);
+        self.close_rounds(&cells, &reach);
         self.core.stats.rounds += rounds;
         rounds
     }
@@ -1342,10 +1343,14 @@ impl Store {
     /// I1 (Lean, identity laws): one more evaluation of every cell against
     /// the settled store makes no cell and moves no value, ids included.
     /// With every cell a site this is the equality stop the rounds test.
-    fn check_idempotent(&mut self, cells: &[N], whole: bool) {
+    ///
+    /// A join no root reaches (`reach`) may lag its members: the rounds end
+    /// without counting it, and `close_rounds` forgets it, so nothing reads
+    /// it again. Any other cell is kept for the next reader and must hold.
+    fn check_idempotent(&mut self, cells: &[N], whole: bool, reach: &[bool]) {
         let made = self.core.ops.len();
         for &c in cells {
-            if !self.live(c) {
+            if !self.live(c) || (!reach[c as usize] && matches!(self.core.ops[c as usize], Op::Join(_))) {
                 continue;
             }
             let op = self.core.eval(&self.vals, c);
@@ -1435,8 +1440,7 @@ impl Store {
     /// The cells of a settle are final. A join no value names may hold a
     /// value its members no longer give (it lagged them, and nothing counted
     /// it): a later join of the same set makes a cell of its own.
-    fn close_rounds(&mut self, cells: &[N], roots: usize, deps: &HashMap<N, Vec<N>>) {
-        let reach = self.reached(&cells[..roots], deps);
+    fn close_rounds(&mut self, cells: &[N], reach: &[bool]) {
         let (rank, lmax) = std::mem::take(&mut self.seen);
         let bound = rank_bound(cells.len() as u64, self.core.keys.len() as u64, lmax);
         let st = &mut self.core.stats;
@@ -1527,10 +1531,11 @@ impl Store {
                 break;
             }
         }
+        let reach = self.reached(&cells[..roots], &rd.deps);
         if cfg!(any(test, debug_assertions)) {
-            self.check_idempotent(&cells, true);
+            self.check_idempotent(&cells, true, &reach);
         }
-        self.close_rounds(&cells, roots, &rd.deps);
+        self.close_rounds(&cells, &reach);
         self.core.stats.rounds += passes;
         passes
     }
