@@ -51,8 +51,9 @@ asks never solve one key at once; others read the bag meanwhile), records
 the residual, writes the row at once and answers from it. A hit reads the
 row and no bag.
 
-A row is stamped with `FileAnalysis::equations_stamp`: the content
-fingerprint of the file's bag as sealed at build. An enriched copy has no
+A row is stamped with `FileAnalysis::equations_stamp`: a hash of the
+file's bag as sealed at build and of what the query context hands out
+beside it (scopes, symbols, packages), since an answer reads those too. An enriched copy has no
 stamp (its bag is not the one a row was solved from), so it neither reads
 nor writes rows. A row whose stamp differs is not read. Rows of a file the
 store forgets go with it (`forget_stored_rows`). The derivation fingerprint
