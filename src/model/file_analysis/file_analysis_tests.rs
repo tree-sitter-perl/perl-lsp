@@ -41,7 +41,7 @@ fn constraint(var: &str, row: usize, inferred_type: InferredType) -> TypeConstra
             start: Point::new(row, 0),
             end: Point::new(row, 20),
         },
-        inferred_type,
+        inferred_type: crate::model::witnesses::BagType(inferred_type),
     }
 }
 
@@ -188,7 +188,7 @@ fn test_resolve_sub_return_type() {
     fa.witnesses.push(Witness {
         attachment: WitnessAttachment::Symbol(SymbolId(0)),
         source: WitnessSource::Builder("local_return".into()),
-        payload: WitnessPayload::InferredType(InferredType::HashRef),
+        payload: WitnessPayload::InferredType(crate::model::witnesses::BagType(InferredType::HashRef)),
         span: zero_span,
     });
     assert_eq!(
@@ -4664,7 +4664,7 @@ fn a_constructed_value_is_each_arms_new_object() {
     fa.witnesses.push(Witness {
         attachment: WitnessAttachment::Expr(class_of),
         source: WitnessSource::Builder("test".into()),
-        payload: WitnessPayload::InferredType(arms),
+        payload: WitnessPayload::InferredType(crate::model::witnesses::BagType(arms)),
         span: class_of,
     });
     fa.witnesses.push(Witness {

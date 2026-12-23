@@ -529,7 +529,7 @@ fn a_defined_region_is_an_edge_to_its_read() {
     assert!(
         !fa.witnesses.all().iter().any(|w| matches!(
             (&w.attachment, &w.payload),
-            (WitnessAttachment::Place(_), WitnessPayload::InferredType(InferredType::ClassName(_)))
+            (WitnessAttachment::Place(_), WitnessPayload::InferredType(t)) if matches!(t.raw(), InferredType::ClassName(_))
         )),
         "no stripped value is materialized on the place",
     );

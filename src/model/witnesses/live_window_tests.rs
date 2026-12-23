@@ -45,29 +45,29 @@ fn random_bag(seed: u64) -> WitnessBag {
             12 => {
                 let rhs = Span { start: at(row, 5), end: at(row, 9) };
                 let target = WitnessAttachment::Expr(rhs);
-                bag.push(witness(target.clone(), WitnessPayload::InferredType(class(g.next(4))), rhs.start, rhs.end));
+                bag.push(witness(target.clone(), WitnessPayload::InferredType(BagType(class(g.next(4)))), rhs.start, rhs.end));
                 (WitnessPayload::Edge(target), start, region_end)
             }
-            2 => point(WitnessPayload::InferredType(class(g.next(4)))),
-            3 => (WitnessPayload::InferredType(class(g.next(4))), start, region_end),
-            4 => point(WitnessPayload::InferredType(InferredType::String)),
-            5 => (WitnessPayload::InferredType(InferredType::Numeric), start, region_end),
-            6 => point(WitnessPayload::ReturnExpr(ReturnExpr::Concrete(class(9)))),
+            2 => point(WitnessPayload::InferredType(BagType(class(g.next(4))))),
+            3 => (WitnessPayload::InferredType(BagType(class(g.next(4)))), start, region_end),
+            4 => point(WitnessPayload::InferredType(BagType(InferredType::String))),
+            5 => (WitnessPayload::InferredType(BagType(InferredType::Numeric)), start, region_end),
+            6 => point(WitnessPayload::ReturnExpr(ReturnExpr::Concrete(BagType(class(9))))),
             // Regions overlap, and two can disagree.
-            9 => point(WitnessPayload::InferredType(InferredType::Regexp)),
+            9 => point(WitnessPayload::InferredType(BagType(InferredType::Regexp))),
             10 => {
                 let t = if g.next(2) == 0 { InferredType::String } else { InferredType::Numeric };
-                (WitnessPayload::InferredType(t), start, at(row + g.next(6), 2))
+                (WitnessPayload::InferredType(BagType(t)), start, at(row + g.next(6), 2))
             }
             7 => {
                 let rhs = Span { start: at(row, 5), end: at(row, 9) };
                 let target = WitnessAttachment::Expr(rhs);
                 if g.next(4) > 0 {
-                    bag.push(witness(target.clone(), WitnessPayload::InferredType(class(g.next(4))), rhs.start, rhs.end));
+                    bag.push(witness(target.clone(), WitnessPayload::InferredType(BagType(class(g.next(4)))), rhs.start, rhs.end));
                 }
                 point(WitnessPayload::Edge(target))
             }
-            _ => point(WitnessPayload::InferredType(InferredType::ArrayRef)),
+            _ => point(WitnessPayload::InferredType(BagType(InferredType::ArrayRef))),
         };
         bag.push(witness(var(), payload, s, e));
     }
@@ -86,7 +86,7 @@ fn only_the_windowed_fold_claims_windowed_payloads() {
     )))] {
         for payload in [
             WitnessPayload::Reset,
-            WitnessPayload::InferredType(InferredType::HashRef),
+            WitnessPayload::InferredType(BagType(InferredType::HashRef)),
             WitnessPayload::Edge(WitnessAttachment::Expr(Span { start: here, end: here })),
         ] {
             assert!(payload.is_windowed());
@@ -220,7 +220,7 @@ fn the_latest_write_is_the_same_through_the_index() {
 }
 
 fn bound(ty: InferredType, enforcement: Enforcement, extent: Extent, start: Point) -> Witness {
-    witness(var(), WitnessPayload::Bound { ty: BoundType::Type(ty), evidence: Evidence::Declared(enforcement), extent }, start, start)
+    witness(var(), WitnessPayload::Bound { ty: BoundType::Type(BagType(ty)), evidence: Evidence::Declared(enforcement), extent }, start, start)
 }
 
 fn read(bag: &WitnessBag, p: Point) -> ReducedValue {
@@ -238,7 +238,7 @@ fn a_region_reads_by_the_write_rule_unless_it_is_a_proof() {
     let region = |bag: &mut WitnessBag, payload| bag.push(witness(var(), payload, at(2, 0), at(4, 0)));
     let mut written = WitnessBag::new();
     written.push(bound(base.clone(), Enforcement::Converted, Extent::Lifetime, at(1, 0)));
-    region(&mut written, WitnessPayload::InferredType(other.clone()));
+    region(&mut written, WitnessPayload::InferredType(BagType(other.clone())));
     assert_eq!(read(&written, at(3, 0)), ReducedValue::Type(base.clone()), "a converted write reads the bound");
     let mut proven = written.clone();
     region(&mut proven, WitnessPayload::Proof);
@@ -249,7 +249,7 @@ fn a_region_reads_by_the_write_rule_unless_it_is_a_proof() {
     // which keeps every written value, does not read the guard's refinement.
     let mut advisory = WitnessBag::new();
     advisory.push(bound(base.clone(), Enforcement::Advisory, Extent::Lifetime, at(1, 0)));
-    region(&mut advisory, WitnessPayload::InferredType(other.clone()));
+    region(&mut advisory, WitnessPayload::InferredType(BagType(other.clone())));
     region(&mut advisory, WitnessPayload::Proof);
     assert_eq!(read(&advisory, at(3, 0)), ReducedValue::Type(other));
     assert_eq!(read_anywhere(&advisory), ReducedValue::Type(base));
@@ -268,14 +268,14 @@ fn read_anywhere(bag: &WitnessBag) -> ReducedValue {
 fn an_advisory_bound_answers_only_for_an_unknown_value() {
     let mut bag = WitnessBag::new();
     bag.push(bound(InferredType::Numeric, Enforcement::Advisory, Extent::Lifetime, at(1, 0)));
-    bag.push(witness(var(), WitnessPayload::InferredType(InferredType::String), at(2, 0), at(2, 0)));
+    bag.push(witness(var(), WitnessPayload::InferredType(BagType(InferredType::String)), at(2, 0), at(2, 0)));
     bag.push(witness(var(), WitnessPayload::Reset, at(3, 0), at(3, 0)));
-    bag.push(witness(var(), WitnessPayload::InferredType(InferredType::Unknown), at(3, 0), at(3, 0)));
+    bag.push(witness(var(), WitnessPayload::InferredType(BagType(InferredType::Unknown)), at(3, 0), at(3, 0)));
     assert_eq!(read(&bag, at(2, 5)), ReducedValue::Type(InferredType::String));
     assert_eq!(read(&bag, at(3, 5)), ReducedValue::Type(InferredType::Numeric));
     let mut checked = WitnessBag::new();
     checked.push(bound(InferredType::Numeric, Enforcement::Checked, Extent::Lifetime, at(1, 0)));
-    checked.push(witness(var(), WitnessPayload::InferredType(InferredType::String), at(2, 0), at(2, 0)));
+    checked.push(witness(var(), WitnessPayload::InferredType(BagType(InferredType::String)), at(2, 0), at(2, 0)));
     assert_eq!(read(&checked, at(2, 5)), ReducedValue::Type(InferredType::Numeric));
 }
 
