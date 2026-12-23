@@ -46,6 +46,8 @@ pub(crate) fn warm_ctl_query() {
 pub(crate) fn control_view<'s>(matches: impl IntoIterator<Item = Vec<(CtlCap, usize, Span, &'s str, Point)>>) -> ControlView {
     let mut view = ControlView::default();
     let mut by_node: HashMap<usize, usize> = HashMap::new();
+    // Each clause of a chain (`CtlCap::Chain`), with the chain's node.
+    let mut clauses: Vec<(usize, usize)> = Vec::new();
     let label = |view: &mut ControlView, text: &str| -> u32 {
         match view.labels.iter().position(|l| l == text) {
             Some(i) => i as u32,
@@ -99,7 +101,7 @@ pub(crate) fn control_view<'s>(matches: impl IntoIterator<Item = Vec<(CtlCap, us
         if matches!(kind, ControlKind::Loop { once: true, .. }) {
             view.constructs[ix].kind = kind;
         }
-        for &(cap, _, span, text, tail) in &m {
+        for &(cap, id, span, text, tail) in &m {
             let role = match cap {
                 CtlCap::Cond => {
                     view.constructs[ix].cond.get_or_insert(span);
@@ -112,6 +114,10 @@ pub(crate) fn control_view<'s>(matches: impl IntoIterator<Item = Vec<(CtlCap, us
                 CtlCap::Label => {
                     let name = label(&mut view, text);
                     view.constructs[ix].label = Some(name);
+                    continue;
+                }
+                CtlCap::Chain => {
+                    clauses.push((ix, id));
                     continue;
                 }
                 CtlCap::Then => ArmRole::When(true),
@@ -130,6 +136,13 @@ pub(crate) fn control_view<'s>(matches: impl IntoIterator<Item = Vec<(CtlCap, us
                 c.arms.push(arm);
             }
         }
+    }
+    for (ix, chain) in clauses {
+        let Some(&chain) = by_node.get(&chain) else { continue };
+        let end = view.constructs[ix].span.end;
+        let later: Vec<Arm> =
+            view.constructs[chain].arms.iter().filter(|a| a.role == ArmRole::When(false) && a.span.start >= end).cloned().collect();
+        view.constructs[ix].arms.extend(later);
     }
     view.constructs.sort_by_key(|c| (c.span.start.row, c.span.start.column, std::cmp::Reverse((c.span.end.row, c.span.end.column))));
     // Only a try's arms unwind to a handler.

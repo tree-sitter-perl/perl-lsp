@@ -143,15 +143,21 @@ fn through(path: &[Connective], mut holds: bool) -> Option<bool> {
 }
 
 /// The regions match `mid`'s positions cover, each with whether its
-/// condition holds there.
+/// condition holds there: its own arms, and for a clause of a chain
+/// (`@ctl.chain`), each `else` arm of the chain written after it.
 fn positions(ad: &Adorned<'_, '_, '_>, mid: usize) -> Vec<(Span, bool)> {
-    ad.of_match(mid)
-        .filter_map(|e| match e.cap {
-            Capture::Ctl(CtlCap::Then) => Some((e.span(), true)),
-            Capture::Ctl(CtlCap::Else) => Some((e.span(), false)),
-            _ => None,
-        })
-        .collect()
+    let own = ad.of_match(mid).filter_map(|e| match e.cap {
+        Capture::Ctl(CtlCap::Then) => Some((e.span(), true)),
+        Capture::Ctl(CtlCap::Else) => Some((e.span(), false)),
+        _ => None,
+    });
+    let mut out: Vec<(Span, bool)> = own.collect();
+    let branch = Capture::Ctl(CtlCap::Branch);
+    if let (Some(chain), Some(clause)) = (ad.in_match(mid, Capture::Ctl(CtlCap::Chain)), ad.in_match(mid, branch)) {
+        let arms = ad.on(chain).filter(|e| e.cap == branch).flat_map(|e| ad.of_match(e.match_id));
+        out.extend(arms.filter(|e| e.cap == Capture::Ctl(CtlCap::Else) && e.start >= clause.end).map(|e| (e.span(), false)));
+    }
+    out
 }
 
 /// One condition above an atom that the climb reaches through

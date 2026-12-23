@@ -402,6 +402,12 @@ spelled! {
         /// A position match's construct that tests its condition again
         /// after each run of its arm (a loop): a `@ctl.leave.break` or
         /// `@ctl.leave.continue` in the arm goes to the loop, so the arm leaves only where none is in it.
+        /// The construct whose later `else` arms run where this branch's
+        /// condition fails, for a grammar that lists a chain's clauses side
+        /// by side (python's `elif`, php's `elseif`). Stated once per
+        /// clause: a pattern pairing a clause with each later one matches
+        /// every pair.
+        Chain = "chain",
         Loop = "loop",
         /// A loop whose body runs once before its first test (`do … while`).
         LoopOnce = "loop.once",
@@ -726,12 +732,15 @@ spelled! {
         Variadic = "variadic",
         /// How a call reaches the parameter (`ParamPass`), stated on it: by
         /// place or by name (the default a language's parameters take), by
-        /// name only, by place only. A separator that narrows the default
-        /// (python's bare `*` and `/`) states the narrower mode on the
-        /// parameters it governs, and the narrower one wins.
+        /// name only. A separator that narrows the default to names (python's
+        /// bare `*`) states so on the parameters it governs, and wins.
         Either = "either",
         ByName = "by_name",
-        ByPlace = "by_place",
+        /// The separator (python's `/`) every parameter written before it is
+        /// reached by place only. It is captured alone: a pattern pairing it
+        /// with each parameter holds one open match per parameter, which the
+        /// query engine compares with each other.
+        PlacesEnd = "places_end",
         /// A variadic that collects only the places left (`*args`) or only
         /// the names left (`**kw`); a bare `@arity.variadic` collects both.
         RestPlaces = "rest_places",

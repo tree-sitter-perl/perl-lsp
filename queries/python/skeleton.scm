@@ -241,9 +241,7 @@
 (parameters
   [(keyword_separator) (list_splat_pattern) (typed_parameter (list_splat_pattern))]
   [(identifier) (typed_parameter . (identifier)) (default_parameter) (typed_default_parameter)] @arity.by_name)
-(parameters
-  [(identifier) (typed_parameter . (identifier)) (default_parameter) (typed_default_parameter)] @arity.by_place
-  (positional_separator))
+(parameters (positional_separator) @arity.places_end)
 
 ; A lambda's parameter list is a `def`'s, written without parentheses.
 (lambda
@@ -264,9 +262,7 @@
 (lambda_parameters
   [(keyword_separator) (list_splat_pattern) (typed_parameter (list_splat_pattern))]
   [(identifier) (typed_parameter . (identifier)) (default_parameter) (typed_default_parameter)] @arity.by_name)
-(lambda_parameters
-  [(identifier) (typed_parameter . (identifier)) (default_parameter) (typed_default_parameter)] @arity.by_place
-  (positional_separator))
+(lambda_parameters (positional_separator) @arity.places_end)
 
 ; An annotated parameter holds a value of its annotation, as an annotated
 ; assignment's target does.
@@ -567,10 +563,8 @@
 (if_statement
   condition: (_) @ctl.cond
   alternative: [(elif_clause) @ctl.else (else_clause body: (_) @ctl.else)]) @ctl.branch
-(elif_clause condition: (_) @ctl.cond consequence: (_) @ctl.then) @ctl.branch
 (if_statement
-  alternative: (elif_clause condition: (_) @ctl.cond) @ctl.branch
-  alternative: [(elif_clause) @ctl.else (else_clause body: (_) @ctl.else)])
+  alternative: (elif_clause condition: (_) @ctl.cond consequence: (_) @ctl.then) @ctl.branch) @ctl.chain
 ; TODO(walrus-evaluation-order): `c` runs before `a` in `a if c else b`;
 ; once `:=` is a write, a read in `c` must skip `a` (`EvaluatedBefore`).
 (conditional_expression
