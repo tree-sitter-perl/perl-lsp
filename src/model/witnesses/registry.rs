@@ -6140,9 +6140,10 @@ impl ReducerRegistry {
                 continue;
             }
             let value = x.value.as_ref().and_then(|v| self.laid_value(bag, q, state, &x.hops, current.as_ref(), v));
+            // A right side put off that is no expression carries the read's
+            // point (`laid_value`).
+            own_read |= matches!(&value, Some(InferredType::Lazy(l)) if !matches!(l.expr, WitnessAttachment::Expr(_)));
             let value = held_if(waits, Default::default(), value);
-            // A right side put off carries the read's point (`LazyRhs`).
-            own_read |= matches!(value, Some(InferredType::Lazy(_)));
             if !temporal {
                 // The slot's writes are a set (each may run any number of
                 // times), so a write already in it adds nothing: every copy
@@ -6355,7 +6356,14 @@ impl ReducerRegistry {
         }
         // The term carries the binders it reads under, so the answer laying
         // it depends on all of them.
-        let (point, receiver, args) = (q.point(), q.receiver().clone(), q.args().clone());
+        // An expression reads each place in it at its own point, whoever asks,
+        // so its term carries that one: every read of the place lays the same
+        // term, and shares the fold that laid it.
+        let point = match expr {
+            WitnessAttachment::Expr(at) => Some(ReadPoint::position(at.start)),
+            _ => q.point(),
+        };
+        let (receiver, args) = (q.receiver().clone(), q.args().clone());
         let file = state.lazy_files.entry(bag.id()).or_insert_with(|| q.context.and_then(|c| c.file).map(std::sync::Arc::from)).clone();
         Some(InferredType::Lazy(Box::new(super::LazyRhs {
             bag: bag.id(),
@@ -8813,7 +8821,8 @@ impl ReducerRegistry {
         if may.peek().is_none() {
             return held;
         }
-        let mut t = held?;
+        // One join of all of them: each may hold the whole value again.
+        let mut all = vec![held?];
         for w in may {
             let WitnessPayload::MayBe(target) = &w.payload else { continue };
             let sub_q = q.derive(target).whole_as(q).at(None).with_args(super::reducers::CallArgs::default());
@@ -8823,10 +8832,9 @@ impl ReducerRegistry {
             };
             // What a body may leave that nothing names is the top, as any
             // arm that answers nothing.
-            let also = also.unwrap_or(InferredType::Unknown);
-            t = crate::model::file_analysis::join(&t, &also, super::reducers::class_order(q));
+            all.push(also.unwrap_or(InferredType::Unknown));
         }
-        Some(t)
+        crate::model::file_analysis::join_all(&all, super::reducers::class_order(q))
     }
 }
 
