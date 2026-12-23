@@ -666,6 +666,11 @@ pub fn glob_of_variable(name: &str) -> String {
     format!("*{}", name.get(1..).unwrap_or(""))
 }
 
+/// The variable of `glob` with the sigil `name` has (`$x`, `*y` → `$y`).
+pub fn variable_of_glob(name: &str, glob: &str) -> String {
+    format!("{}{}", name.get(..1).unwrap_or(""), glob.get(1..).unwrap_or(""))
+}
+
 /// Conventional constructor method name. Perl has no `new` keyword — this is
 /// pure convention, but it's the convention every framework and the inference
 /// rules ("`Class->new` returns `Class`") build on.
