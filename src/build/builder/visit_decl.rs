@@ -36,6 +36,13 @@ impl<'a> Builder<'a> {
                 }
             }
             Kind::RequireExpression => self.visit_require(node),
+            // `undef %$r` empties what `$r` holds.
+            Kind::UndefExpression => {
+                if let Some(target) = node.elements().next().filter(|t| crate::cst::whole_referent(*t).is_some()) {
+                    self.record_referent_write(node, target, super::visit_calls::Assigned::Nothing, node.end_position(), self.current_scope());
+                }
+                self.queue_children(node);
+            }
             Kind::AssignmentExpression => {
                 let at = self.walk_tick();
                 self.visit_assignment(node, at)

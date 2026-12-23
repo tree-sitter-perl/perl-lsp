@@ -649,3 +649,48 @@ fn an_escape_ends_with_the_value_it_opened() {
         assert_eq!(holds(body), want, "{body}");
     }
 }
+
+/// A whole array or hash assigned through a reference is what the reference
+/// holds from there on, by every spelling and wherever the reference is
+/// kept. Each want is what perl leaves there.
+#[test]
+fn a_whole_write_through_a_reference_is_what_it_holds() {
+    let holds = |body: &str| {
+        let src = format!("package A; sub new {{ bless {{}}, shift }}\nsub f {{ {body} }}\n");
+        let fa = build_fa(&src);
+        fa.sub_return_type_at_arity("f", None).as_ref().map_or_else(|| "-".into(), crate::model::file_analysis::format_type_shape)
+    };
+    for (body, want) in [
+        ("my $c={ n=>undef }; %$c=(n=>A->new); return $c->{n};", "A"),
+        ("my $c={ n=>undef }; $c->%* = (n=>A->new); return $c->{n};", "A"),
+        ("my $c; %$c = (n=>A->new); return $c->{n};", "A"),
+        ("my $c={ n=>A->new }; %$c=(); return $c->{n};", "Undef"),
+        ("my $c={ n=>A->new }; undef %$c; return $c->{n};", "Undef"),
+        ("my $l=[1]; @$l=(A->new); return $l->[0];", "A"),
+        ("my $l=[1]; @{$l} = (A->new, 2); return $l->[1];", "Numeric"),
+        ("my $l=[1]; my @s=(A->new); $l->@* = @s; return $l->[0];", "A"),
+        ("my $l=[1]; @$l = (); return $l->[0];", "Undef"),
+        // How many values a list nothing types gives, nothing says.
+        ("my $l=[1]; @$l = zork(); return $l->[3];", "unknown"),
+        ("my $l=[1]; my ($q)=@_; @$l = @$q; return $l->[3];", "unknown"),
+        ("my $l=[A->new]; $l->$#* = 0; return $l->[0];", "A|…"),
+        // The value is read before the container is emptied.
+        ("my $c={ n=>A->new }; %$c = (%$c, m=>1); return $c->{n};", "A"),
+        ("my $l=[3, 1]; @$l = sort @$l; return $l->[0];", "Numeric"),
+        // Held in an element.
+        ("my $h={ c=>{ n=>undef } }; %{$h->{c}} = (n=>A->new); return $h->{c}{n};", "A"),
+        ("my $h={ l=>[1] }; $h->{l}->@* = (A->new); return $h->{l}[0];", "A"),
+        // Where the write may not run, both.
+        ("my $c={ n=>1 }; if ($_[0]) { %$c=(n=>A->new) } return $c->{n};", "Numeric|A"),
+        // Several parts at once, through a block as through a bare scalar.
+        ("my $c={ n=>undef }; @{$c}{qw(n m)}=(A->new,A->new); return $c->{n};", "unknown"),
+        ("my $c={ n=>undef }; @$c{qw(n m)}=(A->new,A->new); return $c->{n};", "unknown"),
+        ("my $l=[1]; (my $x, @$l) = (1, A->new); return $l->[0];", "unknown"),
+        // Another holder of the container writes what it was given last.
+        ("my $c={}; my @k=($c); %$c=(n=>1); $k[0]{n}=A->new; return $c->{n};", "Hopefully<Numeric|…>"),
+        // An object assigned whole is still the object.
+        ("my $o = A->new; %$o = (n=>2); return $o;", "A"),
+    ] {
+        assert_eq!(holds(body), want, "{body}");
+    }
+}

@@ -14,6 +14,8 @@ pub(super) enum ListSlot<'a> {
     Var(String, crate::model::file_analysis::Extraction),
     /// A written element and its position, `None` past a slurpy target.
     Element(Node<'a>, Option<usize>),
+    /// A whole array or hash written through a reference (`(…, @$r) = f()`).
+    Referent(Node<'a>),
 }
 
 impl<'a> Builder<'a> {
@@ -715,7 +717,7 @@ impl<'a> Builder<'a> {
             // way, which vivifies it.
             Some(ElementWrite::Reset) if self.deleted(elem) => {
                 self.record_read_vivify(elem);
-                self.record_key_write_through(elem, None, None, false, self.current_scope(), Some(crate::model::file_analysis::WriteKey::Remove), None);
+                self.record_key_write_through(elem, None, None, false, self.current_scope(), Some(ContainerEdit { key: crate::model::file_analysis::WriteKey::Remove, write: elem, lands: elem.end_position() }));
             }
             // Stores no value, as `$h{k} = undef` stores none a type names.
             Some(ElementWrite::Reset) => self.record_key_write(elem, None, None, true, self.current_scope()),
@@ -884,13 +886,12 @@ impl<'a> Builder<'a> {
         replaces: bool,
         scope: crate::model::file_analysis::ScopeId,
     ) {
-        self.record_key_write_through(left, rhs, rhs_slot, replaces, scope, None, None);
+        self.record_key_write_through(left, rhs, rhs_slot, replaces, scope, None);
     }
 
     /// [`Self::record_key_write`] with one more hop past the element (`push
-    /// @{$h->{k}}, v` appends below `k`), made by `write` when it is not the
-    /// element's own assignment.
-    #[allow(clippy::too_many_arguments)]
+    /// @{$h->{k}}, v` appends below `k`), when it is not the element's own
+    /// assignment.
     pub(super) fn record_key_write_through(
         &mut self,
         left: Node<'a>,
@@ -898,8 +899,7 @@ impl<'a> Builder<'a> {
         rhs_slot: Option<i32>,
         replaces: bool,
         scope: crate::model::file_analysis::ScopeId,
-        tail: Option<crate::model::file_analysis::WriteKey>,
-        write: Option<Node<'a>>,
+        below: Option<ContainerEdit<'a>>,
     ) {
         use crate::model::file_analysis::{KeyWrite, WriteKey};
         // The write lands once its target is read, so the target's own read
@@ -907,7 +907,11 @@ impl<'a> Builder<'a> {
         // value may be a reference to the very place written, which holds
         // the write by the time anything reads through it (`$n->{tail} = $n`
         // is a recursion).
-        let lands = Span { start: left.end_position(), end: left.end_position() };
+        let (tail, write, lands) = match below {
+            Some(ContainerEdit { key, write, lands }) => (Some(key), Some(write), lands),
+            None => (None, None, left.end_position()),
+        };
+        let lands = Span { start: lands, end: lands };
         let (var_text, key, mut path, typed) = match self.element_place(left) {
             ElementPlace::Variable { var_text, key, path, typed } => (var_text, key, path, typed),
             ElementPlace::Store => {
@@ -1203,7 +1207,7 @@ impl<'a> Builder<'a> {
             // RHS.
             return None;
         }
-        if matches!(lhs.kind_of(), Kind::Scalar | Kind::Array | Kind::Hash) {
+        if matches!(lhs.kind_of(), Kind::Scalar | Kind::Array | Kind::Hash) && crate::cst::whole_referent(lhs).is_none() {
             return lhs.utf8_text(self.source).ok().map(|s| s.to_string());
         }
         // `local $x = …` assigns the variable it localizes.
@@ -1228,7 +1232,7 @@ impl<'a> Builder<'a> {
             .into_iter()
             .filter_map(|slot| match slot {
                 ListSlot::Var(name, extraction) => Some((name, extraction)),
-                ListSlot::Element(..) => None,
+                ListSlot::Element(..) | ListSlot::Referent(_) => None,
             })
             .collect();
         (!out.is_empty()).then_some(out)
@@ -1258,6 +1262,10 @@ impl<'a> Builder<'a> {
         let mut slurped = false;
         for (pos, child) in elems.into_iter().enumerate() {
             match child.kind_of() {
+                _ if crate::cst::whole_referent(child).is_some() => {
+                    out.push(ListSlot::Referent(child));
+                    slurped = true;
+                }
                 Kind::Scalar | Kind::Array | Kind::Hash => {
                     let slurpy = !child.is(Kind::Scalar);
                     let extraction =
@@ -1939,6 +1947,14 @@ impl<'a> Builder<'a> {
             .ok()
             .map(str::to_string)
     }
+}
+
+/// One edit of an array or hash: what it does, the expression that makes it
+/// and where it lands.
+pub(super) struct ContainerEdit<'a> {
+    pub(super) key: crate::model::file_analysis::WriteKey,
+    pub(super) write: Node<'a>,
+    pub(super) lands: tree_sitter::Point,
 }
 
 /// What an element expression names (`Builder::element_place`).
