@@ -137,6 +137,10 @@ the key's system (`FileAnalysis::edge_answers`, `StoredRow::digest`):
   has no system to digest. The surface then
   carries the bag's fingerprint too, so any edit to the file's equations is
   a change: more is redone than needed, never less.
+- Keys that share one system each write all of it (a file variable every sub
+  writes), which grows with the square of the subs. Past eight times the
+  file's own facts (`MOST_COPIES`) the surface carries the fingerprint in
+  place of the digests, for the same reason: more is redone, never less.
 - A key the file answers nothing for has the system that asks the index
   that same key, and digests like any other.
 - The keys of one file are asked one after another, and each takes what the

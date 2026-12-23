@@ -178,7 +178,8 @@ pub struct Surface {
     /// open in what the caller passes and in what other files answer, so an
     /// edit to what a sub does with an argument moves it, which a finished
     /// type (`…` before and after) would not show. Empty at
-    /// `SurfaceDepth::Equations`.
+    /// `SurfaceDepth::Equations`, and where the keys all write one system
+    /// (`edge_systems::MOST_COPIES`).
     pub answers: Vec<(crate::model::witnesses::ConclusionKey, u64)>,
     /// A digest of what `answers` went on without (`EdgeAnswers::asked`,
     /// `EdgeAnswers::receivers`), and of the answers under a class no other
@@ -499,7 +500,7 @@ impl Surface {
         let mut nameless: Vec<&str> = anonymous.iter().copied().collect();
         nameless.sort_by_cached_key(|n| feed.symbols.iter().position(|s| s.name == *n));
         let spell = crate::model::witnesses::solver::stored::Spell { nameless: &nameless };
-        let edge = solved.then(|| fa.edge_answers(&spell));
+        let edge = solved.then(|| fa.edge_answers(&spell)).flatten();
         let says_all = edge.as_ref().is_some_and(|e| e.whole);
         let mut answers = Vec::new();
         let assumed = edge.map(|e| {

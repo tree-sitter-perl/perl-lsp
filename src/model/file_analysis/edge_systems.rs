@@ -12,6 +12,14 @@ use crate::model::witnesses::{ArgGuard, Binders, CallArgs, CallDemand, Conclusio
 /// (`FileAnalysis::edge_answers`).
 const MOST_PLACES: u32 = 64;
 
+/// How many times over a file's facts may be written out as equations before
+/// its answers say no more than the facts do. Keys that share one system (a
+/// file variable every sub writes) each write all of it, so their digests
+/// move together, and taking them is quadratic. Perl's library (1,151 files,
+/// 2026-12-23) writes at most 2 times over in a file of any size, 4 in the
+/// smallest; the shared shape (`SharedLexicalArms`) 93 times.
+const MOST_COPIES: usize = 8;
+
 /// What a file answers under every key another file can ask
 /// (`FileAnalysis::edge_answers`).
 pub(crate) struct EdgeAnswers {
@@ -46,9 +54,14 @@ impl FileAnalysis {
     /// as a question is compared, and everything read from outside is one).
     ///
     /// Each type is spelled by `spell`, which leaves out what a position in
-    /// the file decides.
-    pub(crate) fn edge_answers(&self, spell: &Spell) -> EdgeAnswers {
-        let shapes = Shapes::of(self);
+    /// the file decides. `None` past `MOST_COPIES`: the file's equations then
+    /// say what it answers, so more is redone than needed, never less.
+    pub(crate) fn edge_answers(&self, spell: &Spell) -> Option<EdgeAnswers> {
+        self.edge_answers_within(spell, MOST_COPIES)
+    }
+
+    fn edge_answers_within(&self, spell: &Spell, copies: usize) -> Option<EdgeAnswers> {
+        let shapes = Shapes::of(self, copies);
         let mut solved = EdgeMemo::default();
         let reads = EdgeReads::default();
         let mut keys: Vec<(ConclusionKey, Option<Skeleton>)> = Vec::new();
@@ -61,6 +74,9 @@ impl FileAnalysis {
             let Some(key) = ConclusionKey::from_attachment(att) else { continue };
             asked.insert(att.clone());
             take(att, key);
+            if shapes.spent() {
+                return None;
+            }
         }
         // A callable no package owns is asked by its name alone.
         for s in self.symbols() {
@@ -68,6 +84,9 @@ impl FileAnalysis {
                 let att = WitnessAttachment::Symbol(s.id);
                 take(&att, ConclusionKey::SubByName(s.name.clone()));
                 asked.insert(att);
+                if shapes.spent() {
+                    return None;
+                }
             }
         }
         // A key can be held with no equation of its own (a slot only written
@@ -77,6 +96,9 @@ impl FileAnalysis {
             next += 1;
             if let Some(key) = ConclusionKey::from_attachment(&att).filter(|_| asked.insert(att.clone())) {
                 take(&att, key);
+                if shapes.spent() {
+                    return None;
+                }
             }
         }
         // A receiver's value is no key, and it decides which callee runs, so
@@ -88,6 +110,9 @@ impl FileAnalysis {
             let receiver = wait.receiver.map(|(att, site)| shapes.digest(self, &att, Some(site), &reads, &mut solved, spell));
             whole &= receiver != Some(None);
             waits.push((spell.text(wait.what), receiver.flatten()));
+            if shapes.spent() {
+                return None;
+            }
         }
         let waits = digest_waits(&waits);
         let ends = reads.ends.take().into_iter().map(|(arm, call)| (spell.text(arm), waits[call as usize])).collect();
@@ -99,7 +124,7 @@ impl FileAnalysis {
         }
         crate::util::ghost_stats::count_by("edge.waits", waits.len() as u64);
         let asked = reads.asked.into_inner().into_iter().map(|s| spell.text(s)).collect();
-        EdgeAnswers { keys, asked, ends, waits: waits.into_iter().collect(), whole }
+        Some(EdgeAnswers { keys, asked, ends, waits: waits.into_iter().collect(), whole })
     }
 }
 
@@ -138,10 +163,13 @@ struct Shapes {
     /// `None`: a place or a count past `MOST_PLACES` is read.
     places: Option<u32>,
     arities: Vec<u32>,
+    /// How many equations the rows so far wrote, and the most they may.
+    written: std::cell::Cell<usize>,
+    most: usize,
 }
 
 impl Shapes {
-    fn of(fa: &FileAnalysis) -> Shapes {
+    fn of(fa: &FileAnalysis, copies: usize) -> Shapes {
         let (mut from, mut index) = (0u32, 0u32);
         let mut arities = std::collections::BTreeSet::from([0u32]);
         for w in fa.witnesses.all() {
@@ -167,7 +195,16 @@ impl Shapes {
         }
         let most = arities.last().copied().unwrap_or(0).max(from + index);
         let places = (most <= MOST_PLACES).then_some(from + index);
-        Shapes { places, arities: arities.into_iter().collect() }
+        Shapes { places, arities: arities.into_iter().collect(), written: Default::default(), most: copies * fa.witnesses.len() }
+    }
+
+    /// Whether the rows wrote more than the file is worth.
+    fn spent(&self) -> bool {
+        let spent = self.written.get() > self.most;
+        if spent {
+            crate::util::ghost_stats::count("edge.copies_cut");
+        }
+        spent
     }
 
     fn digest(&self, fa: &FileAnalysis, att: &WitnessAttachment, site: Option<Point>, reads: &EdgeReads, solved: &mut EdgeMemo, spell: &Spell) -> Option<Skeleton> {
@@ -188,6 +225,7 @@ impl Shapes {
                 let shape = Shape { receiver, places: arity.unwrap_or(places), arity, demand };
                 let (row, read) = ask(fa, att, site, shape, reads, solved);
                 shape.hash(&mut h);
+                self.written.set(self.written.get() + row.equations());
                 row.digest(spell, &mut waits)?.hash(&mut h);
                 Some(read)
             };

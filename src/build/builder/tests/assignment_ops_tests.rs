@@ -807,6 +807,44 @@ sub word_three { return by_word(1, 2, 3) }
     assert_ne!(of("rest_two"), of("rest_three"));
 }
 
+/// `*f = sub {…}` gives `f` another sub: a call may run either, so what it
+/// returns and how it ends is both. A sub that replaces itself and then calls
+/// its own name comes back.
+#[test]
+fn a_call_joins_every_sub_the_file_gives_its_name() {
+    let src = "sub by_word { *by_word = sub { 1 }; return by_word(@_) }
+sub by_goto { *by_goto = sub { 1 }; goto &by_goto }
+sub calls_word { my $x = by_word(); if ($x) { print 'after' } return $x }
+sub calls_goto { my $x = by_goto(); if ($x) { print 'after' } return $x }
+sub dog { return 'Rex' }
+sub cat { return [] }
+sub pet { return 'Rex' }
+*pet = \\&cat;
+if ($ENV{A}) { *either = \\&dog } else { *either = \\&cat }
+if ($ENV{A}) { *first_open = sub { 1 } } else { *first_open = \\&dog }
+if ($ENV{A}) { *last_open = \\&dog } else { *last_open = sub { 1 } }
+sub alone { return alone(@_) }
+sub calls_alone { my $x = alone(); return $x }
+";
+    let fa = build_fa(src);
+    let of = |sub: &str| fa.sub_return_type_at_arity(sub, None).as_ref().map_or_else(|| "-".into(), crate::model::file_analysis::format_type_shape);
+    let held = |sub: &str| {
+        let line = src.lines().position(|l| l.starts_with(&format!("sub {sub} "))).unwrap();
+        let column = src.lines().nth(line).unwrap().rfind("$x").unwrap();
+        fa.inferred_type_via_bag("$x", Point::new(line, column))
+    };
+    // A sub that only calls itself gives nothing; one that also installs
+    // another in its place gives what that gives.
+    assert!(matches!(held("calls_alone"), None | Some(InferredType::Never)));
+    for sub in ["calls_word", "calls_goto"] {
+        assert!(!matches!(held(sub), None | Some(InferredType::Never)), "{sub}");
+    }
+    assert_eq!(of("pet"), of("either"));
+    assert_eq!(of("pet"), "String|Sequence<>");
+    assert_eq!(of("first_open"), "String|…");
+    assert_eq!(of("last_open"), "String|…");
+}
+
 /// A paren round the stored value moves no store: the construct whose last
 /// statement it is joins it as it joins the bare spelling.
 #[test]
