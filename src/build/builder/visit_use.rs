@@ -651,32 +651,10 @@ impl<'a> Builder<'a> {
             Ok(t) => t,
             Err(_) => return,
         };
-        // A `MAX_RETRIES()` call already gets its FunctionCall ref from
-        // `visit_function_call` (the `function` field). Don't double-emit.
-        // Declaration/name slots aren't value-position barewords either:
-        // a sub's own `name`, a package/class/use statement's module —
-        // their refs belong to their visitors.
-        if let Some(parent) = self.syntax.parent(node) {
-            if matches!(
-                parent.kind_of(),
-                Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression
-            ) && parent.field(Field::Function).map(|f| f.id()) == Some(node.id())
-            {
-                return;
-            }
-            if matches!(
-                parent.kind_of(),
-                Kind::SubroutineDeclarationStatement
-                    | Kind::MethodDeclarationStatement
-                    | Kind::PackageStatement
-                    | Kind::ClassStatement
-                    | Kind::UseStatement
-                    // `no Foo;` parses as use_statement too — there is
-                    // no separate no_statement kind in this grammar.
-                    | Kind::RequireExpression
-            ) {
-                return;
-            }
+        // A name slot's ref belongs to its own visitor
+        // (`visit_function_call`, `visit_sub`, …).
+        if crate::cst::is_name_slot(&self.syntax, node) {
+            return;
         }
         // A fully-qualified value-position bareword (`URI::HAS_RESERVED_...`)
         // names a constant sub in another package. Mirror the FQ function-call

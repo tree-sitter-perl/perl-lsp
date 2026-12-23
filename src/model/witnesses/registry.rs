@@ -10123,7 +10123,6 @@ mod stored {
     use super::super::solver::stored::StoredKey;
     use super::super::ConclusionKey;
     use super::ReducerQuery;
-    use super::QueryMap;
 
     pub(super) fn key_of(q: &ReducerQuery, ladder: &super::ClassLadder) -> Option<StoredKey> {
         let key = ConclusionKey::from_attachment(q.attachment)?;
@@ -10171,8 +10170,8 @@ mod stored {
         }
     }
 
-    type Answers = QueryMap<super::PathMemoKey, super::MemoEntry>;
-    type ByBag = QueryMap<crate::model::witnesses::BagId, (Answers, usize)>;
+    type Answers = super::super::QueryMap<super::PathMemoKey, super::MemoEntry>;
+    type ByBag = super::super::QueryMap<crate::model::witnesses::BagId, (Answers, usize)>;
 
     /// Bytes each half of `Kept` may hold, an estimate (`path_memo_entry_bytes`).
     /// Solving Math::BigFloat's rows with nothing kept takes twice the time.

@@ -2197,8 +2197,8 @@ fn qualified_call_to_foreign_package_does_not_bind_to_local_sub() {
     );
 }
 
-/// `CORE::` needs no special case: it names no package the file declares, so
-/// the general rule already excludes it.
+/// `CORE::stat` answers from the builtin's own row, as `stat` does where no
+/// sub of the file takes the name.
 #[test]
 fn core_qualified_call_does_not_bind_to_local_sub() {
     let fa = build_fa(
@@ -2206,9 +2206,27 @@ fn core_qualified_call_does_not_bind_to_local_sub() {
     );
     assert_eq!(
         fa.inferred_type_via_bag("$s", Point::new(2, 47)),
-        None,
+        Some(InferredType::Bool),
         "CORE::stat names the builtin, never the local sub it is written to bypass",
     );
+}
+
+/// A builtin gives the same value under its own name and through `CORE::`.
+#[test]
+fn a_builtins_value_is_the_same_through_core() {
+    let value = |call: &str| {
+        let src = format!("sub f {{ my ($x, @q) = @_; my $v = {call}; return $v; }}\n");
+        let read = src.find("return").unwrap();
+        build_fa(&src).inferred_type_via_bag("$v", Point::new(0, read))
+    };
+    for (call, gives) in [
+        ("oct($x)", InferredType::Numeric),
+        ("length($x)", InferredType::Numeric),
+        ("join(',', $x)", InferredType::String),
+    ] {
+        assert_eq!(value(call), Some(gives.clone()), "{call}");
+        assert_eq!(value(&format!("CORE::{call}")), Some(gives), "CORE::{call}");
+    }
 }
 
 /// A file that declares no package is `main`, so the `main::` spelling of its

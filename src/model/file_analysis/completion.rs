@@ -49,7 +49,6 @@ pub struct UnfulfilledRequire {
 
 /// Result of resolving a method through the inheritance chain.
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub enum MethodResolution {
     /// Found in a local class within this file.
     Local { class: String, sym_id: SymbolId },
@@ -244,7 +243,6 @@ pub struct CompletionCandidate {
 
 /// Signature info for a sub/method, resolved from the symbol table.
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct SignatureInfo {
     pub name: String,
     pub params: Vec<ParamInfo>,

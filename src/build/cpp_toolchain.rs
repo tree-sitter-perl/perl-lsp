@@ -48,7 +48,7 @@ pub enum Lang {
     /// (a superset for include roots; the predefined-macro delta is small).
     /// The variant is the seam for a per-language probe when that stops
     /// being good enough.
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "the seam for a C probe of its own")]
     C,
     Cpp,
 }

@@ -53,6 +53,12 @@ impl<'a> Builder<'a> {
             .push(crate::model::file_analysis::HintSwitch { at: span.end, hint, on });
     }
 
+    /// Whether a pattern at `node` runs the code its variables hold.
+    pub(super) fn patterns_run_text_at(&self, node: Node) -> bool {
+        use crate::model::file_analysis::{hint_in, LexicalHint};
+        hint_in(&self.scopes, self.current_scope(), node.start_position(), LexicalHint::PatternsRunText)
+    }
+
     pub(super) fn current_scope(&self) -> ScopeId {
         *self.scope_stack.last().expect("scope stack empty")
     }

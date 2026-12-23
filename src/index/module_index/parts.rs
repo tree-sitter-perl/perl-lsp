@@ -805,7 +805,7 @@ pub enum SurfaceWrite {
 pub struct SurfaceDirty {
     /// Rides the answer for callers that gate on FirstSeen vs Unchanged vs
     /// Changed; today's consumers act only on `dirty` (empty ⇒ nothing to do).
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), expect(dead_code, reason = "the tests read it"))]
     pub verdict: crate::model::surface::SurfaceVerdict,
     pub dirty: std::collections::HashSet<std::path::PathBuf>,
 }

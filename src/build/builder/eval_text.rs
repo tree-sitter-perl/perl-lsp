@@ -1,5 +1,5 @@
-//! What the text of a string eval can reach: the grammar parses it, and the
-//! variables are read off the tree.
+//! Where a file runs text as code, and what the text can reach: the grammar
+//! parses it, and the variables are read off the tree.
 
 use std::collections::HashSet;
 
@@ -8,13 +8,13 @@ use crate::cst::{Field, SyntaxForest};
 
 /// The variables `text`, run as Perl, names (`$x`, `@x`, `%x`, as declared).
 /// `None` where it may reach a name it does not spell: it runs text of its
-/// own (`eval $s`, `s/…/…/ee`, a code block in a pattern), or the grammar
-/// cannot read all of it.
+/// own (`runs_text`), or holds text no tree says anything of.
+/// `patterns_run_text`: `LexicalHint::PatternsRunText` is on where it runs.
 ///
 /// A name in a nested scope counts, whether or not the text declares it. A
 /// symbolic reference (`${"x"}`) reaches package variables only, so it names
 /// no lexical.
-pub(super) fn variables_named(text: String) -> Option<HashSet<String>> {
+pub(super) fn variables_named(text: String, mut patterns_run_text: bool) -> Option<HashSet<String>> {
     let mut names = HashSet::new();
     let mut pending = vec![text];
     while let Some(mut text) = pending.pop() {
@@ -28,8 +28,11 @@ pub(super) fn variables_named(text: String) -> Option<HashSet<String>> {
         }
         let syntax = SyntaxForest::new(root);
         let mut unseen = false;
+        // What a pragma of its own turns on is for a plugin to say, and none
+        // reads the text.
+        super::pipeline::survey(root, |n| patterns_run_text |= n.is(Kind::UseStatement));
         super::pipeline::survey(root, |n| {
-            unseen |= runs_text(n, src);
+            unseen |= runs_text(&syntax, n, src, || patterns_run_text);
             names.extend(crate::cst::variable_named(&syntax, n, src));
             // An `s///e` replacement is code the grammar reads as a string.
             if let Some(code) = crate::cst::eval_replacement(n, src) {
@@ -43,17 +46,34 @@ pub(super) fn variables_named(text: String) -> Option<HashSet<String>> {
     Some(names)
 }
 
-/// Whether `n` runs text as code where it stands.
-fn runs_text(n: tree_sitter::Node, src: &[u8]) -> bool {
+/// Whether `n` runs text as code where it stands, or keeps code the grammar
+/// hands over as text. The one answer for a file's own nodes and for those
+/// of a text it runs.
+pub(super) fn runs_text<'t>(
+    syn: &SyntaxForest<'t>,
+    n: tree_sitter::Node<'t>,
+    src: &[u8],
+    patterns_run_text: impl FnOnce() -> bool,
+) -> bool {
     match n.kind_of() {
         Kind::EvalExpression => !n.elements().next().is_some_and(|o| o.is(Kind::Block)),
         Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => {
             n.field_text(Field::Function, src).is_some_and(crate::model::builtins::runs_its_text)
         }
+        // A bare `evalbytes;` runs `$_`.
+        Kind::Bareword => {
+            n.text(src).is_some_and(crate::model::builtins::runs_its_text) && !crate::cst::is_name_slot(syn, n)
+        }
         // `/ee` runs what the replacement gives.
         Kind::SubstitutionRegexp => n.field_text(Field::Modifiers, src).is_some_and(|m| m.matches('e').count() > 1),
-        // The grammar reads a pattern's `(?{ … })` as pattern text.
-        Kind::RegexpContent => n.text(src).is_some_and(|t| t.contains("(?{") || t.contains("(??{")),
+        // A pattern's `(?{ … })` is code, and one may come out of a variable
+        // where a pragma lets it.
+        Kind::RegexpContent => {
+            n.text(src).is_some_and(|t| t.contains("(?{") || t.contains("(??{"))
+                || n.elements().next().is_some() && patterns_run_text()
+        }
+        // The lines a format fills in are code.
+        Kind::FormatContent => true,
         _ => false,
     }
 }

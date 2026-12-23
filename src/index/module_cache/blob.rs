@@ -131,26 +131,6 @@ pub struct EncodedAnalysis {
     pub bag: Vec<u8>,
 }
 
-impl EncodedAnalysis {
-    /// Total stored size, for the writers' byte accounting.
-    #[allow(dead_code)] // byte accounting for a writer that now measures its own chunks
-    pub fn len(&self) -> usize {
-        self.analysis.len() + self.bag.len()
-    }
-
-    /// Re-decode both halves into the analysis they came from.
-    ///
-    /// For the bulk writers' failure recovery: a chunk that failed to commit
-    /// leaves its resident copies stripped with no committed blob to
-    /// rehydrate from, so the in-hand encoding is the only remaining source
-    /// and it must come back WHOLE — a bag-less recovery would pin a copy
-    /// that answers every type query with silence.
-    pub fn decode_whole(&self) -> Option<FileAnalysis> {
-        decode_analysis_parts(&self.analysis, Some(&self.bag), true)
-    }
-
-}
-
 /// Decompress one stored blob on this thread's decoding context. A fresh
 /// context per blob costs an allocation and a table build each time, which
 /// a sweep that rehydrates every file pays once per file.
@@ -834,7 +814,6 @@ pub(super) mod bag_share_probe {
     //! opposite of what the giants do.
     //!
     //! `cargo test --release bag_share -- --ignored --nocapture`
-    use crate::model::file_analysis::FileAnalysis;
 
     #[test]
     #[ignore]
@@ -870,7 +849,8 @@ pub(super) mod bag_share_probe {
             };
             let bw = bincode::serialize(&fa).map(|v| v.len()).unwrap_or(0);
             let bb = bincode::serialize(&bagless).map(|v| v.len()).unwrap_or(0);
-            rows.push((w.len(), b.len(), bw, bb));
+            let stored = |e: &super::EncodedAnalysis| e.analysis.len() + e.bag.len();
+            rows.push((stored(&w), stored(&b), bw, bb));
         }
         assert!(!rows.is_empty(), "no analyses built");
 

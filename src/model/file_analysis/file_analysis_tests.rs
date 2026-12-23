@@ -2840,6 +2840,25 @@ fn a_string_evals_names_come_from_its_tree() {
         r#"eval "f($code)""#,
         r#"evalbytes '$v = 1'"#,
         r#"evalbytes $code"#,
+        // Text the names are not read from.
+        r#"eval 'CORE::eval($code)'"#,
+        r#"eval 'CORE::evalbytes $code'"#,
+        r#"eval 'evalbytes'"#,
+        r#"CORE::eval($code)"#,
+        r#"evalbytes"#,
+        r#"s/x/f()/ee"#,
+        r#"/(?{ $v = 1 })/"#,
+        r#"eval "format X =\n@<\n\\\$v = 1\n.\nwrite""#,
+        r#"eval 'use re "eval"; /$p/'"#,
+        r#"use re 'eval'; /$p/"#,
+        r#"use re 'eval'; eval '/$p/'"#,
+        // Builtins that write what they are handed.
+        r#"tie $v, 'T'"#,
+        r#"vec($v, 3, 1) = 1"#,
+        r#"substr($v, 0, 0) = 'x'"#,
+        r#"substr($v, 0, 0) =~ s/x/y/"#,
+        r#"substr($v, 0, 0, 'x')"#,
+        r#"CORE::chomp($v)"#,
     ] {
         assert!(!untouched(writes), "{writes}");
     }
@@ -2852,6 +2871,11 @@ fn a_string_evals_names_come_from_its_tree() {
         r#"eval '$w = \'a\''"#,
         r#"eval "\$w = \"a\"""#,
         r#"eval '$main::v = 1'"#,
+        // The pragma ends with its block, and a sub may be called anything.
+        r#"{ use re 'eval'; } /$p/"#,
+        r#"use re 'eval'; no re 'eval'; /$p/"#,
+        r#"use re '/x'; /$p/"#,
+        r#"sub evalbytes { 1 }"#,
         r#"eval ''"#,
         r#"evalbytes '$w = 1'"#,
         // Text ending in a name the grammar reads to a line end.
@@ -2860,6 +2884,11 @@ fn a_string_evals_names_come_from_its_tree() {
         r#"&eval"#,
         r#"&eval($code)"#,
         r#"&evalbytes($code)"#,
+        r#"s/x/f()/e"#,
+        r#"/$p/"#,
+        r#"eval '/$p/'"#,
+        r#"vec($v, 3, 1)"#,
+        r#"substr($v, 0, 1)"#,
     ] {
         assert!(untouched(spares), "{spares}");
     }

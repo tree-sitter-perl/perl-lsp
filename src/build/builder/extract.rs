@@ -392,6 +392,18 @@ impl<'a> Builder<'a> {
         held(args).then_some((call, pos, name, by_ref))
     }
 
+    /// What the builtin `call` names may write to its argument `pos`, `None`
+    /// where its row says it writes nothing there.
+    pub(super) fn builtin_writes(&self, call: Node<'a>, name: &str, pos: usize) -> Option<StatedType> {
+        use crate::model::builtins::{assigns_argument, writes_the_string_it_parts};
+        if assigns_argument(Some(name), pos) {
+            return Some(StatedType::unknown());
+        }
+        let writes = pos == 0
+            && writes_the_string_it_parts(name, crate::cst::call_args(call).len(), crate::cst::is_written_through(self.syntax, call));
+        writes.then(StatedType::string)
+    }
+
     /// A scalar variable handed to a call may come back written: a sub gets
     /// its arguments by alias (`$_[0] = …`), or a reference to it, and a
     /// builtin writes the positions its row names (`read($fh, $buf, 10)`).
@@ -406,10 +418,12 @@ impl<'a> Builder<'a> {
         // A reference handed on is a second name the reference took
         // (`visit_refgen`), wherever it goes.
         let Some((call, pos, name, false)) = self.argument_of(node) else { return };
-        let builtin = name.is_some_and(crate::model::builtins::is_builtin);
-        if !crate::model::builtins::assigns_argument(name, pos) {
-            return;
-        }
+        let builtin = name.filter(|n| crate::model::builtins::is_builtin(n));
+        let written = match builtin {
+            Some(name) => self.builtin_writes(call, name, pos),
+            None => Some(StatedType::unknown()),
+        };
+        let Some(written) = written.map(WitnessPayload::from) else { return };
         // A callee whose contract a library declares (a type check, a
         // ref-tag function) writes nothing: the contract is its summary.
         if super::narrowing::recognize_type_check(self, call).is_some() || self.ref_tag_call(call).is_some() {
@@ -419,10 +433,9 @@ impl<'a> Builder<'a> {
         let span = node_to_span(call);
         // A builtin writes what its row says; a sub handed the variable
         // itself, what its body states (`record_argument_aliases`).
-        let written = WitnessPayload::InferredType(crate::model::file_analysis::InferredType::Unknown);
         let written = match builtin {
-            true => written,
-            false => WitnessPayload::ArgWritten { call: WitnessAttachment::Expr(span), arm: Box::new(written) },
+            Some(_) => written,
+            None => WitnessPayload::ArgWritten { call: WitnessAttachment::Expr(span), arm: Box::new(written) },
         };
         // Untouched, it holds what it held as the call read it: an escape
         // the read made (at its start) stands. Read at the start, so a call
@@ -436,24 +449,21 @@ impl<'a> Builder<'a> {
         // gated on it, laid where a read asks, not per call at build.
     }
 
-    /// A string eval (`eval '$x = f()'`, `evalbytes $code`, a bare `eval`) runs
-    /// code in the lexical scope it is written in, so it may write any
+    /// A node that runs text (`super::eval_text::runs_text`: `eval '$x = f()'`,
+    /// `evalbytes $code`, a bare `eval`, `s/…/…/ee`) runs code in the lexical scope it is written in, so it may write any
     /// lexical visible there: a scalar comes back holding what it held or
     /// anything, as a call that was handed it does, and a container escapes.
     /// Text that is all there reaches only the variables its own tree names
     /// (`super::eval_text`); anything else reaches every lexical in view.
-    pub(super) fn record_string_eval_writes(&mut self, eval: Node<'a>) {
+    pub(super) fn record_run_text_writes(&mut self, eval: Node<'a>) {
         use crate::model::witnesses::WitnessPayload;
         let operand = match eval.kind_of() {
             Kind::EvalExpression => eval.elements().next(),
             _ => crate::cst::call_args(eval).into_iter().next(),
         };
-        if operand.is_some_and(|o| o.is(Kind::Block)) {
-            return;
-        }
         let named = operand
             .and_then(|o| crate::cst::whole_string_value(o, self.source))
-            .and_then(super::eval_text::variables_named);
+            .and_then(|text| super::eval_text::variables_named(text, self.patterns_run_text_at(eval)));
         let at = eval.start_position();
         let mut names: Vec<String> = self
             .var_decls
@@ -464,7 +474,7 @@ impl<'a> Builder<'a> {
         // One order for the witnesses whatever the map's.
         names.sort_unstable();
         let span = node_to_span(eval);
-        let written = WitnessPayload::InferredType(crate::model::file_analysis::InferredType::Unknown);
+        let written = WitnessPayload::from(StatedType::unknown());
         for name in names {
             let binding = self.binding_key_here(&name, at);
             if !matches!(binding, crate::model::file_analysis::Binding::Lexical(_)) {
@@ -616,18 +626,7 @@ impl<'a> Builder<'a> {
     /// Whether `$_[n]` is written as a scalar: assigned, edited in place
     /// (`=~ s///`, `++`), referenced or handed to a call by alias.
     fn writes_element(&self, n: Node<'a>) -> bool {
-        if crate::cst::assignment_targeting(self.syntax, n).is_some() {
-            return true;
-        }
-        let Some(p) = self.syntax.parent(n) else { return false };
-        match p.kind_of() {
-            Kind::BinaryExpression => {
-                p.field(Field::Left) == Some(n)
-                    && p.field(Field::Right).is_some_and(|r| r.is(Kind::SubstitutionRegexp) || r.is(Kind::TransliterationExpression))
-            }
-            Kind::PreincExpression | Kind::PostincExpression | Kind::RefgenExpression => true,
-            _ => self.argument_of(n).is_some(),
-        }
+        crate::cst::is_written_through(self.syntax, n) || self.argument_of(n).is_some()
     }
 
     pub(super) fn record_escape_write(&mut self, var_text: String, node: Node<'a>) {

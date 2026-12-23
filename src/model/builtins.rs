@@ -88,6 +88,11 @@ pub enum Handles {
     /// Says something about the operand and hands no value of it on
     /// (`defined $x`, `exists $h{k}`).
     Asks(Asked),
+    /// Its value is a part of the string it is handed first, and writing the
+    /// part writes the string (`vec($v, 0, 8) = 1`); a call given the
+    /// replacement at this argument position writes it too
+    /// (`substr($s, 0, 1, 'x')`).
+    PartOf { replaced_by: Option<u8> },
     /// Runs the text it is handed as code, in the lexical scope the call is
     /// written in (`eval $code`, `evalbytes $code`).
     RunsText,
@@ -147,7 +152,7 @@ static BUILTINS: &[(&str, BuiltinKind, Option<OneValueKind>, Option<ScalarUse>, 
     ("cos", K::Function, X, NU, XE, XH, XS),
     ("crypt", K::Function, S, XU, XE, XH, XS),
     ("dbmclose", K::Function, X, XU, XE, XH, XS),
-    ("dbmopen", K::Function, X, XU, XE, XH, XS),
+    ("dbmopen", K::Function, X, XU, XE, Some(Handles::Assigns(&[0])), XS),
     ("default", K::Keyword, X, XU, XE, XH, XS),
     ("defer", K::Keyword, X, XU, XE, XH, XS),
     ("defined", K::Function, B, XU, XE, Some(Handles::Asks(Asked::Defined)), XS),
@@ -243,7 +248,7 @@ static BUILTINS: &[(&str, BuiltinKind, Option<OneValueKind>, Option<ScalarUse>, 
     ("map", K::Function, X, XU, XE, XH, CT),
     ("method", K::Keyword, X, XU, XE, XH, XS),
     ("mkdir", K::Function, X, XU, XE, XH, XS),
-    ("msgctl", K::Function, X, XU, XE, XH, XS),
+    ("msgctl", K::Function, X, XU, XE, Some(Handles::Assigns(&[2])), XS),
     ("msgget", K::Function, X, XU, XE, XH, XS),
     ("msgrcv", K::Function, X, XU, XE, Some(Handles::Assigns(&[1])), XS),
     ("msgsnd", K::Function, X, XU, XE, XH, XS),
@@ -291,7 +296,7 @@ static BUILTINS: &[(&str, BuiltinKind, Option<OneValueKind>, Option<ScalarUse>, 
     ("seek", K::Function, X, XU, XE, XH, XS),
     ("seekdir", K::Function, X, XU, XE, XH, XS),
     ("select", K::Function, X, XU, XE, XH, XS),
-    ("semctl", K::Function, X, XU, XE, XH, XS),
+    ("semctl", K::Function, X, XU, XE, Some(Handles::Assigns(&[3])), XS),
     ("semget", K::Function, X, XU, XE, XH, XS),
     ("semop", K::Function, X, XU, XE, XH, XS),
     ("send", K::Function, X, XU, XE, XH, XS),
@@ -305,7 +310,7 @@ static BUILTINS: &[(&str, BuiltinKind, Option<OneValueKind>, Option<ScalarUse>, 
     ("setservent", K::Function, X, XU, XE, XH, XS),
     ("setsockopt", K::Function, X, XU, XE, XH, XS),
     ("shift", K::Function, X, XU, XE, Some(Handles::Edits(WriteKey::Shift)), XS),
-    ("shmctl", K::Function, X, XU, XE, XH, XS),
+    ("shmctl", K::Function, X, XU, XE, Some(Handles::Assigns(&[2])), XS),
     ("shmget", K::Function, X, XU, XE, XH, XS),
     ("shmread", K::Function, X, XU, XE, Some(Handles::Assigns(&[2])), XS),
     ("shmwrite", K::Function, X, XU, XE, XH, XS),
@@ -324,7 +329,7 @@ static BUILTINS: &[(&str, BuiltinKind, Option<OneValueKind>, Option<ScalarUse>, 
     ("state", K::Keyword, X, XU, XE, XH, XS),
     ("study", K::Function, X, XU, XE, XH, XS),
     ("sub", K::Keyword, X, XU, XE, XH, XS),
-    ("substr", K::Function, MS, SU, XE, XH, XS),
+    ("substr", K::Function, MS, SU, XE, Some(Handles::PartOf { replaced_by: Some(3) }), XS),
     ("symlink", K::Function, X, XU, XE, XH, XS),
     ("syscall", K::Function, X, XU, XE, XH, XS),
     ("sysopen", K::Function, X, XU, XE, Some(Handles::Assigns(&[0])), XS),
@@ -334,7 +339,7 @@ static BUILTINS: &[(&str, BuiltinKind, Option<OneValueKind>, Option<ScalarUse>, 
     ("syswrite", K::Function, X, XU, XE, XH, XS),
     ("tell", K::Function, N, XU, XE, XH, XS),
     ("telldir", K::Function, X, XU, XE, XH, XS),
-    ("tie", K::Function, X, XU, XE, XH, XS),
+    ("tie", K::Function, X, XU, XE, Some(Handles::Assigns(&[0])), XS),
     ("tied", K::Function, X, XU, XE, XH, XS),
     ("time", K::Function, N, XU, XE, XH, XS),
     ("times", K::Function, X, XU, XE, XH, GN),
@@ -354,7 +359,7 @@ static BUILTINS: &[(&str, BuiltinKind, Option<OneValueKind>, Option<ScalarUse>, 
     ("use", K::Keyword, X, XU, XE, XH, XS),
     ("utime", K::Function, X, XU, XE, XH, XS),
     ("values", K::Function, X, XU, XE, Some(Handles::Views(ListOp::Values)), CT),
-    ("vec", K::Function, X, XU, XE, XH, XS),
+    ("vec", K::Function, X, XU, XE, Some(Handles::PartOf { replaced_by: None }), XS),
     ("wait", K::Function, X, XU, XE, XH, XS),
     ("waitpid", K::Function, X, XU, XE, XH, XS),
     ("wantarray", K::Function, X, XU, XE, Some(Handles::ReportsDemand), XS),
@@ -369,7 +374,11 @@ static BUILTINS: &[(&str, BuiltinKind, Option<OneValueKind>, Option<ScalarUse>, 
 
 type Row = (&'static str, BuiltinKind, Option<OneValueKind>, Option<ScalarUse>, Option<Ends>, Option<Handles>, Option<ScalarReads>);
 
+/// The row of the builtin `name` calls, written bare or through the
+/// namespace Perl keeps its own in (`push`, `CORE::push`): every question
+/// here is asked of the name as the source spells it.
 fn row(name: &str) -> Option<&'static Row> {
+    let name = super::conventions::core_function(name);
     BUILTINS
         .binary_search_by_key(&name, |(n, ..)| n)
         .ok()
@@ -555,6 +564,16 @@ pub fn assigns_argument(name: Option<&str>, pos: usize) -> bool {
 /// nothing (`chomp`, `chop`).
 pub fn assigns_every_argument(name: &str) -> bool {
     matches!(handles(name), Some(Handles::Assigns(at)) if at.is_empty())
+}
+
+/// Whether a call of `name` with `args` arguments writes the string its
+/// value is a part of (`Handles::PartOf`), `through` saying that the value
+/// itself is written.
+pub fn writes_the_string_it_parts(name: &str, args: usize, through: bool) -> bool {
+    match handles(name) {
+        Some(Handles::PartOf { replaced_by }) => through || replaced_by.is_some_and(|at| args > at as usize),
+        _ => false,
+    }
 }
 
 /// Whether a builtin may assign one of the scalars a list flattened into
