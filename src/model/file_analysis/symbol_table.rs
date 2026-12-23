@@ -271,7 +271,6 @@ impl FileAnalysis {
     // Its callers are the pack lane's attribute/access-region stamps,
     // compiled behind the pack language features; a Perl-only build has no
     // mutator outside `model/`.
-    #[allow(dead_code)]
     pub fn symbols_mut(&mut self) -> &mut [Symbol] {
         self.symbols.as_mut_slice()
     }

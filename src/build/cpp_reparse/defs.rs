@@ -208,18 +208,6 @@ impl Macro {
     }
 }
 
-/// The macro identity/navigation lane: every `#define` as a `MacroDef` carrying
-/// its guard trail, def-site span, and — for a direct-delegation wrapper —
-/// the callee it forwards to. Consumed by goto-def (`#define`-preference,
-/// reachability-ranked multi-location, see-through). Parses `source` fresh so
-/// def spans are in ORIGINAL coordinates (the expansion tree splices usages).
-pub fn collect_macro_defs(
-    parser: &mut tree_sitter::Parser,
-    source: &str,
-) -> Vec<crate::model::file_analysis::MacroDef> {
-    collect_file_macros(parser, source).defs
-}
-
 /// One file's own `#define`s, from one parse and one walk: the per-variant
 /// identity lane AND the folded table (`collect_macros`' shape), so the
 /// delegation lane reads a variant's callees from the same `Macro` the
@@ -230,6 +218,11 @@ pub struct FileMacros {
     pub table: BTreeMap<String, Macro>,
 }
 
+/// The macro identity/navigation lane: every `#define` as a `MacroDef` carrying
+/// its guard trail, def-site span, and — for a direct-delegation wrapper —
+/// the callee it forwards to. Consumed by goto-def (`#define`-preference,
+/// reachability-ranked multi-location, see-through). Parses `source` fresh so
+/// def spans are in ORIGINAL coordinates (the expansion tree splices usages).
 pub fn collect_file_macros(parser: &mut tree_sitter::Parser, source: &str) -> FileMacros {
     use crate::model::file_analysis::{MacroDef, Span};
     let mut out = FileMacros::default();

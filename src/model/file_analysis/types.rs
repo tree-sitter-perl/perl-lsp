@@ -40,6 +40,7 @@ pub type InferredType = crate::solver::value::Value<EngineKinds>;
 pub type Seq = crate::solver::value::Seq<EngineKinds>;
 pub type Held = crate::solver::value::Held<EngineKinds>;
 pub type KeyRest = crate::solver::value::KeyRest<EngineKinds>;
+#[cfg(test)]
 pub type UnionArms = crate::solver::value::UnionArms<EngineKinds>;
 pub type ParametricType = crate::solver::value::ParametricType<EngineKinds>;
 pub type SharedKeys = crate::solver::value::SharedKeys<EngineKinds>;

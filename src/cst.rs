@@ -345,21 +345,17 @@ fn is_perl(node: Node) -> bool {
 }
 
 /// Declare a zero-copy typed wrapper for one grammar node kind. Generated
-/// surface: `cast(node)` (kind-checked), `node()`, and one
-/// `Option<Node>`-returning accessor per listed field.
+/// surface: `cast(node)` (kind-checked) and one `Option<Node>`-returning
+/// accessor per listed field.
 macro_rules! typed_node {
     ($(#[$meta:meta])* $name:ident($kind:ident) { $($(#[$fmeta:meta])* $field:ident: $variant:ident),* $(,)? }) => {
         $(#[$meta])*
         #[derive(Clone, Copy)]
         pub(crate) struct $name<'a>(Node<'a>);
 
-        #[allow(dead_code)]
         impl<'a> $name<'a> {
             pub(crate) fn cast(node: Node<'a>) -> Option<Self> {
                 node.is(Kind::$kind).then_some(Self(node))
-            }
-            pub(crate) fn node(&self) -> Node<'a> {
-                self.0
             }
             $(
                 $(#[$fmeta])*
@@ -376,23 +372,6 @@ typed_node! {
     MethodCall(MethodCallExpression) {
         invocant: Invocant,
         method: Method,
-        arguments: Arguments,
-    }
-}
-
-typed_node! {
-    /// `name(args)` — the parenthesized call form.
-    FunctionCall(FunctionCallExpression) {
-        function: Function,
-        arguments: Arguments,
-    }
-}
-
-typed_node! {
-    /// `name args` — no parens; also `bless { ... }`.
-    AmbiguousFunctionCall(AmbiguousFunctionCallExpression) {
-        function: Function,
-        arguments: Arguments,
     }
 }
 

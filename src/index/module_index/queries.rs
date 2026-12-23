@@ -731,10 +731,6 @@ impl ModuleIndex {
     /// `PERL_LSP_LONG_LIVED=1` forces the long-lived behaviors in one-shot
     /// CLI processes — the harness lane that keeps the server-only paths
     /// (enriched retries) under a regression net.
-    pub fn is_long_lived(&self) -> bool {
-        self.core.long_lived.load(std::sync::atomic::Ordering::Relaxed)
-    }
-
     pub fn mark_long_lived_from_env(&self) {
         if crate::util::settings::PendingRuling::LongLived.choice().as_deref() == Some("1") {
             self.mark_long_lived();

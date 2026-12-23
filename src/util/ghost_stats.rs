@@ -658,7 +658,7 @@ thread_local! {
 }
 
 /// Attribute downstream `count_attributed` events to `tag` for this scope.
-pub struct Attribute(#[allow(dead_code)] super::hold::Held<Option<&'static str>>);
+pub struct Attribute(#[expect(dead_code, reason = "held for its drop")] super::hold::Held<Option<&'static str>>);
 
 impl Attribute {
     pub fn start(tag: &'static str) -> Self {

@@ -5,11 +5,6 @@
 //! (which builder pass / plugin emitted it). A bag of witnesses is
 //! folded into concrete answers by **reducers** — pure projections that
 //! claim the witnesses they care about.
-//!
-//! A few API surfaces carry `#[allow(dead_code)]` (`WitnessBag::all`,
-//! `filter`, `is_empty`; `ReducedValue::FactMap`; `WitnessReducer::name`):
-//! they're the bag's stable contract for plugins and future reducers,
-//! held in the public surface deliberately rather than chased dead.
 
 use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
@@ -651,7 +646,6 @@ impl WitnessBag {
         idx
     }
 
-    #[allow(dead_code)]
     /// Where each of `raw` stands in the bag, which is the same in every
     /// copy; `None` when one is no witness of this bag.
     pub(crate) fn places_of(&self, raw: &[&Witness]) -> Option<Vec<usize>> {
@@ -756,7 +750,6 @@ impl WitnessBag {
     }
 
     /// Iterate witnesses matching a predicate. O(n).
-    #[allow(dead_code)]
     pub fn filter<P: Fn(&Witness) -> bool>(&self, pred: P) -> Vec<&Witness> {
         self.witnesses.iter().filter(|w| pred(w)).collect()
     }
@@ -1085,7 +1078,6 @@ impl WitnessBag {
         self.witnesses.len()
     }
 
-    #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.witnesses.is_empty()
     }

@@ -760,7 +760,6 @@ pub(crate) fn class_order<'q>(q: &'q ReducerQuery) -> &'q dyn crate::model::file
 /// unproduced and unread; reaching for it does not avoid the above, because a
 /// reducer that starts returning it stops returning `Type` for those callers.
 #[derive(Debug, Clone, PartialEq)]
-#[allow(dead_code)] // FactMap reserved for payload-bearing reducers
 pub enum ReducedValue {
     Type(InferredType),
     FactMap(Vec<(String, FactValue)>),
@@ -779,7 +778,7 @@ impl ReducedValue {
 }
 
 pub trait WitnessReducer: Send + Sync {
-    #[allow(dead_code)] // identity for tracing/debug; see module-level note
+    #[expect(dead_code, reason = "names the reducer in a debugger")]
     fn name(&self) -> &str;
 
     fn claims(&self, w: &Witness) -> bool;

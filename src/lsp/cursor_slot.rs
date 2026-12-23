@@ -70,7 +70,7 @@ pub enum Slot {
     /// `expected_type`.
     Member {
         receiver: ReceiverCtx,
-        #[allow(dead_code)]
+        #[expect(dead_code, reason = "no consumer branches on the operator yet")]
         op: MemberOp,
         /// The member name typed so far (`$o->_bu|` → `_bu`).
         prefix: String,
@@ -105,7 +105,7 @@ pub enum Slot {
     ModulePath { prefix: String },
     /// A type is expected here. No current detector populates this —
     /// reserved for pack languages' declaration positions.
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "no detector finds one yet")]
     TypePosition { prefix: String },
     /// `f(a, |)` and `x == |` — sig-help AND type-constrained completion.
     /// `expected` carries a PRE-RESOLVED expected type when the detector

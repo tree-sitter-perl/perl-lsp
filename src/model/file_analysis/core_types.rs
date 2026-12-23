@@ -76,7 +76,6 @@ pub struct FoldRange {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[allow(dead_code)]
 pub enum FoldKind {
     Region,
     Comment,
@@ -240,7 +239,6 @@ pub enum VivifyContext {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[allow(dead_code)]
 pub enum ScopeKind {
     File,
     /// `class Foo { ... }` block.
@@ -1962,7 +1960,6 @@ impl KeysOf {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[allow(dead_code)]
 pub enum SymbolDetail {
     Variable {
         sigil: char,
@@ -2369,7 +2366,6 @@ impl ParamPass {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[allow(dead_code)]
 pub struct FieldDetail {
     pub name: String,
     pub sigil: char,
@@ -3162,7 +3158,6 @@ pub enum RenameKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[allow(dead_code)]
 pub enum RefKind {
     Variable,
     /// Bare `foo()` or `Pkg::foo()` call. The build-time package pin

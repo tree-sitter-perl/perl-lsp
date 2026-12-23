@@ -500,7 +500,6 @@ impl FileAnalysis {
     ///
     /// This is the piece that makes `$r->get('/x')->to(...)` fold across
     /// chain hops without needing an intermediate variable.
-    #[allow(dead_code)] // documented type-query entry point; CLAUDE.md
     pub fn method_call_return_type_via_bag(
         &self,
         ref_idx: usize,
@@ -906,7 +905,6 @@ impl FileAnalysis {
     /// Powers dynamic-key completion: `$self->{` completes
     /// with both `has`-declared keys and keys observed as write
     /// targets across the class's methods.
-    #[allow(dead_code)] // documented type-query entry point; CLAUDE.md
     pub fn mutated_keys_on_class(&self, class: &str, module_index: Option<&dyn CrossFileLookup>) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for r in self.refs.iter().filter(|r| r.access.is_write() && matches!(r.kind, RefKind::HashKeyAccess { .. })) {
