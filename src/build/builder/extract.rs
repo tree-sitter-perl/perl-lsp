@@ -16,6 +16,12 @@ pub(super) enum ListSlot<'a> {
     Element(Node<'a>, Option<usize>),
 }
 
+/// Where what `node` stores lands: past everything `node` evaluates.
+pub(super) fn past_node(node: Node<'_>) -> Span {
+    let at = crate::model::file_analysis::control::past(node_to_span(node));
+    Span { start: at, end: at }
+}
+
 impl<'a> Builder<'a> {
     pub(super) fn get_decl_keyword(&self, var_decl: Node<'a>) -> Option<String> {
         for i in 0..var_decl.child_count() {
@@ -233,7 +239,7 @@ impl<'a> Builder<'a> {
         if !self.first_escape_at((binding, hops), node) {
             return;
         }
-        let at = self.write_run_before(node).map_or(node.start_position(), |s| s.start);
+        let at = node.start_position();
         self.key_writes.push(crate::model::file_analysis::KeyWrite {
             var_text: var_text.clone(),
             key,
@@ -783,7 +789,7 @@ impl<'a> Builder<'a> {
             key,
             path,
             scope,
-            span: self.write_site(level, &var_text, Span { start: lands, end: lands }),
+            span: Span { start: lands, end: lands },
             rhs: None,
             replaces: false,
             written_by: None,
@@ -886,12 +892,12 @@ impl<'a> Builder<'a> {
         write: Option<Node<'a>>,
     ) {
         use crate::model::file_analysis::KeyWrite;
-        // The write lands once its target is read, so the target's own read
-        // does not see it, and before the value it stores is read: that
-        // value may be a reference to the very place written, which holds
-        // the write by the time anything reads through it (`$n->{tail} = $n`
-        // is a recursion).
-        let lands = Span { start: left.end_position(), end: left.end_position() };
+        // The CFG joins past every construct holding the write: the
+        // assignment that makes it, or the element expression itself.
+        let write = write.unwrap_or_else(|| crate::cst::assignment_targeting(self.syntax, left).unwrap_or(left));
+        // It lands once its target and the value it stores are evaluated,
+        // past the joins of a construct that value ends in (`do { … }`).
+        let lands = past_node(write);
         let (var_text, key, mut path, typed) = match self.element_place(left) {
             ElementPlace::Variable { var_text, key, path, typed } => (var_text, key, path, typed),
             ElementPlace::Store => {
@@ -903,7 +909,6 @@ impl<'a> Builder<'a> {
         if let Some(tail) = tail.filter(|_| typed) {
             path.push(tail);
         }
-        let lands = self.write_site(write.unwrap_or(left), &var_text, lands);
         self.key_writes.push(KeyWrite {
             var_text,
             key,
@@ -913,11 +918,6 @@ impl<'a> Builder<'a> {
             rhs: rhs.filter(|_| typed),
             replaces: replaces && typed,
             written_by: None,
-        });
-        // The CFG joins past every construct holding the write: the
-        // assignment that makes it, or the element expression itself.
-        let write = write.unwrap_or_else(|| {
-            crate::cst::assignment_targeting(self.syntax, left).unwrap_or(left)
         });
         let var = self.key_writes.last().expect("pushed above").var_text.clone();
         self.part_writes.push((write, var));

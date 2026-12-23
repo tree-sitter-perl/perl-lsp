@@ -597,6 +597,7 @@ impl WitnessPayload {
             | WitnessPayload::FreeValue { .. }
             | WitnessPayload::Effect(_)
             | WitnessPayload::EvaluatedBefore(_)
+            | WitnessPayload::EvaluatedAfter(_)
             | WitnessPayload::Bound { .. }
             | WitnessPayload::Proof
             | WitnessPayload::SlotWrite { .. }
@@ -692,6 +693,7 @@ impl WitnessPayload {
             | WitnessPayload::FreeValue { .. }
             | WitnessPayload::Effect(_)
             | WitnessPayload::EvaluatedBefore(_)
+            | WitnessPayload::EvaluatedAfter(_)
             | WitnessPayload::Proof => {}
         }
     }
@@ -727,7 +729,7 @@ impl WitnessPayload {
     pub fn for_each_span_mut(&mut self, f: &mut dyn FnMut(&mut crate::model::file_analysis::Span)) {
         match self {
             WitnessPayload::Used { operand, .. } => f(operand),
-            WitnessPayload::EvaluatedBefore(s) => f(s),
+            WitnessPayload::EvaluatedBefore(s) | WitnessPayload::EvaluatedAfter(s) => f(s),
             WitnessPayload::TagGuard(g) => {
                 f(&mut g.site);
                 g.proves.for_each_span_mut(f);
@@ -1105,6 +1107,12 @@ pub enum WitnessPayload {
     /// a `defined key` guard decides. Kept at the END for bincode
     /// variant-index stability.
     KeyedArm { key: WitnessAttachment, arm: Box<WitnessPayload> },
+    /// The expression at this attachment hands on a reference that the
+    /// assignment or edit at `Span` stores through: the value handed on is the
+    /// place written, so a read here asks past that store. A sibling of the
+    /// read's own payload; no reducer claims it. Kept at the END for bincode
+    /// variant-index stability.
+    EvaluatedAfter(crate::model::file_analysis::Span),
 }
 
 /// What a caller does with a call's value: Perl's context. Closed, and

@@ -265,6 +265,7 @@ impl<K: Kinds> Value<K> {
         match self {
             Value::Sequence(seq) => Some(seq.element_at(i, order)).filter(Value::is_known),
             Value::Hopefully(inner) => inner.element(i, order).map(Value::hoped),
+            t if t.is_string() && order.holds(Subsumption::StringIntoLetters) => Some(Value::String),
             _ => None,
         }
     }

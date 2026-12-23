@@ -1110,6 +1110,9 @@ pub struct LangRules {
     /// A string naming a class joins into that class's objects
     /// (`Subsumption::ClassNameIsClass`).
     pub class_name_is_class: bool,
+    /// A string's letters are read by position
+    /// (`Subsumption::StringIntoLetters`).
+    pub string_into_letters: bool,
 }
 
 impl LangRules {
@@ -1120,21 +1123,22 @@ impl LangRules {
             bool_into_numeric: order.holds(Subsumption::BoolIntoNumeric),
             list_into_map: order.holds(Subsumption::ListIntoMap),
             class_name_is_class: order.holds(Subsumption::ClassNameIsClass),
+            string_into_letters: order.holds(Subsumption::StringIntoLetters),
         }
     }
 
-    pub const PERL: LangRules = LangRules { bool_into_numeric: true, list_into_map: false, class_name_is_class: false };
+    pub const PERL: LangRules = LangRules { bool_into_numeric: true, list_into_map: false, class_name_is_class: false, string_into_letters: false };
 
     /// The rules as the system document spells them (`ir::run_in` reads
     /// them back), so a memo keyed by the document keys by the rules too.
     pub fn to_json(self) -> serde_json::Value {
-        serde_json::json!({ "bool_into_numeric": self.bool_into_numeric, "list_into_map": self.list_into_map, "class_name_is_class": self.class_name_is_class })
+        serde_json::json!({ "bool_into_numeric": self.bool_into_numeric, "list_into_map": self.list_into_map, "class_name_is_class": self.class_name_is_class, "string_into_letters": self.string_into_letters })
     }
 
     /// The rules a document names; one that names none is Perl's.
     pub fn from_json(v: Option<&serde_json::Value>) -> LangRules {
         let flag = |k: &str, d: bool| v.and_then(|v| v.get(k)).and_then(|b| b.as_bool()).unwrap_or(d);
-        LangRules { bool_into_numeric: flag("bool_into_numeric", true), list_into_map: flag("list_into_map", false), class_name_is_class: flag("class_name_is_class", false) }
+        LangRules { bool_into_numeric: flag("bool_into_numeric", true), list_into_map: flag("list_into_map", false), class_name_is_class: flag("class_name_is_class", false), string_into_letters: flag("string_into_letters", false) }
     }
 }
 
@@ -4024,6 +4028,8 @@ impl Core {
         if v.open {
             out.unknown();
         }
+        // a written position is a key where a list is a map
+        let letters = self.cfg.rules.string_into_letters;
         for a in &self.part_arms(v, matches!(ps, PStep::HashKey(_))) {
             match (a, ps) {
                 // as the key read: a key the hash does not prove is absent
@@ -4048,6 +4054,16 @@ impl Core {
                 (Arm::Seq { slots, .. }, PStep::Element) => {
                     for s in slots {
                         self.part_of(a, *s, &mut out);
+                    }
+                }
+                (a, PStep::ArrayIndex(_) | PStep::Element) if letters && self.is_string_arm(a) => out.arm(Arm::Atom("String".into())),
+                (a, PStep::HashKey(k)) if letters && place_in_list(k).is_some() && self.is_string_arm(a) => out.arm(Arm::Atom("String".into())),
+                // a loop over a map binds its values
+                (Arm::Hash { keys, rest, .. }, PStep::Element) => {
+                    for s in keys.iter().map(|(_, s)| s).chain(rest.iter().map(|(_, r)| r)) {
+                        // a key a pass is given is there
+                        let there = Slot { n: self.read(s.n, &[Step::P(PStep::Present)]) };
+                        self.part_of(a, there, &mut out);
                     }
                 }
                 // a reference of the other sort dies there
@@ -6724,6 +6740,11 @@ impl Stride {
             over => over <= self.at,
         }
     }
+}
+
+/// The place in a list the key `k` names: a number, spelled the one way.
+pub fn place_in_list(k: &str) -> Option<u64> {
+    (k == "0" || k.starts_with(|c: char| matches!(c, '1'..='9'))).then(|| k.parse().ok()).flatten()
 }
 
 /// Whether a list of this layout has an element `i` however often its rest

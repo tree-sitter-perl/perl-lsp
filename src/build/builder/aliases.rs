@@ -532,7 +532,7 @@ impl<'a> Builder<'a> {
                 use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment, WitnessSource};
                 let (binding, _) = self.binding_of(&var_text, at, scope);
                 let lands = site.end_position();
-                let span = self.write_site(site, &var_text, crate::model::file_analysis::Span { start: lands, end: lands });
+                let span = crate::model::file_analysis::Span { start: lands, end: lands };
                 // What the second name stored in the part, read where the
                 // write folds: the part's own fact, since a call handed the
                 // variable too (`f($h, $h->{k})`) writes the whole here.

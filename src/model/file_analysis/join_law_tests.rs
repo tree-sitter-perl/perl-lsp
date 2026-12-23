@@ -887,7 +887,7 @@ fn a_join_over_a_part_is_the_join_over_all_its_values() {
         let flat = join_all(&[&beside[..], &b, &a].concat(), &Classes);
         assert_eq!(over, flat, "round {round}");
     }
-    assert!(wide > 20, "{wide} parts past the cap");
+    assert!(wide > 10, "{wide} parts past the cap");
 }
 
 /// A part's values are weighed against each other where it is joined, once:

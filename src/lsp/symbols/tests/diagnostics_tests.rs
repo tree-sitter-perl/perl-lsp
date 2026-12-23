@@ -872,6 +872,26 @@ sub new { bless {}, shift }
     assert!(diags.is_empty(), "a guessed invocant proves nothing: {:?}", diags);
 }
 
+/// A string is a symbolic reference under `no strict 'refs'`: what it names
+/// is a package variable nothing here types, so nothing read through it is
+/// surely missing. From Attribute::Handlers.
+#[test]
+fn a_symbolic_reference_reads_values_nothing_types() {
+    for read in [
+        "for my $x (@{ $n . '::ISA' }) { $x->can('m') }",
+        "for my $x (@$n) { $x->can('m') }",
+        "for my $x (@{ 'Foo::ISA' }) { $x->can('m') }",
+        "$_->can('m') for map { $_ } @{ \"${n}::ISA\" };",
+        "for my $x (keys %{ $n . '::' }) { $x->can('m') }",
+        "my $x = ($n . '::h')->{a}; if ($x) { $x->can('m') }",
+        "my $x = $n->[1]; if ($x) { $x->can('m') }",
+        "$n->[0] = 1; for my $x (@$n) { $x->can('m') }",
+    ] {
+        let src = format!("package main;\nuse strict;\nsub f {{ no strict 'refs'; my $n = 'Foo'; {read} }}\n1;\n");
+        assert_eq!(never_runs_lines(&src), Vec::<u32>::new(), "{read}");
+    }
+}
+
 /// The `never-runs` warnings a file raises, by 0-based line.
 fn never_runs_lines(source: &str) -> Vec<u32> {
     let analysis = parse_analysis(source);

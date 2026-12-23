@@ -564,7 +564,7 @@ fn fuzz_lattice_laws_hold() {
 /// round is cheap and the few that turn a list into a map come up often.
 #[test]
 fn a_join_raises_the_rank_under_every_languages_rules() {
-    let all = |b: bool| LangRules { bool_into_numeric: b, list_into_map: b, class_name_is_class: b };
+    let all = |b: bool| LangRules { bool_into_numeric: b, list_into_map: b, class_name_is_class: b, string_into_letters: b };
     for (name, rules) in [
         ("Perl's", LangRules::PERL),
         ("a list is a map", LangRules { list_into_map: true, ..all(false) }),

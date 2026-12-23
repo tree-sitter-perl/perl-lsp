@@ -59,6 +59,10 @@ type VisitedSet = super::QueryMap<VisitedKey, u32>;
 enum FanOut {
     Class(WitnessAttachment),
     Free { names: Vec<String>, ask: FreeAsk },
+    /// Not files but the callables of one name in the asking bag: whether one
+    /// of them may not come back (`name_may_not_complete`). Every call on the
+    /// name asks it, and the answer is the name's, not the call's.
+    Ends { bag: super::BagId, name: String },
 }
 
 /// What a free name's cross-file lookup asks of the declaration it
@@ -2115,7 +2119,7 @@ fn fan_out_name(key: &FanOutKey) -> Option<crate::model::file_analysis::DefName>
         FanOut::Free { names, ask: FreeAsk::Returns { constructs: None } } => {
             names.first().map(|n| DefName::new(RecName::Returns(n.clone()), None))
         }
-        FanOut::Free { .. } => None,
+        FanOut::Free { .. } | FanOut::Ends { .. } => None,
     }
 }
 
@@ -7109,7 +7113,13 @@ impl ReducerRegistry {
         // less the statement the builder says it is evaluated before.
         let read = match q.attachment {
             WitnessAttachment::Expr(span) => Some(ReadPoint {
-                at: span.start,
+                at: raw
+                    .iter()
+                    .find_map(|w| match w.payload {
+                        WitnessPayload::EvaluatedAfter(s) => Some(crate::model::file_analysis::control::past(s)),
+                        _ => None,
+                    })
+                    .unwrap_or(span.start),
                 skips: raw.iter().find_map(|w| match w.payload {
                     WitnessPayload::EvaluatedBefore(s) => Some(s),
                     _ => None,
@@ -8658,10 +8668,20 @@ impl ReducerRegistry {
         if ctx.index.lookup().is_some_and(|idx| idx.callable_never_completes(name)) {
             return true;
         }
-        ctx.symbols
-            .iter()
-            .filter(|s| s.name == name && matches!(s.kind, crate::model::file_analysis::SymKind::Sub | crate::model::file_analysis::SymKind::Method))
-            .any(|s| self.ask_ends(bag, q, state, WitnessAttachment::SymbolEffects(s.id)).is_some_and(|e| !e.completes()))
+        use crate::model::file_analysis::SymKind;
+        let key = (FanOut::Ends { bag: bag.id(), name: name.to_string() }, None, None, None);
+        let ends = state.fan_out_node(None, key, None, None, None, |state, _| {
+            let stays = ctx
+                .symbols
+                .iter()
+                .filter(|s| s.name == name && matches!(s.kind, SymKind::Sub | SymKind::Method))
+                .filter_map(|s| self.ask_ends(bag, q, state, WitnessAttachment::SymbolEffects(s.id)))
+                .find(|e| !e.completes());
+            Some(ReducedValue::Effects(stays.unwrap_or(Ends::COMPLETES)))
+        });
+        // Asked again from within one of those callables, the name is still
+        // open: the call resolves its own.
+        !matches!(ends, Some(ReducedValue::Effects(e)) if e.completes())
     }
 
     /// How a call ends whose receiver holds `t`: joined over every class
@@ -9686,9 +9706,13 @@ impl ReducerRegistry {
                         ProjectionStep::HashKey(k) => {
                             t.key_value(k).flatten().or_else(|| {
                                 // Where a list is a map, its
-                                // positions are its keys.
-                                let InferredType::Sequence(seq) = t.without_hope() else { return None };
+                                // positions are its keys, a string's
+                                // letters among them.
                                 let order = class_order(q);
+                                if let Some(i) = crate::solver::graph::place_in_list(k).filter(|_| t.without_hope().is_string()) {
+                                    return t.element(i.min(i32::MAX as u64) as i32, order);
+                                }
+                                let InferredType::Sequence(seq) = t.without_hope() else { return None };
                                 if !order.holds(crate::model::file_analysis::Subsumption::ListIntoMap) {
                                     return None;
                                 }

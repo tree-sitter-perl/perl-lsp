@@ -2011,9 +2011,6 @@ impl<'a> Builder<'a> {
         let text = var.and_then(|v| v.utf8_text(self.source).ok()).filter(|t| !crate::model::conventions::is_argument_array(t));
         let placed = |i: usize| ProjectionStep::ListElement { at: i as u32, every: names.len() as u32 };
         let Some(text) = text else {
-            if let [name] = names {
-                return self.bind_element(name, iterable, at);
-            }
             let list = self.emit_outside(iterable);
             for (i, name) in names.iter().enumerate() {
                 self.push_element(name, list.clone(), placed(i), at);
@@ -2030,19 +2027,17 @@ impl<'a> Builder<'a> {
         // the names later.
         let taken = WitnessAttachment::Expr(Span { start: at, end: at });
         let array = WitnessAttachment::Place(Box::new(crate::model::file_analysis::Place::variable(binding)));
-        let held = operand.is_some();
         self.push_witness(Witness {
             attachment: taken.clone(),
             source: WitnessSource::Builder("iteration".into()),
-            payload: match held && names.len() > 1 {
+            payload: match operand.is_some() {
                 true => WitnessPayload::Projected { base: array, step: ProjectionStep::Deref { hash: false } },
                 false => WitnessPayload::Edge(array),
             },
             span: Span { start: at, end: at },
         });
         for (i, name) in names.iter().enumerate() {
-            let step = if held && names.len() == 1 { ProjectionStep::Element } else { placed(i) };
-            self.push_element(name, taken.clone(), step, at);
+            self.push_element(name, taken.clone(), placed(i), at);
         }
     }
 
@@ -2058,16 +2053,10 @@ impl<'a> Builder<'a> {
 
     /// `name`, in the scope being visited, holds each element of `iterable`
     /// from `at` on: a loop variable, `$_` in a loop or a `map`/`grep`
-    /// block, `$a`/`$b` in a `sort` block. Iterating a dereference
-    /// (`@$xs`, `@{$self->{items}}`) iterates the reference's elements.
+    /// block, `$a`/`$b` in a `sort` block.
     pub(super) fn bind_element(&mut self, name: &str, iterable: Node<'a>, at: Point) {
-        use crate::model::witnesses::ProjectionStep;
-        let (iterable, step) = match crate::cst::deref_sigil(self.syntax, iterable) {
-            Some(crate::model::conventions::Sigil::Array) => (crate::cst::deref_operand_expr(iterable).unwrap_or(iterable), ProjectionStep::Element),
-            _ => (iterable, ProjectionStep::EACH_LISTED),
-        };
         let list = self.emit_outside(iterable);
-        self.push_element(name, list, step, at);
+        self.push_element(name, list, crate::model::witnesses::ProjectionStep::EACH_LISTED, at);
     }
 
     /// `name` holds, from `at` on, what `step` reads off `base`.

@@ -1278,26 +1278,25 @@ impl<'a> Builder<'a> {
             _ => &[],
         };
         let entries: Vec<_> = added.iter().map(|v| self.list_entry(*v)).collect();
-        let writes: Vec<(Option<WrittenValue>, Span)> = if added.is_empty() {
-            vec![(None, node_to_span(call))]
+        // Every value given lands as the call ends, in this order.
+        let lands = super::extract::past_node(call);
+        let writes: Vec<Option<WrittenValue>> = if added.is_empty() {
+            vec![None]
         } else if entries.iter().all(|e| e.gives == EntryGives::One) {
             let mut ones: Vec<_> = entries.into_iter().map(|e| Some(WrittenValue::Of(e.value))).collect();
             if key == WriteKey::Prepend {
                 ones.reverse();
             }
-            // Deltas apply in the order of where they land, so the values an
-            // `unshift` puts in front land in source order but carry the
-            // values last to first.
-            ones.into_iter().zip(added.iter().map(|v| node_to_span(*v))).collect()
+            ones
         } else {
-            vec![(Some(WrittenValue::List(entries)), node_to_span(added[0]))]
+            vec![Some(WrittenValue::List(entries))]
         };
         let held = match array.kind_of() {
             Kind::ArrayDerefExpression => array.elements().next(),
             _ => crate::cst::deref_operand_expr(array),
         };
         if let Some(elem) = held.filter(|h| matches!(h.kind_of(), Kind::HashElementExpression | Kind::ArrayElementExpression)) {
-            for (v, _) in writes {
+            for v in writes {
                 self.record_key_write_through(elem, v, false, scope, Some(key.clone()), Some(call));
             }
             return;
@@ -1308,8 +1307,8 @@ impl<'a> Builder<'a> {
             // values land in the slot it reads.
             Some(r) => {
                 if let Some(root) = self.stored_root(r) {
-                    for (v, span) in writes {
-                        self.record_stored_write(root.clone(), vec![key.clone()], v, false, span);
+                    for v in writes {
+                        self.record_stored_write(root.clone(), vec![key.clone()], v, false, lands);
                     }
                 }
                 return;
@@ -1322,14 +1321,13 @@ impl<'a> Builder<'a> {
         if var_text == "@_" {
             return;
         }
-        for (rhs, span) in writes {
-            let span = self.write_site(call, var_text, span);
+        for rhs in writes {
             self.key_writes.push(KeyWrite {
                 var_text: var_text.to_string(),
                 key: key.clone(),
                 path: Vec::new(),
                 scope,
-                span,
+                span: lands,
                 rhs,
                 replaces: false,
                 written_by: None,

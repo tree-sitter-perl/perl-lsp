@@ -7,7 +7,7 @@ use std::borrow::Cow;
 
 /// PHP's subsumption rules: a list is a map (one `array`). `bool` is not
 /// an `int`, so `bool|int` is a union a signature spells.
-const PHP_LATTICE: LatticeRules = LatticeRules::new(&[Subsumption::ListIntoMap]);
+const PHP_LATTICE: LatticeRules = LatticeRules::new(&[Subsumption::ListIntoMap, Subsumption::StringIntoLetters]);
 
 pub fn php_pack() -> LangPack {
     LangPack {

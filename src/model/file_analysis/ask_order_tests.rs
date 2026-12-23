@@ -500,3 +500,39 @@ fn a_parent_takes_in_the_children_a_shared_run_of_writes_holds() {
 fn bodies_that_share_writes_of_a_list_holding_itself_read_what_each_would_alone() {
     sharing_the_writes_changes_no_read(&["$x + 1", "[$x]", "unknown()"], false);
 }
+
+/// Perl evaluates what a store writes before it stores: code in there reads
+/// its own writes to the place, and past the statement the store stands.
+#[test]
+fn code_in_a_stored_value_reads_its_own_writes_and_the_store_comes_last() {
+    for stored in ["do { $h->{v} = [1]; my $r = $h->{v}; $r; 's' }", "eval { $h->{v} = [1]; my $r = $h->{v}; $r; 's' }", "$h->{v} || do { $h->{v} = [1]; my $r = $h->{v}; $r; 's' }"] {
+        let src = format!("sub f {{ my $h = {{ v => 0 }}; $h->{{v}} = {stored}; my $z = $h->{{v}}; return $z }}\n1;\n");
+        let fa = same_from_either_end(&src);
+        let read = |v: &str, needle: &str| fa.inferred_type_via_bag_ctx(v, crate::model::witnesses::ReadPoint::position(at(&src, needle)), None).map(|t| fa.render_type(&t));
+        let inner = read("$r", "$r; 's'");
+        assert!(inner.as_deref().is_some_and(|t| t.starts_with("Sequence")), "{stored}: {inner:?}");
+        let past = read("$z", "return");
+        assert!(past.as_deref().is_some_and(|t| t.contains("String") && !t.contains("Sequence")), "{stored}: {past:?}");
+    }
+}
+
+/// Of several names a loop binds, each takes its own places of the list
+/// (`for my ($k, $v) (%h)`), and past the end of one that runs out, nothing.
+#[test]
+fn each_of_several_loop_names_takes_its_own_places() {
+    for (list, k, v) in [
+        ("%h", "String", "It"),
+        ("(1, It->new)", "Numeric", "It"),
+        ("@a", "Numeric", "It"),
+        ("@$r", "Numeric", "It"),
+        ("(1, It->new, 2)", "Numeric", "Hopefully<It>"),
+        ("(1, It->new, 2, It->new, %h)", "Numeric|String", "It"),
+    ] {
+        let src = format!(
+            "package It; sub new {{ bless {{}}, shift }}\npackage main;\nsub f {{ my %h = (tea => It->new); my @a = (1, It->new); my $r = [1, It->new];\nfor my ($k, $v) ({list}) {{ $k; $v; last }} }}\n1;\n"
+        );
+        let fa = same_from_either_end(&src);
+        let read = |v: &str| fa.inferred_type_via_bag_ctx(v, crate::model::witnesses::ReadPoint::position(at(&src, "last")), None).map(|t| fa.render_type(&t));
+        assert_eq!((read("$k").as_deref(), read("$v").as_deref()), (Some(k), Some(v)), "{list}");
+    }
+}
