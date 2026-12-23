@@ -264,8 +264,7 @@ pub enum FunctionBinding<'a> {
         path: CanonicalPath,
         remote: String,
     },
-    /// No import the index can follow: the package the call's own file says
-    /// it is in, by its qualifier, its declaration or its `use` line.
+    /// No import the index can follow: the package the name is declared in.
     Qualified { package: std::borrow::Cow<'a, str> },
 }
 
@@ -287,7 +286,7 @@ impl<'a> CandidateSet<'a> {
             return Some(FunctionBinding::Imported { import, path, remote });
         }
         self.origin
-            .call_package(r, None)
+            .call_package(r, Some(idx))
             .map(|package| FunctionBinding::Qualified { package })
     }
 }

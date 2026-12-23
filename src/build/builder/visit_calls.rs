@@ -941,11 +941,10 @@ impl<'a> Builder<'a> {
         self.export_member_sites.push((name, span, pkg));
     }
 
-    /// Emit a `FunctionCall` ref for each recorded export-member site whose
-    /// name matches a local `Sub`/`Method` symbol in the same package. Runs
+    /// A ref for each name an export list writes: a use of the package's own
+    /// sub, else the name of one the package has from elsewhere. Runs
     /// post-walk so forward-declared subs (the export list precedes them) are
-    /// visible. A member that names no local sub (or a tag-name key, which is
-    /// never recorded) produces no ref — so references/goto-def stay clean.
+    /// visible.
     pub(super) fn emit_export_member_refs(&mut self) {
         let sites = std::mem::take(&mut self.export_member_sites);
         for (name, span, pkg) in sites {
@@ -954,15 +953,12 @@ impl<'a> Builder<'a> {
                     && matches!(s.kind, SymKind::Sub | SymKind::Method)
                     && s.package == pkg
             });
-            if !is_local_sub {
-                continue;
-            }
             // Post-walk: the scope stack is empty, so `add_ref`'s
             // `current_scope()` would panic. The file scope is the right home
             // for an export-list ref anyway (it sits at package top level).
             let scope = self.scopes.first().map(|s| s.id).unwrap_or(ScopeId(0));
             self.refs.push(Ref {
-                kind: RefKind::FunctionCall,
+                kind: if is_local_sub { RefKind::FunctionCall } else { RefKind::ImportedName },
                 span,
                 scope,
                 target_name: name,

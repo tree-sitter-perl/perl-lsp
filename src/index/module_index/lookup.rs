@@ -793,7 +793,7 @@ impl CrossFileLookup for ModuleIndex {
             return None;
         }
         let roots = load_graph::LoadRoots { workspace: self.workspace_root_path(), search: self.search_roots() };
-        let graph = self.core.all_files.graph(project, &roots).as_edited(path, origin);
+        let graph = self.core.all_files.graph_with(path, origin, project, &roots);
         Some(Arc::new(load_graph::ProgramOf { graph, file: path.clone() }))
     }
 

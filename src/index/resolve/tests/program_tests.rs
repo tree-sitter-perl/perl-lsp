@@ -185,3 +185,56 @@ fn an_import_reaches_every_file_of_its_package() {
     assert_eq!(goes_to("/imp/part.pl", "shine"), ["Tools.pm"]);
     assert_eq!(goes_to("/imp/lib/Shop/Part.pm", "grind"), ["Tools.pm"]);
 }
+
+/// A file that names no package is read in the package that loads it.
+#[test]
+fn a_file_with_no_package_is_in_the_package_that_loads_it() {
+    let p = Project::of(&[
+        ("/join/Core.pm", "package Core;\ndo './lib.pl';\nsub inner { shared_helper() }\n1;\n"),
+        ("/join/lib.pl", "sub shared_helper { inner() }\n1;\n"),
+        ("/join/user.pl", "use Core;\nCore::shared_helper();\n"),
+        ("/join/other.pl", "shared_helper();\n"),
+    ]);
+    assert_eq!(p.unknown("/join/Core.pm"), [""; 0]);
+    assert_eq!(p.unknown("/join/lib.pl"), [""; 0]);
+    // It is not in `main`, nor in reach of a file that never loads it.
+    assert_eq!(p.unknown("/join/other.pl"), ["shared_helper"]);
+    assert_eq!(Project::files_of(p.at("/join/Core.pm", "shared_helper", |set| set.definitions())), ["lib.pl"]);
+    assert_eq!(Project::files_of(p.at("/join/user.pl", "shared_helper", |set| set.definitions())), ["lib.pl"]);
+    assert_eq!(p.renamed("/join/lib.pl", "shared_helper"), ["Core.pm", "lib.pl", "user.pl"]);
+}
+
+/// A name a package has by import is the one its declarer declares, however
+/// many packages hand it on.
+#[test]
+fn a_name_handed_on_is_answered_by_its_declarer() {
+    let p = Project::of(&[
+        ("/hand/Files.pm", "package Files;\nuse Exporter 'import';\nour @EXPORT_OK = qw(read_file);\nsub read_file { 1 }\n1;\n"),
+        ("/hand/Core.pm", "package Core;\nuse Exporter 'import';\nuse Files qw(read_file);\nour @EXPORT = qw(read_file);\n1;\n"),
+        ("/hand/run.pl", "use Core;\nread_file();\n"),
+        ("/hand/spelled.pl", "use Core;\nCore::read_file();\n"),
+    ]);
+    for caller in ["/hand/run.pl", "/hand/spelled.pl"] {
+        assert_eq!(p.unknown(caller), [""; 0]);
+        assert_eq!(Project::files_of(p.at(caller, "read_file", |set| set.definitions())), ["Files.pm"], "{caller}");
+    }
+    assert_eq!(p.renamed("/hand/Files.pm", "read_file"), ["Core.pm", "Files.pm", "run.pl", "spelled.pl"]);
+    let edited: Vec<(String, usize)> = p.at("/hand/Files.pm", "read_file", |set| {
+        let edits = set.rename_edits("fresh").unwrap();
+        edits.iter().map(|(site, _)| (Project::files_of(vec![site.clone()]).remove(0), site.span.start.row)).collect()
+    });
+    let expected = [("Core.pm", 2), ("Core.pm", 3), ("Files.pm", 2), ("Files.pm", 3), ("run.pl", 1), ("spelled.pl", 1)];
+    assert_eq!(edited, expected.map(|(file, row)| (file.to_string(), row)));
+}
+
+/// Packages that import from each other end the walk.
+#[test]
+fn packages_that_hand_each_other_a_name_answer_nothing() {
+    let p = Project::of(&[
+        ("/ring/A.pm", "package A;\nuse Exporter 'import';\nuse B qw(lost);\nour @EXPORT_OK = qw(lost);\n1;\n"),
+        ("/ring/B.pm", "package B;\nuse Exporter 'import';\nuse A qw(lost);\nour @EXPORT_OK = qw(lost);\n1;\n"),
+        ("/ring/run.pl", "use A qw(lost);\nlost();\n"),
+    ]);
+    let landed = Project::files_of(p.at("/ring/run.pl", "lost();", |set| set.definitions()));
+    assert!(!landed.contains(&"B.pm".to_string()), "{landed:?}");
+}

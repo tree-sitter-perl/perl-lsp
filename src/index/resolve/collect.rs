@@ -891,10 +891,10 @@ pub(super) fn collect_from_analysis(
     // `o->op_type` types against a globally-arbitrary same-named candidate
     // and the site silently drops out.
     // TODO(perl-scanned-scope): a scanned Perl file stays on the plain index
-    // although the set scopes a Perl ORIGIN by its search path; aligning the
-    // two changes Perl reference answers and costs a scope per scanned file,
-    // so it lands as its own measured change.
-    let scoped_storage: Option<crate::model::file_analysis::ScopedLookup>;
+    // although the set scopes a Perl ORIGIN by its search path, except for
+    // which package its bare calls are in (`callee_scope`); aligning the rest
+    // changes Perl reference answers, so it lands as its own measured change.
+    let mut scoped_storage: Option<crate::model::file_analysis::ScopedLookup> = None;
     let module_index: Option<&dyn CrossFileLookup> = match module_index {
         Some(idx) if crate::build::language_driver::LanguageRegistry::is_pack_language(&analysis.language) => {
             scoped_storage = Some(super::origin_scope(idx, analysis, Some(file)));
@@ -904,6 +904,14 @@ pub(super) fn collect_from_analysis(
         }
         other => other,
     };
+
+    // Whose sub a call names depends on what the scanned file runs with: its
+    // `main`, the packages it joins, what they import. Built on the first
+    // call that asks.
+    let callee_scope = std::cell::LazyCell::new(|| {
+        module_index.filter(|_| scoped_storage.is_none()).map(|idx| super::origin_scope(idx, analysis, Some(file)))
+    });
+    let callee_index = || callee_scope.as_ref().map(|s| s as &dyn CrossFileLookup).or(module_index);
 
     // Package globals match by package + (qualified) name, not the callable
     // scope machinery below — and their spans need sigil handling — so collect
@@ -1131,7 +1139,7 @@ pub(super) fn collect_from_analysis(
                             && target.method_classes.iter().any(|c| Some(c) == pkg.as_ref()))
                 };
                 match r.resolved_package() {
-                    Some(pinned) => pkg_matches(&Some(pinned.to_string())),
+                    Some(_) => pkg_matches(&analysis.call_package(r, callee_index()).map(std::borrow::Cow::into_owned)),
                     // A use-map language's bare name resolves by the one
                     // ladder goto-def walks: the namespace it lands in, not
                     // the one it is written in.
@@ -1143,7 +1151,7 @@ pub(super) fn collect_from_analysis(
                         // `vformat_to(...)` inside `namespace fmt` looks up
                         // fmt's, not detail's — before falling to the
                         // no-package comparison.
-                        let derived = analysis.call_package(r, module_index).map(std::borrow::Cow::into_owned).or_else(
+                        let derived = analysis.call_package(r, callee_index()).map(std::borrow::Cow::into_owned).or_else(
                             || {
                                 relative_ns
                                     .then(|| analysis.enclosing_package_of(&r.span))

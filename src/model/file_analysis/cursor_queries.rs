@@ -1022,14 +1022,31 @@ impl FileAnalysis {
         spans
     }
 
-    /// The package whose sub `call` calls. A name that spells its package
+    /// The package that declares the sub `call` calls: the one its name is
+    /// in, followed to where that package has it from.
+    pub fn call_package<'s>(&'s self, call: &'s Ref, module_index: Option<&dyn CrossFileLookup>) -> Option<Cow<'s, str>> {
+        let named = self.package_named_by(call, module_index)?;
+        let name = call.unqualified_target_name(self.names());
+        // This file's own declaration needs no asking.
+        if self.package_scoped_callable(name, Some(&named)).is_some() {
+            return Some(named);
+        }
+        let Some(idx) = module_index else { return Some(named) };
+        // What this file's own `use` lines bring the package is no other
+        // file's to say.
+        let own = self.imports.in_scope(ImportScope::in_package(&named)).rev().find_map(|import| import.shared(name, idx));
+        let from = own.filter(|s| !s.keyword && s.remote == name).map_or(named, |s| Cow::Owned(s.module));
+        Some(declaring_package(idx, &from, name).map_or(from, Cow::Owned))
+    }
+
+    /// The package `call`'s name is in. A name that spells its package
     /// says so, and so does a call the extractor placed. A bare one is, in
     /// Perl's order: what the package it is written in declares, what that
     /// package's `use` lines bring (a renamed import is the package's own
     /// name for it), what another file of the package declares or imports.
     /// `None` when nothing does: a builtin, or a name nobody knows. The
     /// last two, and a `use` without a list, take the index.
-    pub fn call_package<'s>(&'s self, call: &'s Ref, module_index: Option<&dyn CrossFileLookup>) -> Option<Cow<'s, str>> {
+    fn package_named_by<'s>(&'s self, call: &'s Ref, module_index: Option<&dyn CrossFileLookup>) -> Option<Cow<'s, str>> {
         if let Some(package) = call.resolved_package() {
             return Some(Cow::Borrowed(package));
         }

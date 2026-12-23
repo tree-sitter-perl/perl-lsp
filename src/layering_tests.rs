@@ -1904,7 +1904,8 @@ fn file_roles_are_read_from_the_record() {
         ("index/module_index/file_records.rs", 1, "the accessor"),
         ("index/module_index/lookup.rs", 3, "`CrossFileLookup::file_role` for the index; `program_of` relates the \
           project's files only"),
-        ("model/file_analysis/cross_file.rs", 1, "`ScopedLookup` delegates to the index it scopes"),
+        ("model/file_analysis/cross_file.rs", 2, "`ScopedLookup` delegates to the index it scopes; an installed \
+          module's own imports, which no program holds"),
         ("model/witnesses/index_reads.rs", 1, "`IndexReads` delegates to the index it reads through"),
         ("index/module_index/index_core.rs", 4, "the name slot ranks a workspace candidate first (`derive_slot`, \
           a landing's shadow check), the tier never lands a file the project registered (`tier_providers`), and \

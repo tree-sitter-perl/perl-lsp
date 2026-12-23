@@ -493,7 +493,7 @@ impl FileAnalysis {
                 }
                 RefKind::FunctionCall | RefKind::ImportedName => {
                     // Constant usages color like the decl; framework DSL keywords → macro.
-                    let is_const = self.call_package(r, module_index).is_some_and(|pkg| {
+                    let is_const = self.call_package(r, None).is_some_and(|pkg| {
                         constant_names.contains(&(&*pkg, r.unqualified_target_name(self.names())))
                     });
                     let scope = self.import_scope_at(r.span.start);
