@@ -1216,6 +1216,14 @@ impl FoldMemoScope<'static> {
     pub(crate) fn enter() -> Self {
         Self::open(None)
     }
+
+    /// `enter` for one who asks a file many questions, index withheld, and
+    /// may itself be asked from within a scope: that scope serves where it
+    /// can keep such answers.
+    pub(crate) fn enter_unless_open() -> Option<Self> {
+        let open = FOLD_MEMO.with(|m| m.borrow().as_ref().is_some_and(|memo| !memo.pins_no_bag()));
+        (!open && !build_memos_disabled()).then(Self::enter)
+    }
 }
 
 impl<'a> FoldMemoScope<'a> {
@@ -4374,10 +4382,7 @@ impl ReducerRegistry {
         // A query with no scope open answers through one of its own, so a
         // slot read resolves the bucket's owners by the same index a scoped
         // query does: an index-free answer does not depend on where it is asked.
-        let _own_scope = (q.context.and_then(|ctx| ctx.index.answering()).is_none()
-            && FOLD_MEMO.with(|m| m.borrow().as_ref().is_none_or(FoldMemo::pins_no_bag))
-            && !build_memos_disabled())
-        .then(FoldMemoScope::enter);
+        let _own_scope = q.context.and_then(|ctx| ctx.index.answering()).is_none().then(FoldMemoScope::enter_unless_open);
         let _held = QueryHeld::open();
         let mut state = QueryState::for_query(q);
         state.asked_bag = Some(bag.id());
