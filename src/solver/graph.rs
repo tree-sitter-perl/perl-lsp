@@ -2000,7 +2000,8 @@ impl Core {
     fn norm(&mut self, mut v: Val) -> Val {
         // an arm an evaluation built itself is spelled as a join spells it
         // (`insert_arm`)
-        if v.arms.iter().any(|a| self.respelled(a).is_some() || Self::past_the_cut(a)) {
+        let maps = self.cfg.rules.list_into_map;
+        if v.arms.iter().any(|a| self.respelled(a).is_some() || Self::past_the_cut(a) || (maps && matches!(a, Arm::Hash { .. }))) {
             for a in std::mem::take(&mut v.arms) {
                 self.insert_arm(&mut v.arms, a);
             }
@@ -2197,7 +2198,13 @@ impl Core {
     /// (`[1, f()]`), read down to the literal they started from.
     fn edits_a_reference(&self, vals: &[Val], n: N) -> bool {
         let mut n = self.resolve(n);
+        let mut seen: HashSet<N> = HashSet::default();
         while let Op::Extend(b, _, _) = &self.ops[n as usize] {
+            // writes laid only on themselves (`X = X` with a write on it)
+            // started from no literal
+            if !seen.insert(n) {
+                return false;
+            }
             n = self.resolve(*b);
         }
         let form = |a: &Arm| matches!(a, Arm::Seq { form: 0, .. });
@@ -3008,6 +3015,10 @@ impl Core {
                     }
                     if let Some((k, x)) = rest {
                         small += 1 + mem(k) + mem(x);
+                        // a position a join leaves unproven goes to the rest
+                        if self.cfg.rules.list_into_map && self.rest_takes(k).0 {
+                            layout += BIG - keys.iter().filter(|(k, _)| place_in_list(k).is_some()).count() as u64;
+                        }
                     }
                 }
                 Arm::Seq { slots, rest, suffix, .. } => {
@@ -3398,10 +3409,17 @@ impl Core {
         });
     }
 
-    /// `t` as a value holds it: in its one spelling, its lists cut.
+    /// `t` as a value holds it: in its one spelling, its lists cut and a
+    /// map's keys settled against its rest.
     fn spelled(&mut self, t: Arm) -> Arm {
         let t = self.respelled(&t).unwrap_or(t);
-        self.cut_open(t)
+        match t {
+            Arm::Hash { form, keys, rest } if self.cfg.rules.list_into_map => {
+                let t = self.keys_beside_rest(form, keys, rest);
+                self.respelled(&t).unwrap_or(t)
+            }
+            t => self.cut_open(t),
+        }
     }
 
     fn slot_join(&mut self, a: Slot, b: Slot) -> Slot {
@@ -3584,8 +3602,10 @@ impl Core {
                 let mut j = 0;
                 let one_sided = |s: &mut Core, v: Slot, other: &Option<(Slot, Slot)>| -> Slot {
                     let joined = match other {
-                        Some((_, r)) => s.slot_join(v, *r),
-                        None => v,
+                        // a rest that takes numbers alone holds no named key,
+                        // and takes a numbered one whole (`keys_beside_rest`)
+                        Some((k, r)) if !s.cfg.rules.list_into_map || s.rest_takes(k).1 => s.slot_join(v, *r),
+                        _ => v,
                     };
                     Slot { n: s.with_hope(joined.n) }
                 };
@@ -5169,11 +5189,70 @@ impl Core {
         let mut keys: Vec<(Name, Slot)> = slots[..p].iter().enumerate().map(|(i, s)| (Name::from(i.to_string()), *s)).collect();
         keys.sort_by(|a, b| a.0.cmp(&b.0));
         let rest = (r + sf > 0).then(|| {
-            let held: Vec<N> = slots[p..].iter().map(|s| s.n).collect();
+            let held: Vec<N> = slots[p..].iter().map(|s| self.without_hope(s.n)).collect();
             let v = self.join(&held);
             (Self::lslot(self.atom("Numeric")), Self::lslot(v))
         });
         Arm::Hash { form, keys, rest }
+    }
+
+    /// A map where a list is one, its keys that may be missing settled
+    /// against a rest that takes numbers: a position goes into the rest, and
+    /// where the rest takes other keys too, each of them may hold what it
+    /// does. A list forgets a position past its proven ones when it meets an
+    /// open list, and any past the ones a computed list keeps
+    /// (`merge_seqs`); a map that kept it, or a key that knew the rest from
+    /// before the position went in, would answer by whether the lists it
+    /// holds met each other before they met it. Read off the join's own rest
+    /// and not each side's, so lists and maps join alike in any grouping.
+    fn keys_beside_rest(&mut self, form: u8, keys: Vec<(Name, Slot)>, rest: Option<(Slot, Slot)>) -> Arm {
+        let Some((k, v)) = rest else {
+            return Arm::Hash { form, keys, rest };
+        };
+        let (numbers, others) = self.rest_takes(&k);
+        let (loose, keys): (Vec<_>, Vec<_>) = keys.into_iter().partition(|(name, s)| {
+            numbers && place_in_list(name).is_some_and(|at| at >= COMPUTED_SLOTS as u64 || self.is_hoped(s))
+        });
+        let v = match loose.is_empty() {
+            true => v,
+            false => {
+                let held: Vec<N> = [v.n].into_iter().chain(loose.iter().map(|(_, s)| self.without_hope(s.n))).collect();
+                Slot { n: self.join(&held), ..v }
+            }
+        };
+        let keys = keys.into_iter().map(|(name, s)| (name, if numbers && others && self.is_hoped(&s) { self.slot_join(s, v) } else { s })).collect();
+        Arm::Hash { form, keys, rest: Some((k, v)) }
+    }
+
+    /// Whether a rest under `k` takes numbered keys, and any others.
+    fn rest_takes(&self, k: &Slot) -> (bool, bool) {
+        let number = self.atom_memo.get("Numeric").map(|n| self.resolve(*n));
+        let n = self.resolve(k.n);
+        let members = self.join_base.get(&n).map_or(std::slice::from_ref(&n), |b| b.as_slice());
+        (members.iter().any(|m| Some(self.resolve(*m)) == number), members.iter().any(|m| Some(self.resolve(*m)) != number && *m != self.hope))
+    }
+
+    fn is_hoped(&self, s: &Slot) -> bool {
+        self.has_member(s.n, self.hope)
+    }
+
+    /// Whether `n` is `m`, or a join with `m` among its members.
+    fn has_member(&self, n: N, m: N) -> bool {
+        let (n, m) = (self.resolve(n), self.resolve(m));
+        n == m || self.join_base.get(&n).is_some_and(|b| b.contains(&m))
+    }
+
+    /// `n` proven present: the join of what it is without the mark.
+    fn without_hope(&mut self, n: N) -> N {
+        let n = self.resolve(n);
+        match self.join_base.get(&n) {
+            Some(b) if b.contains(&self.hope) => {
+                let held: Vec<N> = b.iter().copied().filter(|m| *m != self.hope).collect();
+                self.join(&held)
+            }
+            _ if n == self.hope => self.bottom,
+            _ => n,
+        }
     }
 
     /// A list arm as a map (`as_keyed`; `ArrayRef` is the map of anything
@@ -7013,6 +7092,11 @@ fn escapes(hops: &[Hop], vt: Option<N>) -> bool {
 /// A list arm: a shaped list or `ArrayRef` (`Core::list_as_map`).
 fn is_list(a: &Arm) -> bool {
     matches!(a, Arm::Seq { .. }) || matches!(a, Arm::Atom(x) if &**x == "ArrayRef")
+}
+
+/// The place in a list the key `k` names: a number, spelled the one way.
+pub fn place_in_list(k: &str) -> Option<u64> {
+    (k == "0" || k.starts_with(|c: char| matches!(c, '1'..='9'))).then(|| k.parse().ok()).flatten()
 }
 
 /// A map arm: a shaped hash or `HashRef`.

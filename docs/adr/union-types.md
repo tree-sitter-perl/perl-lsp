@@ -140,10 +140,19 @@ array nothing is known of is `ArrayRef`. A container that needs a part with
 no value is `Never`, joined alone or beside another, and handed to the solver
 it goes through the literal's own constructor (`Core::built`).
 
-Two gaps are named there: where a list is a map (`ListIntoMap`) a list's
-positions are kept or dropped by whether it met a map first
-(`TODO(list-into-map-laws)`), and a recursion can come back opened one
-level (`TODO(recursion-normal-form)`).
+One gap is named there: a recursion can come back opened one level
+(`TODO(recursion-normal-form)`).
+
+Where a list is a map (`ListIntoMap`), a map's rest that takes numbers
+takes in every numbered key that may be missing, and any past the ones a
+computed list keeps (`Core::keys_beside_rest`, and the same rule on the
+values in `value/join.rs`). Two lists that merge forget their positions past
+the shorter one, so a map that kept such a position would answer by whether
+the lists met each other before they met it. A key the rest does not take
+says nothing of the rest's values: `['k' => 1]` beside a built list of
+strings says `k` is a number. A rest that takes numbers and other keys too
+has one value for both, so every key that may be missing beside it holds
+that value as well; two rests, one for numbers, would keep them apart.
 
 ## Widening
 

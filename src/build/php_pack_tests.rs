@@ -6353,9 +6353,37 @@ fn a_list_a_loop_turns_into_a_map_settles() {
         let fa = php(&format!("<?php\nfunction f($k) {{\n    $h = [];\n    while (1) {{ {body} }}\n    return $h;\n}}\n"));
         fa.sub_return_type_at_arity("f", None).map(|t| fa.render_type(&t)).unwrap_or_default()
     };
-    assert_eq!(ret("$h[$k] = 1; $h['a'] = 1;"), "array{a: Hopefully<int|float>, …}", "a computed key, then a named one");
+    // One rest holds the values under numbers and under other keys, so `a`,
+    // missing where the loop never ran, may hold any of them.
+    assert_eq!(ret("$h[$k] = 1; $h['a'] = 1;"), "array{a: Hopefully<int|float|…>, …}", "a computed key, then a named one");
     assert_eq!(ret("unset($h['a']);"), "array", "a key taken out");
     assert_eq!(ret("$h[$k] = 1; if ($k) { $h['a'] = 1; }"), "array{a: Hopefully<int|float|…>, …}", "a named key on one path");
+}
+
+/// What the file holds beside a sub changes nothing it returns: two lists and
+/// a map join to one type whichever the solver met first.
+#[cfg(feature = "php")]
+#[test]
+fn a_list_and_a_map_join_the_same_beside_another_function() {
+    let f = "
+    public function f(int $x, array $ys) {
+        if ($x == 1) { return [1]; }
+        if ($x == 2) { $r = []; foreach ($ys as $y) { $r[] = 's'; } return $r; }
+        return ['k' => 1];
+    }
+    public function at($x, array $ys) { $v = $this->f($x, $ys); return $v[0]; }
+}
+";
+    let e = "    public function e(int $x) { if ($x) { return ['k' => 1]; } return 5; }";
+    let returns = |src: String, name: &str| {
+        let fa = php(&src);
+        fa.sub_return_type_at_arity(name, None).map(|t| fa.render_type(&t)).unwrap_or_default()
+    };
+    for (name, says) in [("f", "array{k: Hopefully<int|float>, …}"), ("at", "Hopefully<int|float|string>")] {
+        let alone = returns(format!("<?php\nclass A {{{f}"), name);
+        assert_eq!(returns(format!("<?php\nclass A {{\n{e}{f}"), name), alone);
+        assert_eq!(alone, says, "{name}");
+    }
 }
 
 /// A list is a map keyed by position (`Subsumption::ListIntoMap`): a key
