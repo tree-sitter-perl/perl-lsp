@@ -786,6 +786,19 @@ fn guard_diags(source: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// `use Missing` asks for a class and declares none, so a parent only it
+/// names stays unknown: the object may be an `Other` through it.
+#[test]
+fn a_used_parent_nothing_declares_leaves_the_guard_open() {
+    for load in ["", "use Missing; "] {
+        let source = format!(
+            "package Other; sub new {{ bless {{}}, shift }}\npackage K; {load}our @ISA = ('Missing'); sub new {{ bless {{}}, shift }}\n\
+             package main;\nmy $k = K->new;\nif ($k->isa('Other')) {{ print 1 }}\n"
+        );
+        assert!(guard_diags(&source).is_empty(), "{load:?}: {:?}", guard_diags(&source));
+    }
+}
+
 #[test]
 fn d3_defined_guard_on_confident_value_is_redundant() {
     let src = r#"
