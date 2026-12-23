@@ -310,8 +310,10 @@ It names nothing: what is untyped stays untyped, and undef and absence stay,
 since no reference test passes them. It never drops a class: the type `Foo`
 holds an object of `Foo` and the name `'Foo'` alike (`my $class = ref($self) ||
 $self`), so a failed `ref` or `blessed` may have seen the name. `ne`
-is `eq` at the other polarity. Tests that failed one after another (an `else`
-past two `elsif`s, `return if A || B`) join into one refusal of all they pass;
+is `eq` at the other polarity. Tests that failed one after another in one
+condition (`return if A || B`) join into one refusal of all they pass, and an
+`elsif` test reads what the tests before it left, so the last one of a chain
+speaks for them all;
 where only one of two is known to have failed (`A && B` false) it refuses what
 both pass, so `ref $x && ref $x eq 'HASH'` failed still means no hash, and so
 does `$x && ref $x eq 'HASH'` (`refusals`). A tag kept in a variable (`my $r = ref $x; … if $r eq

@@ -860,9 +860,9 @@ impl<'a> Builder<'a> {
         own: Option<(Node<'a>, bool)>,
         priors: &[(Option<Node<'a>>, Node<'a>, bool)],
     ) -> Vec<Proven<'a>> {
-        // The arm's own guard is the more direct statement about a
-        // subject, and what it reads is what the prior arms' negations left
-        // (`narrow_block_guard`); one must not override it.
+        // The last test of a subject speaks for it, the arm's own before any
+        // prior one: what it reads is what the tests before it left
+        // (`narrow_block_guard`), so it holds what they proved too.
         let mut out = Vec::new();
         let mut covered: Vec<Place> = Vec::new();
         if let Some((c, enter)) = own {
@@ -871,7 +871,7 @@ impl<'a> Builder<'a> {
                 out.push(fact);
             }
         }
-        for (k, &(prior_cond, _, prior_enter)) in priors.iter().enumerate() {
+        for (k, &(prior_cond, _, prior_enter)) in priors.iter().enumerate().rev() {
             let Some(prior_cond) = prior_cond else { continue };
             // A prior arm not taken means its condition held at the
             // opposite of its enter polarity.
@@ -879,9 +879,6 @@ impl<'a> Builder<'a> {
             for mut fact in facts_for_region(self, prior_cond, !prior_enter) {
                 let key = fact.subject.subject().clone();
                 if covered.contains(&key) {
-                    if own.is_none() {
-                        join_refusals(&mut out, &fact);
-                    }
                     continue;
                 }
                 covered.push(key);
