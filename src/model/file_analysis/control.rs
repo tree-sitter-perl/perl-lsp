@@ -1214,17 +1214,18 @@ impl<'v> JoinPlan<'v> {
             .chain(
                 writes.at
                     .iter()
-                    .map(|w| w.at)
-                    .filter(|&w| spans.iter().any(|&s| contains(s, at_point(w)) && self.raised_after(s, w)))
-                    .map(read),
+                    .filter(|w| spans.iter().any(|&s| contains(s, at_point(w.at)) && self.raised_after(s, w)))
+                    .map(|w| read(w.at)),
             )
             .collect()
     }
 
-    /// Whether arm `arm` may unwind after its write at `w`: a raise in it
-    /// ends past `w`, or sits in a loop around `w` inside it, which runs
-    /// again. A raise inside the write's own right side ends before it.
-    fn raised_after(&self, arm: Span, w: Point) -> bool {
+    /// Whether arm `arm` may unwind after its write `written`: a raise in it
+    /// ends past the write, or sits in a loop around it inside the arm, which
+    /// runs again; or the raise is the write (a call that sets the place and
+    /// then dies). A raise inside the write's own right side ends before it.
+    fn raised_after(&self, arm: Span, written: &Written) -> bool {
+        let w = written.at;
         let rerun = self
             .view
             .constructs
@@ -1233,7 +1234,7 @@ impl<'v> JoinPlan<'v> {
             .map(|k| k.span.start)
             .min();
         let from = rerun.unwrap_or(w);
-        self.view.raises.iter().any(|&r| contains(arm, r) && r.end > from && !self.in_callable_within(arm, r))
+        self.view.raises.iter().any(|&r| contains(arm, r) && (r.end > from || r == written.tokens) && !self.in_callable_within(arm, r))
     }
 
     /// Whether try `c` catches what its body throws.
@@ -1460,10 +1461,11 @@ fn bodies_around(
 /// Where a stored place (one code this run does not follow may set: a
 /// package variable, a module's global, a static) may change under one
 /// callable that reads it: on entry, when it has one (whatever ran before
-/// it), and at each untraced site (`sites`: the callable's own, sorted by
-/// start, each with the span of the innermost scope holding it). A site
-/// the last point laid holds over adds nothing unless a write the callable
-/// traces (`written`) lands between the two.
+/// it), and at each untraced site (`sites`: the callable's own, each with
+/// the span of the innermost scope holding it). A site writes where it ends,
+/// so they are taken in that order: what runs inside one (`eval { f() }`)
+/// writes before it does. A site the last point laid holds over adds nothing
+/// unless a write the callable traces (`written`) lands between the two.
 pub fn untraced_points(entry: Option<Span>, sites: &[(Span, Span)], written: &[Point]) -> Vec<UntracedAt> {
     let mut out = Vec::new();
     let mut last: Option<(Point, Span)> = None;
@@ -1471,10 +1473,14 @@ pub fn untraced_points(entry: Option<Span>, sites: &[(Span, Span)], written: &[P
         out.push(UntracedAt::Entry);
         last = Some((body.start, body));
     }
-    for (i, &(site, holds)) in sites.iter().enumerate() {
-        let at = site.start;
+    let mut by_end: Vec<usize> = (0..sites.len()).collect();
+    by_end.sort_by_key(|&i| (sites[i].0.end, std::cmp::Reverse(sites[i].0.start)));
+    for i in by_end {
+        let (site, holds) = sites[i];
+        let at = site.end;
         if let Some((prev, held)) = last {
-            let covered = held.start <= at && site.end <= held.end;
+            // A site that ends the held code (an `eval`, its block) is past it.
+            let covered = held.start <= at && at < held.end;
             if covered && !written.iter().any(|w| prev < *w && *w < at) {
                 continue;
             }
@@ -2000,10 +2006,10 @@ impl super::FileAnalysis {
         // from.
         let mut writes_of: HashMap<&Place, Vec<Written>> = HashMap::new();
         for ((place, _), w) in bound.iter().zip(&rows) {
-            writes_of.entry(place).or_default().push(Written { at: w.at, tokens: w.token });
+            writes_of.entry(place).or_default().push(Written { at: w.at, tokens: w.token, opens: false });
         }
         for (store, _) in &stores {
-            writes_of.entry(&store.place).or_default().push(Written { at: store.at, tokens: store.token });
+            writes_of.entry(&store.place).or_default().push(Written { at: store.at, tokens: store.token, opens: false });
         }
         for ((place, home), w) in bound.iter().zip(&rows) {
             let at = w.at;
@@ -2381,6 +2387,10 @@ impl super::FileAnalysis {
 pub struct Written {
     pub at: Point,
     pub tokens: Span,
+    /// `tokens` is all that makes the write, and past it the place may hold
+    /// anything. Where that is a construct (an `eval` setting `$@` as it
+    /// ends), the write stands past every path out of it, for its joins too.
+    pub opens: bool,
 }
 
 /// The writes a join is minted for, as its arms read them.
@@ -2395,16 +2405,32 @@ pub struct Writes<'a> {
     pub kindless: Option<Span>,
 }
 
+impl Written {
+    /// Whether `k` ends with what makes the write: it is `k` itself, or
+    /// holds `k` as its last part (an `eval`'s block).
+    fn ends(&self, k: &Construct) -> bool {
+        self.opens && self.at == k.span.end && contains(self.tokens, k.span)
+    }
+}
+
 impl<'a> Writes<'a> {
+    /// Whether what stands past `c` is a write of its own, not a join of
+    /// its paths.
+    pub fn opened_by(&self, c: &Construct) -> bool {
+        self.at.iter().any(|w| w.ends(c))
+    }
+
     pub const NONE: Writes<'static> = Writes { at: &[], kindless: None };
 
     pub fn of(at: &'a [Written]) -> Self {
         Writes { at, kindless: None }
     }
 
-    /// Whether what stands around `k` in `around` writes once `k` is done.
+    /// Whether what stands around `k` in `around`, or `k` itself as it ends
+    /// (an `eval` setting `$@`), writes once `k` is done.
     fn any_past(&self, k: &Construct, around: Span) -> bool {
-        self.at.iter().any(|w| k.tail <= w.at && w.at <= around.end && !contains(k.span, w.tokens))
+        let inside = |w: &Written| contains(k.span, w.tokens) && !w.ends(k);
+        self.at.iter().any(|w| k.tail <= w.at && w.at <= around.end && !inside(w))
     }
 }
 
