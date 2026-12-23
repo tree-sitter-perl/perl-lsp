@@ -189,12 +189,11 @@ impl<K: Kinds> Stated<K> {
     pub(crate) fn into_bag_value(self) -> Value<K> {
         self.0
     }
-}
 
-/// A type stated elsewhere as a value: a plugin's declaration, a builtin's
-/// row.
-impl<K: Kinds> From<Value<K>> for Stated<K> {
-    fn from(value: Value<K>) -> Self {
+    /// The way back in, for a value something outside the source states: the
+    /// model names each one (`model/witnesses/stated.rs`), and the same test
+    /// holds this there.
+    pub(crate) fn from_bag_value(value: Value<K>) -> Self {
         Stated(value)
     }
 }

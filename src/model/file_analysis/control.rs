@@ -2250,7 +2250,7 @@ impl super::FileAnalysis {
         seeded: &mut HashSet<super::Place>,
         out: &mut Vec<crate::model::witnesses::Witness>,
     ) {
-        use super::{Binding, InferredType, Place, SymKind, SymbolFlags};
+        use super::{Binding, Place, SymKind, SymbolFlags};
         use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment, WitnessPayload, WitnessSource, JOIN_SOURCE};
         if !seeded.insert(place.clone()) {
             return;
@@ -2286,7 +2286,7 @@ impl super::FileAnalysis {
                 });
             let payload = match promoted {
                 Some(twin) => WitnessPayload::Edge(WitnessAttachment::Place(Box::new(Place::variable(Binding::Lexical(twin))))),
-                None => WitnessPayload::InferredType(InferredType::Undef),
+                None => crate::model::witnesses::StatedType::null().into(),
             };
             out.push(fact(WitnessAttachment::Place(Box::new(held.clone())), payload, ctor_span.start));
         }
@@ -2412,7 +2412,7 @@ impl super::FileAnalysis {
         let key = |s: Span| ((s.start.row, s.start.column), (s.end.row, s.end.column));
         let mut reads: std::collections::BTreeSet<(super::SymbolId, ((usize, usize), (usize, usize)))> = Default::default();
         let mut calls: Vec<(Span, Span)> = Vec::new();
-        let top = WP::InferredType(super::InferredType::Unknown);
+        let top: WP = crate::model::witnesses::StatedType::unknown().into();
         let source = || WitnessSource::Builder("untraced_write".into());
         let mut minted: Vec<Witness> = Vec::new();
         for w in self.witnesses.all() {

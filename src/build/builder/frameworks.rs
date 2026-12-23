@@ -1337,7 +1337,7 @@ impl<'a> Builder<'a> {
     pub(super) fn fold_constraint(&mut self, node: Node<'_>, src: &[u8], from: Spelled) -> Option<StatedType> {
         if let Some(name) = bare_identifier_text(node, src) {
             let name = self.owned_constraint_name(name, node.start_position(), from)?;
-            return self.plugins.type_constraint_inner(&name, &[]).map(StatedType::from);
+            return self.plugins.type_constraint_inner(&name, &[]).map(StatedType::from_plugin);
         }
         let call = match from {
             Spelled::InString => find_constraint_call(node)?,
@@ -1353,7 +1353,7 @@ impl<'a> Builder<'a> {
                 None => plugin::ConstraintParam { string: None, ty: self.fold_constraint(el, src, from).map(StatedType::for_plugin) },
             })
             .collect();
-        self.plugins.type_constraint_inner(&name, &params).map(StatedType::from)
+        self.plugins.type_constraint_inner(&name, &params).map(StatedType::from_plugin)
     }
 
     /// The name a constraint spelling asks the vocabulary under. A string is

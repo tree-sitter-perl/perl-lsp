@@ -404,7 +404,7 @@ impl<'a> Builder<'a> {
                     self.push_witness(Witness {
                         attachment: WitnessAttachment::Symbol(sid),
                         source: WitnessSource::Plugin(plugin_id.clone()),
-                        payload: StatedType::from(rt).into(),
+                        payload: StatedType::from_plugin(rt).into(),
                         span,
                     });
                 } else if let Some(target) = return_via_edge {
@@ -614,7 +614,7 @@ impl<'a> Builder<'a> {
                     self.push_witness(Witness {
                         attachment: WitnessAttachment::Symbol(sid),
                         source: WitnessSource::Plugin(plugin_id),
-                        payload: StatedType::from(rt).into(),
+                        payload: StatedType::from_plugin(rt).into(),
                         span,
                     });
                 }

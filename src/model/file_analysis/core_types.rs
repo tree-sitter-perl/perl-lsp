@@ -1384,8 +1384,8 @@ impl FlowEdge {
                 step: ProjectionStep::HashKey(k.clone()),
             },
             // A bare bind clears to undef — a value the bind uniquely knows
-            // (like a literal), so a direct `InferredType`, not an edge.
-            Extraction::Cleared => WitnessPayload::InferredType(InferredType::Undef),
+            // (like a literal), so a stated type, not an edge.
+            Extraction::Cleared => crate::model::witnesses::StatedType::null().into(),
             // Rebind-only: recorded in `flow_edges` for the cutoff, no type.
             Extraction::Rebind => return None,
         };
