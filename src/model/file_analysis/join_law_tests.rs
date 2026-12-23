@@ -436,3 +436,34 @@ fn an_unlisted_key_of_an_untyped_rest_is_untyped() {
     };
     assert_eq!(h.key_value("k"), Some(None));
 }
+
+/// A name filled in inside a value that refers to itself folds with the arms
+/// beside it as one filled in before the join would have: a subclass into
+/// its parent, a `ref` string into the class it names, an empty list into any
+/// list, beside a reference back or not.
+#[test]
+fn a_name_filled_in_inside_a_recursion_joins_as_if_it_had_been_there() {
+    use InferredType as T;
+    let order: &dyn TypeOrder = &Classes;
+    let (hole, me) = (T::pending(77, None), T::pending(78, None));
+    let class = |s: &str| T::ClassName(s.into());
+    let list = |rest: Vec<T>| T::Sequence(Seq::new(vec![], rest.into_iter().map(Held::new).collect(), vec![], ListForm::Ref));
+    let hash = |keys: Vec<(&str, T)>| T::HashWithKeys {
+        keys: SharedKeys::in_order(keys.into_iter().map(|(k, v)| (k.to_string(), Some(Held::new(v)))).collect()),
+        rest: None,
+        form: ListForm::Ref,
+    };
+    let at = crate::model::file_analysis::Span { start: Default::default(), end: Default::default() };
+    let named = |c: &str| T::RefTagOf { subject: None, site: at, via: crate::model::file_analysis::RefTagFn::Ref, of: None, names: Some(Box::new(class(c))) };
+    let close = |t: T| crate::model::file_analysis::close_pass(78, Some(&t), &[], &Default::default(), order).value.expect("a value");
+    let filled = |t: T, v: &T| t.rewrite(order, &mut |_| None, &mut |n| matches!(n, T::Pending { pass: 77, .. }).then(|| v.clone())).expect("the name is there");
+    let beside = |t: &T| hash(vec![("next", join(&me, &T::Undef, order)), ("is", t.clone())]);
+    let within = |t: &T| hash(vec![("next", join(&join(&me, t, order), &T::Undef, order))]);
+    for (arm, v) in [(class("B"), class("A")), (named("B"), class("B")), (list(vec![]), T::ArrayRef), (hash(vec![("b", T::Numeric)]), T::HashRef)] {
+        for hold in [&beside as &dyn Fn(&T) -> T, &within] {
+            let after = filled(close(hold(&join(&arm, &hole, order))), &v);
+            let before = close(hold(&join(&arm, &v, order)));
+            assert_eq!(show(&after), show(&before), "{} beside a name filled in as {}", show(&arm), show(&v));
+        }
+    }
+}
