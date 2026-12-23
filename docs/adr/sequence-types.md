@@ -153,7 +153,10 @@ value itself is open beside its parts: Perl's `$self->{k}` joins `…` at the
 read, and a pack member with no declared type takes one write of the top
 (`FileAnalysis::lay_unseen_member_writes`), so PHP's `public $p = '';` reads
 `string|…` and `public $p = null;` reads unknown. A declared type holds
-whoever writes it, so such a member reads its declaration. A
+whoever writes it, so such a member reads its declaration. A private
+instance member's value stays closed (`private $n = 1;` reads `int`), since
+in ordinary code its own class writes it; reflection, a bound closure and
+`unserialize` are the ways past that, and are not followed. A
 pack writes an open tuple in its tuple carrier ending in `…`
 (`array{string, string, …}`), as it writes an open shape.
 

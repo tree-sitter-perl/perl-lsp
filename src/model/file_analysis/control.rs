@@ -2587,8 +2587,9 @@ impl super::FileAnalysis {
     /// after whatever else names it, so a read of it takes what the writes
     /// seen here leave, or anything: each member an assignment may store to
     /// takes one more write, of the top. A constant is set where it is
-    /// declared, and an instance member with a declared type holds what the
-    /// declaration says whoever writes it.
+    /// declared, an instance member with a declared type holds what the
+    /// declaration says whoever writes it, and a private one is written by
+    /// its own class, in this file.
     // TODO(closed-stored-reads): a member reads closed once the whole
     // program vouches for every file naming its class. Owner: the
     // whole-program epic.
@@ -2605,7 +2606,7 @@ impl super::FileAnalysis {
                     Binding::Lexical(sid) if p.path.is_empty() => {
                         let sym = self.symbol(sid);
                         self.is_stored(sym)
-                            || (!sym.flags.intersects(SymbolFlags::CONSTANT) && self.witnesses.bounds_of(from).next().is_none())
+                            || (!sym.flags.intersects(SymbolFlags::CONSTANT | SymbolFlags::PRIVATE) && self.witnesses.bounds_of(from).next().is_none())
                     }
                     _ => false,
                 },
