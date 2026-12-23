@@ -266,6 +266,10 @@ struct AuxTable {
 #[derive(Default)]
 struct DeferredTable {
     map: HashMap<u32, InferredType>,
+    /// The frame beneath which this one was asked (`waits_for`), and those
+    /// asked beneath each.
+    waits: HashMap<u32, u32>,
+    waited: HashMap<u32, Holders>,
     names: HashMap<u32, Vec<u32>>,
     held_by: HashMap<u32, Holders>,
 }
@@ -317,8 +321,17 @@ impl DeferredTable {
         self.index(k);
     }
 
+    fn waits_for(&mut self, k: u32, frame: u32) {
+        self.waits.insert(k, frame);
+        hold(&mut self.waited, k, &[frame]);
+    }
+
     fn remove(&mut self, k: &u32) -> Option<InferredType> {
         self.unindex(*k);
+        if let Some(frame) = self.waits.remove(k) {
+            unhold(&mut self.waited, *k, &[frame]);
+        }
+        self.waited.get(k).into_iter().flatten().for_each(|&w| retest(w));
         self.map.remove(k)
     }
 
@@ -698,6 +711,7 @@ pub fn frame_opens(name: u32) {
 
 pub fn frame_closes(name: u32) {
     FRAMES_OPEN.with(|f| f.borrow_mut().remove(&name));
+    DEFERRED.with(|d| d.borrow().waited.get(&name).into_iter().flatten().for_each(|&w| retest(w)));
 }
 
 /// Whether `t` names unknowns, all of them the solver's to answer for.
@@ -736,6 +750,14 @@ pub fn frame_open(name: u32) -> bool {
 pub fn defer_frame(name: u32, body: InferredType) {
     crate::util::ghost_stats::count("solver.frame.deferred");
     DEFERRED.with(|d| d.borrow_mut().insert(name, body));
+}
+
+/// `name`, set aside, was asked beneath the frame `frame` and may name
+/// nothing of it. A frame between the two that reads it solves it; until
+/// that one closes, no close of something else does, with calls in it
+/// nothing has dispatched yet (`no_longer_held_open`).
+pub fn waits_for(name: u32, frame: u32) {
+    DEFERRED.with(|d| d.borrow_mut().waits_for(name, frame));
 }
 
 pub fn is_deferred(name: u32) -> bool {
@@ -1489,6 +1511,7 @@ fn no_longer_held_open() -> std::collections::BTreeSet<u32> {
             continue;
         }
         holders_of(k, &mut look);
+        DEFERRED.with(|d| look.extend(d.borrow().waited.get(&k).into_iter().flatten()));
     }
     // Charged as the walk it is, so the query's budget sees a run of closes.
     crate::util::query_budget::charge_work(walked);
@@ -1503,7 +1526,8 @@ fn now_held_open(k: u32) -> bool {
     open
 }
 
-/// Whether the live unknown `k` reaches, through the names it holds, a frame
+/// Whether the live unknown `k` reaches, through the names it holds and the
+/// frames it was asked beneath (`waits_for`), one still open, a frame
 /// name that is no live unknown, or an unknown the rows being read hold.
 /// `found` keeps what a walk settled: every unknown on the way to such a
 /// name, or every one it visited if it met none.
@@ -1515,7 +1539,12 @@ fn held_open(k: u32, held: &Holders, found: &mut HashMap<u32, bool>, walked: &mu
     let mut stack = vec![k];
     while let Some(at) = stack.pop() {
         *walked += 1;
-        let open = held.contains(&at) || with_names(at, |ns| {
+        let asked_beneath = DEFERRED.with(|d| d.borrow().waits.get(&at).copied());
+        if let Some(n) = asked_beneath.filter(|n| is_live(*n) && !from.contains_key(n)) {
+            from.insert(n, at);
+            stack.push(n);
+        }
+        let open = held.contains(&at) || asked_beneath.is_some_and(frame_open) || with_names(at, |ns| {
             for &n in ns.iter().filter(|n| **n != at) {
                 match is_live(n) {
                     true if found.get(&n) == Some(&true) => return true,
