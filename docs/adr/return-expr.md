@@ -125,6 +125,14 @@ rule lives in one place (the parametric ADR's per-flavor
 methods), evaluated whether the value arrives via direct
 emission or through `ReturnExpr` substitution.
 
+### A name the file gives more than once
+
+`*f = sub {…}` and `*f = \&g` install a sub over whatever the name held, and
+which one a call reaches depends on when it runs (`sub mtime { *mtime = sub
+{…}; goto &mtime }` answers through both). So each later install of a name is
+one more return arm of the first (`join_glob_installs`), and may end any way.
+A sub told apart by its argument count still reads only its own arms.
+
 ### Class-scoped union via `publish_class_accessor_union`
 
 When two symbols with the same name carry distinct per-arity
