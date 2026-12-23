@@ -1585,6 +1585,21 @@ struct WriteFold {
     current: Option<InferredType>,
     last_effective: Option<usize>,
     prev: Option<Point>,
+    run: Option<HeldRun>,
+}
+
+/// Calls in a row that may each write one value to one part of a place
+/// (`$o->a($_[0])->b($_[0])`), over what stood before the first. The place
+/// then holds that value where any of them does, which is one arm naming the
+/// calls and not an arm for each: every read of a chain of N calls would
+/// otherwise join as many as came before it.
+#[derive(Clone)]
+struct HeldRun {
+    hops: Vec<crate::model::file_analysis::WriteKey>,
+    replaces: bool,
+    value: Option<InferredType>,
+    on: Vec<u32>,
+    under: InferredType,
 }
 
 /// A `WriteFold` a read takes up, its witnesses named by this read's indices.
@@ -6355,6 +6370,7 @@ impl ReducerRegistry {
         // Something laid here reads where this read stands: a fold that
         // holds it is this read's alone.
         let mut own_read = false;
+        let mut run: Option<HeldRun> = None;
         let mut start = 0;
         if let Some((stamp, fk)) = &shared {
             if let Some(prior) = write_fold_lookup(stamp, fk).and_then(|(fold, effect, paid)| self.resume_write_fold(raw, &places, &laid, &delta_sites, fold, effect, paid)) {
@@ -6365,6 +6381,7 @@ impl ReducerRegistry {
                 current = prior.fold.current.clone();
                 last_effective = prior.last_effective;
                 prev = prior.fold.prev;
+                run = prior.fold.run.clone();
             }
         }
         for (i, d) in deltas.into_iter().skip(start) {
@@ -6401,6 +6418,7 @@ impl ReducerRegistry {
                 Some(prev) => skip.is_some() || (temporal && others.boundary(prev, at)),
             };
             if fresh {
+                run = None;
                 if let (Some(t), Some(j)) = (current.take(), last_effective.take()) {
                     grown.push((j, beside(t, &passes)));
                 }
@@ -6438,6 +6456,21 @@ impl ReducerRegistry {
             // A right side put off that is no expression carries the read's
             // point (`laid_value`).
             own_read |= matches!(&value, Some(InferredType::Lazy(l)) if !matches!(l.expr, WitnessAttachment::Expr(_)));
+            if let (true, true, [call], Some(base)) = (temporal, x.weak, waits.as_slice(), current.as_mut()) {
+                match &mut run {
+                    Some(r) if r.hops == x.hops && r.replaces == x.replaces && r.value == value => r.on.push(*call),
+                    _ => run = Some(HeldRun { hops: x.hops.clone(), replaces: x.replaces, value, on: vec![*call], under: base.clone() }),
+                }
+                let r = run.as_ref().expect("just set");
+                let held = held_under(super::solver::engine::Question::HoldsIfAny(r.on.clone()), Default::default(), r.value.clone());
+                let mut next = r.under.clone();
+                if super::mutation_extension::extend_in_place_typing(&mut next, &x.hops, Some(&held), x.replaces, order, Some(&mut |l| self.force_lazy(bag, q.context, state, l))) {
+                    *base = crate::model::file_analysis::join(&r.under, &next, order);
+                    last_effective = Some(i);
+                }
+                continue;
+            }
+            run = None;
             let value = held_if(waits, Default::default(), value);
             if !temporal {
                 // The slot's writes are a set (each may run any number of
@@ -6541,6 +6574,7 @@ impl ReducerRegistry {
                     last_effective: last_effective.map(|j| places[j]),
                     prev,
                     laid,
+                    run,
                 };
                 crate::util::ghost_stats::count("write_fold.stored");
                 fold_memo_insert(&stamp, MemoKey::WriteFold(fk), MemoAnswer::WriteFold(std::sync::Arc::new(fold)), &effect, Paid::of(node));
@@ -10199,7 +10233,7 @@ impl ReducerRegistry {
                                 super::reducers::eval_return_expr(re, &ask.asked(q.derive(q.attachment)).with_receiver(recv))
                             }
                             // Held for a digest alone: no index is asked.
-                            eng::Question::HoldsIf(_) => None,
+                            eng::Question::HoldsIf(_) | eng::Question::HoldsIfAny(_) => None,
                             eng::Question::Read(att) => {
                                 // A callable is entered under its receiver's
                                 // `Self`, as every dispatch enters one; a
@@ -10820,8 +10854,13 @@ fn held_if(on: Vec<u32>, back: super::reducers::PassedArgs, value: Option<Inferr
     if on.is_empty() {
         return value;
     }
+    Some(held_under(super::solver::engine::Question::HoldsIf(on), back, value))
+}
+
+/// `value` where the calls `under` names are as it says, else `back`.
+fn held_under(under: super::solver::engine::Question, back: super::reducers::PassedArgs, value: Option<InferredType>) -> InferredType {
     let no_call = super::reducers::Handed { demand: None, forwarded: false };
-    Some(mint_ask(super::solver::engine::Question::HoldsIf(on), None, back, None, no_call, Some(super::solver::engine::outside()), value))
+    mint_ask(under, None, back, None, no_call, Some(super::solver::engine::outside()), value)
 }
 
 /// Hold what `out` gained since `stood`, from the `i`-th witness, under the

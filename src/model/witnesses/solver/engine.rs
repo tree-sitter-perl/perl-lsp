@@ -190,6 +190,9 @@ pub enum Question {
     /// do, and the one argument, or no value at all, where one does not.
     /// Only a run whose answer is compared, never read, holds one.
     HoldsIf(Vec<u32>),
+    /// As `HoldsIf`, where one of the calls is enough: a value any of them
+    /// writes.
+    HoldsIfAny(Vec<u32>),
 }
 
 /// What an operation answers on each receiver it was dispatched on.
