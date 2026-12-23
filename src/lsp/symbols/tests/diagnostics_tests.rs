@@ -980,6 +980,15 @@ fn an_isa_past_what_is_declared_is_not_decided() {
     // An edge that is declared decides, whatever else is missing.
     let above = guard(&format!("package Foo;\nour @ISA = ('Bar', 'Not::Installed');\n{new}\npackage Bar;"), "Foo", "Bar");
     assert_eq!(above.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>(), ["redundant-guard"]);
+    // Parents worked out at run time, here or for a parent, may be anything.
+    for parents in ["our @ISA = (make_parent());", "our @ISA; sub add { push @ISA, $_[0] }", "use Moo; extends $main::Parent;"] {
+        assert_eq!(guard(&format!("package Foo;\n{parents}\n{new}\npackage Bar;"), "Foo", "Bar"), vec![], "{parents}");
+        assert_eq!(guard(&format!("package Up;\n{parents}\npackage Foo;\nour @ISA = ('Up');\n{new}\npackage Bar;"), "Foo", "Bar"), vec![], "{parents}");
+    }
+    // A class with an `isa` of its own answers as it likes.
+    assert_eq!(guard(&format!("package Foo;\n{new}\nsub isa {{ 1 }}\npackage Bar;"), "Foo", "Bar"), vec![]);
+    // Every class inherits from UNIVERSAL.
+    assert_eq!(guard(&format!("package Foo;\n{new}\npackage UNIVERSAL;"), "Foo", "UNIVERSAL"), vec![]);
 }
 
 #[test]

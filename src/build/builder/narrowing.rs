@@ -553,13 +553,14 @@ fn recognize_blessed_guard<'a>(builder: &Builder<'a>, call: Node<'a>) -> Option<
     })
 }
 
-/// `$x->isa('Foo')` / `$x->DOES('Role')` → narrow `$x` to `ClassName`.
+/// `$x->isa('Foo')` / `$x->DOES('Role')` → narrow `$x` to `ClassName`;
+/// `$x->isa('UNIVERSAL')` holds of any object and says only that it is one.
 /// The class argument is a string literal, or a scalar that the builder's
 /// constant fold pins to a single class (`my $C = 'Foo'; $x->isa($C)`).
 fn recognize_isa_guard<'a>(builder: &Builder<'a>, call: Node<'a>, source: &[u8]) -> Option<GuardFact<'a>> {
     let mc = crate::cst::MethodCall::cast(call)?;
     let method = mc.method()?.utf8_text(source).ok()?;
-    if method != "isa" && method != "DOES" {
+    if !crate::model::conventions::is_instance_test_name(method) {
         return None;
     }
     let read = mc.invocant()?;
@@ -570,7 +571,10 @@ fn recognize_isa_guard<'a>(builder: &Builder<'a>, call: Node<'a>, source: &[u8])
         .or_else(|| builder.current_package_literal(arg))?;
     Some(GuardFact {
         subject,
-        op: NarrowOp::To(StatedType::class(class)),
+        op: match crate::model::conventions::is_universal_class(&class) {
+            true => NarrowOp::ImpliesDefined { read: node_to_span(read) },
+            false => NarrowOp::To(StatedType::class(class)),
+        },
         asserts_when_true: true,
         read,
     })

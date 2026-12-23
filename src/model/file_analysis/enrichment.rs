@@ -915,6 +915,9 @@ impl FileAnalysis {
                 // Rep `ref…eq` guards (HASH/ARRAY/CODE) name no class — residual.
                 GuardPredicate::IsType(tested, ClassTest::InstanceOf) => {
                     let Some(target) = tested.class_name() else { continue };
+                    if self.answers_isa_itself(&self.dispatch_classes_of(&prior, module_index), module_index) {
+                        continue;
+                    }
                     match prior.isa(target, &ctx) {
                         IsA::Always => (true, false),
                         IsA::Never => (false, true),
@@ -949,6 +952,16 @@ impl FileAnalysis {
             });
         }
         out
+    }
+
+    /// Whether one of `classes` has its own `isa` or `DOES`, so
+    /// its parents don't say what the method answers.
+    fn answers_isa_itself(&self, classes: &super::ReceiverClasses, module_index: Option<&dyn CrossFileLookup>) -> bool {
+        classes.iter().any(|c| {
+            crate::model::conventions::INSTANCE_TESTS
+                .iter()
+                .any(|m| self.resolve_method_in_ancestors(c, m, module_index).is_some())
+        })
     }
 
     /// What the deref at `site` makes of its receiver ([`DerefVerdict`]):

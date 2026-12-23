@@ -678,6 +678,20 @@ pub fn is_constructor_name(name: &str) -> bool {
     name == "new"
 }
 
+/// The methods that say whether an object is of a class. Every class answers
+/// them from its parents, unless it has a method of that name itself.
+pub fn is_instance_test_name(name: &str) -> bool {
+    INSTANCE_TESTS.contains(&name)
+}
+
+pub const INSTANCE_TESTS: [&str; 2] = ["isa", "DOES"];
+
+/// The class every class inherits from without saying so: `isa` it holds of
+/// any object, whatever its class.
+pub fn is_universal_class(name: &str) -> bool {
+    name == "UNIVERSAL"
+}
+
 /// A sub whose leading underscore says it is its package's own business
 /// (`_build_sku`, `__helper`): Perl's only privacy is this spelling.
 pub fn is_internal_sub_name(name: &str) -> bool {

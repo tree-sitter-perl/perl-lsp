@@ -100,7 +100,9 @@ never when every arm is unrelated to it, and unsaid otherwise. Unsaid
 covers a downcast (the subject is the base, the guard tests a child), arms
 that disagree, and a class with an ancestor nobody declares: with
 `package Foo; use parent 'Not::Installed';`, `Foo->new->isa('Bar')` may
-well pass, so it is not reported.
+well pass, so it is not reported. Parents worked out at run time (`extends
+$base`) count as undeclared, by the one question `unresolved-method` asks too
+(`ancestry_closed`), and a class with an `isa` of its own is not judged.
 
 `ref($x) eq 'Base'` and `blessed($x) eq 'Base'` narrow as an `isa` does and
 ask something else: the guard's `ClassTest` says the object must be of Base
