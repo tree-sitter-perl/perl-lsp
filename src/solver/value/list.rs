@@ -233,7 +233,7 @@ impl<K: Kinds> Value<K> {
             // values would be held in a slot by the pass's name; taken for
             // none, the read would depend on whether an earlier query had
             // solved the pass.
-            Value::Pending { so_far: Some(_), .. } => self.so_far().spread(order),
+            Value::Pending { so_far: Some(_), .. } => self.so_far(order).spread(order),
             // a list that may be absent or undef: `@{undef}` gives no values
             // (or dies, under strict), never an undef value
             Value::Hopefully(inner) | Value::Optional(inner) => {
@@ -482,7 +482,7 @@ impl<K: Kinds> Value<K> {
     /// The reference `\@a` / `\%h` takes to a container read as this: the
     /// same list or keyed shape, held by reference. `None` for a value that
     /// is not the container the reference takes.
-    pub fn referenced(&self, hash: bool) -> Option<Value<K>> {
+    pub fn referenced(&self, hash: bool, order: &dyn TypeOrder) -> Option<Value<K>> {
         match self {
             Value::Sequence(seq) if !hash => {
                 let mut seq = seq.clone();
@@ -492,10 +492,10 @@ impl<K: Kinds> Value<K> {
             Value::HashWithKeys { keys, rest, .. } if hash => {
                 Some(Value::HashWithKeys { keys: keys.clone(), rest: rest.clone(), form: ListForm::Ref })
             }
-            Value::Open(inner) => inner.referenced(hash).map(|t| Value::Open(Box::new(t))),
+            Value::Open(inner) => inner.referenced(hash, order).map(|t| Value::Open(Box::new(t))),
             // A reference taken to a pass still being solved holds the
             // container as far as it is solved, as a spread reads it.
-            Value::Pending { so_far: Some(_), .. } => self.so_far().referenced(hash),
+            Value::Pending { so_far: Some(_), .. } => self.so_far(order).referenced(hash, order),
             Value::Pending { pass, so_far: None, .. } => {
                 super::recursion::asked_unsolved_at(*pass, "referenced");
                 None

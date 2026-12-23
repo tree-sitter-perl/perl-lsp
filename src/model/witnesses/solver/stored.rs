@@ -152,7 +152,7 @@ impl Unstorable {
 /// expression of the stored file, which only a read in that file's bag can
 /// ask again, and a row is read in the asker's.
 fn rename(x: &InferredType, map: &dyn Fn(u32) -> Option<u32>) -> InferredType {
-    x.rewrite(&mut |_| None, &mut |n| match n {
+    x.rewrite(&crate::model::file_analysis::Unordered, &mut |_| None, &mut |n| match n {
         InferredType::Pending { pass, so_far, part } => {
             map(*pass).map(|p| InferredType::Pending { pass: p, so_far: so_far.clone(), part: part.clone() })
         }

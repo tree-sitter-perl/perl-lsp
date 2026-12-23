@@ -541,6 +541,7 @@ impl Surface {
 fn despan(t: &InferredType) -> InferredType {
     use crate::model::witnesses::{MemberAspect, WitnessAttachment};
     let despanned = t.rewrite(
+        &crate::model::file_analysis::Unordered,
         &mut |t| match t {
             InferredType::CodeRef { return_edge: Some(WitnessAttachment::Member { aspect: MemberAspect::Returns, .. }) } => None,
             InferredType::CodeRef { return_edge: Some(_) } => Some(InferredType::CodeRef { return_edge: None }),
