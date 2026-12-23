@@ -2804,8 +2804,7 @@ impl QueryState {
         // (`close_pass`, exact for a term in its own name) unless an
         // operation on its name made an aux unknown. A body that holds its
         // own name in a slot beside a frame still open above has no μ of
-        // its own yet: a recursion names no open frame, and one cycle is one
-        // system.
+        // its own yet: one cycle is one system.
         let binds_beside_open = |t: &InferredType| {
             t.without_pass(name).is_some_and(|rest| rest.passes_named().contains(&name)) && eng::holds_frame_open_above(name, t)
         };
@@ -3262,6 +3261,13 @@ impl QueryState {
     /// `closed` have values: every live equation reads them, and so does any
     /// value in hand that names one (`settled`).
     fn names_closed(&mut self, closed: &[(u32, Option<InferredType>)], order: &dyn crate::model::file_analysis::TypeOrder) {
+        // A value naming its own name, once that is closed, reads as itself
+        // for ever (`settle_system`).
+        if cfg!(any(test, debug_assertions)) {
+            for (k, v) in closed {
+                assert!(!v.as_ref().is_some_and(|v| v.passes_named().contains(k)), "name {k} closed over a value still naming it: {v:?}");
+            }
+        }
         self.settled.extend(closed.iter().cloned());
         close_live(closed, order);
     }

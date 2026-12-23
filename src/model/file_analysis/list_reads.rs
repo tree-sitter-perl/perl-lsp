@@ -171,7 +171,9 @@ impl InferredType {
             T::Hopefully(inner) if needs.undef == UndefAtUse::Stays => T::hoped(inner.admitted_by(needs, order, held)),
             T::Hopefully(inner) | T::Optional(inner) => join2(inner.admitted_by(needs, order, held), unset()),
             T::Undef => unset(),
-            T::Union(arms) => arms.iter().fold(T::Never, |acc, a| join2(acc, a.admitted_by(needs, order, held))),
+            // One join of all: arm by arm, a value of n arms is n joins of up
+            // to n.
+            T::Union(arms) => join_all(&arms.iter().map(|a| a.admitted_by(needs, order, held)).collect::<Vec<_>>(), order).unwrap_or(T::Never),
             T::HashRef => meet(needs.rep == RefRep::Hash),
             T::ArrayRef => meet(needs.rep == RefRep::Array),
             T::CodeRef { .. } => meet(needs.rep == RefRep::Code),

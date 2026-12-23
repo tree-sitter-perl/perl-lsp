@@ -139,8 +139,17 @@ impl<K: Kinds> KTerm<K> {
     }
 }
 
-/// A list by its allocation, kind and form, and layout (`Keyer::lists`).
-type ListKey = (usize, u8, u32, u32);
+/// A list by its allocation, kind and form, and layout (`Keyer::lists`), and
+/// the recursion its references back are of, where it holds any.
+type ListKey = (usize, u8, u32, u32, usize);
+
+/// The recursion whose shapes are being read: its allocation, and the
+/// unknown its first shape is.
+#[derive(Clone, Copy)]
+struct Inside {
+    defs: usize,
+    first: u32,
+}
 
 /// A system's values as equation terms: each hold of a pass the system
 /// solves becomes its unknown.
@@ -157,8 +166,15 @@ pub struct Keyer<'a, K: Kinds> {
     /// The first unknown a shared list may take, and the equations taken.
     next: u32,
     shared: Vec<KTerm<K>>,
+    /// The first unknown of each recursion holding a pass met so far: its
+    /// shapes are equations, each reference back the shape's unknown.
+    recs: HashMap<usize, u32>,
+    inside: Option<Inside>,
     kinds: std::marker::PhantomData<K>,
 }
+
+/// The kind a recursion's shapes are counted as (`ListKey`).
+const REC: u8 = 4;
 
 impl<'a, K: Kinds> Keyer<'a, K> {
     /// A keyer for a system that closes every pass its values hold, which
@@ -173,7 +189,7 @@ impl<'a, K: Kinds> Keyer<'a, K> {
     /// Shared lists take unknowns from `first` on (past every pass and
     /// holder of the system).
     pub fn leaving_free(unknowns: &'a HashMap<u32, u32>, first: u32) -> Keyer<'a, K> {
-        Keyer { unknowns, free: true, lists: HashMap::default(), next: first, shared: Vec::new(), kinds: std::marker::PhantomData }
+        Keyer { unknowns, free: true, lists: HashMap::default(), next: first, shared: Vec::new(), recs: HashMap::default(), inside: None, kinds: std::marker::PhantomData }
     }
 
     /// The equations of the shared lists the values lowered named, the
@@ -190,9 +206,20 @@ impl<'a, K: Kinds> Keyer<'a, K> {
         }
     }
 
+    /// Whether `t` says all it is by itself: it holds no pass, and no
+    /// reference back to the recursion being read.
+    fn is_closed(&self, t: &Value<K>) -> bool {
+        !t.holds_mark(NodeMark::Pass) && !(self.inside.is_some() && t.holds_mark(NodeMark::Back))
+    }
+
+    /// The recursion a list's references back are of; 0 where it holds none.
+    fn around(&self, back: bool) -> usize {
+        self.inside.filter(|_| back).map_or(0, |i| i.defs)
+    }
+
     fn count(&mut self, t: &Value<K>) {
         use Value as I;
-        if !t.holds_mark(NodeMark::Pass) {
+        if self.is_closed(t) {
             return;
         }
         with_stack_headroom(|| {
@@ -203,7 +230,7 @@ impl<'a, K: Kinds> Keyer<'a, K> {
             };
             match t {
                 I::HashWithKeys { keys, rest, form } => {
-                    if rest.is_some() || met(self, (keys.addr(), u8::from(*form) * 2, 0, 0)) {
+                    if rest.is_some() || met(self, (keys.addr(), u8::from(*form) * 2, 0, 0, self.around(keys.holds_mark(NodeMark::Back)))) {
                         for (_, h) in keys.iter() {
                             if let Some(h) = h {
                                 self.count(held_parts(h).1);
@@ -216,7 +243,7 @@ impl<'a, K: Kinds> Keyer<'a, K> {
                     }
                 }
                 I::Sequence(q) => {
-                    if met(self, (q.slots().addr(), u8::from(q.form) * 2 + 1, q.rest().len() as u32, q.suffix().len() as u32)) {
+                    if met(self, (q.slots().addr(), u8::from(q.form) * 2 + 1, q.rest().len() as u32, q.suffix().len() as u32, self.around(q.slots().holds_mark(NodeMark::Back)))) {
                         for h in q.slots().iter() {
                             self.count(held_parts(h).1);
                         }
@@ -224,6 +251,14 @@ impl<'a, K: Kinds> Keyer<'a, K> {
                 }
                 I::Union(arms) => arms.iter().for_each(|a| self.count(a)),
                 I::Optional(x) | I::Hopefully(x) | I::Open(x) => self.count(x),
+                I::Rec(r) => {
+                    let defs = r.defs();
+                    if met(self, (defs.addr(), REC, 0, 0, 0)) {
+                        let around = self.inside.replace(Inside { defs: defs.addr(), first: 0 });
+                        defs.iter().for_each(|d| self.count(d));
+                        self.inside = around;
+                    }
+                }
                 _ => {}
             }
         })
@@ -289,9 +324,30 @@ impl<'a, K: Kinds> Keyer<'a, K> {
         })
     }
 
-    /// A value holding a pass as constructor terms. A recursion holds no
-    /// pass (it is settled from shapes no pass names, `any_node_marked_in`),
-    /// so it is always a closed part.
+    /// The recursion `r`, which holds a pass, as the unknown its root is:
+    /// each of its shapes an equation, once however often it is held.
+    fn recursion(&mut self, r: &super::Recursion<K>) -> Result<KTerm<K>, Unlowered> {
+        let defs = r.defs();
+        let first = match self.recs.get(&defs.addr()) {
+            Some(&first) => first,
+            None => {
+                let first = self.next;
+                self.recs.insert(defs.addr(), first);
+                self.next += defs.len() as u32;
+                let at = self.shared.len();
+                self.shared.resize_with(at + defs.len(), || KTerm::Const(Const::Unknown));
+                let around = self.inside.replace(Inside { defs: defs.addr(), first });
+                for (i, d) in defs.iter().enumerate() {
+                    self.shared[at + i] = self.tmpl(d)?;
+                }
+                self.inside = around;
+                first
+            }
+        };
+        Ok(KTerm::X(first + r.root()))
+    }
+
+    /// A value holding a pass as constructor terms.
     fn tmpl(&mut self, t: &Value<K>) -> Result<KTerm<K>, Unlowered> {
         with_stack_headroom(|| self.tmpl_node(t))
     }
@@ -301,7 +357,7 @@ impl<'a, K: Kinds> Keyer<'a, K> {
         if let I::Pending { .. } = t {
             return self.hold(t);
         }
-        if !t.holds_mark(NodeMark::Pass) {
+        if self.is_closed(t) {
             return Ok(KTerm::Value(t.clone()));
         }
         let slot = |p: &mut Self, h: &Held<K>| -> Result<KTerm<K>, Unlowered> {
@@ -332,13 +388,13 @@ impl<'a, K: Kinds> Keyer<'a, K> {
                     Ok(KTerm::Hash { form: u8::from(*form), keys: ks, rest })
                 };
                 match rest {
-                    None => self.list((keys.addr(), u8::from(*form) * 2, 0, 0), hash)?,
+                    None => self.list((keys.addr(), u8::from(*form) * 2, 0, 0, self.around(keys.holds_mark(NodeMark::Back))), hash)?,
                     Some(_) => hash(self)?,
                 }
             }
             I::Sequence(s) => {
                 let (r, x) = (s.rest().len() as u32, s.suffix().len() as u32);
-                self.list((s.slots().addr(), u8::from(s.form) * 2 + 1, r, x), |p| {
+                self.list((s.slots().addr(), u8::from(s.form) * 2 + 1, r, x, self.around(s.slots().holds_mark(NodeMark::Back))), |p| {
                     let slots = s.slots().iter().map(|h| slot(p, h)).collect::<Result<Vec<_>, _>>()?;
                     let (rest, suffix) = layout(r, x, slots.len());
                     Ok(KTerm::Seq { form: u8::from(s.form), slots, rest, suffix })
@@ -348,6 +404,11 @@ impl<'a, K: Kinds> Keyer<'a, K> {
             I::Hopefully(x) => KTerm::join2(self.tmpl(x)?, Const::Hope),
             I::Open(x) => KTerm::join2(self.tmpl(x)?, Const::Unknown),
             I::Union(arms) => KTerm::Join(arms.iter().map(|a| self.tmpl(a)).collect::<Result<_, _>>()?),
+            I::Rec(r) => self.recursion(r)?,
+            I::RecVar(i) => match self.inside {
+                Some(inside) => KTerm::X(inside.first + i.get()),
+                None => KTerm::Value(t.clone()),
+            },
             // A constructor the solver has no rule for holds the pass as
             // nothing it can read: the value is the top. Its holds still
             // say whether the system can be solved at all.
@@ -384,6 +445,7 @@ impl<'a, K: Kinds> Keyer<'a, K> {
             I::Parametric(ParametricType::Instance { args, .. }) => args.iter().try_for_each(|a| self.check_holds(a)),
             I::Optional(x) | I::Open(x) | I::Hopefully(x) | I::TypeConstraintOf(Some(x)) => self.check_holds(x),
             I::Branded { base, .. } => self.check_holds(base),
+            I::Rec(r) => r.defs().iter().try_for_each(|d| self.check_holds(d)),
             _ => Ok(()),
         })
     }
