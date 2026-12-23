@@ -254,6 +254,7 @@ impl FileAnalysis {
         }
         self.symbols.rebuild_indices();
         self.symbols.seal_baseline();
+        self.seal_witness_baseline();
     }
 
     pub fn symbols(&self) -> &[Symbol] {
