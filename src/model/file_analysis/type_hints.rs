@@ -163,14 +163,18 @@ impl FileAnalysis {
         marks.contains(&class).then_some(ReturnRelation::ReceiversClass)
     }
 
-    /// The receiver the callable declares (`my $self = shift`, Corinna's
-    /// implicit `$self`, python's `self`): the first one inside its body.
+    /// The receiver the callable declares: its invocant parameter, by the
+    /// name written there (`my $self = shift`, python's `self`), or the one
+    /// its body holds with no parameter written (Corinna's `$self`).
     fn declared_receiver(&self, sym: &Symbol) -> Option<String> {
-        self.symbols()
+        if let Some(p) = self.params_of(sym).iter().find(|p| p.is_invocant()) {
+            return Some(p.name.clone());
+        }
+        let body = self.scopes.iter().find(|s| s.owner == Some(sym.id))?;
+        self.symbols.declared_directly_in(body.id)
             .iter()
-            .filter(|s| self.is_receiver(s))
-            .filter(|s| sym.span.start <= s.span.start && s.span.end <= sym.span.end)
-            .min_by_key(|s| s.span.start)
+            .map(|&id| self.symbol(id))
+            .find(|s| s.flags.contains(SymbolFlags::RECEIVER))
             .map(|s| s.name.clone())
     }
 }

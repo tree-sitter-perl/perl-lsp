@@ -55,27 +55,27 @@ fn kept_answers_live_as_long_as_their_scope() {
     assert_eq!(kept(), 0);
 }
 
-/// An answer reads what a file declares, not only its witnesses: with `B`
-/// declared here `SUPER::gone` stops at it, and with it gone the call goes
-/// on. The two files hold the same witnesses, so only a stamp that covers
-/// the declarations tells their stored rows, and their memo entries, apart.
+/// An answer reads what a file declares, not only its witnesses: `E|C` is
+/// `C` where `E` is a kind of `C`, and both arms where it is not. The two
+/// files hold the same witnesses, so only a stamp that covers the
+/// declarations tells their stored rows, and their memo entries, apart.
 #[test]
-fn a_renamed_package_leaves_no_answer_behind() {
-    let src = |last: &str| {
+fn a_changed_parent_leaves_no_answer_behind() {
+    let src = |parent: &str| {
         format!(
-            "package P;\nour @ISA = ('B', 'C');\nsub f {{ my $s = shift; $s->SUPER::gone(); return 1 }}\n\
-             package C;\nsub gone {{ die 'x' }}\npackage {last};\n1;\n"
+            "package P;\nsub f {{ return $_[0] ? bless({{}}, 'E') : bless({{}}, 'C') }}\n\
+             package C;\npackage D;\npackage E;\nuse parent -norequire, '{parent}';\n1;\n"
         )
     };
-    let (b, d) = (build(&src("B")), build(&src("D")));
-    assert_eq!(b.witnesses.sealed_fingerprint(), d.witnesses.sealed_fingerprint(), "only the declarations differ");
-    assert_eq!(b.equations_stamp(), build(&src("B")).equations_stamp());
-    assert_ne!(b.equations_stamp(), d.equations_stamp());
-    assert_ne!(b.witnesses.id(), d.witnesses.id());
+    let (c, d) = (build(&src("C")), build(&src("D")));
+    assert_eq!(c.witnesses.sealed_fingerprint(), d.witnesses.sealed_fingerprint(), "only the declarations differ");
+    assert_eq!(c.equations_stamp(), build(&src("C")).equations_stamp());
+    assert_ne!(c.equations_stamp(), d.equations_stamp());
+    assert_ne!(c.witnesses.id(), d.witnesses.id());
     let answers = |fa: &FileAnalysis| {
         let ctx = fa.bag_context(None);
         let ask = |att| format!("{:?}", ReducerRegistry::with_defaults().query(&fa.witnesses, &ReducerQuery::new(att, Some(&ctx))));
         fa.witnesses.attachments().map(ask).collect::<Vec<_>>()
     };
-    assert_ne!(answers(&b), answers(&d), "and an answer turns on them");
+    assert_ne!(answers(&c), answers(&d), "and an answer turns on them");
 }

@@ -626,20 +626,20 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/file_analysis/mod.rs", 10, "the `DefNameOf`, `KTerm`, `Keyer` and `Lower` aliases, the resolve memo ((a) receivers and dispatch) and plugin loader config ((c) packs and the plugin API's declarations)"),
         ("model/file_analysis/queries.rs", 23, "(a) receivers and dispatch: the query front doors shape their answers"),
         ("model/file_analysis/recursion.rs", 5, "the engine's aliases for the solver's recursion types: go with the alias at layer 6"),
-        ("model/file_analysis/solver_rules.rs", 20, "the typed bridge: deleted at layer 6 (the engine-kind rules)"),
+        ("model/file_analysis/solver_rules.rs", 21, "the typed bridge: deleted at layer 6 (the engine-kind rules)"),
         ("model/surface.rs", 10, "the stored form: layer 6"),
         ("model/witnesses/index_reads.rs", 2, "(c) packs and the plugin API's declarations: loader shapes"),
         ("model/witnesses/lazy.rs", 3, "minted payloads and literal types: layer 4 (the bag speaks it)"),
         ("model/witnesses/mod.rs", 2, "minted payloads and literal types: layer 4 (the bag speaks it)"),
-        ("model/witnesses/mutation_extension.rs", 102, "engine value rules: layer 3 (one join, write, part read) (the write; +1 typing the right sides a write looks into)"),
+        ("model/witnesses/mutation_extension.rs", 108, "engine value rules: layer 3 (one join, write, part read) (the write; +1 typing the right sides a write looks into)"),
         ("model/witnesses/query.rs", 7, "engine value rules: layer 3 (one join, write, part read)"),
         ("model/witnesses/reducers.rs", 103, "engine value rules: layer 3 (one join, write, part read)"),
-        ("model/witnesses/registry.rs", 327, "engine value rules: layer 3 (one join, write, part read); payload reads: layer 4"),
-        ("model/witnesses/solver/engine.rs", 73, "the typed bridge: deleted at layer 6 (+2 `Closed::Lazy`: which right sides a write looks into)"),
+        ("model/witnesses/registry.rs", 363, "engine value rules: layer 3 (one join, write, part read); payload reads: layer 4"),
+        ("model/witnesses/solver/engine.rs", 99, "the typed bridge: deleted at layer 6 (+2 `Closed::Lazy`: which right sides a write looks into)"),
         ("model/witnesses/solver/mod.rs", 5, "the typed bridge: deleted at layer 6"),
-        ("model/witnesses/solver/stored.rs", 20, "the stored form: layer 6"),
+        ("model/witnesses/solver/stored.rs", 22, "the stored form: layer 6"),
         ("model/witnesses/stated.rs", 7, "the one exit of a type a source site states (`only_the_model_opens_a_stated_type`): layer 6"),
-        ("model/witnesses/types.rs", 26, "minted payloads and literal types: layer 4 (the bag speaks it) (the payload enum)"),
+        ("model/witnesses/types.rs", 31, "minted payloads and literal types: layer 4 (the bag speaks it) (the payload enum)"),
     ];
 
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -2160,6 +2160,7 @@ fn query_paths_never_canonicalize() {
         ("index/module_index/lookup.rs", 4, "ref-row retrieval hands back the paths registration shredded the rows under; \
           the included-by and module-member edges hold registered paths"),
         ("index/resolve/definitions.rs", 1, "an include target is the canonical spelling the build minted"),
+        ("model/witnesses/registry.rs", 1, "a right side names the file whose bag laid it by the path that file is registered under"),
     ];
     drift.extend(allowlist_drift("CanonicalPath::from_stored", &seen, allow));
     assert!(drift.is_empty(), "{}", drift.join("\n"));

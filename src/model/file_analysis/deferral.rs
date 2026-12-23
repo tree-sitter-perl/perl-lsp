@@ -59,14 +59,15 @@ pub struct EntryHolder {
 }
 
 impl InvocantGuess {
-    /// What the file says decides the guess with no body to read: a sub
-    /// called or exported as a function, or one in a package the file
-    /// never makes a class (with no name that says invocant), is plain.
-    /// `None` leaves it to the body.
+    /// What the file says decides the guess with no body to read: a name
+    /// that says invocant is one; a sub called or exported as a function,
+    /// or one in a package the file never makes a class, is plain. `None`
+    /// leaves it to the body.
     pub fn said_verdict(&self) -> Option<Verdict> {
         match self.said {
+            InvocantSaid::Name => Some(Verdict::Yes),
             InvocantSaid::Function | InvocantSaid::Unsaid { local_class: false } => Some(Verdict::No),
-            InvocantSaid::Name | InvocantSaid::Unsaid { local_class: true } => None,
+            InvocantSaid::Unsaid { local_class: true } => None,
         }
     }
 
@@ -75,6 +76,8 @@ impl InvocantGuess {
     /// `package` (`ref $e eq 'ARRAY'`, `@$e`). The first one that cannot
     /// decides; a holder written first holds something else.
     fn decide(&self, bag: &crate::model::witnesses::WitnessBag) -> Verdict {
+        #[cfg(test)]
+        GUESSES_DECIDED.with(|c| c.set(c.get() + 1));
         if let Some(said) = self.said_verdict() {
             if self.said == (InvocantSaid::Unsaid { local_class: false }) {
                 crate::util::ghost_stats::count("invocant_guess.no_class");
@@ -108,6 +111,18 @@ impl InvocantGuess {
         crate::util::ghost_stats::count("invocant_guess.self");
         Verdict::Yes
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static GUESSES_DECIDED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Guessed invocants this thread decided, for the cost pins. Read as a
+/// difference.
+#[cfg(test)]
+pub(crate) fn guesses_decided() -> u64 {
+    GUESSES_DECIDED.with(|c| c.get())
 }
 
 /// An indirect-object site (`new Foo(1)`) the file alone cannot decide.
