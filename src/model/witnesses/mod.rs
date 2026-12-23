@@ -109,7 +109,8 @@ pub enum BagId {
     /// by its row: what a row asks speaks in the ids of its own file, so two
     /// rows' questions are never one question though neither holds a witness.
     Row(u64),
-    /// A settled bag, by its file and what it holds (`WitnessBag::settle`):
+    /// A settled bag, by its file, what it holds and what the file declares
+    /// beside it (`WitnessBag::settle`), since an answer reads both:
     /// the same in every copy, every run and every process.
     Settled(u64),
     /// A bag written since, by a number no other has. Files are read in
@@ -176,6 +177,11 @@ pub(crate) fn next_generation() -> u64 {
 /// One witness's hash, over its serialized form (the payload types carry
 /// no `Hash`).
 fn witness_hash(w: &Witness) -> u64 {
+    wire_hash(w)
+}
+
+/// A stable hash of a value's wire form.
+pub(crate) fn wire_hash(w: &(impl Serialize + ?Sized)) -> u64 {
     use std::hash::Hasher;
     struct HashWriter(std::collections::hash_map::DefaultHasher);
     impl std::io::Write for HashWriter {
@@ -544,7 +550,8 @@ impl WitnessBag {
     }
 
     /// Name the bag by its file and content, now that whoever was writing it
-    /// is done. `sealed` is the fingerprint of the bag as built, and
+    /// is done. `sealed` is the stamp of the file as built
+    /// (`FileAnalysis::equations_stamp`), and
     /// `enriched_from` how many witnesses that covers when enrichment has
     /// run over the copy: an enriched copy reads other files too, so it is
     /// never the bag it was made from, added to or not. An evicted bag is
