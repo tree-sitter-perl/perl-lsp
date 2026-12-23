@@ -111,9 +111,25 @@ All of them live in `model/file_analysis/list_reads.rs`.
   values; positions are `Numeric`, a keyed shape's keys `String` joined
   with its rest's key. The list is there when it is iterated, so neither
   is hoped for.
-- **`Tail(n)`**: the list from slot `n` on, the slurpy target of
-  `my ($a, @rest) = …` (`Extraction::Slurpy(n)`). Past the prefix one rest
-  slot holds anything the rest or the suffix may.
+- **`Values` / `Slot(n)` / `Tail(n)` / `ListElement`** (`my @a = X`, the
+  targets of `my ($a, @rest) = X`, `for (X)`): what a list is given of `X`.
+  One rule says which lists `X` gives (`Core::given_lists`, `Value::values`):
+  a list its values, a hash its pairs, and any other value, undef and a
+  reference included, the list of itself. So `my ($p, @rest) = 0` leaves
+  `@rest` empty, never untyped, and `my @a = $x` keeps the undef `$x` may be.
+  Past the prefix a tail's one rest slot holds anything the rest or the
+  suffix may.
+
+`()` gives no values where a list is asked for and undef where one value is.
+Which of the two is syntax, so an arm of a choice (`$c ? () : @l`, the die
+path of `eval`) states it as it is minted (`Builder::push_valueless_arm`),
+as a return's arm does by its caller's demand (`tags::UndefArm`).
+
+A `map` whose passes may differ in length has no counted length: each pass
+picks its own arm, so what they make is a repeated group as long as every
+length is a multiple of. `map { $c ? ($k => $v) : () } @l` stays pairs, and
+a hash read from a list keeps keys and values apart wherever its even
+positions stay even (`in_pairs`).
 
 **A list read out of a stored place is open.** An object's slot, a
 package variable and a Mojo `has` getter's default are written by code no

@@ -558,7 +558,8 @@ pub enum PStep {
     /// The value where it is there: `Stored` with no undef for the absence.
     Present,
     Slot(u32),
-    /// The list from this slot on (`my ($a, @rest) = …`), of the form read.
+    /// The values a list assignment is given from this one on
+    /// (`my ($a, @rest) = …`).
     Tail(u32),
     /// `ProjectionStep::Admits`: the arms a use as a reference leaves
     /// standing (`InferredType::admitted`).
@@ -2856,13 +2857,11 @@ impl Core {
                 let fixed = match &st {
                     Step::P(PStep::Defined) => v.abs == Abs::Proven,
                     Step::P(PStep::Stored | PStep::Present) => v.abs == Abs::Proven,
-                    Step::P(PStep::Values) => !v.open && !v.arms.is_empty() && v.arms.iter().all(|a| matches!(a, Arm::Seq { form: 1, .. })),
+                    Step::P(PStep::Values) => v.abs == Abs::Proven && !v.open && !v.arms.is_empty() && v.arms.iter().all(|a| matches!(a, Arm::Seq { form: 1, .. })),
                     _ => false,
                 };
                 if fixed {
-                    // as the general read: a list's values carry no undef
-                    // or absence of the list itself
-                    return Val { abs: Abs::Proven, ..v };
+                    return v;
                 }
                 // a list op counts what its operand holds, so it looks at
                 // the slots' own values
@@ -3678,7 +3677,7 @@ impl Core {
     fn any_container(&mut self, v: &Val, st: &Step) -> Option<(Arm, Val)> {
         let (hash, unnamed): (bool, fn(&mut Self, &Arm) -> bool) = match st {
             Step::P(PStep::Deref(hash)) => (*hash, |core, a| core.class_of(a).is_some() || core.names_a_variable(a)),
-            Step::P(PStep::Values) => (false, |_, _| false),
+            Step::P(PStep::Values | PStep::Tail(_)) => (false, |_, _| false),
             _ => return None,
         };
         let (gone, arms): (Vec<Arm>, Vec<Arm>) = v.arms.iter().cloned().partition(|a| unnamed(self, a));
@@ -3890,8 +3889,8 @@ impl Core {
     fn project_val(&mut self, v: &Val, ps: &PStep, base: N) -> (Val, Vec<N>) {
         let v = &*self.lazy_opened(v);
         let mut out = Parts::default();
-        // a part of undef is undef, and so is the one value a list takes it for
-        if matches!(ps, PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::ListElement) {
+        // a part of undef is undef
+        if matches!(ps, PStep::HashKey(_) | PStep::ArrayIndex(_)) {
             if v.abs.undef() {
                 out.undef();
             }
@@ -3899,8 +3898,9 @@ impl Core {
                 out.hope();
             }
         }
-        if matches!(ps, PStep::Tail(_)) && v.abs.absent() {
-            out.hope();
+        if let PStep::Values | PStep::ListElement | PStep::Slot(_) | PStep::Tail(_) = ps {
+            self.project_given(v, ps, base, &mut out);
+            return out.done(self);
         }
         // an rvalue deref of no reference (undef, or nothing there) is the
         // empty list or hash; a write vivifies instead and never reads this
@@ -3994,42 +3994,6 @@ impl Core {
                 // a reference of the other sort dies there
                 (Arm::Hash { form: 0, keys, rest }, PStep::Deref(hash)) if *hash || self.cfg.rules.list_into_map => out.arm(Arm::Hash { form: 1, keys: keys.clone(), rest: *rest }),
                 (Arm::Seq { form: 0, slots, rest, suffix }, PStep::Deref(hash)) if !*hash || self.cfg.rules.list_into_map => out.arm(Arm::Seq { form: 1, slots: slots.clone(), rest: *rest, suffix: *suffix }),
-                (_, PStep::Values) => {
-                    let arm = self.values_arm(a, base);
-                    out.arm(arm)
-                }
-                (_, PStep::ListElement) => {
-                    let list = self.values_arm(a, base);
-                    for s in list.slots() {
-                        self.part_of(&list, s, &mut out);
-                    }
-                }
-                (_, PStep::Slot(k)) => {
-                    let Arm::Seq { slots, rest, suffix, .. } = self.values_arm(a, base) else { continue };
-                    let k = *k as i64;
-                    if !stands(slots.len(), rest, suffix, k) {
-                        out.hope();
-                    }
-                    for s in reached(slots.len(), rest, suffix, k) {
-                        out.slot(slots[s]);
-                    }
-                }
-                (Arm::Seq { form, slots, rest, suffix }, PStep::Tail(k)) => {
-                    let (n, r) = (slots.len(), *rest as usize);
-                    let (p, k) = (n - r - *suffix as usize, *k as usize);
-                    let (slots, rest, suffix) = match r {
-                        _ if k <= p => (slots[k..].to_vec(), *rest, *suffix),
-                        0 => (vec![], 0, 0),
-                        // whole groups are left out: the same groups follow
-                        _ if *suffix == 0 && (k - p) % r == 0 => (slots[p..].to_vec(), *rest, 0),
-                        // it starts somewhere in the rest, how far in unknown
-                        _ => {
-                            let past: Vec<N> = slots[p..].iter().map(|s| s.n).collect();
-                            (vec![Slot { n: self.join(&past) }], 1, 0)
-                        }
-                    };
-                    out.arm(Arm::Seq { form: *form, slots, rest, suffix })
-                }
                 // An object's part is what its member holds: the lab has no
                 // member table for values (counted); reads as what nothing names.
                 (a, _) if matches!((a, ps), (Arm::Atom(_), PStep::Other(_))) || self.is_object(a) => {
@@ -4040,6 +4004,81 @@ impl Core {
             }
         }
         out.done(self)
+    }
+
+    /// The reads of a value as the list it gives (`my @a = $x`,
+    /// `my ($p, @rest) = $x`, `for ($x)`), each off the one list
+    /// `given_lists` says it is.
+    fn project_given(&mut self, v: &Val, ps: &PStep, base: N, out: &mut Parts) {
+        // one value of a list read alone may be missing still, as the value
+        // is (`my ($id) = $h->{id}`)
+        let one_value = matches!(ps, PStep::ListElement | PStep::Slot(0));
+        if one_value && v.abs.absent() {
+            out.hope();
+        }
+        let undef = v.abs.undef() || (v.abs.absent() && !one_value);
+        if v.open {
+            out.unknown();
+        }
+        for list in self.given_lists(v, undef, base) {
+            let Arm::Seq { slots, rest, suffix, .. } = &list else { continue };
+            let (n, rest, suffix) = (slots.len(), *rest, *suffix);
+            match ps {
+                PStep::ListElement => {
+                    for s in slots {
+                        self.part_of(&list, *s, out);
+                    }
+                }
+                PStep::Slot(k) => {
+                    let k = i64::from(*k);
+                    if !stands(n, rest, suffix, k) {
+                        out.hope();
+                    }
+                    for s in reached(n, rest, suffix, k) {
+                        out.slot(slots[s]);
+                    }
+                }
+                PStep::Tail(k) => {
+                    let tail = self.list_from(slots, rest, suffix, *k as usize);
+                    out.arm(tail)
+                }
+                _ => out.arm(list),
+            }
+        }
+    }
+
+    /// Every list of values `v` gives where a list is read: a list's own, a
+    /// hash's pairs, and any other value, undef included (`undef`), the list
+    /// of that one.
+    fn given_lists(&mut self, v: &Val, undef: bool, base: N) -> Vec<Arm> {
+        let arms = self.part_arms(v, false);
+        let mut lists: Vec<Arm> = arms.iter().map(|a| self.values_arm(a, base)).collect();
+        if undef {
+            lists.push(Arm::Seq { form: 1, slots: vec![Slot { n: self.undef }], rest: 0, suffix: 0 });
+        }
+        // a list that may be missing gives no values there
+        if v.abs.absent() && v.arms.iter().any(|a| matches!(a, Arm::Seq { form: 1, .. } | Arm::Hash { form: 1, .. })) {
+            lists.push(Arm::Seq { form: 1, slots: vec![], rest: 0, suffix: 0 });
+        }
+        lists
+    }
+
+    /// The values of a list from its `k`-th on.
+    fn list_from(&mut self, slots: &[Slot], rest: u32, suffix: u32, k: usize) -> Arm {
+        let (n, r) = (slots.len(), rest as usize);
+        let p = n - r - suffix as usize;
+        let (slots, rest, suffix) = match r {
+            _ if k <= p => (slots[k..].to_vec(), rest, suffix),
+            0 => (vec![], 0, 0),
+            // whole groups are left out: the same groups follow
+            _ if suffix == 0 && (k - p) % r == 0 => (slots[p..].to_vec(), rest, 0),
+            // it starts somewhere in the rest, how far in unknown
+            _ => {
+                let past: Vec<N> = slots[p..].iter().map(|s| s.n).collect();
+                (vec![Slot { n: self.join(&past) }], 1, 0)
+            }
+        };
+        Arm::Seq { form: 1, slots, rest, suffix }
     }
 
     /// Slot `s` of the shape `a`, as a read gives it. Code out of sight may
@@ -4306,8 +4345,8 @@ impl Core {
 
     /// `map` of a pass giving `pass` over `list`: each element gives what one
     /// pass does, so a pass of k values over n elements makes k×n, and over a
-    /// list of unknown length a repeated group of k. A pass of unknown length
-    /// leaves any of its values, any number of times.
+    /// list of unknown length a repeated group of k. Passes that may differ in
+    /// length make a repeated group too (`passes_mixed`).
     fn mapped(&mut self, vals: &[Val], list: N, pass: N, out: &mut Vec<Arm>) {
         let (lists, passes) = (self.read(list, &[Step::P(PStep::Values)]), self.read(pass, &[Step::P(PStep::Values)]));
         let (lists, passes) = (self.cur(vals, lists), self.cur(vals, passes));
@@ -4322,6 +4361,15 @@ impl Core {
             .collect();
         let any = Arm::Seq { form: 1, slots: vec![Slot { n: self.unknown }], rest: 1, suffix: 0 };
         let gives: Vec<Arm> = (passes.open || passes.top).then_some(any).into_iter().chain(passes.arms.iter().cloned()).collect();
+        let fixed = |a: &Arm| match a {
+            Arm::Seq { slots, rest: 0, .. } => Some(slots.len()),
+            _ => None,
+        };
+        let one_length = gives.first().and_then(fixed).is_some_and(|k| gives.iter().all(|g| fixed(g) == Some(k)));
+        let mixed = match one_length || gives.is_empty() {
+            true => vec![],
+            false => vec![self.passes_mixed(&gives)],
+        };
         for (n, more) in over {
             // a list that may be empty runs no pass, whatever the pass gives
             if n == 0 {
@@ -4330,7 +4378,8 @@ impl Core {
                     continue;
                 }
             }
-            for g in &gives {
+            let once = n == 1 && !more;
+            for g in if once || one_length { &gives[..] } else { &mixed[..] } {
                 let Arm::Seq { slots, rest, .. } = g else { continue };
                 let made = match (*rest == 0, slots.len()) {
                     (true, 0) => Arm::Seq { form: 1, slots: vec![], rest: 0, suffix: 0 },
@@ -4342,15 +4391,42 @@ impl Core {
                         let slots = (0..kept + usize::from(more)).flat_map(|_| slots.iter().copied()).collect();
                         Arm::Seq { form: 1, slots, rest: if more { k as u32 } else { 0 }, suffix: 0 }
                     }
-                    (false, _) => {
+                    (false, _) if once => {
                         let ns: Vec<N> = slots.iter().map(|s| s.n).collect();
                         let e = self.join(&ns);
                         Arm::Seq { form: 1, slots: vec![Slot { n: e }], rest: 1, suffix: 0 }
                     }
+                    (false, _) => g.clone(),
                 };
                 self.insert_arm(out, made);
             }
         }
+    }
+
+    /// What several passes give where a pass may give any of `gives`, lists
+    /// of different lengths: each pass picks its own, so what they make is a
+    /// repeated group as long as every length is a multiple of
+    /// (`cond ? ($k => $v) : ()` keeps its pairs), one value where a length
+    /// is not known.
+    fn passes_mixed(&mut self, gives: &[Arm]) -> Arm {
+        let lists: Vec<(&[Slot], bool)> = gives
+            .iter()
+            .filter_map(|a| match a {
+                Arm::Seq { slots, rest, .. } => Some((&slots[..], *rest > 0)),
+                _ => None,
+            })
+            .collect();
+        let group = match lists.iter().any(|(_, open)| *open) {
+            true => 1,
+            false => lists.iter().fold(0, |g, (slots, _)| gcd(g, slots.len())),
+        };
+        let slots = (0..group)
+            .map(|at| {
+                let ns: Vec<N> = lists.iter().flat_map(|(slots, _)| slots.iter().skip(at).step_by(group)).map(|s| s.n).collect();
+                Slot { n: self.join(&ns) }
+            })
+            .collect();
+        Arm::Seq { form: 1, slots, rest: group as u32, suffix: 0 }
     }
 
     /// `ProjectionStep::Entries`: the list the entries `v` holds, one per
@@ -4797,8 +4873,8 @@ impl Core {
             given.push(match a {
                 Arm::Hash { keys, rest, .. } => (keys, rest),
                 Arm::Seq { slots, rest, .. } if slots.is_empty() && rest == 0 => (vec![], None),
-                Arm::Seq { slots, rest, .. } => {
-                    let pairs = rest == 0 && slots.len() % 2 == 0;
+                Arm::Seq { slots, rest, suffix, .. } => {
+                    let pairs = in_pairs(slots.len(), rest as usize, suffix as usize);
                     let every = |from: usize| slots.iter().skip(if pairs { from } else { 0 }).step_by(if pairs { 2 } else { 1 }).map(|s| s.n).collect::<Vec<N>>();
                     let (k, held) = (self.join(&every(0)), self.join(&every(1)));
                     (vec![], Some((Self::lslot(k), Self::lslot(held))))
@@ -6559,6 +6635,12 @@ fn rotate_group_back(slots: &[Slot], r: usize) -> Vec<Slot> {
     out.push(g[r - 1].clone());
     out.extend_from_slice(&g[..r - 1]);
     out
+}
+
+/// Whether a list of `slots`, its repeated group and suffix among them, is
+/// pairs however often the group repeats: its even positions stay even.
+pub fn in_pairs(slots: usize, rest: usize, suffix: usize) -> bool {
+    [slots, rest, suffix].iter().all(|n| n % 2 == 0)
 }
 
 pub fn gcd(a: usize, b: usize) -> usize {

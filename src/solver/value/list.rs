@@ -275,21 +275,25 @@ impl<K: Kinds> Value<K> {
         match self {
             Value::Hopefully(inner) => inner.slot(n, order).map(Value::hoped),
             Value::Unknown => None,
-            t => match t.spread(order) {
-                Some(seq) => Value::Sequence(seq).element(n as i32, order),
-                None if n == 0 => Some(t.clone()),
-                None => Some(Value::Undef),
-            },
+            t => Value::Sequence(t.values(order)).element(n as i32, order),
         }
     }
 
-    /// The list from index `n` on, for a value that is a list.
-    pub fn tail(&self, n: usize, order: &dyn TypeOrder) -> Option<Value<K>> {
+    /// The values this gives where a list is read, whatever it is: any value
+    /// that gives no other number of them is a list of one, and one nothing
+    /// types may be any list (`ProjectionStep::Values`).
+    pub fn values(&self, order: &dyn TypeOrder) -> v::Seq<K> {
+        let any = || v::Seq::new(Vec::new(), vec![v::Held::new(Value::Unknown)], Vec::new(), ListForm::Values);
+        if let Some(list) = self.spread(order) {
+            return list;
+        }
         match self {
-            Value::Sequence(seq) => Some(Value::Sequence(seq.tail(n, order))),
-            Value::ArrayRef => Some(Value::ArrayRef),
-            Value::Hopefully(inner) => inner.tail(n, order).map(Value::hoped),
-            _ => None,
+            Value::Unknown => any(),
+            Value::Open(known) => match merge_seqs(&[&known.values(order), &any()], order, &mut |_| {}) {
+                Value::Sequence(m) => m,
+                _ => any(),
+            },
+            one => v::Seq::tuple(v::SharedSeq::new(vec![v::Held::new(one.clone().stored())]), ListForm::Values),
         }
     }
 }
@@ -368,7 +372,7 @@ impl<K: Kinds> Value<K> {
             Value::Sequence(seq) if order.holds(Subsumption::ListIntoMap) => seq.as_keyed(order).spread_keys(order),
             Value::Sequence(seq) => {
                 let slots: Vec<Value<K>> = seq.slots().iter().map(present).collect();
-                let pairs = seq.is_exact() && slots.len() % 2 == 0;
+                let pairs = crate::solver::graph::in_pairs(slots.len(), seq.rest().len(), seq.suffix().len());
                 let (keys, values): (Vec<Value<K>>, Vec<Value<K>>) = match pairs {
                     true => (slots.iter().step_by(2).cloned().collect(), slots.iter().skip(1).step_by(2).cloned().collect()),
                     false => (slots.clone(), slots),

@@ -38,18 +38,11 @@ pub const FACT_UNTYPED_ARM: &str = "untyped_arm";
 
 /// Which spelling produced an undef arm.
 ///
-/// All three coerce to undef in SCALAR context, which is all any current
-/// consumer asks — so reducers match on the Fact's `family` and ignore this.
-/// It rides the Fact's `key` as a dormant payload because the spellings
-/// diverge in LIST context and that distinction is only recoverable at the
-/// emission site: recovering it later means re-walking.
-///
-/// The likeliest first consumer is hash-key union work
-/// (`prompt-type-inference-residual.md` Part 2): in
-/// `my %o = (%defaults, f());` an [`UndefArm::EmptyList`] splices nothing
-/// while an [`UndefArm::Scalar`] contributes a lone `undef` and leaves the
-/// list odd-length. Context-dispatched returns proper (`wantarray`) are a
-/// separate, unscheduled axis.
+/// All three coerce to undef in SCALAR context and diverge in LIST context,
+/// and the spelling is only known where the arm is minted. A return's arm is
+/// read by its caller's demand (`SymbolReturnArmFold`), so the spelling rides
+/// the Fact's `value`; an arm of a choice stands where the syntax states the
+/// demand, so it is minted as what it gives there (`push_valueless_arm`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UndefArm {
     /// `undef` — a ONE-element list in list context.

@@ -1158,16 +1158,7 @@ impl<'a> Builder<'a> {
                     _ => None,
                 };
                 if let Some(spelling) = arm_undef {
-                    self.push_witness(Witness {
-                        attachment: arm_att.clone(),
-                        source: WitnessSource::Builder(tags::FACT_UNDEF_ARM.into()),
-                        payload: WitnessPayload::Fact {
-                            family: tags::FACT_UNDEF_ARM.into(),
-                            key: String::new(),
-                            value: spelling.as_fact_value(),
-                        },
-                        span: node_to_span(arm),
-                    });
+                    self.push_valueless_arm(&arm_att, arm, spelling);
                     continue;
                 }
                 // Make sure the arm's own Expr(span) carries its
@@ -1293,18 +1284,39 @@ impl<'a> Builder<'a> {
                 payload,
                 span: node_to_span(last),
             });
-            self.push_witness(Witness {
-                attachment: arm_att.clone(),
-                source: WitnessSource::Builder(tags::FACT_UNDEF_ARM.into()),
-                payload: WitnessPayload::Fact {
-                    family: tags::FACT_UNDEF_ARM.into(),
-                    key: String::new(),
-                    value: tags::UndefArm::EmptyList.as_fact_value(),
-                },
-                span: node_to_span(eval),
-            });
+            self.push_valueless_arm(&arm_att, eval, tags::UndefArm::EmptyList);
         }
         WitnessPayload::Edge(arm_att)
+    }
+
+    /// The arm of a choice that has no value of its own (`undef`, `()`, the
+    /// die path of `eval`), standing at `at`: an undef, except that `()`
+    /// where a list is asked for gives no values (`tags::UndefArm`).
+    fn push_valueless_arm(
+        &mut self,
+        choice: &crate::model::witnesses::WitnessAttachment,
+        at: Node<'a>,
+        spelling: crate::model::witnesses::tags::UndefArm,
+    ) {
+        use crate::model::file_analysis::{ListForm, Seq};
+        use crate::model::witnesses::{tags, CallDemand, SiteDemand, Witness, WitnessPayload, WitnessSource};
+        let no_values = spelling == tags::UndefArm::EmptyList && self.call_demand(at) == Some(SiteDemand::Is(CallDemand::List));
+        let (tag, payload) = match no_values {
+            true => {
+                let empty = Seq::tuple(Vec::<InferredType>::new().into(), ListForm::Values);
+                ("branch_arm", WitnessPayload::InferredType(InferredType::Sequence(empty)))
+            }
+            false => (
+                tags::FACT_UNDEF_ARM,
+                WitnessPayload::Fact { family: tags::FACT_UNDEF_ARM.into(), key: String::new(), value: spelling.as_fact_value() },
+            ),
+        };
+        self.push_witness(Witness {
+            attachment: choice.clone(),
+            source: WitnessSource::Builder(tag.into()),
+            payload,
+            span: node_to_span(at),
+        });
     }
 
     /// Type `Expr(span)` as a short-circuit of `lhs` and `rhs`. The RHS is

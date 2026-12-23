@@ -9550,16 +9550,10 @@ impl ReducerRegistry {
                             })
                         }
                         ProjectionStep::ArrayIndex(i) => t.element(*i, class_order(q)),
-                        ProjectionStep::Tail(n) => t.tail(*n as usize, class_order(q)),
+                        ProjectionStep::Tail(n) => Some(InferredType::Sequence(t.values(class_order(q)).tail(*n as usize, class_order(q)))),
                         ProjectionStep::Slot(n) => t.slot(*n, class_order(q)),
                         ProjectionStep::Splice => Some(t.splice(class_order(q))),
-                        ProjectionStep::Values => Some(InferredType::Sequence(t.spread(class_order(q)).unwrap_or_else(|| {
-                            // Any other value is one: `my @a = $x`.
-                            crate::model::file_analysis::Seq::tuple(
-                                crate::model::file_analysis::SharedSeq::new(vec![crate::model::file_analysis::Held::new(t.clone())]),
-                                crate::model::file_analysis::ListForm::Values,
-                            )
-                        }))),
+                        ProjectionStep::Values => Some(InferredType::Sequence(t.values(class_order(q)))),
                         ProjectionStep::Deref { hash } => t.dereferenced(*hash),
                         // Each arm is a value the base may be once
                         // set, so the arm distribution below IS the

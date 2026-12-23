@@ -4,7 +4,7 @@
 //! graph's node ids), so a join that answered by arrival would answer by
 //! which caller asked.
 
-use super::types::{join_all, Exact, Held, KeyRest, ListForm, Seq, SharedKeys, UNION_WIDTH_CAP};
+use super::types::{join_all, Exact, Held, KeyRest, ListForm, Seq, SharedKeys, SharedSeq, UNION_WIDTH_CAP};
 use super::*;
 
 /// `B`, `C` under `A`; `D`, `E` under nothing; every rule a language can
@@ -608,7 +608,7 @@ fn reads_are_monotone(rounds: usize, seed: u64) {
             // TODO(list-of-top): an unknown value read as a list is one with
             // no slot missing, so it is not above a list that may miss one
             // (owner: the solver port thread).
-            if matches!(st, Some(P::Deref { .. } | P::Values | P::List(_))) && matches!(ab.without_hope(), InferredType::Unknown) {
+            if matches!(st, Some(P::Deref { .. } | P::Values | P::Tail(_) | P::List(_))) && matches!(ab.without_hope(), InferredType::Unknown) {
                 continue;
             }
             let (Some(ra), Some(rb), Some(rab)) = (f(&a), f(&b), f(&ab)) else { continue };
@@ -643,6 +643,30 @@ fn a_reversed_list_of_pairs_is_pairs() {
     let turned = held([either(T::Regexp, T::Numeric), either(T::Bool, T::String)]);
     assert_eq!(back, list(vec![], turned.clone(), vec![]));
     assert_eq!(list(vec![], held([T::Regexp, T::Bool]), held([T::Numeric, T::String])), back, "spelled with the suffix");
+}
+
+/// A list assignment takes every value as the list it gives: anything that is
+/// not a list, undef and a reference included, is the list of itself. So the
+/// rest past the first target is what those values hold from there on.
+#[test]
+fn a_value_that_is_no_list_is_given_as_a_list_of_one() {
+    use crate::model::witnesses::solver::engine::read_closed;
+    use crate::model::witnesses::ProjectionStep as P;
+    use InferredType as T;
+    let order = &Unordered as &dyn TypeOrder;
+    let list = |slots: Vec<T>, form| T::Sequence(Seq::tuple(SharedSeq::new(slots.into_iter().map(Held::new).collect()), form));
+    let given = |slots| list(slots, ListForm::Values);
+    let class = T::ClassName("Foo".into());
+    let maybe = T::Optional(Box::new(T::Numeric));
+    for one in [T::Numeric, T::Undef, class, maybe, T::HashRef, list(vec![T::Numeric, T::String], ListForm::Ref)] {
+        let read = |step: P| read_closed(&one, &step, order);
+        assert_eq!(read(P::Values), Some(given(vec![one.clone()])), "{}", show(&one));
+        assert_eq!(read(P::Tail(1)), Some(given(vec![])), "{}", show(&one));
+        assert_eq!(read(P::Slot(0)), Some(one.clone()), "{}", show(&one));
+    }
+    let missing = T::hoped(T::Numeric);
+    assert_eq!(read_closed(&missing, &P::Values, order), Some(given(vec![T::Optional(Box::new(T::Numeric))])), "stored, so undef where it was missing");
+    assert_eq!(read_closed(&missing, &P::Tail(1), order), Some(given(vec![])));
 }
 
 #[test]
