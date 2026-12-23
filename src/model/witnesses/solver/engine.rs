@@ -53,6 +53,16 @@ pub enum EqTerm<'a> {
     Aux(&'a Aux),
 }
 
+impl<'a> EqTerm<'a> {
+    /// Every value the equation holds.
+    fn values(self) -> Vec<&'a InferredType> {
+        match self {
+            EqTerm::Body(t) => vec![t],
+            EqTerm::Aux(a) => aux_terms(a),
+        }
+    }
+}
+
 /// An operation the chase met on a value it holds only by name (a frame
 /// still being solved): the write or the read as a term, under a fresh
 /// unknown of its own that the reader holds by name (`lab/IR.md` aux
@@ -1511,8 +1521,12 @@ pub fn forget_aux(names: &[u32]) {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SysKey {
     rules: LangRules,
-    /// Each equation's term, and whether it is an aux unknown's.
+    /// Each equation's term, and whether it is an aux unknown's; the lists
+    /// the values hold in more than one place follow them, each an unknown
+    /// of its own (`Keyer::sharing`).
     eqs: Vec<(KTerm, bool)>,
+    /// How many of `eqs` were asked for: the rest are the shared lists'.
+    asked: usize,
 }
 
 impl From<Unlowered> for Unspelled {
@@ -1554,7 +1568,8 @@ impl SysKey {
         // What a write lays, as the slot holds it.
         let stored = |t: KTerm| KTerm::Read(Box::new(t), vec![Step::P(PStep::Stored)]);
         let names: HashMap<u32, u32> = eqs.iter().enumerate().map(|(i, e)| (e.name, i as u32)).collect();
-        let mut k = Keyer::new(&names);
+        let mut k = Keyer::sharing(&names, eqs.len() as u32);
+        k.count_lists(&eqs.iter().flat_map(|e| e.term.values()).collect::<Vec<_>>());
         let mut out = Vec::with_capacity(eqs.len());
         for e in eqs {
             let (term, aux) = match e.term {
@@ -1620,12 +1635,34 @@ impl SysKey {
             };
             out.push((term, aux));
         }
-        Ok(SysKey { rules, eqs: out })
+        out.extend(k.shared_eqs().into_iter().map(|t| (t, true)));
+        Ok(SysKey { rules, eqs: out, asked: eqs.len() })
     }
 
     /// Type nodes the key holds.
     fn nodes(&self) -> u64 {
         self.eqs.iter().map(|(t, _)| t.nodes()).sum()
+    }
+
+    /// Type nodes the key's values are written out, each shared list at
+    /// every place it stands, as an answer prints them. Past
+    /// `WRITE_SIZE_BOUND` that is only sharing unfolding: the nodes held.
+    fn printed(&self) -> u64 {
+        fn of(k: &SysKey, i: usize, known: &std::cell::RefCell<HashMap<usize, u64>>) -> u64 {
+            if let Some(&n) = known.borrow().get(&i) {
+                return n;
+            }
+            let shared = |x: u32| match x as usize {
+                x if x >= k.asked => crate::util::stack::with_stack_headroom(|| of(k, x, known)),
+                _ => 1,
+            };
+            let n = k.eqs[i].0.nodes_by(&shared);
+            known.borrow_mut().insert(i, n);
+            n
+        }
+        let known = Default::default();
+        let total = (0..self.asked).fold(0u64, |n, i| n.saturating_add(of(self, i, &known)));
+        total.min(self.nodes().max(WRITE_SIZE_BOUND as u64))
     }
 
     /// A lazy right side is named by its number in this query's table, so
@@ -1642,7 +1679,7 @@ impl SysKey {
         // past that is only its shared parts unfolding: as every seam that
         // reads a value back (`ValueStore::join`), the budget is
         // `print_room`.
-        let print_budget = crate::solver::graph::print_room(self.nodes() as usize, self.eqs.iter().any(|(t, _)| t.runs_list_op()));
+        let print_budget = crate::solver::graph::print_room(self.printed() as usize, self.eqs.iter().any(|(t, _)| t.runs_list_op()));
         let cfg = crate::solver::graph::SolveConfig { rules: self.rules, print_budget, ..crate::solver::graph::SolveConfig::new(&crate::model::file_analysis::SOLVER_RULES) };
         let mut store = crate::solver::graph::Store::with_config(cfg);
         let mut sys = System::default();
@@ -1671,10 +1708,10 @@ impl SysKey {
         if untyped == Untyped::Refused && !seen.is_empty() {
             return Err(ir::Refusal::Lazy(seen));
         }
-        // Every unknown is printed as the value of its own root (what names
+        // Every unknown asked for is printed as the value of its own root (what names
         // a def of a recursion it is).
-        let roots: Vec<N> = sys.unknowns.iter().map(|x| sol.get(x).copied().unwrap_or(store.unknown)).collect();
-        let tags: Vec<Option<u32>> = sys.unknowns.iter().map(|&x| Some(x)).collect();
+        let roots: Vec<N> = sys.unknowns[..self.asked].iter().map(|x| sol.get(x).copied().unwrap_or(store.unknown)).collect();
+        let tags: Vec<Option<u32>> = sys.unknowns[..self.asked].iter().map(|&x| Some(x)).collect();
         let every = store.finalize_tagged(&roots, &tags);
         // printing settles what the solve made, which the budget may stop
         if store.spent() {

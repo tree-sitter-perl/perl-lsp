@@ -2725,8 +2725,14 @@ impl QueryState {
         let holding = eng::aux_holding(name);
         // A frame that recurs outside any loop closes as its body's μ
         // (`close_pass`, exact for a term in its own name) unless an
-        // operation on its name made an aux unknown.
-        if !rounds && holding.is_empty() && eng::aux_reached(t).is_empty() {
+        // operation on its name made an aux unknown. A body that holds its
+        // own name in a slot beside a frame still open above has no μ of
+        // its own yet: a recursion names no open frame, and one cycle is one
+        // system.
+        let binds_beside_open = |t: &InferredType| {
+            t.without_pass(name).is_some_and(|rest| rest.passes_named().contains(&name)) && eng::holds_frame_open_above(name, t)
+        };
+        if !rounds && holding.is_empty() && eng::aux_reached(t).is_empty() && !binds_beside_open(t) {
             return Err(result);
         }
         // A system holding a frame still open above is one of that frame's

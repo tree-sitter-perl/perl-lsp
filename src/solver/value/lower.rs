@@ -112,6 +112,11 @@ impl<K: Kinds> KTerm<K> {
     /// shared list once within one closed value, and again in each other
     /// value or term that holds it (an over-count, never an under-count).
     pub fn nodes(&self) -> u64 {
+        self.nodes_by(&|_| 1)
+    }
+
+    /// `nodes`, an unknown `x` counted as the `of(x)` nodes it stands for.
+    pub fn nodes_by(&self, of: &dyn Fn(u32) -> u64) -> u64 {
         match self {
             KTerm::Value(t) => {
                 let mut n = 0u64;
@@ -121,14 +126,15 @@ impl<K: Kinds> KTerm<K> {
                 });
                 n
             }
-            KTerm::Const(_) | KTerm::X(_) => 1,
-            KTerm::Read(b, _) => 1 + b.nodes(),
-            KTerm::Join(ts) => 1 + ts.iter().map(KTerm::nodes).sum::<u64>(),
+            KTerm::Const(_) => 1,
+            KTerm::X(x) => of(*x),
+            KTerm::Read(b, _) => 1 + b.nodes_by(of),
+            KTerm::Join(ts) => 1 + ts.iter().map(|t| t.nodes_by(of)).fold(0, u64::saturating_add),
             KTerm::Hash { keys, rest, .. } => {
-                1 + keys.iter().map(|(_, t)| t.nodes()).sum::<u64>() + rest.as_ref().map_or(0, |r| r.0.nodes() + r.1.nodes())
+                1 + keys.iter().map(|(_, t)| t.nodes_by(of)).fold(0, u64::saturating_add) + rest.as_ref().map_or(0, |r| r.0.nodes_by(of) + r.1.nodes_by(of))
             }
-            KTerm::Seq { slots, .. } => 1 + slots.iter().map(KTerm::nodes).sum::<u64>(),
-            KTerm::Extend(b, _, v) | KTerm::When(b, _, v) => 1 + b.nodes() + v.nodes(),
+            KTerm::Seq { slots, .. } => 1 + slots.iter().map(|t| t.nodes_by(of)).fold(0, u64::saturating_add),
+            KTerm::Extend(b, _, v) | KTerm::When(b, _, v) => 1 + b.nodes_by(of) + v.nodes_by(of),
         }
     }
 }
@@ -155,8 +161,11 @@ pub struct Keyer<'a, K: Kinds> {
 }
 
 impl<'a, K: Kinds> Keyer<'a, K> {
-    pub fn new(unknowns: &'a HashMap<u32, u32>) -> Keyer<'a, K> {
-        Keyer { unknowns, free: false, lists: HashMap::default(), next: 0, shared: Vec::new(), kinds: std::marker::PhantomData }
+    /// A keyer for a system that closes every pass its values hold, which
+    /// are counted (`count_lists`): a list held in more than one place takes
+    /// an unknown from `first` on (past every pass of the system).
+    pub fn sharing(unknowns: &'a HashMap<u32, u32>, first: u32) -> Keyer<'a, K> {
+        Keyer { free: false, ..Keyer::leaving_free(unknowns, first) }
     }
 
     /// A keyer for a system that closes some passes inside values that hold
