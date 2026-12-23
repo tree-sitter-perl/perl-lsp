@@ -8,7 +8,22 @@
 
 use std::ops::Deref;
 
-use super::graph::Arm;
+use super::graph::{Arm, Slot};
+
+/// Says a list's layout came from [`Arm::seq`]: only this module makes one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Laid(());
+
+impl Arm {
+    /// A list in the one layout its value has: where nothing repeats, every
+    /// slot is of the prefix. "0 repeated, then n" would name the same list
+    /// in a second way, and a reader counts its prefix from the layout.
+    pub fn seq(form: u8, slots: Vec<Slot>, rest: u32, suffix: u32) -> Arm {
+        debug_assert!((rest + suffix) as usize <= slots.len(), "{rest} repeated and {suffix} after, of {} slots", slots.len());
+        let suffix = if rest == 0 { 0 } else { suffix };
+        Arm::Seq { form, slots, rest, suffix, laid: Laid(()) }
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Arms(Vec<Arm>);

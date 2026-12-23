@@ -146,7 +146,7 @@ fn arm_key_cmp_is_key_order() {
         Arm::Hash { form: 0, keys: keys(&["\u{200b}", "~"]), rest: None },
     ];
     for (f, n, r, x) in [(0u8, 0usize, 0u32, 0u32), (0, 9, 1, 0), (0, 10, 1, 0), (1, 2, 0, 0), (0, 12, 2, 1), (0, 1, 1, 0), (0, 100, 0, 0)] {
-        arms.push(Arm::Seq { form: f, slots: vec![s(1); n], rest: r, suffix: x });
+        arms.push(Arm::seq(f, vec![s(1); n], r, x));
     }
     for a in &arms {
         for b in &arms {

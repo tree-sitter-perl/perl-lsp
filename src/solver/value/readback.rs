@@ -216,7 +216,7 @@ impl<'w, 'a, 'n, K: Kinds> Reader<'w, 'a, 'n, K> {
                     false => hash,
                 }
             }
-            Arm::Seq { form, slots, rest, suffix } => {
+            Arm::Seq { form, slots, rest, suffix, .. } => {
                 let held = slots.iter().map(|s| self.held(*s)).collect::<Option<Vec<_>>>()?;
                 let seq = Seq::from_wire_parts(Shared::new(held), (*rest > 0).then_some((*rest, *suffix)), ListForm::try_from(*form).ok()?);
                 // the engine's canonical spelling of an untyped list ref
