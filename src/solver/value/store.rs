@@ -318,9 +318,9 @@ impl<K: Kinds> ValueStore<K> {
         if self.store.stats.print_cut > cut_before {
             return Closed::Cut;
         }
-        // A recursion holds no pass (the engine's invariant: a pass is
-        // substituted through shapes, never through a binder), so a cycle
-        // through a pass this system leaves free is not the store's to close.
+        // A cycle through a pass this system leaves free is left to the
+        // engine's closer: a solve that does close the pass reads the
+        // recursion's shapes as equations (`Keyer::recursion`).
         let rec_holds_pass = |v: &Value<K>| {
             v.any_node(&mut |n| matches!(n, Value::Rec(r) if r.defs().holds_mark(crate::solver::shared::NodeMark::Pass)))
         };
