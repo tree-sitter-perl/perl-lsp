@@ -1013,7 +1013,7 @@ impl<'a> Builder<'a> {
                 // A whole reassignment resets the variable where it lands,
                 // after its right-hand side, so only a part write needs this.
                 let part = |l: &Node<'a>| matches!(l.kind_of(), Kind::HashElementExpression | Kind::ArrayElementExpression | Kind::SliceExpression);
-                return up.field(Field::Left).filter(|l| part(l) && same_root(*l)).map(|_| node_to_span(up));
+                return up.field(Field::Left).map(crate::cst::localized_target).filter(|l| part(l) && same_root(*l)).map(|_| node_to_span(up));
             }
             if let Some((first, _)) = self.first_handed(up).filter(|(_, name)| crate::model::builtins::modifies_its_array_argument(name)) {
                 return same_root(first).then(|| node_to_span(up));

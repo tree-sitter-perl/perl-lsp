@@ -207,3 +207,40 @@ fn a_call_that_answers_nothing_types_no_variable() {
 1;
 "#);
 }
+
+/// `local $h->{k} = V` runs `V` before it stores, as `$h->{k} = V` does. Read
+/// as its own value, the slot was `Never` for one order. From
+/// ExtUtils::CBuilder.
+#[test]
+fn a_localized_element_reads_what_it_held() {
+    for local in ["", "local "] {
+        let src = format!("package A;\nsub f {{\n    my $self = shift;\n    my $cf = $self->{{config}};\n    {local}$cf->{{f}} = $cf->{{f}};\n    my $z = $cf->{{f}};\n    return $z;\n}}\n1;\n");
+        let fa = same_from_either_end(&src);
+        let z = fa.inferred_type_via_bag_ctx("$z", crate::model::witnesses::ReadPoint::position(at(&src, "return")), None);
+        assert!(!matches!(z, Some(InferredType::Never)), "{local}: {z:?}");
+    }
+    let src = "sub f { my $h = { k => 'a' }; local $h->{k} = length($h->{k}); my $z = $h->{k}; return $z }\n1;\n";
+    let fa = same_from_either_end(src);
+    let z = fa.inferred_type_via_bag_ctx("$z", crate::model::witnesses::ReadPoint::position(at(src, "return")), None);
+    assert_eq!(z, Some(InferredType::Numeric));
+}
+
+/// `ref($i) || $i` is a class's name where `$i` is an object and `$i` itself
+/// where it is a name: both arms name the child, so `SUPER::new` blesses into
+/// the child and not into the package the constructor sits in.
+#[test]
+fn a_parent_constructor_blesses_into_the_class_either_arm_names() {
+    for class in ["ref($i) || $i", "$i", "ref $i ? ref $i : $i"] {
+        let src = format!(
+            "package Base;\nsub new {{ my $class = shift; my $od = shift || {{}}; return bless $od, $class; }}\n\
+             package Child;\nour @ISA = ('Base');\nsub new {{ my $i = shift; my $class = {class}; return $class->SUPER::new(@_); }}\n\
+             sub check {{ my $class = shift; return $class->new(@_); }}\n\
+             package main;\nmy $made = Child->new(1);\nmy $again = $made->new(2);\nmy $checked = Child->check(3);\n1;\n"
+        );
+        let fa = same_from_either_end(&src);
+        for var in ["$made", "$again", "$checked"] {
+            let t = fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(Point::new(11, 0)), None);
+            assert_eq!(t.as_ref().and_then(|t| t.class_name()), Some("Child"), "{class}: {var} is {t:?}");
+        }
+    }
+}

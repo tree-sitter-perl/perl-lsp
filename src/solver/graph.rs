@@ -1531,7 +1531,7 @@ impl Store {
         let (ro, rn) = (self.core.rank(old), self.core.rank(&v));
         assert!(rn > ro, "rank did not rise at n{c} ({:?}): {ro:?} -> {rn:?}\n  old {old:?}\n  new {v:?}", self.core.ops[c as usize]);
         if rn.0 == 0 {
-            self.seen.0 = self.seen.0.max(rn.3);
+            self.seen.0 = self.seen.0.max(rn.4);
         }
         for a in &v.arms {
             if let Arm::Seq { slots, .. } = a {
@@ -2925,10 +2925,10 @@ impl Core {
     /// only shortens them, and the exact lists a layout takes in rank below
     /// one step of it), then every flag, arm, key, hoped mark and slot
     /// member. A join that changes a value raises it; a round asserts it.
-    pub fn rank(&self, v: &Val) -> (u64, u64, u64, u64) {
+    pub fn rank(&self, v: &Val) -> (u64, u64, u64, u64, u64) {
         const BIG: u64 = 1 << 32;
         if v.top {
-            return (1, 0, 0, v.abs.absent() as u64);
+            return (1, 0, 0, 0, v.abs.absent() as u64);
         }
         let mem = |s: &Slot| -> u64 {
             let n = self.resolve(s.n);
@@ -2978,7 +2978,8 @@ impl Core {
                 }
             }
         }
-        (0, self.names_rank(&v.arms), layout, 2 * small + spellings)
+        let maps = v.arms.iter().filter(|a| is_map(a)).count() as u64;
+        (0, self.names_rank(&v.arms), maps, layout, 2 * small + spellings)
     }
 
     /// What the names among the arms weigh (objects, classes, strings): an
@@ -4087,14 +4088,15 @@ impl Core {
         let bare = || Arm::Atom(if hash { "HashRef" } else { "ArrayRef" }.into());
         let mut out = Val { open: false, abs: Abs::Proven, arms: vec![], never: false, top: false };
         if v.open {
-            out.arms.push(bare());
+            self.insert_arm(&mut out.arms, bare());
         }
         for a in &v.arms {
-            out.arms.push(match a {
+            let held = match a {
                 Arm::Hash { keys, rest, .. } if hash => Arm::Hash { form: 0, keys: keys.clone(), rest: *rest },
                 Arm::Seq { slots, rest, suffix, .. } if !hash => Arm::Seq { form: 0, slots: slots.clone(), rest: *rest, suffix: *suffix },
                 _ => bare(),
-            });
+            };
+            self.insert_arm(&mut out.arms, held);
         }
         out
     }
