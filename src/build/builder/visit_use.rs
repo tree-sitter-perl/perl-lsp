@@ -54,6 +54,13 @@ impl<'a> Builder<'a> {
             }
         }
 
+        // `use if COND, Foo => LIST` is `use Foo LIST` where COND holds, and
+        // code that calls what it brings runs there too.
+        if module_name == "if" {
+            self.process_conditional_use(node, negated);
+            return;
+        }
+
         // Importer consumer form: `use Importer 'M' => qw/foo bar/` imports
         // foo/bar *from M*, not from Importer. Re-target so the import refs
         // and the `Import` entry pin to M — then the existing imported-symbol
@@ -104,6 +111,23 @@ impl<'a> Builder<'a> {
         if module_name == "Class::Tiny" {
             self.visit_class_tiny_use(node);
         }
+    }
+
+    fn process_conditional_use(&mut self, node: Node<'a>, negated: bool) {
+        let Some(args) = crate::cst::argument_list(node) else { return };
+        let mut args = crate::cst::list_elements_or_self(args).into_iter().skip(1);
+        let Some(module) = args.next() else { return };
+        let named = match module.kind_of() {
+            Kind::AutoquotedBareword | Kind::Bareword => module.utf8_text(self.source).ok().map(|name| (name.to_string(), node_to_span(module))),
+            _ => crate::cst::string_value(module, self.source),
+        };
+        let Some((name, name_span)) = named else { return };
+        let words: Vec<_> = args.flat_map(|arg| self.import_words(arg)).collect();
+        let list: Vec<String> = words.iter().map(|(word, _)| word.clone()).collect();
+        self.add_ref(RefKind::PackageRef, name_span, name.clone(), AccessKind::Read);
+        self.add_import_name_refs(&name, words.clone());
+        let import_words = words.into_iter().map(|(text, span)| plugin::ImportWord { text, span }).collect();
+        self.process_use(name, list.clone(), list, import_words, negated, node_to_span(node), name_span, None, None);
     }
 
     /// `use Class::Tiny` synthesizes a rw accessor per attribute name plus the
@@ -232,6 +256,50 @@ impl<'a> Builder<'a> {
                 _ => {}
             }
         }
+    }
+
+    /// A ref to `module`'s sub from each entry of an import list that names
+    /// one. A selector (`:tag`), a variable or an argument of the module's
+    /// `import` (`"1.02"`) names no sub, and earns none (rule #7).
+    fn add_import_name_refs(&mut self, module: &str, words: Vec<(String, Span)>) {
+        use crate::model::conventions::{import_entry, is_variable_or_glob_spelling, ImportEntry};
+        for (entry, mut span) in words {
+            let ImportEntry::Name(name) = import_entry(&entry) else { continue };
+            if is_variable_or_glob_spelling(name) {
+                continue;
+            }
+            // `&foo` is the sub `foo`: the ref covers the name.
+            span.start.column += entry.len() - name.len();
+            self.add_bound_ref(
+                RefKind::FunctionCall,
+                span,
+                name.to_string(),
+                AccessKind::Read,
+                Some(crate::model::file_analysis::RefBinding::Function { package: module.to_string() }),
+            );
+        }
+    }
+
+    /// A row for an `import` run by something other than a `use` line.
+    pub(super) fn push_import_row<'w>(&mut self, module: &str, package: Option<String>, words: impl Iterator<Item = &'w str>, span: Span) {
+        let names = words.map(|word| ImportedSymbol::same(crate::model::conventions::exported_name(word).unwrap_or(word))).collect();
+        let package = package.unwrap_or_else(|| self.import_scope_at(span.start).package().to_string());
+        self.imports.push(Import::new(module.to_string(), names, span, package));
+    }
+
+    /// `Foo->import(LIST)`, which is what `use Foo LIST` runs once `Foo` is
+    /// loaded. `call` is the whole call, `class` its invocant, `list` its
+    /// arguments. A list that can't be read may ask for any exported name,
+    /// which is what a bare `use` stands for here.
+    pub(super) fn record_import_call(&mut self, call: Node<'a>, class: Node<'a>, list: Option<Node<'a>>) {
+        let class = match class.kind_of() {
+            Kind::Bareword | Kind::Package | Kind::Function => class.utf8_text(self.source).ok().map(str::to_string),
+            _ => crate::cst::string_value(class, self.source).map(|(name, _)| name),
+        };
+        let Some(module) = class.filter(|c| self.current_package.as_deref() != Some(c)) else { return };
+        let words = list.map_or(Some(vec![]), |list| self.import_arguments(list)).unwrap_or_default();
+        self.push_import_row(&module, None, words.iter().map(|(word, _)| word.as_str()), node_to_span(call));
+        self.add_import_name_refs(&module, words);
     }
 
     /// Value-taking core of `use` handling. Shared by real source uses
@@ -435,25 +503,7 @@ impl<'a> Builder<'a> {
         if module_name != "parent" && module_name != "base" {
             if !imports.is_empty() {
                 if let Some(node) = node {
-                    // A selector (`:tag`), a variable or an argument of the
-                    // module's `import` (`"1.02"`) is no sub, and earns no
-                    // ref to one (rule #7).
-                    for (entry, mut span) in self.extract_string_list(node) {
-                        let crate::model::conventions::ImportEntry::Name(name) = crate::model::conventions::import_entry(&entry) else { continue };
-                        if crate::model::conventions::is_variable_or_glob_spelling(name) {
-                            continue;
-                        }
-                        // `&foo` is the sub `foo`: the ref covers the name.
-                        span.start.column += entry.len() - name.len();
-                        let name = name.to_string();
-                        self.add_bound_ref(
-                            RefKind::FunctionCall,
-                            span,
-                            name,
-                            AccessKind::Read,
-                            Some(crate::model::file_analysis::RefBinding::Function { package: module_name.clone() }),
-                        );
-                    }
+                    self.add_import_name_refs(&module_name, self.import_words(node));
                 }
             }
         }
@@ -824,7 +874,7 @@ impl<'a> Builder<'a> {
         ref_kind: RefKind,
         binding: Option<crate::model::file_analysis::RefBinding>,
     ) {
-        for (text, span) in self.extract_string_list(node) {
+        for (text, span) in self.import_words(node) {
             if filter.contains(text.as_str()) {
                 self.add_bound_ref(ref_kind.clone(), span, text, AccessKind::Read, binding.clone());
             }
@@ -1035,7 +1085,7 @@ impl<'a> Builder<'a> {
     /// Extract the import list from a use statement: each word with its
     /// span, and the qw close-paren position.
     pub(super) fn extract_use_import_list(&self, node: Node<'a>) -> (Vec<(String, Span)>, Option<Point>) {
-        let words = self.extract_string_list(node);
+        let words = self.import_words(node);
         if words.is_empty() {
             return (vec![], None);
         }

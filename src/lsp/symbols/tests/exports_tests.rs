@@ -1597,9 +1597,14 @@ fn a_glob_alias_binds_a_declared_sub_but_not_a_non_code_name() {
 
 /// The functions `use M LIST` leaves unknown, of those called.
 fn unknown_after(list: &str, calls: &[&str]) -> Vec<String> {
+    unknown_calls(&format!("use M {list};"), calls)
+}
+
+/// The functions unknown after `code`, of those called.
+fn unknown_calls(code: &str, calls: &[&str]) -> Vec<String> {
     let producer = "package M;\nour @EXPORT = qw(plan ok);\nour @EXPORT_OK = qw(extra);\nour %EXPORT_TAGS = (t => ['extra']);\nsub plan {}\nsub ok {}\nsub extra {}\n1;\n";
     let body: String = calls.iter().map(|c| format!("{c}();\n")).collect();
-    let analysis = parse_analysis(&format!("use M {list};\n{body}"));
+    let analysis = parse_analysis(&format!("{code}\n{body}"));
     let index = crate::index::module_index::ModuleIndex::new_for_test();
     index.insert_cache("M", Some(cached_from_source("/usr/lib/perl5/M.pm", producer)));
     let diags = collect_diagnostics(&analysis, &index, Default::default());
@@ -1631,4 +1636,37 @@ fn an_import_argument_is_no_call() {
     let analysis = parse_analysis("use M '1.02', '.', '&ok';\n");
     let calls: Vec<_> = analysis.refs().iter().filter(|r| matches!(r.kind, crate::model::file_analysis::RefKind::FunctionCall)).map(|r| (r.target_name.as_str(), r.span.start.column)).collect();
     assert_eq!(calls, [("ok", 21)]);
+}
+
+/// An import run by something other than a `use` line binds like one.
+#[test]
+fn an_import_outside_a_use_line_is_read() {
+    for (code, unknown) in [
+        ("require M; M->import('extra');", vec!["ok"]),
+        ("require M; M->import;", vec![]),
+        ("require M; M->import(@wanted);", vec![]),
+        ("require M; import M qw(extra);", vec!["ok"]),
+        ("use if $] > 5, M => qw(extra);", vec!["ok"]),
+        ("eval \"use M qw(extra); 1\" or die;", vec!["ok"]),
+        ("eval 'require M; M->import(\"extra\"); 1';", vec!["ok"]),
+        ("eval \"use M qw($which)\";", vec![]),
+        ("eval \"package Other; use M;\";", vec!["ok", "extra"]),
+        ("eval \"no M;\";", vec!["ok", "extra"]),
+        ("use Test::More; BEGIN { use_ok('M', qw(extra)) }", vec!["ok"]),
+        ("use Test::More; BEGIN { use_ok($_) for qw(M) }", vec![]),
+        ("use ok 'M';", vec![]),
+        ("my $m = 'M'; $m->import('extra');", vec!["ok", "extra"]),
+    ] {
+        assert_eq!(unknown_calls(code, &["ok", "extra"]), unknown, "{code}");
+    }
+}
+
+/// `use base Foo;` spells its parent without quotes.
+#[test]
+fn a_bareword_parent_is_a_parent() {
+    for line in ["use base Base;", "use parent -norequire, My::Base;", "use base qw(Base);"] {
+        let fa = parse_analysis(&format!("package Kid;\n{line}\n1;\n"));
+        let parent = if line.contains("My::") { "My::Base" } else { "Base" };
+        assert_eq!(fa.declared_parents("Kid"), [parent.to_string()], "{line}");
+    }
 }

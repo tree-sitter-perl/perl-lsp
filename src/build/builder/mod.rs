@@ -101,6 +101,7 @@ mod extract;
 mod fold;
 mod consts;
 mod name_lists;
+mod string_eval;
 mod prototypes;
 mod docs;
 
