@@ -361,6 +361,7 @@ impl<K: Kinds> HoldsMark for (String, Option<v::Held<K>>) {
     fn holds_mark_below(&self, m: NodeMark) -> bool {
         match m {
             NodeMark::Sure => self.1.as_ref().is_none_or(|h| !h.is_hoped()),
+            NodeMark::Loops => self.1.as_ref().is_some_and(|h| super::focus::holds_itself(h.term())),
             m => self.1.as_ref().is_some_and(|h| h.holds_mark(m)),
         }
     }
@@ -2991,7 +2992,7 @@ impl<K: Kinds> Value<K> {
             NodeMark::Never => self.is_never(),
             NodeMark::Back => matches!(self, Value::RecVar(_)),
             NodeMark::Wide => super::focus::is_wide(self),
-            NodeMark::Sure => unreachable!("asked of a hash's keys alone"),
+            NodeMark::Sure | NodeMark::Loops => unreachable!("asked of a hash's keys alone"),
         }
     }
 

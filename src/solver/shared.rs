@@ -42,7 +42,7 @@ impl<T: HoldsShared> Clone for Shared<T> {
 /// whole by every frame that returned it).
 pub struct SharedList<T: HoldsShared> {
     items: Vec<T>,
-    facts: std::sync::atomic::AtomicU16,
+    facts: std::sync::atomic::AtomicU32,
     /// The content's hash.
     digest: Once64,
     /// The nodes it prints as (`Shared::printed`).
@@ -102,7 +102,7 @@ struct Opened<T: HoldsShared> {
 
 impl<T: HoldsShared> SharedList<T> {
     fn fresh(items: Vec<T>) -> Self {
-        SharedList { items, facts: std::sync::atomic::AtomicU16::new(0), digest: Once64::default(), printed: Once64::default(), under: Once64::default(), memo: std::sync::OnceLock::new() }
+        SharedList { items, facts: std::sync::atomic::AtomicU32::new(0), digest: Once64::default(), printed: Once64::default(), under: Once64::default(), memo: std::sync::OnceLock::new() }
     }
 
     fn memo(&self) -> &ListMemo<T> {
@@ -237,10 +237,13 @@ pub enum NodeMark {
     /// A key of the hash itself, none of one it holds, that is proven there:
     /// a join with a hash that lacks it leaves it maybe missing.
     Sure,
+    /// A key of the hash itself whose value holds itself (`Rec`): the hash
+    /// may be one turn of that value, which a write to it can close or open.
+    Loops,
 }
 
 impl NodeMark {
-    fn bits(self) -> (u16, u16) {
+    fn bits(self) -> (u32, u32) {
         match self {
             NodeMark::Pass => (1, 2),
             NodeMark::Invocant => (4, 8),
@@ -250,6 +253,7 @@ impl NodeMark {
             NodeMark::Back => (1024, 2048),
             NodeMark::Wide => (4096, 8192),
             NodeMark::Sure => (16384, 32768),
+            NodeMark::Loops => (65536, 131072),
         }
     }
 }
