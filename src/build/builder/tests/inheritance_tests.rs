@@ -996,3 +996,22 @@ fn a_qualified_sub_belongs_to_the_package_its_name_spells() {
     let at = Point { row: 1, column: 40 };
     assert_eq!(fa.inferred_type_via_bag("$self", at).and_then(|t| t.class_name().map(str::to_string)).as_deref(), Some("Foo"));
 }
+
+/// A call on an object made here runs its class's methods all the way
+/// through: `mk` called on a `Lib` calls `Lib`'s own `box`, never the one a
+/// child writes over it.
+#[test]
+fn a_method_called_on_a_parent_never_runs_a_childs_override() {
+    let fa = build_fa(concat!(
+        "package Lib;\nsub new { return bless {}, shift }\n",
+        "sub mk { my ($c) = @_; return $c->box }\nsub box { return { v => 1 } }\n",
+        "package Sub;\nour @ISA = ('Lib');\nsub box { return [1] }\n",
+        "package main;\n",
+        "my $class = Lib->mk; my $object = Lib->new->mk; my $child = Sub->mk;\n",
+        "print $class, $object, $child;\n",
+    ));
+    let shape = |var: &str| format_type_shape(&fa.inferred_type_via_bag(var, Point::new(9, 0)).expect(var));
+    assert_eq!(shape("$class"), "{ v: Numeric }");
+    assert_eq!(shape("$object"), "{ v: Numeric }");
+    assert_eq!(shape("$child"), "Sequence<Numeric>");
+}

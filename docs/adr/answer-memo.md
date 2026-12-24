@@ -124,6 +124,13 @@ body's own call through `$self` are then one key, so a recursion entered
 from outside closes at its first recurrence instead of unrolling once more
 under `ClassName(C)` before it meets itself under `FirstParam{C}`, and a
 cycle's closing position no longer depends on which spelling asked first.
+
+A class another inherits from is not handed over: an object known to be a
+`C` runs `C`'s methods, while a call on Self may run any child's
+(`with_overrides`), so those are two questions. Only a class nothing here
+inherits from has one answer for both. A stored row can't see who inherits,
+so its exits name the class and the reader decides.
+
 A value holding more than its class (a parametric flavor, plugin marks, a
 hoped term) is something the body can read beyond dispatch, so it stays the
 key; the ghost counters `recv_class.value_key.<why>` count those, and none

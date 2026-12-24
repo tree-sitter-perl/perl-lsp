@@ -4113,11 +4113,14 @@ fn receiver_key(r: &Option<InferredType>) -> Option<String> {
 /// closes at its first recurrence instead of once per spelling. The caller
 /// gets its own value back through `settle_self`. A value holding more than
 /// its class (a parametric flavor, plugin marks, a hoped term) is something
-/// a body can read beyond dispatch, so it stays the key.
-fn self_receiver(recv: Option<InferredType>) -> Option<InferredType> {
+/// a body can read beyond dispatch, so it stays the key. So does an object of
+/// a class another inherits from: its calls run that class's methods, and
+/// those of `Self` any child's (`with_overrides`). A row holding its exits
+/// can't know who inherits, so it keeps the class for its reader to decide.
+fn self_receiver(recv: Option<InferredType>, ctx: Option<&BagContext>) -> Option<InferredType> {
     let count = crate::util::ghost_stats::count;
     match recv {
-        Some(InferredType::ClassName(class)) => {
+        Some(InferredType::ClassName(class)) if !ctx.is_some_and(|c| c.index.holds_exits() || has_children(c, &class)) => {
             count("recv_class.self");
             Some(InferredType::FirstParam { package: class })
         }
@@ -5433,7 +5436,7 @@ impl ReducerRegistry {
                 let owner = receiver.class_name()?.to_string();
                 let att = WitnessAttachment::returns_of(owner, method.clone());
                 let receiver = Some(receiver);
-                let sub_q = q.derive(&att).with_arity(None).with_demand(None).with_receiver(self_receiver(receiver.clone()));
+                let sub_q = q.derive(&att).with_arity(None).with_demand(None).with_receiver(self_receiver(receiver.clone(), q.context));
                 match &*self.query_rec(bag, &sub_q, state) {
                     ReducedValue::Type(t) if t.is_known() => Some(settle_self(t.clone(), &receiver, class_order(q))),
                     ReducedValue::Type(_) | ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
@@ -7185,7 +7188,7 @@ impl ReducerRegistry {
                 };
                 let sub_q = q.derive(target).whole_as(q);
                 let sub_q = match &dispatched {
-                    Some(recv) => sub_q.with_receiver(self_receiver(recv.clone())),
+                    Some(recv) => sub_q.with_receiver(self_receiver(recv.clone(), q.context)),
                     None => sub_q,
                 };
                 // A join's arm holds what the place holds where
@@ -8368,7 +8371,7 @@ impl ReducerRegistry {
             let sub_q = q.derive(&att)
                 .with_arity(exact.then_some(arg_types.len() as u32))
                 .handed(demand)
-                .with_receiver(self_receiver(Some(InferredType::ClassName(class.clone()))))
+                .with_receiver(self_receiver(Some(InferredType::ClassName(class.clone())), q.context))
                 .with_args(CallArgs::passed_args(arg_types.clone(), exact.then_some(arg_types.len() as u32)));
             let member = match &*self.query_rec(bag, &sub_q, state) {
                 ReducedValue::Type(t) => Some(settle_self(t.clone(), &Some(InferredType::ClassName(class.clone())), class_order(q))),
@@ -8520,7 +8523,7 @@ impl ReducerRegistry {
             let sub_q = q.derive(att)
                 .with_arity(arity)
                 .handed(demand)
-                .with_receiver(self_receiver(recv.clone()))
+                .with_receiver(self_receiver(recv.clone(), q.context))
                 .with_args(CallArgs::passed_args(arg_types.clone(), arity));
             match &*self.query_rec(bag, &sub_q, state) {
                 ReducedValue::Type(t) => Some(t.clone()),
@@ -9354,6 +9357,11 @@ impl ReducerRegistry {
         }
         crate::model::file_analysis::join_all(&all, super::reducers::class_order(q))
     }
+}
+
+/// Does the file or the index know a class right below `class`?
+fn has_children(ctx: &BagContext, class: &str) -> bool {
+    !ctx.package_parents.local_children(class).is_empty() || ctx.index.lookup().is_some_and(|idx| !idx.direct_children_of(class).is_empty())
 }
 
 /// Does this bag define callable `name` on `owner` itself? Any fact on the
@@ -10356,7 +10364,7 @@ impl ReducerRegistry {
                                 // so a read of the slot being read is the
                                 // same question and closes its loop.
                                 let returns = matches!(att, WitnessAttachment::Member { aspect: MemberAspect::Returns, .. });
-                                let under = if returns { self_receiver(recv.clone()) } else { recv.clone() };
+                                let under = if returns { self_receiver(recv.clone(), q.context) } else { recv.clone() };
                                 let rq = ask.asked(q.derive(att)).with_receiver(under);
                                 let read = match &*self.query_rec(bag, &rq, state) {
                                     ReducedValue::Type(t) => Some(t.clone()),
@@ -10622,7 +10630,7 @@ impl ReducerRegistry {
                                 };
                                 let sub_q = q.derive(&att)
                                     .with_arity(None).with_demand(None)
-                                    .with_receiver(self_receiver(Some(t.clone())));
+                                    .with_receiver(self_receiver(Some(t.clone()), q.context));
                                 {
                                     match &*self.query_rec(bag, &sub_q, state) {
                                         ReducedValue::Type(u) => Some(settle_self(u.clone(), &Some(t.clone()), class_order(q))),
@@ -10653,7 +10661,7 @@ impl ReducerRegistry {
                                 let att = WitnessAttachment::holds_of(class.clone(), space, member.clone());
                                 let sub_q = q.derive(&att)
                                     .with_arity(None).with_demand(None)
-                                    .with_receiver(self_receiver(Some(t.clone())));
+                                    .with_receiver(self_receiver(Some(t.clone()), q.context));
                                 {
                                     match &*self.query_rec(bag, &sub_q, state) {
                                         ReducedValue::Type(u) => Some(settle_self(u.clone(), &Some(t.clone()), class_order(q))),
