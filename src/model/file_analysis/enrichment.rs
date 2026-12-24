@@ -51,10 +51,9 @@ impl FileAnalysis {
             // Every caller's shape, joined: keyed hashes keep every key any
             // caller passes. Callers that agree on no one shape leave the
             // rule's static type.
-            let agreed = match crate::model::file_analysis::join_all(&shapes, &self.type_order(module_index)) {
-                Some(InferredType::Union(_) | InferredType::Open(_) | InferredType::Unknown) | None => m.fallback.clone(),
-                Some(t) => t,
-            };
+            let agreed = crate::model::file_analysis::join_all(&shapes, &self.type_order(module_index))
+                .filter(InferredType::is_settled)
+                .unwrap_or_else(|| m.fallback.clone());
             // Anchored at the parameter's binding token (a write marker at
             // its declaration retires what lies strictly before it), else
             // the scope's start.
@@ -958,6 +957,7 @@ impl FileAnalysis {
         &self,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Vec<GuardRedundancy> {
+        use crate::solver::value::questions::verdicts::Undefness;
         let mut out = Vec::new();
         let ctx = self.bag_context(module_index);
         for g in &self.guard_sites {
@@ -986,19 +986,15 @@ impl FileAnalysis {
             }
             // (definitely satisfies the raw predicate, definitely contradicts it)
             let (satisfied, contradicted) = match &g.predicate {
-                GuardPredicate::Defined => match &prior {
-                    InferredType::Undef => (false, true),
-                    // The genuine "maybe undef" (or a slot not proven
-                    // present) — the guard is doing its job.
-                    InferredType::Optional(_) | InferredType::Hopefully(_) => continue,
-                    // An open value's `…` may be undef: its known arms
-                    // (a string use's `String|…`) are possibilities, no proof.
-                    InferredType::Open(_) => continue,
-                    // Any other concrete type is definitely defined.
-                    _ => (true, false),
+                GuardPredicate::Defined => match prior.undefness() {
+                    Undefness::Undef => (false, true),
+                    Undefness::Defined => (true, false),
+                    // The guard is doing its job.
+                    Undefness::MayBeUndef | Undefness::MayBeMissing | Undefness::Unsaid => continue,
                 },
-                GuardPredicate::IsType(InferredType::ClassName(target)) => {
-                    let Some(prior_cls) = prior.class_name() else { continue };
+                // Rep `ref…eq` guards (HASH/ARRAY/CODE) name no class — residual.
+                GuardPredicate::IsType(tested) => {
+                    let (Some(target), Some(prior_cls)) = (tested.class_name(), prior.class_name()) else { continue };
                     if prior_cls == target
                         || self.is_ancestor_of(target, prior_cls, module_index)
                     {
@@ -1009,8 +1005,6 @@ impl FileAnalysis {
                         (false, true) // unrelated concrete classes
                     }
                 }
-                // Rep `ref…eq` guards (HASH/ARRAY/CODE) — residual.
-                GuardPredicate::IsType(_) => continue,
             };
             let always_true =
                 (satisfied && g.asserts_when_true) || (contradicted && !g.asserts_when_true);
@@ -1034,30 +1028,39 @@ impl FileAnalysis {
         out
     }
 
-    /// What the deref at `site` makes of its receiver: the arms it dies on
-    /// (`InferredType::admitted`), judged on the defined part (an undef
-    /// receiver is D1/D2's), and never on an open value, whose `…` may be
-    /// anything the use takes. A string names a package variable inside `no
-    /// strict 'refs'`, so there it dies on nothing.
-    /// `site` with its receiver read whole: what a message showing the
-    /// receiver's arms renders. The verdict it gives is the top's.
-    pub fn deref_site_whole(&self, site: &DerefSite, module_index: Option<&dyn CrossFileLookup>) -> DerefSite {
-        let receiver_ty = self.subject_type_at(&site.subject, site.point, module_index).unwrap_or_else(|| site.receiver_ty.clone());
-        DerefSite { receiver_ty, ..site.clone() }
+    /// What the deref at `site` makes of its receiver ([`DerefVerdict`]):
+    /// whether it is undef there, and which of its arms the use dies on.
+    pub fn deref_verdict(&self, site: &DerefSite, module_index: Option<&dyn CrossFileLookup>) -> DerefVerdict {
+        use crate::solver::value::questions::verdicts::Undefness;
+        let undef = match site.receiver_ty.undefness() {
+            _ if !site.dies_on_undef => None,
+            Undefness::Undef => Some(UndefAtDeref::Is),
+            Undefness::MayBeUndef => Some(UndefAtDeref::MayBe),
+            Undefness::MayBeMissing => self.hoped_read(&site.subject, site.span.start).map(UndefAtDeref::Unproven),
+            Undefness::Defined | Undefness::Unsaid => None,
+        };
+        // The top decides whether there is anything to say; the arms a
+        // message names are read whole.
+        let takes = match self.arms_taking(site, &site.receiver_ty) {
+            top @ (UseVerdict::Dies(_) | UseVerdict::MayDie(_)) => {
+                self.subject_type_at(&site.subject, site.point, module_index).map_or(top, |whole| self.arms_taking(site, &whole))
+            }
+            v @ (UseVerdict::Takes | UseVerdict::NeverRuns) => v,
+        };
+        DerefVerdict { undef, takes }
     }
 
-    pub fn use_verdict(&self, site: &DerefSite) -> UseVerdict {
-        use crate::model::witnesses::{RefRep, UndefAtUse, UseNeeds};
-        let ty = &site.receiver_ty;
+    /// The arms of `ty` the deref at `site` dies on
+    /// (`InferredType::admitted`), judged on the defined part (an undef
+    /// receiver is [`UndefAtDeref`]'s), and never on an open value, whose
+    /// `…` may be anything the use takes. A string names a package variable
+    /// inside `no strict 'refs'`, so there it dies on nothing.
+    fn arms_taking(&self, site: &DerefSite, ty: &InferredType) -> UseVerdict {
+        use crate::model::witnesses::{UndefAtUse, UseNeeds};
         if ty.is_never() {
             return UseVerdict::NeverRuns;
         }
-        let rep = match site.form.demands_rep() {
-            Some(RepKind::Hash) => RefRep::Hash,
-            Some(RepKind::Array) => RefRep::Array,
-            Some(RepKind::Code) => RefRep::Code,
-            None => return UseVerdict::Takes,
-        };
+        let Some(rep) = site.form.demands_rep() else { return UseVerdict::Takes };
         if ty.receiver_is_open() || !ty.is_known() {
             return UseVerdict::Takes;
         }
@@ -1065,7 +1068,7 @@ impl FileAnalysis {
         let strings = self.hint_at(scope, site.span.start, crate::model::file_analysis::LexicalHint::SymbolicRefs);
         let needs = UseNeeds { rep, strings, undef: UndefAtUse::Vivifies, objects: true };
         let arms = ty.receiver_arms();
-        let dropped: Vec<InferredType> = arms.iter().filter(|a| a.admitted(needs, &super::Unordered).is_never()).cloned().collect();
+        let dropped: Vec<_> = arms.iter().filter(|a| a.admitted(needs, &super::Unordered).is_never()).cloned().collect();
         match dropped.len() {
             0 => UseVerdict::Takes,
             n if n == arms.len() => UseVerdict::Dies(dropped),
