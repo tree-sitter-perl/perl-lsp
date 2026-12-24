@@ -44,6 +44,7 @@ pub mod list;
 pub mod lower;
 pub mod readback;
 pub mod recursion;
+pub mod store;
 
 pub type SharedKeys<K> = Shared<(String, Option<Held<K>>)>;
 pub type SharedSeq<K> = Shared<Held<K>>;
