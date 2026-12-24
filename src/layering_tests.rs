@@ -661,7 +661,7 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/file_analysis/dispatch.rs", 4, "(b) key owners, narrowing and the lints they decide: deref verdicts and guard predicates; receiver owners are (a) receivers and dispatch"),
         ("model/file_analysis/enrichment.rs", 5, "(b) key owners, narrowing and the lints they decide: guard redundancy, deref verdicts; loader config params are (c) packs and the plugin API's declarations"),
         ("model/file_analysis/hover.rs", 1, "hover applies the use to the read (`used`): (b) key owners, narrowing and the lints they decide"),
-        ("model/file_analysis/invocants.rs", 21, "(a) receivers and dispatch: the invocant ladder and dispatch projections"),
+        ("model/file_analysis/invocants.rs", 20, "(a) receivers and dispatch: the invocant ladder and dispatch projections"),
         ("model/file_analysis/mod.rs", 8, "the `DefNameOf`, `KTerm`, `Keyer` and `Lower` aliases, the resolve memo ((a) receivers and dispatch) and plugin loader config ((c) packs and the plugin API's declarations)"),
         ("model/file_analysis/queries.rs", 25, "(a) receivers and dispatch: the query front doors shape their answers"),
         ("model/file_analysis/top.rs", 4, "(a) receivers and dispatch: `Top` holds an answer and passes its questions on"),
