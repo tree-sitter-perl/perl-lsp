@@ -482,6 +482,16 @@ fn two_askers_with_different_use_lib_see_different_providers() {
 
 // ---- The bounded persist queue ----
 
+/// The channel allocates every slot when it opens, so a depth past the bound
+/// is held to it.
+#[test]
+fn the_queue_depth_has_a_ceiling() {
+    std::env::set_var("PERL_LSP_WRITE_QUEUE_DEPTH", usize::MAX.to_string());
+    let depth = write_queue_depth();
+    std::env::remove_var("PERL_LSP_WRITE_QUEUE_DEPTH");
+    assert_eq!(depth, 65_536);
+}
+
 /// The cap has to be a property of the design, not of the corpus: an
 /// unbounded channel parks whatever the walk outruns, which at 138k files is
 /// about four fifths of the corpus in RAM. With a bound, a producer that gets
@@ -496,10 +506,6 @@ fn a_full_queue_throttles_the_producer_to_drain_rate() {
     let depth = write_queue_depth();
     std::env::remove_var("PERL_LSP_WRITE_QUEUE_DEPTH");
     assert_eq!(depth, PERSIST_CHUNK, "depth floors at one transaction");
-    std::env::set_var("PERL_LSP_WRITE_QUEUE_DEPTH", usize::MAX.to_string());
-    let (huge, _rx) = bounded_persist_channel::<usize>();
-    std::env::remove_var("PERL_LSP_WRITE_QUEUE_DEPTH");
-    drop(huge);
 
     let (tx, rx) = std::sync::mpsc::sync_channel::<usize>(depth);
     let sent = Arc::new(AtomicUsize::new(0));
@@ -786,6 +792,7 @@ fn the_tier_does_not_land_a_project_file() {
 #[test]
 fn a_warm_start_knows_which_subs_never_come_back() {
     use crate::model::file_analysis::{CrossFileLookup, MemberEnds};
+    use crate::model::witnesses::Ends;
     let dir = std::env::temp_dir().join(format!("warm_ends_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("proj/lib")).unwrap();
@@ -796,21 +803,25 @@ fn a_warm_start_knows_which_subs_never_come_back() {
     .unwrap();
     let root = crate::util::canonical_path::CanonicalPath::resolve(dir.join("proj")).into_path_buf();
     module_cache::with_test_cache_dir(&dir.join("cache"), std::time::Duration::from_secs(5), || {
-        let run = || {
+        let starts = |read_off: &str| {
             let idx = crate::index::module_index::ModuleIndex::new_for_test();
             idx.set_workspace_root(Some(&crate::util::canonical_path::WorkspaceRoot::resolve(&root)));
             index_workspace_with_index(&root, &idx, None, None);
-            ["throw", "quiet", "bump"].map(|name| (idx.callable_ends(name), idx.callable_never_completes(name), idx.member_ends("Err", name)))
+            // Nothing is filed for `quiet`, so it may end any way.
+            let bump = Ends::COMPLETES | Ends::WRITES_ARGS;
+            let quiet = Ends::COMPLETES | Ends::UNWINDS | Ends::EXITS;
+            for (name, filed, ends) in [("throw", Some(Ends::UNWINDS), Ends::UNWINDS), ("quiet", None, quiet), ("bump", Some(bump), bump)] {
+                let said = (idx.callable_ends(name), idx.callable_never_completes(name), idx.member_ends("Err", name));
+                assert_eq!(said, (filed, name == "throw", MemberEnds::Declared(ends)), "`{name}`, read off {read_off}");
+            }
         };
-        let cold = run();
-        assert!(cold[0].1, "the cold run knows `throw` dies: {cold:?}");
-        assert!(matches!(cold[1].2, MemberEnds::Declared(e) if e.completes()), "{cold:?}");
-        assert_eq!(run(), cold, "read off the stored surface");
+        starts("the bag, cold");
+        starts("the stored surface");
         let root_key = crate::util::canonical_path::WorkspaceRoot::resolve(&root);
         let conn = module_cache::open_cache_db(Some(root_key.cache_key()), "perl").expect("the cold run's store");
         assert_eq!(conn.execute("DELETE FROM surfaces", []).unwrap(), 1, "the cold run stored one surface");
         drop(conn);
-        assert_eq!(run(), cold, "read off the row's bag");
+        starts("the row's bag");
     });
     let _ = std::fs::remove_dir_all(&dir);
 }
