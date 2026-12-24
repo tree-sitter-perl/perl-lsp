@@ -419,6 +419,10 @@ pub enum Step {
     Deref,
     /// The engine's `recursion::Read` (IR v1): a key, else the rest's value.
     EKey(String),
+    /// What the hashes among the base's arms hold under a key, else their
+    /// rest's value: what a write below the key goes by. It goes into a hash
+    /// alone, so no other arm, and no open part, says anything here.
+    UnderKey(String),
     ERestKey,
     ERestValue,
     /// A list slot of one form at a place in its layout (`Read::Slot`).
@@ -453,7 +457,7 @@ impl Step {
     pub(super) fn reads_part(&self) -> bool {
         match self {
             Step::Key(_) | Step::Index(_) | Step::Elem | Step::AnyKey => true,
-            Step::EKey(_) | Step::ERestKey | Step::ERestValue | Step::ESlot(..) => true,
+            Step::EKey(_) | Step::UnderKey(_) | Step::ERestKey | Step::ERestValue | Step::ESlot(..) => true,
             Step::P(PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Slot(_)) => true,
             Step::Deref | Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Tail(_) | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Entries(..) | PStep::Named | PStep::Other(_)) => false,
         }
@@ -464,7 +468,7 @@ impl Step {
     /// hash's form, rest and entry for that key (`read_val`, `project_val`).
     fn key_read(&self) -> Option<&str> {
         match self {
-            Step::Key(k) | Step::EKey(k) | Step::P(PStep::HashKey(k)) => Some(k),
+            Step::Key(k) | Step::EKey(k) | Step::UnderKey(k) | Step::P(PStep::HashKey(k)) => Some(k),
             _ => None,
         }
     }
@@ -1380,7 +1384,7 @@ impl Store {
         let roots = cells.len();
         let check_mono = self.core.cfg.check_mono;
         let mut last_op: HashMap<N, Val> = HashMap::default();
-        let mut rd = Readers::default();
+        let mut rd = Readers::of(&self.core, &cells);
         // a cell's place in `cells`: the worklist keeps that order, so the
         // cells a round makes get the ids full rounds give them
         let mut pos: HashMap<N, usize> = cells.iter().enumerate().map(|(i, &c)| (c, i)).collect();
@@ -1590,7 +1594,7 @@ impl Store {
         (op, read, keyed)
     }
 
-    /// The parts that hold a cell of `moved`, and the parts among `made`,
+    /// The parts of this settle that hold a cell of `moved`, and the parts among `made`,
     /// take what their members hold now, members first (a part is made after
     /// each it holds). A part adds no equation of its own to the rounds, it
     /// is its members read together: left to a round it would tell of them a
@@ -1601,14 +1605,14 @@ impl Store {
         // the members to take in, `None` for all of them
         let mut due: std::collections::BTreeMap<N, Option<Vec<N>>> = Default::default();
         due.extend(made.iter().filter(|&&p| self.live(p) && self.core.is_part(p)).map(|&p| (p, None)));
-        let tell = |s: &Store, due: &mut std::collections::BTreeMap<N, Option<Vec<N>>>, m: N| {
-            for &p in s.core.part_holders.get(&m).into_iter().flatten().filter(|&&p| s.live(p)) {
+        let tell = |s: &Store, rd: &Readers, due: &mut std::collections::BTreeMap<N, Option<Vec<N>>>, m: N| {
+            for &p in s.core.part_holders.get(&m).into_iter().flatten().filter(|&&p| s.live(p) && rd.values(p)) {
                 if let Some(some) = due.entry(p).or_insert_with(|| Some(vec![])) {
                     some.push(m);
                 }
             }
         };
-        moved.iter().for_each(|&m| tell(self, &mut due, m));
+        moved.iter().for_each(|&m| tell(self, rd, &mut due, m));
         let mut out = Moved::default();
         while let Some((p, some)) = due.pop_first() {
             let members = some.unwrap_or_else(|| self.core.ops[p as usize].operands(&self.core.sites));
@@ -1641,7 +1645,7 @@ impl Store {
             if acc != self.vals[p as usize] {
                 out.readers.extend(self.commit(p, acc, rd));
                 out.cells.push(p);
-                tell(self, &mut due, p);
+                tell(self, rd, &mut due, p);
             }
         }
         out
@@ -1710,7 +1714,7 @@ impl Store {
     /// maker read, and both commit together (I1 holds as in the rounds).
     fn chaotic_rounds(&mut self, mut cells: Vec<N>, rng: &mut super::solve::Rng) -> u64 {
         let roots = cells.len();
-        let mut rd = Readers::default();
+        let mut rd = Readers::of(&self.core, &cells);
         let mut passes = 0u64;
         self.bring_parts_current(&[], &cells.clone(), &mut rd, &mut cells);
         loop {
@@ -1923,8 +1927,13 @@ struct Moved {
 }
 
 /// Who read what in a settle's rounds.
-#[derive(Default)]
 struct Readers {
+    /// The parts the settle values: those among the cells it began with, and
+    /// each made from this cell on. A part outside them waits for a settle
+    /// of its own: valued here, it would name cells this one forgets, no
+    /// value it reaches naming them (`Store::close_rounds`).
+    parts: HashSet<N>,
+    made_from: N,
     /// What each cell's last evaluation read, whole or by key: a read names
     /// the slots it joins only in its own evaluation (a hash's values, a
     /// moved slot), so a change there reaches the system through no value
@@ -1941,6 +1950,24 @@ struct Readers {
 }
 
 impl Readers {
+    fn of(core: &Core, cells: &[N]) -> Self {
+        Readers {
+            parts: cells.iter().copied().filter(|&c| core.is_part(c)).collect(),
+            made_from: core.ops.len() as N,
+            deps: Default::default(),
+            read: Default::default(),
+            keyed: Default::default(),
+            whole: Default::default(),
+            by_key: Default::default(),
+            joins: Default::default(),
+        }
+    }
+
+    /// Whether the settle values the part `p`.
+    fn values(&self, p: N) -> bool {
+        p >= self.made_from || self.parts.contains(&p)
+    }
+
     fn note(&mut self, frozen: &[bool], c: N, read: Vec<N>, keyed: Vec<(N, String)>) {
         let old = self.read.get(&c).map(|v| v.as_slice()).unwrap_or(&[]);
         for &r in &read {
@@ -2862,7 +2889,7 @@ impl Core {
         let idx = |i: i64| i.unsigned_abs() as usize + 1;
         match st {
             Step::W(Hop::Keys(ks)) => ks.iter().for_each(|k| self.note_key(k)),
-            Step::Key(k) | Step::EKey(k) | Step::W(Hop::Hash(k) | Hop::Default(k)) | Step::P(PStep::HashKey(k)) => self.note_key(k),
+            Step::Key(k) | Step::EKey(k) | Step::UnderKey(k) | Step::W(Hop::Hash(k) | Hop::Default(k)) | Step::P(PStep::HashKey(k)) => self.note_key(k),
             Step::Index(i) | Step::W(Hop::Index(i)) | Step::P(PStep::ArrayIndex(i)) => self.note_len(idx(*i)),
             Step::P(PStep::Slot(k) | PStep::Tail(k)) => self.note_len(*k as usize + 1),
             Step::ESlot(_, SlotAt::Prefix(i)) => self.note_len(*i as usize + 1),
@@ -3366,7 +3393,7 @@ impl Core {
                     let mut found = vec![];
                     for a in hits {
                     found.extend(match (Some(a), p) {
-                        (Some(Arm::Hash { keys, rest, .. }), Pos::Key(_, k2)) => match keys.iter().find(|(x, _)| x == k2) {
+                        (Some(Arm::Hash { keys, rest, .. }), Pos::Key(_, k2)) => match key_at(keys, k2) {
                             Some((_, s)) => vec![s.n],
                             None => rest.iter().map(|(_, r)| r.n).collect(),
                         },
@@ -4152,6 +4179,14 @@ impl Core {
         }
         let v = &*self.lazy_opened(v);
         let mut out = Parts::default();
+        if let Step::UnderKey(k) = st {
+            for a in &self.keyed_arms(v) {
+                if let Arm::Hash { keys, rest, .. } = a {
+                    key_at(keys, k).map(|(_, s)| *s).or(rest.map(|(_, held)| held)).into_iter().for_each(|s| out.slot(s));
+                }
+            }
+            return out.done(self);
+        }
         // what `@{..}`, `%{..}` and `my @a = ..` give is a list, or a hash,
         // whatever they read: of a base nothing names, the one of anything
         if let Some((any, known)) = self.any_container(v, st) {
@@ -4208,7 +4243,7 @@ impl Core {
             }
             for a in &self.part_arms(v, matches!(st, Step::EKey(_) | Step::ERestKey | Step::ERestValue)) {
                 match (a, st) {
-                    (Arm::Hash { keys, rest, .. }, Step::EKey(k)) => match keys.iter().find(|(x, _)| x == k) {
+                    (Arm::Hash { keys, rest, .. }, Step::EKey(k)) => match key_at(keys, k) {
                         Some((_, s)) => out.slot(*s),
                         None => {
                             if let Some((_, r)) = rest {
@@ -4239,7 +4274,7 @@ impl Core {
         }
         for a in &self.part_arms(v, matches!(st, Step::Key(_) | Step::AnyKey)) {
             match (a, st) {
-                (Arm::Hash { keys, rest, .. }, Step::Key(k)) => match keys.iter().find(|(x, _)| x == k) {
+                (Arm::Hash { keys, rest, .. }, Step::Key(k)) => match key_at(keys, k) {
                     Some((_, s)) => out.slot(*s),
                     None => match rest {
                         Some((_, r)) => {
@@ -4299,20 +4334,26 @@ impl Core {
         v.arms.iter().map(|a| self.spelled_out(a).unwrap_or_else(|| a.clone())).collect()
     }
 
-    /// The arms a READ of a part meets: as `read_arms`, and an object reads
-    /// as the blessed hash of anything too, so every read off it is at
-    /// least what the hashes it may be read.
-    /// `keyed`: the read names a key, which where a list is a map
-    /// (`LangRules::list_into_map`) reads a list as the map it is.
-    fn part_arms(&mut self, v: &Val, keyed: bool) -> Vec<Arm> {
+    /// `read_arms` where a key is named: a list is the map it is, where the
+    /// language has it one (`LangRules::list_into_map`).
+    fn keyed_arms(&mut self, v: &Val) -> Vec<Arm> {
         let mut out = self.read_arms(v);
-        if keyed && self.cfg.rules.list_into_map {
+        if self.cfg.rules.list_into_map {
             for a in out.iter_mut() {
                 if let Some(m) = self.list_as_map(a) {
                     *a = m;
                 }
             }
         }
+        out
+    }
+
+    /// The arms a READ of a part meets: as `read_arms`, and an object reads
+    /// as the blessed hash of anything too, so every read off it is at
+    /// least what the hashes it may be read.
+    /// `keyed`: the read names a key (`keyed_arms`).
+    fn part_arms(&mut self, v: &Val, keyed: bool) -> Vec<Arm> {
+        let mut out = if keyed { self.keyed_arms(v) } else { self.read_arms(v) };
         if v.arms.iter().any(|a| self.is_object(a)) {
             let (k, u) = (self.atom("String"), self.unknown);
             out.push(Arm::Hash { form: 0, keys: vec![], rest: Some((Slot { n: k }, Slot { n: u })) });
@@ -4428,7 +4469,7 @@ impl Core {
             match (a, ps) {
                 // as the key read: a key the hash does not prove is absent
                 // or the rest's value (absent included)
-                (Arm::Hash { keys, rest, .. }, PStep::HashKey(k)) => match keys.iter().find(|(x, _)| x == k) {
+                (Arm::Hash { keys, rest, .. }, PStep::HashKey(k)) => match key_at(keys, k) {
                     Some((_, s)) => self.part_of(a, *s, &mut out),
                     None => {
                         if let Some((_, r)) = rest {
@@ -5489,7 +5530,8 @@ impl Core {
         let there = |core: &mut Core, n: N| core.read(n, &[Step::P(PStep::Present)]);
         let (named, unnamed) = more;
         let mut out: Vec<(Name, Slot)> = Vec::with_capacity(keys.len() + named.len());
-        for (k, s) in keys.iter().filter(|(k, _)| !named.iter().any(|(x, _)| x == k)) {
+        let over: HashSet<&Name> = named.iter().map(|(x, _)| x).collect();
+        for (k, s) in keys.iter().filter(|(k, _)| !over.contains(k)) {
             let n = match unnamed {
                 Some((_, held)) => {
                     let held = there(self, held.n);
@@ -5500,7 +5542,7 @@ impl Core {
             out.push((k.clone(), Slot { n }));
         }
         for (k, s) in named {
-            let stood = keys.iter().find(|(x, _)| x == k).map(|(_, s)| s.n);
+            let stood = key_at(keys, k).map(|(_, s)| s.n);
             let new = there(self, s.n);
             let n = match self.cur(vals, s.n).abs.absent() {
                 false => new,
@@ -5960,7 +6002,7 @@ impl Core {
                     // holds that or the default
                     Hop::Default(k) => {
                         let v = vt.unwrap_or(unk);
-                        let at = keys.iter().position(|(x, _)| x == k);
+                        let at = keys.binary_search_by(|(x, _)| (**x).cmp(k.as_str())).ok();
                         let there = match (at, krest) {
                             (Some(i), _) if !self.cur(vals, keys[i].1.n).abs.absent() => return vec![a.clone()],
                             (Some(i), _) => Some(keys[i].1.n),
@@ -7220,6 +7262,11 @@ impl std::ops::Index<&N> for Sites {
     fn index(&self, n: &N) -> &Self::Output {
         &self.map[n]
     }
+}
+
+/// What a hash arm holds under `k`: its keys stand in order.
+fn key_at<'k>(keys: &'k [(Name, Slot)], k: &str) -> Option<&'k (Name, Slot)> {
+    keys.binary_search_by(|(x, _)| (**x).cmp(k)).ok().map(|i| &keys[i])
 }
 
 /// The escapes `paths` as fewer: those that differ in one hash key, at any

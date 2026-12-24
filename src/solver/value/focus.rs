@@ -494,6 +494,7 @@ impl<K: Kinds> Parts<K> {
             )
             | Step::Key(_)
             | Step::EKey(_)
+            | Step::UnderKey(_)
             | Step::Index(_)
             | Step::Elem
             | Step::AnyKey

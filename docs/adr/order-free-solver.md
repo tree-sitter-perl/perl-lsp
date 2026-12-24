@@ -188,6 +188,9 @@ members as one `Op::Part`, and a join that takes the join in takes its part.
   members, members first, before a round reads it
   (`Store::bring_parts_current`). Left to the rounds it would tell of them
   late, and a join that heard of others first may have been cut for good.
+- **A part is valued in the settle it belongs to** (`Readers::values`).
+  Brought up to date with a member that settles before it, it would name
+  joins that settle forgets.
 - **A step over a join goes to each member** (`part_by_member`): a stored
   read or an escape of a part is the part of that step of its members.
 
@@ -196,6 +199,26 @@ one does, loops included, and the rounds end (Lean: Solver/PartCells.lean,
 `round_same`, `part_current`, `ends`; `lag_wrong` is the late case). That a
 part's value may be as wide as its members is the cost that is left: N
 values of N different classes, never more than the leaves held.
+
+## The writes below a slot
+
+A slot (`$s->{d}` of any object of a class) is the least `S` that holds what
+stands and `extend(S, w)` for each write `w` below it, each run any number of
+times in any order. N writes laid on `S` are N copies of it, so `lay_writes`
+lays on it only what depends on it:
+
+- **Writes under named keys are one hash**, joined in once: a write to `a`
+  says nothing of `b`. A key only some of them make may be missing.
+- **A write that goes by what its key holds** (a push under `a`) makes that
+  key an unknown of its own, over what the slot's hashes hold there
+  (`Step::UnderKey`): nothing where the key is missing, and nothing of the
+  slot's other arms, which the write does not go into.
+- **Writes to one place that is no named key are one write** of either value.
+- **A write that makes nothing** (a `delete`, an escape) is laid on `S`,
+  those alike but for the key as one.
+
+The first three are proved the same least `S` (Lean: Relay.lean, on the laws
+of a hash's join it lists, which our code is tested for and not proved).
 
 ## Costs
 

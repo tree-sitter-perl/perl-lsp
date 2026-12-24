@@ -1034,6 +1034,12 @@ fn open_shape(rest: &mut Option<KeyRest>) -> bool {
     true
 }
 
+/// The keys a write goes under, where it names every one of them.
+pub(crate) fn named_keys(hops: &[WriteKey]) -> Option<Vec<&str>> {
+    let keys = hops.iter().map(|h| if let WriteKey::Hash(k) = h { Some(k.as_str()) } else { None });
+    keys.collect::<Option<Vec<_>>>().filter(|ks| !ks.is_empty())
+}
+
 /// The value a write autovivifies below a missing key, as Perl does: a
 /// closed shape holding just the written path, typed from the RHS at the
 /// leaf. A missing array autovivifies as a tuple only at index 0, the one
