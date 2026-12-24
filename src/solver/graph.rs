@@ -6439,9 +6439,9 @@ impl Store {
 /// Writes a minimised graph as TYPEs: a slot whose node lies on a cycle
 /// holds `Rec { defs: its strongly connected nodes, root }`, as the engine
 /// spells a recursion (only a slot holds one).
-/// Type nodes (heads and slots, back-references included) one answer may
-/// print. A graph prints as a tree, so a DAG of n nodes can print as 2^n:
-/// past the budget the rest prints as `…`.
+/// Type nodes one answer may print, counted as `value::lower::printed_size`
+/// counts them. A graph prints as a tree, so a DAG of n nodes can print as
+/// 2^n: past the budget the rest prints as `…`.
 pub const PRINT_BUDGET: usize = 128;
 
 /// The nodes an answer to a question holding `held` nodes may print: its own
@@ -6649,13 +6649,18 @@ impl<'a> Writer<'a> {
     }
 
     pub(crate) fn slot(&self, s: Slot, ctx: Option<&DefOrder>) -> Ty {
-        if self.left.get() == 0 {
-            return self.past_budget(s.n as usize);
-        }
-        self.left.set(self.left.get() - 1);
         let (w, hoped) = (self.base[s.n as usize], self.base[s.n as usize] != s.n as usize);
+        let back = ctx.and_then(|d| d.of.get(&w));
+        // A head charges itself, so only a slot that prints a node of its
+        // own is charged here: one node costs one, as `printed_size` counts.
+        if back.is_some() || self.cyclic[w] {
+            if self.left.get() == 0 {
+                return self.past_budget(s.n as usize);
+            }
+            self.left.set(self.left.get() - 1);
+        }
         let hope = |t: Ty| if hoped { Ty::Hopefully(Box::new(t)) } else { t };
-        let t = if let Some(&at) = ctx.and_then(|d| d.of.get(&w)) {
+        let t = if let Some(&at) = back {
             hope(Ty::Back(at))
         } else if self.cyclic[w] {
             // one def order per recursion, from where the read first met it,
