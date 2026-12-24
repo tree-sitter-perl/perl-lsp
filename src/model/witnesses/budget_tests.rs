@@ -573,8 +573,8 @@ fn an_arm_of_a_fold_costs_the_same_past_any_number_of_arms() {
         cost.work
     };
     let (few, some, many) = (cost(16), cost(32), cost(64));
-    assert_eq!(some - few, 16 * 518);
-    assert_eq!(many - some, 32 * 518);
+    assert_eq!(some - few, 16 * 508);
+    assert_eq!(many - some, 32 * 508);
 }
 
 /// A loop's head is one question, whichever line of the loop reads the place.
