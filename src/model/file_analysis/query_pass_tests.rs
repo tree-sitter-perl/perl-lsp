@@ -192,7 +192,7 @@ fn a_foreach_list_runs_before_the_loop_whichever_question_comes_first() {
     let tree = parser.parse(src, None).unwrap();
     let fa = crate::build::builder::build(&tree, src.as_bytes());
     let data = || fa.inferred_type_via_bag_ctx("$data", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(4, 0)), None).map(format_type_shape);
-    let take = || fa.sub_return_type_at_arity_ctx("take", None, None).map(format_type_shape);
+    let take = || fa.sub_return_type_at_arity_ctx("take", crate::model::witnesses::ArgCount::NoCall, None).map(format_type_shape);
     for data_first in [true, false] {
         let _scope = crate::model::witnesses::FoldMemoScope::enter();
         let (d, t) = if data_first { let d = data(); (d, take()) } else { let t = take(); (data(), t) };

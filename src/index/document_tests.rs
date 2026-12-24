@@ -67,7 +67,7 @@ fn the_document_tree_is_the_tree_perl_reads() {
     assert_eq!(parenless(&first), 4);
     // The options after a constraint are the attribute's: `isa` types the
     // accessor, and `handles` gives the class a `total`.
-    let ty = |n: &str| doc.analysis.sub_return_type_at_arity_ctx(n, Some(0), None).map(crate::model::file_analysis::format_type_shape);
+    let ty = |n: &str| doc.analysis.sub_return_type_at_arity_ctx(n, crate::model::witnesses::ArgCount::Exactly(0), None).map(crate::model::file_analysis::format_type_shape);
     assert_eq!((ty("items").as_deref(), ty("cart").as_deref()), (Some("Sequence<String…>"), Some("Shop::Cart")));
     assert!(doc.analysis.symbols().iter().any(|s| s.name == "total"), "`handles` delegates `total`");
 }
@@ -105,7 +105,7 @@ fn an_edited_document_reads_what_perl_reads_after_each_edit() {
         assert!(text.contains(from), "step `{from}` does not apply");
         text = text.replacen(from, to, 1);
         doc.update(text.clone());
-        let ty = |n: &str| doc.analysis.sub_return_type_at_arity_ctx(n, Some(0), None).map(format_type_shape).unwrap_or("-".into());
+        let ty = |n: &str| doc.analysis.sub_return_type_at_arity_ctx(n, crate::model::witnesses::ArgCount::Exactly(0), None).map(format_type_shape).unwrap_or("-".into());
         let row = text.lines().position(|l| l.starts_with("has cart")).expect("has cart");
         let held = doc.analysis.inferred_type_via_bag(&"@pair".to_string(), Point::new(row, 0)).map(format_type_shape).unwrap_or("-".into());
         let got = (parenless(&doc.tree), doc.tree.root_node().has_error(), [ty("items"), ty("cart"), ty("name"), held]);

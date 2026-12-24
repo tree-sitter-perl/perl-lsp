@@ -87,28 +87,35 @@ lookups (`find_method_return_type` / `query_sub_return_type`)
 when no explicit invocant is supplied, so introspection queries
 on the symbol still answer the fluent-writer arm.
 
-### `UnionOnArgs` picks the first guard, joining its arms; `None` falls through Any → Empty
+### `UnionOnArgs` picks by the call's count, joining the arms it may take
 
-Per-call-site dispatch is strict: a concrete `q.arity_hint` runs
-through the branches in declaration order, and the first guard that
-admits it is the band. Every arm under that same guard can return at
-that arity (`return undef unless $h; return join …` after one arity
-exit), so they join: an `undef` arm (`return;`, `return undef`,
-`return ()`, minted as `Concrete(Undef)`) makes the rest `Optional`,
-and an arm that does not type leaves the band with no answer. A broader
-guard further down is a fall-through the band's arms already left by, so
-it does not join.
-`Empty` matches `Some(0)` only; `AtLeast(N)` matches `Some(h ≥
-N)`; `Any` matches anything concrete; `None` matches none of the
-above directly.
+`ArgCount` says how many values the asking call passes: `Exactly(n)`,
+`AtLeast(n)` past a list nothing measured (`f(1, @_)` is at least one), or
+`NoCall`. The last two are different questions. A call of unknown count may
+take any branch from `n` up; no call takes none of them.
 
-A `None` hint arrives from sym introspection (`--dump-package`,
-class-keyed cross-file lookup with no specific call site). The
-union resolves it by preferring `Any` (the catch-all default),
-falling back to `Empty` (the conventional primary for getter +
-writer pairs). Without this, a writer's per-Symbol UnionOnArgs
-would be unmatched at a `None` hint and the query would silently
-return None — sym introspection would lose its answer.
+Dispatch is strict: `Exactly(n)` runs through the branches in declaration
+order, and the first guard that admits it is the band. Every arm under
+that same guard can return at that arity (`return undef unless $h; return
+join …` after one arity exit), so they join: an `undef` arm (`return;`,
+`return undef`, `return ()`, minted as `Concrete(Undef)`) makes the rest
+`Optional`, and an arm that does not type leaves the band with no answer.
+A broader guard further down is a fall-through the band's arms already
+left by, so it does not join.
+
+`AtLeast(n)` takes the band of every count from `n` up and joins them
+(`ArgCount::picked`): `sub e { return 1 unless @_; return [] }` read
+through `e(@_)` is a number or an array ref. Which guard comes first
+changes only at a guard's own bound, so only those counts are tried. A
+band that has no answer leaves the join open beside the rest. Taking one
+band there is wrong twice over: it drops a value the call can give, and in
+`sub d { return 1 unless @_; return d(@_) }` it leaves only the call
+itself, which reads as `never`.
+
+`NoCall` is sym introspection (`--dump-package`, class-keyed cross-file
+lookup with no specific call site). The union resolves it by preferring
+`Any` (the catch-all default), falling back to `Empty` (the conventional
+primary for getter + writer pairs), so introspection keeps an answer.
 
 `symbol_return_type_stated` further defaults `arity_hint` from
 `params.len()` when the caller doesn't pin one, so a writer at
@@ -367,8 +374,8 @@ one: `my ($self, $name) = (shift, shift); return … unless @_` is
 
 A call's `arity_hint` is the length of the list it passes, measured where
 the call is read: a spread argument (`f(@pair)`, `f(%h)`) gives its values
-when its list is exact, and leaves the arity unknown otherwise — never a
-guess. `@_` is one more such list, passed by `f(@_)` and by a call by sigil
+when its list is exact, and otherwise leaves the values before it as the
+least the call passes (`ArgCount::AtLeast`), never a guess. `@_` is one more such list, passed by `f(@_)` and by a call by sigil
 with no parentheses (`&f;`, `goto &f`). The build mints it as
 `CallArg::Window` (the syntax fact: this entry is the callable's own
 argument array); under the call that entered that callable its length is
