@@ -236,14 +236,17 @@ fn control_view(ad: &Adorned<'_, '_>) -> crate::model::file_analysis::ControlVie
     // where the block is.
     let blocks: std::collections::HashSet<crate::cst::NodeId> =
         ad.events().iter().filter(|e| e.cap == Capture::Flow(FlowCap::Block)).map(|e| e.site).collect();
-    let in_sequence = |site: crate::cst::NodeId| {
+    // A block's statements are listed once, however many of its calls ask.
+    let mut sequences: HashMap<crate::cst::NodeId, std::collections::HashSet<crate::cst::NodeId>> = HashMap::new();
+    let mut in_sequence = |site: crate::cst::NodeId| {
         let mut site = site;
         loop {
             if arm_sites.contains(&site) {
                 return true;
             }
             let Some(up) = ad.tree.node(site).enclosing_sites().next() else { return false };
-            if !statements(ad.tree, up).any(|s| s.id() == site) {
+            let runs = sequences.entry(up.id()).or_insert_with(|| statements(ad.tree, up).map(|s| s.id()).collect());
+            if !runs.contains(&site) {
                 return false;
             }
             if arm_sites.contains(&up.id()) {
@@ -314,7 +317,22 @@ fn statements<'a, 't>(
             }
         }
     }
+    #[cfg(test)]
+    STATEMENTS_LISTED.with(|n| n.set(n.get() + out.len()));
     out.into_iter()
+}
+
+#[cfg(test)]
+thread_local! {
+    static STATEMENTS_LISTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many statements this thread's extractions have listed: the work of
+/// placing calls in sequence, for the test that pins it. Read as a
+/// difference.
+#[cfg(test)]
+pub(in crate::build::query_extract) fn statements_listed() -> usize {
+    STATEMENTS_LISTED.with(|n| n.get())
 }
 
 pub(super) fn finish(st: &mut ExtractState) {
