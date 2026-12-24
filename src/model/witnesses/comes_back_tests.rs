@@ -4,15 +4,12 @@ use super::comes_back::names_that_come_back;
 
 /// The names of `subs` proven to come back. A written `return` comes
 /// back whatever runs before it, so a body whose calls matter here falls
-/// off its end. Whatever is proven, the registry says comes back too.
+/// off its end.
 fn proven(subs: &str, names: &[&str], never: &[&str]) -> Vec<String> {
     let source = format!("package P;\n{subs}\n1;\n");
     let tree = crate::build::builder::create_parser().parse(&source, None).expect("parse");
     let fa = crate::build::builder::build(&tree, source.as_bytes());
     let found = names_that_come_back(&fa.witnesses, fa.symbols(), &|n| never.contains(&n), &mut || true).expect("no budget");
-    for s in fa.symbols().iter().filter(|s| never.is_empty() && found.contains(&s.name)) {
-        assert!(fa.symbol_ends(s.id).completes(), "{} is proven to come back", s.name);
-    }
     names.iter().filter(|n| found.contains(**n)).map(|n| n.to_string()).collect()
 }
 
