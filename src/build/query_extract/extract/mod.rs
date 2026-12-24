@@ -757,7 +757,7 @@ pub fn extract_in(
 fn dump_for_equivalence(source: &[u8], language: &tree_sitter::Language, file_module: Option<&FileModule>, out: &SkeletonAnalysis) {
     use std::hash::{Hash, Hasher};
     static DIR: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
-    let Some(dir) = DIR.get_or_init(|| std::env::var_os("PERL_LSP_SKEL_DUMP_DIR").map(Into::into)) else {
+    let Some(dir) = DIR.get_or_init(|| crate::util::settings::Instrument::SkeletonDumpDir.path()) else {
         return;
     };
     let mut h = std::collections::hash_map::DefaultHasher::new();

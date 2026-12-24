@@ -907,8 +907,8 @@ fn outline_json(analysis: &file_analysis::FileAnalysis, idx: &module_index::Modu
 /// `initializationOptions.rename.overrideScope`; absent = the `hierarchy`
 /// default. Lets the gold harness exercise both modes per row.
 pub(super) fn override_scope_from_env() -> resolve::OverrideScope {
-    std::env::var("PERL_LSP_RENAME_SCOPE")
-        .ok()
+    crate::util::settings::PendingRuling::RenameScope
+        .choice()
         .map(|s| resolve::OverrideScope::from_option(&s))
         .unwrap_or_default()
 }
@@ -981,10 +981,7 @@ fn enriched_tree_diagnostics(
 /// and depth counter) are per-worker by construction, which is what makes the
 /// The sweep's in-flight source-byte budget, or `None` when disabled.
 fn sweep_admission_budget() -> Option<u64> {
-    let mb = std::env::var("PERL_LSP_SWEEP_INFLIGHT_SOURCE_MB")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(8);
+    let mb = crate::util::settings::Cap::SweepInflightSource.number().unwrap_or(8) as u64;
     (mb != 0).then_some(mb * 1024 * 1024)
 }
 

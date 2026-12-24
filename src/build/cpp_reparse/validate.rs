@@ -221,7 +221,7 @@ pub fn preprocess_validated_with(
             let mut budget: u32 = SALVAGE_PARSE_BUDGET;
             let mut good =
                 salvage_splices(parser, src, &full, (before, structure), &mut budget);
-            if std::env::var_os("PERL_LSP_SALVAGE_DEBUG").is_some() {
+            if crate::util::settings::Instrument::SalvageDebug.on() {
                 eprintln!(
                     "salvage-debug: before_damage={} splices={} kept={} (blanked={}) budget_left={}",
                     before,
@@ -246,7 +246,7 @@ pub fn preprocess_validated_with(
                 blanked.sort_unstable();
                 blanked.dedup();
                 eprintln!("salvage-debug: blanked-names={blanked:?}");
-                if let Ok(p) = std::env::var("PERL_LSP_SALVAGE_DUMP") {
+                if let Some(p) = crate::util::settings::Instrument::SalvageDump.path() {
                     let mut g = good.clone();
                     let (rw, _) = apply(src, &mut g);
                     let _ = std::fs::write(p, rw);
@@ -521,7 +521,7 @@ fn strip_unresolved_structural_macros(
             if parse_damage(t.root_node()) <= damage
                 && structure_count(t.root_node()) >= structure
             {
-                if std::env::var_os("PERL_LSP_SALVAGE_DEBUG").is_some() {
+                if crate::util::settings::Instrument::SalvageDebug.on() {
                     eprintln!("strip-debug: blanking {:?}", &cur[s..e]);
                 }
                 cur = tentative;
