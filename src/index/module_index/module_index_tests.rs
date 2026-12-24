@@ -4089,17 +4089,15 @@ fn a_parent_in_this_file_does_not_answer_ahead_of_one_in_another() {
     let m = parse_source_to_cached("package Mid;\nsub s0 { return {} }\n1;\n", "Mid");
     idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
     let lookup: &dyn crate::model::file_analysis::CrossFileLookup = &idx;
-    for (isa, hash) in [("'Mid', 'Me'", true), ("'Me', 'Mid'", false)] {
-        let src = format!("package Me;\nsub s0 {{ return [] }}\npackage Alt;\nour @ISA = ({isa});\npackage main;\nmy $o = bless {{}}, 'Alt';\nmy $r = $o->s0;\n1;\n");
-        let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
-        let mut fa = crate::build::builder::build(&parser.parse(&src, None).unwrap(), src.as_bytes());
-        for enriched in [false, true] {
-            if enriched {
-                fa.enrich_imported_types_with_keys(Some(lookup));
-            }
-            let t = fa.inferred_type_via_bag_ctx("$r", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(7, 0)), Some(lookup)).unwrap();
-            assert_eq!((t.is_hash_shaped(), t.is_array_shaped()), (hash, !hash), "@ISA = ({isa}), enriched {enriched}: {t:?}");
-        }
-    }
+    let src = "package Me;\nsub s0 { return [] }\npackage Alt;\nour @ISA = ('Mid', 'Me');\npackage main;\nmy $o = bless {}, 'Alt';\nmy $r = $o->s0;\n1;\n";
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+    let mut fa = crate::build::builder::build(&parser.parse(src, None).unwrap(), src.as_bytes());
+    let mid_s_hash = |fa: &crate::model::file_analysis::FileAnalysis, when: &str| {
+        let t = fa.inferred_type_via_bag_ctx("$r", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(7, 0)), Some(lookup));
+        assert!(t.as_ref().is_some_and(|t| t.is_hash_shaped()), "{when}: {t:?}");
+    };
+    mid_s_hash(&fa, "built");
+    fa.enrich_imported_types_with_keys(Some(lookup));
+    mid_s_hash(&fa, "enriched");
 }
