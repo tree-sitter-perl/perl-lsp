@@ -1,4 +1,4 @@
-//! The reference walks: `refs_to`, `group_refs` + group rename edits,
+//! The reference walks: `refs_to`, `SharedWalks`, group rename edits,
 //! `implementations_of`, and specialization families.
 use crate::model::file_analysis::{Acquire, CachedModule, ClassSet, FileRole};
 use crate::util::canonical_path::CanonicalPath;
@@ -942,6 +942,12 @@ impl<'a> SharedWalks<'a> {
 
     fn index(&self) -> Option<&dyn CrossFileLookup> {
         self.index.map(|i| i as &dyn CrossFileLookup)
+    }
+
+    /// How many names' sites have been read.
+    #[cfg(test)]
+    pub(super) fn names_read(&self) -> usize {
+        self.sites.0.len()
     }
 
     pub(super) fn target(&self, target: &TargetRef, mask: RoleMask) -> Arc<ReferenceImage> {

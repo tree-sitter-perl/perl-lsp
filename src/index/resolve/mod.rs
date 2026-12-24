@@ -10,7 +10,7 @@
 //! references, and how visibility axes used to reach one feature and miss
 //! its siblings). See `docs/adr/resolution-candidate-set.md`.
 //!
-//! `refs_to` / `group_refs` / `references_mask_for` are the set's internals
+//! `refs_to` / `SharedWalks` / `references_mask_for` are the set's internals
 //! (still exercised directly by tests); new axes go into CandidateSet
 //! construction, never into a handler.
 

@@ -60,7 +60,7 @@ Three sub-decisions, each load-bearing:
    carries only `(name_id, file_id)`. Retrieval narrows the candidate file
    set; the per-`RefKind` matcher then runs Rust's full predicate against
    the rehydrated `Ref`, for every candidate file, every time (see "The
-   query path" and `matcher_view` below).
+   query path" and `read_view` below).
 
 3. **The row-can't-decide fallback is single-file rehydration, and it is
    bounded by construction.** Any matcher arm that today consults analysis
@@ -76,7 +76,7 @@ Three sub-decisions, each load-bearing:
 This is the same single-seam shape as the witness bag ("production is push,
 consumption is query through the registry"): row production is the shred at
 persist time, row consumption is one retrieval seam that every backward-walk
-driver (`refs_to`, `group_refs`) calls. Nobody else touches the tables.
+driver (`refs_to`, `SharedWalks`) calls. Nobody else touches the tables.
 
 ## Schema
 
@@ -209,7 +209,7 @@ a Perl analysis's heap — so backward-walk and ancestry traffic caches
 about twice as dense under the same byte cap (one budget, one recency
 clock, one invalidation; a later `bag_for` on a stripped entry re-decodes
 whole and replaces it, never serves it). Because the returned view may
-lack the bag, `refs_to` runs the matcher on `matcher_view`: the refs view,
+lack the bag, a walk reads each file through `read_view`: the refs view,
 upgraded per-file to `whole_present` when a name-matching ref's verdict is
 not baked (`Ref::match_verdict_baked` — an unstamped MethodCall or an
 unowned/variable-owned hash key, exactly the matcher arms that re-derive
@@ -251,7 +251,7 @@ tier.
 **The in-file half of the narrowing is the same key.** Retrieval names the
 candidate files; inside each, `RefTable::by_key` buckets the refs by
 `Ref::match_key` — the identical function the rows are shredded under —
-and the matcher (`collect_from_analysis`, and `matcher_view`'s upgrade
+and the site reader (`resolve/sites.rs`, and `read_view`'s upgrade
 pre-scan) walks only the buckets for the target's key and its delegation
 aliases, in ref order. Sound by the same argument as retrieval: every arm
 compares either the exact `target_name` or its unqualified tail, and equal

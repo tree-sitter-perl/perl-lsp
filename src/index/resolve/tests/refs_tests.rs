@@ -2875,3 +2875,58 @@ sub fire ($minion) {\n  $minion->enqueue(mail => [timeout => 1]);\n}\n1;\n",
         "the task's key finds the enqueue that passes it, got {refs:?}",
     );
 }
+
+/// The heatmap asks at every declaration. Those of one name share one
+/// reading of its uses, and each still gets only its own.
+#[test]
+fn declarations_of_one_name_share_one_reading_of_its_uses() {
+    let store = OpenDocs::new();
+    let lib = PathBuf::from("/tmp/shared_walk_lib.pm");
+    let user = PathBuf::from("/tmp/shared_walk_user.pl");
+    let fa_lib = parse(
+        "package Base; sub new { bless {}, shift }\nsub run { 1 }\n\
+package Quiet; our @ISA = ('Base');\n\
+package Loud; our @ISA = ('Base');\nsub run { 2 }\n\
+package Other; sub new { bless {}, shift }\nsub run { 3 }\n1;\n",
+    );
+    let fa_user = parse("Base->new->run;\nQuiet->new->run;\nLoud->new->run;\nOther->new->run;\nOther::run();\n");
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    idx.insert_workspace_for_test(lib.clone(), fa_lib.clone());
+    idx.insert_workspace_for_test(user.clone(), fa_user);
+    let shared = SharedWalks::new(&store, Some(&idx));
+    let user = crate::util::canonical_path::CanonicalPath::resolve(&user);
+    let uses_of = |row, scope| {
+        let key = FileKey::Path(crate::util::canonical_path::CanonicalPath::resolve(&lib));
+        let image = resolve(&store, &fa_lib, key, tree_sitter::Point { row, column: 4 }, Some(&idx), scope).reference_image(&shared);
+        let rows: Vec<usize> = image.locs.iter().filter(|l| l.access != AccessKind::Declaration).map(|l| l.span.start.row).collect();
+        assert_eq!(image.uses_in(&user), rows.len(), "every use is in the user file");
+        rows
+    };
+    assert_eq!(uses_of(1, OverrideScope::Dispatch), [0, 1], "Base's own, and through Quiet, which inherits it");
+    assert_eq!(uses_of(4, OverrideScope::Dispatch), [2], "Loud's override");
+    assert_eq!(uses_of(6, OverrideScope::Dispatch), [3, 4], "an unrelated class's method, and it called as a sub");
+    assert_eq!(uses_of(1, OverrideScope::Hierarchy), [0, 1, 2], "the whole family");
+    assert_eq!(shared.names_read(), 1, "`run` is read once for all four asks");
+}
+
+/// An accessor is its method and its constructor key: asked from the
+/// declaration, both kinds of use count, each once.
+#[test]
+fn a_shared_walk_joins_the_spellings_of_an_accessor() {
+    let store = OpenDocs::new();
+    let lib = PathBuf::from("/tmp/shared_walk_accessor.pm");
+    let user = PathBuf::from("/tmp/shared_walk_accessor_user.pl");
+    let fa_lib = parse("package Point;\nuse Moo;\nhas x => (is => 'ro');\nhas y => (is => 'ro');\n1;\n");
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    idx.insert_workspace_for_test(lib.clone(), fa_lib.clone());
+    idx.insert_workspace_for_test(user.clone(), parse("my $p = Point->new(x => 1, y => 2);\n$p->x;\n$p->x;\n$p->y;\n"));
+    let shared = SharedWalks::new(&store, Some(&idx));
+    let user = crate::util::canonical_path::CanonicalPath::resolve(&user);
+    let uses_of = |row| {
+        let key = FileKey::Path(crate::util::canonical_path::CanonicalPath::resolve(&lib));
+        let at = tree_sitter::Point { row, column: 4 };
+        resolve(&store, &fa_lib, key, at, Some(&idx), OverrideScope::default()).reference_image(&shared).uses_in(&user)
+    };
+    assert_eq!(uses_of(2), 3, "the key and two calls of `x`");
+    assert_eq!(uses_of(3), 2, "the key and one call of `y`");
+}

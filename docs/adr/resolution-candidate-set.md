@@ -150,7 +150,7 @@ Deliberately NOT on the set (the seam's edge, kept honest):
 
 - The set lives in `resolve.rs`, extending the existing
   `resolve_symbol`/`refs_to` seam — not a parallel module. `refs_to`,
-  `group_refs`, `references_mask_for` are now the set's internals; handlers
+  `SharedWalks`, `references_mask_for` are now the set's internals; handlers
   and CLI mirrors construct the set and project.
 - Completion constructs the same set (`completion_items` → `resolve` →
   `complete`/`complete_modules`); identity minting stays lazy, so slots

@@ -223,7 +223,7 @@ impl<'a> CandidateSet<'a> {
                     .filter(|m| matches!(m.rename, MemberRename::Bare))
                     .chain(members.iter().filter(|m| !matches!(m.rename, MemberRename::Bare)));
                 for m in ordered {
-                    // Per-member masks, exactly as `group_refs` picks them;
+                    // Per-member masks, exactly as `masked` picks them;
                     // a mask excluding the origin's tier excludes the member.
                     let mask = self.visibility_override.unwrap_or_else(|| {
                         references_mask_for(self.files, self.module_index, &m.target)
