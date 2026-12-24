@@ -82,7 +82,7 @@ impl FileAnalysis {
         for s in self.symbols() {
             if matches!(s.kind, SymKind::Sub | SymKind::Method) && s.package.is_none() && !matches!(s.detail, SymbolDetail::Sub { lexical: true, .. }) {
                 let att = WitnessAttachment::Symbol(s.id);
-                take(&att, ConclusionKey::SubByName(s.name.clone()));
+                take(&att, ConclusionKey::SubByName(reads.told_apart(self.symbols(), s).unwrap_or_else(|| s.name.clone())));
                 asked.insert(att);
                 if shapes.spent() {
                     return None;
@@ -111,7 +111,11 @@ impl FileAnalysis {
         let mut next = 0;
         while let Some(att) = { let k = reads.keys.borrow().get(next).cloned(); k } {
             next += 1;
-            if let Some(key) = ConclusionKey::from_attachment(&att).filter(|_| asked.insert(att.clone())) {
+            let key = match &att {
+                WitnessAttachment::Symbol(sid) => reads.told_apart(self.symbols(), &self.symbols()[sid.0 as usize]).map(ConclusionKey::SubByName),
+                att => ConclusionKey::from_attachment(att),
+            };
+            if let Some(key) = key.filter(|_| asked.insert(att.clone())) {
                 take(&att, key);
                 if shapes.spent() {
                     return None;
