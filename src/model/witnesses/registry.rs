@@ -4422,7 +4422,7 @@ fn answer_bytes(v: &ReducedValue, beneath: &[std::sync::Arc<ReducedValue>]) -> u
 fn keeps_never(q: &ReducerQuery) -> bool {
     let att = q.attachment;
     let place = att.is_temporal() || matches!(att, WitnessAttachment::Join { .. });
-    att.is_evaluation() || (place && q.point().is_some())
+    att.is_evaluation() || (place && q.askers_point().is_some())
 }
 
 fn no_answer(q: &ReducerQuery) -> ReducedValue {
@@ -5254,7 +5254,7 @@ impl ReducerRegistry {
                 if untyped_arm
                     && !bag.iter_attachment(q.attachment).any(|w| {
                         matches!(&w.payload, WitnessPayload::InferredType(BagType(InferredType::Undef)))
-                            && q.attachment.is_temporal().then(|| q.point()).flatten().is_none_or(|p| p.reaches(w.span.start))
+                            && q.point().is_none_or(|p| p.reaches(w.span.start))
                     }) =>
             {
                 ReducedValue::None
@@ -5423,7 +5423,7 @@ impl ReducerRegistry {
         // A point query's facts are the ones reaching it already; asked at
         // no point, a proof holds nowhere in particular, so neither it nor
         // the region it marks is the binding's value.
-        let pointed = q.attachment.is_temporal() && q.point().is_some();
+        let pointed = q.point().is_some();
         let proofs: Vec<crate::model::file_analysis::Span> =
             materialized.iter().filter(|w| matches!(w.payload, WitnessPayload::Proof)).map(|w| w.span).collect();
         let proven = pointed && !proofs.is_empty();
@@ -6066,7 +6066,7 @@ impl ReducerRegistry {
         }
         // A variable written N times would otherwise cost N on every read of
         // it, and a chain of `$x = $x->m` reads it once per write.
-        let point = q.attachment.is_temporal().then(|| q.point()).flatten();
+        let point = q.point();
         let plain = self.materialize_plain(bag, q, state, point);
         // A write grows only a shape: a place that can read as nothing else
         // (an object, a scalar, nothing) reads as if its writes were not
@@ -6181,7 +6181,7 @@ impl ReducerRegistry {
                 .filter(|(at, _)| p.reaches(*at))
                 .max()
         });
-        let by: Vec<_> = bag
+        let by: super::solver::engine::Escapes = bag
             .escapes_of(q.attachment, &writes_at, q.part(), from.map(|(at, _)| at), q.point())
             .into_iter()
             .filter(|w| from.is_none_or(|(at, past)| w.span.start > at || !past))
@@ -6193,11 +6193,11 @@ impl ReducerRegistry {
         ReducedValue::Type(self.opened_by(bag, q, state, t, by))
     }
 
-    /// `t` past the escapes `by`, each of which may have run: what the place
-    /// held, or anything the holder wrote there (Lean: `n(v ⊔ open_e(v))`),
-    /// one after the other. The run is one question to the solver, so a read
-    /// past N of them builds the value once and not N times.
-    fn opened_by(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, t: InferredType, by: Vec<(Vec<crate::model::file_analysis::WriteKey>, bool)>) -> InferredType {
+    /// `t` past the escapes `by`, each of which may have run, any number of
+    /// times and in any order: what the place held, or anything the holder
+    /// wrote there. The run is one question to the solver, so a read past N
+    /// of them builds the value once and not N times.
+    fn opened_by(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, t: InferredType, by: super::solver::engine::Escapes) -> InferredType {
         use super::solver::engine as eng;
         if by.is_empty() {
             return t;
@@ -6211,15 +6211,21 @@ impl ReducerRegistry {
         }
         crate::util::ghost_stats::count("opened.one_by_one");
         let mut t = t;
-        for (hops, replaces) in by {
-            // A right side put off is typed where the escape goes through
-            // it, or it would stay closed.
-            let mut open = t.clone();
-            if super::mutation_extension::extend_in_place_typing(&mut open, &hops, None, replaces, order, Some(&mut |l| self.force_lazy(bag, q.context, state, l))) {
-                t = crate::model::file_analysis::join(&t, &open, order);
+        loop {
+            let before = t.clone();
+            for (hops, replaces) in by.ways() {
+                // A right side put off is typed where the escape goes through
+                // it, or it would stay closed.
+                let mut open = t.clone();
+                if super::mutation_extension::extend_in_place_typing(&mut open, hops, None, *replaces, order, Some(&mut |l| self.force_lazy(bag, q.context, state, l))) {
+                    t = crate::model::file_analysis::join(&t, &open, order);
+                }
+            }
+            // One way opens nothing more the second time.
+            if by.ways().len() == 1 || t == before || crate::util::query_budget::spent().is_some() {
+                return t;
             }
         }
-        t
     }
 
     /// The place's part writes in `raw` laid over its value, read at the
@@ -6439,7 +6445,7 @@ impl ReducerRegistry {
     ) -> Vec<Witness> {
         // A variable's fact made in a nested block is a region that ends
         // with the block: past it, the fact is not there at all.
-        if let Some(p) = q.attachment.is_temporal().then(|| q.point()).flatten() {
+        if let Some(p) = q.point() {
             // A write past the point is not the value there: a payload the
             // window decides by position (`is_windowed`) is never read past it.
             raw.retain(|w| {
@@ -6486,7 +6492,7 @@ impl ReducerRegistry {
         made: &[super::part_window::Made],
     ) -> Vec<(usize, InferredType)> {
         let temporal = q.attachment.is_temporal();
-        let point = temporal.then(|| q.point()).flatten();
+        let point = q.point();
         let others = super::SpanIndex::of(
             raw.iter().copied().filter(|w| !matches!(w.payload, WitnessPayload::Extend(_))),
         );
@@ -6891,7 +6897,7 @@ impl ReducerRegistry {
         // term, and shares the fold that laid it.
         let point = match expr {
             WitnessAttachment::Expr(at) => Some(ReadPoint::position(at.start)),
-            _ => q.point(),
+            _ => q.askers_point(),
         };
         let (receiver, args) = (q.receiver().clone(), q.args().clone());
         let file = state.lazy_files.entry(bag.id()).or_insert_with(|| q.context.and_then(|c| c.file).map(std::sync::Arc::from)).clone();
@@ -9544,7 +9550,7 @@ fn defines_member_here(bag: &WitnessBag, owner: &str, space: crate::model::file_
 /// Whether the latest write before `q`'s point left its place bound to
 /// nothing (`WitnessPayload::Unbind`, pushed after its write's `Reset`).
 fn unbound_at(bag: &WitnessBag, q: &ReducerQuery) -> bool {
-    let Some(point) = q.attachment.is_temporal().then(|| q.point()).flatten() else { return false };
+    let Some(point) = q.point() else { return false };
     bag.unbound_at(q.attachment, point)
 }
 
@@ -9665,7 +9671,7 @@ fn bound_in_force<'b>(
 ) -> Option<(Point, &'b BoundType, Evidence, Extent)> {
     let mut bounds = bag.bounds_of(q.attachment).peekable();
     bounds.peek()?;
-    let point = q.attachment.is_temporal().then(|| q.point()).flatten();
+    let point = q.point();
     let mut retired: Option<Option<Point>> = None;
     let mut best: Option<(&Witness, &BoundType, Evidence, Extent)> = None;
     for w in bounds {

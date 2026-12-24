@@ -351,7 +351,17 @@ impl<'a> ReducerQuery<'a> {
         self.reads.set(self.reads.get().union(b));
     }
 
+    /// The point a place is read at. `None` for any other question, asked at
+    /// a point or not: what a join or an expression holds is one value
+    /// wherever it is read from, so its answer is filed for every reader.
     pub fn point(&self) -> Option<ReadPoint> {
+        self.attachment.is_temporal().then(|| self.askers_point()).flatten()
+    }
+
+    /// The point whoever asks stands at, whatever the question. An answer
+    /// that reads it is that point's alone (`at_its_point`), and asked from
+    /// N points is worked out N times.
+    pub fn askers_point(&self) -> Option<ReadPoint> {
         self.mark(Binders::POINT);
         self.point
     }
@@ -934,7 +944,7 @@ impl LiveWindow {
     /// Point-narrowing is variable-lifetime semantics; every other
     /// attachment folds all its witnesses.
     pub(crate) fn at(ws: &[&Witness], q: &ReducerQuery) -> Self {
-        let point = q.attachment.is_temporal().then(|| q.point()).flatten();
+        let point = q.point();
         let in_window = |w: &&&Witness| point.is_none_or(|p| p.reaches(w.span.start));
         let reset_at = ws
             .iter()

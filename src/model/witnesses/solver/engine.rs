@@ -139,14 +139,49 @@ pub enum AuxOp {
     /// `S = base ⊔ ⋃ extend(S, w)` (`lower_extensions_on_stack`'s re-lay,
     /// solved once over the name `S` where the base or a write holds one).
     Relay { writes: Vec<(Vec<crate::model::file_analysis::WriteKey>, Option<InferredType>)> },
-    /// Escapes of the base's parts, each of which may have run: the base
-    /// joined with what each leaves, in turn (`registry::opened_by`). Each
-    /// is its hops, and whether it replaces.
-    Opened { by: Vec<(Vec<crate::model::file_analysis::WriteKey>, bool)> },
+    /// Escapes of the base's parts, each of which may have run, any number
+    /// of times and in any order: the least `S` with `S = base ⊔ ⋃ open(S, e)`
+    /// (`registry::opened_by`).
+    Opened { by: Escapes },
     /// `value` where the base may be an object of `class`, nothing where it
     /// can't: a slot write whose object the solver holds by name, read as
     /// the slot of `class` (`registry::written_when`).
     When { class: String, value: InferredType },
+}
+
+/// The ways a value's parts may have been changed by whoever holds it: the
+/// hops to the part, and whether the change replaces it. A set: the holder
+/// goes through any of them, any number of times, so neither how often one
+/// was met nor in which order is part of the question (Lean: `closed_one`,
+/// formalisms Solver/Again.lean). A loop whose every arm hands the container
+/// out states a way per arm, mostly the same one.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize)]
+pub struct Escapes(Vec<Escape>);
+
+type Escape = (Vec<crate::model::file_analysis::WriteKey>, bool);
+
+impl Escapes {
+    /// The ways, in the order each was first met.
+    pub fn ways(&self) -> &[Escape] {
+        &self.0
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl FromIterator<Escape> for Escapes {
+    fn from_iter<I: IntoIterator<Item = Escape>>(ways: I) -> Escapes {
+        let mut met = HashSet::default();
+        Escapes(ways.into_iter().filter(|w| met.insert(w.clone())).collect())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Escapes {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Escapes, D::Error> {
+        Vec::<Escape>::deserialize(d).map(Escapes::from_iter)
+    }
 }
 
 /// An exit of a chase solved with no index: the question, with what the
@@ -1845,9 +1880,9 @@ fn write_path(hops: &[crate::model::file_analysis::WriteKey], replaces: bool) ->
     path
 }
 
-/// The escapes `by` (hops, whether it replaces) as the solver lays them.
-fn escape_paths(by: &[(Vec<crate::model::file_analysis::WriteKey>, bool)]) -> Vec<Vec<crate::solver::graph::Step>> {
-    crate::solver::graph::one_write_each(by.iter().map(|(hops, replaces)| write_path(hops, *replaces)).collect())
+/// The escapes `by` as the solver lays them.
+fn escape_paths(by: &Escapes) -> Vec<Vec<crate::solver::graph::Step>> {
+    crate::solver::graph::one_write_each(by.ways().iter().map(|(hops, replaces)| write_path(hops, *replaces)).collect())
 }
 
 impl SysKey {
@@ -1866,6 +1901,7 @@ impl SysKey {
                 EqTerm::Body(t) => (k.term(t)?, false),
                 EqTerm::Aux(a) => {
                     let base = k.term(&a.base)?;
+                    let itself = InferredType::pending(e.name, None);
                     let term = match &a.op {
                         AuxOp::Extend { hops, value, replaces } => {
                             let path = write_path(hops, *replaces);
@@ -1879,7 +1915,7 @@ impl SysKey {
                             KTerm::Read(Box::new(base), vec![Step::P(crate::model::file_analysis::projection_step(step))])
                         }
                         AuxOp::Relay { writes } => {
-                            let me = k.term(&InferredType::pending(e.name, None))?;
+                            let me = k.term(&itself)?;
                             let mut arms = vec![base];
                             for (hops, value) in writes {
                                 let value = match value {
@@ -1890,14 +1926,10 @@ impl SysKey {
                             }
                             KTerm::Join(arms)
                         }
-                        // One unknown per escape, so each reads the last.
                         AuxOp::Opened { by } => {
-                            let mut held = k.named(base);
-                            for path in escape_paths(by) {
-                                let opened = KTerm::Extend(Box::new(held.clone()), path, Box::new(KTerm::Const(C::NoValue)));
-                                held = k.named(KTerm::Join(vec![held, opened]));
-                            }
-                            held
+                            let me = k.term(&itself)?;
+                            let opened = escape_paths(by).into_iter().map(|path| KTerm::Extend(Box::new(me.clone()), path, Box::new(KTerm::Const(C::NoValue))));
+                            KTerm::Join(std::iter::once(base).chain(opened).collect())
                         }
                         // The parts the shapes hold, and what each class
                         // answers for its own; a receiver answering nothing
@@ -2161,15 +2193,14 @@ pub fn lazy_named<'t>(x: &'t InferredType, names: &[String]) -> Option<&'t crate
     }
 }
 
-/// `base` after escapes through each of `writes` (hops, whether it replaces)
-/// that may have run: `base` joined with what each leaves, in one question to
+/// `base` after the escapes `by`, each of which may have run: `base` joined with what each leaves, in one question to
 /// the solver. `None` where the solver cannot hold the value: an unknown
 /// named in it, or a right side put off that a write looks into.
-pub fn opened_closed(base: &InferredType, writes: &[(Vec<crate::model::file_analysis::WriteKey>, bool)], order: &dyn crate::model::file_analysis::TypeOrder) -> Option<InferredType> {
+pub fn opened_closed(base: &InferredType, by: &Escapes, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<InferredType> {
     if !base.passes_named().is_empty() || base.expanded_nodes() > WRITE_SIZE_BOUND as u64 {
         return None;
     }
-    crate::solver::value::join::opened_in_store(base, &escape_paths(writes), order)
+    crate::solver::value::join::opened_in_store(base, &escape_paths(by), order)
 }
 
 /// `write_closed`'s write, laid by the solver.

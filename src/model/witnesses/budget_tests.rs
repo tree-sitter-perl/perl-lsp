@@ -524,3 +524,54 @@ fn fuzz_an_uncut_answer_is_what_no_budget_answers() {
         }
     }
 }
+
+/// A list built into itself by one of `arms` operators (Reply's and
+/// SQL::Abstract::Tree's parsers).
+fn fold(arms: usize) -> FileAnalysis {
+    let mut src = String::from("package Tree;\nsub parse {\n  my ($self, $tokens) = @_;\n  my @left;\n  while (@$tokens) {\n    my $token = shift @$tokens;\n");
+    for i in 0..arms {
+        let word = if i == 0 { "if" } else { "elsif" };
+        src.push_str(&format!("    {word} ($token eq 'AND{i}') {{\n      my @right = $self->parse($tokens);\n      @left = [ $token => [ @left, @right ] ];\n    }}\n"));
+    }
+    src.push_str("    else { push @left, [ -LITERAL => [ $token ] ] }\n  }\n  return @left;\n}\n1;\n");
+    analyze(&src)
+}
+
+/// Cost: what one arm more adds to the question is the same whatever the arms
+/// before it.
+#[test]
+fn an_arm_of_a_fold_costs_the_same_past_any_number_of_arms() {
+    let cost = |arms: usize| {
+        let (value, effect, cost) = ask(&fold(arms), Budgets::UNBOUNDED);
+        assert!(!effect.cut && matches!(value, ReducedValue::Type(_)) && !is_open(&value), "{value:?}");
+        cost.work
+    };
+    let (few, some, many) = (cost(16), cost(32), cost(64));
+    assert_eq!(some - few, 16 * 575);
+    assert_eq!(many - some, 32 * 575);
+}
+
+/// A loop's head is one question, whichever line of the loop reads the place.
+/// Cost: the same few answers filed for a head, past any number of lines that
+/// read `@left` inside the loop.
+#[test]
+fn a_loop_head_read_from_every_arm_is_answered_once() {
+    let filed = |arms: usize| {
+        let fa = fold(arms);
+        let _pass = fa.query_pass(None);
+        for arm in 0..arms {
+            let at = tree_sitter::Point { row: 8 + 4 * arm, column: 27 };
+            assert!(fa.inferred_type_via_bag_ctx("@left", ReadPoint::position(at), None).is_some(), "arm {arm}");
+        }
+        let heads: std::collections::HashSet<&WitnessAttachment> = fa
+            .witnesses
+            .all()
+            .iter()
+            .map(|w| &w.attachment)
+            .filter(|a| matches!(a, WitnessAttachment::Join { role: JoinRole::Head, .. }))
+            .collect();
+        heads.into_iter().map(fold_memo_entries).max()
+    };
+    assert_eq!(filed(3), Some(4));
+    assert_eq!(filed(24), Some(4));
+}

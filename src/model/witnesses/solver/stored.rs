@@ -40,7 +40,7 @@ pub enum StoredOp {
     /// A slot's writes laid over its base until they add nothing.
     Relay { writes: Vec<(Vec<WriteKey>, Option<InferredType>)> },
     /// `AuxOp::Opened`.
-    Opened { by: Vec<(Vec<WriteKey>, bool)> },
+    Opened { by: super::engine::Escapes },
     Project(ProjectionStep),
     Reference { hash: bool },
     Ask { question: StoredQuestion, args: StoredArgs, arity: Option<u32>, demand: StoredDemand, on_receiver: bool, otherwise: Option<InferredType> },
