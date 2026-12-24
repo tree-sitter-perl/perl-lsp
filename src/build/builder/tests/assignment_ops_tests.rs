@@ -486,6 +486,8 @@ fn an_eval_that_ends_what_holds_it_sets_its_error() {
         "for my $f (@_) { eval { die 'x' }; }",
         "my $r = $_[0] ? eval { dies() } : 0;",
         "$_[0] and eval '1';",
+        // What the block itself stored is gone too.
+        "eval { $@ = 1; die 'x' };",
     ] {
         let src = format!("sub foo {{ 1 }} sub dies {{ die 'x' }}\nsub f {{ $@ = undef; {body}\n$@;\n}}\n");
         assert_eq!(build_fa(&src).inferred_type_via_bag("$@", Point::new(2, 0)), Some(InferredType::Unknown), "{body}");
