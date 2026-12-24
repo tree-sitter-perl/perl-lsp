@@ -1109,26 +1109,26 @@ impl FileAnalysis {
     }
 
     /// Bind facts that hold over a region to their places, each cut at the
-    /// first rebind of its binding inside the region; one rebound before
-    /// its region opens holds nowhere.
-    pub(crate) fn bind_variable_regions(&mut self, facts: Vec<crate::model::witnesses::Witness>, untraced: &[super::UntracedWrite]) {
+    /// first rebind of its binding inside the region; one rebound between
+    /// its test and the region holds nowhere.
+    pub(crate) fn bind_variable_regions(&mut self, facts: Vec<super::VariableRegion>, untraced: &[super::UntracedWrite]) {
         use crate::model::witnesses::WitnessAttachment;
         if facts.is_empty() {
             return;
         }
         let rebinds = self.rebind_index_with(untraced);
         let mut held = Vec::with_capacity(facts.len());
-        for mut w in facts {
+        for super::VariableRegion { fact: mut w, since } in facts {
             bind_variable_witness(&mut w, &self.scopes, |n, at, sc| self.variable_binding_of(n, at, sc));
             let place = match &w.attachment {
                 WitnessAttachment::Uses(of) => &**of,
                 a => a,
             };
-            let cut = match place {
-                WitnessAttachment::Place(p) => rebinds.earliest_in(p, w.span),
+            let written = |over| match place {
+                WitnessAttachment::Place(p) => rebinds.earliest_in(p, over),
                 _ => None,
             };
-            let Some(span) = cut_region(w.span, [cut]) else { continue };
+            let Some(span) = super::proved_region(w.span, since.as_slice(), written) else { continue };
             w.span = span;
             held.push(w);
         }

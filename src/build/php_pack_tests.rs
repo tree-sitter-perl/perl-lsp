@@ -3427,6 +3427,23 @@ function f($x, $y) {
     assert_eq!(fa.inferred_type_via_bag("y", at(src, "return", 0)), None, "not the exit's own arm");
 }
 
+/// A write that runs after a test, in the rest of its condition, leaves a
+/// value the test never saw.
+#[cfg(feature = "php")]
+#[test]
+fn a_write_after_a_test_ends_what_it_proved() {
+    let read = |body: &str, var: &str| {
+        let src = format!("<?php\nclass Foo {{}}\nclass Bar {{}}\nfunction f($x, $y) {{\n    {body}\n}}\n");
+        php(&src).inferred_type_via_bag(var, at(&src, "$x->run", 0))
+    };
+    let class = |c: &str| Some(InferredType::ClassName(c.into()));
+    assert_eq!(read("if ($x instanceof Foo && ($x = new Bar())) { $x->run(); }", "x"), class("Bar"));
+    assert_eq!(read("while ((($y && ($x = new Bar())))) { $x->run(); }", "x"), class("Bar"), "parentheses change nothing");
+    assert_eq!(read("if ($x instanceof Foo && ($x = new Bar())) { } else { return; } $x->run();", "x"), class("Bar"));
+    assert_eq!(read("if (($x = $y) && $x instanceof Foo) { $x->run(); }", "x"), class("Foo"));
+    assert_eq!(read("if ($x instanceof Foo && ($y = 1)) { $x->run(); }", "x"), class("Foo"));
+}
+
 /// An `if` with no later clause whose body leaves the block leaves the
 /// rest of the block to run where its condition fails: `die` in either
 /// spelling, `exit`, and an exit after work or a comment, or before more

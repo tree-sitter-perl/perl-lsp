@@ -355,7 +355,7 @@ pub struct SkeletonAnalysis {
     /// Facts about a variable that hold over a region (a guard's
     /// narrowing, a use's observation), uncut: once the assembled analysis
     /// binds them, each ends at the first rebind of its binding.
-    pub variable_regions: Vec<crate::model::witnesses::Witness>,
+    pub variable_regions: Vec<crate::model::file_analysis::VariableRegion>,
     /// The document's control structure, which the assembled analysis
     /// joins each branch's writes through (`FileAnalysis::assemble_joins`).
     pub control: crate::model::file_analysis::ControlView,
@@ -462,6 +462,8 @@ pub struct PlaceNarrowing {
     pub subject: ExprId,
     pub refined: crate::model::witnesses::WitnessPayload,
     pub region: crate::model::file_analysis::Span,
+    /// What of the condition runs after the test, before the arm.
+    pub since: crate::model::file_analysis::Span,
 }
 
 /// One thing a test proves of its subject about the construct it decides
@@ -476,6 +478,8 @@ pub struct GuardRecord {
     pub variable: Option<String>,
     pub scope: crate::model::file_analysis::ScopeId,
     pub of: crate::model::file_analysis::Span,
+    /// What of the condition runs after the test.
+    pub since: crate::model::file_analysis::Span,
     pub fact: GuardFact,
 }
 
@@ -1628,8 +1632,8 @@ impl SkeletonAnalysis {
                 }
                 // A plain assignment to the root is one of `place_writes`; a
                 // declaration of the name binds a new variable.
-                let cuts = [disturbances.earliest_in(&place, n.region)];
-                let Some(held) = crate::model::file_analysis::cut_region(n.region, cuts) else {
+                let disturbed = |over| disturbances.earliest_in(&place, over);
+                let Some(held) = crate::model::file_analysis::proved_region(n.region, &[n.since], disturbed) else {
                     continue;
                 };
                 let attachment = WA::Place(Box::new(place));
@@ -2198,7 +2202,7 @@ impl SkeletonAnalysis {
             .filter(|w| !w.escapes())
             .map(|w| crate::model::file_analysis::PartWrite { name: w.var_text.clone(), scope: w.scope, at: w.span.start, token: w.span })
             .collect();
-        let guards = guard_facts(&fa, guards, guard_places, std::mem::take(&mut self.control_bounds));
+        let guards = guard_facts(&fa, guards, guard_places, std::mem::take(&mut self.control_bounds), disturbances.as_ref(), &untraced);
         fa.assemble_joins(&std::mem::take(&mut self.control), guards, disturbances.as_ref(), member_stores, &parts, &untraced);
         // Seal base_*_count so a later enrich pass (the CLI/--batch path
         // runs it unconditionally) truncates to the FULL analysis, not to
@@ -2587,8 +2591,11 @@ fn guard_facts(
     records: Vec<GuardRecord>,
     members: Vec<Option<crate::model::file_analysis::Place>>,
     bounds: std::collections::HashMap<crate::model::file_analysis::Span, tree_sitter::Point>,
+    disturbances: Option<&crate::model::file_analysis::PlaceDisturbanceIndex>,
+    untraced: &[crate::model::file_analysis::UntracedWrite],
 ) -> crate::model::file_analysis::GuardFacts {
-    use crate::model::file_analysis::Place;
+    use crate::model::file_analysis::{still_proved, Place};
+    let rebinds = records.iter().any(|g| matches!(g.fact, GuardFact::Untaken(_))).then(|| fa.rebind_index_with(untraced));
     let mut out = crate::model::file_analysis::GuardFacts { bounds, ..Default::default() };
     for (g, member) in records.into_iter().zip(members) {
         let place = match (member, &g.variable) {
@@ -2598,7 +2605,12 @@ fn guard_facts(
         };
         match g.fact {
             GuardFact::Seed => out.seeds.push((g.of, place, g.scope)),
-            GuardFact::Untaken(payload) => out.untaken.push((g.of, place, payload)),
+            GuardFact::Untaken(payload) => {
+                let writes = if place.is_variable() { rebinds.as_ref() } else { disturbances };
+                if still_proved(&[g.since], |over| writes.and_then(|idx| idx.earliest_in(&place, over))) {
+                    out.untaken.push((g.of, place, payload));
+                }
+            }
             GuardFact::Narrowed(arm) => out.narrowed.push((place, arm)),
         }
     }

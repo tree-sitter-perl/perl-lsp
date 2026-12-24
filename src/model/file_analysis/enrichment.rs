@@ -893,7 +893,7 @@ impl FileAnalysis {
                 }
             }
             let Some(prior) = self
-                .subject_value_at(&g.subject, crate::model::witnesses::ReadPoint::position(g.before_point), module_index)
+                .subject_value_at(&g.subject, crate::model::witnesses::ReadPoint::position(g.read_at), module_index)
                 .filter(InferredType::is_known)
             else {
                 continue;
