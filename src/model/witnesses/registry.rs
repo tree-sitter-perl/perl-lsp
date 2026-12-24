@@ -4422,7 +4422,7 @@ fn answer_bytes(v: &ReducedValue, beneath: &[std::sync::Arc<ReducedValue>]) -> u
 fn keeps_never(q: &ReducerQuery) -> bool {
     let att = q.attachment;
     let place = att.is_temporal() || matches!(att, WitnessAttachment::Join { .. });
-    att.is_evaluation() || (place && q.point().is_some())
+    att.is_evaluation() || (place && q.askers_point().is_some())
 }
 
 fn no_answer(q: &ReducerQuery) -> ReducedValue {
@@ -5254,7 +5254,7 @@ impl ReducerRegistry {
                 if untyped_arm
                     && !bag.iter_attachment(q.attachment).any(|w| {
                         matches!(&w.payload, WitnessPayload::InferredType(BagType(InferredType::Undef)))
-                            && q.attachment.is_temporal().then(|| q.point()).flatten().is_none_or(|p| p.reaches(w.span.start))
+                            && q.point().is_none_or(|p| p.reaches(w.span.start))
                     }) =>
             {
                 ReducedValue::None
@@ -5423,7 +5423,7 @@ impl ReducerRegistry {
         // A point query's facts are the ones reaching it already; asked at
         // no point, a proof holds nowhere in particular, so neither it nor
         // the region it marks is the binding's value.
-        let pointed = q.attachment.is_temporal() && q.point().is_some();
+        let pointed = q.point().is_some();
         let proofs: Vec<crate::model::file_analysis::Span> =
             materialized.iter().filter(|w| matches!(w.payload, WitnessPayload::Proof)).map(|w| w.span).collect();
         let proven = pointed && !proofs.is_empty();
@@ -6066,7 +6066,7 @@ impl ReducerRegistry {
         }
         // A variable written N times would otherwise cost N on every read of
         // it, and a chain of `$x = $x->m` reads it once per write.
-        let point = q.attachment.is_temporal().then(|| q.point()).flatten();
+        let point = q.point();
         let plain = self.materialize_plain(bag, q, state, point);
         // A write grows only a shape: a place that can read as nothing else
         // (an object, a scalar, nothing) reads as if its writes were not
@@ -6431,7 +6431,7 @@ impl ReducerRegistry {
     ) -> Vec<Witness> {
         // A variable's fact made in a nested block is a region that ends
         // with the block: past it, the fact is not there at all.
-        if let Some(p) = q.attachment.is_temporal().then(|| q.point()).flatten() {
+        if let Some(p) = q.point() {
             // A write past the point is not the value there: a payload the
             // window decides by position (`is_windowed`) is never read past it.
             raw.retain(|w| {
@@ -6478,7 +6478,7 @@ impl ReducerRegistry {
         made: &[super::part_window::Made],
     ) -> Vec<(usize, InferredType)> {
         let temporal = q.attachment.is_temporal();
-        let point = temporal.then(|| q.point()).flatten();
+        let point = q.point();
         let others = super::SpanIndex::of(
             raw.iter().copied().filter(|w| !matches!(w.payload, WitnessPayload::Extend(_))),
         );
@@ -6883,7 +6883,7 @@ impl ReducerRegistry {
         // term, and shares the fold that laid it.
         let point = match expr {
             WitnessAttachment::Expr(at) => Some(ReadPoint::position(at.start)),
-            _ => q.point(),
+            _ => q.askers_point(),
         };
         let (receiver, args) = (q.receiver().clone(), q.args().clone());
         let file = state.lazy_files.entry(bag.id()).or_insert_with(|| q.context.and_then(|c| c.file).map(std::sync::Arc::from)).clone();
@@ -9536,7 +9536,7 @@ fn defines_member_here(bag: &WitnessBag, owner: &str, space: crate::model::file_
 /// Whether the latest write before `q`'s point left its place bound to
 /// nothing (`WitnessPayload::Unbind`, pushed after its write's `Reset`).
 fn unbound_at(bag: &WitnessBag, q: &ReducerQuery) -> bool {
-    let Some(point) = q.attachment.is_temporal().then(|| q.point()).flatten() else { return false };
+    let Some(point) = q.point() else { return false };
     bag.unbound_at(q.attachment, point)
 }
 
@@ -9657,7 +9657,7 @@ fn bound_in_force<'b>(
 ) -> Option<(Point, &'b BoundType, Evidence, Extent)> {
     let mut bounds = bag.bounds_of(q.attachment).peekable();
     bounds.peek()?;
-    let point = q.attachment.is_temporal().then(|| q.point()).flatten();
+    let point = q.point();
     let mut retired: Option<Option<Point>> = None;
     let mut best: Option<(&Witness, &BoundType, Evidence, Extent)> = None;
     for w in bounds {

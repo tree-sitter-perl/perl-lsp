@@ -524,3 +524,40 @@ fn fuzz_an_uncut_answer_is_what_no_budget_answers() {
         }
     }
 }
+
+/// A list built into itself by one of `arms` operators (Reply's and
+/// SQL::Abstract::Tree's parsers).
+fn fold(arms: usize) -> FileAnalysis {
+    let mut src = String::from("package Tree;\nsub parse {\n  my ($self, $tokens) = @_;\n  my @left;\n  while (@$tokens) {\n    my $token = shift @$tokens;\n");
+    for i in 0..arms {
+        let word = if i == 0 { "if" } else { "elsif" };
+        src.push_str(&format!("    {word} ($token eq 'AND{i}') {{\n      my @right = $self->parse($tokens);\n      @left = [ $token => [ @left, @right ] ];\n    }}\n"));
+    }
+    src.push_str("    else { push @left, [ -LITERAL => [ $token ] ] }\n  }\n  return @left;\n}\n1;\n");
+    analyze(&src)
+}
+
+/// A loop's head is one question, whichever line of the loop reads the place.
+/// Cost: the same few answers filed for a head, past any number of lines that
+/// read `@left` inside the loop.
+#[test]
+fn a_loop_head_read_from_every_arm_is_answered_once() {
+    let filed = |arms: usize| {
+        let fa = fold(arms);
+        let _pass = fa.query_pass(None);
+        for arm in 0..arms {
+            let at = tree_sitter::Point { row: 8 + 4 * arm, column: 27 };
+            assert!(fa.inferred_type_via_bag_ctx("@left", ReadPoint::position(at), None).is_some(), "arm {arm}");
+        }
+        let heads: std::collections::HashSet<&WitnessAttachment> = fa
+            .witnesses
+            .all()
+            .iter()
+            .map(|w| &w.attachment)
+            .filter(|a| matches!(a, WitnessAttachment::Join { role: JoinRole::Head, .. }))
+            .collect();
+        heads.into_iter().map(fold_memo_entries).max()
+    };
+    assert_eq!(filed(3), Some(4));
+    assert_eq!(filed(24), Some(4));
+}
