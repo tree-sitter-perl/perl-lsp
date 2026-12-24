@@ -1173,7 +1173,9 @@ impl<'a> Builder<'a> {
             None
         };
         if let Some((lhs, rhs)) = fallback_operands {
-            self.push_fallback_arms(span, lhs, rhs);
+            self.emit_expr_witness(lhs);
+            let left = self.slot_value(lhs);
+            self.push_fallback_arms(span, (left, node_to_span(lhs)), rhs);
             return;
         }
         // Idempotent per span: the walk reaches many expressions twice
@@ -1283,14 +1285,14 @@ impl<'a> Builder<'a> {
         Some(WitnessPayload::Edge(arm_att))
     }
 
-    /// Type `Expr(span)` as a short-circuit of `lhs` and `rhs`. The RHS is
+    /// Type `Expr(span)` as a short-circuit of the value `left` and `rhs`. The RHS is
     /// the guaranteed FLOOR (`$ENV{X} || 10` returns the literal default
     /// whenever the env var is unset), so it rides a distinct `fallback_arm`
     /// source; `BranchArmFold` prefers it when the arms disagree or the LHS
     /// can't be typed. Reuses the ternary's BranchArm machinery — one speller
     /// for "this expression's value is one of these arms"; `BranchArmFold`
     /// joins them.
-    fn push_fallback_arms(&mut self, span: Span, lhs: Node<'a>, rhs: Node<'a>) {
+    pub(super) fn push_fallback_arms(&mut self, span: Span, (left, left_at): (crate::model::witnesses::WitnessPayload, Span), rhs: Node<'a>) {
         use crate::model::witnesses::{tags, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let arm_att = WitnessAttachment::BranchArm(span);
         // Once per span, like every expression witness: a second copy of the
@@ -1298,11 +1300,10 @@ impl<'a> Builder<'a> {
         if !self.bag.for_attachment(&arm_att).is_empty() {
             return;
         }
-        self.emit_expr_witness(lhs);
         // The left arm's value is the left once it passed the test: the
         // `Defined` projection every guard reads, so a left still being
         // solved is stripped by the solver's term, not kept whole.
-        let payload = match self.slot_value(lhs) {
+        let payload = match left {
             WitnessPayload::Edge(base) => WitnessPayload::Projected {
                 base,
                 step: crate::model::witnesses::ProjectionStep::Defined,
@@ -1313,7 +1314,7 @@ impl<'a> Builder<'a> {
             attachment: arm_att.clone(),
             source: WitnessSource::Builder("branch_arm".into()),
             payload,
-            span: node_to_span(lhs),
+            span: left_at,
         });
         // Whether the fallback leaves is its own answer (`Never`), read at
         // query time; the fact only says this is a short-circuit.

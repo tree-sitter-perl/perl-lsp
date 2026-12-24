@@ -1292,7 +1292,7 @@ impl<'a> Builder<'a> {
                                 // tail from `slot` on — a `Passed` slice the producer mints here,
                                 // never a branch at the reader.
                                 if p.pass == ParamPass::Positional {
-                                    self.push_param_slot(&p.name, scope, slot, param_node.start_position());
+                                    self.push_param_slot(&p.name, scope, slot, param_node, var);
                                 }
                                 if p.pass.takes_position() {
                                     slot += 1;
@@ -1323,20 +1323,42 @@ impl<'a> Builder<'a> {
         // Legacy params: they'll be picked up as normal variable_declaration nodes
     }
 
-    /// Parameter `name` of the callable owning `scope` is `@_`'s slot `slot`,
-    /// bound at `at`: it holds what the window holds there, so a call's
-    /// argument reaches it as it reaches an `@_` unpack.
-    fn push_param_slot(&mut self, name: &str, scope: ScopeId, slot: u32, at: Point) {
-        use crate::model::witnesses::{ProjectionStep, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-        self.push_witness(Witness {
-            attachment: WitnessAttachment::Variable { name: name.to_string(), scope },
-            source: WitnessSource::Builder("signature_param".into()),
-            payload: WitnessPayload::Projected {
-                base: WitnessAttachment::Variable { name: crate::model::conventions::ARGUMENT_ARRAY.into(), scope },
-                step: ProjectionStep::ArrayIndex(slot as i32),
-            },
-            span: Span { start: at, end: at },
-        });
+    /// Parameter `name` of the callable owning `scope`, declared by `param`
+    /// at its variable `var`, is `@_`'s slot `slot`: it holds what the
+    /// window holds there, so a call's argument reaches it as it reaches an
+    /// `@_` unpack, or its default where the call leaves it out.
+    fn push_param_slot(&mut self, name: &str, scope: ScopeId, slot: u32, param: Node<'a>, var: Node<'a>) {
+        use crate::cst::AssignOp;
+        use crate::model::file_analysis::EntryGives;
+        use crate::model::witnesses::{ListEntry, ProjectionStep, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        let w = |attachment, payload, span| Witness { attachment, source: WitnessSource::Builder("signature_param".into()), payload, span };
+        let window = |step| WitnessPayload::Projected {
+            base: WitnessAttachment::Variable { name: crate::model::conventions::ARGUMENT_ARRAY.into(), scope },
+            step,
+        };
+        let (at, passed) = (node_to_span(param), node_to_span(var));
+        let payload = match param.field(Field::Default) {
+            None => window(ProjectionStep::ArrayIndex(slot as i32)),
+            // `$x //= D` is `$x // D` of the argument: what was passed
+            // stands on the variable's own token.
+            Some(default) if matches!(crate::cst::assign_op(param), Some(AssignOp::OrElse | AssignOp::DefinedOr)) => {
+                self.push_witness(w(WitnessAttachment::Expr(passed), window(ProjectionStep::ArrayIndex(slot as i32)), passed));
+                self.push_fallback_arms(at, (WitnessPayload::Edge(WitnessAttachment::Expr(passed)), passed), default);
+                WitnessPayload::Edge(WitnessAttachment::Expr(at))
+            }
+            // `$x = D` is the first value of `(@_[slot..], D)`: an argument
+            // passed, undef among them, stands before the default.
+            Some(default) => {
+                self.emit_expr_witness(default);
+                let entry = |of, gives| ListEntry { value: WitnessAttachment::Expr(of), gives };
+                let list = vec![entry(passed, EntryGives::List), entry(node_to_span(default), EntryGives::One)];
+                self.push_witness(w(WitnessAttachment::Expr(passed), window(ProjectionStep::Tail(slot)), passed));
+                self.push_witness(w(WitnessAttachment::Expr(at), WitnessPayload::Tuple(list), at));
+                WitnessPayload::Projected { base: WitnessAttachment::Expr(at), step: ProjectionStep::ArrayIndex(0) }
+            }
+        };
+        let start = Span { start: at.start, end: at.start };
+        self.push_witness(w(WitnessAttachment::Variable { name: name.to_string(), scope }, payload, start));
     }
 
     /// Apply plugin `param_types()` rules to a sub declaration: for every rule
