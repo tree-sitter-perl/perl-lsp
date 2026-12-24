@@ -13,7 +13,7 @@ use crate::solver::ir;
 use crate::solver::ty::Ty;
 use crate::solver::graph::N;
 use crate::model::file_analysis::{DefName, InferredType, KTerm, Keyer, Lower, Unlowered};
-use std::collections::HashMap;
+use crate::solver::{HashMap, HashSet};
 
 /// Why a system could not be spelled as the solver's terms.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,9 +132,8 @@ pub struct SendCall {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SendHome {
     /// A callee only the bag the call was met in names (a code value, a sub
-    /// of the file's own): only a system solved over that bag (its address)
-    /// dispatches it.
-    Bag(usize),
+    /// of the file's own): only a system solved over that bag dispatches it.
+    Bag(crate::model::witnesses::BagId),
     /// A callee named the same in every file: any reader's index dispatches
     /// it, so the call can be stored with its file's answer.
     Index,
@@ -145,7 +144,7 @@ impl SendCall {
     pub fn home_of(callee: &crate::model::witnesses::Callee, bag: &crate::model::witnesses::WitnessBag) -> SendHome {
         match callee.is_portable() {
             true => SendHome::Index,
-            false => SendHome::Bag(bag as *const _ as usize),
+            false => SendHome::Bag(bag.id()),
         }
     }
 
@@ -153,7 +152,7 @@ impl SendCall {
     pub fn fills_in(&self, bag: &crate::model::witnesses::WitnessBag) -> bool {
         match self.home {
             SendHome::Index => true,
-            SendHome::Bag(at) => at == bag as *const _ as usize,
+            SendHome::Bag(at) => at == bag.id(),
         }
     }
 }
@@ -351,7 +350,7 @@ thread_local! {
     static AUX_NEXT: std::cell::Cell<u32> = const { std::cell::Cell::new(AUX_BASE) };
     /// Aux unknowns whose terms a closing name was read into: the ones that
     /// may now hold nothing outside their own system (`set_aside_closed`).
-    static REREAD: std::cell::RefCell<std::collections::HashSet<u32>> = Default::default();
+    static REREAD: std::cell::RefCell<HashSet<u32>> = Default::default();
     /// The unknowns `set_aside_closed` has to look at: each one whose
     /// equation was written, or that was solved, since it last found the
     /// unknown held open. Any other is held open still, or is an aux it does
@@ -367,7 +366,7 @@ thread_local! {
     /// unknowns of a system the solver will take. A query's frame names are
     /// its own (`QueryState::name_pass`), so they never reach another
     /// query's table.
-    static FRAMES_OPEN: std::cell::RefCell<std::collections::HashSet<u32>> = Default::default();
+    static FRAMES_OPEN: std::cell::RefCell<HashSet<u32>> = Default::default();
     /// The stored rows now being read, outermost first (`RowReading`).
     static READING: std::cell::RefCell<Reading> = Default::default();
 }
@@ -385,9 +384,9 @@ fn retest(k: u32) {
 struct Tables {
     aux: AuxTable,
     deferred: DeferredTable,
-    reread: std::collections::HashSet<u32>,
+    reread: HashSet<u32>,
     retest: std::collections::BTreeSet<u32>,
-    frames: std::collections::HashSet<u32>,
+    frames: HashSet<u32>,
     reading: Reading,
 }
 
@@ -708,7 +707,7 @@ pub fn aux_of(name: u32) -> Option<Aux> {
 /// order met.
 pub fn aux_reached(t: &InferredType) -> Vec<u32> {
     let mut out: Vec<u32> = Vec::new();
-    let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    let mut seen: HashSet<u32> = HashSet::default();
     let mut stack: Vec<u32> = t.passes_named().into_iter().filter(|n| is_unknown(*n)).collect();
     while let Some(n) = stack.pop() {
         if !seen.insert(n) {
@@ -789,7 +788,7 @@ fn value_terms<'a>(a: &'a Aux, cases: Option<&'a [InferredType]>) -> Vec<&'a Inf
 pub fn send_receivers(send: u32, frame: Option<(u32, &InferredType)>, filling: &dyn Fn(u32) -> Option<Vec<InferredType>>) -> Receivers {
     let mut out = Receivers::new();
     let Some(a) = aux_of(send) else { return out };
-    let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    let mut seen: HashSet<u32> = HashSet::default();
     let mut stack: Vec<u32> = Vec::new();
     let take = |t: &InferredType, out: &mut Receivers, stack: &mut Vec<u32>| {
         receivers_in(t, out);
@@ -990,8 +989,8 @@ fn reached_from(k: u32) -> Vec<u32> {
 /// held open by it, so the walk to the holders stops there.
 fn no_longer_held_open() -> std::collections::BTreeSet<u32> {
     let mut look: Vec<u32> = RETEST.with(|r| std::mem::take(&mut *r.borrow_mut())).into_iter().collect();
-    let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
-    let mut found: HashMap<u32, bool> = HashMap::new();
+    let mut seen: HashSet<u32> = HashSet::default();
+    let mut found: HashMap<u32, bool> = HashMap::default();
     let mut ready = std::collections::BTreeSet::new();
     let held = held_by_rows();
     let mut walked = held.len() as u64;
@@ -1028,7 +1027,7 @@ fn held_open(k: u32, held: &Holders, found: &mut HashMap<u32, bool>, walked: &mu
     if let Some(&open) = found.get(&k) {
         return open;
     }
-    let mut from: HashMap<u32, u32> = HashMap::from([(k, k)]);
+    let mut from: HashMap<u32, u32> = HashMap::from_iter([(k, k)]);
     let mut stack = vec![k];
     while let Some(at) = stack.pop() {
         *walked += 1;
@@ -1118,7 +1117,7 @@ fn is_live(k: u32) -> bool {
 /// walking only the part of the live table that holds the system or that
 /// a holder of it holds, where `system_in` scans the whole table per call.
 fn system_indexed(name: u32, body: &InferredType) -> Vec<u32> {
-    type Set = std::collections::HashSet<u32, crate::solver::FixedState>;
+    type Set = HashSet<u32>;
     let reached: Set = aux_reached(body).into_iter().collect();
     // Both tables are read in place for the whole walk: a call visits about
     // a thousand candidates, and a copy of each one's names was the cost.
@@ -1157,7 +1156,7 @@ fn system_indexed(name: u32, body: &InferredType) -> Vec<u32> {
             // The greatest set of candidates whose names all lie in the system or
             // the set: walk every candidate the upward ones reach, then strike out
             // from each that holds a name nothing can supply.
-            let mut names: HashMap<u32, &[u32], crate::solver::FixedState> = HashMap::default();
+            let mut names: HashMap<u32, &[u32]> = HashMap::default();
             let mut stack: Vec<u32> = up;
             while let Some(k) = stack.pop() {
                 if names.contains_key(&k) {
@@ -1176,7 +1175,7 @@ fn system_indexed(name: u32, body: &InferredType) -> Vec<u32> {
             }
             // Empty-named or unreachable: not candidates.
             names.retain(|_, ns| !ns.is_empty());
-            let mut rev: HashMap<u32, Vec<u32>, crate::solver::FixedState> = HashMap::default();
+            let mut rev: HashMap<u32, Vec<u32>> = HashMap::default();
             for (k, ns) in &names {
                 for n in *ns {
                     if names.contains_key(n) {
@@ -1221,7 +1220,7 @@ fn system_indexed(name: u32, body: &InferredType) -> Vec<u32> {
 /// The live aux unknowns that hold `name` (directly or through other aux).
 pub fn aux_holding(name: u32) -> Vec<u32> {
     let mut out: Vec<u32> = Vec::new();
-    let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    let mut seen: HashSet<u32> = HashSet::default();
     let mut stack = vec![name];
     let mut buf = Vec::new();
     while let Some(n) = stack.pop() {
@@ -1401,7 +1400,7 @@ impl SysKey {
         let cfg = crate::solver::graph::SolveConfig { rules: self.rules, ..crate::solver::graph::SolveConfig::new(&crate::model::file_analysis::SOLVER_RULES) };
         let mut store = crate::solver::graph::Store::with_config(cfg);
         let mut sys = System::default();
-        let mut labels = HashMap::new();
+        let mut labels = HashMap::default();
         {
             let mut lower = Lower::new(&mut store);
             for (i, (t, aux)) in self.eqs.iter().enumerate() {
@@ -1826,7 +1825,7 @@ mod tests {
         keys.sort_unstable();
         let held = held_by_rows();
         keys.into_iter().find_map(|k| {
-            let (mut reached, mut stack) = (std::collections::HashSet::new(), vec![k]);
+            let (mut reached, mut stack) = (HashSet::default(), vec![k]);
             while let Some(n) = stack.pop() {
                 if held.contains(&n) || !is_live(n) && !is_aux(n) {
                     return None;

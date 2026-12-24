@@ -164,6 +164,7 @@ impl FileAnalysis {
     pub(super) fn evict_witness_bag(&mut self) {
         self.witnesses = crate::model::witnesses::WitnessBag::default();
         self.bag_evicted = true;
+        self.settle_bag(false);
     }
 
     /// True when `evict_witness_bag` stripped this copy's bag: an empty bag
@@ -267,7 +268,25 @@ impl FileAnalysis {
     /// stored rows carry describe the same witnesses by construction.
     fn seal_witness_baseline(&mut self) {
         self.base_witness_count = self.witnesses.len();
-        self.equations_stamp = Some(self.witnesses.content_fingerprint());
+        self.equations_stamp = Some(self.witnesses.sealed_fingerprint());
+        self.settle_bag(false);
+    }
+
+    /// Name the bag this copy holds (`BagId`): run by whatever last wrote
+    /// it, or put it here. A bag left unnamed is only shared less.
+    /// `enriched` says enrichment ran even where it added nothing; one that
+    /// added something shows in the length, whoever settles it.
+    pub(super) fn settle_bag(&mut self, enriched: bool) {
+        if let Some(sealed) = self.equations_stamp {
+            let enriched = enriched || self.witnesses.len() != self.base_witness_count;
+            self.witnesses.settle(self.origin.as_deref(), sealed, enriched.then_some(self.base_witness_count));
+        }
+    }
+
+    /// Put back the bag this analysis was stored with.
+    pub(crate) fn restore_bag(&mut self, bag: crate::model::witnesses::WitnessBag) {
+        self.witnesses = bag;
+        self.settle_bag(false);
     }
 
     /// The stamp of the bag this copy reads: `None` once enrichment has
@@ -435,6 +454,7 @@ impl FileAnalysis {
         // Clear first in case this is called on a populated FileAnalysis.
         self.export_lookup.clear();
         self.build_indices();
+        self.settle_bag(false);
     }
 
     fn build_indices(&mut self) {

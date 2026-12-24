@@ -226,6 +226,7 @@ impl FileAnalysis {
         let mut copy = self.clone();
         copy.apply_view_verdicts(verdicts);
         copy.rebuild_enrichment_indices();
+        copy.settle_bag(true);
         copy
     }
 
@@ -376,6 +377,11 @@ impl FileAnalysis {
     /// The type half of enrichment alone: what the overlay's copies, read
     /// only by type queries, need.
     pub fn enrich_types(&mut self, module_index: Option<&dyn CrossFileLookup>) {
+        self.push_enriched_types(module_index);
+        self.settle_bag(true);
+    }
+
+    fn push_enriched_types(&mut self, module_index: Option<&dyn CrossFileLookup>) {
         crate::util::ghost_stats::count("enrich_imported_types_with_keys");
         // Enrichment is a walk (`docs/adr/resolution-session.md`): every
         // caller gets the candidate memo and the budget, nested callers ride
@@ -540,7 +546,7 @@ impl FileAnalysis {
                                         || idx.enriched_present(&cached),
                                     )
                                 });
-                                if !std::sync::Arc::ptr_eq(en, &whole) {
+                                if en.witnesses.id() != whole.witnesses.id() {
                                     ty = en.symbol_return_type_stated(sym.id, None);
                                 }
                             }

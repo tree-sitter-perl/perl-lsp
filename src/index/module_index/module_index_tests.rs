@@ -3285,6 +3285,30 @@ fn a_returned_class_lands_when_a_read_reaches_it() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A one-shot run's read resumes only once everything its landing asked for
+/// has landed too: a parent landing behind the reader would move the epoch
+/// its memos are kept under wherever the reader happened to be.
+#[test]
+fn a_one_shot_read_waits_for_what_its_landing_asks_for() {
+    use crate::build::dependency_map::Ask;
+    use std::sync::atomic::Ordering::Release;
+    let idx = ModuleIndex::new_for_test();
+    idx.set_search_roots_for_test(&[]);
+    idx.set_workspace_root(None);
+    idx.wait_idle();
+    let kid = Ask::Name("Kid".to_string());
+    let landing = |busy: bool| idx.core.queue.busy.store(busy, Release);
+
+    landing(true);
+    assert!(!idx.read_may_resume(&kid, true) && !idx.read_may_resume(&kid, false), "`Kid` is not answered yet");
+    // `Kid` has landed, and the resolver is landing the parent it named.
+    idx.core.asked.insert(kid.clone(), (idx.core.map_generation(), Outcome::Landed));
+    assert!(!idx.read_may_resume(&kid, true), "a one-shot run waits for the parent");
+    assert!(idx.read_may_resume(&kid, false), "a server's read has its answer");
+    landing(false);
+    assert!(idx.read_may_resume(&kid, true), "nothing is left to land");
+}
+
 /// An index whose stored rows live in memory, as the cache keeps them on disk.
 type RowsInMemory = std::collections::HashMap<(PathBuf, Vec<u8>), (u64, crate::model::witnesses::solver::stored::StoredRow)>;
 

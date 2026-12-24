@@ -12,7 +12,8 @@ use super::*;
 use crate::solver::order::{TypeOrder, Unordered};
 use crate::solver::shared::Shared;
 use crate::solver::value as v;
-use std::collections::{BTreeMap, HashMap};
+use crate::solver::HashMap;
+use std::collections::BTreeMap;
 
 
 
@@ -63,7 +64,7 @@ struct Asked {
 }
 
 thread_local! {
-    static ASKED: std::cell::RefCell<HashMap<u32, Asked>> = std::cell::RefCell::new(HashMap::new());
+    static ASKED: std::cell::RefCell<HashMap<u32, Asked>> = std::cell::RefCell::new(HashMap::default());
     static ROUNDS_BEGUN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
@@ -949,29 +950,29 @@ struct Graph<'o, 't, K: Kinds> {
     nodes: Vec<Node<K>>,
     /// By the recursion a term stands in and the term's address: one node
     /// however many paths lead to the list that holds it.
-    terms: HashMap<(usize, usize), usize, crate::solver::FixedState>,
-    defs: HashMap<(usize, u32), usize, crate::solver::FixedState>,
+    terms: HashMap<(usize, usize), usize>,
+    defs: HashMap<(usize, u32), usize>,
     /// The node of each value that holds no recursion (`value_node`).
-    atoms: HashMap<Value<K>, usize, crate::solver::FixedState>,
+    atoms: HashMap<Value<K>, usize>,
     /// The defs that stand for each recursion met, by its own defs
     /// (`standing_for`), and each recursion that stands, by how it is
     /// written.
-    same_as: HashMap<usize, Shared<Value<K>>, crate::solver::FixedState>,
-    written: HashMap<Vec<u8>, Shared<Value<K>>, crate::solver::FixedState>,
-    joins: HashMap<Vec<usize>, usize, crate::solver::FixedState>,
-    reads: HashMap<(usize, Read), usize, crate::solver::FixedState>,
+    same_as: HashMap<usize, Shared<Value<K>>>,
+    written: HashMap<Vec<u8>, Shared<Value<K>>>,
+    joins: HashMap<Vec<usize>, usize>,
+    reads: HashMap<(usize, Read), usize>,
     /// What each read's reader took, as far as its pass was solved then.
-    copies: HashMap<usize, Copies<K>, crate::solver::FixedState>,
+    copies: HashMap<usize, Copies<K>>,
     /// Every value a skeleton was made of. `terms` knows a slot by where
     /// its term lies, and a copy's rest slots lie in the copy: freed, the
     /// next value to lie there would be taken for the same node.
     kept: Vec<Value<K>>,
     /// The passes being closed over, each the node of its value.
-    env: HashMap<u32, usize, crate::solver::FixedState>,
+    env: HashMap<u32, usize>,
     /// Lists found to hold a recursion or a closing pass, or none.
-    recursive: HashMap<usize, bool, crate::solver::FixedState>,
+    recursive: HashMap<usize, bool>,
     /// Each recursion's names, by its defs.
-    def_names: HashMap<usize, v::DefNames<K>, crate::solver::FixedState>,
+    def_names: HashMap<usize, v::DefNames<K>>,
 }
 
 struct Settled<K: Kinds> {
@@ -1479,7 +1480,7 @@ impl<'o, 't, K: Kinds> Graph<'o, 't, K> {
         let mut live = Vec::new();
         let mut reached = vec![false; self.nodes.len()];
         let mut todo: Vec<usize> = roots.to_vec();
-        let mut kids: HashMap<usize, Vec<usize>, crate::solver::FixedState> = Default::default();
+        let mut kids: HashMap<usize, Vec<usize>> = Default::default();
         while let Some(id) = todo.pop() {
             if crate::util::query_budget::spent().is_some() {
                 return None;
@@ -1516,12 +1517,12 @@ impl<'o, 't, K: Kinds> Graph<'o, 't, K> {
             let next = labels.len() as u32;
             class[id] = *labels.entry(label).or_insert(next);
         }
-        let rank: HashMap<u32, u32, crate::solver::FixedState> =
+        let rank: HashMap<u32, u32> =
             labels.values().enumerate().map(|(rank, &id)| (id, rank as u32)).collect();
-        let label_of: HashMap<usize, u32, crate::solver::FixedState> = live.iter().map(|&id| (id, rank[&class[id]])).collect();
+        let label_of: HashMap<usize, u32> = live.iter().map(|&id| (id, rank[&class[id]])).collect();
         let mut count = labels.len();
         loop {
-            let mut next: HashMap<(u32, Vec<u32>), u32, crate::solver::FixedState> = Default::default();
+            let mut next: HashMap<(u32, Vec<u32>), u32> = Default::default();
             let mut refined = class.clone();
             for &id in &live {
                 let sig = (class[id], kids[&id].iter().map(|&k| class[k]).collect::<Vec<u32>>());
@@ -1573,7 +1574,7 @@ struct Readback<'g, 'o, 't, K: Kinds> {
     cyclic: Vec<bool>,
     terms: Vec<Option<Value<K>>>,
     /// Each cycle's recursion: its defs, and where each class stands in them.
-    recursions: HashMap<u32, (Shared<Value<K>>, HashMap<u32, u32, crate::solver::FixedState>, v::DefNames<K>), crate::solver::FixedState>,
+    recursions: HashMap<u32, (Shared<Value<K>>, HashMap<u32, u32>, v::DefNames<K>)>,
 }
 
 impl<'g, 'o, 't, K: Kinds> Readback<'g, 'o, 't, K> {
@@ -1700,7 +1701,7 @@ impl<'g, 'o, 't, K: Kinds> Readback<'g, 'o, 't, K> {
     /// from is the one whose reading is least: no two shapes of a minimal
     /// cycle read alike, so the order depends on the cycle alone, never on
     /// which shape a value reached it by.
-    fn recursion(&mut self, scc: u32) -> (Shared<Value<K>>, HashMap<u32, u32, crate::solver::FixedState>, v::DefNames<K>) {
+    fn recursion(&mut self, scc: u32) -> (Shared<Value<K>>, HashMap<u32, u32>, v::DefNames<K>) {
         if let Some(known) = self.recursions.get(&scc) {
             return known.clone();
         }
@@ -1712,11 +1713,11 @@ impl<'g, 'o, 't, K: Kinds> Readback<'g, 'o, 't, K> {
         outside.dedup();
         let mut by_value: Vec<(Value<K>, u32)> = outside.iter().map(|&k| (self.term(k), k)).collect();
         by_value.sort();
-        let rank: HashMap<u32, u32, crate::solver::FixedState> =
+        let rank: HashMap<u32, u32> =
             by_value.iter().enumerate().map(|(rank, (_, k))| (*k, rank as u32)).collect();
         let reading = |from: u32| -> (Vec<u32>, Vec<u32>) {
             let mut order = vec![from];
-            let mut at: HashMap<u32, u32, crate::solver::FixedState> = Default::default();
+            let mut at: HashMap<u32, u32> = Default::default();
             at.insert(from, 0);
             let mut key = Vec::new();
             let mut i = 0;
@@ -1752,7 +1753,7 @@ impl<'g, 'o, 't, K: Kinds> Readback<'g, 'o, 't, K> {
             .map(|&c| reading(c))
             .min()
             .expect("the least shape is a shape");
-        let at: HashMap<u32, u32, crate::solver::FixedState> = order.iter().enumerate().map(|(i, &c)| (c, i as u32)).collect();
+        let at: HashMap<u32, u32> = order.iter().enumerate().map(|(i, &c)| (c, i as u32)).collect();
         let defs: Shared<Value<K>> = order
             .iter()
             .map(|&c| {

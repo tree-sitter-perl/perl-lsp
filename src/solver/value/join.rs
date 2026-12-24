@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 /// What [`Value::holds_never_part`] found of each shared list it walked, by
 /// the list and the layout it was read through.
-type NeverParts = std::collections::HashMap<(usize, u32, u32), bool, crate::solver::FixedState>;
+type NeverParts = crate::solver::HashMap<(usize, u32, u32), bool>;
 
 /// Where a list ends early: its first slot that may be missing and holds
 /// nothing (`Seq::new`).
@@ -1781,7 +1781,7 @@ fn join_arms<K: Kinds>(
 /// The key lists one outermost [`join`] has joined, by the pair of lists.
 struct SharedJoins<K: Kinds>(std::marker::PhantomData<K>);
 
-type JoinedKeys<K: Kinds> = std::collections::HashMap<
+type JoinedKeys<K: Kinds> = crate::solver::HashMap<
     (usize, usize),
     Vec<(
         v::SharedKeys<K>,
@@ -1790,16 +1790,14 @@ type JoinedKeys<K: Kinds> = std::collections::HashMap<
         Option<v::KeyRest<K>>,
         v::SharedKeys<K>,
     )>,
-    crate::solver::FixedState,
 >;
 
 /// The lists one outermost [`join`] has merged, by the pair of slot lists:
 /// each entry holds both sides (so neither address is reused while it
 /// stands), whether the order merged lists of two lengths, and the merge.
-type JoinedSeqs<K: Kinds> = std::collections::HashMap<
+type JoinedSeqs<K: Kinds> = crate::solver::HashMap<
     (usize, usize),
     Vec<(v::Seq<K>, v::Seq<K>, bool, Value<K>)>,
-    crate::solver::FixedState,
 >;
 
 thread_local! {
@@ -2535,9 +2533,9 @@ struct Rewrite<'f, K: Kinds> {
     /// rewrote to.
     /// Keyed by whether the node stood inside a recursion's defs, where
     /// its unions are gathered, not joined (`in_defs`).
-    done: std::collections::HashMap<(usize, bool), Vec<(Value<K>, Option<Value<K>>)>, crate::solver::FixedState>,
+    done: crate::solver::HashMap<(usize, bool), Vec<(Value<K>, Option<Value<K>>)>>,
     /// Each recursion rewritten, by its defs: what each def is now.
-    recursions: std::collections::HashMap<usize, Option<Vec<Value<K>>>, crate::solver::FixedState>,
+    recursions: crate::solver::HashMap<usize, Option<Vec<Value<K>>>>,
     /// How many recursions' defs the rewrite stands inside: a def's arms
     /// may hold its back-references, free there, which no join outside the
     /// recursion's graph can read, so they are gathered as they are and
@@ -2572,7 +2570,7 @@ impl<K: Kinds> v::Held<K> {
     fn any_node_in(
         &self,
         f: &mut dyn FnMut(&Value<K>) -> bool,
-        seen: &mut std::collections::HashSet<usize, crate::solver::FixedState>,
+        seen: &mut crate::solver::HashSet<usize>,
     ) -> bool {
         match self.term() {
             t @ Value::Rec(r) => {
@@ -2586,7 +2584,7 @@ impl<K: Kinds> v::Held<K> {
         &self,
         m: NodeMark,
         f: &mut dyn FnMut(&Value<K>) -> bool,
-        seen: &mut std::collections::HashSet<usize, crate::solver::FixedState>,
+        seen: &mut crate::solver::HashSet<usize>,
     ) -> bool {
         match self.term() {
             t @ Value::Rec(r) => {
@@ -2758,7 +2756,7 @@ impl<K: Kinds> Value<K> {
     /// there is passed over, and every list met here is added to it.
     pub(crate) fn any_node_beyond(
         &self,
-        seen: &mut std::collections::HashSet<usize, crate::solver::FixedState>,
+        seen: &mut crate::solver::HashSet<usize>,
         f: &mut dyn FnMut(&Value<K>) -> bool,
     ) -> bool {
         self.any_node_in(f, seen)
@@ -2807,7 +2805,7 @@ impl<K: Kinds> Value<K> {
         &self,
         m: NodeMark,
         f: &mut dyn FnMut(&Value<K>) -> bool,
-        seen: &mut std::collections::HashSet<usize, crate::solver::FixedState>,
+        seen: &mut crate::solver::HashSet<usize>,
     ) -> bool {
         use Value as T;
         if f(self) {
@@ -2854,7 +2852,7 @@ impl<K: Kinds> Value<K> {
     /// at every place it stands (as the wire's `Ref`s expand); saturates.
     /// Linear in the value as held: a shared list is sized once.
     pub fn expanded_nodes(&self) -> u64 {
-        type Sizes = std::collections::HashMap<usize, u64, crate::solver::FixedState>;
+        type Sizes = crate::solver::HashMap<usize, u64>;
         fn held<K: Kinds>(h: &v::Held<K>, sizes: &mut Sizes) -> u64 {
             match h.term() {
                 Value::Rec(r) => {
@@ -2919,7 +2917,7 @@ impl<K: Kinds> Value<K> {
     fn any_node_in(
         &self,
         f: &mut dyn FnMut(&Value<K>) -> bool,
-        seen: &mut std::collections::HashSet<usize, crate::solver::FixedState>,
+        seen: &mut crate::solver::HashSet<usize>,
     ) -> bool {
         use Value as T;
         if f(self) {
