@@ -171,8 +171,8 @@ impl KeyOwners {
 #[derive(Clone)]
 pub(crate) struct KeyChase {
     held: Vec<(HashKeyOwner, String)>,
-    /// Expressions by file (the analysis' address) and span.
-    through: Vec<(usize, Span)>,
+    /// Expressions by file (its bag's name) and span.
+    through: Vec<(crate::model::witnesses::BagId, Span)>,
     returns: Vec<HashKeyOwner>,
     /// Every guard the walk has checked, in order: what a remembered
     /// answer's walk would check again (`KeyOwnersEntry`).
@@ -226,7 +226,7 @@ pub(crate) enum KeyOwnersQuestion {
 }
 
 /// The generations of an analysis' bag, refs and symbols.
-pub(crate) type Content = (u64, u64, u64);
+pub(crate) type Content = (crate::model::witnesses::BagId, u64, u64);
 
 /// A remembered answer and the guards its walk checked, sub-return depths
 /// counted from the question. A walk that met a guard of the chase it was
@@ -521,7 +521,7 @@ impl FileAnalysis {
         chase: &mut KeyChase,
     ) -> KeyOwners {
         use crate::model::witnesses::{Callee, Composite, ProjectionStep, WitnessAttachment, WitnessPayload};
-        let at = (self as *const FileAnalysis as usize, value);
+        let at = (self.witnesses.id(), value);
         chase.visits.push(Visit::Through(value));
         if chase.through.contains(&at) {
             return KeyOwners::none();
@@ -745,7 +745,7 @@ impl FileAnalysis {
             let mut out = KeyOwners::none();
             for m in &homes {
                 let fa = idx.whole_present(m);
-                if !std::ptr::eq(&*fa, self) {
+                if fa.witnesses.id() != self.witnesses.id() {
                     let question = KeyOwnersQuestion::Written { file: m.path.clone(), owner: owner.clone(), key: key.to_string() };
                     let here = shared(question, idx, chase, |chase| fa.written_key_owners(owner, key, module_index, chase));
                     out.union(here.homed(&m.path));
@@ -861,12 +861,13 @@ fn shared(
 }
 
 impl FileAnalysis {
-    /// What names this analysis' content for the answer memo: its bag's,
-    /// refs' and symbols' generations, every one moved by any mutation of
-    /// its lane. `None` while any is 0, a lane no mutation has named.
+    /// What names this analysis' content for the answer memo: its bag's
+    /// name, its refs' and symbols' generations, every one moved by any
+    /// mutation of its lane. `None` while the bag is empty or a generation
+    /// is 0, a lane no mutation has named.
     pub(crate) fn content_generation(&self) -> Option<Content> {
-        let g = (self.witnesses.generation(), self.refs.generation(), self.symbols.generation());
-        (g.0 != 0 && g.1 != 0 && g.2 != 0).then_some(g)
+        let g = (self.witnesses.id(), self.refs.generation(), self.symbols.generation());
+        (!self.witnesses.is_empty() && g.1 != 0 && g.2 != 0).then_some(g)
     }
 }
 

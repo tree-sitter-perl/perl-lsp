@@ -545,7 +545,8 @@ fn an_enrichment_that_pushes_no_witness_moves_the_content_key() {
     let remembered = owners(&copy);
     copy.enrich_imported_types_with_keys(Some(&idx));
     let after = copy.content_generation().unwrap();
-    assert_eq!(after.0, before.0, "fixture: the enrichment pushes no witness");
+    assert_eq!(copy.witnesses.len(), fa.witnesses.len(), "fixture: the enrichment pushes no witness");
+    assert_ne!((after.1, after.2), (before.1, before.2), "rebinding refs draws the lane a fresh generation");
     assert_ne!(after, before, "rebinding refs left the content key where it was");
     let fresh = crate::model::witnesses::without_fold_memo(|| owners(&copy));
     assert_eq!(owners(&copy), fresh, "an answer after the enrichment is a fresh walk's");

@@ -933,14 +933,14 @@ struct FieldGroup {
 /// across FileAnalysis instances (a chained cross-file return-type query
 /// re-enters the receiver's file) and mints a fresh `ReducerRegistry`
 /// query per hop, so the registry's own bag-keyed visited set never sees
-/// the repeat — only this outer guard can. Keyed by (FileAnalysis
-/// identity, span/ref) just as the registry keys on the bag pointer.
+/// the repeat — only this outer guard can. Keyed by the file's
+/// bag (`BagId`) and span/ref, as the registry's own is.
 #[derive(PartialEq, Eq, Hash, Clone, Copy)]
 enum ResolveNode {
-    /// `expr_type_at_span(span)` on a given FileAnalysis instance.
-    Expr(usize, Span, crate::model::witnesses::Reads),
-    /// `method_call_return_type_via_bag(ref_idx)` on a given instance.
-    MethodCall(usize, usize, crate::model::witnesses::Reads),
+    /// `expr_type_at_span(span)` of a file.
+    Expr(crate::model::witnesses::BagId, Span, crate::model::witnesses::Reads),
+    /// `method_call_return_type_via_bag(ref_idx)` of a file.
+    MethodCall(crate::model::witnesses::BagId, usize, crate::model::witnesses::Reads),
 }
 
 thread_local! {

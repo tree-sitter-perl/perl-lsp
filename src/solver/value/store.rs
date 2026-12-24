@@ -11,7 +11,7 @@ use super::lower::{Lower, LowerMemo};
 use super::lower::{held_size, printed_size};
 use super::{Kinds, Value};
 use crate::solver::graph::{SolveConfig, Step, Store, N};
-use std::collections::HashMap;
+use crate::solver::HashMap;
 
 /// Bytes a store's cells may hold before it starts afresh: a store is a
 /// memo, so starting afresh costs time, never an answer. Every worker holds
