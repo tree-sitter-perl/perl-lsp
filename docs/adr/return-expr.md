@@ -243,6 +243,27 @@ states, exactly as before.
   bound call (`registry.rs::passed_window`) only when the window's scope
   is owned by the bound callable; otherwise it stays unresolved and the
   stated `Sequence` answers.
+- **A pack states the binding per parameter.** PHP and Python have no
+  window, so each parameter's declaration carries a
+  `WitnessPayload::Parameter { callable, takes, default }` on its variable,
+  minted from the signature's `ParamInfo`s (`skeleton.rs::parameters`).
+  `Takes` is one value (by place, by name, or either), the places from one
+  on (`...$rest`, `*xs`), or the names no other parameter takes (`**kw`).
+  The registry opens it against the bound call exactly as it does `Passed`,
+  and `CallArgs::given` has three answers: the value, nothing (the default
+  stands), or untold (an unmeasured spread may fill it), which types
+  nothing. The receiver is no parameter here: it is the call's receiver.
+  A call known to pass nothing binds too (`f()` holds each default), which
+  a question asked by name alone does not.
+- **A named value rides past the places.** `PassedArgs` holds the values by
+  place, then those by name in the order of the names, and `PassedAs` says
+  which is which, so two calls that write their names in another order share
+  an answer and a name never counts toward the arity. A spread fills places,
+  names or whichever its keys say (`Unpacked`); one whose keys are not all
+  proven leaves both open.
+  What a file answers is told to other files by place, so its surface says
+  which place each name fills (`MethodSurface::names`), and asks once with
+  nothing passed where a parameter has a default (`edge_systems::Shapes`).
 - **Method index rule.** A call passes `[receiver?] ++ args`. Under a
   receiver, the window's stated head (`known`: the `FirstParam` a method
   is minted with) stands for slot 0 — receiver handling is unchanged —
@@ -299,7 +320,9 @@ states, exactly as before.
     take in the inner ones (`round_sound`) and false otherwise
     (`round_wrong`), and the top is always sound (`top_sound`).
 - **Limits.** A closure reading its outer sub's parameter does not get the
-  outer call's arguments: the call binds the closure. Slurpy signature
+  outer call's arguments: the call binds the closure. A pack's call through a
+  value (`$fn(new A())`, a lambda in a variable) has no type at all, so its
+  parameters are never asked (`TODO(callable-values)`). Slurpy signature
   parameters (`@rest`, `%opts`) are not minted (`TODO(slurpy-parameter)`:
   a `Tail` read of `@_`), nor is a write that reaches the caller's
   variable through an element of `@_`.

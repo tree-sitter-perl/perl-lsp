@@ -46,7 +46,7 @@ pub struct SkelSymbol {
     pub arity: Option<crate::model::file_analysis::ParamArity>,
     /// The parameters of that same list, in order, each with how a call
     /// reaches it. `None` where the arity is.
-    pub params: Option<Vec<crate::model::file_analysis::ParamInfo>>,
+    pub params: Option<Vec<SkelParam>>,
     /// The `package` is the owner the syntax states, not the lexical/sticky
     /// context: an explicit `::` qualifier on an out-of-line def (`Ret
     /// Class::m(){}`), authoritative EVEN when the class body lives in
@@ -74,6 +74,16 @@ pub struct SkelSymbol {
     /// The enum an enumerator is written in: the nearest class def around
     /// it.
     pub enum_of: Option<String>,
+}
+
+/// One parameter of a callable's list.
+#[derive(Debug, Clone)]
+pub struct SkelParam {
+    pub info: crate::model::file_analysis::ParamInfo,
+    /// The variable it binds, as a read in the body names it.
+    pub binds: String,
+    /// The default value written for it.
+    pub default: Option<Span>,
 }
 
 impl crate::model::file_analysis::ScopeClasses for Vec<SkelSymbol> {
@@ -139,12 +149,13 @@ pub struct SkelRef {
     pub arg_keys: Vec<(String, Span)>,
 }
 
-/// One argument a call writes: where it is, whether it spreads
-/// (`@arity.spread`), and the name it is passed by (`@arity.label`).
+/// One argument a call writes: where it is, what it unpacks into where it is
+/// a collection (`@arity.spread`), and the name it is passed by
+/// (`@arity.label`).
 #[derive(Debug, Clone)]
 pub struct WrittenArg {
     pub span: Span,
-    pub spread: bool,
+    pub spread: Option<crate::model::witnesses::Unpacked>,
     pub label: Option<String>,
 }
 
@@ -1162,9 +1173,9 @@ impl SkeletonAnalysis {
             for w in receiver_witnesses.drain(..) {
                 bag.push(w);
             }
-            // A callable written as a value (a closure, a lambda) is the
-            // value: a call through whatever holds it reaches the callable.
             for (sym, skel) in symbols.every().zip(&self.symbols) {
+                // A callable written as a value (a closure, a lambda) is the
+                // value: a call through whatever holds it reaches the callable.
                 if skel.kind == DefCap::Anon {
                     let at = Span { start: skel.start, end: skel.end };
                     bag.push(mk(
@@ -1172,6 +1183,21 @@ impl SkeletonAnalysis {
                         StatedType::callable(Some(WA::Symbol(sym.id))).into(),
                         at,
                     ));
+                }
+                // A parameter holds what the call that entered its callable
+                // passes it, and the callable a call enters is the one its
+                // scope names.
+                let (Some(params), Some(scope)) = (&skel.params, skel.body) else { continue };
+                if self.scopes[scope.0 as usize].owner != Some(sym.id) {
+                    continue;
+                }
+                for (binds, at, parameter) in parameters(sym.id, params) {
+                    bag.push(Witness {
+                        attachment: WA::Variable { name: binds, scope },
+                        source: WitnessSource::Builder("parameter".into()),
+                        payload: WP::Parameter(Box::new(parameter)),
+                        span: Span { start: at, end: at },
+                    });
                 }
             }
             // A class VIEWED AS A CALLABLE (a functional cast / constructor,
@@ -1320,8 +1346,8 @@ impl SkeletonAnalysis {
                     args.iter()
                         .map(|a| match (&a.label, a.spread) {
                             (Some(key), _) => crate::model::witnesses::CallArg::Named { key: key.clone(), value: WA::Expr(a.span) },
-                            (None, true) => crate::model::witnesses::CallArg::Spread(WA::Expr(a.span)),
-                            (None, false) => crate::model::witnesses::CallArg::One(WA::Expr(a.span)),
+                            (None, Some(fills)) => crate::model::witnesses::CallArg::Unpack { value: WA::Expr(a.span), fills },
+                            (None, None) => crate::model::witnesses::CallArg::One(WA::Expr(a.span)),
                         })
                         .collect()
                 });
@@ -2491,6 +2517,29 @@ fn settle_rounds(
 
 const MEMBER_WRITE: &str = "member_write";
 
+/// Which of a call's arguments each parameter of `callable` holds, with the
+/// variable it binds and where. The receiver's is no argument.
+fn parameters(callable: crate::model::file_analysis::SymbolId, params: &[SkelParam]) -> Vec<(String, Point, crate::model::witnesses::Parameter)> {
+    use crate::model::file_analysis::ParamPass;
+    use crate::model::witnesses::{Parameter, Takes, WitnessAttachment};
+    let names = || params.iter().filter_map(|p| p.info.label().map(str::to_string)).collect::<Vec<_>>();
+    let written = params.iter().filter(|p| !p.info.is_invocant());
+    let places = crate::model::file_analysis::arguments_of(params.iter().map(|p| &p.info));
+    written
+        .zip(places)
+        .filter_map(|(p, (info, place))| {
+            let from = place.unwrap_or(0);
+            let takes = match info.pass {
+                ParamPass::RestPositional => Takes::Places { from, beside: None },
+                ParamPass::Rest => Takes::Places { from, beside: Some(names()) },
+                ParamPass::RestNamed => Takes::Names { but: names() },
+                ParamPass::Positional | ParamPass::Either | ParamPass::Named => Takes::One { place, name: info.label().map(str::to_string) },
+            };
+            Some((p.binds.clone(), info.binding_site?, Parameter { callable, takes, default: p.default.map(WitnessAttachment::Expr) }))
+        })
+        .collect()
+}
+
 /// The model symbol a skeleton def mints, as the `i`-th symbol.
 fn skel_symbol(i: usize, s: &SkelSymbol) -> crate::model::file_analysis::Symbol {
     use crate::model::file_analysis::{Symbol, SymbolDetail, SymbolId};
@@ -2510,7 +2559,7 @@ fn skel_symbol(i: usize, s: &SkelSymbol) -> crate::model::file_analysis::Symbol 
             },
             // A callable whose parameter list the document states.
             (DefCap::Sub | DefCap::Method | DefCap::Anon, _) if s.params.is_some() => SymbolDetail::Sub {
-                params: s.params.clone().unwrap_or_default(),
+                params: s.params.iter().flatten().map(|p| p.info.clone()).collect(),
                 is_method: s.kind == DefCap::Method,
                 doc: None,
                 opaque_return: false,

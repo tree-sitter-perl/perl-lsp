@@ -13,7 +13,7 @@
 
 use super::engine::{self, AskCall, Aux, AuxOp, Question};
 use crate::model::file_analysis::{InferredType, WriteKey};
-use crate::model::witnesses::reducers::{Handed, PassedArgs};
+use crate::model::witnesses::reducers::{Handed, PassedArgs, PassedAs};
 use crate::model::witnesses::{ArgCount, CallDemand, Callee, ConclusionKey, ProjectionStep, WitnessAttachment};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -60,7 +60,7 @@ pub enum StoredOp {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StoredArgs {
     pub values: Vec<InferredType>,
-    pub gives: Vec<crate::model::file_analysis::EntryGives>,
+    pub passed_as: Vec<PassedAs>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -119,7 +119,7 @@ pub struct StoredKey {
     pub key: ConclusionKey,
     pub receiver: bool,
     pub nargs: u32,
-    pub gives: Vec<crate::model::file_analysis::EntryGives>,
+    pub passed_as: Vec<PassedAs>,
     pub arity: ArgCount,
     pub demand: Option<CallDemand>,
 }
@@ -248,7 +248,7 @@ fn local_in(x: &InferredType) -> Option<Unstorable> {
 }
 
 fn args_of(a: &PassedArgs) -> StoredArgs {
-    StoredArgs { values: a.to_vec(), gives: a.gives().to_vec() }
+    StoredArgs { values: a.to_vec(), passed_as: a.passed_as().to_vec() }
 }
 
 fn demand_of(h: Handed) -> StoredDemand {
@@ -361,7 +361,7 @@ pub fn load(s: &StoredSystem) -> Option<InferredType> {
     let names: Vec<u32> = s.eqs.iter().map(|_| engine::adopt_aux(placeholder())).collect();
     let map = |n: u32| n.checked_sub(engine::AUX_BASE).and_then(|i| names.get(i as usize).copied());
     let read = |x: &InferredType| rename(x, &map);
-    let args = |a: &StoredArgs| PassedArgs::from_places(a.values.iter().map(read).collect(), &a.gives);
+    let args = |a: &StoredArgs| PassedArgs::passed_like(a.values.iter().map(read).collect(), &a.passed_as);
     let handed = |d: StoredDemand| Handed { demand: d.demand, forwarded: d.forwarded };
     for (eq, name) in s.eqs.iter().zip(&names) {
         let op = match &eq.op {

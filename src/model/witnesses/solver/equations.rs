@@ -315,7 +315,7 @@ impl Says<'_> {
     fn args(&mut self, a: &StoredArgs) {
         a.values.len().hash(&mut self.h);
         a.values.iter().for_each(|t| self.ty(t));
-        self.plain(&a.gives);
+        self.plain(&a.passed_as);
     }
 
     fn equation(&mut self, StoredEq { base, op }: &StoredEq, names: &Names) {
