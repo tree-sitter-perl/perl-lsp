@@ -3158,6 +3158,42 @@ template <typename T> struct formatter<T*, char> { int fmt_partial(); };
     );
 }
 
+/// What a member of a template instance gives is read off the
+/// specialization the instance picks, used directly or stored first: a
+/// method's return and a field, on a partial one and a full one.
+#[test]
+fn a_stored_member_of_a_specialization_dispatches_as_a_direct_one() {
+    let fa = cpp_fa(
+        "struct Widget { void spin(); };
+template <typename T, typename C> struct codec { int parse(); };
+template <typename T> struct codec<T*, char> { T deref(); T held; };
+template <> struct codec<int, char> { Widget whole(); };
+void use_them() {
+    codec<Widget*, char> cp;
+    cp.deref().spin();
+    auto a = cp.deref();
+    a.spin();
+    cp.held.spin();
+    auto b = cp.held;
+    b.spin();
+    codec<int, char> ce;
+    ce.whole().spin();
+    auto c = ce.whole();
+    c.spin();
+}
+",
+    );
+    let policy = crate::model::file_analysis::ReceiverPolicy::Navigate;
+    let on: Vec<(usize, Option<String>)> = fa
+        .refs()
+        .iter()
+        .filter(|r| r.target_name == "spin")
+        .map(|r| (r.span.start.row, fa.receiver_classes(r, None, policy).single().map(str::to_string)))
+        .collect();
+    let widget = || Some("Widget".to_string());
+    assert_eq!(on, vec![(6, widget()), (8, widget()), (9, widget()), (11, widget()), (13, widget()), (15, widget())]);
+}
+
 #[test]
 fn cpp_out_of_line_template_member_joins_base_class() {
     let fa = cpp_fa(

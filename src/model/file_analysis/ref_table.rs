@@ -57,21 +57,6 @@ pub struct RefTable {
     #[serde(skip, default)]
     placed: OnceLock<Nesting>,
 
-    /// Call-shaped refs (MethodCall / FunctionCall) sorted by
-    /// `(start, end, index)`: the call spanning exactly an expression, by
-    /// binary search.
-    #[serde(skip, default)]
-    calls_by_span: Vec<usize>,
-    /// Member refs spanning only their member token (the pack shape; a
-    /// Perl MethodCall spans the whole call) sorted by `(invocant start,
-    /// index)`: the member-chain hop, found by where its receiver opens.
-    #[serde(skip, default)]
-    member_hops: Vec<usize>,
-    /// Most calls sharing one start point: a fluent chain's calls all open
-    /// where its first receiver does, so this is the file's deepest chain.
-    #[serde(skip, default)]
-    longest_call_chain: usize,
-
     /// Per-site macro delegation, minted by the build: the use at ref `i`
     /// IS a use of every name in its chain, so it is indexed (and
     /// row-shredded) under each delegate's key too — the backward half of
@@ -238,36 +223,6 @@ impl RefTable {
         }
     }
 
-    /// Calls in the file's deepest fluent chain (`a->b->c` is 2, the
-    /// receiver `a` is no call).
-    /// Call-shaped refs opening at `start`, sorted by `(end, index)`. A
-    /// query-time lookup by position reads an index like this one: a scan
-    /// of every ref per query is quadratic per file, since expression
-    /// typing asks once per receiver hop.
-    pub fn calls_starting_at(&self, start: Point) -> &[usize] {
-        let lo = self.calls_by_span.partition_point(|&i| self.refs[i].span.start < start);
-        let hi = self.calls_by_span.partition_point(|&i| self.refs[i].span.start <= start);
-        &self.calls_by_span[lo..hi]
-    }
-
-    /// Member-token refs whose invocant opens at `start`, in ref order.
-    pub fn member_hops_at(&self, start: Point) -> &[usize] {
-        let lo = self.member_hops.partition_point(|&i| member_hop_key(&self.refs[i]) < Some(start));
-        let hi = self.member_hops.partition_point(|&i| member_hop_key(&self.refs[i]) <= Some(start));
-        &self.member_hops[lo..hi]
-    }
-
-    pub fn longest_call_chain(&self) -> usize {
-        self.longest_call_chain
-    }
-
-    /// The first call-shaped ref whose span is exactly `span`.
-    pub fn call_spanning(&self, span: Span) -> Option<usize> {
-        let key = |i: usize| (self.refs[i].span.start, self.refs[i].span.end);
-        let at = self.calls_by_span.partition_point(|&i| key(i) < (span.start, span.end));
-        self.calls_by_span.get(at).copied().filter(|&i| self.refs[i].span == span)
-    }
-
     /// Every ref's relational row seed, in ref order. A delegated use adds
     /// one seed per delegate key, so retrieval for the delegate finds it.
     pub fn row_seeds(&self, names: &NameSpellings) -> Vec<RefRowSeed> {
@@ -331,59 +286,12 @@ impl RefTable {
             v.retain(|&i| i < base);
             !v.is_empty()
         });
-        self.calls_by_span.retain(|&i| i < base);
-        self.member_hops.retain(|&i| i < base);
-        let refs = &self.refs;
-        self.longest_call_chain = self
-            .calls_by_span
-            .chunk_by(|&a, &b| refs[a].span.start == refs[b].span.start)
-            .map(<[usize]>::len)
-            .max()
-            .unwrap_or(0);
     }
 
-    /// Rebuild every index from the current refs. Both the name/target
-    /// lookups and the call index.
+    /// Rebuild the name and target lookups from the current refs: after a
+    /// build, and after enrichment or a view rewrote the refs above the
+    /// baseline.
     pub fn rebuild_indices(&mut self, names: &NameSpellings) {
-        self.touched();
-        self.by_key.clear();
-        self.by_target.clear();
-        self.calls_by_span.clear();
-        self.member_hops.clear();
-        self.placed = OnceLock::new();
-        for i in 0..self.refs.len() {
-            self.index_keys(i, names);
-            let r = &self.refs[i];
-            if let Some(sym_id) = r.resolved_symbol() {
-                self.by_target.entry(sym_id).or_default().push(i);
-            }
-            // A construction's ref sits on its class token, whose value is
-            // the class: the constructed value is the `new` expression's.
-            if matches!(r.kind, RefKind::MethodCall { .. } | RefKind::FunctionCall | RefKind::Bareword) && !r.constructs() {
-                self.calls_by_span.push(i);
-            }
-            if member_hop_key(r).is_some() {
-                self.member_hops.push(i);
-            }
-        }
-        let refs = &self.refs;
-        self.calls_by_span.sort_by_key(|&i| (refs[i].span.start, refs[i].span.end, i));
-        self.member_hops.sort_by_key(|&i| (member_hop_key(&refs[i]), i));
-        self.longest_call_chain = self
-            .calls_by_span
-            .chunk_by(|&a, &b| refs[a].span.start == refs[b].span.start)
-            .map(<[usize]>::len)
-            .max()
-            .unwrap_or(0);
-    }
-
-    /// Refresh the lookups after enrichment or a view rewrote the refs above
-    /// the baseline. The name/target lookups are rebuilt whole; the
-    /// positional ones (`calls_by_span`, `member_hops`) keep their baseline
-    /// prefix and re-index only the suffix, which is usually key refs and
-    /// costs no sort. A view's applied emission can append calls there (a
-    /// plugin's method-call ref held on its receiver).
-    pub fn refresh_name_target_indices(&mut self, names: &NameSpellings) {
         self.touched();
         self.by_key.clear();
         self.by_target.clear();
@@ -393,34 +301,6 @@ impl RefTable {
                 self.by_target.entry(sym_id).or_default().push(i);
             }
         }
-        let base = self.base_count.min(self.refs.len());
-        let had_suffix = self.calls_by_span.iter().chain(&self.member_hops).any(|&i| i >= base);
-        self.calls_by_span.retain(|&i| i < base);
-        self.member_hops.retain(|&i| i < base);
-        let mut grew = false;
-        for i in base..self.refs.len() {
-            let r = &self.refs[i];
-            if matches!(r.kind, RefKind::MethodCall { .. } | RefKind::FunctionCall | RefKind::Bareword) && !r.constructs() {
-                self.calls_by_span.push(i);
-                grew = true;
-            }
-            if member_hop_key(r).is_some() {
-                self.member_hops.push(i);
-                grew = true;
-            }
-        }
-        if !grew && !had_suffix {
-            return;
-        }
-        let refs = &self.refs;
-        self.calls_by_span.sort_by_key(|&i| (refs[i].span.start, refs[i].span.end, i));
-        self.member_hops.sort_by_key(|&i| (member_hop_key(&refs[i]), i));
-        self.longest_call_chain = self
-            .calls_by_span
-            .chunk_by(|&a, &b| refs[a].span.start == refs[b].span.start)
-            .map(<[usize]>::len)
-            .max()
-            .unwrap_or(0);
     }
 
     /// Strip the resident refs and every index over them — the refs
@@ -433,9 +313,6 @@ impl RefTable {
         self.by_key = HashMap::new();
         self.by_target = HashMap::new();
         self.placed = OnceLock::new();
-        self.calls_by_span = Vec::new();
-        self.member_hops = Vec::new();
-        self.longest_call_chain = 0;
         self.delegates = RefDelegates::default();
         self.evicted = true;
     }
@@ -466,10 +343,7 @@ impl RefTable {
                 .sum::<usize>()
             + self.delegates.heap_bytes();
 
-        let mut b = mcap(&self.by_target)
-            + mcap(&self.by_key)
-            + (self.calls_by_span.capacity() + self.member_hops.capacity()) * std::mem::size_of::<usize>()
-            + self.placed.get().map_or(0, Nesting::heap_bytes);
+        let mut b = mcap(&self.by_target) + mcap(&self.by_key) + self.placed.get().map_or(0, Nesting::heap_bytes);
         for (k, v) in &self.by_key {
             b += k.capacity() + v.capacity() * std::mem::size_of::<usize>();
         }
@@ -478,13 +352,6 @@ impl RefTable {
         }
         h.rebuilt_indices += b;
     }
-}
-
-/// Where a member-token ref's receiver opens: the `member_hops` key, `None`
-/// for every other ref.
-fn member_hop_key(r: &Ref) -> Option<Point> {
-    let site = r.member_site()?;
-    (site.name_span == r.span).then_some(site.invocant_span?.start)
 }
 
 impl std::ops::Index<usize> for RefTable {
