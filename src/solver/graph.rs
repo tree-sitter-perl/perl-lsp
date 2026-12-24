@@ -821,6 +821,13 @@ enum Op {
     /// bottom. Structure stays lazy: the slots still name cells.
     Ctor(Arm),
     Join(Vec<N>),
+    /// Members several joins share, held once: a member of joins alone, so
+    /// nothing else of the program reads it. Its value is not cut (`form`),
+    /// and is brought up to date with its members' before anything reads it
+    /// (`Store::bring_parts_current`): a join over it answers, round for
+    /// round, what it would with every member spelled out (Lean:
+    /// Solver/PartCells.lean, `round_same`, `lag_wrong`).
+    Part(Vec<N>),
     Read(N, Step),
     Extend(N, Vec<Step>, N),
     When(N, Guard, N),
@@ -835,7 +842,7 @@ impl Op {
             Op::Const | Op::Hole => vec![],
             Op::Alias(m) => vec![*m],
             Op::Ctor(a) => a.slots().iter().map(|s| s.n).collect(),
-            Op::Join(set) => set.clone(),
+            Op::Join(set) | Op::Part(set) => set.clone(),
             Op::Read(b, _) => vec![*b],
             Op::Extend(b, _, v) | Op::When(b, _, v) => vec![*b, *v],
             Op::Below(site) => {
@@ -844,6 +851,14 @@ impl Op {
             }
         }
     }
+}
+
+/// A step that gives of a join what it gives of each member, joined.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum MemberStep {
+    Read(Step),
+    /// An escape (`Core::opening`).
+    Opened,
 }
 
 /// Counters every run reports; `resist` lists what was not eliminated.
@@ -914,8 +929,18 @@ pub struct Core {
     read_log: Option<Vec<N>>,
     /// The cells it read one key of (`cur_key`), by that key.
     key_log: Option<Vec<(N, String)>>,
+    /// The members of each join cell, which a join that takes the cell in
+    /// takes instead of it: a join is a set of these whichever order its
+    /// inputs came in.
     join_base: HashMap<N, Vec<N>>,
     join_memo: HashMap<Vec<N>, N>,
+    /// The parts (`Op::Part`) by their members.
+    part_memo: HashMap<Vec<N>, N>,
+    /// The parts each cell is a member of: what must hear of its change
+    /// before anything reads them (`Store::bring_parts_current`).
+    part_holders: HashMap<N, Vec<N>>,
+    /// What a part became member by member (`part_by_member`), by the step.
+    part_steps: HashMap<(N, MemberStep), N>,
     /// `join2`'s answers by their two inputs: the rounds join the same
     /// two slots again on every evaluation. Cleared with `join_memo`'s
     /// dead entries (`seal`).
@@ -1042,6 +1067,10 @@ impl std::ops::DerefMut for Store {
 }
 
 pub const UNION_WIDTH_CAP: usize = 4;
+
+/// The most members a join of the program holds itself: more are one
+/// `Op::Part` (`Core::seal`).
+const MOST_SPELLED: usize = 4;
 
 /// How a solve runs. `Default` is the production solve; every other setting
 /// exists for tests and checks that compare a solve with a variant of itself
@@ -1348,7 +1377,7 @@ impl Store {
         // a cell's place in `cells`: the worklist keeps that order, so the
         // cells a round makes get the ids full rounds give them
         let mut pos: HashMap<N, usize> = cells.iter().enumerate().map(|(i, &c)| (c, i)).collect();
-        let mut dirty: Vec<usize> = (0..cells.len()).collect();
+        let mut dirty: Vec<usize> = (0..cells.len()).filter(|&i| !self.core.is_part(cells[i])).collect();
         // the cells a change made due while nothing reached them
         let mut due: HashSet<N> = HashSet::default();
         // evaluation work since the last walk of what is reached, and what
@@ -1367,6 +1396,13 @@ impl Store {
         let mut joined_at: HashMap<N, (u64, Vec<N>)> = HashMap::default();
         let mut moved_at: HashMap<N, u64> = HashMap::default();
         let mut rounds = 0u64;
+        for (c, _) in self.bring_parts_current(&[], &cells.clone(), &mut rd, &mut cells) {
+            moved_at.insert(c, rounds);
+        }
+        (pos.len()..cells.len()).for_each(|i| {
+            pos.insert(cells[i], i);
+            dirty.extend((!self.core.is_part(cells[i])).then_some(i));
+        });
         loop {
             rounds += 1;
             let made = self.core.ops.len();
@@ -1387,7 +1423,7 @@ impl Store {
                     m as N
                 };
                 i += 1;
-                if !self.live(c) {
+                if !self.live(c) || self.core.is_part(c) {
                     continue;
                 }
                 let (op, read, keyed) = match (&self.core.ops[c as usize], incremental) {
@@ -1414,7 +1450,7 @@ impl Store {
                 if check_mono {
                     if let Some(p) = last_op.get(&c) {
                         let mut j = op.clone();
-                        self.core.join_vals_into(&mut j, p);
+                        self.core.join_cell_into(c, &mut j, p);
                         if j != op {
                             self.core.stats.mono_syntactic += 1;
                             unmono.push((c, p.clone(), op.clone(), rounds));
@@ -1424,7 +1460,7 @@ impl Store {
                 }
                 let old = self.core.get(&self.vals, c);
                 let mut acc = old.clone();
-                self.core.join_vals_into(&mut acc, &op);
+                self.core.join_cell_into(c, &mut acc, &op);
                 if &acc != self.core.get(&self.vals, c) {
                     pending.push((c, acc));
                 }
@@ -1445,7 +1481,8 @@ impl Store {
             pending.sort_by_key(|(c, _)| *c);
             // an evaluation that changed nothing may still read, for the
             // first time, a cell that is due
-            if pending.is_empty() && due.is_empty() {
+            let made: Vec<N> = (made as N..self.core.ops.len() as N).filter(|&m| self.core.is_part(m)).collect();
+            if pending.is_empty() && due.is_empty() && made.is_empty() {
                 break;
             }
             let mut woken: Vec<(N, Vec<N>)> = Vec::with_capacity(pending.len());
@@ -1454,6 +1491,15 @@ impl Store {
                 woken.push((*c, rd.woken(*c, changed_keys(&self.vals[*c as usize], v, self.core.cfg.rules.list_into_map).as_deref())));
                 self.commit(*c, v.clone());
             }
+            let moved: Vec<N> = pending.iter().map(|(c, _)| *c).collect();
+            let more = cells.len();
+            for (c, readers) in self.bring_parts_current(&moved, &made, &mut rd, &mut cells) {
+                moved_at.insert(c, rounds);
+                woken.push((c, readers));
+            }
+            (more..cells.len()).for_each(|i| {
+                pos.insert(cells[i], i);
+            });
             let mut readers: Vec<N> = woken.into_iter().flat_map(|(_, rs)| rs).filter(|r| pos.contains_key(r)).collect();
             readers.sort_unstable();
             readers.dedup();
@@ -1504,7 +1550,7 @@ impl Store {
             let op = self.core.eval(&self.vals, c);
             let now = self.core.get(&self.vals, c).clone();
             let mut acc = now.clone();
-            self.core.join_vals_into(&mut acc, &op);
+            self.core.join_cell_into(c, &mut acc, &op);
             assert!(acc == now, "a settled cell {c} ({:?}) moved on one more evaluation: {now:?} -> {acc:?}", self.core.ops[c as usize]);
         }
         if whole {
@@ -1517,7 +1563,7 @@ impl Store {
             let held: HashSet<N> = cells.iter().filter(|c| reach.has(**c)).flat_map(|&c| self.core.get(&self.vals, c).arms.iter().flat_map(|a| a.slots()).map(|s| s.n).collect::<Vec<_>>()).collect();
             for m in made..self.core.ops.len() {
                 assert!(
-                    matches!(self.core.ops[m], Op::Join(_)) && !held.contains(&(m as N)),
+                    matches!(self.core.ops[m], Op::Join(_) | Op::Part(_)) && !held.contains(&(m as N)),
                     "one more evaluation of a settled store made a cell a value holds: n{m} {:?}",
                     self.core.ops[m]
                 );
@@ -1542,6 +1588,64 @@ impl Store {
         keyed.sort_unstable();
         keyed.dedup();
         (op, read, keyed)
+    }
+
+    /// The parts that hold a cell of `moved`, and the parts among `made`,
+    /// take what their members hold now, members first (a part is made after
+    /// each it holds). A part adds no equation of its own to the rounds, it
+    /// is its members read together: left to a round it would tell of them a
+    /// round late, and a join that heard of others first may have been cut.
+    /// A cell the join of two members makes is evaluated here, and is the
+    /// SCC's from now on. What changed, each with who read it before.
+    fn bring_parts_current(&mut self, moved: &[N], made: &[N], rd: &mut Readers, cells: &mut Vec<N>) -> Vec<(N, Vec<N>)> {
+        // the members to take in, `None` for all of them
+        let mut due: std::collections::BTreeMap<N, Option<Vec<N>>> = Default::default();
+        due.extend(made.iter().filter(|&&p| self.live(p) && self.core.is_part(p)).map(|&p| (p, None)));
+        let tell = |s: &Store, due: &mut std::collections::BTreeMap<N, Option<Vec<N>>>, m: N| {
+            for &p in s.core.part_holders.get(&m).into_iter().flatten().filter(|&&p| s.live(p)) {
+                if let Some(some) = due.entry(p).or_insert_with(|| Some(vec![])) {
+                    some.push(m);
+                }
+            }
+        };
+        moved.iter().for_each(|&m| tell(self, &mut due, m));
+        let mut out = vec![];
+        while let Some((p, some)) = due.pop_first() {
+            let members = some.unwrap_or_else(|| self.core.ops[p as usize].operands(&self.core.sites));
+            self.core.charge(1 + members.len() as u64, 0);
+            let held: Vec<Val> = members.into_iter().map(|m| self.core.cur_unlogged(&self.vals, m)).collect();
+            let mut m = self.core.ops.len();
+            let acc = self.core.join_all(self.vals[p as usize].clone(), &held);
+            let mut born = vec![];
+            while m < self.core.ops.len() {
+                let c = m as N;
+                if self.core.is_part(c) {
+                    due.insert(c, None);
+                    cells.push(c);
+                } else if self.live(c) {
+                    let (v, read, keyed) = self.eval_logged(c);
+                    self.core.charge(eval_work(&read, &keyed), 0);
+                    rd.note(&self.core.frozen, c, read, keyed);
+                    cells.push(c);
+                    born.push((c, v));
+                }
+                m += 1;
+            }
+            self.flush();
+            for (c, v) in born {
+                if v != self.vals[c as usize] {
+                    self.commit(c, v);
+                    out.push((c, vec![]));
+                }
+            }
+            if acc != self.vals[p as usize] {
+                let keys = changed_keys(&self.vals[p as usize], &acc, self.core.cfg.rules.list_into_map);
+                out.push((p, rd.woken(p, keys.as_deref())));
+                self.commit(p, acc);
+                tell(self, &mut due, p);
+            }
+        }
+        out
     }
 
     /// `S[c] := v`, a change: the rank must rise, and with the I1 check on,
@@ -1604,6 +1708,7 @@ impl Store {
         let roots = cells.len();
         let mut rd = Readers::default();
         let mut passes = 0u64;
+        self.bring_parts_current(&[], &cells.clone(), &mut rd, &mut cells);
         loop {
             if self.core.spent {
                 return passes;
@@ -1613,7 +1718,7 @@ impl Store {
             rng.shuffle(&mut order);
             let mut changed: Vec<N> = vec![];
             for c in order {
-                if !self.live(c) {
+                if !self.live(c) || self.core.is_part(c) {
                     continue;
                 }
                 let made = self.core.ops.len();
@@ -1626,9 +1731,13 @@ impl Store {
                 // made cell is evaluated before anything commits
                 let (mut m, mut joined) = (made, 0);
                 let mut accs: Vec<(N, Val)> = vec![];
+                let mut parts: Vec<N> = vec![];
                 loop {
                     while m < self.core.ops.len() {
-                        if self.live(m as N) {
+                        if self.core.is_part(m as N) {
+                            parts.push(m as N);
+                            cells.push(m as N);
+                        } else if self.live(m as N) {
                             let (op, read, keyed) = self.eval_logged(m as N);
                             self.core.charge(eval_work(&read, &keyed), 0);
                             rd.note(&self.core.frozen, m as N, read, keyed);
@@ -1640,7 +1749,7 @@ impl Store {
                     while joined < batch.len() {
                         let (c, op) = &batch[joined];
                         let mut acc = self.core.get(&self.vals, *c).clone();
-                        self.core.join_vals_into(&mut acc, op);
+                        self.core.join_cell_into(*c, &mut acc, op);
                         accs.push((*c, acc));
                         joined += 1;
                     }
@@ -1649,12 +1758,15 @@ impl Store {
                     }
                 }
                 self.flush();
+                let before = changed.len();
                 for (c, acc) in accs {
                     if acc != self.vals[c as usize] {
                         self.commit(c, acc);
                         changed.push(c);
                     }
                 }
+                let moved = self.bring_parts_current(&changed[before..], &parts, &mut rd, &mut cells);
+                changed.extend(moved.into_iter().map(|(c, _)| c));
             }
             if changed.is_empty() {
                 break;
@@ -1862,6 +1974,9 @@ impl Core {
             cell_evals: vec![],
             join_base: HashMap::default(),
             join_memo: HashMap::default(),
+            part_memo: HashMap::default(),
+            part_holders: HashMap::default(),
+            part_steps: HashMap::default(),
             join2_memo: HashMap::default(),
             passing: None,
             read_memo: HashMap::default(),
@@ -1987,7 +2102,25 @@ impl Core {
         (slots, h)
     }
 
-    fn norm(&mut self, mut v: Val) -> Val {
+    /// `v` in the form a value is read in.
+    fn norm(&mut self, v: Val) -> Val {
+        // width is a rule of every value, not only of a join's: an
+        // evaluation that builds its own arms (a write's) is in the form
+        // it prints in too, or a round compares a raw value with its join
+        let v = self.form(v);
+        self.widened(v)
+    }
+
+    /// `v` in the form cell `c` holds it in.
+    fn cell_form(&mut self, c: N, v: Val) -> Val {
+        match self.is_part(c) {
+            true => self.form(v),
+            false => self.norm(v),
+        }
+    }
+
+    /// Each arm of `v` in its one spelling; how many there are is not asked.
+    fn form(&mut self, mut v: Val) -> Val {
         // an arm an evaluation built itself is spelled as a join spells it
         // (`joined`)
         let maps = self.cfg.rules.list_into_map;
@@ -1999,10 +2132,7 @@ impl Core {
             v.abs = v.abs.without_undef();
         }
         if !v.arms.iter().any(|a| matches!(a, Arm::Seq { rest, suffix, .. } if *rest > 0 && *suffix > 0)) {
-            // width is a rule of every value, not only of a join's: an
-            // evaluation that builds its own arms (a write's) is in the form
-            // it prints in too, or a round compares a raw value with its join
-            return self.widened(v);
+            return v;
         }
         let mut arms = Vec::with_capacity(v.arms.len());
         for a in std::mem::take(&mut v.arms) {
@@ -2015,7 +2145,7 @@ impl Core {
             });
         }
         v.arms = self.joined(arms);
-        self.widened(v)
+        v
     }
 
     fn thunk(&mut self, op: Op) -> N {
@@ -2045,51 +2175,54 @@ impl Core {
     }
 
     /// After the holes made from `start` on are filled: every equation
-    /// names cells, not holes, and every join's set is its leaves (the
-    /// members that are not joins, through joins and aliases; a join met
-    /// again adds nothing, `X = X | B` being `B`), one cell per set. Two ids
-    /// then never stand for one set, which the rounds' `==` relies on.
+    /// names cells, not holes, and every join is a set of members that are
+    /// not joins, one cell per set. Joins that name each other are one (a
+    /// join met again adds nothing, `X = X | B` being `B`). More than
+    /// `MOST_SPELLED` members are one, their `Part`: of N joins, each of the
+    /// one before and a value more, spelled out, the last lists N and all of
+    /// them N squared.
     pub fn seal(&mut self, start: N) {
-        self.seal_cells(start);
-    }
-
-    fn seal_cells(&mut self, start: N) {
         let n = self.ops.len();
         let first_fresh = n - self.fresh.len();
         let mut walked = (n - start as usize) as u64;
-        for c in start as usize..n {
-            if self.frozen[c] {
-                continue;
-            }
-            let Op::Join(set) = &self.ops[c] else { continue };
-            let mut stack = set.clone();
-            let mut seen: HashSet<N> = HashSet::default();
-            seen.insert(c as N);
-            let mut out = vec![];
-            while let Some(m) = stack.pop() {
-                walked += 1;
-                let m = self.resolve(m);
-                if !seen.insert(m) {
-                    continue;
+        let joins: Vec<N> = (start..n as N).filter(|&c| !self.frozen[c as usize] && matches!(self.ops[c as usize], Op::Join(_))).collect();
+        let place: HashMap<N, usize> = joins.iter().enumerate().map(|(i, &c)| (c, i)).collect();
+        let members = |s: &Core, c: N| -> Vec<N> {
+            let Op::Join(set) = &s.ops[c as usize] else { return vec![] };
+            set.iter().map(|&m| s.resolve(m)).collect()
+        };
+        let named: Vec<Vec<usize>> = joins.iter().map(|&c| members(self, c).iter().filter_map(|m| place.get(m).copied()).collect()).collect();
+        // Each after the joins it names, so what they are is settled.
+        let circles = super::solve::components(&named);
+        let mut circle_of = vec![0; joins.len()];
+        for (k, circle) in circles.iter().enumerate() {
+            circle.iter().for_each(|&i| circle_of[i] = k);
+        }
+        for (k, circle) in circles.iter().enumerate() {
+            let c = circle.iter().map(|&i| joins[i]).min().expect("a component has a member");
+            let mut out: Vec<N> = vec![];
+            for &i in circle {
+                for m in members(self, joins[i]) {
+                    walked += 1;
+                    if place.get(&m).is_some_and(|&at| circle_of[at] == k) {
+                        continue;
+                    }
+                    match self.join_base.get(&m) {
+                        Some(of) => {
+                            walked += of.len() as u64;
+                            out.extend(of.iter().map(|&m| self.resolve(m)));
+                        }
+                        None => out.push(m),
+                    }
                 }
-                match &self.ops[m as usize] {
-                    Op::Join(set) => stack.extend(set.iter().copied()),
-                    _ if m == self.bottom => {}
-                    _ => out.push(m),
-                }
             }
+            out.retain(|&m| m != self.bottom);
             out.sort_unstable();
-            let to = match out.len() {
-                0 => Some(self.bottom),
-                1 => Some(out[0]),
-                _ => self.join_memo.get(&out).map(|&t| self.resolve(t)).filter(|&t| t != c as N),
-            };
-            match to {
-                Some(t) => self.ops[c] = Op::Alias(t),
-                None => {
-                    self.ops[c] = Op::Join(out.clone());
-                    self.join_base.insert(c as N, out.clone());
-                    self.join_memo.insert(out, c as N);
+            out.dedup();
+            let to = self.sealed(c, out);
+            for &i in circle {
+                if joins[i] != to {
+                    self.ops[joins[i] as usize] = Op::Alias(to);
                 }
             }
         }
@@ -2114,6 +2247,80 @@ impl Core {
             }
         }
         self.charge(walked, 0);
+    }
+
+    /// The cell that is the join of `set`, which is `c` where none is yet.
+    fn sealed(&mut self, c: N, mut set: Vec<N>) -> N {
+        if set.len() > MOST_SPELLED {
+            let (mut held, rest): (Vec<N>, Vec<N>) = set.iter().partition(|&&m| self.is_mark(m));
+            held.push(self.part(rest));
+            held.sort_unstable();
+            set = held;
+        }
+        match set[..] {
+            [] => return self.bottom,
+            [one] if !self.is_part(one) => return one,
+            _ => {}
+        }
+        if let Some(t) = self.join_memo.get(&set).map(|&t| self.resolve(t)).filter(|&t| t != c) {
+            return t;
+        }
+        self.ops[c as usize] = Op::Join(set.clone());
+        self.join_base.insert(c, set.clone());
+        self.join_memo.insert(set, c);
+        c
+    }
+
+    /// `set` (sorted, each once, no bottom), held as one member.
+    fn part(&mut self, set: Vec<N>) -> N {
+        if let [one] = set[..] {
+            return one;
+        }
+        if let Some(&p) = self.part_memo.get(&set) {
+            return p;
+        }
+        let p = self.thunk(Op::Part(set.clone()));
+        for &m in &set {
+            self.part_holders.entry(m).or_default().push(p);
+        }
+        self.part_memo.insert(set, p);
+        p
+    }
+
+    /// Whether `n` is a part.
+    fn is_part(&self, n: N) -> bool {
+        matches!(self.ops[self.resolve(n) as usize], Op::Part(_))
+    }
+
+    /// `st` of the member `m` of a join: `each` of it, or the part of `st`
+    /// of each of its own where it is one. A part is stepped over once.
+    fn part_by_member(&mut self, m: N, st: &MemberStep, each: &mut dyn FnMut(&mut Core, N) -> N) -> N {
+        let Op::Part(set) = &self.ops[m as usize] else { return each(self, m) };
+        let set = set.clone();
+        let key = (m, st.clone());
+        if let Some(&p) = self.part_steps.get(&key) {
+            // one forgotten since is found by no memo
+            if matches!(&self.ops[p as usize], Op::Part(of) if self.part_memo.get(of) == Some(&p)) {
+                return p;
+            }
+        }
+        let mut of: Vec<N> = set.iter().map(|&m| crate::util::stack::with_stack_headroom(|| self.part_by_member(m, st, each))).collect();
+        of.iter_mut().for_each(|m| *m = self.resolve(*m));
+        of.retain(|&m| m != self.bottom);
+        of.sort_unstable();
+        of.dedup();
+        if of.is_empty() {
+            return self.bottom;
+        }
+        let p = self.part(of);
+        self.part_steps.insert(key, p);
+        p
+    }
+
+    /// Whether a reader asks a slot for `m` among its members (`is_hoped`,
+    /// `rest_takes`): no join hides one.
+    fn is_mark(&self, m: N) -> bool {
+        m == self.hope || self.atom_memo.get("Numeric").is_some_and(|&n| self.resolve(n) == m)
     }
 
     /// Whether the value `v`, in a slot or the write of cell `w`, holds `w`
@@ -2216,7 +2423,7 @@ impl Core {
     /// slots of a literal. A part read off a value is another value.
     fn held_in(&self, n: N) -> Vec<N> {
         match &self.ops[n as usize] {
-            Op::Join(set) => set.iter().copied().collect(),
+            Op::Join(set) | Op::Part(set) => set.iter().copied().collect(),
             Op::Ctor(a) => a.slots().iter().map(|s| s.n).collect(),
             Op::Read(b, Step::P(ps)) if ps.keeps_its_base() => vec![*b],
             Op::Read(b, Step::Single | Step::P(PStep::Entries(..))) => vec![*b],
@@ -2477,6 +2684,11 @@ impl Core {
         if let [a, b] = inputs {
             return self.join2(*a, *b);
         }
+        self.join_of(inputs)
+    }
+
+    /// The join of `inputs`, which may be parts.
+    fn join_of(&mut self, inputs: &[N]) -> N {
         let mut set = Vec::new();
         for &i in inputs {
             let r = self.resolve(i);
@@ -2490,7 +2702,7 @@ impl Core {
         set.dedup();
         match set.len() {
             0 => self.bottom,
-            1 => set[0],
+            1 if !self.is_part(set[0]) => set[0],
             _ => {
                 if let Some(n) = self.join_memo.get(&set) {
                     return self.resolve(*n);
@@ -2631,8 +2843,9 @@ impl Core {
             // as is dropping what is absent), so a loop that copies what it
             // joins with its last copy makes no new cell each round.
             if let (Step::P(PStep::Stored | PStep::Present), Some(of)) = (st, self.join_base.get(&b).cloned()) {
-                let stored: Vec<N> = of.iter().map(|&m| self.read(m, std::slice::from_ref(st))).collect();
-                n = self.join(&stored);
+                let step = MemberStep::Read(st.clone());
+                let stored: Vec<N> = of.iter().map(|&m| self.part_by_member(m, &step, &mut |s, m| s.read(m, std::slice::from_ref(st)))).collect();
+                n = self.join_of(&stored);
                 continue;
             }
             n = match self.read_memo.get(&(b, st.clone())) {
@@ -2687,6 +2900,9 @@ impl Core {
                     self.join2_memo.clear();
                 }
             }
+            Op::Part(set) => {
+                drop_from(&mut self.part_memo, set, c);
+            }
             Op::Read(b, st) => {
                 drop_from(&mut self.read_memo, &(*b, st.clone()), c);
             }
@@ -2709,6 +2925,7 @@ impl Core {
             return;
         }
         self.join_memo.retain(|_, n| *n < from);
+        self.part_memo.retain(|_, n| *n < from);
         self.join2_memo.retain(|_, n| *n < from);
     }
 
@@ -2824,13 +3041,14 @@ impl Core {
     /// make cells; one made this round reads as its own equation over `S`
     /// (`cur`), whose operands are older than it, so the reading ends.
     /// `Op::Join` at `c` over just `members` (resolved), as `eval` would
-    /// fold them; the reads go unlogged, the caller names the whole set.
+    /// fold them; the reads go unlogged, the caller names the whole set. Not
+    /// cut: a member that did not move may take in arms of those that did.
     fn join_members(&mut self, vals: &[Val], c: N, members: impl Iterator<Item = N>) -> Val {
         self.stats.evals += 1;
         self.cell_evals[c as usize] += 1;
         let held: Vec<Val> = members.map(|b| self.cur_unlogged(vals, b)).collect();
         let v = self.join_all(Val::default(), &held);
-        self.norm(v)
+        self.form(v)
     }
 
     fn eval(&mut self, vals: &[Val], c: N) -> Val {
@@ -2844,7 +3062,7 @@ impl Core {
         let v = match op {
             Op::Const | Op::Hole | Op::Alias(_) => return self.val(vals, c),
             Op::Ctor(arm) => self.ctor_val(vals, c, arm),
-            Op::Join(set) => {
+            Op::Join(set) | Op::Part(set) => {
                 let held: Vec<Val> = set.into_iter().map(|b| self.cur(vals, b)).collect();
                 self.join_all(Val::default(), &held)
             }
@@ -2920,7 +3138,7 @@ impl Core {
                 }
             }
         };
-        self.norm(v)
+        self.cell_form(c, v)
     }
 
     /// `rank(v)` (design §3.2), compared lexicographically: top, then
@@ -3221,12 +3439,14 @@ impl Core {
         let members = self.join_base.get(&slot).cloned().unwrap_or_else(|| vec![slot]);
         let opened: Vec<N> = members
             .into_iter()
-            .map(|m| match self.stands_opened(vals, m) {
-                true => m,
-                false => self.opening(m),
+            .map(|m| {
+                self.part_by_member(m, &MemberStep::Opened, &mut |s, m| match s.stands_opened(vals, m) {
+                    true => m,
+                    false => s.opening(m),
+                })
             })
             .collect();
-        self.join(&opened)
+        self.join_of(&opened)
     }
 
     /// `n` once an escape ended on it.
@@ -3362,6 +3582,14 @@ impl Core {
         let join_base = &self.join_base;
         let passing = self.passing.as_mut().expect("a join of many is under way");
         passing.join(a, b, |n| join_base.get(&n).map(|b| b.as_slice()))
+    }
+
+    /// The join of two values of cell `c`, in the form it holds them in.
+    fn join_cell_into(&mut self, c: N, acc: &mut Val, v: &Val) {
+        match self.is_part(c) {
+            true => *acc = self.join_all(std::mem::take(acc), std::slice::from_ref(v)),
+            false => self.join_vals_into(acc, v),
+        }
     }
 
     /// One step of a join of many, which its caller widens once at the end
@@ -6971,6 +7199,9 @@ fn debug_str_bytes(k: &str) -> impl Iterator<Item = u8> + '_ {
         buf.into_iter().take(n)
     })
 }
+
+#[cfg(test)]
+mod part_tests;
 
 #[cfg(test)]
 mod sites_tests {

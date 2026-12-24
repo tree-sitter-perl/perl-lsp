@@ -189,7 +189,7 @@ fn show(t: &Option<Ty>) -> String {
     }
 }
 
-fn shown(s: &mut Store, n: N) -> String {
+pub(super) fn shown(s: &mut Store, n: N) -> String {
     let t = s.finalize(&[n]);
     show(&t[0])
 }
