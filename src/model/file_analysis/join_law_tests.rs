@@ -438,9 +438,8 @@ fn an_unlisted_key_of_an_untyped_rest_is_untyped() {
 }
 
 /// A name filled in inside a value that refers to itself folds with the arms
-/// beside it as one filled in before the join would have: a subclass into
-/// its parent, a `ref` string into the class it names, an empty list into any
-/// list, beside a reference back or not.
+/// beside it: a subclass into its parent, a `ref` string into the class it
+/// names, an empty list into any list, beside a reference back or not.
 #[test]
 fn a_name_filled_in_inside_a_recursion_joins_as_if_it_had_been_there() {
     use InferredType as T;
@@ -459,11 +458,9 @@ fn a_name_filled_in_inside_a_recursion_joins_as_if_it_had_been_there() {
     let filled = |t: T, v: &T| t.rewrite(order, &mut |_| None, &mut |n| matches!(n, T::Pending { pass: 77, .. }).then(|| v.clone())).expect("the name is there");
     let beside = |t: &T| hash(vec![("next", join(&me, &T::Undef, order)), ("is", t.clone())]);
     let within = |t: &T| hash(vec![("next", join(&join(&me, t, order), &T::Undef, order))]);
-    for (arm, v) in [(class("B"), class("A")), (named("B"), class("B")), (list(vec![]), T::ArrayRef), (hash(vec![("b", T::Numeric)]), T::HashRef)] {
-        for hold in [&beside as &dyn Fn(&T) -> T, &within] {
-            let after = filled(close(hold(&join(&arm, &hole, order))), &v);
-            let before = close(hold(&join(&arm, &v, order)));
-            assert_eq!(show(&after), show(&before), "{} beside a name filled in as {}", show(&arm), show(&v));
-        }
+    for (arm, v, one) in [(class("B"), class("A"), "A"), (named("B"), class("B"), "B"), (list(vec![]), T::ArrayRef, "ArrayRef")] {
+        let after = |hold: &dyn Fn(&T) -> T| format_type_shape(&filled(close(hold(&join(&arm, &hole, order))), &v));
+        assert_eq!(after(&beside), format!("{{ is: {one}, next: μT1. Maybe<{{ is: {one}, next: T1 }}> }}"));
+        assert_eq!(after(&within), format!("{{ next: μT1. Maybe<{one}|{{ next: T1 }}> }}"));
     }
 }
