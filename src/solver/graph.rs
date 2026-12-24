@@ -663,6 +663,8 @@ pub enum NeedUndef {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Hop {
     Hash(String),
+    /// Each of these keys, a write of its own (`one_write_each`).
+    Keys(std::sync::Arc<[String]>),
     Index(i64),
     AnyKey,
     AnyIndex,
@@ -2577,6 +2579,7 @@ impl Core {
     pub fn note_step(&mut self, st: &Step) {
         let idx = |i: i64| i.unsigned_abs() as usize + 1;
         match st {
+            Step::W(Hop::Keys(ks)) => ks.iter().for_each(|k| self.note_key(k)),
             Step::Key(k) | Step::EKey(k) | Step::W(Hop::Hash(k) | Hop::Default(k)) | Step::P(PStep::HashKey(k)) => self.note_key(k),
             Step::Index(i) | Step::W(Hop::Index(i)) | Step::P(PStep::ArrayIndex(i)) => self.note_len(idx(*i)),
             Step::P(PStep::Slot(k) | PStep::Tail(k)) => self.note_len(*k as usize + 1),
@@ -5429,6 +5432,15 @@ impl Core {
 
     fn write_arm(&mut self, vals: &[Val], a: &Arm, hops: &[Hop], vt: Option<N>, replaces: bool, site: &Site) -> Vec<Arm> {
         let Some((first, rest)) = hops.split_first() else { return vec![a.clone()] };
+        if let Hop::Keys(ks) = first {
+            let mut arms = vec![a.clone()];
+            let mut one = hops.to_vec();
+            for k in ks.iter() {
+                one[0] = Hop::Hash(k.clone());
+                arms = arms.iter().flat_map(|a| self.write_arm(vals, a, &one, vt, replaces, site)).collect();
+            }
+            return arms;
+        }
         // a hop the lab does not know (a splice, a merge) may change
         // anything below it: an escape, never "nothing new"
         if hops.iter().any(|h| matches!(h, Hop::Other(_))) {
@@ -5457,6 +5469,7 @@ impl Core {
                 let mut keys = keys.clone();
                 let mut krest = *krest;
                 match first {
+                    Hop::Keys(_) => unreachable!("taken one by one above"),
                     Hop::Hash(k) => match keys.iter().position(|(x, _)| x == k) {
                         None if removes(rest) => return vec![a.clone()],
                         // an escape the rest does not cover makes no key,
@@ -5650,6 +5663,7 @@ impl Core {
                 }
                 if !rest.is_empty() {
                     let i = match first {
+                        Hop::Keys(_) => unreachable!("taken one by one above"),
                         Hop::Index(i) => i,
                         // a position nothing names, with hops below: every slot
                         // may be the one written below (each at its own site),
@@ -5735,6 +5749,7 @@ impl Core {
                 }
                 let v = vt.unwrap_or(unk);
                 match first {
+                    Hop::Keys(_) => unreachable!("taken one by one above"),
                     Hop::Prepend => {
                         slots.insert(0, Self::lslot(v));
                         vec![seq(slots, r, sf)]
@@ -6797,6 +6812,46 @@ impl std::ops::Index<&N> for Sites {
     fn index(&self, n: &N) -> &Self::Output {
         &self.map[n]
     }
+}
+
+/// The escapes `paths`, laid in turn, as fewer: those that go on alike under
+/// keys of their own are one (`Hop::Keys`), as neither lands in the other's
+/// part and their order says nothing. A run of N keys handed out is then one
+/// write of the map, and not N copies of it.
+pub fn one_write_each(paths: Vec<Vec<Step>>) -> Vec<Vec<Step>> {
+    let mut out: Vec<(Option<Vec<String>>, Vec<Step>)> = Vec::new();
+    'paths: for path in paths {
+        let Some((Step::W(Hop::Hash(k)), rest)) = path.split_first() else {
+            out.push((None, path));
+            continue;
+        };
+        for (keys, on) in out.iter_mut().rev() {
+            let Some(keys) = keys else { break };
+            match (keys.contains(k), *on == rest) {
+                // the same escape again opens nothing more
+                (true, true) => continue 'paths,
+                (false, true) => {
+                    keys.push(k.clone());
+                    continue 'paths;
+                }
+                (true, false) => break,
+                (false, false) => {}
+            }
+        }
+        out.push((Some(vec![k.clone()]), rest.to_vec()));
+    }
+    out.into_iter()
+        .map(|(keys, rest)| match keys {
+            None => rest,
+            Some(mut keys) => {
+                let first = match keys.len() {
+                    1 => Hop::Hash(keys.remove(0)),
+                    _ => Hop::Keys(keys.into()),
+                };
+                std::iter::once(Step::W(first)).chain(rest).collect()
+            }
+        })
+        .collect()
 }
 
 /// How many hops `hops_of` gives for the path.

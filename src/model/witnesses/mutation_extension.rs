@@ -284,7 +284,7 @@ fn untyped_slot(h: &Held) -> bool {
 
 /// Whether `t` names a pass, and every pass it names is an unknown the
 /// solver holds bare (`InferredType::holds_solver_name`, at any depth).
-fn names_only_held(t: &InferredType) -> bool {
+pub(super) fn names_only_held(t: &InferredType) -> bool {
     let mut named = false;
     let other = t.any_node(&mut |n| match n {
         InferredType::Pending { pass, so_far: None, part } if part.is_empty() && super::solver::engine::solves(*pass) => {

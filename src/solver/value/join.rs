@@ -1657,6 +1657,17 @@ pub(crate) fn part_in_store<K: Kinds>(base: &Value<K>, path: &[crate::solver::gr
     v
 }
 
+/// `base`, a value no unknown names, opened by the writes through `paths` in
+/// turn (`ValueStore::opened`); `None` where the store cannot hold or print
+/// it, or a write looks into a right side put off.
+pub(crate) fn opened_in_store<K: Kinds>(base: &Value<K>, paths: &[Vec<crate::solver::graph::Step>], order: &dyn TypeOrder) -> Option<Value<K>> {
+    let room: usize = paths.iter().map(Vec::len).sum();
+    let budget = super::lower::printed_size(base) + room + crate::solver::graph::PRINT_BUDGET;
+    let v = in_value_stores(|stores| stores.opened(base, paths, order, budget));
+    super::store::charge(&[base], v.as_ref());
+    v
+}
+
 /// TMP(one-join): the join in the asker's value store, or `None` where
 /// the store cannot hold or print it, or a join under way on this thread
 /// takes the answer as its own part: the store widens what it answers, and

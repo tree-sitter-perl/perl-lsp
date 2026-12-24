@@ -2095,6 +2095,13 @@ fn least() -> InferredType {
     InferredType::Never
 }
 
+/// The frame `name`, whose body is `t`, set aside for a later system: it
+/// answers its own name until that one is solved.
+fn set_aside(name: u32, t: &InferredType) -> ReducedValue {
+    super::solver::engine::defer_frame(name, t.clone());
+    ReducedValue::Type(InferredType::pending(name, None))
+}
+
 /// What a frame closes its name over.
 enum FrameBody {
     Value(InferredType),
@@ -2787,13 +2794,12 @@ impl QueryState {
         // up with it), never solved nor given up alone.
         // So is a round call's (`RoundCall::with`).
         if let Some(with) = round {
-            eng::defer_frame(name, t.clone());
+            let named = set_aside(name, t);
             eng::waits_for(name, with);
-            return Ok(ReducedValue::Type(InferredType::pending(name, None)));
+            return Ok(named);
         }
         if eng::holds_frame_open_above(name, t) {
-            eng::defer_frame(name, t.clone());
-            return Ok(ReducedValue::Type(InferredType::pending(name, None)));
+            return Ok(set_aside(name, t));
         }
         let opaque = self.first_rounds.get(&name).map_or(Some("no_log"), |round| crate::model::file_analysis::round_opaque(name, *round));
         let gap = match opaque {
@@ -2804,8 +2810,7 @@ impl QueryState {
                 // that frame's, as a body holding it is; or for a free name,
                 // and is solved where a reader binds it.
                 Err(SendGap::Open) => {
-                    eng::defer_frame(name, t.clone());
-                    return Ok(ReducedValue::Type(InferredType::pending(name, None)));
+                    return Ok(set_aside(name, t));
                 }
                 Err(SendGap::Why(why)) => Some(why.to_string()),
             },
@@ -2850,8 +2855,7 @@ impl QueryState {
                 // The body holds a frame still open above: its equation is
                 // one of that frame's system, solved with it.
                 Err(eng::Unspelled::Foreign(p)) if p != name && (eng::frame_open(p) || eng::is_deferred(p) || eng::is_free(p)) => {
-                    eng::defer_frame(name, t.clone());
-                    return Ok(ReducedValue::Type(InferredType::pending(name, None)));
+                    return Ok(set_aside(name, t));
                 }
                 Err(eng::Unspelled::Foreign(p)) => format!("foreign.{}", eng::foreign_kind(p)),
                 Err(eng::Unspelled::Copy) => "copy".into(),
@@ -2974,7 +2978,7 @@ impl QueryState {
                             None => reg.dispatch_invoke(bag, q, self, call.site, &call.callee, Some(receiver), call.args.clone(), call.exact, call.demand),
                         },
                         (None, eng::AuxOp::Member(read)) => reg.read_step(bag, q, self, receiver, &read.step),
-                        (None, eng::AuxOp::Extend { .. } | eng::AuxOp::Project(_) | eng::AuxOp::Reference { .. } | eng::AuxOp::Ask(_) | eng::AuxOp::Relay { .. } | eng::AuxOp::When { .. }) => None,
+                        (None, eng::AuxOp::Extend { .. } | eng::AuxOp::Project(_) | eng::AuxOp::Reference { .. } | eng::AuxOp::Ask(_) | eng::AuxOp::Relay { .. } | eng::AuxOp::Opened { .. } | eng::AuxOp::When { .. }) => None,
                     };
                     self.dispatches.leave(made);
                     filling.moved = true;
@@ -6045,19 +6049,44 @@ impl ReducerRegistry {
                 }
             }
         };
+        let by: Vec<_> = reaching
+            .into_iter()
+            .filter(|w| is_escape(w))
+            .filter_map(|w| match &w.payload {
+                WitnessPayload::Extend(x) => Some((x.hops.clone(), x.replaces)),
+                _ => None,
+            })
+            .collect();
+        ReducedValue::Type(self.opened_by(bag, q, state, t, by))
+    }
+
+    /// `t` past the escapes `by`, each of which may have run: what the place
+    /// held, or anything the holder wrote there (Lean: `n(v ⊔ open_e(v))`),
+    /// one after the other. The run is one question to the solver, so a read
+    /// past N of them builds the value once and not N times.
+    fn opened_by(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, t: InferredType, by: Vec<(Vec<crate::model::file_analysis::WriteKey>, bool)>) -> InferredType {
+        use super::solver::engine as eng;
+        if by.is_empty() {
+            return t;
+        }
         let order = class_order(q);
+        if super::mutation_extension::names_only_held(&t) {
+            return eng::mint_aux(t, eng::AuxOp::Opened { by });
+        }
+        if let Some(opened) = eng::opened_closed(&t, &by, order) {
+            return opened;
+        }
+        crate::util::ghost_stats::count("opened.one_by_one");
         let mut t = t;
-        for w in reaching.into_iter().filter(|w| is_escape(w)) {
-            let WitnessPayload::Extend(x) = &w.payload else { continue };
-            // What the place held, or anything the holder wrote there
-            // (Lean: `n(v ⊔ open_e(v))`). A right side put off is typed
-            // where the escape goes through it, or it would stay closed.
+        for (hops, replaces) in by {
+            // A right side put off is typed where the escape goes through
+            // it, or it would stay closed.
             let mut open = t.clone();
-            if super::mutation_extension::extend_in_place_typing(&mut open, &x.hops, None, x.replaces, order, Some(&mut |l| self.force_lazy(bag, q.context, state, l))) {
+            if super::mutation_extension::extend_in_place_typing(&mut open, &hops, None, replaces, order, Some(&mut |l| self.force_lazy(bag, q.context, state, l))) {
                 t = crate::model::file_analysis::join(&t, &open, order);
             }
         }
-        ReducedValue::Type(t)
+        t
     }
 
     /// The place's part writes in `raw` laid over its value, read at the
@@ -10241,6 +10270,7 @@ impl ReducerRegistry {
                         }
                         shape
                     }
+                    eng::AuxOp::Opened { by } => self.opened_by(bag, q, state, a.base.clone(), by.clone()),
                     // Its cases are the registry's dispatch per class, joined
                     // by the solver's send rule.
                     eng::AuxOp::Send(call) if call.fills_in(bag) && call.args.iter().all(|a| a.passes_named().is_empty()) => {

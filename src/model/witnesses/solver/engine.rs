@@ -87,7 +87,7 @@ impl AuxOp {
         match self {
             AuxOp::Send(call) => Some(&call.cases),
             AuxOp::Member(read) => Some(&read.cases),
-            AuxOp::Extend { .. } | AuxOp::Project(_) | AuxOp::Reference { .. } | AuxOp::Ask(_) | AuxOp::Relay { .. } | AuxOp::When { .. } => None,
+            AuxOp::Extend { .. } | AuxOp::Project(_) | AuxOp::Reference { .. } | AuxOp::Ask(_) | AuxOp::Relay { .. } | AuxOp::Opened { .. } | AuxOp::When { .. } => None,
         }
     }
 
@@ -95,7 +95,7 @@ impl AuxOp {
         match self {
             AuxOp::Send(call) => Some(&mut call.cases),
             AuxOp::Member(read) => Some(&mut read.cases),
-            AuxOp::Extend { .. } | AuxOp::Project(_) | AuxOp::Reference { .. } | AuxOp::Ask(_) | AuxOp::Relay { .. } | AuxOp::When { .. } => None,
+            AuxOp::Extend { .. } | AuxOp::Project(_) | AuxOp::Reference { .. } | AuxOp::Ask(_) | AuxOp::Relay { .. } | AuxOp::Opened { .. } | AuxOp::When { .. } => None,
         }
     }
 
@@ -107,7 +107,7 @@ impl AuxOp {
         match self {
             AuxOp::Extend { hops, value: None, replaces: false } => hops.iter().all(|h| matches!(h, WriteKey::Unknown | WriteKey::AnyKey | WriteKey::AnyIndex)),
             AuxOp::Project(step) => matches!(step, crate::model::witnesses::ProjectionStep::Admits(_)),
-            AuxOp::Extend { .. } | AuxOp::Member(_) | AuxOp::Send(_) | AuxOp::Reference { .. } | AuxOp::Ask(_) | AuxOp::Relay { .. } | AuxOp::When { .. } => false,
+            AuxOp::Extend { .. } | AuxOp::Member(_) | AuxOp::Send(_) | AuxOp::Reference { .. } | AuxOp::Ask(_) | AuxOp::Relay { .. } | AuxOp::Opened { .. } | AuxOp::When { .. } => false,
         }
     }
 }
@@ -139,6 +139,10 @@ pub enum AuxOp {
     /// `S = base ⊔ ⋃ extend(S, w)` (`lower_extensions_on_stack`'s re-lay,
     /// solved once over the name `S` where the base or a write holds one).
     Relay { writes: Vec<(Vec<crate::model::file_analysis::WriteKey>, Option<InferredType>)> },
+    /// Escapes of the base's parts, each of which may have run: the base
+    /// joined with what each leaves, in turn (`registry::opened_by`). Each
+    /// is its hops, and whether it replaces.
+    Opened { by: Vec<(Vec<crate::model::file_analysis::WriteKey>, bool)> },
     /// `value` where the base may be an object of `class`, nothing where it
     /// can't: a slot write whose object the solver holds by name, read as
     /// the slot of `class` (`registry::written_when`).
@@ -663,7 +667,7 @@ impl Scope {
                 AuxOp::Ask(ask) => ask.answer.as_ref() == Some(&outside()),
                 // Its cases are filled where it is read, with what that run made.
                 AuxOp::Send(_) | AuxOp::Member(_) => false,
-                AuxOp::Extend { .. } | AuxOp::Project(_) | AuxOp::Reference { .. } | AuxOp::Relay { .. } | AuxOp::When { .. } => true,
+                AuxOp::Extend { .. } | AuxOp::Project(_) | AuxOp::Reference { .. } | AuxOp::Relay { .. } | AuxOp::Opened { .. } | AuxOp::When { .. } => true,
             });
             // One that names nothing is no wait, and the next run may solve it.
             let settled = answered && aux.names.get(&k).is_some_and(|ns| !ns.is_empty() && ns.iter().all(|n| is_free(*n) || (*n < k && aux.map.contains_key(n))));
@@ -803,7 +807,7 @@ fn aux_terms(a: &Aux) -> Vec<&InferredType> {
         AuxOp::Ask(ask) => ts.extend(ask.args.iter().chain(&ask.answer).chain(&ask.otherwise)),
         AuxOp::Member(read) => ts.extend(read.cases.iter().filter_map(|(_, t)| t.as_ref())),
         AuxOp::Relay { writes } => ts.extend(writes.iter().filter_map(|(_, v)| v.as_ref())),
-        AuxOp::Extend { value: None, .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
+        AuxOp::Extend { value: None, .. } | AuxOp::Opened { .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
     }
     ts
 }
@@ -826,7 +830,7 @@ fn aux_terms_mut(a: &mut Aux) -> Vec<&mut InferredType> {
         }
         AuxOp::Member(read) => ts.extend(read.cases.iter_mut().filter_map(|(_, t)| t.as_mut())),
         AuxOp::Relay { writes } => ts.extend(writes.iter_mut().filter_map(|(_, v)| v.as_mut())),
-        AuxOp::Extend { value: None, .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
+        AuxOp::Extend { value: None, .. } | AuxOp::Opened { .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
     }
     ts
 }
@@ -939,6 +943,7 @@ pub fn mint_aux(base: InferredType, op: AuxOp) -> InferredType {
         AuxOp::Reference { .. } => "solver.aux.reference",
         AuxOp::Ask(_) => "solver.aux.ask",
         AuxOp::Relay { .. } => "solver.aux.relay",
+        AuxOp::Opened { .. } => "solver.aux.opened",
         AuxOp::When { .. } => "solver.aux.when",
     });
     AUX.with(|a| a.borrow_mut().insert(name, Aux { base, op }));
@@ -1045,7 +1050,7 @@ fn rewrite_aux(k: u32, order: &dyn TypeOrder, at: At) -> Option<Aux> {
         }
         AuxOp::Member(m) => m.cases.iter_mut().filter_map(|(_, c)| c.as_mut()).for_each(&mut read),
         AuxOp::Relay { writes } => writes.iter_mut().filter_map(|(_, v)| v.as_mut()).for_each(&mut read),
-        AuxOp::Extend { value: None, .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
+        AuxOp::Extend { value: None, .. } | AuxOp::Opened { .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
     }
     if moved {
         AUX.with(|a| a.borrow_mut().edit(k, |held| *held = aux.clone()));
@@ -1272,6 +1277,7 @@ fn value_terms<'a>(a: &'a Aux, cases: Option<Vec<&'a InferredType>>, reach: Reac
     match &a.op {
         AuxOp::Extend { hops, value, .. } => alike(std::iter::once(&a.base).chain(written(hops, value)).collect()),
         AuxOp::Relay { writes } => alike(std::iter::once(&a.base).chain(writes.iter().filter_map(|(hops, v)| written(hops, v))).collect()),
+        AuxOp::Opened { .. } => alike(vec![&a.base]),
         AuxOp::Project(step) if !step.reads_a_part() => alike(vec![&a.base]),
         AuxOp::Project(_) | AuxOp::Reference { .. } => vec![(&a.base, Reach::Parts)],
         AuxOp::Send(call) => alike(filled(&call.cases)),
@@ -1840,6 +1846,11 @@ fn write_path(hops: &[crate::model::file_analysis::WriteKey], replaces: bool) ->
     path
 }
 
+/// The escapes `by` (hops, whether it replaces) as the solver lays them.
+fn escape_paths(by: &[(Vec<crate::model::file_analysis::WriteKey>, bool)]) -> Vec<Vec<crate::solver::graph::Step>> {
+    crate::solver::graph::one_write_each(by.iter().map(|(hops, replaces)| write_path(hops, *replaces)).collect())
+}
+
 impl SysKey {
     /// The system of `eqs` (`lab/IR.md`: one SCC of every equation).
     pub fn of(eqs: &[Equation<'_>], rules: LangRules) -> Result<SysKey, Unspelled> {
@@ -1879,6 +1890,15 @@ impl SysKey {
                                 arms.push(KTerm::Extend(Box::new(me.clone()), write_path(hops, false), Box::new(value)));
                             }
                             KTerm::Join(arms)
+                        }
+                        // One unknown per escape, so each reads the last.
+                        AuxOp::Opened { by } => {
+                            let mut held = k.named(base);
+                            for path in escape_paths(by) {
+                                let opened = KTerm::Extend(Box::new(held.clone()), path, Box::new(KTerm::Const(C::NoValue)));
+                                held = k.named(KTerm::Join(vec![held, opened]));
+                            }
+                            held
                         }
                         // The parts the shapes hold, and what each class
                         // answers for its own; a receiver answering nothing
@@ -2140,6 +2160,17 @@ pub fn lazy_named<'t>(x: &'t InferredType, names: &[String]) -> Option<&'t crate
         InferredType::Lazy(l) if crate::model::file_analysis::opaque_text(x).is_some_and(|t| names.contains(&t)) => Some(l),
         _ => None,
     }
+}
+
+/// `base` after escapes through each of `writes` (hops, whether it replaces)
+/// that may have run: `base` joined with what each leaves, in one question to
+/// the solver. `None` where the solver cannot hold the value: an unknown
+/// named in it, or a right side put off that a write looks into.
+pub fn opened_closed(base: &InferredType, writes: &[(Vec<crate::model::file_analysis::WriteKey>, bool)], order: &dyn crate::model::file_analysis::TypeOrder) -> Option<InferredType> {
+    if !base.passes_named().is_empty() || base.expanded_nodes() > WRITE_SIZE_BOUND as u64 {
+        return None;
+    }
+    crate::solver::value::join::opened_in_store(base, &escape_paths(writes), order)
 }
 
 /// `write_closed`'s write, laid by the solver.
