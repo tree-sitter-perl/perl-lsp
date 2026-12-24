@@ -153,6 +153,27 @@ answers may be equal and serialise differently.
 `store_afresh_tests.rs` asks a used store and an empty one the same random
 questions and compares the wires.
 
+## A question carries only what it touches
+
+`$h{a} = …; $h{b} = …;` has N values, each with every key before it. Three
+things keep a step's cost the step's own:
+
+- **A hash is a tree of short lists** (`solver/keyed.rs`). A step makes the
+  lists on the way to its key and shares the rest; the tree is a function of
+  the keys alone, so equal hashes are the same tree and two hashes are told
+  apart by walking down to what differs.
+- **A question names the parts it does not go into**
+  (`solver/value/focus.rs`). The keys no hop goes down stand behind two
+  stand-in keys, one there and one maybe missing, and a container no hop goes
+  into behind one stand-in for the whole of it. The answer is told with the
+  parts put back. Where a stand-in comes back holding or beside anything it
+  should not, the question said something of every part and is asked whole.
+- **A call goes to its receiver through the registry alone**, so a chain of N
+  calls is N questions, each over the answer before it.
+
+Lean: `OneKey.lean` (`write_named`, `join_same`, `path_read`) for a write
+through named keys, a join of two steps of one value and a read down a path.
+
 ## Joins held as one member
 
 `$x = $x->m if ...` on N lines is N joins, each of the one before and a

@@ -105,6 +105,17 @@ $x->m();
     }
 }
 
+/// A chain nothing types asks each call's receiver of the call before it,
+/// all the way back.
+#[test]
+fn a_chain_of_any_length_asks_for_its_receiver() {
+    let calls: String = (0..1300).map(|i| format!("->w{i}")).collect();
+    let fa = parse(&format!("package W;\nsub f {{ my ($q) = @_;\nreturn $q{calls};\n}}\n1;\n"));
+    let _pass = fa.query_pass(None);
+    let last = &fa.refs[ref_idx(&fa, "w1299", is_method_call)];
+    assert_eq!(fa.receiver_classes(last, None, ReceiverPolicy::Navigate).single(), None);
+}
+
 /// Two calls at the exact same span (a synthesized shape the parser
 /// can't produce): the earlier ref wins.
 #[test]

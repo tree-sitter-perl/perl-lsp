@@ -286,3 +286,60 @@ fn a_read_left_of_the_last_one_lays_no_write_again() {
     let (few, many) = (laid(10), laid(40));
     assert!(many <= few * 6, "10 lines laid {few} writes, 40 laid {many}");
 }
+
+/// A chain is asked from its last call back, so each read of the arguments
+/// is shorter than the one before it. It goes on from a fold close under it,
+/// kept as a longer read passed.
+#[test]
+fn reads_from_the_last_back_go_on_from_a_shorter_one() {
+    let n = 64;
+    let lines: String = (0..n).map(|i| format!("$h->{{w{i}}} = {i};\n")).collect();
+    let fa = analyze(&format!("package Back;\nsub back {{ my ($s, $h) = @_;\n{lines}return $h }}\n1;\n"));
+    let reads: Vec<_> = fa.refs().iter().filter(|r| r.target_name == "$h").map(|r| r.span.start).collect();
+    let _scope = crate::model::witnesses::FoldMemoScope::enter();
+    let before = crate::model::witnesses::writes_laid();
+    for at in reads.iter().rev() {
+        fa.inferred_type_via_bag_ctx("$h", crate::model::witnesses::ReadPoint::position(*at), None);
+    }
+    // Each from the start would lay 64 + 63 + … = 2,080.
+    let laid = crate::model::witnesses::writes_laid() - before;
+    assert!(laid <= 64 * 6, "{laid} writes laid for {} reads", reads.len());
+}
+
+/// What `$s->{m}{v}` says of `$s` holds up to where a branch ends: the read
+/// in the first branch may use it, and the one in the second, past a reset,
+/// may not. Each keeps the fold it laid apart from the other's.
+#[test]
+fn a_read_takes_up_no_fold_laid_without_its_uses() {
+    let src = "package B; use strict;
+sub new {
+  my ($class, $s, $options) = @_;
+  my $self;
+  if ( $options->{lazy} ) {
+    my $o = Other->new( $s );
+    unless ($o->ok) { die 'no' }
+  }
+  my $v = $s->{m}{v} || '1.0';
+  if ( $v == 2 ) {
+    $self = $s;
+  }
+  else {
+    my $c = Conv->new( $s );
+    $self = $c->convert( v => 2 );
+  }
+  return bless $self, $class;
+}
+1;
+";
+    let fa = analyze(src);
+    let read = |row| fa.refs().iter().find(|r| r.target_name == "$s" && r.span.start.row == row).expect("a read of $s").span;
+    let _scope = crate::model::witnesses::FoldMemoScope::enter();
+    fa.expr_type_at_span(read(10), None);
+    let laid = || crate::model::witnesses::writes_laid();
+    let before = laid();
+    fa.expr_type_at_span(read(13), None);
+    assert!(laid() > before, "the second branch's read took the first's fold");
+    let before = laid();
+    fa.expr_type_at_span(read(10), None);
+    assert_eq!(laid(), before, "the first branch's read lays nothing again");
+}

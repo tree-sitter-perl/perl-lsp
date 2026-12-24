@@ -1389,9 +1389,6 @@ impl<'v> JoinPlan<'v> {
             {
                 out.push(JoinArm { arm: Some(a.span), ..read(landing(inner)) })
             }
-            Some(inner) if inner.span == a.span && self.is_lifted(inner) => {
-                crate::util::stack::with_stack_headroom(|| self.arm_points(inner, out, writes));
-            }
             Some(inner) => out.push(JoinArm { arm: Some(a.span), from: Some(Ways::Past(self.ix(inner))), ..read(a.tail) }),
             None => out.push(JoinArm { arm: Some(a.span), ..read(a.tail) }),
         }
@@ -1710,7 +1707,9 @@ impl GuardTest<'_, '_> {
             let joined = |arm: Span| out.iter().any(|inner: &BranchJoin| contains(arm, inner.of));
             let proves = |a: &JoinArm| match (a.untaken, a.arm) {
                 (Some(u), _) => untaken_proved(u.of) || narrowed(u.of),
-                (None, Some(arm)) => narrowed(arm) || joined(arm),
+                // An `elsif` is the whole of the arm it sits in, and its own
+                // paths say which of them went through what is joined.
+                (None, Some(arm)) => narrowed(arm) || joined(arm) && !a.from.is_some_and(|k| plan.is_lifted(&plan.view.constructs[k.construct()])),
                 (None, None) => false,
             };
             let Some(arms) = self.proved_arms(&after.arms, bound_from, &proves, &mut named).filter(|arms| !arms.is_empty()) else { break };

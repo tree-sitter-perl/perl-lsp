@@ -228,10 +228,10 @@ pub enum Question {
     /// (`EdgeReads::nth_wait`): the value is `AskCall::otherwise` where they
     /// do, and the one argument, or no value at all, where one does not.
     /// Only a run whose answer is compared, never read, holds one.
-    HoldsIf(Vec<u32>),
+    HoldsIf(super::listed::Calls),
     /// As `HoldsIf`, where one of the calls is enough: a value any of them
     /// writes.
-    HoldsIfAny(Vec<u32>),
+    HoldsIfAny(super::listed::Calls),
 }
 
 /// What an operation answers on each receiver it was dispatched on.
@@ -2233,18 +2233,6 @@ pub fn write_closed(
         }
         (_, v) => v,
     };
-    // The solver holds a value as a tree, so a value the registry holds
-    // shared (literals each holding the one before twice) unfolds as 2^n on
-    // the way in and again on the way out; past a bound that write stays the
-    // registry's.
-    // TODO(shared-print): take and print shared lists as the wire's `Ref`s
-    // so a shared value is one node. Owner: the solver port thread.
-    // Sized before the wire is made: making it is the cost the bound saves.
-    let size = base.expanded_nodes().saturating_add(value.map_or(0, InferredType::expanded_nodes));
-    if size > WRITE_SIZE_BOUND as u64 {
-        crate::util::ghost_stats::count("extend.native_too_big");
-        return Closed::Declined;
-    }
     let rules = lang_rules(order);
     // A write is a function of its four inputs and the language's rule, and
     // a value written once is written again at every read that lays it: the
@@ -2337,7 +2325,7 @@ pub fn lazy_named<'t>(x: &'t InferredType, names: &[String]) -> Option<&'t crate
 /// the solver. `None` where the solver cannot hold the value: an unknown
 /// named in it, or a right side put off that a write looks into.
 pub fn opened_closed(base: &InferredType, by: &Escapes, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<InferredType> {
-    if !base.passes_named().is_empty() || base.expanded_nodes() > WRITE_SIZE_BOUND as u64 {
+    if !base.passes_named().is_empty() || crate::model::file_analysis::printed_size(base) > WRITE_SIZE_BOUND {
         return None;
     }
     crate::solver::value::join::opened_in_store(base, &escape_paths(by), order)
@@ -2350,24 +2338,46 @@ fn lay_closed(base: &InferredType, value: Option<&InferredType>, hops: &[crate::
     // budget cuts would lose what the registry holds whole, so that write
     // stays the registry's.
     use crate::model::file_analysis::printed_size;
-    let budget = printed_size(base) + value.map_or(0, printed_size) + path.len() + crate::solver::graph::PRINT_BUDGET;
-    let cfg = crate::solver::graph::SolveConfig { width_cap: usize::MAX, rules, ..crate::solver::graph::SolveConfig::new(&crate::model::file_analysis::SOLVER_RULES) };
     use crate::solver::value::store::{charge, ValueStores, Written};
-    let written = crate::model::witnesses::registry::with_scope_held(|stores: &mut ValueStores<crate::model::file_analysis::EngineKinds>| stores.with(cfg, |store| store.write(base, path, value, budget)));
-    let out = match written {
-        Written::Value(v) => v,
-        Written::Refused => return Closed::Declined,
-        Written::Lazy(names) => return Closed::Lazy(names),
-        Written::Cut => {
-            crate::util::ghost_stats::count("extend.native_print_cut");
-            return Closed::Declined;
+    let cfg = crate::solver::graph::SolveConfig { width_cap: usize::MAX, rules, ..crate::solver::graph::SolveConfig::new(&crate::model::file_analysis::SOLVER_RULES) };
+    let mut looks_into = Vec::new();
+    let out = crate::solver::value::focus::written(base, &path, value, cfg.rules.list_into_map, &mut |base, value| {
+        // The solver holds a value as a tree, so a value the registry holds
+        // shared (literals each holding the one before twice) unfolds as 2^n on
+        // the way in and again on the way out; past a bound that write stays the
+        // registry's.
+        // TODO(shared-print): take and print shared lists as the wire's `Ref`s
+        // so a shared value is one node. Owner: the solver port thread.
+        let size = printed_size(base).saturating_add(value.map_or(0, printed_size));
+        if size > WRITE_SIZE_BOUND {
+            crate::util::ghost_stats::count("extend.native_too_big");
+            return None;
         }
-    };
-    charge(&[base].into_iter().chain(value).collect::<Vec<_>>(), out.as_ref());
-    out.map_or(Closed::Declined, Closed::Laid)
+        let budget = size + path.len() + crate::solver::graph::PRINT_BUDGET;
+        let written = crate::model::witnesses::registry::with_scope_held(|stores: &mut ValueStores<crate::model::file_analysis::EngineKinds>| stores.with(cfg.clone(), |store| store.write(base, path.clone(), value, budget)));
+        let out = match written {
+            Written::Value(v) => v,
+            Written::Refused => None,
+            Written::Lazy(names) => {
+                looks_into = names;
+                None
+            }
+            Written::Cut => {
+                crate::util::ghost_stats::count("extend.native_print_cut");
+                None
+            }
+        };
+        charge(&[base].into_iter().chain(value).collect::<Vec<_>>(), out.as_ref());
+        out
+    });
+    match out {
+        _ if !looks_into.is_empty() => Closed::Lazy(looks_into),
+        Some(v) => Closed::Laid(v),
+        None => Closed::Declined,
+    }
 }
 
-/// Type nodes (`InferredType::expanded_nodes`) a closed write may take in
+/// Type nodes (`printed_size`) a closed write may take in
 /// (`write_closed`).
 const WRITE_SIZE_BOUND: usize = 1 << 14;
 
@@ -2554,7 +2564,7 @@ mod tests {
         use crate::model::file_analysis::{ListForm, Seq};
         let ask = |n: u32| {
             let handed = crate::model::witnesses::reducers::Handed { demand: None, forwarded: false };
-            let ask = AskCall { question: Question::HoldsIf(vec![n]), args: Default::default(), arity: crate::model::witnesses::ArgCount::NoCall, demand: handed, on_receiver: false, answer: None, otherwise: None };
+            let ask = AskCall { question: Question::HoldsIf(vec![n].into()), args: Default::default(), arity: crate::model::witnesses::ArgCount::NoCall, demand: handed, on_receiver: false, answer: None, otherwise: None };
             mint_aux(InferredType::String, AuxOp::Ask(Box::new(ask)))
         };
         let close = |asks: usize| {

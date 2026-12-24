@@ -78,9 +78,9 @@ pub enum StoredQuestion {
     /// state it, and a change of plugin set clears every row.
     Stated(Box<crate::model::witnesses::ReturnExpr>),
     /// `Question::HoldsIf`.
-    HoldsIf(Vec<u32>),
+    HoldsIf(super::listed::Calls),
     /// `Question::HoldsIfAny`.
-    HoldsIfAny(Vec<u32>),
+    HoldsIfAny(super::listed::Calls),
 }
 
 /// Why a system stays with its file.

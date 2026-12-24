@@ -373,6 +373,12 @@ asker's budget.
   bytes at 11M work, 12.5 s and 9.8 s in, each answering under a second
   later, 23 s of the run's 38 s; SQL::Abstract::Tree's cut query is cut by
   work 4.7 s in, of an 85 s run.
+- **What an answer reaches is a tree it shares** (`query_budget/reach.rs`).
+  Whether a hit fits is decided on the frames its cold walk would open, each
+  once. An answer made over the last query's answer reaches all that one did,
+  so the frames are held as trees that share what they have in common, and a
+  join of two costs what tells them apart. Held as a list per answer, 5,000
+  calls that may each write a hash were 1.1 GB of lists (2026-12-24).
 - **A spent query answers open.** The meter is polled where the solver can
   stop: entering a frame (`query_rec`), a frame's pass rounds, the
   recursion graph's `settle` worklist, `join_skels`, and the solver's
