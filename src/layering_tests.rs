@@ -634,37 +634,13 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("lsp/plugin_cli.rs", "fn diff_emissions", "plugin CLI output"),
     ];
     const SITES: &[(&str, usize, &str)] = &[
-        ("build/builder/aliases.rs", 5, "minted payloads and literal types: layer 4 (the bag speaks it)"),
-        ("build/builder/emit.rs", 36, "minted payloads and literal types: layer 4 (the bag speaks it)"),
         ("build/builder/extract.rs", 2, "minted payloads and literal types: layer 4 (the bag speaks it)"),
-        ("build/builder/fold.rs", 1, "minted payloads and literal types: layer 4 (the bag speaks it)"),
-        ("build/builder/frameworks.rs", 7, "minted payloads and literal types: layer 4 (the bag speaks it) (isa spellings)"),
-        ("build/builder/infra.rs", 7, "minted payloads and literal types: layer 4 (the bag speaks it)"),
-        ("build/builder/mod.rs", 1, "minted payloads and literal types: layer 4 (the bag speaks it)"),
-        ("build/builder/narrowing.rs", 15, "minted payloads and literal types: layer 4 (the bag speaks it) (guard predicates)"),
-        ("build/builder/pipeline.rs", 3, "minted payloads and literal types: layer 4 (the bag speaks it)"),
-        ("build/builder/plugin_emit.rs", 2, "minted payloads and literal types: layer 4 (the bag speaks it) (plugin emissions)"),
-        ("build/builder/visit_bless.rs", 1, "minted payloads and literal types: layer 4 (the bag speaks it)"),
-        ("build/builder/visit_decl.rs", 9, "minted payloads and literal types: layer 4 (the bag speaks it)"),
-        ("build/builder/visit_method.rs", 2, "minted payloads and literal types: layer 4 (the bag speaks it)"),
-        ("build/cpp_reparse/defs.rs", 6, "(c) packs and the plugin API's declarations"),
         ("build/cursor_sentinel.rs", 6, "(a) receivers and dispatch: the pack cursor's receiver; the domain slot is (d) completion by expected type"),
-        ("build/language_driver.rs", 2, "(c) packs and the plugin API's declarations"),
-        ("build/packs/cpp.rs", 3, "(c) packs and the plugin API's declarations"),
-        ("build/packs/php.rs", 11, "(c) packs and the plugin API's declarations"),
-        ("build/packs/python.rs", 17, "(c) packs and the plugin API's declarations"),
         ("build/plugin/mod.rs", 12, "(c) packs and the plugin API's declarations"),
         ("build/plugin/rhai_host.rs", 33, "(c) packs and the plugin API's declarations: the type constructors the plugin engine registers"),
-        ("build/query_extract/extract/flow.rs", 7, "(c) packs and the plugin API's declarations"),
-        ("build/query_extract/extract/mod.rs", 5, "(c) packs and the plugin API's declarations"),
-        ("build/query_extract/extract/narrowing.rs", 6, "(c) packs and the plugin API's declarations"),
-        ("build/query_extract/mod.rs", 1, "(c) packs and the plugin API's declarations"),
-        ("build/query_extract/packs.rs", 5, "(c) packs and the plugin API's declarations"),
-        ("build/query_extract/skeleton.rs", 12, "(c) packs and the plugin API's declarations; the slot owner read is (a) receivers and dispatch, TODO(slot-owner-deferred)"),
-        ("build/query_extract/vocab.rs", 10, "(c) packs and the plugin API's declarations"),
         ("index/module_index/lookup.rs", 1, "(c) packs and the plugin API's declarations: loader shapes"),
-        ("index/module_index/mod.rs", 2, "(c) packs and the plugin API's declarations: loader shapes"),
         ("index/module_index/queries.rs", 1, "(a) receivers and dispatch: a cached sub return"),
+        ("index/module_index/mod.rs", 1, "(a) receivers and dispatch: the test-only cached sub return's import"),
         ("index/module_resolver/thread.rs", 2, "(a) receivers and dispatch: descent asks for the classes a gated emission names"),
         ("index/resolve/definitions.rs", 1, "(a) receivers and dispatch: goto-def dispatch on a parametric receiver"),
         ("index/resolve/hierarchy.rs", 1, "(a) receivers and dispatch"),
@@ -676,14 +652,13 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("lsp/symbols/diagnostics.rs", 4, "(b) key owners, narrowing and the lints they decide: the adapter decides the lint by the variant (rule #3)"),
         ("lsp/symbols/hover.rs", 4, "(a) receivers and dispatch: hover picks the receiver's arm and substitutes a template"),
         ("lsp/symbols/mod.rs", 1, "a re-export"),
-        ("model/builtins.rs", 2, "minted payloads and literal types: layer 4 (the bag speaks it) (the builtin table's return slot)"),
         ("model/file_analysis/class_queries.rs", 18, "(a) receivers and dispatch; misplaced writes and field domains are (b) key owners, narrowing and the lints they decide"),
         ("model/file_analysis/completion.rs", 4, "(d) completion by expected type: signature param types"),
         ("model/file_analysis/control.rs", 3, "minted payloads and literal types: layer 4 (the bag speaks it)"),
         ("model/file_analysis/core_types.rs", 1, "minted payloads and literal types: layer 4 (the bag speaks it) (an extraction's witness)"),
         ("model/file_analysis/cross_file.rs", 5, "(a) receivers and dispatch: a cross-file sub's return; loader shapes are (c) packs and the plugin API's declarations"),
         ("model/file_analysis/dispatch.rs", 7, "(b) key owners, narrowing and the lints they decide: deref verdicts and guard predicates; receiver owners are (a) receivers and dispatch"),
-        ("model/file_analysis/enrichment.rs", 11, "(b) key owners, narrowing and the lints they decide: guard redundancy, deref verdicts; loader config params are (c) packs and the plugin API's declarations"),
+        ("model/file_analysis/enrichment.rs", 10, "(b) key owners, narrowing and the lints they decide: guard redundancy, deref verdicts; loader config params are (c) packs and the plugin API's declarations"),
         ("model/file_analysis/hover.rs", 3, "hover applies the use to the read (`used`): (b) key owners, narrowing and the lints they decide"),
         ("model/file_analysis/invocants.rs", 42, "(a) receivers and dispatch: the invocant ladder and dispatch projections"),
         ("model/file_analysis/mod.rs", 10, "the `DefNameOf`, `KTerm`, `Keyer` and `Lower` aliases, the resolve memo ((a) receivers and dispatch) and plugin loader config ((c) packs and the plugin API's declarations)"),
@@ -702,7 +677,8 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/witnesses/solver/engine.rs", 73, "the typed bridge: deleted at layer 6 (+2 `Closed::Lazy`: which right sides a write looks into)"),
         ("model/witnesses/solver/mod.rs", 5, "the typed bridge: deleted at layer 6"),
         ("model/witnesses/solver/stored.rs", 20, "the stored form: layer 6"),
-        ("model/witnesses/types.rs", 28, "minted payloads and literal types: layer 4 (the bag speaks it) (the payload enum)"),
+        ("model/witnesses/stated.rs", 7, "the one exit of a type a source site states (`only_the_model_opens_a_stated_type`): layer 6"),
+        ("model/witnesses/types.rs", 26, "minted payloads and literal types: layer 4 (the bag speaks it) (the payload enum)"),
     ];
 
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -753,6 +729,27 @@ fn only_the_solver_and_presentation_destructure_types() {
     }
     drift.extend(allowlist_drift("types destructured outside the solver and presentation", &seen, SITES));
     assert!(drift.is_empty(), "{}", drift.join("\n"));
+}
+
+/// A type a source site states (`Stated`) is minted closed: a pack or an
+/// extractor picks a constructor and never sees a variant. The model opens
+/// it, in one file, to make the payload, bound or deferred return the bag
+/// holds. A second opener would hand its caller the solver's value to match
+/// on, which is what the seal is for. Tests open one to compare it.
+#[test]
+fn only_the_model_opens_a_stated_type() {
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut opens: Vec<String> = Vec::new();
+    for (path, layer, stem) in source_files() {
+        let rel = path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
+        if layer == Layer::Solver || stem == "tests" || rel.contains("/tests/") || rel == "layering_tests.rs" {
+            continue;
+        }
+        if without_test_modules(&code_only(&fs::read_to_string(&path).unwrap())).contains("into_bag_value") {
+            opens.push(rel);
+        }
+    }
+    assert_eq!(opens, ["model/witnesses/stated.rs"], "a stated type is opened outside the model's one exit");
 }
 
 /// `Never` is a projection of the effect lane, made where the registry

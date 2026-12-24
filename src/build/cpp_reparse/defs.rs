@@ -3,6 +3,7 @@
 //! the body-cleanup + textual-expansion primitives they feed.
 
 use super::*;
+use crate::model::witnesses::StatedType;
 
 pub(super) const MACRO_DEF_QUERY: &str = r#"
 (preproc_def name: (identifier) @oname value: (preproc_arg) @obody)
@@ -306,7 +307,7 @@ fn delegation_target(body: &str) -> Option<String> {
 pub fn classify_body_type(
     parser: &mut tree_sitter::Parser,
     body: &str,
-) -> Option<crate::model::file_analysis::InferredType> {
+) -> Option<StatedType> {
     // Wrap so the body parses as an initializer expression the tree exposes
     // cleanly (a bare `((x)*(x))` alone is a MISSING-`;` statement).
     let wrapped = format!("int __macro_ret__ = {body};");
@@ -599,19 +600,18 @@ fn scan_body_name_refs(
     }
 }
 
-fn classify_expr_node(node: tree_sitter::Node) -> Option<crate::model::file_analysis::InferredType> {
-    use crate::model::file_analysis::InferredType;
+fn classify_expr_node(node: tree_sitter::Node) -> Option<StatedType> {
     match node.kind() {
         "number_literal" | "char_literal" | "true" | "false" | "sizeof_expression" => {
-            Some(InferredType::Numeric)
+            Some(StatedType::number())
         }
         "string_literal" | "concatenated_string" | "raw_string_literal" => {
-            Some(InferredType::String)
+            Some(StatedType::string())
         }
         // Every C binary operator (arithmetic / comparison / bitwise / shift /
         // logical) produces a numeric value — the operand types don't change
         // that, so the result is param-independent.
-        "binary_expression" => Some(InferredType::Numeric),
+        "binary_expression" => Some(StatedType::number()),
         "parenthesized_expression" | "unary_expression" => {
             node.named_child(0).and_then(classify_expr_node)
         }

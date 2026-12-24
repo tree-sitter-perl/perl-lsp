@@ -7,7 +7,7 @@
 //! filehandle surfacing as a call ref is still not user code), builtin
 //! hover gates its perlfunc-doc lookup on the same membership
 //! (`index/builtins_pod.rs` stays the doc-VALUE store, keyed by these
-//! names), and the typed signature slots (`builtin_return_type` /
+//! names), and the typed signature slots (`builtin_returns` /
 //! `builtin_first_arg_use`) are columns of the same rows — a typed name
 //! that isn't a `Function` row cannot exist by construction.
 //!
@@ -19,7 +19,7 @@
 //! entry name is a row here (modulo its documented prose-noise set), and
 //! every `Function` row has a perlfunc doc entry.
 
-use super::file_analysis::{InferredType, ListOp, WriteKey};
+use super::file_analysis::{ListOp, WriteKey};
 use super::witnesses::{Ends, OneValueKind, ScalarReads, ScalarUse};
 
 /// What kind of name the Perl language owns.
@@ -527,7 +527,7 @@ pub fn handled_names() -> impl Iterator<Item = &'static str> {
 /// scalar contract, the operand read as one value, the slot an end edit
 /// takes off, the count an append leaves, the demand reported.
 pub fn gives_one_value(name: &str) -> bool {
-    builtin_return_type(name).is_some()
+    builtin_returns(name).is_some()
         || matches!(
             handles(name),
             Some(
@@ -620,8 +620,9 @@ pub fn builtin_scalar_reads(name: &str) -> Option<ScalarReads> {
     row(name).and_then(|r| r.6)
 }
 
-pub fn builtin_return_type(name: &str) -> Option<InferredType> {
-    row(name).and_then(|r| r.2).map(OneValueKind::ty)
+/// What a Perl builtin gives, `None` when its row says nothing of it.
+pub fn builtin_returns(name: &str) -> Option<OneValueKind> {
+    row(name).and_then(|r| r.2)
 }
 
 /// What a Perl builtin's use of its first argument reveals about it.

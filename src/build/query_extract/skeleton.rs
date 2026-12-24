@@ -31,7 +31,7 @@ pub struct SkelSymbol {
     /// Declared return (`@rettype`), for methods/functions — drives
     /// method-return resolution + chaining through Member. A type, or one
     /// relative to the call (php's `static`, the receiver's class).
-    pub return_type: Option<crate::model::witnesses::ReturnExpr>,
+    pub return_type: Option<crate::model::witnesses::StatedReturn>,
     /// Pointer/reference declarator stack, unravelled by the `deref` walk
     /// from a `@nested.target` capture (empty otherwise). Flows to `Symbol.deref_stack`.
     pub deref_stack: Vec<crate::model::file_analysis::DerefStep>,
@@ -234,7 +234,7 @@ pub struct SkeletonAnalysis {
     /// A data member's declared type, keyed by its (name, scope), for the
     /// slot's value edge: a type that mentions its class's template
     /// parameters substitutes the receiver's arguments.
-    pub field_types: Vec<(String, crate::model::file_analysis::ScopeId, InferredType)>,
+    pub field_types: Vec<(String, crate::model::file_analysis::ScopeId, StatedType)>,
     /// A data member's, enumerator's or free constant's declaration facts
     /// (its annotation, its initializer, its enum), each with the scope, token and name
     /// that declare it, until `into_file_analysis` lowers it to the place of
@@ -496,7 +496,7 @@ pub enum GuardFact {
 #[derive(Debug, Clone)]
 pub enum MacroReturnHint {
     Delegate(String),
-    Concrete(InferredType),
+    Concrete(StatedType),
     /// The body is (or reduces to, under paren/cast wrappers) the macro's
     /// `n`-th parameter — an identity/projection macro (`#define ID(x) (x)`,
     /// `#define SEL2(a,b) (b)`). The return is the call's `n`-th argument's
@@ -805,7 +805,7 @@ impl SkeletonAnalysis {
         // the enclosing scope, so they stay there — the query mints no
         // @scope for the enum body — and a bare `x = RED` still resolves.
         {
-            use crate::model::witnesses::{Witness, WitnessAttachment as WA, WitnessPayload as WP, WitnessSource};
+            use crate::model::witnesses::{Witness, WitnessAttachment as WA, WitnessSource};
             for idx in 0..symbols.len() {
                 if self.symbols[idx].kind != DefCap::Enumerator {
                     continue;
@@ -822,7 +822,7 @@ impl SkeletonAnalysis {
                 self.decl_facts.push((s.scope, s.selection_span.start, s.name.clone(), Witness {
                     attachment: WA::Variable { name: s.name.clone(), scope: s.scope },
                     source: WitnessSource::Builder("enumerator".into()),
-                    payload: WP::InferredType(InferredType::ClassName(enum_name)),
+                    payload: StatedType::class(enum_name).into(),
                     span: esp,
                 }));
             }
@@ -910,7 +910,7 @@ impl SkeletonAnalysis {
         // the subclass and a fluent one hands its receiver back.
         let mut receiver_witnesses: Vec<crate::model::witnesses::Witness> = Vec::new();
         {
-            use crate::model::witnesses::{Witness, WitnessAttachment as WA, WitnessPayload as WP, WitnessSource};
+            use crate::model::witnesses::{Witness, WitnessAttachment as WA, WitnessSource};
             for &(_, span, _) in &self.receivers {
                 let Some(sym) = symbols.iter_mut().find(|s| s.selection_span == span) else { continue };
                 sym.flags |= crate::model::file_analysis::SymbolFlags::RECEIVER;
@@ -918,7 +918,7 @@ impl SkeletonAnalysis {
                 receiver_witnesses.push(Witness {
                     attachment: WA::Variable { name: sym.name.clone(), scope: sym.scope },
                     source: WitnessSource::Builder("receiver".into()),
-                    payload: WP::ReturnExpr(crate::model::witnesses::ReturnExpr::ReceiverOr(InferredType::ClassName(class))),
+                    payload: crate::model::witnesses::StatedReturn::Receiver(StatedType::class(class)).value(),
                     span: Span { start: span.start, end: span.start },
                 });
             }
@@ -1073,18 +1073,7 @@ impl SkeletonAnalysis {
                         .package
                         .as_deref()
                         .and_then(|p| template_params.get(p));
-                    let pay = match ret {
-                        crate::model::witnesses::ReturnExpr::Concrete(ret) => {
-                            match class_params.and_then(|ps| param_return_expr(ret, ps)) {
-                                Some(re) => WP::ReturnExpr(re),
-                                None => match ret {
-                                    InferredType::ClassName(cn) => WP::Edge(WA::TypeName(cn.clone())),
-                                    other => WP::InferredType(other.clone()),
-                                },
-                            }
-                        }
-                        relative => WP::ReturnExpr(relative.clone()),
-                    };
+                    let pay = ret.clone().declared(class_params.map_or(&[], Vec::as_slice));
                     bag.push(mk(WA::Symbol(sym.id), pay, sym.span));
                 }
                 if matches!(sym.kind, SymKind::Method) {
@@ -1103,7 +1092,7 @@ impl SkeletonAnalysis {
             // mentions the class's template parameters, the deferred shape
             // that substitutes the receiver's arguments (`item_: T` read on a
             // `Box<int>` is `int`).
-            let field_types: std::collections::HashMap<(&str, crate::model::file_analysis::ScopeId), &InferredType> =
+            let field_types: std::collections::HashMap<(&str, crate::model::file_analysis::ScopeId), &StatedType> =
                 self.field_types.iter().map(|(n, sc, t)| ((n.as_str(), *sc), t)).collect();
             // The place a member's facts bind to: the declaring symbol's,
             // or its twin's when one token declared both (python's class
@@ -1141,7 +1130,7 @@ impl SkeletonAnalysis {
                 let deferred = field_types
                     .get(&(sym.name.as_str(), sym.scope))
                     .zip(template_params.get(class))
-                    .and_then(|(t, ps)| param_return_expr(t, ps));
+                    .and_then(|(t, ps)| crate::model::witnesses::ReturnExpr::over_params(t, ps));
                 let pay = match deferred {
                     Some(re) => WP::ReturnExpr(re),
                     None => WP::Edge(place_of(sym)),
@@ -1162,7 +1151,7 @@ impl SkeletonAnalysis {
                     let at = Span { start: skel.start, end: skel.end };
                     bag.push(mk(
                         WA::Expr(at),
-                        WP::InferredType(InferredType::CodeRef { return_edge: Some(WA::Symbol(sym.id)) }),
+                        StatedType::callable(Some(WA::Symbol(sym.id))).into(),
                         at,
                     ));
                 }
@@ -1176,7 +1165,7 @@ impl SkeletonAnalysis {
                 if matches!(sym.kind, SymKind::Class) {
                     bag.push(mk(
                         WA::Symbol(sym.id),
-                        WP::InferredType(InferredType::ClassName(sym.name.clone())),
+                        StatedType::class(sym.name.clone()).into(),
                         sym.span,
                     ));
                 }
@@ -1220,7 +1209,7 @@ impl SkeletonAnalysis {
                     MacroReturnHint::Delegate(g) => {
                         sub_sid.get(g.as_str()).map(|&gsid| WP::Edge(WA::Symbol(gsid)))
                     }
-                    MacroReturnHint::Concrete(t) => Some(WP::InferredType(t.clone())),
+                    MacroReturnHint::Concrete(t) => Some(t.clone().into()),
                     // The parametric identity/projection return is a deferred
                     // `Arg(n)`; a call site substitutes it by chasing its own
                     // argument below (`Arg` alone answers `None` at a bare sym
@@ -1355,9 +1344,7 @@ impl SkeletonAnalysis {
                         bag.push(Witness {
                             attachment: place.clone(),
                             source: WitnessSource::Builder("receiver_place".into()),
-                            payload: WP::ReturnExpr(crate::model::witnesses::ReturnExpr::ReceiverOr(
-                                InferredType::ClassName(receiver_of),
-                            )),
+                            payload: crate::model::witnesses::StatedReturn::Receiver(StatedType::class(receiver_of)).value(),
                             span: symbols[m.0 as usize].span,
                         });
                     }
@@ -2101,7 +2088,7 @@ impl SkeletonAnalysis {
                     bag.push(Witness {
                         attachment: WA::Symbol(sid),
                         source: WitnessSource::Builder("class_return".into()),
-                        payload: WP::InferredType(InferredType::ClassName(class.clone())),
+                        payload: StatedType::class(class.clone()).into(),
                         span: *span,
                     });
                     undeclared.insert(sid, false);

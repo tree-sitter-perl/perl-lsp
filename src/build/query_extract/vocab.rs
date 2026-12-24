@@ -6,6 +6,7 @@
 
 use std::fmt;
 use crate::model::file_analysis::{CaptureBy, CaptureFrom};
+use crate::model::witnesses::{StatedReturn, StatedType};
 
 /// A closed enum whose variants each carry their query spelling: `parse`
 /// and `spelling` are generated from the one table, so they cannot drift.
@@ -667,11 +668,7 @@ spelled! {
 impl ReceiverCap {
     /// The token's value, given the class it resolves to.
     pub fn value(self, class: String) -> crate::model::witnesses::WitnessPayload {
-        use crate::model::witnesses::{ReturnExpr, WitnessPayload};
-        match class_by_site(class, self == ReceiverCap::Called) {
-            ReturnExpr::Concrete(t) => WitnessPayload::InferredType(t),
-            late => WitnessPayload::ReturnExpr(late),
-        }
+        class_by_site(class, self == ReceiverCap::Called).value()
     }
 }
 
@@ -692,21 +689,20 @@ spelled! {
 impl RelativeClass {
     /// What a callable declaring this return returns, given the class the
     /// mark resolves to.
-    pub fn returns(self, class: String) -> crate::model::witnesses::ReturnExpr {
+    pub fn returns(self, class: String) -> StatedReturn {
         class_by_site(class, self == RelativeClass::Called)
     }
 }
 
 /// A class named by where it is written: that class, or, late-bound, the
-/// receiver of the call that runs the code (`ReceiverOr`, as Perl's
+/// receiver of the call that runs the code (`StatedReturn::Receiver`, as Perl's
 /// `$self` and a receiver `bless` are), that class where no call supplies
 /// one.
-fn class_by_site(class: String, late_bound: bool) -> crate::model::witnesses::ReturnExpr {
-    use crate::model::witnesses::ReturnExpr;
-    let named = crate::model::file_analysis::InferredType::ClassName(class);
+fn class_by_site(class: String, late_bound: bool) -> StatedReturn {
+    let named = StatedType::class(class);
     match late_bound {
-        true => ReturnExpr::ReceiverOr(named),
-        false => ReturnExpr::Concrete(named),
+        true => StatedReturn::Receiver(named),
+        false => StatedReturn::Type(named),
     }
 }
 
@@ -1383,15 +1379,14 @@ impl MarkCap {
 }
 
 impl LitKind {
-    pub fn value_type(self) -> crate::model::file_analysis::InferredType {
-        use crate::model::file_analysis::InferredType;
+    pub fn value_type(self) -> StatedType {
         match self {
-            LitKind::String => InferredType::String,
-            LitKind::Number => InferredType::Numeric,
-            LitKind::Bool => InferredType::Bool,
-            LitKind::ArrayRef => InferredType::ArrayRef,
-            LitKind::HashRef => InferredType::HashRef,
-            LitKind::Null => InferredType::Undef,
+            LitKind::String => StatedType::string(),
+            LitKind::Number => StatedType::number(),
+            LitKind::Bool => StatedType::boolean(),
+            LitKind::ArrayRef => StatedType::any_list(),
+            LitKind::HashRef => StatedType::any_map(),
+            LitKind::Null => StatedType::null(),
         }
     }
 }
