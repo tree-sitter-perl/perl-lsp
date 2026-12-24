@@ -1888,6 +1888,11 @@ pub struct UseNeeds {
     pub objects: bool,
 }
 
+impl UseNeeds {
+    /// What a write to a key takes the value the key is on as.
+    pub(super) const KEYED: UseNeeds = UseNeeds { rep: RefRep::Hash, strings: false, undef: UndefAtUse::Vivifies, objects: true };
+}
+
 /// The kind of reference a use takes its value as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum RefRep {

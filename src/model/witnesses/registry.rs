@@ -6530,7 +6530,10 @@ impl ReducerRegistry {
         // as a hash" would stand beside the written hash as one the write
         // never reached.
         let uses = point.filter(|_| bag.has_uses()).map_or_else(Vec::new, |p| bag.uses_holding(&WitnessAttachment::Uses(Box::new(q.attachment.clone())), p.at));
-        let reset = (!uses.is_empty()).then(|| bag.latest_reset(q.attachment, point)).flatten();
+        // The last this read stands on: one of a part goes past the joins that
+        // touch none of it.
+        let marks = raw.iter().filter(|w| matches!(w.payload, WitnessPayload::Reset)).map(|w| w.span.start);
+        let reset = marks.filter(|&s| point.is_none_or(|p| p.reaches(s))).max();
         // A read of the place after an earlier one lays only the writes that
         // one did not (`WriteFold`). Only a top-level read keeps its fold:
         // laying a write under an open loop head reads the head's passes. A

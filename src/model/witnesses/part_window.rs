@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use tree_sitter::Point;
 
 use super::reducers::{Part, ReadPoint};
-use super::types::{JoinRole, ProjectionStep, Witness, WitnessAttachment, WitnessPayload};
+use super::types::{JoinRole, ProjectionStep, UseNeeds, Witness, WitnessAttachment, WitnessPayload};
 use super::{reaches, SpanOrder, WitnessBag};
 use crate::model::file_analysis::{Span, WriteKey};
 
@@ -639,9 +639,16 @@ impl WitnessBag {
         };
         let WitnessPayload::Extend(x) = &ws[i].payload else { return None };
         let at = if weak { read.at } else { site(i) };
-        let hops = x.hops[..=depth.min(x.hops.len() - 1)].to_vec();
+        let mut hops = x.hops[..=depth.min(x.hops.len() - 1)].to_vec();
+        // One that goes further down the part says no more of this level
+        // than that its container is there.
+        if hops.get(depth) == Some(&keys[depth]) {
+            hops[depth] = WriteKey::Admits(UseNeeds::KEYED);
+        }
+        // A use that makes the container writes no key of it.
+        let replaces = !matches!(hops.last(), Some(WriteKey::Admits(_)));
         let witness = Witness {
-            payload: WitnessPayload::Extend(super::types::KeyExtension { hops, value: None, replaces: true, weak, written_by: None }),
+            payload: WitnessPayload::Extend(super::types::KeyExtension { hops, value: None, replaces, weak, written_by: None }),
             span: Span { start: at, end: at },
             ..ws[i].clone()
         };
