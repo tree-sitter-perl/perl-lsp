@@ -148,6 +148,44 @@ for my $n (200, 800) {
         "class C$i { union { int u$i; char c$i; }; int p$i; public: int m$i(int x) { int y = x; C$j* o = nullptr; o->m$j(y); return p$i + u$i; } };\nint f$i(int a) { int b = a; return f$j(b); }\n" }));
 }
 
+# One list or one chain N long, of each kind a language has: which of its
+# siblings a node is, what encloses it and which statements a block holds are
+# the syntax tree's to answer without reading the list again. `tree.` counts
+# the children listed and the steps climbed. A query document that pairs each
+# item with every later one, or keeps a match open per level of a chain,
+# counts nothing and dies on the wall instead.
+for my $n (1000, 4000) {
+    my $each = sub { my ($join, $item) = @_; join $join, map { $item->($_) } 1 .. $n };
+    emit("LongPerl$n", join('',
+        "sub args { my \$x = shift; f(" . $each->(', ', sub { '$x' }) . ") }\n",
+        "sub refs { my \$x = shift; f(" . $each->(', ', sub { '\\$x' }) . ") }\n",
+        "sub joined { my \$x = shift; my \$y = " . $each->(' . ', sub { '$x' }) . "; return \$y }\n",
+        "sub leaves { my \$x = shift;\n" . $each->('', sub { "    return $_[0] if \$x;\n" }) . "}\n",
+        "sub arms { my \$x = shift;\n    if (\$x == 0) { return 0 }\n" . $each->('', sub { "    elsif (\$x == $_[0]) { \$x }\n" }) . "}\n"));
+    emit("LongSets$n", "sub sets { my \$x = shift; my \$y;\n    if (\$x == 0) { \$y = 0 }\n" . $each->('', sub { "    elsif (\$x == $_[0]) { \$y = $_[0] }\n" }) . "    return \$y }\n"
+        . "sub counts {\n    if (\@_ == 0) { return 0 }\n" . $each->('', sub { "    elsif (\@_ == $_[0]) { return $_[0] }\n" }) . "}\n"
+        . "sub leaves { local \$_ = shift; for my \$x (\@_) { local \$_ = \$x;\n    if (\$x == 0) { last }\n" . $each->('', sub { "    elsif (\$x == $_[0]) { next }\n" }) . "} }\n"
+        . "sub picks { my \$x = shift; return \$x == 0 ? g(0)\n" . $each->('', sub { "    : \$x == $_[0] ? g($_[0])\n" }) . "    : g(\$x) }\n"
+        . "sub tries { (my \$t0 = g(0))\n" . $each->('', sub { "    || (my \$t$_[0] = g($_[0]))\n" }) . "    || 0 }\n");
+    emit("LongSections$n", $each->('', sub { "package LongSections${n}::P$_[0]; our \@ISA = ('LongSections${n}::Ext$_[0]'); sub own$_[0] { $_[0] }\n" }));
+    emit_as("LongPhp$n.php", join('', "<?php\n",
+        "function args(\$x) { h(" . $each->(', ', sub { 'g($x)' }) . "); }\n",
+        "function params(" . $each->(', ', sub { "\$p$_[0]" }) . ") {}\n",
+        "function joined(\$x) { \$s = 'a' . " . $each->(' . ', sub { '$x' }) . "; return \$s; }\n",
+        "function arms(\$x) { if (\$x) {} " . $each->("\n", sub { "elseif (\$x == $_[0]) { g(\$x); }" }) . " }\n"));
+    emit_as("LongPy$n.py", join('',
+        "def args(x):\n    h(" . $each->(', ', sub { 'g(x)' }) . ")\n",
+        "def params(" . $each->(', ', sub { "p$_[0]" }) . "):\n    pass\n",
+        "def joined(x):\n    s = 1 + " . $each->(' + ', sub { 'x' }) . "\n    return s\n",
+        "def arms(x):\n    if x == 0:\n        return 0\n" . $each->('', sub { "    elif x == $_[0]:\n        return $_[0]\n" }),
+        "class Methods:\n" . $each->('', sub { "    def m$_[0](self):\n        return 1\n" }),
+        $each->('', sub { "\@decorated\n" }) . "def last():\n    pass\n"));
+    emit_as("LongCpp$n.cpp", join('',
+        "int g(int);\nvoid args(int x) { h(" . $each->(', ', sub { 'g(x)' }) . "); }\n",
+        "int joined(int x) { int s = " . $each->(' + ', sub { 'x' }) . "; return s; }\n",
+        "int leaves(int x) {\n" . $each->('', sub { "    if (x == $_[0]) return $_[0];\n" }) . "    return 0;\n}\n"));
+}
+
 # One literal wider than a value store keeps, joined with another value by
 # each of N subs: a store emptied after every join lays the literal N times.
 {

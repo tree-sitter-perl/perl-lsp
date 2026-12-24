@@ -509,3 +509,13 @@ nothing states yet, so the write binds a local), a comprehension's `:=`, effects
 another file (waits on the whole-program engine's `EffectsOf` key), and the
 diagnostics that wait on the tier (must/may use-after-move, the cpp D-codes, D9:
 `docs/epics/16-cfg-tier.md` Phase D).
+
+## What the joins look things up in
+
+A join asks two things of a place's writes: which land in a region, and
+whether one is made in some code. `WrittenAt` holds them in both orders and
+has no list to walk, because a chain of N `elsif` arms that each set the
+place asks once per arm. Which later arms a write in one arm never reaches
+is `Paths`: a proof about a place stands again at the next arm after one
+that wrote it, unless a loop or another call can run the branch again. The
+Perl walk and every pack read it through `proved_region`.

@@ -912,6 +912,17 @@ fn narrow_elsif_else_defined_is_undef() {
     );
 }
 
+/// A write in one arm ends what the test said of the variable there and
+/// nowhere else: the next arm runs only when the first did not.
+#[test]
+fn a_rebind_in_one_arm_leaves_the_later_arms_their_fact() {
+    let fa = build_fa(
+        "package P;\nsub f {\n    my ($x, $c) = @_;\n    if (defined $x) {\n        $x = 1;\n    } elsif ($c) {\n        $x = 'a';\n        my $b = $x;\n    } else {\n        my $z = $x;\n    }\n}",
+    );
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(7, 16)), Some(InferredType::String), "rebound in this arm");
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(9, 16)), Some(InferredType::Undef), "neither write ran");
+}
+
 #[test]
 fn narrow_elsif_else_isa_stays_wide() {
     // `isa` has no representable complement, so an elsif-chain else over an

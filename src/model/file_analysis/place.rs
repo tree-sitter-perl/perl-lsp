@@ -207,6 +207,7 @@ impl Place {
 
 /// The regions a fact is stated over, per fact: one inside a region that
 /// already states it adds nothing.
+#[derive(Debug)]
 pub struct HeldRegions<K> {
     /// Each fact's regions by where they start, none inside another, so
     /// their ends rise with their starts.
@@ -220,6 +221,12 @@ impl<K> Default for HeldRegions<K> {
 }
 
 impl<K: std::hash::Hash + Eq> HeldRegions<K> {
+    /// Whether a region `fact` is stated over covers `region`.
+    pub fn holds(&self, fact: &K, region: Span) -> bool {
+        let before = self.held.get(fact).and_then(|regions| regions.range(..=region.start).next_back());
+        before.is_some_and(|(_, end)| region.end <= *end)
+    }
+
     /// States `fact` over `region`. `false` where a region already stated
     /// for it covers this one.
     pub fn hold(&mut self, fact: K, region: Span) -> bool {

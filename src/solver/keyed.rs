@@ -640,10 +640,13 @@ impl<T: Keyed + HoldsShared + Clone + Ord> Ord for KeyedList<T> {
             let (mut a, mut b) = (self.iter(), other.iter());
             let ord = crate::util::stack::with_stack_headroom(|| loop {
                 a.pass_shared(&mut b);
-                match (a.next(), b.next()) {
-                    (None, None) => return Ordering::Equal,
-                    (x, y) if x != y => return x.cmp(&y),
-                    _ => {}
+                let (x, y) = (a.next(), b.next());
+                // Compared once: asking first whether they are equal walks
+                // each level of a nest again at every level above it.
+                match x.cmp(&y) {
+                    Ordering::Equal if x.is_none() => return Ordering::Equal,
+                    Ordering::Equal => {}
+                    apart => return apart,
                 }
             });
             if ord.is_eq() {

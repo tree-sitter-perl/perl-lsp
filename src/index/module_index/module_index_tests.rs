@@ -4434,3 +4434,36 @@ fn a_scope_is_named_by_the_file_it_serves() {
     assert_eq!(first.identity(), again.identity());
     assert_ne!(first.identity(), other.identity());
 }
+
+/// `Base`'s methods as `Kid` inherits them, and `Kid`'s file as an editor
+/// holds it, under an index that keeps stored rows: `Kid`'s for `str` says no
+/// more than "the method of `Kid`", which is the question being asked.
+fn kid_of_base() -> (&'static str, Arc<FileAnalysis>, ModuleIndex) {
+    let base = "package Base;\nsub str { return 'x' }\nsub me { my $self = shift; return $self }\n1;\n";
+    let kid = "package Kid;\nuse parent 'Base';\nsub own { my $self = shift; $self->str; $self->me }\n1;\n";
+    let idx = index_keeping_rows_in_memory();
+    for (name, src) in [("Base", base), ("Kid", kid)] {
+        idx.register_workspace_module(format!("/w/{name}.pm").into(), parse_source_to_cached(src, name).analysis.clone());
+    }
+    (kid, parse_source_to_cached(kid, "Kid").analysis.clone(), idx)
+}
+
+#[test]
+fn a_member_list_shows_what_an_inherited_method_returns() {
+    let (_, open, idx) = kid_of_base();
+    let row = |method: &str| crate::model::file_analysis::MethodRow { class: "Kid".into(), method: method.into(), from: Some("Base".into()) };
+    assert_eq!(open.typed_rows(&[row("str"), row("me")], Some(&idx)), ["Kid (from Base) → String", "Kid (from Base) → Kid"]);
+}
+
+/// `me` gives back the object it is called on, a `Kid`. The declaration alone
+/// says `Base`, which is what a hover falls back to.
+#[test]
+fn hover_shows_what_an_inherited_method_returns() {
+    let (src, open, idx) = kid_of_base();
+    let line = src.lines().nth(2).unwrap();
+    for (call, returns) in [("->str", "*returns: String*"), ("->me", "*returns: Kid, its receiver")] {
+        let at = tree_sitter::Point::new(2, line.find(call).unwrap() + 2);
+        let hover = open.hover_info(at, src, Some(&idx)).unwrap();
+        assert!(hover.contains(returns), "{call}: {hover}");
+    }
+}

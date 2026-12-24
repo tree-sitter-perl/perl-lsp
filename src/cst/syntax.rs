@@ -18,7 +18,7 @@ use tree_sitter::{Node, Point};
 /// A node's position in its [`SyntaxForest`]: the preorder index in its
 /// parse, offset by every parse registered before it, so one id names a node
 /// anywhere in the forest and one [`NodeFacts`] covers every parse.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub(crate) struct NodeId(u32);
 
 impl NodeId {
@@ -41,6 +41,15 @@ struct Entry<'t> {
     end_byte: u32,
 }
 
+/// Where a node stands among its parent's children.
+#[derive(Clone, Copy)]
+struct Placed {
+    /// How many elements ([`super::NodeExt::elements`]) come before it.
+    element: u32,
+    /// The field that holds it, 0 for none.
+    field: u16,
+}
+
 /// The structure of one parse.
 pub(crate) struct Structure<'t> {
     /// The forest id of this parse's root.
@@ -49,6 +58,12 @@ pub(crate) struct Structure<'t> {
     /// Each node's kind id, a column of its own: a kind scan reads two
     /// bytes per node instead of a 48-byte entry.
     kinds: Vec<u16>,
+    /// Each node's place among its parent's children, a column of its own:
+    /// which element it is and which field holds it, so no reader lists the
+    /// children to find out.
+    places: Vec<Placed>,
+    /// How many parent links were followed (`tree.climbed`).
+    climbed: std::cell::Cell<u64>,
     /// The nodes another parse replaces, by local index, ascending: each
     /// with the forest index of the parse that holds its code.
     injections: Vec<(u32, usize)>,
@@ -65,8 +80,15 @@ impl<'t> Structure<'t> {
         // Explicit stack, like every tree pass here: a recursive descent
         // costs one frame per CST level.
         let mut open: Vec<u32> = Vec::new();
+        let mut places: Vec<Placed> = Vec::with_capacity(root.descendant_count());
+        // Per open node, the elements it has shown so far.
+        let mut elements: Vec<u32> = vec![0];
         loop {
             let node = cursor.node();
+            if let Some(before) = elements.last_mut() {
+                places.push(Placed { element: *before, field: cursor.field_id().map_or(0, |f| f.get()) });
+                *before += u32::from(node.is_named() && !super::is_trivia(node));
+            }
             entries.push(Entry {
                 ts: node,
                 parent: open.last().copied().unwrap_or(NO_PARENT),
@@ -78,6 +100,7 @@ impl<'t> Structure<'t> {
             let id = entries.len() - 1;
             if cursor.goto_first_child() {
                 open.push(id as u32);
+                elements.push(0);
                 continue;
             }
             entries[id].end = entries.len() as u32;
@@ -86,8 +109,10 @@ impl<'t> Structure<'t> {
                     break;
                 }
                 if !cursor.goto_parent() {
-                    return Structure { base, entries, kinds, injections: Vec::new(), stands_for: None };
+                    let climbed = std::cell::Cell::new(0);
+                    return Structure { base, entries, kinds, places, climbed, injections: Vec::new(), stands_for: None };
                 }
+                elements.pop();
                 if let Some(closed) = open.pop() {
                     entries[closed as usize].end = entries.len() as u32;
                 }
@@ -163,6 +188,62 @@ impl<'t> Structure<'t> {
     }
 }
 
+impl Drop for Structure<'_> {
+    fn drop(&mut self) {
+        crate::util::ghost_stats::count_by("tree.climbed", self.climbed.get());
+    }
+}
+
+/// What a climb out of a node finds, kept for every node the climb passes:
+/// many ask from inside one deep expression, and each reads what the one
+/// before it found above. An answer depends on what is above the node alone.
+pub(crate) struct Climbed<T>(std::cell::RefCell<std::collections::BTreeMap<NodeId, T>>);
+
+impl<T> Default for Climbed<T> {
+    fn default() -> Self {
+        Climbed(Default::default())
+    }
+}
+
+impl<T: Clone> Climbed<T> {
+    /// The answer at `node`: `at(node, above)`, where `above` is the answer
+    /// at its parent, `None` past a parent that `ends` the climb.
+    pub(crate) fn from<'a, 't>(
+        &self,
+        node: SyntaxNode<'a, 't>,
+        ends: impl Fn(SyntaxNode<'a, 't>) -> bool,
+        at: impl Fn(SyntaxNode<'a, 't>, Option<T>) -> T,
+    ) -> T {
+        let mut path = Vec::new();
+        let mut known = None;
+        let mut up = Some(node);
+        while let Some(n) = up {
+            known = self.0.borrow().get(&n.id()).cloned();
+            if known.is_some() {
+                break;
+            }
+            path.push(n);
+            up = n.up().filter(|p| !ends(*p));
+        }
+        for n in path.into_iter().rev() {
+            let found = at(n, known.take());
+            self.0.borrow_mut().insert(n.id(), found.clone());
+            known = Some(found);
+        }
+        known.expect("the climb starts at a node")
+    }
+
+    /// Forgets the answers inside `node`: a construct it states now is
+    /// around all of them.
+    pub(crate) fn forget_inside(&self, node: SyntaxNode<'_, '_>) {
+        let mut kept = self.0.borrow_mut();
+        let inside: Vec<NodeId> = kept.range(node.subtree_ids()).map(|(id, _)| *id).collect();
+        for id in inside {
+            kept.remove(&id);
+        }
+    }
+}
+
 /// A parse that replaces part of another: the code of an `s///e`
 /// replacement, which the host parse reads as a string.
 pub(crate) struct Injection<'t> {
@@ -180,6 +261,15 @@ pub(crate) struct Injection<'t> {
 /// stands where the node it replaces stood.
 pub(crate) struct SyntaxForest<'t> {
     trees: Vec<Structure<'t>>,
+    /// Where each value asked for ends, and every value it ends with
+    /// ([`SyntaxForest::value_end`]).
+    ends: std::cell::RefCell<std::collections::HashMap<usize, Point>>,
+    /// The nearest node of each kind asked for ([`SyntaxForest::around`]).
+    nearest: std::cell::RefCell<std::collections::HashMap<u16, std::rc::Rc<Climbed<Option<NodeId>>>>>,
+    /// [`super::declaration_in_force_from`], by each node on the way up.
+    pub(super) in_force_from: Climbed<Option<Point>>,
+    /// [`super::is_localized`], by each node on the way up.
+    pub(super) localized: Climbed<bool>,
 }
 
 impl<'t> SyntaxForest<'t> {
@@ -206,7 +296,7 @@ impl<'t> SyntaxForest<'t> {
             tree.stands_for = at.map(|at| (inj.host, at));
             trees.push(tree);
         }
-        SyntaxForest { trees }
+        SyntaxForest { trees, ends: Default::default(), nearest: Default::default(), in_force_from: Default::default(), localized: Default::default() }
     }
 
     /// How many nodes the forest holds: every id is below it.
@@ -273,6 +363,35 @@ impl<'t> SyntaxForest<'t> {
         found
     }
 
+    /// Where the value `node` spells ends: its own end, short of the closer
+    /// of every redundant paren that ends it. `$x = ($a || $b)` ends where
+    /// `$b` does, so a construct in the value and one around it agree on the
+    /// point whichever way the value is grouped. A chain that nests to the
+    /// right (`elsif`, `$a = $b = …`) asks at every level and ends in one
+    /// place, so an answer is kept for each value on the way down.
+    pub(crate) fn value_end(&self, node: Node<'t>) -> Point {
+        let mut ends = self.ends.borrow_mut();
+        let mut way = vec![node];
+        let end = loop {
+            let last = *way.last().expect("starts at the node");
+            if let Some(end) = ends.get(&last.id()) {
+                break *end;
+            }
+            match super::ends_with(last) {
+                Some(inner) => way.push(inner),
+                None => break last.end_position(),
+            }
+        };
+        ends.extend(way.into_iter().map(|n| (n.id(), end)));
+        end
+    }
+
+    /// Where the last statement of `block` ends, short of the `}`: where an
+    /// arm it is ends, and what the block does as it is left lands.
+    pub(crate) fn block_tail(&self, block: Node<'t>) -> Point {
+        super::NodeExt::elements(&block).last().map_or(block.end_position(), |last| self.value_end(last))
+    }
+
     /// The smallest node holding the source range `start..end`, read as one
     /// tree: inside a replaced node, the injected parse's node. For a reader
     /// that holds only a span; one holding the node lifts it instead.
@@ -297,7 +416,7 @@ impl<'t> SyntaxForest<'t> {
         node: SyntaxNode<'a, 't>,
     ) -> impl Iterator<Item = SyntaxNode<'a, 't>> + 'a {
         std::iter::successors(Some(node), move |n| {
-            n.parent().or_else(|| {
+            n.up().or_else(|| {
                 let (host, local) = n.tree.stands_for?;
                 Some(SyntaxNode { tree: &self.trees[host], local })
             })
@@ -320,7 +439,7 @@ impl<'t> SyntaxForest<'t> {
     }
 
     pub(crate) fn parent(&self, node: Node<'t>) -> Option<Node<'t>> {
-        self.lift(node)?.parent().map(|p| p.ts())
+        self.lift(node)?.up().map(|p| p.ts())
     }
 
     /// The tree's own parent link, a redundant paren included.
@@ -329,7 +448,7 @@ impl<'t> SyntaxForest<'t> {
     }
 
     pub(crate) fn prev_sibling(&self, node: Node<'t>) -> Option<Node<'t>> {
-        self.lift(node)?.prev_sibling().map(|p| p.ts())
+        self.lift(node)?.prev().map(|p| p.ts())
     }
 
     /// Whether `node` is the last element of `parent`
@@ -337,22 +456,49 @@ impl<'t> SyntaxForest<'t> {
     /// structure: O(depth of a paren around `node`) plus the trivia after it,
     /// where the element walk scans every child of `parent`.
     pub(crate) fn is_last_element(&self, parent: Node<'t>, node: Node<'t>) -> bool {
-        let Some(mut child) = self.lift(node) else { return false };
-        if child.parent().is_none_or(|p| p.ts().id() != parent.id()) {
-            return false;
+        self.child_holding(parent, node).is_some_and(|child| {
+            std::iter::successors(child.next(), |n| n.next()).all(|n| !n.ts().is_named() || super::is_trivia(n.ts()))
+        })
+    }
+
+    /// Which element of `parent` `node` is
+    /// (`parent.elements().position(|e| e == node)`), read off the
+    /// structure.
+    pub(crate) fn element_index(&self, parent: Node<'t>, node: Node<'t>) -> Option<usize> {
+        let child = self.child_holding(parent, node)?;
+        (child.ts().is_named() && !super::is_trivia(child.ts())).then(|| child.placed().element as usize)
+    }
+
+    /// The child of `parent` that is `node`, or a redundant paren around it.
+    fn child_holding(&self, parent: Node<'t>, node: Node<'t>) -> Option<SyntaxNode<'_, 't>> {
+        let mut child = self.lift(node)?;
+        if child.up().is_none_or(|p| p.ts().id() != parent.id()) {
+            return None;
         }
-        // `node` may be the value a redundant paren holds: climb to the
-        // child `parent` itself holds.
         while let Some(p) = child.parent_raw().filter(|p| p.ts().id() != parent.id()) {
             child = p;
         }
-        std::iter::successors(child.next_sibling(), |n| n.next_sibling())
-            .all(|n| !n.ts().is_named() || super::is_trivia(n.ts()))
+        Some(child)
     }
 
     /// Strict ancestors of `node`, nearest first.
     pub(crate) fn ancestors(&self, node: Node<'t>) -> impl Iterator<Item = Node<'t>> + '_ {
         self.lift(node).into_iter().flat_map(|n| n.ancestors()).map(|n| n.ts())
+    }
+
+    /// The nodes of `kind` (a kind's id) around `node`, nearest first: what
+    /// stands between two of them is climbed once.
+    pub(crate) fn around(&self, node: Node<'t>, kind: u16) -> impl Iterator<Item = Node<'t>> + '_ {
+        let known = self.nearest.borrow_mut().entry(kind).or_default().clone();
+        let above = move |node: Node<'t>| {
+            let at = self.lift(node)?;
+            let found = known.from(at, |p| p.kind_id() == kind, |n, above| match n.up() {
+                Some(p) if p.kind_id() == kind => Some(p.id()),
+                _ => above.flatten(),
+            })?;
+            Some(at.at(found.0 - at.tree.base).ts())
+        };
+        std::iter::successors(above(node), move |n| above(*n))
     }
 }
 
@@ -402,12 +548,16 @@ impl<'a, 't> SyntaxNode<'a, 't> {
         let base = self.tree.base as usize;
         base + self.local as usize..base + self.entry().end as usize
     }
+    /// [`SyntaxNode::subtree`], for a table keyed by id.
+    pub(crate) fn subtree_ids(&self) -> std::ops::Range<NodeId> {
+        self.id()..NodeId(self.tree.base + self.entry().end)
+    }
     /// The outermost node sharing this node's range: the head of its
     /// same-range chain (a node and the parent it fills exactly), so every
     /// node of one chain answers the same site. O(chain length).
     pub(crate) fn site(&self) -> SyntaxNode<'a, 't> {
         let mut cur = *self;
-        while let Some(p) = cur.parent().filter(|p| p.range() == self.range()) {
+        while let Some(p) = cur.up().filter(|p| p.range() == self.range()) {
             cur = p;
         }
         cur
@@ -418,7 +568,7 @@ impl<'a, 't> SyntaxNode<'a, 't> {
     }
     /// Whether this node heads its same-range chain.
     fn is_site(&self) -> bool {
-        self.parent().is_none_or(|p| p.range() != self.range())
+        self.up().is_none_or(|p| p.range() != self.range())
     }
     fn range(&self) -> (u32, u32) {
         (self.entry().start_byte, self.entry().end_byte)
@@ -453,7 +603,7 @@ impl<'a, 't> SyntaxNode<'a, 't> {
     /// The node this one is a value of: a redundant paren around it is no
     /// more its parent than it is the value [`super::NodeExt::field`] hands
     /// down, so a climb and a descent name the same pairs.
-    pub(crate) fn parent(&self) -> Option<SyntaxNode<'a, 't>> {
+    pub(crate) fn up(&self) -> Option<SyntaxNode<'a, 't>> {
         let mut parent = self.parent_raw()?;
         loop {
             let above = parent.parent_raw();
@@ -466,15 +616,38 @@ impl<'a, 't> SyntaxNode<'a, 't> {
     /// The tree's own parent link, a redundant paren included.
     pub(crate) fn parent_raw(&self) -> Option<SyntaxNode<'a, 't>> {
         let p = self.entry().parent;
+        self.tree.climbed.set(self.tree.climbed.get() + 1);
         (p != NO_PARENT).then(|| self.at(p))
     }
     /// Strict ancestors, nearest first.
     pub(crate) fn ancestors(&self) -> impl Iterator<Item = SyntaxNode<'a, 't>> {
-        std::iter::successors(self.parent(), |n| n.parent())
+        std::iter::successors(self.up(), |n| n.up())
+    }
+    fn placed(&self) -> Placed {
+        self.tree.places[self.local as usize]
+    }
+    /// Whether its parent runs it as one of a sequence: a named child
+    /// outside every field. A child in a field is a part (a loop's body, a
+    /// condition), and a comment is no statement.
+    pub(crate) fn is_statement(&self) -> bool {
+        let node = self.ts();
+        self.placed().field == 0 && node.is_named() && !node.is_extra()
+    }
+    /// The first child.
+    pub(crate) fn first_child(&self) -> Option<SyntaxNode<'a, 't>> {
+        (self.local + 1 < self.entry().end).then(|| self.at(self.local + 1))
+    }
+    /// The last child, reached from the subtree's last node.
+    pub(crate) fn last_child(&self) -> Option<SyntaxNode<'a, 't>> {
+        let mut cur = (self.local + 1 < self.entry().end).then(|| self.at(self.entry().end - 1))?;
+        while cur.entry().parent != self.local {
+            cur = cur.parent_raw()?;
+        }
+        Some(cur)
     }
     /// The next child of the same parent: the node just past this one's
     /// subtree in preorder — O(1), never a scan of the parent's children.
-    pub(crate) fn next_sibling(&self) -> Option<SyntaxNode<'a, 't>> {
+    pub(crate) fn next(&self) -> Option<SyntaxNode<'a, 't>> {
         let parent = self.entry().parent;
         let next = self.entry().end;
         (parent != NO_PARENT && next < self.at(parent).entry().end).then(|| self.at(next))
@@ -482,7 +655,7 @@ impl<'a, 't> SyntaxNode<'a, 't> {
     /// The previous child of the same parent: the node just before this one
     /// in preorder, climbed back up to the parent's level — O(depth), never
     /// a scan of the parent's children.
-    pub(crate) fn prev_sibling(&self) -> Option<SyntaxNode<'a, 't>> {
+    pub(crate) fn prev(&self) -> Option<SyntaxNode<'a, 't>> {
         let parent = self.entry().parent;
         if parent == NO_PARENT || self.local == parent + 1 {
             return None;

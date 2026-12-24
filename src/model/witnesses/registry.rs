@@ -4383,6 +4383,17 @@ fn self_receiver(recv: Option<InferredType>) -> Option<InferredType> {
     }
 }
 
+/// The receiver `att` is asked under from inside `q`, on the object `recv`.
+/// `q` asked again on its own object is the same question, so it keeps the
+/// spelling `q` has: a reader outside names the object by its class, and
+/// under `Self` the loop would be entered once more instead of closing.
+fn receiver_under(q: &ReducerQuery, att: &WitnessAttachment, recv: &Option<InferredType>) -> Option<InferredType> {
+    match att == q.attachment && recv == q.receiver() {
+        true => recv.clone(),
+        false => self_receiver(recv.clone()),
+    }
+}
+
 /// An answer solved under `self_receiver(receiver)`, the Self it names
 /// settled to the caller's own `receiver`.
 fn settle_self(t: InferredType, receiver: &Option<InferredType>, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
@@ -8801,7 +8812,7 @@ impl ReducerRegistry {
             let sub_q = q.derive(att)
                 .with_arity(arity)
                 .handed(demand)
-                .with_receiver(self_receiver(on.clone()))
+                .with_receiver(receiver_under(q, att, on))
                 .with_args(CallArgs::passed_args(arg_types.clone(), arity));
             match &*self.query_rec(bag, &sub_q, state) {
                 ReducedValue::Type(t) => Some(t.clone()),
@@ -10718,7 +10729,7 @@ impl ReducerRegistry {
                                 // so a read of the slot being read is the
                                 // same question and closes its loop.
                                 let returns = matches!(att, WitnessAttachment::Member { aspect: MemberAspect::Returns, .. });
-                                let under = if returns { self_receiver(recv.clone()) } else { recv.clone() };
+                                let under = if returns { receiver_under(q, att, &recv) } else { recv.clone() };
                                 let rq = ask.asked(q.derive(att)).with_receiver(under);
                                 let read = match &*self.query_rec(bag, &rq, state) {
                                     ReducedValue::Type(t) => Some(t.clone()),

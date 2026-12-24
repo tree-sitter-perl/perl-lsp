@@ -517,7 +517,7 @@ impl FileAnalysis {
             }
         }
         for (idx, sid) in handler_resolutions {
-            self.refs[idx].link_owned_symbol(sid);
+            self.refs.link_owned_symbol(idx, sid);
         }
 
         self.refs.rebuild_indices(&self.pack.names);

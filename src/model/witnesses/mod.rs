@@ -839,6 +839,21 @@ impl WitnessBag {
         self.index.get(att).into_iter().flatten().map(|&i| &self.witnesses[i])
     }
 
+    /// The witnesses on `att` whose region starts at `at`: whether a fact is
+    /// already said there, without reading what is said everywhere else.
+    pub fn starting_at<'b>(&'b self, att: &WitnessAttachment, at: Point) -> impl Iterator<Item = &'b Witness> + 'b {
+        let ixs: &[usize] = match self.spans.get(att) {
+            Some(order) => {
+                let from = order.by_start.partition_point(|&i| self.witnesses[i].span.start < at);
+                &order.by_start[from..]
+            }
+            None => self.index.get(att).map_or(&[], Vec::as_slice),
+        };
+        let ordered = self.spans.contains_key(att);
+        let here = move |w: &&Witness| w.span.start == at;
+        ixs.iter().map(|&i| &self.witnesses[i]).take_while(move |w| !ordered || here(w)).filter(here)
+    }
+
     /// The gates of each path of `join`, its own or one of the ways out it
     /// names, that speaks for nothing once control comes back from them.
     pub(super) fn silencing_gates<'b>(&'b self, join: &'b WitnessAttachment) -> Vec<&'b [WitnessAttachment]> {

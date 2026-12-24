@@ -119,6 +119,12 @@ ManyEvents	--heatmap	rows.
 ManyClasses	--heatmap	rows.
 ManyPyClasses	--heatmap	rows.
 ManyCppClasses	--heatmap	rows.
+LongPerl	--check	tree.
+LongSets	--check	tree.
+LongSections	--check	tree.
+LongPhp	--check	tree.
+LongPy	--check	tree.
+LongCpp	--check	tree.
 FileTable	--check	memory.peak_kb
 FileTablePhp	--check	memory.peak_kb
 ManyPackages	--check	edges.names_fed
