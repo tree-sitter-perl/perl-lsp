@@ -204,7 +204,6 @@ impl ResolutionSession {
             if slot.is_some() {
                 return ResolutionSession { owns: false };
             }
-            static WALKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             *slot = Some(SessionState {
                 id: NEXT_SESSION.with(|n| n.replace(n.get().saturating_add(1))),
                 index_id: id,

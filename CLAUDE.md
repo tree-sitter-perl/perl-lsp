@@ -25,6 +25,11 @@ stress/shapes/run.sh                    # shapes that grow, share and recur, thr
                                         # names the runs known to die at a bound (XPASS = drop the row)
 ```
 
+**CI fails on a compiler warning**, in every build it makes (`CARGO_BUILD_WARNINGS`
+in `ci.yml`). Delete dead code; what only tests use is `#[cfg(test)]`; no
+`#[allow]`. To see it locally:
+`CARGO_BUILD_WARNINGS=deny cargo check --tests --features cpp,php,python`.
+
 A test that runs a pack-language file through the driver
 (`LanguageRegistry`) only works when that language's feature is compiled
 in, so it carries `#[cfg(feature = "<lang>")]`. CI runs only the featured build,

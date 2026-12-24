@@ -803,9 +803,8 @@ pub enum SurfaceWrite {
 /// caller that records a surface always holds the consumer answer from the
 /// same path.
 pub struct SurfaceDirty {
-    /// Rides the answer for callers that gate on FirstSeen vs Unchanged vs
-    /// Changed; today's consumers act only on `dirty` (empty ⇒ nothing to do).
-    #[cfg_attr(not(test), expect(dead_code, reason = "the tests read it"))]
+    /// For a caller that gates on FirstSeen: a file the index first hears of
+    /// changes answers that never named it, so `dirty` alone misses them.
     pub verdict: crate::model::surface::SurfaceVerdict,
     pub dirty: std::collections::HashSet<std::path::PathBuf>,
 }

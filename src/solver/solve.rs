@@ -27,6 +27,16 @@ pub struct SolveStats {
     pub resist: Vec<String>,
 }
 
+/// Why a run gave no outcome.
+#[derive(Debug)]
+pub enum Refusal {
+    /// The system is not one the solver reads (its message).
+    Refused(String),
+    /// The asker's query budget ran out before the system settled.
+    Spent,
+    /// The solve looked into right sides nobody has typed (their spelling).
+    Lazy(Vec<String>),
+}
 
 pub struct Solver<'a> {
     pub store: &'a mut Store,

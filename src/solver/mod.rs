@@ -7,7 +7,8 @@
 //! `graph` is the lattice and the rounds (a store of cells: constants, joins,
 //! reads, writes, guards), `term` the equation terms and their build into
 //! cells, `solve` the driver (strongly connected groups, one settle each),
-//! `arms` the one form a value's arms are held in, `ty` the TYPE spelling a value prints as, `ir` the lab document runner,
+//! `arms` the one form a value's arms are held in, `ty` the TYPE spelling a value prints as,
+//! `ir` the lab document runner (the tests' own),
 //! `order` the class order a join consults, `shared` the list a value's
 //! parts are held in.
 //! Design: docs/adr/order-free-solver.md.
@@ -19,6 +20,7 @@
 
 pub mod arms;
 pub mod graph;
+#[cfg(test)]
 pub mod ir;
 pub mod order;
 pub mod shared;
