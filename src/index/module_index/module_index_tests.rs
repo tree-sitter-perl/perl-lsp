@@ -4366,3 +4366,18 @@ fn a_constructor_that_says_nothing_returns_its_class() {
         }
     }
 }
+
+/// A sweep builds a scope for one file on every worker that reads it, and
+/// the memos are keyed by the scope's identity: a scope that named itself by
+/// its address had each worker resolve the file's receivers again.
+#[test]
+fn a_scope_is_named_by_the_file_it_serves() {
+    use crate::model::file_analysis::CrossFileLookup;
+    let idx = index_keeping_rows_in_memory();
+    let one = parse_source_to_cached("package One;\n1;\n", "One");
+    let two = parse_source_to_cached("package Two;\n1;\n", "Two");
+    let scope = |m: &Arc<CachedModule>| crate::index::resolve::origin_scope(&idx, &m.analysis, Some(&m.path));
+    let (first, again, other) = (scope(&one), scope(&one), scope(&two));
+    assert_eq!(first.identity(), again.identity());
+    assert_ne!(first.identity(), other.identity());
+}

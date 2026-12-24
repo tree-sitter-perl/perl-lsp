@@ -1241,6 +1241,10 @@ pub struct ScopedLookup<'a> {
     /// The scope carries its own rule, so the decorator never asks what
     /// language it is serving.
     axis: VisibilityAxis,
+    /// The index and the analysis this scopes it to. Two scopes built for
+    /// one origin answer alike, so what one of them worked out the other
+    /// reads: a sweep builds a scope per walk on every worker.
+    identity: usize,
 }
 
 /// The rule an origin's language uses to decide which of a name's
@@ -1478,7 +1482,7 @@ impl<'a> ScopedLookup<'a> {
         visibility: PackVisibility,
     ) -> Self {
         let axis = VisibilityAxis::for_origin(origin, self_path.map(|p| p.as_path()), inner, visibility);
-        Self::new(inner, &origin.pack.include_closure, self_path, axis)
+        Self::new(inner, origin, self_path, axis)
     }
 
     /// Build the visibility set from a querying file's include closure plus its
@@ -1486,17 +1490,23 @@ impl<'a> ScopedLookup<'a> {
     /// path is canonical so it matches the candidates' `CachedModule.path`.
     fn new(
         inner: &'a dyn CrossFileLookup,
-        include_closure: &path_intern::ClosureList,
+        origin: &FileAnalysis,
         self_path: Option<&crate::util::canonical_path::CanonicalPath>,
         axis: VisibilityAxis,
     ) -> Self {
         let mut visible: std::collections::HashSet<String> =
-            include_closure.iter_strs().map(|a| a.as_ref().to_owned()).collect();
+            origin.pack.include_closure.iter_strs().map(|a| a.as_ref().to_owned()).collect();
         let self_path = self_path.map(|p| {
             visible.insert(p.to_string_lossy().into_owned());
             p.to_path_buf()
         });
-        ScopedLookup { inner, visible, self_path, axis }
+        let identity = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::hash::DefaultHasher::new();
+            (inner.identity(), origin.instance.id(), &self_path).hash(&mut h);
+            h.finish() as usize
+        };
+        ScopedLookup { inner, visible, self_path, axis, identity }
     }
 }
 
@@ -1637,8 +1647,10 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     // verdicts (keyed by path, not by who asked) may be shared with the
     // index it wraps. The candidate walks run through the scope's own
     // candidates.
+    fn identity(&self) -> usize {
+        self.identity
+    }
     crate::model::file_analysis::lookup_defaults!(
-        identity,
         sweep_consult_answer,
         remember_sweep_consult,
         candidate_defining_sub,
