@@ -399,48 +399,21 @@ fn freshness_dirty_walk_covers_renamed_away_providers() {
     );
 }
 
-/// A Surface projected from a bag-EVICTED analysis is a different Surface.
-///
-/// `Surface::project` reads the witness bag — `despan`ed `InferredType`s on
-/// methods and values, and the loader shapes — so a stripped copy projects a
-/// SMALLER surface that still claims to describe the file. Nothing about the
-/// result says it is partial.
-///
-/// This is why a warm lane cannot record a projection taken from a resident
-/// (stripped) copy: the cold run records one fingerprint for a file and the
-/// warm run records another for the same unchanged bytes, so anything
-/// comparing the two across the boundary is comparing two different questions.
-/// Measured on the substrate: 47,967 of 62,545 conclusions-row consults were
-/// rejected as stale against rows that were in fact correct, and the chase
-/// they fell back to cost 3.3x the provider fetches.
-///
-/// The warm lane now ADOPTS the cold projection out of the `surfaces` store
-/// rather than re-deriving it, so the drift is avoided — but it is still
-/// possible, and this pins that. Making it IMPOSSIBLE means baking the
-/// bag-derived parts of the surface into the analysis at build time, which is
-/// the recorded end state; that fix is what flips this test.
-/// `docs/adr/storage-engine.md` owns both.
+/// `Surface::project` reads the witness bag, so a stripped copy would project
+/// a smaller surface that still claims to describe the file: a warm run would
+/// record another fingerprint than the cold one for the same bytes. The warm
+/// lane takes the stored projection instead
+/// (`module_cache::workspace_surface`, `docs/adr/storage-engine.md`), and
+/// projecting a stripped copy is refused.
 #[test]
-fn a_bag_evicted_analysis_projects_a_different_surface() {
-    let src = "package Alpha;\nuse strict;\n\
-               sub new { my $c = shift; return bless {}, $c }\n\
-               sub name { my $s = shift; return 'alpha' }\n1;\n";
+#[should_panic(expected = "a surface solved from a bag-evicted analysis")]
+fn a_bag_evicted_analysis_projects_no_surface() {
+    let src = "package Alpha;\nsub name { my $s = shift; return 'alpha' }\n1;\n";
     let mut parser = crate::build::builder::create_parser();
     let tree = parser.parse(src, None).expect("parse");
-    let whole = crate::build::builder::build(&tree, src.as_bytes());
-    let fp_whole = surface_fingerprint(&Surface::project(&whole));
-
-    let mut stripped = whole.clone();
-    stripped.evict_to(crate::model::file_analysis::Residency::RowsOnly);
-    let fp_stripped = surface_fingerprint(&Surface::project(&stripped));
-
-    assert_ne!(
-        fp_whole, fp_stripped,
-        "bag eviction no longer moves the projected surface — if that is a \
-         FIX, delete this test and its write-up with it; if it is a \
-         fixture that stopped exercising the bag, make the fixture carry \
-         bag-derived surface content again"
-    );
+    let mut fa = crate::build::builder::build(&tree, src.as_bytes());
+    fa.evict_to(crate::model::file_analysis::Residency::RowsOnly);
+    let _ = Surface::project(&fa);
 }
 
 /// A body edit that changes how a callee ends dirties the files that call

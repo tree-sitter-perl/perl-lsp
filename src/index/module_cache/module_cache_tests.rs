@@ -1983,11 +1983,7 @@ fn test_stored_key() -> crate::model::witnesses::solver::stored::StoredKey {
 /// COLD one — the projection taken from the whole analysis, not from the
 /// stripped copy a warm reader holds.
 ///
-/// `Surface::project` reads the witness bag. Re-projecting on the warm side
-/// therefore records a smaller surface for identical bytes, and nothing about
-/// the degraded result says it is partial: 76.7% of conclusions rows read
-/// stale against rows that were correct, and a warm-start freshness verdict
-/// was computed over a file that does not exist in that shape
+/// `Surface::project` reads the witness bag, which a warm copy comes without
 /// (`docs/adr/storage-engine.md`).
 #[test]
 fn the_persisted_surface_is_the_cold_projection() {
@@ -2009,18 +2005,6 @@ fn the_persisted_surface_is_the_cold_projection() {
         crate::model::surface::surface_fingerprint(&stored),
         whole_fp,
         "the persisted surface is not the one the cold lane projected"
-    );
-
-    // And it is NOT what a warm reader would have produced on its own.
-    let mut stripped = (*cached.analysis).clone();
-    stripped.evict_to(crate::model::file_analysis::Residency::RowsOnly);
-    assert_ne!(
-        crate::model::surface::surface_fingerprint(&crate::model::surface::Surface::project(
-            &stripped
-        )),
-        whole_fp,
-        "fixture no longer carries bag-derived surface content, so it cannot \
-         demonstrate what persisting the projection is for"
     );
 }
 

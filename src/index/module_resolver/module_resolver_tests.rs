@@ -776,6 +776,46 @@ fn the_tier_does_not_land_a_project_file() {
     assert_eq!(idx.file_role(&canon), Some(crate::model::file_analysis::FileRole::Workspace));
 }
 
+/// A warm start knows how another file's subs end as the cold one did: the
+/// warm copy comes without its bag, so it reads them off the surface the
+/// cold run stored, or off the row's own bag where none is stored.
+#[test]
+fn a_warm_start_knows_which_subs_never_come_back() {
+    use crate::model::file_analysis::{CrossFileLookup, MemberEnds};
+    use crate::model::witnesses::Ends;
+    let dir = std::env::temp_dir().join(format!("warm_ends_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("proj/lib")).unwrap();
+    std::fs::write(
+        dir.join("proj/lib/Err.pm"),
+        "package Err;\nour @EXPORT = qw(throw);\nsub throw { die 'x' }\nsub quiet { return 1 }\nsub bump { $_[0] = 1 }\n1;\n",
+    )
+    .unwrap();
+    let root = crate::util::canonical_path::CanonicalPath::resolve(dir.join("proj")).into_path_buf();
+    module_cache::with_test_cache_dir(&dir.join("cache"), std::time::Duration::from_secs(5), || {
+        let starts = |read_off: &str| {
+            let idx = crate::index::module_index::ModuleIndex::new_for_test();
+            idx.set_workspace_root(Some(&crate::util::canonical_path::WorkspaceRoot::resolve(&root)));
+            index_workspace_with_index(&root, &idx, None, None);
+            // Nothing is filed for `quiet`, so it may end any way.
+            let bump = Ends::COMPLETES | Ends::WRITES_ARGS;
+            let quiet = Ends::COMPLETES | Ends::UNWINDS | Ends::EXITS;
+            for (name, filed, ends) in [("throw", Some(Ends::UNWINDS), Ends::UNWINDS), ("quiet", None, quiet), ("bump", Some(bump), bump)] {
+                let said = (idx.callable_ends(name), idx.callable_never_completes(name), idx.member_ends("Err", name));
+                assert_eq!(said, (filed, name == "throw", MemberEnds::Declared(ends)), "`{name}`, read off {read_off}");
+            }
+        };
+        starts("the bag, cold");
+        starts("the stored surface");
+        let root_key = crate::util::canonical_path::WorkspaceRoot::resolve(&root);
+        let conn = module_cache::open_cache_db(Some(root_key.cache_key()), "perl").expect("the cold run's store");
+        assert_eq!(conn.execute("DELETE FROM surfaces", []).unwrap(), 1, "the cold run stored one surface");
+        drop(conn);
+        starts("the row's bag");
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Carton's `local/` is the dependency map's tier root: the walk leaves it
 /// out even though nothing ignores it, so its files reach the index only as
 /// dependencies, through the map.
