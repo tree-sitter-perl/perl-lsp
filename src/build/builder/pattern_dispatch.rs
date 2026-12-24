@@ -1187,7 +1187,7 @@ impl<'a> Builder<'a> {
                 .collect();
         }
         if wants("isa") {
-            data.isa = self.isa_type_in_option_tail(node);
+            data.isa = self.isa_type_in_option_tail(node).map(crate::model::witnesses::StatedType::for_plugin);
         }
         if wants("call_name") {
             data.call_name = self.invocant_call_name(node);

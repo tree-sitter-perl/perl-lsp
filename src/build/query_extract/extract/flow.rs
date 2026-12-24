@@ -103,7 +103,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             out.witnesses.push(skeleton_witness(
                 WitnessAttachment::Expr(span),
                 "skeleton",
-                WitnessPayload::InferredType(lit.value_type()),
+                lit.value_type().into(),
                 span,
             ));
         }
@@ -592,12 +592,10 @@ pub(super) fn emit_shapes(st: &mut ExtractState) {
             // An empty literal is the empty container: writes grow it, an
             // escape opens it. Where a list is a map, the empty map is the
             // empty list a key write makes a map.
-            use crate::model::file_analysis::{ListForm, Seq, SharedKeys, Subsumption};
-            let list = || InferredType::Sequence(Seq::new(Vec::new(), Vec::new(), Vec::new(), ListForm::Ref));
-            WitnessPayload::InferredType(match kind {
-                ShapeKind::List => list(),
-                ShapeKind::Map if st.pack.lattice.holds(Subsumption::ListIntoMap) => list(),
-                ShapeKind::Map => InferredType::HashWithKeys { keys: SharedKeys::new(Vec::new()), rest: None, form: ListForm::Ref },
+            use crate::model::file_analysis::ListForm;
+            WitnessPayload::from(match kind {
+                ShapeKind::List => StatedType::tuple_of(Vec::new(), ListForm::Ref),
+                ShapeKind::Map => StatedType::empty_map(ListForm::Ref, &st.pack.lattice),
             })
         } else if entries.iter().all(|(_, en)| matches!(en, Entry::Concat(_))) {
             let parts = entries
@@ -762,15 +760,15 @@ pub(super) fn finish(st: &mut ExtractState) {
             // `auto`/`void` name nothing and state no bound
             // (`BoundType::declared`).
             let annot_type = match relative {
-                Some((rel, class)) => class.as_ref().and_then(|c| out.relative_class(*rel, c)).map(InferredType::ClassName),
+                Some((rel, class)) => class.as_ref().and_then(|c| out.relative_class(*rel, c)).map(StatedType::class),
                 None => (st.pack.annot_type)(annot).map(|t| written_type_at(out, &st.pack.names, t, annot_span.start)),
             };
             // A variadic holds what it collects: a list of the places, a map
             // of the names.
             let annot_type = annot_type.map(|t| match collects {
                 Collects::One => t,
-                Collects::Places => InferredType::list_of(t, crate::model::file_analysis::ListForm::Ref),
-                Collects::Names => InferredType::map_of(InferredType::String, t, crate::model::file_analysis::ListForm::Ref),
+                Collects::Places => StatedType::list_of(t, crate::model::file_analysis::ListForm::Ref),
+                Collects::Names => StatedType::map_of(StatedType::string(), t, crate::model::file_analysis::ListForm::Ref),
             });
             if let (Some(t), true) = (&annot_type, field_scope_span.contains_key(&(name.clone(), *scope))) {
                 out.field_types.push((name.clone(), *scope, t.clone()));

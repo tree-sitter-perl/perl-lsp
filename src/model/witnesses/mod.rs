@@ -24,6 +24,8 @@ pub mod tags;
 
 mod types;
 pub use types::*;
+mod stated;
+pub use stated::*;
 mod reducers;
 pub use reducers::*;
 pub(crate) mod registry;

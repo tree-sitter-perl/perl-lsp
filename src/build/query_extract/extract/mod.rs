@@ -474,7 +474,7 @@ impl ExtractState<'_, '_> {
 /// every class spelling it carries resolves through the rows that reach
 /// the site and the namespace in force there. Runs once every row,
 /// section and class is in.
-fn written_type_at(out: &SkeletonAnalysis, names: &crate::model::file_analysis::NameSpellings, t: InferredType, site: Point) -> InferredType {
+fn written_type_at(out: &SkeletonAnalysis, names: &crate::model::file_analysis::NameSpellings, t: StatedType, site: Point) -> StatedType {
     match crate::model::file_analysis::UseMap::at(&out.use_rows, &out.namespace_ranges, &out.scopes, names, site, &out.symbols) {
         Some(map) => t.map_class_names(&mut |c| map.resolve(c).identity(map.sep)),
         None => t,
@@ -772,19 +772,18 @@ pub use crate::model::file_analysis::canonical_template_spelling;
 
 /// The `TypeName(alias) → …` payload for an underlying type spelling, resolving
 /// it through the pack's `annot_type`: a class-shaped leaf edges into the alias
-/// graph (`Edge(TypeName(cn))`), a primitive is a terminal `InferredType`, an
+/// graph (`Edge(TypeName(cn))`), a primitive is a leaf, an
 /// unrecognized spelling (`unsigned short` — has a space) is `ClassName(text)`
 /// so hover shows it verbatim. Shared by typedef, file-local `#define`, and
 /// gathered-external `#define` alias emission.
 pub(crate) fn type_alias_payload(
     underlying: &str,
-    annot_type: fn(&str) -> Option<InferredType>,
+    annot_type: fn(&str) -> Option<StatedType>,
 ) -> crate::model::witnesses::WitnessPayload {
-    use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
+    use crate::model::witnesses::WitnessPayload;
     match annot_type(underlying) {
-        Some(InferredType::ClassName(cn)) => WitnessPayload::Edge(WitnessAttachment::TypeName(cn)),
-        Some(t) => WitnessPayload::InferredType(t),
-        None => WitnessPayload::InferredType(InferredType::ClassName(underlying.to_string())),
+        Some(t) => WitnessPayload::declared(t),
+        None => StatedType::class(underlying).into(),
     }
 }
 

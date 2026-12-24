@@ -979,7 +979,7 @@ fn macro_return_hints(
 fn inject_member_blocks(
     skel: &mut crate::build::query_extract::SkeletonAnalysis,
     plan: &crate::build::cpp_reparse::MemberBlockPlan,
-    annot_type: fn(&str) -> Option<crate::model::file_analysis::InferredType>,
+    annot_type: fn(&str) -> Option<crate::model::witnesses::StatedType>,
     annot_enforcement: crate::model::witnesses::Enforcement,
 ) {
     use crate::model::file_analysis::{Scope, ScopeId, ScopeKind};
@@ -1110,7 +1110,7 @@ fn stamp_access_regions(fa: &mut FileAnalysis, regions: &[crate::build::cpp_repa
 fn emit_external_type_aliases(
     witnesses: &mut Vec<crate::model::witnesses::Witness>,
     external: &crate::build::cpp_reparse::PreExpandedExternal,
-    annot_type: fn(&str) -> Option<crate::model::file_analysis::InferredType>,
+    annot_type: fn(&str) -> Option<crate::model::witnesses::StatedType>,
 ) {
     use crate::model::file_analysis::Span;
     use tree_sitter::Point;

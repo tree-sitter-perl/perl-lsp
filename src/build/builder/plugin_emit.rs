@@ -399,12 +399,12 @@ impl<'a> Builder<'a> {
                 // plugin namespaces (CLAUDE.md rule #8).
                 if let Some(rt) = return_type_for_bag {
                     use crate::model::witnesses::{
-                        Witness, WitnessAttachment, WitnessPayload, WitnessSource,
+                        StatedType, Witness, WitnessAttachment, WitnessSource,
                     };
                     self.push_witness(Witness {
                         attachment: WitnessAttachment::Symbol(sid),
                         source: WitnessSource::Plugin(plugin_id.clone()),
-                        payload: WitnessPayload::InferredType(rt),
+                        payload: StatedType::from(rt).into(),
                         span,
                     });
                 } else if let Some(target) = return_via_edge {
@@ -609,12 +609,12 @@ impl<'a> Builder<'a> {
                 };
                 if let Some(rt) = return_type {
                     use crate::model::witnesses::{
-                        Witness, WitnessAttachment, WitnessPayload, WitnessSource,
+                        StatedType, Witness, WitnessAttachment, WitnessSource,
                     };
                     self.push_witness(Witness {
                         attachment: WitnessAttachment::Symbol(sid),
                         source: WitnessSource::Plugin(plugin_id),
-                        payload: WitnessPayload::InferredType(rt),
+                        payload: StatedType::from(rt).into(),
                         span,
                     });
                 }
