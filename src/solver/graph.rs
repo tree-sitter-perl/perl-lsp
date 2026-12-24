@@ -1782,6 +1782,13 @@ impl Core {
     /// under intersection, so the list join is a closure on meanings (with
     /// a suffix, `[a, b*]` and `[c*, d]` have no least common layout).
     fn norm(&mut self, mut v: Val) -> Val {
+        // the any-hash an evaluation built itself is spelled `HashRef`, as a
+        // join spells it (`insert_arm`)
+        if v.arms.iter().any(|a| self.is_any_hash_arm(a)) {
+            for a in std::mem::take(&mut v.arms) {
+                self.insert_arm(&mut v.arms, a);
+            }
+        }
         // open swallows undef, never absence
         if v.open || v.top {
             v.abs = v.abs.without_undef();
@@ -2862,6 +2869,11 @@ impl Core {
     }
 
     fn insert_arm(&mut self, out: &mut Vec<Arm>, mut t: Arm) {
+        // one value, one spelling: the any-hash is `HashRef`, which keeps
+        // beside a shape (`precise`), so the spelled-out one must too
+        if self.is_any_hash_arm(&t) {
+            t = Arm::Atom("HashRef".into());
+        }
         loop {
             let mut hit = None;
             for (i, u) in out.iter().enumerate() {
@@ -2945,6 +2957,12 @@ impl Core {
             }
         }
         true
+    }
+
+    /// The hash with no keys whose rest takes anything to anything: the
+    /// value `HashRef` spells (`Value::is_any_hash`).
+    fn is_any_hash_arm(&self, a: &Arm) -> bool {
+        matches!(a, Arm::Hash { form: 0, keys, rest: Some((k, v)) } if keys.is_empty() && k.n == self.unknown && v.n == self.unknown)
     }
 
     /// `types.rs::join_precise` for the language's rules
@@ -3040,11 +3058,7 @@ impl Core {
             }
             // `HashRef` is the hash with no keys whose rest takes anything to
             // anything: one value, two spellings (`Value::is_any_hash`)
-            (Hash { form: 0, keys, rest: Some((k, v)) }, Atom(x)) | (Atom(x), Hash { form: 0, keys, rest: Some((k, v)) })
-                if x == "HashRef" && keys.is_empty() && k.n == self.unknown && v.n == self.unknown =>
-            {
-                Some(Atom("HashRef".into()))
-            }
+            (Hash { .. }, Atom(x)) | (Atom(x), Hash { .. }) if x == "HashRef" && (self.is_any_hash_arm(a) || self.is_any_hash_arm(b)) => Some(Atom("HashRef".into())),
             // `HashRef` beside a shaped hash: the shape's keys stay readable,
             // the atom's part answers anything
             (Hash { .. }, Atom(_)) | (Atom(_), Hash { .. }) => None,
@@ -3871,7 +3885,7 @@ impl Core {
                 let string = self.atom("String");
                 one(Self::hash_arm(0, vec![], Some((Slot { n: string }, Self::lslot(vt.unwrap_or(self.unknown))))))
             }
-            Hop::AnyKey => one(Self::hash_arm(0, vec![], Some((unk, unk)))),
+            Hop::AnyKey => one(Arm::Atom("HashRef".into())),
             Hop::Append | Hop::Prepend => {
                 let v = vt.unwrap_or(self.unknown);
                 one(Self::seq_arm(0, vec![Self::lslot(v)], 0, 0))
