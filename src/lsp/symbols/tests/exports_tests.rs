@@ -1471,7 +1471,7 @@ sub real_method { 1 }
 ";
     let analysis = parse_analysis(src);
     // `$unknown` doesn't resolve to a class → the file-subs fallback path.
-    let cands = analysis.complete_methods("$unknown", Point::new(2, 0), None);
+    let cands = analysis.complete_methods(None, None);
     let labels: Vec<&str> = cands.iter().map(|c| c.label.as_str()).collect();
     assert!(
         !labels.iter().any(|l| l.contains("anon")),

@@ -386,6 +386,7 @@ impl<'a> Builder<'a> {
                 // which no node carries. Those are recovered from the region's
                 // source text, after its nodes. See docs/parser-shortcomings.md
                 // (G7). KLUDGE: removable once upstream fixes G7.
+                self.emit_unfinished_accesses(node);
                 let steps: Vec<Box<dyn FnOnce(&mut Builder<'a>) + 'a>> = vec![
                     Box::new(move |b: &mut Builder<'a>| b.queue_children(node)),
                     Box::new(move |b: &mut Builder<'a>| b.recover_subs_from_error_text(node)),
@@ -394,6 +395,31 @@ impl<'a> Builder<'a> {
             }
 
             _ => self.queue_children(node),
+        }
+    }
+
+    /// The value of each expression in unreadable text with an arrow or a
+    /// subscript opened on it (`f($x)->`, `$h{a}{`): the access it starts has
+    /// no node of its own, and what is typed next reads that value.
+    fn emit_unfinished_accesses(&mut self, error: Node<'a>) {
+        let mut before: Option<Node<'a>> = None;
+        for i in 0..error.child_count() {
+            let Some(child) = error.child(i) else { continue };
+            if child.is_extra() {
+                continue;
+            }
+            let opens = match child.kind() {
+                "->" => true,
+                // `foo {` opens a block, not a subscript.
+                "{" | "[" => before.is_some_and(|b| !b.is(Kind::Bareword)),
+                _ => false,
+            };
+            if opens {
+                if let Some(value) = before.take() {
+                    self.emit_invocant_witness(value);
+                }
+            }
+            before = child.is_named().then_some(child);
         }
     }
 

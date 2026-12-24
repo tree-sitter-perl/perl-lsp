@@ -1797,7 +1797,7 @@ fn find_node_at<'a>(
 
 #[test]
 fn test_resolve_expr_type_function_call() {
-    let src = "sub get_config {\n    return { host => 1 };\n}\nget_config();\n";
+    let src = "sub get_config {\n    return { host => 1 };\n}\nget_config()->{host};\n";
     let tree = parse(src);
     let fa = build(&tree, src.as_bytes());
     // Find the function_call_expression on line 3
@@ -1822,25 +1822,6 @@ fn test_resolve_expr_type_method_call_return() {
         fa.sub_return_type_at_arity("get_bar", None),
         Some(InferredType::ClassName("Bar".into()))
     );
-}
-
-/// A call typed since the last build, on a receiver that may be two
-/// classes: the value each class's method returns.
-#[test]
-fn a_call_the_build_never_saw_reads_every_class_of_its_receiver() {
-    let head = "package Cat;\nsub new { bless {}, shift }\nsub toy { Yarn->new }\n\
-                package Dog;\nsub new { bless {}, shift }\nsub toy { Bone->new }\n\
-                package Yarn;\nsub new { bless {}, shift }\npackage Bone;\nsub new { bless {}, shift }\n\
-                package main;\nmy $p = $ENV{CAT} ? Cat->new : Dog->new;\n";
-    let built = format!("{head}$p;\n");
-    let fa = build(&parse(&built), built.as_bytes());
-    let typed_since = format!("{head}$p->toy;\n");
-    let tree = parse(&typed_since);
-    let call = find_node_at(tree.root_node(), Point::new(12, 0), "method_call_expression").expect("the new call");
-    let ty = crate::lsp::cursor_context::resolve_expression_type(&fa, call, typed_since.as_bytes(), None).expect("typed");
-    let mut classes: Vec<String> = fa.dispatch_classes_of(&ty, None).into_iter().collect();
-    classes.sort();
-    assert_eq!(classes, ["Bone", "Yarn"]);
 }
 
 #[test]

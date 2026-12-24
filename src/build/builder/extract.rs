@@ -1851,7 +1851,7 @@ impl<'a> Builder<'a> {
 
     /// The keys of each hash literal stored as a key's value: written keys
     /// of the level under that key, bound to the key that holds them
-    /// (`RefBinding::ElementValueKey`), so whose level it is is read at
+    /// (`RefBinding::ValueKey`), so whose level it is is read at
     /// query time from the holding key's owners. A literal nested in one
     /// of them is held by its own key, and so on down.
     pub(super) fn emit_held_literal_keys(&mut self) {
@@ -1884,8 +1884,9 @@ impl<'a> Builder<'a> {
                     scope: self.scope_of(node),
                     target_name: name,
                     access: AccessKind::Write,
-                    binding: Some(crate::model::file_analysis::RefBinding::ElementValueKey {
-                        element: crate::model::witnesses::RefIdx(holder as u32),
+                    binding: Some(crate::model::file_analysis::RefBinding::ValueKey {
+                        of: node_to_span(literal),
+                        held_by: Some(crate::model::witnesses::RefIdx(holder as u32)),
                     }),
                     folded_from: None,
                     arg_count: None,

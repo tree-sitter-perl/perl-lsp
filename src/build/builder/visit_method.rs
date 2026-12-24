@@ -235,7 +235,7 @@ impl<'a> Builder<'a> {
         // that class, and a variable's sigiled name is canonical (`${sner}`
         // records as `$sner`) so downstream bag lookups hit its key.
         let invocant = invocant_node.and_then(|n| {
-            use crate::model::conventions::{Invocant, InvocantName, PERL_SPELLINGS};
+            use crate::model::conventions::{Invocant, InvocantName};
             if let Some(class) = self.token_class(n) {
                 return Some(Invocant::assume_canonical(class));
             }
@@ -244,10 +244,7 @@ impl<'a> Builder<'a> {
                 let name = InvocantName::assume_canonical(text);
                 return Some(Invocant::Place { name, place: Box::new(place) });
             }
-            Some(match crate::cst::canonical_var_name(n, self.source) {
-                Some(var) => Invocant::assume_canonical(var),
-                None => Invocant::written(text, &PERL_SPELLINGS),
-            })
+            crate::cst::written_invocant(n, self.source)
         });
         // The receiver's span: the call's value reads the receiver's
         // `Expr` witness through it at query time.
@@ -595,14 +592,15 @@ impl<'a> Builder<'a> {
             self.emit_expr_witness(node);
         }
 
-        // A method-call container (`$obj->get_config->{host}`) has no
-        // variable identity to anchor the key on: its key is bound to the
-        // call by the `emit_chained_hash_key_refs` pass, once the call's
-        // ref exists. Emit here only for the variable-container shape.
-        let container_is_method_call = node
-            .named_child(0)
-            .map(|c| c.is(Kind::MethodCallExpression))
-            .unwrap_or(false);
+        // The key of any container but a variable is the key of an
+        // expression's value.
+        let base = crate::cst::nth_element(node, 0);
+        let read_off = base.filter(|b| {
+            node.field(Field::Hash).is_none() && crate::cst::canonical_var_name(*b, self.source).is_none()
+        });
+        if let Some(b) = read_off {
+            self.emit_expr_witness(b);
+        }
 
         // An arrow access through a plain variable is a deref site: through
         // its key ref, or, with no static key to ref, its own site — kept
@@ -614,27 +612,27 @@ impl<'a> Builder<'a> {
 
         // Record the key access
         let mut key_ref = false;
-        if !container_is_method_call {
-            if let Some(key_node) = node.field(Field::Key) {
-                if let Some((key_text, is_dynamic)) = self.extract_key_text(key_node) {
-                    if !is_dynamic {
-                        // Grouped in post-pass (`group_lexical_hash_keys`); owned at query (`key_owner`).
-                        self.add_ref(
-                            RefKind::HashKeyAccess {
-                                var_text: var_text.clone().unwrap_or_default(),
-                                dies_on_undef,
-                                literal: false,
-                            },
-                            node_to_span(key_node),
-                            key_text,
-                            element_access,
-                        );
-                        key_ref = true;
-                        let minted = self.refs.len() - 1;
-                        self.element_key_refs.insert(node.id(), minted);
-                        if let Some(held) = crate::cst::nth_element(node, 0).filter(|c| c.is(Kind::HashElementExpression)) {
-                            self.element_value_keys.push((minted, held.id()));
-                        }
+        if let Some(key_node) = node.field(Field::Key) {
+            if let Some((key_text, false)) = self.extract_key_text(key_node) {
+                // Grouped in post-pass (`group_lexical_hash_keys`); owned at query (`key_owner`).
+                self.add_ref(
+                    RefKind::HashKeyAccess {
+                        var_text: var_text.filter(|_| read_off.is_none()).unwrap_or_default(),
+                        dies_on_undef,
+                        literal: false,
+                    },
+                    node_to_span(key_node),
+                    key_text,
+                    element_access,
+                );
+                key_ref = true;
+                let minted = self.refs.len() - 1;
+                self.element_key_refs.insert(node.id(), minted);
+                if let Some(of) = read_off {
+                    self.refs[minted].binding =
+                        Some(crate::model::file_analysis::RefBinding::ValueKey { of: node_to_span(of), held_by: None });
+                    if of.is(Kind::HashElementExpression) {
+                        self.element_value_keys.push((minted, of.id()));
                     }
                 }
             }
