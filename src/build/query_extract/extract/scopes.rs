@@ -186,7 +186,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                     st.context_stack.pop();
                 }
                 let value = identity
-                    .unwrap_or_else(|| anchored.unwrap_or_else(|| e.text.clone()));
+                    .unwrap_or_else(|| anchored.unwrap_or_else(|| e.text.to_string()));
                 if kind == ContextKind::Namespace {
                     let end = st.out.scopes[st.cur_scope.0 as usize].span.end;
                     open_section(st, &value, Span { start: e.span().start, end }, SectionKind::Statement);
@@ -196,7 +196,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                 // it, header included, is in that package.
                 if own_scope.is_some() {
                     if let Some(&(_, id)) = st.scope_stack.last() {
-                        st.out.scopes[id.0 as usize].package = Some(value.clone());
+                        st.out.scopes.edit(id.0 as usize, |s| s.package = Some(value.clone()));
                         if kind == ContextKind::Class {
                             st.scopes.class_scopes.insert(id, value.clone());
                         }
@@ -209,10 +209,11 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             // The statement may sit in a block of the body; the body takes it.
             let body = crate::model::file_analysis::callable_reach(&st.out.scopes, st.cur_scope).last().unwrap_or(st.cur_scope);
             let name = (pack.shape_name)(&e.text);
-            let captures = &mut st.out.scopes[body.0 as usize].captures;
-            if !captures.iter().any(|c| c.name == name) {
-                captures.push(crate::model::file_analysis::Capture { name, from, by });
-            }
+            st.out.scopes.edit(body.0 as usize, |s| {
+                if !s.captures.iter().any(|c| c.name == name) {
+                    s.captures.push(crate::model::file_analysis::Capture { name, from, by });
+                }
+            });
         }
         Capture::Parent | Capture::ParentSuper => {
             // `@parent` (a base class) pairs with the `@def.class.name`

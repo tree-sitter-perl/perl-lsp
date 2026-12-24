@@ -30,9 +30,6 @@ pub(super) struct PlaceCopy<'a> {
     pub var_text: String,
     /// The place's keys below the root, outward; each a literal key or index.
     pub hops: Vec<WriteKey>,
-    /// The escapes the copy recorded (`key_writes` indices), if any: of the
-    /// place, and of `to` where the copy is an assignment's value.
-    pub escapes: Vec<usize>,
 }
 
 /// What a write at `hops` on a group's root does to the value the group
@@ -60,14 +57,57 @@ fn below_place(place: &[WriteKey], hops: &[WriteKey], replaces: bool) -> Option<
     (!replaces).then(Vec::new)
 }
 
+/// The places under one root that groups copied out, by their keys, each
+/// with its group: a write reaches only the ones on its path, so a file
+/// copying thousands of keys out of one hash costs each write a step per
+/// key it names.
+#[derive(Default)]
+struct CopiedPlaces {
+    group: Option<usize>,
+    below: std::collections::HashMap<WriteKey, CopiedPlaces>,
+}
+
+impl CopiedPlaces {
+    fn file(&mut self, place: &[WriteKey], group: usize) {
+        match place.split_first() {
+            Some((key, rest)) => self.below.entry(key.clone()).or_default().file(rest, group),
+            None => self.group = Some(group),
+        }
+    }
+
+    /// The groups whose place a write at `hops` may reach (`below_place`
+    /// decides), in group order.
+    fn reached(&self, hops: &[WriteKey]) -> Vec<usize> {
+        let mut out = Vec::new();
+        let mut node = self;
+        for key in hops {
+            if matches!(key, WriteKey::Unknown | WriteKey::AnyKey | WriteKey::AnyIndex) {
+                break;
+            }
+            out.extend(node.group);
+            match node.below.get(key) {
+                Some(next) => node = next,
+                None => return out,
+            }
+        }
+        out.extend(node.all());
+        out.sort_unstable();
+        out
+    }
+
+    /// Every group at or below this place, in group order.
+    fn all(&self) -> Vec<usize> {
+        let mut out: Vec<usize> = self.group.into_iter().chain(self.below.values().flat_map(CopiedPlaces::all)).collect();
+        out.sort_unstable();
+        out
+    }
+}
+
 /// `my $r = $h` / `$r = $h`: the value of `$h` held by a second name.
 pub(super) struct LexicalCopy<'a> {
     /// The name written (its variable node).
     pub to: Node<'a>,
     pub from: Binding,
-    /// The escapes the copy recorded (`key_writes` indices), if they were the
-    /// first: of `from`, and of `to` where the copy is an assignment's value.
-    pub escapes: Vec<usize>,
 }
 
 /// A write a second name makes of a scalar.
@@ -201,7 +241,7 @@ impl<'a> Builder<'a> {
                 (Binding::Lexical(a), Binding::Lexical(b)) => {
                     let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
                     parent.insert(ra, rb);
-                    edges.push((a, &c.escapes));
+                    edges.push((a, self.escapes_of(c.to)));
                 }
                 // A copy into or out of a package variable hands the value
                 // to every file that names it.
@@ -219,17 +259,7 @@ impl<'a> Builder<'a> {
                 open.insert(*s);
             }
         }
-        // A closure naming a member may write through it whenever it runs.
-        for r in self.refs.iter() {
-            let Some(sid) = r.resolved_symbol() else { continue };
-            if !parent.contains_key(&sid) {
-                continue;
-            }
-            let home = owning_callable(&self.scopes, Some(self.symbols[sid.0 as usize].scope));
-            if owning_callable(&self.scopes, Some(r.scope)) != home {
-                open.insert(sid);
-            }
-        }
+        open.extend(self.captured_among(parent.keys().copied().collect()));
         let members: Vec<SymbolId> = parent.keys().copied().collect();
         let mut groups: std::collections::HashMap<SymbolId, Vec<SymbolId>> = std::collections::HashMap::new();
         for m in members {
@@ -282,6 +312,22 @@ impl<'a> Builder<'a> {
         self.alias_groups = closed;
     }
 
+    fn escapes_of(&self, copied_to: Node<'a>) -> &[usize] {
+        self.copy_escapes.get(&copied_to.id()).map_or(&[], Vec::as_slice)
+    }
+
+    /// The lexicals of `among` a closure names: it may write through one
+    /// whenever it runs.
+    fn captured_among(&self, among: std::collections::HashSet<SymbolId>) -> std::collections::HashSet<SymbolId> {
+        let callable = |scope| owning_callable(&self.scopes, Some(scope));
+        self.refs
+            .every()
+            .filter_map(|r| Some((r.resolved_symbol().filter(|sid| among.contains(sid))?, r.scope)))
+            .filter(|(sid, scope)| callable(*scope) != callable(self.symbols[sid.0 as usize].scope))
+            .map(|(sid, _)| sid)
+            .collect()
+    }
+
     /// Place groups (Lean, 2026-12-17: field-sensitive unification): a
     /// lexical copied out of a place under another lexical holds the value
     /// at that place, so a write through either lands, weakly, on the
@@ -301,13 +347,15 @@ impl<'a> Builder<'a> {
         }
         type Group = (Binding, String, Vec<WriteKey>, Vec<(SymbolId, Vec<usize>)>);
         let mut groups: Vec<Group> = Vec::new();
+        let mut group_of: std::collections::HashMap<(Binding, Vec<WriteKey>), usize> = std::collections::HashMap::new();
         for c in &copies {
             let Ok(text) = c.to.utf8_text(self.source) else { continue };
             let Binding::Lexical(to) = self.binding_key_here(text, c.to.end_position()) else { continue };
-            match groups.iter_mut().find(|g| g.0 == c.root && g.2 == c.hops) {
-                Some(g) => g.3.push((to, c.escapes.clone())),
-                None => groups.push((c.root.clone(), c.var_text.clone(), c.hops.clone(), vec![(to, c.escapes.clone())])),
-            }
+            let group = *group_of.entry((c.root.clone(), c.hops.clone())).or_insert_with(|| {
+                groups.push((c.root.clone(), c.var_text.clone(), c.hops.clone(), Vec::new()));
+                groups.len() - 1
+            });
+            groups[group].3.push((to, self.escapes_of(c.to).to_vec()));
         }
         // One name copying out of two places holds either: it stays open.
         let mut seen_twice: std::collections::HashMap<SymbolId, usize> = std::collections::HashMap::new();
@@ -316,10 +364,8 @@ impl<'a> Builder<'a> {
                 *seen_twice.entry(*m).or_default() += 1;
             }
         }
-        let captured = |b: &Self, sid: SymbolId| {
-            let home = owning_callable(&b.scopes, Some(b.symbols[sid.0 as usize].scope));
-            b.refs.iter().any(|r| r.resolved_symbol() == Some(sid) && owning_callable(&b.scopes, Some(r.scope)) != home)
-        };
+        let named_here = seen_twice.keys().copied().chain(groups.iter().filter_map(|g| g.0.lexical()));
+        let captured = self.captured_among(named_here.collect());
         // A name given another value holds the group's value only on some
         // paths to a write: kept open rather than cut by order.
         let reassigned: std::collections::HashSet<SymbolId> =
@@ -333,7 +379,7 @@ impl<'a> Builder<'a> {
                 !self.whole_escapes.contains(root)
                     && !reassigned.contains(r)
                     && !named.contains(r)
-                    && !captured(self, *r)
+                    && !captured.contains(r)
                     && !self.other_copy_outs.contains(&(root.clone(), hops.clone()))
                     && !self.other_copy_outs.contains(&(root.clone(), escaped_place))
                     && members.iter().all(|(m, _)| {
@@ -342,7 +388,7 @@ impl<'a> Builder<'a> {
                             && !named.contains(m)
                             && !reassigned.contains(m)
                             && !self.whole_escapes.contains(&Binding::Lexical(*m))
-                            && !captured(self, *m)
+                            && !captured.contains(m)
                     })
             })
             .collect();
@@ -359,29 +405,32 @@ impl<'a> Builder<'a> {
             let key = hops.next()?;
             Some(KeyWrite { var_text, key, path: hops.collect(), replaces: false, ..w.clone() })
         };
+        let mut copied: std::collections::HashMap<&Binding, CopiedPlaces> = std::collections::HashMap::new();
+        let mut holds: std::collections::HashMap<SymbolId, usize> = std::collections::HashMap::new();
+        for (i, (root, _, place, members)) in closed.iter().enumerate() {
+            copied.entry(root).or_default().file(place, i);
+            holds.extend(members.iter().map(|(m, _)| (*m, i)));
+        }
         let mut laid = Vec::new();
         for w in self.key_writes.iter().enumerate().filter(|(i, _)| !dropped.contains(i)).map(|(_, w)| w) {
             let written = self.binding_of(&w.var_text, w.span.start, w.scope).0;
             let mut hops = vec![w.key.clone()];
             hops.extend(w.path.iter().cloned());
-            for (root, root_text, place, members) in &closed {
-                let live = |b: &Self, m: SymbolId| declared(b, m) <= w.span.start;
-                if &written == root {
-                    let Some(rest) = below_place(place, &hops, w.replaces) else { continue };
-                    let rest = if rest.is_empty() { vec![WriteKey::Unknown] } else { rest };
-                    for m in members.iter().map(|(m, _)| *m).filter(|&m| live(self, m)) {
-                        laid.extend(lay(w, name(self, m), rest.clone()).map(|w| (w, Binding::Lexical(m))));
-                    }
-                } else if let Binding::Lexical(from) = written {
-                    if !members.iter().any(|(m, _)| *m == from) {
-                        continue;
-                    }
-                    let mut under = place.clone();
-                    under.extend(hops.iter().cloned());
-                    laid.extend(lay(w, root_text.clone(), under).map(|w| (w, root.clone())));
-                    for m in members.iter().map(|(m, _)| *m).filter(|&m| m != from && live(self, m)) {
-                        laid.extend(lay(w, name(self, m), hops.clone()).map(|w| (w, Binding::Lexical(m))));
-                    }
+            let live = |b: &Self, m: SymbolId| declared(b, m) <= w.span.start;
+            if let Some((root, root_text, place, members)) = written.lexical().and_then(|from| holds.get(&from)).map(|&i| &closed[i]) {
+                let mut under = place.clone();
+                under.extend(hops.iter().cloned());
+                laid.extend(lay(w, root_text.clone(), under).map(|w| (w, root.clone())));
+                for m in members.iter().map(|(m, _)| *m).filter(|&m| Some(m) != written.lexical() && live(self, m)) {
+                    laid.extend(lay(w, name(self, m), hops.clone()).map(|w| (w, Binding::Lexical(m))));
+                }
+            }
+            for i in copied.get(&written).map_or(Vec::new(), |places| places.reached(&hops)) {
+                let (_, _, place, members) = &closed[i];
+                let Some(rest) = below_place(place, &hops, w.replaces) else { continue };
+                let rest = if rest.is_empty() { vec![WriteKey::Unknown] } else { rest };
+                for m in members.iter().map(|(m, _)| *m).filter(|&m| live(self, m)) {
+                    laid.extend(lay(w, name(self, m), rest.clone()).map(|w| (w, Binding::Lexical(m))));
                 }
             }
         }
@@ -389,18 +438,15 @@ impl<'a> Builder<'a> {
         for (n, var) in &self.part_writes {
             let at = n.start_position();
             let written = self.binding_key_in(var, at, self.scope_at_point(at));
-            for (root, root_text, _, members) in &closed {
-                if &written == root {
-                    for m in members.iter().map(|(m, _)| *m).filter(|&m| declared(self, m) <= at) {
-                        parts.push((*n, name(self, m), Binding::Lexical(m)));
-                    }
-                } else if let Binding::Lexical(from) = written {
-                    if members.iter().any(|(m, _)| *m == from) {
-                        parts.push((*n, root_text.clone(), root.clone()));
-                        for m in members.iter().map(|(m, _)| *m).filter(|&m| m != from && declared(self, m) <= at) {
-                            parts.push((*n, name(self, m), Binding::Lexical(m)));
-                        }
-                    }
+            if let Some((root, root_text, _, members)) = written.lexical().and_then(|from| holds.get(&from)).map(|&i| &closed[i]) {
+                parts.push((*n, root_text.clone(), root.clone()));
+                for m in members.iter().map(|(m, _)| *m).filter(|&m| Some(m) != written.lexical() && declared(self, m) <= at) {
+                    parts.push((*n, name(self, m), Binding::Lexical(m)));
+                }
+            }
+            for i in copied.get(&written).map_or(Vec::new(), CopiedPlaces::all) {
+                for m in closed[i].3.iter().map(|(m, _)| *m).filter(|&m| declared(self, m) <= at) {
+                    parts.push((*n, name(self, m), Binding::Lexical(m)));
                 }
             }
         }
@@ -824,7 +870,7 @@ impl<'a> Builder<'a> {
         let mut index: HashMap<Binding, usize> = HashMap::new();
         let mut reads: HashSet<(usize, Option<SymbolId>)> = HashSet::new();
         let mut writes: HashMap<(usize, Option<SymbolId>), Vec<Point>> = HashMap::new();
-        for r in self.refs.iter() {
+        for r in self.refs.every() {
             if !matches!(r.kind, RefKind::Variable | RefKind::ContainerAccess) {
                 continue;
             }

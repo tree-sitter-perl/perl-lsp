@@ -36,7 +36,7 @@ impl FileAnalysis {
         // declarations share (an inherited slot's writes) are derived once.
         let _pass = self.query_pass(module_index);
         let mut hints = Vec::new();
-        for sym in self.symbols() {
+        for sym in self.symbols().every() {
             let at = sym.selection_span.end;
             if !range.contains(&at) {
                 continue;
@@ -172,8 +172,6 @@ impl FileAnalysis {
         }
         let body = self.scopes.iter().find(|s| s.owner == Some(sym.id))?;
         self.symbols.declared_directly_in(body.id)
-            .iter()
-            .map(|&id| self.symbol(id))
             .find(|s| s.flags.contains(SymbolFlags::RECEIVER))
             .map(|s| s.name.clone())
     }

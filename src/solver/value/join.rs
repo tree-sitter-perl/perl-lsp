@@ -1336,6 +1336,7 @@ impl<K: Kinds> Value<K> {
 
     /// Every witness attachment this value carries, mutably. Exhaustive so a
     /// variant that grows an attachment can't be skipped by a span rewrite.
+    #[cfg(feature = "pack-langs")]
     pub fn for_each_attachment_mut(&mut self, f: &mut dyn FnMut(&mut K::Attachment)) {
         let rewritten = self.rewrite(
             &Unordered,

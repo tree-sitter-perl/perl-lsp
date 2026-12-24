@@ -10,9 +10,11 @@ impl FileAnalysis {
     pub fn ref_at(&self, point: Point) -> Option<&Ref> {
         // Narrowest span wins; among equal spans a companion (see
         // `Ref::is_cursor_companion`) yields to the token's own ref.
-        self.refs.iter()
-            .filter(|r| contains_point(&r.span, point))
-            .min_by_key(|r| (inner_first(&r.span), r.is_cursor_companion(&self.pack) as u8))
+        let mut around = self.refs.around(point).peekable();
+        let innermost = around.peek()?.span;
+        let mut same: Vec<&Ref> = around.take_while(|r| r.span == innermost).collect();
+        same.reverse();
+        same.into_iter().min_by_key(|r| r.is_cursor_companion(&self.pack))
     }
 
     /// Where the write whose target token holds `point` lands — the point
@@ -28,13 +30,13 @@ impl FileAnalysis {
     /// The construction a class token at `point` makes (`new Foo(…)`): the
     /// cursor companion `ref_at` passes over for the token's own reference.
     pub fn construction_at(&self, point: Point) -> Option<&Ref> {
-        self.refs.iter().find(|r| r.constructs() && contains_point(&r.span, point))
+        self.refs.around(point).find(|r| r.constructs())
     }
 
     /// Find the symbol whose selection_span contains the point.
     pub fn symbol_at(&self, point: Point) -> Option<&Symbol> {
         // A mention is anchored on a use, which declares nothing.
-        self.symbols.iter().find(|s| contains_point(&s.selection_span, point) && !s.is_mention())
+        self.symbols.written_around(point).filter(|s| !s.is_mention()).min_by_key(|s| s.id)
     }
 
     /// The innermost callable (Sub/Method) whose body span contains the
@@ -47,12 +49,7 @@ impl FileAnalysis {
         }
         // A body the document mints as a plain block (R) or on another node
         // than its callable carries no owner: the span walk answers there.
-        self.symbols
-            .iter()
-            .filter(|s| {
-                matches!(s.kind, SymKind::Sub | SymKind::Method) && contains_point(&s.span, point)
-            })
-            .min_by_key(|s| inner_first(&s.span))
+        self.symbols.callable_spanning(point)
     }
 
     /// The method whose object the code at `point` runs on: the innermost
@@ -90,7 +87,7 @@ impl FileAnalysis {
         let declared = self.declaring_input(owner, module_index);
         std::iter::once(owner)
             .chain(declared.as_ref())
-            .find_map(|o| self.hash_key_defs_for_owner(o).into_iter().find(|d| d.name == key))
+            .find_map(|o| self.key_defs_named(key, o).next())
     }
 
     // ---- High-level queries ----
@@ -170,8 +167,6 @@ impl FileAnalysis {
                     // package refs never take the fallback.
                     return self.find_type_decl(&self.spelled_identity(r)).or_else(|| {
                         self.symbols_named(&r.target_name)
-                            .iter()
-                            .map(|&sid| self.symbol(sid))
                             .find(|s| {
                                 self.symbol_is_class_content(s)
                                     || self.symbol_is_file_scope_value(s)
@@ -203,7 +198,7 @@ impl FileAnalysis {
                     // first stacked Handler for this key. Features that
                     // want all registrations walk `refs_to_symbol` or use
                     // `refs_to` with `TargetKind::Handler`.
-                    if let Some(sym) = self.symbols.iter().find(|s| self.handler_answers(s, key, module_index)) {
+                    if let Some(sym) = self.handler_for(key, module_index) {
                         return Some(sym.selection_span);
                     }
                     // No LOCAL Handler — the registration is cross-file.
@@ -313,13 +308,8 @@ impl FileAnalysis {
         let names = self.names();
         let key = r.target_name.as_str();
         let mut pairs: Vec<(Span, AccessKind)> = self
-            .refs
-            .iter()
-            .filter(|o| {
-                o.target_name == key
-                    && matches!(o.kind, RefKind::HashKeyAccess { .. })
-                    && self.key_owner(o, module_index).any(|ko| same_level(ko, &wanted, names))
-            })
+            .key_refs_named(key)
+            .filter(|o| self.key_owner(o, module_index).any(|ko| same_level(ko, &wanted, names)))
             .map(|o| (o.span, o.access))
             .collect();
         pairs.sort_by_key(|(s, _)| (s.start.row, s.start.column));
@@ -360,7 +350,7 @@ impl FileAnalysis {
         // the route's `Users::create` ref, etc.).
         if matches!(sym.kind, SymKind::Sub | SymKind::Method | SymKind::Package | SymKind::Class | SymKind::Module) {
             let sym_package = sym.package.clone();
-            for r in self.refs() {
+            for r in self.refs_named(&sym.name) {
                 if r.resolved_symbol().is_some() { continue; }
                 match (self.resolved_kind(r, module_index), &sym.kind) {
                         (RefKind::FunctionCall | RefKind::ImportedName, SymKind::Sub) => {
@@ -411,7 +401,11 @@ impl FileAnalysis {
         // method or a data field (`Variable`/`Field`). Inheritance-aware for
         // free: every `->op_type` across every struct pasting a role macro
         // froze onto the one `BASEOP::op_type` member, so they splat together.
-        for r in self.refs() {
+        // A member site asks its class for the name it spells, or, where it
+        // spells the class it constructs, for the constructor.
+        let constructions = self.refs().every().filter(|r| r.constructs());
+        let constructions = sym.is_constructor().then_some(constructions).into_iter().flatten();
+        for r in self.refs_named(&sym.name).filter(|r| !r.constructs()).chain(constructions) {
             let Some(site) = r.member_site() else { continue };
             if let Some(MethodTarget::Local { sym_id, .. }) = self.member_target(r, module_index) {
                 if sym_id == target_id {
@@ -422,17 +416,11 @@ impl FileAnalysis {
 
         // For hash key definitions, find all accesses with same owner + key name
         if let SymbolDetail::HashKeyDef { ref owner, .. } = sym.detail {
-            for r in self.refs() {
-                if matches!(r.kind, RefKind::HashKeyAccess { .. }) {
-                    if r.target_name != sym.name {
-                        continue;
-                    }
-                    // A call's key is its callee's, whichever callable
-                    // the call reaches.
-                    let matches = self.key_owner(r, module_index).any(|ro| owner.found_by(ro));
-                    if matches {
-                        results.push((r.span, r.access));
-                    }
+            for r in self.key_refs_named(&sym.name) {
+                // A call's key is its callee's, whichever callable
+                // the call reaches.
+                if self.key_owner(r, module_index).any(|ro| owner.found_by(ro)) {
+                    results.push((r.span, r.access));
                 }
             }
         }
@@ -606,12 +594,7 @@ impl FileAnalysis {
             },
             HashKeyOwner::Bridged { class: c } => c.clone(),
             HashKeyOwner::Class(c) => {
-                let has_internal = self.attr_projections.iter().any(|a| {
-                    a.class == *c
-                        && a.attr == key
-                        && matches!(a.kind, AttrProjectionKind::InternalKey)
-                });
-                if !has_internal {
+                if !self.attr_projections.has_slot(c, &key) {
                     return None;
                 }
                 c.clone()
@@ -628,20 +611,7 @@ impl FileAnalysis {
     /// every projection traces back to its source). The bare reader
     /// (`method == attr`) is the identity case the caller already handles.
     fn attr_for_mapped_accessor(&self, method: &str, class: &str) -> Option<String> {
-        self.attr_projections.iter().find_map(|a| match &a.kind {
-            // Only a name that EMBEDS the attr (`has_size` for `size`, affix
-            // `Some`) reverse-maps to the attr group — renaming the attr
-            // re-derives it. A custom name that does NOT embed the attr
-            // (`predicate => 'is_ready'` for `size`, affix `None`) is an
-            // independent method: a cursor on it must rename IT, not the attr
-            // (else the click renames a different token), so it doesn't map back.
-            AttrProjectionKind::Accessor { method: m, affix: Some(_) }
-                if a.class == class && m == method && a.attr != method =>
-            {
-                Some(a.attr.clone())
-            }
-            _ => None,
-        })
+        self.attr_projections.attr_of_accessor(class, method).map(str::to_string)
     }
 
     /// The attr group for `attr` on `class`, whether it's a Corinna field
@@ -655,10 +625,11 @@ impl FileAnalysis {
     /// The group of the field `class` declares for `attr`, however the
     /// field's own name spells it.
     fn field_group_named(&self, attr: &str, class: &str) -> Option<FieldGroup> {
-        self.symbols
-            .iter()
-            .filter(|s| s.kind == SymKind::Field && s.package.as_deref() == Some(class))
-            .find_map(|s| self.field_group_of(s).filter(|g| g.bare == attr))
+        let spelled = self.names().spellings_of(attr);
+        let fields = spelled.iter().flat_map(|name| self.symbols.named_in(name, Some(class)));
+        let mut fields: Vec<&Symbol> = fields.filter(|s| s.kind == SymKind::Field).collect();
+        fields.sort_by_key(|s| s.id);
+        fields.into_iter().find_map(|s| self.field_group_of(s).filter(|g| g.bare == attr))
     }
 
     /// The field `sym` spells: itself, or the member a bare name was
@@ -679,10 +650,8 @@ impl FileAnalysis {
     fn attr_pair_group(&self, bare: &str, class: &str) -> Option<FieldGroup> {
         // (1) Constructor-key pairing (Moo/Mojo `has`): the ctor-key HashKeyDef
         // is the anchor; the accessor (if any) is its declared twin.
-        if let Some(key_def) = self.symbols.iter().find(|s| {
-            matches!(s.kind, SymKind::HashKeyDef)
-                && s.name == bare
-                && matches!(
+        if let Some(key_def) = self.symbols.keys_named(bare).find(|s| {
+            matches!(
                     &s.detail,
                     SymbolDetail::HashKeyDef { owner, .. } if owner.constructor_class() == Some(class)
                 )
@@ -706,16 +675,12 @@ impl FileAnalysis {
         // constructor returns is an instance slot of the class, so it anchors
         // the slot's group — its `$self->{name}` reads — though no caller
         // passes it by that name.
-        if let Some(key_def) = self.symbols.iter().find(|s| {
-            matches!(s.kind, SymKind::HashKeyDef)
-                && s.name == bare
-                && matches!(
+        if let Some(key_def) = self.symbols.keys_named(bare).find(|s| {
+            matches!(
                     &s.detail,
                     SymbolDetail::HashKeyDef { owner: HashKeyOwner::Sub { package: Some(p), .. }, .. } if p == class
                 )
-                && self.attr_projections.iter().any(|a| {
-                    a.class == class && a.attr == bare && matches!(a.kind, AttrProjectionKind::InternalKey)
-                })
+                && self.attr_projections.has_slot(class, bare)
         }) {
             return Some(FieldGroup {
                 spelling_sym: None,
@@ -733,10 +698,8 @@ impl FileAnalysis {
         // accessor Method whose declared twin is a `Bridged`-owned
         // HashKeyDef. The key side is reached via the `has_class_key`
         // member; here we just confirm the pair exists and pin the decl span.
-        let accessor = self.symbols.iter().find(|s| {
+        let accessor = self.symbols.named_in(bare, Some(class)).find(|s| {
             matches!(s.kind, SymKind::Method)
-                && s.name == bare
-                && s.package.as_deref() == Some(class)
         })?;
         let paired = self.declared_together(accessor).any(|s| {
             matches!(s.kind, SymKind::HashKeyDef)
@@ -840,8 +803,7 @@ impl FileAnalysis {
     /// The parameter group `owner`'s callable declares for the key `bare`.
     fn input_group_named(&self, bare: &str, owner: &HashKeyOwner) -> Option<FieldGroup> {
         self.symbols
-            .iter()
-            .filter(|s| s.kind == SymKind::HashKeyDef && s.name == bare)
+            .keys_named(bare)
             .filter(|s| matches!(&s.detail, SymbolDetail::HashKeyDef { owner: o, .. } if o == owner))
             .find_map(|s| self.param_group_of(s).or_else(|| self.field_group_of(self.field_spelled_by(s)?)))
     }
@@ -867,7 +829,7 @@ impl FileAnalysis {
     /// none for a parameter's group, which a same-named attr of the
     /// callable's package must not join.
     fn class_projections<'s>(&'s self, g: &'s FieldGroup) -> impl Iterator<Item = &'s AttrProjection> + 's {
-        self.attr_projections.iter().filter(move |a| g.attr && a.class == g.class && a.attr == g.bare)
+        g.attr.then(|| self.attr_projections.of(&g.class, &g.bare)).into_iter().flatten()
     }
 
     /// The variable spelling's span narrowed to the bare name: a Corinna
@@ -921,7 +883,7 @@ impl FileAnalysis {
     /// unlike synthesized members does NOT sit on the group decl token.
     fn mapped_member_spans(&self, g: &FieldGroup, method: &str) -> Vec<Span> {
         let mut spans = Vec::new();
-        for r in self.refs() {
+        for r in self.refs_named(method) {
             if let RefKind::MethodCall { method_name_span, .. } = &r.kind {
                 if r.unqualified_target_name(self.names()) != method {
                     continue;
@@ -931,14 +893,7 @@ impl FileAnalysis {
                 }
             }
         }
-        for s in &self.symbols {
-            if matches!(s.kind, SymKind::Sub | SymKind::Method)
-                && s.name == method
-                && s.package.as_deref() == Some(g.class.as_str())
-            {
-                spans.push(s.selection_span);
-            }
-        }
+        spans.extend(self.symbols.callables_in(method, Some(g.class.as_str())).map(|s| s.selection_span));
         spans
     }
 
@@ -983,7 +938,7 @@ impl FileAnalysis {
         // Reader calls (`$p->x`) and reads (`obj.count`) dispatching to
         // this class.
         if g.has_reader {
-            for r in self.refs() {
+            for r in self.refs_named(&g.bare) {
                 if let Some(site) = r.member_site() {
                     if r.unqualified_target_name(self.names()) != g.bare {
                         continue;
@@ -999,7 +954,7 @@ impl FileAnalysis {
         // STRICT Class-owner equality: `found_by` broadening would leak
         // other subs' same-named arg keys into the group.
         if self.class_projections(g).any(|a| matches!(a.kind, AttrProjectionKind::InternalKey)) {
-            for r in self.refs().iter().filter(|r| r.target_name == g.bare && matches!(r.kind, RefKind::HashKeyAccess { .. })) {
+            for r in self.key_refs_named(&g.bare) {
                 if self.key_owner(r, module_index).single().is_some_and(|o| matches!(o, HashKeyOwner::Class(c) if *c == g.class)) {
                     spans.push(r.span);
                 }
@@ -1013,7 +968,7 @@ impl FileAnalysis {
     /// The keys this file's calls pass `owner`'s callable by the name `bare`.
     fn input_key_sites(&self, owner: &HashKeyOwner, bare: &str, module_index: Option<&dyn CrossFileLookup>) -> Vec<Span> {
         let mut spans = Vec::new();
-        for r in self.refs().iter().filter(|r| r.target_name == bare && matches!(r.kind, RefKind::HashKeyAccess { .. })) {
+        for r in self.key_refs_named(bare) {
             if self.key_owner(r, module_index).any(|o| o.found_by(owner) || self.declaring_input(o, module_index).as_ref() == Some(owner)) {
                 spans.push(r.span);
             }
@@ -1125,10 +1080,8 @@ impl FileAnalysis {
         // the `Column` owner; the group needs a `HashKeyOfClass` member for them.
         // NOT `$row->{attr}` derefs — a column isn't a hash slot (that's why it's
         // `Column`, not `Class`), so a deref never joins.
-        let has_class_key = g.attr && self.symbols.iter().any(|s| {
-            matches!(s.kind, SymKind::HashKeyDef)
-                && s.name == g.bare
-                && matches!(
+        let has_class_key = g.attr && self.symbols.keys_named(&g.bare).any(|s| {
+            matches!(
                     &s.detail,
                     SymbolDetail::HashKeyDef { owner: HashKeyOwner::Bridged { class: c }, .. } if *c == g.class
                 )
@@ -1262,10 +1215,7 @@ impl FileAnalysis {
                     // cursor sits on the variable, so rename the variable, not
                     // the event. A literal site carries no co-located Variable
                     // ref, so this only diverts the folded case.
-                    if self.refs.iter().any(|o| {
-                        matches!(o.kind, RefKind::Variable | RefKind::ContainerAccess)
-                            && contains_point(&o.span, point)
-                    }) {
+                    if self.refs.around(point).any(|o| matches!(o.kind, RefKind::Variable | RefKind::ContainerAccess)) {
                         return Some(RenameKind::Variable);
                     }
                     return Some(RenameKind::Handler {
@@ -1384,6 +1334,7 @@ impl FileAnalysis {
     /// inheritance fan-out. Cross-file callers go through `refs_to`
     /// (which calls `member_rename_chain` for MethodCall fan-out) and
     /// convert `RefLocation`s to edits directly.
+    #[cfg(test)]
     fn rename_callable_in_scope(
         &self,
         old_name: &str,
@@ -1392,13 +1343,10 @@ impl FileAnalysis {
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Vec<(Span, String)> {
         let mut edits = Vec::new();
-        for sym in &self.symbols {
-            if sym.name != old_name { continue; }
-            if !matches!(sym.kind, SymKind::Sub | SymKind::Method) { continue; }
-            if sym.package != *scope { continue; }
+        for sym in self.symbols.callables_in(old_name, scope.as_deref()) {
             edits.push((sym.selection_span, new_name.to_string()));
         }
-        for r in self.refs() {
+        for r in self.refs_named(old_name) {
             if r.target_name != old_name { continue; }
             match self.resolved_kind(r, module_index) {
                 RefKind::FunctionCall | RefKind::ImportedName => {
@@ -1425,6 +1373,7 @@ impl FileAnalysis {
     /// Package-scoped sub rename. Single-file; callers that need
     /// cross-file fan-out (including inheritance) go through `refs_to`
     /// with `RoleMask::EDITABLE`. Tested by single-file rename pins.
+    #[cfg(test)]
     pub fn rename_sub_in_package(
         &self,
         old_name: &str,
@@ -1438,6 +1387,7 @@ impl FileAnalysis {
     /// Class-scoped method rename. Single-file; callers that need
     /// cross-file fan-out (including inheritance) go through `refs_to`
     /// with `RoleMask::EDITABLE`. Tested by single-file rename pins.
+    #[cfg(test)]
     pub fn rename_method_in_class(
         &self,
         old_name: &str,
@@ -1449,14 +1399,15 @@ impl FileAnalysis {
     }
 
     /// Find all occurrences of a package name (def + refs + use statements) for cross-file rename.
+    #[cfg(test)]
     pub fn rename_package(&self, old_name: &str, new_name: &str) -> Vec<(Span, String)> {
         let mut edits = Vec::new();
-        for sym in &self.symbols {
-            if sym.name == old_name && matches!(sym.kind, SymKind::Package | SymKind::Class | SymKind::Module) {
+        for sym in self.symbols.named(old_name) {
+            if matches!(sym.kind, SymKind::Package | SymKind::Class | SymKind::Module) {
                 edits.push((sym.selection_span, new_name.to_string()));
             }
         }
-        for r in self.refs() {
+        for r in self.refs_named(old_name) {
             if r.target_name == old_name && matches!(r.kind, RefKind::PackageRef) && !r.spells_no_name() {
                 edits.push((r.span, new_name.to_string()));
             }

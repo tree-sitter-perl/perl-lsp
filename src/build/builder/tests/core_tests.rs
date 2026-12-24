@@ -978,7 +978,7 @@ fn depth_gate_degrades_honestly() {
         .join()
         .expect("the gate must screen this without overflowing");
     assert!(fa.symbols().is_empty(), "gated file must carry no symbols");
-    assert!(fa.refs().is_empty(), "gated file must carry no refs");
+    assert!(fa.refs().len() == 0, "gated file must carry no refs");
     assert_eq!(fa.plugin.diagnostics.len(), 1);
     let d = &fa.plugin.diagnostics[0];
     assert_eq!(d.code, "cst-too-deep");

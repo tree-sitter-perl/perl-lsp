@@ -35,7 +35,7 @@ impl<'a> Builder<'a> {
                     returns_own_keys: false,
                 },
             );
-            self.symbols[sid.0 as usize].flags |= crate::model::file_analysis::SymbolFlags::CONTRACT;
+            self.symbols.edit(sid, |s| *s.flags |= crate::model::file_analysis::SymbolFlags::CONTRACT);
         }
         self.role_requires
             .entry(pkg.to_string())
@@ -433,7 +433,7 @@ impl<'a> Builder<'a> {
                     );
                     accessor_ids.push((name.clone(), getter_id));
                     if return_type.is_some() {
-                        self.symbols[getter_id.0 as usize].flags |= crate::model::file_analysis::SymbolFlags::DECLARED_RETURN;
+                        self.symbols.edit(getter_id, |s| *s.flags |= crate::model::file_analysis::SymbolFlags::DECLARED_RETURN);
                     }
                     // Moo/Moose getter: arity 0 → isa-derived type
                     // (when known). When `isa` doesn't pin a type
@@ -479,9 +479,9 @@ impl<'a> Builder<'a> {
                         // Same name+span as the getter — hide so the outline
                         // shows one entry per `has` attribute, not a
                         // reader+writer pair.
-                        self.presentation_mut(writer_id).hide_in_outline = true;
+                        self.symbols.edit(writer_id, |s| s.presentation.hide_in_outline = true);
                         if return_type.is_some() {
-                            self.symbols[writer_id.0 as usize].flags |= crate::model::file_analysis::SymbolFlags::DECLARED_RETURN;
+                            self.symbols.edit(writer_id, |s| *s.flags |= crate::model::file_analysis::SymbolFlags::DECLARED_RETURN);
                         }
                         let writer_arm = return_type.clone().map(|t| (crate::model::witnesses::ArgGuard::AtLeast(1), t));
                         self.record_framework_accessor_witness(
@@ -626,7 +626,7 @@ impl<'a> Builder<'a> {
                     // Same name+span as the getter — hide so the outline
                     // shows one entry per `has` attribute, not a
                     // reader+writer pair.
-                    self.presentation_mut(writer_id).hide_in_outline = true;
+                    self.symbols.edit(writer_id, |s| s.presentation.hide_in_outline = true);
                     // Mojo writer: arity ≥ 1 → fluent return
                     // (the invocant). Encode as `Receiver` so the
                     // value-side substitution evaluates to the

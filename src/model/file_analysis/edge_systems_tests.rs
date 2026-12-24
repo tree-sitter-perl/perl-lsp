@@ -54,7 +54,7 @@ fn answers(fa: &FileAnalysis, idx: Option<&dyn CrossFileLookup>) -> std::collect
                     let answer = match ReducerRegistry::with_defaults().query(&fa.witnesses, &q) {
                         ReducedValue::Type(t) => format_type_shape(&t),
                         ReducedValue::None => "-".into(),
-                        other @ (ReducedValue::Effects(_) | ReducedValue::FactMap(_)) => format!("{other:?}"),
+                        other @ ReducedValue::Effects(_) => format!("{other:?}"),
                     };
                     out.insert(format!("{:?}::{} on {receiver:?} with {n}, {demand:?} = {answer}", s.package, s.name));
                 }
@@ -71,7 +71,7 @@ fn answers(fa: &FileAnalysis, idx: Option<&dyn CrossFileLookup>) -> std::collect
                 ReducedValue::Type(t) => {
                     out.insert(format!("{class}{{{name}}} = {}", format_type_shape(&t)));
                 }
-                ReducedValue::None | ReducedValue::Effects(_) | ReducedValue::FactMap(_) => {}
+                ReducedValue::None | ReducedValue::Effects(_) => {}
             }
         }
     }
@@ -306,19 +306,19 @@ fn a_run_of_calls_another_file_decides_is_read_once_a_line() {
     }
 }
 
-/// Each call that may end the sub leaves one more arm of `$o`, and its
-/// equation names every arm before it. The keys of `$o` share those equations,
-/// so in a long sub what they write is many times the file, though the
-/// equations are few: such a file is cut, and a short one says every answer.
+/// An equation counts for every type it holds, not for one: a file whose few
+/// equations each hold many is cut by what they write, not by how many they
+/// are.
 #[test]
-fn equations_that_each_name_every_arm_before_them_are_cut_by_their_size() {
-    let answered = |lines: usize| {
-        let calls: String = (0..lines).map(|i| format!("h($o->{{b{i}}}) if $o->{{a{i}}};\n")).collect();
-        let fa = analyze(&format!("package S;\nsub f {{\nmy ($o) = @_;\n{calls}return 1;\n}}\n1;\n"));
-        fa.edge_answers(&Spell { nameless: &[] }).is_some()
+fn an_answer_is_counted_by_every_type_it_holds() {
+    let written = |classes: u32| {
+        let slots: Vec<_> = (0..classes).map(|i| InferredType::ClassName(format!("A{i}"))).collect();
+        let list = InferredType::Sequence(Seq::tuple(slots.into(), ListForm::Values));
+        let mut said = Equations::default();
+        said.answer(&list, &Spell { nameless: &[] }).expect("nothing is spent");
+        (said.read(), said.written())
     };
-    assert!(answered(2), "a short sub is no more than its file");
-    assert!(!answered(20), "20 calls write 44 equations of up to 20 arms for each of 40 keys");
+    assert_eq!([written(1), written(40)], [(1, 2), (1, 41)]);
 }
 
 /// A slot the file only writes to is asked by the files that read it, and so

@@ -117,7 +117,7 @@ Every entry has the same bullets, in the same order.
 ### Namespace lane
 
 - **Decides:** which namespace section is in force at a point.
-- **Owner:** writes: `core_types.rs::OpenSections`; reads: `namespace_range_at`.
+- **Owner:** writes: `core_types.rs::OpenSections`; reads: `Nested::at`.
 - **Tripwires:** `namespace_lane_is_written_through_open_sections` (with #367).
 - **Nets:** gold, L1.
 - **Second-copy signature:** a `NamespaceRange { … }` literal or a `namespace_ranges.push(`.

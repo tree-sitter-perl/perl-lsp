@@ -373,9 +373,7 @@ impl LanguageServer for Backend {
         // A fast build (< cap) answered those on the first pull; no nudge needed.
         let cap = self.cold_wait_ms.load(std::sync::atomic::Ordering::Relaxed);
         if opened && cap > 0 && build_started.elapsed().as_millis() as u64 > cap {
-            let client = self.client.clone();
-            let pull_refresh = Arc::clone(&self.pull_refresh);
-            tokio::spawn(async move { pull_refresh.nudge(&client).await });
+            self.pull_refresh.nudge(&self.client);
         }
         let mut needs_gather_refresh = false;
         if opened {
@@ -429,8 +427,8 @@ impl LanguageServer for Backend {
                     // recorded and its verdict is `Unchanged` with an empty
                     // set. Dropping it strands the open-after-external-change
                     // case it looks like it defers.
-                    if let Some(sd) = self.diag_ctx().record_surface(&uri) {
-                        self.spawn_republish(sd.dirty);
+                    if let Some(sd) = self.diag.record_surface(&uri) {
+                        self.diag.republish_dirty(&sd.dirty);
                     }
                 }
             }
@@ -543,11 +541,10 @@ impl LanguageServer for Backend {
         // the running loop's next `finish` sees Vacant and stops) and end the
         // degraded-window progress if one is still live.
         self.gather_reg.forget(&uri);
-        // The closed doc's rebuild/diagnostics gates have no further fires to
-        // collapse; an in-flight one holds its own Arc and finishes against
-        // that (its publish then reads a closed doc → empty diagnostics).
+        // The closed doc's rebuild gate has no further fires to collapse; an
+        // in-flight one holds its own Arc and finishes against that.
         self.change_debounce.remove(&uri);
-        self.diag_debounce.remove(&uri);
+        self.diag.forget(&uri);
         if let Some((_, token)) = self.degraded_progress.remove(&uri) {
             progress_end(&self.client, token).await;
         }
@@ -557,8 +554,7 @@ impl LanguageServer for Backend {
         // stale and gets republished here.
         if let Ok(path) = uri.to_file_path() {
             if let Some(sd) = self.module_index.mark_doc_closed(&path) {
-                // Off-pipeline: each republish re-enriches.
-                self.spawn_republish(sd.dirty);
+                self.diag.republish_dirty(&sd.dirty);
             }
         }
     }
@@ -1441,7 +1437,7 @@ impl LanguageServer for Backend {
                         covered.insert(p);
                     }
                 }
-                for sym in analysis.symbols().iter().chain(gated) {
+                for sym in analysis.symbols().every().chain(gated) {
                     if sym.name.to_lowercase().contains(&query) {
                         if let Some(info) = symbols::symbol_to_workspace_info(sym, uri.clone()) {
                             results.push(info);
