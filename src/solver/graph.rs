@@ -6252,8 +6252,9 @@ mod sites_tests {
 
     #[test]
     fn the_counts_follow_what_hops_of_gives() {
-        for p in [path(0, false), path(1, true), path(4, false), vec![Step::Deref, Step::Elem]] {
-            assert_eq!(hop_count(&p), hops_of(&p).0.len());
+        for (p, hops) in [(path(0, false), 0), (path(1, true), 1), (path(4, false), 4), (vec![Step::Deref, Step::Elem], 2)] {
+            assert_eq!(hop_count(&p), hops);
+            assert_eq!(hops_of(&p).0.len(), hops);
         }
     }
 }
