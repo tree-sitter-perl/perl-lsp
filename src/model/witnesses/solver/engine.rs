@@ -307,6 +307,9 @@ struct AuxTable {
     solved: HashSet<u32>,
     /// The calls and member reads given cases (`set_send_cases`).
     filled: Vec<u32>,
+    /// The unknowns, frames set aside among them, of every system that closed
+    /// over free names alone (`stand`).
+    standing: HashSet<u32>,
     /// What stands below this name came with the run (`Scope::with_exits`):
     /// the runs after it read it too, so a system given up here lets go of
     /// its value and not of it.
@@ -372,6 +375,15 @@ impl DeferredTable {
         self.unindex(k);
         self.map.insert(k, body);
         self.index(k);
+    }
+
+    /// Forget every frame but those `kept`, and who holds or waits for whom.
+    fn keep(&mut self, kept: impl Fn(&u32) -> bool) {
+        self.map.retain(|k, _| kept(k));
+        self.names.retain(|k, _| kept(k));
+        self.held_by.clear();
+        self.waits.clear();
+        self.waited.clear();
     }
 
     fn waits_for(&mut self, k: u32, frame: u32) {
@@ -657,12 +669,16 @@ pub struct Scope {
 /// What one run left for other files to say, and what it says of that, for
 /// the next run over the same bag to name alike (`Scope::keep_exits`).
 #[derive(Default)]
-pub struct Exits(AuxTable);
+pub struct Exits {
+    aux: AuxTable,
+    /// The frames of the systems that stand.
+    deferred: DeferredTable,
+}
 
 impl Exits {
     /// Whether `name` stands for the same value in every run given these.
     pub fn hold(&self, name: u32) -> bool {
-        is_free(name) || self.0.map.contains_key(&name)
+        is_free(name) || self.aux.map.contains_key(&name) || self.deferred.contains_key(&name)
     }
 }
 
@@ -692,12 +708,16 @@ impl Scope {
     pub fn keep_exits(&self, before: Before) -> Exits {
         assert_eq!(OUTER.with(|o| o.borrow().len()), self.depth, "keep_exits on a scope that is not the innermost");
         let frames = FRAMES_OPEN.with(|f| std::mem::take(&mut *f.borrow_mut()));
-        let mut aux = Tables::take().aux;
+        let Tables { mut aux, mut deferred, .. } = Tables::take();
         FRAMES_OPEN.with(|f| *f.borrow_mut() = frames);
         aux.solved.clear();
         // What a call answers on each class is worked out where it is read:
         // its equation is the call, and the next run meets it so.
+        // A system that stands is met as it was solved, its cases with it.
         for k in std::mem::take(&mut aux.filled) {
+            if aux.standing.contains(&k) {
+                continue;
+            }
             aux.edit(k, |a| a.op.cases_mut().into_iter().for_each(|cases| cases.clear()));
         }
         let new: Vec<u32> = match before.next <= aux_next() {
@@ -707,10 +727,14 @@ impl Scope {
         assert_eq!(aux.len() - new.len(), before.len, "a run let go of a question it was given");
         // In the order they were minted, so what one is asked of is settled
         // before it.
+        let stands = |aux: &AuxTable, n: &u32| aux.standing.contains(n);
         for k in new {
+            if stands(&aux, &k) {
+                continue;
+            }
             let open = aux.map.get(&k).is_some_and(|a| !matches!(&a.op, AuxOp::Ask(ask) if ask.answer.as_ref() != Some(&outside())));
             // One that names nothing is no wait, and the next run may solve it.
-            let settled = open && aux.names.get(&k).is_some_and(|ns| !ns.is_empty() && ns.iter().all(|n| is_free(*n) || (*n < k && aux.map.contains_key(n))));
+            let settled = open && aux.names.get(&k).is_some_and(|ns| !ns.is_empty() && ns.iter().all(|n| is_free(*n) || stands(&aux, n) || (*n < k && aux.map.contains_key(n))));
             if !settled {
                 aux.remove(&k);
             }
@@ -721,18 +745,20 @@ impl Scope {
         // on it. None of these waits: left in, each run's systems took in
         // what every run before had made of the same question.
         aux.held_by.clear();
-        Exits(aux)
+        deferred.keep(|k| aux.standing.contains(k));
+        Exits { aux, deferred }
     }
 
     /// This scope, just entered, holds `exits` as if it had minted them.
     pub fn with_exits(&self, exits: Exits) -> Before {
-        let before = Before { next: aux_next(), len: exits.0.len() };
+        let before = Before { next: aux_next(), len: exits.aux.len() };
         AUX.with(|a| {
             let mut a = a.borrow_mut();
             assert!(a.is_empty(), "exits come into a scope before it mints");
-            *a = exits.0;
+            *a = exits.aux;
             a.given = before.next;
         });
+        DEFERRED.with(|d| *d.borrow_mut() = exits.deferred);
         before
     }
 
@@ -828,6 +854,35 @@ pub fn waits_for(name: u32, frame: u32) {
     DEFERRED.with(|d| d.borrow_mut().waits_for(name, frame));
 }
 
+/// Close the system of frame `name`, set aside with `body`, where all it
+/// waits on is outside the query: free names, and systems that stand already.
+/// No frame above can add to it, so its unknowns are its solution as far as
+/// one is to be had here, and whatever is asked later names them as it does a
+/// free one. False, and nothing closed, where a frame open above is part of it.
+pub fn stand(name: u32, body: &InferredType) -> bool {
+    let mut inside = system(name, body);
+    inside.push(name);
+    let own: HashSet<u32> = inside.iter().copied().collect();
+    let outside = |n: &u32| own.contains(n) || is_free(*n) || is_standing(*n);
+    let beneath = DEFERRED.with(|d| inside.iter().any(|k| d.borrow().waits.contains_key(k)));
+    if beneath || !inside.iter().all(|k| with_names(*k, |ns| ns.iter().all(outside))) {
+        return false;
+    }
+    crate::util::ghost_stats::count("solver.system_stands");
+    AUX.with(|a| a.borrow_mut().standing.extend(inside));
+    true
+}
+
+/// Whether `name` is an unknown of a system that stands (`stand`).
+pub fn is_standing(name: u32) -> bool {
+    AUX.with(|a| a.borrow().standing.contains(&name))
+}
+
+/// Whether `t` waits on nothing the query has still to close.
+pub fn names_no_open_system(t: &InferredType) -> bool {
+    t.passes_named().iter().all(|n| is_free(*n) || is_standing(*n))
+}
+
 pub fn is_deferred(name: u32) -> bool {
     DEFERRED.with(|d| d.borrow().contains_key(&name))
 }
@@ -896,7 +951,7 @@ pub fn reached_past(name: u32, t: &InferredType, known: &HashSet<u32>) -> Option
     walk_names(t, &mut |n| {
         let unknown = is_unknown(n);
         open |= n != name && !unknown && frame_open(n);
-        let go = unknown && !known.contains(&n);
+        let go = unknown && !known.contains(&n) && !is_standing(n);
         if go {
             out.push(n);
         }
@@ -1206,6 +1261,19 @@ pub fn aux_of(name: u32) -> Option<Aux> {
 pub fn aux_reached(t: &InferredType) -> Vec<u32> {
     let mut out: Vec<u32> = Vec::new();
     walk_names(t, &mut |n| match is_unknown(n) {
+        true => {
+            out.push(n);
+            Walk::Into
+        }
+        false => Walk::Past,
+    });
+    out
+}
+
+/// `aux_reached`, but for the unknowns of systems that stand.
+fn unsettled_reached(t: &InferredType) -> Vec<u32> {
+    let mut out: Vec<u32> = Vec::new();
+    walk_names(t, &mut |n| match is_unknown(n) && !is_standing(n) {
         true => {
             out.push(n);
             Walk::Into
@@ -1727,7 +1795,7 @@ fn is_live(k: u32) -> bool {
 /// and nothing outside, found over the who-holds-whom index.
 fn system_indexed(name: u32, body: &InferredType) -> Vec<u32> {
     type Set = HashSet<u32>;
-    let reached: Set = aux_reached(body).into_iter().collect();
+    let reached: Set = unsettled_reached(body).into_iter().collect();
     // Both tables are read in place for the whole walk: a call visits about
     // a thousand candidates, and a copy of each one's names was the cost.
     AUX.with(|a| {
@@ -1737,7 +1805,7 @@ fn system_indexed(name: u32, body: &InferredType) -> Vec<u32> {
                 out.extend(a.held_by.get(&n).into_iter().flatten().copied());
                 out.extend(d.held_by.get(&n).into_iter().flatten().copied());
             };
-            let names_of = |k: u32| -> Option<&[u32]> { a.names.get(&k).or_else(|| d.names.get(&k)).map(Vec::as_slice) };
+            let names_of = |k: u32| -> Option<&[u32]> { if a.standing.contains(&k) { return None; } a.names.get(&k).or_else(|| d.names.get(&k)).map(Vec::as_slice) };
             let seed = |n: &u32| *n == name || reached.contains(n);
             // Whether `k` reaches a name nothing here supplies (a frame open
             // elsewhere), past the system's own. The first one met settles it:
@@ -1790,7 +1858,7 @@ fn system_indexed(name: u32, body: &InferredType) -> Vec<u32> {
                 buf.clear();
                 holders_of(n, &mut buf);
                 for &k in &buf {
-                    if !inside.contains(&k) && !leaves(k) {
+                    if !inside.contains(&k) && !a.standing.contains(&k) && !leaves(k) {
                         inside.insert(k);
                         stack.push(k);
                     }
@@ -1853,6 +1921,7 @@ pub fn forget_aux(names: &[u32]) {
         for n in names {
             if *n >= a.given {
                 a.remove(n);
+                a.standing.remove(n);
             }
         }
     });
@@ -2453,6 +2522,41 @@ mod tests {
         assert_eq!(*name, 7);
         let v = v.as_ref().expect("a value");
         assert!(format!("{v:?}").contains("String"), "{v:?}");
+    }
+
+    /// A frame that waits on a free name stands. What it holds that waits on
+    /// nothing is still solved, once, and then let go.
+    #[test]
+    fn a_part_that_waits_on_nothing_leaves_a_system_that_stands() {
+        let _scope = Scope::enter();
+        let part = |of: InferredType| {
+            let t = mint_aux(of, AuxOp::Opened { by: [(vec![crate::model::file_analysis::WriteKey::Unknown], false)].into_iter().collect() });
+            (t.passes_named()[0], t)
+        };
+        let (closed, a) = part(InferredType::ClassName("A".into()));
+        let (waits, b) = part(free(0));
+        let body = ty(json!({ "Union": [hold(7), a, b] }));
+        defer_frame(7, body.clone());
+        assert!(stand(7, &body));
+        assert!([7, closed, waits].into_iter().all(is_standing));
+        REREAD.with(|r| r.borrow_mut().insert(closed));
+        assert_eq!(set_aside_closed().map(|(k, _, inside)| (k, inside)), Some((closed, vec![closed])));
+        forget_aux(&[closed]);
+        assert_eq!(set_aside_closed().map(|(k, ..)| k), None);
+        assert!(is_standing(waits) && !is_standing(closed));
+        forget_aux(&[7, waits]);
+    }
+
+    /// A frame open above is part of the system: it can add to it still.
+    #[test]
+    fn a_system_under_an_open_frame_does_not_stand() {
+        let _scope = Scope::enter();
+        frame_opens(3);
+        let body = ty(json!({ "Union": ["String", hold(3)] }));
+        defer_frame(7, body.clone());
+        assert!(!stand(7, &body));
+        frame_closes(3);
+        forget_aux(&[7]);
     }
 
     #[test]
