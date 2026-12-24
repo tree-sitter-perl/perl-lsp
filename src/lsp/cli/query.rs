@@ -1578,42 +1578,19 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
             }
         }
 
-        // Widening the return-arm join took, re-derived from the arms (the
-        // join is a pure function of them), never read from storage.
-        let widening: Vec<serde_json::Value> = {
-            use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
-            let arms: Vec<file_analysis::InferredType> = analysis
-                .witnesses
-                .for_attachment(&WitnessAttachment::SymbolReturnArm(sym.id))
-                .iter()
-                .filter_map(|w| match w.payload.written() {
-                    WitnessPayload::InferredType(t) => Some(t.clone()),
-                    WitnessPayload::Edge(WitnessAttachment::Expr(span)) => {
-                        analysis.expr_type_at_span(*span, Some(&module_index))
-                    }
-                    _ => None,
-                })
-                .collect();
-            let order = analysis.type_order(Some(&module_index));
-            let fmt = |ms: &[file_analysis::InferredType]| {
-                ms.iter().map(file_analysis::format_inferred_type).collect::<Vec<_>>()
-            };
-            file_analysis::join_all_traced(&arms, &order)
-                .map(|(_, steps)| steps)
-                .unwrap_or_default()
-                .iter()
-                .map(|w| match w {
-                    file_analysis::Widening::Top { members } => {
-                        serde_json::json!({ "kind": "Top", "members": fmt(members) })
-                    }
-                    file_analysis::Widening::Merged { members, to } => serde_json::json!({
-                        "kind": "Merged",
-                        "members": fmt(members),
-                        "to": file_analysis::format_inferred_type(to),
-                    }),
-                })
-                .collect()
-        };
+        let fmt = |ms: &[file_analysis::Shown]| ms.iter().map(file_analysis::format_inferred_type).collect::<Vec<_>>();
+        let widening: Vec<serde_json::Value> = analysis
+            .return_widening(sym.id, Some(&module_index))
+            .iter()
+            .map(|w| match w {
+                file_analysis::ShownWidening::Top { members } => serde_json::json!({ "kind": "Top", "members": fmt(members) }),
+                file_analysis::ShownWidening::Merged { members, to } => serde_json::json!({
+                    "kind": "Merged",
+                    "members": fmt(members),
+                    "to": file_analysis::format_inferred_type(to),
+                }),
+            })
+            .collect();
 
         let mut entry = serde_json::json!({
             "name": sym.name,

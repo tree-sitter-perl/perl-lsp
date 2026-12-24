@@ -881,7 +881,7 @@ pub(super) fn format_imported_signature(
         .collect::<Vec<_>>()
         .join(", ");
     let mut sig = format!("sub {}({})", name, params_str);
-    if let Some(rt) = sub_info.return_type(None).filter(InferredType::is_known) {
+    if let Some(rt) = sub_info.return_type(None).and_then(crate::model::file_analysis::Shown::known) {
         sig.push_str(&format!(" → {}", analysis.render_type(&rt)));
     }
     sig
