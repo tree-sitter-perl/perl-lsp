@@ -5120,16 +5120,13 @@ impl Core {
                 false => arms.push(bare),
             }
         }
-        // Where a list is a map, either is what a use takes the other as.
-        let maps = self.cfg.rules.list_into_map && n.rep != NeedRep::Code;
-        let is = |rep: NeedRep| n.rep == rep || maps;
         for a in &v.arms {
             let kept = match a {
-                Arm::Hash { form: 0, .. } => is(NeedRep::Hash),
-                Arm::Seq { form: 0, .. } => is(NeedRep::Array),
+                Arm::Hash { form: 0, .. } => n.rep == NeedRep::Hash,
+                Arm::Seq { form: 0, .. } => n.rep == NeedRep::Array,
                 // a container by value is no scalar a use could hold
                 Arm::Hash { .. } | Arm::Seq { .. } => true,
-                Arm::Loc { hash, .. } => is(if *hash { NeedRep::Hash } else { NeedRep::Array }),
+                Arm::Loc { hash, .. } => n.rep == if *hash { NeedRep::Hash } else { NeedRep::Array },
                 Arm::Class(_) => n.objects,
                 Arm::Atom(x) => match self.opaque.get(&**x) {
                     Some(value) => match value.as_ref().map_or(WholeKind::Other, |v| self.cfg.engine.kind(v)) {
@@ -5139,8 +5136,8 @@ impl Core {
                         WholeKind::Other => true,
                     },
                     None => match &**x {
-                        "HashRef" => is(NeedRep::Hash),
-                        "ArrayRef" => is(NeedRep::Array),
+                        "HashRef" => n.rep == NeedRep::Hash,
+                        "ArrayRef" => n.rep == NeedRep::Array,
                         "String" | "Numeric" | "Bool" => n.strings,
                         "Regexp" => false,
                         _ => true,
