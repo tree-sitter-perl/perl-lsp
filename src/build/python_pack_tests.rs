@@ -2883,7 +2883,7 @@ class Item: pass
     let fa = py_in(src, None);
     let shown = |v: &str| fa.inferred_type_via_bag(v, Point::new(16, 4)).map(|t| fa.render_type(&t)).unwrap_or_default();
     let got: Vec<String> = ["c", "q", "l", "m", "e", "t"].iter().map(|v| shown(v)).collect();
-    assert_eq!(got, ["{ host: Item|String, port: Numeric }", "list[Item]", "tuple[Numeric]", "{ a: Numeric|String, … }", "{ a: Hopefully<Numeric|…>, … }", "tuple[Item, String]"]);
+    assert_eq!(got, ["{ host: String|Item, port: Numeric }", "list[Item]", "tuple[Numeric]", "{ a: Numeric|String, … }", "{ a: Hopefully<Numeric|…>, … }", "tuple[Item, String]"]);
 }
 
 #[test]
