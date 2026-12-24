@@ -37,9 +37,11 @@ fn ref_string(row: usize, names: Option<&str>) -> T {
 }
 
 /// A store that knows `Leaf` is a `Base`; `schedule` picks the order its
-/// rounds commit in (`None`: the one production runs).
+/// rounds commit in (`None`: the one production runs). No width cap: a
+/// value may pass it by which arms are in when it is counted
+/// (`docs/adr/union-types.md`), whatever a call answers.
 fn store(schedule: Option<u64>) -> ValueStore<EngineKinds> {
-    let mut vs = ValueStore::new(SolveConfig { rules: LangRules::of(&Order), chaos: schedule, ..SolveConfig::new(EngineKinds::engine()) });
+    let mut vs = ValueStore::new(SolveConfig { rules: LangRules::of(&Order), chaos: schedule, width_cap: usize::MAX, ..SolveConfig::new(EngineKinds::engine()) });
     assert!(vs.store.order_classes(&["Leaf".into(), "Base".into()], &mut |x, y| Order.isa(x, y)));
     vs
 }
@@ -108,4 +110,61 @@ fn a_receiver_taken_in_by_what_the_call_answers_settles() {
     let both = [named[0].clone(), class("Leaf")];
     let x = called_in_a_loop(&named, &[(both[0].clone(), class("Leaf")), (both[1].clone(), class("Base"))], None);
     assert!(x.contains("Base") && !x.contains("Leaf"), "{x}");
+}
+
+/// Every receiver a call tells apart, and every kind of value beside them.
+fn receivers() -> Vec<T> {
+    vec![
+        class("Leaf"),
+        class("Base"),
+        T::FirstParam { package: "Leaf".into() },
+        ref_string(1, None),
+        ref_string(2, None),
+        ref_string(3, Some("Leaf")),
+        ref_string(4, Some("Base")),
+        T::CodeRef { return_edge: None },
+    ]
+}
+
+/// An arm that took another in may run every method the other had, so a
+/// case written for the one taken in still answers (Lean:
+/// `Uncased.above_mono`). A plain string may name any class, so a call on
+/// it may answer anything besides.
+#[test]
+fn a_case_holds_where_an_arm_took_its_receiver_in() {
+    let answer = |on: T, by: T| {
+        let mut vs = store(None);
+        let arms = lowered(&mut vs, &[on.clone(), by]);
+        let receiver = vs.store.join(&arms);
+        let call = call(&mut vs, receiver, &[(on, T::Regexp)]);
+        vs.store.settle();
+        shown(&mut vs, call)
+    };
+    assert_eq!(answer(class("Leaf"), class("Base")), r#""Regexp""#);
+    assert_eq!(answer(T::FirstParam { package: "Leaf".into() }, class("Base")), r#""Regexp""#);
+    assert_eq!(answer(ref_string(1, Some("Leaf")), class("Leaf")), r#""Regexp""#);
+    assert_eq!(answer(ref_string(1, None), T::String), r#"{"Open":"Regexp"}"#);
+}
+
+/// Every schedule settles on one answer.
+#[track_caller]
+fn one_answer_by_every_schedule(starts: &[T], cases: &[(T, T)], schedules: u64) {
+    let first = called_in_a_loop(starts, cases, None);
+    for s in 1..=schedules {
+        assert_eq!(called_in_a_loop(starts, cases, Some(s)), first, "schedule {s}: starts {starts:?}, cases {cases:?}");
+    }
+}
+
+#[test]
+fn fuzz_a_call_in_a_loop_answers_alike_by_every_schedule() {
+    let on = receivers();
+    let mut answers = on.clone();
+    answers.extend([T::String, T::Numeric, T::Undef, T::Never, T::HashRef, T::Unknown, T::Hopefully(Box::new(T::Numeric))]);
+    let mut rng = crate::solver::solve::Rng(11);
+    let mut pick = |n: usize| (rng.next() % n as u64) as usize;
+    for _ in 0..1000 {
+        let starts: Vec<T> = (0..1 + pick(2)).map(|_| on[pick(on.len())].clone()).collect();
+        let cases: Vec<(T, T)> = on.iter().map(|r| (r.clone(), answers[pick(answers.len())].clone())).collect();
+        one_answer_by_every_schedule(&starts, &cases, 15);
+    }
 }
