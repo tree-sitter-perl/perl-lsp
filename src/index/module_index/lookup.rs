@@ -340,7 +340,7 @@ impl ModuleIndex {
             gates: if cached.analysis.plugin.gated_emissions.is_empty() {
                 Vec::new()
             } else {
-                self.bag_copy_for(cached, |fa| fa.gates_read_the_bag()).gate_verdicts(Some(self))
+                self.settled_gates(cached, generation)
             },
             receivers: match (settle, cached.analysis.plugin.receiver_owners.is_empty()) {
                 (false, _) => None,
@@ -374,6 +374,15 @@ impl ModuleIndex {
         self.gated_view(cached, view, settle)
     }
 
+    /// `cached`'s gate verdicts at `generation`, settled once per index
+    /// epoch like its receivers: deciding a gate types its receiver, a
+    /// cross-file query, and every view of the file reads the verdicts.
+    fn settled_gates(&self, cached: &Arc<CachedModule>, generation: u64) -> Vec<crate::model::file_analysis::GateVerdict> {
+        self.gated_views.gates.get_or_settle(&cached.path, generation, || self.enrichment_epoch(), || {
+            self.bag_copy_for(cached, |fa| fa.gates_read_the_bag()).gate_verdicts(Some(self))
+        })
+    }
+
     /// `cached` as a decide that reads the bag needs it (`reads_bag`): a
     /// stripped copy would answer "untyped", so such a decide reads the
     /// whole one.
@@ -390,7 +399,7 @@ impl ModuleIndex {
     fn view_verdicts_of(&self, cached: &Arc<CachedModule>) -> crate::model::file_analysis::ViewVerdicts {
         let generation = self.registration_gen_of(&cached.path);
         crate::model::file_analysis::ViewVerdicts {
-            gates: self.bag_copy_for(cached, |fa| fa.gates_read_the_bag()).gate_verdicts(Some(self)),
+            gates: self.settled_gates(cached, generation),
             receivers: Some(self.gated_views.receivers.get_or_settle(&cached.path, generation, || self.enrichment_epoch(), || {
                 self.bag_copy_for(cached, |_| true).receiver_owner_classes(Some(self))
             })),
