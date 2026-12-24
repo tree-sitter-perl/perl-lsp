@@ -270,7 +270,7 @@ give up wider than the rounds would end.
 
 Joins answer ordinary type queries (hover, completion, narrowing), not only
 diagnostics. A diagnostic that reports on a narrowed type asks
-`FileAnalysis::place_type_at` and stays silent where the answer is open
+`FileAnalysis::place_type_whole` and stays silent where the answer is open
 (`X|…`).
 
 ## An arm starts from how its test ended

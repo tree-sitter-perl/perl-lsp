@@ -1439,6 +1439,11 @@ impl<K: Kinds> Value<K> {
         !matches!(self.without_hope(), Value::Unknown)
     }
 
+    /// Whether this is a hash that holds no key but the ones it names.
+    pub fn is_closed_hash(&self) -> bool {
+        matches!(self, Value::HashWithKeys { rest: None, .. })
+    }
+
     /// A closed hash shape that has no `key`: its known keys, which a read
     /// of `key` must have misspelled. An empty shape qualifies — nothing
     /// was written, so any read is of a key it lacks.

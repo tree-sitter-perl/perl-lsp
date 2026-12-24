@@ -550,7 +550,7 @@ one per role (rule #14):
 - **On the ref**, for what it resolves: every ref and deref site minted
   inside a head carries `evaluated_before`, and `Ref::read_point()` is the
   read point a consumer asks. The query entries that type a value at a
-  point (`inferred_type_via_bag_ctx`, `place_type_at`, `subject_type_at`)
+  point (`variable_type_whole`, `place_type_whole` and their `_top` forms)
   take a `ReadPoint`, never a bare `Point`: a consumer with a ref passes
   its read point, and one with only a position (a cursor, a scope's end, a
   declaration) says so with `ReadPoint::position`. So the undef/Optional

@@ -281,21 +281,24 @@ When a comment grows past a few lines, that's a smell: either the code wants a c
 
 **A declared type is a bound, not a witness.** `x: int`, `Foo $p`, `T x;` mint `WitnessPayload::Bound { ty, evidence, extent }`; no reducer folds it as a value, and one registry step after the reducers (`ReducerRegistry::cap_by_bound`) caps their answer by the bound in force — absent/`Unknown` reads the bound, and a known value reads by the bound's own facts (`Evidence::read_written` / `read_proven`, a guard's producer-minted `WitnessPayload::Proof`, `Extent::Slot` for a member, a three-valued `Fit`), never by a span's shape. Never give a declaration a source priority to make it win (`docs/adr/declared-bounds.md`).
 
-**Single shared query path.** `query_place_type(bag, ctx, place, point, reads)` (and `query_place_value`, its form for a proof) and `query_sub_return_type(bag, symbols, name, arity_hint, ...)` in `model/witnesses/query.rs` are the only scope-walk + reducer dispatch sites. A query carries no framework: who asks never changes the answer, so it never splits the memo. `FileAnalysis::inferred_type_via_bag_ctx` / `sub_return_type_at_arity_ctx` are thin wrappers over the registry. The build has no query path: it reads no type.
+**Single shared query path.** `query_place_type(bag, ctx, place, point, reads)` (and `query_place_value`, its form for a proof) and `query_sub_return_type(bag, symbols, name, arity_hint, ...)` in `model/witnesses/query.rs` are the only scope-walk + reducer dispatch sites. A query carries no framework: who asks never changes the answer, so it never splits the memo. `FileAnalysis::variable_type_whole` / `sub_return_type_at_arity_ctx` are thin wrappers over the registry. The build has no query path: it reads no type.
 
 **`TypeConstraint` is an input-parameter shape.** The struct exists so callers can package `(variable, scope, span, inferred_type)` for `push_type_constraint(tc)`, which translates it into Variable witnesses on the bag. There is no `Vec<TypeConstraint>` field — the bag is the only storage. Enrichment truncates the bag back to `base_witness_count` before re-deriving.
 
 **Query entry points** (call these, not internal helpers):
 
-- `inferred_type_via_bag_ctx(var, read_point, index)` — variable type at a point.
+**Ask for what you need.** A value can hold thousands of slots, each typed when a read opens it, so a reader that needs a class, undef-ness or a callable asks a `_top` entry and gets a `Top` (`model/file_analysis/top.rs`), which has no way to a slot; a reader after one key asks `Reads::Under`, one after key names `Reads::Keys`. The whole value is a `_whole` entry, and `layering_tests::a_whole_read_says_why` counts its callers with their reasons. See `docs/adr/lazy-right-sides.md`.
+
+- `variable_type_whole` / `variable_top(var, read_point, index)` — variable type at a point; `place_type_whole` / `place_top` for a place.
+- `expr_type_whole` / `expr_top(span, index)` — an expression's.
 - `sub_return_type_at_arity_ctx(name, arity, index)` — sub return type (locals + imports).
 
 Every entry takes the asker's index: a chain through another file answers only with it, so `None` is an in-file guess. The index-less `inferred_type_via_bag` / `sub_return_type_at_arity` are `#[cfg(test)]`; `symbol_return_type_stated` is the one production file-local read (what the file states: Surface, descent, the cross-file chase), and `layering_tests::type_queries_take_the_askers_index` pins every production `None`.
-- `method_call_return_type_via_bag(ref_idx)` — Expression-attached return type (lets `$r->get('/x')->to('Y#z')` resolve `->to`'s receiver without an intermediate variable).
+- `method_call_return_top(ref_idx)` — Expression-attached return type (lets `$r->get('/x')->to('Y#z')` resolve `->to`'s receiver without an intermediate variable).
 - `find_method_return_type(class, method, module_index, arity)` — class-keyed method return type. Thin wrapper that builds a `Member{owner, name}` `ReducerQuery`; the registry handles inheritance walks and cross-file bridges.
 - `mutated_keys_on_class(class, index)` — the keys written on instances of `class`, each write's owner read by `key_owner`. **No production caller** (tests + the layering allowlist only), and every `HashKeyDef` minting site passes `is_dynamic: false`. The dynamic-key lane is dormant, not wired: observed writes feed structural SHAPES, not completion. Delete it or revive it deliberately; do not cite it as a live feature.
 
-**Test-only:** `FileAnalysis::inferred_type(var, point)` is raw-state introspection (no framework/branch/arity rules), `#[cfg(test)]` — tests asserting on raw builder state only; `layering_tests::inferred_type_has_no_production_caller` pins it. Use `inferred_type_via_bag_ctx` everywhere else.
+**Test-only:** `FileAnalysis::inferred_type(var, point)` is raw-state introspection (no framework/branch/arity rules), `#[cfg(test)]` — tests asserting on raw builder state only; `layering_tests::inferred_type_has_no_production_caller` pins it. Use `variable_type_whole` or `variable_top` everywhere else.
 
 **Adding type behavior = adding a reducer.** Never bypass the bag with direct `InferredType` writes or parallel query helpers. New fact → push a witness (`Edge` if it routes to an existing source); new fold → write a reducer.
 
@@ -315,7 +318,7 @@ Every entry takes the asker's index: a chain through another file answers only w
 8. `FileAnalysis::new(...)` — construct FA, build indices. A variable bound to a call reads its value through its flow edge (`Variable → Edge(Expr(rhs))`), so no binding is re-pushed as a value.
 9. `fa.finalize_post_walk()` — seal `base_*_count` for idempotent re-enrichment.
 
-The build types nothing (rule #16): it records syntax facts, edges and witnesses. Query-time expression typing is **tree-free**: `FileAnalysis::expr_type_at_span(span, module_index)` is the one entry — it reads the `Expr(span)` witnesses the walk emits at every expression (`emit_expr_witness`, edges for name-dependent shapes) plus exact-span call-ref returns, materializing edges through the registry. `resolve_receiver(r, module_index)` resolves an invocant via it (no tree). `resolve_expression_type(node, …)` is now a thin `node → span → expr_type_at_span` adapter, degrading to a node-kind walk only for raw-cursor/incomplete-ERROR completion. There is no second structure-discovery walker to "keep in sync."
+The build types nothing (rule #16): it records syntax facts, edges and witnesses. Query-time expression typing is **tree-free**: `FileAnalysis::expr_type_whole(span, module_index)` (and `expr_top`) is the one entry — it reads the `Expr(span)` witnesses the walk emits at every expression (`emit_expr_witness`, edges for name-dependent shapes) plus exact-span call-ref returns, materializing edges through the registry. `resolve_receiver(r, module_index)` resolves an invocant via it (no tree). `resolve_expression_type(node, …)` is now a thin `node → span → expr_type_whole` adapter, degrading to a node-kind walk only for raw-cursor/incomplete-ERROR completion. There is no second structure-discovery walker to "keep in sync."
 
 ### Fold invariants
 

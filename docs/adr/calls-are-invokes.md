@@ -108,7 +108,7 @@ extra, whatever the pattern.
   (`w.get().spin()`) hops through each receiver's value. The dispatch
   class is the receiver's `class_name()`, which is a template's BASE: an
   explicit specialization (`Box<bool>`) answers the primary's return here.
-  `expr_type_at_span`'s member-chain arm still asks first, and it walks
+  `expr_type_whole`'s member-chain arm still asks first, and it walks
   the specializations, so a cursor on the chain sees the specialization;
   a variable the chain flows into sees the primary.
 - A receiver token that names a class has that class as its value
