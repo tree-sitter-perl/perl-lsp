@@ -116,9 +116,10 @@ impl<K: Kinds> v::Seq<K> {
         v::Seq { slots, rest, suffix, form }
     }
 
-    /// The value this sequence's layout over other slots is, in the same order.
+    /// The value this sequence's layout over other slots is, in the same
+    /// order: the same rest group and suffix, any prefix before them.
     pub fn with_slots(&self, slots: v::SharedSeq<K>) -> Value<K> {
-        debug_assert_eq!(slots.len(), self.slots.len());
+        debug_assert!(slots.len() >= (self.rest + self.suffix) as usize);
         if absent_at(&slots).is_some() {
             return v::Seq::split(&slots, self.rest, self.suffix, self.form).into_value();
         }
@@ -1722,7 +1723,7 @@ fn lists_are_maps(order: &dyn TypeOrder) -> bool {
 /// What `path` reads off `base`, a value no unknown names, by the solver's
 /// read; `None` where the store cannot hold or print it.
 pub(crate) fn part_in_store<K: Kinds>(base: &Value<K>, path: &[crate::solver::graph::Step], order: &dyn TypeOrder) -> Option<Value<K>> {
-    super::focus::read(base, path, lists_are_maps(order), &mut |base| {
+    super::focus::read(base, path, lists_are_maps(order), &mut |base, path| {
         let budget = crate::solver::graph::print_room(super::lower::printed_size(base), crate::solver::graph::runs_list_op(path));
         let v = in_value_stores(|stores| stores.part(base, path, order, budget));
         super::store::charge(&[base], v.as_ref());
@@ -1735,7 +1736,7 @@ pub(crate) fn part_in_store<K: Kinds>(base: &Value<K>, path: &[crate::solver::gr
 /// it, or a write looks into a right side put off.
 pub(crate) fn opened_in_store<K: Kinds>(base: &Value<K>, paths: &[Vec<crate::solver::graph::Step>], order: &dyn TypeOrder) -> Option<Value<K>> {
     let room: usize = paths.iter().map(Vec::len).sum();
-    super::focus::opened(base, paths, lists_are_maps(order), &mut |base| {
+    super::focus::opened(base, paths, lists_are_maps(order), &mut |base, paths| {
         let budget = super::lower::printed_size(base) + room + crate::solver::graph::PRINT_BUDGET;
         let v = in_value_stores(|stores| stores.opened(base, paths, order, budget));
         super::store::charge(&[base], v.as_ref());

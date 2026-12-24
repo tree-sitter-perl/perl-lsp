@@ -1921,6 +1921,8 @@ pub struct UseNeeds {
 impl UseNeeds {
     /// What a write to a key takes the value the key is on as.
     pub(super) const KEYED: UseNeeds = UseNeeds { rep: RefRep::Hash, strings: false, undef: UndefAtUse::Vivifies, objects: true };
+    /// What a write to an index takes the value the index is on as.
+    pub(super) const INDEXED: UseNeeds = UseNeeds { rep: RefRep::Array, ..UseNeeds::KEYED };
 }
 
 /// The kind of reference a use takes its value as.

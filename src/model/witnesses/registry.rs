@@ -1768,7 +1768,22 @@ enum FoldHome {
 }
 
 /// Where `q`'s place keeps its write folds, when anything may.
-fn write_fold_key(bag: &WitnessBag, q: &ReducerQuery, uses: &[Use]) -> Option<(FoldHome, WriteFoldKey)> {
+///
+/// A part only escapes name reads the writes as any part no write names does,
+/// where what stands under them does too: the escapes are opened after. Only
+/// a value read off another place, or a body that runs later, may be asked for
+/// the part itself.
+fn write_fold_key(bag: &WitnessBag, q: &ReducerQuery, uses: &[Use], raw: &[&Witness]) -> Option<(FoldHome, WriteFoldKey)> {
+    let laid = bag.part_laid(q.attachment, q.part());
+    let alike = laid != *q.part()
+        && bag.may_be(q.attachment).next().is_none()
+        && raw.iter().all(|w| match &w.payload {
+            WitnessPayload::Edge(on) => bag.part_named(on, q.part()) == bag.part_named(on, &laid),
+            WitnessPayload::Projected { step, .. } => super::reducers::Part::key(step).is_none(),
+            _ => true,
+        });
+    let filed = q.derive(q.attachment).for_part(if alike { laid } else { q.part().clone() });
+    let q = &filed;
     let home = match q.context.is_some_and(|ctx| ctx.index.holds_exits()) {
         true => FoldHome::Run,
         false => FoldHome::Memo(fold_memo_stamp(bag, q)?),
@@ -6657,7 +6672,7 @@ impl ReducerRegistry {
         // sees none of that statement's writes, so what it lays before them
         // is what any other read does.
         let shared = (temporal && point.is_some() && state.open_heads == 0)
-            .then(|| write_fold_key(bag, q, &uses))
+            .then(|| write_fold_key(bag, q, &uses, raw))
             .flatten();
         // The writes a later read lays too, in the same order: up to the
         // first that stands where this one reads (`Made::stands_for`), an
@@ -7013,6 +7028,11 @@ impl ReducerRegistry {
             super::WrittenValue::Slot { list, slot } if slot_leaf => (list, Some(*slot)),
             _ => return self.written_value(bag, q, state, v),
         };
+        // One that joins what a list repeats is one kind among those, and put
+        // off it would be one more for each write.
+        if base.is_some_and(|b| !super::mutation_extension::has_slot_of_its_own(b, hops)) {
+            return Some(self.written_value(bag, q, state, v).unwrap_or(InferredType::Unknown));
+        }
         // A right side that answers nothing is a value nothing names: the
         // slot holds the top, as a forced term that answers nothing does.
         // A right side the bag states outright (a literal) has no chase to

@@ -165,6 +165,8 @@ impl InferredType {
             (UndefAtUse::Stays, _) => T::Undef,
         };
         let meet = |kept: bool| if kept { self.clone() } else { T::Never };
+        // Where a list is a map, either is what a use takes the other as.
+        let is = |rep: RefRep| needs.rep == rep || (needs.rep != RefRep::Code && order.holds(crate::model::file_analysis::Subsumption::ListIntoMap));
         let join2 = |a: T, b: T| join(&a, &b, order);
         match self {
             T::Unknown if needs.strings => T::Unknown,
@@ -176,11 +178,11 @@ impl InferredType {
             // One join of all: arm by arm, a value of n arms is n joins of up
             // to n.
             T::Union(arms) => join_all(&arms.iter().map(|a| a.admitted_by(needs, order, held)).collect::<Vec<_>>(), order).unwrap_or(T::Never),
-            T::HashRef => meet(needs.rep == RefRep::Hash),
-            T::ArrayRef => meet(needs.rep == RefRep::Array),
+            T::HashRef => meet(is(RefRep::Hash)),
+            T::ArrayRef => meet(is(RefRep::Array)),
             T::CodeRef { .. } => meet(needs.rep == RefRep::Code),
-            T::HashWithKeys { form: ListForm::Ref, .. } => meet(needs.rep == RefRep::Hash),
-            T::Sequence(seq) if seq.form == ListForm::Ref => meet(needs.rep == RefRep::Array),
+            T::HashWithKeys { form: ListForm::Ref, .. } => meet(is(RefRep::Hash)),
+            T::Sequence(seq) if seq.form == ListForm::Ref => meet(is(RefRep::Array)),
             // A container by value is no scalar a use could hold.
             T::HashWithKeys { form: ListForm::Values, .. } | T::Sequence(_) => self.clone(),
             T::ClassName(_) | T::FirstParam { .. } | T::Parametric(_) | T::TypeConstraintOf(_) => meet(needs.objects),

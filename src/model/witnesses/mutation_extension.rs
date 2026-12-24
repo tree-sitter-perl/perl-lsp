@@ -10,6 +10,31 @@
 use super::*;
 use crate::model::file_analysis::{Held, KeyRest, KeyWrite, ListForm, Seq, WriteKey};
 
+/// Whether a write through `hops` lands in a slot no other index reads: every
+/// list on the way holds the element at a place of its own.
+pub(super) fn has_slot_of_its_own(base: &InferredType, hops: &[WriteKey]) -> bool {
+    let Some((first, rest)) = hops.split_first() else { return true };
+    let below = |h: &Held| has_slot_of_its_own(h.term(), rest);
+    match base {
+        InferredType::Optional(t) | InferredType::Open(t) | InferredType::Hopefully(t) => has_slot_of_its_own(t, hops),
+        InferredType::Branded { base, .. } => has_slot_of_its_own(base, hops),
+        InferredType::Union(arms) => arms.iter().all(|a| has_slot_of_its_own(a, hops)),
+        InferredType::Sequence(seq) => match first {
+            WriteKey::Index(i) => usize::try_from(*i).is_ok_and(|i| match seq.prefix().get(i) {
+                Some(h) => below(h),
+                None => seq.is_exact() && i == seq.prefix().len(),
+            }),
+            _ => true,
+        },
+        InferredType::HashWithKeys { keys, .. } => match first {
+            WriteKey::Hash(k) => keys.held(k).and_then(Option::as_ref).is_none_or(below),
+            _ => true,
+        },
+        InferredType::ArrayRef => !matches!(first, WriteKey::Index(_)),
+        _ => true,
+    }
+}
+
 /// Push one `Extend` delta per `KeyWrite`, on the writes beside the place
 /// it goes through (`PlaceWrites`): the hops it goes through and the value
 /// it writes. A write made in a scope nested inside its binding's holds only
