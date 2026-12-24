@@ -2589,9 +2589,7 @@ impl QueryState {
                     let closing = Closing::of(q);
                     // A frame set aside into this system is spelled as every
                     // answer is, whichever frame of the group closed it.
-                    let auxes: Vec<(u32, Option<InferredType>)> =
-                        auxes.into_iter().map(|(k, v)| (k, if eng::is_aux(k) { v } else { v.map(|v| canonical(&v, q)) })).collect();
-                    let solved: Vec<u32> = auxes.iter().map(|(k, _)| *k).collect();
+                    let auxes: Vec<_> = auxes.into_iter().map(|(k, v)| (k, if eng::is_aux(k) { v } else { v.map(|v| canonical(&v, q)) })).collect();
                     // The body with every other unknown read as solved holds
                     // only the frame's own name: its μ (`recursion::close_pass`)
                     // spells the answer the way every other recursion is, one
@@ -2605,8 +2603,7 @@ impl QueryState {
                         t.rewrite(&mut |_| None, &mut sub).unwrap_or_else(|| t.clone())
                     };
                     // Solved, so no longer set aside: then closed, once.
-                    eng::forget_aux(&solved);
-                    self.close_aux_over(auxes, &closing);
+                    self.solved(auxes, &closing);
                     let frame = frame.map(|sol| {
                         let mu = (!own.passes_named().iter().any(|p| *p != name))
                             .then(|| crate::model::file_analysis::close_pass(name, Some(&own), &[], &Default::default(), class_order(q)).value)
@@ -2677,8 +2674,7 @@ impl QueryState {
             .iter()
             .map(|&k| (k, Some(eng::deferred_body(k).map_or(InferredType::Unknown, read_top))))
             .collect();
-        eng::forget_aux(&group);
-        self.close_aux_over(values, closing);
+        self.solved(values, closing);
         read_top(t.clone())
     }
 
@@ -2696,7 +2692,10 @@ impl QueryState {
         if sends.iter().any(|(_, c)| !c.fills_in(bag)) {
             return Err(SendGap::Why("send_foreign_bag"));
         }
-        let mut cases: Vec<std::collections::BTreeMap<eng::Receiver, Option<InferredType>>> = vec![Default::default(); sends.len()];
+        // The cases a fill of another system filed stand: a call is one
+        // equation whichever system fills it, and this fill may stop at a
+        // call answering through a frame open above before it reaches them.
+        let mut cases: Vec<std::collections::BTreeMap<eng::Receiver, Option<InferredType>>> = sends.iter().map(|(_, c)| c.cases.iter().cloned().collect()).collect();
         // A case names a receiver only for the calls whose receiver its
         // answer reaches: each call's receivers are read afresh, as the
         // cases filled so far stand, until no call has one left to fill.
@@ -2722,9 +2721,7 @@ impl QueryState {
                         // holding it) in with it. Dropped, nothing would
                         // tie them to any system still to be solved.
                         cases[i].insert(key, ret);
-                        for ((k, _), cases) in sends.iter().zip(cases) {
-                            eng::set_send_cases(*k, cases.into_iter().collect());
-                        }
+                        self.set_send_cases(&sends, cases, q);
                         return Err(SendGap::Open);
                     }
                     // the frames a case set aside for this system are of it
@@ -2749,10 +2746,28 @@ impl QueryState {
                 break;
             }
         }
-        for ((k, _), cases) in sends.iter().zip(cases) {
-            eng::set_send_cases(*k, cases.into_iter().collect());
-        }
+        self.set_send_cases(&sends, cases, q);
         Ok(())
+    }
+
+    /// File the cases `fill_sends` gathered on their calls. A later
+    /// dispatch may have closed a name an earlier case held (its system
+    /// solved or given up while this one filled): each case is read through
+    /// what has settled, as `close_live` read the equations already filed.
+    fn set_send_cases(&self, sends: &[(u32, super::solver::engine::SendCall)], cases: Vec<std::collections::BTreeMap<super::solver::engine::Receiver, Option<InferredType>>>, q: &ReducerQuery) {
+        for ((k, _), cases) in sends.iter().zip(cases) {
+            let cases = cases
+                .into_iter()
+                .map(|(key, t)| {
+                    let t = t.and_then(|t| match self.read_settled(ReducedValue::Type(t), q) {
+                        ReducedValue::Type(t) => Some(t),
+                        ReducedValue::None | ReducedValue::FactMap(_) | ReducedValue::Effects(_) => None,
+                    });
+                    (key, t)
+                })
+                .collect();
+            super::solver::engine::set_send_cases(*k, cases);
+        }
     }
 
     /// Close the pass `name` over `result`, the answer of the frame it
@@ -2786,6 +2801,15 @@ impl QueryState {
             Some(t) => ReducedValue::Type(t),
             None => no_answer(q),
         }
+    }
+
+    /// The unknowns a system solved: no longer set aside, then closed,
+    /// once, over every equation and remembered answer still holding them.
+    /// The one way a solved unknown leaves the tables.
+    fn solved(&mut self, values: Vec<(u32, Option<InferredType>)>, closing: &Closing) {
+        let names: Vec<u32> = values.iter().map(|(k, _)| *k).collect();
+        super::solver::engine::forget_aux(&names);
+        self.close_aux_over(values, closing);
     }
 
     /// Close the solved aux unknowns `auxes` over every remembered answer
@@ -2837,7 +2861,9 @@ impl QueryState {
             holders: held.iter().map(|&(id, _)| self.holder_names[id as usize].clone()).collect(),
         };
         let now = crate::model::file_analysis::close_passes(&auxes, &values, &naming, closing.order);
-        let outer: Vec<u32> = auxes.iter().filter_map(|(_, b)| b.as_ref()).flat_map(InferredType::passes_named).collect();
+        // what the bodies still hold from outside the batch (a name of the
+        // batch is closed with it)
+        let outer: Vec<u32> = auxes.iter().filter_map(|(_, b)| b.as_ref()).flat_map(InferredType::passes_named).filter(|p| !names.contains(p)).collect();
         self.settle_holders(&held, now, closing, &outer);
     }
 
@@ -2873,16 +2899,13 @@ impl QueryState {
                             (n, v)
                         })
                         .collect();
-                    let solved: Vec<u32> = values.iter().map(|(n, _)| *n).collect();
-                    eng::forget_aux(&solved);
-                    self.close_aux_over(values, closing);
+                    self.solved(values, closing);
                 }
                 None => {
                     let t = body.unwrap_or_else(|| InferredType::pending(k, None));
                     let top = self.bail_group(k, &t, closing);
                     if eng::is_deferred(k) {
-                        eng::forget_aux(&[k]);
-                        self.close_aux_over(vec![(k, Some(top))], closing);
+                        self.solved(vec![(k, Some(top))], closing);
                     }
                 }
             }
@@ -9172,8 +9195,7 @@ impl ReducerRegistry {
             }
             if closed.is_empty() {
                 if matches!(&t, InferredType::Pending { pass, so_far: None, part } if part.is_empty() && nothing.contains(pass)) {
-                    eng::forget_aux(&nothing);
-                    state.close_aux_over(nothing.iter().map(|k| (*k, None)).collect(), &Closing::of(q));
+                    state.solved(nothing.iter().map(|k| (*k, None)).collect(), &Closing::of(q));
                     return Ok(None);
                 }
                 if nothing.is_empty() {
@@ -9181,12 +9203,10 @@ impl ReducerRegistry {
                 }
                 closed = std::mem::take(&mut nothing).into_iter().map(|k| (k, InferredType::Unknown)).collect();
             }
-            let names: Vec<u32> = closed.iter().map(|(k, _)| *k).collect();
             t = eng::bind_names(&t, &|n| closed.iter().find(|(k, _)| *k == n).map(|(_, v)| v.clone()));
-            eng::forget_aux(&names);
             // Closed as a solved system's unknowns are: an answer the
             // dispatch above remembered while one was live reads its value.
-            state.close_aux_over(closed.into_iter().map(|(k, v)| (k, Some(v))).collect(), &Closing::for_reader(q));
+            state.solved(closed.into_iter().map(|(k, v)| (k, Some(v))).collect(), &Closing::for_reader(q));
         }
         if !eng::aux_reached(&t).is_empty() {
             let inst = state.name_pass();
@@ -9212,8 +9232,12 @@ impl ReducerRegistry {
                 eng::Unspelled::Refused(_) => "solve_refused",
                 eng::Unspelled::Spent => "solve_spent",
             })?;
-            eng::forget_aux(&auxes.iter().map(|(n, _)| *n).collect::<Vec<_>>());
-            let by: std::collections::HashMap<u32, Option<InferredType>> = auxes.into_iter().collect();
+            // A frame set aside into this system is spelled as every answer
+            // is, and closed like every unknown the system solved: other
+            // equations and remembered answers hold it too.
+            let auxes: Vec<_> = auxes.into_iter().map(|(k, v)| (k, if eng::is_aux(k) { v } else { v.map(|v| canonical(&v, q)) })).collect();
+            let by: std::collections::HashMap<_, _> = auxes.iter().cloned().collect();
+            state.solved(auxes, &Closing::for_reader(q));
             // The solver's no value is the bottom.
             let mut sub = |n: &InferredType| match n {
                 InferredType::Pending { pass, so_far: None, part } if part.is_empty() => by.get(pass).map(|v| v.clone().unwrap_or(InferredType::Never)),
