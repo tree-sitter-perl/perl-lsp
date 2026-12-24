@@ -1028,6 +1028,15 @@ fn a_test_spelled_after_its_statement_reads_none_of_its_writes() {
     }
 }
 
+/// A C-style `for` spells its step ahead of the body but runs it after: the
+/// body reads what the test left. Read from the step, the body read only
+/// itself, and nothing was left. From Font::TTF::Cmap.
+#[test]
+fn a_body_reads_nothing_from_the_step_spelled_before_it() {
+    let src = "sub f { my $h = shift;\n{ $h->[0]; if ($h->[1]) { $h->[3]; $h->[2] } }\nfor (; $h->[1]; $l) { $h->[3]; $h->[2] if $h->[0] }\n}\n1;\n";
+    assert_eq!(never_runs_lines(src), Vec::<u32>::new());
+}
+
 #[test]
 fn a_guard_on_a_guessed_invocant_tests_what_was_passed() {
     // CPAN::Meta::Converter: a sub of a class package, used only as a code
