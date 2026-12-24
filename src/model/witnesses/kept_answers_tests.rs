@@ -79,3 +79,30 @@ fn a_changed_parent_leaves_no_answer_behind() {
     };
     assert_ne!(answers(&c), answers(&d), "and an answer turns on them");
 }
+
+/// A row's receiver is free, so no system that reads it is solved in the run
+/// that records the row, and the row keeps no case of its calls: a reader
+/// fills them. Methods that call each other in loops are one such system, and
+/// filling it for each frame met inside makes the run grow with its square.
+#[test]
+fn a_recording_run_fills_no_system_it_cannot_solve() {
+    use crate::util::query_budget::{self as budget, Budgets};
+    let work = |n: usize| {
+        let mut src = String::from("package Num;\nsub new { my $class = shift; return bless { v => $_[0] }, $class }\n");
+        for i in 0..n {
+            let (next, after) = ((i + 1) % n, (i + 2) % n);
+            src += &format!(
+                "sub m{i} {{\n    my ($self, $y) = @_;\n    my $x = $self->{{v}} ? $self : Num->new($y);\n    \
+                 while ($y) {{\n        $x = $x->m{next}($y);\n        $y = $x->m{after}($self);\n    }}\n    return $x;\n}}\n"
+            );
+        }
+        let fa = build(&(src + "1;\n"));
+        budget::with_budgets(Budgets::UNBOUNDED, || {
+            let _query = budget::enter();
+            row(&fa, "Num", "m0");
+            budget::used().work
+        })
+    };
+    let (few, many) = (work(3), work(6));
+    assert!(few > 0 && many < 2 * few, "{few} for three methods, {many} for six");
+}

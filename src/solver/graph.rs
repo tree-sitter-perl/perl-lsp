@@ -174,6 +174,10 @@ pub trait EngineRules: Sync {
     /// each a class or a value held whole, and whether the value stays
     /// open. `None` where the value names no class.
     fn new_object(&self, v: &super::ty::OpaqueValue) -> Option<(Vec<Made>, bool)>;
+    /// What a method called on the string `v` runs on
+    /// (`InferredType::into_invocant`): each class it names, and whether it
+    /// may name others. `None` where the value is no string naming a class.
+    fn invocants(&self, v: &super::ty::OpaqueValue) -> Option<(Vec<Made>, bool)>;
     /// The string `ref` makes of a value of the arms `arms` (`top`: it may
     /// be anything; `open`: it may also be a value nothing types), by the
     /// step's own fields (`InferredType::ref_tag`). `None` where the tag
@@ -449,7 +453,7 @@ impl Step {
             Step::Key(_) | Step::Index(_) | Step::Elem | Step::AnyKey => true,
             Step::EKey(_) | Step::ERestKey | Step::ERestValue | Step::ESlot(..) => true,
             Step::P(PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Slot(_)) => true,
-            Step::Deref | Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Tail(_) | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::RefTag(_) | PStep::List(_) | PStep::Entries(..) | PStep::Named | PStep::Other(_)) => false,
+            Step::Deref | Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Tail(_) | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Entries(..) | PStep::Named | PStep::Other(_)) => false,
         }
     }
 
@@ -576,6 +580,11 @@ pub enum PStep {
     /// `ProjectionStep::Constructed`: per arm, a new object of the class
     /// it names (`InferredType::new_object`); an arm naming none, the top.
     Constructed,
+    /// What a method called on the base runs on: a string naming classes is
+    /// each class it names (`InferredType::into_invocant`), any other value
+    /// itself. A call's guards read its receiver through this, so its cases
+    /// are told apart by class however the receiver spells them.
+    Invocant,
     /// `ProjectionStep::RefTag`, held whole: the string `ref` makes of the
     /// base (`InferredType::ref_tag`).
     RefTag(super::ty::Opaque),
@@ -601,7 +610,7 @@ impl PStep {
         match self {
             PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Named => true,
             PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Values | PStep::Deref(_) | PStep::Slot(_) | PStep::Tail(_) => false,
-            PStep::Reference(_) | PStep::Constructed | PStep::RefTag(_) | PStep::List(_) | PStep::Entries(..) | PStep::Other(_) => false,
+            PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Entries(..) | PStep::Other(_) => false,
         }
     }
 }
@@ -3926,6 +3935,10 @@ impl Core {
             let c = self.constructed(v);
             return (self.norm(c), vec![]);
         }
+        if let PStep::Invocant = ps {
+            let i = self.invocants(v);
+            return (self.norm(i), vec![]);
+        }
         if let PStep::RefTag(step) = ps {
             let r = self.ref_tag(v, step);
             return (self.norm(r), vec![]);
@@ -4138,21 +4151,47 @@ impl Core {
                 continue;
             };
             out.open |= open;
-            for m in made {
-                let arm = match m {
-                    Made::Class(c) => Arm::Class(c.as_str().into()),
-                    Made::Whole(o) => {
-                        self.keep_opaque(&o);
-                        Arm::Atom(o.text.as_str().into())
-                    }
-                };
-                self.insert_arm(&mut out.arms, arm);
-            }
+            self.insert_made(&mut out.arms, made);
         }
         if out.arms.len() > self.cfg.width_cap {
             out = self.widened(out);
         }
         out.never = !out.open && out.arms.is_empty();
+        out
+    }
+
+    fn insert_made(&mut self, arms: &mut Arms, made: Vec<Made>) {
+        for m in made {
+            let arm = match m {
+                Made::Class(c) => Arm::Class(c.as_str().into()),
+                Made::Whole(o) => {
+                    self.keep_opaque(&o);
+                    Arm::Atom(o.text.as_str().into())
+                }
+            };
+            self.insert_arm(arms, arm);
+        }
+    }
+
+    /// `PStep::Invocant`: each string arm as the classes it names.
+    fn invocants(&mut self, v: &Val) -> Val {
+        let mut out = Val { arms: Arms::default(), ..v.clone() };
+        for a in &v.arms {
+            let named = match a {
+                Arm::Atom(x) => self.opaque.get(&**x).and_then(Option::as_ref).and_then(|value| self.cfg.engine.invocants(value)),
+                _ => None,
+            };
+            match named {
+                Some((made, open)) => {
+                    out.open |= open;
+                    self.insert_made(&mut out.arms, made);
+                }
+                None => self.insert_arm(&mut out.arms, a.clone()),
+            }
+        }
+        if out.arms.len() > self.cfg.width_cap {
+            out = self.widened(out);
+        }
         out
     }
 

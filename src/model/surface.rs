@@ -201,12 +201,15 @@ pub struct CallableEnds<'s> {
 }
 
 /// `Surface::callable_ends` read off a whole analysis.
-pub fn callable_ends(fa: &FileAnalysis) -> impl Iterator<Item = CallableEnds<'_>> {
+pub fn callable_ends(fa: &FileAnalysis) -> Vec<CallableEnds<'_>> {
     use crate::model::file_analysis::SymbolDetail;
+    // Every callable's answer reads what is worked out once for the file.
+    let _answer_memo = crate::model::witnesses::FoldMemoScope::enter_unless_open();
     fa.symbols()
         .iter()
         .filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method) && !matches!(s.detail, SymbolDetail::Sub { lexical: true, .. }))
         .map(|s| CallableEnds { name: &s.name, package: s.package.as_deref(), ends: fa.local_ends(s.id) })
+        .collect()
 }
 
 /// How much of a file a projection solves.
@@ -250,6 +253,9 @@ impl Surface {
     pub fn project_at(fa: &FileAnalysis, depth: SurfaceDepth) -> Surface {
         let solved = depth == SurfaceDepth::Solved;
         debug_assert!(!solved || !fa.bag_is_evicted(), "a surface solved from a bag-evicted analysis describes less than the file: take the stored one");
+        // The projection asks one file about every callable in it: what those
+        // answers share is worked out once.
+        let _answer_memo = crate::model::witnesses::FoldMemoScope::enter_unless_open();
         let feed: crate::model::file_analysis::SurfaceFeed = fa.surface_feed();
         let mut by_pkg: std::collections::BTreeMap<String, PackageSurface> =
             std::collections::BTreeMap::new();

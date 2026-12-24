@@ -3383,6 +3383,76 @@ fn index_keeping_rows_in(rows: Arc<std::sync::Mutex<RowsInMemory>>) -> ModuleInd
     idx
 }
 
+/// Methods that call each other round, each wrapping the arguments it was
+/// given in one more hash, through `n` subclasses, each in a file of its own: the
+/// calls of one file are filled inside the fill of another's, and one met
+/// there still comes round to the call it was met under. Missing that, each
+/// class more multiplies the work by seventeen, not by four.
+#[test]
+fn a_call_met_in_an_inner_fill_comes_round_too() {
+    use crate::util::query_budget::{self as budget, Budgets};
+    let analyzed = |src: &str| {
+        let tree = crate::build::builder::create_parser().parse(src, None).expect("parse");
+        crate::build::builder::build(&tree, src.as_bytes())
+    };
+    const META: &str = r#"
+package Meta;
+sub start {
+    my $class = shift;
+    return $class->build(package => @_);
+}
+sub build {
+    my $class = shift;
+    my $options = @_ == 1 ? $_[0] : {@_};
+    return $class->fresh($options) if $class eq 'Meta';
+    return $options;
+}
+sub fresh {
+    my $class = shift;
+    return Meta->start($class)->object(@_) if $class ne 'Meta';
+    my $options = @_ == 1 ? $_[0] : {@_};
+    return bless { package => $options->{package} }, $class;
+}
+sub object {
+    my $class = shift;
+    return $class->build(@_);
+}
+1;
+"#;
+    let work = |n: usize| {
+        let idx = index_keeping_rows_in_memory();
+        let file = |name: &str| std::path::PathBuf::from(format!("/m/{name}.pm"));
+        idx.insert_workspace_for_test(file("Meta"), analyzed(META));
+        let mut parent = "Meta".to_string();
+        for i in 1..=n {
+            let src = format!(
+                r#"package Meta{i};
+use parent '{parent}';
+sub object {{
+    my $self = shift;
+    my $params = @_ == 1 ? $_[0] : {{@_}};
+    my $object = $self->SUPER::object($params);
+    return $object;
+}}
+1;
+"#
+            );
+            parent = format!("Meta{i}");
+            idx.insert_workspace_for_test(file(&parent), analyzed(&src));
+        }
+        let fa = analyzed(&format!("my $m = {parent}->start(package => 'X');\n$m;\n"));
+        let at = crate::model::witnesses::ReadPoint::position(tree_sitter::Point { row: 1, column: 0 });
+        budget::with_budgets(Budgets::UNBOUNDED, || {
+            let _session = crate::model::witnesses::ResolutionSession::enter(Some(&idx));
+            let _query = budget::enter();
+            fa.inferred_type_via_bag_ctx("$m", at, Some(&idx));
+            budget::used().work
+        })
+    };
+    let (one, two) = (work(1), work(2));
+    assert!(one > 1000 && two < 8 * one, "{one} for one class, {two} for two");
+}
+
 /// A system recorded for another file's ask can hold a frame it set aside
 /// (the method's body names the free receiver): the row copies it out, and
 /// the recording run forgets it with its own unknowns, so the asker's
