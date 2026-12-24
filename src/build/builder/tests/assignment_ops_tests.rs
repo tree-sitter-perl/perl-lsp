@@ -14,10 +14,17 @@ fn class(t: Option<InferredType>) -> Option<String> {
     t.and_then(|t| t.class_name().map(str::to_string))
 }
 
+fn class_type(n: &str) -> InferredType {
+    match n {
+        "Numeric" => InferredType::Numeric,
+        n => InferredType::ClassName(n.into()),
+    }
+}
+
 fn either(a: &str, b: &str) -> InferredType {
     crate::model::file_analysis::join(
-        &InferredType::ClassName(a.into()),
-        &InferredType::ClassName(b.into()),
+        &class_type(a),
+        &class_type(b),
         &crate::model::file_analysis::Unordered,
     )
 }
@@ -446,4 +453,52 @@ fn a_write_into_a_slot_put_off_lands_on_its_typed_value() {
         Some(InferredType::HashWithKeys { keys: SharedKeys::in_order(vec![key("a"), key("k")]), rest: None, form: ListForm::Ref }),
         "{t:?}"
     );
+}
+
+/// `$x ||= f()` runs its right side only where the target's test sends it
+/// there: what the right side writes, or never comes back from, is one path
+/// of two.
+#[test]
+fn a_logical_assignment_runs_its_right_side_on_one_outcome() {
+    let mut bad = Vec::new();
+    for op in ["||=", "//=", "&&="] {
+        for (body, want) in [
+            // The right side dies: the statements after it still run.
+            ("my $v; $f OP die 'no'; $v = Bar->new; return $v", class_type("Bar")),
+            ("my $v; $f->{k} OP die 'no'; $v = Bar->new; return $v", class_type("Bar")),
+            ("my $v; if ($n) { $f OP die 'no'; $v = Bar->new } else { return 1 } $v", either("Bar", "Numeric")),
+            ("my $v = Baz->new; $f OP do { $v = Bar->new; 1 }; return $v", either("Baz", "Bar")),
+        ] {
+            let body = body.replace("OP", op);
+            let got = returns(&format!("my ($f, $n) = @_; {body}"));
+            if got.as_ref() != Some(&want) {
+                bad.push(format!("{body}: {got:?}"));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// The right side of `&&=` runs where the target is true, that of `||=`
+/// where it is false.
+#[test]
+fn a_logical_assignment_narrows_its_target_on_its_right() {
+    let at_read = |op: &str| {
+        let src = format!("{PRELUDE}sub probe {{\nmy $s = $_[0] ? Bar->new : undef;\n$s {op}\n$s;\n}}\n");
+        build_fa(&src).inferred_type_via_bag("$s", Point::new(7, 0))
+    };
+    assert_eq!(at_read("&&="), Some(class_type("Bar")));
+    // A class may overload truth, so a failed test proves nothing of `Bar`.
+    assert_eq!(at_read("||="), Some(InferredType::Optional(Box::new(class_type("Bar")))));
+    assert_eq!(at_read("="), Some(InferredType::Optional(Box::new(class_type("Bar")))));
+}
+
+/// A `shift` that may not run doesn't move the arity a later guard tests.
+#[test]
+fn a_shift_on_one_outcome_moves_no_arity_band() {
+    for step in ["$f ||= shift", "$f || shift", "$f or shift", "$f ? shift : 1"] {
+        let body = format!("my $self = shift; my $f = $self->{{f}}; {step}; return Bar->new unless @_; return Baz->new");
+        let src = format!("{PRELUDE}sub probe {{ {body} }}\n1;\n");
+        assert_eq!(class(build_fa(&src).sub_return_type_at_arity("probe", Some(0))).as_deref(), Some("Bar"), "{step}");
+    }
 }

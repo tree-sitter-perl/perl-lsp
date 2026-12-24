@@ -1242,7 +1242,8 @@ impl<'a> Builder<'a> {
         }
     }
 
-    pub(super) fn visit_assignment(&mut self, node: Node<'a>) {
+    /// `walked` is the walk's stamp at the assignment (`walk_tick`).
+    pub(super) fn visit_assignment(&mut self, node: Node<'a>, walked: u32) {
         let mut const_writes: Vec<(String, ConstFold<'a>)> = Vec::new();
         // Check for @ISA assignment: `our @ISA = (...)`
         if let Some(left) = node.field(Field::Left) {
@@ -1396,6 +1397,7 @@ impl<'a> Builder<'a> {
                 // attachment without a per-shape dispatch in the
                 // chase site.
                 self.queue_node_then(right, move |b| {
+                    b.narrowing_as_of(walked, |b| b.narrow_fallback_rhs(node));
                     b.assignment_after_rhs(node, left, right);
                     if let Some(id) = declared_scalar {
                         if let Some(root) = b.stored_root(right) {

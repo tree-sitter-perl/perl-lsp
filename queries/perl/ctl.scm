@@ -43,12 +43,18 @@
 (lowprec_logical_expression left: (_) @ctl.cond "or" right: (_) @ctl.else) @ctl.branch
 (binary_expression left: (_) @ctl.cond "&&" right: (_) @ctl.then) @ctl.branch
 (binary_expression left: (_) @ctl.cond ["||" "//"] right: (_) @ctl.else) @ctl.branch
+; `$x ||= f()` is `$x || ($x = f())`: the right side runs, and the write
+; lands, only where the target's test sends it there.
+(assignment_expression left: (_) @ctl.cond "&&=" right: (_) @ctl.then) @ctl.branch
+(assignment_expression left: (_) @ctl.cond ["||=" "//="] right: (_) @ctl.else) @ctl.branch
 
 ; ---- evaluation order ----
 ; What is written first runs first, except these parts, which run after
 ; what is written after them. A `do … while` body runs first, but a
 ; modifier's body is marked late whatever it is: later is never wrong.
-(assignment_expression left: (_) @ctl.order.late)
+; Only a plain `=` reads its target last: a compound one reads the old value
+; before its right side runs.
+(assignment_expression left: (_) @ctl.order.late "=")
 (postfix_conditional_expression . (_) @ctl.order.late)
 (postfix_loop_expression . (_) @ctl.order.late)
 (postfix_for_expression . (_) @ctl.order.late)

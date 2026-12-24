@@ -565,7 +565,7 @@ impl<'a> Builder<'a> {
                         right: WitnessAttachment::Expr(node_to_span(right)),
                     })))
                 }
-                crate::cst::AssignOp::Fallback => None,
+                crate::cst::AssignOp::OrElse | crate::cst::AssignOp::DefinedOr => None,
             },
 
             // `$cb->(…)`: call whatever the operand holds.
@@ -1203,7 +1203,7 @@ impl<'a> Builder<'a> {
             node.field(Field::Left)
                 .filter(|lhs| !self.is_param_pull(*lhs))
                 .zip(node.field(Field::Right))
-        } else if crate::cst::assign_op(node) == Some(crate::cst::AssignOp::Fallback) {
+        } else if matches!(crate::cst::assign_op(node), Some(crate::cst::AssignOp::OrElse | crate::cst::AssignOp::DefinedOr)) {
             // `LHS ||= RHS` is `LHS = LHS || RHS`: the same two arms.
             node.field(Field::Left).zip(node.field(Field::Right))
         } else {
