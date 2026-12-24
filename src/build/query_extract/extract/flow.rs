@@ -389,8 +389,8 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                     constructs: true,
                     forwards: false,
                 });
-                let invocant = match recv.payload.as_deref() {
-                    Some(Payload::Recv(i)) => Some((recv.span(), i.clone(), recv_expr)),
+                let receiver = match recv.payload.as_deref() {
+                    Some(Payload::Recv(i)) => Some(ad.receiver(recv, i.clone(), recv_expr)),
                     _ => None,
                 };
                 out.refs.push(SkelRef {
@@ -399,7 +399,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                     start: recv.start,
                     end: recv.end,
                     scope: cur_scope,
-                    invocant,
+                    receiver,
                     member_op: None,
                     arg_count,
                     constructs: true,

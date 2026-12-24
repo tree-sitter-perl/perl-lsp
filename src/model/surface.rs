@@ -786,12 +786,17 @@ impl FreshnessIndex {
         self.surfaces.get(path).map(|r| r.fingerprint)
     }
 
-    /// The provider names `path` last declared edges to (sorted, deduped)
-    /// — the other half of the overlay key: enrichment reads exactly
-    /// these providers' surfaces.
-    pub fn deps_of_names(&self, path: &std::path::Path) -> Vec<String> {
-        let Some(deps) = self.deps_of.get(path) else { return Vec::new() };
-        deps.iter().filter_map(|d| match d { Read::Name(n) => Some(n.clone()), Read::Below(_) => None }).collect()
+    /// Each provider name `path` last declared an edge to (sorted, deduped):
+    /// the other half of the overlay key, since enrichment reads exactly
+    /// these providers' surfaces. Handed out by reference: a file of a
+    /// thousand packages has thousands, and a walk keeps only the new ones.
+    pub fn for_each_dep_name(&self, path: &std::path::Path, mut f: impl FnMut(&str)) {
+        for d in self.deps_of.get(path).iter().flat_map(|deps| deps.iter()) {
+            match d {
+                Read::Name(n) => f(n),
+                Read::Below(_) => {}
+            }
+        }
     }
 
     /// Records held and a heap estimate in bytes: the path, name and

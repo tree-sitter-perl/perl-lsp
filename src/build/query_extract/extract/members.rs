@@ -66,7 +66,7 @@ pub(super) fn flatten_recv<'t>(
     let named = cap == MemberCap::RecvName;
     let text = node.utf8_text(source).unwrap_or("");
     // A written name (`w`, `Widget`) may spell a class; an expression never does.
-    let invocant = if named { Invocant::assume_canonical(text.to_string()) } else { Invocant::expr(text.to_string()) };
+    let invocant = if named { Invocant::assume_canonical(text) } else { Invocant::Expr };
     with(Event::at(node, Capture::Member(MemberCap::Recv), text, match_id), Payload::Recv(invocant))
 }
 
