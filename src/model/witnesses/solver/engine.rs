@@ -844,18 +844,26 @@ pub fn aux_names(a: &Aux) -> Vec<u32> {
 /// `name`'s. A frame set aside (deferred) whose names all lie at or below
 /// `name` is one of `name`'s own.
 pub fn holds_frame_open_above(name: u32, t: &InferredType) -> bool {
-    reached_past(name, t, &HashSet::default()).is_none()
+    reached_until(t, &HashSet::default(), &|n| n != name && frame_open(n)).is_none()
+}
+
+/// Which names the system of frame `name` waits for, having no equation
+/// for them: a frame open above, whose system takes it, or a free name
+/// (`free`), which a reader of the stored system binds.
+pub fn waited_for_by(name: u32) -> impl Fn(u32) -> bool {
+    move |n| n != name && (is_free(n) || frame_open(n))
 }
 
 /// The unknowns `t` reaches without passing through one of `known`, or
-/// `None` where that reaches a frame open above `name`. `known` are
-/// unknowns that reach none, `t` read beside a system already taken in.
-pub fn reached_past(name: u32, t: &InferredType, known: &HashSet<u32>) -> Option<Vec<u32>> {
+/// `None` where that comes to a name that has no equation and `stops`.
+/// `known` are unknowns that reach none, `t` read beside a system already
+/// taken in.
+pub fn reached_until(t: &InferredType, known: &HashSet<u32>, stops: &dyn Fn(u32) -> bool) -> Option<Vec<u32>> {
     let mut out: Vec<u32> = Vec::new();
     let mut open = false;
     walk_names(t, &mut |n| {
         let unknown = is_unknown(n);
-        open |= n != name && !unknown && frame_open(n);
+        open |= !unknown && stops(n);
         let go = unknown && !known.contains(&n);
         if go {
             out.push(n);
@@ -2503,15 +2511,26 @@ mod tests {
         }
     }
 
-    /// Four fixed runs of the two sweeps above, so a change that breaks
-    /// either rule fails here and not only in the nightly's.
+    /// Frame 2 is set aside holding frame 3, still running, and 1 holds 2.
+    /// A look goes from what was written to what holds it and stops, so a
+    /// look after nothing was written is free, and one after 3 is set aside
+    /// too finds all three closed, the first of them the one furthest off.
     #[test]
-    fn four_runs_look_only_at_what_was_written_and_charge_alike() {
-        for seed in 1..=4 {
-            let (found, work) = a_random_run(seed);
-            assert!(found > 0, "seed {seed} sets no system aside");
-            assert_eq!(a_random_run(seed), (found, work), "seed {seed}");
-        }
+    fn a_look_goes_only_from_what_was_written() {
+        let _query = crate::util::query_budget::enter();
+        let _scope = Scope::enter();
+        let look = || {
+            let before = crate::util::query_budget::used().work;
+            let found = set_aside_closed().map(|(k, _, inside)| (k, inside));
+            (found, crate::util::query_budget::used().work - before)
+        };
+        defer_frame(2, ty(json!({ "Union": ["Numeric", hold(3)] })));
+        defer_frame(1, ty(json!({ "Union": ["String", hold(2)] })));
+        assert_eq!(look(), (None, 4));
+        assert_eq!(look(), (None, 0));
+        defer_frame(3, ty(json!({ "Union": ["Numeric", hold(1)] })));
+        assert_eq!(look().0, Some((1, vec![2, 3])));
+        forget_aux(&[1, 2, 3]);
     }
 
     /// Systems found, and the work charged for finding them.
