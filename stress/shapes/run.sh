@@ -106,5 +106,6 @@ for f in "$here"/lib/*.pm "$here"/curves/*.pm "$work"/gen/*.pm; do
         *) run_case "$name" "$f" ;;
     esac
 done
+for d in "$work"/gen/*/; do over_floor=; run_case "$(basename "$d")" "$d"*.pm; done
 printf 'suite wall %.0fs\n' "$(echo "$(date +%s.%N) - $suite_start" | bc)"
 exit $fail
