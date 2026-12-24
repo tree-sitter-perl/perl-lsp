@@ -321,22 +321,6 @@ fn a_join_merges_a_pair_of_nested_lists_once() {
     assert!(matches!(value, ReducedValue::Type(_)), "{value:?}");
 }
 
-/// Wherever the meter stops a query, every frame it set aside is closed by
-/// the time the query ends (the scope's drop asserts it in test builds): a
-/// closed name read as the top takes the names beside it with it, and the
-/// frame holding them is then its own system.
-#[test]
-fn no_budget_leaves_a_frame_set_aside() {
-    let fa = analyze(RECURSIVE);
-    let (_, _, cost) = ask(&fa, Budgets::UNBOUNDED);
-    // Thirty budgets spread over the query's whole cost; every budget is the
-    // nightly fuzz's to sweep. With no scope open each ask answers through a
-    // memo of its own, so one analysis serves them all.
-    for w in (1..cost.work).step_by((cost.work as usize / 30).max(1)) {
-        let _ = ask(&fa, work(w));
-    }
-}
-
 /// `Tree::parse` reached from another sub after some work of its own.
 const WRAPPED: &str = r#"
 package Tree;
