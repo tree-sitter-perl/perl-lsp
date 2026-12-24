@@ -6394,7 +6394,7 @@ impl ReducerRegistry {
         use super::solver::engine::{mint_aux, AuxOp};
         let written = match &w.payload {
             WitnessPayload::Extend(x) => {
-                let mut waits = Vec::new();
+                let mut waits = Calls::default();
                 if let Some(call) = &x.written_by {
                     let ends = self.expr_ends(bag, q, state, call, EndsAsk::ArgWrites);
                     waits = waits_of(bag, q, std::slice::from_ref(call), EndsAsk::ArgWrites);
@@ -6747,7 +6747,7 @@ impl ReducerRegistry {
             let WitnessPayload::Extend(x) = &d.payload else { unreachable!("filtered above") };
             // A call's write through an alias is no write where its callee
             // writes no argument it is handed.
-            let mut waits = Vec::new();
+            let mut waits = Calls::default();
             if let Some(call) = &x.written_by {
                 let ends = self.expr_ends(bag, q, state, call, EndsAsk::ArgWrites);
                 waits = waits_of(bag, q, std::slice::from_ref(call), EndsAsk::ArgWrites);
@@ -6812,13 +6812,13 @@ impl ReducerRegistry {
             // A right side put off that is no expression carries the read's
             // point (`laid_value`).
             own_read |= matches!(&value, Some(InferredType::Lazy(l)) if !matches!(l.expr, WitnessAttachment::Expr(_)));
-            if let (true, true, [call], Some(base)) = (temporal, x.weak, waits.as_slice(), current.as_mut()) {
+            if let (true, true, Some(call), Some(base)) = (temporal, x.weak, waits.only(), current.as_mut()) {
                 let known = run.as_ref().and_then(|r| r.parts.iter().position(|p| p.hops == x.hops && p.replaces == x.replaces && p.value == value));
                 let laid = match (known, &mut run) {
                     // One more call of a part: every part again, over what
                     // stood before the first.
                     (Some(k), Some(r)) => {
-                        r.parts[k].on.push(*call);
+                        r.parts[k].on.push(call);
                         *base = r.under.clone();
                         &r.parts[..]
                     }
@@ -6827,7 +6827,7 @@ impl ReducerRegistry {
                             *r = Some(HeldRun { under: base.clone(), parts: Vec::new() });
                         }
                         let parts = &mut r.as_mut().expect("just set").parts;
-                        parts.push(HeldPart { hops: x.hops.clone(), replaces: x.replaces, value, on: Calls::from_iter([*call]) });
+                        parts.push(HeldPart { hops: x.hops.clone(), replaces: x.replaces, value, on: Calls::from_iter([call]) });
                         &parts[parts.len() - 1..]
                     }
                 };
@@ -7681,7 +7681,7 @@ impl ReducerRegistry {
         let mut dropped = vec![false; if gated { raw.len() } else { 0 }];
         // The calls each witness holds under, where this file does not say
         // how they end and the run holds what it does not say.
-        let mut waits: Vec<Vec<u32>> = vec![Vec::new(); if gated { raw.len() } else { 0 }];
+        let mut waits: Vec<Calls> = vec![Calls::default(); if gated { raw.len() } else { 0 }];
         for (i, w) in raw.iter().enumerate().take_while(|_| gated) {
             let payload = match &w.payload {
                 WitnessPayload::Gated { gates, arm } => match (self.closed_gate(bag, q, state, gates), arm) {
@@ -7764,7 +7764,7 @@ impl ReducerRegistry {
                 && raw.iter().zip(&dropped).any(|(w, d)| *d && matches!(w.payload, WitnessPayload::ArgWritten { .. }));
         let first = raw.first().copied();
         // Most attachments hold no gated witness; they skip the rebuild.
-        let waits: Vec<Vec<u32>> = waits.into_iter().zip(&dropped).filter(|(_, d)| !**d).map(|(w, _)| w).collect();
+        let waits: Vec<Calls> = waits.into_iter().zip(&dropped).filter(|(_, d)| !**d).map(|(w, _)| w).collect();
         let raw: Vec<&Witness> = if gated {
             raw.iter().enumerate().filter(|(i, _)| !dropped[*i]).map(|(i, w)| opened[i].as_ref().unwrap_or(w)).collect()
         } else {
@@ -7807,7 +7807,7 @@ impl ReducerRegistry {
             if window.edge_is_dead(&raw, w) {
                 continue;
             }
-            let on = waits.get(i).map_or(&[][..], |on| on.as_slice());
+            let on = waits.get(i).cloned().unwrap_or_default();
             match &w.payload {
                 // An edge into the effect lane carries how its target ends,
                 // never a type (the `Member{.., Effects}` mirror).
@@ -8320,7 +8320,7 @@ impl ReducerRegistry {
         if q.context.is_none_or(|c| c.index.left_open().is_none()) {
             return t;
         }
-        let mut on: Vec<Vec<u32>> = Vec::new();
+        let mut on: Vec<Calls> = Vec::new();
         for gates in bag.silencing_gates(join) {
             if self.closed_gate(bag, q, state, gates).is_none() {
                 on.push(waits_of(bag, q, gates, EndsAsk::Ends));
@@ -8447,7 +8447,7 @@ impl ReducerRegistry {
             .iter()
             .map(|r| {
                 let t = self.chase_edge(bag, q, r.w, r.target, read, sole_witness, state);
-                held_if(r.on.to_vec(), Default::default(), t)
+                held_if(r.on.clone(), Default::default(), t)
             })
             .collect();
         state.low_cut = outer_low.min(state.low_cut);
@@ -9217,6 +9217,9 @@ impl ReducerRegistry {
         att: &WitnessAttachment,
         ask: EndsAsk,
     ) -> Option<Ends> {
+        if let WitnessAttachment::ComesOut(_) = att {
+            return self.ask_ends(bag, q, state, att.clone());
+        }
         match self.ends_walk(bag, q, state, att, ask) {
             EndsWalk::Ends(e) => Some(e),
             EndsWalk::Top | EndsWalk::OnlyCycle => None,
@@ -11270,7 +11273,7 @@ struct Recurring<'w> {
     target: &'w WitnessAttachment,
     cut: u32,
     /// The calls it holds under (`waits_of`).
-    on: &'w [u32],
+    on: Calls,
 }
 
 /// In a run of one key (`IndexReads::residual_of`), the calls of `calls` whose
@@ -11278,12 +11281,44 @@ struct Recurring<'w> {
 /// stands or falls with one is held under it (`held_if`), so the system says
 /// which value waits on which call (formalisms `Solver/Gates.lean`,
 /// `held_exact`; kept apart, two swapped calls read alike, `apart_wrong`).
-fn waits_of(bag: &WitnessBag, q: &ReducerQuery, calls: &[WitnessAttachment], want: EndsAsk) -> Vec<u32> {
-    let Some(ctx) = q.context else { return Vec::new() };
-    let Some(reads) = ctx.index.left_open() else { return Vec::new() };
+fn waits_of(bag: &WitnessBag, q: &ReducerQuery, calls: &[WitnessAttachment], want: EndsAsk) -> Calls {
+    let Some(ctx) = q.context else { return Calls::default() };
+    let Some(reads) = ctx.index.left_open() else { return Calls::default() };
+    waits_of_all(bag, ctx, reads, calls, want)
+}
+
+fn waits_of_all(bag: &WitnessBag, ctx: &BagContext, reads: &super::EdgeReads, calls: &[WitnessAttachment], want: EndsAsk) -> Calls {
     let mut on: Vec<u32> = calls.iter().filter_map(|c| waits_on(bag, ctx, reads, c, want)).collect();
     on.sort_unstable();
     on.dedup();
+    let parts = calls.iter().filter_map(|c| if let WitnessAttachment::ComesOut(part) = c { Some((c, *part)) } else { None });
+    parts.fold(on.into_iter().collect(), |on: Calls, (at, part)| on.and(&part_waits(bag, ctx, reads, at, part)))
+}
+
+/// What a part of the ways out, at `at`, waits on.
+fn part_waits(bag: &WitnessBag, ctx: &BagContext, reads: &super::EdgeReads, at: &WitnessAttachment, part: crate::model::file_analysis::WayPart) -> Calls {
+    if let Some(on) = reads.parts.borrow().get(&part) {
+        return on.clone();
+    }
+    let mut ways: Vec<Calls> = bag
+        .iter_attachment(at)
+        .filter_map(|w| match &w.payload {
+            WitnessPayload::Gated { gates, .. } => Some(crate::util::stack::with_stack_headroom(|| waits_of_all(bag, ctx, reads, gates, EndsAsk::Ends))),
+            _ => None,
+        })
+        .collect();
+    // Any one of several ways may be the one that comes out, which no term
+    // says.
+    let on = match ways.len() {
+        0 | 1 => ways.pop().unwrap_or_default(),
+        _ => {
+            if ways.iter().any(|w| !w.is_empty()) {
+                reads.unsaid.set(true);
+            }
+            Calls::default()
+        }
+    };
+    reads.parts.borrow_mut().insert(part, on.clone());
     on
 }
 
@@ -11346,11 +11381,11 @@ fn sub_name(ctx: &BagContext, sid: SymbolId) -> String {
 
 /// `value` held under the calls `on`, and `back` where one of them comes
 /// back; `value` as it is where there are none.
-fn held_if(on: Vec<u32>, back: super::reducers::PassedArgs, value: Option<InferredType>) -> Option<InferredType> {
+fn held_if(on: Calls, back: super::reducers::PassedArgs, value: Option<InferredType>) -> Option<InferredType> {
     if on.is_empty() {
         return value;
     }
-    Some(held_under(super::solver::engine::Question::HoldsIf(on.into_iter().collect()), back, value))
+    Some(held_under(super::solver::engine::Question::HoldsIf(on), back, value))
 }
 
 /// `value` where the calls `under` names are as it says, else `back`.
@@ -11361,7 +11396,7 @@ fn held_under(under: super::solver::engine::Question, back: super::reducers::Pas
 
 /// Hold what `out` gained since `stood`, from the `i`-th witness, under the
 /// calls `on` that witness waits on: nothing where it waits on none.
-fn hold_since(q: &ReducerQuery, out: &mut [Witness], stood: &mut usize, on: Option<&Vec<u32>>, i: usize) {
+fn hold_since(q: &ReducerQuery, out: &mut [Witness], stood: &mut usize, on: Option<&Calls>, i: usize) {
     let from = std::mem::replace(stood, out.len());
     let Some(on) = on.filter(|on| !on.is_empty()) else { return };
     let (Some(ctx), Some(reads)) = (q.context, q.context.and_then(|c| c.index.left_open())) else { return };
@@ -11374,12 +11409,14 @@ fn hold_since(q: &ReducerQuery, out: &mut [Witness], stood: &mut usize, on: Opti
             WitnessPayload::Fact { family, .. } if family == super::tags::FACT_UNTYPED_ARM => {
                 w.payload = WitnessPayload::InferredType(BagType(held_if(on.clone(), Default::default(), None).expect("a held value")));
             }
+            // What is gated by it is held under what it waits on (`part_waits`).
+            WitnessPayload::Effect(_) if matches!(q.attachment, WitnessAttachment::ComesOut(_)) => {}
             WitnessPayload::Effect(e) => {
                 let of = match q.attachment {
                     WitnessAttachment::SymbolEffects(sid) => sub_name(ctx, *sid),
                     other => format!("{other:?}"),
                 };
-                reads.ends.borrow_mut().extend(on.iter().map(|n| (format!("{of} {i} {e:?}"), *n)));
+                reads.ends.borrow_mut().extend(Vec::from(on.clone()).into_iter().map(|n| (format!("{of} {i} {e:?}"), n)));
             }
             _ => {
                 crate::util::ghost_stats::count("edge.wait_unsaid");

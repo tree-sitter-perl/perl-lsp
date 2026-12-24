@@ -2324,7 +2324,7 @@ fn rendered_strings_are_not_reparsed() {
     let fns = [".split(", ".rsplit(", ".split_once(", ".rsplit_once(", ".splitn(", ".rsplitn("];
     let seen = count_lines(&files, &|l| fns.iter().any(|f| l.contains(f)));
     let allow: &[(&str, usize, &str)] = &[
-        ("model/conventions.rs", 6, "source text: a name split on its language's declared separator, class-token segments, Perl method tokens, a `use VERSION` number, and an iteration document's comments and `key=N` words"),
+        ("model/conventions.rs", 7, "source text: a name split on its language's declared separator, the last word of a name as written, class-token segments, Perl method tokens, a `use VERSION` number, and an iteration document's comments and `key=N` words"),
         ("solver/value/join.rs", 1, "canonical_template_spelling — a C++ instance as written in source"),
         ("model/file_analysis/use_map.rs", 2, "a WRITTEN spelling's leaf and its qualifier's head segment"),
         ("lsp/cli/positions.rs", 1, "a `file:line:col` CLI argument: what the user typed, not what we rendered"),
@@ -3241,7 +3241,7 @@ fn whole_table_reads_are_listed() {
             ("build/builder/aliases.rs", 2, "once per pass of the build"),
             ("build/builder/docs.rs", 1, "once per pass of the build"),
             ("build/builder/fold.rs", 6, "once per pass of the build"),
-            ("build/builder/joins.rs", 3, "once per pass of the build"),
+            ("build/builder/joins.rs", 4, "once per pass of the build"),
             ("build/builder/pipeline.rs", 7, "once per pass of the build"),
             ("build/builder/plugin_emit.rs", 3, "once per pass of the build"),
             ("build/builder/visit_calls.rs", 1, "once per pass of the build"),
@@ -3266,7 +3266,7 @@ fn whole_table_reads_are_listed() {
             ("model/file_analysis/callee.rs", 3, "once per file, for a pass or a listing"),
             ("model/file_analysis/class_queries.rs", 9, "once per file, for a pass or a listing"),
             ("model/file_analysis/completion.rs", 8, "once per completion"),
-            ("model/file_analysis/control.rs", 3, "once per file, for a pass or a listing"),
+            ("model/file_analysis/control.rs", 4, "once per file, for a pass or a listing"),
             ("model/file_analysis/cross_file.rs", 1, "once per file, for a pass or a listing"),
             ("model/file_analysis/cursor_queries.rs", 1, "once per cursor"),
             ("model/file_analysis/dispatch.rs", 2, "once per file, for a pass or a listing"),

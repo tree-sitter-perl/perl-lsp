@@ -10,7 +10,6 @@ slot-relay	--check	growth	work.steps
 # [Make rings and cliques grow linearly].
 clique	--heatmap	growth	work.steps
 clique	--heatmap	growth	work.bytes
-write-chain	--check	growth	joins.test_paths
 # One name declared or used N times, and "find references" asked at each of
 # the N: every ask reads all the uses of the name.
 ManyConstants	--heatmap	growth	rows.

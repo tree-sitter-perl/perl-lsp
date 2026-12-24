@@ -6,8 +6,8 @@
 
 use super::control::ReturnsFrom;
 use super::*;
-use crate::model::file_analysis::{body_joins, BoundWrite, guard_region_witnesses, join_arms, Binding, BranchJoin, Construct, ControlKind, ControlView, JoinPlan, Landings, Minted, Place, Proofs, Reach, Stored, WriteSite, Writes, Written};
-use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment, WitnessPayload, WitnessSource, JOIN_SOURCE};
+use crate::model::file_analysis::{body_joins, BoundWrite, Binding, BranchJoin, Construct, ControlKind, JoinPlan, Laid, Mentions, Minted, Place, Proofs, Reach, Stored, Touches, WriteSite, Writes, Written};
+use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment};
 use std::collections::{HashMap, HashSet};
 
 impl<'a> Builder<'a> {
@@ -181,11 +181,10 @@ impl<'a> Builder<'a> {
             if !crate::model::file_analysis::still_proved(&p.since, disturbed) {
                 continue;
             }
-            proofs.entry(p.of).or_default().push((&p.place, &p.payload));
+            proofs.entry(p.of).or_default().entry(&p.place).or_insert(&p.payload);
         }
         let mut minted = Minted::default();
-        let mut witnesses: Vec<Witness> = Vec::new();
-        let mut landings = Landings::default();
+        let mut laid = Laid::new(&plan, &proofs);
         // Each loop's head join for each place it carries, for the
         // partitioned heads below.
         // In write order, so what they mint is in source order.
@@ -214,11 +213,24 @@ impl<'a> Builder<'a> {
         // leaves what it is, so no test of it sees one.
         let mut defined_by: HashMap<Binding, Vec<Written>> = HashMap::new();
         for (node, span, at, _, binding, _, opens) in &assignments {
-            writes_of.entry(binding.clone()).or_default().push(Written { at: *at, tokens: *span, opens: *opens });
-            if !self.escape_writes.contains(&node.id()) {
-                defined_by.entry(binding.clone()).or_default().push(Written { at: *at, tokens: *span, opens: *opens });
+            let write = Written { at: *at, tokens: *span, opens: *opens, escapes: self.escape_writes.contains(&node.id()) };
+            writes_of.entry(binding.clone()).or_default().push(write);
+            if !write.escapes {
+                defined_by.entry(binding.clone()).or_default().push(write);
             }
         }
+        let mentions = Mentions::new(self.refs.every(), self.bag.all().iter().chain(&body_facts), std::mem::take(&mut self.keyed_reads));
+        let proved = plan.proved_at(&proofs);
+        let touches: HashMap<Binding, Touches<'_>> = writes_of
+            .iter()
+            .map(|(binding, writes)| {
+                let place = Place::variable(binding.clone());
+                let root = binding.lexical().map(|sym| &self.symbols[sym.0 as usize]);
+                let own = writes.iter().flat_map(|w| [w.at, w.tokens.start, w.tokens.end]).chain(root.map(|s| s.span.start));
+                let own = own.chain(proved.get(&place).into_iter().flatten().copied());
+                (binding.clone(), mentions.of(&place, root.map(|s| s.name.as_str()), own))
+            })
+            .collect();
         for (node, span, at, sid, binding, home, _) in assignments {
             let place = Place::variable(binding.clone());
             let escapes = self.escape_writes.contains(&node.id());
@@ -234,13 +246,12 @@ impl<'a> Builder<'a> {
                 bound_from: None,
                 born,
                 written: span,
-                writes: Writes { at: &writes_of[&binding], kindless: escapes.then_some(span) },
+                writes: Writes { at: &writes_of[&binding], kindless: escapes.then_some(span), touches: touches.get(&binding) },
                 held: escapes.then(|| self.scopes[self.scope_at_point(node.start_position()).0 as usize].span),
                 localizes: &|c| localizes(c, &binding),
             };
             for (scope, join) in plan.write_joins(&self.scopes, &site, &mut minted) {
-                landings.add(&place, &join, (scope != home).then(|| self.scopes[scope.0 as usize].span.end));
-                witnesses.extend(join_arms(&join.attachment(&place), &place, &join.arms, &proofs, &view));
+                laid.join(&place, &join, (scope != home).then(|| self.scopes[scope.0 as usize].span.end));
                 if join.role == JoinRole::Head {
                     heads.push((join.of, place.clone(), join));
                 }
@@ -255,8 +266,8 @@ impl<'a> Builder<'a> {
             value: fe.source,
             at: fe.target_at,
         });
-        witnesses.extend(landings.into_witnesses(stored));
-        witnesses.extend(self.partitioned_heads(&plan, &heads, &defined_by, &proofs));
+        laid.land(stored);
+        self.partitioned_heads(&plan, &heads, &defined_by, &mut laid);
 
         // A test changes nothing a place holds, so its joins never replace
         // a value: each holds as a region past its construct, and where it
@@ -265,6 +276,7 @@ impl<'a> Builder<'a> {
         // proof about the place, and some path is gone.
         let mut narrowed = std::mem::take(&mut self.narrowed_arms);
         narrowed.seal();
+        let mut asked_touches: HashMap<&Place, Touches<'_>> = HashMap::new();
         for seed in &seeds {
             let Some(test) = plan.guard_test(node_to_span(seed.construct), seed.asserts) else { continue };
             for (place, key_vars) in &seed.places {
@@ -274,10 +286,16 @@ impl<'a> Builder<'a> {
                     Binding::Lexical(sym) => Some(self.symbols[sym.0 as usize].span.start),
                     _ => None,
                 };
+                let around = asked_touches.entry(place).or_insert_with(|| {
+                    let root = place.root.lexical().map(|sym| &self.symbols[sym.0 as usize]);
+                    let own = narrowed.starts(place).chain(proved.get(place).into_iter().flatten().copied());
+                    mentions.of(place, root.map(|s| s.name.as_str()), own.chain(root.map(|s| s.span.start)))
+                });
                 let joins = test.joins(
+                    around,
                     reach.within,
                     bound_from,
-                    |of| proofs.get(&of).is_some_and(|ps| ps.iter().any(|(p, _)| *p == place)),
+                    |of| proofs.get(&of).is_some_and(|ps| ps.contains_key(place)),
                     |arm| narrowed.holds(place, arm),
                 );
                 for after in joins {
@@ -285,12 +303,15 @@ impl<'a> Builder<'a> {
                         continue;
                     }
                     let scope = self.holding_scope(&reach, after.of);
-                    witnesses.extend(self.guard_region(place, key_vars, scope, after, &proofs, &view));
+                    self.guard_region(place, key_vars, scope, after, &mut laid);
                 }
             }
         }
 
-        for w in witnesses.into_iter().chain(body_facts) {
+        let laid = laid.into_witnesses(|place| {
+            touches.get(&place.root).filter(|_| place.is_variable()).into_iter().chain(asked_touches.get(place)).collect()
+        });
+        for w in laid.into_iter().chain(body_facts).chain(plan.comes_out_witnesses()) {
             self.push_witness(w);
         }
     }
@@ -308,10 +329,9 @@ impl<'a> Builder<'a> {
         plan: &JoinPlan<'_>,
         heads: &[(Span, Place, BranchJoin)],
         writes_of: &HashMap<Binding, Vec<Written>>,
-        proofs: &Proofs<'_>,
-    ) -> Vec<Witness> {
+        laid: &mut Laid<'_, '_>,
+    ) {
         let guards = std::mem::take(&mut self.partition_guards);
-        let mut out = Vec::new();
         let written_in = |p: &Place, over: Span| {
             self.rebinds.earliest_in(p, over).is_some()
                 || writes_of.get(&p.root).is_some_and(|ws| ws.iter().any(|w| w.at >= over.start && w.at < over.end))
@@ -347,24 +367,10 @@ impl<'a> Builder<'a> {
                     continue;
                 }
                 let hd = WitnessAttachment::Join { place: Box::new(v.clone()), of: c.span, role: JoinRole::HeadDefined };
-                let key = WitnessAttachment::Place(Box::new(g.clone()));
-                for mut w in join_arms(&hd, v, &plan.spelled_out(vh.arms.clone(), Writes::NONE), proofs, plan.view()) {
-                    if matches!(w.payload, WitnessPayload::Edge(_)) {
-                        let arm = std::mem::replace(&mut w.payload, WitnessPayload::Reset);
-                        w.payload = WitnessPayload::KeyedArm { key: key.clone(), arm: Box::new(arm) };
-                    }
-                    out.push(w);
-                }
-                out.push(Witness {
-                    attachment: WitnessAttachment::Place(Box::new(v.clone())),
-                    source: WitnessSource::Builder(JOIN_SOURCE.into()),
-                    payload: WitnessPayload::Edge(hd),
-                    span: *region,
-                });
+                laid.keyed(hd, v, g, &plan.spelled_out(vh.arms.clone(), Writes::NONE), *region);
                 crate::util::ghost_stats::count("partition.minted");
             }
         }
-        out
     }
 
     /// The file's subs by name, for [`Self::local_callee`].
@@ -425,12 +431,12 @@ impl<'a> Builder<'a> {
     /// The join a test makes, holding as a region from past its construct
     /// to the end of `scope`, cut where the place (or a key its subscripts
     /// read) is first written or disturbed.
-    fn guard_region(&self, place: &Place, key_vars: &[String], scope: ScopeId, join: BranchJoin, proofs: &Proofs<'_>, view: &ControlView) -> Vec<Witness> {
+    fn guard_region(&self, place: &Place, key_vars: &[String], scope: ScopeId, join: BranchJoin, laid: &mut Laid<'_, '_>) {
         let end = self.scopes[scope.0 as usize].span.end;
-        guard_region_witnesses(place, join, end, proofs, view, |region| {
+        laid.region(place, join, end, |region| {
             let disturbed = self.place_disturbed(self.place_disturbances.as_ref(), place, key_vars, scope, region.start, region);
             crate::model::file_analysis::cut_region(region, [disturbed])
-        })
+        });
     }
 
     /// The scopes from `sid` out, and where joins minted from there stop.
