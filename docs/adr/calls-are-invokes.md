@@ -205,8 +205,10 @@ extra, whatever the pattern.
 - A receiver is typed by the value at its exact span. Every call states
   one at its whole span (Perl's builder and the packs' `@expr.call` alike),
   so under `f()->a->b` the receiver of `b` is `f()->a`, never `f`, the
-  innermost call at its start. The cross-file fallback takes the call
-  spanning exactly the receiver (`RefTable::call_spanning`).
+  innermost call at its start. That value (`expr_type_at_span`) is the one a
+  variable the receiver was stored in edges to, so `f($x)->m` and
+  `my $y = f($x); $y->m` are one question; no reader looks a call up by its
+  name instead, which would lose its arguments.
 - Perl's free calls mint `Function` too. The walk resolves a callee defined
   above the call; `resolve_forward_expr_witnesses` resolves one defined
   below it, and only a name still unresolved after that goes to the

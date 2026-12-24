@@ -1733,7 +1733,7 @@ $r->get('/x')->to('Y#z');
     // Querying the bag for the get-call's return should yield
     // MyApp::Route (since its return is `return $self`, which is
     // FirstParam → ClassName projection).
-    let t = fa.method_call_return_type_via_bag(get_ref_idx, None);
+    let t = fa.call_value_type(get_ref_idx, None);
     assert!(
         matches!(t, Some(InferredType::ClassName(ref n)) if n == "MyApp::Route"),
         "->get's return type via bag should be ClassName(MyApp::Route), got {:?}",
@@ -3151,19 +3151,14 @@ sub tag  { my $self = shift; return $self->{name}; }
     }
 }
 
-/// A cross-file return-type cycle must terminate fast: `A::foo` returns a
+/// A cross-file return-type cycle answers nothing: `A::foo` returns a
 /// chained call whose type flows through `B`, and `B::bar` returns a
-/// chained call whose type flows back through `A`. Before the occurs
-/// check on the `expr_type_at_span` ⇄ `method_call_return_type_via_bag`
-/// pair this spun for minutes (the registry guards each single query, but
-/// the receiver chase mints a fresh query per FA hop, so the cross-file
-/// cycle re-entered unbounded). The guard makes a node already on the
-/// active resolution stack answer None instead of recursing.
+/// chained call whose type flows back through `A`. The registry
+/// answers a question already being asked with nothing, across files too.
 #[test]
 fn test_cross_file_return_type_cycle_terminates() {
     use crate::index::module_index::ModuleIndex;
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
 
     // `foo`'s return is the chained call `$b->bar->foo` (receiver is
     // itself a method call → exercises the FA-level mutual recursion, not
@@ -3208,20 +3203,7 @@ fn test_cross_file_return_type_cycle_terminates() {
         })
         .expect("chained `$b->bar->foo` emits a MethodCall ref for `foo`");
 
-    let start = Instant::now();
-    let ty = a.method_call_return_type_via_bag(foo_call_idx, Some(&idx));
-    let elapsed = start.elapsed();
-
-    assert!(
-        elapsed < Duration::from_secs(5),
-        "cross-file return-type cycle should short-circuit, took {elapsed:?}",
-    );
-    // Sane answer: either unresolved (cycle broken → None) or a concrete
-    // class — never a hang, never a panic.
-    assert!(
-        ty.is_none() || ty.as_ref().and_then(|t| t.class_name_lenient()).is_some(),
-        "expected None or a class type from the cycle, got {ty:?}",
-    );
+    assert_eq!(a.call_value_type(foo_call_idx, Some(&idx)), None);
 }
 
 /// `P->new->step->step->…` with `n` steps; `step` returns its invocant.
@@ -3261,16 +3243,14 @@ fn fluent_chain_return_on_small_stack(n: usize) -> Option<InferredType> {
             // Inside one pass, as every production reader asks: the chain is
             // linear there, and quadratic with nothing remembered.
             let _pass = fa.query_pass(None);
-            fa.method_call_return_type_via_bag(outermost, None)
+            fa.call_value_type(outermost, None)
         })
         .expect("spawn")
         .join()
         .expect("the chase must not overflow the stack")
 }
 
-/// A chain within `RESOLVE_DEPTH_CAP` resolves on a stack it would overflow
-/// without growing. Base-verify by calling the `_uncached` resolvers directly
-/// from their guarded entries: this aborts.
+/// A chain resolves on a stack it would overflow without growing.
 #[test]
 fn a_fluent_chain_deeper_than_the_stack_resolves() {
     assert_eq!(
@@ -3279,10 +3259,9 @@ fn a_fluent_chain_deeper_than_the_stack_resolves() {
     );
 }
 
-/// Past the cap the receiver chase stops; the call still answers from its own
-/// build-time edge, and the process does not abort.
+/// So does one far longer than any real chain.
 #[test]
-fn a_fluent_chain_past_the_resolve_cap_does_not_abort() {
+fn a_very_long_fluent_chain_resolves() {
     assert_eq!(
         fluent_chain_return_on_small_stack(300),
         Some(InferredType::ClassName("P".into())),

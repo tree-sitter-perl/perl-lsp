@@ -398,7 +398,6 @@ impl FileAnalysis {
     /// pays, and what a sweep pays once per file it reads a receiver in
     /// (`SweepReceivers::file_pass`). The cost pins measure it.
     pub(crate) fn resolve_every_receiver(&self, module_index: Option<&dyn CrossFileLookup>) {
-        let _pass = super::ResolvePass::open(self, module_index);
         let _answers = self.query_pass(module_index);
         let mut order: Vec<&Ref> = self.refs.every().filter(|r| r.member_site().is_some()).collect();
         order.sort_by_key(|r| (r.span.start, r.span.end));

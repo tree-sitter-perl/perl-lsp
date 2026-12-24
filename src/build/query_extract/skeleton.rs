@@ -2426,7 +2426,7 @@ fn settle_rounds(
         let _answer_memo = crate::model::witnesses::FoldMemoScope::enter();
         for w in writes {
             let Some(class) =
-                fa.expr_type_at_span(w.receiver, None).and_then(|t| t.class_name().map(str::to_string))
+                fa.expr_type_at_span(w.receiver, None).and_then(|t| fa.dispatch_classes_of(&t, None).hoped().map(str::to_string))
             else {
                 continue;
             };

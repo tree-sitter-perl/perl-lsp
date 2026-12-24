@@ -533,7 +533,7 @@ fn the_build_reads_no_type() {
         "symbol_return_type_stated",
         "symbol_return_type_via_bag_ctx",
         "expr_type_at_span",
-        "method_call_return_type_via_bag",
+        "call_value_type",
         "find_method_return_type",
     ];
     const SITES: &[(&str, usize, &str)] = &[
@@ -619,8 +619,8 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/file_analysis/enrichment.rs", 6, "(b) key owners, narrowing and the lints they decide: guard redundancy, deref verdicts; loader config params are (c) packs and the plugin API's declarations"),
         ("model/file_analysis/hover.rs", 1, "hover applies the use to the read (`used`): (b) key owners, narrowing and the lints they decide"),
         ("model/file_analysis/invocants.rs", 21, "(a) receivers and dispatch: the invocant ladder and dispatch projections"),
-        ("model/file_analysis/mod.rs", 8, "the `DefNameOf`, `KTerm`, `Keyer` and `Lower` aliases, the resolve memo ((a) receivers and dispatch) and plugin loader config ((c) packs and the plugin API's declarations)"),
-        ("model/file_analysis/queries.rs", 23, "(a) receivers and dispatch: the query front doors shape their answers"),
+        ("model/file_analysis/mod.rs", 5, "the `DefNameOf`, `KTerm`, `Keyer` and `Lower` aliases and plugin loader config ((c) packs and the plugin API's declarations)"),
+        ("model/file_analysis/queries.rs", 18, "(a) receivers and dispatch: the query front doors shape their answers"),
         ("model/file_analysis/recursion.rs", 5, "the engine's aliases for the solver's recursion types: go with the alias at layer 6"),
         ("model/file_analysis/solver_rules.rs", 23, "the typed bridge: deleted at layer 6 (the engine-kind rules)"),
         ("model/surface.rs", 9, "the stored form: layer 6"),
@@ -739,7 +739,6 @@ fn stated_types_cross_the_plugin_api_at_counted_sites() {
 fn never_is_made_only_by_the_registry() {
     const SITES: &[(&str, usize, &str)] = &[
         ("model/witnesses/registry.rs", 4, "an expression that states it leaves; a call whose callee cannot come back; a read of a name a write unbound; the solver's least value an equation set aside reads for a name that answered nothing"),
-        ("model/file_analysis/queries.rs", 1, "the call arms of `expr_type_at_span`, which read a call's return beside the registry"),
     ];
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut found: Vec<(String, usize)> = Vec::new();
@@ -814,7 +813,7 @@ fn a_narrow_axis_view_is_never_asked_a_bag_question() {
         "inferred_type_via_bag_ctx",
         "sub_return_type_at_arity",
         "find_method_return_type",
-        "method_call_return_type_via_bag",
+        "call_value_type",
         "expr_type_at_span",
         "mutated_keys_on_class",
         "applicable_dispatches",

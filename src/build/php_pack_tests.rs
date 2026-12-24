@@ -1948,7 +1948,9 @@ class Box {
     assert_eq!(access("c"), [(10, AccessKind::Write), (12, AccessKind::Read)]);
     assert_eq!(access("n"), [(11, AccessKind::Write)]);
     let tick = fa.refs().iter().find(|r| matches!(r.kind, RefKind::MethodCall { .. }) && r.target_name == "tick").unwrap();
-    assert_eq!(fa.receiver_classes(tick, None, crate::model::file_analysis::ReceiverPolicy::Navigate).single().map(str::to_string).as_deref(), Some("App\\Clock"));
+    // `$c` is public and declares no type, so another file may store
+    // anything there; the write in sight is the class it is known to hold.
+    assert_eq!(fa.receiver_classes(tick, None, crate::model::file_analysis::ReceiverPolicy::Navigate).hoped(), Some("App\\Clock"));
 }
 
 /// A function sees no variable of the file around it: the script's
@@ -4497,7 +4499,14 @@ fn static_calls_in_an_inherited_method_dispatch_on_the_subclass() {
     let fa = php(STATIC_CALL);
     let receivers: Vec<(String, Option<String>)> =
         call_receivers(&fa).into_iter().filter(|(m, _)| !matches!(m.as_str(), "build" | "create" | "pinned")).collect();
-    assert_eq!(receivers, calls_on(&[("special", "Special"), ("thing", "Thing"), ("thing", "Thing")]));
+    assert_eq!(
+        receivers,
+        [("special".to_string(), Some("Special".to_string())), ("thing".into(), None), ("thing".into(), Some("Thing".into()))]
+    );
+    // `Base::create()` calls `build` on `Base` or a class under it, so it
+    // gives what either `build` gives, stored or used where it is called.
+    let on_base = fa.refs().iter().find(|r| r.target_name == "thing").unwrap();
+    assert_eq!(fa.method_call_invocant_type(on_base, None).map(|t| fa.render_type(&t)).as_deref(), Some("Special|Thing"));
     // in the body itself, with no call site, `static::` is the class the
     // method is written in
     let build: Vec<(String, Option<String>)> = call_receivers(&fa).into_iter().filter(|(m, _)| m == "build").collect();
