@@ -311,9 +311,6 @@ struct Builder<'a> {
     /// (`callback_contracts::RunsNow`).
     runs_now: Vec<callback_contracts::RunsNow<'a>>,
     method_or_helper_subs: Vec<MethodOrHelperSub>,
-    /// Each `shift` of `@_` the walk saw, in source order: `(sub scope,
-    /// point after it, the arms it lies in)`, replayed by `seed_arg_window`.
-    arg_head_consumes: Vec<(ScopeId, Point, Vec<control::ArmAround>)>,
     /// The argument windows the walk saw a head for (a declared invocant):
     /// `(sub scope, where the window opens, its values)`, laid with the
     /// rest by `seed_arg_windows`.

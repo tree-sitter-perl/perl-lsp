@@ -274,7 +274,7 @@ impl<'a> Builder<'a> {
         h: Handed<'a>,
     ) {
         // `@_` holds the caller's arguments, which escaped at the call; its
-        // reads are the argument window's (`consume_arg_head`).
+        // reads are the argument window's (`push_arg_window`).
         if var_text == "@_" {
             return;
         }

@@ -592,44 +592,6 @@ pub(super) fn runs_after<'t>(syn: &crate::cst::SyntaxForest<'t>, roles: &Control
     None
 }
 
-/// An arm a node lies in, with the construct holding it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct ArmAround {
-    pub arm: Span,
-    pub construct: Span,
-    /// The construct runs exactly one of its arms (a branch's then and
-    /// else), so a point in another of its arms never sees this one run.
-    pub exclusive: bool,
-}
-
-/// Every arm around `node` up to its callable, innermost first.
-pub(super) fn arms_around<'t>(syn: &crate::cst::SyntaxForest<'t>, roles: &ControlRoles<'t>, node: Node<'t>) -> Vec<ArmAround> {
-    let Some(start) = syn.lift(node) else { return Vec::new() };
-    let mut path = vec![start.id()];
-    let mut out: Vec<ArmAround> = Vec::new();
-    for p in start.ancestors() {
-        let kind: Kind = p.kind_of();
-        if roles.bounds(p) || kind == Kind::SourceFile {
-            break;
-        }
-        for part in roles.parts(syn, p).iter() {
-            if !part.cap.is_arm() || !path.contains(&part.id) {
-                continue;
-            }
-            let found = ArmAround {
-                arm: crate::cst::node_to_span(part.node),
-                construct: crate::cst::node_to_span(p.ts()),
-                exclusive: matches!(part.cap, CtlCap::Then | CtlCap::Else | CtlCap::ElseUnset),
-            };
-            if !out.contains(&found) {
-                out.push(found);
-            }
-        }
-        path.push(p.id());
-    }
-    out
-}
-
 /// One arm of an `if`/`unless` chain.
 #[derive(Clone, Copy)]
 pub(super) struct CondArm<'a> {
