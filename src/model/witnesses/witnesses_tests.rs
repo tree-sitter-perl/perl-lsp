@@ -96,6 +96,45 @@ fn a_hash_use_drops_the_arms_it_dies_on() {
     assert_eq!(InferredType::String.admitted(hash_use(), order), InferredType::Never);
 }
 
+/// A value the solver holds by name is met with one use once, however many
+/// times it is read past it (`AuxOp::once_is_enough`), so each use must add
+/// nothing to its own answer.
+#[test]
+fn a_use_met_twice_is_met_once() {
+    use InferredType as T;
+    use crate::model::file_analysis::{EntryGives, ListForm};
+    let list = |of: T, form| T::listed(vec![(of, EntryGives::One)], form, &Unordered);
+    let plain = [
+        T::Unknown, T::Never, T::Undef, T::String, T::Numeric, T::Bool, T::HashRef, T::ArrayRef, T::Regexp,
+        T::ClassName("Foo".into()),
+        list(T::String, ListForm::Ref),
+        list(T::HashRef, ListForm::Values),
+    ];
+    let mut values = plain.to_vec();
+    for a in &plain {
+        values.extend([T::Optional(Box::new(a.clone())), T::hoped(a.clone())]);
+        values.extend(plain.iter().map(|b| crate::model::file_analysis::join(a, b, &Unordered)));
+    }
+    let mut uses = vec![Use::Reference];
+    uses.extend([ScalarUse::String, ScalarUse::Numeric, ScalarUse::Regexp].map(Use::Scalar));
+    for bits in 1..8 {
+        uses.push(Use::Failed(RefTest { hash: bits & 1 != 0, array: bits & 2 != 0, code: bits & 4 != 0 }));
+    }
+    for rep in [RefRep::Hash, RefRep::Array, RefRep::Code] {
+        for undef in [UndefAtUse::Vivifies, UndefAtUse::Fails, UndefAtUse::Stays] {
+            for (strings, objects) in [(false, false), (false, true), (true, false), (true, true)] {
+                uses.push(Use::Ref(UseNeeds { rep, strings, undef, objects }));
+            }
+        }
+    }
+    for v in &values {
+        for u in &uses {
+            let once = v.used(*u, &Unordered);
+            assert_eq!(once.used(*u, &Unordered), once, "{u:?} of {v:?}");
+        }
+    }
+}
+
 // ---- Arrayref-backed class via bless target ----
 
 // ---- Context observations ----
