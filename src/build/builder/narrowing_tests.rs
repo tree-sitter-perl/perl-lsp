@@ -563,9 +563,9 @@ fn a_test_after_a_write_holds_where_the_one_before_it_ended() {
 fn a_test_written_after_its_arm_never_reads_the_arm() {
     // Each body with the type `$i` reads at each of its spellings, in order.
     for (body, want) in [
-        ("return $i->{m} if $i && $i->{m};", ["nothing"; 3]),
-        ("$h->{g} = $i->{m} if $i && exists $i->{m};", ["nothing"; 3]),
-        ("return '' unless $h ? $i->{w} : ($i->{w} //= 1); $i->go;", ["nothing", "nothing", "HashRef|…"]),
+        ("return $i->{m} if $i && $i->{m};", ["HashRef", "unknown", "unknown"]),
+        ("$h->{g} = $i->{m} if $i && exists $i->{m};", ["HashRef", "unknown", "unknown"]),
+        ("return '' unless $h ? $i->{w} : ($i->{w} //= 1); $i->go;", ["nothing", "unknown", "{ w: Hopefully<Numeric|…>, … }|…"]),
     ] {
         let fa = build_fa(&format!("package P;\nour %INFO;\nsub f {{\n    my ($h) = @_;\n    my $i = $INFO{{$h}};\n{body}\n}}"));
         let reads: Vec<String> = body

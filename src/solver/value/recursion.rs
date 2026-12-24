@@ -603,6 +603,11 @@ fn placeholder_of<K: Kinds>(s: &v::Held<K>) -> Option<u32> {
     placeholder_in(s.term())
 }
 
+/// Whether `t` stands for a node of a skeleton join.
+pub(super) fn is_placeholder<K: Kinds>(t: &Value<K>) -> bool {
+    placeholder_in(t).is_some()
+}
+
 fn placeholder_in<K: Kinds>(t: &Value<K>) -> Option<u32> {
     match t {
         Value::Pending { pass, .. } if pass & NODE != 0 && *pass != u32::MAX => Some(*pass),

@@ -2015,21 +2015,64 @@ impl<K: Kinds> Value<K> {
     }
 }
 
-/// `t` folded into `out`, arms no two of which join precisely: it joins
-/// each arm it joins precisely with ([`join_precise`]) until none is left.
-fn insert_arm<K: Kinds>(
-    out: &mut Vec<Value<K>>,
-    mut t: Value<K>,
-    order: &dyn TypeOrder,
-    trace: &mut dyn FnMut(&dyn Fn() -> Widening<K>),
-) {
-    while let Some((i, joined)) =
-        out.iter().enumerate().find_map(|(i, u)| join_precise(u, &t, order, trace).map(|j| (i, j)))
-    {
-        out.swap_remove(i);
-        t = joined;
+/// The arms of a join under way, no two of which join precisely.
+///
+/// An arm that joins nothing but another copy of itself ([`stands_alone`])
+/// is found by what it is, and only the others are met one by one: a join of
+/// N values still to come would else weigh N^2 pairs that never join.
+struct Arms<K: Kinds> {
+    meeting: Vec<Value<K>>,
+    alone: crate::solver::HashMap<Value<K>, Value<K>>,
+}
+
+impl<K: Kinds> Arms<K> {
+    /// `arms`, no two of which join precisely.
+    fn settled(arms: Vec<Value<K>>) -> Arms<K> {
+        let mut out = Arms { meeting: Vec::new(), alone: Default::default() };
+        for t in arms {
+            match stands_alone(&t) {
+                Some(by) => drop(out.alone.insert(by, t)),
+                None => out.meeting.push(t),
+            }
+        }
+        out
     }
-    out.push(t);
+
+    /// `t` folded in: it joins each arm it joins precisely with
+    /// ([`join_precise`]) until none is left.
+    fn insert(&mut self, mut t: Value<K>, order: &dyn TypeOrder, trace: &mut dyn FnMut(&dyn Fn() -> Widening<K>)) {
+        if let Some(by) = stands_alone(&t) {
+            let joined = self.alone.get(&by).and_then(|u| join_precise(u, &t, order, trace));
+            self.alone.insert(by, joined.unwrap_or(t));
+            return;
+        }
+        while let Some((i, joined)) =
+            self.meeting.iter().enumerate().find_map(|(i, u)| join_precise(u, &t, order, trace).map(|j| (i, j)))
+        {
+            self.meeting.swap_remove(i);
+            t = joined;
+        }
+        self.meeting.push(t);
+    }
+
+    fn into_vec(self) -> Vec<Value<K>> {
+        self.meeting.into_iter().chain(self.alone.into_values()).collect()
+    }
+}
+
+/// What finds the one arm `t` joins precisely with, for a value still to
+/// come: another copy of it, or of the same part of the same pass. `None`:
+/// it is weighed against every arm.
+fn stands_alone<K: Kinds>(t: &Value<K>) -> Option<Value<K>> {
+    match t {
+        // two nodes of a skeleton join, whichever they are
+        _ if super::recursion::is_placeholder(t) => None,
+        Value::Pending { pass, so_far: Some(_), part } if !part.is_empty() => {
+            Some(Value::Pending { pass: *pass, so_far: Some(Box::new(Value::Unknown)), part: part.clone() })
+        }
+        t if t.is_to_come() => Some(t.clone()),
+        _ => None,
+    }
 }
 
 /// How many arms count against [`UNION_WIDTH_CAP`]: one that stands for a
@@ -2049,18 +2092,20 @@ fn width<K: Kinds>(arms: &[Value<K>]) -> usize {
 /// `Undef` or `Unknown`), `Optional` or `Hopefully` as `absent` says. Each arm folds into one it
 /// joins precisely with, until no two do; the result depends only on the
 /// set of arms, not their order, so a join folded in any order (callers in
-/// path order, arms in source order) answers the same everywhere. `out` is
+/// path order, arms in source order) answers the same everywhere. `held` is
 /// what they fold into: arms no two of which join precisely already.
 fn from_arms<K: Kinds>(
-    mut out: Vec<Value<K>>,
+    held: Vec<Value<K>>,
     arms: Vec<Value<K>>,
     absent: Absence,
     order: &dyn TypeOrder,
     trace: &mut dyn FnMut(&dyn Fn() -> Widening<K>),
 ) -> Value<K> {
+    let mut out = Arms::settled(held);
     for t in arms {
-        insert_arm(&mut out, t, order, trace);
+        out.insert(t, order, trace);
     }
+    let mut out = out.into_vec();
     if over_cap(&out) {
         ONE_JOIN.with(|(_, wide)| wide.set(true));
     }
@@ -3175,3 +3220,7 @@ impl<K: Kinds> PartialEq<Value<K>> for v::Held<K> {
         *self.open() == *other
     }
 }
+
+#[cfg(test)]
+#[path = "arms_tests.rs"]
+mod arms_tests;
