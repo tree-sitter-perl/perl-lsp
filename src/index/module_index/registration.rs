@@ -688,10 +688,11 @@ impl ModuleIndex {
     /// `mark_doc_closed` (see `SurfaceWrite`).
     pub fn mark_doc_open(&self, path: &std::path::Path) {
         let canon = crate::util::canonical_path::CanonicalPath::resolve(path).into_path_buf();
-        // `false`: open, but the open-doc lane has recorded nothing yet, so a
+        // Open, but the open-doc lane has recorded nothing yet, so a
         // Background write still lands. A re-open legitimately resets this —
         // `did_close` re-recorded the disk state on the way out.
-        self.core.open_doc_paths.insert(canon, false);
+        let registered = self.core.freshness.fingerprint_of(&canon);
+        self.core.open_doc_paths.insert(canon, super::index_core::OpenDocRecord { recorded: false, registered });
     }
 
     /// didClose: release the record to background writers and reconcile —
