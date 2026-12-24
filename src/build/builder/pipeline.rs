@@ -412,7 +412,7 @@ fn build_pass(
     let mut b = Builder {
         source,
         syntax: &syntax,
-        scopes: Vec::new(),
+        scopes: Default::default(),
         symbols: Default::default(),
         owner_scope: std::collections::HashMap::new(),
         refs: Default::default(),
@@ -464,6 +464,8 @@ fn build_pass(
         blessing_packages: std::collections::HashSet::new(),
         scope_stack: Vec::new(),
         scope_opened: vec![u32::MAX; syntax.len()],
+        written_around: Default::default(),
+        scopes_around: Default::default(),
         // Perl's implicit top-level package. Without this seed,
         // top-level scripts (`Mojolicious::Lite` apps, one-off
         // `.pl` files) have `current_package = None` until they
@@ -498,6 +500,8 @@ fn build_pass(
         escape_recorded: std::collections::HashMap::new(),
         run_before: Default::default(),
         control_roles: std::cell::OnceCell::new(),
+        past_exits: Default::default(),
+        taken_before: Default::default(),
         flow_edge_sites: Vec::new(),
         whole_escapes: std::collections::HashSet::new(),
         lexical_copies: Vec::new(),
@@ -660,13 +664,7 @@ fn build_pass(
     // innermost one holding the anchor is the callback's body.
     for d in std::mem::take(&mut b.deferred_var_holds) {
         use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-        let scope = b
-            .scopes
-            .iter()
-            .rev()
-            .find(|s| crate::model::file_analysis::contains_point(&s.span, d.at.start))
-            .map(|s| s.id)
-            .unwrap_or(ScopeId(0));
+        let scope = b.scopes.at(d.at.start).map_or(ScopeId(0), |s| s.id);
         // Anchored at the variable's binding site: a write marker at the
         // declaration must not retire the plugin's claim about it.
         let at = b.binding_site_of(&d.variable, scope).unwrap_or(d.at.start);
@@ -831,7 +829,7 @@ fn build_pass(
             if let RefKind::MethodCall { invocant, .. } | RefKind::FieldAccess { invocant, .. } = &mut r.kind {
                 if let crate::model::conventions::Invocant::Place { name, place } = invocant {
                     if !valued.contains(&**place) {
-                        *invocant = crate::model::conventions::Invocant::Name(name.clone());
+                        *invocant = crate::model::conventions::Invocant::written(name, &crate::model::conventions::PERL_SPELLINGS);
                     }
                 }
             }
@@ -845,7 +843,7 @@ fn build_pass(
         &b.gated_emissions,
     );
     let mut fa = FileAnalysis::new(crate::model::file_analysis::FileAnalysisParts {
-        scopes: b.scopes.into(),
+        scopes: b.scopes,
         symbols: b.symbols,
         refs: b.refs.into_vec(),
         ref_delegates: Default::default(),
@@ -915,10 +913,7 @@ impl<'a> Builder<'a> {
             payload: WitnessPayload::Reset,
             span: Span { start: at, end: at },
         });
-        let already = self.bag.iter_attachment(&w.attachment).any(|have| {
-            have.span == w.span && matches!(have.payload, WitnessPayload::Reset)
-        });
-        if !already {
+        if !self.bag.starting_at(&w.attachment, at).any(|have| have.span == w.span && matches!(have.payload, WitnessPayload::Reset)) {
             self.bag.push(w);
         }
     }

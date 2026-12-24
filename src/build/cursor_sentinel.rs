@@ -15,7 +15,7 @@
 //! complete, reparse, locate the placeholder, and take its member node's
 //! receiver. This module does only step (a) — detect member access +
 //! identify the receiver; the backend feeds the receiver span to
-//! `expr_type_at_span` + `complete_members_for_class` for (b)/(c).
+//! `expr_type_whole` + `complete_members_for_class` for (b)/(c).
 //!
 //! Coordinate remap is trivial here, and that is the whole appeal: the
 //! splice lands AT the cursor, strictly AFTER the receiver, so every
@@ -24,6 +24,7 @@
 //! Which node is a member access, its receiver and its operator, is the
 //! pack document's answer (`CursorDocument`), read over the reparse.
 
+use crate::model::witnesses::ArgCount;
 use crate::build::query_extract::{CursorDocument, MemberSite};
 use crate::model::file_analysis::{
     expected_member_op, object_of, CrossFileLookup, FileAnalysis, InferredType, MemberKind, MemberMode, MemberOp, MemberReach,
@@ -717,7 +718,7 @@ fn operator_fix(
 /// Type a receiver node. A member access the document states (a read or a
 /// call) is its member on its receiver — recurse the receiver, look the
 /// member up on its class; anything else (an identifier, a plain call)
-/// resolves by its exact span through the bag (`expr_type_at_span`).
+/// resolves by its exact span through the bag (`expr_type_whole`).
 fn resolve_node_type<'t>(
     node: Node<'t>,
     doc: &CursorDocument<'t, '_>,
@@ -742,7 +743,7 @@ fn resolve_node_type<'t>(
                 analysis.field_value_type(&base_ty, name, module_index, want)
             })
             .flatten();
-        return read.or_else(|| analysis.member_value_type(&base_ty, name, module_index, None));
+        return read.or_else(|| analysis.member_value_type(&base_ty, name, module_index, ArgCount::NoCall));
     }
     // Transparent wrappers — `(expr)`, `*p`, `&obj` — denote the same class
     // as their operand (pointer-/reference-ness dropped). Peel and recurse so
@@ -772,7 +773,7 @@ fn resolve_node_type<'t>(
                             &object_of(class),
                             name,
                             module_index,
-                            None)
+                            ArgCount::NoCall)
                     })
                 {
                     return Some(t);
@@ -781,7 +782,7 @@ fn resolve_node_type<'t>(
         }
     }
     let span = Span { start: node.start_position(), end: node.end_position() };
-    analysis.expr_type_at_span(span, module_index)
+    analysis.expr_type_whole(span, module_index)
 }
 
 fn byte_to_point(src: &str, byte: usize) -> Point {

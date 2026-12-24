@@ -38,7 +38,7 @@ pub fn pack_hover_markdown(
             let recv_ty = r
                 .member_site()
                 .and_then(|m| m.invocant_span)
-                .and_then(|sp| analysis.expr_type_at_span(sp, Some(midx)));
+                .and_then(|sp| analysis.expr_type_whole(sp, Some(midx)));
             let receiver_in =
                 |cn: &str| recv_ty.as_ref().and_then(|t| analysis.receiver_in_class(t, cn, Some(midx)));
             // A cross-file method's declaration is the projection's
@@ -186,8 +186,12 @@ fn render_candidate_hover(
         let source = cs.origin_source()?;
         if let Some(i) = sym_at(analysis) {
             let sym = &analysis.symbols()[i];
+            // A call's label names what the call passes, which the
+            // declaration takes: no write after it moves that.
+            let label = analysis.ref_at(cs.cursor()).is_some_and(|r| matches!(r.kind, RefKind::HashKeyAccess { .. }));
+            let read = if label { sym.selection_span.start } else { cs.cursor() };
             return Some(render_symbol_hover(
-                sym, source, &sym.span.start, language, analysis, value_point(analysis, cs.cursor()), module_index,
+                sym, source, &sym.span.start, language, analysis, value_point(analysis, read), module_index,
                 call(sym)?,
             ));
         }
@@ -268,6 +272,7 @@ fn render_symbol_hover(
     module_index: Option<&dyn crate::model::file_analysis::CrossFileLookup>,
     via: Option<&CallView<'_>>,
 ) -> String {
+    let sym = analysis.value_declared_with(sym);
     let doc = |out: &mut String| {
         if let Some(d) = sym.doc() {
             out.push_str("\n\n");
@@ -518,7 +523,7 @@ fn member_hover_on(
     // template arguments refine a param-shaped return), else asked of `cn`,
     // so a receiver-relative return (php's `static`) names it.
     let call_returns = || {
-        recv.and_then(|t| analysis.member_value_type(t, field, Some(midx), None))
+        recv.and_then(|t| analysis.member_value_type(t, field, Some(midx), crate::model::witnesses::ArgCount::NoCall))
             .or_else(|| analysis.find_method_return_type(cn, field, Some(midx), None))
             .and_then(Shown::known)
     };

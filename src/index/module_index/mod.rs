@@ -236,6 +236,10 @@ struct KeyShare {
     hash: u64,
     /// The names a walk goes on to from here.
     reads: Box<[String]>,
+    /// The name's files, whose own reads a walk goes on to, once per file:
+    /// written out here, each name of a file of N packages would hold the
+    /// reads of all N.
+    files: Box<[crate::util::canonical_path::CanonicalPath]>,
 }
 
 pub struct ModuleIndex {

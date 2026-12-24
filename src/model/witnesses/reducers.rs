@@ -31,7 +31,7 @@ pub struct ReducerQuery<'a> {
     /// Arity hint for arity-dispatch reducers. `Some(N)` = caller passed
     /// N additional args; `None` = unknown (reducer returns the default
     /// branch).
-    arity_hint: Option<u32>,
+    arity_hint: ArgCount,
     /// What the caller does with the value (Perl's context), set by a
     /// call's `Invoke` and forwarded by a call in tail position. `None`:
     /// no call states one, and a demand-guarded arm reads as written.
@@ -58,17 +58,76 @@ pub struct ReducerQuery<'a> {
     passed: Binders,
     /// The binders read so far and not yet collected by the chase.
     reads: std::cell::Cell<Binders>,
-    /// Only what the value is as a whole is asked (its classes and its
-    /// kind, as a write's object is), which a write to one of its parts
-    /// never changes: a place reads without laying its part writes over
-    /// it. Carried only along hops whose answer is the whole value read
-    /// (`ReducerQuery::whole_as`); a derived question is a full one.
-    identity: bool,
+    /// What of the value is asked. Carried only along hops whose answer is
+    /// the value read (`ReducerQuery::whole_as`); a derived question is a
+    /// full one.
+    part: Part,
     /// The question forces what it answers: every lazy right side in the
     /// value is typed before it is handed back (`LazyRhs`), inside this
     /// frame, so a right side that reaches the frame again closes the cycle
     /// here as the eager lay did.
     forcing: bool,
+}
+
+/// What of a value a question reads. A write is a step, and a read takes
+/// only the steps that touch what it asks for: one of the others changes
+/// nothing it can see.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub(crate) enum Part {
+    #[default]
+    Whole,
+    /// Only what the value is as a whole (its classes and its kind, as a
+    /// write's object is), which a write to one of its parts never changes:
+    /// a place reads without laying its part writes over it.
+    Identity,
+    /// What it holds down these hash keys, outermost first; `AnyKey` last
+    /// for one no write names, which every such key reads alike. The answer
+    /// is the value as far as they go: it may lack any other key, so only a
+    /// read down them looks at it.
+    Under(std::sync::Arc<[crate::model::file_analysis::WriteKey]>),
+}
+
+impl Part {
+    /// The most keys a part goes down. `$x->{a}{b}…` N keys long is asked at
+    /// every step by each step past it: named in full, each of those is a
+    /// question of its own, N² of them. Short of them it asks for all that
+    /// lies under the first few, which every longer read shares.
+    const DEEPEST: usize = 4;
+
+    /// This part of what holds the value at `key`.
+    pub(super) fn below(&self, key: &str) -> Part {
+        let first = crate::model::file_analysis::WriteKey::Hash(key.to_string());
+        let rest: &[crate::model::file_analysis::WriteKey] = match self {
+            Part::Under(keys) => keys,
+            Part::Whole | Part::Identity => &[],
+        };
+        Part::Under(std::iter::once(first).chain(rest.iter().cloned()).take(Part::DEEPEST).collect())
+    }
+
+    /// What of `to` is asked where `from` is read by an edge to it. Keys are
+    /// carried between a place and its joins alone: what a whole write
+    /// stored is one value every later key read shares.
+    fn carried(&self, from: &WitnessAttachment, to: &WitnessAttachment) -> Part {
+        use WitnessAttachment::{Expr, Join, Place};
+        match (self, from, to) {
+            (Part::Under(_), Place(_), Join { .. }) | (Part::Under(_), Join { .. } | Expr(_), Place(_)) | (Part::Under(_), Join { .. }, Join { .. }) => self.clone(),
+            (Part::Under(_), ..) => Part::Whole,
+            (Part::Whole | Part::Identity, ..) => self.clone(),
+        }
+    }
+
+    /// The keys it lies under.
+    pub(super) fn keys(&self) -> &[crate::model::file_analysis::WriteKey] {
+        match self {
+            Part::Under(keys) => keys,
+            Part::Whole | Part::Identity => &[],
+        }
+    }
+
+    /// Whether a write through `hops` leaves what this part asks for alone.
+    pub(super) fn untouched_by(&self, hops: &[crate::model::file_analysis::WriteKey]) -> bool {
+        crate::model::file_analysis::WriteKey::apart(self.keys(), hops)
+    }
 }
 
 /// A set of a query's binders (`ReducerQuery`).
@@ -119,7 +178,7 @@ impl Binders {
 /// A query's binders as a memo key reads them: identity, not a read.
 pub(crate) struct KeyedBinders<'q> {
     pub point: Option<ReadPoint>,
-    pub arity_hint: Option<u32>,
+    pub arity_hint: ArgCount,
     pub demand: Option<super::CallDemand>,
     pub receiver: &'q Option<InferredType>,
     pub args: &'q CallArgs,
@@ -134,14 +193,14 @@ impl<'a> ReducerQuery<'a> {
         ReducerQuery {
             attachment,
             point: None,
-            arity_hint: None,
+            arity_hint: ArgCount::NoCall,
             demand: None,
             receiver: None,
             args: CallArgs::default(),
             context,
             passed: Binders::NONE,
             reads: std::cell::Cell::new(Binders::NONE),
-            identity: false,
+            part: Part::Whole,
             forcing: false,
         }
     }
@@ -162,7 +221,7 @@ impl<'a> ReducerQuery<'a> {
             context: self.context,
             passed: Binders::ALL,
             reads: std::cell::Cell::new(Binders::NONE),
-            identity: false,
+            part: Part::Whole,
             forcing: false,
         }
     }
@@ -173,7 +232,7 @@ impl<'a> ReducerQuery<'a> {
         self
     }
 
-    pub fn with_arity(mut self, arity_hint: Option<u32>) -> Self {
+    pub fn with_arity(mut self, arity_hint: ArgCount) -> Self {
         self.arity_hint = arity_hint;
         self.passed = self.passed.without(Binders::ARITY);
         self
@@ -221,15 +280,15 @@ impl<'a> ReducerQuery<'a> {
     /// This question asks only what the value is as a whole
     /// (`ReducerQuery::identity`).
     pub(super) fn for_identity(mut self) -> Self {
-        self.identity = true;
+        self.part = Part::Identity;
         self
     }
 
     /// This question, asked as `from` asks its own: a hop whose answer is
     /// the whole value `from` reads (an edge, a variable's binding, a
-    /// join's arm) keeps whether only its identity is asked.
+    /// join's arm) keeps what of it is asked.
     pub(super) fn whole_as(mut self, from: &ReducerQuery) -> Self {
-        self.identity = from.identity;
+        self.part = from.part.carried(from.attachment, self.attachment);
         self
     }
 
@@ -245,7 +304,17 @@ impl<'a> ReducerQuery<'a> {
 
     /// Whether only what the value is as a whole is asked.
     pub(super) fn identity(&self) -> bool {
-        self.identity
+        self.part == Part::Identity
+    }
+
+    pub(super) fn part(&self) -> &Part {
+        &self.part
+    }
+
+    /// This question asking for `part`.
+    pub(super) fn for_part(mut self, part: Part) -> Self {
+        self.part = part;
+        self
     }
 
     /// This question forcing its answer (`ReducerQuery::forcing`).
@@ -273,7 +342,7 @@ impl<'a> ReducerQuery<'a> {
             context,
             passed: q.passed,
             reads: std::cell::Cell::new(q.reads.take()),
-            identity: q.identity,
+            part: std::mem::take(&mut q.part),
             forcing: q.forcing,
         }
     }
@@ -282,12 +351,22 @@ impl<'a> ReducerQuery<'a> {
         self.reads.set(self.reads.get().union(b));
     }
 
+    /// The point a place is read at. `None` for any other question, asked at
+    /// a point or not: what a join or an expression holds is one value
+    /// wherever it is read from, so its answer is filed for every reader.
     pub fn point(&self) -> Option<ReadPoint> {
+        self.attachment.is_temporal().then(|| self.askers_point()).flatten()
+    }
+
+    /// The point whoever asks stands at, whatever the question. An answer
+    /// that reads it is that point's alone (`at_its_point`), and asked from
+    /// N points is worked out N times.
+    pub fn askers_point(&self) -> Option<ReadPoint> {
         self.mark(Binders::POINT);
         self.point
     }
 
-    pub fn arity_hint(&self) -> Option<u32> {
+    pub fn arity_hint(&self) -> ArgCount {
         self.mark(Binders::ARITY);
         self.arity_hint
     }
@@ -341,8 +420,20 @@ impl<'a> ReducerQuery<'a> {
         let mut entered = self.derive(self.attachment).at(self.point);
         entered.args = args;
         entered.passed = Binders::ALL;
-        entered.identity = self.identity;
+        entered.part = self.part.clone();
         Some(entered)
+    }
+
+    /// This query with each unknown call it was passed as the one value a
+    /// call is counted as; `None` where it was passed none. Its reads are
+    /// this one's, as `entering`'s are.
+    pub(super) fn counted_as_written(&self) -> Option<Self> {
+        let args = self.args().counted_as_written()?;
+        let mut counted = self.derive(self.attachment).at(self.point);
+        counted.args = args;
+        counted.passed = Binders::ALL;
+        counted.part = self.part.clone();
+        Some(counted)
     }
 
     /// A read of `b` made on this query's behalf by code that holds the
@@ -556,13 +647,13 @@ impl CallArgs {
     /// The arguments a call passes to its callee, as far as they are
     /// counted: `arity` is how many it passes, when that is known, so a
     /// call whose arity is their number passed exactly these.
-    pub fn passed(types: Vec<InferredType>, arity: Option<u32>) -> Self {
+    pub fn passed(types: Vec<InferredType>, arity: ArgCount) -> Self {
         CallArgs::passed_args(PassedArgs::new(types), arity)
     }
 
     /// `passed`, each place as the call counted it (`PassedArgs`).
-    pub fn passed_args(args: PassedArgs, arity: Option<u32>) -> Self {
-        let whole = arity == Some(args.places() as u32);
+    pub fn passed_args(args: PassedArgs, arity: ArgCount) -> Self {
+        let whole = arity == ArgCount::Exactly(args.places() as u32);
         CallArgs(Frame::Passed(ArgTypes(args.values.into(), whole, args.passed_as.into(), args.round)))
     }
 
@@ -626,6 +717,22 @@ impl CallArgs {
             Frame::Passed(t) => Frame::Passed(map(t, &mut f)),
             Frame::Bound(t, at) => Frame::Bound(map(t, &mut f), *at),
         })
+    }
+
+    /// These arguments with each unknown call as one value; `None` where
+    /// none is.
+    fn counted_as_written(&self) -> Option<CallArgs> {
+        let counted = |t: &ArgTypes| {
+            t.2.contains(&PassedAs::Place(EntryGives::Call)).then(|| {
+                let one = |p: &PassedAs| if *p == PassedAs::Place(EntryGives::Call) { PassedAs::ONE } else { p.clone() };
+                ArgTypes(t.0.clone(), t.1, t.2.iter().map(one).collect(), t.3)
+            })
+        };
+        Some(CallArgs(match &self.0 {
+            Frame::None => return None,
+            Frame::Passed(t) => Frame::Passed(counted(t)?),
+            Frame::Bound(t, at) => Frame::Bound(counted(t)?, *at),
+        }))
     }
 
     /// `PassedArgs::round`.
@@ -950,7 +1057,7 @@ impl LiveWindow {
     /// Point-narrowing is variable-lifetime semantics; every other
     /// attachment folds all its witnesses.
     pub(crate) fn at(ws: &[&Witness], q: &ReducerQuery) -> Self {
-        let point = q.attachment.is_temporal().then(|| q.point()).flatten();
+        let point = q.point();
         let in_window = |w: &&&Witness| point.is_none_or(|p| p.reaches(w.span.start));
         let reset_at = ws
             .iter()
@@ -1369,7 +1476,7 @@ impl WitnessReducer for JoinFold {
 
 /// The arms of a join folded by the lattice join, opened where the join
 /// says its writes are not all in sight. An arm that is a shared
-/// part of this join (`JoinRole::Shared`) joins as the arms it holds, so the
+/// part of this join (`JoinRole::names_ways`, `JoinRole::Run`) joins as the arms it holds, so the
 /// width cap counts them all once, here.
 pub(super) fn join_arms_at(att: &WitnessAttachment, arms: &[InferredType], order: &dyn crate::model::file_analysis::TypeOrder) -> Option<InferredType> {
     match att {
@@ -1379,7 +1486,7 @@ pub(super) fn join_arms_at(att: &WitnessAttachment, arms: &[InferredType], order
         WitnessAttachment::Join { role: super::JoinRole::Entry, .. } => {
             return crate::model::file_analysis::join_with_part(arms, order);
         }
-        WitnessAttachment::Join { role: super::JoinRole::Shared, .. } => {
+        WitnessAttachment::Join { role, .. } if role.names_ways() || *role == super::JoinRole::Run => {
             return crate::model::file_analysis::join_part(arms, order);
         }
         _ => {}
@@ -2107,19 +2214,31 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
                 arms_genuinely_agree(&guarded?, class_order(q))?;
                 eval_return_expr(&branches[at].1, q)
             };
-            // A concrete hint picks the first guard that admits it; every
-            // arm under that same guard can return there (`return undef
-            // unless $h; return join …`), so they join. A broader guard
-            // after it is a fall-through the picked one already left by.
-            if q.arity_hint().is_some() {
-                let Some(picked) = branches.iter().map(|(g, _)| *g).find(|g| g.matches(q.arity_hint())) else {
-                    return otherwise();
-                };
+            // A count picks the first guard that admits it; every arm under
+            // that same guard can return there (`return undef unless $h;
+            // return join …`), so they join. A broader guard after it is a
+            // fall-through the picked one already left by.
+            let band = |picked: Option<ArgGuard>| {
+                let Some(picked) = picked else { return otherwise() };
                 let arms: Option<Vec<InferredType>> =
                     branches.iter().filter(|(g, _)| *g == picked).map(|(_, sub)| eval_return_expr(sub, q)).collect();
-                return join_band(arms?, class_order(q));
+                join_band(arms?, class_order(q))
+            };
+            // A call past an unmeasured list may take the branch of any count
+            // it may have, so what each returns joins. One nothing types
+            // leaves the answer open beside the rest, never out of it.
+            match q.arity_hint().picked(branches.iter().map(|(g, _)| *g))[..] {
+                [] => {}
+                [picked] => return band(picked),
+                ref several => {
+                    let bands: Vec<_> = several.iter().map(|g| band(*g)).collect();
+                    if bands.iter().all(Option::is_none) {
+                        return None;
+                    }
+                    return join_band(bands.into_iter().map(|t| t.unwrap_or(InferredType::Unknown)).collect(), class_order(q));
+                }
             }
-            // Hint-less query (introspection / class-keyed lookup with no
+            // No call asks (introspection / class-keyed lookup with no
             // call site): prefer the `Any` arm (the union's catch-all),
             // else fall back to `Empty` (the typical primary for Mojo
             // `has` getter+writer pairs and DBIC accessors). Keeps

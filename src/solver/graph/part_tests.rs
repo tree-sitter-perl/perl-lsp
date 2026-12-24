@@ -1,0 +1,125 @@
+//! A join of more members than `MOST_SPELLED` is held as one member of the
+//! joins that take it in (`Op::Part`), and answers as if it were spelled out.
+
+use super::*;
+use crate::solver::laws_tests::shown;
+
+/// `K1` and `K2` stand under `Base`.
+fn store() -> Store {
+    let mut s = Store::with_config(SolveConfig::new(&NoRules));
+    for k in ["K1", "K2"] {
+        assert!(s.order_classes(&[k.to_string(), "Base".to_string()], &mut |x, y| (x, y) == (k, "Base")));
+    }
+    s
+}
+
+fn classes(s: &mut Store) -> Vec<N> {
+    ["K1", "K2", "K3", "K4", "K5"].map(|k| s.class(k)).to_vec()
+}
+
+/// The answers of `of`, solved as one system of holes.
+fn solved(s: &mut Store, holes: usize, of: impl FnOnce(&mut Store, &[N]) -> Vec<N>) -> Vec<String> {
+    let start = s.next_node();
+    let x: Vec<N> = (0..holes).map(|_| s.hole()).collect();
+    let said = of(s, &x);
+    for (&h, n) in x.iter().zip(said) {
+        s.fill_hole(h, n);
+    }
+    s.seal(start);
+    s.settle();
+    x.into_iter().map(|h| shown(s, h)).collect()
+}
+
+const TOP: &str = r#""Top""#;
+const BASE_AND_THREE: &str = r#"{"Union":[{"ClassName":"Base"},{"ClassName":"K3"},{"ClassName":"K4"},{"ClassName":"K5"}]}"#;
+
+/// `$x = K1..K5; $y = $x | Base`: `$x` read is cut at four kinds, and `$y`
+/// takes K1 and K2 into Base before anything is cut.
+#[test]
+fn a_wide_join_is_cut_where_it_is_read_and_not_where_it_is_joined() {
+    let mut s = store();
+    let k = classes(&mut s);
+    let base = s.class("Base");
+    let got = solved(&mut s, 3, |s, x| {
+        let flat: Vec<N> = k.iter().copied().chain([base]).collect();
+        vec![s.join(&k), s.join(&[x[0], base]), s.join(&flat)]
+    });
+    assert_eq!(got, [TOP, BASE_AND_THREE, BASE_AND_THREE]);
+}
+
+/// `$x = $y | K1..K5; $y = $x | Base`: joins that name each other are one.
+#[test]
+fn wide_joins_that_name_each_other_are_one() {
+    let mut s = store();
+    let k = classes(&mut s);
+    let base = s.class("Base");
+    let got = solved(&mut s, 2, |s, x| {
+        let all: Vec<N> = k.iter().copied().chain([x[1]]).collect();
+        vec![s.join(&all), s.join(&[x[0], base])]
+    });
+    assert_eq!(got, [BASE_AND_THREE; 2]);
+}
+
+/// A hash key that may be missing, over a wide join beside Base: the escape
+/// of the hash opens what the key holds member by member, still uncut.
+#[test]
+fn an_escape_opens_a_wide_join_uncut() {
+    let mut s = store();
+    let k = classes(&mut s);
+    let base = s.class("Base");
+    let got = solved(&mut s, 2, |s, x| {
+        let held = s.join(&[x[0], base]);
+        let held = s.with_hope(held);
+        let hash = s.lit_hash(0, vec![("a".into(), Slot { n: held })], None);
+        let none = s.novalue;
+        let escaped = s.extend(hash, vec![Step::W(Hop::Unknown)], none);
+        vec![s.join(&k), s.read(escaped, &[Step::P(PStep::HashKey("a".into()))])]
+    });
+    assert_eq!(got, [TOP.to_string(), format!(r#"{{"Hopefully":{{"Open":{BASE_AND_THREE}}}}}"#)]);
+}
+
+/// N joins, each of the one before and one value more: 20 more joins write
+/// 95 more names, wherever in the chain they stand.
+#[test]
+fn a_chain_of_joins_costs_its_length() {
+    let named = |n: usize| {
+        let mut s = store();
+        let of: Vec<N> = (0..n).map(|i| s.class(&format!("C{i}"))).collect();
+        solved(&mut s, n, |s, x| (0..n).map(|i| if i == 0 { of[0] } else { s.join(&[x[i - 1], of[i]]) }).collect());
+        s.core.ops.iter().map(|op| op.operands(&s.core.sites).len()).sum::<usize>()
+    };
+    assert_eq!([named(20), named(40), named(80)], [89, 184, 374]);
+}
+
+/// `$x` in a loop, over K1..K5 and over a join two names deep that holds
+/// Base, each valued in the same round: the held joins are up to date when
+/// `$x` first reads them, or it hears of K1..K5 alone and is cut for good.
+#[test]
+fn a_held_join_is_up_to_date_before_anything_reads_it() {
+    let mut s = store();
+    let k = classes(&mut s);
+    let base = s.class("Base");
+    let got = solved(&mut s, 3, |s, x| {
+        let mut copy = |of: N, st: PStep| s.read(of, &[Step::P(st)]);
+        let inner = [copy(base, PStep::Stored), copy(base, PStep::Present), copy(base, PStep::Defined), copy(k[2], PStep::Present), copy(k[2], PStep::Defined)];
+        let outer = [x[0], copy(k[3], PStep::Present), copy(k[3], PStep::Defined), copy(k[4], PStep::Present), copy(k[4], PStep::Defined)];
+        let mut all: Vec<N> = k.iter().map(|&k| copy(k, PStep::Stored)).collect();
+        all.extend([x[1], copy(x[2], PStep::Stored)]);
+        vec![s.join(&inner), s.join(&outer), s.join(&all)]
+    });
+    assert_eq!(got[2], BASE_AND_THREE);
+}
+
+/// `$y = $x | Base`, where `$x` gains K1..K5 the round after `$y` took Base
+/// in: what comes is cut with what is held, never before it.
+#[test]
+fn what_a_join_gains_is_cut_with_what_it_holds() {
+    let mut s = store();
+    let k = classes(&mut s);
+    let base = s.class("Base");
+    let got = solved(&mut s, 2, |s, x| {
+        let later: Vec<N> = k.iter().map(|&k| s.read(k, &[Step::P(PStep::Stored)])).collect();
+        vec![s.join(&later), s.join(&[x[0], base])]
+    });
+    assert_eq!(got, [TOP, BASE_AND_THREE]);
+}
