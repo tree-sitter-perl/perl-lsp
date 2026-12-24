@@ -49,8 +49,8 @@ Only answers no frame above them shaped are stored (`Taint::CLEAN`): a
 subtree cut by a cycle that closed above it depends on the path it was
 reached from. A subtree the query's budget cut is asked again on a lane of
 its own and stored under the budgets (Query budgets, Cut answers). Ladders
-longer than 64 rungs are not stored, and the memo empties past 32 MiB per
-thread.
+longer than 64 rungs are not stored, and the memo ages past 64 MiB per
+thread (`FoldMemo::age`: the older half is dropped).
 
 A recursion is the exception, once solved (`promote_solved`). An answer cut
 at a frame above it is stored when that frame closes clean: the pass that
