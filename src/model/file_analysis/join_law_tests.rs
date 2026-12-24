@@ -27,6 +27,12 @@ impl TypeOrder for Classes {
     fn holds(&self, rule: Subsumption) -> bool {
         rule != Subsumption::ListIntoMap
     }
+
+    fn withholds(&self) -> bool {
+        false
+    }
+
+    fn note_early_cut(&self) {}
 }
 
 struct Maps;
@@ -43,6 +49,12 @@ impl TypeOrder for Maps {
     fn holds(&self, rule: Subsumption) -> bool {
         rule == Subsumption::ListIntoMap
     }
+
+    fn withholds(&self) -> bool {
+        false
+    }
+
+    fn note_early_cut(&self) {}
 }
 
 struct Rng(u64);
@@ -851,6 +863,10 @@ fn a_name_filled_in_inside_a_recursion_joins_as_if_it_had_been_there() {
 struct Counted(std::cell::Cell<usize>);
 
 impl TypeOrder for Counted {
+    fn withholds(&self) -> bool {
+        false
+    }
+    fn note_early_cut(&self) {}
     fn isa(&self, child: &str, ancestor: &str) -> bool {
         self.0.set(self.0.get() + 1);
         child == ancestor || (ancestor == "Base" && child.strip_prefix('K').is_some_and(|i| i.ends_with('0')))

@@ -990,6 +990,13 @@ pub fn dispatched_as<'a, K: Kinds>(t: &'a Value<K>, f: &mut dyn FnMut(Dispatched
 /// outside a query).
 pub fn opaque_text<K: Kinds>(t: &Value<K>) -> Option<String> {
     use crate::solver::ty;
+    // A union of unknowns is lowered and sorted arm by arm, so a bare name is
+    // spelled without the trip through its tree.
+    if let Value::Pending { pass, so_far: None, part } = t {
+        if part.is_empty() {
+            return Some(format!("{{\"Pending\":{{\"part\":[],\"pass\":{pass},\"so_far\":null}}}}"));
+        }
+    }
     serde_json::to_value(t).ok().and_then(|v| ty::expand_shared(&v).ok()).map(|v| v.to_string())
 }
 

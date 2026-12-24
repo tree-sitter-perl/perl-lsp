@@ -63,6 +63,7 @@ mod queries;
 pub use queries::{hint_in, vivify_dies_in};
 mod enrichment;
 mod class_queries;
+mod edge_systems;
 mod cursor_queries;
 mod invocants;
 pub use invocants::DispatchTarget;

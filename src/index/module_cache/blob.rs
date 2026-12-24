@@ -177,6 +177,7 @@ pub(crate) fn unzstd(blob: &[u8]) -> Option<Vec<u8>> {
 /// encoding: a persisted row would validate on the source file's stamp alone
 /// and re-serve the degraded blob every session (H8). Refusing it here means
 /// no writer has to remember the check.
+#[cfg(test)]
 pub fn encode_analysis(fa: &FileAnalysis) -> Option<EncodedAnalysis> {
     encode_analysis_projected(fa, crate::model::surface::SurfaceDepth::Solved).map(|(enc, _)| enc)
 }

@@ -215,6 +215,12 @@ impl TypeOrder for Perl {
     fn holds(&self, rule: Subsumption) -> bool {
         crate::model::conventions::PERL_CONVENTIONS.lattice.holds(rule)
     }
+
+    fn withholds(&self) -> bool {
+        false
+    }
+
+    fn note_early_cut(&self) {}
 }
 
 #[test]
@@ -302,6 +308,12 @@ impl TypeOrder for Farm {
     fn holds(&self, rule: Subsumption) -> bool {
         Perl.holds(rule)
     }
+
+    fn withholds(&self) -> bool {
+        false
+    }
+
+    fn note_early_cut(&self) {}
 }
 
 fn class(c: &str) -> InferredType {
@@ -4411,6 +4423,12 @@ fn where_a_list_is_a_map_a_list_joins_a_keyed_shape() {
         fn holds(&self, rule: Subsumption) -> bool {
             rule == Subsumption::ListIntoMap
         }
+
+        fn withholds(&self) -> bool {
+            false
+        }
+
+        fn note_early_cut(&self) {}
     }
     let list = tuple(ListForm::Ref, &[InferredType::Numeric]);
     let map = InferredType::HashWithKeys {

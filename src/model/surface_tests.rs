@@ -12,51 +12,22 @@ fn surface(source: &str) -> Surface {
     Surface::project(&build(source))
 }
 
-/// `MethodSurface::ret` is a LOCAL answer: projection runs with no module
-/// index, so a return that depends on another file is `None` whichever file
-/// it reads. The exits say which: switching the callee changes the Surface
-/// even though neither version answers here, and an edit that keeps the
-/// callee keeps it.
+/// A return that depends on another file is no answer here, whichever file it
+/// reads: the question it leaves open is part of its system, so switching the
+/// callee changes the surface, and an edit that keeps the callee keeps it.
 #[test]
-fn a_cross_file_dependent_return_change_shows_in_its_exits() {
+fn a_switched_callee_in_another_file_changes_the_surface() {
     let a = "package Acme::P;\nour @EXPORT_OK = qw(pick);\n\
              sub pick {\n    my $x = Other::Alpha::make();\n    return $x;\n}\n1;\n";
-    let b = a.replace("Other::Alpha::make", "Other::Beta::make");
     let same_callee = a.replace("return $x;", "my $y = $x;\n    return $y;");
-
-    let method = |s: &Surface| {
-        s.packages
-            .iter()
-            .find(|p| p.name == "Acme::P")
-            .and_then(|p| p.methods.iter().find(|m| m.name == "pick"))
-            .cloned()
-            .expect("`pick` is on the surface")
-    };
-    let (sa, sb) = (surface(a), surface(&b));
-    // Precondition: neither resolves locally. If a future change makes these
-    // resolve without an index, re-author the fixture rather than delete it.
-    assert_eq!(method(&sa).ret, None, "precondition: `pick` must not resolve locally");
-    assert_eq!(method(&sb).ret, None, "precondition: `pick` must not resolve locally");
-
-    assert_eq!(
-        method(&sa).exits,
-        vec![
-            crate::model::witnesses::Exit::Declarers(crate::model::witnesses::ConclusionKey::returns_of(
-                "Other::Alpha",
-                "make"
-            )),
-            crate::model::witnesses::Exit::Named("Other::Alpha".to_string()),
-        ],
-        "the return reads the function it calls, and asks the index for its class's parents"
-    );
-    assert_ne!(sa, sb, "a switched callee must change the surface");
-    assert_eq!(sa, surface(&same_callee), "the same callee keeps the surface");
+    assert_ne!(surface(a), surface(&a.replace("Other::Alpha::make", "Other::Beta::make")), "a switched callee must change the surface");
+    assert_eq!(surface(a), surface(&same_callee), "the same callee keeps the surface");
 }
 
 /// R1 regression net: edits with NO cross-file-visible effect yield an
 /// EQUAL Surface — this equality is the freshness firewall. Every Surface
-/// field addition needs an arm here (`exits`: the same callee after a body
-/// edit, in `a_cross_file_dependent_return_change_shows_in_its_exits`).
+/// field addition needs an arm here (`answers`: the same callee after a body
+/// edit, in `a_switched_callee_in_another_file_changes_the_surface`).
 #[test]
 fn body_edits_reformat_and_comments_keep_the_surface_equal() {
     let base = "package Acme::W;\nuse List::Util qw(sum);\nour @EXPORT_OK = qw(area);\nsub area {\n    my ($self, $w) = @_;\n    return $w * 2;\n}\nsub _private_helper { my $x = 1; return $x }\n1;\n";
@@ -251,9 +222,12 @@ fn freshness_dirty_closure_walks_imports_and_parent_chains() {
     assert!(!dirty.contains(&mid), "edge removed with the parent");
     assert!(!dirty.contains(&app), "chain broken");
 
+    // Base lost a subclass its own calls could run, until Mid's next record.
+    assert_eq!(idx.dirty_consumers(&mid), [base.clone(), app.clone()].into_iter().collect());
+
     // Removal drops records + edges.
     idx.remove(&app);
-    assert!(idx.dirty_consumers(&mid).is_empty());
+    assert_eq!(idx.dirty_consumers(&mid), [base].into_iter().collect());
 }
 
 /// cpp surfaces: file-scope values, class fields, and enum constants are
@@ -438,4 +412,165 @@ fn an_effect_edit_dirties_its_consumers_and_no_other_edit_does() {
 fn a_new_named_argument_changes_the_surface() {
     let base = "package Acme::W;\nsub cfg { my ($self, %o) = @_; return $o{verbose} }\n1;\n";
     assert_ne!(surface(base), surface(&base.replace("return $o{verbose}", "return $o{verbose} + $o{debug}")));
+}
+
+/// What a callable answers can turn on what its caller passes, which no
+/// closed answer shows: the surface keeps the return as a system open in
+/// its receiver and arguments, so an edit to what it does with them is a
+/// change, and an edit that leaves the system as it was is none.
+#[test]
+fn an_edit_to_what_a_return_does_with_an_argument_changes_the_surface() {
+    let a = "package Acme::Fit;\n\
+             sub side { my ($class, $shape) = @_; return $shape->width }\n\
+             sub pick { my ($class, $conf) = @_; return $conf->{left} }\n1;\n";
+    for (from, to) in [("$shape->width", "$shape->height"), ("$conf->{left}", "$conf->{right}"), ("return $conf->{left}", "return $class")] {
+        assert_ne!(surface(a), surface(&a.replace(from, to)), "`{from}` -> `{to}` must change the surface");
+    }
+    let named = a.replace("return $conf->{left}", "my $l = $conf->{left};\n    return $l");
+    assert_eq!(surface(a), surface(&named), "a name for the same value changes nothing");
+    // `return $shape->width` makes the call in the caller's context, `my $w =` in scalar.
+    let scalar = a.replace("return $shape->width", "my $w = $shape->width;\n    return $w");
+    assert_ne!(surface(a), surface(&scalar), "a call no longer made in the caller's context is a change");
+    assert_eq!(surface(a), surface(&format!("# moved down a line\n{a}")), "moving the file down a line changes nothing");
+}
+
+/// How many arguments a call passes, and in what context it is made, are
+/// the caller's to say too: an arm only some calls take is in the surface.
+#[test]
+fn an_edit_to_an_arm_some_calls_take_changes_the_surface() {
+    let a = "package Acme::Arm;\n\
+             sub size { my $s = shift; return [1] if @_ == 3; return 'x' }\n\
+             sub list { return wantarray ? (1, 2) : 'x' }\n\
+             sub far { return $_[5] }\n1;\n";
+    for (from, to) in [("[1]", "{}"), ("(1, 2)", "('a', 2)"), ("$_[5]", "$_[6]")] {
+        assert_ne!(surface(a), surface(&a.replace(from, to)), "`{from}` -> `{to}` must change the surface");
+    }
+}
+
+/// The count an arm asks for is the caller's to meet, and a callable called
+/// as a plain function has no receiver.
+#[test]
+fn an_edit_to_a_count_or_to_the_first_argument_changes_the_surface() {
+    let a = "package Acme::N;\n\
+             sub most { return 1 if @_ > 3; return 'a' }\n\
+             sub just { return 1 if @_ == 2; return 'a' }\n\
+             sub first { my $s = shift; return $s }\n1;\n";
+    for (from, to) in [("> 3", "> 4"), ("== 2", "== 3"), ("my $s = shift; return $s", "return $_[0]")] {
+        assert_ne!(surface(a), surface(&a.replace(from, to)), "`{from}` -> `{to}` must change the surface");
+    }
+}
+
+/// A file reads every class it calls, `use`d or not: a change in one reaches
+/// it, and the files that read it in turn. Which classes those are is no
+/// part of what it offers.
+#[test]
+fn a_class_called_without_a_use_dirties_its_callers() {
+    use std::path::PathBuf;
+    let idx = FreshnessIndex::default();
+    let [pg, a, r] = ["/w/Pg.pm", "/w/A.pm", "/w/R.pm"].map(PathBuf::from);
+    idx.record(&pg, surface("package Pg;\nsub new { bless {}, shift }\nsub m { return 1 }\n1;\n"));
+    idx.record(&a, surface("package A;\nsub db { return 1 }\n1;\n"));
+    idx.record(&r, surface("package R;\nuse A;\nsub r { return A->db->m }\n1;\n"));
+    let noted = "package A;\nsub db { Pg->new; return 1 }\n1;\n";
+    assert_eq!(idx.record(&a, surface(noted)), SurfaceVerdict::Unchanged, "what A offers stands");
+    assert!(idx.dirty_consumers(&pg).contains(&a), "and it reads Pg now");
+    idx.record(&a, surface("package A;\nsub db { return Pg->new }\n1;\n"));
+    assert_eq!(idx.dirty_consumers(&pg), [a, r].into_iter().collect());
+}
+
+/// A slot another file reads (`$obj->{db}`) is as visible as a return.
+#[test]
+fn an_edit_to_what_a_slot_holds_changes_the_surface() {
+    let a = "package Acme::Job;\nsub new { my $self = bless {}, shift; $self->{db} = Acme::Pg->new; return $self }\n1;\n";
+    assert_ne!(surface(a), surface(&a.replace("Acme::Pg", "Acme::Lite")), "the slot's class changed");
+}
+
+/// A recursive type is named after the variable it was built in, and the name
+/// remembers where that variable is declared: presentation, no part of the
+/// type, so moving it is no change.
+#[test]
+fn moving_a_recursive_type_keeps_its_fingerprint() {
+    let a = "package Acme::List;\nsub list { my $n = {}; $n->{next} = $n; return $n }\n1;\n";
+    let moved = format!("\n\n{a}");
+    assert_eq!(surface_fingerprint(&surface(a)), surface_fingerprint(&surface(&moved)));
+}
+
+/// An answer reads what a file declares, not only its equations: whether a
+/// class is declared here decides where a call lands, so a stored answer
+/// does not outlive the declaration.
+#[test]
+fn a_renamed_package_moves_the_stamp_its_stored_answers_carry() {
+    let build = |src: &str| {
+        let mut p = crate::build::builder::create_parser();
+        crate::build::builder::build(&p.parse(src, None).unwrap(), src.as_bytes()).equations_stamp()
+    };
+    let a = "package P;\nour @ISA = ('B', 'C');\nsub f { my $s = shift; $s->SUPER::gone(); return 1 }\npackage C;\nsub gone { die 'x' }\npackage B;\n";
+    assert!(build(a).is_some());
+    assert_eq!(build(a), build(a));
+    assert_ne!(build(a), build(&a.replace("package B;", "package D;")));
+}
+
+/// A slot one method reads and another writes is answered by the write,
+/// though the read holds it as another key's answer.
+#[test]
+fn an_edit_to_a_slot_only_written_changes_the_surface() {
+    let a = "package Acme::Slot;\nuse Moo;\n\
+             sub get { my $s = shift; return $s->{z} }\n\
+             sub set { my $s = shift; $s->{z} = 1; return 1 }\n1;\n";
+    assert_ne!(surface(a), surface(&a.replace("= 1;", "= 'a';")), "what the slot holds changed");
+    assert_ne!(surface(a), surface(&a.replace("$s->{z} = 1; ", "")), "nothing writes the slot now");
+}
+
+/// A write behind a call that may not come back counts only if it does,
+/// which another file says: which call it stands behind is in the surface.
+#[test]
+fn an_edit_to_the_call_a_write_stands_behind_changes_the_surface() {
+    let a = "package Acme::Gate;\n\
+             sub new { return bless {}, shift }\n\
+             sub leaf { return 1 }\n\
+             sub h { my $x = 'a'; if ($_[1]) { Ext->stop; $x = 1 } return $x }\n\
+             sub f { my $x = 'a'; if ($_[1]) { Ext::stop(1); $x = 1 } return $x }\n\
+             sub own { my $s = shift; my $x = 'a'; if ($_[0]) { $s->leaf; $x = 1 } return $x }\n\
+             sub held { my $x = 'a'; my $o = Ext->new; if ($_[1]) { $o->stop; $x = 1 } return $x }\n1;\n";
+    for (from, to) in [("Ext->stop", "Ext->go"), ("Ext::stop(1)", "Ext::go(1)"), ("$s->leaf", "$s->twig"), ("$o->stop", "$o->go"), ("Ext->new", "Alt->new"), ("{ Ext->stop; $x = 1 }", "{ $x = 1 } Ext->stop if $_[2];")] {
+        assert_ne!(surface(a), surface(&a.replace(from, to)), "`{from}` -> `{to}` must change the surface");
+    }
+    assert_eq!(surface(a), surface(&format!("# moved down a line\n{a}")), "moving the file down a line changes nothing");
+}
+
+/// A call on a method's own receiver runs a subclass's override, so an edit
+/// to a subclass, a new one and a removed one reach the class it extends,
+/// and whoever reads that.
+#[test]
+fn a_changed_subclass_dirties_the_classes_it_extends_and_their_readers() {
+    use std::path::PathBuf;
+    let idx = FreshnessIndex::default();
+    let [top, p, kid, r, other] = ["/w/Top.pm", "/w/P.pm", "/w/Kid.pm", "/w/R.pm", "/w/Other.pm"].map(PathBuf::from);
+    let kid_src = "package Kid;\nuse parent 'P';\nsub f { return 1 }\n1;\n";
+    idx.record(&top, surface("package Top;\nsub t { my $s = shift; return $s->f }\n1;\n"));
+    idx.record(&p, surface("package P;\nuse parent 'Top';\nsub f { return 1 }\nsub g { my $s = shift; return $s->f }\n1;\n"));
+    idx.record(&r, surface("package R;\nsub r { return P->g }\n1;\n"));
+    idx.record(&other, surface("package Other;\nsub o { return 1 }\n1;\n"));
+    let readers: std::collections::HashSet<PathBuf> = [top, p, r].into_iter().collect();
+    idx.record(&kid, surface(kid_src));
+    assert_eq!(idx.dirty_consumers(&kid), readers, "a new subclass");
+    assert_eq!(idx.record(&kid, surface(&kid_src.replace("return 1", "return []"))), SurfaceVerdict::Changed);
+    assert_eq!(idx.dirty_consumers(&kid), readers, "a changed one");
+    idx.record(&kid, surface(&kid_src.replace("use parent 'P';", "")));
+    assert_eq!(idx.dirty_consumers(&kid), readers, "one that extends it no more");
+}
+
+/// A `use` line reads a module and declares nothing under its name: two files
+/// that both `use strict` are no readers of each other.
+#[test]
+fn files_that_use_one_module_do_not_read_each_other() {
+    use std::path::PathBuf;
+    let idx = FreshnessIndex::default();
+    let [a, b] = ["/w/A.pm", "/w/B.pm"].map(PathBuf::from);
+    let src = |n: &str, r: &str| surface(&format!("package {n};\nuse strict;\nuse Shared;\nsub f {{ return {r} }}\n1;\n"));
+    assert_eq!(src("A", "1").packages.iter().map(|p| p.name.as_str()).filter(|n| *n != "main").collect::<Vec<_>>(), ["A"]);
+    idx.record(&a, src("A", "1"));
+    idx.record(&b, src("B", "1"));
+    assert_eq!(idx.record(&a, src("A", "[]")), SurfaceVerdict::Changed);
+    assert!(idx.dirty_consumers(&a).is_empty());
 }
