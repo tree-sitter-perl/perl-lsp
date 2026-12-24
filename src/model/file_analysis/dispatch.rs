@@ -1415,8 +1415,8 @@ impl FileAnalysis {
                 owner.settle(&class_of);
             }
         });
-        for r in self.refs.every_mut() {
-            if let Some(owner) = r.binding.as_mut().and_then(RefBinding::owning_handler_mut) {
+        for mut r in self.refs.every_mut() {
+            if let Some(owner) = r.binding().as_mut().and_then(RefBinding::owning_handler_mut) {
                 owner.settle(&class_of);
             }
         }

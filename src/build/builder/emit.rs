@@ -1020,24 +1020,43 @@ impl<'a> Builder<'a> {
     /// evaluated for: one inside another runs before both store. Code a
     /// callable around `node` holds runs when called, past the store.
     fn part_write_around(&self, node: Node<'a>, name: &str) -> Option<Span> {
-        let same_root = |n: Node<'a>| self.read_root(n).and_then(|r| self.root_name(r)).as_deref() == Some(name);
+        let around = self.part_writes_around(node);
+        let mut at = around.as_ref();
+        while let Some(w) = at {
+            if w.name == name {
+                return Some(w.span);
+            }
+            at = w.outer.as_ref();
+        }
+        None
+    }
+
+    /// The part writes and edits `node` is evaluated for, the outermost
+    /// through each name.
+    fn part_writes_around(&self, node: Node<'a>) -> Option<std::rc::Rc<PartWrite>> {
         // A whole reassignment resets the variable where it lands, after its
         // right-hand side, so only a part write needs this.
         let part = |l: Node<'a>| matches!(l.kind_of(), Kind::HashElementExpression | Kind::ArrayElementExpression | Kind::SliceExpression);
-        let mut around = None;
-        let mut below = node;
-        while let Some(up) = self.syntax.parent(below).filter(|up| !crate::cst::is_callable_boundary(up.kind_of())) {
+        let stops = |up: crate::cst::SyntaxNode<'_, 'a>| crate::cst::is_callable_boundary(up.kind_of());
+        self.written_around.from(self.syntax.lift(node)?, stops, |below, outer| {
+            let Some(up) = below.up().filter(|up| !stops(*up)).map(|up| up.ts()) else { return None };
+            let outer = outer.flatten();
+            let below = below.ts();
             let written = match up.is(Kind::AssignmentExpression) {
                 true if up.field(Field::Right) == Some(below) => up.field(Field::Left).map(crate::cst::localized_target).filter(|l| part(*l)),
                 true => None,
                 false => self.first_handed(up).filter(|(_, name)| crate::model::builtins::modifies_its_array_argument(name)).map(|(first, _)| first),
             };
-            if written.is_some_and(same_root) {
-                around = Some(node_to_span(up));
+            let Some(name) = written.and_then(|l| self.read_root(l)).and_then(|r| self.root_name(r)) else { return outer };
+            let mut known = outer.as_ref();
+            while let Some(w) = known {
+                if w.name == name {
+                    return outer;
+                }
+                known = w.outer.as_ref();
             }
-            below = up;
-        }
-        around
+            Some(std::rc::Rc::new(PartWrite { name, span: node_to_span(up), outer }))
+        })
     }
 
     /// The variable a part write or an edit of `node` goes through: the
@@ -1076,7 +1095,7 @@ impl<'a> Builder<'a> {
     /// takes (`@_`'s are the argument window's, `is_shift_call`).
     fn list_end_take(&self, node: Node<'a>) -> Option<(Node<'a>, i32)> {
         let index = crate::model::builtins::takes_list_end(crate::cst::callee_word(node, self.source)?)?;
-        let array = crate::cst::call_args(node).into_iter().next()?;
+        let array = crate::cst::call_arg(node, 0)?;
         matches!(array.kind_of(), Kind::Array | Kind::ArrayDerefExpression).then_some((array, index))
     }
 

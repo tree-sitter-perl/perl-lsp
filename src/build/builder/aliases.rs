@@ -556,7 +556,7 @@ impl<'a> Builder<'a> {
                 Kind::AssignmentExpression => {
                     let Some(target) = crate::cst::scalar_assign_target(n) else { continue };
                     out.extend(self.named_places(target).into_iter().map(|place| match place {
-                        NamedPlace::Whole { var_text, binding, .. } => NamedPlace::Whole { var_text, binding, stored: Some(crate::cst::value_end(n)) },
+                        NamedPlace::Whole { var_text, binding, .. } => NamedPlace::Whole { var_text, binding, stored: Some(self.syntax.value_end(n)) },
                         part => part,
                     }));
                 }
@@ -653,7 +653,7 @@ impl<'a> Builder<'a> {
         // what it held or anything.
         let mut sites: std::collections::HashMap<Binding, Vec<(Node<'a>, bool)>> = std::collections::HashMap::new();
         for (node, var) in self.variable_write_sites() {
-            let at = crate::cst::assignment_write_point(node);
+            let at = crate::cst::assignment_write_point(self.syntax, node);
             let binding = self.binding_key_in(&var, at, self.scope_at_point(node.start_position()));
             sites.entry(binding).or_default().push((node, true));
         }
@@ -837,8 +837,13 @@ impl<'a> Builder<'a> {
     /// `lands`, where a write made by `node` would land too.
     pub(super) fn stored_over_at(&self, binding: &Binding, node: Node<'a>, lands: tree_sitter::Point) -> bool {
         self.syntax
-            .ancestors(node)
-            .filter(|p| p.is(Kind::AssignmentExpression) && crate::cst::assignment_write_point(*p) == lands)
+            .around(node, crate::cst::GrammarKind::id(Kind::AssignmentExpression))
+            .map(|p| (p, crate::cst::assignment_write_point(self.syntax, p)))
+            // One further out ends no earlier; only a declaration stores where
+            // it starts.
+            .take_while(|(p, at)| *at <= lands || p.field(Field::Left).is_some_and(|l| l.is(Kind::VariableDeclaration)))
+            .filter(|(_, at)| *at == lands)
+            .map(|(p, _)| p)
             .filter_map(|p| p.field(Field::Left))
             .any(|left| {
                 self.named_places(left).into_iter().any(|place| match place {
@@ -948,7 +953,7 @@ impl<'a> Builder<'a> {
     fn untraced_holds_over(&self, u: &Untraced<'a>) -> crate::model::file_analysis::Span {
         let block = match u.when {
             When::Opening => Some(u.site),
-            When::Done => self.syntax.ancestors(u.site).find(|n| n.is(Kind::EvalExpression)).and_then(|n| n.elements().next()),
+            When::Done => self.syntax.around(u.site, crate::cst::GrammarKind::id(Kind::EvalExpression)).next().and_then(|n| n.elements().next()),
         };
         let scope = self.scopes[self.scope_at_point(u.site.start_position()).0 as usize].span;
         match block.map(crate::cst::node_to_span) {

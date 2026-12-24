@@ -38,22 +38,32 @@ const THERE: &str = "\0there";
 const MAYBE: &str = "\0maybe";
 const PART: &str = "\0part";
 
-/// What a stand-in key holds: a value nothing a hash's rest names takes in.
+/// A value that goes by `name`: one nothing a hash's rest names takes in.
+fn by_name<K: Kinds>(name: String) -> Value<K> {
+    let named = Value::HashWithKeys { keys: SharedKeys::in_order(vec![(name, None)]), rest: None, form: ListForm::Ref };
+    Value::TypeConstraintOf(Some(Box::new(named)))
+}
+
+/// The name `v` goes by, where it is one of [`by_name`]'s.
+fn name_of<K: Kinds>(v: &Value<K>) -> Option<&str> {
+    let Value::TypeConstraintOf(Some(named)) = v else { return None };
+    let Value::HashWithKeys { keys, .. } = &**named else { return None };
+    Some(keys.iter().next()?.0.as_str()).filter(|n| n.starts_with('\0'))
+}
+
+/// What a stand-in key holds.
 fn stand_in_key<K: Kinds>(hoped: bool) -> Option<Held<K>> {
-    Some(Held::new(Value::TypeConstraintOf(None)).hoped(hoped))
+    Some(Held::new(by_name(THERE.to_string())).hoped(hoped))
 }
 
 /// The stand-in for part `n`.
 fn stand_in<K: Kinds>(n: usize) -> Value<K> {
-    let named = Value::HashWithKeys { keys: SharedKeys::in_order(vec![(format!("{PART}{n}"), None)]), rest: None, form: ListForm::Ref };
-    Value::TypeConstraintOf(Some(Box::new(named)))
+    by_name(format!("{PART}{n}"))
 }
 
 /// The part `v` stands in for.
 fn stands_for<K: Kinds>(v: &Value<K>) -> Option<usize> {
-    let Value::TypeConstraintOf(Some(named)) = v else { return None };
-    let Value::HashWithKeys { keys, .. } = &**named else { return None };
-    keys.iter().next()?.0.strip_prefix(PART)?.parse().ok()
+    name_of(v)?.strip_prefix(PART)?.parse().ok()
 }
 
 /// How a container the question goes into is spelled to it.
@@ -335,6 +345,12 @@ impl<K: Kinds> Parts<K> {
                 let mut held = Vec::new();
                 for v in found {
                     match v {
+                        // A loop over a hash binds what it holds.
+                        Value::HashWithKeys { keys, rest, .. } if *step == Step::P(PStep::Element) => {
+                            self.show(v);
+                            held.extend(keys.iter().filter_map(|(_, s)| Some(s.as_ref()?.term())));
+                            held.extend(rest.iter().map(|r| r.value.term()));
+                        }
                         Value::HashWithKeys { keys, .. } => drop(self.ask_key(keys, None)),
                         Value::Sequence(s) => {
                             self.show(v);
@@ -551,7 +567,8 @@ impl<K: Kinds> Parts<K> {
                 }
                 Value::Union(UnionArms::of(arms))
             }
-            v if v.any_node(&mut |n| stands_for(n).is_some()) => return None,
+            // A stand-in anywhere else is an answer about a part left out.
+            v if v.any_node(&mut |n| name_of(n).is_some()) => return None,
             v => v.clone(),
         })
     }
