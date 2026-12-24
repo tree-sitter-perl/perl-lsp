@@ -254,7 +254,9 @@ diagnostics. A diagnostic that reports on a narrowed type asks
 A `try` is a construct of four arm roles: the tried body, its handlers
 (`catch`, `except`), the body that runs when the tried one ends (Python's
 `else`) and `finally`. Perl's `eval BLOCK` is a quiet `try`: no handler,
-but it swallows what its body throws (`@ctl.try.quiet`).
+but it swallows what its body throws (`@ctl.try.quiet`), and a block a
+`return` leaves (`@ctl.block.return`): its value is one of the eval's, and
+control goes on past the eval, not out of the sub.
 
 - **A handler starts** from any point the tried body could have stopped
   at: the value entering the `try`, or past a write in the body that a

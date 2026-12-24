@@ -19,7 +19,7 @@ pub enum ControlKind {
     Loop { once: bool, catches: Catches },
     /// It runs its body once, testing nothing. A `break` aimed at it leaves
     /// it (a `switch`), a `continue` too for Perl's bare block; a `do`
-    /// block catches no jump.
+    /// block catches no jump, an `eval`'s block only a `return`.
     Block { catches: Catches },
     /// It runs its body, and where the body unwinds, a handler; `quiet`
     /// when an unwinding body lands past it with no handler (Perl's `eval`).
@@ -32,7 +32,20 @@ pub enum ControlKind {
 pub enum Catches {
     Nothing,
     Break,
+    /// A `break` and a `continue`.
     Both,
+    Return,
+}
+
+impl Catches {
+    fn catches(self, kind: LeaveKind) -> bool {
+        match self {
+            Catches::Nothing => false,
+            Catches::Break => kind == LeaveKind::Break,
+            Catches::Both => matches!(kind, LeaveKind::Break | LeaveKind::Continue),
+            Catches::Return => kind == LeaveKind::Return,
+        }
+    }
 }
 
 /// Where an arm runs relative to its construct.
@@ -127,8 +140,8 @@ pub struct ControlView {
     /// The callables' bodies: how one ends is how a call to it ends. What
     /// sits in a body inside another is that body's, not the outer one's.
     pub bodies: Vec<CallableBody>,
-    /// Every statement that returns, wherever it sits: one the view cannot
-    /// place still says its callable may come back.
+    /// Every statement that returns from its callable, wherever it sits: one
+    /// the view cannot place still says its callable may come back.
     pub returns: Vec<Span>,
     /// Where a tried arm may unwind (`@ctl.raise`): a write none of these
     /// follows inside the arm reaches no handler. Sorted by start; only
@@ -186,47 +199,63 @@ fn contains(outer: Span, inner: Span) -> bool {
 
 /// What each leave of `view` aims at ([`Aim`]). Constructs nest, so the
 /// ones open around a leave form a stack, swept once in source order.
+///
+/// A `return` in a callable's body is that callable's own: it aims at no
+/// construct outside the body.
 fn aims(view: &ControlView) -> Vec<Aim> {
     let mut aims = vec![Aim::Out; view.leaves.len()];
-    let mut order: Vec<usize> = (0..view.leaves.len()).filter(|&i| matches!(view.leaves[i].kind, LeaveKind::Break | LeaveKind::Continue)).collect();
+    let returned_to = view.constructs.iter().any(|c| c.kind == ControlKind::Block { catches: Catches::Return });
+    let mut order: Vec<usize> = (0..view.leaves.len())
+        .filter(|&i| match view.leaves[i].kind {
+            LeaveKind::Break | LeaveKind::Continue => true,
+            LeaveKind::Return => returned_to,
+            LeaveKind::Throw | LeaveKind::Exit | LeaveKind::Jump => false,
+        })
+        .collect();
     if order.is_empty() {
         return aims;
     }
     order.sort_by_key(|&i| view.leaves[i].span.start);
-    let mut catching: Vec<usize> =
-        (0..view.constructs.len()).filter(|&k| !matches!(view.constructs[k].kind, ControlKind::Branch)).collect();
-    catching.sort_by_key(|&k| (view.constructs[k].span.start, std::cmp::Reverse(view.constructs[k].span.end)));
-    let span = |k: usize| view.constructs[k].span;
-    let mut open: Vec<usize> = Vec::new();
-    let mut next = catching.into_iter().peekable();
+    // A construct by its index, or `None` for a callable's body.
+    let mut around: Vec<(Span, Option<usize>)> = (0..view.constructs.len())
+        .filter(|&k| !matches!(view.constructs[k].kind, ControlKind::Branch))
+        .map(|k| (view.constructs[k].span, Some(k)))
+        .collect();
+    if returned_to {
+        around.extend(view.bodies.iter().map(|b| (b.span, None)));
+    }
+    around.sort_by_key(|(s, _)| (s.start, std::cmp::Reverse(s.end)));
+    let mut open: Vec<(Span, Option<usize>)> = Vec::new();
+    let mut next = around.into_iter().peekable();
     for i in order {
         let l = view.leaves[i];
-        while let Some(k) = next.next_if(|&k| span(k).start <= l.span.start) {
-            while open.last().is_some_and(|&o| !contains(span(o), span(k))) {
+        while let Some(k) = next.next_if(|k| k.0.start <= l.span.start) {
+            while open.last().is_some_and(|o| !contains(o.0, k.0)) {
                 open.pop();
             }
             open.push(k);
         }
-        while open.last().is_some_and(|&o| !contains(span(o), l.span)) {
+        while open.last().is_some_and(|o| !contains(o.0, l.span)) {
             open.pop();
         }
-        let leaves = |k: &&usize| match (view.constructs[**k].kind, l.kind) {
-            (ControlKind::Loop { catches, .. } | ControlKind::Block { catches }, kind) => match catches {
-                Catches::Nothing => false,
-                Catches::Break => kind == LeaveKind::Break,
-                Catches::Both => true,
-            },
-            (ControlKind::Branch | ControlKind::Try { .. }, _) => false,
+        let leaves = |k: &usize| match view.constructs[*k].kind {
+            ControlKind::Loop { catches, .. } | ControlKind::Block { catches } => catches.catches(l.kind),
+            ControlKind::Branch | ControlKind::Try { .. } => false,
         };
-        let mut around = open.iter().rev().filter(leaves);
+        let mut around = open
+            .iter()
+            .rev()
+            .take_while(|(_, k)| k.is_some() || l.kind != LeaveKind::Return)
+            .filter_map(|&(_, k)| k)
+            .filter(leaves);
         let found = match l.target {
             LeaveTarget::Nearest => around.next(),
-            LeaveTarget::Label(name) => around.find(|&&k| view.constructs[k].label == Some(name)),
+            LeaveTarget::Label(name) => around.find(|&k| view.constructs[k].label == Some(name)),
             LeaveTarget::Levels(n) => around.nth((n as usize).saturating_sub(1)),
         };
         aims[i] = match (found, l.target) {
-            (Some(&k), _) if matches!(view.constructs[k].kind, ControlKind::Loop { .. }) => Aim::Loop(k),
-            (Some(&k), _) if matches!(view.constructs[k].kind, ControlKind::Block { .. }) => Aim::Block(k),
+            (Some(k), _) if matches!(view.constructs[k].kind, ControlKind::Loop { .. }) => Aim::Loop(k),
+            (Some(k), _) if matches!(view.constructs[k].kind, ControlKind::Block { .. }) => Aim::Block(k),
             (Some(_), _) | (None, LeaveTarget::Label(_) | LeaveTarget::Levels(_)) => Aim::Through,
             (None, LeaveTarget::Nearest) => Aim::Out,
         };
@@ -602,7 +631,7 @@ impl<'v> JoinPlan<'v> {
             let ends = match (l.kind, aim) {
                 (LeaveKind::Throw, _) => Ends::UNWINDS,
                 (LeaveKind::Exit, _) => Ends::EXITS,
-                (LeaveKind::Return, _) | (_, Aim::Out) => Ends::COMPLETES,
+                (_, Aim::Out) => Ends::COMPLETES,
                 _ => continue,
             };
             cut |= direct(l.span);
@@ -1014,9 +1043,10 @@ impl<'v> JoinPlan<'v> {
             if (0..c.arms.len()).any(|a| self.leaves[self.arm_ix(ix, a)]) {
                 return;
             }
-            out.extend(self.aimed_at(Aim::Block(ix), LeaveKind::Break));
-            if catches == Catches::Both {
-                out.extend(self.aimed_at(Aim::Block(ix), LeaveKind::Continue));
+            for kind in [LeaveKind::Break, LeaveKind::Continue, LeaveKind::Return] {
+                if catches.catches(kind) {
+                    out.extend(self.aimed_at(Aim::Block(ix), kind));
+                }
             }
             return;
         }

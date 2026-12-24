@@ -10,6 +10,7 @@
 ;   @ctl.loop.step            what runs after each pass, before the next test
 ;   @ctl.loop.list            what a loop iterates: runs once, before the first test
 ;   @ctl.block.next           a block `last` and `next` leave, testing nothing
+;   @ctl.block.return         a block a `return` leaves, landing past it
 ;   @ctl.try / @ctl.try.quiet a body and what runs where it dies
 ;   @ctl.try.body / .catch / .finally   its arms
 ;   @ctl.raise    where a tried body may die
@@ -110,6 +111,8 @@
 (try_statement catch_block: (_) @ctl.try.catch) @ctl.try
 (try_statement finally_block: (_) @ctl.try.finally) @ctl.try
 (eval_expression (block) @ctl.try.body) @ctl.try.quiet
+; A `return` in it ends the eval, not the sub around it.
+(eval_expression (block) @ctl.block.return @ctl.loop.body)
 
 ; Where a tried block may die: a call of any kind (`die` among them), a
 ; `require`, or a division, which dies on a zero divisor. A write nothing
