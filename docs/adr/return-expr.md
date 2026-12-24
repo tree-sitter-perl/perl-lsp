@@ -112,14 +112,24 @@ band there is wrong twice over: it drops a value the call can give, and in
 `sub d { return 1 unless @_; return d(@_) }` it leaves only the call
 itself, which reads as `never`.
 
+A method's object is in the callee's `@_` beside what the call writes, so
+the count a guard is matched against is the call's own plus one when it has
+a receiver (`ArgCount::with_object`, applied at the one place guards are
+picked). Whether a sub is a method is never asked: `$o->f` and `R::f($o)`
+both pass one value, and a guard counts values. An `ArgCount` anywhere else
+leaves the object out, as the call is written.
+
 `NoCall` is sym introspection (`--dump-package`, class-keyed cross-file
 lookup with no specific call site). The union resolves it by preferring
-`Any` (the catch-all default), falling back to `Empty` (the conventional
-primary for getter + writer pairs), so introspection keeps an answer.
+`Any` (the catch-all default), falling back to the arm of the call that
+passes nothing or its object alone (`ArgGuard::takes_a_bare_call`, the
+conventional primary for getter + writer pairs), so introspection keeps an
+answer.
 
-`symbol_return_type_stated` further defaults `arity_hint` from
-`params.len()` when the caller doesn't pin one, so a writer at
-its native arity finds its own arm.
+`symbol_return_type_stated` further defaults the count from the sub's own
+parameters when the caller doesn't pin one, so a writer finds its own arm.
+The receiver fills the first parameter, except in a synthesized method,
+whose parameters leave it out.
 
 ### `Operator(RowOf(_))` evaluates to the value-side parametric
 
@@ -143,15 +153,15 @@ A sub told apart by its argument count still reads only its own arms.
 ### Class-scoped union via `publish_class_accessor_union`
 
 When two symbols with the same name carry distinct per-arity
-returns (Mojo getter + writer at arities 0 and 1), per-Symbol
+returns (Mojo getter + writer), per-Symbol
 attachments aren't enough — class-keyed lookups
 (`Member{package, name}`) need to disambiguate. The helper
 emits one multi-arm `UnionOnArgs` on the class slot:
 
 ```
 publish_class_accessor_union("level", vec![
-    (Empty,        Concrete(String)),    // getter default
-    (AtLeast(1),   Receiver),            // fluent writer
+    (READER,   Concrete(String)),    // the object alone
+    (WRITER,   Receiver),            // a value too: fluent
 ])
 ```
 
@@ -376,14 +386,14 @@ set is closed: there is one arm type, and a demand the set lacks is no arm.
 Arity guards read the same conditions (`Builder::arity_branch_at`): the
 innermost one in force that tests the argument count, so an early
 `return X unless @_;` guards the rest of the body as `AtLeast(1)`.
-A guard tests what is left of `@_`, and a band counts the arguments past
-the invocant, so each value taken off `@_` (`Builder::args_taken`: `shift`,
-`pop`, a `splice` of literal offset and length) on every path before the
-guard (none under a branch, loop, modifier, ternary, the right side of a
-short-circuit or a nested sub) beyond the invocant's moves the band up by
-one, and each value added moves it down; an edit of unknown length leaves
-no band: `my ($self, $name) = (shift, shift); return … unless @_` is
-`Exact(1)`.
+A guard tests what is left of `@_`, and a band counts what the call put
+there, a method's object included. So each value taken off `@_`
+(`Builder::args_taken`: `shift`, `pop`, a `splice` of literal offset and
+length) on every path before the guard (none under a branch, loop, modifier,
+ternary, the right side of a short-circuit or a nested sub) moves the band up
+by one, and each value added moves it down; an edit of unknown length leaves
+no band. Taking from an empty `@_` leaves it empty, so
+`my $self = shift; return … unless @_` is `AtMost(1)`.
 
 A call's `arity_hint` is the length of the list it passes, measured where
 the call is read: a spread argument (`f(@pair)`, `f(%h)`) gives its values

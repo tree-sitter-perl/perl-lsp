@@ -2107,7 +2107,7 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
             // A call past an unmeasured list may take the branch of any count
             // it may have, so what each returns joins. One nothing types
             // leaves the answer open beside the rest, never out of it.
-            match q.arity_hint().picked(branches.iter().map(|(g, _)| *g))[..] {
+            match q.arity_hint().with_object(q.receiver().is_some()).picked(branches.iter().map(|(g, _)| *g))[..] {
                 [] => {}
                 [picked] => return band(picked),
                 ref several => {
@@ -2120,7 +2120,7 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
             }
             // No call asks (introspection / class-keyed lookup with no
             // call site): prefer the `Any` arm (the union's catch-all),
-            // else fall back to `Empty` (the typical primary for Mojo
+            // else fall back to the bare call's (the typical primary for Mojo
             // `has` getter+writer pairs and DBIC accessors). Keeps
             // per-call-site dispatch strict while answering introspection.
             // TODO(no-arity-case-terms): a hint-less read is a dependent
@@ -2134,7 +2134,7 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
                 }
             }
             for (guard, sub) in branches {
-                if matches!(guard, ArgGuard::Empty) {
+                if guard.takes_a_bare_call() {
                     return eval_return_expr(sub, q);
                 }
             }

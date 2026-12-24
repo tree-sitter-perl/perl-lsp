@@ -57,18 +57,19 @@ impl FileAnalysis {
         let att = WitnessAttachment::Symbol(sym_id);
         let reg = ReducerRegistry::with_defaults();
         let ctx = self.bag_context(module_index);
-        // Default the arity hint from the sym's own param count when
-        // the caller didn't supply one — the sym's params count IS its
-        // native arity. Mojo writer (params=1) answers its
-        // `(AtLeast(1), Receiver)` arm, getter (params=0) its
-        // `(Empty, Concrete(_))` arm. Without this a writer's
-        // UnionOnArgs would be unmatched at a None hint (AtLeast(1)
-        // doesn't match None) and the query would silently return None.
+        // A caller that states no count asks for the call the sym's own
+        // params describe: a Mojo writer (one param) answers its `WRITER`
+        // arm, which no call-less question picks. A receiver is the first
+        // value the call passes, so it fills the first param, except in a
+        // synthesized method, whose params leave it out.
         let resolved_arity = arg_count.or_else(|| {
             self.symbols
                 .get(sym_id.0 as usize)
                 .and_then(|s| match &s.detail {
-                    SymbolDetail::Sub { params, .. } => Some(params.len()),
+                    SymbolDetail::Sub { params, is_method, .. } => {
+                        let listed = !*is_method || params.iter().any(ParamInfo::is_invocant);
+                        Some(params.len().saturating_sub(usize::from(listed && receiver.is_some())))
+                    }
                     _ => None,
                 })
         });
