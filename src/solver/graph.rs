@@ -6218,21 +6218,14 @@ impl Store {
             })
             .collect();
 
-        loop {
-            let mut m: HashMap<(usize, Vec<(usize, bool)>), usize> = HashMap::with_capacity_and_hasher(nodes.len(), Default::default());
-            let next: Vec<usize> = (0..nodes.len())
-                .map(|i| {
-                    let succ: Vec<(usize, bool)> = succs[i].iter().map(|&j| (class[j], absent[j])).collect();
-                    let l = m.len();
-                    *m.entry((class[i], succ)).or_insert(l)
-                })
-                .collect();
-            let stable = m.len() == class.iter().collect::<HashSet<_>>().len();
-            class = next;
-            if stable {
-                break;
-            }
+        let mut by_marks: HashMap<(usize, Vec<bool>), usize> = HashMap::default();
+        // the mark on an edge never moves: it is part of the first labels
+        for (c, s) in class.iter_mut().zip(&succs) {
+            let marks: Vec<bool> = s.iter().map(|&j| absent[j]).collect();
+            let l = by_marks.len();
+            *c = *by_marks.entry((*c, marks)).or_insert(l);
         }
+        let class = super::classes::coarsest(class, &succs);
         // a class is node `class`; its maybe-missing twin a node past them
         let ncls = class.iter().max().map_or(0, |m| m + 1);
         let mut twin: HashMap<usize, usize> = HashMap::default();
