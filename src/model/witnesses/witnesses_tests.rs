@@ -48,6 +48,23 @@ fn witness_bag_stores_and_retrieves_by_attachment() {
     assert_eq!(hits.len(), 2);
 }
 
+/// A write may print what stood there and 128 nodes more. `ArrayRef` is one
+/// node of what stood there, so it is one of the answer too: counted as the
+/// list and its slot, 200 of them passed the budget and the write was refused.
+#[test]
+fn a_write_on_a_hash_of_many_array_refs_is_laid_by_the_solver() {
+    use super::solver::engine::{write_closed, Closed};
+    use crate::model::file_analysis::{format_inferred_type, Held, ListForm, SharedKeys, WriteKey};
+    let keys = (0..200).map(|i| (format!("a{i:03}"), Some(Held::new(InferredType::ArrayRef)))).collect();
+    let base = InferredType::HashWithKeys { keys: SharedKeys::new(keys), rest: None, form: ListForm::Ref };
+    let Closed::Laid(InferredType::HashWithKeys { keys, .. }) = write_closed(&base, &[WriteKey::Hash("b".into())], Some(&InferredType::Numeric), true, &Unordered) else {
+        panic!("the write was refused");
+    };
+    assert_eq!(keys.len(), 201);
+    let held = |i: usize| (keys[i].0.as_str(), format_inferred_type(&*keys[i].1.as_ref().unwrap().open()));
+    assert_eq!((held(0), held(200)), (("a000", "ArrayRef".into()), ("b", "Numeric".into())));
+}
+
 // ---- A use as a reference keeps an object and names what nothing types ----
 
 fn hash_use() -> UseNeeds {
