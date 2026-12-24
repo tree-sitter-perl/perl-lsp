@@ -6,6 +6,7 @@
 
 pub mod engine;
 pub mod equations;
+pub mod listed;
 pub mod stored;
 
 use crate::model::file_analysis::InferredType;

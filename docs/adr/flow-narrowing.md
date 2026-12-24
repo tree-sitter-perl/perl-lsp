@@ -652,7 +652,13 @@ join that holds a write to the key is read as it always was.
 **A read continues from the read before it.** The writes a read laid over a
 place's value are kept with the value (the registry's write folds) under the
 place, the part asked for and the last write laid, so the next read lays only
-the writes since. Past four unknowns an answer becomes one unknown
+the writes since. A fold is kept at doubling distances back as well as at the
+last write, so a read in any order finds one close beneath it, under a
+branch's join too; only an open loop head keeps none, since what it lays reads
+the head's passes. The uses a read may rest on (`$h->{k}` says `$h` is a hash)
+hold under the writes past its last reset and not before it, so a fold laid
+under uses is taken up only by a read that may use them for the same writes
+(`WriteFold::bare`). Past four unknowns an answer becomes one unknown
 (`named_past_few`): a value that lists every unknown behind it is a copy of
 the chain, whatever its type is.
 
