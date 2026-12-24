@@ -419,7 +419,6 @@ fn build_pass(
         callback_contracts: std::collections::HashMap::new(),
         runs_now: Vec::new(),
         method_or_helper_subs: Vec::new(),
-        arg_head_consumes: Vec::new(),
         arg_window_seeds: Vec::new(),
         plain_called_subs: std::collections::HashSet::new(),
         fold_ranges: Vec::new(),
@@ -1011,7 +1010,7 @@ impl<'a> Builder<'a> {
     /// `@_` at every sub entry: the windows the walk saw a head for, and
     /// at every other sub the window headed by the invocant when the sub is
     /// a `method`, or guessed when it is any other named sub (decided where
-    /// it is read, `Question::ReadsAsMethod`), each followed by its shifts.
+    /// it is read, `Question::ReadsAsMethod`).
     fn seed_arg_windows(&mut self) {
         let facts = self.package_facts();
         let walk_seeds = std::mem::take(&mut self.arg_window_seeds);
@@ -1046,11 +1045,11 @@ impl<'a> Builder<'a> {
             }
         }
         for (id, span, window, guess) in walk_seeds {
-            self.seed_arg_window(id, span, window, guess);
+            self.push_arg_window(id, span, window, guess);
         }
         for (id, span, pkg, guess) in heads {
             let head = pkg.map(crate::model::witnesses::StatedType::first_param);
-            self.seed_arg_window(id, span, head.into_iter().collect(), guess);
+            self.push_arg_window(id, span, head.into_iter().collect(), guess);
         }
     }
 
