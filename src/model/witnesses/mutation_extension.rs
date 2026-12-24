@@ -1070,7 +1070,7 @@ pub(super) fn vivify(hops: &[WriteKey], vtype: Option<&InferredType>, open: bool
     let Some((first, rest)) = hops.split_first() else { return vtype.cloned() };
     match first {
         WriteKey::Hash(k) => Some(InferredType::HashWithKeys {
-            keys: SharedKeys::new(vec![(k.clone(), vivify(rest, vtype, open).map(Held::new))]),
+            keys: SharedKeys::in_order(vec![(k.clone(), vivify(rest, vtype, open).map(Held::new))]),
             rest: open.then(KeyRest::unknown),
             form: ListForm::Ref,
         }),

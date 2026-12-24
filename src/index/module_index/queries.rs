@@ -302,13 +302,18 @@ impl ModuleIndex {
         crate::util::ghost_stats::count("demand.wait");
         crate::util::ghost_stats::timed("demand.waited", || {
             self.core.ask([ask.clone()]);
-            // A one-shot run also waits for what the landed file asked for in
-            // turn: each landing moves the epoch the memos are kept under, so
-            // one that lands behind the reader empties them wherever it
-            // happens to be, and two runs do different work.
-            self.wait_on_resolver(|| self.core.asked_now(&ask) && (!one_shot || self.resolver_idle()));
+            self.wait_on_resolver(|| self.read_may_resume(&ask, one_shot));
         });
         true
+    }
+
+    /// Whether a read that asked for `ask` has what it waits for: its answer
+    /// and, in a one-shot run, what the landed file asked for in turn. Each
+    /// landing moves the epoch the memos are kept under, so one that lands
+    /// behind the reader empties them wherever it happens to be, and two
+    /// runs do different work.
+    pub(super) fn read_may_resume(&self, ask: &crate::build::dependency_map::Ask, one_shot: bool) -> bool {
+        self.core.asked_now(ask) && (!one_shot || self.resolver_idle())
     }
 
     /// Block until `done` holds; the resolver notifies after every answer
