@@ -718,6 +718,11 @@ pub fn prototype_slots(proto: &str) -> Vec<PrototypeSlot> {
     out
 }
 
+/// Whether a prototype passes one of its arguments by reference.
+pub fn takes_by_reference(proto: &str) -> bool {
+    prototype_slots(proto).iter().any(|s| matches!(s, PrototypeSlot::Reference | PrototypeSlot::ContainerReference))
+}
+
 /// Whether a prototype makes its sub a named unary operator: one slot for
 /// one argument, optional or not (`$`, `_`, `;$`, `\@`, `+`). A parenless
 /// call of such a sub takes one argument and stops at the first operator

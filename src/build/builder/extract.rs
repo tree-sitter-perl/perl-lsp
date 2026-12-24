@@ -494,7 +494,7 @@ impl<'a> Builder<'a> {
     /// The variable a slice is of, or goes through, and the hops from it to
     /// the container sliced (`{a}` in `@{$h->{a}}{qw(b c)}`); `None` where a
     /// hop is computed or no variable is reached.
-    fn sliced_place(&self, slice: Node<'a>) -> Option<(String, Vec<crate::model::file_analysis::WriteKey>)> {
+    pub(super) fn sliced_place(&self, slice: Node<'a>) -> Option<(String, Vec<crate::model::file_analysis::WriteKey>)> {
         match crate::cst::container_reference(slice) {
             None => {
                 let named = slice.field(Field::Hash).or_else(|| slice.field(Field::Array))?;
@@ -511,7 +511,7 @@ impl<'a> Builder<'a> {
 
     /// The hop each key of a slice is, one a computed key or list among them
     /// leaves unnamed once.
-    fn slice_keys(&self, slice: Node<'a>) -> Vec<crate::model::file_analysis::WriteKey> {
+    pub(super) fn slice_keys(&self, slice: Node<'a>) -> Vec<crate::model::file_analysis::WriteKey> {
         use crate::model::file_analysis::WriteKey;
         let mut hops: Vec<WriteKey> = match crate::cst::slice_slots(slice, self.source) {
             crate::cst::SliceSlots::Hash(keys) => keys.into_iter().map(|k| k.map_or(WriteKey::AnyKey, WriteKey::Hash)).collect(),
@@ -901,7 +901,9 @@ impl<'a> Builder<'a> {
     /// elements (`for (@_)`, `map`/`grep` over it, a reference to it), or
     /// `@_` handed on to a call (`f(@_)`, `&f;`, `goto &f`), whose callee
     /// may write them, a slice of `@_` written (`@_[0, 1] = …`), a
-    /// reference to the element `shift`/`pop` takes off (`\shift`). A copy
+    /// reference to the element `shift`/`pop` takes off (`\shift`), or a
+    /// prototype that hands it a reference to what the call names
+    /// (`sub fill(\@@)`), which a call in another file does not show. A copy
     /// writes nothing back: `my (...) = @_`, `shift`, a count, an element
     /// read.
     pub(super) fn record_argument_aliases(&mut self) {
@@ -940,6 +942,12 @@ impl<'a> Builder<'a> {
             };
             if let Some(sid) = aliases.then(|| self.enclosing_callable(n.start_position())).flatten() {
                 writers.insert(sid);
+            }
+        }
+        for n in self.syntax.file_nodes_of_kind(&[Kind::SubroutineDeclarationStatement]) {
+            let n = n.ts();
+            if super::prototypes::declared_prototypes(n, self.source).iter().any(|(_, p)| crate::model::conventions::takes_by_reference(p)) {
+                writers.extend(n.field(Field::Body).and_then(|b| self.enclosing_callable(b.start_position())));
             }
         }
         for sid in writers {

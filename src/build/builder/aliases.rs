@@ -457,6 +457,16 @@ impl<'a> Builder<'a> {
                         out.push(NamedPlace::Part { binding: bound(&var_text, n), var_text, key, path });
                     }
                 }
+                // `@h{qw(a b)}`, `@$r[0, 1]`: each element it names.
+                Kind::SliceExpression | Kind::KeyvalExpression => {
+                    let Some((var_text, above)) = self.sliced_place(n) else { continue };
+                    let binding = bound(&var_text, n);
+                    for key in self.slice_keys(n) {
+                        let mut hops = above.iter().cloned().chain([key]);
+                        let Some(key) = hops.next() else { continue };
+                        out.push(NamedPlace::Part { binding: binding.clone(), var_text: var_text.clone(), key, path: hops.collect() });
+                    }
+                }
                 Kind::Scalar | Kind::Array | Kind::Hash => {
                     let every = |sigil| match sigil {
                         crate::model::conventions::Sigil::Array => Some(WriteKey::AnyIndex),
@@ -654,7 +664,7 @@ impl<'a> Builder<'a> {
                 let name = self.argument_of(arg).and_then(|(_, _, name, _)| name);
                 // `tie my %h, …` hands over the container it declares.
                 let handed = arg.field(Field::Variable).filter(|_| arg.is(Kind::VariableDeclaration)).unwrap_or(arg);
-                let flattened = matches!(handed.kind_of(), Kind::Array | Kind::Hash);
+                let flattened = matches!(handed.kind_of(), Kind::Array | Kind::Hash | Kind::SliceExpression | Kind::KeyvalExpression);
                 let mut written = top.clone();
                 let written_by = match name.filter(|n| crate::model::builtins::is_builtin(n)) {
                     Some(n) if flattened => match crate::model::builtins::assigns_a_flattened_argument(n, pos) {
