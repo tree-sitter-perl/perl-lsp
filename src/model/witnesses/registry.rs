@@ -5343,7 +5343,8 @@ impl ReducerRegistry {
                 }
             }
         }
-        if let Some(rekey) = ladder.rekey {
+        // A callable the class defines hides every parent's, typed or not.
+        if let Some(rekey) = ladder.rekey.filter(|_| !class_defines(bag, ctx, q.attachment)) {
             let v = self.class_ancestry(bag, q, state, ctx, ladder, rekey);
             if let ControlFlow::Break(v) = rungs.offer(ladder, state, v.unwrap_or(ReducedValue::None)) {
                 return v;
@@ -5415,6 +5416,12 @@ impl ReducerRegistry {
             let v = self.query_rec(bag, &sub_q, state);
             if let std::ops::ControlFlow::Break(v) = rungs.offer(ladder, state, (*v).clone()) {
                 return v;
+            }
+            // The first class that defines the callable is the one the call
+            // runs: one that types nothing still ends the walk, and the
+            // parents after it say nothing of the call.
+            if matches!(*v, ReducedValue::None) && defined_up_from(bag, ctx, rekey, &parent_att) {
+                break;
             }
         }
         rungs.rest()
@@ -9121,6 +9128,33 @@ fn file_shows_absent(bag: &WitnessBag, ctx: &BagContext, class: &str, name: &str
         seen.push(c);
     }
     true
+}
+
+/// Whether the class whose return `att` asks for defines the callable, in
+/// this file or any other that declares the class.
+fn class_defines(bag: &WitnessBag, ctx: &BagContext, att: &WitnessAttachment) -> bool {
+    let WitnessAttachment::Member { owner, space, name, aspect: MemberAspect::Returns } = att else { return false };
+    defines_member_here(bag, owner, *space, name)
+        || ctx.index.answering().is_some_and(|idx| idx.module_declaring_method_in_package(name, owner).is_some())
+}
+
+/// Whether the class whose return `att` asks for, or any class above it,
+/// defines the callable.
+fn defined_up_from(bag: &WitnessBag, ctx: &BagContext, rekey: fn(&WitnessAttachment, String) -> WitnessAttachment, att: &WitnessAttachment) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    let mut ask = vec![att.clone()];
+    while let Some(att) = ask.pop() {
+        if class_defines(bag, ctx, &att) {
+            return true;
+        }
+        let WitnessAttachment::Member { owner, .. } = &att else { continue };
+        if !seen.insert(owner.clone()) {
+            continue;
+        }
+        let parents = crate::model::file_analysis::parents_of(owner, ctx.package_parents, ctx.index.lookup(), ctx.app_surface_consumers);
+        ask.extend(parents.into_iter().map(|p| rekey(&att, p)));
+    }
+    false
 }
 
 /// Where an edge with no read position asks a binding from: the end of the
