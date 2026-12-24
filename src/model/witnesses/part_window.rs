@@ -167,6 +167,10 @@ impl<T: Ord + Copy> Greatest<T> {
         Greatest(levels)
     }
 
+    fn heap_bytes(&self) -> usize {
+        self.0.iter().map(|l| l.capacity() * std::mem::size_of::<T>()).sum()
+    }
+
     /// The greatest value in `lo..hi`.
     fn greatest(&self, mut lo: usize, mut hi: usize) -> Option<T> {
         let mut most = None;
@@ -636,6 +640,16 @@ impl WitnessBag {
 }
 
 impl Landed {
+    pub(super) fn heap_bytes(&self) -> usize {
+        (self.marks.capacity() + self.solid.capacity() + self.regions.capacity()) * std::mem::size_of::<usize>()
+            + self.looped.capacity()
+            + self.starts.heap_bytes()
+            + self.ends.heap_bytes()
+            + self.solid_until.heap_bytes()
+            + self.region_ends.heap_bytes()
+            + self.settled.iter().map(Greatest::heap_bytes).sum::<usize>()
+    }
+
     /// How far on what a join since `from` that lands before `at` is over
     /// goes.
     fn over_until(&self, ws: &[Witness], from: Option<Point>, at: Point) -> Point {

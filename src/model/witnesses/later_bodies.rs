@@ -11,7 +11,7 @@ use tree_sitter::Point;
 use super::part_window::Landed;
 use super::reducers::{Part, ReadPoint};
 use super::types::{JoinRole, Witness, WitnessAttachment, WitnessPayload};
-use super::{SpanOrder, WitnessBag};
+use super::WitnessBag;
 
 /// A place's `MayBe`s, by site.
 #[derive(Debug, Default, Clone)]

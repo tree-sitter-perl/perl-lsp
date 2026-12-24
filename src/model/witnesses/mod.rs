@@ -290,6 +290,7 @@ struct SpanOrder {
     parts: part_window::PartOrder,
     /// The joins landing on a place, made when a read of one part asks.
     landed: std::sync::OnceLock<part_window::Landed>,
+    /// The bodies that may write a place later, made when a read asks.
     later_bodies: std::sync::OnceLock<later_bodies::LaterBodies>,
     /// Witnesses whose payload is not windowed: always read.
     kept: Vec<usize>,
@@ -463,8 +464,9 @@ impl SpanOrder {
     }
 
     fn heap_bytes(&self) -> usize {
+        let made = self.landed.get().map_or(0, part_window::Landed::heap_bytes) + self.later_bodies.get().map_or(0, later_bodies::LaterBodies::heap_bytes);
         let chained: usize = [&self.resets, &self.tested].iter().map(|r| r.members.capacity() + r.up.capacity()).sum();
-        (self.by_start.capacity() + self.markers.capacity() + self.regions.capacity() + self.windowed.capacity() + self.kept.capacity() + chained) * std::mem::size_of::<usize>() + self.parts.heap_bytes()
+        (self.by_start.capacity() + self.markers.capacity() + self.regions.capacity() + self.windowed.capacity() + self.kept.capacity() + chained) * std::mem::size_of::<usize>() + self.parts.heap_bytes() + made
     }
 }
 
