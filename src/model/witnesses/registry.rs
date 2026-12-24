@@ -2113,6 +2113,13 @@ fn least() -> InferredType {
     InferredType::Never
 }
 
+/// The frame `name`, whose body is `t`, set aside for a later system: it
+/// answers its own name until that one is solved.
+fn set_aside(name: u32, t: &InferredType) -> ReducedValue {
+    super::solver::engine::defer_frame(name, t.clone());
+    ReducedValue::Type(InferredType::pending(name, None))
+}
+
 /// What a frame closes its name over.
 enum FrameBody {
     Value(InferredType),
@@ -2805,13 +2812,12 @@ impl QueryState {
         // up with it), never solved nor given up alone.
         // So is a round call's (`RoundCall::with`).
         if let Some(with) = round {
-            eng::defer_frame(name, t.clone());
+            let named = set_aside(name, t);
             eng::waits_for(name, with);
-            return Ok(ReducedValue::Type(InferredType::pending(name, None)));
+            return Ok(named);
         }
         if eng::holds_frame_open_above(name, t) {
-            eng::defer_frame(name, t.clone());
-            return Ok(ReducedValue::Type(InferredType::pending(name, None)));
+            return Ok(set_aside(name, t));
         }
         let opaque = self.first_rounds.get(&name).map_or(Some("no_log"), |round| crate::model::file_analysis::round_opaque(name, *round));
         let gap = match opaque {
@@ -2822,8 +2828,7 @@ impl QueryState {
                 // this system: the system is one of that frame's, as a body
                 // holding it is.
                 Err(SendGap::Open) => {
-                    eng::defer_frame(name, t.clone());
-                    return Ok(ReducedValue::Type(InferredType::pending(name, None)));
+                    return Ok(set_aside(name, t));
                 }
                 Err(SendGap::Why(why)) => Some(why.to_string()),
             },
@@ -2868,8 +2873,7 @@ impl QueryState {
                 // The body holds a frame still open above: its equation is
                 // one of that frame's system, solved with it.
                 Err(eng::Unspelled::Foreign(p)) if p != name && (eng::frame_open(p) || eng::is_deferred(p) || eng::is_free(p)) => {
-                    eng::defer_frame(name, t.clone());
-                    return Ok(ReducedValue::Type(InferredType::pending(name, None)));
+                    return Ok(set_aside(name, t));
                 }
                 Err(eng::Unspelled::Foreign(p)) => format!("foreign.{}", eng::foreign_kind(p)),
                 Err(eng::Unspelled::Copy) => "copy".into(),
