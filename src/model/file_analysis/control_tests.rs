@@ -20,7 +20,7 @@ fn branch(span: Span, cond: Span, arms: &[(Span, bool)]) -> Construct {
 }
 
 fn after(plan: &JoinPlan<'_>, c: &Construct) -> Vec<JoinArm> {
-    let joins = plan.branch_joins(c, None, &WriteScopes { write: sp((0, 0), (99, 0)), carried: Vec::new() }, c.span, Writes::NONE, false);
+    let joins = plan.branch_joins(c, None, sp((0, 0), (99, 0)), c.span, Writes::NONE, false);
     joins.into_iter().find(|j| j.role == JoinRole::After).expect("a join past it").arms
 }
 
@@ -41,7 +41,7 @@ fn an_arm_holding_a_leave_is_no_arm_of_the_join() {
     };
     let plan = JoinPlan::new(&view);
     assert!(plan.drops_a_path(&view.constructs[0]));
-    assert_eq!(after(&plan, &view.constructs[0]), vec![JoinArm { at: els.end, arm: Some(els), untaken: None, gates: Vec::new(), mute: false }]);
+    assert_eq!(after(&plan, &view.constructs[0]), vec![JoinArm { at: els.end, arm: Some(els), untaken: None, from: None, gates: Vec::new(), mute: false }]);
 }
 
 /// A leave under a nested branch's arm leaves that arm, not the outer one,
@@ -155,6 +155,7 @@ fn a_write_past_the_branch_that_ends_a_body_ends_the_pass() {
         let plan = JoinPlan::new(v);
         let joins = plan.loop_joins(&v.constructs[0], None, Writes::of(&[Written { at: end, tokens, opens: false }]), false);
         let arms = joins.into_iter().find(|j| j.role == JoinRole::Head).expect("a head").arms;
+        let arms = plan.spelled_out(arms, Writes::of(&[Written { at: end, tokens, opens: false }]));
         arms.into_iter().map(|a| a.at).collect::<Vec<_>>()
     };
     let entry = Point::new(0, 9);

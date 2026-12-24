@@ -2612,8 +2612,9 @@ fn guard_facts(
                     out.untaken.push((g.of, place, payload));
                 }
             }
-            GuardFact::Narrowed(arm) => out.narrowed.push((place, arm)),
+            GuardFact::Narrowed(arm) => out.narrowed.add(&place, arm),
         }
     }
+    out.narrowed.seal();
     out
 }

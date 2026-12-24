@@ -848,7 +848,7 @@ struct Builder<'a> {
     untaken_proofs: Vec<narrowing::UntakenProof>,
     guard_seeds: Vec<narrowing::GuardSeed<'a>>,
     /// Each arm a test narrows, by the place it narrows there.
-    narrowed_arms: std::collections::HashSet<(Place, Span)>,
+    narrowed_arms: crate::model::file_analysis::Narrowed,
 
     /// Recognized guard conditions, for the redundant/contradictory-guard
     /// diagnostics (D3/D4). Recorded alongside narrowing emission; moved into

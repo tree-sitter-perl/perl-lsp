@@ -1350,8 +1350,8 @@ pub(crate) fn without_fold_memo<R>(f: impl FnOnce() -> R) -> R {
 /// hop is charged what it reads, so a read past N writes costs the window,
 /// not N.
 fn frame_window<'b>(bag: &'b WitnessBag, q: &ReducerQuery) -> Option<Vec<&'b Witness>> {
-    let point = q.keyed().point.filter(|p| p.skips.is_none())?;
-    q.attachment.is_temporal().then(|| bag.live_at(q.attachment, point.at)).flatten()
+    let point = q.keyed().point?;
+    q.attachment.is_temporal().then(|| bag.live_at(q.attachment, point)).flatten()
 }
 
 impl Drop for FoldMemoScope<'_> {
@@ -1884,10 +1884,6 @@ pub(super) struct QueryState {
     /// The query's frames and aux unknowns in the solver's tables. Dropped
     /// after `rounds`, which forgets the unknowns of its own nothing read.
     solver_scope: super::solver::engine::Scope,
-    /// A join read by the frame's materialization answered nothing and
-    /// handed its point back to the write before it (`materialize_raw`'s
-    /// silent joins): a windowed read then reads whole.
-    silenced: bool,
     /// A system read the top in place of what its equations say
     /// (`group_at_top`): the answer says less than the bag does.
     gave_up: bool,
@@ -2249,14 +2245,6 @@ impl QueryState {
     /// The answer this query, or an earlier run it follows, has for `key`.
     fn remembered(&self, key: &PathMemoKey) -> Option<&MemoEntry> {
         self.memo.get(key).or_else(|| self.earlier.get(key))
-    }
-
-    /// `f`, and whether a join it read went silent.
-    fn noting_silenced<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> (T, bool) {
-        let outer = std::mem::take(&mut self.silenced);
-        let v = f(self);
-        let silenced = std::mem::replace(&mut self.silenced, outer);
-        (v, silenced)
     }
 
     /// A cross-file fan-out as a node of its own, keyed WITHOUT the bag. Each
@@ -3596,7 +3584,6 @@ impl QueryState {
         let budget = crate::util::query_budget::enter();
         QueryState {
             solver_scope: super::solver::engine::Scope::enter(),
-            silenced: false,
             gave_up: false,
             budget,
             dispatches: Default::default(),
@@ -5075,20 +5062,6 @@ impl ReducerRegistry {
         pos: u32,
         state: &mut QueryState,
     ) -> ReducedValue {
-        // Whether a join went silent is a fact about one frame's read.
-        let outer = std::mem::take(&mut state.silenced);
-        let v = self.query_rec_body_framed(bag, q, pos, state);
-        state.silenced = outer;
-        v
-    }
-
-    fn query_rec_body_framed(
-        &self,
-        bag: &WitnessBag,
-        q: &ReducerQuery,
-        pos: u32,
-        state: &mut QueryState,
-    ) -> ReducedValue {
         match self.stated_value(bag, q, pos, state) {
             ReducedValue::Type(t) if q.attachment.is_stored_place(member_spaces(q)) => {
                 ReducedValue::Type(super::read_from_store(t, class_order(q)))
@@ -5985,7 +5958,7 @@ impl ReducerRegistry {
         // `cone_exact`, formalisms Solver/Residual.lean). A loop head's
         // equation is the program's, not the reads': a retired write that
         // was the only one asking it means the head is built incompletely.
-        let floor = point.filter(|p| p.skips.is_none()).and_then(|p| bag.live_floor(q.attachment, p.at));
+        let floor = point.and_then(|p| bag.live_floor(q.attachment, p));
         if let Some(f) = floor {
             // Both read from the attachments' orders: a scan of every witness
             // on the place per read made a variable read N times past N
@@ -5996,12 +5969,7 @@ impl ReducerRegistry {
                 .chain(adopted.iter())
                 .chain(bag.part_writes(q.attachment, &writes_at, Some(f.latest), point))
                 .collect();
-            let (out, silenced) = state.noting_silenced(|state| self.lower_and_reach(bag, q, state, &raw));
-            // As in `materialize_plain`: a silent join reopens what the
-            // write before it holds.
-            if !silenced {
-                return out;
-            }
+            return self.lower_and_reach(bag, q, state, &raw);
         }
         let mut raw = bag.for_attachment(q.attachment);
         raw.extend(adopted.iter());
@@ -6114,15 +6082,8 @@ impl ReducerRegistry {
         state: &mut QueryState,
         point: Option<ReadPoint>,
     ) -> Vec<Witness> {
-        // The index orders by position alone; a read that skips a statement
-        // takes the full list, so the window sees which facts it skips.
-        if let Some(live) = point.filter(|p| p.skips.is_none()).and_then(|p| bag.live_at(q.attachment, p.at)) {
-            let (out, silenced) = state.noting_silenced(|state| self.materialize_raw(bag, q, state, live, false));
-            // A join that answers nothing hands its point back to the write
-            // before it, which the window dropped: the whole read decides.
-            if !silenced {
-                return out;
-            }
+        if let Some(live) = point.and_then(|p| bag.live_at(q.attachment, p)) {
+            return self.materialize_raw(bag, q, state, live, false);
         }
         let adopted = self.owned_slot_writes(bag, q, state);
         let mut raw = bag.for_attachment(q.attachment);
@@ -7248,7 +7209,7 @@ impl ReducerRegistry {
         }
         let mut chain: Vec<Point> = Vec::new();
         loop {
-            let Some(live) = bag.live_at(&whole, at) else { break };
+            let Some(live) = bag.live_at(&whole, ReadPoint::position(at)) else { break };
             let call_join = live.iter().rev().find_map(|w| match &w.payload {
                 WitnessPayload::Edge(j @ WitnessAttachment::Join { place: p, role: super::JoinRole::Writes, .. }) if **p == *place => Some(j),
                 _ => None,
@@ -7488,6 +7449,7 @@ impl ReducerRegistry {
             || matches!(q.attachment, WitnessAttachment::Join { .. })
                 && raw.len() == 2
                 && raw.iter().zip(&dropped).any(|(w, d)| *d && matches!(w.payload, WitnessPayload::ArgWritten { .. }));
+        let first = raw.first().copied();
         // Most attachments hold no gated witness; they skip the rebuild.
         let waits: Vec<Vec<u32>> = waits.into_iter().zip(&dropped).filter(|(_, d)| !**d).map(|(w, _)| w).collect();
         let raw: Vec<&Witness> = if gated {
@@ -7495,6 +7457,13 @@ impl ReducerRegistry {
         } else {
             raw
         };
+        // No path a construct names comes out of it: whoever names it takes
+        // none of them, which is not the same as one that brings nothing.
+        let names_ways = |att: &WitnessAttachment| matches!(att, WitnessAttachment::Join { role: super::JoinRole::Shared, .. });
+        let nowhere = |w: &Witness| Witness { payload: WitnessPayload::InferredType(BagType(InferredType::Never)), ..w.clone() };
+        if let (true, Some(w)) = (gated && raw.is_empty() && names_ways(q.attachment), first) {
+            return vec![nowhere(w)];
+        }
         let window = super::reducers::LiveWindow::at(&raw, q);
         // A variable read recorded at `Expr(span)` asks at its own site,
         // less the statement the builder says it is evaluated before.
@@ -7515,7 +7484,6 @@ impl ReducerRegistry {
             _ => None,
         };
         let mut out: Vec<Witness> = Vec::with_capacity(raw.len());
-        let mut silent_joins: Vec<Point> = Vec::new();
         let mut recurring: Vec<Recurring> = Vec::new();
         let mut stood = 0;
         for (i, &w) in raw.iter().enumerate() {
@@ -7599,6 +7567,7 @@ impl ReducerRegistry {
                         }
                     }
                     match resolved {
+                        Some(InferredType::Never) if names_ways(target) && !names_ways(q.attachment) => {}
                         Some(t) => out.push(Witness {
                             attachment: w.attachment.clone(),
                             source: w.source.clone(),
@@ -7616,10 +7585,6 @@ impl ReducerRegistry {
                             payload: WitnessPayload::InferredType(BagType(InferredType::Unknown)),
                             span: w.span,
                         }),
-                        // A join no path into carries a value replaces
-                        // nothing: the value coming in stands, as for a
-                        // region that answers nothing.
-                        None if target.folds_every_arm() => silent_joins.push(w.span.start),
                         None if q.attachment.counts_untyped_arms() => out.push(Witness {
                             attachment: w.attachment.clone(),
                             source: w.source.clone(),
@@ -8009,10 +7974,6 @@ impl ReducerRegistry {
         hold_since(q, &mut out, &mut stood, raw.len().checked_sub(1).and_then(|i| waits.get(i)), raw.len());
         if !recurring.is_empty() {
             crate::util::stack::with_stack_headroom(|| self.rechase_recurring(bag, q, state, recurring, read, sole_witness, &mut out));
-        }
-        if !silent_joins.is_empty() {
-            out.retain(|w| !(matches!(w.payload, WitnessPayload::Reset) && silent_joins.contains(&w.span.start)));
-            state.silenced = true;
         }
         out
     }

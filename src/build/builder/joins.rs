@@ -6,7 +6,7 @@
 
 use super::control::ReturnsFrom;
 use super::*;
-use crate::model::file_analysis::{body_joins, BoundWrite, guard_region_witnesses, join_arms, Binding, BranchJoin, Construct, Holding, ControlKind, WriteScopes, JoinPlan, Landings, Minted, Place, Proofs, Reach, Stored, Writes, Written};
+use crate::model::file_analysis::{body_joins, BoundWrite, guard_region_witnesses, join_arms, Binding, BranchJoin, Construct, ControlKind, ControlView, JoinPlan, Landings, Minted, Place, Proofs, Reach, Stored, WriteSite, Writes, Written};
 use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment, WitnessPayload, WitnessSource, JOIN_SOURCE};
 use std::collections::{HashMap, HashSet};
 
@@ -220,77 +220,29 @@ impl<'a> Builder<'a> {
             }
         }
         for (node, span, at, sid, binding, home, _) in assignments {
-            let reach = self.reach(sid, home);
             let place = Place::variable(binding.clone());
-            let writes = Writes { at: &writes_of[&binding], kindless: self.escape_writes.contains(&node.id()).then_some(span) };
-
-            // Innermost first, inside the reach.
-            // An arm ending where the write lands (`$x = $c ? 1 : 2`'s `2`)
-            // is part of the value written, not around the write.
+            let escapes = self.escape_writes.contains(&node.id());
             let born = match &binding {
                 Binding::Lexical(sym) => Some(self.symbols[sym.0 as usize].span.start),
                 _ => None,
             };
-            // An escape holds to the end of its scope (`mutation_extension`):
-            // a branch inside that scope needs no join to carry it, and one
-            // would carry out the kind a test gave the place in an arm, which
-            // an escape never changes. A loop inside still joins: the escape
-            // reaches the reads before it on the next pass round the back edge.
-            let held = self.escape_writes.contains(&node.id()).then(|| self.scopes[self.scope_at_point(node.start_position()).0 as usize].span);
-            let holding: Vec<_> = plan
-                .arms_holding(at)
-                .filter(|(_, a)| contains(a.span, span))
-                .take_while(|(_, a)| contains(reach.within, a.span))
-                .map(|(c, _)| (c, false))
-                .chain(plan.deciding_tests(span).map(|c| (c, true)))
-                .filter(|(c, _)| contains(reach.within, c.span))
-                .filter(|(c, _)| born.is_none_or(|b| !plan.binds_each_pass(c, b)))
-                .filter(|(c, _)| held.is_none_or(|h| matches!(c.kind, ControlKind::Loop { .. }) || !contains(h, c.span)))
-                .collect();
-            // The scope the write is held to, and the one around each
-            // construct that carries it out.
-            let held_in = WriteScopes {
-                write: self.scopes[sid.0 as usize].span,
-                carried: holding
-                    .iter()
-                    .filter(|(c, _)| !plan.is_lifted(c))
-                    .map(|(c, _)| (c.span, self.scopes[self.holding_scope(&reach, c.span).0 as usize].span))
-                    .collect(),
+            let site = WriteSite {
+                place: &place,
+                at,
+                scope: sid,
+                home,
+                bound_from: None,
+                born,
+                written: span,
+                writes: Writes { at: &writes_of[&binding], kindless: escapes.then_some(span) },
+                held: escapes.then(|| self.scopes[self.scope_at_point(node.start_position()).0 as usize].span),
+                localizes: &|c| localizes(c, &binding),
             };
-            for Holding { construct: c, tested, past_unread } in plan.held(holding) {
-                // An `elsif` (a branch that is wholly another's arm) joins
-                // with the construct it is the arm of.
-                if (plan.is_lifted(c) && !tested) || writes.opened_by(c) {
-                    continue;
-                }
-                if tested && !minted.test(&place, c) {
-                    continue;
-                }
-                let joins = match c.kind {
-                    _ if tested => plan.tested_joins(c, None, writes, localizes(c, &binding), past_unread),
-                    ControlKind::Branch => plan.branch_joins(c, None, &held_in, span, writes, past_unread),
-                    ControlKind::Loop { .. } => plan.loop_joins(c, None, writes, localizes(c, &binding)),
-                    ControlKind::Try { .. } => plan.try_joins(c, None, writes),
-                    ControlKind::Block { .. } => plan.block_joins(c, None, writes),
-                };
-                if matches!(c.kind, ControlKind::Loop { .. }) {
-                    if let Some(h) = joins.iter().find(|j| j.role == JoinRole::Head) {
-                        if !heads.iter().any(|(of, p, _)| *of == c.span && *p == place) {
-                            heads.push((c.span, place.clone(), h.clone()));
-                        }
-                    }
-                }
-                // Each join held to the scope around its own construct, so a
-                // sibling arm never sees it: a branch closing one of `c`'s
-                // arms lands inside that arm, and held to `c`'s scope its
-                // landing would stand for the next arm's test.
-                for join in joins {
-                    let scope = reach.joins_scope(&self.scopes, join.of, std::slice::from_ref(&join));
-                    if minted.join(&place, &join) {
-                        landings.add(&place, &join, (scope != home).then(|| self.scopes[scope.0 as usize].span.end));
-                        let att = WitnessAttachment::Join { place: Box::new(place.clone()), of: join.of, role: join.role };
-                        witnesses.extend(join_arms(&att, &place, &join.arms, &proofs));
-                    }
+            for (scope, join) in plan.write_joins(&self.scopes, &site, &mut minted) {
+                landings.add(&place, &join, (scope != home).then(|| self.scopes[scope.0 as usize].span.end));
+                witnesses.extend(join_arms(&join.attachment(&place), &place, &join.arms, &proofs, &view));
+                if join.role == JoinRole::Head {
+                    heads.push((join.of, place.clone(), join));
                 }
             }
 
@@ -311,7 +263,8 @@ impl<'a> Builder<'a> {
         // answers nothing the value coming in still stands. One is minted
         // only where it narrows: every path out of the construct carries a
         // proof about the place, and some path is gone.
-        let narrowed = std::mem::take(&mut self.narrowed_arms);
+        let mut narrowed = std::mem::take(&mut self.narrowed_arms);
+        narrowed.seal();
         for seed in &seeds {
             let Some(test) = plan.guard_test(node_to_span(seed.construct), seed.asserts) else { continue };
             for (place, key_vars) in &seed.places {
@@ -325,14 +278,14 @@ impl<'a> Builder<'a> {
                     reach.within,
                     bound_from,
                     |of| proofs.get(&of).is_some_and(|ps| ps.iter().any(|(p, _)| *p == place)),
-                    |arm| narrowed.iter().any(|(p, over)| p == place && contains(*over, arm)),
+                    |arm| narrowed.holds(place, arm),
                 );
                 for after in joins {
                     if !minted.join(&place, &after) {
                         continue;
                     }
                     let scope = self.holding_scope(&reach, after.of);
-                    witnesses.extend(self.guard_region(place, key_vars, scope, after, &proofs));
+                    witnesses.extend(self.guard_region(place, key_vars, scope, after, &proofs, &view));
                 }
             }
         }
@@ -395,7 +348,7 @@ impl<'a> Builder<'a> {
                 }
                 let hd = WitnessAttachment::Join { place: Box::new(v.clone()), of: c.span, role: JoinRole::HeadDefined };
                 let key = WitnessAttachment::Place(Box::new(g.clone()));
-                for mut w in join_arms(&hd, v, &vh.arms, proofs) {
+                for mut w in join_arms(&hd, v, &plan.spelled_out(vh.arms.clone(), Writes::NONE), proofs, plan.view()) {
                     if matches!(w.payload, WitnessPayload::Edge(_)) {
                         let arm = std::mem::replace(&mut w.payload, WitnessPayload::Reset);
                         w.payload = WitnessPayload::KeyedArm { key: key.clone(), arm: Box::new(arm) };
@@ -472,9 +425,9 @@ impl<'a> Builder<'a> {
     /// The join a test makes, holding as a region from past its construct
     /// to the end of `scope`, cut where the place (or a key its subscripts
     /// read) is first written or disturbed.
-    fn guard_region(&self, place: &Place, key_vars: &[String], scope: ScopeId, join: BranchJoin, proofs: &Proofs<'_>) -> Vec<Witness> {
+    fn guard_region(&self, place: &Place, key_vars: &[String], scope: ScopeId, join: BranchJoin, proofs: &Proofs<'_>, view: &ControlView) -> Vec<Witness> {
         let end = self.scopes[scope.0 as usize].span.end;
-        guard_region_witnesses(place, join, end, proofs, |region| {
+        guard_region_witnesses(place, join, end, proofs, view, |region| {
             let disturbed = self.place_disturbed(self.place_disturbances.as_ref(), place, key_vars, scope, region.start, region);
             crate::model::file_analysis::cut_region(region, [disturbed])
         })

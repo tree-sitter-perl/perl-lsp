@@ -201,7 +201,7 @@ fn the_latest_write_is_the_same_through_the_index() {
     let mut indexed = 0;
     for seed in 0..400 {
         let bag = random_bag(seed);
-        indexed += usize::from(bag.live_at(&att, at(20, 0)).is_some());
+        indexed += usize::from(bag.live_at(&att, ReadPoint::position(at(20, 0))).is_some());
         for row in 0..18usize {
             for skips in [None, Some(Span { start: at(row.saturating_sub(2), 0), end: at(row, 9) })] {
                 let point = ReadPoint { at: at(row, 1), skips };
