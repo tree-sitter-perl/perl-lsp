@@ -22,7 +22,9 @@ stress/shapes/run.sh                    # shapes that grow, share and recur, thr
                                         # --heatmap under a 10 s wall and a memory bound (needs release
                                         # build); stops at the first failure. Each family runs at its
                                         # smallest and largest size and may grow at most 1.5x as fast as
-                                        # its source (`growth.tsv`); `ceilings.tsv` caps the few amounts
+                                        # its source under each counter its rows name (`growth.tsv`,
+                                        # `work.steps`/`work.bytes` = what the query budget is charged);
+                                        # the big run stops at that limit; `ceilings.tsv` caps the few amounts
                                         # that are facts, `xfail.tsv` names what fails today (XPASS = drop the row)
 ```
 

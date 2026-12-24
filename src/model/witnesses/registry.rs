@@ -375,6 +375,35 @@ fn at_its_point(key: &VisitedKey, q: &ReducerQuery) -> Option<VisitedKey> {
     Some(k)
 }
 
+/// Counts what a frame on `q` reads by payload (`hop.*`), and again for an
+/// `Expr` (`expr_hop.*`), whose recurring shapes are candidates for a
+/// parameterised conclusion.
+fn count_hops(bag: &WitnessBag, q: &ReducerQuery) {
+    let live = frame_window(bag, q);
+    let read: Box<dyn Iterator<Item = &Witness>> = match &live {
+        Some(live) => Box::new(live.iter().copied()),
+        None => Box::new(bag.iter_attachment(&q.attachment)),
+    };
+    let expr = matches!(q.attachment, WitnessAttachment::Expr(_));
+    for w in read {
+        let (hop, expr_hop) = match &w.payload {
+            WitnessPayload::InferredType(_) => ("hop.inferred_type", "expr_hop.inferred_type"),
+            WitnessPayload::Edge(_) => ("hop.edge", "expr_hop.edge"),
+            WitnessPayload::Invoke { .. } => ("hop.invoke", "expr_hop.invoke"),
+            WitnessPayload::ReturnExpr(_) => ("hop.return_expr", "expr_hop.return_expr"),
+            WitnessPayload::Fact { .. } => ("hop.fact", "expr_hop.fact"),
+            WitnessPayload::Derivation => ("hop.derivation", "expr_hop.derivation"),
+            WitnessPayload::Custom { .. } => ("hop.custom", "expr_hop.custom"),
+            WitnessPayload::Projected { .. } => ("hop.projected", "expr_hop.projected"),
+            _ => ("hop.other", "expr_hop.other"),
+        };
+        crate::util::ghost_stats::count(hop);
+        if expr {
+            crate::util::ghost_stats::count(expr_hop);
+        }
+    }
+}
+
 /// How much of an answer its reader reads. A value leaving its bag leaves
 /// no lazy right side behind: a `Whole` reader has every one typed; a
 /// `Top` reader keeps only what the answer's top decides (the classes it
@@ -4646,53 +4675,8 @@ impl ReducerRegistry {
         q: &ReducerQuery,
         state: &mut QueryState,
     ) -> std::sync::Arc<ReducedValue> {
-        // The chase has landed on a raw-derivation attachment: what does it
-        // read at EVERY attachment it enters, not just the `Expr` ones? An
-        // `Edge` is only expressible as a conclusion if what it points at is
-        // too, transitively.
-        if crate::util::ghost_stats::enabled() {
-            let live = frame_window(bag, q);
-            let read: Box<dyn Iterator<Item = &Witness>> = match &live {
-                Some(live) => Box::new(live.iter().copied()),
-                None => Box::new(bag.iter_attachment(&q.attachment)),
-            };
-            for w in read {
-                crate::util::ghost_stats::count(match &w.payload {
-                    WitnessPayload::InferredType(_) => "hop.inferred_type",
-                    WitnessPayload::Edge(_) => "hop.edge",
-                    WitnessPayload::Invoke { .. } => "hop.invoke",
-                    WitnessPayload::ReturnExpr(_) => "hop.return_expr",
-                    WitnessPayload::Fact { .. } => "hop.fact",
-                    WitnessPayload::Derivation => "hop.derivation",
-                    WitnessPayload::Custom { .. } => "hop.custom",
-                    WitnessPayload::Projected { .. } => "hop.projected",
-                    _ => "hop.other",
-                });
-            }
-        }
         if matches!(q.attachment, WitnessAttachment::Expr(_)) {
             TOUCHED_EXPR.with(|c| c.set(true));
-            // WHY the chase needs the raw derivation here. If these land in a
-            // few recurring payload shapes, each is a candidate for a
-            // PARAMETERISED conclusion (`ReturnExpr::Receiver` already is
-            // one — "returns its invocant", a function of the query rather
-            // than a value). If they are spread across everything, the
-            // derivation is genuinely open and no conclusion layer closes it.
-            if crate::util::ghost_stats::enabled() {
-                for w in bag.iter_attachment(&q.attachment) {
-                    crate::util::ghost_stats::count(match &w.payload {
-                        WitnessPayload::InferredType(_) => "expr_hop.inferred_type",
-                        WitnessPayload::Edge(_) => "expr_hop.edge",
-                        WitnessPayload::Invoke { .. } => "expr_hop.invoke",
-                        WitnessPayload::ReturnExpr(_) => "expr_hop.return_expr",
-                        WitnessPayload::Fact { .. } => "expr_hop.fact",
-                        WitnessPayload::Derivation => "expr_hop.derivation",
-                        WitnessPayload::Custom { .. } => "expr_hop.custom",
-                        WitnessPayload::Projected { .. } => "expr_hop.projected",
-                        _ => "expr_hop.other",
-                    });
-                }
-            }
         }
         // The query's budget ran out: every frame still open answers what
         // it has, and no frame opens. Marked as the depth cap marks, so no
@@ -4742,7 +4726,6 @@ impl ReducerRegistry {
         }
         let cost_frame = crate::util::query_budget::open_frame();
         let cuts_before = crate::util::query_budget::cuts();
-        crate::util::query_budget::charge_work(frame_window(bag, q).map_or_else(|| bag.witness_count(&q.attachment), |live| live.len()) as u64);
         // A cut closing at an open join is a loop's recurrence on itself
         // (`docs/adr/cfg-tier.md` §Loops).
         let joined = matches!(q.attachment, WitnessAttachment::Join { .. });
@@ -4754,6 +4737,12 @@ impl ReducerRegistry {
             if joined {
                 state.open_joins.push(pos);
             }
+            // Only a frame that opens reads its witnesses: a memo hit, or a
+            // question that closes on a frame already open, reads none.
+            if crate::util::ghost_stats::enabled() {
+                count_hops(bag, q);
+            }
+            crate::util::query_budget::charge_work(frame_window(bag, q).map_or_else(|| bag.witness_count(&q.attachment), |live| live.len()) as u64);
             #[cfg(test)]
             QUERY_REC_BODIES.with(|c| c.set(c.get() + 1));
             // Until the frame's system is solved: the calls that solve
