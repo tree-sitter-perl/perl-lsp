@@ -186,8 +186,12 @@ fn render_candidate_hover(
         let source = cs.origin_source()?;
         if let Some(i) = sym_at(analysis) {
             let sym = &analysis.symbols()[i];
+            // A call's label names what the call passes, which the
+            // declaration takes: no write after it moves that.
+            let label = analysis.ref_at(cs.cursor()).is_some_and(|r| matches!(r.kind, RefKind::HashKeyAccess { .. }));
+            let read = if label { sym.selection_span.start } else { cs.cursor() };
             return Some(render_symbol_hover(
-                sym, source, &sym.span.start, language, analysis, value_point(analysis, cs.cursor()), module_index,
+                sym, source, &sym.span.start, language, analysis, value_point(analysis, read), module_index,
                 call(sym)?,
             ));
         }
@@ -268,6 +272,7 @@ fn render_symbol_hover(
     module_index: Option<&dyn crate::model::file_analysis::CrossFileLookup>,
     via: Option<&CallView<'_>>,
 ) -> String {
+    let sym = analysis.value_declared_with(sym);
     let doc = |out: &mut String| {
         if let Some(d) = sym.doc() {
             out.push_str("\n\n");

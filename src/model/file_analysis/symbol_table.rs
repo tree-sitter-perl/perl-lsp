@@ -1046,6 +1046,19 @@ impl FileAnalysis {
         declared_together(self.symbols(), sym)
     }
 
+    /// What `sym` stands for as a value: a key declared with a variable or
+    /// field (a parameter a call may pass by name) is that one's; any other
+    /// symbol is its own.
+    pub fn value_declared_with<'s>(&'s self, sym: &'s Symbol) -> &'s Symbol {
+        if sym.kind != SymKind::HashKeyDef {
+            return sym;
+        }
+        self.declared_together(sym)
+            .filter(|t| matches!(t.kind, SymKind::Variable | SymKind::Field))
+            .min_by_key(|t| t.id)
+            .unwrap_or(sym)
+    }
+
     /// The post-build stamping passes: change what is known of each symbol.
     // Its callers are the pack lane's attribute/access-region stamps,
     // compiled behind the pack language features; a Perl-only build has no
