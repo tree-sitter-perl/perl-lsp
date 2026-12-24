@@ -2701,12 +2701,13 @@ impl QueryState {
     }
 
     /// Fill the cases of each call in the system of frame `name`: the call
-    /// dispatched on each receiver the system can reach, closed under what the
-    /// calls answer. `Err` with the reason where a case can't be had.
+    /// dispatched on each receiver its own receiver can be
+    /// (`engine::send_receivers`), closed under what the calls answer.
+    /// `Err` with the reason where a case can't be had.
     fn fill_sends(&mut self, reg: &ReducerRegistry, bag: &WitnessBag, name: u32, body: &InferredType, q: &ReducerQuery) -> Result<(), SendGap> {
         use super::solver::engine as eng;
         const CLASS_CAP: usize = 64;
-        let (sends, mut receivers, mut inside) = eng::system_sends(name, body);
+        let (sends, mut inside) = eng::system_sends(name, body);
         if sends.is_empty() {
             return Ok(());
         }
@@ -2715,14 +2716,23 @@ impl QueryState {
             return Err(SendGap::Why("send_foreign_bag"));
         }
         let mut cases: Vec<std::collections::BTreeMap<eng::Receiver, Option<InferredType>>> = vec![Default::default(); sends.len()];
+        // A case names a receiver only for the calls whose receiver its
+        // answer reaches: each call's receivers are read afresh, as the
+        // cases filled so far stand, until no call has one left to fill.
         loop {
             let mut grew = false;
-            for (i, (_, call)) in sends.iter().enumerate() {
-                let todo: Vec<(eng::Receiver, InferredType)> = receivers.iter().filter(|(k, _)| !cases[i].contains_key(*k)).map(|(k, t)| (k.clone(), t.clone())).collect();
+            for i in 0..sends.len() {
+                let receivers = {
+                    let filling = |k: u32| sends.iter().position(|(s, _)| *s == k).map(|j| cases[j].values().flatten().cloned().collect());
+                    eng::send_receivers(sends[i].0, Some((name, body)), &filling)
+                };
+                if receivers.len() > CLASS_CAP {
+                    return Err(SendGap::Why("send_classes"));
+                }
+                let call = &sends[i].1;
+                let todo: Vec<(eng::Receiver, InferredType)> = receivers.into_iter().filter(|(k, _)| !cases[i].contains_key(k)).collect();
                 for (key, receiver) in todo {
-                    if receivers.len() > CLASS_CAP {
-                        return Err(SendGap::Why("send_classes"));
-                    }
+                    grew = true;
                     let ret = reg.dispatch_invoke(bag, q, self, call.site, &call.callee, Some(receiver), call.args.clone(), call.exact, call.demand);
                     if ret.as_ref().is_some_and(|t| eng::holds_frame_open_above(name, t)) {
                         // The case is one of the call's terms as it stands:
@@ -2751,11 +2761,6 @@ impl QueryState {
                             };
                             t.rewrite(&mut |_| None, &mut |n| foreign(n)).unwrap_or(t)
                         });
-                    if let Some(t) = &ret {
-                        let before = receivers.len();
-                        eng::receivers_in(t, &mut receivers);
-                        grew |= receivers.len() != before;
-                    }
                     cases[i].insert(key, ret);
                 }
             }

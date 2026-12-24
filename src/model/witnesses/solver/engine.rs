@@ -657,36 +657,73 @@ pub fn solve_frame(name: u32, body: &InferredType, rules: LangRules, names: &dyn
 }
 
 /// The calls of the system of frame `name` (body `body`) whose cases are
-/// still to be filled, and every receiver the system's values name: what a
-/// receiver in it can be dispatched as, before any call adds its own.
-pub fn system_sends(name: u32, body: &InferredType) -> (Vec<(u32, SendCall)>, Receivers, Vec<u32>) {
+/// still to be filled, and the system's unknowns.
+pub fn system_sends(name: u32, body: &InferredType) -> (Vec<(u32, SendCall)>, Vec<u32>) {
     let inside = system(name, body);
-    let mut receivers = Receivers::new();
-    receivers_in(body, &mut receivers);
-    let mut sends = Vec::new();
-    for k in &inside {
-        if let Some(a) = aux_of(*k) {
-            receivers_in(&a.base, &mut receivers);
-            match a.op {
-                AuxOp::Extend { value: Some(v), .. } => receivers_in(&v, &mut receivers),
-                AuxOp::Send(call) => {
-                    call.args.iter().for_each(|t| receivers_in(t, &mut receivers));
-                    sends.push((*k, *call));
-                }
-                AuxOp::Ask(ask) => {
-                    ask.args.iter().for_each(|t| receivers_in(t, &mut receivers));
-                    ask.answer.iter().for_each(|t| receivers_in(t, &mut receivers));
-                    ask.otherwise.iter().for_each(|t| receivers_in(t, &mut receivers));
-                }
-                AuxOp::Relay { writes } => writes.iter().filter_map(|(_, v)| v.as_ref()).for_each(|v| receivers_in(v, &mut receivers)),
-                AuxOp::Extend { value: None, .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
-            }
+    let sends = inside
+        .iter()
+        .filter_map(|k| match aux_of(*k)?.op {
+            AuxOp::Send(call) => Some((*k, *call)),
+            _ => None,
+        })
+        .collect();
+    (sends, inside)
+}
+
+/// The terms the solver reads the value of the aux `a` from (`SysKey`'s
+/// lowering of each operation): a write's base and what it writes, a
+/// read's base, a call's cases (`cases`, where given, stands for those of
+/// a call still being filled), a question's answer. A call's receiver and
+/// arguments, and a question's, are no part of its value: they reach it
+/// only through what a case or the answer holds.
+fn value_terms<'a>(a: &'a Aux, cases: Option<&'a [InferredType]>) -> Vec<&'a InferredType> {
+    match &a.op {
+        AuxOp::Extend { value, .. } => std::iter::once(&a.base).chain(value).collect(),
+        AuxOp::Relay { writes } => std::iter::once(&a.base).chain(writes.iter().filter_map(|(_, v)| v.as_ref())).collect(),
+        AuxOp::Project(_) | AuxOp::Reference { .. } => vec![&a.base],
+        AuxOp::Send(call) => match cases {
+            Some(ts) => ts.iter().collect(),
+            None => call.cases.iter().filter_map(|(_, t)| t.as_ref()).collect(),
+        },
+        AuxOp::Ask(ask) => ask.answer.iter().collect(),
+    }
+}
+
+/// Every receiver the call `send` can be dispatched on: each one its
+/// receiver's value can hold, read off the terms that value is made of
+/// through every unknown it reaches (`value_terms`). A receiver only
+/// another call of the system reaches is no case of this one: the solver
+/// reads a case only where the receiver is that class (`Guard::Isa`).
+/// The walk follows the lowering's terms, so the two read the same value.
+/// `frame` is the frame whose system is being filled, with its body (it
+/// is no set-aside unknown, so its equation is not in the tables);
+/// `filling` gives the cases of a call still being filled.
+pub fn send_receivers(send: u32, frame: Option<(u32, &InferredType)>, filling: &dyn Fn(u32) -> Option<Vec<InferredType>>) -> Receivers {
+    let mut out = Receivers::new();
+    let Some(a) = aux_of(send) else { return out };
+    let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    let mut stack: Vec<u32> = Vec::new();
+    let take = |t: &InferredType, out: &mut Receivers, stack: &mut Vec<u32>| {
+        receivers_in(t, out);
+        stack.extend(t.passes_named());
+    };
+    take(&a.base, &mut out, &mut stack);
+    while let Some(n) = stack.pop() {
+        if !seen.insert(n) {
+            continue;
         }
-        if let Some(b) = DEFERRED.with(|d| d.borrow().get(k).cloned()) {
-            receivers_in(&b, &mut receivers);
+        if let Some(a) = aux_of(n) {
+            let filled = filling(n);
+            for t in value_terms(&a, filled.as_deref()) {
+                take(t, &mut out, &mut stack);
+            }
+        } else if let Some(b) = deferred_body(n) {
+            take(&b, &mut out, &mut stack);
+        } else if let Some((_, body)) = frame.filter(|(f, _)| *f == n) {
+            take(body, &mut out, &mut stack);
         }
     }
-    (sends, receivers, inside)
+    out
 }
 
 /// Each value a call can be dispatched on, by its case key.
@@ -874,32 +911,13 @@ fn held_open(table: &[(u32, Vec<u32>)], live: &HashMap<u32, Vec<u32>>) -> std::c
 }
 
 /// Whether every call among the unknowns `inside` has a case for each
-/// receiver the system names (`system_sends`): a call missing one has no
-/// equation the solver can read without dispatching it.
+/// receiver it can be dispatched on (`send_receivers`): a call missing one
+/// has no equation the solver can read without dispatching it.
 pub fn sends_filled(inside: &[u32]) -> bool {
-    let mut receivers = Receivers::new();
-    let mut sends: Vec<SendCall> = Vec::new();
-    for k in inside {
-        if let Some(a) = aux_of(*k) {
-            receivers_in(&a.base, &mut receivers);
-            match a.op {
-                AuxOp::Extend { value: Some(v), .. } => receivers_in(&v, &mut receivers),
-                AuxOp::Send(call) => {
-                    call.args.iter().for_each(|t| receivers_in(t, &mut receivers));
-                    sends.push(*call);
-                }
-                AuxOp::Ask(ask) => {
-                    ask.args.iter().chain(&ask.answer).chain(&ask.otherwise).for_each(|t| receivers_in(t, &mut receivers));
-                }
-                AuxOp::Relay { writes } => writes.iter().filter_map(|(_, v)| v.as_ref()).for_each(|v| receivers_in(v, &mut receivers)),
-                AuxOp::Extend { value: None, .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
-            }
-        }
-        if let Some(b) = deferred_body(*k) {
-            receivers_in(&b, &mut receivers);
-        }
-    }
-    sends.iter().all(|c| receivers.keys().all(|r| c.cases.iter().any(|(k, _)| k == r)))
+    inside.iter().all(|k| match aux_of(*k).map(|a| a.op) {
+        Some(AuxOp::Send(call)) => send_receivers(*k, None, &|_| None).keys().all(|r| call.cases.iter().any(|(on, _)| on == r)),
+        _ => true,
+    })
 }
 
 /// Solve the unknowns `inside` set aside (aux and deferred frames), whose
@@ -1653,6 +1671,56 @@ mod tests {
     fn a_hold_of_a_frame_outside_the_system_is_refused() {
         let t = ty(json!({ "Union": ["String", hold(3)] }));
         assert_eq!(solve_frames(&[Equation { name: 7, term: EqTerm::Body(&t) }], LangRules::PERL).err(), Some(Unspelled::Foreign(3)));
+    }
+
+    fn send_on(base: InferredType, args: Vec<InferredType>) -> InferredType {
+        let call = SendCall {
+            site: tree_sitter::Point::default(),
+            callee: crate::model::witnesses::Callee::Method { name: "m".into(), lookup: crate::model::witnesses::Lookup::Receiver, constructs: false },
+            args: crate::model::witnesses::reducers::PassedArgs::from_places(args, None),
+            exact: true,
+            demand: crate::model::witnesses::reducers::Handed { demand: None, forwarded: false },
+            bag: 0,
+            cases: Vec::new(),
+        };
+        mint_aux(base, AuxOp::Send(Box::new(call)))
+    }
+
+    fn classes(r: &Receivers) -> Vec<String> {
+        r.keys().map(|k| k.text().to_string()).collect()
+    }
+
+    fn pass_of(t: &InferredType) -> u32 {
+        match t {
+            InferredType::Pending { pass, .. } => *pass,
+            other => panic!("not a hold: {other:?}"),
+        }
+    }
+
+    /// `$c->_copy($y)` beside `$x->badd(...)` in one system: each call is
+    /// dispatched on the receivers its own receiver can be, never on the
+    /// other call's, nor on an argument (the solver reads a case only where
+    /// the receiver is that class).
+    #[test]
+    fn a_call_is_dispatched_only_on_what_its_own_receiver_can_be() {
+        let _scope = Scope::enter();
+        let a = send_on(InferredType::ClassName("Calc".into()), vec![InferredType::ClassName("Arg".into())]);
+        let b = send_on(InferredType::ClassName("BigFloat".into()), vec![]);
+        assert_eq!(classes(&send_receivers(pass_of(&a), None, &|_| None)), vec!["Calc"]);
+        assert_eq!(classes(&send_receivers(pass_of(&b), None, &|_| None)), vec!["BigFloat"]);
+        // A receiver read through an operation and through the frame being
+        // solved (`$x = $x->m` round a loop) is reached through their terms;
+        // a case filled so far adds what it answers.
+        let frame = 7;
+        let body = ty(json!({ "Union": [{ "ClassName": "Loop" }, hold(frame)] }));
+        let c = send_on(InferredType::pending(frame, None), vec![]);
+        assert_eq!(classes(&send_receivers(pass_of(&c), Some((frame, &body)), &|_| None)), vec!["Loop"]);
+        // `$x->m->n`: `n`'s receiver is what `m` answers, not `m`'s receiver.
+        let d = send_on(c.clone(), vec![]);
+        assert!(send_receivers(pass_of(&d), Some((frame, &body)), &|_| None).is_empty());
+        let filling = |k: u32| (k == pass_of(&c)).then(|| vec![InferredType::ClassName("Answer".into())]);
+        assert_eq!(classes(&send_receivers(pass_of(&d), Some((frame, &body)), &filling)), vec!["Answer"]);
+        forget_aux(&[pass_of(&a), pass_of(&b), pass_of(&c), pass_of(&d)]);
     }
 
     #[test]
