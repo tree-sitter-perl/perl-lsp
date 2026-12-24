@@ -3,6 +3,7 @@
 //! way a hint (`T|…`) used to survive from one end and drop from the other.
 
 use super::*;
+use serde_json::json;
 
 fn analyze(src: &str) -> FileAnalysis {
     let mut parser = crate::build::builder::create_parser();
@@ -21,19 +22,33 @@ fn same_from_either_end(src: &str) -> FileAnalysis {
     fa
 }
 
-/// Asserts what the expression spelled `text` (its last one) answers in a
-/// pass over the file's questions, asked first to last and last to first.
-fn reads_from_either_end(src: &str, text: &str, answer: Option<InferredType>) {
+/// Asserts what the question `asked` answers in a pass over the file's
+/// questions, asked first to last and last to first.
+fn answers_from_either_end(src: &str, asked: serde_json::Value, answer: serde_json::Value) {
     let fa = analyze(src);
-    let start = at(src, text);
-    let end = Point::new(start.row, start.column + text.len());
-    let asked = serde_json::json!(crate::model::witnesses::WitnessAttachment::Expr(Span { start, end }));
-    let answer = serde_json::json!(answer);
     for reverse in [false, true] {
         let answers = fa.registry_answers(reverse);
-        let read = answers.iter().find(|a| a[0] == asked).unwrap_or_else(|| panic!("`{text}` is asked"));
-        assert_eq!(read[1].get("type").unwrap_or(&serde_json::Value::Null), &answer, "`{text}`, asked last first: {reverse}");
+        let read = answers.iter().find(|a| a[0] == asked).unwrap_or_else(|| panic!("{asked} is asked"));
+        assert_eq!(read[1], answer, "{asked}, asked last first: {reverse}");
     }
+}
+
+/// `answers_from_either_end` of the expression spelled `text` (its last one).
+fn reads_from_either_end(src: &str, text: &str, answer: Option<InferredType>) {
+    let start = at(src, text);
+    let end = Point::new(start.row, start.column + text.len());
+    let asked = json!(crate::model::witnesses::WitnessAttachment::Expr(Span { start, end }));
+    answers_from_either_end(src, asked, answer.map_or(json!(null), |t| json!({ "type": t })));
+}
+
+/// The value of the file's first variable, all its writes joined.
+fn first_variable() -> serde_json::Value {
+    json!({ "Place": { "path": [], "root": { "Lexical": 0 } } })
+}
+
+/// How the sub `name` of `package` ends, or what it returns (`aspect`).
+fn of_sub(package: &str, name: &str, aspect: &str) -> serde_json::Value {
+    json!({ "Member": { "aspect": aspect, "name": name, "owner": package, "space": 0 } })
 }
 
 fn an(class: &str) -> InferredType {
@@ -301,38 +316,50 @@ fn a_ref_of_an_object_that_may_be_a_hash_names_its_class() {
 }
 1;
 "#;
-    let fa = same_from_either_end(src);
-    let made = fa.inferred_type_via_bag_ctx("$copy", crate::model::witnesses::ReadPoint::position(at(src, "$copy->{_m}")), None);
+    let made = analyze(src).inferred_type_via_bag_ctx("$copy", crate::model::witnesses::ReadPoint::position(at(src, "$copy->{_m}")), None);
     assert!(made.as_ref().is_some_and(|t| t.receiver_arms().iter().any(|a| a.class_name() == Some("main"))), "{made:?}");
+    let start = at(src, "ref($x)");
+    let named = InferredType::Open(Box::new(InferredType::FirstParam { package: "main".into() }));
+    let tag = InferredType::RefTagOf {
+        subject: Some("$x".into()),
+        site: Span { start, end: Point::new(start.row, start.column + "ref($x)".len()) },
+        via: RefTagFn::Ref,
+        of: None,
+        names: Some(Box::new(named)),
+    };
+    reads_from_either_end(src, "ref($x)", Some(tag));
 }
 
 /// A call that answers nothing is a value nothing types where a loop joins
 /// it: closed as "no answer", the loop read the `undef` it was entered with.
 #[test]
 fn a_loop_over_a_call_nothing_types_is_untyped() {
-    same_from_either_end(r#"my $x;
+    let src = r#"my $x;
 while ($c--) { $x = f1($x); }
 1;
-"#);
+"#;
+    answers_from_either_end(src, first_variable(), json!(null));
 }
 
 /// A sub that only calls itself gives nothing, at each call and as a whole:
 /// one call read as "no answer" beside the other read as nothing.
 #[test]
 fn two_calls_a_sub_makes_of_itself_are_one_value() {
-    same_from_either_end(r#"sub f2 { my ($self, $c) = @_;
+    let src = r#"sub f2 { my ($self, $c) = @_;
     return f2($g);
     $self->f2($g);
 }
 1;
-"#);
+"#;
+    answers_from_either_end(src, of_sub("main", "f2", "Returns"), json!(null));
+    reads_from_either_end(src, "$self->f2($g)", Some(InferredType::Never));
 }
 
 /// `exit` and `die` past a call that comes back only through this sub: each
 /// way it ends is found once the one before it is.
 #[test]
 fn how_a_sub_ends_can_hang_on_how_it_ended() {
-    same_from_either_end(r#"sub f0 { my ($self, $c) = @_;
+    let src = r#"sub f0 { my ($self, $c) = @_;
     if ($self->f2($x)) { }
 }
 $h{k} = f0($y);
@@ -343,25 +370,29 @@ sub f2 {
     die 'e';
 }
 1;
-"#);
+"#;
+    // comes back or dies
+    answers_from_either_end(src, of_sub("main", "f2", "Effects"), json!({ "ends": 3 }));
 }
 
 /// Every write of `$g` is a call that never comes back: a join only its own
 /// arms enter holds nothing, not anything.
 #[test]
 fn a_write_of_a_call_that_exits_is_no_value() {
-    same_from_either_end(r#"package A;
+    let src = r#"package A;
 my ($g, @l, %h);
 sub f0 { $g = f1($g); $g ||= f1($g); }
 sub f1 { exit; }
 1;
-"#);
+"#;
+    answers_from_either_end(src, of_sub("A", "f0", "Returns"), json!(null));
+    reads_from_either_end(src, "f1($g)", Some(InferredType::Never));
 }
 
 /// The same where the only arm is the join's own place.
 #[test]
 fn a_join_its_own_place_enters_holds_nothing() {
-    same_from_either_end(r#"my ($g, @l, %h);
+    let src = r#"my ($g, @l, %h);
 sub f1 {
     return f3($x);
 }
@@ -370,38 +401,46 @@ sub f3 {
     exit;
 }
 1;
-"#);
+"#;
+    reads_from_either_end(src, "$g", None);
+    reads_from_either_end(src, "f3($x)", Some(InferredType::Never));
 }
 
 /// `||` past a key nothing wrote: a value that is only undef or missing has
 /// no defined part, marked missing or not.
 #[test]
 fn a_missing_key_is_not_defined() {
-    same_from_either_end(r#"my ($g, @l, %h);
+    let src = r#"my ($g, @l, %h);
 my ($x, $y);
 while ($c--) { $g ||= $x->{k}; }
 1;
-"#);
+"#;
+    answers_from_either_end(src, first_variable(), json!({ "type": { "Hopefully": "Undef" } }));
 }
 
 /// A reference taken to a list the solver still holds is solved with it,
 /// whatever stands beside the name.
 #[test]
 fn a_reference_to_a_list_still_being_solved_waits_for_it() {
-    same_from_either_end(r#"package A;
+    let src = r#"package A;
 my ($g, @l, %h);
 sub f0 { my ($self, $c) = @_; push @l, [$g, $self->f0($c)]; }
 sub f1 { push @l, 1; $g->{k} = \@l; return [$c, 1]; }
 sub f2 { @l = (\@l, @l); }
 1;
-"#);
+"#;
+    // a list of numbers and references to itself
+    let list = json!({ "Sequence": { "form": 0, "layout": [1, 0], "slots": { "Def": [{ "RecVar": 0 }] } } });
+    let item = json!({ "Rec": { "defs": { "Def": [{ "Open": { "Union": ["Numeric", list] } }] }, "names": null, "root": 0 } });
+    let answer = json!({ "Sequence": { "form": 0, "layout": [1, 0], "slots": { "Def": [item] } } });
+    reads_from_either_end(src, "\\@l", Some(serde_json::from_value(answer).expect("a type")));
 }
 
 /// The list, the hash in it and the reference back are one recursion from
 /// each of its members.
 #[test]
 fn a_list_holds_a_hash_that_holds_the_list() {
-    same_from_either_end(r#"my ($g, @l, %h);
+    let src = r#"my ($g, @l, %h);
 sub f1 {
     push @l, \%h;
     return \@l;
@@ -410,14 +449,24 @@ sub f2 {
     $h{k} = \@l;
 }
 1;
-"#);
+"#;
+    let hash = json!({ "Open": { "HashWithKeys": {
+        "form": 0,
+        "keys": { "Def": [["k", { "Hopefully": { "RecVar": 1 } }]] },
+        "rest": { "key": "Unknown", "value": "Unknown" },
+    } } });
+    let list = json!({ "Open": { "Sequence": { "form": 0, "layout": [1, 0], "slots": { "Def": [{ "RecVar": 0 }] } } } });
+    let item = json!({ "Rec": { "defs": { "Def": [hash, list] }, "names": null, "root": 0 } });
+    let answer = json!({ "type": { "Sequence": { "form": 0, "layout": [1, 0], "slots": { "Def": [item] } } } });
+    answers_from_either_end(src, of_sub("main", "f1", "Returns"), answer.clone());
+    answers_from_either_end(src, of_sub("main", "f2", "Returns"), answer);
 }
 
 /// `$x = f0($c)` asks for one value of the list `f1` gives: how many it
 /// holds, never the list, though the call is on its own path.
 #[test]
 fn a_recursive_call_for_one_value_is_not_the_list() {
-    same_from_either_end(r#"package A;
+    let src = r#"package A;
 use strict;
 sub f0 {
     f1($x);
@@ -427,7 +476,8 @@ sub f1 { my ($x, $y);
     @l = ($x, @l);
 }
 1;
-"#);
+"#;
+    reads_from_either_end(src, "f0($c)", Some(InferredType::Numeric));
 }
 
 /// `ref $x` names the class `$x` is, still being solved: the call on the
