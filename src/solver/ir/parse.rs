@@ -356,6 +356,9 @@ fn write_hop(h: &Value) -> Hop {
     if let Some(k) = h.get("Hash").and_then(|k| k.as_str()) {
         return Hop::Hash(k.to_string());
     }
+    if let Some(k) = h.get("Default").and_then(|k| k.as_str()) {
+        return Hop::Default(k.to_string());
+    }
     if let Some(i) = h.get("Index").and_then(|i| i.as_i64()) {
         return Hop::Index(i);
     }
@@ -374,7 +377,10 @@ fn write_hop(h: &Value) -> Hop {
         Some("Shift") => Hop::Shift,
         Some("Pop") => Hop::Pop,
         Some("Insert") => Hop::Insert,
+        Some("Extend") => Hop::Extend,
         Some("Merge") => Hop::Merge,
+        Some("Reorder") => Hop::Reorder,
+        Some("AnyEntry") => Hop::AnyEntry,
         Some("Clear") => Hop::Clear,
         Some("Remove") => Hop::Remove,
         _ => Hop::Other(h.to_string()),
