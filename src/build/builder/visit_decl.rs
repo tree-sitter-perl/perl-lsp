@@ -1553,7 +1553,7 @@ impl<'a> Builder<'a> {
     /// The names this file calls as methods.
     pub(super) fn method_call_names(&self) -> std::collections::HashSet<&str> {
         self.refs
-            .iter()
+            .every()
             .filter(|r| matches!(r.kind, RefKind::MethodCall { .. }))
             .map(|r| crate::model::conventions::MethodToken::parse(&r.target_name).name())
             .collect()
@@ -1613,7 +1613,7 @@ impl<'a> Builder<'a> {
     pub(super) fn flag_receiver_symbols(&mut self) {
         let receivers: Vec<(String, Point)> = self
             .symbols
-            .iter()
+            .every()
             .filter_map(|s| match &s.detail {
                 SymbolDetail::Sub { params, .. } => params.first(),
                 _ => None,

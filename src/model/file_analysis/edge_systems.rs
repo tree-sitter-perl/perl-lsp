@@ -79,7 +79,7 @@ impl FileAnalysis {
             }
         }
         // A callable no package owns is asked by its name alone.
-        for s in self.symbols() {
+        for s in self.symbols().every() {
             if matches!(s.kind, SymKind::Sub | SymKind::Method) && s.package.is_none() && !matches!(s.detail, SymbolDetail::Sub { lexical: true, .. }) {
                 let att = WitnessAttachment::Symbol(s.id);
                 take(&att, ConclusionKey::SubByName(s.name.clone()));
@@ -92,7 +92,7 @@ impl FileAnalysis {
         // A write files a slot under its name alone (`SlotWrites`) where the
         // class of its object is the read's to say: another file can ask it
         // of any class of this one, and no read here need name the slot.
-        let declared = self.symbols().iter().filter(|s| matches!(s.kind, SymKind::Package | SymKind::Class)).map(|s| &s.name);
+        let declared = self.symbols().every().filter(|s| matches!(s.kind, SymKind::Package | SymKind::Class)).map(|s| &s.name);
         let classes: std::collections::BTreeSet<&String> = declared.chain(self.packages.keys()).collect();
         for att in self.witnesses.attachments() {
             let WitnessAttachment::SlotWrites { space, name } = att else { continue };

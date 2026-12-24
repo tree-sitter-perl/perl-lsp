@@ -8,6 +8,7 @@
 //! delegates its symbol-shaped queries to it.
 
 use super::*;
+use std::sync::OnceLock;
 
 /// Every symbol in one file, plus the derived lookups over them.
 ///
@@ -46,9 +47,27 @@ pub struct SymbolTable {
     #[serde(skip, default)]
     by_place: Vec<SymbolId>,
 
-    /// The handlers and hash keys each class owns.
+    /// The handlers each class owns.
     #[serde(skip, default)]
-    owned: HashMap<String, Vec<SymbolId>>,
+    handlers: HashMap<String, Vec<SymbolId>>,
+
+    /// The hash keys each owner declares, under every owner that finds them
+    /// (`HashKeyOwner::found_by`).
+    #[serde(skip, default)]
+    keys: HashMap<HashKeyOwner, Vec<SymbolId>>,
+
+    /// The constructors, by their class.
+    #[serde(skip, default)]
+    constructors: Vec<SymbolId>,
+
+    /// The types by their name's last segment, and the bodies the callables
+    /// and the packages span: worked out when first asked.
+    #[serde(skip, default)]
+    leaves: OnceLock<HashMap<String, Vec<SymbolId>>>,
+    #[serde(skip, default)]
+    callables: OnceLock<Nested<(Span, SymbolId)>>,
+    #[serde(skip, default)]
+    packages: OnceLock<Nested<(Span, SymbolId)>>,
 }
 
 /// The symbols under one name, in the orders its readers ask for. Each
@@ -97,11 +116,25 @@ fn named_as(s: &Symbol) -> NamedAs {
     }
 }
 
-/// The class that owns a handler or an instance slot.
-fn owning_class(s: &Symbol) -> Option<&str> {
+/// The class that owns a handler.
+fn handling_class(s: &Symbol) -> Option<&str> {
     match &s.detail {
         SymbolDetail::Handler { owner, .. } => owner.class(),
-        SymbolDetail::HashKeyDef { owner: HashKeyOwner::Class(c), .. } => Some(c),
+        _ => None,
+    }
+}
+
+fn key_owner(s: &Symbol) -> Option<&HashKeyOwner> {
+    match &s.detail {
+        SymbolDetail::HashKeyDef { owner, .. } => Some(owner),
+        _ => None,
+    }
+}
+
+/// The class a key is an instance slot of.
+fn slot_class(s: &Symbol) -> Option<&str> {
+    match key_owner(s)? {
+        HashKeyOwner::Class(c) => Some(c),
         _ => None,
     }
 }
@@ -116,7 +149,7 @@ enum Home<'a> {
 
 fn home(as_a: NamedAs, s: &Symbol) -> Home<'_> {
     match as_a {
-        NamedAs::Slot => Home::Class(owning_class(s)),
+        NamedAs::Slot => Home::Class(slot_class(s)),
         NamedAs::Keyed => Home::Scope(s.scope.0),
         _ => Home::Package(s.package.as_deref()),
     }
@@ -143,7 +176,9 @@ struct FiledUnder {
     at: Point,
     place: InForce,
     gate: Option<String>,
-    owner: Option<String>,
+    handler_of: Option<String>,
+    key_of: Option<HashKeyOwner>,
+    constructs: bool,
     keyed: bool,
 }
 
@@ -153,7 +188,9 @@ impl FiledUnder {
             at: s.selection_span.start,
             place: in_force(s),
             gate: gate(s).map(str::to_string),
-            owner: owning_class(s).map(str::to_string),
+            handler_of: handling_class(s).map(str::to_string),
+            key_of: key_owner(s).cloned(),
+            constructs: s.is_constructor(),
             keyed: is_keyed(s),
         }
     }
@@ -288,7 +325,7 @@ impl SymbolTable {
             wanted.entry(name).or_default().insert(at);
         }
         let mut out = Vec::new();
-        for s in self.iter().filter(|s| s.kind == SymKind::Variable) {
+        for s in self.every().filter(|s| s.kind == SymKind::Variable) {
             let Some(sites) = wanted.get_mut(&s.name) else { continue };
             let covered: Vec<Point> = sites.range(s.span.start..=s.span.end).copied().collect();
             for at in &covered {
@@ -304,11 +341,14 @@ impl SymbolTable {
     /// The first symbol each of `tokens` declares.
     pub fn declared_by(&self, tokens: impl Iterator<Item = Span>) -> Vec<SymbolId> {
         let mut wanted: HashSet<Span> = tokens.collect();
-        self.iter().filter(|s| wanted.remove(&s.selection_span)).map(|s| s.id).collect()
+        self.every().filter(|s| wanted.remove(&s.selection_span)).map(|s| s.id).collect()
     }
 
     fn touched(&mut self) {
         self.generation = crate::model::witnesses::next_generation();
+        self.leaves = OnceLock::new();
+        self.callables = OnceLock::new();
+        self.packages = OnceLock::new();
     }
 
     /// The content's generation (`touched`).
@@ -344,9 +384,10 @@ impl SymbolTable {
         }
     }
 
-    /// Every symbol in order: for a pass over the file. A reader after one
-    /// name asks `named`, `named_in` or `variable_in_force`.
-    pub fn iter(&self) -> Rows<'_, Symbol> {
+    /// Every symbol in order: for a pass that reads the file once. A reader
+    /// after one name asks `named`, `named_in` or `variable_in_force`.
+    /// `layering_tests::whole_table_reads_are_listed` lists the callers.
+    pub fn every(&self) -> Rows<'_, Symbol> {
         Rows::of(&self.symbols)
     }
 
@@ -393,16 +434,24 @@ impl SymbolTable {
         let s = sym(id);
         file_by(&mut self.by_place, id, |id| (sym(id).selection_span.start, id));
         let Some(named) = self.by_name.get_mut(&s.name) else { return };
-        if let Some(class) = owning_class(s) {
-            if !self.owned.contains_key(class) {
-                self.owned.insert(class.to_string(), Vec::new());
+        if let Some(class) = handling_class(s) {
+            if !self.handlers.contains_key(class) {
+                self.handlers.insert(class.to_string(), Vec::new());
             }
-            if let Some(owned) = self.owned.get_mut(class) {
-                file_by(owned, id, |id| id);
+            if let Some(handlers) = self.handlers.get_mut(class) {
+                file_by(handlers, id, |id| id);
             }
-            if s.kind == SymKind::HashKeyDef {
-                file_by(&mut named.filed, (NamedAs::Slot, id), |(a, id)| (a, home(a, sym(id)), id));
+        }
+        if let Some(owner) = key_owner(s) {
+            for owner in std::iter::once(owner.clone()).chain(owner.wider()) {
+                file_by(self.keys.entry(owner).or_default(), id, |id| id);
             }
+        }
+        if slot_class(s).is_some() {
+            file_by(&mut named.filed, (NamedAs::Slot, id), |(a, id)| (a, home(a, sym(id)), id));
+        }
+        if s.is_constructor() {
+            file_by(&mut self.constructors, id, |id| (sym(id).package.as_deref(), id));
         }
         if is_keyed(s) {
             file_by(&mut named.filed, (NamedAs::Keyed, id), |(a, id)| (a, home(a, sym(id)), id));
@@ -429,10 +478,18 @@ impl SymbolTable {
         let s = sym(id);
         take(&mut self.by_place, id, |i| (sym(i).selection_span.start, i) < (was.at, id));
         let Some(named) = self.by_name.get_mut(&s.name) else { return };
-        if let Some(class) = was.owner.as_deref() {
-            if let Some(owned) = self.owned.get_mut(class) {
-                take(owned, id, |i| i < id);
+        if let Some(handlers) = was.handler_of.as_deref().and_then(|class| self.handlers.get_mut(class)) {
+            take(handlers, id, |i| i < id);
+        }
+        for owner in was.key_of.iter().flat_map(|owner| std::iter::once(owner.clone()).chain(owner.wider())) {
+            if let Some(keys) = self.keys.get_mut(&owner) {
+                take(keys, id, |i| i < id);
             }
+        }
+        if was.constructs {
+            take(&mut self.constructors, id, |i| (sym(i).package.as_deref(), i) < (s.package.as_deref(), id));
+        }
+        if let Some(HashKeyOwner::Class(class)) = &was.key_of {
             take(&mut named.filed, (NamedAs::Slot, id), |(a, i)| {
                 (a, home(a, sym(i)), i) < (NamedAs::Slot, Home::Class(Some(class)), id)
             });
@@ -550,9 +607,50 @@ impl SymbolTable {
         self.found(run_of(&self.by_place, row, |id| self[id.0 as usize].selection_span.start.row))
     }
 
-    /// The handlers and hash keys `class` owns.
-    pub fn owned_by(&self, class: &str) -> Found<'_, Symbol, SymbolId> {
-        self.found(self.owned.get(class).map_or(&[], |v| v.as_slice()))
+    /// The handlers `class` owns.
+    pub fn handlers_of(&self, class: &str) -> Found<'_, Symbol, SymbolId> {
+        self.found(self.handlers.get(class).map_or(&[], |v| v.as_slice()))
+    }
+
+    /// The hash keys a lookup of `owner`'s finds (`HashKeyOwner::found_by`).
+    pub fn keys_of(&self, owner: &HashKeyOwner) -> Found<'_, Symbol, SymbolId> {
+        self.found(self.keys.get(owner).map_or(&[], |v| v.as_slice()))
+    }
+
+    /// The constructors filed under `class`.
+    pub fn constructors_in(&self, class: Option<&str>) -> Found<'_, Symbol, SymbolId> {
+        self.found(run_of(&self.constructors, class, |id| self[id.0 as usize].package.as_deref()))
+    }
+
+    /// The packages and classes whose name ends in the segment `leaf`.
+    /// `names` is the file's own.
+    pub fn types_with_leaf(&self, leaf: &str, names: &NameSpellings) -> Found<'_, Symbol, SymbolId> {
+        let leaves = self.leaves.get_or_init(|| {
+            let mut leaves: HashMap<String, Vec<SymbolId>> = HashMap::new();
+            for s in self.every().filter(|s| matches!(s.kind, SymKind::Package | SymKind::Class)) {
+                leaves.entry(name_match_key(&s.name, names)).or_default().push(s.id);
+            }
+            leaves
+        });
+        self.found(leaves.get(leaf).map_or(&[], |v| v.as_slice()))
+    }
+
+    /// The bodies of the symbols `is` holds of, nested; of two over the
+    /// same text the first declared is the inner.
+    fn bodies(&self, is: impl Fn(SymKind) -> bool) -> Nested<(Span, SymbolId)> {
+        self.every().rev().filter(|s| is(s.kind)).map(|s| (s.span, s.id)).collect::<Vec<_>>().into()
+    }
+
+    /// The innermost callable whose span holds `point`.
+    pub fn callable_spanning(&self, point: Point) -> Option<&Symbol> {
+        let callables = self.callables.get_or_init(|| self.bodies(|k| matches!(k, SymKind::Sub | SymKind::Method)));
+        callables.at(point).map(|&(_, id)| &self[id.0 as usize])
+    }
+
+    /// The packages whose span holds `point`, innermost first.
+    pub fn packages_spanning(&self, point: Point) -> impl Iterator<Item = &Symbol> + '_ {
+        let packages = self.packages.get_or_init(|| self.bodies(|k| k == SymKind::Package));
+        packages.around(point).map(|&(_, id)| &self[id.0 as usize])
     }
 
     /// The variables and fields `scope` declares under `name` that wait for
@@ -776,7 +874,9 @@ impl SymbolTable {
         self.by_name.clear();
         self.by_scope.clear();
         self.by_place.clear();
-        self.owned.clear();
+        self.handlers.clear();
+        self.keys.clear();
+        self.constructors.clear();
         for i in 0..self.symbols.len() {
             self.index(i);
         }
@@ -792,7 +892,9 @@ impl SymbolTable {
         self.by_name = HashMap::new();
         self.by_scope = HashMap::new();
         self.by_place = Vec::new();
-        self.owned = HashMap::new();
+        self.handlers = HashMap::new();
+        self.keys = HashMap::new();
+        self.constructors = Vec::new();
         self.evicted = true;
     }
 
@@ -821,13 +923,19 @@ impl SymbolTable {
                 })
                 .sum::<usize>();
 
-        let mut b = mcap(&self.by_name) + mcap(&self.by_scope) + mcap(&self.owned) + self.by_place.capacity() * std::mem::size_of::<SymbolId>();
+        let mut b = mcap(&self.by_name) + mcap(&self.by_scope) + mcap(&self.handlers)
+            + mcap(&self.keys)
+            + (self.by_place.capacity() + self.constructors.capacity()) * std::mem::size_of::<SymbolId>()
+            + [&self.callables, &self.packages].into_iter().filter_map(|n| n.get()).map(Nested::heap_bytes).sum::<usize>();
         for (k, v) in &self.by_name {
             b += k.capacity() + (v.variables.capacity() + v.ours.capacity()) * std::mem::size_of::<SymbolId>()
                 + (v.declared.capacity() + v.filed.capacity()) * std::mem::size_of::<(NamedAs, SymbolId)>();
         }
-        for (k, v) in &self.owned {
+        for (k, v) in self.handlers.iter().chain(self.leaves.get().into_iter().flatten()) {
             b += k.capacity() + v.capacity() * std::mem::size_of::<SymbolId>();
+        }
+        for v in self.keys.values() {
+            b += v.capacity() * std::mem::size_of::<SymbolId>();
         }
         for v in self.by_scope.values() {
             b += v.capacity() * std::mem::size_of::<SymbolId>();
@@ -844,6 +952,15 @@ impl std::ops::Index<usize> for SymbolTable {
     }
 }
 
+/// Tests walk a table as a plain list; shipped code says `every`.
+#[cfg(test)]
+impl SymbolTable {
+    pub fn iter(&self) -> Rows<'_, Symbol> {
+        self.every()
+    }
+}
+
+#[cfg(test)]
 impl<'a> IntoIterator for &'a SymbolTable {
     type Item = &'a Symbol;
     type IntoIter = Rows<'a, Symbol>;

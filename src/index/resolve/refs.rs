@@ -392,16 +392,12 @@ fn source_sites(
     let Some(fa) = super::hierarchy::analysis_for_key(files, module_index, &home) else { return Vec::new() };
     let path = key_for_sort(&home);
     let mut out: Vec<(PathBuf, Span)> = fa
-        .refs()
-        .iter()
-        .filter(|r| r.target_name == name && matches!(r.kind, RefKind::HashKeyAccess { .. }))
+        .key_refs_named(name)
         .filter(|r| fa.key_owner(r, module_index).contains(&source.owner))
         .map(|r| (path.clone(), r.span))
         .collect();
     out.extend(
-        fa.hash_key_defs_for_owner(&source.owner)
-            .into_iter()
-            .filter(|d| d.name == name)
+        fa.key_defs_named(name, &source.owner)
             .map(|d| (path.clone(), d.selection_span)),
     );
     out

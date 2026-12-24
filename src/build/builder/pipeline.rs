@@ -149,7 +149,8 @@ fn too_deep_analysis(tree: &Tree, depth: usize) -> FileAnalysis {
             captures: Vec::new(),
             direct: false,
             hints: Vec::new(),
-        }],
+        }]
+        .into(),
         plugin: crate::model::file_analysis::PluginFacts {
             diagnostics: vec![PluginDiagnostic {
                 message: format!(
@@ -315,7 +316,7 @@ fn build_once(tree: &Tree, source: &[u8], plugins: Arc<PluginRegistry>, entry: E
     let fa = build_pass(tree, source, plugins.clone(), entry, &[]);
     let walked: Vec<String> = fa
         .symbols()
-        .iter()
+        .every()
         .filter(|s| s.kind == SymKind::Module && matches!(s.namespace, Namespace::Framework { .. }))
         .map(|s| s.name.clone())
         .filter(|m| plugins.prototypes().any(|p| &p.module == m))
@@ -473,7 +474,7 @@ fn build_pass(
         current_package: Some("main".to_string()),
         next_scope_id: 0,
         next_symbol_id: 0,
-        namespace_ranges: Vec::new(),
+        namespace_ranges: Default::default(),
         open_sections: Default::default(),
         package_regions: Vec::new(),
         plugins,
@@ -826,7 +827,7 @@ fn build_pass(
         // part of one needs a value fact of its own to be worth keeping.
         b.arrow_deref_sites.retain(|s| s.place.path.is_empty() || valued.contains(&*s.place));
         b.arrow_deref_sites.shrink_to_fit();
-        for r in &mut b.refs {
+        for r in b.refs.every_mut() {
             if let RefKind::MethodCall { invocant, .. } | RefKind::FieldAccess { invocant, .. } = &mut r.kind {
                 if let crate::model::conventions::Invocant::Place { name, place } = invocant {
                     if !valued.contains(&**place) {
@@ -839,12 +840,12 @@ fn build_pass(
 
     let packages = b.package_facts();
     let receiver_owners = crate::model::file_analysis::receiver_owner_sites(
-        b.symbols.iter().map(|s| &s.detail),
-        b.refs.iter().map(|r| &r.binding),
+        b.symbols.every().map(|s| &s.detail),
+        b.refs.every().map(|r| &r.binding),
         &b.gated_emissions,
     );
     let mut fa = FileAnalysis::new(crate::model::file_analysis::FileAnalysisParts {
-        scopes: b.scopes,
+        scopes: b.scopes.into(),
         symbols: b.symbols,
         refs: b.refs.into_vec(),
         ref_delegates: Default::default(),
@@ -1097,7 +1098,7 @@ impl<'a> Builder<'a> {
     fn join_glob_installs(&mut self) {
         use crate::model::witnesses::{Effect, Ends, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let mut first: std::collections::HashMap<(Option<String>, String), SymbolId> = std::collections::HashMap::new();
-        for s in self.symbols.iter().filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method)) {
+        for s in self.symbols.every().filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method)) {
             first.entry((s.package.clone(), s.name.clone())).or_insert(s.id);
         }
         let every = super::ArmDemand::runs(crate::model::witnesses::DemandSet::ALL);
@@ -1209,7 +1210,7 @@ impl<'a> Builder<'a> {
         // the index.
         let mut slot_writes: Vec<(String, String, Span, Span)> = Vec::new();
         let mut unowned_writes: Vec<(String, Span, Span, WitnessAttachment)> = Vec::new();
-        for r in &self.refs {
+        for r in self.refs.every() {
             if !matches!((&r.kind, r.access), (RefKind::HashKeyAccess { .. }, AccessKind::Write)) {
                 continue;
             }
@@ -1385,10 +1386,10 @@ impl<'a> Builder<'a> {
         // just synthesized — to `pkg`, so goto-def lands on the data-section
         // definition. Scoped to autoload-backed packages: we only touch refs
         // whose target is one of the freshly minted names.
-        for r in self.refs.iter_mut() {
+        for r in self.refs.every_mut() {
             if matches!(r.kind, RefKind::FunctionCall | RefKind::Bareword) {
                 if r.binding.is_none() && synth_names.contains(&r.target_name) {
-                    let in_pkg = crate::model::file_analysis::namespace_range_at(&self.namespace_ranges, r.span.start)
+                    let in_pkg = self.namespace_ranges.at(r.span.start)
                         .is_some_and(|pr| pr.namespace == pkg);
                     if in_pkg {
                         r.bind_function_package(pkg.clone());

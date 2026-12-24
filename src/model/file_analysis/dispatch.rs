@@ -389,8 +389,8 @@ pub(crate) fn for_each_entity_bridged_to<'a>(
             if seen.insert(*id) { visit(sym)?; }
         }
     }
-    for sym in symbols.owned_by(class) {
-        if matches!(sym.detail, SymbolDetail::Handler { .. }) && seen.insert(sym.id) {
+    for sym in symbols.handlers_of(class) {
+        if seen.insert(sym.id) {
             visit(sym)?;
         }
     }
@@ -906,7 +906,7 @@ impl HashKeyOwner {
     /// The named input of the callable `sym`: under its package, or, for
     /// a callable no package holds, the namespace its declaration sits in
     /// — a module's function is that module's, not every module's.
-    pub fn input_of(sym: &Symbol, namespaces: &[NamespaceRange]) -> Self {
+    pub fn input_of(sym: &Symbol, namespaces: &Nested<NamespaceRange>) -> Self {
         if let SymbolDetail::Handler { owner, .. } = &sym.detail {
             return HashKeyOwner::Handler { owner: Box::new(owner.clone()), name: sym.name.as_str().into(), slot: InputSlot::Named };
         }
@@ -914,7 +914,7 @@ impl HashKeyOwner {
             return HashKeyOwner::AnonInput { callable: sym.id, slot: InputSlot::Named };
         }
         let package = sym.package.clone().or_else(|| {
-            namespace_range_at(namespaces, sym.selection_span.start)
+            namespaces.at(sym.selection_span.start)
                 .map(|r| r.namespace.clone())
                 .filter(|n| !n.is_empty())
         });
@@ -957,12 +957,17 @@ impl HashKeyOwner {
     /// from accidentally finding keys registered to a *different*
     /// method on the same class.
     pub fn found_by(&self, lookup: &HashKeyOwner) -> bool {
-        if self == lookup { return true; }
-        match (self, lookup) {
-            (HashKeyOwner::Sub { package: Some(c1), .. }, HashKeyOwner::Class(c2)) => c1 == c2,
-            (HashKeyOwner::Input { package: Some(c1), .. }, HashKeyOwner::Class(c2)) => **c1 == **c2,
-            (HashKeyOwner::Held { holder: h1, key: k1 }, HashKeyOwner::Held { holder: h2, key: k2 }) => k1 == k2 && h1.found_by(h2),
-            _ => false,
+        self == lookup || self.wider().as_ref() == Some(lookup)
+    }
+
+    /// The one other lookup that finds this owner's keys (`found_by`): the
+    /// class's, for a key one of its callables declares.
+    pub fn wider(&self) -> Option<HashKeyOwner> {
+        match self {
+            HashKeyOwner::Sub { package: Some(class), .. } => Some(HashKeyOwner::Class(class.clone())),
+            HashKeyOwner::Input { package: Some(class), .. } => Some(HashKeyOwner::Class(class.to_string())),
+            HashKeyOwner::Held { holder, key } => Some(HashKeyOwner::Held { holder: Box::new(holder.wider()?), key: key.clone() }),
+            _ => None,
         }
     }
 }
@@ -1413,7 +1418,7 @@ impl FileAnalysis {
                 owner.settle(&class_of);
             }
         });
-        for r in self.refs.iter_mut() {
+        for r in self.refs.every_mut() {
             if let Some(owner) = r.binding.as_mut().and_then(RefBinding::owning_handler_mut) {
                 owner.settle(&class_of);
             }
@@ -1759,7 +1764,7 @@ impl FileAnalysis {
     /// would have included as candidates.
     pub fn bridge_classes(&self) -> Vec<String> {
         let gated = self.gated_candidates();
-        let mut out: Vec<String> = bridge_classes(self.symbols.iter(), &self.plugin.namespaces)
+        let mut out: Vec<String> = bridge_classes(self.symbols.every(), &self.plugin.namespaces)
             .chain(bridge_classes(gated.symbols.iter(), &[]))
             .map(str::to_string)
             .collect();

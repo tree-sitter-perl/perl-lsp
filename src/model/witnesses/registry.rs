@@ -3995,7 +3995,7 @@ impl ReducerRegistry {
     /// Did `q` enter the callable whose body holds `site` with a call?
     fn call_binds_site(&self, bag: &WitnessBag, q: &ReducerQuery, site: Point) -> bool {
         let Some(ctx) = q.context else { return false };
-        let scope = crate::model::file_analysis::innermost_scope_at(ctx.scopes, site);
+        let scope = ctx.scopes.at(site).map(|s| s.id);
         crate::model::file_analysis::owning_callable(ctx.scopes, scope).is_some_and(|sid| q.args().binds(bag, sid))
     }
 }
@@ -10157,9 +10157,10 @@ impl ReducerRegistry {
         let t = super::solver::stored::load(sys)?;
         let ctx = q.context?;
         let no_packages: std::collections::HashMap<String, crate::model::file_analysis::PackageFacts> = Default::default();
+        let no_scopes = Default::default();
         let bare = BagContext {
             file: None,
-            scopes: &[],
+            scopes: &no_scopes,
             symbols: SymbolTable::empty(),
             package_framework: &no_packages,
             index: super::IndexReads::new(ctx.index.answering()),

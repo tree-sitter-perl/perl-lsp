@@ -122,9 +122,8 @@ pub(super) fn pack_member_of(
             // whether the scope is a struct (`dynamic`) or a namespace
             // (`level`), without depending on how either tags package.
             matches!(s.kind, SymKind::Enumerator)
-                && fa.symbols().iter().any(|c| {
-                    owners.iter().any(|o| o == &c.name)
-                        && c.span != s.span
+                && owners.iter().flat_map(|o| fa.symbols().named(o)).any(|c| {
+                    c.span != s.span
                         && (c.span.start.row, c.span.start.column)
                             <= (s.span.start.row, s.span.start.column)
                         && (s.span.end.row, s.span.end.column)
@@ -145,7 +144,7 @@ pub(super) fn pack_inline_owner_set(fa: &crate::model::file_analysis::FileAnalys
     let mut owners = vec![owner.to_string()];
     loop {
         let mut grew = false;
-        for s in fa.symbols() {
+        for s in fa.symbols().every() {
             if s.kind == SymKind::Package
                 && s.flags.contains(crate::model::file_analysis::SymbolFlags::INLINE)
                 && s.package.as_deref().is_some_and(|p| owners.iter().any(|o| o == p))
@@ -532,7 +531,7 @@ pub(super) fn span_is_folded_name(
     include_calls: bool,
     literal_name: &str,
 ) -> bool {
-    analysis.refs().iter().any(|r| {
+    analysis.refs().starting_at(span.start).any(|r| {
         (matches!(r.kind, RefKind::Variable | RefKind::ContainerAccess)
             || (include_calls && matches!(r.kind, RefKind::FunctionCall | RefKind::ImportedName | RefKind::Bareword)))
             && r.span == span
@@ -725,7 +724,7 @@ pub fn references_mask_for(
 ) -> RoleMask {
     let mut found_in_editable = false;
     files.for_each_open(|_url, doc| {
-        if doc.analysis.symbols().iter().any(|s| symbol_defines_target(s, target, &doc.analysis, module_index)) {
+        if doc.analysis.symbols().every().any(|s| symbol_defines_target(s, target, &doc.analysis, module_index)) {
             found_in_editable = true;
         }
     });
@@ -733,7 +732,7 @@ pub fn references_mask_for(
         found_in_editable = editable_copy_satisfies(
             module_index,
             &retrieval_keys(target),
-            &|fa: &FileAnalysis| fa.symbols().iter().any(|s| symbol_defines_target(s, target, fa, module_index)),
+            &|fa: &FileAnalysis| fa.symbols().every().any(|s| symbol_defines_target(s, target, fa, module_index)),
         );
     }
     // A class-keyed Method target whose decl we can't see in editable
@@ -793,7 +792,7 @@ pub(super) fn collect_package_var(
             out.push(RefLocation::at(key.clone(), tail(sym.selection_span), AccessKind::Declaration));
         }
     }
-    for r in analysis.refs() {
+    for r in analysis.refs().every() {
         if !matches!(r.kind, RefKind::Variable | RefKind::ContainerAccess) {
             continue;
         }

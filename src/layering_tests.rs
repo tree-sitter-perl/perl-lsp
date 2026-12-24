@@ -2033,11 +2033,10 @@ fn packs_do_not_borrow_perls_current_package_token() {
 fn namespace_lane_is_written_through_open_sections() {
     let files = layer_files(&[Layer::Solver, Layer::Model, Layer::Build, Layer::Index, Layer::Lsp]);
     let seen = count_lines(&files, &|l| l.contains("NamespaceRange {") || l.contains("namespace_ranges.push("));
-    let allow: &[(&str, usize, &str)] = &[(
-        "model/file_analysis/core_types.rs",
-        3,
-        "the struct itself and `OpenSections`' two writers",
-    )];
+    let allow: &[(&str, usize, &str)] = &[
+        ("model/file_analysis/core_types.rs", 3, "the struct itself and `OpenSections`' two writers"),
+        ("model/file_analysis/nested.rs", 1, "the trait impl that says where a section is"),
+    ];
     let drift = allowlist_drift("namespace lane writers", &seen, allow);
     assert!(drift.is_empty(), "{}", drift.join("\n"));
 }
@@ -2650,7 +2649,7 @@ fn raw_scope_climbs_are_containment_only() {
 /// A size is not a depth: measured in rows, a file without a trailing
 /// newline and the sub it ends with tie, and the answer then rides push
 /// order. What holds a point innermost is decided by containment
-/// (`inner_first`, `innermost_scope_at`), never by a row-difference size.
+/// (`inner_first`, `Nested::at`), never by a row-difference size.
 #[test]
 fn innermost_is_containment_not_size() {
     let files: Vec<(String, String)> =
@@ -3147,6 +3146,11 @@ fn lane_mutators_move_their_generation() {
         ("ref_table.rs", "adopt_text_refs", "on `FileAnalysis`: mutates through `RefTable::push`"),
         ("symbol_table.rs", "touched", "the bump itself"),
         ("symbol_table.rs", "adopt_path_symbols", "on `FileAnalysis`: mutates through `SymbolTable::push`"),
+        ("symbol_table.rs", "edit_symbols", "on `FileAnalysis`: mutates through `SymbolTable::edit_each`"),
+        ("symbol_table.rs", "index", "private, reached only from `push` / `rebuild_indices`, which bump"),
+        ("symbol_table.rs", "file", "private, reached only from `index` / `edit`, which bump"),
+        ("symbol_table.rs", "unfile", "private, reached only from `edit`, which bumps"),
+        ("symbol_table.rs", "next", "an answer's own iterator: it moves through ids, not the table"),
     ];
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/model/file_analysis");
     let mut bad = Vec::new();
@@ -3170,6 +3174,74 @@ fn lane_mutators_move_their_generation() {
         }
     }
     assert_eq!(allowed_seen, allow.len(), "an allowlisted mutator is gone: shrink the list");
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// A read of a whole table is spelled `every`, and `Rows` is the only way to
+/// one, so this is every place that takes it. Each is asked once per file,
+/// pass or request: asked once per symbol, ref or line it costs the file's
+/// length squared. A reader that knows a name, a place, an owner or a class
+/// asks the table's index (`SymbolTable`, `RefTable`), which this never
+/// lists; `rows.` in stress/shapes/growth.tsv is what a wrong entry trips.
+#[test]
+fn whole_table_reads_are_listed() {
+    let reads = count_lines(&layer_files(&[Layer::Model, Layer::Build, Layer::Index, Layer::Lsp]), &|l| {
+        l.contains(".every()") || l.contains(".every_mut()")
+    });
+    let bad = allowlist_drift(
+        "whole-table reads",
+        &reads,
+        &[
+            ("build/builder/aliases.rs", 2, "once per pass of the build"),
+            ("build/builder/docs.rs", 1, "once per pass of the build"),
+            ("build/builder/fold.rs", 6, "once per pass of the build"),
+            ("build/builder/joins.rs", 3, "once per pass of the build"),
+            ("build/builder/pipeline.rs", 7, "once per pass of the build"),
+            ("build/builder/plugin_emit.rs", 3, "once per pass of the build"),
+            ("build/builder/visit_calls.rs", 1, "once per pass of the build"),
+            ("build/builder/visit_decl.rs", 2, "once per pass of the build"),
+            ("build/query_extract/skeleton.rs", 13, "once per pass of the build"),
+            ("index/document.rs", 1, "once per file landed or listed"),
+            ("index/module_index/mod.rs", 3, "once per file landed or listed"),
+            ("index/module_index/parts.rs", 1, "once per file landed or listed"),
+            ("index/resolve/collect.rs", 4, "once per file a request reads"),
+            ("index/resolve/completion.rs", 1, "once per file a request reads"),
+            ("index/resolve/definitions.rs", 3, "once per file a request reads"),
+            ("index/resolve/hierarchy.rs", 1, "once per file a request reads"),
+            ("lsp/backend/server.rs", 1, "once per request or per listing"),
+            ("lsp/cli/heatmap.rs", 2, "once per request or per listing"),
+            ("lsp/cli/mod.rs", 1, "once per request or per listing"),
+            ("lsp/cli/query.rs", 3, "once per request or per listing"),
+            ("lsp/plugin_cli.rs", 3, "once per request or per listing"),
+            ("lsp/symbols/code_actions.rs", 2, "once per request or per listing"),
+            ("lsp/symbols/completion.rs", 2, "once per request or per listing"),
+            ("lsp/symbols/diagnostics.rs", 5, "once per request or per listing"),
+            ("lsp/symbols/hover.rs", 3, "once per request or per listing"),
+            ("lsp/symbols/signature.rs", 2, "once per request or per listing"),
+            ("model/file_analysis/ancestry.rs", 2, "once per file, for a pass or a listing"),
+            ("model/file_analysis/callee.rs", 3, "once per file, for a pass or a listing"),
+            ("model/file_analysis/class_queries.rs", 10, "once per file, for a pass or a listing"),
+            ("model/file_analysis/completion.rs", 8, "once per completion"),
+            ("model/file_analysis/control.rs", 3, "once per file, for a pass or a listing"),
+            ("model/file_analysis/cross_file.rs", 1, "once per file, for a pass or a listing"),
+            ("model/file_analysis/cursor_queries.rs", 13, "once per cursor"),
+            ("model/file_analysis/dispatch.rs", 2, "once per file, for a pass or a listing"),
+            ("model/file_analysis/edge_systems.rs", 2, "once per file, for a pass or a listing"),
+            ("model/file_analysis/enrichment.rs", 5, "once per enrichment or view"),
+            ("model/file_analysis/hover.rs", 1, "once per hover"),
+            ("model/file_analysis/invocants.rs", 2, "once per file, for a pass or a listing"),
+            ("model/file_analysis/lifecycle.rs", 7, "once per file, as its tables are indexed and sealed"),
+            ("model/file_analysis/mod.rs", 1, "once per file, for a pass or a listing"),
+            ("model/file_analysis/outline.rs", 5, "once per listing"),
+            ("model/file_analysis/queries.rs", 4, "once per file, for a pass or a listing"),
+            ("model/file_analysis/ref_table.rs", 1, "its test spelling"),
+            ("model/file_analysis/sym_index.rs", 2, "once per file, for a pass or a listing"),
+            ("model/file_analysis/symbol_table.rs", 5, "an index over the table, or its test spelling"),
+            ("model/file_analysis/type_hints.rs", 1, "once per listing"),
+            ("model/surface.rs", 4, "once per projection"),
+            ("model/witnesses/comes_back.rs", 1, "once per solve of a file's ends"),
+        ],
+    );
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 

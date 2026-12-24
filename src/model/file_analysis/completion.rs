@@ -380,7 +380,7 @@ impl FileAnalysis {
         // always valid candidates regardless of receiver.
         let mut seen = HashSet::<String>::new();
         self.symbols
-            .iter()
+            .every()
             .filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method))
             // An anonymous sub (name `(anon)`) has no callable name — never a
             // method candidate. Gate on callability, not the `(anon)` spelling.
@@ -462,7 +462,7 @@ impl FileAnalysis {
 
         // A written key is a known key even with no def: a keyed access is an
         // open container, so a literal's keys and later writes join the set.
-        let written = self.refs.iter().filter(|r| {
+        let written = self.refs.every().filter(|r| {
             r.access.is_write()
                 && matches!(r.kind, RefKind::HashKeyAccess { .. })
                 && self.key_owner(r, module_index).any(|o| o.found_by(owner))
@@ -632,7 +632,7 @@ impl FileAnalysis {
     /// name and are invisible cross-file); this lane is their one source.
     pub fn complete_lexical_methods_at(&self, point: Point) -> Vec<CompletionCandidate> {
         let mut out = Vec::new();
-        for sym in &self.symbols {
+        for sym in self.symbols.every() {
             if !matches!(sym.kind, SymKind::Method) {
                 continue;
             }
@@ -687,7 +687,7 @@ impl FileAnalysis {
         }
 
         // Subs
-        for sym in &self.symbols {
+        for sym in self.symbols.every() {
             if matches!(sym.kind, SymKind::Sub | SymKind::Method)
                 && crate::model::conventions::is_callable_sub_name(&sym.name, self.names())
             {
@@ -732,7 +732,7 @@ impl FileAnalysis {
         }
 
         // Packages/classes
-        for sym in &self.symbols {
+        for sym in self.symbols.every() {
             if matches!(sym.kind, SymKind::Package | SymKind::Class) {
                 candidates.push(CompletionCandidate {
                     label: sym.name.clone(),
@@ -1081,7 +1081,7 @@ impl FileAnalysis {
     /// variable no declaration in view resolves.
     fn key_group_spelled(&self, var_text: &str) -> Option<HashKeyOwner> {
         let bare_name = self.names().strip_sigils(var_text);
-        self.symbols.iter().find_map(|sym| match &sym.detail {
+        self.symbols.every().find_map(|sym| match &sym.detail {
             SymbolDetail::HashKeyDef { owner: owner @ HashKeyOwner::Variable { name, .. }, .. }
                 if self.names().strip_sigils(name) == bare_name =>
             {
@@ -1098,7 +1098,7 @@ impl FileAnalysis {
         used_keys: &HashSet<String>,
     ) -> Vec<CompletionCandidate> {
         let mut candidates = Vec::new();
-        for sym in &self.symbols {
+        for sym in self.symbols.every() {
             if matches!(sym.kind, SymKind::Field) {
                 if let SymbolDetail::Field { .. } = sym.detail {
                     if sym.flags.contains(SymbolFlags::PARAM) {
@@ -1133,7 +1133,7 @@ impl FileAnalysis {
         let mut keys = Vec::new();
         let mut seen = HashSet::new();
 
-        for r in self.refs() {
+        for r in self.refs().every() {
             if let RefKind::HashKeyAccess { ref var_text, .. } = r.kind {
                 // Check the var_text's bare name matches
                 let ref_bare = if var_text.starts_with('$')

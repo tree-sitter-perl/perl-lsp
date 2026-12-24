@@ -40,7 +40,7 @@ struct Facts<'a> {
 pub(super) fn names_that_come_back(bag: &WitnessBag, symbols: &crate::model::file_analysis::SymbolTable, never: &dyn Fn(&str) -> bool, step: &mut dyn FnMut() -> bool) -> Option<Names> {
     let mut f = Facts { bag, never, facts: Vec::new(), callables: Map::default(), names: Map::default(), calls: Map::default(), unread: Vec::new() };
     let mut of_name: Map<&str, Vec<SymbolId>> = Map::default();
-    for s in symbols.iter().filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method)) {
+    for s in symbols.every().filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method)) {
         of_name.entry(&s.name).or_default().push(s.id);
         let fact = f.add(1);
         f.callables.insert(s.id, fact);

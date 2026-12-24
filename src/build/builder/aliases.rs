@@ -321,7 +321,7 @@ impl<'a> Builder<'a> {
     fn captured_among(&self, among: std::collections::HashSet<SymbolId>) -> std::collections::HashSet<SymbolId> {
         let callable = |scope| owning_callable(&self.scopes, Some(scope));
         self.refs
-            .iter()
+            .every()
             .filter_map(|r| Some((r.resolved_symbol().filter(|sid| among.contains(sid))?, r.scope)))
             .filter(|(sid, scope)| callable(*scope) != callable(self.symbols[sid.0 as usize].scope))
             .map(|(sid, _)| sid)
@@ -870,7 +870,7 @@ impl<'a> Builder<'a> {
         let mut index: HashMap<Binding, usize> = HashMap::new();
         let mut reads: HashSet<(usize, Option<SymbolId>)> = HashSet::new();
         let mut writes: HashMap<(usize, Option<SymbolId>), Vec<Point>> = HashMap::new();
-        for r in self.refs.iter() {
+        for r in self.refs.every() {
             if !matches!(r.kind, RefKind::Variable | RefKind::ContainerAccess) {
                 continue;
             }

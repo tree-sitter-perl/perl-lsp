@@ -110,7 +110,7 @@ fn heatmap_symbol_row(
     let fan_out: Option<usize> = if is_callable {
         let _t = crate::util::ghost_stats::ScopedNs::start("heatmap.fanout");
         let mut callees: HashSet<&str> = HashSet::new();
-        for r in analysis.refs() {
+        for r in analysis.refs().every() {
             if within(&sym.span, &r.span)
                 && matches!(
                     analysis.resolved_kind(r, Some(routing_idx)),
@@ -410,7 +410,7 @@ pub(crate) fn cli_heatmap(root: &str, opts: &[String]) {
     // `heatmap_symbol_eligible` keeps it to nameable callables/packages.
     let mut items: Vec<HeatmapItem<'_>> = Vec::new();
     for (path, analysis) in &entries {
-        for sym in analysis.symbols() {
+        for sym in analysis.symbols().every() {
             if sym.hidden_in_outline() || !heatmap_symbol_eligible(sym) {
                 continue;
             }

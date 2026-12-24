@@ -298,9 +298,7 @@ impl<'a> CandidateSet<'a> {
                 }
                 None => {
                     let site = analysis
-                        .refs()
-                        .iter()
-                        .filter(|r| r.target_name == new && matches!(r.kind, RefKind::HashKeyAccess { .. }))
+                        .key_refs_named(new)
                         .find(|r| analysis.key_owner(r, self.idx()).contains(owner));
                     if let Some(r) = site {
                         return Some(at(&self.origin_key, r.span, owner));

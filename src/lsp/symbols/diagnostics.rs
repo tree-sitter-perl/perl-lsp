@@ -383,7 +383,7 @@ fn collect_diagnostics_once(
     };
 
     let _g_fn = crate::util::ghost_stats::ScopedNs::start("diag.2_unresolved_fn_loop");
-    for r in analysis.refs() {
+    for r in analysis.refs().every() {
         if !matches!(r.kind, RefKind::FunctionCall { .. }) {
             continue;
         }
@@ -569,7 +569,7 @@ fn collect_diagnostics_once(
         // class is already a real module — its methods live in its analysis,
         // which `resolve_method_in_ancestors` consults below.
         let has_methods = is_cached_class
-            || analysis.symbols().iter().any(|s| {
+            || analysis.symbols().every().any(|s| {
                 matches!(s.kind, FaSymKind::Sub | FaSymKind::Method)
                     && analysis.symbol_in_class(s.id, class_name)
             });
@@ -596,7 +596,7 @@ fn collect_diagnostics_once(
         !analysis.class_has_unresolved_ancestor(class_name, Some(module_index))
     };
     let _g_meth = crate::util::ghost_stats::ScopedNs::start("diag.3_unresolved_method_loop");
-    for r in analysis.refs() {
+    for r in analysis.refs().every() {
         let (invocant, _invocant_span) = match &r.kind {
             // A plugin-bridged token is plugin-resolved, not a receiver we
             // can flag as an unresolved method — skip it.
@@ -809,7 +809,7 @@ fn collect_diagnostics_once(
     for u in analysis.unfulfilled_role_requires(Some(module_index)) {
         let span = analysis
             .refs()
-            .iter()
+            .every()
             .find(|r| {
                 matches!(r.kind, RefKind::PackageRef)
                     && analysis.spelled_identity(r) == u.via_parent
@@ -852,7 +852,7 @@ fn collect_diagnostics_once(
         use crate::model::conventions::{InvocantText, MethodToken};
         let mut seen: std::collections::HashSet<(String, String)> = Default::default();
         let _g_narrow = crate::util::ghost_stats::ScopedNs::start("diag.4_helper_not_loaded");
-        for r in analysis.refs() {
+        for r in analysis.refs().every() {
             let RefKind::MethodCall { invocant, .. } = &r.kind else { continue };
             // Plugin-bridged tokens are resolved by their owning plugin,
             // not a missing-plugin hint candidate.

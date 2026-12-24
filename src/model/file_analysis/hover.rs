@@ -244,7 +244,7 @@ impl FileAnalysis {
                     // return the tail method's POD. The dynamic-dispatch method
                     // token IS this variable, so the point lands in
                     // `method_name_span` only for the genuine case.
-                    let method_hover = self.refs.iter()
+                    let method_hover = self.refs.every()
                         .find(|mr| matches!(&mr.kind, RefKind::MethodCall { method_name_span, .. }
                                 if contains_point(method_name_span, point))
                             && mr.target_name != r.target_name);
@@ -335,12 +335,9 @@ impl FileAnalysis {
                 RefKind::HashKeyAccess { .. } => {
                     // The defs of the first owner that declares the key.
                     let owners = self.key_owner(r, module_index);
-                    let first = owners.declaring(|o| self.hash_key_defs_for_owner(o).iter().any(|d| d.name == r.target_name)).next().cloned();
+                    let first = owners.declaring(|o| self.key_defs_named(&r.target_name, o).next().is_some()).next().cloned();
                     if let Some(owner) = first {
-                        let defs = self.hash_key_defs_for_owner(&owner);
-                        let matching: Vec<_> = defs.iter()
-                            .filter(|d| d.name == r.target_name)
-                            .collect();
+                        let matching: Vec<_> = self.key_defs_named(&r.target_name, &owner).collect();
                         if !matching.is_empty() {
                             let lines: Vec<String> = matching.iter()
                                 .map(|d| {
@@ -448,7 +445,7 @@ impl FileAnalysis {
         // is `(line_number, display_params)` rather than a `&Symbol`
         // reference so cross-file handlers (owned by other
         // FileAnalyses) flow through the same formatting path.
-        let here: Vec<&Symbol> = self.symbols.iter().filter(|s| self.handler_answers(s, key, module_index)).collect();
+        let here: Vec<&Symbol> = self.handlers_for(key, module_index).collect();
         let mut registrations: Vec<(usize, Vec<String>)> = here.iter()
             .filter_map(|s| match &s.detail {
                 SymbolDetail::Handler { params, .. } => Some((s.selection_span.start.row + 1, display_handler_params(params))),

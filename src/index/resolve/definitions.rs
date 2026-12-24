@@ -160,7 +160,7 @@ impl<'a> CandidateSet<'a> {
             defs.push(RefLocation::at(key.clone(), span, AccessKind::Declaration));
         };
         // The decl's own file first (a static's forward decl and body).
-        for s in decl_fa.symbols().iter().filter(|s| cand_is_def(decl_fa, s)) {
+        for s in decl_fa.symbols().every().filter(|s| cand_is_def(decl_fa, s)) {
             push(&mut defs, &decl.key, s.selection_span);
         }
         // Cross-file: the full def-candidates table, closure-connected to the
@@ -196,7 +196,7 @@ impl<'a> CandidateSet<'a> {
                     }
                     let key = FileKey::Path(cached.path.clone());
                     let whole = idx.whole_present(cached);
-                    for s in whole.symbols().iter().filter(|s| cand_is_def(&whole, s)) {
+                    for s in whole.symbols().every().filter(|s| cand_is_def(&whole, s)) {
                         push(&mut defs, &key, s.selection_span);
                     }
                 }
@@ -218,7 +218,7 @@ impl<'a> CandidateSet<'a> {
                         }
                         let key = FileKey::Path(cached.path.clone());
                         let whole = idx.whole_present(cached);
-                        for s in whole.symbols().iter().filter(|s| cand_is_def(&whole, s)) {
+                        for s in whole.symbols().every().filter(|s| cand_is_def(&whole, s)) {
                             if s.selection_span.start == decl.span.start
                                 && file_key_eq(&key, &decl.key)
                             {
@@ -495,7 +495,7 @@ impl<'a> CandidateSet<'a> {
             };
             let there = idx.visible_def_candidates(&class, Acquire::Land).into_iter().find_map(|cached| {
                 let fa = idx.whole_present(&cached);
-                let def = fa.hash_key_defs_for_owner(owner).into_iter().find(|d| d.name == r.target_name)?.selection_span;
+                let def = fa.key_defs_named(&r.target_name, owner).next()?.selection_span;
                 Some(RefLocation::at(FileKey::Path(cached.path.clone()), def, AccessKind::Declaration))
             });
             out.extend(there);
@@ -957,7 +957,7 @@ impl<'a> CandidateSet<'a> {
                         // re-resolve here.
                         let resolution = analysis.resolve_member_in_ancestors(&cn, method, Some(idx), want);
                         if let Some(MethodResolution::Local { sym_id, .. }) = resolution {
-                            if let Some(sym) = analysis.symbols().iter().find(|s| s.id == sym_id) {
+                            if let Some(sym) = analysis.symbols().get(sym_id.0 as usize) {
                                 return vec![self.origin_decl(sym.selection_span)];
                             }
                         }

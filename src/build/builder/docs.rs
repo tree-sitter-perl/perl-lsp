@@ -62,7 +62,7 @@ impl<'a> Builder<'a> {
         }
         // Totals rather than a line per file — see `build.fold_iterations`.
         if crate::util::ghost_stats::enabled() {
-            let nsubs = self.symbols.iter().filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method)).count();
+            let nsubs = self.symbols.every().filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method)).count();
             let podbytes: usize = self.pod_texts.iter().map(|p| p.len()).sum();
             crate::util::ghost_stats::count_by("build.tail_pod_subs", nsubs as u64);
             crate::util::ghost_stats::count_by("build.tail_pod_texts", self.pod_texts.len() as u64);

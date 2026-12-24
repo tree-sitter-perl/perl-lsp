@@ -419,9 +419,7 @@ pub fn resolve_symbol_scoped(
                         Vec::new()
                     } else {
                         analysis
-                            .refs()
-                            .iter()
-                            .filter(|r| r.target_name == name && matches!(r.kind, RefKind::HashKeyAccess { .. }))
+                            .key_refs_named(&name)
                             .filter(|r| analysis.key_owner(r, module_index).any(|o| local.contains(&o)))
                             .map(|r| r.span)
                             .collect()

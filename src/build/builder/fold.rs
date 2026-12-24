@@ -21,7 +21,7 @@ impl<'a> Builder<'a> {
         // `(package, name)` names, wherever the use is spelled.
         let mut globals: std::collections::HashMap<(String, String), SymbolId> =
             std::collections::HashMap::new();
-        for sym in &self.symbols {
+        for sym in self.symbols.every() {
             if matches!(sym.detail, SymbolDetail::Variable { decl_kind, .. } if decl_kind.is_package_global()) {
                 let pkg = sym.package.clone().unwrap_or_else(|| "main".to_string());
                 globals.entry((pkg, sym.name.clone())).or_insert(sym.id);
@@ -240,7 +240,7 @@ impl<'a> Builder<'a> {
         self.bag.remove_by_source_tag("method_call_return");
 
         let mut edges: Vec<Witness> = Vec::new();
-        for (i, r) in self.refs.iter().enumerate() {
+        for (i, r) in self.refs.every().enumerate() {
             if !matches!(r.kind, RefKind::MethodCall { .. }) {
                 continue;
             }
@@ -606,7 +606,7 @@ impl<'a> Builder<'a> {
         let mut writeback_witnesses: Vec<Witness> = Vec::new();
         let mut method_on_class_seen: std::collections::HashSet<(String, String)> =
             std::collections::HashSet::new();
-        for sym in &self.symbols {
+        for sym in self.symbols.every() {
             if !matches!(sym.kind, SymKind::Sub | SymKind::Method) {
                 continue;
             }
@@ -1004,7 +1004,7 @@ impl<'a> Builder<'a> {
         }
         let mut minted: Vec<(String, Span, ScopeId, HashKeyOwner)> = Vec::new();
         let mut declared: std::collections::HashSet<(HashKeyOwner, String)> = std::collections::HashSet::new();
-        for r in self.refs.iter() {
+        for r in self.refs.every() {
             if !matches!(r.kind, RefKind::HashKeyAccess { .. }) {
                 continue;
             }
@@ -1039,7 +1039,7 @@ impl<'a> Builder<'a> {
         let mut declared: std::collections::HashSet<(HashKeyOwner, String)> = std::collections::HashSet::new();
         let mut minted: Vec<(String, Span, ScopeId, HashKeyOwner)> = Vec::new();
         let mut groups: std::collections::HashMap<(String, ScopeId), HashKeyOwner> = std::collections::HashMap::new();
-        for r in self.refs.iter() {
+        for r in self.refs.every() {
             if !matches!(r.kind, RefKind::HashKeyAccess { .. }) {
                 continue;
             }
@@ -1134,7 +1134,7 @@ impl<'a> Builder<'a> {
             Default::default()
         };
 
-        for r in self.refs.iter_mut() {
+        for r in self.refs.every_mut() {
             if let RefKind::HashKeyAccess { ref var_text, .. } = r.kind {
                 if r.hash_key_owner().is_some() { continue; }
 

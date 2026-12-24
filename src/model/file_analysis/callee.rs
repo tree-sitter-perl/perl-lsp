@@ -278,7 +278,7 @@ impl FileAnalysis {
             },
             _ => None,
         };
-        if let Some(sym) = self.symbols.iter().find(|s| self.handler_answers(s, key, index)) {
+        if let Some(sym) = self.handler_for(key, index) {
             if let Some((package, callable)) = runs(sym) {
                 return self.packaged_callee(&package, &callable, index);
             }
@@ -288,7 +288,7 @@ impl FileAnalysis {
             idx.modules_with_symbol(name).into_iter().find_map(|module| {
                 idx.visible_def_candidates(&module, Acquire::Land).into_iter().find_map(|cached| {
                     let there = idx.symbols_present(&cached);
-                    let found = there.symbols().iter().find(|s| handler_answers_in(idx, &cached, &there, s, key)).map(|s| (s.selection_span, runs(s)))?;
+                    let found = there.symbols().named(key.name).find(|s| handler_answers_in(idx, &cached, &there, s, key)).map(|s| (s.selection_span, runs(s)))?;
                     Some((cached, found))
                 })
             })
@@ -312,7 +312,7 @@ impl FileAnalysis {
     /// Every dispatch call that says where it writes its handler's
     /// arguments, with that region.
     pub fn handler_regions(&self) -> impl Iterator<Item = (&Ref, HandlerRegion)> + '_ {
-        self.refs.iter().filter_map(|r| match &r.kind {
+        self.refs.every().filter_map(|r| match &r.kind {
             RefKind::DispatchCall { args: Some(region), .. } => Some((r, *region)),
             _ => None,
         })
@@ -367,7 +367,7 @@ impl FileAnalysis {
     /// entry per call, at the first key it moves.
     pub fn misread_pairs(&self, index: Option<&dyn CrossFileLookup>) -> Vec<MisreadPairs> {
         let mut out: Vec<MisreadPairs> = Vec::new();
-        for key in self.refs.iter() {
+        for key in self.refs.every() {
             let Some(arg) = key.arg_key_arg() else { continue };
             if arg.as_one.is_empty() {
                 continue;
@@ -401,7 +401,7 @@ impl FileAnalysis {
     /// The callee of the call whose callee token starts at `at` — a
     /// cursor-time site that names its call by position.
     pub fn callee_at(&self, at: Point, index: Option<&dyn CrossFileLookup>) -> Option<Callee> {
-        let call = self.refs().iter().find(|r| match &r.kind {
+        let call = self.refs().every().find(|r| match &r.kind {
             RefKind::FunctionCall | RefKind::Variable => r.span.start == at,
             RefKind::MethodCall { method_name_span, .. } => method_name_span.start == at || r.span.start == at,
             _ => false,

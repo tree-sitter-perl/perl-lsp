@@ -171,12 +171,12 @@ fn render_candidate_hover(
     let sym_at = |a: &FileAnalysis| -> Option<usize> {
         let at = |s: &crate::model::file_analysis::Symbol| s.selection_span.start == loc.span.start;
         a.symbols()
-            .iter()
+            .every()
             .position(|s| at(s) && Some(s.name.as_str()) == named)
-            .or_else(|| a.symbols().iter().position(at))
+            .or_else(|| a.symbols().every().position(at))
             .or_else(|| {
                 a.symbols()
-                    .iter()
+                    .every()
                     .position(|s| s.selection_span.start.row == loc.span.start.row
                         && crate::model::file_analysis::contains_point(&s.selection_span, loc.span.start))
             })

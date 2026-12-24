@@ -206,7 +206,7 @@ pub fn callable_ends(fa: &FileAnalysis) -> Vec<CallableEnds<'_>> {
     // Every callable's answer reads what is worked out once for the file.
     let _answer_memo = crate::model::witnesses::FoldMemoScope::enter_unless_open();
     fa.symbols()
-        .iter()
+        .every()
         .filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method) && !matches!(s.detail, SymbolDetail::Sub { lexical: true, .. }))
         .map(|s| CallableEnds { name: &s.name, package: s.package.as_deref(), ends: fa.local_ends(s.id) })
         .collect()
@@ -265,7 +265,7 @@ impl Surface {
         // O(symbols) scan per sub — projection runs per registration.
         let hash_key_defs: Vec<&crate::model::file_analysis::Symbol> = feed
             .symbols
-            .iter()
+            .every()
             .filter(|s| {
                 matches!(s.detail, crate::model::file_analysis::SymbolDetail::HashKeyDef { .. })
             })
@@ -310,14 +310,14 @@ impl Surface {
         // nor a value that may be one of it is cross-file visible.
         let anonymous: std::collections::HashSet<&str> = feed
             .symbols
-            .iter()
+            .every()
             .filter(|s| {
                 matches!(s.kind, SymKind::Package | SymKind::Class)
                     && s.flags.contains(crate::model::file_analysis::SymbolFlags::ANONYMOUS)
             })
             .map(|s| s.name.as_str())
             .collect();
-        for sym in feed.symbols {
+        for sym in feed.symbols.every() {
             match sym.kind {
                 // A `Module` symbol is a `use` line's: the file reads that
                 // name (`imports`), and declares nothing under it.

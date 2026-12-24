@@ -927,7 +927,7 @@ impl<'a> Builder<'a> {
             (to != *owner).then_some(to)
         };
         let mut sym_moves = Vec::new();
-        for s in &self.symbols {
+        for s in self.symbols.every() {
             if let SymbolDetail::HashKeyDef { owner, .. } = &s.detail {
                 if let Some(to) = adopted(owner) {
                     sym_moves.push((s.id, to));
@@ -935,7 +935,7 @@ impl<'a> Builder<'a> {
             }
         }
         let mut group_moves = Vec::new();
-        for s in &self.symbols {
+        for s in self.symbols.every() {
             if let SymbolDetail::Variable { keys_of: Some(roles), .. } = &s.detail {
                 let crate::model::file_analysis::KeysOf { input, returned } = &**roles;
                 let moved = crate::model::file_analysis::KeysOf {
@@ -948,7 +948,7 @@ impl<'a> Builder<'a> {
             }
         }
         let mut ref_moves = Vec::new();
-        for (i, r) in self.refs.iter().enumerate() {
+        for (i, r) in self.refs.every().enumerate() {
             if let Some(crate::model::file_analysis::RefBinding::HashKey { owner, .. }) = &r.binding {
                 if let Some(to) = adopted(owner) {
                     ref_moves.push((i, to));

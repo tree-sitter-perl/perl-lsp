@@ -24,7 +24,8 @@ fn fa_with_constraints(constraints: Vec<TypeConstraint>) -> FileAnalysis {
             captures: Vec::new(),
             direct: false,
             hints: Vec::new(),
-        }],
+        }]
+        .into(),
         ..Default::default()
     });
     for tc in constraints {
@@ -145,7 +146,8 @@ fn test_resolve_sub_return_type() {
             captures: Vec::new(),
             direct: false,
             hints: Vec::new(),
-        }],
+        }]
+        .into(),
         symbols: vec![Symbol {
             id: SymbolId(0),
             name: "get_config".to_string(),

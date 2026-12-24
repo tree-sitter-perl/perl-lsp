@@ -286,7 +286,7 @@ pub struct PluginDiagnostic {
 /// the two would force shims (lift `my` past the package "scope", merge
 /// buckets in the outline).
 ///
-/// Written through `OpenSections`, read through `namespace_range_at`.
+/// Written through `OpenSections`, read through `Nested::at`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NamespaceRange {
     pub namespace: String,
@@ -303,41 +303,11 @@ pub enum SectionKind {
     Block,
 }
 
-/// The section in force at `point`: the innermost containing one — the
-/// latest-starting, and on a tie the narrower. `None` outside every
-/// section. The one lookup over a namespace lane, for the model and both
-/// builders alike.
-pub fn namespace_range_at(ranges: &[NamespaceRange], point: Point) -> Option<&NamespaceRange> {
-    ranges
-        .iter()
-        .filter(|r| contains_point(&r.span, point))
-        .max_by_key(|r| (r.span.start, std::cmp::Reverse(r.span.end)))
-}
-
 /// Orders spans that hold one point innermost first: the latest start, then
 /// the earliest end. Nested spans order by containment whatever their size
 /// in rows, so two spans ending on one row never tie.
 pub fn inner_first(span: &Span) -> (std::cmp::Reverse<Point>, Point) {
     (std::cmp::Reverse(span.start), span.end)
-}
-
-/// The innermost scope containing `point`, over a bare slice — the one
-/// answer for the model (`FileAnalysis::scope_at`), the use-map and the
-/// builder alike. Containment, not size: the latest-starting scope, then
-/// the earliest-ending, then the deeper one for an identical span — the
-/// same rule `namespace_range_at` reads its lane by.
-pub fn innermost_scope_at(scopes: &[Scope], point: Point) -> Option<ScopeId> {
-    scopes
-        .iter()
-        .filter(|s| contains_point(&s.span, point))
-        .max_by(|a, b| {
-            a.span
-                .start
-                .cmp(&b.span.start)
-                .then(b.span.end.cmp(&a.span.end))
-                .then_with(|| scope_depth(scopes, a.id).cmp(&scope_depth(scopes, b.id)))
-        })
-        .map(|s| s.id)
 }
 
 /// The callable whose body is `from` or encloses it: the first scope up the
@@ -394,22 +364,21 @@ impl OpenSections {
     /// behind keeps that region's end.
     pub fn open_statement(
         &mut self,
-        lane: &mut Vec<NamespaceRange>,
+        lane: &mut Nested<NamespaceRange>,
         namespace: String,
         start: Point,
         region_end: Point,
         depth: usize,
     ) {
         while let Some(running) = self.0.pop_if(|r| r.depth >= depth) {
-            let end = &mut lane[running.lane_index].span.end;
-            *end = (*end).min(start);
+            lane.edit(running.lane_index, |section| section.span.end = section.span.end.min(start));
         }
         self.0.push(RunningSection { depth, lane_index: lane.len() });
         lane.push(NamespaceRange { namespace, span: Span { start, end: region_end }, kind: SectionKind::Statement });
     }
 
     /// A braced form: its block is its section, and it ends nothing.
-    pub fn push_block(lane: &mut Vec<NamespaceRange>, namespace: String, span: Span) {
+    pub fn push_block(lane: &mut Nested<NamespaceRange>, namespace: String, span: Span) {
         lane.push(NamespaceRange { namespace, span, kind: SectionKind::Block });
     }
 }

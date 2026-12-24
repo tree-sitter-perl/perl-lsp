@@ -73,7 +73,7 @@ impl FileAnalysis {
     /// are the caller's to rule out — they need the producer's surface.
     pub fn undeclared_variable_uses(&self) -> impl Iterator<Item = &Ref> + '_ {
         // A qualified `$main::x` names its package, so strict accepts it.
-        self.refs().iter().filter(move |r| {
+        self.refs().every().filter(move |r| {
             self.declaration_required_at(r.scope, r.span.start)
                 && r.qualified_var_target(self.names()).is_none()
                 && r.resolved_symbol().is_some_and(|id| {
@@ -88,7 +88,7 @@ impl FileAnalysis {
 
     /// Find the innermost scope containing a point.
     pub fn scope_at(&self, point: Point) -> Option<ScopeId> {
-        innermost_scope_at(&self.scopes, point)
+        self.scopes.at(point).map(|s| s.id)
     }
 
     /// What `start` is inside, innermost first (`scope_chain_of`) — a
@@ -335,7 +335,7 @@ impl FileAnalysis {
         &self,
         mut f: impl FnMut(&str, MemberOp, Span, &[DerefStep]),
     ) {
-        for r in self.refs() {
+        for r in self.refs().every() {
             let Some(site) = r.member_site() else { continue };
             let (Some(span), Some((typed, op_span))) = (site.invocant_span, site.member_op) else {
                 continue;
@@ -467,7 +467,9 @@ impl FileAnalysis {
     /// Where a read of the node at `span` asks: the read point of the ref
     /// recorded exactly there. `None` for text the build never saw.
     pub fn read_at(&self, span: Span) -> Option<ReadPoint> {
-        self.ref_at(span.start).filter(|r| r.span == span).map(Ref::read_point)
+        // Regions nest, so none that starts earlier is narrower.
+        let narrowest = self.refs.starting_at(span.start).min_by_key(|r| (inner_first(&r.span), r.is_cursor_companion(&self.pack) as u8));
+        narrowest.filter(|r| r.span == span).map(Ref::read_point)
     }
 
     /// What a narrowing subject holds at `point`, each method invocant left
@@ -880,7 +882,7 @@ impl FileAnalysis {
     /// targets across the class's methods.
     pub fn mutated_keys_on_class(&self, class: &str, module_index: Option<&dyn CrossFileLookup>) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
-        for r in self.refs.iter().filter(|r| r.access.is_write() && matches!(r.kind, RefKind::HashKeyAccess { .. })) {
+        for r in self.refs.every().filter(|r| r.access.is_write() && matches!(r.kind, RefKind::HashKeyAccess { .. })) {
             let matches_class = self.key_owner(r, module_index).any(|o| match o {
                 HashKeyOwner::Class(c) => c == class,
                 HashKeyOwner::Sub { package: Some(p), .. } => p == class,
@@ -1136,7 +1138,7 @@ impl FileAnalysis {
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Vec<KeyTypoSite> {
         let mut out = Vec::new();
-        for r in self.refs() {
+        for r in self.refs().every() {
             let RefKind::HashKeyAccess { ref var_text, .. } = r.kind else { continue };
             // `$config->{k}` (scalar holding a hashref) and `$config{k}`
             // (literal `%config`, canonical var_text) — same model, both

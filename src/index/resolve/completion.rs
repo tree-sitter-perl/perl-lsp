@@ -344,7 +344,7 @@ impl<'a> CandidateSet<'a> {
                       seen: &mut std::collections::HashSet<String>,
                       out: &mut Vec<CompletionCandidate>| {
             let owners = pack_inline_owner_set(fa, owner);
-            for s in fa.symbols() {
+            for s in fa.symbols().every() {
                 let nested_container = matches!(s.kind, SymKind::Package | SymKind::Class)
                     && s.package.as_deref().is_some_and(|p| owners.iter().any(|o| o == p));
                 if !nested_container && !pack_member_of(fa, s, &owners) {

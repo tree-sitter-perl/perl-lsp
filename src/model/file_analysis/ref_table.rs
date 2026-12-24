@@ -51,6 +51,10 @@ pub struct RefTable {
     #[serde(skip, default)]
     by_target: HashMap<SymbolId, Vec<usize>>,
 
+    /// Every ref by where it starts.
+    #[serde(skip, default)]
+    by_start: Vec<u32>,
+
     /// Call-shaped refs (MethodCall / FunctionCall) sorted by
     /// `(start, end, index)`: the call spanning exactly an expression, by
     /// binary search.
@@ -157,11 +161,12 @@ impl RefTable {
         &mut self.refs
     }
 
-    pub fn iter(&self) -> Rows<'_, Ref> {
+    /// Every ref in order: for a pass that reads the file once.
+    pub fn every(&self) -> Rows<'_, Ref> {
         Rows::of(&self.refs)
     }
 
-    pub fn iter_mut(&mut self) -> std::slice::IterMut<'_, Ref> {
+    pub fn every_mut(&mut self) -> std::slice::IterMut<'_, Ref> {
         self.touched();
         count_read::<Ref>(self.refs.len());
         self.refs.iter_mut()
@@ -228,6 +233,19 @@ impl RefTable {
     /// Ref indexes resolving to `sym_id`.
     pub fn to_symbol(&self, sym_id: SymbolId) -> &[usize] {
         self.by_target.get(&sym_id).map_or(&[], |v| v.as_slice())
+    }
+
+    /// The refs `ids` names, in its order.
+    pub fn found<'s>(&'s self, ids: &'s [usize]) -> Found<'s, Ref, usize> {
+        Found::of(&self.refs, ids, |&i| i)
+    }
+
+    /// The refs that start at `start`, in ref order.
+    pub fn starting_at(&self, start: Point) -> Found<'_, Ref, u32> {
+        let at = |i: u32| self.refs[i as usize].span.start;
+        let lo = self.by_start.partition_point(|&i| at(i) < start);
+        let len = self.by_start[lo..].partition_point(|&i| at(i) == start);
+        Found::of(&self.refs, &self.by_start[lo..lo + len], |&i| i as usize)
     }
 
     /// Calls in the file's deepest fluent chain (`a->b->c` is 2, the
@@ -322,6 +340,7 @@ impl RefTable {
             v.retain(|&i| i < base);
             !v.is_empty()
         });
+        self.by_start.retain(|&i| (i as usize) < base);
         self.calls_by_span.retain(|&i| i < base);
         self.member_hops.retain(|&i| i < base);
         let refs = &self.refs;
@@ -341,6 +360,7 @@ impl RefTable {
         self.by_target.clear();
         self.calls_by_span.clear();
         self.member_hops.clear();
+        self.by_start = (0..self.refs.len() as u32).collect();
         for i in 0..self.refs.len() {
             self.index_keys(i, names);
             let r = &self.refs[i];
@@ -357,6 +377,7 @@ impl RefTable {
             }
         }
         let refs = &self.refs;
+        self.by_start.sort_by_key(|&i| (refs[i as usize].span.start, i));
         self.calls_by_span.sort_by_key(|&i| (refs[i].span.start, refs[i].span.end, i));
         self.member_hops.sort_by_key(|&i| (member_hop_key(&refs[i]), i));
         self.longest_call_chain = self
@@ -387,6 +408,12 @@ impl RefTable {
         let had_suffix = self.calls_by_span.iter().chain(&self.member_hops).any(|&i| i >= base);
         self.calls_by_span.retain(|&i| i < base);
         self.member_hops.retain(|&i| i < base);
+        self.by_start.retain(|&i| (i as usize) < base);
+        if base < self.refs.len() {
+            let refs = &self.refs;
+            self.by_start.extend(base as u32..refs.len() as u32);
+            self.by_start.sort_by_key(|&i| (refs[i as usize].span.start, i));
+        }
         let mut grew = false;
         for i in base..self.refs.len() {
             let r = &self.refs[i];
@@ -422,6 +449,7 @@ impl RefTable {
         self.refs = Vec::new();
         self.by_key = HashMap::new();
         self.by_target = HashMap::new();
+        self.by_start = Vec::new();
         self.calls_by_span = Vec::new();
         self.member_hops = Vec::new();
         self.longest_call_chain = 0;
@@ -457,7 +485,8 @@ impl RefTable {
 
         let mut b = mcap(&self.by_target)
             + mcap(&self.by_key)
-            + (self.calls_by_span.capacity() + self.member_hops.capacity()) * std::mem::size_of::<usize>();
+            + (self.calls_by_span.capacity() + self.member_hops.capacity()) * std::mem::size_of::<usize>()
+            + self.by_start.capacity() * std::mem::size_of::<u32>();
         for (k, v) in &self.by_key {
             b += k.capacity() + v.capacity() * std::mem::size_of::<usize>();
         }
@@ -490,21 +519,21 @@ impl std::ops::IndexMut<usize> for RefTable {
     }
 }
 
+/// Tests walk a table as a plain list; shipped code says `every`.
+#[cfg(test)]
+impl RefTable {
+    pub fn iter(&self) -> Rows<'_, Ref> {
+        self.every()
+    }
+}
+
+#[cfg(test)]
 impl<'a> IntoIterator for &'a RefTable {
     type Item = &'a Ref;
     type IntoIter = Rows<'a, Ref>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.iter()
-    }
-}
-
-impl<'a> IntoIterator for &'a mut RefTable {
-    type Item = &'a mut Ref;
-    type IntoIter = std::slice::IterMut<'a, Ref>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.iter_mut()
     }
 }
 

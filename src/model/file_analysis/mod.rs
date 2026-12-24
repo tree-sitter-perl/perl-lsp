@@ -16,6 +16,8 @@ mod use_map;
 pub use use_map::*;
 mod core_types;
 pub use core_types::*;
+mod nested;
+pub use nested::*;
 mod rows;
 pub use rows::*;
 mod ref_table;
@@ -96,7 +98,7 @@ mod equiv_dump;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileAnalysis {
     // Core tables
-    pub scopes: Vec<Scope>,
+    pub scopes: Nested<Scope>,
     /// The symbol axis: every declaration, the name/scope indices over
     /// them, their eviction flag and their enrichment baseline. Read
     /// through `symbols()` and the delegating query methods.
@@ -121,7 +123,7 @@ pub struct FileAnalysis {
     /// class its code belongs to; whether `package_at` reads it is the
     /// language's `NameSpellings::enclosing_class`.
     #[serde(default)]
-    pub namespace_ranges: Vec<NamespaceRange>,
+    pub namespace_ranges: Nested<NamespaceRange>,
 
     /// Everything a pack driver recorded that Perl has no analog for —
     /// macros, the include graph, template parameters, move tracking.
@@ -510,7 +512,7 @@ impl FileAnalysis {
     fn mint_referenced_identities(&self) -> Vec<String> {
         let mut out: Vec<String> = self
             .refs()
-            .iter()
+            .every()
             .filter(|r| matches!(r.kind, RefKind::PackageRef))
             .map(|r| self.spelled_identity(r))
             .collect();
@@ -699,7 +701,7 @@ impl PackageFrameworks for HashMap<String, PackageFacts> {
 /// `SymbolTable`/`RefTable` adopt the finished vec.
 #[derive(Default)]
 pub struct FileAnalysisParts {
-    pub scopes: Vec<Scope>,
+    pub scopes: Nested<Scope>,
     pub symbols: SymbolTable,
     pub refs: Vec<Ref>,
     /// The build's per-site macro delegation column over `refs`.
@@ -717,7 +719,7 @@ pub struct FileAnalysisParts {
     pub reexport_modules: Vec<String>,
     pub lib_roots: Vec<String>,
     pub type_provenance: HashMap<SymbolId, TypeProvenance>,
-    pub namespace_ranges: Vec<NamespaceRange>,
+    pub namespace_ranges: Nested<NamespaceRange>,
     pub witnesses: crate::model::witnesses::WitnessBag,
     pub provisional_dispatches: Vec<ProvisionalDispatch>,
     pub guard_sites: Vec<GuardSite>,
@@ -1120,6 +1122,8 @@ mod tests;
 #[cfg(test)]
 #[path = "call_ref_index_tests.rs"]
 mod call_ref_index_tests;
+#[cfg(test)]
+mod lookup_tests;
 #[cfg(test)]
 mod use_map_tests;
 #[cfg(test)]

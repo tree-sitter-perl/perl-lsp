@@ -391,7 +391,7 @@ impl<'a> CandidateSet<'a> {
         let mut edges: Vec<CallEdge> = Vec::new();
         let mut by_callee: std::collections::HashMap<(std::path::PathBuf, Span), usize> =
             std::collections::HashMap::new();
-        for r in self.origin.refs() {
+        for r in self.origin.refs().every() {
             // `site` is the span a client highlights (the name token, not the
             // whole chain expression); `token` is where the forward
             // resolution anchors.

@@ -650,9 +650,7 @@ impl FileAnalysis {
         // (`T* data = this->data();` in a member body is NOT member `data`).
         let local: Vec<&Symbol> = match member {
             MemberKey::Named(n) => self.named_in_class(n, cls),
-            MemberKey::Constructor => {
-                self.symbols.iter().filter(|s| member.admits(s) && self.symbol_in_class(s.id, cls)).collect()
-            }
+            MemberKey::Constructor => self.constructors_in_class(cls),
         };
         for sym in local {
             let member_kind = match sym.kind {
@@ -741,10 +739,7 @@ impl FileAnalysis {
                 };
                 let mut held = match member {
                     MemberKey::Named(n) => whole.symbols.named_in(n, Some(&cand_cls)).collect(),
-                    MemberKey::Constructor => {
-                        let constructs = |s: &&Symbol| member.admits(s) && s.package.as_deref() == Some(cand_cls.as_str());
-                        whole.symbols.iter().filter(constructs).collect::<Vec<_>>()
-                    }
+                    MemberKey::Constructor => whole.symbols.constructors_in(Some(&cand_cls)).collect::<Vec<_>>(),
                 }
                 .into_iter();
                 let found = held.find(|s| {
@@ -1134,7 +1129,7 @@ impl FileAnalysis {
         let there = |path: &crate::util::canonical_path::CanonicalPath| MemberPlace::in_file(module_index, path, depth);
 
         // Local methods in this class
-        for sym in &self.symbols {
+        for sym in self.symbols.every() {
             if matches!(sym.kind, SymKind::Sub | SymKind::Method) {
                 if self.symbol_in_class(sym.id, class_name)
                     && !seen_names.contains(&sym.name)
@@ -1249,7 +1244,7 @@ impl FileAnalysis {
             // across the set; `seen_names` keeps child-shadows-parent).
             for cached in idx.visible_def_candidates(class_name, Acquire::Land) {
                 let present = idx.symbols_present(&cached);
-                for sym in present.symbols() {
+                for sym in present.symbols().every() {
                     if !matches!(sym.kind, SymKind::Sub | SymKind::Method) { continue; }
                     if sym.package.as_deref() != Some(class_name) { continue; }
                     if seen_names.contains(&sym.name) { continue; }

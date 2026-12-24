@@ -2172,14 +2172,15 @@ fn perl_file_without_a_package_is_main() {
 
 #[test]
 fn namespace_lookup_prefers_the_narrower_section_on_a_tied_start() {
-    use crate::model::file_analysis::{namespace_range_at, NamespaceRange, SectionKind};
+    use crate::model::file_analysis::{NamespaceRange, Nested, SectionKind};
     let range = |ns: &str, end: usize| NamespaceRange {
         namespace: ns.to_string(),
         span: Span { start: Point::new(0, 0), end: Point::new(end, 0) },
         kind: SectionKind::Block,
     };
     for ranges in [vec![range("Wide", 9), range("Narrow", 3)], vec![range("Narrow", 3), range("Wide", 9)]] {
-        assert_eq!(namespace_range_at(&ranges, Point::new(1, 0)).map(|r| r.namespace.as_str()), Some("Narrow"));
+        let ranges = Nested::from(ranges);
+        assert_eq!(ranges.at(Point::new(1, 0)).map(|r| r.namespace.as_str()), Some("Narrow"));
     }
 }
 

@@ -131,7 +131,7 @@ impl FileAnalysis {
                     // variable, so resolve the variable — not the event. Mirrors
                     // the `rename_kind_at` guard so references/highlight/rename
                     // agree (the event's literal sites still resolve from there).
-                    if let Some(var) = self.refs.iter().find(|o| {
+                    if let Some(var) = self.refs.every().find(|o| {
                         matches!(o.kind, RefKind::Variable | RefKind::ContainerAccess)
                             && contains_point(&o.span, point)
                     }) {
@@ -142,7 +142,7 @@ impl FileAnalysis {
                             return Some((sym_id, true));
                         }
                     }
-                    if let Some(sym) = self.symbols.iter().find(|s| self.handler_answers(s, key, module_index)) {
+                    if let Some(sym) = self.handler_for(key, module_index) {
                         return Some((sym.id, true));
                     }
                 }
@@ -359,7 +359,7 @@ impl FileAnalysis {
         let pass = super::ResolvePass::open(self, module_index);
         let mut prefix: Vec<&Ref> = self
             .refs
-            .iter()
+            .every()
             .filter(|p| p.member_site().is_some() && p.span.start < r.span.start)
             .collect();
         prefix.sort_by_key(|p| (p.span.start, p.span.end));
@@ -525,10 +525,11 @@ impl FileAnalysis {
                     || class.strip_suffix(key).is_some_and(|p| self.names().sep().is_some_and(|sep| p.ends_with(sep)))
             }
         };
+        let leaf = crate::model::conventions::name_match_key(key, self.names());
         let mut candidates: Vec<String> = self
             .symbols
-            .iter()
-            .filter(|s| matches!(s.kind, SymKind::Package | SymKind::Class) && matches(&s.name))
+            .types_with_leaf(&leaf, self.names())
+            .filter(|s| matches(&s.name))
             .map(|s| s.name.clone())
             .collect();
         if let Some(idx) = module_index {
@@ -1468,11 +1469,7 @@ impl FileAnalysis {
                 && (i.end.row, i.end.column) <= (o.end.row, o.end.column)
                 && !(o.start == i.start && o.end == i.end)
         };
-        self.symbols
-            .iter()
-            .filter(|s| matches!(s.kind, SymKind::Package) && contains(&s.span, span))
-            .max_by_key(|s| (s.span.start.row, s.span.start.column))
-            .map(|s| s.name.clone())
+        self.symbols.packages_spanning(span.start).find(|s| contains(&s.span, span)).map(|s| s.name.clone())
     }
 
     /// Is `sym` a file-scope value a bare name reaches from anywhere — a C

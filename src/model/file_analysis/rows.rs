@@ -1,7 +1,8 @@
 //! Walking a whole table, counted. A symbol or ref table hands out its rows
 //! only through [`Rows`], so a pass that walks a table once per item shows
-//! as rows read growing with the square of the file, whoever wrote it. A
-//! reader that knows what it is looking for asks the table's index.
+//! as rows read growing with the square of the file, whoever wrote it. The
+//! walk is spelled `every`, the one way to it, so each place that takes it is
+//! listed; a reader that knows what it is looking for asks the table's index.
 
 use super::*;
 use crate::util::ghost_stats;
@@ -34,6 +35,13 @@ pub struct Rows<'a, T: Row> {
 impl<'a, T: Row> Rows<'a, T> {
     pub(super) fn of(rows: &'a [T]) -> Self {
         Rows { left: rows.iter(), len: rows.len() }
+    }
+}
+
+/// A second walk of what is left, counted as its own.
+impl<T: Row> Clone for Rows<'_, T> {
+    fn clone(&self) -> Self {
+        Rows { left: self.left.clone(), len: self.left.len() }
     }
 }
 
@@ -117,19 +125,11 @@ impl<T: Row> Table<T> {
         self.0.len()
     }
 
-    pub fn get(&self, i: usize) -> Option<&T> {
-        self.0.get(i)
-    }
-
-    pub fn last(&self) -> Option<&T> {
-        self.0.last()
-    }
-
-    pub fn iter(&self) -> Rows<'_, T> {
+    pub fn every(&self) -> Rows<'_, T> {
         Rows::of(&self.0)
     }
 
-    pub fn iter_mut(&mut self) -> std::slice::IterMut<'_, T> {
+    pub fn every_mut(&mut self) -> std::slice::IterMut<'_, T> {
         count_read::<T>(self.0.len());
         self.0.iter_mut()
     }
@@ -150,23 +150,5 @@ impl<T> std::ops::Index<usize> for Table<T> {
 impl<T> std::ops::IndexMut<usize> for Table<T> {
     fn index_mut(&mut self, i: usize) -> &mut T {
         &mut self.0[i]
-    }
-}
-
-impl<'a, T: Row> IntoIterator for &'a Table<T> {
-    type Item = &'a T;
-    type IntoIter = Rows<'a, T>;
-
-    fn into_iter(self) -> Rows<'a, T> {
-        self.iter()
-    }
-}
-
-impl<'a, T: Row> IntoIterator for &'a mut Table<T> {
-    type Item = &'a mut T;
-    type IntoIter = std::slice::IterMut<'a, T>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.iter_mut()
     }
 }

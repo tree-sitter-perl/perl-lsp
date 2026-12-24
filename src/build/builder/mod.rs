@@ -525,7 +525,7 @@ struct Builder<'a> {
 
     /// The namespace lane (`FileAnalysis::namespace_ranges`) as the walk
     /// writes it.
-    namespace_ranges: Vec<crate::model::file_analysis::NamespaceRange>,
+    namespace_ranges: crate::model::file_analysis::Nested<crate::model::file_analysis::NamespaceRange>,
     /// The statement-form `package X;` / `class X;` sections still running.
     open_sections: crate::model::file_analysis::OpenSections,
     /// The end of each `{ … }` block enclosing the walk: the regions a

@@ -681,7 +681,7 @@ pub struct BagContext<'a> {
     /// (`FileAnalysis::origin`): what a recursion closed here names its
     /// declarations in.
     pub file: Option<&'a std::path::Path>,
-    pub scopes: &'a [Scope],
+    pub scopes: &'a crate::model::file_analysis::Nested<Scope>,
     /// The bag's file's symbols: a variable place's binding names its
     /// declaration. Empty for a copy whose symbols were evicted.
     pub symbols: &'a crate::model::file_analysis::SymbolTable,

@@ -1354,10 +1354,10 @@ fn remap_spans(
         *receiver = rspan(*receiver);
         *token = rspan(*token);
     }
-    for sc in scopes.iter_mut() {
+    scopes.edit_each(|sc| {
         sc.span.start = r(sc.span.start);
         sc.span.end = r(sc.span.end);
-    }
+    });
     // `#include` path tokens — goto-def on the token is span-keyed.
     for (_, span) in import_sites.iter_mut() {
         *span = rspan(*span);
@@ -1367,9 +1367,7 @@ fn remap_spans(
         row.span = rspan(row.span);
         row.reach = rspan(row.reach);
     }
-    for section in namespace_ranges.iter_mut() {
-        section.span = rspan(section.span);
-    }
+    namespace_ranges.edit_each(|section| section.span = rspan(section.span));
     for region in unreadable.iter_mut() {
         *region = rspan(*region);
     }

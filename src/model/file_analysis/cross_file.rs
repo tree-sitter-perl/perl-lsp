@@ -110,7 +110,7 @@ impl FileAnalysis {
     pub fn provided_packages(&self) -> Vec<String> {
         let mut seen: HashSet<&str> = HashSet::new();
         let mut out = Vec::new();
-        for s in self.symbols() {
+        for s in self.symbols().every() {
             if !matches!(s.kind, SymKind::Sub | SymKind::Method) {
                 continue;
             }
@@ -471,7 +471,7 @@ pub fn handler_registrations(idx: &dyn CrossFileLookup, key: super::HandlerKey<'
     let mut out = Vec::new();
     for cached in files {
         let held = idx.symbols_present(&cached);
-        for sym in held.symbols() {
+        for sym in held.symbols().named(name) {
             if super::handler_answers_in(idx, &cached, &held, sym, key) {
                 out.push((cached.clone(), sym.clone()));
             }

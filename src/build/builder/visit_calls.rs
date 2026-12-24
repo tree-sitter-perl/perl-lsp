@@ -1046,7 +1046,7 @@ impl<'a> Builder<'a> {
     /// identically; order-independent by construction (every sub + ref exists).
     pub(super) fn pin_unresolved_call_packages(&mut self) {
         let mut pins: Vec<(usize, String)> = Vec::new();
-        for (i, r) in self.refs.iter().enumerate() {
+        for (i, r) in self.refs.every().enumerate() {
             if !matches!(r.kind, RefKind::FunctionCall | RefKind::Bareword) || r.binding.is_some() {
                 continue;
             }

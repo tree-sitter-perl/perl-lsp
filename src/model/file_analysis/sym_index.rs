@@ -20,6 +20,11 @@ impl FileAnalysis {
         self.with_unpackaged(self.symbols.callables_in(name, Some(cls)), self.symbols.callables_in(name, None), cls)
     }
 
+    /// The constructors class `cls` declares in this file.
+    pub fn constructors_in_class(&self, cls: &str) -> Vec<&Symbol> {
+        self.with_unpackaged(self.symbols.constructors_in(Some(cls)), self.symbols.constructors_in(None), cls)
+    }
+
     /// `own`, and those of `unpackaged` whose scope says they are `cls`'s
     /// (`symbol_in_class`).
     fn with_unpackaged<'a>(
@@ -147,29 +152,42 @@ impl FileAnalysis {
 
     /// Find all refs that resolve to a specific symbol.
     pub fn refs_to(&self, target: SymbolId) -> Vec<&Ref> {
-        self.refs.iter()
+        self.refs.every()
             .filter(|r| r.resolved_symbol() == Some(target))
             .collect()
     }
 
     /// Find all hash key accesses/definitions for a given owner.
     pub fn hash_keys_for_owner(&self, owner: &HashKeyOwner) -> Vec<&Ref> {
-        self.refs.iter()
+        self.refs.every()
             .filter(|r| r.hash_key_owner() == Some(owner))
             .collect()
     }
 
+    /// The defs of the key `name` a lookup of `owner`'s keys finds.
+    pub fn key_defs_named<'s, 'q>(&'s self, name: &str, owner: &'q HashKeyOwner) -> impl Iterator<Item = &'s Symbol> + use<'s, 'q> {
+        self.symbols.keys_named(name).filter(move |s| matches!(&s.detail, SymbolDetail::HashKeyDef { owner: o, .. } if o.found_by(owner)))
+    }
+
+    /// The places this file reads or writes a key called `name`.
+    pub fn key_refs_named<'s, 'q>(&'s self, name: &'q str) -> impl Iterator<Item = &'s Ref> + use<'s, 'q> {
+        let filed = self.refs.found(self.refs.by_key(&name_match_key(name, self.names())));
+        filed.filter(move |r| r.target_name == name && matches!(r.kind, RefKind::HashKeyAccess { .. }))
+    }
+
     /// Find all hash key definition symbols for a given owner.
     pub fn hash_key_defs_for_owner(&self, owner: &HashKeyOwner) -> Vec<&Symbol> {
-        self.symbols.iter()
-            .filter(|s| {
-                if let SymbolDetail::HashKeyDef { owner: ref o, .. } = s.detail {
-                    o.found_by(owner)
-                } else {
-                    false
-                }
-            })
-            .collect()
+        self.symbols.keys_of(owner).collect()
+    }
+
+    /// The first handler of `key` this file registers.
+    pub fn handler_for(&self, key: HandlerKey<'_>, module_index: Option<&dyn CrossFileLookup>) -> Option<&Symbol> {
+        self.handlers_for(key, module_index).next()
+    }
+
+    /// Every handler of `key` this file registers, as declared.
+    pub fn handlers_for<'s, 'q>(&'s self, key: HandlerKey<'q>, module_index: Option<&'q dyn CrossFileLookup>) -> impl Iterator<Item = &'s Symbol> + use<'s, 'q> {
+        self.symbols.named(key.name).filter(move |s| self.handler_answers(s, key, module_index))
     }
 
 }

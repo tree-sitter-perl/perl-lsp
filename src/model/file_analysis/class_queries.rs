@@ -31,7 +31,7 @@ impl FileAnalysis {
             None => {
                 let after_package = self
                     .symbols()
-                    .iter()
+                    .every()
                     .filter(|s| matches!(s.kind, SymKind::Package) && s.selection_span.start.row < row)
                     .map(|s| s.selection_span.end.row + 1)
                     .max();
@@ -213,16 +213,9 @@ impl FileAnalysis {
     /// class (plugin helpers land in the file where the registration
     /// runs, not in the target class's own module).
     fn method_opaque_return(&self, class_name: &str, method_name: &str) -> bool {
-        let check = |sym: &Symbol| -> bool {
-            if sym.name != method_name { return false; }
-            if !matches!(sym.kind, SymKind::Sub | SymKind::Method) { return false; }
-            if sym.package.as_deref() != Some(class_name) { return false; }
-            matches!(&sym.detail, SymbolDetail::Sub { opaque_return: true, .. })
-        };
-        for sym in &self.symbols {
-            if check(sym) { return true; }
-        }
-        false
+        self.symbols
+            .callables_in(method_name, Some(class_name))
+            .any(|sym| matches!(sym.detail, SymbolDetail::Sub { opaque_return: true, .. }))
     }
 
     /// Cross-file-aware variant: used by `method_detail` during
@@ -331,7 +324,7 @@ impl FileAnalysis {
     ) {
         let class_body = self
             .symbols
-            .iter()
+            .every()
             .find(|s| {
                 matches!(s.kind, SymKind::Sub | SymKind::Method) && self.symbol_in_class(s.id, cls)
             })
@@ -349,7 +342,7 @@ impl FileAnalysis {
                 && (inner.end.row, inner.end.column) <= (outer.end.row, outer.end.column)
         };
         // An instance's slots first, as member access reads them.
-        for sym in &self.symbols {
+        for sym in self.symbols.every() {
             if self.slot_class_of(sym) == Some(cls) && self.lives_in(sym, space) && seen.insert(sym.name.clone()) {
                 candidates.push(CompletionCandidate {
                     label: sym.offered_as(spelled),
@@ -365,7 +358,7 @@ impl FileAnalysis {
                 });
             }
         }
-        for sym in &self.symbols {
+        for sym in self.symbols.every() {
             if matches!(sym.kind, SymKind::Variable | SymKind::Field)
                 && self.symbol_in_class(sym.id, cls)
                 // A Field is class content BY KIND — extraction only mints it
@@ -414,7 +407,7 @@ impl FileAnalysis {
         // extraction's "const"/"enumerator" flattened): `self::LIMIT`,
         // `Level::Debug` — members a scoped access completes, under the
         // same access gate.
-        for sym in &self.symbols {
+        for sym in self.symbols.every() {
             if matches!(sym.kind, SymKind::Enumerator)
                 && self.symbol_in_class(sym.id, cls)
                 && site.may_name(sym.flags, cls)
@@ -520,11 +513,8 @@ impl FileAnalysis {
             (o.start.row, o.start.column) <= (i.start.row, i.start.column)
                 && (i.end.row, i.end.column) <= (o.end.row, o.end.column)
         };
-        self.symbols.iter().find(|c| {
-            c.id != sym.id
-                && c.flags.contains(SymbolFlags::UNION)
-                && Some(c.scope) == sc.parent
-                && contains(&c.span, &sc.span)
+        self.symbols.declared_directly_in(sc.parent?).find(|c| {
+            c.id != sym.id && c.flags.contains(SymbolFlags::UNION) && contains(&c.span, &sc.span)
         })
     }
 
@@ -535,12 +525,8 @@ impl FileAnalysis {
         self.union_container_of(sym)?;
         Some(
             self.symbols
-                .iter()
-                .filter(|s| {
-                    s.id != sym.id
-                        && s.scope == sym.scope
-                        && matches!(s.kind, SymKind::Variable | SymKind::Field)
-                })
+                .declared_directly_in(sym.scope)
+                .filter(|s| s.id != sym.id && matches!(s.kind, SymKind::Variable | SymKind::Field))
                 .map(|s| {
                     match self.inferred_type_via_bag_ctx(&s.name, crate::model::witnesses::ReadPoint::position(s.span.end), idx) {
                         Some(ty) => format!("{}: {}", s.name, s.display_type(&ty)),
@@ -616,7 +602,7 @@ impl FileAnalysis {
         // One naming site per writing class: its lineage is walked once.
         let mut sites: HashMap<Option<&str>, NamingSite> = HashMap::new();
         // TODO(unseen-member-writes): element, by-reference and destructuring writes mint no write ref (docs/prompt-php-member-access-residuals.md).
-        for r in self.refs().iter() {
+        for r in self.refs().every() {
             if !r.access.is_write() || MemberKind::of_ref(&r.kind).map(|k| k.mode) != Some(MemberMode::Value) {
                 continue;
             }
@@ -937,7 +923,7 @@ impl FileAnalysis {
     ) -> Option<String> {
         let r = self
             .refs
-            .iter()
+            .starting_at(site.slot_span.start)
             .find(|r| r.span == site.slot_span && r.member_site().is_some())?;
         // A site votes for one subject; a union receiver names several.
         let classes = self.receiver_classes(r, module_index, ReceiverPolicy::Navigate);
@@ -981,7 +967,7 @@ impl FileAnalysis {
     ) -> Vec<String> {
         let collect = |a: &FileAnalysis| -> Vec<String> {
             a.symbols
-                .iter()
+                .every()
                 .filter(|s| {
                     matches!(s.kind, SymKind::Enumerator) && s.package.as_deref() == Some(enum_name)
                 })
@@ -1066,7 +1052,7 @@ impl FileAnalysis {
     /// outside every section: the global namespace, or Perl before its
     /// first `package`).
     pub fn namespace_at(&self, point: Point) -> Option<&str> {
-        namespace_range_at(&self.namespace_ranges, point).map(|r| r.namespace.as_str())
+        self.namespace_ranges.at(point).map(|r| r.namespace.as_str())
     }
 
     /// Whether `point` lies in text the parser could not read.
@@ -1260,9 +1246,7 @@ impl FileAnalysis {
     /// This file's own class declaration whose leaf is `leaf`, under any
     /// namespace: what a widened candidate stands in with.
     pub fn declared_class_with_leaf(&self, leaf: &str) -> Option<&Symbol> {
-        self.symbols()
-            .iter()
-            .find(|s| matches!(s.kind, SymKind::Class) && name_match_key(&s.name, self.names()) == leaf)
+        self.symbols().types_with_leaf(leaf, self.names()).find(|s| s.kind == SymKind::Class)
     }
 
     /// The class, function and constant references in this file whose
@@ -1279,7 +1263,7 @@ impl FileAnalysis {
         let mut verdicts: std::collections::HashMap<(NameTable, Vec<String>), Option<(String, String)>> =
             std::collections::HashMap::new();
         let mut out = Vec::new();
-        for r in self.refs().iter() {
+        for r in self.refs().every() {
             let key = match (r.kind == RefKind::PackageRef, r.free_name_table()) {
                 (true, _) => (NameTable::Class, vec![self.spelled_identity(r)]),
                 (false, Some(table)) => (table, self.free_name_identities(r)),
@@ -1310,10 +1294,7 @@ impl FileAnalysis {
     /// (`None` package = the global namespace, spelled `""`). `None` when
     /// the file declares no such class.
     pub fn declared_class_namespace(&self, leaf: &str) -> Option<String> {
-        self.symbols()
-            .iter()
-            .find(|s| matches!(s.kind, SymKind::Class) && (s.name == leaf || name_match_key(&s.name, self.names()) == leaf))
-            .map(|s| s.package.clone().unwrap_or_default())
+        self.declared_class_with_leaf(leaf).map(|s| s.package.clone().unwrap_or_default())
     }
 
     /// The namespace `leaf` means AS SEEN FROM this file — the use-map
@@ -1410,7 +1391,7 @@ impl FileAnalysis {
                 None => pin(&mut pins, leaf, ns),
             }
         }
-        for s in self.symbols().iter() {
+        for s in self.symbols().every() {
             if s.kind == SymKind::Class {
                 // the symbol is filed under its identity (the FQN for a
                 // namespaced pack); the pin is keyed by the leaf it binds
@@ -1436,7 +1417,7 @@ impl FileAnalysis {
             }
         }
         let mut spelled: std::collections::HashSet<String> = std::collections::HashSet::new();
-        for r in self.refs() {
+        for r in self.refs().every() {
             // an import row's own leaf is not the file spelling the name
             if self.pack.in_import_row(&r.span) {
                 continue;

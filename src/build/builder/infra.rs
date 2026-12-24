@@ -351,7 +351,7 @@ impl<'a> Builder<'a> {
     /// far — `FileAnalysis::package_at`'s answer for Perl, before the
     /// analysis exists.
     pub(super) fn package_at_pos(&self, point: Point) -> Option<&str> {
-        crate::model::file_analysis::namespace_range_at(&self.namespace_ranges, point).map(|r| r.namespace.as_str())
+        self.namespace_ranges.at(point).map(|r| r.namespace.as_str())
     }
 
     /// The import scope in force at `point` — the namespace lane's package,
