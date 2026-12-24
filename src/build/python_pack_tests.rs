@@ -1887,6 +1887,20 @@ def h():
     );
 }
 
+/// Whether a call runs in sequence is asked of every call in a block. The
+/// block's statements are listed once for all of them, so a function's cost
+/// grows with its length and not with its square.
+#[test]
+fn a_blocks_statements_are_listed_once_for_all_its_calls() {
+    let listed = |calls: usize| {
+        let src = format!("def f(x):\n{}", "    g(x)\n".repeat(calls));
+        let before = super::extract::statements_listed();
+        skel_in(&src, None);
+        super::extract::statements_listed() - before
+    };
+    assert_eq!((listed(10), listed(40)), (10, 40));
+}
+
 #[test]
 fn isinstance_narrows_a_member_until_it_is_disturbed() {
     let src = "\
