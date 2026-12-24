@@ -365,7 +365,7 @@ fn a_stored_row_lands_with_refs_parents_exports_and_returns() {
     assert_eq!(refs, ["PackageRef parent", "PackageRef Base", "Variable @EXPORT_OK", "FunctionCall make"]);
     assert_eq!(loaded.declared_parents("Fidelity"), ["Base"]);
     assert_eq!(loaded.export_ok, ["make"]);
-    let make = loaded.sub_return_type_at_arity_ctx("make", Some(0), None).map(crate::model::file_analysis::format_type_shape);
+    let make = loaded.sub_return_type_at_arity_ctx("make", crate::model::witnesses::ArgCount::Exactly(0), None).map(crate::model::file_analysis::format_type_shape);
     assert_eq!(make.as_deref(), Some("{ host: Numeric, port: Numeric }"));
 
     let _ = std::fs::remove_file(&pm);
@@ -1954,7 +1954,7 @@ fn test_stored_key() -> crate::model::witnesses::solver::stored::StoredKey {
         receiver: true,
         nargs: 0,
         passed_as: Vec::new(),
-        arity: None,
+        arity: crate::model::witnesses::ArgCount::NoCall,
         demand: None,
     }
 }

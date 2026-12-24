@@ -1476,7 +1476,7 @@ impl<'a> Builder<'a> {
     /// anon-sub symbols.
     fn assignment_after_rhs(&mut self, node: Node<'a>, left: Node<'a>, right: Node<'a>) {
         let op = crate::cst::assign_op(node);
-        let at = crate::cst::assignment_write_point(node);
+        let at = crate::cst::assignment_write_point(self.syntax, node);
         // A literal assigned to a hash or a hashref variable writes its keys:
         // each is a key access on that variable, grouped with the `$h{k}` /
         // `$h->{k}` reads. The valid RHS is sigil-keyed: `%h = (LIST)` (a

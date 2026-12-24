@@ -2,6 +2,7 @@
 //! surfaces, field/enum domains, package context.
 
 use super::*;
+use crate::model::witnesses::ArgCount;
 
 impl FileAnalysis {
     /// What this file states `Symbol(sym_id)` returns at this arity, no
@@ -63,16 +64,16 @@ impl FileAnalysis {
         // `(Empty, Concrete(_))` arm. Without this a writer's
         // UnionOnArgs would be unmatched at a None hint (AtLeast(1)
         // doesn't match None) and the query would silently return None.
-        let resolved_arity = arg_count.map(|n| n as u32).or_else(|| {
+        let resolved_arity = arg_count.or_else(|| {
             self.symbols
                 .get(sym_id.0 as usize)
                 .and_then(|s| match &s.detail {
-                    SymbolDetail::Sub { params, .. } => Some(params.len() as u32),
+                    SymbolDetail::Sub { params, .. } => Some(params.len()),
                     _ => None,
                 })
         });
         let q = ReducerQuery::new(&att, Some(&ctx))
-            .with_arity(resolved_arity)
+            .with_arity(ArgCount::stated(resolved_arity))
             .with_receiver(receiver);
         match reg.query(&self.witnesses, &q) {
             ReducedValue::Type(t) => Some(t),
@@ -104,7 +105,7 @@ impl FileAnalysis {
         // RowOf(Receiver) wraps the Parametric (when one is
         // supplied via the `arg_count` Some path elsewhere). Same
         // policy as `query_sub_return_type`'s class-fallback rule.
-        self.method_return_type_on(&DispatchTarget::named(class_name), method_name, module_index, arg_count)
+        self.method_return_type_on(&DispatchTarget::named(class_name), method_name, module_index, ArgCount::stated(arg_count))
     }
 
     /// `find_method_return_type` with the receiver's FULL value threaded
@@ -118,7 +119,7 @@ impl FileAnalysis {
         on: &DispatchTarget,
         method_name: &str,
         module_index: Option<&dyn CrossFileLookup>,
-        arg_count: Option<usize>,
+        arg_count: ArgCount,
     ) -> Option<InferredType> {
         use crate::model::witnesses::{
             ReducedValue, ReducerQuery, ReducerRegistry,
@@ -127,9 +128,9 @@ impl FileAnalysis {
         let att = WitnessAttachment::returns_of(on.class.clone(), method_name.to_string());
         let ctx = self.bag_context(module_index);
         let q = ReducerQuery::new(&att, Some(&ctx))
-            .with_arity(arg_count.map(|n| n as u32))
+            .with_arity(arg_count)
             .with_receiver(Some(on.receiver.clone()))
-            .with_args(crate::model::witnesses::CallArgs::passed(Vec::new(), arg_count.map(|n| n as u32)));
+            .with_args(crate::model::witnesses::CallArgs::passed(Vec::new(), arg_count));
         let reg = ReducerRegistry::with_defaults();
         match reg.query(&self.witnesses, &q) {
             ReducedValue::Type(t) => Some(t),
@@ -137,45 +138,51 @@ impl FileAnalysis {
         }
     }
 
-    /// Format a method completion detail string, appending return type if known.
-    pub(super) fn method_detail(
+    /// How a member list names the method `method_name` of `class_name`,
+    /// declared by `defining_class` when that is another class.
+    ///
+    /// `opaque_return` lets the declaring plugin say "this chain link is
+    /// internal plumbing", so neither the class nor the return type shows.
+    /// The plugin declares it where the method LIVES, which during an
+    /// ancestor walk is the defining class (Users inheriting the helper from
+    /// Mojolicious::Controller), so both classes are asked.
+    pub(super) fn method_row(
         &self,
         class_name: &str,
         method_name: &str,
         defining_class: Option<&str>,
         module_index: Option<&dyn CrossFileLookup>,
-    ) -> String {
-        let base = if let Some(dc) = defining_class {
-            if dc != class_name {
-                format!("{} (from {})", class_name, dc)
-            } else {
-                class_name.to_string()
-            }
-        } else {
-            class_name.to_string()
-        };
-        if let Some(ref rt) = self.find_method_return_type(class_name, method_name, module_index, None).filter(|t| t.is_known()) {
-            // `opaque_return` lets the declaring plugin say "this chain
-            // link is internal plumbing — don't render the class name OR
-            // the return type". The chain still resolves; the user just
-            // doesn't see the proxy-class path at every completion detail.
-            //
-            // Check both the context class AND the defining class: the
-            // plugin declares opacity on the symbol where the method
-            // LIVES, which is the defining class during a cross-class
-            // walk (e.g. Users inheriting the helper from
-            // Mojolicious::Controller).
-            let opaque = self.method_opaque_return_cross_file(class_name, method_name, module_index)
-                || defining_class.is_some_and(|dc| {
-                    self.method_opaque_return_cross_file(dc, method_name, module_index)
-                });
-            if opaque {
-                return String::new();
-            }
-            format!("{} → {}", base, self.render_type(rt))
-        } else {
-            base
+    ) -> CandidateDetail {
+        let from = defining_class.filter(|dc| *dc != class_name);
+        let opaque = std::iter::once(class_name)
+            .chain(from)
+            .any(|c| self.method_opaque_return_cross_file(c, method_name, module_index));
+        if opaque {
+            return CandidateDetail::Text(String::new());
         }
+        CandidateDetail::Method(MethodRow {
+            class: class_name.to_string(),
+            method: method_name.to_string(),
+            from: from.map(str::to_string),
+        })
+    }
+
+    /// The rows' texts, each with its method's return type where one is
+    /// known. One pass types them all: the methods of a class call each
+    /// other, so an answer one needed serves the rest.
+    pub fn typed_rows(&self, rows: &[MethodRow], module_index: Option<&dyn CrossFileLookup>) -> Vec<String> {
+        let _pass = self.sweep_pass(module_index);
+        rows.iter()
+            .map(|row| {
+                let returns = self
+                    .find_method_return_type(&row.class, &row.method, module_index, None)
+                    .filter(|t| t.is_known());
+                match returns {
+                    Some(t) => format!("{} → {}", row.place(), self.render_type(&t)),
+                    None => row.place(),
+                }
+            })
+            .collect()
     }
 
     /// Does the Method/Sub `method_name` on `class_name` opt out of
@@ -190,7 +197,7 @@ impl FileAnalysis {
             .any(|sym| matches!(sym.detail, SymbolDetail::Sub { opaque_return: true, .. }))
     }
 
-    /// Cross-file-aware variant: used by `method_detail` during
+    /// Cross-file-aware variant: used by `method_row` during
     /// completion to decide whether to suppress the proxy chain in
     /// the detail string, even when the declaring plugin emitted the
     /// method from another file. Same contract as
@@ -234,19 +241,12 @@ impl FileAnalysis {
         shared_candidates(classes.iter().map(members_of))
     }
 
-    /// One pass over a class's member list: it types every member, and they
-    /// call each other, so an answer one needed serves the rest.
-    fn member_list_pass<'a>(&'a self, module_index: Option<&'a dyn CrossFileLookup>) -> (crate::model::witnesses::ResolutionSession, crate::model::witnesses::FoldMemoScope<'a>) {
-        (crate::model::witnesses::ResolutionSession::enter(module_index), self.query_pass(module_index))
-    }
-
     /// Complete methods for a known class name, walking the inheritance chain.
     pub fn complete_methods_for_class(
         &self,
         class_name: &str,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Vec<CompletionCandidate> {
-        let _pass = self.member_list_pass(module_index);
         let mut candidates = Vec::new();
         let mut seen_names: HashSet<String> = HashSet::new();
 
@@ -257,7 +257,7 @@ impl FileAnalysis {
                     label: "new".to_string(),
                     kind: SymKind::Method,
                     is_static: false,
-                    detail: Some(self.method_detail(class_name, "new", None, module_index)),
+                    detail: Some(self.method_row(class_name, "new", None, module_index)),
                     insert_text: None,
                     sort_priority: PRIORITY_LOCAL,
                     additional_edits: vec![],
@@ -439,7 +439,6 @@ impl FileAnalysis {
         on_receiver: bool,
         offers: Option<MemberReach>,
     ) -> Vec<CompletionCandidate> {
-        let _pass = self.member_list_pass(module_index);
         let mut candidates = Vec::new();
         let site = NamingSite::in_class(self, requesting_class, module_index);
         let reaches_instance = on_receiver && site.in_lineage(class_name);
@@ -466,7 +465,7 @@ impl FileAnalysis {
                     // live across the set (`seen` dedups).
                     for cached in mi.visible_def_candidates(cls, Acquire::Land) {
                         let there = MemberPlace::in_file(module_index, &cached.path, depth);
-                        mi.whole_present(&cached).collect_class_fields(
+                        mi.symbols_present(&cached).collect_class_fields(
                             cls, &mut candidates, &mut seen, &site, space, spelled, there,
                         );
                     }
@@ -508,7 +507,7 @@ impl FileAnalysis {
                 .declared_directly_in(sym.scope)
                 .filter(|s| s.id != sym.id && matches!(s.kind, SymKind::Variable | SymKind::Field))
                 .map(|s| {
-                    match self.inferred_type_via_bag_ctx(&s.name, crate::model::witnesses::ReadPoint::position(s.span.end), idx) {
+                    match self.variable_type_whole(&s.name, crate::model::witnesses::ReadPoint::position(s.span.end), idx) {
                         Some(ty) => format!("{}: {}", s.name, s.display_type(&ty)),
                         None => s.name.clone(),
                     }
@@ -537,7 +536,7 @@ impl FileAnalysis {
                 if MemberKind::of_symbol(sym).mode != MemberMode::Value {
                     return None;
                 }
-                self.subject_type_at(&self.declared_place(sym_id), crate::model::witnesses::ReadPoint::position(sym.span.end), module_index)
+                self.place_type_whole(&self.declared_place(sym_id), crate::model::witnesses::ReadPoint::position(sym.span.end), module_index)
             }
             MethodResolution::CrossFile { class, .. } => {
                 let idx = module_index?;
@@ -555,7 +554,7 @@ impl FileAnalysis {
                                 && ask.admits_decl(s.kind, s.member_space, full.member_spaces())
                                 && full.symbol_is_class_content(s)
                         })?;
-                        full.subject_type_at(&full.declared_place(sym.id), crate::model::witnesses::ReadPoint::position(sym.span.end), None)
+                        full.place_type_whole(&full.declared_place(sym.id), crate::model::witnesses::ReadPoint::position(sym.span.end), None)
                     })
                 })
             }
@@ -605,7 +604,7 @@ impl FileAnalysis {
             // which fails at runtime. A value nothing typed says neither.
             // Only a write-once member turns on it, and few files have one.
             let state = std::cell::LazyCell::new(|| {
-                let held = r.access_place().and_then(|place| self.place_type_at(place, r.read_point_at(site.name_span.start), module_index));
+                let held = r.access_place().and_then(|place| self.place_top(place, r.read_point_at(site.name_span.start), module_index));
                 let lazy = r.access == AccessKind::WriteIfUnset || held.as_ref().is_some_and(|t| t.is_undef());
                 let set = !lazy && held.is_some_and(|t| t.is_known() && !t.may_be_undef());
                 (lazy, set)
@@ -1414,7 +1413,7 @@ impl FileAnalysis {
                     spelled.insert(r.unqualified_target_name(self.names()).to_string());
                 }
                 RefKind::MethodCall { invocant, .. } | RefKind::FieldAccess { invocant, .. } => {
-                    let t = invocant.text();
+                    let Some(t) = invocant.as_name() else { continue };
                     if crate::model::conventions::is_bareword_class_name(t, self.names()) {
                         spelled.insert(name_match_key(t, self.names()));
                     }

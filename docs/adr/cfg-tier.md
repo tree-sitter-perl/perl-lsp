@@ -270,8 +270,33 @@ give up wider than the rounds would end.
 
 Joins answer ordinary type queries (hover, completion, narrowing), not only
 diagnostics. A diagnostic that reports on a narrowed type asks
-`FileAnalysis::place_type_at` and stays silent where the answer is open
+`FileAnalysis::place_type_whole` and stays silent where the answer is open
 (`X|…`).
+
+## A step names the step before it
+
+A program is a chain of steps on a place, and a construct's ways out hold the
+ways out of what stands in its test. Spelled out, link N of
+`A && B && C && …` lists the N - 1 ways to fail before it, and a file of N
+links holds N² arms. So a construct never copies another's arms: it names
+them as one arm, a join of their own.
+
+- `JoinRole::Shared`: the ways past a construct that sits in another.
+- `JoinRole::Unrun`: the ways on which none of a construct's arms run. The
+  chain that fails at `C` names how `A && B` fails.
+- An `elsif` is a construct in the `else` of the one before it, and its ways
+  out are named to that one the same way (`Ways::Past`): a ladder of N rungs
+  is N joins of a few arms, not one of N at each rung.
+
+Such a join (`JoinRole::names_ways`) is part of the joins that name it and is
+read by nothing else. It answers uncapped, so nesting never changes where a
+union widens, and `Never` where no path comes out of it, which silences the
+arm. A way out that proves nothing is not one never taken: the first is
+`mute` and says so to whoever names it (`WitnessBag::silencing_gates`).
+Lean: formalisms `Steps.lean`.
+
+`JoinArm::from` holds a `Ways`, never a list, so a chain has no other way to
+say it.
 
 ## An arm starts from how its test ended
 
@@ -484,3 +509,13 @@ nothing states yet, so the write binds a local), a comprehension's `:=`, effects
 another file (waits on the whole-program engine's `EffectsOf` key), and the
 diagnostics that wait on the tier (must/may use-after-move, the cpp D-codes, D9:
 `docs/epics/16-cfg-tier.md` Phase D).
+
+## What the joins look things up in
+
+A join asks two things of a place's writes: which land in a region, and
+whether one is made in some code. `WrittenAt` holds them in both orders and
+has no list to walk, because a chain of N `elsif` arms that each set the
+place asks once per arm. Which later arms a write in one arm never reaches
+is `Paths`: a proof about a place stands again at the next arm after one
+that wrote it, unless a loop or another call can run the branch again. The
+Perl walk and every pack read it through `proved_region`.

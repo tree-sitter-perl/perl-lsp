@@ -214,3 +214,13 @@ sub run { my $self = shift; $self->env->{a}->go; $self->env->{n}; }
     assert!(whole.start <= n.span.start && n.span.end <= whole.end);
     assert_eq!(fa.expr_type_at_span(whole, None), Some(InferredType::Numeric));
 }
+
+/// A chain nothing types asks each call's receiver of the call before it,
+/// all the way back.
+#[test]
+fn a_chain_of_any_length_asks_for_its_receiver() {
+    let calls: String = (0..1300).map(|i| format!("->w{i}")).collect();
+    let fa = parse(&format!("package W;\nsub f {{ my ($q) = @_;\nreturn $q{calls};\n}}\n1;\n"));
+    let _pass = fa.query_pass(None);
+    assert_eq!(dispatches(&fa, "w1299", None), vec![None]);
+}

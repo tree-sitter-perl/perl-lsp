@@ -40,6 +40,7 @@ pub(super) fn reach_of(text: String, mut patterns_run_text: bool) -> Option<Text
         }
         let syntax = SyntaxForest::new(root);
         let mut unseen = false;
+        let plain = crate::cst::Climbed::default();
         // What a pragma of its own turns on is for a plugin to say, and none
         // reads the text.
         super::pipeline::survey(root, |n| patterns_run_text |= n.is(Kind::UseStatement));
@@ -49,7 +50,7 @@ pub(super) fn reach_of(text: String, mut patterns_run_text: bool) -> Option<Text
             reach.calls |= crate::cst::ARGUMENT_TAKERS.iter().any(|k| n.is(*k))
                 && !crate::cst::callee_word(n, src).is_some_and(crate::model::builtins::is_builtin);
             if let Some(name) = crate::cst::variable_named(&syntax, n, src) {
-                if !only_read(&syntax, n, src) {
+                if !only_read(&syntax, n, src, &plain) {
                     reach.written_for_its_string.insert(name.clone());
                 }
                 reach.names.insert(name);
@@ -69,7 +70,8 @@ pub(super) fn reach_of(text: String, mut patterns_run_text: bool) -> Option<Text
 /// Whether the variable at `n` is named only for a value the expression
 /// around it computes a plain value from (`$h{$1} || ''`, `lc $x`), or that
 /// is the text's own answer: nothing is stored through it or keeps it.
-fn only_read<'t>(syn: &SyntaxForest<'t>, n: tree_sitter::Node<'t>, src: &[u8]) -> bool {
+/// `plain` keeps what the text's operators answered.
+fn only_read<'t>(syn: &SyntaxForest<'t>, n: tree_sitter::Node<'t>, src: &[u8], plain: &crate::cst::Climbed<bool>) -> bool {
     let mut at = n;
     while let Some(access) = crate::cst::subscript_of(syn, at) {
         at = access;
@@ -77,16 +79,21 @@ fn only_read<'t>(syn: &SyntaxForest<'t>, n: tree_sitter::Node<'t>, src: &[u8]) -
     if crate::cst::is_written_through(syn, at) {
         return false;
     }
-    while let Some(p) = syn.parent(at) {
+    let Some(at) = syn.lift(at) else { return true };
+    let chooses = |k: Kind| {
+        matches!(k, Kind::BinaryExpression | Kind::LowprecLogicalExpression | Kind::ConditionalExpression | Kind::ParenthesizedExpression)
+    };
+    plain.from(at, |p| !chooses(p.kind_of()), |n, above| {
+        let Some(p) = n.up().map(|p| p.ts()) else { return true };
         match p.kind_of() {
-            Kind::ExpressionStatement | Kind::SourceFile => return true,
+            Kind::ExpressionStatement | Kind::SourceFile => true,
             // One of its operands is its value.
-            Kind::BinaryExpression | Kind::LowprecLogicalExpression | Kind::ConditionalExpression | Kind::ParenthesizedExpression => at = p,
-            Kind::UnaryExpression | Kind::RelationalExpression | Kind::EqualityExpression | Kind::StringContent => return true,
+            k if chooses(k) => above.unwrap_or(true),
+            Kind::UnaryExpression | Kind::RelationalExpression | Kind::EqualityExpression | Kind::StringContent => true,
             // A subscript (the container's own access was climbed above).
-            Kind::HashElementExpression | Kind::ArrayElementExpression => return true,
+            Kind::HashElementExpression | Kind::ArrayElementExpression => true,
             Kind::Func1opCallExpression => {
-                return crate::cst::callee_word(p, src).is_some_and(|w| {
+                crate::cst::callee_word(p, src).is_some_and(|w| {
                     crate::model::builtins::is_builtin(w)
                         && !crate::model::builtins::assigns_argument(Some(w), 0)
                         && !crate::model::builtins::takes_its_container(w, 0)
@@ -94,10 +101,9 @@ fn only_read<'t>(syn: &SyntaxForest<'t>, n: tree_sitter::Node<'t>, src: &[u8]) -
                         && crate::model::builtins::takes_list_end(w).is_none()
                 })
             }
-            _ => return false,
+            _ => false,
         }
-    }
-    true
+    })
 }
 
 /// Whether `n` runs text as code where it stands. A `format`'s lines run at

@@ -73,7 +73,8 @@ my $b = make_b();
         .unwrap()
         .baseline_surface
         .clone()
-        .expect("a perl doc retains its build-time surface");
+        .expect("a perl doc retains its build-time surface")
+        .read();
     assert_eq!(
         baseline,
         crate::model::surface::Surface::project(&base),
@@ -101,10 +102,23 @@ my $b = make_b();
         b_type,
     );
     assert_eq!(
-        store.get_open(&url).unwrap().baseline_surface.as_ref(),
-        Some(&baseline),
+        store.get_open(&url).unwrap().baseline_surface.as_ref().map(|s| s.read()),
+        Some(baseline),
         "the freshness source is untouched by enrichment"
     );
+}
+
+/// An edit answers its own file's verbs before the surface other files compare
+/// is worked out: the build leaves it to the first reader, and it then says
+/// what that build shows.
+#[test]
+fn an_edit_leaves_its_surface_to_the_record() {
+    let mut doc = crate::index::document::Document::new("package P;\nsub f { return 1 }\n1;\n".to_string()).unwrap();
+    doc.update("package P;\nsub f { return P->new }\nsub new { bless {}, shift }\n1;\n".to_string());
+    let built = doc.baseline_surface.clone().expect("a perl doc has one");
+    assert!(!built.is_projected(), "the edit did not wait for it");
+    assert_eq!(built.read(), crate::model::surface::Surface::project(&doc.analysis));
+    assert!(built.is_projected(), "worked out once, and the build let go");
 }
 
 #[cfg(feature = "cpp")]

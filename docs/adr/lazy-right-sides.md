@@ -62,6 +62,35 @@ shared container forced twice in a query forces once (`QueryState::forced`,
 held for the query, only for answers that name no pass): a callable's answer
 read at two call sites stays one shared value.
 
+## Asking for less than the whole
+
+What a reader asks for is part of its question (`Reads`), so an answer that
+leaves the registry has only what was asked in it:
+
+| Asks | Types |
+|---|---|
+| `Whole` | every slot |
+| `Keys` | none; the key names are there, their values read as the top |
+| `Top` | none, and a key may be missing: the read of a key nothing writes |
+| `Under(keys)` | the slots those keys go through |
+
+A partial answer looks like a whole one, so its reader must not look further
+than it asked. `Top` answers come wrapped (`model/file_analysis/top.rs`) in a
+type with no way to a slot or a key. A reader of `Under` or `Keys` is handed
+the value itself; there are few, and each asks for the key it then reads.
+
+The whole value is spelled `_whole` and `layering_tests::a_whole_read_says_why`
+counts the callers. The cost this guards: a lint that asks each of a table's N
+keyed reads for the whole table types N slots N times. A callback table of 32
+entries typed 1,245 right sides that way and types 222 asking by key
+(2026-12-24).
+
+A question about one key is nobody else's: N reads of N keys each walk the
+value's writes. So a reader that can stop early on a question they all share
+asks it first. The key lints ask `Top` whether the hash is closed before they
+ask for their key; without it, a value handed to 600 calls with a read after
+each took over 20 s, and takes 1 s (2026-12-24).
+
 ## What differs from eager
 
 The eager lay types the right side inside the read of the place it writes,
@@ -78,5 +107,4 @@ read and the lazy one equals the expression asked by itself.
 - The union and list caps count a term as an arm, so a value holding terms
   can widen a step early. Sound, rarely met.
 - A whole-value consumer still forces everything it is handed: hovering `$x`
-  or projecting the Surface types every slot. Class-only consumers taking an
-  unforced answer is the next lever if measurements ask for it.
+  or projecting the Surface types every slot.

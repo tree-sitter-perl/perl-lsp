@@ -35,7 +35,7 @@ fn rank_candidates_by_expected_type(
     let is_match = |c: &CompletionCandidate| -> bool {
         matches!(c.kind, FaSymKind::Variable)
             && analysis
-                .inferred_type_via_bag_ctx(&c.label, crate::model::witnesses::ReadPoint::position(point), module_index)
+                .variable_type_whole(&c.label, crate::model::witnesses::ReadPoint::position(point), module_index)
                 .is_some_and(|t| t.suits(expected, &order))
     };
     let mut tagged: Vec<(bool, CompletionCandidate)> =
@@ -166,7 +166,62 @@ pub(crate) fn hold_back_members(candidates: &mut Vec<CompletionCandidate>, typed
     candidates.len() != before
 }
 
+/// Where a list's method rows say what each method returns.
+#[derive(Clone, Copy)]
+pub enum MethodTypes<'a> {
+    /// In the list, for a client that shows a row only as it was listed.
+    InList,
+    /// When the client asks for one row of the list made in this document
+    /// (`completionItem/resolve`).
+    PerRow(&'a Url),
+}
+
+/// What a listed method row carries for the client to hand back.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ListedRow {
+    uri: Url,
+    row: MethodRow,
+}
+
+/// The last step of every list: its method rows, which
+/// `candidate_to_completion_item` left untyped, are typed here in one pass or
+/// addressed to be typed one by one.
+pub(crate) fn finish_method_rows(
+    items: &mut [CompletionItem],
+    types: MethodTypes<'_>,
+    analysis: &FileAnalysis,
+    module_index: &dyn crate::model::file_analysis::CrossFileLookup,
+) {
+    let (mut listed, mut rows) = (Vec::new(), Vec::new());
+    for item in items.iter_mut() {
+        let Some(row) = item.data.take().and_then(|d| serde_json::from_value::<MethodRow>(d).ok()) else { continue };
+        match types {
+            MethodTypes::InList => {
+                listed.push(item);
+                rows.push(row);
+            }
+            MethodTypes::PerRow(uri) => item.data = serde_json::to_value(ListedRow { uri: uri.clone(), row }).ok(),
+        }
+    }
+    for (item, typed) in listed.into_iter().zip(analysis.typed_rows(&rows, Some(module_index))) {
+        item.detail = Some(typed);
+    }
+}
+
+/// The document and method of a row `MethodTypes::PerRow` listed.
+pub(crate) fn listed_method_row(item: &CompletionItem) -> Option<(Url, MethodRow)> {
+    let ListedRow { uri, row } = serde_json::from_value(item.data.clone()?).ok()?;
+    Some((uri, row))
+}
+
+/// A candidate as a list row. A method's row is named, not typed: it carries
+/// its `MethodRow` to `finish_method_rows`.
 pub(crate) fn candidate_to_completion_item(c: CompletionCandidate) -> CompletionItem {
+    let (detail, data) = match c.detail {
+        Some(CandidateDetail::Method(row)) => (Some(row.place()), serde_json::to_value(row).ok()),
+        Some(CandidateDetail::Text(text)) => (Some(text), None),
+        None => (None, None),
+    };
     let additional_text_edits = if c.additional_edits.is_empty() {
         None
     } else {
@@ -218,7 +273,8 @@ pub(crate) fn candidate_to_completion_item(c: CompletionCandidate) -> Completion
     CompletionItem {
         label: c.label,
         kind: Some(kind),
-        detail: c.detail,
+        detail,
+        data,
         insert_text: c.insert_text,
         filter_text,
         sort_text,
@@ -272,7 +328,26 @@ pub fn in_scope_completion(analysis: &FileAnalysis, point: Point) -> Vec<Complet
     items
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn completion_items(
+    files: &crate::index::open_docs::OpenDocs,
+    origin_key: &crate::index::open_docs::FileKey,
+    analysis: &FileAnalysis,
+    tree: &Tree,
+    source: &str,
+    pos: Position,
+    module_index: &ModuleIndex,
+    stable_packages: Option<&[(String, usize)]>,
+    types: MethodTypes<'_>,
+) -> (Vec<CompletionItem>, bool) {
+    let (mut items, is_incomplete) =
+        completion_items_untyped(files, origin_key, analysis, tree, source, pos, module_index, stable_packages);
+    finish_method_rows(&mut items, types, analysis, module_index);
+    (items, is_incomplete)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn completion_items_untyped(
     files: &crate::index::open_docs::OpenDocs,
     origin_key: &crate::index::open_docs::FileKey,
     analysis: &FileAnalysis,
@@ -342,7 +417,7 @@ pub fn completion_items_for_test(
 ) -> Vec<CompletionItem> {
     let files = crate::index::open_docs::OpenDocs::new();
     let key = crate::index::open_docs::FileKey::Path(crate::util::canonical_path::CanonicalPath::fixture(std::path::PathBuf::from("/test/origin.pl")));
-    completion_items(&files, &key, analysis, tree, source, pos, module_index, stable_packages).0
+    completion_items(&files, &key, analysis, tree, source, pos, module_index, stable_packages, MethodTypes::InList).0
 }
 
 /// The native completion path — the plugin-aware `completion_items`
@@ -417,7 +492,7 @@ fn completion_items_native(
     let mut suppress_firehose = false;
     if let Some(call_ctx) = cursor_context::find_call_context(tree, source.as_bytes(), point) {
         if call_ctx.is_method {
-            let dispatch_class = analysis.invocant_text_classes(call_ctx.invocant.as_deref(), point, Some(module_index));
+            let dispatch_class = analysis.invocant_text_classes(call_ctx.invocant.as_deref(), call_ctx.invocant_point(point), Some(module_index));
             let has_any_handlers = dispatch_class.iter().any(|c|
                 class_has_dispatch_handlers(analysis, module_index, c, &call_ctx.name)
             );
@@ -442,7 +517,7 @@ fn completion_items_native(
                 let dispatch_cands = dispatch_target_completions(
                     analysis,
                     module_index,
-                    call_ctx.invocant.as_deref(),
+                    &dispatch_class,
                     &call_ctx.name,
                     point,
                     tree,
@@ -505,9 +580,9 @@ fn completion_items_native(
                 })
             } else {
                 let invocant_text = receiver.receiver_text.as_deref().unwrap_or("");
-                analysis.complete_methods(invocant_text, point, Some(module_index))
+                analysis.complete_methods(invocant_text, receiver.receiver_start.unwrap_or(point), Some(module_index))
             });
-            if receiver.receiver_text.as_deref().is_some_and(|t| analysis.invocant_names_class(t, point, Some(module_index))) {
+            if receiver.receiver_text.as_deref().is_some_and(|t| analysis.invocant_names_class(t, receiver.receiver_start.unwrap_or(point), Some(module_index))) {
                 for rank in member_cands.iter_mut().filter_map(|c| c.member_rank.as_mut()) {
                     rank.on_class_receiver();
                 }
@@ -621,7 +696,7 @@ fn completion_items_native(
                         &call_ctx.name,
                         call_ctx.is_method,
                         call_ctx.invocant.as_deref(),
-                        point,
+                        call_ctx.invocant_point(point),
                         &call_ctx.used_keys,
                         Some(module_index),
                     ));

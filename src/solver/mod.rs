@@ -21,9 +21,11 @@
 pub mod arms;
 mod classes;
 pub mod graph;
+mod mix;
 #[cfg(test)]
 pub mod ir;
 pub mod order;
+pub mod keyed;
 pub mod shared;
 pub mod value;
 pub mod solve;
@@ -63,5 +65,7 @@ pub(crate) type HashSet<K> = std::collections::HashSet<K, FixedState>;
 
 #[cfg(test)]
 mod fixed_state_tests;
+#[cfg(test)]
+mod keyed_tests;
 #[cfg(test)]
 mod laws_tests;

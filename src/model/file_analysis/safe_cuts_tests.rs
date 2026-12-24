@@ -54,7 +54,7 @@ sub add_tasks {
 fn a_splat_argument_is_asked_free_of_the_readers_binders() {
     let fa = build(SPLAT);
     let _scope = crate::model::witnesses::FoldMemoScope::enter();
-    let got = fa.sub_return_type_at_arity_ctx("env_for", None, None);
+    let got = fa.sub_return_type_at_arity_ctx("env_for", crate::model::witnesses::ArgCount::NoCall, None);
     assert_eq!(got.as_ref().map(format_type_shape).as_deref(), Some("{ libs: ArrayRef }"));
 }
 

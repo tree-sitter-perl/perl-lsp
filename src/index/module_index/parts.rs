@@ -39,8 +39,102 @@ impl std::ops::Deref for DefCandidates {
     }
 }
 
-/// Concurrent module cache with background resolution.
+/// One reverse-index bucket: the modules filed under a key, in name order,
+/// each with how many files file it there.
 ///
+/// The count is what makes a file's departure local. A package has many files,
+/// and two of them may declare the same name: without the count, taking one
+/// file's edges back means filing every other file of the package again, which
+/// for a package of N files (`main` in a script tree) is N squared.
+///
+/// `new` is declared by every module, so its bucket is the workspace: a large
+/// bucket is a tree, where a sorted list would move half of itself per insert.
+/// Buckets are overwhelmingly tiny, and those stay a short list.
+#[derive(Default, Clone)]
+pub struct ModuleBucket {
+    few: Vec<(String, u32)>,
+    many: std::collections::BTreeMap<String, u32>,
+}
+
+/// Above this a bucket is a tree.
+const BUCKET_LIST_MAX: usize = 32;
+
+impl ModuleBucket {
+    /// One more file files `module` here.
+    pub fn add(&mut self, module: &str) {
+        match self.count_mut(module) {
+            Some(n) => *n += 1,
+            None => self.join(module),
+        }
+    }
+
+    /// `module` is here, however often it says so: for the edges nothing
+    /// takes back, which their readers check again.
+    pub fn mark(&mut self, module: &str) {
+        if !self.contains(module) {
+            self.join(module);
+        }
+    }
+
+    /// One file that filed `module` here no longer does.
+    pub fn remove(&mut self, module: &str) {
+        let Some(n) = self.count_mut(module) else { return };
+        *n -= 1;
+        if *n > 0 {
+            return;
+        }
+        if self.many.is_empty() {
+            self.few.retain(|(m, _)| m != module);
+        } else {
+            self.many.remove(module);
+        }
+    }
+
+    fn count_mut(&mut self, module: &str) -> Option<&mut u32> {
+        if self.many.is_empty() {
+            self.few.iter_mut().find(|(m, _)| m == module).map(|(_, n)| n)
+        } else {
+            self.many.get_mut(module)
+        }
+    }
+
+    fn join(&mut self, module: &str) {
+        if self.many.is_empty() && self.few.len() < BUCKET_LIST_MAX {
+            let at = self.few.partition_point(|(m, _)| m.as_str() < module);
+            self.few.insert(at, (module.to_string(), 1));
+            return;
+        }
+        self.many.extend(self.few.drain(..));
+        self.many.insert(module.to_string(), 1);
+    }
+
+    /// How many files file `module` here.
+    pub fn files(&self, module: &str) -> u32 {
+        if self.many.is_empty() {
+            self.few.iter().find(|(m, _)| m == module).map_or(0, |(_, n)| *n)
+        } else {
+            self.many.get(module).copied().unwrap_or(0)
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.few.is_empty() && self.many.is_empty()
+    }
+
+    pub fn contains(&self, module: &str) -> bool {
+        self.files(module) > 0
+    }
+
+    /// The module names, in name order.
+    pub fn iter(&self) -> impl Iterator<Item = &String> {
+        self.few.iter().map(|(m, _)| m).chain(self.many.keys())
+    }
+
+    pub fn to_vec(&self) -> Vec<String> {
+        self.iter().cloned().collect()
+    }
+}
+
 /// The reverse-edge maps over the module cache, bundled so every feed
 /// site updates all of them in lockstep. Every map answers "which
 /// modules…" for a different edge:
@@ -67,83 +161,6 @@ impl std::ops::Deref for DefCandidates {
 /// dependency landing and workspace registration — a map fed on one path
 /// but not the other serves one tier and starves the other (the twice-paid
 /// B6 lesson). One `feed()` per site makes a missed map unrepresentable.
-/// One reverse-index bucket: the module list readers iterate, plus the
-/// membership test that keeps insertion O(1).
-///
-/// `seen` is not a cache of `modules` — it IS the uniqueness test. A linear
-/// scan per insert makes a bulk feed quadratic in bucket size, and the
-/// worst case is also the common one: `new` is declared by every module in
-/// the workspace, so its bucket IS the workspace. Measured at 8k synthetic
-/// modules, the scan cost a whole-index re-feed 4,108 ms of a 15 s CLI
-/// startup and grew as ~n^2.5; without it, 137 ms and linear.
-///
-/// The set materializes only once a bucket is big enough for the scan to
-/// cost more than the hash — a size threshold on the data, not a branch on
-/// what the data means, so behavior is identical either way. Buckets are
-/// overwhelmingly tiny (most sub names are declared once), so the extra
-/// strings land only on the few buckets that were the whole problem.
-#[derive(Default, Clone)]
-pub struct ModuleBucket {
-    modules: Vec<String>,
-    seen: Option<std::collections::HashSet<String>>,
-}
-
-/// Below this a scan is cheaper than a hash and the set is pure overhead.
-const BUCKET_SET_THRESHOLD: usize = 32;
-
-impl ModuleBucket {
-    /// Add `module` if absent. Idempotent per (bucket, module) — every
-    /// feed path relies on re-feeding never growing a bucket.
-    pub fn insert(&mut self, module: &str) {
-        if let Some(seen) = &mut self.seen {
-            if seen.insert(module.to_string()) {
-                self.modules.push(module.to_string());
-            }
-            return;
-        }
-        if self.modules.iter().any(|m| m == module) {
-            return;
-        }
-        self.modules.push(module.to_string());
-        if self.modules.len() >= BUCKET_SET_THRESHOLD {
-            self.seen = Some(self.modules.iter().cloned().collect());
-        }
-    }
-
-    /// Drop `module` from this bucket. Left O(bucket): removal happens per
-    /// re-registration, not per bulk feed, so it is not on the hot path.
-    pub fn remove(&mut self, module: &str) {
-        self.modules.retain(|m| m != module);
-        if let Some(seen) = &mut self.seen {
-            seen.remove(module);
-        }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.modules.is_empty()
-    }
-
-    pub fn contains(&self, module: &str) -> bool {
-        match &self.seen {
-            Some(seen) => seen.contains(module),
-            None => self.modules.iter().any(|m| m == module),
-        }
-    }
-
-    /// The module names, in first-fed order.
-    pub fn as_slice(&self) -> &[String] {
-        &self.modules
-    }
-}
-
-impl<'a> IntoIterator for &'a ModuleBucket {
-    type Item = &'a String;
-    type IntoIter = std::slice::Iter<'a, String>;
-    fn into_iter(self) -> Self::IntoIter {
-        self.modules.iter()
-    }
-}
-
 pub struct ModuleEdgeIndexes {
     pub(super) names: DashMap<String, ModuleBucket>,
     pub(super) bridges: DashMap<String, ModuleBucket>,
@@ -174,126 +191,148 @@ pub struct ModuleEdgeIndexes {
     /// `click.core.Group` because `click/__init__.py` imports it. Path-keyed
     /// like `includers`, for the same reason, and rechecked the same way.
     pub(super) members: DashMap<String, ModuleBucket>,
-    /// The indexable-name list each FILE last fed — the symbols-derived
-    /// half of `feed`, recorded from the WHOLE analysis so a re-feed over
-    /// symbol-EVICTED cache copies (a deferred registration after the
-    /// workspace indexer strips, sibling replay after a same-name purge)
-    /// replays the names instead of reading empty vecs and silently
+    /// What each FILE last said of itself, read off the WHOLE analysis: a
+    /// symbol-EVICTED copy (a deferred registration after the workspace
+    /// indexer strips) files this instead of reading empty vecs and silently
     /// blinding `modules_with_symbol`/`find_exporters`. Keyed by PATH, not
-    /// module name: several files can feed under one package name (Perl
-    /// reopens packages anywhere), and a name-keyed record would replay one
-    /// file's names for its siblings. `purge_module` keeps it
-    /// (re-feeds are exactly when it's needed); `remove_path_record` drops
-    /// it when the file itself goes.
-    name_records: DashMap<std::path::PathBuf, FedNames>,
-    /// Every module name `feed` has published edges under, and — the point
-    /// — WHICH bucket keys it was published under in each map, so
-    /// `purge_module` touches only its own edges.
-    ///
-    /// The guard alone is not enough. Its old comment claimed a cold bulk
-    /// index never re-feeds a name; that is false on any corpus with
-    /// duplicate package names, and being false silently is what hid this.
-    /// An installed `@INC` tree is full of them — bundled `inc/Module/Install`
-    /// alone appears in hundreds of distributions — and each duplicate pays a
-    /// sweep over EVERY bucket of all four maps. Applications with unique
-    /// module names skip every sweep, which is why the term is invisible on
-    /// Koha and only bites on a CPAN-shaped tree.
-    fed_modules: DashMap<String, FedKeys>,
+    /// module name: several files can fill one package (Perl reopens packages
+    /// anywhere), and a name-keyed record would file one file's names for its
+    /// siblings. `remove_path_record` drops it when the file itself goes.
+    name_records: DashMap<std::path::PathBuf, Arc<FileEdges>>,
+    /// module name → what each file under it filed there: the record a
+    /// file's edges are taken back by, so a file that changes or goes costs
+    /// its own edges and no other file's.
+    filed: DashMap<String, std::collections::HashMap<std::path::PathBuf, Arc<Filed>>>,
     /// callable name → the modules declaring one of that name that never
     /// comes back as far as its own file can tell, with how each package's
     /// callable of the name ends (`docs/adr/cfg-tier.md` §Effects): the
     /// one-hop answer for a gate on a callable defined elsewhere, and the
     /// pre-filter that lets every other gate pass unresolved. Derived from
     /// the same feed as `names`.
-    pub(super) ends: DashMap<String, Vec<EndsRow>>,
+    pub(super) ends: DashMap<String, std::collections::BTreeMap<String, ModuleEnds>>,
 }
 
-/// One module's callables of one name, where at least one of them never
-/// comes back or writes the arguments it is handed: how each package's
-/// ends, so a call that names its package
+/// How one file's callables of one name end, by the package each is in
+/// (`None`: a callable no package holds, a pack's free function), in package
+/// order.
+type EndsByPackage = Vec<(Option<String>, crate::model::witnesses::Ends)>;
+
+/// One module's callables of one name, a row for each file that says how they
+/// end: how each package's ends, so a call that names its package
 /// (`Carp::croak`, or `croak` imported from Carp) reads that package's
 /// alone, and a sibling of the name in another package (Carp's
 /// `*{"warnings::$_"} = \&$_` installs) cannot widen it.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct EndsRow {
-    module: String,
-    /// `None`: a callable no package holds (a pack's free function).
-    by_package: Vec<(Option<String>, crate::model::witnesses::Ends)>,
-    /// Another file of the module declares the name and comes back without
-    /// writing its arguments (it has no row), in a package the name list
-    /// does not say: every package may.
-    widened: bool,
-}
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct ModuleEnds(std::collections::BTreeMap<std::path::PathBuf, EndsByPackage>);
 
-impl EndsRow {
+impl ModuleEnds {
+    /// Whether one of the `files` that file the name under the module has no
+    /// row: its callable comes back without writing its arguments, in a
+    /// package the name list does not say, so every package may.
+    fn widened(&self, files: u32) -> bool {
+        self.0.len() < files as usize
+    }
+
     /// Every package's callable of the name, joined.
-    fn joined(&self) -> crate::model::witnesses::Ends {
+    fn joined(&self, files: u32) -> crate::model::witnesses::Ends {
         use crate::model::witnesses::Ends;
-        let e = self.by_package.iter().fold(Ends::empty(), |acc, (_, e)| acc | *e);
-        if self.widened { e | Ends::COMPLETES } else { e }
+        let e = self.0.values().flatten().fold(Ends::empty(), |acc, (_, e)| acc | *e);
+        if self.widened(files) { e | Ends::COMPLETES } else { e }
     }
 
     /// `package`'s callable of the name; `None` when the module declares
     /// none there.
-    fn of_package(&self, package: &str) -> Option<crate::model::witnesses::Ends> {
+    fn of_package(&self, package: &str, files: u32) -> Option<crate::model::witnesses::Ends> {
         use crate::model::witnesses::Ends;
-        match self.by_package.iter().find(|(p, _)| p.as_deref() == Some(package)) {
-            Some((_, e)) if self.widened => Some(*e | Ends::COMPLETES),
-            Some((_, e)) => Some(*e),
-            None if self.widened => Some(Ends::all()),
-            None => None,
+        let here = self
+            .0
+            .values()
+            .filter_map(|ends| {
+                let at = ends.binary_search_by(|(p, _)| p.as_deref().cmp(&Some(package))).ok()?;
+                Some(ends[at].1)
+            })
+            .reduce(|a, b| a | b);
+        match here {
+            Some(e) if self.widened(files) => Some(e | Ends::COMPLETES),
+            None if self.widened(files) => Some(Ends::all()),
+            here => here,
         }
     }
 }
 
-/// The bucket keys one module was fed under, per map — the reverse record
-/// that makes retraction O(own edges) instead of O(all buckets).
-///
-/// `ModuleBucket` reused rather than a fresh set type: it is exactly a
-/// deduplicated string collection that scans while small and promotes to a
-/// hash when it is not, and one name's key list has the same shape as one
-/// bucket's member list. A second implementation of that threshold would be
-/// a thing to keep in sync for no gain.
-#[derive(Default, Clone)]
-struct FedKeys {
-    names: ModuleBucket,
-    bridges: ModuleBucket,
-    children: ModuleBucket,
-    specs: ModuleBucket,
-    providers: ModuleBucket,
-    ends: ModuleBucket,
+/// Which module names a file's edges go under.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum FiledUnder {
+    /// A project file is a candidate under every package it declares, so
+    /// each package takes what is its own.
+    EachPackage,
+    /// A dependency is a candidate under the name the map placed it by, so
+    /// that name takes everything.
+    OneName,
 }
 
-/// The symbols-derived parts of one FILE's feed, recorded together so a
-/// replay over a symbol-evicted copy can never carry one and miss another.
-/// All are read from `analysis.symbols()`, the only evictable axis `feed`
-/// touches (bridges through the handlers a file owns).
-#[derive(Default, Clone)]
-struct FedNames {
+/// What one file files under one module name, per map.
+#[derive(Default, Clone, PartialEq)]
+struct Filed {
     names: Vec<String>,
     providers: Vec<String>,
     bridges: Vec<String>,
-    /// The file's callables by name and package, for each name one of
-    /// them never comes back or writes its arguments under: local answers
-    /// that need the bag, so recorded from the whole copy too.
-    ends: Vec<(String, Vec<(Option<String>, crate::model::witnesses::Ends)>)>,
+    children: Vec<String>,
+    specs: Vec<String>,
+    /// How the file's callables of a name end, for each name one of them
+    /// never comes back or writes its arguments under. Every package of the
+    /// file that has the name has a row, an empty one where the name is no
+    /// callable there, so a file never widens its own answer.
+    ends: std::collections::BTreeMap<String, EndsByPackage>,
 }
 
-impl FedKeys {
-    /// Union `other`'s keys into this record.
-    fn merge(&mut self, other: &FedKeys) {
-        for (dst, src) in [
-            (&mut self.names, &other.names),
-            (&mut self.bridges, &other.bridges),
-            (&mut self.children, &other.children),
-            (&mut self.specs, &other.specs),
-            (&mut self.providers, &other.providers),
-            (&mut self.ends, &other.ends),
-        ] {
-            for k in src.as_slice() {
-                dst.insert(k);
+impl Filed {
+    fn seal(&mut self) {
+        for keys in [&mut self.names, &mut self.providers, &mut self.bridges, &mut self.children, &mut self.specs] {
+            keys.sort_unstable();
+            keys.dedup();
+            keys.shrink_to_fit();
+        }
+    }
+}
+
+/// What one FILE says for the edge maps, by the package that says it, all
+/// read together off the whole analysis so a stripped copy can never file one
+/// and miss another. A name is filed under its own package alone: under every
+/// package of the file, a file of a thousand packages holds each of its names
+/// a thousand times.
+#[derive(Default)]
+struct FileEdges {
+    /// What names no package the file declares (an export list, a bridge, a
+    /// sub installed into another file's package) is under the first one:
+    /// one name is enough to reach the file.
+    by_package: std::collections::HashMap<String, Arc<Filed>>,
+    /// The analysis content these were read from: a file fed under each of
+    /// its packages is read once.
+    content: Option<crate::model::file_analysis::Content>,
+}
+
+impl FileEdges {
+    fn under(&self, module_name: &str, scope: FiledUnder) -> Arc<Filed> {
+        if let (FiledUnder::EachPackage, Some(own)) = (scope, self.by_package.get(module_name)) {
+            return Arc::clone(own);
+        }
+        let mut all = Filed::default();
+        for own in self.by_package.values() {
+            all.names.extend_from_slice(&own.names);
+            all.providers.extend_from_slice(&own.providers);
+            all.bridges.extend_from_slice(&own.bridges);
+            all.children.extend_from_slice(&own.children);
+            all.specs.extend_from_slice(&own.specs);
+            for (name, ends) in &own.ends {
+                all.ends.entry(name.clone()).or_default().extend(ends.iter().cloned());
             }
         }
+        all.seal();
+        for ends in all.ends.values_mut() {
+            ends.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+        }
+        Arc::new(all)
     }
 }
 
@@ -308,133 +347,124 @@ impl ModuleEdgeIndexes {
             includers: DashMap::new(),
             members: DashMap::new(),
             name_records: DashMap::new(),
-            fed_modules: DashMap::new(),
+            filed: DashMap::new(),
             ends: DashMap::new(),
         }
     }
 
-    /// Register every edge `analysis` contributes under `module_name`.
-    /// The ONLY write path besides `purge_module` — new edge
-    /// maps get their extraction added here and nowhere else. Eviction-
-    /// aware: a symbol-stripped copy replays `path`'s recorded name list;
-    /// a whole copy recomputes and re-records it. Idempotent per
-    /// (bucket, module_name): re-feeding never grows a bucket, so the
-    /// candidate-set rebuilds (purge + one feed per candidate) can overlap
-    /// without accumulation.
-    pub fn feed(&self, module_name: &str, path: &std::path::Path, analysis: &FileAnalysis) {
-        let FedNames { names, providers, bridges, ends } = if analysis.symbols_are_evicted() {
-            match self.name_records.get(path) {
-                Some(rec) => rec.clone(),
-                // No record (a stripped copy fed without ever being fed
-                // whole — shouldn't happen, but degrade to the pinned
-                // export names rather than nothing).
-                None => Self::symbol_derived_names(analysis, std::iter::empty()),
-            }
+    /// File what `analysis` says under `module_name`, in place of what `path`
+    /// filed there before. With `file_pack_class`, the only write path into
+    /// the maps `retract` takes back from.
+    pub(crate) fn feed(&self, module_name: &str, path: &std::path::Path, analysis: &FileAnalysis, scope: FiledUnder) {
+        let held = self.name_records.get(path).map(|r| Arc::clone(&r));
+        let edges = if analysis.symbols_are_evicted() {
+            // No record: a stripped copy never read whole. It should not
+            // happen; its export names are better than nothing.
+            held.unwrap_or_else(|| Arc::new(Self::file_edges(analysis, std::iter::empty())))
         } else {
-            let rec = Self::symbol_derived_names(analysis, crate::model::surface::callable_ends(analysis).into_iter());
-            self.name_records.insert(path.to_path_buf(), rec.clone());
-            rec
+            let content = analysis.content_generation();
+            held.filter(|r| content.is_some() && r.content == content).unwrap_or_else(|| {
+                let read = Arc::new(Self::file_edges(analysis, crate::model::surface::callable_ends(analysis).into_iter()));
+                self.name_records.insert(path.to_path_buf(), Arc::clone(&read));
+                read
+            })
         };
-        // Built locally and merged once: holding a `fed_modules` entry across
-        // the edge-map writes would nest two DashMap locks on the bulk path
-        // for no reason.
-        let mut fed = FedKeys::default();
-        let push_unique =
-            |map: &DashMap<String, ModuleBucket>, key: String, seen: &mut ModuleBucket| {
-                seen.insert(&key);
-                map.entry(key).or_default().insert(module_name);
-            };
-        // A module name can hold several files, and its row speaks for all
-        // of them: a second never-returning declaration joins the row, and
-        // a declaration that comes back (no row of its own) widens it — in
-        // either feed order, so ends go in before this file's names do.
-        let fed_before = |name: &str| {
-            self.names
-                .get(name)
-                .is_some_and(|b| b.as_slice().iter().any(|m| m == module_name))
+        self.file(module_name, path, edges.under(module_name, scope));
+    }
+
+    /// File a pack class's parents and the primaries it specializes, in place
+    /// of what `path` said of the class before.
+    pub(crate) fn file_pack_class(&self, class: &str, path: &std::path::Path, parents: &[String], primaries: &[&str]) {
+        let mut own = Filed {
+            children: parents.to_vec(),
+            specs: primaries.iter().map(|p| p.to_string()).collect(),
+            ..Filed::default()
         };
-        for (name, packages) in &ends {
-            let came_back = fed_before(name);
-            let mut rows = self.ends.entry(name.clone()).or_default();
-            match rows.iter_mut().find(|r| r.module == module_name) {
-                Some(row) => {
-                    for (p, e) in packages {
-                        match row.by_package.iter_mut().find(|(q, _)| q == p) {
-                            Some((_, have)) => *have |= *e,
-                            None => row.by_package.push((p.clone(), *e)),
-                        }
+        own.seal();
+        self.file(class, path, Arc::new(own));
+    }
+
+    /// Take back what `path` filed under `module_name`.
+    pub(crate) fn retract(&self, module_name: &str, path: &std::path::Path) {
+        let gone = self.filed.get_mut(module_name).and_then(|mut files| files.remove(path));
+        self.filed.remove_if(module_name, |_, files| files.is_empty());
+        if let Some(gone) = gone {
+            self.take_back(module_name, path, &gone);
+        }
+    }
+
+    fn file(&self, module_name: &str, path: &std::path::Path, now: Arc<Filed>) {
+        crate::util::ghost_stats::count_by("edges.names_fed", (now.names.len() + now.providers.len()) as u64);
+        let before = self
+            .filed
+            .entry(module_name.to_string())
+            .or_default()
+            .insert(path.to_path_buf(), Arc::clone(&now));
+        if let Some(before) = before {
+            if before == now {
+                return;
+            }
+            self.take_back(module_name, path, &before);
+        }
+        for (map, keys) in self.maps_of(&now) {
+            for key in keys {
+                match map.get_mut(key) {
+                    Some(mut bucket) => bucket.add(module_name),
+                    None => map.entry(key.clone()).or_default().add(module_name),
+                }
+            }
+        }
+        for (name, ends) in &now.ends {
+            let mut modules = self.ends.entry(name.clone()).or_default();
+            modules.entry(module_name.to_string()).or_default().0.insert(path.to_path_buf(), ends.clone());
+        }
+    }
+
+    fn take_back(&self, module_name: &str, path: &std::path::Path, gone: &Filed) {
+        for (map, keys) in self.maps_of(gone) {
+            for key in keys {
+                if let Some(mut bucket) = map.get_mut(key) {
+                    bucket.remove(module_name);
+                }
+                // An emptied key reads like one never filed, so no reader
+                // needs an empty-bucket arm.
+                map.remove_if(key, |_, b| b.is_empty());
+            }
+        }
+        for name in gone.ends.keys() {
+            if let Some(mut modules) = self.ends.get_mut(name) {
+                if let Some(rows) = modules.get_mut(module_name) {
+                    rows.0.remove(path);
+                    if rows.0.is_empty() {
+                        modules.remove(module_name);
                     }
                 }
-                None => rows.push(EndsRow {
-                    module: module_name.to_string(),
-                    by_package: packages.clone(),
-                    widened: came_back,
-                }),
             }
-            fed.ends.insert(name);
+            self.ends.remove_if(name, |_, modules| modules.is_empty());
         }
-        for name in names.iter().filter(|n| !ends.iter().any(|(e, _)| e == *n)) {
-            if let Some(mut rows) = self.ends.get_mut(name.as_str()) {
-                if let Some(row) = rows.iter_mut().find(|r| r.module == module_name) {
-                    row.widened = true;
-                }
-            }
-        }
-        for name in names {
-            push_unique(&self.names, name, &mut fed.names);
-        }
-        for class in bridges {
-            push_unique(&self.bridges, class, &mut fed.bridges);
-        }
-        for parent in Self::parent_classes(analysis) {
-            push_unique(&self.children, parent, &mut fed.children);
-        }
-        for primary in Self::spec_primaries(analysis) {
-            push_unique(&self.specs, primary, &mut fed.specs);
-        }
-        for pkg in providers {
-            push_unique(&self.providers, pkg, &mut fed.providers);
-        }
-        // UNION, not replace: several files can feed under one package name
-        // (Perl reopens packages anywhere), and `rebuild_name_registration`
-        // feeds every candidate after one purge. Replacing would leave the
-        // earlier siblings' keys unrecorded and their edges unpurgeable.
-        let mut rec = self.fed_modules.entry(module_name.to_string()).or_default();
-        rec.merge(&fed);
     }
 
-    /// Publish ONE specialization edge (primary → spec). The pack path
-    /// records these outside `feed`, and every publication must mark its
-    /// member fed or `purge_module`'s guard will skip a module that does
-    /// have edges.
-    pub fn publish_spec(&self, primary: &str, spec: &str) {
-        self.fed_modules
-            .entry(spec.to_string())
-            .or_default()
-            .specs
-            .insert(primary);
-        self.specs.entry(primary.to_string()).or_default().insert(spec);
-    }
-
-    /// Publish ONE inverse-inheritance edge (parent → child). Same
-    /// marking contract as `publish_spec`.
-    pub fn publish_child(&self, parent: &str, child: &str) {
-        self.fed_modules
-            .entry(child.to_string())
-            .or_default()
-            .children
-            .insert(parent);
-        self.children.entry(parent.to_string()).or_default().insert(child);
+    /// Each map with the keys `filed` holds for it. The destructuring makes a
+    /// new kind of edge say which map it goes to.
+    fn maps_of<'a>(&'a self, filed: &'a Filed) -> [(&'a DashMap<String, ModuleBucket>, &'a [String]); 5] {
+        let Filed { names, providers, bridges, children, specs, ends: _ } = filed;
+        [
+            (&self.names, names),
+            (&self.providers, providers),
+            (&self.bridges, bridges),
+            (&self.children, children),
+            (&self.specs, specs),
+        ]
     }
 
     /// Publish ONE include edge (header → including file).
     pub fn publish_includer(&self, header: &str, includer: &str) {
-        self.includers.entry(header.to_string()).or_default().insert(includer);
+        self.includers.entry(header.to_string()).or_default().mark(includer);
     }
 
     /// Publish ONE module-member edge (member → the file binding it).
     pub fn publish_member(&self, member: &str, path: &str) {
-        self.members.entry(member.to_string()).or_default().insert(path);
+        self.members.entry(member.to_string()).or_default().mark(path);
     }
 
     /// Test-only: the whole edge state, canonically ordered, for comparing
@@ -452,9 +482,7 @@ impl ModuleEdgeIndexes {
             ("members", &self.members),
         ] {
             for e in map.iter() {
-                let mut members = e.value().as_slice().to_vec();
-                members.sort();
-                out.push((label, e.key().clone(), members));
+                out.push((label, e.key().clone(), e.value().to_vec()));
             }
         }
         out.sort();
@@ -465,72 +493,29 @@ impl ModuleEdgeIndexes {
     /// contracts are what the perf rewrite rests on.
     #[cfg(test)]
     pub fn specs_for(&self, primary: &str) -> Vec<String> {
-        self.specs.get(primary).map(|b| b.as_slice().to_vec()).unwrap_or_default()
+        self.specs.get(primary).map(|b| b.to_vec()).unwrap_or_default()
     }
     #[cfg(test)]
     pub fn children_of(&self, parent: &str) -> Vec<String> {
-        self.children.get(parent).map(|b| b.as_slice().to_vec()).unwrap_or_default()
+        self.children.get(parent).map(|b| b.to_vec()).unwrap_or_default()
     }
 
-    /// Record `path`'s indexable-name list from a WHOLE analysis so a later
-    /// `feed` of its stripped copy replays it — the pre-strip half of the
-    /// split workspace registration, where the feed itself waits for the
-    /// blob COMMIT but only the whole analysis can spell the names. How each
-    /// callable ends comes from the file's `surface`: a warm copy holds its
-    /// symbols and not the bag that says so.
+    /// Record what `path` says from a WHOLE analysis, for a later `feed` of
+    /// its stripped copy: the pre-strip half of the split workspace
+    /// registration, where the filing itself waits for the blob COMMIT but
+    /// only the whole analysis can spell the names. How each callable ends
+    /// comes from the file's `surface`: a warm copy holds its symbols and not
+    /// the bag that says so.
     pub fn record_names(&self, path: &std::path::Path, analysis: &FileAnalysis, surface: &crate::model::surface::Surface) {
         debug_assert!(!analysis.symbols_are_evicted());
         self.name_records
-            .insert(path.to_path_buf(), Self::symbol_derived_names(analysis, surface.callable_ends()));
-    }
-
-    /// Remove `module_name` from every bucket of every map. Runs
-    /// before re-registration so stale edges from a prior version of
-    /// the same module don't accumulate (phantom-module lookups).
-    /// KEEPS `name_records` — they are per-PATH, and a same-name sibling
-    /// file's replay source must survive this file's re-registration.
-    pub fn purge_module(&self, module_name: &str) {
-        // Never fed ⇒ no bucket can hold it.
-        let Some((_, fed)) = self.fed_modules.remove(module_name) else {
-            crate::util::ghost_stats::count("edges.purge_skipped_never_fed");
-            return;
-        };
-        crate::util::ghost_stats::count("edges.purge_by_record");
-        for (map, keys) in [
-            (&self.names, &fed.names),
-            (&self.bridges, &fed.bridges),
-            (&self.children, &fed.children),
-            (&self.specs, &fed.specs),
-            (&self.providers, &fed.providers),
-        ] {
-            for key in keys.as_slice() {
-                let now_empty = match map.get_mut(key) {
-                    Some(mut bucket) => {
-                        bucket.remove(module_name);
-                        bucket.is_empty()
-                    }
-                    None => false,
-                };
-                if now_empty {
-                    // Keep "emptied" indistinguishable from "never fed", so no
-                    // reader needs an empty-bucket arm — the shape the whole-map
-                    // `retain` produced by dropping the entry.
-                    map.remove_if(key, |_, b| b.is_empty());
-                }
-            }
-        }
-        for key in fed.ends.as_slice() {
-            if let Some(mut rows) = self.ends.get_mut(key) {
-                rows.retain(|r| r.module != module_name);
-            }
-            self.ends.remove_if(key, |_, rows| rows.is_empty());
-        }
+            .insert(path.to_path_buf(), Arc::new(Self::file_edges(analysis, surface.callable_ends())));
     }
 
     /// Whether some module's callable named `name` never comes back.
     pub fn callable_never_completes(&self, name: &str) -> bool {
-        self.ends.get(name).is_some_and(|rows| {
-            rows.iter().any(|r| r.by_package.iter().any(|(_, e)| !e.completes()))
+        self.ends.get(name).is_some_and(|modules| {
+            modules.values().flat_map(|m| m.0.values().flatten()).any(|(_, e)| !e.completes())
         })
     }
 
@@ -546,11 +531,11 @@ impl ModuleEdgeIndexes {
     pub fn callable_ends(&self, name: &str) -> Option<crate::model::witnesses::Ends> {
         use crate::model::witnesses::Ends;
         let rows = self.ends.get(name)?;
-        let mut out = rows.iter().fold(Ends::empty(), |acc, r| acc | r.joined());
-        let unknown = self
-            .names
-            .get(name)
-            .is_some_and(|definers| definers.as_slice().iter().any(|m| !rows.iter().any(|r| r.module == *m)));
+        let definers = self.names.get(name);
+        let mut out = rows
+            .iter()
+            .fold(Ends::empty(), |acc, (m, r)| acc | r.joined(definers.as_ref().map_or(0, |d| d.files(m))));
+        let unknown = definers.as_ref().is_some_and(|d| d.iter().any(|m| !rows.contains_key(m)));
         // A definer without a row comes back without writing what it is
         // handed, but may end any other way.
         if unknown {
@@ -569,15 +554,16 @@ impl ModuleEdgeIndexes {
         let declarers = self.names.get(name);
         let rows = self.ends.get(name);
         let mut out: Option<Ends> = None;
-        for m in providers.as_slice() {
-            if !declarers.as_ref().is_some_and(|d| d.contains(m)) {
+        for m in providers.iter() {
+            let files = declarers.as_ref().map_or(0, |d| d.files(m));
+            if files == 0 {
                 continue;
             }
             // A module with no row declares only callables of the name that
             // may come back and write none of their arguments; one with a
             // row says which package's is which.
-            let e = match rows.as_ref().and_then(|r| r.iter().find(|r| r.module == *m).cloned()) {
-                Some(row) => match row.of_package(class) {
+            let e = match rows.as_ref().and_then(|r| r.get(m)) {
+                Some(row) => match row.of_package(class, files) {
                     Some(e) => e,
                     None => continue,
                 },
@@ -593,79 +579,78 @@ impl ModuleEdgeIndexes {
         self.name_records.remove(path);
     }
 
-    /// The symbol-derived feed parts — the
-    /// record they land in is what a stripped copy replays.
-    fn symbol_derived_names<'s>(analysis: &FileAnalysis, ends: impl Iterator<Item = crate::model::surface::CallableEnds<'s>>) -> FedNames {
-        use crate::model::witnesses::Ends;
-        FedNames {
-            names: Self::indexable_names(analysis),
-            providers: analysis.provided_packages(),
-            bridges: analysis.bridge_classes(),
-            // One row per name: every callable of it the file defines, in
-            // any package, joined, so a returning one anywhere in the file
-            // keeps the row from closing a gate it may answer.
-            // Every package's callable of a name, kept for each name one of
-            // them never comes back under or writes its arguments under, so a returning one anywhere in
-            // the file keeps an unqualified ask from closing a gate it may
-            // answer, and a qualified ask reads its own package.
-            ends: {
-                type ByPackage<'s> = std::collections::BTreeMap<Option<&'s str>, Ends>;
-                let mut by_name: std::collections::BTreeMap<&str, ByPackage> = std::collections::BTreeMap::new();
-                for c in ends {
-                    *by_name.entry(c.name).or_default().entry(c.package).or_insert(Ends::empty()) |= c.ends;
-                }
-                by_name
-                    .into_iter()
-                    .filter(|(_, packages)| packages.values().any(|e| !e.contains(Ends::COMPLETES) || e.contains(Ends::WRITES_ARGS)))
-                    .map(|(n, packages)| (n.to_string(), packages.into_iter().map(|(p, e)| (p.map(str::to_string), e)).collect()))
-                    .collect()
-            },
-        }
-    }
-
-    /// Every name `find_exporters` might need to locate a module by:
+    /// Everything `feed` files of `analysis`, by package.
+    ///
+    /// `names` covers what `find_exporters` might need to locate a module by:
     /// declared module-visible symbols plus the export/export_ok lists.
-    /// Variables and fields are skipped — file-local, not queryable
-    /// across files.
-    fn indexable_names(analysis: &FileAnalysis) -> Vec<String> {
-        let mut names: std::collections::HashSet<String> = std::collections::HashSet::new();
+    /// Variables and fields are skipped: file-local, not queryable across
+    /// files.
+    fn file_edges<'s>(analysis: &FileAnalysis, ends: impl Iterator<Item = crate::model::surface::CallableEnds<'s>>) -> FileEdges {
+        use crate::model::witnesses::Ends;
+        let declared = super::package_names(analysis);
+        let first = declared.first().map_or("", |(p, _)| p.as_str());
+        let mut by_package: std::collections::HashMap<&str, Filed> =
+            declared.iter().map(|(p, _)| (p.as_str(), Filed::default())).collect();
+        by_package.entry(first).or_default();
+        let known: std::collections::HashSet<&str> = by_package.keys().copied().collect();
+        let home = |package: Option<&'_ str>| package.and_then(|p| known.get(p).copied()).unwrap_or(first);
+        macro_rules! own {
+            ($package:expr) => {
+                by_package.get_mut(home($package)).expect("every home has an entry")
+            };
+        }
+
         let gated = analysis.gated_candidates();
         for sym in analysis.symbols().every().chain(&gated.symbols) {
-            if matches!(
-                sym.kind,
-                SymKind::Sub | SymKind::Method | SymKind::Package | SymKind::Class
-                    | SymKind::Module | SymKind::HashKeyDef | SymKind::Handler,
-            ) {
-                names.insert(sym.name.clone());
+            let package = match sym.kind {
+                SymKind::Package | SymKind::Class => Some(sym.name.as_str()),
+                SymKind::Sub | SymKind::Method | SymKind::Module | SymKind::HashKeyDef | SymKind::Handler => {
+                    sym.package.as_deref()
+                }
+                _ => continue,
+            };
+            own!(package).names.push(sym.name.clone());
+        }
+        own!(None).names.extend(analysis.export.iter().chain(&analysis.export_ok).cloned());
+        for package in analysis.provided_packages() {
+            own!(Some(package.as_str())).providers.push(package.clone());
+        }
+        own!(None).bridges.extend(analysis.bridge_classes());
+        // `use parent`/`use base`/`@ISA`/`class :isa`/`:does`/`with` all land
+        // in the parents, so `children` covers inheritance and role
+        // composition alike.
+        for (package, parents) in analysis.package_parent_edges() {
+            own!(Some(package.as_str())).children.extend_from_slice(parents);
+        }
+        for (class, primary) in &analysis.pack.specializes {
+            own!(Some(class.as_str())).specs.push(primary.clone());
+        }
+
+        // Every package's callable of a name, kept for each name one of them
+        // never comes back or writes its arguments under, so a returning one
+        // anywhere in the file keeps an unqualified ask from closing a gate
+        // it may answer, and a qualified ask reads its own package.
+        type ByPackage<'s> = std::collections::BTreeMap<Option<&'s str>, Ends>;
+        let mut by_name: std::collections::BTreeMap<&str, ByPackage> = std::collections::BTreeMap::new();
+        for c in ends {
+            *by_name.entry(c.name).or_default().entry(c.package).or_insert(Ends::empty()) |= c.ends;
+        }
+        by_name.retain(|_, packages| packages.values().any(|e| !e.contains(Ends::COMPLETES) || e.contains(Ends::WRITES_ARGS)));
+        for (name, packages) in &by_name {
+            for (package, e) in packages {
+                own!(*package).ends.entry(name.to_string()).or_default().push((package.map(str::to_string), *e));
             }
         }
-        names.extend(analysis.export.iter().cloned());
-        names.extend(analysis.export_ok.iter().cloned());
-        names.into_iter().collect()
-    }
-
-    /// Every primary a specialization in the analysis names — the values of
-    /// `specializes`, deduped.
-    fn spec_primaries(analysis: &FileAnalysis) -> Vec<String> {
-        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-        for primary in analysis.pack.specializes.values() {
-            seen.insert(primary.clone());
-        }
-        seen.into_iter().collect()
-    }
-
-    /// Every parent class/role any package in the analysis records —
-    /// the values of `PackageFacts::parents`, deduped. `use parent`/`use
-    /// base`/`@ISA`/`class :isa`/`:does`/`with` all land here, so the
-    /// `children` map covers inheritance and role composition alike.
-    fn parent_classes(analysis: &FileAnalysis) -> Vec<String> {
-        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-        for (_pkg, parents) in analysis.package_parent_edges() {
-            for p in parents {
-                seen.insert(p.clone());
+        for own in by_package.values_mut() {
+            own.seal();
+            for name in own.names.iter().filter(|n| by_name.contains_key(n.as_str())) {
+                own.ends.entry(name.clone()).or_default();
             }
         }
-        seen.into_iter().collect()
+        FileEdges {
+            by_package: by_package.into_iter().map(|(p, own)| (p.to_string(), Arc::new(own))).collect(),
+            content: analysis.content_generation(),
+        }
     }
 }
 

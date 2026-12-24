@@ -66,21 +66,18 @@ impl<'t, 's> CursorDocument<'t, 's> {
         bytes: Option<std::ops::Range<usize>>,
         mut f: impl FnMut(usize, &[(Node<'t>, Capture)]),
     ) {
-        let mut cursor = QueryCursor::new();
-        if let Some(r) = bytes {
-            cursor.set_byte_range(r);
-        }
-        let mut matches = cursor.matches(&self.compiled.query, under, self.source);
+        use crate::build::query_run::From;
+        let from = bytes.map_or(From::Tree, From::Bytes);
         let mut caps: Vec<(Node<'t>, Capture)> = Vec::new();
-        while let Some(m) = matches.next() {
+        crate::build::query_run::each_match(&self.compiled.query, under, self.source, from, |m| {
             let syntax = || self.syntax.get_or_init(|| crate::cst::SyntaxForest::new(self.root));
             if !crate::build::query_predicates::admits(&self.compiled.query, m, syntax) {
-                continue;
+                return;
             }
             caps.clear();
             caps.extend(m.captures.iter().filter_map(|c| Some((c.node, self.compiled.captures[c.index as usize]?))));
             f(m.pattern_index, &caps);
-        }
+        });
     }
 
     /// The member access a match states, if it states one.
