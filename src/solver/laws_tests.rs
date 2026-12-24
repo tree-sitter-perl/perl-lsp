@@ -708,6 +708,24 @@ fn an_open_list_ranks_under_every_map() {
     }
 }
 
+/// `\@a` and `\%h` of every value answer in the form a join holds, so the
+/// next round, which joins the answer with itself, changes nothing.
+#[test]
+fn a_reference_to_a_container_is_in_a_joins_form() {
+    for hash in [false, true] {
+        let mut r = Rng(5);
+        for round in 0..400 {
+            let mut s = Store::new(&super::graph::NoRules);
+            let ns: Vec<N> = (0..3).map(|_| if coin(&mut r, 60) { one_arm(&mut s, &mut r) } else { value(&mut s, &mut r, 2) }).collect();
+            let of = s.join(&ns);
+            let made = s.read(of, &[Step::P(PStep::Reference(hash)), Step::P(PStep::Defined)]);
+            let (of, made) = (s.force(of), s.force(made));
+            let again = s.join_vals(&made, &made);
+            assert_eq!(again, made, "hash {hash}, round {round}: a reference to {of:?}");
+        }
+    }
+}
+
 /// G5: strict literals, bottom and top as operands, and the L3 width
 /// normal form (a join of more than UNION_WIDTH_CAP arms).
 #[allow(clippy::too_many_arguments)]
