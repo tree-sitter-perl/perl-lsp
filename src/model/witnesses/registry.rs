@@ -388,6 +388,7 @@ fn at_its_point(key: &VisitedKey, q: &ReducerQuery) -> Option<VisitedKey> {
 
 /// How much of an answer its reader reads. A value leaving its bag leaves
 /// no lazy right side behind: a `Whole` reader has every one typed; a
+/// `Keys` reader has none typed and every key by name; a
 /// `Top` reader keeps only what the answer's top decides (the classes it
 /// dispatches on, each arm's rep, undef and absence), so the right sides a
 /// container's slots hold are dropped instead of typed. Exact for that
@@ -397,6 +398,11 @@ fn at_its_point(key: &VisitedKey, q: &ReducerQuery) -> Option<VisitedKey> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Reads<'a> {
     Whole,
+    /// Which keys the value has, each at the top.
+    Keys,
+    /// The value past none of its keys: its answer is asked as the read of a
+    /// key nothing writes, so it takes no write to a named one, and may lack
+    /// any key.
     Top,
     /// The value as far as these keys go, outermost first: whether it is
     /// closed, whether it holds them, and what is there. It may lack any
@@ -406,9 +412,10 @@ pub enum Reads<'a> {
 
 impl Reads<'_> {
     /// Which of them it is, whatever the keys: what a frame holds of it.
-    pub(crate) fn kind(self) -> Reads<'static> {
+    pub(crate) fn unkeyed(self) -> Reads<'static> {
         match self {
             Reads::Whole => Reads::Whole,
+            Reads::Keys => Reads::Keys,
             Reads::Top => Reads::Top,
             Reads::Under(_) => Reads::Under(&[]),
         }
@@ -417,7 +424,8 @@ impl Reads<'_> {
     /// The part of the value a question asked for it reads.
     fn part(self) -> Part {
         match self {
-            Reads::Whole | Reads::Top => Part::Whole,
+            Reads::Whole | Reads::Keys => Part::Whole,
+            Reads::Top => Part::Under([crate::model::file_analysis::WriteKey::AnyKey].into()),
             Reads::Under(keys) => Part::Under(keys.into()),
         }
     }
@@ -6918,6 +6926,10 @@ impl ReducerRegistry {
             return InferredType::Unknown;
         }
         crate::util::ghost_stats::count("lazy_rhs.forced");
+        #[cfg(test)]
+        if let WitnessAttachment::Expr(span) = &l.expr {
+            super::lazy::FORCED.with(|rows| rows.borrow_mut().insert(span.start.row));
+        }
         let fq = ReducerQuery::new(&l.expr, ctx)
             .at(l.point)
             .with_arity(l.arity)
@@ -6950,7 +6962,7 @@ impl ReducerRegistry {
     pub(super) fn force_leaving(&self, bag: &WitnessBag, ctx: Option<&BagContext>, state: &mut QueryState, t: InferredType, reads: Reads) -> InferredType {
         match reads {
             Reads::Whole => self.force_all(bag, ctx, state, t),
-            Reads::Top => drop_slot_lazies(self.force_top(bag, ctx, state, t), order_in(ctx)),
+            Reads::Keys | Reads::Top => drop_slot_lazies(self.force_top(bag, ctx, state, t), order_in(ctx)),
             Reads::Under(keys) => force_under(t, keys, order_in(ctx), &mut |l| self.force_lazy(bag, ctx, state, l)),
         }
     }

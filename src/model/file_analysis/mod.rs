@@ -24,6 +24,9 @@ mod pack_facts;
 pub use pack_facts::*;
 mod plugin_facts;
 pub use plugin_facts::*;
+mod top;
+#[cfg(test)]
+mod top_tests;
 mod types;
 mod list_reads;
 pub use list_reads::{ListOp, COMPUTED_SLOTS};
@@ -38,6 +41,7 @@ pub type Keyer<'a> = crate::solver::value::lower::Keyer<'a, EngineKinds>;
 pub type Lower<'s> = crate::solver::value::lower::Lower<'s, EngineKinds>;
 pub type DefNameOf<'a> = crate::solver::value::readback::DefNameOf<'a, EngineKinds>;
 pub use recursion::{asked_unsolved, asked_unsolved_at, close_pass, close_passes, pass_ends, round_begins, round_opaque, DeclSite, DefName, Naming, RecName, Recursion};
+pub use top::Top;
 pub use types::*;
 pub use crate::solver::order::{Subsumption, TypeOrder, Unordered};
 pub use crate::solver::value::questions::receivers::{object_of, ClassTable, ReceiverClasses};
@@ -923,7 +927,7 @@ struct FieldGroup {
     reader_kind: MemberKind,
 }
 
-/// Occurs-check + memo node for the `expr_type_at_span` ⇄
+/// Occurs-check + memo node for the `expr_type_whole` ⇄
 /// `method_call_return_type_via_bag` mutual recursion. The pair hops
 /// across FileAnalysis instances (a chained cross-file return-type query
 /// re-enters the receiver's file) and mints a fresh `ReducerRegistry`
@@ -932,7 +936,7 @@ struct FieldGroup {
 /// bag (`BagId`) and span/ref, as the registry's own is.
 #[derive(PartialEq, Eq, Hash, Clone, Copy)]
 enum ResolveNode {
-    /// `expr_type_at_span(span)` of a file.
+    /// `expr_type_whole(span)` of a file.
     Expr(crate::model::witnesses::BagId, Span, crate::model::witnesses::Reads<'static>),
     /// `method_call_return_type_via_bag(ref_idx)` of a file.
     MethodCall(crate::model::witnesses::BagId, usize, crate::model::witnesses::Reads<'static>),

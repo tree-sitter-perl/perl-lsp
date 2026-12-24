@@ -171,7 +171,7 @@ impl FileAnalysis {
     }
 
     /// The declarations a value's dispatch reads, here and through `module_index`.
-    fn classes_in_reach<'a>(&'a self, module_index: Option<&'a dyn CrossFileLookup>) -> ClassesInReach<'a> {
+    pub(crate) fn classes_in_reach<'a>(&'a self, module_index: Option<&'a dyn CrossFileLookup>) -> ClassesInReach<'a> {
         ClassesInReach { file: self, index: module_index }
     }
 
@@ -596,7 +596,7 @@ impl FileAnalysis {
     ///     the narrowing witness at the use-site point, ahead of the
     ///     functional chase (docs/adr/flow-narrowing.md); `is_element_
     ///     place` tells a real place from a scalar deref.
-    ///   * any recorded expression → `expr_type_at_span` (scalar/array/
+    ///   * any recorded expression → `expr_type_whole` (scalar/array/
     ///     hash reads, baked literals, and call and chain receivers, each
     ///     an `Expr` at its whole span — its
     ///     exact-span call-ref arm keeps Parametric flavors intact, so
@@ -605,7 +605,7 @@ impl FileAnalysis {
     ///     fresh with the index and chase `Member` through
     ///     `find_method_return_type` (the one structure-from-refs step
     ///     the build-time bag can't pre-record).
-    ///   * `$var` / `@var` / `%var` → `inferred_type_via_bag_ctx` (so
+    ///   * `$var` / `@var` / `%var` → `variable_type_whole` (so
     ///     cross-file enrichment's variable types compose), with the
     ///     conventional-invocant enclosing-class fallback.
     ///   * bareword → a zero-arg ClassName-returning sub's class, else
@@ -615,12 +615,18 @@ impl FileAnalysis {
     /// the bag; this never re-derives. `module_index` lets chain
     /// receivers whose return type lives in another package resolve —
     /// pass `None` only for CLI debug / isolated tests.
+    #[cfg(test)]
     pub fn method_call_invocant_type(
         &self,
         r: &Ref,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Option<InferredType> {
         self.invocant_type_sourced(r, module_index, &mut ReceiverSource::Stated, crate::model::witnesses::Reads::Whole)
+    }
+
+    /// The top of the invocant's value (`invocant_type_sourced`).
+    pub fn method_call_invocant_top(&self, r: &Ref, module_index: Option<&dyn CrossFileLookup>) -> Option<Top> {
+        self.invocant_type_sourced(r, module_index, &mut ReceiverSource::Stated, crate::model::witnesses::Reads::Top).map(Top::of)
     }
 
     /// The invocant as a plugin spelled it: its text, or for a marked
@@ -703,7 +709,7 @@ impl FileAnalysis {
         // The invocant's type, resolved tree-free from the bag at its
         // exact span. Covers every recorded shape: scalar/array/hash
         // reads, baked literals, and chain receivers — the exact-span
-        // call-ref arm inside `expr_type_at_span` reads the receiver
+        // call-ref arm inside `expr_type_whole` reads the receiver
         // call's bag return with Parametric flavors intact, so DBIC
         // row-class narrowing survives the hop.
         if let Some(span) = invocant_span {
@@ -764,7 +770,7 @@ impl FileAnalysis {
             return read;
         }
 
-        // Variable invocant. `expr_type_at_span` above only answers when
+        // Variable invocant. `expr_type_whole` above only answers when
         // the builder pre-recorded an `Expr(span)` — which it can't for a
         // variable whose type flows from a cross-file source resolved
         // only at enrichment (`my $x = $c->helper`, `$$x` re-typed once
@@ -772,7 +778,7 @@ impl FileAnalysis {
         // name + position, threading the index so the chase follows the
         // cross-file Variable edge. Same single bag query everything else
         // uses; only the var name (which lives on the ref, not the span)
-        // brings us here instead of `expr_type_at_span`.
+        // brings us here instead of `expr_type_whole`.
         let point = invocant_span.map(|s| s.start).unwrap_or(r.span.start);
         let first = invocant.as_bytes()[0];
         if first == b'$' || first == b'@' || first == b'%' {
@@ -876,7 +882,7 @@ impl FileAnalysis {
             InvocantText::CurrentPackage | InvocantText::PositionalReceiver => enclosing(),
             InvocantText::NonScalar(_) => None,
             InvocantText::Scalar(_) => {
-                let bag = self.inferred_type_via_bag_ctx(text, crate::model::witnesses::ReadPoint::position(point), idx);
+                let bag = self.variable_type_whole(text, crate::model::witnesses::ReadPoint::position(point), idx);
                 let untyped = self.is_receiver_at(text, point) && bag.as_ref().is_none_or(|t| t.leaves_class_unsaid(&self.classes_in_reach(idx)));
                 untyped.then(enclosing).flatten().or(bag)
             }
@@ -1665,7 +1671,7 @@ fn settle_params(params: &[ParamInfo]) -> std::borrow::Cow<'_, [ParamInfo]> {
 
 /// The declarations a dispatch reads: this file's, and the index's where
 /// one is in hand.
-struct ClassesInReach<'a> {
+pub(crate) struct ClassesInReach<'a> {
     file: &'a FileAnalysis,
     index: Option<&'a dyn CrossFileLookup>,
 }

@@ -476,7 +476,7 @@ fn a_recursion_is_named_only_by_the_type_module() {
 /// Count-exact, shrink-only.
 #[test]
 fn type_queries_take_the_askers_index() {
-    const ENTRIES: &[&str] = &["inferred_type_via_bag_ctx", "sub_return_type_at_arity_ctx", "symbol_return_type_via_bag_ctx"];
+    const ENTRIES: &[&str] = &["variable_type_whole", "variable_top", "sub_return_type_at_arity_ctx", "symbol_return_type_via_bag_ctx"];
     const SITES: &[(&str, usize, &str)] = &[
         ("model/file_analysis/queries.rs", 2, "the `#[cfg(test)]` wrappers `inferred_type_via_bag` and `sub_return_type_at_arity`"),
         ("model/file_analysis/class_queries.rs", 1, "`symbol_return_type_stated`: what the file states, for the Surface, descent and the cross-file chase"),
@@ -512,6 +512,48 @@ fn type_queries_take_the_askers_index() {
     assert_eq!(found, want, "a type query passes no index: hand it the asker's (`Some(idx)`), or add the site with the reason it reads one file alone");
 }
 
+/// A whole read types every slot of the value, so a reader that asks one
+/// per reference costs the size of the value times the references to it. It
+/// is asked for by name, and the reader that needs only the value's top asks
+/// for that (`Top`), which has no slots to read. This pins every whole read,
+/// with what it does with the slots.
+#[test]
+fn a_whole_read_says_why() {
+    const SITES: &[(&str, usize, &str)] = &[
+        ("build/cursor_sentinel.rs", 1, "cursor time: member completion goes on into the value"),
+        ("index/resolve/hierarchy.rs", 1, "a member's receiver, whose slot the member may be"),
+        ("lsp/cli/query.rs", 4, "`--type-at` and `--dump-package` print the type"),
+        ("lsp/cursor_context.rs", 4, "cursor time: key completion offers the slots"),
+        ("lsp/symbols/completion.rs", 1, "whether a variable suits a parameter's type, slots included"),
+        ("lsp/symbols/hover.rs", 1, "hover shows the receiver's own arguments"),
+        ("model/file_analysis/callee.rs", 1, "a list's length, which a slot that never finishes moves"),
+        ("model/file_analysis/child_contracts.rs", 1, "a value handed to a parent's method"),
+        ("model/file_analysis/class_queries.rs", 3, "a member's declared type, shown or gone into"),
+        ("model/file_analysis/completion.rs", 1, "a parameter's type, shown"),
+        ("model/file_analysis/cross_file.rs", 1, "a parameter's type, shown"),
+        ("model/file_analysis/enrichment.rs", 2, "a load's config; the arms a message names, once there is one"),
+        ("model/file_analysis/hover.rs", 2, "the type, shown"),
+        ("model/file_analysis/invocants.rs", 2, "a test-only entry, and an invocant's value, whose member is read on"),
+        ("model/file_analysis/queries.rs", 11, "the whole entries and their test-only spellings, and a chain's receiver, read on by its call"),
+        ("model/file_analysis/shown.rs", 1, "the return's arms, shown"),
+        ("model/file_analysis/type_hints.rs", 1, "the type, shown"),
+        ("model/surface.rs", 1, "a load's config, kept in the surface"),
+        ("model/witnesses/registry.rs", 6, "the registry's own: the default entries, and what `Whole` does"),
+    ];
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let files: Vec<(String, String)> = source_files()
+        .into_iter()
+        .map(|(path, _, stem)| (path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/"), stem.to_string(), path))
+        .filter(|(rel, stem, _)| !stem.ends_with("_tests") && !stem.ends_with("_test") && stem != "tests" && !rel.contains("/tests/"))
+        .map(|(rel, _, path)| (rel, without_test_modules(&code_only(&fs::read_to_string(&path).unwrap()))))
+        .collect();
+    let seen = count_lines(&files, &|l| {
+        [".variable_type_whole(", ".expr_type_whole(", ".place_type_whole(", "Reads::Whole"].iter().any(|n| l.contains(n))
+    });
+    let drift = allowlist_drift("a whole read", &seen, SITES);
+    assert!(drift.is_empty(), "ask for the top (`variable_top`, `expr_top`, `place_top`), or add the site with what it does with the slots:\n{}", drift.join("\n"));
+}
+
 /// The build reads no type: it records syntax, edges and witnesses, and a
 /// type is the registry's answer at the read, with the asker's index
 /// (`docs/adr/bag-canonical.md`). A build that asks the registry answers
@@ -527,13 +569,15 @@ fn the_build_reads_no_type() {
         "query_place_type",
         "query_sub_return_type",
         "inferred_type_via_bag",
-        "inferred_type_via_bag_ctx",
+        "variable_type_whole",
+        "variable_top",
         "sub_return_type_at_arity",
         "sub_return_type_at_arity_ctx",
         "symbol_return_type_stated",
         "symbol_return_type_via_bag_ctx",
-        "expr_type_at_span",
-        "method_call_return_type_via_bag",
+        "expr_type_whole",
+        "expr_top",
+        "method_call_return_top",
         "find_method_return_type",
     ];
     const SITES: &[(&str, usize, &str)] = &[
@@ -602,7 +646,6 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("index/module_index/lookup.rs", 1, "(c) packs and the plugin API's declarations: loader shapes"),
         ("index/module_index/queries.rs", 1, "(a) receivers and dispatch: a cached sub return"),
         ("index/module_index/mod.rs", 1, "(a) receivers and dispatch: the test-only cached sub return's import"),
-        ("index/resolve/hierarchy.rs", 1, "(a) receivers and dispatch"),
         ("lsp/cursor_context.rs", 6, "(a) receivers and dispatch: completion's receiver"),
         ("lsp/cursor_slot.rs", 5, "(d) completion by expected type"),
         ("lsp/cli/query.rs", 1, "minted payloads: layer 4 (the bag speaks it) (`--dump-package` lists the writes whose payload is a type)"),
@@ -616,11 +659,12 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/file_analysis/completion.rs", 5, "(d) completion by expected type: signature param types and what a parameter takes"),
         ("model/file_analysis/cross_file.rs", 5, "(a) receivers and dispatch: a cross-file sub's return; loader shapes are (c) packs and the plugin API's declarations"),
         ("model/file_analysis/dispatch.rs", 4, "(b) key owners, narrowing and the lints they decide: deref verdicts and guard predicates; receiver owners are (a) receivers and dispatch"),
-        ("model/file_analysis/enrichment.rs", 6, "(b) key owners, narrowing and the lints they decide: guard redundancy, deref verdicts; loader config params are (c) packs and the plugin API's declarations"),
+        ("model/file_analysis/enrichment.rs", 5, "(b) key owners, narrowing and the lints they decide: guard redundancy, deref verdicts; loader config params are (c) packs and the plugin API's declarations"),
         ("model/file_analysis/hover.rs", 1, "hover applies the use to the read (`used`): (b) key owners, narrowing and the lints they decide"),
         ("model/file_analysis/invocants.rs", 21, "(a) receivers and dispatch: the invocant ladder and dispatch projections"),
         ("model/file_analysis/mod.rs", 8, "the `DefNameOf`, `KTerm`, `Keyer` and `Lower` aliases, the resolve memo ((a) receivers and dispatch) and plugin loader config ((c) packs and the plugin API's declarations)"),
-        ("model/file_analysis/queries.rs", 23, "(a) receivers and dispatch: the query front doors shape their answers"),
+        ("model/file_analysis/queries.rs", 25, "(a) receivers and dispatch: the query front doors shape their answers"),
+        ("model/file_analysis/top.rs", 4, "(a) receivers and dispatch: `Top` holds an answer and passes its questions on"),
         ("model/file_analysis/recursion.rs", 5, "the engine's aliases for the solver's recursion types: go with the alias at layer 6"),
         ("model/file_analysis/solver_rules.rs", 23, "the typed bridge: deleted at layer 6 (the engine-kind rules)"),
         ("model/surface.rs", 9, "the stored form: layer 6"),
@@ -739,7 +783,7 @@ fn stated_types_cross_the_plugin_api_at_counted_sites() {
 fn never_is_made_only_by_the_registry() {
     const SITES: &[(&str, usize, &str)] = &[
         ("model/witnesses/registry.rs", 4, "an expression that states it leaves; a call whose callee cannot come back; a read of a name a write unbound; the solver's least value an equation set aside reads for a name that answered nothing"),
-        ("model/file_analysis/queries.rs", 1, "the call arms of `expr_type_at_span`, which read a call's return beside the registry"),
+        ("model/file_analysis/queries.rs", 1, "the call arms of `expr_type_whole`, which read a call's return beside the registry"),
     ];
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut found: Vec<(String, usize)> = Vec::new();
@@ -811,11 +855,13 @@ fn a_narrow_axis_view_is_never_asked_a_bag_question() {
     // `SubInfo` projection, whose answer is a bag query one hop away.
     const BAG_BACKED: &[&str] = &[
         "inferred_type_via_bag",
-        "inferred_type_via_bag_ctx",
+        "variable_type_whole",
+        "variable_top",
         "sub_return_type_at_arity",
         "find_method_return_type",
-        "method_call_return_type_via_bag",
-        "expr_type_at_span",
+        "method_call_return_top",
+        "expr_type_whole",
+        "expr_top",
         "mutated_keys_on_class",
         "applicable_dispatches",
         "witness_bag",

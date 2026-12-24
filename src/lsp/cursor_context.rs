@@ -359,7 +359,7 @@ module_index: Option<&dyn CrossFileLookup>,
         start: node.start_position(),
         end: node.end_position(),
     };
-    if let Some(t) = analysis.expr_type_at_span(span, module_index) {
+    if let Some(t) = analysis.expr_type_whole(span, module_index) {
         return Some(t);
     }
     let point = node.start_position();
@@ -371,7 +371,7 @@ module_index: Option<&dyn CrossFileLookup>,
             // index so a role-contract param (`$c`) resolves through
             // cross-file ancestry, not just the local `package_parents`.
             let at = analysis.read_at(span).unwrap_or(crate::model::witnesses::ReadPoint::position(point));
-            analysis.inferred_type_via_bag_ctx(text, at, module_index)
+            analysis.variable_type_whole(text, at, module_index)
         }
         Kind::Package | Kind::Bareword => analysis.invocant_text_type(node.utf8_text(source).ok()?, point, module_index),
         Kind::ArrayElementExpression => {
@@ -386,7 +386,7 @@ module_index: Option<&dyn CrossFileLookup>,
             let idx_node = node.field(Field::Index)?;
             let idx: i32 = idx_node.utf8_text(source).ok()?.parse().ok()?;
             let arr_var = format!("@{}", name);
-            analysis.inferred_type_via_bag_ctx(&arr_var, crate::model::witnesses::ReadPoint::position(point), module_index)
+            analysis.variable_type_whole(&arr_var, crate::model::witnesses::ReadPoint::position(point), module_index)
                 .and_then(|t| t.element(idx, &crate::model::file_analysis::Unordered))
         }
         Kind::MethodCallExpression => {
@@ -769,7 +769,7 @@ fn resolve_node_type(
             let at = analysis
                 .read_at(node_to_span(node))
                 .unwrap_or(crate::model::witnesses::ReadPoint::position(point));
-            analysis.inferred_type_via_bag_ctx(text, at, module_index)
+            analysis.variable_type_whole(text, at, module_index)
         }
         _ => resolve_expression_type(analysis, node, source, module_index),
     }

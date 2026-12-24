@@ -307,7 +307,7 @@ impl FileAnalysis {
 
     /// The callable the value named by the call's token holds there.
     fn held_callee(&self, call: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<Callee> {
-        let held = self.inferred_type_via_bag_ctx(&call.target_name, crate::model::witnesses::ReadPoint::position(call.span.start), index)?;
+        let held = self.variable_top(&call.target_name, crate::model::witnesses::ReadPoint::position(call.span.start), index)?;
         match held.held_callable()? {
             HeldCallable::Symbol(sid) => Some(self.callee_here(self.symbol(sid))),
             HeldCallable::Named { package, name } => Some(self.packaged_callee(package, name, index)),
@@ -360,8 +360,11 @@ impl FileAnalysis {
 
     /// How many values the expression at `span` gives in an argument list;
     /// one where its type is unknown.
+    ///
+    /// Read whole: a slot whose write never finishes may be missing, and
+    /// that moves the count.
     fn list_values_at(&self, span: Span, index: Option<&dyn CrossFileLookup>) -> crate::model::file_analysis::ListValues {
-        self.expr_type_at_span(span, index)
+        self.expr_type_whole(span, index)
             .map_or(crate::model::file_analysis::ListValues::Exactly(1), |t| t.list_values())
     }
 

@@ -93,7 +93,7 @@ pub struct SkelRef {
     /// its `Invocant`, minted by the extractor that saw whether the receiver
     /// is a written name or an expression. `into_file_analysis` puts it on a
     /// `RefKind::MethodCall`/`FieldAccess`, whose invocant types query-time
-    /// via `expr_type_at_span(span)`. `None` for plain calls / var refs.
+    /// via `expr_type_whole(span)`. `None` for plain calls / var refs.
     /// The third is the receiver's node, which `PackPlaces` roots.
     pub invocant: Option<(crate::model::file_analysis::Span, crate::model::conventions::Invocant, ExprId)>,
     /// The written member operator (`.`/`->`) + its span, mapped from the
@@ -1713,7 +1713,7 @@ impl SkeletonAnalysis {
                     }
                     // `recv.field` / `recv->field`: a value read. The
                     // invocant types query-time via
-                    // `expr_type_at_span(invocant_span)`.
+                    // `expr_type_whole(invocant_span)`.
                     RefCap::MemberValue => {
                         let (inv_span, invocant, recv) = r.invocant.clone()?;
                         let place = places.access(recv, &valued).or_else(|| places.access(recv, &tracked)).map(Box::new);
@@ -2330,7 +2330,7 @@ fn declare_slots(
     let owners: Vec<Option<String>> = writes
         .iter()
         .map(|w| {
-            fa.inferred_type_via_bag_ctx(&w.receiver, crate::model::witnesses::ReadPoint::position(w.symbol.start), None)
+            fa.variable_top(&w.receiver, crate::model::witnesses::ReadPoint::position(w.symbol.start), None)
                 .and_then(|t| t.class_name().map(str::to_string))
         })
         .collect();
@@ -2434,7 +2434,7 @@ fn settle_rounds(
         let mut values = Vec::new();
         for w in writes {
             let Some(class) =
-                fa.expr_type_at_span(w.receiver, None).and_then(|t| t.class_name().map(str::to_string))
+                fa.expr_top(w.receiver, None).and_then(|t| t.class_name().map(str::to_string))
             else {
                 continue;
             };

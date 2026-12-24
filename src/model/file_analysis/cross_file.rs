@@ -294,7 +294,7 @@ impl<'a> SubInfo<'a> {
                 .and_then(|p| self.analysis.param_declared_type(p, idx)),
             _ => None,
         };
-        declared.or_else(|| self.analysis.inferred_type_via_bag_ctx(param_name, crate::model::witnesses::ReadPoint::position(self.primary.span.end), idx))
+        declared.or_else(|| self.analysis.variable_type_whole(param_name, crate::model::witnesses::ReadPoint::position(self.primary.span.end), idx))
     }
 }
 
