@@ -546,6 +546,30 @@ pub(super) fn fold<K: Kinds>(value: Value<K>) -> v::Held<K> {
     v::Held::raw(found.map_or(value, Value::Rec))
 }
 
+
+/// `passes` closed and `holders` read with them closed, in the asker's
+/// value store (`ValueStore::close`); `None` where the store cannot.
+fn close_in_store<K: Kinds>(
+    passes: &[(u32, Option<&Value<K>>)],
+    holders: &[&Value<K>],
+    names: &[Option<v::DefName<K>>],
+    order: &dyn TypeOrder,
+) -> Option<(Vec<Option<Value<K>>>, Vec<Option<Value<K>>>)> {
+    if in_skeleton_join::<K>() {
+        return None;
+    }
+    let inputs: Vec<&Value<K>> = passes.iter().filter_map(|p| p.1).chain(holders.iter().copied()).collect();
+    // A spent budget closes over what nothing names: the query is
+    // answering open, and no name of a pass may outlive it.
+    if crate::util::query_budget::spent().is_some() {
+        return Some((passes.iter().map(|_| Some(Value::Unknown)).collect(), holders.iter().map(|_| Some(Value::Unknown)).collect()));
+    }
+    let budget = inputs.iter().map(|v| super::lower::printed_size(*v)).fold(crate::solver::graph::PRINT_BUDGET, usize::saturating_add);
+    let got = super::join::in_value_stores::<K, _>(|stores| stores.close(passes, holders, names, order, budget));
+    super::store::charge(&inputs, None);
+    got
+}
+
 /// A slot of a skeleton: the graph node the slot leads to, or the join of
 /// two the skeleton join asked for (`PAIR`).
 const NODE: u32 = 1 << 31;
@@ -753,6 +777,14 @@ pub fn close_pass<K: Kinds>(
             return Closed { value: body.cloned(), holders };
         }
     }
+    {
+        let mut names_all = vec![names.answer.clone()];
+        names_all.extend(names.holders.iter().cloned());
+        names_all.resize(holders.len() + 1, None);
+        if let Some((mut value, holders)) = close_in_store(&[(pass, body)], holders, &names_all, order) {
+            return Closed { value: value.pop().flatten(), holders };
+        }
+    }
     let mut ignore = |_: &dyn Fn() -> Widening<K>| {};
     let mut g = Graph::new(order, &mut ignore);
     let root = match body {
@@ -789,6 +821,15 @@ pub fn close_passes<K: Kinds>(passes: &[(u32, Option<Value<K>>)], holders: &[&Va
             passes.iter().all(|(_, body)| body.as_ref().is_none_or(|b| b.passes_named().iter().all(|p| passes.iter().all(|(q, _)| q != p)))),
             "a body of a batch names a pass of the batch"
         );
+    }
+    {
+        let ps: Vec<(u32, Option<&Value<K>>)> = passes.iter().map(|(p, b)| (*p, b.as_ref())).collect();
+        let mut names_all = vec![None; passes.len()];
+        names_all.extend(names.holders.iter().cloned());
+        names_all.resize(passes.len() + holders.len(), None);
+        if let Some((_, holders)) = close_in_store(&ps, holders, &names_all, order) {
+            return holders;
+        }
     }
     let mut ignore = |_: &dyn Fn() -> Widening<K>| {};
     let mut g = Graph::new(order, &mut ignore);

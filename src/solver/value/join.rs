@@ -1610,6 +1610,24 @@ thread_local! {
     static IN_STORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// `f` on the asker's value stores, unless a store question is under way
+/// on this thread already (its lowering or readback asking): `None` then.
+pub(super) fn in_value_stores<K: Kinds, R>(f: impl FnOnce(&mut super::store::ValueStores<K>) -> Option<R>) -> Option<R> {
+    if IN_STORE.with(|g| g.get()) {
+        crate::util::ghost_stats::count("join.nested");
+        return None;
+    }
+    IN_STORE.with(|g| g.set(true));
+    struct Out;
+    impl Drop for Out {
+        fn drop(&mut self) {
+            IN_STORE.with(|g| g.set(false));
+        }
+    }
+    let _out = Out;
+    K::with_value_stores(f)
+}
+
 /// TMP(one-join): the join in the asker's value store, or `None` where
 /// the store cannot hold or print it.
 fn in_store<K: Kinds>(values: &[&Value<K>], order: &dyn TypeOrder) -> Option<Value<K>> {
