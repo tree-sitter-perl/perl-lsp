@@ -61,7 +61,8 @@ impl<K: Kinds> Value<K> {
         // one object to whoever passes it.
         let is_one = |arm: &Value<K>| {
             arm.class_name().is_some_and(|c| {
-                expected.receiver_arms().iter().filter_map(Value::class_name).any(|e| order.isa(c, e))
+                let c = order.ancestry(c);
+                expected.receiver_arms().iter().filter_map(Value::class_name).any(|e| c.isa(e))
             })
         };
         let arms = self.receiver_arms();
@@ -96,10 +97,11 @@ impl<K: Kinds> Value<K> {
         if !self.is_known() || self.receiver_is_open() {
             return IsA::Unsaid;
         }
+        let above = std::cell::LazyCell::new(|| order.ancestry(class));
         let arm = |arm: &Value<K>| match arm.class_name() {
             None => IsA::Unsaid,
-            Some(c) if order.isa(c, class) => IsA::Always,
-            Some(c) if order.isa(class, c) || !order.ancestry_closed(c) || !order.ancestry_closed(class) => IsA::Unsaid,
+            Some(c) if order.ancestry(c).isa(class) => IsA::Always,
+            Some(c) if above.isa(c) || !order.ancestry_closed(c) || !order.ancestry_closed(class) => IsA::Unsaid,
             Some(_) => IsA::Never,
         };
         let mut verdicts = self.receiver_arms().into_iter().map(arm);
@@ -120,6 +122,9 @@ impl<K: Kinds> Value<K> {
             && !self.receiver_is_open()
             && !arms.is_empty()
             && order.ancestry_closed(class)
-            && arms.iter().all(|a| a.class_name().is_some_and(|c| !order.isa(class, c)))
+            && {
+                let above = order.ancestry(class);
+                arms.iter().all(|a| a.class_name().is_some_and(|c| !above.isa(c)))
+            }
     }
 }
