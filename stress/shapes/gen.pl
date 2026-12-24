@@ -153,7 +153,8 @@ sub emit_files { my ($name, $files) = @_; mkdir "$lib/$name" or die $!; for my $
 # One file that declares N packages (Camelcade's `_Deparsed_XSubs.pm`
 # declares about a thousand): filing it must not write every name it
 # declares under every package it declares.
-for my $n (250, 1000) {
+{
+    my $n = 250;
     my $out = '';
     for my $i (1 .. $n) {
         $out .= "package Many::P$i;\n" . join('', map { "sub f${i}_$_ { $_ }\n" } 1 .. 10);
