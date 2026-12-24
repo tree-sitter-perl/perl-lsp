@@ -7079,6 +7079,7 @@ impl ReducerRegistry {
                     // wrong type at an index. Opaque frames throughout — the
                     // value is assembled here, no sub-chase names it.
                     let mut types = Vec::with_capacity(elems.len());
+                    let mut unbuilt = false;
                     for el in elems {
                         let sub_q = q.derive(&el.value)
                             .with_arity(None).with_demand(None);
@@ -7090,12 +7091,14 @@ impl ReducerRegistry {
                         });
                         // A slot nothing types is an unknown slot; its
                         // neighbours keep their types.
-                        types.push(t.unwrap_or(InferredType::Unknown).as_entry(el.gives));
+                        let t = t.unwrap_or(InferredType::Unknown);
+                        // An entry that is evaluated and never completes
+                        // leaves the list unbuilt.
+                        unbuilt |= t.is_never() && el.gives != crate::model::file_analysis::EntryGives::OneIfReached;
+                        types.push(t.as_entry(el.gives));
                     }
                     if !types.is_empty() {
-                        // Each entry is evaluated: one that never completes
-                        // leaves the list unbuilt.
-                        let list = match types.iter().any(InferredType::is_never) {
+                        let list = match unbuilt {
                             true => InferredType::Never,
                             false => crate::model::file_analysis::InferredType::listed(types, crate::model::file_analysis::ListForm::Values, class_order(q)),
                         };

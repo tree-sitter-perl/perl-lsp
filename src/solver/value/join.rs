@@ -714,6 +714,9 @@ pub enum EntryGives {
     /// A list whose length only the entry's value says: a call, an array
     /// or hash, a dereference, a slice.
     List,
+    /// One value, made only where the entries before it give none: a
+    /// parameter's default (`sub f ($x, $y = D)`).
+    OneIfReached,
 }
 
 impl<K: Kinds> Value<K> {
