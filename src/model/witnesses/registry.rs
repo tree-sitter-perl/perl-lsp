@@ -6124,7 +6124,7 @@ impl ReducerRegistry {
         if let Some(arms) = bag.part_arms(q.attachment, q.part()) {
             return Some(self.materialize_reaching(bag, q, state, arms));
         }
-        let facts = bag.part_window(q.attachment, q.part(), q.point()?)?;
+        let facts = bag.part_window(q.attachment, q.part(), q.attachment.is_temporal().then(|| q.point()).flatten()?)?;
         let plain = self.materialize_reaching(bag, q, state, facts.standing.clone());
         let adds = || !facts.makes.is_empty() || facts.writes.iter().any(|w| !is_escape(w));
         let lays = matches!(self.reduce_materialized(&plain, q), ReducedValue::Type(t) if super::lays_writes(&t, adds));
@@ -7106,7 +7106,7 @@ impl ReducerRegistry {
         let grown = Self::grown_witnesses(q.attachment, raw, grown);
         // The same place in the same body: read under the body's arguments, or
         // a parameter under it reads unbound and the frame answers twice.
-        let base_q = q.derive(q.attachment).with_arity(None).with_demand(None);
+        let base_q = q.derive(q.attachment).for_part(q.part().clone()).with_arity(None).with_demand(None);
         let base_q = match q.attachment.is_temporal() {
             true => base_q.at(Some(ReadPoint { at, skips: skip.or_else(|| q.point().and_then(|p| p.skips)) })),
             false => base_q,

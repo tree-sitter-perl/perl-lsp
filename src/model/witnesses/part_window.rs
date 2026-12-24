@@ -97,6 +97,27 @@ impl PartOrder {
         nodes.iter().enumerate().map(|(d, &n)| if whole && d + 1 == last { &self.nodes[n].through } else { &self.nodes[n].at }).collect()
     }
 
+    /// The last of the writes through `node`, those at `among`, that touches
+    /// nothing under `key`, by its place in the list.
+    fn last_beside(&self, ws: &[Witness], node: usize, key: &WriteKey, among: std::ops::Range<usize>) -> Option<usize> {
+        let through = &self.nodes[node].through[..among.end];
+        let below = match key {
+            WriteKey::Hash(k) => self.below.get(&(node, k.clone())),
+            _ => None,
+        };
+        let touching = [Some(&self.nodes[node].at), below.map(|&n| &self.nodes[n].through)];
+        let upto = |list: &[usize], i: usize| list.partition_point(|&j| (ws[j].span.start, j) < (ws[i].span.start, i));
+        let last = *through.last()?;
+        // Every write from here to the last touches it: the lists hold parts
+        // of `through` in its order, so counting them says so.
+        let all_touch = |i: usize| {
+            let held: usize = touching.iter().flatten().map(|list| list.partition_point(|&j| (ws[j].span.start, j) <= (ws[last].span.start, last)) - upto(list, i)).sum();
+            held == through.len() - upto(through, i)
+        };
+        let run = through.partition_point(|&i| !all_touch(i));
+        (run > among.start).then(|| run - 1)
+    }
+
     /// `keys` as the writes name them: past the first none does, every key
     /// reads alike.
     fn named(&self, keys: &[WriteKey]) -> Vec<WriteKey> {
@@ -201,6 +222,8 @@ pub(super) struct Landed {
     /// What each is over: the construct and everywhere its paths are read.
     starts: Greatest<Reverse<Point>>,
     ends: Greatest<Point>,
+    /// Whether it is over anything past where it lands, as a loop's are.
+    looped: Vec<bool>,
     /// Every other fact that starts a value of the whole place, by site: a
     /// write of it, and where a body that runs later starts.
     solid: Vec<usize>,
@@ -239,7 +262,7 @@ impl Landed {
         let ws = &bag.witnesses;
         let mut landed = Landed::default();
         // A landing is a marker and an edge to its join, made at one site.
-        let joins: HashMap<(Point, Point), Span> = order
+        let joins: HashMap<(Point, Point), Option<Span>> = order
             .windowed
             .iter()
             .filter_map(|&i| match &ws[i].payload {
@@ -254,6 +277,7 @@ impl Landed {
             match (&w.payload, joins.get(&site)) {
                 (WitnessPayload::Reset, Some(of)) => {
                     landed.marks.push(i);
+                    let of = of.unwrap_or(Span { start: w.span.start, end: w.span.start });
                     over.push(Span { start: of.start.min(w.span.start), end: of.end.max(w.span.start) });
                 }
                 (WitnessPayload::Edge(WitnessAttachment::Join { .. }), Some(_)) if order.landing_marker(ws, w.span).is_some() => {}
@@ -262,15 +286,16 @@ impl Landed {
                 _ => landed.regions.push(i),
             }
         }
+        landed.looped = over.iter().zip(&landed.marks).map(|(of, &m)| of.end > ws[m].span.start).collect();
         // A write in a construct is made on every path only up to where the
         // construct's paths join.
         let joined = {
             let sites: Vec<Point> = writes.by_start.iter().map(|&i| ws[i].span.start).collect();
             let mut joined: HashMap<usize, Point> = HashMap::new();
             let (mut open, mut next) = (Vec::new(), 0);
-            for (&m, of) in landed.marks.iter().zip(&over) {
+            for (k, (&m, of)) in landed.marks.iter().zip(&over).enumerate() {
                 let at = ws[m].span.start;
-                while next < sites.len() && sites[next] <= at {
+                while next < sites.len() && landed.goes_over(k, sites[next], at) {
                     open.push(next);
                     next += 1;
                 }
@@ -290,6 +315,13 @@ impl Landed {
         landed.solid_until = Greatest::of(landed.solid.iter().map(|&i| Until::of(&ws[i])).collect());
         landed.region_ends = Greatest::of(landed.regions.iter().map(|&i| ws[i].span.end).collect());
         landed
+    }
+
+    /// Whether a step at `step`, inside what the `k`th join is over, comes
+    /// before the join, which lands at `at`: one where it lands is made past
+    /// it, and only a loop comes back over that.
+    fn goes_over(&self, k: usize, step: Point, at: Point) -> bool {
+        step < at || step == at && self.looped[k]
     }
 
     /// The facts among `solid` from `from` on that hold at `read`, the last
@@ -432,12 +464,26 @@ impl WitnessBag {
         Some(by)
     }
 
-    /// All a construct's `join` is over: the construct, and every point one
-    /// of its paths is read at.
-    fn join_over(&self, join: &WitnessAttachment) -> Option<Span> {
+    /// All a construct's `join` is over: every point one of its paths is read
+    /// at, the constructs it names the ways out of, and the construct itself,
+    /// except where the join is the way into one of its parts. `None` inside
+    /// where it lists no path; `None` for a join that is no construct's.
+    fn join_over(&self, join: &WitnessAttachment) -> Option<Option<Span>> {
         let WitnessAttachment::Join { of, role, .. } = join else { return None };
+        let enters = matches!(role, JoinRole::ArmStart | JoinRole::Tested);
         is_construct_join(*role).then(|| {
-            self.iter_attachment(join).fold(*of, |over, w| Span { start: over.start.min(w.span.start), end: over.end.max(w.span.start) })
+            let paths = self.iter_attachment(join).flat_map(|w| {
+                let payload = match &w.payload {
+                    WitnessPayload::Gated { arm: Some(arm), .. } => arm,
+                    payload => payload,
+                };
+                let named = match payload {
+                    WitnessPayload::Edge(WitnessAttachment::Join { of, role, .. }) if role.names_ways() => Some(*of),
+                    _ => None,
+                };
+                named.into_iter().chain([Span { start: w.span.start, end: w.span.start }])
+            });
+            paths.chain((!enters).then_some(*of)).reduce(|over, s| Span { start: over.start.min(s.start), end: over.end.max(s.end) })
         })
     }
 
@@ -455,15 +501,15 @@ impl WitnessBag {
         // leaves the part as it was where its construct begins.
         let steps: Vec<&Vec<usize>> = writes.parts.touching(keys).into_iter().chain([&landed.solid]).collect();
         let next = |list: &&Vec<usize>| list.get(list.partition_point(|&i| site(i) <= read.at)).map(|&i| site(i));
-        let last_visible = |mut upto: usize, find: &dyn Fn(usize) -> Option<usize>| loop {
+        let last_visible = |mut upto: usize, step: Point, find: &dyn Fn(usize) -> Option<usize>| loop {
             match find(upto) {
-                Some(k) if !visible(landed.marks[k]) => upto = k,
+                Some(k) if !visible(landed.marks[k]) || step == site(landed.marks[k]) && !landed.looped[k] => upto = k,
                 k => break k,
             }
         };
         let passed = landed.marks.partition_point(|&i| site(i) <= read.at);
         // A loop's head is over the steps later in its body.
-        let ahead = steps.iter().filter_map(next).min().and_then(|a| last_visible(passed, &|upto| landed.ends.last_from(upto, a)));
+        let ahead = steps.iter().filter_map(next).min().and_then(|a| last_visible(passed, a, &|upto| landed.ends.last_from(upto, a)));
         let mut behind = None;
         // Each step met before one a join is over is laid by this read.
         let mut left: Vec<&[usize]> = steps.iter().map(|list| &list[..list.partition_point(|&i| site(i) <= read.at)]).collect();
@@ -473,7 +519,7 @@ impl WitnessBag {
             if written.is_some_and(|w| step < w) {
                 break;
             }
-            behind = last_visible(passed, &|upto| landed.starts.last_from(upto, Reverse(step)).filter(|&k| step <= site(landed.marks[k])));
+            behind = last_visible(passed, step, &|upto| landed.starts.last_from(upto, Reverse(step)).filter(|&k| step <= site(landed.marks[k])));
             if behind.is_some() {
                 break;
             }
@@ -526,14 +572,20 @@ impl WitnessBag {
                 k => break k.map(|k| through[k]),
             }
         };
-        let laid = |i: &usize| met.binary_search(i).is_ok();
         let (i, weak) = match sure {
-            Some(i) if laid(&i) => return None,
+            Some(i) if met.binary_search(&i).is_ok() => return None,
             Some(i) => (i, false),
             None => {
-                let last = through.partition_point(|&i| site(i) <= to);
-                let made = through[first.min(last)..last].iter().rev();
-                (made.copied().find(|i| !laid(i) && !read.skips_site(site(*i)))?, true)
+                // One that touches the part is no write beside it: the join
+                // says what it leaves.
+                let mut last = through.partition_point(|&i| site(i) <= to);
+                let i = loop {
+                    last = writes.parts.last_beside(ws, node, &keys[depth], first.min(last)..last)?;
+                    if !read.skips_site(site(through[last])) {
+                        break through[last];
+                    }
+                };
+                (i, true)
             }
         };
         let WitnessPayload::Extend(x) = &ws[i].payload else { return None };
