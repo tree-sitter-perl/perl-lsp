@@ -2768,9 +2768,9 @@ impl QueryState {
             Some(why) => Some(why.to_string()),
             None => match self.fill_sends(reg, bag, name, t, q) {
                 Ok(()) => None,
-                // A call the body reads answers through a frame open above
-                // this system: the system is one of that frame's, as a body
-                // holding it is.
+                // The system waits for a frame open above it, and is one of
+                // that frame's, as a body holding it is; or for a free name,
+                // and is solved where a reader binds it.
                 Err(SendGap::Open) => {
                     eng::defer_frame(name, t.clone());
                     return Ok(ReducedValue::Type(InferredType::pending(name, None)));
@@ -2894,11 +2894,16 @@ impl QueryState {
     fn fill_sends_of(&mut self, reg: &ReducerRegistry, bag: &WitnessBag, name: u32, body: &mut InferredType, q: &ReducerQuery) -> Result<(), SendGap> {
         use super::solver::engine as eng;
         const CLASS_CAP: usize = 64;
-        // An earlier fill met a case that answers through a frame open above,
-        // and filed it: that frame's system takes these calls, and fills them
-        // as it stands then. Filling them now, once for each reader that
-        // asks, changes nothing.
-        if eng::holds_frame_open_above(name, body) {
+        let waited_for = eng::waited_for_by(name);
+        let waits = |t: &_| eng::reached_until(t, &Default::default(), &waited_for).is_none();
+        // A system that waits for another's name is not solved here. Where
+        // the name is a frame's open above (an earlier fill met a case that
+        // answers through it, and filed it), that frame's system takes these
+        // calls, and fills them as it stands then. Where it is free, a reader
+        // of the stored system fills them with its own index, and no case
+        // found here is kept (`StoredOp::Send`). Filling them now, once for
+        // each frame that asks, changes nothing.
+        if waits(body) {
             return Err(SendGap::Open);
         }
         let mut filling = Filling::default();
@@ -2942,17 +2947,17 @@ impl QueryState {
                     self.dispatches.leave(made);
                     filling.moved = true;
                     // The unknowns set aside for a case are of this system.
-                    // Those already in it hold no frame open above it.
-                    let Some(reached) = ret.as_ref().map_or(Some(Vec::new()), |t| eng::reached_past(name, t, &filling.inside)) else {
+                    // Those already in it wait for no other's name.
+                    let Some(reached) = ret.as_ref().map_or(Some(Vec::new()), |t| eng::reached_until(t, &filling.inside, &waited_for)) else {
                         // The case is one of the call's terms as it stands:
-                        // its equation then names the frame open above, and
-                        // that frame's system takes the call (and all that
-                        // reads it) in with it. Dropped, nothing would tie
-                        // them to any system still to be solved.
+                        // its equation then holds the name waited for, and
+                        // the call (and all that reads it) goes with that
+                        // name's system. Dropped, nothing would tie them to
+                        // any system still to be solved.
                         send.cases.insert(key, ret);
                         send.unfiled = true;
                         self.file_cases(&mut filling, true, q);
-                        if eng::holds_frame_open_above(name, body) {
+                        if waits(body) {
                             return Err(SendGap::Open);
                         }
                         // The body doesn't read the call, so its value turns
@@ -9791,7 +9796,7 @@ impl Filling {
 
 /// Why the calls of a system have no cases.
 enum SendGap {
-    /// A call answers through a frame open above the system.
+    /// The system waits for a name of another's (`engine::waited_for_by`).
     Open,
     Why(&'static str),
 }
