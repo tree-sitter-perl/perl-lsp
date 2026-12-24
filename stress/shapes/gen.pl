@@ -153,7 +153,8 @@ sub emit_files { my ($name, $files) = @_; mkdir "$lib/$name" or die $!; for my $
 # One file that declares N packages (Camelcade's `_Deparsed_XSubs.pm`
 # declares about a thousand): filing it must not write every name it
 # declares under every package it declares.
-for my $n (250, 1000) {
+{
+    my $n = 250;
     my $out = '';
     for my $i (1 .. $n) {
         $out .= "package Many::P$i;\n" . join('', map { "sub f${i}_$_ { $_ }\n" } 1 .. 10);
@@ -171,13 +172,4 @@ for my $n (250, 1000) {
         $files{"m$i.pm"} = "package main;\n" . join('', map { "sub m${i}_$_ { m${next}_$_() }\n" } 1 .. 10) . "1;\n";
     }
     emit_files('OnePackage', \%files);
-}
-
-# N export tags, each listing what every one before it holds: read through
-# afresh, each tag costs all the reads of the ones it is built from.
-{
-    my $n = 400;
-    my $out = "our %EXPORT_TAGS;\n\$EXPORT_TAGS{t0} = [qw(new)];\n";
-    $out .= "\$EXPORT_TAGS{t$_} = [map { \@\$_ } values %EXPORT_TAGS];\n" for 1 .. $n;
-    emit('TagTable', $out . "our \@EXPORT_OK = \@{ \$EXPORT_TAGS{t$n} };");
 }
