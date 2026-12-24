@@ -6425,9 +6425,8 @@ fn a_list_and_a_map_join_the_same_beside_another_function() {
         fa.sub_return_type_at_arity(name, None).map(|t| fa.render_type(&t)).unwrap_or_default()
     };
     for (name, says) in [("f", "array{k: Hopefully<int|float>, …}"), ("at", "Hopefully<int|float|string>")] {
-        let alone = returns(format!("<?php\nclass A {{{f}"), name);
-        assert_eq!(returns(format!("<?php\nclass A {{\n{e}{f}"), name), alone);
-        assert_eq!(alone, says, "{name}");
+        assert_eq!(returns(format!("<?php\nclass A {{{f}"), name), says, "{name}");
+        assert_eq!(returns(format!("<?php\nclass A {{\n{e}{f}"), name), says, "{name}, beside `e`");
     }
 }
 
