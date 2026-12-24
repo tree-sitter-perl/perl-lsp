@@ -278,9 +278,21 @@ pub enum JoinRole {
     /// joins, uncapped as `Shared` is. Kept at the END for bincode
     /// variant-index stability.
     Run,
+    /// The ways out of a construct on which none of its arms run: part of
+    /// the joins that name them, as `Shared` is. `A && B && C` that fails
+    /// names how `A && B` fails, so a chain of tests lists each once. Kept
+    /// at the END for bincode variant-index stability.
+    Unrun,
 }
 
 impl JoinRole {
+    /// Whether it is ways out of a construct that other joins name, never a
+    /// value anything reads.
+    pub fn names_ways(self) -> bool {
+        matches!(self, JoinRole::Shared | JoinRole::Unrun)
+    }
+
+
     /// Whether its arms say what the place holds after each write some body
     /// makes, whichever runs last.
     pub fn joins_writes(self) -> bool {

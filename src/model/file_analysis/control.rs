@@ -332,6 +332,13 @@ fn read(at: Point) -> JoinArm {
     JoinArm { at, arm: None, untaken: None, from: None, gates: Vec::new(), mute: false }
 }
 
+/// `arms` as a join lays them, less those before the place is bound.
+fn in_order(arms: &mut Vec<JoinArm>, bound_from: Option<Point>) {
+    arms.retain(|a| bound_from.is_none_or(|b| b <= a.at));
+    arms.sort_by_key(|a| (a.at, a.arm.map(|s| (s.start, s.end)), a.untaken.map(|u| (u.tested, u.of.start, u.of.end))));
+    arms.dedup();
+}
+
 /// A loop's arms, by index into its construct's, and where its head lands.
 struct LoopParts {
     ix: usize,
@@ -386,16 +393,41 @@ pub struct JoinArm {
     /// The arm whose end this is, on a path an arm runs.
     pub arm: Option<Span>,
     pub untaken: Option<Untaken>,
-    /// The construct ending here whose ways out this path is any of, by
-    /// its index in the view. A path names it and never lists them, so a
-    /// construct's ways out are laid once however deep it is nested.
-    pub from: Option<usize>,
+    /// The ways out of a construct this path is any of. A path names them
+    /// and never lists them, so they are laid once however deep the
+    /// construct is nested and however long its chain of tests.
+    pub from: Option<Ways>,
     /// The calls on the path that control must come back from to reach
     /// `at` ([`ControlView::gates`]).
     pub gates: Vec<Span>,
     /// In a test's region: the path proves nothing of the place once its
     /// gates come back, so where it runs the region answers nothing.
     pub mute: bool,
+}
+
+/// Ways out of a construct, by its index in the view, that a path names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Ways {
+    /// Every one.
+    Past(usize),
+    /// Those on which no arm runs: the ways its test goes past them.
+    Unrun(usize),
+}
+
+impl Ways {
+    fn construct(self) -> usize {
+        match self {
+            Ways::Past(k) | Ways::Unrun(k) => k,
+        }
+    }
+
+    fn role(self) -> crate::model::witnesses::JoinRole {
+        use crate::model::witnesses::JoinRole;
+        match self {
+            Ways::Past(_) => JoinRole::Shared,
+            Ways::Unrun(_) => JoinRole::Unrun,
+        }
+    }
 }
 
 /// The path through a construct on which no arm runs: the construct, and
@@ -439,6 +471,8 @@ pub struct JoinPlan<'v> {
     drops: std::cell::OnceCell<Vec<Drops>>,
     /// Per construct, the join past it where nothing is written.
     past: Vec<std::cell::OnceCell<BranchJoin>>,
+    /// Per construct: the paths no arm of it runs on, likewise.
+    unrun: Vec<std::cell::OnceCell<BranchJoin>>,
     /// Per leave in the view: for a `break` or `continue`, whether it
     /// lands somewhere the view models, and the loop it leaves.
     aims: Vec<Aim>,
@@ -500,7 +534,7 @@ impl<'v> JoinPlan<'v> {
         }
         let aims = aims(view);
         let n = arms.len();
-        let mut plan = JoinPlan { view, leaves: vec![false; n], jumps_off: vec![false; n], gone: vec![false; view.constructs.len()], gates: vec![Vec::new(); n], arms, around, tests, tests_around, index, at_span, ends, arm_spans, drops: Default::default(), past: vec![Default::default(); view.constructs.len()], aims };
+        let mut plan = JoinPlan { view, leaves: vec![false; n], jumps_off: vec![false; n], gone: vec![false; view.constructs.len()], gates: vec![Vec::new(); n], arms, around, tests, tests_around, index, at_span, ends, arm_spans, drops: Default::default(), past: vec![Default::default(); view.constructs.len()], unrun: vec![Default::default(); view.constructs.len()], aims };
         plan.mark_leaving();
         for &g in &view.gates {
             if let Some(i) = plan.holding_arm(g) {
@@ -1168,17 +1202,43 @@ impl<'v> JoinPlan<'v> {
     fn after_join(&self, c: &'v Construct, bound_from: Option<Point>, writes: Writes<'_>) -> BranchJoin {
         use crate::model::witnesses::JoinRole;
         let mut arms = self.ways_out(c, writes);
-        arms.retain(|a| bound_from.is_none_or(|b| b <= a.at));
-        arms.sort_by_key(|a| (a.at, a.arm.map(|s| (s.start, s.end)), a.untaken.map(|u| (u.tested, u.of.start, u.of.end))));
-        arms.dedup();
+        in_order(&mut arms, bound_from);
         BranchJoin { role: JoinRole::After, of: c.span, lands: vec![landing(c)], until: None, arms }
     }
 
-    /// The ways out of construct `k`, as a join of its own for the paths
-    /// that name it ([`JoinArm::from`]): a part of theirs, landing nowhere.
-    fn shared_join(&self, k: usize, bound_from: Option<Point>, writes: Writes<'_>) -> BranchJoin {
-        let after = self.after_join(&self.view.constructs[k], bound_from, writes);
-        BranchJoin { role: crate::model::witnesses::JoinRole::Shared, lands: Vec::new(), ..after }
+    /// `ways`, as a join of its own for the paths that name them
+    /// ([`JoinArm::from`]): a part of theirs, landing nowhere.
+    fn shared_join(&self, ways: Ways, bound_from: Option<Point>, writes: Writes<'_>) -> BranchJoin {
+        let c = &self.view.constructs[ways.construct()];
+        let mut arms = self.named_ways(ways, writes);
+        in_order(&mut arms, bound_from);
+        BranchJoin { role: ways.role(), of: c.span, lands: Vec::new(), until: None, arms }
+    }
+
+    /// The paths `ways` names.
+    fn named_ways(&self, ways: Ways, writes: Writes<'_>) -> Vec<JoinArm> {
+        let c = &self.view.constructs[ways.construct()];
+        match (ways, self.untaken_path(c, writes)) {
+            (Ways::Past(_), _) => self.ways_out(c, writes),
+            (Ways::Unrun(_), Some((_, went, Some(cond)))) => self.tested_paths(c, cond, Some(went), writes),
+            (Ways::Unrun(_), _) => vec![read(entry_point(c))],
+        }
+    }
+
+    /// The path through `c` on which none of its arms run, where its test
+    /// can send control there. A test that is itself a branch has paths of
+    /// its own to get there by, which this one names.
+    fn unrun(&self, c: &'v Construct, writes: Writes<'_>) -> Option<JoinArm> {
+        let (untaken, _, cond) = self.untaken_path(c, writes)?;
+        let on = match cond {
+            None => read(entry_point(c)),
+            Some(cond) => {
+                let tail = c.cond_tail.unwrap_or(cond.end);
+                let tests = self.closing_branch(c, cond, tail, writes).is_some();
+                JoinArm { from: tests.then(|| Ways::Unrun(self.ix(c))), ..read(tail) }
+            }
+        };
+        Some(JoinArm { untaken: Some(untaken), ..on })
     }
 
     /// Each path out of `c`: one that is any way out of a construct ending
@@ -1204,7 +1264,7 @@ impl<'v> JoinPlan<'v> {
                 out.push(p);
                 continue;
             };
-            let ways = self.ways_out(&self.view.constructs[k], writes);
+            let ways = self.named_ways(k, writes);
             left.extend(ways.into_iter().rev().map(|w| JoinArm {
                 untaken: p.untaken.or(w.untaken),
                 gates: w.gates.iter().chain(&p.gates).copied().collect(),
@@ -1217,7 +1277,7 @@ impl<'v> JoinPlan<'v> {
     /// Whether control comes out by any of `arms`.
     fn comes_out(&self, arms: &[JoinArm]) -> bool {
         arms.iter().any(|p| match p.from {
-            Some(k) => crate::util::stack::with_stack_headroom(|| self.comes_out(&self.ways_out(&self.view.constructs[k], Writes::NONE))),
+            Some(k) => crate::util::stack::with_stack_headroom(|| self.comes_out(&self.named_ways(k, Writes::NONE))),
             None => true,
         })
     }
@@ -1247,6 +1307,14 @@ impl<'v> JoinPlan<'v> {
         self.past[self.ix(c)].get_or_init(|| self.after_join(c, None, Writes::NONE))
     }
 
+    /// The arms of `ways` for a place nothing in their construct writes.
+    fn ways_unwritten(&self, ways: Ways) -> &[JoinArm] {
+        match ways {
+            Ways::Past(k) => &self.past_unwritten(&self.view.constructs[k]).arms,
+            Ways::Unrun(k) => &self.unrun[k].get_or_init(|| self.shared_join(ways, None, Writes::NONE)).arms,
+        }
+    }
+
     /// Where each path through `c` comes out of it: the end of every arm
     /// control comes out of, and, when no arm runs where the test goes one
     /// way, where the construct is entered.
@@ -1271,13 +1339,7 @@ impl<'v> JoinPlan<'v> {
             }
             return;
         }
-        if let Some((untaken, went, cond)) = self.untaken_path(c, writes) {
-            let paths = match cond {
-                Some(cond) => self.tested_paths(c, cond, Some(went), writes),
-                None => vec![read(entry_point(c))],
-            };
-            out.extend(paths.into_iter().map(|p| JoinArm { untaken: Some(untaken), ..p }));
-        }
+        out.extend(self.unrun(c, writes));
     }
 
     /// The path through branch `c` that runs none of its arms, when its test
@@ -1330,7 +1392,7 @@ impl<'v> JoinPlan<'v> {
             Some(inner) if inner.span == a.span && self.is_lifted(inner) => {
                 crate::util::stack::with_stack_headroom(|| self.arm_points(inner, out, writes));
             }
-            Some(inner) => out.push(JoinArm { arm: Some(a.span), from: Some(self.ix(inner)), ..read(a.tail) }),
+            Some(inner) => out.push(JoinArm { arm: Some(a.span), from: Some(Ways::Past(self.ix(inner))), ..read(a.tail) }),
             None => out.push(JoinArm { arm: Some(a.span), ..read(a.tail) }),
         }
         // Every path out of the arm runs past the calls the arm itself makes.
@@ -1527,55 +1589,42 @@ impl<'v> JoinPlan<'v> {
     /// there; `A // B` fails there, or where `A` is set and false. A branch
     /// under anything else (`!(A && B)`) may have gone either way.
     ///
-    /// `A && B && C` is a branch whose test is a branch: its paths are taken
-    /// in one pass down the tests, never copied from one to the next.
-    fn value_paths(&self, mut c: &'v Construct, mut of: Span, mut tail: Point, mut went: Option<bool>, writes: Writes<'_>) -> Vec<JoinArm> {
+    /// `A && B && C` is a branch whose test is a branch: the paths no arm
+    /// of the outer runs on are the inner's, so they are named
+    /// ([`Self::unrun`]) and each link of the chain lists its own alone.
+    fn value_paths(&self, mut c: &'v Construct, mut of: Span, mut tail: Point, went: Option<bool>, writes: Writes<'_>) -> Vec<JoinArm> {
         let mut out = Vec::new();
-        // The outermost branch none of whose arms ran, and its first path.
-        let mut untaken: Option<(usize, Untaken)> = None;
-        loop {
-            let ending = self.ending(c, of, tail, writes).filter(|k| k.kind == ControlKind::Branch);
-            let Some(k) = ending.min_by_key(|k| k.span.start) else {
-                out.push(read(tail));
-                break;
-            };
+        while let Some(k) = self.closing_branch(c, of, tail, writes) {
             // Under anything else its ways out are the ones past it.
             if k.span != of {
-                out.push(JoinArm { from: Some(self.ix(k)), ..read(tail) });
-                break;
+                return vec![JoinArm { from: Some(Ways::Past(self.ix(k))), ..read(tail) }];
             }
-            if let [arm] = k.arms.as_slice() {
-                if went.is_some_and(|w| arm.role == ArmRole::When(w)) {
-                    (c, of, tail) = (k, arm.span, arm.tail);
-                    continue;
+            match k.arms.as_slice() {
+                [arm] if went.is_some_and(|w| arm.role == ArmRole::When(w)) => (c, of, tail) = (k, arm.span, arm.tail),
+                _ => {
+                    for ai in 0..k.arms.len() {
+                        self.arm_end(k, ai, &mut out, writes);
+                    }
+                    out.extend(self.unrun(k, writes));
+                    // Whether the calls a test makes come back is not asked
+                    // of what runs after it, on this path as on any other.
+                    out.iter_mut().for_each(|p| p.gates.clear());
+                    break;
                 }
             }
-            let from = out.len();
-            for ai in 0..k.arms.len() {
-                self.arm_end(k, ai, &mut out, writes);
-            }
-            let Some((past, way, cond)) = self.untaken_path(k, writes) else {
-                // A test that never comes out runs nothing after it.
-                if out.len() == from {
-                    out.push(read(tail));
-                }
-                break;
-            };
-            untaken.get_or_insert((out.len(), past));
-            let Some(cond) = cond else {
-                out.push(read(entry_point(k)));
-                break;
-            };
-            (c, of, tail, went) = (k, cond, k.cond_tail.unwrap_or(cond.end), Some(way));
         }
-        if let Some((from, past)) = untaken {
-            out[from..].iter_mut().for_each(|p| p.untaken = Some(past));
+        // A value no branch closes, or a test that never comes out, which
+        // runs nothing after it.
+        if out.is_empty() {
+            out.push(read(tail));
         }
-        // Whether the calls a test makes come back is not asked of what runs
-        // after it, on this path as on any other.
-        out.iter_mut().for_each(|p| p.gates.clear());
         crate::util::ghost_stats::count_by("joins.test_paths", out.len() as u64);
         out
+    }
+
+    /// The outermost branch that closes the part `of` of `c`, at `tail`.
+    fn closing_branch(&self, c: &Construct, of: Span, tail: Point, writes: Writes<'_>) -> Option<&'v Construct> {
+        self.ending(c, of, tail, writes).filter(|k| k.kind == ControlKind::Branch).min_by_key(|k| k.span.start)
     }
 
     /// The outermost branch or loop inside arm `a` of `c` that ends where
@@ -1682,14 +1731,14 @@ impl GuardTest<'_, '_> {
                 // What proves the path the arm runs on holds on every way
                 // out of what ends it.
                 let around = proved;
-                let ways = self.plan.past_unwritten(&self.plan.view.constructs[k]);
-                let inner = crate::util::stack::with_stack_headroom(|| self.proved_arms(&ways.arms, bound_from, &|a| around || proves(a), named));
+                let inner = crate::util::stack::with_stack_headroom(|| self.proved_arms(self.plan.ways_unwritten(k), bound_from, &|a| around || proves(a), named));
                 // Nothing comes out of it, so nothing takes this path.
                 if inner.as_ref().is_some_and(Vec::is_empty) {
                     continue;
                 }
                 proved = inner.is_some();
-                named.extend(inner.map(|arms| BranchJoin { arms, role: crate::model::witnesses::JoinRole::Shared, lands: Vec::new(), ..ways.clone() }));
+                let of = self.plan.view.constructs[k.construct()].span;
+                named.extend(inner.map(|arms| BranchJoin { role: k.role(), of, lands: Vec::new(), until: None, arms }));
             }
             // A path past a gate may still not come back. Where it does, it
             // speaks for nothing (`guard_region_witnesses`) if it proves
@@ -2213,10 +2262,10 @@ pub fn join_arms(
         .collect()
 }
 
-/// What `place` holds past any way out of construct `k`.
-fn shared(place: &super::Place, view: &ControlView, k: usize) -> crate::model::witnesses::WitnessAttachment {
-    use crate::model::witnesses::{JoinRole, WitnessAttachment};
-    WitnessAttachment::Join { place: Box::new(place.clone()), of: view.constructs[k].span, role: JoinRole::Shared }
+/// What `place` holds past any of `ways`.
+fn shared(place: &super::Place, view: &ControlView, ways: Ways) -> crate::model::witnesses::WitnessAttachment {
+    use crate::model::witnesses::WitnessAttachment;
+    WitnessAttachment::Join { place: Box::new(place.clone()), of: view.constructs[ways.construct()].span, role: ways.role() }
 }
 
 /// `w`, holding only where control comes back from every call in `gates`;
@@ -2246,7 +2295,7 @@ pub fn guard_region_witnesses(
     view: &ControlView,
     cut: impl Fn(Span) -> Option<Span>,
 ) -> Vec<crate::model::witnesses::Witness> {
-    use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment, WitnessPayload, WitnessSource, JOIN_SOURCE};
+    use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource, JOIN_SOURCE};
     let BranchJoin { role, of, lands, until: _, arms } = join;
     let attachment = WitnessAttachment::Join { place: Box::new(place.clone()), of, role };
     // Every path out carries a proof, so the region is one too: under a
@@ -2263,7 +2312,7 @@ pub fn guard_region_witnesses(
             })
         })
         .collect();
-    if !out.is_empty() || role == JoinRole::Shared {
+    if !out.is_empty() || role.names_ways() {
         // A path past a gate that comes back is one the test proves nothing
         // on, so where it runs the region answers nothing and the value
         // coming in stands, as it does where no path leaves.
@@ -2604,14 +2653,14 @@ impl<'v> JoinPlan<'v> {
     fn name_ways(&self, site: &WriteSite<'_>, join: &mut BranchJoin, minted: &mut Minted, reach: &Reach, out: &mut Vec<(super::ScopeId, BranchJoin)>) {
         join.arms.retain(|a| {
             let Some(k) = a.from else { return true };
-            let of = self.view.constructs[k].span;
-            if let Some(&comes_out) = minted.ways.get(&(site.place.clone(), of)) {
+            let named = (site.place.clone(), self.view.constructs[k.construct()].span, k.role());
+            if let Some(&comes_out) = minted.ways.get(&named) {
                 return comes_out;
             }
             let mut ways = self.shared_join(k, site.bound_from, site.writes);
             crate::util::stack::with_stack_headroom(|| self.name_ways(site, &mut ways, minted, reach, out));
             let comes_out = !ways.arms.is_empty();
-            minted.ways.insert((site.place.clone(), of), comes_out);
+            minted.ways.insert(named, comes_out);
             if comes_out && minted.join(site.place, &ways) {
                 out.push((reach.stop, ways));
             }
@@ -2691,7 +2740,7 @@ pub struct Minted {
     joins: HashSet<(super::Place, Span, crate::model::witnesses::JoinRole)>,
     /// Each construct whose ways out a path of the place names, and whether
     /// control comes out of it with the place bound.
-    ways: HashMap<(super::Place, Span), bool>,
+    ways: HashMap<(super::Place, Span, crate::model::witnesses::JoinRole), bool>,
     /// The constructs a write of the place has been carried out of, by the
     /// construct's index: for a write in its test or not, and for one held
     /// to its scope or not.

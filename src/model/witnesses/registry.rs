@@ -7550,7 +7550,7 @@ impl ReducerRegistry {
         };
         // No path a construct names comes out of it: whoever names it takes
         // none of them, which is not the same as one that brings nothing.
-        let names_ways = |att: &WitnessAttachment| matches!(att, WitnessAttachment::Join { role: super::JoinRole::Shared, .. });
+        let names_ways = |att: &WitnessAttachment| matches!(att, WitnessAttachment::Join { role, .. } if role.names_ways());
         let nowhere = |w: &Witness| Witness { payload: WitnessPayload::InferredType(BagType(InferredType::Never)), ..w.clone() };
         if let (true, Some(w)) = (gated && raw.is_empty() && names_ways(q.attachment), first) {
             return vec![nowhere(w)];
