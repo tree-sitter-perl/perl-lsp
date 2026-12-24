@@ -761,6 +761,18 @@ pub(crate) fn is_assignment_target<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -
     }) || list_assignment_target_of(syn, node).is_some()
 }
 
+/// Whether the place `node` reads is written where it stands: stored into,
+/// edited in place (`=~ s///`), or handed out by reference.
+pub(crate) fn is_written_through<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -> bool {
+    is_assignment_target(syn, node)
+        || syn.parent(node).is_some_and(|p| {
+            p.is(Kind::RefgenExpression)
+                || p.is(Kind::BinaryExpression)
+                    && p.field(Field::Left) == Some(node)
+                    && p.field(Field::Right).is_some_and(|r| r.is(Kind::SubstitutionRegexp) || r.is(Kind::TransliterationExpression))
+        })
+}
+
 /// What an assignment's target names through `local`: `local $h{k} = v`
 /// assigns `$h{k}` as `$h{k} = v` does (the localizing saves the old value
 /// for the dynamic scope's end). A target that localizes a list or nothing
@@ -1716,6 +1728,25 @@ pub(crate) fn whole_string_value(node: Node, src: &[u8]) -> Option<String> {
     }
     out.push_str(std::str::from_utf8(src.get(at..content.end_byte())?).ok()?);
     Some(out)
+}
+
+/// Whether a bareword is the name its statement or call is about (a sub's
+/// own name, a package's, a module's, the function a call names), not a
+/// value of its own. `no Foo;` is a `use_statement` here too.
+pub(crate) fn is_name_slot<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -> bool {
+    let Some(parent) = syn.parent(node) else { return false };
+    match parent.kind_of() {
+        Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => {
+            parent.field(Field::Function).is_some_and(|f| f.id() == node.id())
+        }
+        Kind::SubroutineDeclarationStatement
+        | Kind::MethodDeclarationStatement
+        | Kind::PackageStatement
+        | Kind::ClassStatement
+        | Kind::UseStatement
+        | Kind::RequireExpression => true,
+        _ => false,
+    }
 }
 
 /// The declared name a variable node reads: `$x` for `$x` and `${x}`, `@x`

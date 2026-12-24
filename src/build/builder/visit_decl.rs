@@ -10,6 +10,9 @@ impl<'a> Builder<'a> {
 
     pub(super) fn visit_node(&mut self, node: Node<'a>) {
         self.observe_deref(node);
+        if super::eval_text::runs_text(&self.syntax, node, self.source, || self.patterns_run_text_at(node)) {
+            self.record_run_text_writes(node);
+        }
         match node.kind_of() {
             Kind::PackageStatement => self.visit_package(node),
             Kind::ClassStatement => self.visit_class(node),
@@ -109,10 +112,6 @@ impl<'a> Builder<'a> {
                         self.element_aliases.push(super::aliases::ElementAlias { name: crate::model::conventions::TOPIC_VARIABLE.to_string(), list, region: pass });
                     }
                 }
-                self.queue_children(node);
-            }
-            Kind::EvalExpression => {
-                self.record_string_eval_writes(node);
                 self.queue_children(node);
             }
             Kind::ConditionalExpression => {

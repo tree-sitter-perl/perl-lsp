@@ -1462,13 +1462,13 @@ impl<'a> Builder<'a> {
         // the name the module declares (`-as` / a plugin's rename); a bare
         // `use` binds what the module exports, which only the index knows.
         let package = match qualifier {
-            Some(package) => Some((package.to_string(), leaf.to_string())),
             // A builtin's value is its own return slot, the same one the
             // named-unary arm reads; a builtin with none says nothing.
-            None if crate::model::builtins::is_builtin(&called) => {
+            _ if crate::model::builtins::is_builtin(&called) => {
                 return crate::model::builtins::builtin_returns(&called)
                     .map(|kind| StatedType::from(kind).into());
             }
+            Some(package) => Some((package.to_string(), leaf.to_string())),
             None => self.import_bound_callee(node, &called),
         };
         match package {

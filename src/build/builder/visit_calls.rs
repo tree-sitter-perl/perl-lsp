@@ -441,7 +441,7 @@ impl<'a> Builder<'a> {
                 }
                 // `bless $self, $class` promotes $self to ClassName($class)
                 // so post-bless `$self->method` resolves (H4).
-                if raw == "bless" {
+                if crate::model::conventions::core_function(raw) == "bless" {
                     self.visit_bless_call(node);
                 }
                 // Framework accessor synthesis: `has` calls in Moo/Moose/Mojo::Base packages
@@ -493,9 +493,6 @@ impl<'a> Builder<'a> {
                             self.visit_extends_call(node, &pkg);
                         }
                     }
-                }
-                if crate::model::builtins::runs_its_text(raw) {
-                    self.record_string_eval_writes(node);
                 }
                 // push @EXPORT, 'foo', 'bar' / push @EXPORT_OK, 'foo';
                 // push / unshift / splice @ISA, ...
