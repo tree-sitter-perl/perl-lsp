@@ -682,7 +682,3 @@ impl Landed {
         self.ends.greatest(lo, hi).map_or(at, |end| end.max(at))
     }
 }
-
-#[cfg(test)]
-#[path = "part_window_tests.rs"]
-mod tests;

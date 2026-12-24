@@ -8,8 +8,7 @@ use crate::solver::laws_tests::shown;
 fn store() -> Store {
     let mut s = Store::with_config(SolveConfig::new(&NoRules));
     for k in ["K1", "K2"] {
-        s.core.isa.insert((k.into(), "Base".into()));
-        s.core.below_class.entry("Base".into()).or_default().push(k.into());
+        s.core.order_class(k.into(), "Base".into());
     }
     s
 }
@@ -123,4 +122,21 @@ fn what_a_join_gains_is_cut_with_what_it_holds() {
         vec![s.join(&later), s.join(&[x[0], base])]
     });
     assert_eq!(got, [TOP, BASE_AND_THREE]);
+}
+
+/// A store is asked for the classes of one question at a time: `Leaf` stands
+/// under `Mid` by the first, `Mid` under `Top` by the second, and nothing
+/// asks `Leaf` against `Top`.
+#[test]
+fn a_class_outweighs_what_another_question_put_under_its_child() {
+    let mut s = Store::with_config(SolveConfig::new(&NoRules));
+    for (child, parent) in [("Leaf", "Mid"), ("Mid", "Top")] {
+        assert!(s.order_classes(&[child.to_string(), parent.to_string()], &mut |x, y| (x, y) == (child, parent)));
+    }
+    let [mid, top] = ["Mid", "Top"].map(|c| {
+        let n = s.class(c);
+        s.force(n)
+    });
+    assert_eq!(s.join_vals(&mid, &top), top);
+    assert!(s.rank(&top) > s.rank(&mid));
 }

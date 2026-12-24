@@ -3719,14 +3719,32 @@ impl Core {
                     None => {
                         self.isa_asked.insert(key.clone(), answer);
                         if answer {
-                            self.below_class.entry(key.1.clone()).or_default().push(key.0.clone());
-                            self.isa.insert(key);
+                            self.order_class(key.0, key.1);
                         }
                     }
                 }
             }
         }
         true
+    }
+
+    /// `child` is a kind of `parent`. A store orders the classes of one
+    /// question at a time, so a class may be known under `child` and never
+    /// asked against `parent`: what is under a class is kept whole, or a join
+    /// that takes `child` in under `parent` would not raise the rank.
+    fn order_class(&mut self, child: Name, parent: Name) {
+        let mut below = self.below_class.get(&child).cloned().unwrap_or_default();
+        below.push(child.clone());
+        let above: Vec<Name> = self.below_class.iter().filter(|(_, under)| under.contains(&parent)).map(|(c, _)| c.clone()).collect();
+        for c in above.into_iter().chain([parent.clone()]) {
+            let under = self.below_class.entry(c.clone()).or_default();
+            for b in &below {
+                if *b != c && !under.contains(b) {
+                    under.push(b.clone());
+                }
+            }
+        }
+        self.isa.insert((child, parent));
     }
 
     /// The one spelling of a container of anything, where `a` is the other:

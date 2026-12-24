@@ -72,7 +72,7 @@ const PARSED: &str = "μT1. Sequence<Sequence<String, String|…, T1>|Sequence<S
 const PARSED_BUT_THE_LAST: &str = "Sequence<μT1. Sequence<String, String|…, μT2. Sequence<T1…>>|Sequence<String, T2>|……>|…";
 
 /// What `Tree::parse` costs, asked whole.
-const PARSE_COST: Cost = Cost { work: 3466, bytes: 74971 };
+const PARSE_COST: Cost = Cost { work: 3617, bytes: 80989 };
 
 fn is_open(v: &ReducedValue) -> bool {
     matches!(v, ReducedValue::Type(InferredType::Unknown) | ReducedValue::Type(InferredType::Open(_)))
@@ -251,7 +251,7 @@ fn overlapping_answers_are_charged_once() {
         let _ = ask_returns(&fa, "D", sub, Budgets::UNBOUNDED);
     }
     let (_, _, warm) = ask_returns(&fa, "D", "top", Budgets::UNBOUNDED);
-    assert_eq!(warm, Cost { work: 151, bytes: 34432 }, "the warm query is charged its cold walk, `base` once");
+    assert_eq!(warm, Cost { work: 151, bytes: 36480 }, "the warm query is charged its cold walk, `base` once");
 }
 
 /// A recursive parser whose lists nest the parser's own answer, opened by
@@ -412,7 +412,7 @@ sub rest {
 #[test]
 fn a_write_fold_cut_short_is_taken_up_by_no_later_query() {
     let fa = analyze(MUTUAL);
-    answers_after(&fa, "M", "ping", "pong", &[1663, 1669], "ArrayRef|…");
+    answers_after(&fa, "M", "ping", "pong", &[1302, 1405], "Sequence<{ at: Numeric, back }…>|…");
 }
 
 /// Subs that each call four others, so a cut question is in a cycle with

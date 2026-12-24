@@ -764,7 +764,7 @@ impl WitnessBag {
                 let p: *const Witness = *w;
                 match held.contains(&p) {
                     true => Some((p as usize - held.start as usize) / std::mem::size_of::<Witness>()),
-                    false => made.iter().find(|m| std::ptr::eq(&m.witness, *w)).and_then(|m| m.stands_for).map(|(i, depth)| self.witnesses.len() * (depth + 1) + i),
+                    false => made.iter().find(|m| std::ptr::from_ref(&m.witness) == p).and_then(|m| m.stands_for).map(|(i, depth)| self.witnesses.len() * (depth + 1) + i),
                 }
             })
             .collect()
@@ -1297,6 +1297,9 @@ mod live_window_tests;
 
 #[cfg(test)]
 mod join_tests;
+
+#[cfg(test)]
+mod part_window_tests;
 #[cfg(test)]
 mod effect_tests;
 #[cfg(test)]
