@@ -2482,6 +2482,19 @@ fn a_failed_reference_test_drops_what_it_passes() {
         ("ref $f eq 'ARRAY' ? 1 : READ;", "code hash undef", "object string undef"),
         ("reftype($f) eq 'HASH' ? 1 : READ;", "array code undef", "array object string undef"),
         ("if (ref $f eq 'ARRAY') { 1 } elsif (ref $f eq 'HASH') { 1 } else { READ }", "code undef", "object string undef"),
+        ("if (!ref $f) { 1 } elsif (ref $f eq 'ARRAY') { 1 } else { READ }", "code hash", "object"),
+        ("if (not ref $f) { 1 } elsif (ref $f eq 'ARRAY') { return } READ;", "code hash undef", "object string undef"),
+        ("if (ref $f eq 'ARRAY') { 1 } elsif (ref $f eq 'HASH') { 1 } elsif (ref $f) { READ }", "code", "object"),
+        // A last test that proves nothing more leaves what an earlier one did.
+        ("if (!$f) { 1 } elsif ($g || !$f) { 1 } else { READ }", "array code hash", "array object string"),
+        ("if (!defined $f) { 1 } elsif ($f) { READ }", "array code hash", "array object string"),
+        ("if (!defined $f) { 1 } elsif (!$f) { return } READ;", "array code hash undef", "array object string undef"),
+        ("if (!$f) { return } elsif (!$f) { return } READ;", "array code hash", "array object string"),
+        ("if (ref $f eq 'ARRAY') { 1 } elsif (!$f) { 1 } else { READ }", "code hash", "object string"),
+        ("if (!defined $f) { 1 } elsif (ref $f eq 'ARRAY') { 1 } elsif ($g || !defined $f) { 1 } else { READ }", "code hash", "object string"),
+        ("if (ref $f eq 'ARRAY') { 1 } elsif (!defined $f) { 1 } else { READ }", "code hash", "object string"),
+        ("if (!defined $f || ref $f eq 'ARRAY') { 1 } else { READ }", "code hash", "object string"),
+        ("if (ref $f eq 'ARRAY' || !defined $f) { 1 } else { READ }", "code hash", "object string"),
         ("if (ref $f eq 'ARRAY') { 1 } elsif (defined $f) { READ }", "code hash", "object string"),
         ("return if ref $f eq 'ARRAY' || ref $f eq 'HASH'; READ;", "code undef", "object string undef"),
         ("return if ref $f && ref $f eq 'ARRAY'; READ;", "code hash undef", "object string undef"),
@@ -2512,6 +2525,46 @@ fn a_failed_reference_test_drops_what_it_passes() {
     for (body, expected, at) in asked {
         let t = fa.inferred_type_via_bag("$f", at).expect(body);
         assert_eq!(kinds(t, body), expected, "{body}");
+    }
+}
+
+/// A later test that can't hold of what an earlier one left proves nothing
+/// more, and keeps what the earlier one proved.
+#[test]
+fn an_else_keeps_what_every_test_before_it_proved() {
+    for (value, body, left) in [
+        ("$_[0] ? 5 : undef", "if (!defined $x) { 1 } elsif (!$x) { 2 } else { READ }", "Numeric"),
+        ("$_[0] ? 5 : undef", "if (!defined $x) { 1 } elsif ($x) { READ }", "Numeric"),
+        ("$_[0] ? 5 : undef", "if (!defined $x) { return } elsif (!$x) { return } READ;", "Numeric"),
+        ("$_[0] ? A->new : undef", "if (!$x) { 1 } elsif ($y || !$x) { 2 } else { READ }", "A"),
+        ("$_[0] ? A->new : undef", "if (!$x) { 1 } elsif (ref $x eq 'HASH') { 2 } elsif ($y || !defined $x) { 3 } else { READ }", "A"),
+        ("$_[0] ? A->new : {}", "if (ref $x eq 'HASH') { 1 } elsif (!$x) { 2 } else { READ }", "A"),
+        ("$_[0] ? A->new : [1]", "if (ref $x eq 'ARRAY') { 1 } elsif (!defined $x) { 2 } else { READ }", "A"),
+        ("$_[0] ? A->new : [1]", "if (ref $x eq 'ARRAY') { return } elsif (!defined $x) { return } READ;", "A"),
+    ] {
+        let fa = build_fa(&format!(
+            "package A;\nsub new {{ bless {{}}, shift }}\npackage main;\nsub f {{ my $y = $_[1]; my $x = {value};\n{}\n}}\n",
+            body.replace("READ", "print $x")
+        ));
+        let at = body.find("READ").expect("the body reads somewhere");
+        let t = fa.inferred_type_via_bag("$x", Point::new(4, at + 6)).expect(body);
+        assert_eq!(format_type_shape(&t), left, "{value}: {body}");
+    }
+}
+
+/// The rest of a condition may say more of a value than the test that found
+/// it set, and the arm keeps that.
+#[test]
+fn an_arm_keeps_what_the_rest_of_its_condition_showed() {
+    for body in [
+        "if (defined $x && $x->{id}) { READ }",
+        "if (!$x) { 1 } elsif ($x && $x->{id}) { READ }",
+        "if ($y) { 1 } elsif ($x && $x->{id}) { READ }",
+    ] {
+        let fa = build_fa(&format!("sub f {{ my ($o, $y) = @_; my $x = $o->get;\n{}\n}}\n", body.replace("READ", "print $x")));
+        let at = body.find("READ").expect("the body reads somewhere");
+        let t = fa.inferred_type_via_bag("$x", Point::new(1, at + 6)).expect(body);
+        assert_eq!(format_type_shape(&t), "HashRef", "{body}");
     }
 }
 
