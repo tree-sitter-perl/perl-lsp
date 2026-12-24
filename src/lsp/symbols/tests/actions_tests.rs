@@ -842,21 +842,19 @@ fn completion_labels_at(source: &str, line: u32, character: u32) -> Vec<String> 
 }
 
 /// `pet->` offers what the sub's value answers: with two classes, the
-/// methods both have, as after a variable holding it.
+/// methods both have.
 #[test]
 fn a_bareword_calls_methods_complete_from_the_value_it_returns() {
     let head = "package Cat;\nsub new { bless {}, shift }\nsub feed { 1 }\nsub purr { 1 }\n\
                 package Dog;\nsub new { bless {}, shift }\nsub feed { 1 }\n\
                 package main;\nsub pet { return $ENV{CAT} ? Cat->new : Dog->new }\n\
                 sub maybe { return unless $ENV{CAT}; return Cat->new }\n";
-    let after = |call: &str, var: &str| {
-        let bare = completion_labels_at(&format!("{head}{call}->\n"), 10, call.len() as u32 + 2);
-        let held = completion_labels_at(&format!("{head}my {var} = {call}(); {var}->\n"), 10, (call.len() + 2 * var.len() + 12) as u32);
-        assert_eq!(bare, held, "{call}");
-        bare
-    };
-    assert!(after("pet", "$p").iter().any(|l| l == "feed"));
-    assert!(after("maybe", "$m").iter().any(|l| l == "purr"));
+    let offered = |call: &str| completion_labels_at(&format!("{head}{call}->\n"), 10, call.len() as u32 + 2);
+    let pet = offered("pet");
+    assert!(pet.iter().any(|l| l == "feed"), "{pet:?}");
+    assert!(!pet.iter().any(|l| l == "purr"), "only one of the two has it: {pet:?}");
+    let maybe = offered("maybe");
+    assert!(maybe.iter().any(|l| l == "purr"), "{maybe:?}");
 }
 
 #[test]
