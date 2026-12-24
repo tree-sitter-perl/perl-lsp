@@ -149,3 +149,29 @@ fn a_held_join_waits_for_the_settle_it_is_in() {
     let (a, one) = (maybe(r#"{"Union":["Numeric","String"]}"#), maybe(r#""Numeric""#));
     assert_eq!(shown(&mut s, x), format!(r#"{{"HashWithKeys":{{"form":0,"keys":{{"Def":[["a",{a}],["b",{one}],["c",{one}]]}},"rest":null}}}}"#));
 }
+
+/// `$n = {d => K1|K2|Base|K3, next => {d => K1|K4}}`, `$n` its own `next`: `d`
+/// gains its fifth member in a round, and a join of all five is in the
+/// system already, held as one. A slot found to be that one would hold one
+/// member where it held four, and the solve ends by what a value holds rising.
+#[test]
+fn a_slot_that_gains_a_member_never_holds_fewer() {
+    let mut s = store();
+    let [a, b, c, d, e] = ["K1", "K2", "Base", "K3", "K4"].map(|k| s.class(k));
+    let start = s.next_node();
+    let node = s.hole();
+    let all = s.join(&[a, b, c, d, e]);
+    let (four, two) = (s.join(&[a, b, c, d]), s.join(&[a, e]));
+    let next = s.lit_hash(0, vec![("d".into(), Slot { n: two })], None);
+    let first = s.lit_hash(0, vec![("d".into(), Slot { n: four }), ("next".into(), Slot { n: next })], None);
+    let step = s.read(node, &[Step::P(PStep::HashKey("next".into()))]);
+    let either = s.join(&[first, step]);
+    s.fill_hole(node, either);
+    s.seal(start);
+    s.settle();
+    let of_d = s.read(node, &[Step::P(PStep::HashKey("d".into())), Step::P(PStep::Defined)]);
+    s.settle();
+    let five = r#"{"Union":[{"ClassName":"Base"},{"ClassName":"K3"},{"ClassName":"K4"}]}"#;
+    assert_eq!(shown(&mut s, all), five);
+    assert_eq!(shown(&mut s, of_d), five);
+}
