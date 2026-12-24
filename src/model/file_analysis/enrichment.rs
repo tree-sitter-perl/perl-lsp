@@ -817,7 +817,7 @@ impl FileAnalysis {
                         continue;
                     }
                     let place = invocant.place().cloned();
-                    (invocant.text().to_string(), DerefForm::Method(r.target_name.clone()), place, true)
+                    (name.to_string(), DerefForm::Method(r.target_name.clone()), place, true)
                 }
                 // A scalar `var_text` is the arrow form `$x->{k}`; the direct
                 // `$h{k}` form's base is the named hash, which can't be an

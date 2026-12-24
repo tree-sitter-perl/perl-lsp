@@ -2125,6 +2125,35 @@ fn a_write_hovers_the_value_it_writes() {
     assert!(me.ends_with("*method*\n\n*class m.Foo*\n\n*returns: m.Foo, its receiver `self`*"), "{me}");
 }
 
+/// A parameter a call can pass by name hovers as the parameter: at its
+/// declaration, where the body reads it, and at a call's label, in its own
+/// file or another. A label shows what the call passes, whatever the body
+/// writes to the parameter later.
+#[cfg(feature = "python")]
+#[test]
+fn a_parameter_passable_by_name_hovers_its_type() {
+    use crate::index::open_docs::{FileKey, OpenDocs};
+    use crate::index::resolve::{resolve, OverrideScope};
+    let lib = "def d(n: int):\n    n\n    n = 's'\n    d(n=2)\n    return n\n\nf = lambda z: z\n";
+    let app = "from lib import d\nd(n=1)\n";
+    let (t, idx) = indexed("param-hover", &[("lib.py", lib), ("app.py", app)]);
+    let store = OpenDocs::new();
+    let hover = |file: &str, src: &str, row: usize, column: usize| {
+        let path = t.0.join(file);
+        let fa = idx.workspace_file_for_test(&path).unwrap();
+        let key = FileKey::Path(crate::util::canonical_path::CanonicalPath::resolve(path));
+        let cs = resolve(&store, &fa, key, Point::new(row, column), Some(&idx), OverrideScope::default()).with_source(src);
+        crate::lsp::symbols::pack_hover_markdown(&cs, "python").unwrap_or_default()
+    };
+    let shows = |ty: &str| format!("```python\nn: {ty}\n```\n\n*variable*");
+    assert_eq!(hover("lib.py", lib, 0, 6), shows("Numeric"), "the declaration");
+    assert_eq!(hover("lib.py", lib, 1, 4), shows("Numeric"), "a read");
+    assert_eq!(hover("lib.py", lib, 4, 11), shows("String"), "a read past the write");
+    assert_eq!(hover("lib.py", lib, 3, 6), shows("Numeric"), "a label past the write");
+    assert_eq!(hover("app.py", app, 1, 2), format!("{}\n\n— `lib.py`", shows("Numeric")), "another file's label");
+    assert_eq!(hover("lib.py", lib, 6, 11), "```python\nf = lambda z: z\n```\n\n*variable*", "an untyped one");
+}
+
 /// Past an `if`, a variable a branch rebinds holds what every path leaves
 /// it: each arm's write, and, where no arm runs, what it held before. An
 /// arm's write is no other arm's, and a path that leaves the variable

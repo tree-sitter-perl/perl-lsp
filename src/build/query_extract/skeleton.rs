@@ -82,6 +82,20 @@ impl crate::model::file_analysis::ScopeClasses for Vec<SkelSymbol> {
     }
 }
 
+/// The receiver of a member access.
+#[derive(Debug, Clone)]
+pub struct SkelReceiver {
+    pub span: crate::model::file_analysis::Span,
+    /// Minted by the extractor, which saw whether the receiver is a written
+    /// name or an expression.
+    pub invocant: crate::model::conventions::Invocant,
+    /// The receiver's node, which `PackPlaces` roots.
+    pub expr: ExprId,
+    /// Where `SkeletonAnalysis::source` writes it. The text itself is not
+    /// here: receivers nest, one inside the next.
+    pub bytes: std::ops::Range<usize>,
+}
+
 #[derive(Debug, Clone)]
 pub struct SkelRef {
     pub kind: RefCap,
@@ -89,13 +103,11 @@ pub struct SkelRef {
     pub start: Point,
     pub end: Point,
     pub scope: crate::model::file_analysis::ScopeId,
-    /// For a member access (`recv.field`) — the receiver subtree's span and
-    /// its `Invocant`, minted by the extractor that saw whether the receiver
-    /// is a written name or an expression. `into_file_analysis` puts it on a
-    /// `RefKind::MethodCall`/`FieldAccess`, whose invocant types query-time
-    /// via `expr_type_whole(span)`. `None` for plain calls / var refs.
-    /// The third is the receiver's node, which `PackPlaces` roots.
-    pub invocant: Option<(crate::model::file_analysis::Span, crate::model::conventions::Invocant, ExprId)>,
+    /// For a member access (`recv.field`), its receiver.
+    /// `into_file_analysis` puts it on a `RefKind::MethodCall`/`FieldAccess`,
+    /// whose invocant types query-time via `expr_type_whole(span)`. `None`
+    /// for plain calls / var refs.
+    pub receiver: Option<SkelReceiver>,
     /// The written member operator (`.`/`->`) + its span, mapped from the
     /// `@member.op.<which>` capture on the operator token, `Some` only when the
     /// IMMEDIATE receiver is a simple variable. Rides onto the MethodCall ref
@@ -198,6 +210,8 @@ impl ExprId {
 pub struct SkeletonAnalysis {
     /// How many `ExprId`s are minted: every id is below it.
     pub exprs: u32,
+    /// The text extraction read, which a byte range here points into.
+    pub source: std::sync::Arc<str>,
     pub symbols: Vec<SkelSymbol>,
     pub refs: Vec<SkelRef>,
     pub imports: Vec<String>,
@@ -1534,6 +1548,7 @@ impl SkeletonAnalysis {
 
         let member_reads = std::mem::take(&mut self.member_reads);
         let places = super::places::PackPlaces::new(var_at, &member_reads);
+        let source = std::mem::take(&mut self.source);
         let place_writes = std::mem::take(&mut self.place_writes);
         let move_sites: Vec<crate::model::file_analysis::MoveSite> = std::mem::take(&mut self.moved_from)
             .into_iter()
@@ -1703,12 +1718,15 @@ impl SkeletonAnalysis {
                     // invocant types query-time via
                     // `expr_type_whole(invocant_span)`.
                     RefCap::MemberValue => {
-                        let (inv_span, invocant, recv) = r.invocant.clone()?;
-                        let place = places.access(recv, &valued).or_else(|| places.access(recv, &tracked)).map(Box::new);
-                        let invocant = places.receiver(recv, invocant, &valued);
+                        let recv = r.receiver.as_ref()?;
+                        let place = places
+                            .access(recv.expr, &valued)
+                            .or_else(|| places.access(recv.expr, &tracked))
+                            .map(Box::new);
+                        let invocant = places.receiver(recv, &source, &valued);
                         RefKind::FieldAccess {
                             invocant,
-                            invocant_span: Some(inv_span),
+                            invocant_span: Some(recv.span),
                             member_name_span: Span { start: r.start, end: r.end },
                             member_op: r.member_op,
                             place,
@@ -1719,11 +1737,11 @@ impl SkeletonAnalysis {
                     // Perl `$obj->m`; `find_definition`/`refs_to`/hover all
                     // flow from it.
                     RefCap::MemberCall => {
-                        let (inv_span, invocant, recv) = r.invocant.clone()?;
-                        let invocant = places.receiver(recv, invocant, &valued);
+                        let recv = r.receiver.as_ref()?;
+                        let invocant = places.receiver(recv, &source, &valued);
                         RefKind::MethodCall {
                             invocant,
-                            invocant_span: Some(inv_span),
+                            invocant_span: Some(recv.span),
                             method_name_span: Span { start: r.start, end: r.end },
                             member_op: r.member_op,
                             named_by_string: false,
@@ -1760,9 +1778,9 @@ impl SkeletonAnalysis {
                     // references read its class when they are asked.
                     target_name: match r.constructs {
                         true => r
-                            .invocant
+                            .receiver
                             .as_ref()
-                            .and_then(|(_, _, recv)| receiver_class[recv.index()].clone())
+                            .and_then(|recv| receiver_class[recv.expr.index()].clone())
                             .unwrap_or_else(|| crate::model::conventions::CONSTRUCTED_BY_VALUE.to_string()),
                         false => r.name.clone(),
                     },

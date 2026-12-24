@@ -90,7 +90,7 @@ mod callee;
 pub use callee::*;
 mod key_owners;
 pub use key_owners::KeyOwners;
-pub(crate) use key_owners::{KeyOwnersEntry, KeyOwnersQuestion};
+pub(crate) use key_owners::{Content, KeyOwnersEntry, KeyOwnersQuestion};
 pub use completion::*;
 mod shown;
 pub use shown::*;

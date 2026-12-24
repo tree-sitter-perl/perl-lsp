@@ -56,9 +56,7 @@ impl ModuleIndex {
     pub fn modules_providing_package(&self, package: &str) -> Vec<String> {
         match self.core.edges.providers.get(package) {
             Some(bucket) => {
-                let mut result = bucket.as_slice().to_vec();
-                result.sort();
-                result
+                bucket.to_vec()
             }
             None => Vec::new(),
         }
@@ -73,7 +71,7 @@ impl ModuleIndex {
         let mut result: Vec<String> = keys
             .iter()
             .filter_map(|key| self.core.edges.bridges.get(*key))
-            .flat_map(|bucket| bucket.as_slice().to_vec())
+            .flat_map(|bucket| bucket.to_vec())
             .collect();
         result.sort();
         result.dedup();
@@ -88,11 +86,7 @@ impl ModuleIndex {
     pub fn modules_with_parent(&self, class_name: &str) -> Vec<String> {
         match self.core.edges.children.get(class_name) {
             Some(bucket) => {
-                // The bucket is unique by construction; sort only, so the
-                // order is stable across runs.
-                let mut result = bucket.as_slice().to_vec();
-                result.sort();
-                result
+                bucket.to_vec()
             }
             None => Vec::new(),
         }
@@ -773,7 +767,7 @@ impl CrossFileLookup for ModuleIndex {
 
     fn module_member_target(&self, member: &str) -> Option<String> {
         let mut paths: Vec<String> =
-            self.core.edges.members.get(member).map(|b| b.as_slice().to_vec()).unwrap_or_default();
+            self.core.edges.members.get(member).map(|b| b.to_vec()).unwrap_or_default();
         // Smallest path first, so two files binding one member answer the
         // same on every run.
         paths.sort();
@@ -868,7 +862,7 @@ impl CrossFileLookup for ModuleIndex {
             .edges
             .includers
             .get(header)
-            .map(|b| b.as_slice().to_vec())
+            .map(|b| b.to_vec())
             .unwrap_or_default();
         members
             .iter()
@@ -889,7 +883,7 @@ impl CrossFileLookup for ModuleIndex {
             .edges
             .specs
             .get(primary)
-            .map(|b| b.as_slice().to_vec())
+            .map(|b| b.to_vec())
             .unwrap_or_default();
         for module in modules {
             // The specialization edge may live in a losing candidate
