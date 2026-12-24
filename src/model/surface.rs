@@ -181,6 +181,24 @@ pub struct Surface {
     pub equations: Option<u64>,
 }
 
+/// How a call to one of a file's callables ends, as far as the file alone
+/// can tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CallableEnds<'s> {
+    pub name: &'s str,
+    pub package: Option<&'s str>,
+    pub ends: crate::model::witnesses::Ends,
+}
+
+/// `Surface::callable_ends` read off a whole analysis.
+pub fn callable_ends(fa: &FileAnalysis) -> impl Iterator<Item = CallableEnds<'_>> {
+    use crate::model::file_analysis::SymbolDetail;
+    fa.symbols()
+        .iter()
+        .filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method) && !matches!(s.detail, SymbolDetail::Sub { lexical: true, .. }))
+        .map(|s| CallableEnds { name: &s.name, package: s.package.as_deref(), ends: fa.local_ends(s.id) })
+}
+
 /// How much of a file a projection solves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SurfaceDepth {
@@ -205,9 +223,22 @@ impl Surface {
         Self::project_at(fa, SurfaceDepth::Solved)
     }
 
+    /// How each sub and method another file can name ends (`local_ends`), by
+    /// name and package. Held here because a copy whose bag is gone can no
+    /// longer say it.
+    pub fn callable_ends(&self) -> impl Iterator<Item = CallableEnds<'_>> {
+        let callable = [SymKind::Sub, SymKind::Method].map(|k| crate::model::file_analysis::sym_kind_code(&k));
+        let packaged = self.packages.iter().flat_map(|p| p.methods.iter().map(move |m| (m, Some(p.name.as_str()))));
+        packaged
+            .chain(self.free_methods.iter().map(|m| (m, None)))
+            .filter(move |(m, _)| callable.contains(&m.kind))
+            .filter_map(|(m, package)| Some(CallableEnds { name: &m.name, package, ends: m.ends? }))
+    }
+
     /// `project` at `depth`.
     pub fn project_at(fa: &FileAnalysis, depth: SurfaceDepth) -> Surface {
         let solved = depth == SurfaceDepth::Solved;
+        debug_assert!(!solved || !fa.bag_is_evicted(), "a surface solved from a bag-evicted analysis describes less than the file: take the stored one");
         let feed: crate::model::file_analysis::SurfaceFeed = fa.surface_feed();
         let mut by_pkg: std::collections::BTreeMap<String, PackageSurface> =
             std::collections::BTreeMap::new();
