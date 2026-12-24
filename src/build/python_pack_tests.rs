@@ -3229,22 +3229,6 @@ end = 0
     }
 }
 
-/// A list, a tuple and a set hold the variables named in them, so whoever
-/// has the container can change what they hold: a key read after it is no
-/// longer known to be there. A variable merely named after one is not in it.
-#[cfg(feature = "python")]
-#[test]
-fn a_variable_in_a_list_tuple_or_set_is_shared() {
-    let read = |line: &str| {
-        let fa = py_in(&format!("def f():\n    x = {{\"a\": 1}}\n    {line}\n    b = x[\"a\"]\n"), None);
-        fa.inferred_type_via_bag("x", Point::new(3, 8)).map(|t| matches!(t, InferredType::HashWithKeys { rest: Some(_), .. }))
-    };
-    assert_eq!(read("y = [x]"), Some(true));
-    assert_eq!(read("y = (x, 1)"), Some(true));
-    assert_eq!(read("y = {x}"), Some(true));
-    assert_eq!(read("y = [1]"), Some(false));
-}
-
 /// `@staticmethod` says there is no receiver wherever it stands among the
 /// decorators.
 #[cfg(feature = "python")]

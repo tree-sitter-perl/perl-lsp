@@ -207,12 +207,8 @@ fn test_resolve_sub_return_type() {
 struct Perl;
 
 impl TypeOrder for Perl {
-    fn isa(&self, child: &str, ancestor: &str) -> bool {
-        Unordered.isa(child, ancestor)
-    }
-
-    fn common_class(&self, classes: &[&str]) -> Option<String> {
-        Unordered.common_class(classes)
+    fn ancestry(&self, class: &str) -> Ancestry {
+        Unordered.ancestry(class)
     }
 
     fn holds(&self, rule: Subsumption) -> bool {
@@ -296,16 +292,8 @@ fn an_undef_arm_does_not_wrap_unknown_in_optional() {
 struct Farm;
 
 impl TypeOrder for Farm {
-    fn isa(&self, child: &str, ancestor: &str) -> bool {
-        child == ancestor || (ancestor == "Animal" && ["Dog", "Cat", "Cow", "Pig", "Hen"].contains(&child))
-    }
-
-    fn common_class(&self, classes: &[&str]) -> Option<String> {
-        if classes.iter().all(|c| self.isa(c, "Animal")) {
-            Some("Animal".into())
-        } else {
-            Unordered.common_class(classes)
-        }
+    fn ancestry(&self, class: &str) -> Ancestry {
+        Ancestry::of(class, ["Dog", "Cat", "Cow", "Pig", "Hen"].contains(&class).then(|| "Animal".to_string()))
     }
 
     fn holds(&self, rule: Subsumption) -> bool {
@@ -4341,7 +4329,7 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
             candidate_may_declare, candidate_bag_may_answer, refs_present, ref_candidate_paths,
             ref_indexed_paths, cached_by_path, parents_cached, module_has_symbol,
             search_roots, file_role, workspace_root_path, module_path_cached, is_scoped,
-            visibility_scope, flat_scope, for_each_cached_file, for_each_class_name, for_each_workspace_file,
+            include_scope, flat_scope, for_each_cached_file, for_each_class_name, for_each_workspace_file,
             for_each_entity_bridged_to_named, for_each_handler_bridged_to,
             direct_specializations_of, includers_of, visible_defs_with_prefix,
         );
@@ -4432,11 +4420,8 @@ fn key_access_refs(fa: &FileAnalysis, def: SymbolId) -> Vec<usize> {
 fn where_a_list_is_a_map_a_list_joins_a_keyed_shape() {
     struct Php;
     impl TypeOrder for Php {
-        fn isa(&self, child: &str, ancestor: &str) -> bool {
-            child == ancestor
-        }
-        fn common_class(&self, classes: &[&str]) -> Option<String> {
-            Unordered.common_class(classes)
+        fn ancestry(&self, class: &str) -> Ancestry {
+            Unordered.ancestry(class)
         }
         fn holds(&self, rule: Subsumption) -> bool {
             rule == Subsumption::ListIntoMap
