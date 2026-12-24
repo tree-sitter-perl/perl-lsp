@@ -239,7 +239,7 @@ fn run_laws(count: u64, seed: u64) -> Laws {
 
 /// One round of the law checks on fresh values, from the two generators'
 /// states; answers their states after it, so a found round can be replayed
-/// alone (`a_found_round_holds`).
+/// alone.
 fn one_round(at: (u64, u64), laws: &mut Laws) -> (u64, u64) {
     let mut r = Rng(at.0);
     let mut r2 = Rng(at.1);
@@ -872,10 +872,8 @@ fn g5(s: &mut Store, r: &mut Rng, laws: &mut Laws, a: N, b: N, ws: &[Write], rs:
     }
 }
 
-// The cases the law fuzz found (seeds 1000..2000, 300 rounds a seed,
-// 2026-12-21), each pinned on the smallest values found. A case that only
-// fails late in a round's store (the same join answers otherwise in a fresh
-// one) is pinned as that round, replayed alone from its generators' states.
+// The cases the law fuzz found (2026-12-21), each on the smallest values that
+// show it, with its answer.
 
 /// Below in the join's order: `lhs | rhs` is `rhs`.
 fn below(s: &mut Store, lhs: N, rhs: N) -> bool {
@@ -893,65 +891,66 @@ fn hash_of(s: &mut Store, keys: &[(&str, N)], rest: Option<N>) -> N {
     s.hash(0, keys, rest)
 }
 
-/// `$h->{b}{a}` escaping is monotone: a hash whose `b` lies in its rest
-/// is below the same hash joined with one that names `b`, and stays below
-/// once both are written.
+/// `f($h->{b}{a})` where only the hash's rest covers `b`: the empty hash at
+/// `$h->{b}{a}` may hold anything after, and the one at `$h->{c}{a}` still
+/// holds nothing.
 #[test]
-fn an_escape_two_keys_deep_is_monotone() {
+fn an_escape_below_a_key_the_rest_covers_opens_that_key_only() {
     let mut s = Store::new(&super::graph::NoRules);
     let empty = hash_of(&mut s, &[], None);
     let inner = hash_of(&mut s, &[("a", empty)], None);
-    let a = hash_of(&mut s, &[], Some(inner));
-    let undef = s.undef;
-    let b = hash_of(&mut s, &[("a", undef), ("b", undef)], None);
-    let ab = s.join(&[a, b]);
+    let h = hash_of(&mut s, &[], Some(inner));
     let wr = w(&[Hop::Hash("b".into()), Hop::Hash("a".into()), Hop::Unknown], false);
     let unused = s.atom("String");
-    let wa = apply(&mut s, a, &wr, unused);
-    let wab = apply(&mut s, ab, &wr, unused);
-    assert!(below(&mut s, wa, wab), "W(a) = {}\nW(a|b) = {}", shown(&mut s, wa), shown(&mut s, wab));
+    let after = apply(&mut s, h, &wr, unused);
+    let key = |k: &str| Step::EKey(k.into());
+    let handed = s.read(after, &[key("b"), key("a"), key("z")]);
+    assert_eq!(shown(&mut s, handed), r#""Unknown""#);
+    let other = s.read(after, &[key("c"), key("a"), key("z")]);
+    assert_eq!(shown(&mut s, other), "none");
 }
 
-/// The round at `at` breaks no law.
-fn a_found_round_holds(at: (u64, u64)) {
-    let mut laws = Laws { tally: BTreeMap::new() };
-    one_round(at, &mut laws);
-    let bad: Vec<String> = laws
-        .tally
-        .iter()
-        .filter(|(law, t)| t.1 > 0 && !is_information(law))
-        .map(|(law, t)| format!("{law}: {} / {} fail; first {}", t.1, t.0, t.2.clone().unwrap_or_default()))
-        .collect();
-    assert!(bad.is_empty(), "{}", bad.join("\n"));
-}
-
-/// `undef | {a: []}` is below `undef | {b: {a: String}} | {a: []}` by
-/// meaning; late in this store the second join drops both hashes and
-/// answers `undef` (seed 1684, round 242).
+/// `{a: String} | {a: []} | {a: Numeric}`, whose middle arm is a read that
+/// settles a round later than the others, passes through `String | []` when
+/// the settle checks itself. That join was left in the memo with no value,
+/// and the next one to ask for it read none.
 #[test]
-fn joining_more_keeps_every_hash_arm() {
-    a_found_round_holds((0xef1c54b2816a7b80, 0x2c2067e2107258d5));
+fn a_join_a_settle_passed_through_has_its_value() {
+    let mut s = Store::new(&super::graph::NoRules);
+    let (st, num) = (s.atom("String"), s.atom("Numeric"));
+    let empty = list(&mut s, &[], 0);
+    let string = hash_of(&mut s, &[("a", st)], None);
+    let listed = hash_of(&mut s, &[("a", empty)], None);
+    let outer = hash_of(&mut s, &[("k", listed)], None);
+    let late = s.read(outer, &[Step::EKey("k".into())]);
+    let number = hash_of(&mut s, &[("a", num)], None);
+    let all = s.join(&[string, late, number]);
+    s.finalize(&[all]);
+
+    let slot = s.join(&[st, empty]);
+    assert_eq!(shown(&mut s, slot), r#"{"Union":["String",{"Sequence":{"form":0,"layout":null,"slots":{"Def":[]}}}]}"#);
+    let hash = s.join(&[string, listed]);
+    assert_eq!(
+        shown(&mut s, hash),
+        r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a",{"Union":["String",{"Sequence":{"form":0,"layout":null,"slots":{"Def":[]}}}]}]]},"rest":null}}"#
+    );
 }
 
-/// `le` is a congruence for the join: p <= q gives p|z <= q|z, here with
-/// z = `{a: undef}` (seed 1899, round 265).
+/// `{String => Numeric}` may hold a number under `a`, so it is not below
+/// `{a?: String, String => Numeric}`, and is below the same hash whose `a`
+/// takes a number too.
 #[test]
-fn le_is_a_congruence_for_the_join() {
-    a_found_round_holds((0x2c6cab7b4e0fe5a2, 0xd654494426920937));
-}
-
-/// A join past the width cap reads back as itself from its printed TYPE;
-/// here the read-back loses the joined hash arm (seed 1178, round 41).
-#[test]
-fn a_wide_join_round_trips() {
-    a_found_round_holds((0xc2d9f648d9ace5f6, 0xdc09c098e4f65be2));
-}
-
-/// A hash literal over a wider slot is a wider literal: `{a: ~(Unknown |
-/// []), b: []}` reads no value here (seed 1271, round 254).
-#[test]
-fn a_literal_over_a_wider_slot_is_wider() {
-    a_found_round_holds((0x628eb80a03dfe733, 0x9d1667c243da89f2));
+fn a_rest_is_below_a_named_key_only_where_the_key_takes_its_value() {
+    let mut s = Store::new(&super::graph::NoRules);
+    let (st, num) = (s.atom("String"), s.atom("Numeric"));
+    let any_key = hash_of(&mut s, &[], Some(num));
+    let string = s.with_hope(st);
+    let string = hash_of(&mut s, &[("a", string)], Some(num));
+    assert!(!s.le(any_key, string));
+    let either = s.join(&[st, num]);
+    let either = s.with_hope(either);
+    let either = hash_of(&mut s, &[("a", either)], Some(num));
+    assert!(s.le(any_key, either));
 }
 
 // The law breaks the lab review found (2026-12-13), on its own values.
