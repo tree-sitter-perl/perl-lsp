@@ -80,12 +80,18 @@ impl FileAnalysis {
     /// differ exactly where an answer depends on which question came first.
     /// The nightly order-freedom sweep (`scripts/equiv/sweep.sh`) sets it.
     pub fn equivalence_dump(&self) -> Value {
+        let answers = self.registry_answers(asks_in_reverse());
+        serde_json::json!({ "analysis": self.canonical_value(), "answers": answers })
+    }
+
+    /// The registry's answer for every attachment the bag holds, in
+    /// attachment order whichever end they were asked from.
+    pub(super) fn registry_answers(&self, reverse: bool) -> Vec<Value> {
         let _pass = self.query_pass(None);
         let reg = ReducerRegistry::with_defaults();
         let ctx = self.bag_context(None);
         let mut atts: Vec<_> = self.witnesses.attachments().collect();
         atts.sort();
-        let reverse = asks_in_reverse();
         if reverse {
             atts.reverse();
         }
@@ -105,7 +111,7 @@ impl FileAnalysis {
         if reverse {
             answers.reverse();
         }
-        serde_json::json!({ "analysis": self.canonical_value(), "answers": answers })
+        answers
     }
 }
 
