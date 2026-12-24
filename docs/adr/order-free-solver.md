@@ -168,14 +168,18 @@ things keep a step's cost the step's own:
   into behind one stand-in for the whole of it. The slots of a list no hop
   goes to stand behind one stand-in for each stretch of them, and the question
   names each place by where it stands in the shorter list; a numbered key is
-  such a place where a list is a map. The answer is told with the
-  parts put back. Where a stand-in comes back holding or beside anything it
+  such a place where a list is a map. Lists of several lengths that meet share
+  one numbering: a stretch stops at every list's end, so no two lengths are
+  spelled alike, and a write past a list's end spells each place it makes. The
+  answer is told with the parts put back. Where a stand-in comes back holding or beside anything it
   should not, the question said something of every part and is asked whole.
 - **A call goes to its receiver through the registry alone**, so a chain of N
   calls is N questions, each over the answer before it.
 
 Lean: `OneKey.lean` (`write_named`, `join_same`, `path_read`) for a write
 through named keys, a join of two steps of one value and a read down a path.
+`Places.lean` for the slots of lists cut alike; `Lengths.lean` for several
+lengths, whose lengths and places are proved and whose join is only tested.
 
 ## Joins held as one member
 
