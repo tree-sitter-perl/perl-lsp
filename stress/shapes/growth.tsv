@@ -100,3 +100,5 @@ ChainLit	--check	work.steps
 ChainLit	--check	work.bytes
 ManyUses	--check	work.steps
 ManyUses	--check	work.bytes
+FileTable	--check	memory.peak_kb
+FileTablePhp	--check	memory.peak_kb

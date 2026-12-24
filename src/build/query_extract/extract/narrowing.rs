@@ -490,13 +490,13 @@ pub(super) fn finish(st: &mut ExtractState) {
     // sees the call shape — it reads the recorded subject + span + scope. The
     // subject becomes a place once the assembled analysis can root it.
     let ad = st.adorned;
-    let text = |mid, cap| ad.in_match(mid, Capture::Move(cap)).map(|t| t.text.as_str());
+    let text = |mid, cap| ad.in_match(mid, Capture::Move(cap)).map(|t| &*t.text);
     for &(mid, span, scope) in &n.move_calls {
         if text(mid, MoveCap::Scope) == Some("std") && text(mid, MoveCap::Name) == Some("move") {
             if let Some(v) = ad.in_match(mid, Capture::Move(MoveCap::Var)) {
                 let subject = expr_on(ad, &mut st.minted, out, v);
                 out.moved_from.push(crate::build::query_extract::MoveCall {
-                    spelling: v.text.clone(),
+                    spelling: v.text.to_string(),
                     subject,
                     call: span,
                     scope,

@@ -5,6 +5,7 @@ use strict;
 use warnings;
 my $lib = shift // 'lib';
 sub emit { my ($name, $body) = @_; open my $fh, '>', "$lib/$name.pm" or die $!; print $fh "package $name;\nsub new { bless {}, shift }\n$body\n1;\n"; close $fh }
+sub emit_as { my ($file, $text) = @_; open my $fh, '>', "$lib/$file" or die $!; print $fh $text; close $fh }
 
 # A chain of N subs, each holding the next one's answer under FAN keys.
 sub chain {
@@ -146,4 +147,16 @@ for my $n (40, 160) {
     emit("ChainKeys$n", "sub r { my \$s = shift; my (\$h) = \@_; return " . $chain->(sub { "\$h->{k$_[0]}, \$h->{k@{[$_[0] * 7 % $n]}}" }) . "; }\n");
     # N lines, each storing what an unknown sub makes of two keys of one hash.
     emit("StoredCalls$n", "sub r { my \$s = shift; my (\$h) = \@_;\n" . join('', map { "    \$h->{r$_} = StoredCalls::Ext::fmt(\$h->{k$_}, \$h->{k@{[$_ * 7 % $n]}});\n" } 0 .. $n - 1) . "    return \$h; }\n");
+}
+
+# One table of N entries as a file's own literal, the way a generated API
+# description is written. A reader that keeps something per entry about the
+# literal the entry is in holds N times N.
+for my $n (750, 3000) {
+    my $table = sub {
+        my ($open, $close) = @_;
+        join '', map { "  's$_' => $open 'type' => 'structure', 'members' => $open 'A$_' => $open 'shape' => 'S$_' $close, 'B$_' => $open 'shape' => 'T$_', 'in' => 'x' $close $close $close,\n" } 1 .. $n;
+    };
+    emit("FileTable$n", 'our $table = {' . "\n" . $table->('{', '}') . "};\n");
+    emit_as("FileTablePhp$n.php", "<?php\nreturn [\n" . $table->('[', ']') . "];\n");
 }
