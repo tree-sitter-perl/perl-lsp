@@ -83,7 +83,7 @@ const PARSED: &str = "μT1. Sequence<Sequence<String, String|…, T1>|Sequence<S
 const PARSED_BUT_THE_LAST: &str = "Sequence<μT1. Sequence<String, String|…, μT2. Sequence<T1…>>|Sequence<String, T2>|……>|…";
 
 /// What `Tree::parse` costs, asked whole.
-const PARSE_COST: Cost = Cost { work: 3466, bytes: 74971 };
+const PARSE_COST: Cost = Cost { work: 3525, bytes: 74971 };
 
 fn is_open(v: &ReducedValue) -> bool {
     matches!(v, ReducedValue::Type(InferredType::Unknown) | ReducedValue::Type(InferredType::Open(_)))
@@ -99,7 +99,7 @@ fn a_spent_work_budget_answers_what_was_proven_open() {
     // Past its budget by the lanes the frames cut inside it were asked again
     // on, which it is charged: every cut frame is, beneath an open
     // recurrence or not.
-    assert_eq!(spent.work, 1_620, "{TIGHT} and what the lanes walked");
+    assert_eq!(spent.work, 1_579, "{TIGHT} and what the lanes walked");
 }
 
 #[test]
@@ -210,7 +210,7 @@ fn the_same_query_costs_the_same_every_time() {
         let (value, _, spent) = ask(&fa, Budgets::UNBOUNDED);
         assert_eq!((shown(&value).as_str(), spent), (PARSED, PARSE_COST));
         let (value, _, spent) = ask(&fa, work(PARSE_COST.work / 2));
-        assert_eq!((shown(&value).as_str(), spent), ("ArrayRef|…", Cost { work: 1859, bytes: 49432 }));
+        assert_eq!((shown(&value).as_str(), spent), ("ArrayRef|…", Cost { work: 1897, bytes: 49432 }));
     }
     let there = std::thread::spawn(|| ask(&analyze(RECURSIVE), Budgets::UNBOUNDED).2).join().unwrap();
     assert_eq!(there, PARSE_COST);
@@ -396,7 +396,7 @@ sub rest {
 #[test]
 fn a_write_fold_cut_short_is_folded_again_by_a_later_query() {
     let fa = analyze(MUTUAL);
-    for budget in [1663, 1669] {
+    for budget in (1663..=1687).step_by(6) {
         assert_eq!(cut_after(&fa, "M", "pong", "ping", budget), "ArrayRef|…", "work {budget}");
     }
 }
@@ -419,7 +419,7 @@ fn a_lane_to_be_thrown_away_starts_no_other() {
     let (_, effect, _) = ask_returns(&fa, "Web", "f1", work(whole / 8));
     assert!(effect.cut, "f1 is cut in the cycle");
     let cuts = budget::cuts() - before;
-    assert_eq!(cuts, 9, "walks run to the budget");
+    assert_eq!(cuts, 8, "walks run to the budget");
 }
 
 /// A sub whose answer leaves right sides to force once it is answered, and

@@ -37,7 +37,6 @@ clique	--check	growth	work.bytes
 clique	--heatmap	growth	work.steps
 clique	--heatmap	growth	work.bytes
 # [Make folds grow linearly].
-fold	--check	growth	work.steps
 fold	--equiv-dump	growth	hop.
 fold	--equiv-dump	growth	work.steps
 fold	--equiv-dump	growth	work.bytes
