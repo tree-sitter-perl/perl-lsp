@@ -223,13 +223,14 @@ pub(super) fn opened(mut t: InferredType, order: &dyn crate::model::file_analysi
 /// In place because the fold owns the shape it grows: a key list is copied
 /// only while it is still shared with the value it started from, so N writes
 /// copy it once, not N times.
-pub(crate) fn extend_in_place(
-    shape: &mut InferredType,
-    hops: &[WriteKey],
-    vtype: Option<&InferredType>,
-    replaces: bool,
-    order: &dyn crate::model::file_analysis::TypeOrder,
-) -> bool {
+pub(crate) fn extend_in_place(shape: &mut InferredType, hops: &[WriteKey], vtype: Option<&InferredType>, replaces: bool, order: &dyn crate::model::file_analysis::TypeOrder) -> bool {
+    extend_in_place_typing(shape, hops, vtype, replaces, order, None)
+}
+
+/// `extend_in_place`, typing with `type_lazy` the right sides put off that
+/// the write looks into, so the write lands on their values (the others
+/// stay put off). Without it such a write keeps the registry's rule.
+pub(crate) fn extend_in_place_typing(shape: &mut InferredType, hops: &[WriteKey], vtype: Option<&InferredType>, replaces: bool, order: &dyn crate::model::file_analysis::TypeOrder, type_lazy: Option<super::solver::engine::TypeLazy<'_>>) -> bool {
     // A value that never comes is never stored: the container the write
     // would leave needs it (composites are strict,
     // `InferredType::holds_never_part`), so nothing is left.
@@ -240,7 +241,7 @@ pub(crate) fn extend_in_place(
     }
     // Entered from deep inside a query chase, and its own frame is large in
     // a debug build.
-    let changed = crate::util::stack::with_stack_headroom(|| extend_on_stack(shape, hops, vtype, replaces, order));
+    let changed = crate::util::stack::with_stack_headroom(|| extend_on_stack(shape, hops, vtype, replaces, order, type_lazy));
     // What the write built is strict too: a reorder can move a slot that may
     // be missing to one proven present.
     if changed && shape.holds_never_part() {
@@ -312,6 +313,7 @@ fn extend_on_stack(
     vtype: Option<&InferredType>,
     replaces: bool,
     order: &dyn crate::model::file_analysis::TypeOrder,
+    mut type_lazy: Option<super::solver::engine::TypeLazy<'_>>,
 ) -> bool {
     use crate::model::file_analysis::join;
     let Some((first, rest)) = hops.split_first() else { return false };
@@ -329,11 +331,38 @@ fn extend_on_stack(
         return true;
     }
     // A write on a value nothing names is the solver's write.
-    if let Some(t) = super::solver::engine::write_closed(shape, hops, vtype, replaces, order) {
-        let t = in_registry_spelling(shape, t, order);
-        let changed = t != *shape;
-        *shape = t;
-        return changed;
+    use super::solver::engine::{write_closed, Closed};
+    let (mut base, mut value) = (std::borrow::Cow::Borrowed(&*shape), vtype.map(std::borrow::Cow::Borrowed));
+    loop {
+        match write_closed(&base, hops, value.as_deref(), replaces, order) {
+            Closed::Laid(t) => {
+                let t = in_registry_spelling(&base, t, order);
+                let changed = t != *shape;
+                *shape = t;
+                return changed;
+            }
+            Closed::Lazy(names) => {
+                // Each round types what the write looks into; one that
+                // finds none of them leaves the write to the rule below.
+                let Some(type_lazy) = type_lazy.as_mut() else {
+                    crate::util::ghost_stats::count("extend.native_lazy");
+                    break;
+                };
+                let mut typed = |x: &InferredType| super::solver::engine::lazy_named(x, &names).map(&mut **type_lazy);
+                let b = base.rewrite(&mut typed, &mut |_| None);
+                let v = value.as_ref().and_then(|v| v.rewrite(&mut typed, &mut |_| None));
+                if b.is_none() && v.is_none() {
+                    break;
+                }
+                if let Some(b) = b {
+                    base = std::borrow::Cow::Owned(b);
+                }
+                if let Some(v) = v {
+                    value = Some(std::borrow::Cow::Owned(v));
+                }
+            }
+            Closed::Declined => break,
+        }
     }
     // A value naming a pass the solver does not hold bare (one solved
     // inside another, a part of one) keeps the rules below.
