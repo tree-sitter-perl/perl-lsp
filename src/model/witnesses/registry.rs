@@ -2451,7 +2451,7 @@ impl QueryState {
         let framed = self.frame(q, |s| &mut s.fan_outs, &key, |s, pos| {
             let v = walk(s, pos);
             let named = s.frame_names.get(&pos).copied();
-            let v = match (named, &returns) {
+            match (named, &returns) {
                 (Some(name), Some(closing)) => {
                     use super::solver::engine as eng;
                     // A fan-out recurring on itself is a frame like any
@@ -2464,8 +2464,7 @@ impl QueryState {
                             let r = s.solve_frame_system(reg, bag, name, r, q, false, fan_out_name(&key)).unwrap_or_else(|v| v);
                             if eng::is_deferred(name) {
                                 s.frame_names.remove(&pos);
-                                eng::frame_closes(name);
-                                return Some(r);
+                                return s.close_named(name, closing, |_| Some(r));
                             }
                             Some(r)
                         }
@@ -2478,14 +2477,16 @@ impl QueryState {
                         FrameBody::Least => FrameBody::Untold,
                         body => body,
                     };
-                    s.close_pass_over(name, body, closing, fan_out_name(&key)).map(ReducedValue::Type)
+                    s.frame_names.remove(&pos);
+                    s.close_named(name, closing, |s| s.close_pass_over(name, body, closing, fan_out_name(&key)).map(ReducedValue::Type))
                 }
-                (_, _) => v,
-            };
-            if let Some(name) = s.frame_names.remove(&pos) {
-                super::solver::engine::frame_closes(name);
+                (Some(name), None) => {
+                    s.frame_names.remove(&pos);
+                    super::solver::engine::frame_closes(name);
+                    v
+                }
+                (None, _) => v,
             }
-            v
         });
         let Framed { value: v, effect, taint, cut, .. } = match framed {
             Ok(framed) => framed,
@@ -2884,12 +2885,10 @@ impl QueryState {
         let name = self.name_pass();
         eng::frame_opens(name);
         self.first_rounds.insert(name, crate::model::file_analysis::round_begins(name));
-        let solved = self.solve_frame_system(reg, bag, name, ReducedValue::Type(t), q, true, None);
-        eng::frame_closes(name);
-        self.end_rounds(name);
-        match solved.unwrap_or_else(|v| v) {
-            ReducedValue::Type(t) => t,
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => InferredType::Unknown,
+        let solved = self.solve_frame_system(reg, bag, name, ReducedValue::Type(t), q, true, None).unwrap_or_else(|v| v);
+        match self.close_named(name, &Closing::of(q), |_| Some(solved)) {
+            Some(ReducedValue::Type(t)) => t,
+            Some(ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None) | None => InferredType::Unknown,
         }
     }
 
@@ -3295,25 +3294,41 @@ impl QueryState {
         self.close_pass_over(name, body, &Closing::of(q), self.unknown_names.get(&name).cloned().flatten().or_else(|| recursion_name(q))).map_or_else(|| no_answer(q), ReducedValue::Type)
     }
 
+    /// The frame `name` closes, its value what `close` makes of it. Its
+    /// close may be all a system set aside was held open by: a call that
+    /// came back round to this frame waits for it (`engine::waits_for`),
+    /// whether or not the frame's value turned out to hold the call. Such a
+    /// system is no later question's, so it is solved here, and the value
+    /// read through it. `None`: the value is nothing.
+    fn close_named(&mut self, name: u32, closing: &Closing, close: impl FnOnce(&mut Self) -> Option<ReducedValue>) -> Option<ReducedValue> {
+        super::solver::engine::frame_closes(name);
+        self.end_rounds(name);
+        let value = close(self);
+        self.close_from(CloseStep::SetAside, closing);
+        self.value_settled(value?, closing.order)
+    }
+
     /// `result` with each unknown it names that a system has settled read
     /// as its value: an answer in hand when its system was solved elsewhere
     /// (an outer head's solve settles the nested frames deferred into it).
     fn read_settled(&self, result: ReducedValue, q: &ReducerQuery) -> ReducedValue {
-        let ReducedValue::Type(t) = &result else { return result };
+        self.value_settled(result, class_order(q)).unwrap_or_else(|| no_answer(q))
+    }
+
+    /// `read_settled`, `None` where the value read is nothing.
+    fn value_settled(&self, result: ReducedValue, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<ReducedValue> {
+        let ReducedValue::Type(t) = &result else { return Some(result) };
         // Nothing settled yet: no walk of the answer can find one.
         if self.settled.is_empty() {
-            return result;
+            return Some(result);
         }
         let named: Vec<(u32, Option<InferredType>)> =
             t.passes_named().into_iter().filter_map(|p| self.settled.get(&p).map(|v| (p, v.clone()))).collect();
         if named.is_empty() {
-            return result;
+            return Some(result);
         }
         let naming = crate::model::file_analysis::Naming { answer: None, holders: vec![None] };
-        match crate::model::file_analysis::close_passes(&named, &[t], &naming, class_order(q)).pop().flatten() {
-            Some(t) => ReducedValue::Type(t),
-            None => no_answer(q),
-        }
+        crate::model::file_analysis::close_passes(&named, &[t], &naming, order).pop().flatten().map(ReducedValue::Type)
     }
 
     /// The body `t` of a frame and every equation set aside read through
@@ -4961,15 +4976,13 @@ impl ReducerRegistry {
                     }
                     let result = state.solve_frame_system(self, bag, name, result, q, false, frame_name(bag, q)).unwrap_or_else(|v| v);
                     state.frame_names.remove(&pos);
-                    super::solver::engine::frame_closes(name);
-                    state.end_rounds(name);
                     // A frame set aside for an outer system answers its own
                     // name, which that system closes.
-                    if super::solver::engine::is_deferred(name) {
-                        result
-                    } else {
-                        state.close_pass(name, result, q)
-                    }
+                    let closed = state.close_named(name, &Closing::of(q), |state| Some(match super::solver::engine::is_deferred(name) {
+                        true => result,
+                        false => state.close_pass(name, result, q),
+                    }));
+                    closed.unwrap_or_else(|| no_answer(q))
                 }
                 None => result,
             };
