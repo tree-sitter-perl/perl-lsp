@@ -2437,7 +2437,7 @@ mod tests {
         use crate::model::file_analysis::{ListForm, Seq};
         let ask = |n: u32| {
             let handed = crate::model::witnesses::reducers::Handed { demand: None, forwarded: false };
-            let ask = AskCall { question: Question::HoldsIf(vec![n]), args: Default::default(), arity: None, demand: handed, on_receiver: false, answer: None, otherwise: None };
+            let ask = AskCall { question: Question::HoldsIf(vec![n]), args: Default::default(), arity: crate::model::witnesses::ArgCount::NoCall, demand: handed, on_receiver: false, answer: None, otherwise: None };
             mint_aux(InferredType::String, AuxOp::Ask(Box::new(ask)))
         };
         let close = |asks: usize| {
