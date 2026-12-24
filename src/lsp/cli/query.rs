@@ -979,10 +979,9 @@ fn enriched_tree_diagnostics(
 /// parallel drivers cannot drift — the thread-locals it touches (the stall
 /// watchdog's current file, the sweep memo, `enriched_snapshot`'s cycle guard
 /// and depth counter) are per-worker by construction, which is what makes the
-/// The sweep's in-flight source-byte budget, or `None` when disabled.
-fn sweep_admission_budget() -> Option<u64> {
-    let mb = crate::util::settings::Cap::SweepInflightSource.number().unwrap_or(8) as u64;
-    (mb != 0).then_some(mb * 1024 * 1024)
+/// The sweep's in-flight source-byte budget.
+fn sweep_admission_budget() -> u64 {
+    crate::util::settings::Cap::SweepInflightSource.bytes_or_stock(8) as u64
 }
 
 /// A byte-weighted admission gate (see the call site's rationale). A single
@@ -1166,7 +1165,7 @@ fn for_each_enriched_diagnostic(
     // on the estimator probe; no decode needed to know it), so small-file
     // corpora never approach the budget and the gate provably no-ops there,
     // while giants queue among themselves and ordinary files flow around
-    // them. `PERL_LSP_SWEEP_INFLIGHT_SOURCE_MB` overrides; 0 disables.
+    // them. `PERL_LSP_SWEEP_INFLIGHT_SOURCE_MB` overrides.
     // Heap composition of the resident set the sweep starts from (see
     // HeapJson's contract: stripped residents on a default run, whole under
     // NO_EVICT). Before the sweep scope because it consumes `entries`.
@@ -1177,7 +1176,7 @@ fn for_each_enriched_diagnostic(
         }
         hj.finish();
     }
-    let admission = sweep_admission_budget().map(SweepAdmission::new);
+    let admission = SweepAdmission::new(sweep_admission_budget());
     // Channel attribution: the unbounded mpsc holds diagnostics until the
     // single consumer drains them — a sweep-proportional holder candidate for
     // the FHEM RSS knee. Measured, not fit: sends, bytes, and PEAK BACKLOG
@@ -1197,9 +1196,7 @@ fn for_each_enriched_diagnostic(
             // the resolver parses ahead in a pool of its own.
             entries.par_iter().for_each_with(tx.clone(), |tx, (path, fa)| {
                 let src_bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(1);
-                let _permit = admission_ref
-                    .as_ref()
-                    .map(|a| a.acquire(src_bytes.max(1)));
+                let _permit = admission_ref.acquire(src_bytes.max(1));
                 for (file, d) in sweep_one_file(idx, options, path, fa, hub) {
                     crate::util::ghost_stats::count("diag.sent");
                     crate::util::ghost_stats::add_n(

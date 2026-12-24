@@ -80,7 +80,9 @@ on any measurement you record, or re-measure before citing it.
 flag turns a memo, a cut, a pre-filter or a lane off, picks an older path, or
 runs two paths to compare them: an A/B compares a commit against the one
 below it. Budgets, cache caps, timing and trace output are knobs, not
-switches: they change how much work runs, never which code. `util/settings.rs`
+switches: they change how much work runs, never which code. A cap is read only
+through `Cap::or_stock`, which floors it, so `0` is a small cache, not an off
+switch. `util/settings.rs`
 is the only place the environment is read, one enum per role, so a new variable
 is given a role before it can be read
 (`layering_tests::the_environment_is_read_only_in_settings`).
