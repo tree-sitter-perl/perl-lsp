@@ -3682,14 +3682,17 @@ impl Core {
         let bare = || Arm::Atom(if hash { "HashRef" } else { "ArrayRef" }.into());
         let mut out = Val { open: false, abs: Abs::Proven, arms: vec![], never: false, top: false };
         if v.open {
-            out.arms.push(bare());
+            self.insert_arm(&mut out.arms, bare());
         }
+        // the arms stand as a join holds them (a bare `ArrayRef` beside a
+        // list merges into it), so one more evaluation moves nothing
         for a in &v.arms {
-            out.arms.push(match a {
+            let held = match a {
                 Arm::Hash { keys, rest, .. } if hash => Arm::Hash { form: 0, keys: keys.clone(), rest: *rest },
                 Arm::Seq { slots, rest, suffix, .. } if !hash => Arm::Seq { form: 0, slots: slots.clone(), rest: *rest, suffix: *suffix },
                 _ => bare(),
-            });
+            };
+            self.insert_arm(&mut out.arms, held);
         }
         out
     }
