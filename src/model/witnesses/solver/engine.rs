@@ -1311,9 +1311,9 @@ pub fn write_closed(
     value: Option<&InferredType>,
     replaces: bool,
     order: &dyn crate::model::file_analysis::TypeOrder,
-) -> Option<InferredType> {
+) -> Closed {
     if !base.passes_named().is_empty() || value.is_some_and(|v| !v.passes_named().is_empty()) {
-        return None;
+        return Closed::Declined;
     }
     // A splice adds the values of the list it is given (`splice` and
     // `array_splice`'s inserted list), as the registry reads them.
@@ -1331,17 +1331,6 @@ pub fn write_closed(
         }
         (_, v) => v,
     };
-    // A lazy right side is an opaque atom to the solver, and a write or an
-    // escape through it reads it open (`lazy_opened`); the registry forces it
-    // when a read reaches it, so `$h->{l} = [ @{$h->{l}}, 1 ]` would read
-    // `|…` on one side only.
-    // TODO(lazy-in-closed-write): a lazy slot inside the write is an aux
-    // unknown of the same system (Lean: force = aux), so the solver forces
-    // it exactly. Owner: the solver port thread.
-    if base.holds_lazy() || value.is_some_and(InferredType::holds_lazy) {
-        crate::util::ghost_stats::count("extend.native_lazy");
-        return None;
-    }
     // The solver holds a value as a tree, so a value the registry holds
     // shared (literals each holding the one before twice) unfolds as 2^n on
     // the way in and again on the way out; past a bound that write stays the
@@ -1352,7 +1341,7 @@ pub fn write_closed(
     let size = base.expanded_nodes().saturating_add(value.map_or(0, InferredType::expanded_nodes));
     if size > WRITE_SIZE_BOUND as u64 {
         crate::util::ghost_stats::count("extend.native_too_big");
-        return None;
+        return Closed::Declined;
     }
     let rules = lang_rules(order);
     // A write is a function of its four inputs and the language's rule, and
@@ -1368,14 +1357,40 @@ pub fn lang_rules(order: &dyn crate::model::file_analysis::TypeOrder) -> LangRul
     LangRules::of(order)
 }
 
+/// What `write_closed` did with a write.
+pub enum Closed {
+    /// The solver laid it.
+    Laid(InferredType),
+    /// The write looks into these right sides nobody has typed yet (by
+    /// their spelling, `opaque_text`). A lazy right side is an opaque atom
+    /// to the solver, and a write into one reads it open (`lazy_opened`),
+    /// so the write is exact only once each is typed: the registry types
+    /// them and writes again (`registry::typed_for_write`).
+    Lazy(Vec<String>),
+    /// The registry's rule lays it.
+    Declined,
+}
+
+/// Types a right side put off (`LazyRhs`) for a write that looks into it
+/// (`Closed::Lazy`): the asker's chase forcing it.
+pub type TypeLazy<'a> = &'a mut dyn FnMut(&crate::model::witnesses::LazyRhs) -> InferredType;
+
+/// The right side `x` is, where it is one of `names` (`Closed::Lazy`).
+pub fn lazy_named<'t>(x: &'t InferredType, names: &[String]) -> Option<&'t crate::model::witnesses::LazyRhs> {
+    match x {
+        InferredType::Lazy(l) if crate::model::file_analysis::opaque_text(x).is_some_and(|t| names.contains(&t)) => Some(l),
+        _ => None,
+    }
+}
+
 /// `write_closed`'s write, laid by the solver.
-fn lay_closed(base: &InferredType, value: Option<&InferredType>, hops: &[crate::model::file_analysis::WriteKey], replaces: bool, rules: LangRules) -> Option<InferredType> {
+fn lay_closed(base: &InferredType, value: Option<&InferredType>, hops: &[crate::model::file_analysis::WriteKey], replaces: bool, rules: LangRules) -> Closed {
     let (path, spelled) = write_path_spelled(hops, replaces);
     // The solver lays a write it has no hop for as a write of anything
     // (`solver_write_hop`); the registry keeps its own rule there.
     if !spelled {
         crate::util::ghost_stats::count("extend.native_unspelled");
-        return None;
+        return Closed::Declined;
     }
     // The write widens nothing: the registry's join folds the answer
     // (`in_registry_spelling`) and widens it by its own rule and mode. A
@@ -1388,14 +1403,15 @@ fn lay_closed(base: &InferredType, value: Option<&InferredType>, hops: &[crate::
     let written = crate::model::witnesses::registry::with_scope_held(|stores: &mut ValueStores<crate::model::file_analysis::EngineKinds>| stores.with(cfg, |store| store.write(base, path, value, budget)));
     let out = match written {
         Written::Value(v) => v,
-        Written::Refused => return None,
+        Written::Refused => return Closed::Declined,
+        Written::Lazy(names) => return Closed::Lazy(names),
         Written::Cut => {
             crate::util::ghost_stats::count("extend.native_print_cut");
-            return None;
+            return Closed::Declined;
         }
     };
     charge(&[base].into_iter().chain(value).collect::<Vec<_>>(), out.as_ref());
-    out
+    out.map_or(Closed::Declined, Closed::Laid)
 }
 
 /// Type nodes (`InferredType::expanded_nodes`) a closed write may take in
