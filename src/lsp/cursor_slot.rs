@@ -195,7 +195,7 @@ impl Slot {
                     return None; // cross-file: pre-resolved as display tags, not InferredType
                 }
                 let param = sig.params.get(*index)?;
-                if param.is_invocant {
+                if param.is_invocant() {
                     return None;
                 }
                 analysis

@@ -594,16 +594,16 @@ impl FileAnalysis {
         for sym in &self.symbols {
             if sym.name != sub_name { continue; }
             if !matches!(sym.kind, SymKind::Sub | SymKind::Method) { continue; }
-            let params = match &sym.detail {
-                SymbolDetail::Sub { params, .. } => params,
-                _ => continue,
-            };
+            if !matches!(sym.detail, SymbolDetail::Sub { .. }) {
+                continue;
+            }
+            let params = self.params_of(sym);
             let hashish = params
                 .iter()
                 .find(|p| p.pass == ParamPass::RestNamed)
                 .or_else(|| params
                     .last()
-                    .filter(|p| !p.is_invocant && p.name.starts_with('$')));
+                    .filter(|p| !p.is_invocant() && p.name.starts_with('$')));
             let bare_name = match hashish {
                 Some(p) if p.name.len() > 1 => &p.name[1..],
                 _ => continue,
@@ -827,10 +827,10 @@ impl FileAnalysis {
     fn call_key_candidates(&self, call_name: &str, resolved: ResolvedSub<'_>, used_keys: &HashSet<String>) -> Vec<CompletionCandidate> {
         match resolved {
             ResolvedSub::Local(sub_sym) => {
-                let params = match &sub_sym.detail {
-                    SymbolDetail::Sub { params, .. } => params,
-                    _ => return Vec::new(),
-                };
+                if !matches!(sub_sym.detail, SymbolDetail::Sub { .. }) {
+                    return Vec::new();
+                }
+                let params = self.params_of(sub_sym);
 
                 // Pick the param that carries key=>value pairs:
                 //   * slurpy `%opts` is the classic shape
@@ -844,7 +844,7 @@ impl FileAnalysis {
                     .find(|p| p.pass == ParamPass::RestNamed)
                     .or_else(|| params
                         .last()
-                        .filter(|p| !p.is_invocant && p.name.starts_with('$')));
+                        .filter(|p| !p.is_invocant() && p.name.starts_with('$')));
                 let slurpy_name = match hashish {
                     Some(p) => {
                         if p.name.starts_with('%') || p.name.starts_with('$') || p.name.starts_with('@') {
@@ -922,21 +922,20 @@ impl FileAnalysis {
     fn signature_of(&self, name: &str, is_method: bool, resolved: ResolvedSub<'_>) -> Option<SignatureInfo> {
         match resolved {
             ResolvedSub::Local(sub_sym) => {
-                let (params, sym_is_method) = match &sub_sym.detail {
-                    SymbolDetail::Sub { params, is_method, .. } => (params.clone(), *is_method),
+                let sym_is_method = match &sub_sym.detail {
+                    SymbolDetail::Sub { is_method, .. } => *is_method,
                     _ => return None,
                 };
 
-                let mut params = params;
+                let mut params = self.params_of(sub_sym).into_owned();
                 let is_method = is_method
                     || sym_is_method
-                    || params.first().is_some_and(|p| p.is_invocant);
+                    || params.first().is_some_and(ParamInfo::is_invocant);
 
-                // Strip the implicit invocant from the display list.
-                // `is_invocant` covers both Perl-native `$self`/`$class`
-                // (flagged by the builder at extract time) and plugin-
-                // marked framework invocants (`$c` for helpers, etc.).
-                if !params.is_empty() && params[0].is_invocant {
+                // Strip the implicit invocant from the display list: a
+                // `method`'s, a plugin-marked framework invocant (`$c` for
+                // helpers), or a guessed head the body reads as one.
+                if params.first().is_some_and(ParamInfo::is_invocant) {
                     params.remove(0);
                 }
 
@@ -959,14 +958,11 @@ impl FileAnalysis {
 
                 let is_method = is_method
                     || cf_is_method
-                    || params.first().is_some_and(|p| p.is_invocant);
+                    || params.first().is_some_and(ParamInfo::is_invocant);
 
-                // Same invocant-strip as the local branch — by flag,
-                // not by name. Cross-file ParamInfo carries the flag
-                // through the cache (set by the plugin or builder at
-                // build time), so `$c` on a helper is dropped the
-                // same way `$self` on a Perl method is.
-                if !params.is_empty() && params[0].is_invocant {
+                // Same invocant-strip as the local branch, settled by the
+                // callee's own file (`SubInfo::params`).
+                if params.first().is_some_and(ParamInfo::is_invocant) {
                     params.remove(0);
                     if !param_types.is_empty() {
                         param_types.remove(0);
@@ -1324,7 +1320,7 @@ pub(crate) fn contains_point(span: &Span, point: Point) -> bool {
 pub(super) fn display_handler_params(params: &[ParamInfo]) -> Vec<String> {
     params
         .iter()
-        .filter(|p| !p.is_invocant)
+        .filter(|p| !p.is_invocant())
         .map(|p| p.name.clone())
         .collect()
 }

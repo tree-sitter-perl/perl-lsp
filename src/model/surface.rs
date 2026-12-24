@@ -321,7 +321,7 @@ impl Surface {
                         name: sym.name.clone(),
                         kind: crate::model::file_analysis::sym_kind_code(&sym.kind),
                         arity: sym
-                            .param_arity()
+                            .stated_param_arity()
                             .map(|a| (a.total, a.required, a.variadic)),
                         ret: ret.filter(|t| !names_anonymous(t)).map(|t| despan(&t)),
                         exits,
