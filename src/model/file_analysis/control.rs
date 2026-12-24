@@ -1494,6 +1494,8 @@ pub struct BoundWrite {
     pub at: Point,
     /// The scope the write is made in.
     pub scope: super::ScopeId,
+    /// Where the write names the variable, where its producer states it.
+    pub target: Option<Point>,
     /// A plain assignment to a variable already bound, not its declaration.
     pub reassigns: bool,
     /// The expression whose whole value the write stores, where it stores
@@ -1653,7 +1655,14 @@ pub fn body_joins(
             read_at.entry(sid).or_default().push(r.span.start);
         }
     }
-    read_at.values_mut().for_each(|at| at.sort_unstable());
+    // A pack's reference to a plain write's target says `Read`; the token a
+    // write names its variable by reads nothing.
+    for (sid, at) in &mut read_at {
+        let mut targets: Vec<Point> = written[sid].iter().filter_map(|w| w.target).collect();
+        targets.sort_unstable();
+        at.retain(|p| targets.binary_search(p).is_err());
+        at.sort_unstable();
+    }
     let grows = |w: &BoundWrite| {
         let Some((_, body)) = bodies_around(scopes, &symbols[w.sym.0 as usize], w.scope, &body_of).into_iter().next() else { return false };
         let at = read_at.get(&w.sym).map_or(&[][..], Vec::as_slice);
@@ -2093,10 +2102,10 @@ impl super::FileAnalysis {
             .enumerate()
             .filter_map(|(i, w)| match self.variable_binding_of(&w.name, w.at, w.scope).0 {
                 Binding::Lexical(sym) => Some(match self.flow_edges.get(i) {
-                    Some(fe) => BoundWrite { sym, at: w.at, scope: w.scope, reassigns: fe.reassigns, value: fe.stored_value(), part: false },
+                    Some(fe) => BoundWrite { sym, at: w.at, scope: w.scope, target: fe.target_token.map(|t| t.start), reassigns: fe.reassigns, value: fe.stored_value(), part: false },
                     // A part write stores no whole value: past a
                     // later-running body the variable may be what it left.
-                    None => BoundWrite { sym, at: w.at, scope: w.scope, reassigns: false, value: None, part: true },
+                    None => BoundWrite { sym, at: w.at, scope: w.scope, target: None, reassigns: false, value: None, part: true },
                 }),
                 _ => None,
             })
