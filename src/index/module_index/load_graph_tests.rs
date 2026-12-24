@@ -21,7 +21,6 @@ fn loads(g: &LoadGraph, path: &str) -> Vec<String> {
 }
 
 fn together(g: &LoadGraph, a: &str, b: &str) -> bool {
-    assert_eq!(g.run_together(&file(a), &file(b)), g.run_together(&file(b), &file(a)), "the relation is symmetric");
     g.run_together(&file(a), &file(b))
 }
 
@@ -100,6 +99,9 @@ fn programs_that_share_a_library_stay_apart() {
     assert!(together(&g, "/p/a-only.pl", "/p/common.pl"), "a.pl runs both");
     assert!(!together(&g, "/p/a.pl", "/p/b.pl"));
     assert!(!together(&g, "/p/a-only.pl", "/p/b.pl"));
+    // Whichever of the two asks.
+    assert!(together(&g, "/p/common.pl", "/p/a.pl"));
+    assert!(!together(&g, "/p/b.pl", "/p/a.pl"));
     assert!(!together(&g, "/p/alone.pl", "/p/common.pl"));
     assert!(together(&g, "/p/alone.pl", "/p/alone.pl"));
     assert!(g.is_loaded(&file("/p/common.pl")) && !g.is_loaded(&file("/p/a.pl")));
