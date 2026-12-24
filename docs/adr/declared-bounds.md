@@ -196,24 +196,47 @@ write (`@flow.assign`): a `Lifetime` bound outlives its marker.
 
 `Evidence::Assumed` is a bound nothing states: a convention standing in for
 a value no caller has supplied. Perl's guessed invocant is what it stands
-in for: a sub in a class package is called as a method, so its first
-parameter is the class. Every place that guess types carries it: the named
-parameter (`push_invocant_type`) and `@_`'s window (`push_arg_window`). Every read rule is `Advisory`'s (a write
-or a guard's proof reads as itself), and one more holds because the bound
-only stands in (`Evidence::stands_in_only`): a guard's operand that holds
-just the bound tests no value (`ReducerRegistry::bound_stood_in`). So
+in for: a named sub called as a method takes its invocant first. Every
+place that guess types carries it: the named parameter
+(`push_invocant_type`) and `@_`'s window (`push_arg_window`), the value
+and the bound alike under the question below, so where the guess does not
+hold neither is there. Where it holds, every read rule is `Advisory`'s (a
+write or a guard's proof reads as itself), and one more holds because the
+bound only stands in (`Evidence::stands_in_only`): a guard's operand that
+holds just the bound tests no value (`ReducerRegistry::bound_stood_in`). A part of an assumed value is
+assumed: a guard on `$_[0]` reads the part of `@_`'s window bound its path
+names (`ReducerRegistry::part_stood_in`).
+
+A call never guesses: it fills `@_` with what it passes, invocant
+included. Only a read with no caller in hand (hover in the body, the
+sub's own diagnostics, a return asked without arguments) takes the guess,
+and that read decides it (`Question::ReadsAsMethod`, under a
+`WitnessPayload::Where`):
+
+- what the file says of how the sub is called comes first
+  (`InvocantSaid`): a parameter named `$self` or `$class` is the
+  invocant; a sub the file only calls as a function, or its package
+  exports, is not;
+- otherwise the sub is a method only in a class, as its own file shows
+  the package (`PackageFacts::is_class`). Another file declaring the
+  package does not count: in a tree of `package main` scripts one `bless`
+  would turn every helper into a method;
+- then the body: the guess holds unless a guard or use of what the
+  argument's holders hold from entry (`$_[0]` until the first `shift`, the
+  named parameter until a write) refuses an object (`Use::passes_objects`).
+  The first that refuses decides, so the test stops at the first
+  contradiction.
+
+So
 
 ```perl
 package T; sub new { bless {}, shift }
 sub f { my ($e) = @_; if (ref $e eq 'ARRAY') { $e->[0] } }
 ```
 
-reads `$e` as `ArrayRef` in the branch, where a meet with the guessed `T`
-left nothing. A declared bound is what the value is meant to be, so a guard
-under one still meets it. A part of an assumed value is assumed: a guard on
-`$_[0]` reads the part of `@_`'s window bound its path names
-(`ReducerRegistry::part_stood_in`), so `if (ref $_[0] eq 'ARRAY')` tests
-what a caller passed too.
+reads `$e` as what a caller passes, never as a `T`, where a meet with the
+guessed `T` left nothing. A declared bound is what the value is meant to
+be, so a guard under one still meets it.
 
 ## What a parameter takes
 

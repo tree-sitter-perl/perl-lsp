@@ -674,7 +674,7 @@ fn build_pass(
         });
     }
     b.bind_callback_contracts();
-    b.mark_method_invocants();
+    b.guess_invocants();
     b.flag_receiver_symbols();
 
     // Post-pass 1: resolve variable refs -> Symbol bindings
@@ -1029,8 +1029,8 @@ impl<'a> Builder<'a> {
 
     /// `@_` at every sub entry: the windows the walk saw a head for, and
     /// at every other sub the window headed by the invocant when the sub is
-    /// a `method` or a named sub of a class package (`PackageFacts::is_class`,
-    /// complete only after the walk), each followed by its shifts.
+    /// a `method`, or guessed when it is any other named sub (decided where
+    /// it is read, `Question::ReadsAsMethod`), each followed by its shifts.
     fn seed_arg_windows(&mut self) {
         let facts = self.package_facts();
         let walk_seeds = std::mem::take(&mut self.arg_window_seeds);
@@ -1050,16 +1050,27 @@ impl<'a> Builder<'a> {
             let owner_pkg = scope.owner.and_then(|o| self.symbols[o.0 as usize].package.clone());
             let (Some(pkg), false) = (owner_pkg.or_else(|| scope.package.clone()), seeded(scope)) else { continue };
             let class_pkg = facts.get(&pkg).is_some_and(PackageFacts::is_class);
-            // A named sub of a class package is a method unless the file
-            // only ever calls it as a plain function.
-            let convention = named.is_some_and(|n| !self.is_plain_helper(&pkg, n, &method_names));
-            heads.push((scope.id, scope.span, (is_method || (class_pkg && convention)).then(|| InferredType::FirstParam { package: pkg })));
+            let (id, span) = (scope.id, scope.span);
+            if is_method {
+                heads.push((id, span, Some(pkg), None));
+            } else if let Some(name) = named {
+                let said = if self.is_plain_helper(&pkg, name, &method_names) {
+                    crate::model::file_analysis::InvocantSaid::Function
+                } else {
+                    crate::model::file_analysis::InvocantSaid::Unsaid { local_class: class_pkg }
+                };
+                let guess = self.invocant_guess(&pkg, id, None, said);
+                heads.push((id, span, Some(pkg), Some(guess)));
+            } else {
+                heads.push((id, span, None, None));
+            }
         }
-        for (id, span, window) in walk_seeds {
-            self.seed_arg_window(id, span, window);
+        for (id, span, window, guess) in walk_seeds {
+            self.seed_arg_window(id, span, window, guess);
         }
-        for (id, span, head) in heads {
-            self.seed_arg_window(id, span, head.into_iter().collect());
+        for (id, span, pkg, guess) in heads {
+            let head = pkg.map(|package| InferredType::FirstParam { package });
+            self.seed_arg_window(id, span, head.into_iter().collect(), guess);
         }
     }
 
