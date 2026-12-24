@@ -115,6 +115,9 @@ impl GatedViews {
 /// more often than the index moves.
 pub(crate) struct Settled<T, K> {
     entries: DashMap<PathBuf, (u64, u64, T)>,
+    /// How many answers were worked out rather than read back.
+    #[cfg(test)]
+    pub(crate) settles: std::sync::atomic::AtomicUsize,
     tags: std::marker::PhantomData<K>,
 }
 
@@ -148,7 +151,12 @@ impl SettledTags for LoadTags {
 
 impl<T, K> Default for Settled<T, K> {
     fn default() -> Self {
-        Self { entries: DashMap::new(), tags: std::marker::PhantomData }
+        Self {
+            entries: DashMap::new(),
+            #[cfg(test)]
+            settles: Default::default(),
+            tags: std::marker::PhantomData,
+        }
     }
 }
 
@@ -193,6 +201,8 @@ impl<T: Clone + Default, K: SettledTags> Settled<T, K> {
             settle()
         };
         crate::util::ghost_stats::count(K::SETTLED);
+        #[cfg(test)]
+        self.settles.fetch_add(1, Ordering::Relaxed);
         // Kept only when nothing moved while settling: a torn answer serves
         // this read alone.
         if epoch() == before {

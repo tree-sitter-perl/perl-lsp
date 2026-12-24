@@ -19,17 +19,19 @@ fn row(fa: &FileAnalysis, owner: &str, name: &str) -> super::super::solver::stor
     ReducerRegistry::with_defaults().residual_row(fa, &q, &ladder)
 }
 
-/// An edited file answers from its own equations, wherever its bag lies.
+/// An edited file answers from its own equations, though the scope still holds
+/// the answer it gave before the edit.
 #[test]
 fn an_edited_file_at_its_old_address_answers_from_its_new_equations() {
-    let src = |body: &str| format!("package Acme::Edit;\nsub pick {{ {body} }}\nsub outer {{ return pick() }}\n1;\n");
-    let mut open = Box::new(build(&src("return 1")));
-    let was = row(&open, "Acme::Edit", "pick");
-    *open = build(&src("return [1]"));
-    let now = row(&open, "Acme::Edit", "pick");
-    let fresh = std::thread::spawn(move || row(&build(&src("return [1]")), "Acme::Edit", "pick")).join().unwrap();
-    assert_ne!(was, now, "the edit changed what `pick` returns");
-    assert_eq!(now, fresh, "and the answer is what a first ask gets");
+    let _scope = FoldMemoScope::enter();
+    let returned = |fa: &FileAnalysis| match row(fa, "Acme::Edit", "pick") {
+        super::super::solver::stored::StoredRow::System(s) => super::super::solver::stored::load(&s),
+        row => panic!("`pick` returns a value: {row:?}"),
+    };
+    let mut open = Box::new(build("package Acme::Edit;\nsub pick { return 1 }\n1;\n"));
+    assert_eq!(returned(&open), Some(InferredType::Numeric));
+    *open = build("package Acme::Edit;\nsub pick { return [1] }\n1;\n");
+    assert_eq!(returned(&open), Some(InferredType::tuple_of(vec![InferredType::Numeric], None, crate::model::file_analysis::ListForm::Ref)));
 }
 
 /// The runs of one memo scope hand each other what they solved, and the scope
