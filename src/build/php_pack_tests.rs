@@ -6221,7 +6221,7 @@ class Item {}
         fa.inferred_type_via_bag(v, tree_sitter::Point { row: 18, column: 4 }).map(|t| fa.render_type(&t)).unwrap_or_default()
     };
     let got: Vec<String> = ["c", "l", "q", "m", "n", "r", "t"].iter().map(|v| shown(v)).collect();
-    assert_eq!(got, ["array{host: Item|string, port: int|float}", "array{int|float, string}", "list<Item>", "array{a: int|float|string, …}", "array{int|float, string}", "array{a: Hopefully<int|float|…>, …}", "array{a: array{b: int|float, c: string}}"]);
+    assert_eq!(got, ["array{host: string|Item, port: int|float}", "array{int|float, string}", "list<Item>", "array{a: int|float|string, …}", "array{int|float, string}", "array{a: Hopefully<int|float|…>, …}", "array{a: array{b: int|float, c: string}}"]);
 }
 
 #[cfg(feature = "php")]

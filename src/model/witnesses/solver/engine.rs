@@ -1365,8 +1365,7 @@ pub fn write_closed(
 /// The asker's language rules as the solver reads them: the one
 /// derivation, so a solve and a closed write never read two.
 pub fn lang_rules(order: &dyn crate::model::file_analysis::TypeOrder) -> LangRules {
-    use crate::model::file_analysis::Subsumption;
-    LangRules { bool_into_numeric: order.holds(Subsumption::BoolIntoNumeric), list_into_map: order.holds(Subsumption::ListIntoMap) }
+    LangRules::of(order)
 }
 
 /// `write_closed`'s write, laid by the solver.

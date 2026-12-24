@@ -72,6 +72,9 @@ impl Ord for LazyRhs {
 // opaque atom: the term's number in this thread's table, which lives while
 // a query does (`engine::Scope`), so a solved system hands the same term
 // back. Anywhere else serializing one is a bug the encoder reports.
+// A number is never handed out twice on a thread: the value stores a memo
+// scope holds outlive the query, and an atom they keep must never name a
+// later query's term.
 thread_local! {
     static SPELLED: std::cell::RefCell<Spelled> = Default::default();
 }
@@ -79,8 +82,11 @@ thread_local! {
 #[derive(Default)]
 struct Spelled {
     depth: u32,
+    /// The number of the first term in `terms`: every number below it
+    /// named a term of a query that has closed.
+    base: u64,
     terms: Vec<LazyRhs>,
-    ids: std::collections::HashMap<LazyRhs, u32>,
+    ids: std::collections::HashMap<LazyRhs, u64>,
 }
 
 /// A query opens: its terms may be spelled for the solver.
@@ -94,6 +100,7 @@ pub(crate) fn spelling_closes() {
         let mut s = s.borrow_mut();
         s.depth = s.depth.saturating_sub(1);
         if s.depth == 0 {
+            s.base += s.terms.len() as u64;
             s.terms.clear();
             s.ids.clear();
         }
@@ -110,13 +117,13 @@ impl serde::Serialize for LazyRhs {
             if let Some(id) = s.ids.get(self) {
                 return Some(*id);
             }
-            let id = s.terms.len() as u32;
+            let id = s.base + s.terms.len() as u64;
             s.terms.push(self.clone());
             s.ids.insert(self.clone(), id);
             Some(id)
         });
         match id {
-            Some(id) => ser.serialize_u32(id),
+            Some(id) => ser.serialize_u64(id),
             None => Err(serde::ser::Error::custom("a lazy right side never leaves the registry")),
         }
     }
@@ -124,9 +131,12 @@ impl serde::Serialize for LazyRhs {
 
 impl<'de> serde::Deserialize<'de> for LazyRhs {
     fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
-        let id = <u32 as serde::Deserialize>::deserialize(de)?;
+        let id = <u64 as serde::Deserialize>::deserialize(de)?;
         SPELLED
-            .with(|s| s.borrow().terms.get(id as usize).cloned())
+            .with(|s| {
+                let s = s.borrow();
+                id.checked_sub(s.base).and_then(|i| s.terms.get(i as usize)).cloned()
+            })
             .ok_or_else(|| serde::de::Error::custom("a lazy right side is never stored"))
     }
 }
