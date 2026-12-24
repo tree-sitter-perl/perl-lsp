@@ -88,6 +88,9 @@ pub enum Handles {
     /// Says something about the operand and hands no value of it on
     /// (`defined $x`, `exists $h{k}`).
     Asks(Asked),
+    /// Runs the text it is handed as code, in the lexical scope the call is
+    /// written in (`eval $code`, `evalbytes $code`).
+    RunsText,
     /// Reports the demand its callable was asked under (`wantarray`).
     ReportsDemand,
     /// Assigns the scalars it is handed at these argument positions
@@ -163,8 +166,8 @@ static BUILTINS: &[(&str, BuiltinKind, Option<OneValueKind>, Option<ScalarUse>, 
     ("endservent", K::Function, X, XU, XE, XH, XS),
     ("eof", K::Function, X, XU, XE, XH, XS),
     ("eq", K::Keyword, X, XU, XE, XH, XS),
-    ("eval", K::Function, X, XU, XE, XH, XS),
-    ("evalbytes", K::Function, X, XU, XE, XH, XS),
+    ("eval", K::Function, X, XU, XE, Some(Handles::RunsText), XS),
+    ("evalbytes", K::Function, X, XU, XE, Some(Handles::RunsText), XS),
     ("exec", K::Function, X, XU, EC, XH, XS),
     ("exists", K::Function, B, XU, XE, Some(Handles::Asks(Asked::Exists)), XS),
     ("exit", K::Function, X, XU, EX, XH, XS),
@@ -500,6 +503,12 @@ pub fn asks_of_operand(name: &str) -> Option<Asked> {
         Some(Handles::Asks(a)) => Some(*a),
         _ => None,
     }
+}
+
+/// The builtins that run the text they are handed in the lexical scope they
+/// are written in, so it may write any lexical it names.
+pub fn runs_its_text(name: &str) -> bool {
+    handles(name) == Some(&Handles::RunsText)
 }
 
 /// The names whose row says what they do with their operand: no reader

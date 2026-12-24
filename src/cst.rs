@@ -1664,6 +1664,61 @@ pub(crate) fn plain_string_literal_text(node: Node, src: &[u8]) -> Option<String
     content.filter(|s| !s.is_empty())
 }
 
+/// The value of a quoted node whose text is all there: its escapes read,
+/// empty for an empty literal. `None` where it interpolates, or where an
+/// escape says more than one character plainly (`\x41`, `\Q`).
+pub(crate) fn whole_string_value(node: Node, src: &[u8]) -> Option<String> {
+    let interpolates = match node.kind_of() {
+        Kind::InterpolatedStringLiteral => true,
+        Kind::StringLiteral => false,
+        _ => return None,
+    };
+    let Some(content) = string_content(node) else { return Some(String::new()) };
+    let mut out = String::new();
+    let mut at = content.start_byte();
+    for escape in content.named() {
+        out.push_str(std::str::from_utf8(src.get(at..escape.start_byte())?).ok()?);
+        at = escape.end_byte();
+        let said = escape.text(src)?.strip_prefix('\\')?;
+        match escape.kind_of() {
+            Kind::EscapedDelimiter => out.push_str(said),
+            Kind::EscapeSequence if !interpolates => out.push_str(said),
+            Kind::EscapeSequence => out.push(match said {
+                "n" => '\n',
+                "t" => '\t',
+                "r" => '\r',
+                "f" => '\x0c',
+                "a" => '\x07',
+                "e" => '\x1b',
+                "b" => '\x08',
+                _ => {
+                    let mut chars = said.chars();
+                    let c = chars.next().filter(|c| !c.is_alphanumeric())?;
+                    if chars.next().is_some() {
+                        return None;
+                    }
+                    c
+                }
+            }),
+            _ => return None,
+        }
+    }
+    out.push_str(std::str::from_utf8(src.get(at..content.end_byte())?).ok()?);
+    Some(out)
+}
+
+/// The declared name a variable node reads: `$x` for `$x` and `${x}`, `@x`
+/// for `$x[0]`, `@x[..]` and `$#x`, `%x` for `$x{k}`. `None` for a deref
+/// (its operand is a node of its own) and for any other node.
+pub(crate) fn variable_named<'t>(syn: &SyntaxForest<'t>, node: Node<'t>, src: &'t [u8]) -> Option<String> {
+    match node.kind_of() {
+        Kind::ContainerVariable | Kind::SliceContainerVariable | Kind::KeyvalContainerVariable | Kind::Arraylen => {
+            canonical_container_name(syn, node, src)
+        }
+        _ => canonical_var_name(node, src),
+    }
+}
+
 /// Span of the `string_content` inside a quoted node (selection span);
 /// the whole node when there is none (empty string).
 pub(crate) fn string_content_span(node: Node) -> Span {
