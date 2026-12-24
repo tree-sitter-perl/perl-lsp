@@ -54,7 +54,7 @@ fn answers(fa: &FileAnalysis, idx: Option<&dyn CrossFileLookup>) -> std::collect
                     let answer = match ReducerRegistry::with_defaults().query(&fa.witnesses, &q) {
                         ReducedValue::Type(t) => format_type_shape(&t),
                         ReducedValue::None => "-".into(),
-                        other @ (ReducedValue::Effects(_) | ReducedValue::FactMap(_)) => format!("{other:?}"),
+                        other @ ReducedValue::Effects(_) => format!("{other:?}"),
                     };
                     out.insert(format!("{:?}::{} on {receiver:?} with {n}, {demand:?} = {answer}", s.package, s.name));
                 }
@@ -71,7 +71,7 @@ fn answers(fa: &FileAnalysis, idx: Option<&dyn CrossFileLookup>) -> std::collect
                 ReducedValue::Type(t) => {
                     out.insert(format!("{class}{{{name}}} = {}", format_type_shape(&t)));
                 }
-                ReducedValue::None | ReducedValue::Effects(_) | ReducedValue::FactMap(_) => {}
+                ReducedValue::None | ReducedValue::Effects(_) => {}
             }
         }
     }

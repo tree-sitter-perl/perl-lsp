@@ -183,7 +183,7 @@ pub enum WitnessAttachment {
     /// pair (`{ next => $n }`), an element assignment (`$h->{next} = $n`).
     /// One `Edge(Expr(value))` per site, so whose keys the stored value
     /// carries is read off the value where the key's owner is asked
-    /// (`FileAnalysis::held_keys_owner`). Kept at the END for bincode
+    /// (`FileAnalysis::held_keys_owner_at`). Kept at the END for bincode
     /// variant-index stability.
     KeyValue(Span),
     /// The arguments this file's calls pass in a slot a plugin's callback
@@ -509,7 +509,7 @@ impl WitnessAttachment {
     /// nothing.
     pub fn recursion_name(
         &self,
-        symbols: &[crate::model::file_analysis::Symbol],
+        symbols: &crate::model::file_analysis::SymbolTable,
         file: Option<&std::path::Path>,
     ) -> Option<crate::model::file_analysis::DefName> {
         use crate::model::file_analysis::{Binding, DeclSite, DefName, RecName, SymKind, Symbol};
@@ -520,7 +520,7 @@ impl WitnessAttachment {
             WitnessAttachment::Variable { name, scope } => {
                 // The one variable of this name the scope declares; a
                 // redeclaration leaves the name without a site.
-                let mut decls = symbols.iter().filter(|s| s.kind == SymKind::Variable && s.scope == *scope && s.name == *name);
+                let mut decls = symbols.variables_named_in(name, *scope).filter(|s| s.kind == SymKind::Variable);
                 let site = match (decls.next(), decls.next()) {
                     (Some(s), None) => at(s),
                     _ => None,
@@ -662,6 +662,7 @@ impl WitnessPayload {
     /// Every attachment this payload reaches, mutably — edge targets, call
     /// operands, and the attachments inside a carried type. Exhaustive so a
     /// new attachment-bearing shape can't be skipped by a span rewrite.
+    #[cfg(feature = "pack-langs")]
     pub fn for_each_attachment_mut(&mut self, f: &mut dyn FnMut(&mut WitnessAttachment)) {
         match self {
             WitnessPayload::Edge(t)
@@ -770,6 +771,7 @@ impl WitnessPayload {
     /// Every source span this payload carries outside its attachments
     /// (`for_each_attachment_mut` reaches theirs). Exhaustive, so a span a
     /// new payload carries can't be skipped by a span rewrite.
+    #[cfg(feature = "pack-langs")]
     pub fn for_each_span_mut(&mut self, f: &mut dyn FnMut(&mut crate::model::file_analysis::Span)) {
         match self {
             WitnessPayload::Used { operand, .. } => f(operand),
@@ -828,6 +830,7 @@ impl WitnessPayload {
 
 impl ReturnExpr {
     /// The attachments inside the types this expression names.
+    #[cfg(feature = "pack-langs")]
     pub fn for_each_attachment_mut(&mut self, f: &mut dyn FnMut(&mut WitnessAttachment)) {
         match self {
             ReturnExpr::Concrete(BagType(t)) | ReturnExpr::ReceiverOr(BagType(t)) => t.for_each_attachment_mut(f),
@@ -1183,7 +1186,6 @@ pub enum SiteDemand {
 pub struct DemandSet(u8);
 
 impl DemandSet {
-    pub const NONE: DemandSet = DemandSet(0);
     pub const ALL: DemandSet = DemandSet(0b111);
 
     pub const fn of(d: CallDemand) -> DemandSet {
@@ -1359,6 +1361,7 @@ pub enum HashPart {
 }
 
 impl Composite {
+    #[cfg(feature = "pack-langs")]
     fn for_each_attachment_mut(&mut self, f: &mut dyn FnMut(&mut WitnessAttachment)) {
         match self {
             Composite::Hash { parts, .. } => parts.iter_mut().for_each(|p| match p {
@@ -1567,6 +1570,7 @@ pub enum WrittenValue {
 }
 
 impl WrittenValue {
+    #[cfg(feature = "pack-langs")]
     pub fn for_each_attachment_mut(&mut self, f: &mut dyn FnMut(&mut WitnessAttachment)) {
         match self {
             WrittenValue::Of(v) | WrittenValue::Slot { list: v, .. } => f(v),
@@ -1593,6 +1597,7 @@ impl SlotValue {
         }
     }
 
+    #[cfg(feature = "pack-langs")]
     fn for_each_attachment_mut(&mut self, f: &mut dyn FnMut(&mut WitnessAttachment)) {
         match self {
             SlotValue::Holds(v) => f(v),
@@ -1608,6 +1613,7 @@ impl KeyExtension {
         self.hops.first() == Some(&crate::model::file_analysis::WriteKey::Unknown)
     }
 
+    #[cfg(feature = "pack-langs")]
     fn for_each_attachment_mut(&mut self, f: &mut dyn FnMut(&mut WitnessAttachment)) {
         if let Some(v) = &mut self.value {
             v.for_each_attachment_mut(f);
@@ -2324,14 +2330,6 @@ impl ArgGuard {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Rep {
-    Hash,
-    Array,
-    Scalar,
-    Code,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum FactValue {
     Str(String),
@@ -2357,13 +2355,4 @@ pub enum FrameworkFact {
 }
 
 impl FrameworkFact {
-    /// Which representation does this framework's instances back onto?
-    /// `None` = rep-agnostic.
-    pub fn backing_rep(self) -> Option<Rep> {
-        match self {
-            FrameworkFact::Moo | FrameworkFact::Moose | FrameworkFact::MojoBase => Some(Rep::Hash),
-            FrameworkFact::CoreClass => None, // opaque
-            FrameworkFact::Plain => None,
-        }
-    }
 }

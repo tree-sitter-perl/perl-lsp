@@ -182,7 +182,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Build release binary
-        run: cargo build --release --features cpp,php   # see rust-tests' Build step
+        run: cargo build --release --features cpp,php,python   # every language `gen.pl` writes a case in
 
       - name: Run shape stress suite
         timeout-minutes: 12

@@ -431,12 +431,10 @@ impl CrossFileLookup for ModuleIndex {
         visible_def_candidates_widening,
         candidate_defining_sub,
         candidate_defining_sub_in_package,
-        prefetch_refs,
         parents_cached,
         is_scoped,
         visibility_scope,
         flat_scope,
-        defs_with_prefix,
     );
     fn resolution_epoch(&self) -> u64 {
         // The same additive counter the enrichment-key memo validates

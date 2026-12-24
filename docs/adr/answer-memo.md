@@ -24,6 +24,7 @@ A memo exists only while a `FoldMemoScope` is open, one per thread:
 There is no switch that runs the binary with the scopes closed: the memo is
 the path production runs, and a run without it measures nothing anyone
 pays. `--equiv-dump` asks its answers as one pass (`query_pass`), as the lints do.
+So does a class's member list, which types every member it shows (`member_list_pass`).
 
 ## Key and validity
 

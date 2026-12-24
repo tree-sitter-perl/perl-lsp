@@ -4716,11 +4716,11 @@ fn a_spelled_namespace_lists_its_methods_as_declared() {
     let driver = crate::build::language_driver::LanguageRegistry::compiled().for_path(std::path::Path::new("x.php")).unwrap();
     let declared = |src: &str, path: &str| {
         let mut fa = driver.analyze_with_path(src, Some(std::path::Path::new(path)));
-        for sym in fa.symbols_mut() {
+        fa.edit_symbols(|sym| {
             if matches!(sym.kind, SymKind::Method) {
                 sym.presentation.set_label(Some(format!("{}()", sym.name)));
             }
-        }
+        });
         fa
     };
     let idx = crate::index::module_index::ModuleIndex::new_for_test();

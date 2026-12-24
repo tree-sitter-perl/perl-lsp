@@ -1,7 +1,7 @@
 //! `ReducerRegistry`: registration order, the recursive edge-chasing
 //! query (`query_rec`), and its cycle-guard/memo state.
 
-use crate::model::file_analysis::Acquire;
+use crate::model::file_analysis::{Acquire, SymbolTable};
 use super::*;
 
 // ---- Reducer registry ----
@@ -82,24 +82,29 @@ pub(super) enum FreeAsk {
 }
 
 impl FreeAsk {
-    /// Does `sym`, of `fa`, declare `name` for this ask? The first of a
-    /// ladder's names only: a constructed class answers no fallback.
-    fn declares(
+    /// The first symbol `admits` lets through that declares `name` in `fa`
+    /// for this ask. A constructed class answers for the first of a
+    /// ladder's names only, and no fallback.
+    fn declared_in(
         &self,
         fa: &crate::model::file_analysis::FileAnalysis,
-        sym: &crate::model::file_analysis::Symbol,
         name: &str,
         first: bool,
-    ) -> bool {
+        admits: impl Fn(&crate::model::file_analysis::Symbol) -> bool,
+    ) -> Option<SymbolId> {
         use crate::model::file_analysis::SymKind;
         // filed under the name a reference spells it by (`linkage_identity`)
-        match self {
-            FreeAsk::Returns { constructs } => {
-                (matches!(sym.kind, SymKind::Sub | SymKind::Method) && fa.linkage_identity(sym) == name)
-                    || (first && sym.kind == SymKind::Class && constructs.as_deref() == Some(sym.name.as_str()))
-            }
-            FreeAsk::Holds(table) => table.holds(sym) && fa.linkage_identity(sym) == name,
-        }
+        let named = fa.filed_as(name).filter(|s| match self {
+            FreeAsk::Returns { .. } => matches!(s.kind, SymKind::Sub | SymKind::Method),
+            FreeAsk::Holds(table) => table.holds(s),
+        });
+        let constructed = self
+            .constructs()
+            .filter(|_| first)
+            .into_iter()
+            .flat_map(|class| fa.symbols().types_named(class))
+            .filter(|s| s.kind == SymKind::Class);
+        named.chain(constructed).filter(|s| admits(s)).map(|s| s.id).min()
     }
 
     /// The class a call constructs, whose own files are candidates too when
@@ -2261,7 +2266,7 @@ impl FrameBody {
     fn of(v: &ReducedValue, name: u32) -> FrameBody {
         match v {
             ReducedValue::Type(t) => t.without_pass(name).map_or(FrameBody::Least, FrameBody::Value),
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => FrameBody::Untold,
+            ReducedValue::Effects(_) | ReducedValue::None => FrameBody::Untold,
         }
     }
 }
@@ -2282,7 +2287,7 @@ impl<'a> Closing<'a> {
 fn recursion_name(q: &ReducerQuery) -> Option<crate::model::file_analysis::DefName> {
     match q.context {
         Some(ctx) => q.attachment.recursion_name(ctx.symbols, ctx.file),
-        None => q.attachment.recursion_name(&[], None),
+        None => q.attachment.recursion_name(SymbolTable::empty(), None),
     }
 }
 
@@ -2299,7 +2304,7 @@ fn frame_name(bag: &WitnessBag, q: &ReducerQuery) -> Option<crate::model::file_a
                 let callee = WitnessAttachment::Symbol(*sid);
                 match q.context {
                     Some(ctx) => callee.recursion_name(ctx.symbols, ctx.file),
-                    None => callee.recursion_name(&[], None),
+                    None => callee.recursion_name(SymbolTable::empty(), None),
                 }
             }
             WitnessPayload::Invoke { callee: Callee::Function { name, local: None, .. } | Callee::Method { name, .. }, .. } => {
@@ -2315,7 +2320,7 @@ fn frame_name(bag: &WitnessBag, q: &ReducerQuery) -> Option<crate::model::file_a
 fn fan_out_name(key: &FanOutKey) -> Option<crate::model::file_analysis::DefName> {
     use crate::model::file_analysis::{DefName, RecName};
     match &key.0 {
-        FanOut::Class(attachment) => attachment.recursion_name(&[], None),
+        FanOut::Class(attachment) => attachment.recursion_name(SymbolTable::empty(), None),
         FanOut::Free { names, ask: FreeAsk::Returns { constructs: None } } => {
             names.first().map(|n| DefName::new(RecName::Returns(n.clone()), None))
         }
@@ -2382,7 +2387,7 @@ impl QueryState {
         for (key, entry) in std::mem::take(&mut self.memo) {
             let holds = entry.2 == Taint::CLEAN && match &*entry.0 {
                 ReducedValue::Type(t) => t.passes_named().iter().all(|p| exits.hold(*p)),
-                ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => true,
+                ReducedValue::Effects(_) | ReducedValue::None => true,
             };
             if !holds {
                 continue;
@@ -2782,7 +2787,7 @@ impl QueryState {
     ) {
         let passes = match value {
             ReducedValue::Type(t) => t.passes_named(),
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => return,
+            ReducedValue::Effects(_) | ReducedValue::None => return,
         };
         if !passes.is_empty() {
             let id = self.holder_id(holder(), name);
@@ -2790,7 +2795,7 @@ impl QueryState {
             // whether or not a cycle was entered there
             let whole = match value {
                 ReducedValue::Type(InferredType::Pending { pass, so_far: None, part }) if part.is_empty() => Some(*pass),
-                ReducedValue::Type(_) | ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+                ReducedValue::Type(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
             };
             if let (Some(pass), Some(n)) = (whole, self.holder_names[id as usize].clone()) {
                 self.name_unknown(pass, n);
@@ -2829,7 +2834,7 @@ impl QueryState {
         let paid = Paid::of(node);
         let named = match value {
             ReducedValue::Type(t) if !self.frame_names.is_empty() => t.passes_named(),
-            ReducedValue::Type(_) | ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => Vec::new(),
+            ReducedValue::Type(_) | ReducedValue::Effects(_) | ReducedValue::None => Vec::new(),
         };
         if named.is_empty() {
             super::session::remember_candidate_answer(idx, path, memo_q, value, read, effect, paid.clone());
@@ -2888,7 +2893,7 @@ impl QueryState {
         let solved = self.solve_frame_system(reg, bag, name, ReducedValue::Type(t), q, true, None).unwrap_or_else(|v| v);
         match self.close_named(name, &Closing::of(q), |_| Some(solved)) {
             Some(ReducedValue::Type(t)) => t,
-            Some(ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None) | None => InferredType::Unknown,
+            Some(ReducedValue::Effects(_) | ReducedValue::None) | None => InferredType::Unknown,
         }
     }
 
@@ -3279,7 +3284,7 @@ impl QueryState {
     fn settled_case(&self, t: Option<InferredType>, q: &ReducerQuery) -> Option<InferredType> {
         match self.read_settled(ReducedValue::Type(t?), q) {
             ReducedValue::Type(t) => Some(t),
-            ReducedValue::None | ReducedValue::FactMap(_) | ReducedValue::Effects(_) => None,
+            ReducedValue::None | ReducedValue::Effects(_) => None,
         }
     }
 
@@ -3288,7 +3293,7 @@ impl QueryState {
     /// the frame's value, which the frame now has.
     fn close_pass(&mut self, name: u32, result: ReducedValue, q: &ReducerQuery) -> ReducedValue {
         let body = match &result {
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) => return result,
+            ReducedValue::Effects(_) => return result,
             ReducedValue::Type(_) | ReducedValue::None => FrameBody::of(&result, name),
         };
         self.close_pass_over(name, body, &Closing::of(q), self.unknown_names.get(&name).cloned().flatten().or_else(|| recursion_name(q))).map_or_else(|| no_answer(q), ReducedValue::Type)
@@ -3348,7 +3353,7 @@ impl QueryState {
             close_live(&late, class_order(q));
             t = match self.read_settled(ReducedValue::Type(t), q) {
                 ReducedValue::Type(t) => t,
-                ReducedValue::None | ReducedValue::FactMap(_) | ReducedValue::Effects(_) => least(),
+                ReducedValue::None | ReducedValue::Effects(_) => least(),
             };
         }
     }
@@ -3420,7 +3425,7 @@ impl QueryState {
             .iter()
             .filter_map(|(_, v)| match &**v {
                 ReducedValue::Type(t) => Some(t),
-                ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+                ReducedValue::Effects(_) | ReducedValue::None => None,
             })
             .collect();
         let naming = crate::model::file_analysis::Naming {
@@ -3538,7 +3543,7 @@ impl QueryState {
             .iter()
             .filter_map(|(_, v)| match &**v {
                 ReducedValue::Type(t) => Some(t),
-                ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+                ReducedValue::Effects(_) | ReducedValue::None => None,
             })
             .collect();
         let naming = crate::model::file_analysis::Naming {
@@ -4180,7 +4185,7 @@ impl ReducerRegistry {
                             .filter(|m| m.ns == *ns)
                             .map(|m| (m.key.clone(), m.value.clone()))
                             .collect(),
-                        ReducedValue::FactMap(_) | ReducedValue::None | ReducedValue::Effects(_) => Vec::new(),
+                        ReducedValue::None | ReducedValue::Effects(_) => Vec::new(),
                     };
                     if !set.is_empty() {
                         t = on_instances(t, &|a| is_instance(a, on_class), &mut |a| a.overlay(ns, &set, &[]));
@@ -4197,7 +4202,7 @@ impl ReducerRegistry {
     /// Did `q` enter the callable whose body holds `site` with a call?
     fn call_binds_site(&self, bag: &WitnessBag, q: &ReducerQuery, site: Point) -> bool {
         let Some(ctx) = q.context else { return false };
-        let scope = crate::model::file_analysis::innermost_scope_at(ctx.scopes, site);
+        let scope = ctx.scopes.at(site).map(|s| s.id);
         crate::model::file_analysis::owning_callable(ctx.scopes, scope).is_some_and(|sid| q.args().binds(bag, sid))
     }
 }
@@ -4465,7 +4470,6 @@ fn opened(q: &ReducerQuery, v: ReducedValue) -> ReducedValue {
         ReducedValue::None if q.attachment.asks_effects() => ReducedValue::Effects(super::types::Ends::all()),
         ReducedValue::None => ReducedValue::Type(InferredType::Unknown),
         ReducedValue::Effects(_) => ReducedValue::Effects(super::types::Ends::all()),
-        v @ ReducedValue::FactMap(_) => v,
     }
 }
 
@@ -4489,7 +4493,7 @@ fn answer_bytes(v: &ReducedValue, beneath: &[std::sync::Arc<ReducedValue>]) -> u
             ReducedValue::Type(t) => {
                 t.any_node_beyond(&mut seen, &mut |_| false);
             }
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => {}
+            ReducedValue::Effects(_) | ReducedValue::None => {}
         }
     }
     let nodes = match v {
@@ -4501,7 +4505,7 @@ fn answer_bytes(v: &ReducedValue, beneath: &[std::sync::Arc<ReducedValue>]) -> u
             });
             n
         }
-        ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => 0,
+        ReducedValue::Effects(_) | ReducedValue::None => 0,
     };
     std::mem::size_of::<ReducedValue>() as u64 + nodes * NODE + ENTRY
 }
@@ -4730,7 +4734,7 @@ impl ReducerRegistry {
         };
         let stands = |(v, _): &(std::sync::Arc<ReducedValue>, ChaseTrace)| match &**v {
             ReducedValue::Type(t) => !t.names_a_pass() && !t.holds_lazy() && super::solver::engine::aux_reached(t).is_empty(),
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => true,
+            ReducedValue::Effects(_) | ReducedValue::None => true,
         };
         let ((v, effect), _) = on_own_lane(stamp, key, walk, stands)?;
         Some((v, std::sync::Arc::new(effect)))
@@ -4967,7 +4971,7 @@ impl ReducerRegistry {
                 ReducedValue::Type(t) => (q.attachment.answers_a_return()
                     && (q.keyed().args.round().is_some() || super::solver::engine::holds_frame_open_above(u32::MAX, t)))
                 .then(|| state.frame_name(pos)),
-                ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+                ReducedValue::Effects(_) | ReducedValue::None => None,
             });
             let result = match name {
                 Some(name) => {
@@ -5154,7 +5158,7 @@ impl ReducerRegistry {
             let answer = self.query_rec_body(bag, q, pos, state);
             match &answer {
                 ReducedValue::Effects(ends) => state.ends_so_far.answered(&key, *ends),
-                ReducedValue::Type(_) | ReducedValue::FactMap(_) | ReducedValue::None => {}
+                ReducedValue::Type(_) | ReducedValue::None => {}
             }
             if state.stands_on_open_ends() || !state.ends_so_far.grew {
                 break answer;
@@ -5229,7 +5233,7 @@ impl ReducerRegistry {
         state.pop_effect(Some(q));
         match &*v {
             ReducedValue::Type(InferredType::Pending { pass, .. }) => state.rounds_met.entry(round_key).or_default().push((*pass, round)),
-            ReducedValue::Type(_) | ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => {}
+            ReducedValue::Type(_) | ReducedValue::Effects(_) | ReducedValue::None => {}
         }
         Some(v)
     }
@@ -5427,7 +5431,7 @@ impl ReducerRegistry {
                 .flatten()
                 .and_then(|r| match r {
                     ReducedValue::Type(t) => Some(t),
-                    ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+                    ReducedValue::Effects(_) | ReducedValue::None => None,
                 });
             if let Some(found) = self.class_fallback(bag, q, state, ladder, otherwise) {
                 return found;
@@ -5483,9 +5487,6 @@ impl ReducerRegistry {
         let Some((stated, ty, evidence, extent)) = bound_in_force(bag, q) else {
             return v;
         };
-        if matches!(v, ReducedValue::FactMap(_)) {
-            return v;
-        }
         // A point query's facts are the ones reaching it already; asked at
         // no point, a proof holds nowhere in particular, so neither it nor
         // the region it marks is the binding's value.
@@ -5506,7 +5507,7 @@ impl ReducerRegistry {
                 let Some(b) = resolve(state) else { return v };
                 return ReducedValue::Type(match v {
                     ReducedValue::Type(t) => crate::model::file_analysis::written_under(&t, &b, class_order(q)),
-                    ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => b,
+                    ReducedValue::Effects(_) | ReducedValue::None => b,
                 });
             }
             (false, Extent::Lifetime | Extent::Entry) => {
@@ -5528,7 +5529,7 @@ impl ReducerRegistry {
             ReducedValue::Type(_) | ReducedValue::None => {
                 return resolve(state).map_or(value, ReducedValue::Type);
             }
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) => return value,
+            ReducedValue::Effects(_) => return value,
         };
         let order = class_order(q);
         let mut fit = |state: &mut QueryState| match resolve(state) {
@@ -5593,7 +5594,7 @@ impl ReducerRegistry {
                 let sub_q = q.derive(&att).with_arity(None).with_demand(None).with_receiver(self_receiver(receiver.clone()));
                 match &*self.query_rec(bag, &sub_q, state) {
                     ReducedValue::Type(t) if t.is_known() => Some(settle_self(t.clone(), &receiver, class_order(q))),
-                    ReducedValue::Type(_) | ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+                    ReducedValue::Type(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
                 }
             })
         })
@@ -5646,7 +5647,7 @@ impl ReducerRegistry {
                 let sub_q = ReducerQuery::new(att, q.context);
                 match &*self.query_rec(bag, &sub_q, state) {
                     ReducedValue::Type(t) => Some(t.clone()),
-                    ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+                    ReducedValue::Effects(_) | ReducedValue::None => None,
                 }
             }
         }
@@ -6140,7 +6141,7 @@ impl ReducerRegistry {
         let adds = || bag.grows(&writes_at);
         let may_grow = match self.reduce_materialized(&plain, q) {
             ReducedValue::Type(t) => super::lays_writes(&t, adds),
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => false,
+            ReducedValue::Effects(_) | ReducedValue::None => false,
         };
         // A write to a part changes neither the classes nor the kind of
         // what holds it.
@@ -7014,7 +7015,7 @@ impl ReducerRegistry {
             .forced();
         let t = match &*self.query_rec(bag, &fq, state) {
             ReducedValue::Type(t) => Some(t.clone()),
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+            ReducedValue::Effects(_) | ReducedValue::None => None,
         };
         let t = match (t, l.slot) {
             (Some(t), Some(n)) => self.read_step(bag, &fq, state, t, &ProjectionStep::Slot(n)),
@@ -7223,7 +7224,7 @@ impl ReducerRegistry {
                 }
                 Some(_) => true,
             },
-            ReducedValue::Type(_) | ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => false,
+            ReducedValue::Type(_) | ReducedValue::Effects(_) | ReducedValue::None => false,
         };
         // A cycle through the write itself (`$self->{k} ||= {}` beside
         // `$self->{k}{$n} = …`) stands under it as a pass, which the write
@@ -7234,7 +7235,7 @@ impl ReducerRegistry {
             ReducedValue::Type(InferredType::Pending { pass: p, so_far: Some(_), part }) if part.is_empty() => {
                 state.open_joins.iter().any(|j| state.frame_names.get(j) == Some(p))
             }
-            ReducedValue::Type(_) | ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => false,
+            ReducedValue::Type(_) | ReducedValue::Effects(_) | ReducedValue::None => false,
         };
         Ok(match answer {
             ReducedValue::Type(t) => {
@@ -7254,7 +7255,7 @@ impl ReducerRegistry {
                     None => (None, pass, None, on_head),
                 }
             }
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => (None, pass, None, on_head),
+            ReducedValue::Effects(_) | ReducedValue::None => (None, pass, None, on_head),
         })
     }
 
@@ -7403,7 +7404,7 @@ impl ReducerRegistry {
                             Some(recv) => settle_self(t.clone(), recv, class_order(q)),
                             None => t.clone(),
                         }),
-                        ReducedValue::FactMap(_) | ReducedValue::Effects(_)
+                        ReducedValue::Effects(_)
                         | ReducedValue::None => None,
                     }
                 };
@@ -7646,7 +7647,7 @@ impl ReducerRegistry {
                     let key_q = q.derive(key).at(Some(ReadPoint::position(w.span.start))).with_arity(None).with_demand(None);
                     let undef = match &*self.query_rec(bag, &key_q, state) {
                         ReducedValue::Type(t) => matches!(t, InferredType::Undef | InferredType::Never),
-                        ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => false,
+                        ReducedValue::Effects(_) | ReducedValue::None => false,
                     };
                     crate::util::ghost_stats::count(if undef { "partition.arm.dropped" } else { "partition.arm.kept" });
                     (!undef).then(|| (**arm).clone())
@@ -7655,7 +7656,7 @@ impl ReducerRegistry {
                     let tag_q = q.derive(&g.tag).at(Some(ReadPoint::position(w.span.start))).with_arity(None).with_demand(None);
                     let read = match &*self.query_rec(bag, &tag_q, state) {
                         ReducedValue::Type(t) => matches!(t, InferredType::RefTagOf { site, .. } if *site == g.site),
-                        ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => false,
+                        ReducedValue::Effects(_) | ReducedValue::None => false,
                     };
                     read.then(|| g.proves.clone())
                 }
@@ -7740,7 +7741,7 @@ impl ReducerRegistry {
                     let sub_q = q.derive(target);
                     let ends = match &*self.query_rec(bag, &sub_q, state) {
                         ReducedValue::Effects(e) => Some(*e),
-                        ReducedValue::Type(_) | ReducedValue::FactMap(_) | ReducedValue::None => None,
+                        ReducedValue::Type(_) | ReducedValue::None => None,
                     };
                     if let Some(e) = ends {
                         out.push(Witness {
@@ -7882,7 +7883,7 @@ impl ReducerRegistry {
                                 .with_arity(None).with_demand(None).for_part(whole.part().clone());
                             match &*self.query_rec(bag, &sub_q, state) {
                                 ReducedValue::Type(t) => Some(t.clone()),
-                                ReducedValue::FactMap(_) | ReducedValue::Effects(_)
+                                ReducedValue::Effects(_)
                                 | ReducedValue::None => None,
                             }
                         }
@@ -7941,7 +7942,7 @@ impl ReducerRegistry {
                         let t = {
                             match &*self.query_rec(bag, &sub_q, state) {
                                 ReducedValue::Type(t) => Some(t.clone()),
-                                ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+                                ReducedValue::Effects(_) | ReducedValue::None => None,
                             }
                         };
                         // A slot nothing types is an unknown slot; its
@@ -7970,7 +7971,7 @@ impl ReducerRegistry {
                         let sub_q = q.derive(att).with_arity(None).with_demand(None);
                         let t = match &*self.query_rec(bag, &sub_q, state) {
                             ReducedValue::Type(t) => Some(t.clone()),
-                            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+                            ReducedValue::Effects(_) | ReducedValue::None => None,
                         };
                         unbuilt.set(unbuilt.get() || t.as_ref().is_some_and(InferredType::is_never));
                         t
@@ -8144,7 +8145,7 @@ impl ReducerRegistry {
                         let sub_q = q.derive(att);
                         match &*self.query_rec(bag, &sub_q, state) {
                             ReducedValue::Type(t) => Some(t.clone()),
-                            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+                            ReducedValue::Effects(_) | ReducedValue::None => None,
                         }
                     });
                     out.push(Witness {
@@ -8195,7 +8196,7 @@ impl ReducerRegistry {
                     };
                     let operand = match &*self.query_rec(bag, &of_q, state) {
                         ReducedValue::Type(t) => Some(t.clone()),
-                        ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+                        ReducedValue::Effects(_) | ReducedValue::None => None,
                     };
                     use super::solver::engine as eng;
                     let payload = match operand {
@@ -8258,7 +8259,7 @@ impl ReducerRegistry {
         let before = q.derive(q.attachment).at(Some(ReadPoint { at, skips: Some(Span { start: at, end: at }) }));
         let standing = match &*self.query_rec(bag, &before, state) {
             ReducedValue::Type(t) => Some(t.clone()),
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+            ReducedValue::Effects(_) | ReducedValue::None => None,
         };
         on.into_iter().fold(t, |t, on| {
             let args = super::reducers::PassedArgs::from_places(vec![t], &[]);
@@ -8393,7 +8394,7 @@ impl ReducerRegistry {
                 false,
                 match bailed(name, body, class_order(q)) {
                     ReducedValue::Type(t) => Some(t),
-                    ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+                    ReducedValue::Effects(_) | ReducedValue::None => None,
                 },
             ),
         };
@@ -8441,7 +8442,7 @@ impl ReducerRegistry {
         };
         match &*self.query_rec(bag, &sub_q, state) {
             ReducedValue::Type(t) => Some(t.clone()),
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+            ReducedValue::Effects(_) | ReducedValue::None => None,
         }
     }
 
@@ -8584,7 +8585,7 @@ impl ReducerRegistry {
                 .with_args(CallArgs::passed_args(arg_types.clone(), exact.then_some(arg_types.len() as u32)));
             let member = match &*self.query_rec(bag, &sub_q, state) {
                 ReducedValue::Type(t) => Some(settle_self(t.clone(), &Some(InferredType::ClassName(class.clone())), class_order(q))),
-                ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+                ReducedValue::Effects(_) | ReducedValue::None => None,
             };
             if member.is_some() {
                 return member;
@@ -8639,10 +8640,7 @@ impl ReducerRegistry {
                         .and_then(|ctx| {
                             let mi = ctx.index.lookup()?;
                             let declared_here = |name: &str| {
-                                ctx.symbols.iter().any(|s| {
-                                    matches!(s.kind, crate::model::file_analysis::SymKind::Class | crate::model::file_analysis::SymKind::Package)
-                                        && s.name == name
-                                })
+                                ctx.symbols.types_named(name).next().is_some()
                             };
                             crate::model::file_analysis::dbic_row_class(
                                 moniker.clone(),
@@ -8736,7 +8734,7 @@ impl ReducerRegistry {
                 .with_args(CallArgs::passed_args(arg_types.clone(), arity));
             match &*self.query_rec(bag, &sub_q, state) {
                 ReducedValue::Type(t) => Some(t.clone()),
-                ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+                ReducedValue::Effects(_) | ReducedValue::None => None,
             }
         });
         // Under an index that holds its exits, a method no class here
@@ -8844,7 +8842,7 @@ impl ReducerRegistry {
                 .with_args(CallArgs::passed_args(arg_types.clone(), arity));
             let t = match &*self.query_rec(bag, &sub_q, state) {
                 ReducedValue::Type(t) => t.clone(),
-                ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => InferredType::Unknown,
+                ReducedValue::Effects(_) | ReducedValue::None => InferredType::Unknown,
             };
             out = crate::model::file_analysis::join(&out, &t, order);
         }
@@ -8957,7 +8955,6 @@ impl ReducerRegistry {
     ) -> Option<Option<InferredType>> {
         use crate::model::file_analysis::FileAnalysis;
         use std::sync::Arc;
-        let declares = |fa: &FileAnalysis, s: &crate::model::file_analysis::Symbol| free.declares(fa, s, name, first);
         let class = free.constructs().filter(|_| first);
         let mut declared = false;
         // The declaration's answer in its own file, under the caller's
@@ -8982,7 +8979,7 @@ impl ReducerRegistry {
             match &*self.query_rec(&full.witnesses, &q, state) {
                 // A value leaving its bag leaves no term behind.
                 ReducedValue::Type(t) => Some(self.force_all(&full.witnesses, q.context, state, t.clone())),
-                ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+                ReducedValue::Effects(_) | ReducedValue::None => None,
             }
         };
         // Two passes so the R4 retry can never SHADOW a later exporter's raw
@@ -9003,7 +9000,7 @@ impl ReducerRegistry {
                     return Some(None);
                 }
                 let full = idx.bag_present(&cached);
-                let Some(sym) = full.symbols().iter().find(|s| declares(&full, s)).map(|s| s.id) else {
+                let Some(sym) = free.declared_in(&full, name, first, |_| true) else {
                     continue;
                 };
                 declared = true;
@@ -9032,7 +9029,7 @@ impl ReducerRegistry {
             if enriched.witnesses.id() == full.witnesses.id() {
                 continue;
             }
-            let Some(sym) = enriched.symbols().iter().find(|s| declares(&enriched, s)).map(|s| s.id) else {
+            let Some(sym) = free.declared_in(&enriched, name, first, |_| true) else {
                 continue;
             };
             match state.noting_refusal(|state| ask(&enriched, sym, state)) {
@@ -9083,12 +9080,7 @@ impl ReducerRegistry {
                 return Some(None);
             }
             let full = idx.bag_present(&cached);
-            let Some(sym) = full
-                .symbols()
-                .iter()
-                .find(|s| declares(&full, s) && full.is_linkage_visible(s))
-                .map(|s| s.id)
-            else {
+            let Some(sym) = free.declared_in(&full, name, first, |s| full.is_linkage_visible(s)) else {
                 continue;
             };
             declared = true;
@@ -9349,13 +9341,11 @@ impl ReducerRegistry {
         if self.names_that_come_back(bag, q, ctx).is_some_and(|names| names.contains(name)) {
             return false;
         }
-        use crate::model::file_analysis::SymKind;
         let key = (FanOut::Ends { bag: bag.id(), name: name.to_string() }, None, None, None);
         let ends = state.fan_out_node(None, key, None, None, None, |state, _| {
             let stays = ctx
                 .symbols
-                .iter()
-                .filter(|s| s.name == name && matches!(s.kind, SymKind::Sub | SymKind::Method))
+                .callables_named(name)
                 .filter_map(|s| self.ask_ends(bag, q, state, WitnessAttachment::SymbolEffects(s.id)))
                 .find(|e| !e.completes());
             Some(ReducedValue::Effects(stays.unwrap_or(Ends::COMPLETES)))
@@ -9439,7 +9429,7 @@ impl ReducerRegistry {
             .with_args(super::reducers::CallArgs::default());
         match &*self.query_rec(bag, &sub_q, state) {
             ReducedValue::Effects(e) => Some(*e),
-            ReducedValue::Type(_) | ReducedValue::FactMap(_) | ReducedValue::None => None,
+            ReducedValue::Type(_) | ReducedValue::None => None,
         }
     }
 
@@ -9493,7 +9483,7 @@ impl ReducerRegistry {
         };
         match &*self.query_rec(bag, &q, state) {
             ReducedValue::Type(t) => Some(t.clone()),
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+            ReducedValue::Effects(_) | ReducedValue::None => None,
         }
     }
 }
@@ -9553,7 +9543,7 @@ impl ReducerRegistry {
         let q = q.for_part(part);
         match &*self.query_rec(bag, &q, state) {
             ReducedValue::Type(t) => Some(t.clone()),
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+            ReducedValue::Effects(_) | ReducedValue::None => None,
         }
     }
 
@@ -9577,7 +9567,7 @@ impl ReducerRegistry {
             let sub_q = q.derive(target).whole_as(q).at(None).with_args(super::reducers::CallArgs::default());
             let also = match &*self.query_rec(bag, &sub_q, state) {
                 ReducedValue::Type(t) => Some(t.clone()),
-                ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+                ReducedValue::Effects(_) | ReducedValue::None => None,
             };
             // What a body may leave that nothing names is the top, as any
             // arm that answers nothing.
@@ -9645,9 +9635,8 @@ fn stated_never_completes(bag: &WitnessBag, att: &WitnessAttachment) -> bool {
 /// defines callable `name`: each is a package the file declares, and none
 /// states anything of the member.
 fn file_shows_absent(bag: &WitnessBag, ctx: &BagContext, class: &str, name: &str) -> bool {
-    use crate::model::file_analysis::SymKind;
     let declared = |c: &str| {
-        ctx.symbols.iter().any(|s| matches!(s.kind, SymKind::Package | SymKind::Class) && s.name == c)
+        ctx.symbols.types_named(c).next().is_some()
     };
     let defines = |c: &str| {
         defines_member_here(bag, c, crate::model::file_analysis::NamespaceId::CALLABLES, name)
@@ -9858,7 +9847,7 @@ fn bailed(name: u32, body: ReducedValue, order: &dyn crate::model::file_analysis
             };
             ReducedValue::Type(t.rewrite(order, &mut |_| None, &mut |n| top(n)).unwrap_or(t))
         }
-        other @ (ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None) => other,
+        other @ (ReducedValue::Effects(_) | ReducedValue::None) => other,
     }
 }
 
@@ -10427,7 +10416,7 @@ impl ReducerRegistry {
                 }
             },
             ReducedValue::None => super::solver::stored::StoredRow::Nothing,
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) => super::solver::stored::StoredRow::Decode(super::solver::stored::Unstorable::Filled),
+            ReducedValue::Effects(_) => super::solver::stored::StoredRow::Decode(super::solver::stored::Unstorable::Filled),
         };
         // Rows read one by one (`residual_row`) hand on their answers alone,
         // so none of those may name what this run made.
@@ -10454,11 +10443,11 @@ impl ReducerRegistry {
         let t = super::solver::stored::load(sys)?;
         let ctx = q.context?;
         let no_packages: std::collections::HashMap<String, crate::model::file_analysis::PackageFacts> = Default::default();
+        let no_scopes = Default::default();
         let bare = BagContext {
             file: None,
-            scopes: &[],
-            symbols: &[],
-            package_framework: &no_packages,
+            scopes: &no_scopes,
+            symbols: SymbolTable::empty(),
             index: super::IndexReads::new(ctx.index.answering()),
             package_parents: &no_packages,
             app_surface_consumers: &[],
@@ -10529,7 +10518,7 @@ impl ReducerRegistry {
             // unknowns `t` still names.
             t = match state.read_settled(ReducedValue::Type(t), q) {
                 ReducedValue::Type(t) => t,
-                ReducedValue::None | ReducedValue::FactMap(_) | ReducedValue::Effects(_) => return Ok(None),
+                ReducedValue::None | ReducedValue::Effects(_) => return Ok(None),
             };
             reading.holds(t.passes_named());
             let mut closed: super::QueryMap<u32, InferredType> = Default::default();
@@ -10650,7 +10639,7 @@ impl ReducerRegistry {
                                 let rq = ask.asked(q.derive(att)).with_receiver(under);
                                 let read = match &*self.query_rec(bag, &rq, state) {
                                     ReducedValue::Type(t) => Some(t.clone()),
-                                    ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+                                    ReducedValue::Effects(_) | ReducedValue::None => None,
                                 };
                                 if returns { read.map(|t| settle_invocant(t, &recv, class_order(q))) } else { read }
                             }
@@ -10743,7 +10732,7 @@ impl ReducerRegistry {
             };
             t = match state.read_settled(ReducedValue::Type(t), q) {
                 ReducedValue::Type(t) => t,
-                ReducedValue::None | ReducedValue::FactMap(_) | ReducedValue::Effects(_) => return Ok(None),
+                ReducedValue::None | ReducedValue::Effects(_) => return Ok(None),
             };
             if open_above {
                 crate::util::ghost_stats::count("stored.answer_held_open");
@@ -10788,7 +10777,7 @@ impl ReducerRegistry {
                         let of_q = q.derive(of).at(Some(super::ReadPoint::position(site.start))).with_arity(None).with_demand(None);
                         let operand = match &*self.query_rec(bag, &of_q, state) {
                             ReducedValue::Type(t) => Some(t.clone()),
-                            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+                            ReducedValue::Effects(_) | ReducedValue::None => None,
                         };
                         match operand {
                             Some(n) if !n.receiver_arms().is_empty() && n.receiver_arms().iter().all(|a| a.without_hope().is_unsolved_name()) => {
@@ -10861,7 +10850,7 @@ impl ReducerRegistry {
                                 let held = {
                                     match &*self.query_rec(bag, &sub_q, state) {
                                         ReducedValue::Type(t) => Some(t.clone()),
-                                        ReducedValue::FactMap(_) | ReducedValue::Effects(_)
+                                        ReducedValue::Effects(_)
                                         | ReducedValue::None => None,
                                     }
                                 };
@@ -10916,7 +10905,7 @@ impl ReducerRegistry {
                                 {
                                     match &*self.query_rec(bag, &sub_q, state) {
                                         ReducedValue::Type(u) => Some(settle_self(u.clone(), &Some(t.clone()), class_order(q))),
-                                        ReducedValue::FactMap(_) | ReducedValue::Effects(_)
+                                        ReducedValue::Effects(_)
                                         | ReducedValue::None => None,
                                     }
                                 }
@@ -10947,7 +10936,7 @@ impl ReducerRegistry {
                                 {
                                     match &*self.query_rec(bag, &sub_q, state) {
                                         ReducedValue::Type(u) => Some(settle_self(u.clone(), &Some(t.clone()), class_order(q))),
-                                        ReducedValue::FactMap(_) | ReducedValue::Effects(_)
+                                        ReducedValue::Effects(_)
                                         | ReducedValue::None => None,
                                     }
                                 }
@@ -11255,7 +11244,7 @@ fn waits_on(bag: &WitnessBag, ctx: &BagContext, reads: &super::EdgeReads, call: 
 /// package, its name, and its place among those of both.
 fn sub_name(ctx: &BagContext, sid: SymbolId) -> String {
     let Some(sym) = ctx.symbols.get(sid.0 as usize) else { return String::new() };
-    let nth = ctx.symbols[..sid.0 as usize].iter().filter(|s| s.name == sym.name && s.package == sym.package && s.kind == sym.kind).count();
+    let nth = ctx.symbols.named_in(&sym.name, sym.package.as_deref()).take_while(|s| s.id != sid).filter(|s| s.kind == sym.kind).count();
     format!("{} {} {nth}", sym.package.as_deref().unwrap_or(""), sym.name)
 }
 

@@ -2,7 +2,7 @@
 //! member hover, handler hover, and the symbol-hover primitives —
 //! over the resolution and type queries.
 
-use super::shown::{NativeRoot, TypeDetail, TypeLabel, TypeWords};
+use super::shown::{TypeDetail, TypeLabel, TypeWords};
 use super::*;
 
 /// A type or name as Markdown prose. Outside a code span a client reads
@@ -130,28 +130,6 @@ impl FileAnalysis {
         sym.display_type_with(ty, &self.type_vocab())
     }
 
-    /// The NATIVE spelling a declaration would be written with for an
-    /// inferred type — `None` when the pack has no native spelling for it
-    /// (an ambiguous engine type, a class not visible by its leaf here, a
-    /// composite). What a quick-fix may write into the source at `site`;
-    /// display vocabulary (`LanguageConventions::type_label`) is a different
-    /// question.
-    pub fn native_type_spelling(&self, ty: impl Into<Shown>, site: Point) -> Option<String> {
-        match ty.into().native_root() {
-            NativeRoot::Class(n) => {
-                let (ns, leaf) = split_qualified(&n, self.names());
-                // the leaf must mean THIS class where it would be written
-                let seen = self
-                    .leaf_namespace(leaf)
-                    .or_else(|| self.use_map_at(site).and_then(|m| m.own_namespace).map(str::to_string));
-                (ns.is_none() || seen.is_none() || ns.map(str::to_string) == seen).then(|| leaf.to_string())
-            }
-            NativeRoot::Engine(root) => {
-                self.pack.native_type_spellings.iter().find(|(k, _)| *k == root).map(|(_, v)| v.clone())
-            }
-        }
-    }
-
     /// Hover for `mname` dispatched on `cn`; `via` names the dynamic method
     /// variable it was reached through (`$self->$via()`).
     fn method_hover_on(
@@ -244,7 +222,7 @@ impl FileAnalysis {
                     // return the tail method's POD. The dynamic-dispatch method
                     // token IS this variable, so the point lands in
                     // `method_name_span` only for the genuine case.
-                    let method_hover = self.refs.iter()
+                    let method_hover = self.refs.around(point)
                         .find(|mr| matches!(&mr.kind, RefKind::MethodCall { method_name_span, .. }
                                 if contains_point(method_name_span, point))
                             && mr.target_name != r.target_name);
@@ -316,10 +294,8 @@ impl FileAnalysis {
                             let idx = module_index?;
                             idx.visible_def_candidates(class, Acquire::Land).into_iter().find_map(|cached| {
                                 let whole = idx.whole_present(&cached);
-                                let sym = whole.symbols().iter().find(|s| {
+                                let sym = whole.symbols().named_in(member, Some(class.as_str())).find(|s| {
                                     !matches!(s.kind, SymKind::Sub | SymKind::Method)
-                                        && s.name == member
-                                        && s.package.as_deref() == Some(class.as_str())
                                         && whole.symbol_is_class_content(s)
                                 })?;
                                 Some(whole.format_symbol_hover(sym, "", Some(idx)))
@@ -337,12 +313,9 @@ impl FileAnalysis {
                 RefKind::HashKeyAccess { .. } => {
                     // The defs of the first owner that declares the key.
                     let owners = self.key_owner(r, module_index);
-                    let first = owners.declaring(|o| self.hash_key_defs_for_owner(o).iter().any(|d| d.name == r.target_name)).next().cloned();
+                    let first = owners.declaring(|o| self.key_defs_named(&r.target_name, o).next().is_some()).next().cloned();
                     if let Some(owner) = first {
-                        let defs = self.hash_key_defs_for_owner(&owner);
-                        let matching: Vec<_> = defs.iter()
-                            .filter(|d| d.name == r.target_name)
-                            .collect();
+                        let matching: Vec<_> = self.key_defs_named(&r.target_name, &owner).collect();
                         if !matching.is_empty() {
                             let lines: Vec<String> = matching.iter()
                                 .map(|d| {
@@ -417,10 +390,8 @@ impl FileAnalysis {
                 // scan needs symbols too; take the whole view.
                 idx.visible_def_candidates(&class, Acquire::Land).iter().find_map(|cached| {
                     let full = idx.whole_present(cached);
-                    let sym = full.symbols.iter().find(|s| {
+                    let sym = full.symbols.named_in(field, Some(class.as_str())).find(|s| {
                         matches!(s.kind, SymKind::Variable | SymKind::Field)
-                            && s.name == field
-                            && s.package.as_deref() == Some(class.as_str())
                             && full.symbol_is_class_content(s)
                     })?;
                     Some(render(&full, sym))
@@ -452,7 +423,7 @@ impl FileAnalysis {
         // is `(line_number, display_params)` rather than a `&Symbol`
         // reference so cross-file handlers (owned by other
         // FileAnalyses) flow through the same formatting path.
-        let here: Vec<&Symbol> = self.symbols.iter().filter(|s| self.handler_answers(s, key, module_index)).collect();
+        let here: Vec<&Symbol> = self.handlers_for(key, module_index).collect();
         let mut registrations: Vec<(usize, Vec<String>)> = here.iter()
             .filter_map(|s| match &s.detail {
                 SymbolDetail::Handler { params, .. } => Some((s.selection_span.start.row + 1, display_handler_params(params))),

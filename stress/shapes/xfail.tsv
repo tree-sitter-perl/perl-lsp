@@ -19,8 +19,9 @@ callback-table	--check	growth	work.steps
 # [Make rings and cliques grow linearly].
 clique	--heatmap	growth	work.steps
 clique	--heatmap	growth	work.bytes
-# [Make big files build in linear time]. It takes 7.6 to 10 s: 4 is a wall it
-# dies at on any box.
-ManyUses10000	--check	4
 write-chain	--check	growth	joins.test_paths
 unguarded-writes	--check	growth	work.steps
+# One name declared or used N times, and "find references" asked at each of
+# the N: every ask reads all the uses of the name.
+ManyConstants	--heatmap	growth	rows.
+ManyPyClasses	--heatmap	growth	rows.

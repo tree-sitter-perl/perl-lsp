@@ -24,7 +24,7 @@ impl FileAnalysis {
         // (name, leaf): a loader may name a package by either.
         let my_packages: Vec<(String, String)> = self
             .symbols
-            .iter()
+            .every()
             .filter(|s| matches!(s.kind, SymKind::Package | SymKind::Class))
             .map(|s| (s.name.clone(), split_qualified(&s.name, self.names()).1.to_string()))
             .collect();
@@ -139,6 +139,7 @@ impl FileAnalysis {
 
     /// Both halves of a reader's copy under `module_index`: the gates, and
     /// the receiver owners settled.
+    #[cfg(test)]
     pub fn view_verdicts(&self, module_index: Option<&dyn CrossFileLookup>) -> ViewVerdicts {
         ViewVerdicts { gates: self.gate_verdicts(module_index), receivers: Some(self.receiver_owner_classes(module_index)) }
     }
@@ -256,6 +257,7 @@ impl FileAnalysis {
     fn mint_gated(&self, verdict: impl Fn(usize) -> GateVerdict) -> GatedMint {
         use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let mut mint = GatedMint::default();
+        let mut minted: HashSet<(&str, SymKind, Option<String>, &str)> = HashSet::new();
         for (i, em) in self.plugin.gated_emissions.iter().enumerate() {
             let verdict = verdict(i);
             if !verdict.fires() {
@@ -266,10 +268,8 @@ impl FileAnalysis {
             let ns = Namespace::framework(em.plugin_id.clone());
             for gs in symbols {
                 let pkg = gs.on_class.clone().or_else(|| Some(em.package.clone()));
-                let same = |s: &Symbol| {
-                    s.name == gs.name && s.kind == gs.kind && s.package == pkg && s.namespace == ns
-                };
-                if self.symbols.iter().any(same) || mint.symbols.iter().any(same) {
+                let held = self.symbols.named_in(&gs.name, pkg.as_deref()).any(|s| s.kind == gs.kind && s.namespace == ns);
+                if held || !minted.insert((&gs.name, gs.kind, pkg.clone(), &em.plugin_id)) {
                     continue;
                 }
                 let id = SymbolId((self.symbols.len() + mint.symbols.len()) as u32);
@@ -518,7 +518,7 @@ impl FileAnalysis {
                 // guarded, so a mutual A↔B import declines to the raw bag rather
                 // than looping, and the tainted copy is never cached.
                 let mut enriched: Option<std::sync::Arc<FileAnalysis>> = None;
-                for sym in &whole.symbols {
+                for sym in whole.symbols.every() {
                     if !matches!(sym.kind, SymKind::Sub | SymKind::Method) {
                         continue;
                     }
@@ -645,7 +645,7 @@ impl FileAnalysis {
         let call_span = gated.call_span();
         let dispatcher = gated.dispatcher();
         self.refs
-            .iter()
+            .starting_at(call_span.start)
             .find(|r| {
                 r.span == call_span
                     && r.target_name == dispatcher
@@ -670,7 +670,7 @@ impl FileAnalysis {
         // as a real `DispatchCall` ref (files whose triggers fired).
         let materialized: HashSet<(Point, Point, String)> = self
             .refs
-            .iter()
+            .every()
             .filter_map(|r| match &r.kind {
                 RefKind::DispatchCall { dispatcher, .. } => {
                     Some((r.span.start, r.span.end, dispatcher.clone()))
@@ -798,7 +798,7 @@ impl FileAnalysis {
     ) -> Vec<DerefSite> {
         use crate::model::conventions::InvocantText;
         let mut out = Vec::new();
-        for r in self.refs() {
+        for r in self.refs().every() {
             let (receiver, form, place, dies_on_undef) = match &r.kind {
                 RefKind::MethodCall { invocant, .. } | RefKind::FieldAccess { invocant, .. } => {
                     // Only a scalar invocant can be undef/Optional; a
@@ -883,7 +883,7 @@ impl FileAnalysis {
         // class, and asking lands it.
         let missing: Vec<&Ref> = self
             .refs()
-            .iter()
+            .every()
             .filter(|r| r.access == AccessKind::Test)
             .filter(|r| split_qualified(&r.target_name, names).0.is_some_and(|ns| !ns.is_empty() && declared(ns)))
             .filter(|r| !declared(&r.target_name))
@@ -1106,7 +1106,7 @@ impl FileAnalysis {
     }
 
 
-    /// Rebuild the indices affected by enrichment (symbols, the ref
+    /// Rebuild the indices affected by enrichment (the ref
     /// name/target lookups, HashKeyAccess linkage).
     ///
     /// Enrichment re-owns HashKeyAccess refs (dropping their stale
@@ -1115,8 +1115,6 @@ impl FileAnalysis {
     /// `build_indices` uses, so the ref→target index stays accurate after a
     /// cross-file hash-key binding resolves.
     fn rebuild_enrichment_indices(&mut self) {
-        self.symbols.rebuild_indices();
-
         self.link_hash_key_defs();
 
         self.refs.refresh_name_target_indices(&self.pack.names);
