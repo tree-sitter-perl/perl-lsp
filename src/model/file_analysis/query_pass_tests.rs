@@ -283,3 +283,41 @@ fn reads_from_the_last_back_go_on_from_a_shorter_one() {
     let laid = crate::model::witnesses::writes_laid() - before;
     assert!(laid <= 64 * 6, "{laid} writes laid for {} reads", reads.len());
 }
+
+/// What `$s->{m}{v}` says of `$s` holds up to where a branch ends: the read
+/// in the first branch may use it, and the one in the second, past a reset,
+/// may not. Each keeps the fold it laid apart from the other's.
+#[test]
+fn a_read_takes_up_no_fold_laid_without_its_uses() {
+    let src = "package B; use strict;
+sub new {
+  my ($class, $s, $options) = @_;
+  my $self;
+  if ( $options->{lazy} ) {
+    my $o = Other->new( $s );
+    unless ($o->ok) { die 'no' }
+  }
+  my $v = $s->{m}{v} || '1.0';
+  if ( $v == 2 ) {
+    $self = $s;
+  }
+  else {
+    my $c = Conv->new( $s );
+    $self = $c->convert( v => 2 );
+  }
+  return bless $self, $class;
+}
+1;
+";
+    let fa = analyze(src);
+    let read = |row| fa.refs().iter().find(|r| r.target_name == "$s" && r.span.start.row == row).expect("a read of $s").span;
+    let _scope = crate::model::witnesses::FoldMemoScope::enter();
+    fa.expr_type_at_span(read(10), None);
+    let laid = || crate::model::witnesses::writes_laid();
+    let before = laid();
+    fa.expr_type_at_span(read(13), None);
+    assert!(laid() > before, "the second branch's read took the first's fold");
+    let before = laid();
+    fa.expr_type_at_span(read(10), None);
+    assert_eq!(laid(), before, "the first branch's read lays nothing again");
+}

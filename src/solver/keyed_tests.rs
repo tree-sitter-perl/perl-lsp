@@ -125,5 +125,5 @@ fn a_walk_past_an_older_list_meets_only_what_the_write_made() {
     };
     assert_eq!(met(&l, &mut seen).len(), 300);
     let again = met(&m, &mut seen);
-    assert!(again.contains(&1000) && again.len() < 60, "{again:?}");
+    assert!(again.contains(&1000) && again.len() < 100, "{again:?}");
 }

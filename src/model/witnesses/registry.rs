@@ -1685,6 +1685,9 @@ struct WriteFold {
     last_effective: Option<usize>,
     prev: Option<Point>,
     run: Option<HeldRun>,
+    /// How many of the writes, from the first, were laid without the uses
+    /// that hold at the read: those before its last reset.
+    bare: usize,
 }
 
 /// Calls in a row that may each write parts of a place
@@ -6616,6 +6619,11 @@ impl ReducerRegistry {
         // touch none of it.
         let marks = raw.iter().filter(|w| matches!(w.payload, WitnessPayload::Reset)).map(|w| w.span.start);
         let reset = marks.filter(|&s| point.is_none_or(|p| p.reaches(s))).max();
+        // The uses hold under the writes from `bare` on: a write before the
+        // last reset lays over what stood there, which they say nothing of.
+        let bare = reset.map_or(0, |r| delta_sites.partition_point(|&at| at < r));
+        let uses = if bare < delta_sites.len() { uses } else { Vec::new() };
+        let bare = if uses.is_empty() { 0 } else { bare };
         // A read of the place after an earlier one lays only the writes that
         // one did not (`WriteFold`). Only a top-level read keeps its fold:
         // laying a write under an open loop head reads the head's passes. A
@@ -6644,7 +6652,7 @@ impl ReducerRegistry {
         let mut run: Option<HeldRun> = None;
         let mut start = 0;
         if let Some((home, fk)) = &shared {
-            if let Some(prior) = state.write_folds_of(home, fk, &laid).into_iter().find_map(|kept| self.resume_write_fold(raw, &places, &delta_sites, kept)) {
+            if let Some(prior) = state.write_folds_of(home, fk, &laid).into_iter().find_map(|kept| self.resume_write_fold(raw, &places, &delta_sites, bare, kept)) {
                 crate::util::ghost_stats::count("write_fold.resumed");
                 state.replay_hit(Some(q), &prior.effect, Taint::CLEAN);
                 start = prior.fold.laid.len();
@@ -6684,6 +6692,7 @@ impl ReducerRegistry {
                             prev,
                             laid: laid[..$n].to_vec(),
                             run: run.clone(),
+                            bare: bare.min($n),
                         };
                         let paid = Paid::of(node);
                         state.keep_write_fold(&home, fk.clone(), fold, &effect, paid.clone());
@@ -6910,6 +6919,7 @@ impl ReducerRegistry {
         raw: &[&Witness],
         places: &[Option<usize>],
         sites: &[Point],
+        bare: usize,
         (fold, effect, paid): KeptWriteFold,
     ) -> Option<ResumedWriteFold> {
         let n = fold.laid.len();
