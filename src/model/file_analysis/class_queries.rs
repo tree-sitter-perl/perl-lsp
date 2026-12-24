@@ -269,12 +269,19 @@ impl FileAnalysis {
         shared_candidates(classes.iter().map(members_of))
     }
 
+    /// One pass over a class's member list: it types every member, and they
+    /// call each other, so an answer one needed serves the rest.
+    fn member_list_pass<'a>(&'a self, module_index: Option<&'a dyn CrossFileLookup>) -> (crate::model::witnesses::ResolutionSession, crate::model::witnesses::FoldMemoScope<'a>) {
+        (crate::model::witnesses::ResolutionSession::enter(module_index), self.query_pass(module_index))
+    }
+
     /// Complete methods for a known class name, walking the inheritance chain.
     pub fn complete_methods_for_class(
         &self,
         class_name: &str,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Vec<CompletionCandidate> {
+        let _pass = self.member_list_pass(module_index);
         let mut candidates = Vec::new();
         let mut seen_names: HashSet<String> = HashSet::new();
 
@@ -467,6 +474,7 @@ impl FileAnalysis {
         on_receiver: bool,
         offers: Option<MemberReach>,
     ) -> Vec<CompletionCandidate> {
+        let _pass = self.member_list_pass(module_index);
         let mut candidates = Vec::new();
         let site = NamingSite::in_class(self, requesting_class, module_index);
         let reaches_instance = on_receiver && site.in_lineage(class_name);
