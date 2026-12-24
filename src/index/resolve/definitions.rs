@@ -640,13 +640,11 @@ impl<'a> CandidateSet<'a> {
             if let Some(r) = analysis.ref_at(point) {
                 if let Some(inv) = r.member_site().and_then(|m| m.invocant_span) {
                     if let Some(recv_ty) = analysis.expr_type_at_span(inv, self.idx()) {
-                        if recv_ty.as_parametric().is_some() {
+                        if recv_ty.is_template_instance() {
                             let member = r.unqualified_target_name(analysis.names());
                             let mut out: Vec<RefLocation> = Vec::new();
-                            for (class, _) in
-                                analysis.dispatch_ladder_of(&recv_ty, self.idx())
-                            {
-                                let Some(loc) = self.member_def_location(&class, member)
+                            for on in analysis.dispatch_ladder_of(&recv_ty, self.idx()) {
+                                let Some(loc) = self.member_def_location(&on.class, member)
                                 else {
                                     continue;
                                 };
@@ -675,25 +673,20 @@ impl<'a> CandidateSet<'a> {
             if let (Some(source), Some(r)) = (self.source, analysis.ref_at(point)) {
                 if matches!(r.kind, RefKind::PackageRef) {
                     if let Some(spelling) = template_instance_spelling(source, r.span) {
-                        if let Some(p) =
-                            crate::model::file_analysis::ParametricType::instance_from_spelling(&spelling)
-                        {
-                            let t = crate::model::file_analysis::InferredType::Parametric(p);
-                            let mut out: Vec<RefLocation> = Vec::new();
-                            for (class, _) in analysis.dispatch_ladder_of(&t, self.idx()) {
-                                let Some(idx) = self.idx() else { break };
-                                let Some(loc) = self.type_def_location(&class, idx) else {
-                                    continue;
-                                };
-                                if !out.iter().any(|l| {
-                                    file_key_eq(&l.key, &loc.key) && l.span == loc.span
-                                }) {
-                                    out.push(loc);
-                                }
+                        let mut out: Vec<RefLocation> = Vec::new();
+                        for on in analysis.dispatch_ladder_spelled(&spelling, self.idx()) {
+                            let Some(idx) = self.idx() else { break };
+                            let Some(loc) = self.type_def_location(&on.class, idx) else {
+                                continue;
+                            };
+                            if !out.iter().any(|l| {
+                                file_key_eq(&l.key, &loc.key) && l.span == loc.span
+                            }) {
+                                out.push(loc);
                             }
-                            if !out.is_empty() {
-                                return out;
-                            }
+                        }
+                        if !out.is_empty() {
+                            return out;
                         }
                     }
                 }

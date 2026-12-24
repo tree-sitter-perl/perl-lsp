@@ -148,12 +148,9 @@ impl FileAnalysis {
         let package = sym.package.clone()?;
         let mark = |key: &str, scope| Mark { ns: PROBE.into(), key: key.into(), value: String::new(), scope };
         let (value, class) = (mark("value", MarkScope::Value), mark("class", MarkScope::Class));
-        let receiver = InferredType::branded(InferredType::ClassName(package), vec![value.clone(), class.clone()]);
-        let Some(InferredType::Branded { marks, .. }) =
-            self.symbol_return_type_with_receiver(sym.id, None, module_index, Some(receiver))
-        else {
-            return None;
-        };
+        let receiver = object_of(package).marked(vec![value.clone(), class.clone()]);
+        let returned = self.symbol_return_type_with_receiver(sym.id, None, module_index, Some(receiver))?;
+        let marks = returned.marks();
         if marks.contains(&value) {
             // Spelled as the callable writes its receiver. One it never
             // declares (php's `$this`) has no symbol to spell it by yet
