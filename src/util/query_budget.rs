@@ -96,8 +96,6 @@ thread_local! {
     static LIMIT: Cell<Budgets> = const { Cell::new(Budgets { work: DEFAULT_WORK, bytes: DEFAULT_BYTES }) };
     static FRAMES: RefCell<Vec<Frame>> = const { RefCell::new(Vec::new()) };
     static LEDGER: RefCell<Ledger> = RefCell::new(Ledger::default());
-    /// The top-level query the open frames belong to (`CostNode::origin`).
-    static ORIGIN: Cell<u64> = const { Cell::new(0) };
     static STARTED: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
     static CUT_AT: Cell<Option<std::time::Duration>> = const { Cell::new(None) };
     /// What the meter was charged: exact charges, and a hit's `bound` where
@@ -114,6 +112,68 @@ thread_local! {
     /// Every shared answer taken on this thread (`take`). Monotone, so
     /// `measure` can check that the work it measured took none.
     static TAKEN: Cell<u64> = const { Cell::new(0) };
+    /// The top-level query the open frames belong to: its close order and
+    /// the clock its frames open and close by.
+    static LOG: RefCell<Option<Arc<OriginLog>>> = const { RefCell::new(None) };
+    static TICK: Cell<u64> = const { Cell::new(0) };
+}
+
+/// One top-level query's frames in the order they opened and closed, with
+/// what each closed frame spent itself, summed as it goes. Frames nest, so
+/// every frame closed while another was open is reachable from it: a node's
+/// reach within its own query is the one run of ticks its frame spanned.
+pub struct OriginLog {
+    id: u64,
+    /// (tick a frame closed at, the `own` of every frame closed up to it).
+    closes: std::sync::RwLock<Vec<(u64, Cost)>>,
+}
+
+impl OriginLog {
+    fn new(id: u64) -> Arc<OriginLog> {
+        Arc::new(OriginLog { id, closes: std::sync::RwLock::new(Vec::new()) })
+    }
+
+    fn heap_bytes(&self) -> usize {
+        std::mem::size_of::<OriginLog>() + self.closes.read().unwrap_or_else(|e| e.into_inner()).capacity() * std::mem::size_of::<(u64, Cost)>()
+    }
+
+    fn record(&self, tick: u64, own: Cost) {
+        let mut c = self.closes.write().unwrap_or_else(|e| e.into_inner());
+        let sum = c.last().map_or(Cost::default(), |&(_, s)| s);
+        c.push((tick, add(sum, own)));
+    }
+
+    /// The `own` of every frame closed at a tick in `lo..=hi`.
+    fn sum(&self, lo: u64, hi: u64) -> Cost {
+        let c = self.closes.read().unwrap_or_else(|e| e.into_inner());
+        let upto = |t: u64| {
+            let i = c.partition_point(|&(k, _)| k <= t);
+            if i == 0 { Cost::default() } else { c[i - 1].1 }
+        };
+        let (a, b) = (if lo == 0 { Cost::default() } else { upto(lo - 1) }, upto(hi));
+        Cost { work: b.work - a.work, bytes: b.bytes - a.bytes }
+    }
+}
+
+/// A run of one query's ticks.
+#[derive(Clone)]
+struct Span {
+    log: Arc<OriginLog>,
+    lo: u64,
+    hi: u64,
+}
+
+/// Sort by query then start, and join runs that touch.
+fn normalize(mut v: Vec<Span>) -> Vec<Span> {
+    v.sort_by_key(|s| (s.log.id, s.lo));
+    let mut out: Vec<Span> = Vec::with_capacity(v.len());
+    for s in v {
+        match out.last_mut() {
+            Some(l) if l.log.id == s.log.id && s.lo <= l.hi.saturating_add(1) => l.hi = l.hi.max(s.hi),
+            _ => out.push(s),
+        }
+    }
+    out
 }
 
 /// The meter of the query this guard opened, or of the one it is nested in.
@@ -138,7 +198,8 @@ pub fn enter() -> QueryGuard {
             SPENT.with(|s| s.set(None));
             FRAMES.with(|f| f.borrow_mut().clear());
             LEDGER.with(|l| l.borrow_mut().clear());
-            ORIGIN.with(|o| o.set(NEXT_ORIGIN.fetch_add(1, Ordering::Relaxed)));
+            LOG.with(|l| *l.borrow_mut() = Some(OriginLog::new(NEXT_ORIGIN.fetch_add(1, Ordering::Relaxed))));
+            TICK.with(|t| t.set(0));
             CUT_AT.with(|c| c.set(None));
             if trace_enabled() {
                 STARTED.with(|t| t.set(Some(std::time::Instant::now())));
@@ -323,12 +384,13 @@ pub fn own_lane<R>(key: u64, f: impl FnOnce() -> R) -> OwnLane<R> {
         limit: Budgets,
         frames: Vec<Frame>,
         ledger: Ledger,
-        origin: u64,
         started: Option<std::time::Instant>,
         cut_at: Option<std::time::Duration>,
         used: Cost,
         excess: Cost,
         spent: Option<Lane>,
+        log: Option<Arc<OriginLog>>,
+        tick: u64,
     }
     impl Drop for Saved {
         fn drop(&mut self) {
@@ -336,12 +398,13 @@ pub fn own_lane<R>(key: u64, f: impl FnOnce() -> R) -> OwnLane<R> {
             LIMIT.with(|l| l.set(self.limit));
             FRAMES.with(|f| *f.borrow_mut() = std::mem::take(&mut self.frames));
             LEDGER.with(|l| *l.borrow_mut() = std::mem::take(&mut self.ledger));
-            ORIGIN.with(|o| o.set(self.origin));
             STARTED.with(|t| t.set(self.started));
             CUT_AT.with(|c| c.set(self.cut_at));
             USED.with(|u| u.set(self.used));
             EXCESS.with(|e| e.set(self.excess));
             SPENT.with(|s| s.set(self.spent));
+            LOG.with(|l| *l.borrow_mut() = self.log.take());
+            TICK.with(|t| t.set(self.tick));
         }
     }
     let limit = limits();
@@ -351,12 +414,13 @@ pub fn own_lane<R>(key: u64, f: impl FnOnce() -> R) -> OwnLane<R> {
             limit,
             frames: FRAMES.with(|f| std::mem::take(&mut *f.borrow_mut())),
             ledger: LEDGER.with(|l| std::mem::take(&mut *l.borrow_mut())),
-            origin: ORIGIN.with(|o| o.get()),
             started: STARTED.with(|t| t.get()),
             cut_at: CUT_AT.with(|c| c.get()),
             used: USED.with(|u| u.get()),
             excess: EXCESS.with(|e| e.get()),
             spent: SPENT.with(|s| s.get()),
+            log: LOG.with(|l| l.borrow_mut().take()),
+            tick: TICK.with(|t| t.get()),
         };
         let guard = enter();
         LIMIT.with(|l| l.set(limit));
@@ -418,8 +482,6 @@ pub fn flush_trace() {
 pub struct CostNode {
     /// The question, hashed.
     key: u64,
-    /// The top-level query that walked it.
-    origin: u64,
     own: Cost,
     /// `own` plus each dependency's bound (`tight`), saturating: the cold
     /// walk counted along every path, so a node two paths reach counts
@@ -430,6 +492,16 @@ pub struct CostNode {
     /// the first time `bound` is too loose to decide a hit, and kept.
     whole: std::sync::OnceLock<Cost>,
     deps: Box<[Arc<CostNode>]>,
+    /// The top-level query that walked it, and the ticks of that query's
+    /// clock its frame opened and closed at.
+    log: Arc<OriginLog>,
+    t0: u64,
+    t1: u64,
+    /// Every node it reaches, as runs of their queries' ticks: worked out
+    /// the first time `whole` is, from its deps' runs, and kept. A frame's
+    /// own run holds every frame its query closed while it was open, so a
+    /// chain of answers within one query is one run, not one entry each.
+    reach: std::sync::OnceLock<Arc<[Span]>>,
 }
 
 /// A node's dependencies are as deep as the chase that made it (a fluent
@@ -457,28 +529,36 @@ impl CostNode {
     }
 
     fn whole(&self) -> Cost {
-        *self.whole.get_or_init(|| {
-            let mut seen: HashSet<usize, Fixed> = HashSet::default();
-            seen.insert(self as *const CostNode as usize);
-            let mut stack: Vec<&CostNode> = vec![self];
-            let mut cost = Cost::default();
-            while let Some(n) = stack.pop() {
-                cost = add(cost, n.own);
-                for d in n.deps.iter() {
-                    if seen.insert(&**d as *const CostNode as usize) {
-                        stack.push(d);
-                    }
-                }
+        *self.whole.get_or_init(|| self.runs().iter().fold(Cost::default(), |c, r| add(c, r.log.sum(r.lo, r.hi))))
+    }
+
+    /// This node's runs, working out and keeping every dep's on the way,
+    /// without recursing (a chain is as deep as the chase that made it).
+    fn runs(&self) -> Arc<[Span]> {
+        let mut stack: Vec<(&CostNode, bool)> = vec![(self, false)];
+        while let Some((n, ready)) = stack.pop() {
+            if n.reach.get().is_some() {
+                continue;
             }
-            cost
-        })
+            if !ready {
+                stack.push((n, true));
+                stack.extend(n.deps.iter().filter(|d| d.reach.get().is_none()).map(|d| (&**d, false)));
+                continue;
+            }
+            let mut v = vec![Span { log: Arc::clone(&n.log), lo: n.t0, hi: n.t1 }];
+            for d in n.deps.iter() {
+                v.extend(d.reach.get().expect("a dep's runs are worked out before its holder's").iter().cloned());
+            }
+            let _ = n.reach.set(normalize(v).into());
+        }
+        Arc::clone(self.reach.get().expect("worked out above"))
     }
 
     /// The node itself and its edges. What lies beneath is the deps' own:
     /// a node shared by many answers is charged where it is held, not once
     /// per answer reaching it.
     pub fn heap_bytes(&self) -> usize {
-        std::mem::size_of::<CostNode>() + std::mem::size_of_val(&*self.deps)
+        std::mem::size_of::<CostNode>() + std::mem::size_of_val(&*self.deps) + self.reach.get().map_or(0, |r| std::mem::size_of_val(&**r))
     }
 
     /// The bytes of the graph this node keeps alive that `first` has not
@@ -487,13 +567,17 @@ impl CostNode {
     /// sweep tier, the overlay) passes one `first` across its entries and so
     /// counts each node once however many answers reach it; a node `first`
     /// declines is skipped with what lies beneath it, which the entry that
-    /// claimed it already counted.
+    /// claimed it already counted. A query's log is counted with the first
+    /// of its nodes `first` claims, by the log's own address.
     pub fn graph_bytes(node: &Arc<CostNode>, mut first: impl FnMut(usize) -> bool) -> usize {
         let mut bytes = 0usize;
         let mut stack = vec![node];
         while let Some(n) = stack.pop() {
             if !first(Arc::as_ptr(n) as usize) {
                 continue;
+            }
+            if first(Arc::as_ptr(&n.log) as usize) {
+                bytes = bytes.saturating_add(n.log.heap_bytes());
             }
             bytes = bytes.saturating_add(n.heap_bytes());
             stack.extend(n.deps.iter());
@@ -505,11 +589,13 @@ impl CostNode {
 /// Shallow for the same reason: a derived `Debug` recurses through `deps`.
 impl std::fmt::Debug for CostNode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CostNode").field("key", &self.key).field("origin", &self.origin).field("own", &self.own).field("bound", &self.bound).field("deps", &self.deps.len()).finish()
+        f.debug_struct("CostNode").field("key", &self.key).field("origin", &self.log.id).field("own", &self.own).field("bound", &self.bound).field("deps", &self.deps.len()).finish()
     }
 }
 
 struct Frame {
+    /// The tick it opened at.
+    t0: u64,
     start: Cost,
     /// What the frames and hits beneath it spent: not its own.
     beneath: Cost,
@@ -554,7 +640,8 @@ pub fn open_frame() -> CostFrame {
     let start = charged();
     let depth = FRAMES.with(|f| {
         let mut f = f.borrow_mut();
-        f.push(Frame { start, beneath: Cost::default(), deps: Deps::default() });
+        let t0 = TICK.with(|t| t.replace(t.get() + 1));
+        f.push(Frame { t0, start, beneath: Cost::default(), deps: Deps::default() });
         f.len() - 1
     });
     CostFrame { depth: Some(depth) }
@@ -569,7 +656,10 @@ impl CostFrame {
         let total = Cost { work: now.work.saturating_sub(frame.start.work), bytes: now.bytes.saturating_sub(frame.start.bytes) };
         let own = Cost { work: total.work.saturating_sub(frame.beneath.work), bytes: total.bytes.saturating_sub(frame.beneath.bytes) };
         let bound = frame.deps.nodes.iter().fold(own, |b, d| add(b, d.tight()));
-        let node = Arc::new(CostNode { key, origin: ORIGIN.with(|o| o.get()), own, bound, whole: Default::default(), deps: frame.deps.nodes.into_boxed_slice() });
+        let t1 = TICK.with(|t| t.replace(t.get() + 1));
+        let log = LOG.with(|l| l.borrow().clone()).expect("a metered frame belongs to a query, which opened a log");
+        log.record(t1, own);
+        let node = Arc::new(CostNode { key, own, bound, whole: Default::default(), deps: frame.deps.nodes.into_boxed_slice(), log, t0: frame.t0, t1, reach: Default::default() });
         LEDGER.with(|l| l.borrow_mut().log(Pending::Closed(Arc::clone(&node))));
         FRAMES.with(|f| {
             if let Some(parent) = f.borrow_mut().last_mut() {
@@ -669,15 +759,15 @@ struct Paid {
 
 impl Paid {
     fn holds(&self, n: &Arc<CostNode>) -> bool {
-        self.nodes.contains(&(Arc::as_ptr(n) as usize)) || self.keys.get(&n.key).is_some_and(|&o| o != n.origin)
+        self.nodes.contains(&(Arc::as_ptr(n) as usize)) || self.keys.get(&n.key).is_some_and(|&o| o != n.log.id)
     }
 
     fn mark(&mut self, n: &Arc<CostNode>) {
         if self.nodes.insert(Arc::as_ptr(n) as usize) {
             self.held.push(Arc::clone(n));
         }
-        let o = self.keys.entry(n.key).or_insert(n.origin);
-        if *o != n.origin {
+        let o = self.keys.entry(n.key).or_insert(n.log.id);
+        if *o != n.log.id {
             *o = u64::MAX;
         }
     }
@@ -1008,6 +1098,42 @@ mod tests {
         });
     }
 
+    /// A node's cold walk is the frames its own run holds plus what its
+    /// deps reach, each once: an answer one query closed earlier and handed
+    /// back to a later frame of the same query lies outside that frame's
+    /// run and counts once, and so does the answer two of another query's
+    /// answers share.
+    #[test]
+    fn a_whole_walk_counts_each_node_once_across_runs_and_queries() {
+        let (a, b) = {
+            let _q = enter();
+            let a = open_frame();
+            let shared = {
+                let f = open_frame();
+                charge_work(10);
+                f.close(1).expect("metered")
+            };
+            charge_work(1);
+            let a = a.close(2).expect("metered");
+            let b = open_frame();
+            reuse(Some(&shared));
+            charge_work(2);
+            (a, b.close(3).expect("metered"))
+        };
+        assert_eq!(a.whole().work, 11);
+        assert_eq!(b.whole().work, 12, "the shared answer closed before b opened, outside b's run");
+        let top = {
+            let _q = enter();
+            let f = open_frame();
+            assert!(hit(Some(&a)));
+            assert!(hit(Some(&b)));
+            charge_work(3);
+            f.close(4).expect("metered")
+        };
+        assert_eq!(top.whole().work, 16, "3 + 1 + 10 + 2: the shared answer once");
+        assert_eq!(top.runs().len(), 2, "the other query's frames are one run, this query's frame another");
+    }
+
     /// A holder counts the whole graph an answer keeps alive, and a node two
     /// of its answers reach once.
     #[test]
@@ -1022,8 +1148,8 @@ mod tests {
         };
         let mut seen = HashSet::new();
         let whole = CostNode::graph_bytes(&parent, |p| seen.insert(p));
-        assert_eq!(whole, parent.heap_bytes() + child.heap_bytes());
+        assert_eq!(whole, parent.heap_bytes() + child.heap_bytes() + parent.log.heap_bytes(), "one query's log, counted once");
         assert_eq!(CostNode::graph_bytes(&child, |p| seen.insert(p)), 0, "already counted through the parent");
-        assert_eq!(CostNode::graph_bytes(&child, |_| true), child.heap_bytes());
+        assert_eq!(CostNode::graph_bytes(&child, |_| true), child.heap_bytes() + child.log.heap_bytes());
     }
 }
