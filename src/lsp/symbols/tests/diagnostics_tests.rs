@@ -1083,6 +1083,34 @@ fn a_ref_test_asks_for_the_very_class() {
     assert_eq!(guard("A->new", "ref($x) eq 'Not::Declared'"), none, "it may be below A");
 }
 
+/// A guard is judged on the value it reads, which a part of the condition
+/// that runs before it may have written or tested.
+#[test]
+fn a_guard_is_judged_where_it_reads_its_subject() {
+    let guard = |test: &str| -> Vec<String> {
+        guard_diags(&format!(
+            "package Block;\nsub new {{ bless {{}}, shift }}\npackage Leaf;\nsub new {{ bless {{}}, shift }}\npackage main;\nsub g {{\n    my ($e) = @_;\n    my $p = Leaf->new;\n    {test}\n    return $p;\n}}\n1;\n"
+        ))
+        .into_iter()
+        .map(|(c, _)| c)
+        .collect()
+    };
+    let none = Vec::<String>::new();
+    for test in [
+        "$p = $e->parent and $p->isa('Block') or return;",
+        "($p = $e->parent) && $p->isa('Block') or return;",
+        "return unless ($p = $e->parent) && $p->isa('Block');",
+        "if ($p = $e->parent and $p->isa('Block')) { return 1 }",
+        "if ($e) { 1 } elsif (($p = $e->parent) && $p->isa('Block')) { return 1 }",
+        "return if ($p = $e->parent) && ref($p) eq 'Block';",
+    ] {
+        assert_eq!(guard(test), none, "{test}");
+    }
+    assert_eq!(guard("if ($p = Leaf->new and $p->isa('Block')) { return 1 }"), ["contradictory-guard"]);
+    assert_eq!(guard("if ($p->isa('Block') and $p = $e->parent) { return 1 }"), ["contradictory-guard"]);
+    assert_eq!(guard("$p = $e ? Leaf->new : undef; if (defined $p && defined $p) { return 1 }"), ["redundant-guard"], "the second");
+}
+
 #[test]
 fn d3_d4_off_by_default() {
     let src = r#"

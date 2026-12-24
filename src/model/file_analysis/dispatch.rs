@@ -1677,8 +1677,7 @@ pub enum ClassTest {
 
 /// A guard condition recorded at build time for the redundancy diagnostics
 /// (D3/D4). The narrowing engine already recognizes these; this captures
-/// the subject + predicate + the point to read the subject's PRIOR type
-/// (in the guard, before any narrowed region).
+/// the subject + predicate + the point where the guard reads the subject.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GuardSite {
     pub subject: Place,
@@ -1692,9 +1691,9 @@ pub struct GuardSite {
     /// Diagnostic range: the guard literal (the predicate plus the `!`s
     /// applied directly to it), not the whole condition around it.
     pub span: Span,
-    /// Where to read the subject's prior (un-narrowed) type.
+    /// Where the guard reads its subject: before what it proves holds.
     #[serde(with = "PointDef")]
-    pub before_point: Point,
+    pub read_at: Point,
     /// For a guard on a statement (`STMT if G`, `G or STMT`), what the
     /// statement runs: the call it makes (the value an assignment stores),
     /// else the statement. The guard decides the rest of the block only where

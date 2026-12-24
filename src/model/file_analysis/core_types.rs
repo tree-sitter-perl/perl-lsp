@@ -1423,6 +1423,33 @@ pub fn cut_region(region: Span, cuts: impl IntoIterator<Item = Option<Point>>) -
     (key(&region.start) < key(&end)).then_some(Span { start: region.start, end })
 }
 
+/// A fact about a variable that holds over a region, before the variable is
+/// bound.
+#[derive(Debug, Clone)]
+pub struct VariableRegion {
+    pub fact: crate::model::witnesses::Witness,
+    /// For what a test proves: what of its condition runs after it.
+    pub since: Option<Span>,
+}
+
+/// Where what a test proves of a place holds over `region`. The proof is of
+/// the value the test read, so a write in what ran between that read and the
+/// region (`since`: `$x->isa('A') and $x = f()`) leaves nothing of it, and a
+/// write inside the region ends it there. `disturbed` answers the earliest
+/// write of the place in a span.
+pub fn proved_region(region: Span, since: &[Span], disturbed: impl Fn(Span) -> Option<Point>) -> Option<Span> {
+    still_proved(since, &disturbed).then(|| cut_region(region, [disturbed(region)]))?
+}
+
+/// Whether nothing that ran `since` a test read a place wrote it.
+pub fn still_proved(since: &[Span], disturbed: impl Fn(Span) -> Option<Point>) -> bool {
+    since.iter().all(|ran| {
+        // A write that ends where the read does is the one the test read.
+        let start = Point { row: ran.start.row, column: ran.start.column + 1 };
+        start > ran.end || disturbed(Span { start, end: ran.end }).is_none()
+    })
+}
+
 /// The other symbols `sym`'s declaration token minted: the ring
 /// `Symbol::declared_with` links, `sym` left out.
 pub fn declared_together<'s>(symbols: &'s [Symbol], sym: &'s Symbol) -> impl Iterator<Item = &'s Symbol> + 's {
