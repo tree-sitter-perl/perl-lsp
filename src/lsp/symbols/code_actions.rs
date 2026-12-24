@@ -148,6 +148,10 @@ pub fn pack_diagnostics(
     module_index: &ModuleIndex,
     options: DiagnosticOptions,
 ) -> Vec<Diagnostic> {
+    // One resolution and one pass of answers serve every lint, as a Perl
+    // file's do (`collect_diagnostics`).
+    let _session = crate::model::witnesses::ResolutionSession::enter_with_receivers(module_index);
+    let _pass = analysis.query_pass(Some(module_index));
     let mut diags = pack_member_op_diagnostics(analysis);
     diags.extend(pack_member_op_peel_diagnostics(analysis));
     diags.extend(super::diagnostics::widening_diagnostics(analysis, module_index));

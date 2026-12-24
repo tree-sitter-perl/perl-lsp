@@ -639,9 +639,14 @@ impl FileAnalysis {
             // nothing (`??=` fills only that, or a guard proves it unset)
             // is initialised; one that surely holds a value is set again,
             // which fails at runtime. A value nothing typed says neither.
-            let held = r.access_place().and_then(|place| self.place_type_at(place, r.read_point_at(site.name_span.start), module_index));
-            let lazy = r.access == AccessKind::WriteIfUnset || held.as_ref().is_some_and(|t| t.is_undef());
-            let set = !lazy && held.is_some_and(|t| t.is_known() && !t.may_be_undef());
+            // Only a write-once member turns on it, and few files have one.
+            let state = std::cell::LazyCell::new(|| {
+                let held = r.access_place().and_then(|place| self.place_type_at(place, r.read_point_at(site.name_span.start), module_index));
+                let lazy = r.access == AccessKind::WriteIfUnset || held.as_ref().is_some_and(|t| t.is_undef());
+                let set = !lazy && held.is_some_and(|t| t.is_known() && !t.may_be_undef());
+                (lazy, set)
+            });
+            let (lazy, set) = (|| state.0, || state.1);
             let in_constructor = self.scope_chain(r.scope).iter().any(|&sc| {
                 self.scope(sc)
                     .owner
@@ -663,7 +668,7 @@ impl FileAnalysis {
                 };
                 let scope = flags.set_scope();
                 let write_once = flags.contains(SymbolFlags::READONLY);
-                if scope == AccessScope::Anywhere && (!write_once || ((in_constructor || lazy) && !set)) {
+                if scope == AccessScope::Anywhere && (!write_once || ((in_constructor || lazy()) && !set())) {
                     return false;
                 }
                 let declaring = res.class();
@@ -681,8 +686,8 @@ impl FileAnalysis {
                     // Only a write-once member has a place it is set in good
                     // form; a write from outside the family to one any code
                     // may set is what its set scope declares.
-                    _ if write_once && in_family && set => MisplacedWriteKind::AlreadySet,
-                    _ if write_once && in_family && !in_constructor && !lazy => {
+                    _ if write_once && in_family && set() => MisplacedWriteKind::AlreadySet,
+                    _ if write_once && in_family && !in_constructor && !lazy() => {
                         MisplacedWriteKind::OutsideConstructor
                     }
                     _ => return false,
