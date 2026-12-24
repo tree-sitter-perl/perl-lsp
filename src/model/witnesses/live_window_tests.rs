@@ -59,9 +59,6 @@ fn perl_chain(links: usize) -> String {
 /// reading them all is quadratic.
 #[test]
 fn a_chain_build_reads_each_write_a_bounded_number_of_times() {
-    // Under either equivalence net every build has a twin (window off, or
-    // memo off) that pays the quadratic read this pins; the nets check
-    // answers, not cost.
     let cost = |links| {
         let src = perl_chain(links);
         let mut parser = tree_sitter::Parser::new();
