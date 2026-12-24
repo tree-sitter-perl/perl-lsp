@@ -32,7 +32,7 @@ fn ask(fa: &FileAnalysis, sub: &str, work: u64) -> Option<InferredType> {
 fn ask_with(fa: &FileAnalysis, sub: &str, idx: Option<&dyn CrossFileLookup>, work: u64) -> Option<InferredType> {
     let before = crate::model::witnesses::query_rec_bodies();
     let start = Instant::now();
-    let t = fa.sub_return_type_at_arity_ctx(sub, None, idx);
+    let t = fa.sub_return_type_at_arity_ctx(sub, crate::model::witnesses::ArgCount::NoCall, idx);
     let (bodies, wall) = (crate::model::witnesses::query_rec_bodies() - before, start.elapsed());
     assert!(wall < WALL, "{sub} took {wall:?}");
     assert!(bodies <= work, "{sub} reduced {bodies} attachments, over {work}");

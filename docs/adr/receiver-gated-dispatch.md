@@ -54,7 +54,7 @@ isa-check runs at **query time**:
   (`FileAnalysis::dispatch_at`) both route through it, so a call site in a
   NON-open workspace/dependency file surfaces exactly like an open one.
 - The receiver class is the receiver expression's value, read with the
-  asker's index (`expr_type_at_span`; the call's MethodCall ref when the
+  asker's index (`expr_type_whole`; the call's MethodCall ref when the
   candidate names no receiver) — gate *input*, distinct from gated
   *content*. The build records the expression, never its class. Only the handler-link payload (name, owner) is protected.
 

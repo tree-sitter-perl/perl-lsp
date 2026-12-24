@@ -3,9 +3,12 @@
 # for one that no longer differs until its row is dropped here. A file that is
 # not listed must not differ: a row is added only for a cause that is written
 # down, never to turn the nightly run green.
-/usr/share/perl/5.38.2/B/Op_private.pm
+# Cause of Dpkg/Control/FieldsCore.pm: a closed system's answers are printed as
+# trees under a budget sized from its equations, and which unknowns are closed
+# together follows the first question, so where the print stops does too.
 /usr/share/perl/5.38.2/CPAN/Meta/Merge.pm
 /usr/share/perl/5.38.2/ExtUtils/MakeMaker.pm
 /usr/share/perl/5.38.2/Math/BigInt.pm
 /usr/share/perl/5.38.2/TAP/Parser/Iterator/Process.pm
 /usr/share/perl/5.38.2/Unicode/UCD.pm
+/usr/share/perl5/Dpkg/Control/FieldsCore.pm

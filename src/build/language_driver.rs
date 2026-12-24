@@ -1169,6 +1169,8 @@ fn remap_spans(
     let crate::build::query_extract::SkeletonAnalysis {
         // ids, not positions.
         exprs: _,
+        // the transformed text itself, which its byte ranges point into.
+        source: _,
         symbols,
         refs,
         imports: _,
@@ -1263,7 +1265,7 @@ fn remap_spans(
             start,
             end,
             scope: _,
-            invocant,
+            receiver,
             member_op,
             arg_count: _,
             constructs: _,
@@ -1277,11 +1279,11 @@ fn remap_spans(
         for (_, sp) in arg_keys.iter_mut() {
             *sp = rspan(*sp);
         }
-        // The invocant span is consumed via `expr_type_at_span` (member
+        // The invocant span is consumed via `expr_type_whole` (member
         // resolution); the member-op span rides the MethodCall ref. Both
         // die on the spliced line if left in transformed coords.
-        if let Some((sp, _text, _expr)) = invocant {
-            *sp = rspan(*sp);
+        if let Some(recv) = receiver {
+            recv.span = rspan(recv.span);
         }
         if let Some((_op, sp)) = member_op {
             *sp = rspan(*sp);
@@ -1336,7 +1338,7 @@ fn remap_spans(
     for (_, span, _) in class_returns.iter_mut() {
         *span = rspan(*span);
     }
-    // Member writes settle through `expr_type_at_span` on the receiver and an
+    // Member writes settle through `expr_type_whole` on the receiver and an
     // edge to the value's `Expr`, both of which speak original coords.
     for w in member_writes.iter_mut() {
         let crate::build::query_extract::MemberWrite { receiver, member: _, spaces: _, value, value_expr: _, place: _ } = w;
@@ -1376,7 +1378,7 @@ fn remap_spans(
     // witness left in transformed coords lands past the original query point
     // and the temporal fold drops it. Remap the witness `.span`, any span-
     // bearing attachment (`Expr`/`BranchArm`), and the same shapes anywhere in
-    // the payload — so `expr_type_at_span` and the temporal ordering all speak
+    // the payload — so `expr_type_whole` and the temporal ordering all speak
     // original coordinates, like refs. Both matches are exhaustive: a new
     // span-bearing shape fails to compile here until it is remapped.
     use crate::model::witnesses::WitnessAttachment;

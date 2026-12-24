@@ -3,6 +3,7 @@
 //! predicates.
 
 use super::*;
+use crate::model::witnesses::ArgCount;
 
 /// One class a member access looks in, and the value its member runs on.
 pub type DispatchTarget = crate::solver::value::questions::receivers::DispatchTarget<EngineKinds>;
@@ -159,15 +160,8 @@ impl FileAnalysis {
     }
 
     /// The declarations a value's dispatch reads, here and through `module_index`.
-    fn classes_in_reach<'a>(&'a self, module_index: Option<&'a dyn CrossFileLookup>) -> impl ClassTable + 'a {
+    pub(crate) fn classes_in_reach<'a>(&'a self, module_index: Option<&'a dyn CrossFileLookup>) -> impl ClassTable + 'a {
         self.bag_context(module_index)
-    }
-
-    /// The class a member access on one value dispatches to first
-    /// (`Value::dispatch_ladder`): for a template instance the
-    /// specialization its arguments pick, before the primary.
-    pub fn dispatch_class_of(&self, t: &InferredType, module_index: Option<&dyn CrossFileLookup>) -> Option<String> {
-        t.dispatch_class(&self.classes_in_reach(module_index))
     }
 
     /// The class whose keys a value's `->{key}` reads and whose columns
@@ -206,7 +200,7 @@ impl FileAnalysis {
         receiver: &InferredType,
         member: &str,
         module_index: Option<&dyn CrossFileLookup>,
-        arg_count: Option<usize>,
+        arg_count: ArgCount,
     ) -> Option<InferredType> {
         receiver.join_over_arms(&self.type_order(module_index), |arm| {
             // Most specific first: a member the winning specialization does
@@ -372,10 +366,7 @@ impl FileAnalysis {
         // Perl ignores the invocant's class for the lookup, so the token
         // wins ahead of invocant resolution. (A plugin-bridged token is
         // never method-qualified; the ladder's bridged arm owns it.)
-        if matches!(
-            site.invocant,
-            crate::model::conventions::Invocant::Name(_) | crate::model::conventions::Invocant::Place { .. }
-        ) {
+        if !site.invocant.is_bridged() {
             use crate::model::conventions::MethodToken;
             match MethodToken::parse(&r.target_name) {
                 MethodToken::Super(name) => {
@@ -557,7 +548,7 @@ impl FileAnalysis {
     /// see the receiver's value here.
     ///
     /// A rung answers only when its type carries a dispatch class
-    /// (`dispatch_class_of`); a classless answer (bare `HashRef`, `Str`)
+    /// (`Value::dispatch_class`); a classless answer (bare `HashRef`, `Str`)
     /// falls through so a deeper rung — ultimately the
     /// bareword rule — can still resolve. The one
     /// exception is the variable rung, which returns its bag type
@@ -574,11 +565,11 @@ impl FileAnalysis {
     ///     the narrowing witness at the use-site point, ahead of the
     ///     functional chase (docs/adr/flow-narrowing.md); `is_element_
     ///     place` tells a real place from a scalar deref.
-    ///   * any recorded expression → `expr_type_at_span` (scalar/array/
+    ///   * any recorded expression → `expr_type_whole` (scalar/array/
     ///     hash reads, baked literals, and call and chain receivers, each
     ///     an `Expr` at its whole span, with the class and any flavor a
     ///     variable holding the same value would have).
-    ///   * `$var` / `@var` / `%var` → `inferred_type_via_bag_ctx` (so
+    ///   * `$var` / `@var` / `%var` → `variable_type_whole` (so
     ///     cross-file enrichment's variable types compose), with the
     ///     conventional-invocant enclosing-class fallback.
     ///   * bareword → a zero-arg ClassName-returning sub's class, else
@@ -588,6 +579,7 @@ impl FileAnalysis {
     /// the bag; this never re-derives. `module_index` lets chain
     /// receivers whose return type lives in another package resolve —
     /// pass `None` only for CLI debug / isolated tests.
+    #[cfg(test)]
     pub fn method_call_invocant_type(
         &self,
         r: &Ref,
@@ -596,8 +588,26 @@ impl FileAnalysis {
         self.invocant_type_sourced(r, module_index, &mut ReceiverSource::Stated, crate::model::witnesses::Reads::Whole)
     }
 
-    /// The invocant as a plugin spelled it: its text, or for a marked
-    /// invocant the mark its route value carries at query time.
+    /// The top of the invocant's value (`invocant_type_sourced`).
+    pub fn method_call_invocant_top(&self, r: &Ref, module_index: Option<&dyn CrossFileLookup>) -> Option<Top> {
+        self.invocant_type_sourced(r, module_index, &mut ReceiverSource::Stated, crate::model::witnesses::Reads::Top).map(Top::of)
+    }
+
+    /// What a message calls the receiver of `r`: its name, or the call it is
+    /// the result of. The reference holds no text for an expression.
+    pub fn receiver_label(&self, r: &Ref) -> String {
+        let site = r.member_site();
+        if let Some(name) = site.and_then(|s| s.invocant.as_name()) {
+            return name.to_string();
+        }
+        let is_call = |c: &&Ref| matches!(c.kind, RefKind::MethodCall { .. } | RefKind::FunctionCall { .. });
+        let call = site.and_then(|s| s.invocant_span).and_then(|at| self.refs.starting_at(at.start).filter(is_call).find(|c| c.span == at));
+        call.map_or_else(|| "the receiver".to_string(), |c| format!("the result of '{}'", c.target_name))
+    }
+
+    /// The invocant's token: the name written or the one a plugin gave, or
+    /// for a marked invocant the mark its route value carries at query time.
+    /// An expression has none.
     pub fn invocant_token(
         &self,
         invocant: &crate::model::conventions::Invocant,
@@ -607,7 +617,8 @@ impl FileAnalysis {
             crate::model::conventions::Invocant::Marked(mark) => {
                 self.mark_at(mark.value, &mark.plugin, &mark.key, module_index)
             }
-            other => Some(other.text().to_string()),
+            crate::model::conventions::Invocant::Bridged { token, .. } => Some(token.clone()),
+            named => named.as_name().map(|n| n.to_string()),
         }
     }
 
@@ -622,7 +633,8 @@ impl FileAnalysis {
         source: &mut ReceiverSource,
         reads: crate::model::witnesses::Reads,
     ) -> Option<InferredType> {
-        self.invocant_value_sourced(r, module_index, source, reads).map(|t| t.into_invocant())
+        // A chain asks its receiver from here, once per call before it.
+        crate::util::stack::with_stack_headroom(|| self.invocant_value_sourced(r, module_index, source, reads)).map(|t| t.into_invocant())
     }
 
     fn invocant_value_sourced(
@@ -648,18 +660,18 @@ impl FileAnalysis {
                     .resolve_bridged_class(&token, mark.match_mode, r.unqualified_target_name(self.names()), module_index)
                     .map(object_of);
             }
+            crate::model::conventions::Invocant::Expr => None,
             crate::model::conventions::Invocant::Name(n)
-            | crate::model::conventions::Invocant::Expr(n)
-            | crate::model::conventions::Invocant::Place { name: n, .. } => n,
+            | crate::model::conventions::Invocant::Place { name: n, .. } => Some(n),
         };
         let spelled_class_possible = matches!(site.invocant, crate::model::conventions::Invocant::Name(_));
-        if invocant.is_empty() {
+        if invocant.is_some_and(|n| n.is_empty()) {
             return None;
         }
 
         use crate::model::conventions::InvocantText;
-        let written = invocant.classify();
-        if matches!(written, InvocantText::CurrentPackage) {
+        let written = invocant.map(|n| n.classify());
+        if matches!(written, Some(InvocantText::CurrentPackage)) {
             return self.enclosing_class_for_scope(r.scope).map(object_of);
         }
 
@@ -683,17 +695,23 @@ impl FileAnalysis {
         }
 
         // `shift->m`, `$_[0]->m`: the first argument, spelled where the
-        // sub reads it.
-        if matches!(written, InvocantText::PositionalReceiver) {
+        // sub reads it. Untyped there, it is the object the sub is called on
+        // only while that is still what stands first.
+        if matches!(written, Some(InvocantText::PositionalReceiver)) {
             let read = invocant_span.and_then(|s| self.expr_type_reading(s, module_index, reads));
-            if read.as_ref().is_none_or(|t| t.leaves_class_unsaid(&self.classes_in_reach(module_index))) {
+            let at = crate::model::witnesses::ReadPoint::position(invocant_span.map_or(r.span.start, |s| s.start));
+            let unsaid = read.as_ref().is_none_or(|t| t.leaves_class_unsaid(&self.classes_in_reach(module_index)));
+            if let Some(front) = unsaid.then(|| self.object_in_front(r.scope, at, module_index)).flatten() {
                 *source = ReceiverSource::EnclosingClass;
-                return self.enclosing_class_for_scope(r.scope).map(object_of);
+                return Some(front);
             }
             return read;
         }
 
-        // Variable invocant. `expr_type_at_span` above only answers when
+        // An expression is the bag's to type, and it was asked above.
+        let invocant = invocant?;
+
+        // Variable invocant. `expr_type_whole` above only answers when
         // the builder pre-recorded an `Expr(span)` — which it can't for a
         // variable whose type flows from a cross-file source resolved
         // only at enrichment (`my $x = $c->helper`, `$$x` re-typed once
@@ -701,7 +719,7 @@ impl FileAnalysis {
         // name + position, threading the index so the chase follows the
         // cross-file Variable edge. Same single bag query everything else
         // uses; only the var name (which lives on the ref, not the span)
-        // brings us here instead of `expr_type_at_span`.
+        // brings us here instead of `expr_type_whole`.
         let point = invocant_span.map(|s| s.start).unwrap_or(r.span.start);
         let first = invocant.as_bytes()[0];
         if first == b'$' || first == b'@' || first == b'%' {
@@ -714,12 +732,10 @@ impl FileAnalysis {
         }
 
         // Bareword invocant: a call of the sub it names, else the class it
-        // spells — but ONLY for a written name shaped like a class token. A receiver
-        // EXPRESSION (`Invocant::Expr`) is the bag's to type, however its
-        // text reads (`self.x`): minting it as a ClassName poisons the
-        // build-time freeze (the garbage edge then reads as a baked
-        // verdict, so the references matcher never re-resolves with the
-        // index) — answer None and leave the site to the rungs above.
+        // spells — but ONLY for a written name shaped like a class token.
+        // Minting any other text as a ClassName poisons the build-time
+        // freeze (the garbage edge then reads as a baked verdict, so the
+        // references matcher never re-resolves with the index).
         if !spelled_class_possible || !crate::model::conventions::is_bareword_class_name(invocant, self.names()) {
             return None;
         }
@@ -738,6 +754,17 @@ impl FileAnalysis {
             }
         }
         None
+    }
+
+    /// The object of the enclosing class, where the sub around `scope` still
+    /// has it as its first argument at `at`: what `shift` or `$_[0]` there
+    /// gives when the sub is called on one. Outside every sub `shift` takes
+    /// from `@ARGV`, which holds none.
+    fn object_in_front(&self, scope: ScopeId, at: crate::model::witnesses::ReadPoint, idx: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
+        let object = object_of(self.enclosing_class_for_scope(scope)?);
+        let args = unbound_variable(&self.scopes, crate::model::conventions::ARGUMENT_ARRAY, "main", scope).0;
+        let front = crate::model::witnesses::query_front_argument(&self.witnesses, &self.bag_context(idx), &args, object, at)?;
+        (!front.leaves_class_unsaid(&self.classes_in_reach(idx))).then_some(front)
     }
 
     /// The class a bare name at `point` reads its members from: `None`
@@ -802,10 +829,11 @@ impl FileAnalysis {
         use crate::model::conventions::InvocantText;
         let enclosing = || self.enclosing_class_for_scope(scope).map(object_of);
         match InvocantText::parse(text) {
-            InvocantText::CurrentPackage | InvocantText::PositionalReceiver => enclosing(),
+            InvocantText::CurrentPackage => enclosing(),
+            InvocantText::PositionalReceiver => self.object_in_front(scope, crate::model::witnesses::ReadPoint::position(point), idx),
             InvocantText::NonScalar(_) => None,
             InvocantText::Scalar(_) => {
-                let bag = self.inferred_type_via_bag_ctx(text, crate::model::witnesses::ReadPoint::position(point), idx);
+                let bag = self.variable_type_whole(text, crate::model::witnesses::ReadPoint::position(point), idx);
                 let untyped = self.is_receiver_at(text, point) && bag.as_ref().is_none_or(|t| t.leaves_class_unsaid(&self.classes_in_reach(idx)));
                 untyped.then(enclosing).flatten().or(bag)
             }
@@ -824,7 +852,7 @@ impl FileAnalysis {
     /// would land a module for the qualifier of every class name written.
     fn bareword_call(&self, word: &str, idx: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
         let returned = match split_qualified(word, self.names()) {
-            (None, name) => self.sub_return_type_at_arity_ctx(name, Some(0), idx),
+            (None, name) => self.sub_return_type_at_arity_ctx(name, ArgCount::Exactly(0), idx),
             (Some(package), name) => self
                 .has_sub_in_package(name, package)
                 .then(|| self.find_method_return_type(package, name, idx, Some(0)))
@@ -849,7 +877,7 @@ impl FileAnalysis {
         let in_class_method = || self.enclosing_callable_at(point).is_some_and(|s| s.flags.contains(SymbolFlags::STATIC));
         match InvocantText::parse(text) {
             InvocantText::CurrentPackage => true,
-            InvocantText::PositionalReceiver => in_class_method(),
+            InvocantText::PositionalReceiver => in_class_method() && self.invocant_text_type(text, point, idx).is_some(),
             InvocantText::Scalar(_) => self.is_receiver_at(text, point) && in_class_method(),
             InvocantText::NonScalar(_) => false,
             InvocantText::Bareword(b) => self.bareword_call(b, idx).is_none(),

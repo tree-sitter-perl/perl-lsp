@@ -362,6 +362,9 @@ fn write_hop(h: &Value) -> Hop {
     if let Some(i) = h.get("Index").and_then(|i| i.as_i64()) {
         return Hop::Index(i);
     }
+    if let Some(at) = h.get("Insert").and_then(|i| i.as_u64()).and_then(|i| u32::try_from(i).ok()) {
+        return Hop::Insert(at);
+    }
     if let Some(a) = h.get("Admits") {
         return match needs(a) {
             Some(n) => Hop::Admits(n),
@@ -376,7 +379,6 @@ fn write_hop(h: &Value) -> Hop {
         Some("Prepend") => Hop::Prepend,
         Some("Shift") => Hop::Shift,
         Some("Pop") => Hop::Pop,
-        Some("Insert") => Hop::Insert,
         Some("Extend") => Hop::Extend,
         Some("Merge") => Hop::Merge,
         Some("Reorder") => Hop::Reorder,

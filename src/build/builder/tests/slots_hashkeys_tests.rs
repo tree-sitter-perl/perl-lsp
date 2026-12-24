@@ -371,7 +371,7 @@ ${$ref}->other;
     let RefKind::MethodCall { ref invocant, .. } = thing.kind else {
         panic!("expected MethodCall, got {:?}", thing.kind);
     };
-    assert_eq!(invocant.text(), "$sner");
+    assert_eq!(invocant.as_name().unwrap(), "$sner");
     assert_eq!(
         fa.receiver_classes(thing, None, ReceiverPolicy::Navigate).single().map(str::to_string).as_deref(),
         Some("Foo"),
@@ -386,7 +386,7 @@ ${$ref}->other;
     let RefKind::MethodCall { ref invocant, .. } = other.kind else {
         panic!("expected MethodCall, got {:?}", other.kind);
     };
-    assert_eq!(invocant.text(), "${$ref}", "deref block keeps raw text");
+    assert_eq!(*invocant, crate::model::conventions::Invocant::Expr, "a deref block is no name");
 }
 
 /// `my $c = 'Counter'; $c->bump` — a scalar invocant holding a const-folded

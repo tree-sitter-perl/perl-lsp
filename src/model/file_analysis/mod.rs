@@ -30,6 +30,9 @@ mod pack_facts;
 pub use pack_facts::*;
 mod plugin_facts;
 pub use plugin_facts::*;
+mod top;
+#[cfg(test)]
+mod top_tests;
 mod types;
 mod list_reads;
 pub use list_reads::{ListOp, COMPUTED_SLOTS};
@@ -44,6 +47,7 @@ pub type Keyer<'a> = crate::solver::value::lower::Keyer<'a, EngineKinds>;
 pub type Lower<'s> = crate::solver::value::lower::Lower<'s, EngineKinds>;
 pub type DefNameOf<'a> = crate::solver::value::readback::DefNameOf<'a, EngineKinds>;
 pub use recursion::{asked_unsolved, asked_unsolved_at, close_pass, close_passes, pass_ends, round_begins, round_opaque, DeclSite, DefName, Naming, RecName, Recursion};
+pub use top::Top;
 pub use types::*;
 pub use crate::solver::order::{Subsumption, TypeOrder, Unordered};
 pub use crate::solver::value::questions::receivers::{object_of, ClassTable, ReceiverClasses};
@@ -85,7 +89,7 @@ mod callee;
 pub use callee::*;
 mod key_owners;
 pub use key_owners::KeyOwners;
-pub(crate) use key_owners::{KeyOwnersEntry, KeyOwnersQuestion};
+pub(crate) use key_owners::{Content, KeyOwnersEntry, KeyOwnersQuestion};
 pub use completion::*;
 mod shown;
 pub use shown::*;
@@ -910,6 +914,12 @@ struct FieldGroup {
     reader_kind: MemberKind,
 }
 
+/// See `FileAnalysis::sweep_pass`.
+pub(crate) struct SweepPass<'a> {
+    _session: crate::model::witnesses::ResolutionSession,
+    _answers: crate::model::witnesses::FoldMemoScope<'a>,
+}
+
 impl FileAnalysis {
     /// Shares settled registry answers across the queries of one pass over
     /// this analysis under `module_index` — the receiver stamp, a file's
@@ -922,6 +932,16 @@ impl FileAnalysis {
         module_index: Option<&'a dyn CrossFileLookup>,
     ) -> crate::model::witnesses::FoldMemoScope<'a> {
         crate::model::witnesses::FoldMemoScope::for_pass(&self.witnesses, module_index)
+    }
+
+    /// `query_pass` for a reader that asks one question per symbol or ref of
+    /// this analysis while a cursor waits: whose keys each access reads, what
+    /// each method returns. The questions share receivers as well as answers.
+    pub(crate) fn sweep_pass<'a>(&'a self, module_index: Option<&'a dyn CrossFileLookup>) -> SweepPass<'a> {
+        SweepPass {
+            _session: crate::model::witnesses::ResolutionSession::enter(module_index),
+            _answers: self.query_pass(module_index),
+        }
     }
 }
 

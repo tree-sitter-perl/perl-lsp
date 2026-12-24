@@ -550,7 +550,7 @@ one per role (rule #14):
 - **On the ref**, for what it resolves: every ref and deref site minted
   inside a head carries `evaluated_before`, and `Ref::read_point()` is the
   read point a consumer asks. The query entries that type a value at a
-  point (`inferred_type_via_bag_ctx`, `place_type_at`, `subject_type_at`)
+  point (`variable_type_whole`, `place_type_whole` and their `_top` forms)
   take a `ReadPoint`, never a bare `Point`: a consumer with a ref passes
   its read point, and one with only a position (a cursor, a scope's end, a
   declaration) says so with `ReadPoint::position`. So the undef/Optional
@@ -636,6 +636,31 @@ which the window dropped, so that read is read whole
 variable's whole life (`frame_window`), so the read after N guarded writes,
 hash or scalar, costs linear work (`stress/shapes` `guarded-hash`,
 `guarded-scalar`).
+
+**A read of one key takes the steps that touch it.** `$h{k}` past N writes of
+other keys, guarded or not, would otherwise walk N writes and N joins, and N
+such reads N². `PartOrder` files a place's writes by the keys they go down
+(on the bag, so `metadata`, `merge` and enrichment keep it as they keep the
+span order), and `part_window` hands the read its own steps: the writes to
+its key, to a key nothing names, and to the whole place, and the joins of
+the constructs one of those is in. A join it passes over is stood for by what
+stood before it. In a loop, a write further down the page reaches the read
+round the loop, and so does one in an arm the read is not in. The answer is
+the whole read's with the other keys left out, never a different rule: a
+join that holds a write to the key is read as it always was.
+
+**A read continues from the read before it.** The writes a read laid over a
+place's value are kept with the value (the registry's write folds) under the
+place, the part asked for and the last write laid, so the next read lays only
+the writes since. A fold is kept at doubling distances back as well as at the
+last write, so a read in any order finds one close beneath it, under a
+branch's join too; only an open loop head keeps none, since what it lays reads
+the head's passes. The uses a read may rest on (`$h->{k}` says `$h` is a hash)
+hold under the writes past its last reset and not before it, so a fold laid
+under uses is taken up only by a read that may use them for the same writes
+(`WriteFold::bare`). Past four unknowns an answer becomes one unknown
+(`named_past_few`): a value that lists every unknown behind it is a copy of
+the chain, whatever its type is.
 
 A chain of self-reads (`$x = $x->next` × N) still costs a fold per write:
 the value at write N depends on write N-1's, and the chase's memo dies with

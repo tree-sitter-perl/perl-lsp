@@ -119,7 +119,7 @@ impl FileAnalysis {
             .iter()
             .filter_map(|w| match w.payload.written() {
                 WitnessPayload::InferredType(BagType(t)) => Some(t.clone()),
-                WitnessPayload::Edge(WitnessAttachment::Expr(span)) => self.expr_type_at_span(*span, module_index),
+                WitnessPayload::Edge(WitnessAttachment::Expr(span)) => self.expr_type_whole(*span, module_index),
                 _ => None,
             })
             .collect();

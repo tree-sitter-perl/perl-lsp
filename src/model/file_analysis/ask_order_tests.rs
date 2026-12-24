@@ -45,7 +45,7 @@ fn shown(src: &str, var: &str, needle: &str) -> String {
 /// What sub `f` returns, spelled the same way.
 fn returned(src: &str, f: &str) -> String {
     let fa = analyze(src);
-    fa.sub_return_type_at_arity_ctx(f, None, None).map_or("nothing".into(), |t| fa.render_type(&t))
+    fa.sub_return_type_at_arity_ctx(f, crate::model::witnesses::ArgCount::NoCall, None).map_or("nothing".into(), |t| fa.render_type(&t))
 }
 
 /// A right side nothing has typed yet counts toward no width. What it turns
@@ -526,7 +526,7 @@ fn read_past_all_writes(classes: &str, n: usize, kinds: &[&str], closures: bool)
     let src = format!("{classes}{}", subs_sharing_a_variable(n, kinds, closures));
     let fa = analyze(&src);
     let read = fa.inferred_type_via_bag_ctx("$x", ReadPoint::position(at(&src, "$x;")), None).expect("a value");
-    let entries = |w: &&crate::model::witnesses::Witness| matches!(&w.attachment, WitnessAttachment::Join { role: JoinRole::Entry | JoinRole::Shared, .. });
+    let entries = |w: &&crate::model::witnesses::Witness| matches!(&w.attachment, WitnessAttachment::Join { role: JoinRole::Entry | JoinRole::Run, .. });
     (fa.render_type(&read), fa.witnesses.all().iter().filter(entries).count())
 }
 
@@ -625,7 +625,7 @@ fn a_store_in_a_block_runs_after_the_construct_it_stores() {
         (format!("if ($_[0]) {{ {written}; 1 }} return $x->{{v}}"), "Numeric|String"),
     ] {
         let fa = analyze(&format!("sub f {{ my $x = {{ v => 0 }}; {body} }}\n1;\n"));
-        let got = fa.sub_return_type_at_arity_ctx("f", None, None).map(|t| crate::model::file_analysis::format_inferred_type(&t));
+        let got = fa.sub_return_type_at_arity_ctx("f", crate::model::witnesses::ArgCount::NoCall, None).map(|t| crate::model::file_analysis::format_inferred_type(&t));
         assert_eq!(got.as_deref(), Some(want), "{body}");
     }
 }
@@ -637,7 +637,7 @@ fn an_object_keeps_its_slots_outside_strict_refs() {
     let fa = analyze(
         "package Num;\nno strict 'refs';\nsub new { my $c = shift; return bless { n => 1 }, $c }\nsub n { my $self = shift; return $self->{n} }\nsub m { my $c = shift; return ref($c) ? Num->new->{n} : ${\"${c}::n\"} }\nsub k { my $h = 'Num'; return $h->{n} }\n1;\n",
     );
-    let shown = |f: &str| fa.sub_return_type_at_arity_ctx(f, None, None).map(|t| crate::model::file_analysis::format_inferred_type(&t));
+    let shown = |f: &str| fa.sub_return_type_at_arity_ctx(f, crate::model::witnesses::ArgCount::NoCall, None).map(|t| crate::model::file_analysis::format_inferred_type(&t));
     assert_eq!(shown("n").as_deref(), Some("Numeric|…"));
     assert_eq!(shown("m").as_deref(), Some("Numeric|…"));
     assert_eq!(shown("k").as_deref(), Some("unknown"));

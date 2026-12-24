@@ -4638,7 +4638,7 @@ fn completion_items_in(path: &str, lang: &str, src: &str) -> Vec<tower_lsp::lsp_
     let tree = driver.for_path(&path).unwrap().make_parser().parse(&src, None).unwrap();
     let store = crate::index::open_docs::OpenDocs::new();
     let canon = crate::util::canonical_path::CanonicalPath::fixture(path);
-    let (items, _) = crate::lsp::backend::pack_completion(&store, &fa, &src, &tree, point, lang, Some(&canon), &idx, None);
+    let (items, _) = crate::lsp::backend::pack_completion(&store, &fa, &src, &tree, point, lang, Some(&canon), &idx, None, crate::lsp::symbols::MethodTypes::InList);
     items
 }
 
@@ -6387,7 +6387,30 @@ function f($xs) {
         fa.inferred_type_via_bag(v, tree_sitter::Point { row: 8, column: 4 }).map(|t| fa.render_type(&t)).unwrap_or_default()
     };
     let got: Vec<String> = ["u", "s", "o"].iter().map(|v| shown(v)).collect();
-    assert_eq!(got, ["array{string, int|float}", "list<int|float|string>", "array{int|float|string, int|float|string}"]);
+    assert_eq!(got, ["array{string, int|float}", "Sequence<int|float, int|float|string…>", "array{int|float|string, int|float|string}"]);
+}
+
+/// What stands before the offset stays; a computed one may be the front.
+#[cfg(feature = "php")]
+#[test]
+fn array_splice_keeps_what_stands_before_its_offset() {
+    let src = "<?php
+function f($n) {
+    $a = ['a', 1];
+    array_splice($a, 1);
+    $b = ['a', 1];
+    array_splice($b, 1, 1);
+    $c = ['a', 1];
+    array_splice($c, $n, 1);
+    $z = 0;
+}
+";
+    let fa = php(src);
+    let shown = |v: &str| {
+        fa.inferred_type_via_bag(v, tree_sitter::Point { row: 8, column: 4 }).map(|t| fa.render_type(&t)).unwrap_or_default()
+    };
+    let got: Vec<String> = ["a", "b", "c"].iter().map(|v| shown(v)).collect();
+    assert_eq!(got, ["Sequence<string, int|float…>", "Sequence<string, int|float…>", "list<int|float|string>"]);
 }
 
 /// `unset` takes the element out, as php does (php 8, run offline:

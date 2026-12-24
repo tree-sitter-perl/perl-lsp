@@ -3602,7 +3602,7 @@ public:
     let recv = InferredType::Parametric(
         ParametricType::instance_from_spelling("Box<int>").unwrap(),
     );
-    let mvt = |m: &str| fa.member_value_type(&recv, m, None, None);
+    let mvt = |m: &str| fa.member_value_type(&recv, m, None, crate::model::witnesses::ArgCount::NoCall);
     assert_eq!(mvt("get"), Some(InferredType::ClassName("int".into())), "bare param return");
     assert_eq!(mvt("v_"), Some(InferredType::ClassName("int".into())), "bare param field");
     assert_eq!(
@@ -3620,8 +3620,8 @@ public:
     assert_eq!(mvt("size"), Some(InferredType::Numeric), "concrete member unchanged");
     // No receiver args → no invented answer for param-shaped members.
     let bare = InferredType::ClassName("Box".into());
-    assert_eq!(fa.member_value_type(&bare, "get", None, None), None);
-    assert_eq!(fa.member_value_type(&bare, "size", None, None), Some(InferredType::Numeric));
+    assert_eq!(fa.member_value_type(&bare, "get", None, crate::model::witnesses::ArgCount::NoCall), None);
+    assert_eq!(fa.member_value_type(&bare, "size", None, crate::model::witnesses::ArgCount::NoCall), Some(InferredType::Numeric));
 }
 
 #[test]
@@ -3641,7 +3641,7 @@ struct S {
     let s = InferredType::ClassName("S".into());
     assert_eq!(fa.field_value_type(&s, "v_", None, crate::model::file_analysis::MemberKind::VALUE), Some(InferredType::Numeric));
     assert_eq!(fa.field_value_type(&s, "size", None, crate::model::file_analysis::MemberKind::VALUE), None, "a callable is not a value member");
-    assert_eq!(fa.member_value_type(&s, "size", None, None), Some(InferredType::Numeric));
+    assert_eq!(fa.member_value_type(&s, "size", None, crate::model::witnesses::ArgCount::NoCall), Some(InferredType::Numeric));
 }
 
 #[test]
@@ -3672,35 +3672,35 @@ template <> struct codec<int, char> {
     };
     // exact beats partial beats primary
     assert_eq!(
-        fa.dispatch_class_of(&inst("codec<int, char>"), None).as_deref(),
+        inst("codec<int, char>").dispatch_class(&fa.classes_in_reach(None)).as_deref(),
         Some("codec<int, char>")
     );
     assert_eq!(
-        fa.dispatch_class_of(&inst("codec<Widget*, char>"), None).as_deref(),
+        inst("codec<Widget*, char>").dispatch_class(&fa.classes_in_reach(None)).as_deref(),
         Some("codec<T*, char>")
     );
     assert_eq!(
-        fa.dispatch_class_of(&inst("codec<vector<int>, char>"), None).as_deref(),
+        inst("codec<vector<int>, char>").dispatch_class(&fa.classes_in_reach(None)).as_deref(),
         Some("codec<vector<T>, char>"),
         "nested pattern (the formatter<vector<T>> shape)"
     );
     assert_eq!(
-        fa.dispatch_class_of(&inst("codec<double, double>"), None).as_deref(),
+        inst("codec<double, double>").dispatch_class(&fa.classes_in_reach(None)).as_deref(),
         Some("codec"),
         "no spec matches → primary"
     );
     // pattern bindings feed member substitution: T bound THROUGH the shape
     assert_eq!(
-        fa.member_value_type(&inst("codec<Widget*, char>"), "deref", None, None),
+        fa.member_value_type(&inst("codec<Widget*, char>"), "deref", None, crate::model::witnesses::ArgCount::NoCall),
         Some(InferredType::ClassName("Widget".into()))
     );
     assert_eq!(
-        fa.member_value_type(&inst("codec<vector<Widget>, char>"), "front", None, None),
+        fa.member_value_type(&inst("codec<vector<Widget>, char>"), "front", None, crate::model::witnesses::ArgCount::NoCall),
         Some(InferredType::ClassName("Widget".into()))
     );
     // a member the spec doesn't define falls through the ladder to the primary
     assert_eq!(
-        fa.member_value_type(&inst("codec<Widget*, char>"), "parse", None, None),
+        fa.member_value_type(&inst("codec<Widget*, char>"), "parse", None, crate::model::witnesses::ArgCount::NoCall),
         Some(InferredType::Numeric)
     );
     // the ladder itself is ranked and never pruned
@@ -3827,7 +3827,7 @@ fn python_call_arg_count_skips_comments() {
     let mut parser = python_parser();
     let tree = parser.parse(src, None).unwrap();
     let skel = extract(&tree, src.as_bytes(), &python_pack()).unwrap();
-    let call = skel.refs.iter().find(|r| r.name == "f" && r.invocant.is_some()).expect("f member call ref");
+    let call = skel.refs.iter().find(|r| r.name == "f" && r.receiver.is_some()).expect("f member call ref");
     assert_eq!(call.arg_count, Some(2));
 }
 
@@ -4475,7 +4475,7 @@ fn cpp_inline_methods_share_the_writes_of_a_member() {
     let fa = crate::build::language_driver::LanguageRegistry::compiled().for_path(std::path::Path::new("a.cpp")).unwrap().analyze(&src);
     let arms = fa.witnesses.all().iter().filter(|w| matches!(&w.attachment, WitnessAttachment::Join { role: JoinRole::Entry | JoinRole::Shared, .. })).count();
     // bodies that each listed every write they see would hold 703
-    assert_eq!(arms, 419);
+    assert_eq!(arms, 363);
     assert_eq!(fa.sub_return_type_at_arity("f36", Some(0)).map(|t| fa.render_type(&t)).as_deref(), Some("Numeric"));
 }
 

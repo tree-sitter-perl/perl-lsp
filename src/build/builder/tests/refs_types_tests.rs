@@ -133,7 +133,7 @@ fn test_method_call_ref() {
         .collect();
     assert_eq!(method_refs.len(), 1);
     if let RefKind::MethodCall { ref invocant, .. } = method_refs[0].kind {
-        assert_eq!(invocant.text(), "$obj");
+        assert_eq!(invocant.as_name().unwrap(), "$obj");
     }
 }
 
@@ -2032,7 +2032,7 @@ $h{it}->kid();
     // Spot-check the concrete answers so a mutual `None` regression
     // can't pass the agreement assert vacuously.
     let kid_on_scalar = fa.refs().iter().find(|r| {
-        matches!(&r.kind, RefKind::MethodCall { invocant, .. } if invocant.text() == "$f")
+        matches!(&r.kind, RefKind::MethodCall { invocant, .. } if invocant.as_name().is_some_and(|n| n == "$f"))
             && r.target_name == "kid"
     });
     assert_eq!(
@@ -2041,7 +2041,7 @@ $h{it}->kid();
         "scalar invocant `$f->kid` should type as Foo, tree-free",
     );
     let kid_on_array = fa.refs().iter().find(|r| {
-        matches!(&r.kind, RefKind::MethodCall { invocant, .. } if invocant.text().starts_with("$arr"))
+        matches!(&r.kind, RefKind::MethodCall { invocant, .. } if *invocant == crate::model::conventions::Invocant::Expr)
             && r.target_name == "kid"
     });
     assert_eq!(

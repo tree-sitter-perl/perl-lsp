@@ -1311,7 +1311,7 @@ def f(c: Counter):
     let tree = parser.parse(src, None).unwrap();
     let store = crate::index::open_docs::OpenDocs::new();
     let (items, _) =
-        crate::lsp::backend::pack_completion(&store, &fa, src, &tree, Point::new(8, 6), "python", Some(&crate::util::canonical_path::CanonicalPath::resolve(path.clone())), &idx, None);
+        crate::lsp::backend::pack_completion(&store, &fa, src, &tree, Point::new(8, 6), "python", Some(&crate::util::canonical_path::CanonicalPath::resolve(path.clone())), &idx, None, crate::lsp::symbols::MethodTypes::InList);
     let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
     for name in ["n", "count", "bump", "__init__"] {
         assert!(labels.contains(&name), "{name} in {labels:?}");
@@ -2125,6 +2125,35 @@ fn a_write_hovers_the_value_it_writes() {
     assert!(me.ends_with("*method*\n\n*class m.Foo*\n\n*returns: m.Foo, its receiver `self`*"), "{me}");
 }
 
+/// A parameter a call can pass by name hovers as the parameter: at its
+/// declaration, where the body reads it, and at a call's label, in its own
+/// file or another. A label shows what the call passes, whatever the body
+/// writes to the parameter later.
+#[cfg(feature = "python")]
+#[test]
+fn a_parameter_passable_by_name_hovers_its_type() {
+    use crate::index::open_docs::{FileKey, OpenDocs};
+    use crate::index::resolve::{resolve, OverrideScope};
+    let lib = "def d(n: int):\n    n\n    n = 's'\n    d(n=2)\n    return n\n\nf = lambda z: z\n";
+    let app = "from lib import d\nd(n=1)\n";
+    let (t, idx) = indexed("param-hover", &[("lib.py", lib), ("app.py", app)]);
+    let store = OpenDocs::new();
+    let hover = |file: &str, src: &str, row: usize, column: usize| {
+        let path = t.0.join(file);
+        let fa = idx.workspace_file_for_test(&path).unwrap();
+        let key = FileKey::Path(crate::util::canonical_path::CanonicalPath::resolve(path));
+        let cs = resolve(&store, &fa, key, Point::new(row, column), Some(&idx), OverrideScope::default()).with_source(src);
+        crate::lsp::symbols::pack_hover_markdown(&cs, "python").unwrap_or_default()
+    };
+    let shows = |ty: &str| format!("```python\nn: {ty}\n```\n\n*variable*");
+    assert_eq!(hover("lib.py", lib, 0, 6), shows("Numeric"), "the declaration");
+    assert_eq!(hover("lib.py", lib, 1, 4), shows("Numeric"), "a read");
+    assert_eq!(hover("lib.py", lib, 4, 11), shows("String"), "a read past the write");
+    assert_eq!(hover("lib.py", lib, 3, 6), shows("Numeric"), "a label past the write");
+    assert_eq!(hover("app.py", app, 1, 2), format!("{}\n\n— `lib.py`", shows("Numeric")), "another file's label");
+    assert_eq!(hover("lib.py", lib, 6, 11), "```python\nf = lambda z: z\n```\n\n*variable*", "an untyped one");
+}
+
 /// Past an `if`, a variable a branch rebinds holds what every path leaves
 /// it: each arm's write, and, where no arm runs, what it held before. An
 /// arm's write is no other arm's, and a path that leaves the variable
@@ -2580,7 +2609,7 @@ fn a_call_argument_completes_the_callees_labels() {
     };
     let labels = |byte: usize| -> Vec<(String, Option<String>)> {
         let (items, _) =
-            crate::lsp::backend::pack_completion(&store, &fa, &app_src, &tree, point_of(byte), "python", Some(&canon), &idx, None);
+            crate::lsp::backend::pack_completion(&store, &fa, &app_src, &tree, point_of(byte), "python", Some(&canon), &idx, None, crate::lsp::symbols::MethodTypes::InList);
         items.into_iter().filter(|i| i.label.ends_with('=')).map(|i| (i.label, i.insert_text)).collect()
     };
     assert_eq!(
@@ -2606,7 +2635,7 @@ fn calling_a_class_completes_its_init_labels() {
     let tree = parser.parse(src, None).unwrap();
     let store = crate::index::open_docs::OpenDocs::new();
     let canon = crate::util::canonical_path::CanonicalPath::resolve(path.clone());
-    let (items, _) = crate::lsp::backend::pack_completion(&store, &fa, src, &tree, Point::new(4, 6), "python", Some(&canon), &idx, None);
+    let (items, _) = crate::lsp::backend::pack_completion(&store, &fa, src, &tree, Point::new(4, 6), "python", Some(&canon), &idx, None, crate::lsp::symbols::MethodTypes::InList);
     let labels: Vec<String> = items.into_iter().map(|i| i.label).filter(|l| l.ends_with('=')).collect();
     assert_eq!(labels, ["x=", "y="]);
 }
@@ -2743,7 +2772,7 @@ fn an_unclosed_call_completes_its_labels() {
         let tree = driver.for_path(&path).unwrap().make_parser().parse(&src, None).unwrap();
         let store = crate::index::open_docs::OpenDocs::new();
         let canon = crate::util::canonical_path::CanonicalPath::fixture(path);
-        let (items, _) = crate::lsp::backend::pack_completion(&store, &fa, &src, &tree, point, "python", Some(&canon), &idx, None);
+        let (items, _) = crate::lsp::backend::pack_completion(&store, &fa, &src, &tree, point, "python", Some(&canon), &idx, None, crate::lsp::symbols::MethodTypes::InList);
         let mut l: Vec<String> = items.into_iter().map(|i| i.label).filter(|l| l.ends_with('=')).collect();
         l.sort();
         l
@@ -2980,6 +3009,27 @@ def f():
     let shown = |v: &str| fa.inferred_type_via_bag(v, Point::new(11, 4)).map(|t| fa.render_type(&t)).unwrap_or_default();
     let got: Vec<String> = ["e", "i", "c", "d"].iter().map(|v| shown(v)).collect();
     assert_eq!(got, ["tuple[Numeric, String]", "list[Numeric|String]", "tuple[]", "{ a: Numeric, b: String, c: Numeric }"]);
+}
+
+/// What stands before the position stays; a computed one may be the front.
+#[test]
+fn a_list_edit_past_the_front_keeps_what_stands_before_it() {
+    let src = "\
+def f(n):
+    a = ['a', 1]
+    a.insert(1, 2)
+    b = ['a', 1]
+    b.pop(1)
+    c = ['a', 1]
+    del c[1]
+    d = ['a', 1]
+    d.insert(n, 2)
+    return 0
+";
+    let fa = py_in(src, None);
+    let shown = |v: &str| fa.inferred_type_via_bag(v, Point::new(9, 4)).map(|t| fa.render_type(&t)).unwrap_or_default();
+    let got: Vec<String> = ["a", "b", "c", "d"].iter().map(|v| shown(v)).collect();
+    assert_eq!(got, ["Sequence<String, Numeric…>", "Sequence<String, Numeric…>", "Sequence<String, Numeric|None…>", "list[Numeric|String]"]);
 }
 
 /// `del` and `pop` of a literal key take the element out, as python does

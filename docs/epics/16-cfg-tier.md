@@ -33,7 +33,7 @@ monotone** (a kill is "a newer def reaches you", never a deletion).
 | Phase | Landed as | Evidence |
 |---|---|---|
 | A — typed control regions + exit facts | Reshaped: control structure is the `@ctl.*` capture vocabulary read through a tree-free `ControlView` (leaves, gates, bodies), and exits are the effect lane's `Ends` (`COMPLETES`/`UNWINDS`/`EXITS`) rather than an `ExitFact` | `queries/perl/ctl.scm` and the `@ctl.*` captures in `queries/{php,python,cpp}/skeleton.scm`; `ControlView` in `model/file_analysis/control.rs` (`control_tests.rs`); `Ends` in `model/witnesses/types.rs`; `EffectFold` registered in `model/witnesses/registry.rs`; `MethodSurface.ends` in `model/surface.rs` |
-| B — `Place` | `Place { root: Binding, path: Vec<PathStep> }` | `model/file_analysis/place.rs`; `FileAnalysis::place_type_at` / `subject_type_at` (`queries.rs`) |
+| B — `Place` | `Place { root: Binding, path: Vec<PathStep> }` | `model/file_analysis/place.rs`; `FileAnalysis::place_type_whole` / `subject_value_top` (`queries.rs`) |
 | C — joins, `JoinFold`, cycle handling | Joins are `Edge(Join{place, of, role})` bag witnesses minted after variable binding; `JoinFold` folds arms with `types::join`; a loop's recurrence is chased to a fixed point at query time (`rechase_recurring`, `pass_round_loop`, `MAX_LOOP_PASSES`) instead of a cycle-cut marker; arms carry their condition as `(Span, bool)` and gates | `build/builder/joins.rs`, `JoinPlan` (`control.rs`), `JoinFold` in `model/witnesses/registry.rs`; `docs/adr/cfg-tier.md` §Joins, §Loops, §Try, §Effects |
 
 `PredicateAtom`, `place_state_at`, `ExitFact`, `ControlRegion` and

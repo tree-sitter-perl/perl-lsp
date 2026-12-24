@@ -403,6 +403,22 @@ fn tuple(form: ListForm, slots: &[InferredType]) -> InferredType {
     InferredType::Sequence(Seq::tuple(slots.to_vec().into(), form))
 }
 
+/// `$t = [$t, $t]`, thirty times over: the two lists joined share their parts,
+/// so a pair of them is met once per path to it, 2^30 times at the bottom.
+/// Merged once each, this is thirty merges.
+#[test]
+fn a_join_merges_a_pair_of_nested_lists_once() {
+    const DEEP: usize = 30;
+    let tower = |leaf: InferredType| (0..DEEP).fold(leaf, |t, _| tuple(ListForm::Ref, &[t.clone(), t]));
+    let mut at = join(&tower(InferredType::String), &tower(InferredType::Numeric), &Unordered);
+    for level in 0..DEEP {
+        let InferredType::Sequence(list) = &at else { panic!("level {level}: {at:?}") };
+        assert_eq!(list.slots().len(), 2, "level {level}");
+        at = InferredType::clone(&list.slots()[level % 2]);
+    }
+    assert_eq!(at, join(&InferredType::String, &InferredType::Numeric, &Unordered));
+}
+
 #[test]
 fn sequences_absorb_or_stay_arms_below_the_cap() {
     use crate::solver::value::Value::{Numeric as N, String as S};
@@ -3754,6 +3770,10 @@ fn test_complete_hash_keys_offers_literal_and_written_keys() {
     assert_eq!(keys, want);
 }
 
+fn a_of_foo() -> MethodRow {
+    MethodRow { class: "Foo".into(), method: "a".into(), from: None }
+}
+
 #[test]
 fn unknown_return_is_not_displayed() {
     // `fix`'s untyped argument flows to its return, which then joins an
@@ -3766,7 +3786,7 @@ fn unknown_return_is_not_displayed() {
          1;\n",
     );
     assert_eq!(fa.find_method_return_type("Foo", "a", None, None), Some(InferredType::Unknown));
-    assert_eq!(fa.method_detail("Foo", "a", None, None), "Foo");
+    assert_eq!(fa.typed_rows(&[a_of_foo()], None), ["Foo"]);
 }
 
 #[test]
@@ -3782,7 +3802,7 @@ fn an_open_return_is_displayed_with_its_unknown_part() {
         fa.find_method_return_type("Foo", "a", None, None),
         Some(InferredType::Open(Box::new(InferredType::String)))
     );
-    assert_eq!(fa.method_detail("Foo", "a", None, None), "Foo → String|…");
+    assert_eq!(fa.typed_rows(&[a_of_foo()], None), ["Foo → String|…"]);
 }
 
 /// A bareword invocant naming a sub whose zero-argument call returns a
@@ -4366,7 +4386,7 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
         receiver: true,
         nargs: 0,
         gives: Vec::new(),
-        arity: None,
+        arity: crate::model::witnesses::ArgCount::NoCall,
         demand: None,
     };
     assert!(scope.stored_row(other, 9, &key).is_some(), "another file's stored system");
@@ -4834,7 +4854,7 @@ fn delete_takes_the_element_out() {
         ("my %h = (k => 1, n => 2); delete $h{$q}", "%h", "{ k: Hopefully<Numeric>, n: Hopefully<Numeric> }", "{k=>1} ($q = 'n')"),
         ("my $r = {k => 1}; delete $r->{n}{m}", "$r", "{ k: Numeric, n: {  } }", "{k=>1,n=>{}}"),
         ("my $r; delete $r->{n}", "$r", "{  }", "{}"),
-        ("my @a = (1, 'x', 2); delete $a[1]", "@a", "Sequence<Maybe<Numeric|String>…>", "[1,undef,2]"),
+        ("my @a = (1, 'x', 2); delete $a[1]", "@a", "Sequence<Numeric, Maybe<Numeric|String>…>", "[1,undef,2]"),
     ];
     let mut wrong = Vec::new();
     for (line, var, want, _perl) in rows {

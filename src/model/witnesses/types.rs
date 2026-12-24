@@ -263,16 +263,41 @@ pub enum JoinRole {
     /// definedness (formalisms `Solver/Partition.lean`). Kept at the END
     /// for bincode variant-index stability.
     HeadDefined,
-    /// A run of writes several `Entry` joins have as arms: part of their
-    /// joins, not a value anything reads. It answers uncapped
-    /// (`join_part`), so what a body reads does not depend on which of its
-    /// arms it shares. Kept at the END for bincode variant-index stability.
+    /// The ways out of a construct that sits in another: part of the joins
+    /// that name it, not a value anything reads. It answers uncapped
+    /// (`join_part`), so what a read past them finds does not depend on how
+    /// the constructs nest, and `Never` where no path comes out of it. Kept
+    /// at the END for bincode variant-index stability.
     Shared,
     /// Where an arm starts whose construct's test writes the place: the
     /// ways out of the test that send control there. Its own role, since an
     /// arm that is wholly a branch has that branch's `ArmStart` on the same
     /// span. Kept at the END for bincode variant-index stability.
     Tested,
+    /// A run of writes several `Entry` joins have as arms: part of their
+    /// joins, uncapped as `Shared` is. Kept at the END for bincode
+    /// variant-index stability.
+    Run,
+    /// The ways out of a construct on which none of its arms run: part of
+    /// the joins that name them, as `Shared` is. `A && B && C` that fails
+    /// names how `A && B` fails, so a chain of tests lists each once. Kept
+    /// at the END for bincode variant-index stability.
+    Unrun,
+}
+
+impl JoinRole {
+    /// Whether it is ways out of a construct that other joins name, never a
+    /// value anything reads.
+    pub fn names_ways(self) -> bool {
+        matches!(self, JoinRole::Shared | JoinRole::Unrun)
+    }
+
+
+    /// Whether its arms say what the place holds after each write some body
+    /// makes, whichever runs last.
+    pub fn joins_writes(self) -> bool {
+        matches!(self, JoinRole::Entry | JoinRole::EntryOpen | JoinRole::Writes | JoinRole::WritesOpen | JoinRole::Run)
+    }
 }
 
 /// The question a `Member` attachment asks of its member.
@@ -563,6 +588,15 @@ pub enum WitnessSource {
 }
 
 impl WitnessPayload {
+    /// Where the arm of a join this is leads, past the gates it stands behind.
+    pub(super) fn arm_target(&self) -> Option<&WitnessAttachment> {
+        match self {
+            WitnessPayload::Edge(to) => Some(to),
+            WitnessPayload::Gated { arm: Some(arm), .. } => arm.arm_target(),
+            _ => None,
+        }
+    }
+
     /// Does this witness BIND the variable's value — a type, a class
     /// assertion, a first-param or bless witness — as opposed to observing
     /// its use (a deref, a numeric context)? The reset rule and the
@@ -1687,6 +1721,18 @@ pub enum CallArg {
     MayGiveList(ListEntry),
 }
 
+impl CallArg {
+    /// How many values it passes at the least, by its syntax alone: a list
+    /// may be empty, a call nothing types counts as the one value written.
+    pub fn least_passed(&self) -> usize {
+        match self {
+            CallArg::One(_) => 1,
+            CallArg::MayGiveList(e) => usize::from(e.gives != crate::model::file_analysis::EntryGives::List),
+            CallArg::Spread(_) | CallArg::Window { .. } | CallArg::Named { .. } => 0,
+        }
+    }
+}
+
 /// What a [`ProjectionStep::Defined`] answers over a base that is never
 /// unset: how much else speaks for the place it is stated on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1870,6 +1916,11 @@ pub struct UseNeeds {
     /// A blessed value passes: a deref reaches through the blessing, a
     /// `ref` test sees the class instead.
     pub objects: bool,
+}
+
+impl UseNeeds {
+    /// What a write to a key takes the value the key is on as.
+    pub(super) const KEYED: UseNeeds = UseNeeds { rep: RefRep::Hash, strings: false, undef: UndefAtUse::Vivifies, objects: true };
 }
 
 /// The kind of reference a use takes its value as.
@@ -2249,8 +2300,70 @@ pub enum ParametricOp {
     ListOf(Box<ReturnExpr>),
 }
 
-/// Guard for `ReturnExpr::UnionOnArgs` branches, matched against
-/// `ReducerQuery.arity_hint`. A `None` hint matches `Any` only.
+/// How many values the call behind a question passes. A call that passes a
+/// list nothing measured (`f(1, @_)`) passes what is written beside it, or more,
+/// which is not the same as no call asking.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum ArgCount {
+    /// No call: the question is about the callable itself.
+    #[default]
+    NoCall,
+    Exactly(u32),
+    AtLeast(u32),
+}
+
+impl ArgCount {
+    /// The count of a call that passes `counted` values, and an unmeasured
+    /// list beside them unless they are the `whole` of it.
+    pub fn of_call(counted: usize, whole: bool) -> ArgCount {
+        match whole {
+            true => ArgCount::Exactly(counted as u32),
+            false => ArgCount::AtLeast(counted as u32),
+        }
+    }
+
+    /// A count an asker states outright; without one it asks for no call.
+    pub fn stated(n: Option<usize>) -> ArgCount {
+        n.map_or(ArgCount::NoCall, |n| ArgCount::Exactly(n as u32))
+    }
+
+    /// The same call, its first value taken off as the receiver.
+    pub fn after_first(self) -> ArgCount {
+        match self {
+            ArgCount::NoCall => ArgCount::NoCall,
+            ArgCount::Exactly(n) => ArgCount::Exactly(n.saturating_sub(1)),
+            ArgCount::AtLeast(n) => ArgCount::AtLeast(n.saturating_sub(1)),
+        }
+    }
+
+    /// The first of `guards` to admit each count the call may have, in the
+    /// order of the counts; `None` for a count none of them admits.
+    pub(crate) fn picked(self, guards: impl Iterator<Item = ArgGuard> + Clone) -> Vec<Option<ArgGuard>> {
+        let first = |count: u32| guards.clone().find(|g| g.admits(count));
+        let least = match self {
+            ArgCount::NoCall => return Vec::new(),
+            ArgCount::Exactly(n) => return vec![first(n)],
+            ArgCount::AtLeast(n) => n,
+        };
+        // Which guard comes first changes only at a guard's own bound.
+        let bounds = guards.clone().flat_map(|g| match g {
+            ArgGuard::Empty => [0, 1],
+            ArgGuard::Exact(n) | ArgGuard::AtLeast(n) | ArgGuard::AtMost(n) => [n, n.saturating_add(1)],
+            ArgGuard::Any | ArgGuard::Unguarded => [0, 0],
+        });
+        let counts: std::collections::BTreeSet<u32> = bounds.filter(|&n| n > least).chain([least]).collect();
+        let mut picked = Vec::new();
+        for g in counts.into_iter().map(first) {
+            if !picked.contains(&g) {
+                picked.push(g);
+            }
+        }
+        picked
+    }
+}
+
+/// Guard for `ReturnExpr::UnionOnArgs` branches, matched against the count
+/// of the call that asks (`ArgCount::picked`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ArgGuard {
     Empty,
@@ -2269,24 +2382,16 @@ pub enum ArgGuard {
 }
 
 impl ArgGuard {
-    /// Match against the call's arity hint. Strict: a guard fires only
-    /// when the hint positively matches it; `Any` is the only catch-all,
-    /// so a `None` hint never silently fires `Empty`/`Exact`/`AtLeast`.
-    ///
-    /// Introspection callers pass `None`; sym-introspection entry points
-    /// compensate by defaulting the hint from the sym's own `params`
-    /// count (a writer sym, params=1, matches `AtLeast(1)`; a getter,
-    /// params=0, matches `Empty`).
-    pub fn matches(self, arity_hint: Option<u32>) -> bool {
-        match (self, arity_hint) {
-            (ArgGuard::Empty, Some(0)) => true,
-            (ArgGuard::Exact(n), Some(h)) => n == h,
-            (ArgGuard::AtLeast(n), Some(h)) => h >= n,
-            (ArgGuard::AtMost(n), Some(h)) => h <= n,
-            (ArgGuard::Any, _) => true,
+    /// Whether a call that passes `count` values takes this branch.
+    pub fn admits(self, count: u32) -> bool {
+        match self {
+            ArgGuard::Empty => count == 0,
+            ArgGuard::Exact(n) => count == n,
+            ArgGuard::AtLeast(n) => count >= n,
+            ArgGuard::AtMost(n) => count <= n,
+            ArgGuard::Any => true,
             // Read only once nothing else matched (`eval_return_expr`).
-            (ArgGuard::Unguarded, _) => false,
-            _ => false,
+            ArgGuard::Unguarded => false,
         }
     }
 }
