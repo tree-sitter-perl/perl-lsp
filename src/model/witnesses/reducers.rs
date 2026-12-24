@@ -919,12 +919,8 @@ impl crate::model::file_analysis::DecideFacts for BagContext<'_> {
 /// parents plus the cross-file graph) and its language's rules. Read in
 /// place, so a join asks it without building anything.
 impl crate::model::file_analysis::TypeOrder for BagContext<'_> {
-    fn isa(&self, child: &str, ancestor: &str) -> bool {
-        crate::model::file_analysis::class_isa(child, ancestor, self.package_parents, self.index.lookup())
-    }
-
-    fn common_class(&self, classes: &[&str]) -> Option<String> {
-        crate::model::file_analysis::least_common_class(classes, self.package_parents, self.index.lookup())
+    fn ancestry(&self, class: &str) -> crate::model::file_analysis::Ancestry {
+        crate::model::file_analysis::ancestry(class, self.package_parents, self.index.lookup())
     }
 
     fn holds(&self, rule: crate::model::file_analysis::Subsumption) -> bool {
@@ -2091,28 +2087,7 @@ pub(crate) fn arms_genuinely_agree(
     types: &[InferredType],
     order: &dyn crate::model::file_analysis::TypeOrder,
 ) -> Option<InferredType> {
-    use crate::model::file_analysis::{Subsumption, TypeOrder};
-    /// `order`, less the merge that is not agreement: widening many
-    /// classes to a common one.
-    struct Agreement<'a>(&'a dyn TypeOrder);
-    impl TypeOrder for Agreement<'_> {
-        fn isa(&self, child: &str, ancestor: &str) -> bool {
-            self.0.isa(child, ancestor)
-        }
-        fn common_class(&self, _: &[&str]) -> Option<String> {
-            None
-        }
-        fn holds(&self, rule: Subsumption) -> bool {
-            self.0.holds(rule)
-        }
-        fn withholds(&self) -> bool {
-            self.0.withholds()
-        }
-        fn note_early_cut(&self) {
-            self.0.note_early_cut()
-        }
-    }
-    match crate::model::file_analysis::join_all(types, &Agreement(order))? {
+    match crate::model::file_analysis::join_all(types, order)? {
         // Several values, or a value only some arms return: no agreement.
         InferredType::Union(_) | InferredType::Optional(_) | InferredType::Unknown => None,
         t => Some(t),

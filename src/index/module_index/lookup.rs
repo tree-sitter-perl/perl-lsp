@@ -427,7 +427,7 @@ impl CrossFileLookup for ModuleIndex {
         candidate_defining_sub_in_package,
         parents_cached,
         is_scoped,
-        visibility_scope,
+        include_scope,
         flat_scope,
     );
     fn resolution_epoch(&self) -> u64 {
