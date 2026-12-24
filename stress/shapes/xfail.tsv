@@ -37,9 +37,9 @@ clique	--check	growth	work.bytes
 clique	--heatmap	growth	work.steps
 clique	--heatmap	growth	work.bytes
 # [Make folds grow linearly].
-fold	--check	growth	work.steps
 fold	--equiv-dump	growth	hop.
 fold	--equiv-dump	growth	work.steps
 fold	--equiv-dump	growth	work.bytes
-# [Make big files build in linear time].
-ManyUses10000	--check	10
+# [Make big files build in linear time]. It takes 7.6 to 10 s: 4 is a wall it
+# dies at on any box.
+ManyUses10000	--check	4
