@@ -542,7 +542,7 @@ impl FileAnalysis {
                         && matches!(s.kind, SymKind::Variable | SymKind::Field)
                 })
                 .map(|s| {
-                    match self.inferred_type_via_bag_ctx(&s.name, crate::model::witnesses::ReadPoint::position(s.span.end), idx) {
+                    match self.variable_type_whole(&s.name, crate::model::witnesses::ReadPoint::position(s.span.end), idx) {
                         Some(ty) => format!("{}: {}", s.name, s.display_type(&ty)),
                         None => s.name.clone(),
                     }
@@ -571,7 +571,7 @@ impl FileAnalysis {
                 if MemberKind::of_symbol(sym).mode != MemberMode::Value {
                     return None;
                 }
-                self.subject_type_at(&self.declared_place(sym_id), crate::model::witnesses::ReadPoint::position(sym.span.end), module_index)
+                self.place_type_whole(&self.declared_place(sym_id), crate::model::witnesses::ReadPoint::position(sym.span.end), module_index)
             }
             MethodResolution::CrossFile { class, .. } => {
                 let idx = module_index?;
@@ -591,7 +591,7 @@ impl FileAnalysis {
                                 && s.package.as_deref() == Some(class.as_str())
                                 && full.symbol_is_class_content(s)
                         })?;
-                        full.subject_type_at(&full.declared_place(sym.id), crate::model::witnesses::ReadPoint::position(sym.span.end), None)
+                        full.place_type_whole(&full.declared_place(sym.id), crate::model::witnesses::ReadPoint::position(sym.span.end), None)
                     })
                 })
             }
@@ -639,7 +639,7 @@ impl FileAnalysis {
             // nothing (`??=` fills only that, or a guard proves it unset)
             // is initialised; one that surely holds a value is set again,
             // which fails at runtime. A value nothing typed says neither.
-            let held = r.access_place().and_then(|place| self.place_type_at(place, r.read_point_at(site.name_span.start), module_index));
+            let held = r.access_place().and_then(|place| self.place_top(place, r.read_point_at(site.name_span.start), module_index));
             let lazy = r.access == AccessKind::WriteIfUnset || held.as_ref().is_some_and(|t| t.is_undef());
             let set = !lazy && held.is_some_and(|t| t.is_known() && !t.may_be_undef());
             let in_constructor = self.scope_chain(r.scope).iter().any(|&sc| {

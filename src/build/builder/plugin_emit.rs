@@ -175,7 +175,7 @@ impl<'a> Builder<'a> {
             crate::model::file_analysis::ReceiverIsa { at: node_to_span(n), class: spec.receiver_class.clone() }
         });
         // Emit the config value's Expr witness so a cross-file
-        // `expr_type_at_span(config_span)` (the loader-config `$conf`
+        // `expr_type_whole(config_span)` (the loader-config `$conf`
         // join in `FileAnalysis::settled_loads`) resolves the value's shape.
         let config_span = match args_flat.get(spec.name_arg_index + 1) {
             Some(&cfg) => {

@@ -457,7 +457,7 @@ impl Surface {
             .plugin_loads
             .iter()
             .filter_map(|f| {
-                let t = fa.expr_type_at_span(f.config_span?, None)?;
+                let t = fa.expr_type_whole(f.config_span?, None)?;
                 Some((f.name.clone(), despan(&t)))
             })
             .collect();
