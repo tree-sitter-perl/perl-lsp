@@ -9120,8 +9120,8 @@ impl ReducerRegistry {
         // scope (a name-keyed pack) has no closure to gate by: every
         // candidate is reachable by rule. Disagreeing candidates are a
         // genuine ambiguity and answer nothing; a prototype and its
-        // definition agree. Transparent hosts (no rule known) skip the arm.
-        let scope = idx.visibility_scope().map(|(p, v)| (p.to_string_lossy().into_owned(), v));
+        // definition agree. A host language has neither and skips the arm.
+        let scope = idx.include_scope().map(|(p, v)| (p.to_string_lossy().into_owned(), v));
         if scope.is_none() && !idx.flat_scope() {
             return declared.then_some(None);
         }

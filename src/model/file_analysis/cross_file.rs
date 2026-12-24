@@ -750,13 +750,15 @@ pub trait CrossFileLookup {
     /// frozen through one view answers only readers holding the same view
     /// (`ReceiverView`).
     fn is_scoped(&self) -> bool;
-    /// The querying file's visibility scope when this lookup is bound to one
-    /// (`ScopedLookup`): its own canonical path + the visible set (self path ∪
-    /// include closure, canonical strings). `None` for unscoped indexes.
-    /// The backward reference gate mints a pack target's `def_paths` from this
-    /// so def→uses matching runs under the SAME visibility forward resolution
+    /// The querying file's include closure, when this lookup is bound to a
+    /// file whose language includes files (`VisibilityAxis::IncludeClosure`):
+    /// its own canonical path + the visible set (self path ∪ include closure,
+    /// canonical strings). `None` for an unscoped index and for every other
+    /// axis: Perl, PHP and Python uses are never gated by a closure. The
+    /// backward reference gate mints a target's `def_paths` from this so
+    /// def→uses matching runs under the SAME visibility forward resolution
     /// uses (`resolve::pack_def_paths`).
-    fn visibility_scope(
+    fn include_scope(
         &self,
     ) -> Option<(&std::path::Path, &std::collections::HashSet<String>)>;
     /// Scope-less BY RULE (`VisibilityAxis::Flat` — a name-keyed pack):
@@ -1141,8 +1143,8 @@ macro_rules! lookup_defaults {
             false
         }
     };
-    (@one visibility_scope) => {
-        fn visibility_scope(
+    (@one include_scope) => {
+        fn include_scope(
             &self,
         ) -> Option<(&std::path::Path, &std::collections::HashSet<String>)> {
             None
@@ -1913,16 +1915,13 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
         self.get_cached(module_name, Acquire::Land).map(|c| c.path.clone())
             .or_else(|| self.inner.module_path_cached(module_name))
     }
-    fn visibility_scope(
+    fn include_scope(
         &self,
     ) -> Option<(&std::path::Path, &std::collections::HashSet<String>)> {
-        // A Flat axis IS "no scope": answering the path + closure set
-        // would let the backward gate (`pack_def_paths`) narrow a
-        // name-keyed pack's references to its (empty) include closure —
-        // same-file-only answers, measured on WordPress/monolog.
-        // (Transparent still answers: the host's "no rule known yet" case
-        // predates the axis and its consumers' closure tests no-op there.)
-        if self.axis.name_keyed() {
+        // Only a language that includes files has a closure to gate by. Any
+        // other origin's would hold itself alone, and a gate built on it
+        // drops every use in another file.
+        if !matches!(self.axis, VisibilityAxis::IncludeClosure) {
             return None;
         }
         self.self_path.as_deref().map(|p| (p, &self.visible))

@@ -37,7 +37,7 @@ impl<'a> CandidateSet<'a> {
                 return loc_of(&cached, span);
             }
         }
-        let Some((self_path, visible)) = idx.visibility_scope() else {
+        let Some((self_path, visible)) = idx.include_scope() else {
             return None;
         };
         let self_str = self_path.to_string_lossy().into_owned();
@@ -167,7 +167,7 @@ impl<'a> CandidateSet<'a> {
         // origin, path-sorted so the ranking is deterministic across the
         // cache's randomized iteration order.
         if let Some(idx) = self.idx() {
-            if let Some((self_path, visible)) = idx.visibility_scope() {
+            if let Some((self_path, visible)) = idx.include_scope() {
                 let self_str = self_path.to_string_lossy().into_owned();
                 let decl_path = decl.key.canonical_path();
                 let decl_str = decl_path.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
@@ -381,7 +381,7 @@ impl<'a> CandidateSet<'a> {
         }
         // Cross-file: the full def-candidates table, closure-connected to the
         // origin (same connectivity gate as the decl→def ranking).
-        if let Some((self_path, visible)) = idx.visibility_scope() {
+        if let Some((self_path, visible)) = idx.include_scope() {
             let self_str = self_path.to_string_lossy().into_owned();
             let origin_path = self.origin_key.canonical_path();
             let mut cached_files = idx.def_candidates(&name, Acquire::Land);
