@@ -148,7 +148,15 @@ which keeps a shape held many times shared. A list written where it is
 read (`my @l = (1)`) is all there is and still reads `Undef` past its
 end. A call's result is open only when what the callee returns is.
 A member of a namespace its language fixes (`MemberSpaces::fixed`, php's
-class constants) is written by its declaration alone and stays closed. A
+class constants) is written by its declaration alone and stays closed. The
+value itself is open beside its parts: Perl's `$self->{k}` joins `…` at the
+read, and a pack member with no declared type takes one write of the top
+(`FileAnalysis::lay_unseen_member_writes`), so PHP's `public $p = '';` reads
+`string|…` and `public $p = null;` reads unknown. A declared type holds
+whoever writes it, so such a member reads its declaration. A private
+instance member's value stays closed (`private $n = 1;` reads `int`), since
+in ordinary code its own class writes it; reflection, a bound closure and
+`unserialize` are the ways past that, and are not followed. A
 pack writes an open tuple in its tuple carrier ending in `…`
 (`array{string, string, …}`), as it writes an open shape.
 

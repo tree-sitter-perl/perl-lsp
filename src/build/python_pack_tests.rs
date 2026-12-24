@@ -2331,7 +2331,8 @@ def f(p: P):
     let fa = py_in(src, None);
     // `CID[str]` declares the slot, and a join with `None` in it doesn't
     // fit the declaration, so the slot reads it (`declared-bounds.md`
-    // §Slots); without one the writes are the slot's value.
+    // §Slots); without one the slot is what the writes leave, or anything
+    // another file writes.
     assert_eq!(
         fa.inferred_type_via_bag("headers", Point::new(10, 11)),
         Some(InferredType::Parametric(crate::model::file_analysis::ParametricType::Instance {
@@ -2342,7 +2343,7 @@ def f(p: P):
     let undeclared = py_in(&src.replace("    headers: CID[str]\n", ""), None);
     assert_eq!(
         undeclared.inferred_type_via_bag("headers", Point::new(9, 11)),
-        Some(InferredType::Optional(Box::new(InferredType::ClassName("CID".into()))))
+        Some(InferredType::Open(Box::new(InferredType::ClassName("CID".into()))))
     );
 }
 
@@ -2413,7 +2414,7 @@ class H:
         let slot = fa.symbols().iter().any(|s| s.name == "k" && s.package.as_deref() == Some(class));
         member || slot
     };
-    assert_eq!(fa.inferred_type_via_bag("p", Point::new(7, 8)), Some(InferredType::ClassName("Sub".into())));
+    assert_eq!(fa.inferred_type_via_bag("p", Point::new(7, 8)), Some(InferredType::Open(Box::new(InferredType::ClassName("Sub".into())))));
     assert!(on("Sub"), "the write lands on the settled receiver's class");
     assert!(!on("Base"), "and on no class an unsettled round read");
 }
@@ -2908,7 +2909,7 @@ class A:
     let shown = fa.inferred_type_via_bag("o", Point::new(9, 8)).map(|t| fa.render_type(&t)).unwrap_or_default();
     // `set` may not have run: `b` is hoped for, and a read out of a member
     // is open to writes this file does not see.
-    assert_eq!(shown, "{ a: Hopefully<Numeric|…>, b: Hopefully<String|…>, … }");
+    assert_eq!(shown, "{ a: Hopefully<Numeric|…>, b: Hopefully<String|…>, … }|…");
 }
 
 #[test]
@@ -3017,7 +3018,7 @@ class A:
 ";
     let fa = py_in(src, None);
     let shown = |v: &str| fa.inferred_type_via_bag(v, Point::new(8, 8)).map(|t| fa.render_type(&t)).unwrap_or_default();
-    assert_eq!((shown("p"), shown("o")), ("tuple[String|…, Numeric|…, …]".to_string(), "{ a: Hopefully<Numeric|…>, … }".to_string()));
+    assert_eq!((shown("p"), shown("o")), ("tuple[String|…, Numeric|…, …]|…".to_string(), "{ a: Hopefully<Numeric|…>, … }|…".to_string()));
 }
 
 /// A name's spelling states its role: a leading underscore marks a method
