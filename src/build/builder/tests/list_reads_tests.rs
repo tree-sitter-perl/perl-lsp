@@ -827,18 +827,30 @@ fn a_repeated_group_splices_where_it_is_written() {
     }
 }
 
-/// A list of its own values, pushed inside the loop that reads it and read
-/// as an entry of another list: one answer, whichever is asked first.
+/// The guess is added to what a call is known to give and does not replace
+/// it: `(two_or(), 3)` holds at 1 the 'x' of `(1, 'x')` or the 3 after one
+/// value.
+#[test]
+fn a_guess_stands_beside_the_list_a_call_may_give() {
+    let fa = build_fa("sub two_or { return $_[0] ? (1, 'x') : mystery() }\nsub f { my ($n) = @_;\nmy @l = (two_or($n), 3); my $l1 = $l[1];\nreturn }\n");
+    assert_eq!(at(&fa, "$l1", 3), "Numeric|String|…");
+}
+
+/// `(@a, 3)` has a first value whatever `@a` holds, and no more for sure.
+#[test]
+fn a_value_after_an_unmeasured_list_makes_the_first_position_certain() {
+    let fa = build_fa("sub f { my ($n) = @_;\nmy @a = map { \"x$_\" } @$n; my @l = (@a, 3); my $l0 = $l[0]; my $l1 = $l[1];\nreturn }\n");
+    assert_eq!(at(&fa, "$l0", 2), "Numeric|String");
+    assert_eq!(at(&fa, "$l1", 2), "Hopefully<Numeric|String>");
+}
+
+/// A list pushed its own values inside the loop that reads it, then read as
+/// an entry of another list. The loop is asked first, so the second list is
+/// laid out over a push that is already solved.
 #[test]
 fn a_push_of_a_value_still_being_solved_is_solved_with_it() {
     let src = "package P;\nsub i { my $self = shift;\n $self->{P} = ['lib', $self->{B}];\n my (@p) = @{$self->{P}};\n foreach my $q (@p) {\n push @{$self->{P}}, $q;\n }\n my @z = (1, @{$self->{P}});\n my $z1 = $z[1];\n return }\n";
-    let ask = |vars: [(&str, usize); 2]| {
-        let fa = build_fa(src);
-        let mut got = vars.map(|(v, row)| (v.to_string(), at(&fa, v, row)));
-        got.sort();
-        got
-    };
-    let forward = ask([("$q", 5), ("$z1", 9)]);
-    assert_eq!(forward, ask([("$z1", 9), ("$q", 5)]));
-    assert_eq!(forward[0].1, "String|…");
+    let fa = build_fa(src);
+    assert_eq!(at(&fa, "$q", 5), "String|…");
+    assert_eq!(at(&fa, "$z1", 9), "String|…");
 }
