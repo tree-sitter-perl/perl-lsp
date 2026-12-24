@@ -173,6 +173,14 @@ impl Lane {
     }
 }
 
+/// No window holds a `MayBe`: a closure a place is handed to leaves one, and
+/// a read asks the lane for those that count where it stands
+/// (`WitnessBag::may_be_at`), so a window that listed them would be as long
+/// as the place has closures.
+fn read_by_its_lane(w: &Witness) -> bool {
+    matches!(w.payload, WitnessPayload::MayBe(_))
+}
+
 pub(crate) use crate::solver::FixedState;
 
 pub(crate) type QueryMap<K, V> = HashMap<K, V, FixedState>;
@@ -329,10 +337,11 @@ impl LiveFloor {
     /// the value moved (`SpanIndex::boundary`). A windowed fact made past
     /// the read, or by a statement the read runs before, is not there yet.
     pub(crate) fn retires(&self, idx: usize, w: &Witness) -> bool {
-        idx != self.before
-            && w.payload.is_windowed()
-            && (!self.read.reaches(w.span.start)
-                || (w.span.start < self.latest && (w.span.start == w.span.end || w.span.end < self.latest)))
+        read_by_its_lane(w)
+            || (idx != self.before
+                && w.payload.is_windowed()
+                && (!self.read.reaches(w.span.start)
+                    || (w.span.start < self.latest && (w.span.start == w.span.end || w.span.end < self.latest))))
     }
 }
 
@@ -340,12 +349,16 @@ impl SpanOrder {
     /// Count the witness at `idx` in, at the end of its lists.
     fn note(&mut self, w: &Witness, idx: usize) {
         self.by_start.push(idx);
+        if w.span.start == w.span.end {
+            self.zero_width += 1;
+        }
+        if read_by_its_lane(w) {
+            return;
+        }
         if matches!(w.payload, WitnessPayload::Reset | WitnessPayload::Unbind) {
             self.markers.push(idx);
         }
-        if w.span.start == w.span.end {
-            self.zero_width += 1;
-        } else if w.payload.is_windowed() {
+        if w.span.start < w.span.end && w.payload.is_windowed() {
             self.regions.push(idx);
         }
         if matches!(w.payload, WitnessPayload::Extend(_)) {
