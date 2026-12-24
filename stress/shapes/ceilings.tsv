@@ -96,3 +96,20 @@ call-web-24	--check	9900
 call-web-48	--check	21000
 # A literal wider than a store keeps stays laid from one join to the next.
 WideLiteral	--check	4	value_store.reset
+# N subs that each write one file lexical and read it back. Any sub may run
+# before any other, so a read chases all N writes: N² chases is what the
+# question asks, and the rows bound it there.
+shared-writes-10	--check	3100
+shared-writes-40	--check	34000
+shared-writes-160	--check	470000
+# What a chain of calls, or a line storing a call's result, hands out is
+# opened by every later read. Read back from the value store once per write,
+# N of them grow in a line; opened or laid again by each read, N².
+ChainSame40	--check	870	value_store.read_miss
+ChainSame160	--check	3000	value_store.read_miss
+ChainTurn40	--check	610	value_store.read_miss
+ChainTurn160	--check	2500	value_store.read_miss
+ChainKeys40	--check	1200	value_store.read_miss
+ChainKeys160	--check	5000	value_store.read_miss
+StoredCalls40	--check	800	value_store.read_miss
+StoredCalls160	--check	4800	value_store.read_miss
