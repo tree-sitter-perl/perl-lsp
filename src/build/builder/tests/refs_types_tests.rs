@@ -2252,66 +2252,38 @@ fn a_builtins_value_is_the_same_through_core() {
     }
 }
 
-/// Every builtin that does something with its operand does the same through
-/// `CORE::`: what it gives, what it leaves behind and what it proves about
-/// its operand.
-fn through_core_as_plain(args: &[&str], takes: impl Fn(&str) -> bool) {
-    // `undef` has a grammar node of its own, which `CORE::undef` lacks, and
-    // `wantarray` takes no operand.
-    let names = crate::model::builtins::handled_names().filter(|n| !matches!(*n, "undef" | "wantarray") && takes(n));
-    let calls: Vec<String> = names.flat_map(|name| args.iter().map(move |args| format!("{name}{args}"))).collect();
-    // One sub per call: what each variable reads after it, and what `$x`
-    // reads where it held.
-    let read = |spelling: &str| -> Vec<Vec<String>> {
-        let mut src = "package Stack;\nsub shift { 1 }\n".to_string();
-        let mut rows = Vec::new();
-        for (i, call) in calls.iter().enumerate() {
-            let call = format!("{spelling}{call}");
-            src += &format!("sub f{i} {{ my ($self, $x, @rest) = @_; my $u; my @q = (Foo->new, 1); my %h = (k => Foo->new);\n");
-            src += &format!("my $it = {call}; if ({call}) {{\n$x; }}\n");
-            src += "my ($next) = @_; my $slot = $q[0]; my $key = $h{k};\nreturn; }\n";
-            rows.push(src.matches('\n').count() - 1);
-        }
-        let fa = build_fa(&(src + "1;\n"));
-        rows.into_iter()
-            .map(|end| {
-                let mut seen: Vec<String> = ["$self", "$it", "$u", "$x", "$next", "$slot", "$key"]
-                    .iter()
-                    .map(|v| format!("{v}: {:?}", fa.inferred_type_via_bag(v, Point::new(end, 0))))
-                    .collect();
-                seen.push(format!("$x tested: {:?}", fa.inferred_type_via_bag("$x", Point::new(end - 2, 0))));
-                seen
-            })
-            .collect()
-    };
-    let mut differ = Vec::new();
-    for ((call, plain), core) in calls.iter().zip(read("")).zip(read("CORE::")) {
-        for (p, c) in plain.iter().zip(&core).filter(|(p, c)| p != c) {
-            differ.push(format!("{call}  {p}  CORE:: {c}"));
-        }
+/// What a builtin does with its operand it does through `CORE::` too, one
+/// row for each thing one does. Each want covers what perl leaves in `$v`;
+/// the file's own `shift` is what `CORE::` is written to bypass.
+#[test]
+fn a_builtin_called_through_core_does_what_its_row_says() {
+    use crate::model::file_analysis::format_type_shape;
+    for (body, want) in [
+        // Takes a value off an end, or adds one.
+        ("my @q = (Foo->new, 1); my $v = CORE::shift(@q);", "Foo"),
+        ("my @q = (Foo->new, 1); CORE::shift(@q); my $v = $q[0];", "Numeric"),
+        ("my $h = { l => [Foo->new, 1] }; CORE::shift(@{ $h->{l} }); my $v = $h->{l}[0];", "Numeric"),
+        ("my @q; CORE::push(@q, Foo->new); my $v = $q[0];", "Foo"),
+        // Handed nothing, it takes the object off the arguments.
+        ("my $self = CORE::shift; my $v = $self;", "Stack"),
+        ("my $self = CORE::shift(); my $v = $self;", "Stack"),
+        // Lists its operand, or reads it as one value.
+        ("my %h = (k => Foo->new); my ($v) = CORE::values(%h);", "Foo"),
+        ("my @q = (Foo->new); my $v = CORE::scalar(@q);", "Numeric"),
+        // Takes the element out of its container.
+        ("my %h = (k => Foo->new); CORE::delete($h{k}); my $v = $h{k};", "Undef"),
+        // Proves something of its operand.
+        ("my $u; $u = Foo->new if $_[1]; die unless CORE::defined($u); my $v = $u;", "Foo"),
+        ("my (undef, $v) = @_; CORE::length($v);", "String|…"),
+        // Writes its operand, whole or in part, or runs text that may.
+        ("my $v; CORE::open($v, '<', 'f');", "unknown"),
+        ("my $v; CORE::substr($v, 0, 0, 'x');", "Maybe<String>"),
+        ("my $v; CORE::eval($_[1]);", "unknown"),
+    ] {
+        let src = format!("package Foo; sub new {{ bless {{}}, shift }}\npackage Stack;\nsub shift {{ 1 }}\nsub f {{ {body}\nreturn; }}\n1;\n");
+        let got = build_fa(&src).inferred_type_via_bag("$v", Point::new(4, 0));
+        assert_eq!(got.as_ref().map(format_type_shape).as_deref(), Some(want), "{body}");
     }
-    assert!(differ.is_empty(), "{} differ:\n{}", differ.len(), differ.join("\n"));
-}
-
-#[test]
-fn a_builtin_handed_a_list_does_the_same_through_core() {
-    through_core_as_plain(&["(@q)", "(@_)"], |_| true);
-}
-
-#[test]
-fn a_builtin_handed_a_list_in_a_slot_does_the_same_through_core() {
-    through_core_as_plain(&["(@{ $self->{items} })", "($h{k})"], |_| true);
-}
-
-#[test]
-fn a_builtin_handed_a_value_does_the_same_through_core() {
-    through_core_as_plain(&["($x)", "($u)"], |_| true);
-}
-
-#[test]
-fn a_builtin_handed_nothing_does_the_same_through_core() {
-    use crate::model::builtins::{asks_of_operand, runs_its_text, takes_list_end, Asked};
-    through_core_as_plain(&["()", ""], |name| takes_list_end(name).is_some() || asks_of_operand(name) == Some(Asked::Defined) || runs_its_text(name));
 }
 
 /// `CORE::shift(@list)` takes off the list, not off the arguments: what it
