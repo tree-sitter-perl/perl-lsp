@@ -337,3 +337,71 @@ fn syntax_doc_at_names_the_section_of_the_construct_under_the_cursor() {
         assert_eq!(got, *want, "{src:?} at {row}:{col}");
     }
 }
+
+/// A language that debounces its rebuild has the new text before the
+/// analysis of it. The receiver typed in the last edit is not in that
+/// analysis, and types all the same; an answer for one text is not given
+/// for another, and the rebuild of an older text does not count as caught up.
+#[cfg(all(feature = "cpp", feature = "php", feature = "python"))]
+#[test]
+fn a_receiver_typed_since_the_last_rebuild_has_its_type() {
+    // (language, the file, the line typed at `|`, the receiver's class)
+    let cases = [
+        ("php", "<?php\nclass A { function m() {\n|\n$this->m();\n} }\n", "$this->", Some("A")),
+        ("php", "<?php\nclass A {}\nclass B {}\nfunction f(A $a, B $b) {\n|\n}\n", "$b->", Some("B")),
+        ("php", "<?php\nclass A {}\nfunction f($a) {\n|\n}\n", "$nope->", None),
+        ("cpp", "struct A { int x; };\nvoid f(A *a) {\n|\n}\n", "a->", Some("A")),
+        ("python", "class A:\n    def m(self):\n        |\n        pass\n", "self.", Some("A")),
+    ];
+    for (lang, file, typed, want) in cases {
+        let driver = crate::build::language_driver::LanguageRegistry::compiled().for_id(lang).unwrap();
+        let mut doc = crate::index::document::Document::new_routed(file.replace('|', ""), driver, None).unwrap();
+        let class_at_cursor = |doc: &crate::index::document::Document, typed: &str| {
+            let before = file.split('|').next().unwrap().to_string() + typed;
+            let at = Point::new(before.matches('\n').count(), before.len() - before.rfind('\n').unwrap() - 1);
+            match detect_slot(&doc.analysis, &doc.tree, &doc.text, at, lang, None, None, Some(&doc.cursor)).slot {
+                Slot::Member { receiver, .. } => receiver.receiver_type.and_then(|t| t.class_name().map(str::to_string)),
+                other => panic!("{lang} {typed}: {other:?}"),
+            }
+        };
+        let text = file.replace('|', typed);
+        doc.update_text_only(text.clone());
+        // Twice: the second is the held answer.
+        for _ in 0..2 {
+            assert_eq!(class_at_cursor(&doc, typed).as_deref(), want, "{lang} {typed}");
+        }
+        doc.apply_rebuilt(&file.replace('|', ""), driver.analyze(&file.replace('|', "")));
+        assert_eq!(class_at_cursor(&doc, typed).as_deref(), want, "{lang} {typed}, an older text rebuilt");
+        doc.apply_rebuilt(&text, driver.analyze(&text));
+        assert!(!doc.cursor.analysis_behind);
+        assert_eq!(class_at_cursor(&doc, typed).as_deref(), want, "{lang} {typed}, rebuilt");
+    }
+}
+
+/// Typing a member costs one analysis of the finished text, not one per
+/// keystroke, also where the receiver has no type.
+#[cfg(feature = "php")]
+#[test]
+fn a_member_being_typed_analyzes_the_finished_text_once() {
+    let driver = crate::build::language_driver::LanguageRegistry::compiled().for_id("php").unwrap();
+    for receiver in ["$this", "$nope"] {
+        let file = |typed: &str| format!("<?php\nclass A {{ function m() {{\n{typed}\n}} }}\n");
+        let mut doc = crate::index::document::Document::new_routed(file(""), driver, None).unwrap();
+        let analyzed = std::cell::Cell::new(0);
+        for typed in ["->", "->g", "->ge", "->get"].map(|m| format!("{receiver}{m}")) {
+            doc.update_text_only(file(&typed));
+            let cursor = doc.text.find(&typed).unwrap() + typed.len();
+            let pack = driver.lang_pack().unwrap();
+            let sp = crate::build::cursor_sentinel::sentinel_parse(
+                &mut driver.make_parser(), &pack, &doc.text, &doc.tree, cursor).unwrap();
+            let completed = |patched: &str| {
+                analyzed.set(analyzed.get() + 1);
+                driver.analyze(patched)
+            };
+            let ctx = crate::build::cursor_sentinel::member_completion_ctx(
+                &sp, &pack, &doc.analysis, None, &completed, Some(&doc.cursor)).unwrap();
+            assert_eq!(ctx.receiver_type.is_some(), receiver == "$this", "{typed}");
+        }
+        assert_eq!(analyzed.get(), 1, "{receiver}");
+    }
+}

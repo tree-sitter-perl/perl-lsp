@@ -23,13 +23,13 @@ pub fn pack_completion(
     language: &str,
     path: Option<&crate::util::canonical_path::CanonicalPath>,
     module_index: &ModuleIndex,
-    held: Option<&crate::build::cursor_sentinel::HeldCallee>,
+    cursor: Option<&crate::build::cursor_sentinel::DocCursor>,
     types: symbols::MethodTypes<'_>,
 ) -> (Vec<CompletionItem>, bool) {
     // Scope member/type resolution to the file's include closure.
     let scoped = crate::index::resolve::origin_scope(module_index, analysis, path);
     let (mut items, is_incomplete) =
-        pack_completion_untyped(open_docs, analysis, source, tree, point, language, path, module_index, &scoped, held);
+        pack_completion_untyped(open_docs, analysis, source, tree, point, language, path, module_index, &scoped, cursor);
     symbols::finish_method_rows(&mut items, types, analysis, &scoped);
     (items, is_incomplete)
 }
@@ -45,7 +45,7 @@ fn pack_completion_untyped(
     path: Option<&crate::util::canonical_path::CanonicalPath>,
     module_index: &ModuleIndex,
     xidx: &dyn crate::model::file_analysis::CrossFileLookup,
-    held: Option<&crate::build::cursor_sentinel::HeldCallee>,
+    cursor: Option<&crate::build::cursor_sentinel::DocCursor>,
 ) -> (Vec<CompletionItem>, bool) {
     let base_idx: &dyn crate::model::file_analysis::CrossFileLookup = module_index;
     // The slot verdict — Member (sentinel reparse → receiver span →
@@ -54,7 +54,7 @@ fn pack_completion_untyped(
     // cursor-tier entry (`docs/adr/cursor-slots.md`); this adapter only
     // projects it onto LSP items.
     let crate::lsp::cursor_slot::DetectedSlot { mut slot, arm } =
-        crate::lsp::cursor_slot::detect_slot(analysis, tree, source, point, language, path.map(|p| p.as_path()), Some(xidx), held);
+        crate::lsp::cursor_slot::detect_slot(analysis, tree, source, point, language, path.map(|p| p.as_path()), Some(xidx), cursor);
     if let crate::lsp::cursor_slot::Slot::Member { receiver, prefix, .. } = &slot {
         if let Some(ty) = receiver.receiver_type.as_ref() {
             // Mode A: the member items carry the operator-swap edit
