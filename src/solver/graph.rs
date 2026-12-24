@@ -1271,6 +1271,10 @@ impl Store {
                     self.core.ops[m]
                 );
             }
+            // Those cells are never settled (the settle that called this
+            // counts them as its own): a later join of the same set must make
+            // a cell of its own, not find one that holds nothing.
+            self.core.forget_joins_from(made as N);
         }
     }
 
@@ -2185,6 +2189,15 @@ impl Core {
         self.sites.insert(n, key.clone());
         self.ext_memo.insert(key, n);
         n
+    }
+
+    /// Joins of cells made from `from` on are found by no later join.
+    fn forget_joins_from(&mut self, from: N) {
+        if (from as usize) == self.ops.len() {
+            return;
+        }
+        self.join_memo.retain(|_, n| *n < from);
+        self.join2_memo.retain(|_, n| *n < from);
     }
 
     pub fn dump_cells(&self) {
@@ -3925,24 +3938,25 @@ impl Core {
                 let mut krest = *krest;
                 match first {
                     Hop::Hash(k) => match keys.iter().position(|(x, _)| x == k) {
-                        // an escape makes no key: what the rest may hold
-                        // under it is what it may open
                         None if removes(rest) => return vec![a.clone()],
-                        None if escapes(rest, vt) => {
-                            let Some((ks, vs)) = krest else { return vec![a.clone()] };
-                            let at = self.pos_in(a, In::Key(k));
-                            let m = self.below(site, at);
-                            krest = Some((ks, Slot { n: self.join(&[vs.n, m]) }));
-                        }
+                        // an escape the rest does not cover makes no key
+                        None if escapes(rest, vt) && krest.is_none() => return vec![a.clone()],
                         None => {
-                            let mut n = self.vivify(vals, site.e, rest, vt, false).unwrap_or(unk);
+                            let made = self.vivify(vals, site.e, rest, vt, false);
                             // an unlisted key the rest covers may be there
-                            // already: written below, or made
-                            if let (Some(_), false) = (krest, rest.is_empty()) {
-                                let at = self.pos_in(a, In::Key(k));
-                                let m = self.below(site, at);
-                                n = self.join(&[n, m]);
-                            }
+                            // already: written below, or made (an escape
+                            // below makes it as a named key's write does)
+                            let n = match (made, krest, rest.is_empty()) {
+                                (made, Some(_), false) => {
+                                    let at = self.pos_in(a, In::Key(k));
+                                    let m = self.below(site, at);
+                                    match made {
+                                        Some(v) => self.join(&[v, m]),
+                                        None => m,
+                                    }
+                                }
+                                (made, _, _) => made.unwrap_or(unk),
+                            };
                             keys.push((k.as_str().into(), Self::lslot(n)));
                             keys.sort_by(|a, b| a.0.cmp(&b.0));
                         }
@@ -5417,9 +5431,19 @@ impl Store {
                         },
                     }
                 }
+                // a key only `b` names is one `a` may lack, and where `a` has
+                // a rest the key may be there holding the rest's value
                 for (k, t) in kb {
-                    if !self.peek(t.n).abs.absent() && !ka.iter().any(|(k2, _)| k2 == k) {
+                    if ka.iter().any(|(k2, _)| k2 == k) {
+                        continue;
+                    }
+                    if !self.peek(t.n).abs.absent() {
                         return false;
+                    }
+                    if let Some((_, av)) = ra {
+                        if !self.le_at(av.n, t.n, true, assumed) {
+                            return false;
+                        }
                     }
                 }
                 match (ra, rb) {
