@@ -85,6 +85,8 @@ struct ListMemo<T: HoldsShared> {
     opened: std::sync::OnceLock<Kept<Opened<T>>>,
     /// Any one of its items, joined ([`Shared::joined_once`]).
     joined: std::sync::OnceLock<Kept<Option<T::Joined>>>,
+    /// The passes named below it ([`Shared::name_passes`]).
+    passes: std::sync::OnceLock<Box<[u32]>>,
 }
 
 /// A value made once, with the order's answers it was made from.
@@ -106,7 +108,7 @@ impl<T: HoldsShared> SharedList<T> {
     }
 
     fn memo(&self) -> &ListMemo<T> {
-        self.memo.get_or_init(|| Box::new(ListMemo { opened: std::sync::OnceLock::new(), joined: std::sync::OnceLock::new() }))
+        self.memo.get_or_init(|| Box::new(ListMemo { opened: std::sync::OnceLock::new(), joined: std::sync::OnceLock::new(), passes: std::sync::OnceLock::new() }))
     }
 }
 
@@ -234,11 +236,18 @@ pub enum NodeMark {
     /// A union of more kinds than a join leaves (`focus::is_wide`), which
     /// the next join cuts though both its sides hold it.
     Wide,
+    /// A union of more values still to be typed than a join leaves kinds
+    /// (`focus::is_crowded`): no width counts them, so nothing else ends it.
+    Crowded,
+    /// A pass's hold that says more than its name: a part of its value, or
+    /// what it is so far.
+    PassPart,
     /// A key of the hash itself, none of one it holds, that is proven there:
     /// a join with a hash that lacks it leaves it maybe missing.
     Sure,
-    /// A key of the hash itself whose value holds itself (`Rec`): the hash
-    /// may be one turn of that value, which a write to it can close or open.
+    /// A key or slot of the container itself whose value holds itself (`Rec`):
+    /// the container may be one turn of that value, which a write to it can
+    /// close or open.
     Loops,
 }
 
@@ -254,6 +263,8 @@ impl NodeMark {
             NodeMark::Wide => (4096, 8192),
             NodeMark::Sure => (16384, 32768),
             NodeMark::Loops => (65536, 131072),
+            NodeMark::Crowded => (262144, 524288),
+            NodeMark::PassPart => (1048576, 2097152),
         }
     }
 }
@@ -490,8 +501,32 @@ pub trait HoldsShared {
 /// What a list's element says of mark `m` below it.
 pub trait HoldsMark {
     fn holds_mark_below(&self, m: NodeMark) -> bool;
+    /// Every pass named below it into `out`, each once, in the order met.
+    fn name_passes(&self, out: &mut Vec<u32>);
 }
 impl<T: HoldsShared> Shared<T> {
+    /// [`HoldsMark::name_passes`] of the whole list, found once per
+    /// allocation: a hash grown a key at a time is asked at every key, and
+    /// a walk each time would be its size squared.
+    pub fn name_passes(&self, out: &mut Vec<u32>)
+    where
+        T: HoldsMark,
+    {
+        if !self.holds_mark(NodeMark::Pass) {
+            return;
+        }
+        let below = self.0.memo().passes.get_or_init(|| {
+            let mut below = Vec::new();
+            with_stack_headroom(|| self.0.items.iter().for_each(|t| t.name_passes(&mut below)));
+            below.into()
+        });
+        for p in below {
+            if !out.contains(p) {
+                out.push(*p);
+            }
+        }
+    }
+
     /// Whether any node below this list is of mark `m`, found once per
     /// allocation.
     pub fn holds_mark(&self, m: NodeMark) -> bool

@@ -469,6 +469,68 @@ pub struct Untaken {
     pub tested: Point,
 }
 
+/// Which code of a file a write in it reaches: past an arm of a branch, not
+/// the branch's other arms, unless a loop or a second call runs the branch
+/// again.
+#[derive(Default)]
+pub struct Paths(super::Nested<Path>);
+
+enum Path {
+    /// An arm, and what else its branch may run in place of it.
+    Arm(Span, Span),
+    /// Code that may run more than once: a loop, a callable's body.
+    Again(Span),
+}
+
+impl super::nested::Region for Path {
+    fn span(&self) -> Span {
+        match self {
+            Path::Arm(over, _) | Path::Again(over) => *over,
+        }
+    }
+}
+
+impl Paths {
+    /// As the control document reads them.
+    pub fn of(view: &ControlView) -> Self {
+        let of_kind = |branch: bool| view.constructs.iter().filter(move |c| (c.kind == ControlKind::Branch) == branch);
+        let branches = of_kind(true).map(|c| {
+            let mut arms: Vec<Span> = c.arms.iter().map(|a| a.span).collect();
+            arms.sort_by_key(|a| a.start);
+            arms
+        });
+        let loops = of_kind(false).filter(|c| matches!(c.kind, ControlKind::Loop { .. })).map(|c| c.span);
+        Self::new(branches, loops.chain(view.bodies.iter().map(|b| b.span)))
+    }
+
+    pub fn new(branches: impl IntoIterator<Item = Vec<Span>>, again: impl IntoIterator<Item = Span>) -> Self {
+        let mut paths = Vec::new();
+        for arms in branches {
+            for (i, &arm) in arms.iter().enumerate() {
+                paths.extend(arms[i + 1..].iter().map(|&other| Path::Arm(arm, other)));
+            }
+        }
+        paths.extend(again.into_iter().map(Path::Again));
+        Paths(paths.into())
+    }
+
+    /// The parts of `region` written after the write at `at` that no path
+    /// through it runs past the write.
+    pub(super) fn around_write(&self, at: Point, region: Span) -> Vec<Span> {
+        use super::nested::Region;
+        let mut out = Vec::new();
+        for path in self.0.around(at) {
+            match *path {
+                _ if !contains(region, path.span()) => break,
+                Path::Arm(_, other) if contains(region, other) => out.push(other),
+                Path::Arm(..) => {}
+                Path::Again(_) => out.clear(),
+            }
+        }
+        out
+    }
+}
+
 /// A [`ControlView`] indexed for minting joins: which arm holds a point,
 /// and which branch ends where an arm does.
 pub struct JoinPlan<'v> {
@@ -498,7 +560,8 @@ pub struct JoinPlan<'v> {
     index: HashMap<*const Construct, usize>,
     /// Constructs by their span.
     at_span: HashMap<Span, Vec<usize>>,
-    /// Branches by where they end, for an arm a branch closes.
+    /// Branches and loops by where they end, outermost first, for an arm one
+    /// closes.
     ends: HashMap<Point, Vec<usize>>,
     arm_spans: HashSet<Span>,
     /// Per construct, whether a path through it is one control never comes
@@ -525,6 +588,78 @@ pub struct JoinPlan<'v> {
     /// Per arm in `arms`: itself, or the nearest one around it that joins
     /// what is written in it.
     joining: Vec<Option<usize>>,
+    /// The leaves aimed at a block, by where they start.
+    out_of_blocks: Vec<usize>,
+    /// The blocks a leave is aimed at, each with where the first such leave
+    /// starts.
+    left_blocks: Nest,
+    first_out: Vec<Point>,
+    bodies: Bodies,
+}
+
+/// The callables' bodies, outer before inner, each with the nearest around
+/// it and what the view holds in it and in no body inside it, by index into
+/// the view's own lists.
+struct Bodies {
+    at: Nest,
+    own: Vec<InBody>,
+}
+
+/// Spans that nest, outer before inner, each with the nearest around it.
+struct Nest {
+    spans: Vec<Span>,
+    around: Vec<Option<usize>>,
+}
+
+impl Nest {
+    fn of(mut spans: Vec<Span>) -> Self {
+        spans.sort_by_key(|s| (s.start, std::cmp::Reverse(s.end)));
+        spans.dedup();
+        let around = nearest_around(spans.iter().copied());
+        Nest { spans, around }
+    }
+
+    /// The spans holding `s`, innermost first.
+    fn holding(&self, s: Span) -> impl Iterator<Item = usize> + '_ {
+        let last = self.spans.partition_point(|b| b.start <= s.start).checked_sub(1);
+        std::iter::successors(last, |&i| self.around[i]).filter(move |&i| contains(self.spans[i], s))
+    }
+}
+
+#[derive(Default, Clone)]
+struct InBody {
+    leaves: Vec<usize>,
+    constructs: Vec<usize>,
+    gates: Vec<Span>,
+    returns: Vec<Span>,
+}
+
+impl Bodies {
+    fn of(view: &ControlView) -> Self {
+        let at = Nest::of(view.bodies.iter().map(|b| b.span).collect());
+        let own = vec![InBody::default(); at.spans.len()];
+        let mut bodies = Bodies { at, own };
+        let mut put = |s: Span, into: &mut dyn FnMut(&mut InBody)| {
+            if let Some(b) = bodies.holding(s) {
+                into(&mut bodies.own[b]);
+            }
+        };
+        view.leaves.iter().enumerate().for_each(|(i, l)| put(l.span, &mut |b| b.leaves.push(i)));
+        view.constructs.iter().enumerate().for_each(|(i, c)| put(c.span, &mut |b| b.constructs.push(i)));
+        view.gates.iter().for_each(|&g| put(g, &mut |b| b.gates.push(g)));
+        view.returns.iter().for_each(|&r| put(r, &mut |b| b.returns.push(r)));
+        bodies
+    }
+
+    /// The innermost body holding `s`.
+    fn holding(&self, s: Span) -> Option<usize> {
+        self.at.holding(s).next()
+    }
+
+    /// What the view holds in the body at `span` itself.
+    fn own(&self, span: Span) -> Option<&InBody> {
+        self.holding(span).filter(|&i| self.at.spans[i] == span).map(|i| &self.own[i])
+    }
 }
 
 /// Whether some path through a construct never comes out of it: leaving for
@@ -603,6 +738,7 @@ impl<'v> JoinPlan<'v> {
                 ends.entry(c.tail).or_default().push(i);
             }
         }
+        ends.values_mut().for_each(|at| at.sort_by_key(|&i| view.constructs[i].span.start));
         let arm_spans = view.constructs.iter().flat_map(|c| c.arms.iter().map(|a| a.span)).collect();
         let index = view.constructs.iter().enumerate().map(|(i, c)| (c as *const Construct, i)).collect();
         let mut at_span: HashMap<Span, Vec<usize>> = HashMap::new();
@@ -623,8 +759,19 @@ impl<'v> JoinPlan<'v> {
             from.sort_unstable();
             from.dedup();
         }
+        let mut out_of_blocks: Vec<usize> = (0..aims.len()).filter(|&l| matches!(aims[l], Aim::Block(_))).collect();
+        out_of_blocks.sort_by_key(|&l| view.leaves[l].span.start);
+        let mut outs: HashMap<Span, Point> = HashMap::new();
+        for &l in out_of_blocks.iter().rev() {
+            if let Aim::Block(k) = aims[l] {
+                outs.insert(view.constructs[k].span, view.leaves[l].span.start);
+            }
+        }
+        let left_blocks = Nest::of(outs.keys().copied().collect());
+        let first_out = left_blocks.spans.iter().map(|s| outs[s]).collect();
+        let bodies = Bodies::of(view);
         let n = arms.len();
-        let mut plan = JoinPlan { view, leaves: vec![false; n], jumps_off: vec![false; n], gone: vec![false; view.constructs.len()], gates: vec![Vec::new(); n], arms, around, tests, tests_around, index, at_span, ends, arm_spans, drops: Default::default(), aims, jumps, jumps_to, tree: Default::default(), passed: Default::default(), ends_arm: Vec::new(), joins_none: Vec::new(), outward: Vec::new(), tests_outward: Vec::new(), links: Vec::new(), joining: Vec::new() };
+        let mut plan = JoinPlan { view, leaves: vec![false; n], jumps_off: vec![false; n], gone: vec![false; view.constructs.len()], gates: vec![Vec::new(); n], arms, around, tests, tests_around, index, at_span, ends, arm_spans, drops: Default::default(), aims, jumps, jumps_to, tree: Default::default(), passed: Default::default(), ends_arm: Vec::new(), joins_none: Vec::new(), outward: Vec::new(), tests_outward: Vec::new(), links: Vec::new(), joining: Vec::new(), out_of_blocks, left_blocks, first_out, bodies };
         plan.mark_leaving();
         for &g in &view.gates {
             if let Some(i) = plan.holding_arm(g) {
@@ -702,7 +849,7 @@ impl<'v> JoinPlan<'v> {
 
     /// Whether `s` sits in a callable's body written inside `arm`.
     fn in_callable_within(&self, arm: Span, s: Span) -> bool {
-        self.view.bodies.iter().any(|b| contains(b.span, s) && contains(arm, b.span))
+        self.bodies.holding(s).is_some_and(|b| contains(arm, self.bodies.at.spans[b]))
     }
 
     /// Marks every arm control never comes out of: one a leaving statement
@@ -753,10 +900,13 @@ impl<'v> JoinPlan<'v> {
                 .find(|&i| self.arms[i].0 != k && contains(self.arm_span(i), c.span))
                 .filter(|&i| !self.in_callable_within(self.arm_span(i), c.span));
             let Some(i) = holder.filter(|&i| !self.jumped_past(i, c.span)) else { continue };
-            let lands = view.leaves.iter().zip(&self.aims).find_map(|(l, aim)| match *aim {
-                Aim::Block(k) if contains(c.span, l.span) && !contains(c.span, view.constructs[k].span) && !self.arm_inside(k, i) => Some(k),
+            let first = self.out_of_blocks.partition_point(|&l| view.leaves[l].span.start < c.span.start);
+            let inside = self.out_of_blocks[first..].iter().take_while(|&&l| view.leaves[l].span.start <= c.span.end);
+            let lands = inside.copied().filter_map(|l| match self.aims[l] {
+                Aim::Block(k) if contains(c.span, view.leaves[l].span) && !contains(c.span, view.constructs[k].span) && !self.arm_inside(k, i) => Some((l, k)),
                 _ => None,
             });
+            let lands = lands.min().map(|(_, k)| k);
             match lands {
                 Some(k) => self.mark_jumped_off(k, i),
                 None => self.mark_left(i),
@@ -793,13 +943,10 @@ impl<'v> JoinPlan<'v> {
     /// past `at` runs only once control is there, so where `at` leaves, the
     /// jump never runs.
     fn jumped_past_in(&self, region: Span, at: Span) -> bool {
-        self.view.leaves.iter().zip(&self.aims).any(|(l, aim)| match *aim {
-            Aim::Block(k) => {
-                let b = self.view.constructs[k].span;
-                contains(region, b) && contains(b, at) && l.span.start < at.start
-            }
-            _ => false,
-        })
+        self.left_blocks
+            .holding(at)
+            .take_while(|&b| contains(region, self.left_blocks.spans[b]))
+            .any(|b| self.first_out[b] < at.start)
     }
 
     /// Marks arm `i` left, and every arm on the same code: an `else` two
@@ -926,7 +1073,7 @@ impl<'v> JoinPlan<'v> {
         // (`A && ($x = f()) && B && C`: `C` reads what `B` did).
         let straight = self.starts_every_arm(c)
             && !runs_out_of_order(c)
-            && self.last_operand(cond).is_some_and(|last| !writes.at.iter().any(|w| contains(last, w.tokens)));
+            && self.last_operand(cond).is_some_and(|last| !writes.at.made_in(last));
         for a in c.arms.iter().filter(|a| self.tested_into(c, a).is_some()) {
             let arms = self.tested_paths(c, cond, self.tested_into(c, a), writes);
             let one = matches!(arms.as_slice(), [p] if p.untaken.is_none() && p.from.is_none());
@@ -964,7 +1111,7 @@ impl<'v> JoinPlan<'v> {
         self.arms_holding(s)
             .filter(|(j, a)| a.span.start == s && j.kind == ControlKind::Branch && j.cond.map(|c| c.start) > k.cond.map(|c| c.start))
             .filter_map(|(j, a)| Some(Decider { construct: j, arm: a, cond: j.cond?, went: self.tested_into(j, a) }))
-            .filter(|j| writes.at.iter().any(|w| contains(j.cond, w.tokens)))
+            .filter(|j| writes.at.made_in(j.cond))
             .max_by_key(|j| j.cond.start)
     }
 
@@ -1020,12 +1167,9 @@ impl<'v> JoinPlan<'v> {
     /// out of the body to nothing the view models comes back to the caller.
     pub fn body_ends(&self, body: Span) -> Vec<(crate::model::witnesses::Ends, Point, Vec<Span>)> {
         use crate::model::witnesses::Ends;
-        let nested: Vec<Span> =
-            self.view.bodies.iter().map(|b| b.span).filter(|&b| b != body && contains(body, b)).collect();
-        let own = |s: Span| contains(body, s) && !nested.iter().any(|&b| contains(b, s));
+        let Some(own) = self.bodies.own(body) else { return Vec::new() };
         let direct = |s: Span| {
-            own(s)
-                && !self.jumped_past_in(body, s)
+            !self.jumped_past_in(body, s)
                 && !self.holding_ix(s.start).any(|i| contains(self.arm_span(i), s) && contains(body, self.arm_span(i)))
         };
         let mut out = Vec::new();
@@ -1038,8 +1182,8 @@ impl<'v> JoinPlan<'v> {
                 c.arms[a].role == ArmRole::Tried && Self::catches(c)
             })
         };
-        for (l, aim) in self.view.leaves.iter().zip(&self.aims) {
-            if !own(l.span) || (l.kind == LeaveKind::Throw && caught(l.span)) {
+        for (l, aim) in own.leaves.iter().map(|&i| (&self.view.leaves[i], self.aims[i])) {
+            if l.kind == LeaveKind::Throw && caught(l.span) {
                 continue;
             }
             let ends = match (l.kind, aim) {
@@ -1054,11 +1198,11 @@ impl<'v> JoinPlan<'v> {
         // A construct control never comes out of (a branch whose every arm
         // leaves, a block whose body does), sitting in the body itself,
         // leaves too.
-        cut |= self.view.constructs.iter().enumerate().any(|(k, c)| {
+        cut |= own.constructs.iter().map(|&k| (k, &self.view.constructs[k])).any(|(k, c)| {
             matches!(c.kind, ControlKind::Branch | ControlKind::Block { .. }) && self.gone[k] && direct(c.span)
         });
         if !cut {
-            let gates = self.view.gates.iter().copied().filter(|&g| direct(g)).collect();
+            let gates = own.gates.iter().copied().filter(|&g| direct(g)).collect();
             out.push((Ends::COMPLETES, body.end, gates));
         }
         out
@@ -1094,8 +1238,7 @@ impl<'v> JoinPlan<'v> {
                 arm(payload, at)
             })
             .collect();
-        let nested = |r: Span| self.view.bodies.iter().any(|b| b.span != body && contains(body, b.span) && contains(b.span, r));
-        if let Some(ret) = self.view.returns.iter().find(|&&r| contains(body, r) && !nested(r)) {
+        if let Some(ret) = self.bodies.own(body).and_then(|b| b.returns.first()) {
             out.push(arm(WitnessPayload::Effect(Effect::Ends(Ends::COMPLETES)), ret.start));
         }
         out
@@ -1209,7 +1352,7 @@ impl<'v> JoinPlan<'v> {
         let Some(parts) = self.loop_parts(c) else { return Vec::new() };
         let LoopParts { ix, body, step, heads, .. } = parts;
         let span = |a: usize| c.arms[a].span;
-        let tested = runs_out_of_order(c) && c.cond.is_some_and(|t| writes.at.iter().any(|w| contains(t, w.tokens)));
+        let tested = runs_out_of_order(c) && c.cond.is_some_and(|t| writes.at.made_in(t));
         let continues = self.aimed(ix, LeaveKind::Continue);
         // The value entering is read ahead of every land the loop makes:
         // a C-style `for` with no test lands its step's entry before the
@@ -1669,7 +1812,7 @@ impl<'v> JoinPlan<'v> {
         // wrote. Text order can't put those writes ahead of the arm's,
         // so that path reads past the test, arm writes and all: a
         // wider answer, never a narrower one.
-        let read_past = |cond: &Span| entry == cond.end || (entry < cond.end && writes.at.iter().any(|w| contains(*cond, w.tokens)));
+        let read_past = |cond: &Span| entry == cond.end || (entry < cond.end && writes.at.made_in(*cond));
         let tested = c.cond.map_or(entry, |cond| cond.end);
         Some((Untaken { of: c.span, tested }, !has(true), c.cond.filter(read_past)))
     }
@@ -1733,7 +1876,7 @@ impl<'v> JoinPlan<'v> {
         let mut completions = Vec::new();
         self.try_completions(c, &mut completions, writes);
         match c.arms.iter().position(|a| a.role == ArmRole::Finally) {
-            Some(f) if writes.at.iter().any(|w| contains(c.arms[f].span, at_point(w.at))) => {
+            Some(f) if !writes.at.landing_in(c.arms[f].span).is_empty() => {
                 let fin = c.arms[f].span;
                 let mut through = Vec::new();
                 self.arm_end(c, f, &mut through, writes);
@@ -1761,7 +1904,7 @@ impl<'v> JoinPlan<'v> {
         // before `p` on its path is in it, or before its construct.
         let around = self.arms_holding(p.at).filter(|(_, a)| contains(fin, a.span) && a.span != fin).last();
         let region = around.map_or(fin, |(_, a)| a.span);
-        let prior: Vec<Point> = writes.at.iter().map(|w| w.at).filter(|&w| contains(region, at_point(w)) && w <= p.at).collect();
+        let prior: Vec<Point> = writes.at.landing_in(region).iter().map(|w| w.at).take_while(|&w| w <= p.at).collect();
         let level = |w: Point| self.arms_holding(w).filter(|(_, a)| contains(region, a.span) && a.span != region).next().is_none();
         if depth > 32 || prior.iter().any(|&w| level(w)) {
             return out.push(p);
@@ -1821,15 +1964,9 @@ impl<'v> JoinPlan<'v> {
     /// `roles`: as it entered, or past a write in them that a raise
     /// follows ([`ControlView::raises`]).
     fn unwound(&self, c: &'v Construct, roles: &[ArmRole], writes: Writes<'_>) -> Vec<JoinArm> {
-        let spans: Vec<Span> = c.arms.iter().filter(|a| roles.contains(&a.role)).map(|a| a.span).collect();
-        std::iter::once(read(entry_point(c)))
-            .chain(
-                writes.at
-                    .iter()
-                    .filter(|w| spans.iter().any(|&s| contains(s, at_point(w.at)) && self.raised_after(s, w)))
-                    .map(|w| read(w.at)),
-            )
-            .collect()
+        let arms = c.arms.iter().filter(|a| roles.contains(&a.role)).map(|a| a.span);
+        let left = arms.flat_map(|s| writes.at.landing_in(s).iter().filter(move |w| self.raised_after(s, w)));
+        std::iter::once(read(entry_point(c))).chain(left.map(|w| read(w.at))).collect()
     }
 
     /// Whether arm `arm` may unwind after its write `written`: a raise in it
@@ -1947,18 +2084,18 @@ impl<'v> JoinPlan<'v> {
 
     /// The outermost branch that closes the part `of` of `c`, at `tail`.
     fn closing_branch(&self, c: &Construct, of: Span, tail: Point, writes: Writes<'_>) -> Option<&'v Construct> {
-        self.ending(c, of, tail, writes).filter(|k| k.kind == ControlKind::Branch).min_by_key(|k| k.span.start)
+        self.ending(c, of, tail, writes).find(|k| k.kind == ControlKind::Branch)
     }
 
     /// The outermost branch or loop inside arm `a` of `c` that ends where
     /// `a` does: its paths are the arm's, since nothing in the arm runs
     /// after it.
     fn closing(&self, c: &Construct, a: &Arm, writes: Writes<'_>) -> Option<&'v Construct> {
-        self.ending(c, a.span, a.tail, writes).min_by_key(|k| k.span.start)
+        self.ending(c, a.span, a.tail, writes).next()
     }
 
     /// The constructs in `of`, a part of `c`, that end where it does, at
-    /// `tail`: the one way a walk goes from a construct into another. Each
+    /// `tail`, outermost first: the one way a walk goes from a construct into another. Each
     /// is strictly smaller than `c`, so a walk ends. Being in `of` says less:
     /// all of a macro's code stands at its one token, where the test of an
     /// `if` holds the `if`.
@@ -1968,10 +2105,9 @@ impl<'v> JoinPlan<'v> {
     /// out of it, so `of` ends at the write; one in its test (`return unless
     /// defined $r`, which hands `$r` on) runs before its arms.
     fn ending<'s>(&'s self, c: &'s Construct, of: Span, tail: Point, writes: Writes<'s>) -> impl Iterator<Item = &'v Construct> + 's {
-        self.ends
-            .get(&tail)
-            .into_iter()
-            .flatten()
+        let ends = self.ends.get(&tail).map_or(&[][..], |ends| ends);
+        ends[ends.partition_point(|&i| self.view.constructs[i].span.start < of.start)..]
+            .iter()
             .map(|&i| &self.view.constructs[i])
             .filter(move |k| k.span != c.span && contains(c.span, k.span) && contains(of, k.span))
             .filter(move |k| !writes.any_past(k, of))
@@ -1991,6 +2127,49 @@ pub struct GuardTest<'p, 'v> {
     left: bool,
 }
 
+/// What the tests of one place have found of the ways out it is read on, for
+/// the next one: each test in a chain is past all those before it, so each
+/// would walk their ways out again.
+pub struct Asked<'t> {
+    pub touches: super::Touches<'t>,
+    ways: HashMap<ProvedWays, Option<Vec<ProvedArm>>>,
+    /// The ways handed out as joins of their own.
+    laid: HashSet<Ways>,
+}
+
+/// Some ways out, by what says whether they prove anything of a place: what
+/// proves the path they are on, and whether the test leaves for good on one.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct ProvedWays {
+    ways: Ways,
+    around: bool,
+    left: bool,
+}
+
+/// A path of a test's join, with the ways it names.
+type ProvedArm = (JoinArm, Option<ProvedWays>);
+
+impl<'t> Asked<'t> {
+    pub fn new(touches: super::Touches<'t>) -> Self {
+        Asked { touches, ways: HashMap::new(), laid: HashSet::new() }
+    }
+
+    /// The joins of the ways `arms` name, each once for the place, the inner
+    /// ones first.
+    fn lay(&mut self, plan: &JoinPlan<'_>, arms: &[ProvedArm]) -> Vec<BranchJoin> {
+        let mut out = Vec::new();
+        let mut left: Vec<ProvedWays> = arms.iter().filter_map(|(_, k)| *k).collect();
+        while let Some(k) = left.pop() {
+            let Some(Some(arms)) = self.ways.get(&k).filter(|_| self.laid.insert(k.ways)) else { continue };
+            let of = plan.view.constructs[k.ways.construct()].span;
+            out.push(BranchJoin { role: k.ways.role(), of, lands: Vec::new(), until: None, arms: arms.iter().map(|(a, _)| a.clone()).collect() });
+            left.extend(arms.iter().filter_map(|(_, k)| *k));
+        }
+        out.reverse();
+        out
+    }
+}
+
 impl GuardTest<'_, '_> {
     /// The joins the test makes of a place bound from `bound_from`: past its
     /// own construct, then out through each branch around it inside
@@ -2004,7 +2183,7 @@ impl GuardTest<'_, '_> {
     /// one path as in a write's join.
     pub fn joins(
         &self,
-        touches: &super::Touches<'_>,
+        asked: &mut Asked<'_>,
         within: Span,
         bound_from: Option<Point>,
         untaken_proved: impl Fn(Span) -> bool,
@@ -2031,10 +2210,8 @@ impl GuardTest<'_, '_> {
             .take_while(|(k, _)| k.kind == ControlKind::Branch)
             .filter(|(k, _)| !plan.is_lifted(k) && contains(within, k.span))
             .map(|(k, _)| k);
-        let writes = Writes { touches: Some(touches), ..Writes::NONE };
         for past in self.own.into_iter().chain(outer) {
-            let after = plan.after_join(past, None, writes);
-            let mut named = Vec::new();
+            let after = plan.after_join(past, None, Writes { touches: Some(&asked.touches), ..Writes::NONE });
             let joined = |arm: Span| out.iter().any(|inner: &BranchJoin| contains(arm, inner.of));
             let proves = |a: &JoinArm| match (a.untaken, a.arm) {
                 (Some(u), _) => untaken_proved(u.of) || narrowed(u.of),
@@ -2043,17 +2220,23 @@ impl GuardTest<'_, '_> {
                 (None, Some(arm)) => narrowed(arm) || joined(arm) && !a.from.is_some_and(|k| plan.is_lifted(&plan.view.constructs[k.construct()])),
                 (None, None) => false,
             };
-            let Some(arms) = self.proved_arms(&after.arms, bound_from, writes, &proves, &mut named).filter(|arms| !arms.is_empty()) else { break };
+            // What is joined already proves a path for this test alone.
+            let kept = (!out.is_empty()).then(|| std::mem::take(&mut asked.ways));
+            let arms = self.proved_arms(&after.arms, bound_from, asked, &proves).filter(|arms| !arms.is_empty());
+            let named = arms.as_ref().map_or_else(Vec::new, |arms| asked.lay(plan, arms));
+            if let Some(kept) = kept {
+                asked.ways = kept;
+            }
+            let Some(arms) = arms else { break };
             out.extend(named);
-            out.push(BranchJoin { arms, role: after.role, of: after.of, lands: after.lands.clone(), until: None });
+            out.push(BranchJoin { arms: arms.into_iter().map(|(a, _)| a).collect(), role: after.role, of: after.of, lands: after.lands.clone(), until: None });
         }
         out
     }
 
     /// `arms` as the test's join takes them, none where no path comes out,
-    /// or `None` where one that comes out proves nothing. The ways out of a construct one names join under
-    /// that name (`named`).
-    fn proved_arms(&self, arms: &[JoinArm], bound_from: Option<Point>, writes: Writes<'_>, proves: &dyn Fn(&JoinArm) -> bool, named: &mut Vec<BranchJoin>) -> Option<Vec<JoinArm>> {
+    /// or `None` where one that comes out proves nothing.
+    fn proved_arms(&self, arms: &[JoinArm], bound_from: Option<Point>, asked: &mut Asked<'_>, proves: &dyn Fn(&JoinArm) -> bool) -> Option<Vec<ProvedArm>> {
         let mut arms = arms.to_vec();
         self.plan.keep_bound(&mut arms, bound_from);
         // One path listed here that proves nothing decides it, whatever the
@@ -2063,30 +2246,33 @@ impl GuardTest<'_, '_> {
             return None;
         }
         let mut out = Vec::new();
-        for a in &arms {
-            let mut proved = proves(a);
-            if let Some(k) = a.from {
-                // What proves the path the arm runs on holds on every way
-                // out of what ends it.
-                let around = proved;
-                let inner = crate::util::stack::with_stack_headroom(|| self.proved_arms(&self.plan.shared_join(k, None, writes).arms, bound_from, writes, &|a| around || proves(a), named));
+        for a in arms {
+            let mut proved = proves(&a);
+            // What proves the path the arm runs on holds on every way out of
+            // what ends it.
+            let named = a.from.map(|ways| ProvedWays { ways, around: proved, left: self.left });
+            if let Some(k) = named {
+                if !asked.ways.contains_key(&k) {
+                    let inner = self.plan.shared_join(k.ways, None, Writes { touches: Some(&asked.touches), ..Writes::NONE }).arms;
+                    let inner = crate::util::stack::with_stack_headroom(|| self.proved_arms(&inner, bound_from, asked, &|a| k.around || proves(a)));
+                    asked.ways.insert(k, inner);
+                }
+                let inner = &asked.ways[&k];
                 // Nothing comes out of it, so nothing takes this path.
                 if inner.as_ref().is_some_and(Vec::is_empty) {
                     continue;
                 }
                 proved = inner.is_some();
-                let of = self.plan.view.constructs[k.construct()].span;
-                named.extend(inner.map(|arms| BranchJoin { role: k.role(), of, lands: Vec::new(), until: None, arms }));
             }
             // A path past a gate may still not come back. Where it does, it
-            // speaks for nothing (`guard_region_witnesses`) if it proves
+            // speaks for nothing ([`super::Laid::region`]) if it proves
             // nothing, or if no path leaves but past a gate: then the test
             // drops no path and the value coming in stands.
             let mute = !a.gates.is_empty() && (!self.left || !proved);
             if !mute && !proved {
                 return None;
             }
-            out.push(JoinArm { mute, ..a.clone() });
+            out.push((JoinArm { mute, ..a }, named));
         }
         Some(out)
     }
@@ -2167,16 +2353,11 @@ pub struct BoundWrite {
 
 /// Each later-running body by the callable scope it is the body of: the
 /// narrowest callable holding it.
-fn bodies_by_scope(scopes: &[super::Scope], bodies: &[CallableBody]) -> HashMap<super::ScopeId, CallableBody> {
+fn bodies_by_scope(scopes: &super::Nested<super::Scope>, bodies: &[CallableBody]) -> HashMap<super::ScopeId, CallableBody> {
     let mut out = HashMap::new();
     for b in bodies {
-        let callable = scopes
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.kind.is_callable() && contains(s.span, b.span))
-            .min_by_key(|(_, s)| (std::cmp::Reverse((s.span.start.row, s.span.start.column)), (s.span.end.row, s.span.end.column)));
-        if let Some((i, _)) = callable {
-            out.insert(super::ScopeId(i as u32), *b);
+        if let Some(s) = scopes.around(b.span.start).find(|s| s.kind.is_callable() && contains(s.span, b.span)) {
+            out.insert(s.id, *b);
         }
     }
     out
@@ -2270,7 +2451,7 @@ pub enum UntracedAt {
 /// body is called; that needs to know which calls can run it. Owner: the
 /// whole-program analysis epic.
 pub fn body_joins(
-    scopes: &[super::Scope],
+    scopes: &super::Nested<super::Scope>,
     symbols: &super::SymbolTable,
     bodies: &[CallableBody],
     refs: super::Rows<'_, super::Ref>,
@@ -2554,7 +2735,7 @@ impl<'w> EntryWrites<'w> {
 /// write. Keyed by the written place and the write's site, for
 /// `WitnessBag::confine_writes`.
 pub fn confined_writes(
-    scopes: &[super::Scope],
+    scopes: &super::Nested<super::Scope>,
     symbols: &super::SymbolTable,
     bodies: &[CallableBody],
     writes: &[BoundWrite],
@@ -2636,41 +2817,6 @@ fn gated(
     Witness { attachment, source, payload: WitnessPayload::Gated { gates, arm }, span }
 }
 
-/// The code tests narrow each place over.
-#[derive(Debug, Default)]
-pub struct Narrowed(HashMap<super::Place, Vec<Span>>);
-
-impl Narrowed {
-    /// Where each region a test narrows `place` over starts.
-    pub fn starts(&self, place: &super::Place) -> impl Iterator<Item = Point> + '_ {
-        self.0.get(place).into_iter().flatten().map(|s| s.start)
-    }
-
-    pub fn add(&mut self, place: &super::Place, over: Span) {
-        self.0.entry(place.clone()).or_default().push(over);
-    }
-
-    /// Order each place's regions by where they start, each reaching as far
-    /// as any that starts no later, so [`Self::holds`] reads one of them.
-    pub fn seal(&mut self) {
-        for over in self.0.values_mut() {
-            over.sort_by_key(|s| s.start);
-            let mut furthest = Point { row: 0, column: 0 };
-            for s in over {
-                furthest = furthest.max(s.end);
-                s.end = furthest;
-            }
-        }
-    }
-
-    /// Whether a test narrows `place` over all of `arm`.
-    pub fn holds(&self, place: &super::Place, arm: Span) -> bool {
-        let Some(over) = self.0.get(place) else { return false };
-        let begun = over.partition_point(|s| s.start <= arm.start);
-        begun.checked_sub(1).is_some_and(|i| arm.end <= over[i].end)
-    }
-}
-
 /// What a pack's tests prove, by place, for the joins they make
 /// ([`FileAnalysis::assemble_joins`](super::FileAnalysis::assemble_joins)).
 #[derive(Debug, Default)]
@@ -2680,7 +2826,7 @@ pub struct GuardFacts {
     /// What a test proves of its place where no arm of its construct runs.
     pub untaken: Vec<(Span, super::Place, crate::model::witnesses::WitnessPayload)>,
     /// The arms a test narrows its place over.
-    pub narrowed: Narrowed,
+    pub narrowed: super::HeldRegions<super::Place>,
     /// How far past each construct a test's join can hold: the end of the
     /// statements it runs among.
     pub bounds: HashMap<Span, Point>,
@@ -2728,12 +2874,13 @@ impl super::FileAnalysis {
         // How a member ends rides the class's member, as its return does,
         // so a call that dispatches on a receiver finds it.
         let mut mirrors: Vec<Witness> = Vec::new();
+        let mut mirrored: HashSet<WitnessAttachment> = HashSet::new();
         for w in &effect_arms {
             let WitnessAttachment::SymbolEffects(sid) = w.attachment else { continue };
             let sym = &self.symbols[sid.0 as usize];
             let Some(class) = sym.package.clone() else { continue };
             let att = WitnessAttachment::effects_of(class, sym.name.clone());
-            if mirrors.iter().any(|m| m.attachment == att) || !self.witnesses.for_attachment(&att).is_empty() {
+            if !self.witnesses.for_attachment(&att).is_empty() || !mirrored.insert(att.clone()) {
                 continue;
             }
             mirrors.push(Witness {
@@ -2806,16 +2953,16 @@ impl super::FileAnalysis {
             .collect();
         // Where each place is written: the points a try's body may unwind
         // from.
-        let mut writes_of: HashMap<&Place, Vec<Written>> = HashMap::new();
+        let mut written: HashMap<&Place, Vec<Written>> = HashMap::new();
         for ((place, _), w) in bound.iter().zip(&rows) {
-            writes_of.entry(place).or_default().push(Written { at: w.at, tokens: w.token, opens: false, escapes: false });
+            written.entry(place).or_default().push(Written { at: w.at, tokens: w.token, opens: false, escapes: false });
         }
         for (store, _) in &stores {
-            writes_of.entry(&store.place).or_default().push(Written { at: store.at, tokens: store.token, opens: false, escapes: false });
+            written.entry(&store.place).or_default().push(Written { at: store.at, tokens: store.token, opens: false, escapes: false });
         }
         let mentions = super::Mentions::new(self.refs().every(), self.witnesses.all().iter(), []);
         let proved = plan.proved_at(&proofs);
-        let touches: HashMap<&Place, super::Touches<'_>> = writes_of
+        let touches: HashMap<&Place, super::Touches<'_>> = written
             .iter()
             .map(|(place, writes)| {
                 let root = place.root.lexical().map(|sym| &self.symbols[sym.0 as usize]);
@@ -2824,6 +2971,7 @@ impl super::FileAnalysis {
                 (*place, mentions.of(place, root.map(|s| s.name.as_str()), own))
             })
             .collect();
+        let writes_of: HashMap<&Place, WrittenAt> = written.into_iter().map(|(p, ws)| (p, ws.into())).collect();
         let mut laid = super::Laid::new(&plan, &proofs);
         let writes = |place: &Place| Writes { at: &writes_of[place], kindless: None, touches: touches.get(place) };
         for ((place, home), w) in bound.iter().zip(&rows) {
@@ -2865,7 +3013,7 @@ impl super::FileAnalysis {
         // regions, and where one answers nothing the value coming in stands.
         let rebinds = self.rebind_index_with(untraced);
         let mut seen: HashSet<(Span, &Place)> = HashSet::new();
-        let mut asked_touches: HashMap<&Place, super::Touches<'_>> = HashMap::new();
+        let mut asked_of: HashMap<&Place, Asked<'_>> = HashMap::new();
         for asked in guards.seeds.chunk_by(|a, b| a.0 == b.0) {
             let Some(test) = plan.guard_test(asked[0].0, false) else { continue };
             for (of, place, scope) in asked {
@@ -2880,12 +3028,12 @@ impl super::FileAnalysis {
                 };
                 let reach = Reach::of(&self.scopes, *scope, home);
                 let root = place.root.lexical().map(|sym| &self.symbols[sym.0 as usize]);
-                let around = asked_touches.entry(place).or_insert_with(|| {
+                let before = asked_of.entry(place).or_insert_with(|| {
                     let own = guards.narrowed.starts(place).chain(proved.get(place).into_iter().flatten().copied());
-                    mentions.of(place, root.map(|s| s.name.as_str()), own.chain(root.map(|s| s.span.start)))
+                    Asked::new(mentions.of(place, root.map(|s| s.name.as_str()), own.chain(root.map(|s| s.span.start))))
                 });
                 let found = test.joins(
-                    around,
+                    before,
                     reach.within,
                     bound_from,
                     |of| proofs.get(&of).is_some_and(|ps| ps.contains_key(place)),
@@ -2909,7 +3057,7 @@ impl super::FileAnalysis {
         }
 
         let comes_out = plan.comes_out_witnesses();
-        let laid = laid.into_witnesses(|place| touches.get(place).into_iter().chain(asked_touches.get(place)).collect());
+        let laid = laid.into_witnesses(|place| touches.get(place).into_iter().chain(asked_of.get(place).map(|a| &a.touches)).collect());
         for w in laid.into_iter().chain(comes_out) {
             self.witnesses.push(w);
         }
@@ -3058,8 +3206,7 @@ impl<'v> JoinPlan<'v> {
     fn ends_an_arm(&self, c: &'v Construct, writes: Writes<'_>) -> bool {
         let Some((k, a)) = self.ends_arm[self.ix(c)] else { return false };
         // An escape in `c` is read past it (`Writes::kindless`).
-        let read_past = |w: &Written| w.escapes && contains(c.span, w.tokens);
-        !writes.any_past(c, self.view.constructs[k].arms[a].span) && !writes.at.iter().any(read_past)
+        !writes.any_past(c, self.view.constructs[k].arms[a].span) && !writes.at.escaped_in(c.span)
     }
 
     /// Where the arms of `c` start its place over for a write in arm `a`:
@@ -3471,11 +3618,71 @@ pub struct Written {
     pub escapes: bool,
 }
 
+/// Every write to one place, found by where it lands and by where it is made.
+#[derive(Debug, Default)]
+pub struct WrittenAt {
+    /// By where each lands.
+    landing: Vec<Written>,
+    made: MadeAt,
+    /// Of those that are escapes.
+    escaped: MadeAt,
+}
+
+/// Where each write's tokens start, in order, with the first end among it
+/// and the ones after it.
+#[derive(Debug, Default)]
+struct MadeAt(Vec<(Point, Point)>);
+
+impl MadeAt {
+    fn of<'w>(writes: impl Iterator<Item = &'w Written>) -> Self {
+        let mut made: Vec<(Point, Point)> = writes.map(|w| (w.tokens.start, w.tokens.end)).collect();
+        made.sort();
+        for i in (1..made.len()).rev() {
+            made[i - 1].1 = made[i - 1].1.min(made[i].1);
+        }
+        MadeAt(made)
+    }
+
+    /// Whether some write's tokens are all in `span`.
+    fn any_in(&self, span: Span) -> bool {
+        self.0.get(self.0.partition_point(|m| m.0 < span.start)).is_some_and(|m| m.1 <= span.end)
+    }
+}
+
+impl From<Vec<Written>> for WrittenAt {
+    fn from(mut landing: Vec<Written>) -> Self {
+        landing.sort_by_key(|w| w.at);
+        let (made, escaped) = (MadeAt::of(landing.iter()), MadeAt::of(landing.iter().filter(|w| w.escapes)));
+        WrittenAt { landing, made, escaped }
+    }
+}
+
+impl WrittenAt {
+    const EMPTY: WrittenAt = WrittenAt { landing: Vec::new(), made: MadeAt(Vec::new()), escaped: MadeAt(Vec::new()) };
+
+    /// The writes that land in `span`, its ends included.
+    pub fn landing_in(&self, span: Span) -> &[Written] {
+        let from = self.landing.partition_point(|w| w.at < span.start);
+        let to = self.landing.partition_point(|w| w.at <= span.end);
+        self.landing.get(from..to).unwrap_or_default()
+    }
+
+    /// Whether some write's tokens are all in `span`.
+    pub fn made_in(&self, span: Span) -> bool {
+        self.made.any_in(span)
+    }
+
+    /// [`Self::made_in`] of the escapes alone.
+    fn escaped_in(&self, span: Span) -> bool {
+        self.escaped.any_in(span)
+    }
+}
+
 /// The writes a join is minted for, as its arms read them.
 #[derive(Debug, Clone, Copy)]
 pub struct Writes<'a> {
     /// Every write to the place the join is of.
-    pub at: &'a [Written],
+    pub at: &'a WrittenAt,
     /// The tokens of a write that gives the place no kind (an escape opens
     /// contents only). An arm ending in an inner branch with an arm holding
     /// it comes out past that branch, not through its arms: the one holding
@@ -3498,13 +3705,13 @@ impl<'a> Writes<'a> {
     /// Whether what stands past `c` is a write of its own, not a join of
     /// its paths.
     pub fn opened_by(&self, c: &Construct) -> bool {
-        self.at.iter().any(|w| w.ends(c))
+        self.at.landing_in(at_point(c.span.end)).iter().any(|w| w.ends(c))
     }
 
-    pub const NONE: Writes<'static> = Writes { at: &[], kindless: None, touches: None };
+    pub const NONE: Writes<'static> = Writes { at: &WrittenAt::EMPTY, kindless: None, touches: None };
 
     #[cfg(test)]
-    pub fn of(at: &'a [Written]) -> Self {
+    pub fn of(at: &'a WrittenAt) -> Self {
         Writes { at, kindless: None, touches: None }
     }
 
@@ -3512,7 +3719,7 @@ impl<'a> Writes<'a> {
     /// (an `eval` setting `$@`), writes once `k` is done.
     fn any_past(&self, k: &Construct, around: Span) -> bool {
         let inside = |w: &Written| contains(k.span, w.tokens) && !w.ends(k);
-        self.at.iter().any(|w| k.tail <= w.at && w.at <= around.end && !inside(w))
+        self.at.landing_in(Span { start: k.tail, end: around.end }).iter().any(|w| !inside(w))
     }
 }
 
@@ -3719,11 +3926,7 @@ impl super::FileAnalysis {
     /// The callable whose body `body` is: the narrowest callable scope
     /// holding it that names its owner.
     fn callable_of_body(&self, body: Span) -> Option<super::SymbolId> {
-        self.scopes
-            .iter()
-            .filter(|s| s.kind.is_callable() && contains(s.span, body))
-            .min_by_key(|s| (std::cmp::Reverse((s.span.start.row, s.span.start.column)), (s.span.end.row, s.span.end.column)))?
-            .owner
+        self.scopes.around(body.start).find(|s| s.kind.is_callable() && contains(s.span, body))?.owner
     }
 }
 

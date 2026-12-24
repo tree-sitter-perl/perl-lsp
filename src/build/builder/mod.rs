@@ -287,6 +287,22 @@ struct RouteBase {
     on_class: String,
 }
 
+/// An expression that writes parts of a variable.
+struct PartSite<'a> {
+    node: Node<'a>,
+    var_text: String,
+    /// The key writes it makes, by index into `key_writes`.
+    writes: std::ops::Range<usize>,
+}
+
+/// A part write or an edit through the variable `name`, evaluated around a
+/// node, and the ones of other variables further out.
+struct PartWrite {
+    name: String,
+    span: Span,
+    outer: Option<std::rc::Rc<PartWrite>>,
+}
+
 struct Builder<'a> {
     source: &'a [u8],
     /// Every parse this build reads (the main tree and each `s///e`
@@ -294,7 +310,7 @@ struct Builder<'a> {
     /// through `Node::parent`, which rescans from the root.
     syntax: &'a crate::cst::SyntaxForest<'a>,
 
-    scopes: Vec<Scope>,
+    scopes: crate::model::file_analysis::Nested<Scope>,
     symbols: SymbolTable,
     /// Callable symbol → the scope that is its body (`Scope::owner`'s
     /// inverse) and the node declaring it, recorded where the Sub/Method
@@ -519,6 +535,10 @@ struct Builder<'a> {
     /// scope is the nearest one up its arena chain, so no lookup scans
     /// every scope's span.
     scope_opened: Vec<u32>,
+    /// The part writes around each node asked about (`part_writes_around`).
+    written_around: crate::cst::Climbed<Option<std::rc::Rc<PartWrite>>>,
+    /// The scope around each node asked about.
+    scopes_around: crate::cst::Climbed<ScopeId>,
     current_package: Option<String>,
     next_scope_id: u32,
     next_symbol_id: u32,
@@ -617,6 +637,12 @@ struct Builder<'a> {
     /// The control document's roles per construct node, read on first use
     /// (`control::ControlRoles`).
     control_roles: std::cell::OnceCell<control::ControlRoles<'a>>,
+    /// What each block's early exits leave holding below them, at each of its
+    /// statements.
+    past_exits: std::cell::RefCell<std::collections::HashMap<crate::cst::NodeId, demand::Exits<'a>>>,
+    /// What the edits of `@_` have taken before each statement of a callable's
+    /// body.
+    taken_before: std::cell::RefCell<std::collections::HashMap<crate::cst::NodeId, std::collections::HashMap<usize, Option<visit_calls::ArgsTaken>>>>,
     /// The node each of `flow_edges` writes through, in step with it
     /// (`push_flow_edge` is the one writer): where a rebind cuts is where
     /// control goes on past that node.
@@ -666,10 +692,10 @@ struct Builder<'a> {
     /// Flushed into `FileAnalysis.key_writes`.
     key_writes: Vec<crate::model::file_analysis::KeyWrite>,
 
-    /// The expression making each part write and the variable it writes:
+    /// The expression making each part write and what it writes:
     /// `assemble_joins` plans a join past every construct holding one, as
     /// for a rebind.
-    part_writes: Vec<(Node<'a>, String)>,
+    part_writes: Vec<PartSite<'a>>,
     /// What each `local` of an element gives back where its block is left:
     /// the code in the block that leaves it, the variable written and where
     /// that lands (`Builder::lay_restored_elements`).
@@ -853,7 +879,7 @@ struct Builder<'a> {
     untaken_proofs: Vec<narrowing::UntakenProof>,
     guard_seeds: Vec<narrowing::GuardSeed<'a>>,
     /// Each arm a test narrows, by the place it narrows there.
-    narrowed_arms: crate::model::file_analysis::Narrowed,
+    narrowed_arms: crate::model::file_analysis::HeldRegions<Place>,
 
     /// Recognized guard conditions, for the redundant/contradictory-guard
     /// diagnostics (D3/D4). Recorded alongside narrowing emission; moved into

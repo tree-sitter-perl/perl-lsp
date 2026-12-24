@@ -6,7 +6,7 @@
 
 use super::control::ReturnsFrom;
 use super::*;
-use crate::model::file_analysis::{body_joins, BoundWrite, Binding, BranchJoin, Construct, ControlKind, JoinPlan, Laid, Mentions, Minted, Place, Proofs, Reach, Stored, Touches, WriteSite, Writes, Written};
+use crate::model::file_analysis::{body_joins, Asked, BoundWrite, Binding, BranchJoin, Construct, ControlKind, JoinPlan, Laid, Mentions, Minted, Place, Proofs, Reach, Stored, Touches, WriteSite, WrittenAt, Writes, Written};
 use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment};
 use std::collections::{HashMap, HashSet};
 
@@ -37,7 +37,7 @@ impl<'a> Builder<'a> {
             .variable_write_sites()
             .into_iter()
             .map(|(n, var)| (n, var, None, false, None))
-            .chain(parts.iter().map(|(n, var)| (*n, var.clone(), None, false, None)))
+            .chain(parts.iter().map(|p| (p.node, p.var_text.clone(), None, false, None)))
             .chain(call_writes.iter().map(|(n, var, binding)| (*n, var.clone(), Some(binding.clone()), false, None)))
             .chain(self.alias_part_writes.iter().map(|(n, var, binding)| (*n, var.clone(), Some(binding.clone()), false, None)))
             .chain(name_writes.iter().map(|w| (w.site, w.var_text.clone(), Some(w.binding.clone()), w.opens, None)))
@@ -51,15 +51,18 @@ impl<'a> Builder<'a> {
             .map(|&(n, ..)| n)
             .chain(seeds.iter().map(|g| g.construct))
             .filter(|&n| self.syntax.root_of(n) == Some(main))
-            // Around a node met before, every node is.
-            .flat_map(|n| std::iter::once(n).chain(self.syntax.ancestors(n)).take_while(|n| seen.insert(n.id())).collect::<Vec<_>>())
+            .flat_map(|n| {
+                // A node seen has had what is around it seen.
+                let fresh: Vec<Node<'a>> = std::iter::once(n).chain(self.syntax.ancestors(n)).take_while(|n| seen.insert(n.id())).collect();
+                fresh
+            })
             .collect();
         // A body that runs now: its scope is no callable's stop: what it writes is read on past
         // the call (`Scope::in_place`).
         let subs: HashSet<usize> = self.runs_now.iter().map(|rn| rn.sub.id()).collect();
         let in_place: Vec<ScopeId> = self.owner_scope.values().filter(|(_, decl)| subs.contains(&decl.id())).map(|(scope, _)| *scope).collect();
         for scope in in_place {
-            self.scopes[scope.0 as usize].in_place = true;
+            self.scopes.edit(scope.0 as usize, |s| s.in_place = true);
         }
         let source = self.source;
         // A statement calling a sub comes back only if the sub does: one of
@@ -68,7 +71,7 @@ impl<'a> Builder<'a> {
         // time). A builtin's call states its own effect.
         let local = self.local_callables();
         let gate = |n: Node<'a>| self.statement_call(n).filter(|&c| self.gate_callee(&local, c));
-        let mut walk = super::control::ViewWalk::default();
+        let mut walk = super::control::ViewWalk::new(self.syntax);
         let mut gates = walk.walk(around, source, &gate);
         let bodies: Vec<(SymbolId, Node<'a>)> = self
             .symbols
@@ -139,7 +142,7 @@ impl<'a> Builder<'a> {
             })
             // A part write stores no whole value: past a later-running
             // body the variable may be what the write left.
-            .chain(parts.iter().map(|(n, var)| (*n, var, crate::cst::assignment_write_point(*n))).chain(given_back.iter().map(|(n, var, lands)| (*n, var, *lands))).filter_map(|(node, var, at)| {
+            .chain(parts.iter().map(|p| (p.node, &p.var_text, crate::cst::assignment_write_point(self.syntax, p.node))).chain(given_back.iter().map(|(n, var, lands)| (*n, var, *lands))).filter_map(|(node, var, at)| {
                 let scope = self.scope_of(node);
                 match self.binding_of(var, at, scope).0 {
                     Binding::Lexical(sym) => Some(BoundWrite { sym, at, scope, target: None, reassigns: false, value: None, part: true }),
@@ -194,7 +197,7 @@ impl<'a> Builder<'a> {
             .into_iter()
             .map(|(node, var, written, opens, lands)| {
                 let span = node_to_span(node);
-                let at = lands.unwrap_or_else(|| crate::cst::assignment_write_point(node));
+                let at = lands.unwrap_or_else(|| crate::cst::assignment_write_point(self.syntax, node));
                 let sid = self.scope_of(node);
                 let (binding, home) = match written {
                     Some(b) => {
@@ -208,20 +211,20 @@ impl<'a> Builder<'a> {
             .collect();
         // Where each variable is written: the points a try's body may
         // unwind from.
-        let mut writes_of: HashMap<Binding, Vec<Written>> = HashMap::new();
+        let mut written: HashMap<Binding, Vec<Written>> = HashMap::new();
         // What each variable is given: an escape opens what it holds and
         // leaves what it is, so no test of it sees one.
-        let mut defined_by: HashMap<Binding, Vec<Written>> = HashMap::new();
+        let mut defined: HashMap<Binding, Vec<Written>> = HashMap::new();
         for (node, span, at, _, binding, _, opens) in &assignments {
             let write = Written { at: *at, tokens: *span, opens: *opens, escapes: self.escape_writes.contains(&node.id()) };
-            writes_of.entry(binding.clone()).or_default().push(write);
+            written.entry(binding.clone()).or_default().push(write);
             if !write.escapes {
-                defined_by.entry(binding.clone()).or_default().push(write);
+                defined.entry(binding.clone()).or_default().push(write);
             }
         }
         let mentions = Mentions::new(self.refs.every(), self.bag.all().iter().chain(&body_facts), std::mem::take(&mut self.keyed_reads));
         let proved = plan.proved_at(&proofs);
-        let touches: HashMap<Binding, Touches<'_>> = writes_of
+        let touches: HashMap<Binding, Touches<'_>> = written
             .iter()
             .map(|(binding, writes)| {
                 let place = Place::variable(binding.clone());
@@ -231,6 +234,8 @@ impl<'a> Builder<'a> {
                 (binding.clone(), mentions.of(&place, root.map(|s| s.name.as_str()), own))
             })
             .collect();
+        let sites = |by: HashMap<Binding, Vec<Written>>| -> HashMap<Binding, WrittenAt> { by.into_iter().map(|(b, ws)| (b, ws.into())).collect() };
+        let (writes_of, defined_by) = (sites(written), sites(defined));
         for (node, span, at, sid, binding, home, _) in assignments {
             let place = Place::variable(binding.clone());
             let escapes = self.escape_writes.contains(&node.id());
@@ -274,9 +279,8 @@ impl<'a> Builder<'a> {
         // answers nothing the value coming in still stands. One is minted
         // only where it narrows: every path out of the construct carries a
         // proof about the place, and some path is gone.
-        let mut narrowed = std::mem::take(&mut self.narrowed_arms);
-        narrowed.seal();
-        let mut asked_touches: HashMap<&Place, Touches<'_>> = HashMap::new();
+        let narrowed = std::mem::take(&mut self.narrowed_arms);
+        let mut asked_of: HashMap<&Place, Asked<'_>> = HashMap::new();
         for seed in &seeds {
             let Some(test) = plan.guard_test(node_to_span(seed.construct), seed.asserts) else { continue };
             for (place, key_vars) in &seed.places {
@@ -286,13 +290,13 @@ impl<'a> Builder<'a> {
                     Binding::Lexical(sym) => Some(self.symbols[sym.0 as usize].span.start),
                     _ => None,
                 };
-                let around = asked_touches.entry(place).or_insert_with(|| {
+                let before = asked_of.entry(place).or_insert_with(|| {
                     let root = place.root.lexical().map(|sym| &self.symbols[sym.0 as usize]);
                     let own = narrowed.starts(place).chain(proved.get(place).into_iter().flatten().copied());
-                    mentions.of(place, root.map(|s| s.name.as_str()), own.chain(root.map(|s| s.span.start)))
+                    Asked::new(mentions.of(place, root.map(|s| s.name.as_str()), own.chain(root.map(|s| s.span.start))))
                 });
                 let joins = test.joins(
-                    around,
+                    before,
                     reach.within,
                     bound_from,
                     |of| proofs.get(&of).is_some_and(|ps| ps.contains_key(place)),
@@ -309,7 +313,7 @@ impl<'a> Builder<'a> {
         }
 
         let laid = laid.into_witnesses(|place| {
-            touches.get(&place.root).filter(|_| place.is_variable()).into_iter().chain(asked_touches.get(place)).collect()
+            touches.get(&place.root).filter(|_| place.is_variable()).into_iter().chain(asked_of.get(place).map(|a| &a.touches)).collect()
         });
         for w in laid.into_iter().chain(body_facts).chain(plan.comes_out_witnesses()) {
             self.push_witness(w);
@@ -328,13 +332,13 @@ impl<'a> Builder<'a> {
         &mut self,
         plan: &JoinPlan<'_>,
         heads: &[(Span, Place, BranchJoin)],
-        writes_of: &HashMap<Binding, Vec<Written>>,
+        writes_of: &HashMap<Binding, WrittenAt>,
         laid: &mut Laid<'_, '_>,
     ) {
         let guards = std::mem::take(&mut self.partition_guards);
         let written_in = |p: &Place, over: Span| {
             self.rebinds.earliest_in(p, over).is_some()
-                || writes_of.get(&p.root).is_some_and(|ws| ws.iter().any(|w| w.at >= over.start && w.at < over.end))
+                || writes_of.get(&p.root).is_some_and(|ws| ws.landing_in(over).first().is_some_and(|w| w.at < over.end))
         };
         for (g, region) in &guards {
             let Some(c) = plan
@@ -361,7 +365,7 @@ impl<'a> Builder<'a> {
                     continue;
                 }
                 if written_in(v, Span { start: region.start, end: Point { row: region.end.row, column: region.end.column + 1 } })
-                    || writes_of.get(&v.root).is_some_and(|ws| ws.iter().any(|w| contains(*region, w.tokens)))
+                    || writes_of.get(&v.root).is_some_and(|ws| ws.made_in(*region))
                 {
                     crate::util::ghost_stats::count("partition.skip.var_written_inside");
                     continue;

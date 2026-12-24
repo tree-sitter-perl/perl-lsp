@@ -22,8 +22,8 @@ pub(super) enum ListSlot<'a> {
 /// construct ending with it lands too (`control::landing`), so what holds
 /// after the construct is joined with the store in it, however the stored
 /// value is grouped.
-pub(super) fn past_node(node: Node<'_>) -> Span {
-    let at = crate::cst::value_end(node);
+pub(super) fn past_node<'t>(syntax: &crate::cst::SyntaxForest<'t>, node: Node<'t>) -> Span {
+    let at = syntax.value_end(node);
     Span { start: at, end: at }
 }
 
@@ -48,10 +48,10 @@ impl<'a> Handed<'a> {
 
     /// Where the place holds the value handed on: a read's own site, or the
     /// end of the store.
-    fn at(&self) -> Point {
+    fn at(&self, syntax: &crate::cst::SyntaxForest<'a>) -> Point {
         match self.reads() {
             true => self.place.start_position(),
-            false => crate::cst::value_end(self.value),
+            false => syntax.value_end(self.value),
         }
     }
 
@@ -175,7 +175,7 @@ impl<'a> Builder<'a> {
     /// What builtin `call` is handed first, and the builtin's name.
     pub(super) fn first_handed(&self, call: Node<'a>) -> Option<(Node<'a>, &'a str)> {
         let name = crate::cst::callee_word(call, self.source)?;
-        crate::cst::call_args(call).into_iter().next().map(|first| (first, name))
+        crate::cst::call_arg(call, 0).map(|first| (first, name))
     }
 
     /// An element whose array a builtin edits at an end (`push @{$h->{k}},
@@ -248,14 +248,14 @@ impl<'a> Builder<'a> {
     /// An escape in a block nested in the variable's own, in the same
     /// callable, holds to the block's end: the joins past every construct
     /// holding it carry it out. Anywhere else it stands from its site on
-    /// (`emit_mutation_extension_witnesses`).
+    /// (`emit_mutation_extension_witnesses`). Its write is the last recorded.
     fn escape_joins(&mut self, node: Node<'a>, var_text: String) {
         let scope = self.escape_scope(node);
         let (_, home) = self.binding_of(&var_text, node.start_position(), scope);
         let owner = |s| crate::model::file_analysis::owning_callable(&self.scopes, Some(s));
         if scope != home && owner(scope) == owner(home) {
             self.escape_writes.insert(node.id());
-            self.part_writes.push((node, var_text));
+            self.note_part_write(node, var_text, self.key_writes.len() - 1);
         }
     }
 
@@ -373,7 +373,7 @@ impl<'a> Builder<'a> {
     /// the assignment declares is seen only past the statement, so the store
     /// is its from there on.
     fn stored_by(&self, assign: Node<'a>, place: Node<'a>) -> Handed<'a> {
-        let end = crate::cst::value_end(assign);
+        let end = self.syntax.value_end(assign);
         let declared = place.is(Kind::Scalar) && self.syntax.parent(place).is_some_and(|p| p.is(Kind::VariableDeclaration));
         let seen = declared
             .then(|| crate::cst::canonical_var_name(place, self.source))
@@ -532,7 +532,8 @@ impl<'a> Builder<'a> {
         if localized.is_empty() {
             return;
         }
-        let jumps: Vec<Node<'a>> = self.syntax.file_nodes_of_kind(&[Kind::LoopexExpression]).into_iter().map(|n| n.ts()).collect();
+        let jumps: std::collections::BTreeMap<crate::cst::NodeId, Node<'a>> =
+            self.syntax.file_nodes_of_kind(&[Kind::LoopexExpression]).into_iter().map(|n| (n.id(), n.ts())).collect();
         for local in localized {
             let Some((block, always)) = self.block_localizing(local) else { continue };
             let mut restored: Vec<(String, Vec<crate::model::file_analysis::WriteKey>, Option<WrittenValue>)> = Vec::new();
@@ -557,10 +558,14 @@ impl<'a> Builder<'a> {
             if restored.is_empty() {
                 continue;
             }
-            let closed = crate::cst::block_tail(block);
-            let left: Vec<(Node<'a>, Point)> = jumps
-                .iter()
-                .filter(|j| local.end_byte() <= j.start_byte() && j.end_byte() <= block.end_byte() && self.jumps_out_of(**j, block))
+            let closed = self.syntax.block_tail(block);
+            let past_local = self.syntax.lift(local).map(|l| l.subtree_ids().end);
+            let left: Vec<(Node<'a>, Point)> = past_local
+                .and_then(|past| Some(jumps.range(past..self.syntax.lift(block)?.subtree_ids().end)))
+                .into_iter()
+                .flatten()
+                .map(|(_, j)| j)
+                .filter(|j| self.jumps_out_of(**j, block))
                 .map(|j| (*j, j.start_position()))
                 .chain([(local, closed)])
                 .collect();
@@ -587,39 +592,45 @@ impl<'a> Builder<'a> {
     /// The block a `local` lasts to the end of, and whether the block always
     /// runs it; `None` for a callable's body or the file.
     fn block_localizing(&self, local: Node<'a>) -> Option<(Node<'a>, bool)> {
-        let mut always = true;
-        for p in self.syntax.ancestors(local) {
+        let ends = |p: crate::cst::SyntaxNode<'_, 'a>| {
+            matches!(p.kind_of(), Kind::Block | Kind::BlockStatement | Kind::SourceFile) || crate::cst::is_callable_boundary(p.kind_of())
+        };
+        self.control_roles().kept.run_in.from(self.syntax.lift(local)?, ends, |n, above| {
+            let p = n.up()?;
             match p.kind_of() {
                 Kind::Block | Kind::BlockStatement => {
-                    let body = self.syntax.parent(p).is_some_and(|up| crate::cst::is_callable_boundary(up.kind_of()));
-                    return (!body).then_some((p, always));
+                    let body = p.up().is_some_and(|up| crate::cst::is_callable_boundary(up.kind_of()));
+                    (!body).then_some((p.ts(), true))
                 }
-                Kind::ExpressionStatement | Kind::AssignmentExpression => {}
-                Kind::SourceFile => return None,
-                k if crate::cst::is_callable_boundary(k) => return None,
-                _ => always = false,
+                Kind::ExpressionStatement | Kind::AssignmentExpression => above.flatten(),
+                _ => above.flatten().map(|(block, _)| (block, false)),
             }
-        }
-        None
+        })
     }
 
     /// Whether the `last`/`next`/`redo` at `jump` leaves `block`: it is in
     /// no loop or callable inside it, or names a label.
     fn jumps_out_of(&self, jump: Node<'a>, block: Node<'a>) -> bool {
         let labelled = jump.elements().any(|c| c.is(Kind::Label));
-        for p in self.syntax.ancestors(jump) {
-            if p == block {
-                return true;
-            }
-            let turns = matches!(
-                p.kind_of(),
-                Kind::ForStatement | Kind::CstyleForStatement | Kind::LoopStatement | Kind::BlockStatement | Kind::PostfixForExpression
-            );
-            if crate::cst::is_callable_boundary(p.kind_of()) || turns && !labelled {
-                return false;
-            }
-        }
-        false
+        let (Some(at), Some(block)) = (self.syntax.lift(jump), self.syntax.lift(block)) else { return false };
+        let ends = self.control_roles().kept.turned_by.from(
+            at,
+            |p| crate::cst::is_callable_boundary(p.kind_of()),
+            |n, above| {
+                let Some(p) = n.up() else { return [None; 2] };
+                if crate::cst::is_callable_boundary(p.kind_of()) {
+                    return [Some(p.id()); 2];
+                }
+                let [with_label, without] = above.unwrap_or_default();
+                let turns = matches!(
+                    p.kind_of(),
+                    Kind::ForStatement | Kind::CstyleForStatement | Kind::LoopStatement | Kind::BlockStatement | Kind::PostfixForExpression
+                );
+                [with_label, if turns { Some(p.id()) } else { without }]
+            },
+        )[usize::from(!labelled)];
+        // Of two nodes around one, the later id is the inner.
+        block.subtree_ids().contains(&at.id()) && ends.is_none_or(|turned| turned <= block.id())
     }
 
     /// The value of the element `h` names is handed on at the hops `tail`.
@@ -679,22 +690,22 @@ impl<'a> Builder<'a> {
     /// value of a literal the return builds (`return [$n->{a}, $n->{b}]`).
     /// The frame ends there, so nothing in it holds the value afterwards.
     fn is_returned_value(&self, node: Node<'a>) -> bool {
-        let mut at = node;
-        while let Some(p) = self.syntax.parent(at) {
+        let hands_on = |k: Kind| {
+            matches!(k, Kind::RefgenExpression | Kind::ListExpression | Kind::AnonymousArrayExpression | Kind::AnonymousHashExpression)
+        };
+        let Some(at) = self.syntax.lift(node) else { return false };
+        self.control_roles().kept.returned.from(at, |p| !hands_on(p.kind_of()), |n, above| {
+            let Some(p) = n.up() else { return false };
             match p.kind_of() {
-                Kind::ReturnExpression => return matches!(self.returns_from(p), Some(ReturnsFrom::Callable(_))),
-                Kind::RefgenExpression | Kind::ListExpression | Kind::AnonymousArrayExpression | Kind::AnonymousHashExpression => at = p,
-                Kind::ExpressionStatement => {
-                    return self.syntax.parent(p).is_some_and(|body| {
-                        body.is(Kind::Block)
-                            && self.syntax.is_last_element(body, p)
-                            && self.syntax.parent(body).is_some_and(|c| crate::cst::is_callable_boundary(c.kind_of()))
-                    })
-                }
-                _ => return false,
+                Kind::ReturnExpression => matches!(self.returns_from(p.ts()), Some(ReturnsFrom::Callable(_))),
+                Kind::ExpressionStatement => p.up().is_some_and(|body| {
+                    body.kind_of::<Kind>() == Kind::Block
+                        && self.syntax.is_last_element(body.ts(), p.ts())
+                        && body.up().is_some_and(|c| crate::cst::is_callable_boundary(c.kind_of()))
+                }),
+                k => hands_on(k) && above.unwrap_or(false),
             }
-        }
-        false
+        })
     }
 
     /// The call `node` is handed to as an argument, with its position among
@@ -715,7 +726,7 @@ impl<'a> Builder<'a> {
         };
         let (call, pos) = match self.syntax.parent(arg)? {
             list if crate::cst::is_list_literal(list) => {
-                let pos = list.elements().position(|e| e == arg)?;
+                let pos = self.syntax.element_index(list, arg)?;
                 (self.syntax.parent(list)?, pos)
             }
             other => (other, 0),
@@ -743,7 +754,7 @@ impl<'a> Builder<'a> {
             return Some(StatedType::unknown());
         }
         let writes = pos == 0
-            && writes_the_string_it_parts(name, crate::cst::call_args(call).len(), crate::cst::is_written_through(self.syntax, call));
+            && writes_the_string_it_parts(name, |at| crate::cst::call_arg(call, at).is_some(), crate::cst::is_written_through(self.syntax, call));
         writes.then(StatedType::string)
     }
 
@@ -783,7 +794,7 @@ impl<'a> Builder<'a> {
         // Untouched, it holds what it held as the call read it: an escape
         // the read made (at its start) stands. Read at the start, so a call
         // the argument ends (`chomp $x`) never reads its own write.
-        self.lay_weak_write(binding.clone(), call, h.at(), span.end, &written);
+        self.lay_weak_write(binding.clone(), call, h.at(self.syntax), span.end, &written);
         self.call_writes.push((call, var_text.to_string(), binding));
         // TODO(kept-arguments): a sub that keeps a reference to what it
         // was handed (`push @kept, \$_[0]`) lets every later untraced write
@@ -801,7 +812,7 @@ impl<'a> Builder<'a> {
     pub(super) fn record_run_text_writes(&mut self, eval: Node<'a>) {
         let operand = match eval.kind_of() {
             Kind::EvalExpression => eval.elements().next(),
-            _ => crate::cst::call_args(eval).into_iter().next(),
+            _ => crate::cst::call_arg(eval, 0),
         };
         let named = operand
             .and_then(|o| crate::cst::whole_string_value(o, self.source))
@@ -934,7 +945,7 @@ impl<'a> Builder<'a> {
                 // `\shift`, `\pop @_`: the element taken off is the caller's
                 // value itself, and a reference to it writes it.
                 _ if crate::cst::callee_word(n, self.source).and_then(crate::model::builtins::takes_list_end).is_some() => {
-                    crate::cst::call_args(n).first().is_none_or(|a| a.utf8_text(self.source).ok() == Some("@_"))
+                    crate::cst::call_arg(n, 0).is_none_or(|a| a.utf8_text(self.source).ok() == Some("@_"))
                         && self.syntax.parent(n).is_some_and(|p| p.is(Kind::RefgenExpression))
                 }
                 // `&f;`: the call hands the caller's `@_` on as it is.
@@ -1146,7 +1157,7 @@ impl<'a> Builder<'a> {
                 return;
             }
         }
-        let arm = super::control::arm_around(self.syntax, self.control_roles(), at, super::control::ArmBound::Sub).map(node_to_span);
+        let arm = super::control::arm_around(self.syntax, self.control_roles(), at).map(node_to_span);
         // An element access vivifies its level once its subscript is read
         // (perl's op order): reads inside the access, and a rebind the
         // access feeds (`$n = $n->[0]`), stand on either side of it.
@@ -1162,7 +1173,7 @@ impl<'a> Builder<'a> {
             written_by: None,
         });
         self.vivified.insert(mark_key, VivifyMark { writes_at: self.key_writes.len(), arm, sub });
-        self.part_writes.push((level, var_text));
+        self.note_part_write(level, var_text, self.key_writes.len() - 1);
     }
 
     /// Whether a whole deref (`@{$h{n}}`, `$h{n}->%*`) makes the reference
@@ -1263,7 +1274,7 @@ impl<'a> Builder<'a> {
             None => (None, crate::cst::assignment_targeting(self.syntax, left).unwrap_or(left)),
         };
         // It lands once its target and the value it stores are evaluated.
-        let lands = past_node(write);
+        let lands = past_node(self.syntax, write);
         let (var_text, key, mut path, typed) = match self.element_place(left) {
             ElementPlace::Variable { var_text, key, path, typed } => (var_text, key, path, typed),
             ElementPlace::Store => {
@@ -1289,7 +1300,13 @@ impl<'a> Builder<'a> {
         });
         let var = self.key_writes.last().expect("pushed above").var_text.clone();
         self.place_rewritten(&var, &place, in_place, write, lands.start);
-        self.part_writes.push((write, var));
+        self.note_part_write(write, var, self.key_writes.len() - 1);
+    }
+
+    /// `node` writes parts of the variable `var_text`: every key write
+    /// recorded from `since` on.
+    pub(super) fn note_part_write(&mut self, node: Node<'a>, var_text: String, since: usize) {
+        self.part_writes.push(super::PartSite { node, var_text, writes: since..self.key_writes.len() });
     }
 
     /// The place an element expression names: the variable it goes through,
@@ -2185,7 +2202,7 @@ impl<'a> Builder<'a> {
             return false;
         }
         // Check this is the block's last statement
-        crate::cst::last_element(parent).is_some_and(|last| last.id() == node.id())
+        self.syntax.is_last_element(parent, node)
     }
 }
 

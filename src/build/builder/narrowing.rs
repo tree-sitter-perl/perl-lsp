@@ -320,23 +320,12 @@ pub(super) struct PendingNarrow {
     subject: NarrowSubject,
     fact: RegionFact,
     region: Span,
-    /// The arms `region` runs over, where control reaches at most one of
-    /// them: a write in one is none of what comes after it.
-    arms: std::rc::Rc<[Alternative]>,
     scope: ScopeId,
     /// Where the walk met the construct that stated it: facts apply in
     /// walk order, whenever the guard was read.
     order: u32,
 }
 
-
-/// An arm of a run of tests, and where the test tried when it is not taken
-/// starts.
-#[derive(Clone, Copy)]
-pub(super) struct Alternative {
-    arm: Span,
-    next: Point,
-}
 
 /// What a run of tests has let through, each fact stated once: from the test
 /// that proves it on through everything the run still tries, up to the next
@@ -850,12 +839,12 @@ impl<'a> Builder<'a> {
         match test.kind_of() {
             Kind::MethodCallExpression => {
                 let method = crate::cst::MethodCall::cast(test)?.method()?.utf8_text(self.source).ok()?;
-                is_instance_test_name(method).then(|| crate::cst::call_args(test).first().copied())?
+                is_instance_test_name(method).then(|| crate::cst::call_arg(test, 0))?
             }
             Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => {
                 let (package, name) = split_qualified(crate::cst::callee_word(test, self.source)?, &PERL_SPELLINGS);
                 (package.is_some_and(is_universal_class) && is_instance_test_name(name))
-                    .then(|| crate::cst::call_args(test).get(1).copied())?
+                    .then(|| crate::cst::call_arg(test, 1))?
             }
             Kind::EqualityExpression if matches!(raw_mid_op(test, self.source).as_str(), "eq" | "ne") => {
                 let (left, right) = (test.field(Field::Left)?, test.field(Field::Right)?);
@@ -928,16 +917,16 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Narrow an `if` / `elsif`* / `else` chain. Each arm runs only when its
-    /// own condition holds (positive narrowing) AND every preceding
-    /// condition fell through (cumulative negation). `defined` complements
-    /// to `Undef` and a `ref` test to a refusal of what it passes; an `isa`
-    /// has no complement (stays wide). The `else`
-    /// arm is pure cumulative negation; an `elsif` arm combines its own
-    /// guard with the priors' negation. A chain with no `else` has an
-    /// implicit one, which runs no arm: what it proves goes to the chain's
-    /// join (`assemble_joins`), which is also what carries a narrowing past
-    /// an arm that leaves.
+    /// Narrow an `if` / `elsif`* / `else` chain: nested branches, each arm
+    /// under its own condition, and the rest of the chain, later conditions
+    /// included, where that condition failed. What a failed condition proves
+    /// is said once, over the rest of the chain; an arm reads all of them,
+    /// the nearest first, as one inside nested `else` blocks does. `defined`
+    /// complements to `Undef` and a `ref` test to a refusal of what it
+    /// passes; an `isa` has no complement (stays wide). A chain with no
+    /// `else` has an implicit one, which runs no arm: what it proves goes to
+    /// the chain's join (`assemble_joins`), which is also what carries a
+    /// narrowing past an arm that leaves.
     pub(super) fn narrow_block_guard(&mut self, cond_stmt: Node<'a>) {
         let arms: Vec<(Option<Node<'a>>, Node<'a>, bool)> = super::control::branch_chain(self.syntax, self.control_roles(), cond_stmt)
             .into_iter()
@@ -947,8 +936,6 @@ impl<'a> Builder<'a> {
         let Some(end) = arms.last().map(|(_, block, _)| block.end_position()) else { return };
         let conds: Vec<Option<Node<'a>>> = arms.iter().map(|(cond, ..)| *cond).collect();
         let tried = |k: usize| conds.get(k + 1).map(|c| c.unwrap_or(arms[k + 1].1).start_position());
-        let alternatives: std::rc::Rc<[Alternative]> =
-            (0..arms.len()).filter_map(|k| Some(Alternative { arm: node_to_span(arms[k].1), next: tried(k)? })).collect();
         let mut subjects = Vec::new();
         // An `elsif` tests what every arm before it let through, and its arm
         // and the `else` run where it did.
@@ -961,7 +948,7 @@ impl<'a> Builder<'a> {
         }
         let (said, left) = fell_through.finish();
         subjects.extend(said.iter().map(|(f, _)| f.subject.clone()));
-        self.narrow_run(said, alternatives);
+        self.narrow_run(said);
         // The implicit `else` belongs to the last arm's own construct (the
         // final `elsif`, or the statement).
         if let Some(&(Some(_), block, _)) = arms.last() {
@@ -974,10 +961,10 @@ impl<'a> Builder<'a> {
     }
 
     /// State each fact of a run of tests over its region.
-    fn narrow_run(&mut self, said: Vec<(Proven<'a>, Span)>, arms: std::rc::Rc<[Alternative]>) {
+    fn narrow_run(&mut self, said: Vec<(Proven<'a>, Span)>) {
         for (proven, region) in said.into_iter().filter(|(_, r)| r.start < r.end) {
             self.note_narrowed_arm(&proven.subject, &proven.op, region);
-            self.emit_narrowing_over(proven, region, arms.clone());
+            self.emit_narrowing_fact(proven, region);
         }
     }
 
@@ -1056,7 +1043,7 @@ impl<'a> Builder<'a> {
                 span: node_to_span(literal),
                 // An assignment is tested on what it stored.
                 read_at: match fact.read.is(Kind::AssignmentExpression) {
-                    true => crate::cst::value_end(fact.read),
+                    true => self.syntax.value_end(fact.read),
                     false => fact.read.start_position(),
                 },
                 exit,
@@ -1187,7 +1174,7 @@ impl<'a> Builder<'a> {
             operand = right;
         }
         let (said, _) = let_through.finish();
-        self.narrow_run(said, std::rc::Rc::from([]));
+        self.narrow_run(said);
     }
 
     /// `X &&= R` — R runs where X holds; `X ||= R` where it fails. Past the
@@ -1208,7 +1195,10 @@ impl<'a> Builder<'a> {
     /// Narrow `arm`, which runs only where `condition` is `holds`; the
     /// subjects it narrows.
     fn narrow_arm(&mut self, condition: Node<'a>, arm: Node<'a>, holds: bool) -> Vec<NarrowSubject> {
-        let region = node_to_span(arm);
+        self.narrow_region(condition, node_to_span(arm), holds)
+    }
+
+    fn narrow_region(&mut self, condition: Node<'a>, region: Span, holds: bool) -> Vec<NarrowSubject> {
         let mut subjects = Vec::new();
         for proven in facts_for_region(self, condition, holds) {
             self.note_narrowed_arm(&proven.subject, &proven.op, region);
@@ -1222,7 +1212,7 @@ impl<'a> Builder<'a> {
     /// the join past its construct.
     fn note_narrowed_arm(&mut self, subject: &NarrowSubject, op: &NarrowOp, region: Span) {
         if let (NarrowSubject::Place { place, .. }, false) = (subject, matches!(op, NarrowOp::TagEq(_))) {
-            self.narrowed_arms.add(place, region);
+            self.narrowed_arms.hold(place.clone(), region);
         }
     }
 
@@ -1295,9 +1285,7 @@ impl<'a> Builder<'a> {
             return;
         }
         let Some(subject) = self.narrow_subject_of(operand) else { return };
-        let extent = super::control::arm_around(self.syntax, self.control_roles(), context, super::control::ArmBound::Block)
-            .or_else(|| crate::cst::enclosing_block(self.syntax, context));
-        let Some(extent) = extent else { return };
+        let Some(extent) = super::control::extent_of(self.syntax, self.control_roles(), context) else { return };
         let at = context.start_position();
         let scope = self.current_scope();
         let undef = match rep {
@@ -1348,9 +1336,7 @@ impl<'a> Builder<'a> {
             return;
         }
         let Some(subject) = self.narrow_subject_of(operand) else { return };
-        let extent = super::control::arm_around(self.syntax, self.control_roles(), context, super::control::ArmBound::Block)
-            .or_else(|| crate::cst::enclosing_block(self.syntax, context));
-        let Some(extent) = extent else { return };
+        let Some(extent) = super::control::extent_of(self.syntax, self.control_roles(), context) else { return };
         let region = Span { start: context.start_position(), end: extent.end_position() };
         let from = region.start;
         self.emit_region_fact(&subject, RegionFact::Use { needs: crate::model::witnesses::Use::Scalar(obs), from }, region);
@@ -1361,28 +1347,19 @@ impl<'a> Builder<'a> {
     /// truncated at the subject's first disturbance (`proved_region`). A `defined` region's value is the
     /// subject's `read` in the guard, so that read carries its witness.
     fn emit_narrowing_fact(&mut self, proven: Proven<'a>, region: Span) {
-        self.emit_narrowing_over(proven, region, std::rc::Rc::from([]));
-    }
-
-    fn emit_narrowing_over(&mut self, proven: Proven<'a>, region: Span, arms: std::rc::Rc<[Alternative]>) {
         let Proven { subject, op, read, since } = proven;
         if op.reads_its_subject() {
             self.emit_expr_witness(read);
         }
-        self.emit_region_over(&subject, RegionFact::Guard { op, since }, region, arms);
+        self.emit_region_fact(&subject, RegionFact::Guard { op, since }, region);
     }
 
     fn emit_region_fact(&mut self, subject: &NarrowSubject, fact: RegionFact, region: Span) {
-        self.emit_region_over(subject, fact, region, std::rc::Rc::from([]));
-    }
-
-    fn emit_region_over(&mut self, subject: &NarrowSubject, fact: RegionFact, region: Span, arms: std::rc::Rc<[Alternative]>) {
         let order = self.narrowing_at.unwrap_or_else(|| self.walk_tick());
         self.pending_narrowings.push(PendingNarrow {
             subject: subject.clone(),
             fact,
             region,
-            arms,
             scope: self.current_scope(),
             order,
         });
@@ -1456,12 +1433,28 @@ impl<'a> Builder<'a> {
     /// variable's tag means anything in.
     fn enclosing_sub_scope_at(&self, at: Point) -> Option<ScopeId> {
         use crate::model::file_analysis::ScopeKind;
-        self.scopes
-            .iter()
-            .filter(|s| matches!(s.kind, ScopeKind::Sub { .. } | ScopeKind::Method { .. }))
-            .filter(|s| crate::model::file_analysis::contains_point(&s.span, at))
-            .max_by_key(|s| (s.span.start.row, s.span.start.column))
-            .map(|s| s.id)
+        self.scopes.around(at).find(|s| matches!(s.kind, ScopeKind::Sub { .. } | ScopeKind::Method { .. })).map(|s| s.id)
+    }
+
+    /// The file's branches and what may run again, for what a write reaches.
+    fn paths(&self) -> crate::model::file_analysis::Paths {
+        use crate::model::file_analysis::Paths;
+        let branches = self.syntax.file_nodes_of_kind(&[Kind::ConditionalStatement, Kind::Elsif, Kind::ConditionalExpression]);
+        let branches = branches.into_iter().filter_map(|n| super::control::branch_at(self.syntax, self.control_roles(), n.ts()));
+        let loops = self.syntax.file_nodes_of_kind(&[
+            Kind::ForStatement,
+            Kind::CstyleForStatement,
+            Kind::LoopStatement,
+            Kind::PostfixForExpression,
+            Kind::PostfixLoopExpression,
+            Kind::MapGrepExpression,
+            Kind::SortExpression,
+        ]);
+        let bodies = self.scopes.iter().filter(|s| s.kind.is_callable()).map(|s| s.span);
+        Paths::new(
+            branches.map(|(_, arms)| arms.into_iter().map(|(_, arm)| node_to_span(arm)).collect()),
+            loops.into_iter().map(|n| node_to_span(n.ts())).chain(bodies),
+        )
     }
 
     /// Post-walk: resolve every recognized narrowing's region cutoff against
@@ -1493,6 +1486,7 @@ impl<'a> Builder<'a> {
             Some(idx)
         };
         self.rebinds = self.rebind_index();
+        let paths = self.paths();
         let mut facts = Vec::new();
         // A use's meet is idempotent: one inside a region a like use of the
         // same subject already holds adds nothing, and a run of uses would
@@ -1501,7 +1495,7 @@ impl<'a> Builder<'a> {
         for pn in pending {
             if let (NarrowSubject::TagOf(var), RegionFact::Guard { op: NarrowOp::TagEq(lit), since }) = (&pn.subject, &pn.fact) {
                 // A tag written again before the region is not the one tested.
-                if crate::model::file_analysis::proved_region(pn.region, since, |over| self.rebinds.earliest_in(var, over)).is_none() {
+                if crate::model::file_analysis::proved_region(pn.region, since, &paths, |over| self.rebinds.earliest_in(var, over)).is_empty() {
                     continue;
                 }
                 // The guard reads the tag once, at the region's start; what
@@ -1516,14 +1510,10 @@ impl<'a> Builder<'a> {
                 continue;
             }
             let NarrowSubject::Place { place, key_vars, .. } = &pn.subject else { continue };
-            let mut regions = Vec::new();
-            let region = match &pn.fact {
-                RegionFact::Guard { since, .. } => {
-                    regions = self.stands_over(&pn, since, |over| {
-                        self.place_disturbed(places.as_ref(), place, key_vars, pn.scope, pn.region.start, over)
-                    });
-                    regions.first().copied()
-                }
+            let held = match &pn.fact {
+                RegionFact::Guard { since, .. } => crate::model::file_analysis::proved_region(pn.region, since, &paths, |over| {
+                    self.place_disturbed(places.as_ref(), place, key_vars, pn.scope, pn.region.start, over)
+                }),
                 // A use's subject must not be rebound from where the use read it.
                 RegionFact::Use { from, .. } => {
                     let since_use = Span { start: *from, end: pn.region.end };
@@ -1532,28 +1522,25 @@ impl<'a> Builder<'a> {
                         self.place_disturbed(places.as_ref(), place, &[], pn.scope, pn.region.start, over),
                         self.key_rebound(key_vars, pn.scope, pn.region.start, since_use),
                     ];
-                    crate::model::file_analysis::cut_region(pn.region, cuts)
+                    Vec::from_iter(crate::model::file_analysis::cut_region(pn.region, cuts))
                 }
             };
-            let Some(region) = region else {
-                continue; // truncated to nothing
-            };
-            let subject = pn.subject.subject().clone();
-            if subject.is_variable() && matches!(pn.fact, RegionFact::Guard { op: NarrowOp::Defined { .. } | NarrowOp::ImpliesDefined { .. }, .. }) {
-                self.partition_guards.extend(regions.iter().map(|&r| (subject.clone(), r)));
-            }
-            if let RegionFact::Use { needs, .. } = &pn.fact {
-                if !uses.hold((subject.clone(), *needs), region) {
-                    continue;
+            for region in held {
+                let subject = pn.subject.subject().clone();
+                if subject.is_variable() && matches!(pn.fact, RegionFact::Guard { op: NarrowOp::Defined { .. } | NarrowOp::ImpliesDefined { .. }, .. }) {
+                    self.partition_guards.push((subject.clone(), region));
                 }
-            }
-            match pn.fact {
-                RegionFact::Guard { op, .. } => {
-                    if let Some(refined) = op.payload() {
-                        // The proof marks the region as a guard's, which a
-                        // bound on the subject reads (declared-bounds.md).
-                        for region in regions {
-                            for payload in [refined.clone(), WitnessPayload::Proof] {
+                if let RegionFact::Use { needs, .. } = &pn.fact {
+                    if !uses.hold((subject.clone(), *needs), region) {
+                        continue;
+                    }
+                }
+                match &pn.fact {
+                    RegionFact::Guard { op, .. } => {
+                        if let Some(refined) = op.clone().payload() {
+                            // The proof marks the region as a guard's, which a
+                            // bound on the subject reads (declared-bounds.md).
+                            for payload in [refined, WitnessPayload::Proof] {
                                 facts.push(Witness {
                                     attachment: crate::model::witnesses::WitnessAttachment::Place(Box::new(subject.clone())),
                                     source: WitnessSource::Builder("narrowing".into()),
@@ -1563,14 +1550,14 @@ impl<'a> Builder<'a> {
                             }
                         }
                     }
-                }
-                RegionFact::Use { needs, from } => {
-                    facts.push(Witness {
-                        attachment: crate::model::witnesses::WitnessAttachment::Uses(Box::new(crate::model::witnesses::WitnessAttachment::Place(Box::new(subject.clone())))),
-                        source: WitnessSource::Builder("use".into()),
-                        payload: WitnessPayload::Used { needs, operand: Span { start: from, end: pn.region.start } },
-                        span: region,
-                    });
+                    RegionFact::Use { needs, from } => {
+                        facts.push(Witness {
+                            attachment: crate::model::witnesses::WitnessAttachment::Uses(Box::new(crate::model::witnesses::WitnessAttachment::Place(Box::new(subject.clone())))),
+                            source: WitnessSource::Builder("use".into()),
+                            payload: WitnessPayload::Used { needs: *needs, operand: Span { start: *from, end: pn.region.start } },
+                            span: region,
+                        });
+                    }
                 }
             }
         }
@@ -1579,30 +1566,6 @@ impl<'a> Builder<'a> {
         }
         self.place_disturbances = places;
         self.emit_tag_narrowing_witnesses();
-    }
-
-    /// Where a guard's fact stands: its region up to the first write of its
-    /// subject (`disturbed`), and, where that write is in an arm, again from
-    /// the test tried when the arm is not taken.
-    fn stands_over(&self, pn: &PendingNarrow, since: &[Span], disturbed: impl Fn(Span) -> Option<Point>) -> Vec<Span> {
-        use crate::model::file_analysis::{cut_region, still_proved};
-        let mut out = Vec::new();
-        if !still_proved(since, &disturbed) {
-            return out;
-        }
-        let mut from = pn.region.start;
-        while from < pn.region.end {
-            let over = Span { start: from, end: pn.region.end };
-            let cut = disturbed(over);
-            out.extend(cut_region(over, [cut]));
-            let Some(cut) = cut else { break };
-            let held = pn.arms.partition_point(|a| a.arm.start <= cut).checked_sub(1).map(|i| pn.arms[i]);
-            match held.filter(|a| cut <= a.arm.end) {
-                Some(a) => from = a.next,
-                None => break,
-            }
-        }
-        out
     }
 
     /// The earliest write within `over` of `place`, or of a variable one of
@@ -1843,10 +1806,10 @@ impl<'a> Builder<'a> {
             // in-place edit (`$x++`) stores its own value.
             let mut write_at = None;
             if let Some(assign) = self.syntax.parent(src).filter(|p| p.is(Kind::AssignmentExpression)) {
-                write_at = Some(crate::cst::assignment_write_point(assign));
+                write_at = Some(crate::cst::assignment_write_point(self.syntax, assign));
                 source_span = node_to_span(self.stored_value(assign, src));
             } else if crate::cst::scalar_edit_target(src).is_some() {
-                write_at = Some(crate::cst::assignment_write_point(src));
+                write_at = Some(crate::cst::assignment_write_point(self.syntax, src));
                 // A statement `$x++;` is no value the walk typed.
                 self.emit_expr_witness(src);
             }
@@ -1981,7 +1944,7 @@ impl<'a> Builder<'a> {
             // The walk mints a single-target write's edge as it passes;
             // the `@flow` pass reaches the same write again.
             let w = self.bound_witness(w);
-            if self.bag.iter_attachment(&w.attachment).any(|o| o.span == w.span && o.payload == w.payload) {
+            if self.bag.starting_at(&w.attachment, w.span.start).any(|o| o.span == w.span && o.payload == w.payload) {
                 return;
             }
             self.bag.push(w);

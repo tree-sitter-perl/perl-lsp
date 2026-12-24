@@ -2,6 +2,7 @@
 //! query (`query_rec`), and its cycle-guard/memo state.
 
 use crate::model::file_analysis::{Acquire, SymbolTable};
+use crate::solver::shared::NodeMark;
 use super::solver::listed::{Calls, Listed};
 use super::*;
 
@@ -510,7 +511,8 @@ fn force_under(t: InferredType, keys: &[crate::model::file_analysis::WriteKey], 
             return drop_slot_lazies(t, order);
         }
         let typed: Vec<InferredType> = asked.iter().map(&mut *force).collect();
-        let next = t.rewrite(
+        let next = t.rewrite_marked(
+            NodeMark::Lazy,
             order,
             &mut |n| match n {
                 InferredType::Lazy(l) => asked.iter().position(|a| *a == **l).map(|i| typed[i].clone()),
@@ -558,7 +560,8 @@ pub(super) fn force_each_with(t: InferredType, order: &dyn crate::model::file_an
     if !t.holds_lazy() {
         return t;
     }
-    let forced = t.rewrite(
+    let forced = t.rewrite_marked(
+        NodeMark::Lazy,
         order,
         &mut |n| match n {
             InferredType::Lazy(l) => Some(force(l)),
@@ -587,7 +590,8 @@ pub(super) fn force_top_with(t: InferredType, order: &dyn crate::model::file_ana
     if !at_top(&t) {
         return t;
     }
-    let forced = t.rewrite(
+    let forced = t.rewrite_marked(
+        NodeMark::Lazy,
         order,
         &mut |n| match n {
             InferredType::Lazy(l) => Some(force(l)),
@@ -606,7 +610,8 @@ pub(super) fn drop_slot_lazies(t: InferredType, order: &dyn crate::model::file_a
     if !t.holds_lazy() {
         return t;
     }
-    t.rewrite(
+    t.rewrite_marked(
+        NodeMark::Lazy,
         order,
         &mut |n| match n {
             InferredType::Lazy(_) => Some(InferredType::Unknown),
@@ -2100,6 +2105,9 @@ pub(super) struct QueryState {
     /// How far this run and the earlier ones laid each place's writes, for a
     /// run no memo shares (`FoldHome::Run`).
     write_folds: RunFolds,
+    /// Those of the earlier runs, each good in this one as it stands: apart,
+    /// so a run looks again at its own alone when it ends.
+    earlier_write_folds: RunFolds,
     /// The memo and fan-out entries a frame on the path shaped, by its
     /// position: re-filed when it closes.
     cut_at: super::QueryMap<u32, Vec<CutEntry>>,
@@ -2396,7 +2404,10 @@ impl QueryState {
     /// The write folds kept under `fk` that a read laying `laid` continues.
     fn write_folds_of(&self, home: &FoldHome, fk: &WriteFoldKey, laid: &[usize]) -> Vec<KeptWriteFold> {
         match home {
-            FoldHome::Run => longest_first(laid, |slot| self.write_folds.get(&(fk.clone(), slot)).cloned()),
+            FoldHome::Run => longest_first(laid, |slot| {
+                let key = (fk.clone(), slot);
+                self.write_folds.get(&key).or_else(|| self.earlier_write_folds.get(&key)).cloned()
+            }),
             FoldHome::Memo(stamp) => with_current_memo(stamp, |memo| {
                 longest_first(laid, |slot| match memo.get(&MemoKey::WriteFold(fk.clone(), slot)) {
                     Some((MemoAnswer::WriteFold(fold), effect, paid)) => Some((std::sync::Arc::clone(fold), std::sync::Arc::clone(effect), paid.clone())),
@@ -2438,8 +2449,9 @@ impl QueryState {
             }
             answers.insert(key, entry);
         }
-        let mut write_folds = std::mem::take(&mut self.write_folds);
-        write_folds.retain(|_, (fold, ..)| fold.values().all(|t| t.passes_named().iter().all(|p| exits.hold(*p))));
+        let mut write_folds = std::mem::take(&mut self.earlier_write_folds);
+        let made = std::mem::take(&mut self.write_folds).into_iter();
+        write_folds.extend(made.filter(|(_, (fold, ..))| fold.values().all(|t| t.passes_named().iter().all(|p| exits.hold(*p)))));
         EdgeMemo { answers, by_reads, write_folds, exits }
     }
 
@@ -3122,7 +3134,7 @@ impl QueryState {
         // value as the top, which is above that, as `close_pass` does. The
         // rewrites spend too, so whether it is spent is asked of each.
         let read_top = |t: InferredType| {
-            let read = t.rewrite(order, &mut |_| None, &mut |n| top(n)).unwrap_or(t);
+            let read = t.rewrite_marked(NodeMark::Pass, order, &mut |_| None, &mut |n| top(n)).unwrap_or(t);
             match crate::util::query_budget::spent().is_some() {
                 true => InferredType::Unknown,
                 false => read,
@@ -3248,7 +3260,7 @@ impl QueryState {
                                 InferredType::Pending { pass, .. } if *pass != name && !filling.inside.contains(pass) => Some(InferredType::Unknown),
                                 _ => None,
                             };
-                            t.rewrite(class_order(q), &mut |_| None, &mut |n| foreign(n)).unwrap_or(t)
+                            t.rewrite_marked(NodeMark::Pass, class_order(q), &mut |_| None, &mut |n| foreign(n)).unwrap_or(t)
                         });
                     filling.fill(i, key, ret);
                 }
@@ -3871,6 +3883,7 @@ impl QueryState {
             memo: Default::default(),
             earlier: Default::default(),
             write_folds: Default::default(),
+            earlier_write_folds: Default::default(),
             earlier_by_reads: Default::default(),
             path_len: 1,
             low_cut: Taint::CLEAN,
@@ -4390,6 +4403,17 @@ fn self_receiver(recv: Option<InferredType>) -> Option<InferredType> {
             Some(t)
         }
         None => None,
+    }
+}
+
+/// The receiver `att` is asked under from inside `q`, on the object `recv`.
+/// `q` asked again on its own object is the same question, so it keeps the
+/// spelling `q` has: a reader outside names the object by its class, and
+/// under `Self` the loop would be entered once more instead of closing.
+fn receiver_under(q: &ReducerQuery, att: &WitnessAttachment, recv: &Option<InferredType>) -> Option<InferredType> {
+    match att == q.attachment && recv == q.receiver() {
+        true => recv.clone(),
+        false => self_receiver(recv.clone()),
     }
 }
 
@@ -6906,6 +6930,7 @@ impl ReducerRegistry {
             };
             if changed {
                 last_effective = Some(i);
+                current = current.take().map(|t| self.force_crowds(bag, q.context, state, t));
             }
         }
         // A slot's writes run in any order and any number of times, as a
@@ -7147,7 +7172,7 @@ impl ReducerRegistry {
             return t;
         }
         crate::util::ghost_stats::count("handed.arg_cut");
-        t.rewrite(order_in(ctx), &mut |_| None, &mut |n| matches!(n, InferredType::Pending { .. }).then_some(InferredType::Unknown)).unwrap_or(t)
+        t.rewrite_marked(NodeMark::Pass, order_in(ctx), &mut |_| None, &mut |n| matches!(n, InferredType::Pending { .. }).then_some(InferredType::Unknown)).unwrap_or(t)
     }
 
     /// `t` with every lazy right side in it typed. A spent budget leaves
@@ -7181,7 +7206,26 @@ impl ReducerRegistry {
     /// slot): those at its top, through the wrappers a slot read adds, and
     /// none held inside a container.
     fn force_top(&self, bag: &WitnessBag, ctx: Option<&BagContext>, state: &mut QueryState, t: InferredType) -> InferredType {
-        force_top_with(t, order_in(ctx), &mut |l| self.force_lazy(bag, ctx, state, l))
+        let t = force_top_with(t, order_in(ctx), &mut |l| self.force_lazy(bag, ctx, state, l));
+        self.force_crowds(bag, ctx, state, t)
+    }
+
+    /// `t` with the right sides of a slot that holds more of them than a join
+    /// leaves kinds typed: each write that may land in one slot adds its own,
+    /// and every read after it would carry them all.
+    fn force_crowds(&self, bag: &WitnessBag, ctx: Option<&BagContext>, state: &mut QueryState, t: InferredType) -> InferredType {
+        if !t.holds_mark(NodeMark::Crowded) {
+            return t;
+        }
+        crate::util::ghost_stats::count("lazy_rhs.crowd");
+        let order = order_in(ctx);
+        t.rewrite_marked(
+            NodeMark::Crowded,
+            order,
+            &mut |n| n.is_crowded().then(|| force_top_with(n.clone(), order, &mut |l| self.force_lazy(bag, ctx, state, l))),
+            &mut rejoin_forced,
+        )
+        .unwrap_or(t)
     }
 
     /// Each grown shape as the witness standing at its delta, on the place
@@ -8826,7 +8870,7 @@ impl ReducerRegistry {
             let sub_q = q.derive(att)
                 .with_arity(arity)
                 .handed(demand)
-                .with_receiver(self_receiver(recv.clone()))
+                .with_receiver(receiver_under(q, att, &recv))
                 .with_args(CallArgs::passed_args(arg_types.clone(), arity));
             match &*self.query_rec(bag, &sub_q, state) {
                 ReducedValue::Type(t) => Some(t.clone()),
@@ -9944,7 +9988,7 @@ fn bailed(name: u32, body: ReducedValue, order: &dyn crate::model::file_analysis
                 InferredType::Pending { pass, .. } if *pass == name => Some(InferredType::Unknown),
                 _ => None,
             };
-            ReducedValue::Type(t.rewrite(order, &mut |_| None, &mut |n| top(n)).unwrap_or(t))
+            ReducedValue::Type(t.rewrite_marked(NodeMark::Pass, order, &mut |_| None, &mut |n| top(n)).unwrap_or(t))
         }
         other @ (ReducedValue::Effects(_) | ReducedValue::None) => other,
     }
@@ -10491,7 +10535,7 @@ impl ReducerRegistry {
         let mut own = QueryState::new();
         own.earlier = std::mem::take(&mut solved.answers);
         own.earlier_by_reads = std::mem::take(&mut solved.by_reads);
-        own.write_folds = std::mem::take(&mut solved.write_folds);
+        own.earlier_write_folds = std::mem::take(&mut solved.write_folds);
         let before = own.solver_scope.with_exits(std::mem::take(&mut solved.exits));
         let raw = (*self.query_rec(&full.witnesses, &free_q, &mut own)).clone();
         // What a system given up says less of, the file's equations say.
@@ -10734,7 +10778,7 @@ impl ReducerRegistry {
                                 // so a read of the slot being read is the
                                 // same question and closes its loop.
                                 let returns = matches!(att, WitnessAttachment::Member { aspect: MemberAspect::Returns, .. });
-                                let under = if returns { self_receiver(recv.clone()) } else { recv.clone() };
+                                let under = if returns { receiver_under(q, att, &recv) } else { recv.clone() };
                                 let rq = ask.asked(q.derive(att)).with_receiver(under);
                                 let read = match &*self.query_rec(bag, &rq, state) {
                                     ReducedValue::Type(t) => Some(t.clone()),
@@ -10854,7 +10898,7 @@ impl ReducerRegistry {
                 InferredType::Pending { pass, so_far: None, part } if part.is_empty() => by.get(pass).map(|v| v.clone().unwrap_or(InferredType::Never)),
                 _ => None,
             };
-            t = t.rewrite(class_order(q), &mut |_| None, &mut sub).unwrap_or(t);
+            t = t.rewrite_marked(NodeMark::Pass, class_order(q), &mut |_| None, &mut sub).unwrap_or(t);
         }
         Ok(Some(settle_invocant(self.force_all(bag, q.context, state, t), &receiver, class_order(q))))
     }

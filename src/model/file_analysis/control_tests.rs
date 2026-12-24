@@ -154,9 +154,9 @@ fn a_write_past_the_branch_that_ends_a_body_ends_the_pass() {
     };
     let head = |v: &ControlView, tokens: Span| {
         let plan = JoinPlan::new(v);
-        let joins = plan.loop_joins(&v.constructs[0], None, Writes::of(&[Written { at: end, tokens, opens: false, escapes: false }]), false);
+        let joins = plan.loop_joins(&v.constructs[0], None, Writes::of(&WrittenAt::from(vec![Written { at: end, tokens, opens: false, escapes: false }])), false);
         let arms = joins.into_iter().find(|j| j.role == JoinRole::Head).expect("a head").arms;
-        let arms = plan.spelled_out(arms, Writes::of(&[Written { at: end, tokens, opens: false, escapes: false }]));
+        let arms = plan.spelled_out(arms, Writes::of(&WrittenAt::from(vec![Written { at: end, tokens, opens: false, escapes: false }])));
         let mut at: Vec<Point> = arms.into_iter().map(|a| a.at).collect();
         at.sort();
         at
@@ -222,7 +222,7 @@ fn the_rungs_that_never_touch_a_place_are_one_path() {
     let view = ControlView { constructs, labels: Vec::new(), leaves: Vec::new(), gates: Vec::new(), bodies: Vec::new(), returns: Vec::new(), raises: Vec::new() };
     let plan = JoinPlan::new(&view);
     let tokens = sp((5, 2), (5, 4));
-    let at = [Written { at: tokens.end, tokens, opens: false, escapes: false }];
+    let at = WrittenAt::from(vec![Written { at: tokens.end, tokens, opens: false, escapes: false }]);
     let touches = Touches::over([], [tokens.start, tokens.end]);
     let writes = Writes { at: &at, kindless: None, touches: Some(&touches) };
     let whole = &view.constructs[0];
@@ -302,7 +302,7 @@ fn an_escape_is_read_past_the_branch_it_is_in_from_any_depth() {
     };
     let plan = JoinPlan::new(&view);
     let escape = sp((2, 15), (2, 17));
-    let at = [Written { at: escape.end, tokens: escape, opens: true, escapes: true }];
+    let at = WrittenAt::from(vec![Written { at: escape.end, tokens: escape, opens: true, escapes: true }]);
     let touches = Touches::over([], [escape.start, escape.end]);
     let writes = Writes { at: &at, kindless: Some(escape), touches: Some(&touches) };
     // The path that runs the arm; the one that skips it is listed first.
@@ -313,4 +313,19 @@ fn an_escape_is_read_past_the_branch_it_is_in_from_any_depth() {
     };
     let read_past = |c: usize| vec![(landing(&view.constructs[c]), None)];
     assert_eq!((through(1), through(0)), (read_past(2), read_past(1)));
+}
+
+/// A write is found by where it lands and by the code its tokens are in,
+/// whichever order the writes were met in.
+#[test]
+fn a_places_writes_are_found_by_where_they_are() {
+    let write = |at: usize, from: usize, to: usize| Written { at: Point::new(0, at), tokens: sp((0, from), (0, to)), opens: false, escapes: false };
+    let writes = WrittenAt::from(vec![write(90, 5, 80), write(20, 10, 12), write(50, 40, 42)]);
+    let landing = |from: usize, to: usize| writes.landing_in(sp((0, from), (0, to))).iter().map(|w| w.at.column).collect::<Vec<_>>();
+    assert_eq!(landing(20, 50), [20, 50], "both ends count");
+    assert!(landing(21, 49).is_empty());
+    assert!(landing(60, 10).is_empty(), "a region that ends before it starts");
+    assert!(writes.made_in(sp((0, 8), (0, 15))));
+    assert!(writes.made_in(sp((0, 4), (0, 15))), "the first write to start is not the one inside");
+    assert!(!writes.made_in(sp((0, 13), (0, 41))), "the second write runs past it");
 }

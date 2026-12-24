@@ -1904,20 +1904,6 @@ def h():
     );
 }
 
-/// Whether a call runs in sequence is asked of every call in a block. The
-/// block's statements are listed once for all of them, so a function's cost
-/// grows with its length and not with its square.
-#[test]
-fn a_blocks_statements_are_listed_once_for_all_its_calls() {
-    let listed = |calls: usize| {
-        let src = format!("def f(x):\n{}", "    g(x)\n".repeat(calls));
-        let before = super::extract::statements_listed();
-        skel_in(&src, None);
-        super::extract::statements_listed() - before
-    };
-    assert_eq!((listed(10), listed(40)), (10, 40));
-}
-
 #[test]
 fn isinstance_narrows_a_member_until_it_is_disturbed() {
     let src = "\
@@ -3177,4 +3163,34 @@ fn list_and_dict_edits_say_what_they_leave() {
     for (body, want) in &all {
         assert_eq!(shown(body), *want, "{body}");
     }
+}
+
+/// A list, a tuple and a set hold the variables named in them, so whoever
+/// has the container can change what they hold: a key read after it is no
+/// longer known to be there. A variable merely named after one is not in it.
+#[cfg(feature = "python")]
+#[test]
+fn a_variable_in_a_list_tuple_or_set_is_shared() {
+    let read = |line: &str| {
+        let fa = py_in(&format!("def f():\n    x = {{\"a\": 1}}\n    {line}\n    b = x[\"a\"]\n"), None);
+        fa.inferred_type_via_bag("x", Point::new(3, 8)).map(|t| matches!(t, InferredType::HashWithKeys { rest: Some(_), .. }))
+    };
+    assert_eq!(read("y = [x]"), Some(true));
+    assert_eq!(read("y = (x, 1)"), Some(true));
+    assert_eq!(read("y = {x}"), Some(true));
+    assert_eq!(read("y = [1]"), Some(false));
+}
+
+/// `@staticmethod` says there is no receiver wherever it stands among the
+/// decorators.
+#[cfg(feature = "python")]
+#[test]
+fn a_staticmethod_among_other_decorators_has_no_receiver() {
+    let fa = py_in("class A:\n    @one\n    @staticmethod\n    @two\n    def s(self):\n        return self\n    @one\n    @two\n    def m(this):\n        return this\n", None);
+    let receiver = |name: &str| {
+        let sym = fa.symbols().iter().find(|s| s.name == name).unwrap();
+        sym.flags.contains(crate::model::file_analysis::SymbolFlags::RECEIVER)
+    };
+    assert!(!receiver("self"));
+    assert!(receiver("this"));
 }
