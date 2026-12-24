@@ -555,7 +555,14 @@ fn extend_on_stack(
             // Grown where it stands: a chain of writes under one key copies
             // the inner list once, not once per write.
             let inner = keys.to_mut()[i].1.as_mut().expect("checked above");
-            inner.edit(|inner| extend_in_place(inner, rest, vtype, replaces, order))
+            let changed = inner.edit(|inner| extend_in_place(inner, rest, vtype, replaces, order));
+            // A write that makes the level below a missing key makes the key
+            // (the solver's `write_one`): `$h{b}{a} = 1` leaves `b` there.
+            if inner.is_hoped() && vivify(rest, vtype, false).is_some() {
+                *inner = inner.clone().hoped(false);
+                return true;
+            }
+            changed
         }
         InferredType::Sequence(seq) => {
             // Where a list is a map, a key names one of its positions or

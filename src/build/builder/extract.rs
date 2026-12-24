@@ -689,7 +689,12 @@ impl<'a> Builder<'a> {
     pub(super) fn record_positional_element_write(&mut self, elem: Node<'a>) -> bool {
         match self.element_write_kind(elem) {
             Some(ElementWrite::InPlace) => self.record_in_place_write(elem),
-            Some(ElementWrite::Escaped) => self.record_place_escape(elem),
+            // `f($h{n}{m})` hands `m` over and reads through `n` on the
+            // way, which vivifies it: only the place handed over escapes.
+            Some(ElementWrite::Escaped) => {
+                self.record_read_vivify(elem);
+                self.record_place_escape(elem);
+            }
             // `delete $h{n}{m}` takes `m` out, and reads through `n` on the
             // way, which vivifies it.
             Some(ElementWrite::Reset) if self.deleted(elem) => {
