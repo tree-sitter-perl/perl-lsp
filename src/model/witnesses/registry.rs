@@ -10874,16 +10874,17 @@ fn another_key(q: &ReducerQuery, state: &QueryState) -> Option<super::solver::en
             if matches!(sym.detail, crate::model::file_analysis::SymbolDetail::Sub { lexical: true, .. }) {
                 return None;
             }
+            let apart = ctx.index.left_open().and_then(|reads| reads.told_apart(ctx.symbols, sym));
             let (att, question) = match &sym.package {
-                Some(package) => {
+                Some(package) if apart.is_none() => {
                     let att = super::ConclusionKey::returns_of(package.clone(), sym.name.clone()).to_attachment()?;
                     let question = question_of(&att, q);
                     (att, question)
                 }
-                None => (
+                _ => (
                     q.attachment.clone(),
                     super::solver::engine::Question::Call(super::Callee::Function {
-                        name: sym.name.clone(), local: None, member_of: None, constructs: None, fallback: None,
+                        name: apart.unwrap_or_else(|| sym.name.clone()), local: None, member_of: None, constructs: None, fallback: None,
                     }),
                 ),
             };

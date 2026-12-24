@@ -405,3 +405,17 @@ fn what_an_edit_puts_in_a_slot_no_read_here_names_shows_in_the_surface() {
         assert_eq!(with("Aa->new"), with("Aa->new"), "{shape}");
     }
 }
+
+/// Subs that share a name (every unnamed one of a package does) are told
+/// apart: a call of the second one waits on the second one's body.
+#[test]
+fn an_edit_of_a_later_sub_of_a_shared_name_shows_in_the_surface() {
+    let calling = |sub: &str, package: &str, second: &str| {
+        format!("{package}my $first = sub {{ return 1 }};\nmy $second = sub {{ return {second} }};\nsub f {{ return {sub}->() }}\n1;\n")
+    };
+    the_surface_shows_every_moved_answer(vec![
+        ("second unnamed sub edited", calling("$second", "package P;\n", "2"), calling("$second", "package P;\n", "'a'")),
+        ("the other unnamed sub called", calling("$first", "package P;\n", "'a'"), calling("$second", "package P;\n", "'a'")),
+        ("the other unnamed sub called, no package", calling("$first", "", "'a'"), calling("$second", "", "'a'")),
+    ]);
+}
