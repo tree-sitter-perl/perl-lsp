@@ -128,6 +128,12 @@ impl Backend {
                                 let sd = module_index
                                     .register_workspace_resident(canon.clone(), arc.clone());
                                 dirty_all.extend(sd.dirty);
+                                // A file the index first hears of here was
+                                // created: whoever names it, or the classes
+                                // it extends, read their answers without it.
+                                if sd.verdict == crate::model::surface::SurfaceVerdict::FirstSeen {
+                                    dirty_all.extend(module_index.dirty_consumers(&canon));
+                                }
                             }
                         }
                     }

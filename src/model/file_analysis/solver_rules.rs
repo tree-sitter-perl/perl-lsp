@@ -76,6 +76,16 @@ impl EngineRules for SolverRules {
         Some((out, open))
     }
 
+    fn invocants(&self, v: &OpaqueValue) -> Option<(Vec<Made>, bool)> {
+        let on = value_of(v).filter(|t| t.is_string())?.clone().into_invocant();
+        if on.is_string() {
+            return None;
+        }
+        let (mut out, mut open) = (vec![], false);
+        made(on, &mut out, &mut open)?;
+        Some((out, open))
+    }
+
     fn ref_tag(&self, arms: &[TagArm<'_>], top: bool, open: bool, step: &Opaque) -> Option<Opaque> {
         let read;
         let step = match step.value.as_ref().and_then(|v| v.downcast_ref::<ProjectionStep>()) {
@@ -88,16 +98,17 @@ impl EngineRules for SolverRules {
         };
         let ProjectionStep::RefTag { via, site, subject } = step else { return None };
         // An arm the engine holds no object for (a shape, a reference, a
-        // unit) makes the tag name nothing.
-        let arms: Option<Vec<InferredType>> = arms
+        // unit) says no class: the tag names the others, open.
+        let known: Vec<InferredType> = arms
             .iter()
-            .map(|a| match a {
+            .filter_map(|a| match a {
                 TagArm::Class(c) => Some(InferredType::ClassName(c.to_string())),
                 TagArm::Whole(v) => value_of(v).cloned(),
                 TagArm::NoObject => None,
             })
             .collect();
-        let one = match (top, arms.and_then(|arms| join_all(&arms, &Unordered))) {
+        let open = open || known.len() < arms.len();
+        let one = match (top, join_all(&known, &Unordered)) {
             (false, Some(t)) if open => join(&t, &InferredType::Unknown, &Unordered),
             (false, Some(t)) => t,
             _ => InferredType::Unknown,
@@ -135,8 +146,19 @@ impl EngineRules for SolverRules {
         matches!(value_of(v), Some(InferredType::Lazy(_)))
     }
 
+    fn lazy_escaped(&self, v: &OpaqueValue) -> Option<Opaque> {
+        let Some(InferredType::Lazy(l)) = value_of(v) else { return None };
+        let mut l = l.clone();
+        l.opened = true;
+        whole(InferredType::Lazy(l))
+    }
+
     fn class_name(&self, v: &OpaqueValue) -> Option<String> {
         value_of(v)?.class_name().map(str::to_string)
+    }
+
+    fn says_its_class(&self, v: &OpaqueValue) -> bool {
+        value_of(v).is_some_and(InferredType::says_its_class)
     }
 
     fn is_placeholder(&self, v: &OpaqueValue) -> bool {

@@ -38,14 +38,11 @@ fn a_default_stands_where_no_argument_is_passed() {
 /// `//=` and `||=` read as `//` and `||` of the argument do.
 #[test]
 fn a_defined_or_default_also_replaces_what_the_test_sends_to_it() {
-    let subs = "sub f ($k, $d //= Bar->new) { $d } sub g ($k, $d ||= Bar->new) { $d } \
-                sub fw ($k, $a = undef) { my $d = $a // Bar->new; $d } sub gw ($k, $a = undef) { my $d = $a || Bar->new; $d }";
-    for args in ["1", "1, undef", "1, 's'", "1, 0"] {
-        assert_eq!(v(subs, &format!("f({args})")), v(subs, &format!("fw({args})")), "{args}");
-        assert_eq!(v(subs, &format!("g({args})")), v(subs, &format!("gw({args})")), "{args}");
+    let subs = "sub f ($k, $d //= Bar->new) { $d } sub g ($k, $d ||= Bar->new) { $d }";
+    for (args, want) in [("1", "Bar"), ("1, undef", "Bar"), ("1, 's'", "String|Bar"), ("1, 0", "Numeric|Bar")] {
+        assert_eq!(v(subs, &format!("f({args})")), want, "//= {args}");
+        assert_eq!(v(subs, &format!("g({args})")), want, "||= {args}");
     }
-    assert_eq!(v(subs, "f(1)"), "Bar");
-    assert_eq!(v(subs, "f(1, undef)"), "Bar");
 }
 
 /// A default that dies runs only where the argument is missing.
@@ -61,5 +58,6 @@ fn a_default_that_dies_leaves_the_argument_its_type() {
     for d in ["die('no')", "do { die }", "usage()", "exit"] {
         let sub = format!("sub usage {{ die 'x' }} sub f ($x, $y = {d}) {{ $y }}");
         assert_eq!(v(&sub, "f(1, Bar->new)"), "Bar", "{d}");
+        assert_eq!(v(&sub, "f(1)"), "never", "{d}");
     }
 }

@@ -2,28 +2,100 @@
 //! a value, and a list written out with entries the solver holds (the rest
 //! of reading a list is `solver::value::list`).
 
-use super::{join, InferredType, ListForm, Seq, SharedKeys, TypeOrder};
-use crate::model::witnesses::{RefRep, ScalarUse, UndefAtUse, Use, UseNeeds};
+use super::{join, join_all, EntryGives, Held, InferredType, ListForm, Seq, SharedKeys, TypeOrder, Unordered};
+use crate::model::witnesses::{RefRep, RefTest, ScalarUse, UndefAtUse, Use, UseNeeds};
 
 impl InferredType {
-    /// The list `entries` give, read as values (`Seq::measured`). From the
-    /// first entry the solver holds by name on, each entry is a push onto
-    /// the list so far, a term its system solves (an `Extend` aux), so the
-    /// entry splices or is one value as its solved value says.
-    pub fn listed(entries: Vec<InferredType>, form: ListForm, order: &dyn TypeOrder) -> InferredType {
-        let Some(first) = entries.iter().position(InferredType::holds_solver_name) else {
-            return InferredType::Sequence(Seq::measured(entries, form, order));
-        };
-        let mut entries = entries;
-        let pushed = entries.split_off(first);
-        let mut list = InferredType::Sequence(Seq::measured(entries, form, order));
-        for e in pushed {
-            list = crate::model::witnesses::solver::engine::mint_aux(
-                list,
-                crate::model::witnesses::solver::engine::AuxOp::Extend { hops: vec![super::WriteKey::Append], value: Some(e), replaces: false },
-            );
+    /// The list a list written out gives (`[f(), 3]`, `(1, @rows)`, a
+    /// call's arguments, what an end edit leaves), of `form`: the one rule
+    /// every list is built by, whatever its spelling or language. Each entry
+    /// is what its value reads and how many values its syntax gives, which
+    /// decides only the part nothing types. Entries that are one value each
+    /// are the slots as written; for any other the solver lays them out
+    /// (`Core::entries`), as a term of its system where one is held by name.
+    pub fn listed(entries: Vec<(InferredType, EntryGives)>, form: ListForm, order: &dyn TypeOrder) -> InferredType {
+        // Every entry is evaluated, but for one that runs only where those
+        // before it give none: one that never completes leaves the list
+        // unbuilt.
+        if let Some((never, _)) = entries.iter().find(|(t, g)| t.is_never() && *g != EntryGives::OneIfReached) {
+            return never.clone();
         }
-        list
+        // A default that never completes gives nothing where an argument was
+        // passed, and ends the call where none was.
+        if entries.iter().any(|(t, _)| t.is_never()) {
+            let given = InferredType::listed(entries.into_iter().filter(|(t, _)| !t.is_never()).collect(), form, order);
+            return match &given {
+                InferredType::Sequence(seq) if seq.slots().is_empty() => InferredType::Never,
+                _ => given,
+            };
+        }
+        let list = |slots: Vec<InferredType>, form| InferredType::Sequence(Seq::tuple(slots.into_iter().map(Held::new).collect::<Vec<_>>().into(), form));
+        // Copied where the list is built: a value that may be missing is an
+        // undef in it, and one that is missing never ends it.
+        let (values, gives): (Vec<_>, Vec<_>) = entries.into_iter().map(|(t, g)| { let t = t.stored(); let g = t.gives(g); (t, g) }).unzip();
+        if gives.iter().all(|g| g.is_one()) {
+            return list(values, form);
+        }
+        use crate::model::witnesses::solver::engine;
+        let base = list(values, ListForm::Ref);
+        let step = crate::model::witnesses::ProjectionStep::Entries { form, gives };
+        if base.passes_named().into_iter().any(engine::solves) {
+            return engine::mint_aux(base, engine::AuxOp::read(step));
+        }
+        engine::read_closed(&base, &step, order).unwrap_or_else(|| InferredType::list_of(InferredType::Unknown, form))
+    }
+
+    /// The value as an entry no syntax counts (a declared tuple's part, the
+    /// values an edit adds): what it says it gives. Never one the solver
+    /// holds by name, which says nothing yet.
+    pub fn entry(self) -> (InferredType, EntryGives) {
+        let gives = match self.spread(&Unordered) {
+            Some(_) => EntryGives::List,
+            None => EntryGives::One,
+        };
+        (self, gives)
+    }
+
+    /// How many values this gives as an entry whose syntax gives `gives`:
+    /// one where the value is known whole and is one, whatever the syntax.
+    pub fn gives(&self, gives: EntryGives) -> EntryGives {
+        fn one(t: &InferredType) -> bool {
+            use InferredType as T;
+            match t {
+                T::Optional(inner) | T::Hopefully(inner) => one(inner),
+                T::Union(arms) => arms.iter().all(one),
+                T::Sequence(seq) => seq.form == ListForm::Ref,
+                T::HashWithKeys { form, .. } => *form == ListForm::Ref,
+                T::Unknown | T::Open(_) | T::Never | T::Pending { .. } | T::Rec(_) | T::RecVar(_) | T::Lazy(_) | T::Branded { .. } => false,
+                _ => true,
+            }
+        }
+        if one(self) { EntryGives::One } else { gives }
+    }
+
+    /// A tuple as a declaration spells it, entry by entry: a list of
+    /// values among them splices in (`Tuple[Int, Slurpy[ArrayRef[Str]]]`),
+    /// and from the first entry that may be absent (`Optional[Str]`) on, the
+    /// entries are one rest — a slot that may be missing is a rest's.
+    pub fn declared_tuple(entries: Vec<InferredType>, form: ListForm) -> InferredType {
+        let order = &Unordered;
+        let mut entries = entries;
+        if let Some(first_hoped) = entries.iter().position(|t| matches!(t, InferredType::Hopefully(_))) {
+            let optional: Vec<InferredType> = entries
+                .split_off(first_hoped)
+                .into_iter()
+                .map(|t| match t {
+                    InferredType::Hopefully(inner) => *inner,
+                    t => match t.spread(order) {
+                        Some(s) => s.any_element(order).unwrap_or(InferredType::Unknown),
+                        None => t,
+                    },
+                })
+                .collect();
+            let rest = join_all(&optional, order).unwrap_or(InferredType::Unknown);
+            entries.push(InferredType::list_of(rest, ListForm::Values));
+        }
+        InferredType::listed(entries.into_iter().map(InferredType::entry).collect(), form, order)
     }
 }
 
@@ -60,6 +132,8 @@ impl InferredType {
     pub fn used_by(&self, by: Use, order: &dyn TypeOrder, held: &mut dyn FnMut(&InferredType) -> InferredType) -> InferredType {
         match by {
             Use::Ref(needs) => self.admitted_by(needs, order, held),
+            Use::Failed(test) => self.refused_by(test, order, held),
+            Use::Reference => self.referring_by(order, held),
             Use::Scalar(s) => self.used_in_scalar(s, order, held),
         }
     }
@@ -99,7 +173,9 @@ impl InferredType {
             T::Hopefully(inner) if needs.undef == UndefAtUse::Stays => T::hoped(inner.admitted_by(needs, order, held)),
             T::Hopefully(inner) | T::Optional(inner) => join2(inner.admitted_by(needs, order, held), unset()),
             T::Undef => unset(),
-            T::Union(arms) => arms.iter().fold(T::Never, |acc, a| join2(acc, a.admitted_by(needs, order, held))),
+            // One join of all: arm by arm, a value of n arms is n joins of up
+            // to n.
+            T::Union(arms) => join_all(&arms.iter().map(|a| a.admitted_by(needs, order, held)).collect::<Vec<_>>(), order).unwrap_or(T::Never),
             T::HashRef => meet(needs.rep == RefRep::Hash),
             T::ArrayRef => meet(needs.rep == RefRep::Array),
             T::CodeRef { .. } => meet(needs.rep == RefRep::Code),
@@ -130,6 +206,52 @@ impl InferredType {
     /// string may name a package variable there.
     pub fn admitted(&self, needs: UseNeeds, order: &dyn TypeOrder) -> InferredType {
         self.admitted_by(needs, order, &mut |t| t.clone())
+    }
+}
+
+impl InferredType {
+    /// What a failed `test` leaves of the value
+    /// (`Use::Failed`): every arm but the ones the test always passes. What
+    /// nothing types may still be anything, so it stays open, and an undef
+    /// or absent value is no reference, so it stays.
+    fn refused_by(&self, test: RefTest, order: &dyn TypeOrder, held: &mut dyn FnMut(&InferredType) -> InferredType) -> InferredType {
+        use InferredType as T;
+        let drop_if = |passes: bool| if passes { T::Never } else { self.clone() };
+        match self {
+            T::Open(known) => join(&known.refused_by(test, order, held), &T::Unknown, order),
+            T::Hopefully(inner) => T::hoped(inner.refused_by(test, order, held)),
+            T::Optional(inner) => join(&T::Undef, &inner.refused_by(test, order, held), order),
+            T::Union(arms) => arms.iter().fold(T::Never, |acc, a| join(&acc, &a.refused_by(test, order, held), order)),
+            T::HashRef | T::HashWithKeys { form: ListForm::Ref, .. } => drop_if(test.hash),
+            T::ArrayRef => drop_if(test.array),
+            T::Sequence(seq) if seq.form == ListForm::Ref => drop_if(test.array),
+            T::CodeRef { .. } => drop_if(test.code),
+            // A class type is its objects and its name alike.
+            T::ClassName(_) | T::FirstParam { .. } | T::Parametric(_) | T::TypeConstraintOf(_) | T::Regexp => self.clone(),
+            T::Pending { .. } => held(self),
+            T::Unknown | T::Undef | T::Never | T::String | T::Numeric | T::Bool | T::RefTagOf { .. } => self.clone(),
+            // A container by value is no reference; the rest say nothing
+            // yet of their arms.
+            T::HashWithKeys { form: ListForm::Values, .. } | T::Sequence(_) => self.clone(),
+            T::Rec(_) | T::RecVar(_) | T::Lazy(_) | T::Branded { .. } => self.clone(),
+        }
+    }
+
+    /// What a passed `ref $x` leaves of the value (`Use::Reference`): every
+    /// arm but those that are no reference.
+    fn referring_by(&self, order: &dyn TypeOrder, held: &mut dyn FnMut(&InferredType) -> InferredType) -> InferredType {
+        use InferredType as T;
+        match self {
+            T::Undef | T::String | T::Numeric | T::Bool | T::RefTagOf { .. } => T::Never,
+            T::Open(known) => join(&known.referring_by(order, held), &T::Unknown, order),
+            T::Hopefully(inner) | T::Optional(inner) => inner.referring_by(order, held),
+            T::Union(arms) => arms.iter().fold(T::Never, |acc, a| join(&acc, &a.referring_by(order, held), order)),
+            T::Pending { .. } => held(self),
+            T::Unknown | T::Never => self.clone(),
+            T::HashRef | T::ArrayRef | T::CodeRef { .. } | T::HashWithKeys { .. } | T::Sequence(_) => self.clone(),
+            T::ClassName(_) | T::FirstParam { .. } | T::Parametric(_) | T::TypeConstraintOf(_) | T::Regexp => self.clone(),
+            T::Rec(_) | T::RecVar(_) | T::Lazy(_) | T::Branded { .. } => self.clone(),
+        }
     }
 }
 

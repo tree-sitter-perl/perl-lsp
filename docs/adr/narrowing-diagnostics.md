@@ -55,7 +55,8 @@ hints are in force and mints it on the site; elsewhere the element derefs
 stay in the stream for D6.
 Everything else ships behind a default-off `DiagnosticOptions` flag
 (`optionalDeref`, `redundantGuard`, `derefShape`, `uncheckedIndex`,
-`uncheckedKey`, `unresolvedMethodCrossFile`), mirrored as `--…` CLI flags. They graduate
+`uncheckedKey`, `misspelledClass` (`docs/adr/class-tests.md`),
+`unresolvedMethodCrossFile`), mirrored as `--…` CLI flags. They graduate
 to default-on per code once the gold substrate and real projects show no
 false-positive flood; `unresolvedMethodCrossFile` promotes last, because
 cross-file classes carry the codegen/XS methods the static walker can't
@@ -100,7 +101,18 @@ never when every arm is unrelated to it, and unsaid otherwise. Unsaid
 covers a downcast (the subject is the base, the guard tests a child), arms
 that disagree, and a class with an ancestor nobody declares: with
 `package Foo; use parent 'Not::Installed';`, `Foo->new->isa('Bar')` may
-well pass, so it is not reported.
+well pass, so it is not reported. Parents worked out at run time (`extends
+$base`) count as undeclared, by the one question `unresolved-method` asks too
+(`ancestry_closed`), and a class with an `isa` of its own is not judged.
+
+`ref($x) eq 'Base'` and `blessed($x) eq 'Base'` narrow as an `isa` does and
+ask something else: the guard's `ClassTest` says the object must be of Base
+itself. With every arm below Base the test never passes
+(`Value::is_never_exactly`), and it is never sure to pass, because a type
+names the class an object has at least.
+
+A type names the class a value has at least, and its own class may be one
+below. So "never" also needs that no known class sits under both.
 
 ## D5 is D3 on a narrowed prior
 

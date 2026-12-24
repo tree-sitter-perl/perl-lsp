@@ -58,8 +58,10 @@ impl<'a> Builder<'a> {
             let parent = self.syntax.parent(node)?;
             let field_is = |f: Field| parent.field(f) == Some(node);
             match parent.kind_of() {
+                // A signature's default fills its scalar.
+                _ if field_is(Field::Default) => return scalar,
                 // A returned value goes where what the `return` ends hands it.
-                Kind::ReturnExpression => match self.returns_from(parent) {
+                _ if crate::cst::handed_back(parent).is_some() => match self.returns_from(parent) {
                     Some(ReturnsFrom::Block(ended)) => {
                         node = ended;
                         continue;
@@ -103,7 +105,8 @@ impl<'a> Builder<'a> {
                 Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression | Kind::MethodCallExpression
                     if field_is(Field::Arguments) =>
                 {
-                    return list
+                    let one = crate::cst::callee_word(parent, self.source).is_some_and(crate::model::builtins::gives_operand_as_one_value);
+                    return if one { scalar } else { list };
                 }
                 Kind::AnonymousArrayExpression
                 | Kind::AnonymousHashExpression
@@ -175,6 +178,34 @@ impl<'a> Builder<'a> {
         let block = crate::cst::NodeExt::elements(&holder).find(|b| b.is(Kind::Block))?;
         let last = crate::cst::last_element(block).filter(|s| s.is(Kind::ExpressionStatement))?;
         crate::cst::nth_element(last, 0)
+    }
+
+    /// Whether something keeps `expr`'s value once it is made: a variable, a
+    /// list, a call or the caller, not a test, an operator, or nothing.
+    pub(super) fn value_is_held(&self, expr: Node<'a>) -> bool {
+        match self.call_demand(expr) {
+            Some(SiteDemand::Is(CallDemand::Void)) => return false,
+            Some(SiteDemand::Is(CallDemand::Scalar)) => {}
+            _ => return true,
+        }
+        let mut node = expr;
+        while let Some(parent) = self.syntax.parent(node) {
+            let field_is = |f: Field| parent.field(f) == Some(node);
+            match parent.kind_of() {
+                Kind::AssignmentExpression => return field_is(Field::Right),
+                Kind::MethodCallExpression => return field_is(Field::Invocant),
+                // A choice hands on the arm it takes.
+                Kind::ConditionalExpression if !field_is(Field::Condition) => {}
+                Kind::LowprecLogicalExpression | Kind::BinaryExpression
+                    if field_is(Field::Right) && self.syntax_branches(parent) => {}
+                // A `do` or `eval` block hands on its last statement's value.
+                Kind::ExpressionStatement if self.block_value_holder(parent).is_some() => {}
+                Kind::Block | Kind::DoExpression | Kind::EvalExpression => {}
+                _ => return false,
+            }
+            node = parent;
+        }
+        false
     }
 
     /// `expr`'s value as the slot holding it reads it: through the scalar
@@ -376,9 +407,8 @@ impl<'a> Builder<'a> {
         let (Some(cond), arms) = super::control::branch_at(self.syntax, self.control_roles(), construct)? else { return None };
         let [(holds, arm)] = arms.as_slice() else { return None };
         let leaves = match arm.kind_of() {
-            Kind::ReturnExpression => true,
-            Kind::Block => crate::cst::last_element(*arm).and_then(|s| crate::cst::nth_element(s, 0)).is_some_and(|e| e.is(Kind::ReturnExpression)),
-            _ => false,
+            Kind::Block => crate::cst::last_element(*arm).and_then(|s| crate::cst::nth_element(s, 0)).is_some_and(|e| crate::cst::handed_back(e).is_some()),
+            _ => crate::cst::handed_back(*arm).is_some(),
         };
         leaves.then_some(InForce { cond, holds: !holds, arm: false })
     }
@@ -395,9 +425,9 @@ impl<'a> Builder<'a> {
             {
                 list
             }
-            Kind::Func1opCallExpression => {
-                let arg = crate::cst::nth_element(cond, 0)?;
-                let asked = crate::cst::func1op_name(cond, self.source).and_then(crate::model::builtins::asks_of_operand);
+            Kind::Func1opCallExpression | Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => {
+                let arg = crate::cst::call_args(cond).into_iter().next()?;
+                let asked = crate::cst::callee_word(cond, self.source).and_then(crate::model::builtins::asks_of_operand);
                 if asked != Some(crate::model::builtins::Asked::Defined) || !self.names_demand_test(arg) {
                     return None;
                 }

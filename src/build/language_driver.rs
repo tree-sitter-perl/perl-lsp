@@ -1303,11 +1303,13 @@ fn remap_spans(
     }
     for w in key_writes.iter_mut() {
         w.span = rspan(w.span);
-        for att in w.rhs.iter_mut().chain(w.written_by.iter_mut()) {
+        let mut remap = |att: &mut crate::model::witnesses::WitnessAttachment| {
             if let crate::model::witnesses::WitnessAttachment::Expr(s) = att {
                 *s = rspan(*s);
             }
-        }
+        };
+        w.rhs.iter_mut().for_each(|v| v.for_each_attachment_mut(&mut remap));
+        w.written_by.iter_mut().for_each(remap);
     }
     for (_, _, span) in var_writes.iter_mut() {
         *span = rspan(*span);
@@ -1409,19 +1411,24 @@ fn remap_spans(
         *token = r(*token);
     }
     let decl_facts = decl_facts.iter_mut().map(|(_, _, _, w)| w);
-    for w in witnesses.iter_mut().chain(variable_regions.iter_mut()).chain(decl_facts) {
+    for v in variable_regions.iter_mut() {
+        v.since = v.since.map(&rspan);
+    }
+    for w in witnesses.iter_mut().chain(variable_regions.iter_mut().map(|v| &mut v.fact)).chain(decl_facts) {
         remap_att(&mut w.attachment);
         w.payload.for_each_attachment_mut(&mut remap_att);
         w.payload.for_each_span_mut(&mut |s| *s = rspan(*s));
         w.span = rspan(w.span);
     }
     for n in place_narrowings.iter_mut() {
-        let crate::build::query_extract::PlaceNarrowing { subject: _, refined, region } = n;
+        let crate::build::query_extract::PlaceNarrowing { subject: _, refined, region, since } = n;
+        *since = rspan(*since);
         refined.for_each_attachment_mut(&mut remap_att);
         *region = rspan(*region);
     }
     for g in guards.iter_mut() {
-        let crate::build::query_extract::GuardRecord { subject, subject_expr: _, variable: _, scope: _, of, fact } = g;
+        let crate::build::query_extract::GuardRecord { subject, subject_expr: _, variable: _, scope: _, of, since, fact } = g;
+        *since = rspan(*since);
         *subject = rspan(*subject);
         *of = rspan(*of);
         match fact {
@@ -1460,7 +1467,7 @@ fn remap_spans(
         *span = rspan(*span);
     }
     for c in control.constructs.iter_mut() {
-        let crate::model::file_analysis::Construct { span, tail, kind: _, cond, cond_tail, iterates, arms, label: _ } = c;
+        let crate::model::file_analysis::Construct { span, tail, kind: _, cond, cond_tail, until: _, iterates, arms, label: _ } = c;
         *span = rspan(*span);
         // No pack groups a value redundantly, so its value ends with it.
         *tail = span.end;

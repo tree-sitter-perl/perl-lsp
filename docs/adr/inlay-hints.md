@@ -16,9 +16,8 @@ A variable gets no hint when any of these holds:
   happens to be. They are left out the way the outline leaves them out.
 - **It is a receiver.** `FileAnalysis::is_receiver`: a stated one carries
   `SymbolFlags::RECEIVER` (a Corinna `method`'s implicit `$self`, python's
-  `self`), and a named sub's guessed head (`my ($self) = @_`) is one where
-  its body reads it as the invocant (`Question::ReadsAsMethod`): its class
-  is the enclosing one.
+  `self`), and a named sub's guessed head (`my ($self) = @_`) is one too
+  (`Invocant::Guessed`): its class is the enclosing one.
 - **A type is written** (`int c`, `Box b`): a declared bound, echoed.
 - **The initializer spells it.** The walk of the declaring `=` mints
   `Initializer` on the symbol: `Literal` (`{…}`, `[…]`, `sub {…}`, `qr//`,

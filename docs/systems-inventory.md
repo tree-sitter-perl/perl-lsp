@@ -269,7 +269,7 @@ Every entry has the same bullets, in the same order.
 ### Residency and strip
 
 - **Decides:** which axes a resident copy has evicted.
-- **Owner:** `lifecycle.rs::FileAnalysis::evict_to(Residency)`; `registration.rs::prepare_pack_parts` / `prepare_workspace_parts` for the read-whole-before-evict order.
+- **Owner:** `lifecycle.rs::FileAnalysis::evict_to(Residency)`; `registration.rs::prepare_pack_parts` / `workspace_parts` for the read-whole-before-evict order.
 - **Tripwires:** `whole_copy_registration_sites_are_allowlisted`; the post-bulk `persist.rs::residency_tripwire`; private `evict_*` setters (with #367).
 - **Nets:** gold (warm pass; `warm-FAIL` is the signal), bench (RSS).
 - **Second-copy signature:** a call to an `evict_*` setter; a registration path that strips before projecting the feed or the Surface.

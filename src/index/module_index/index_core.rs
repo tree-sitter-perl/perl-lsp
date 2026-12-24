@@ -152,12 +152,21 @@ pub(crate) struct IndexCore {
     /// after a surface CHANGE, and an Unchanged verdict is the early-cutoff.
     /// It is the core's because the resolver thread lands dependencies.
     pub(crate) freshness: crate::model::surface::FreshnessIndex,
-    /// Open documents, and whether the OPEN-DOC lane has actually recorded a
-    /// surface for each yet (`SurfaceWrite` — background writes yield). The
-    /// flag is what `Background` suppression tests: yielding to "a doc is
-    /// open here" yields to a writer that may not exist. Marked by the
-    /// backend on didOpen, cleared + reconciled on didClose.
-    pub(crate) open_doc_paths: DashMap<std::path::PathBuf, bool>,
+    /// Open documents (`SurfaceWrite`). Marked by the backend on didOpen,
+    /// cleared + reconciled on didClose.
+    pub(crate) open_doc_paths: DashMap<std::path::PathBuf, OpenDocRecord>,
+}
+
+/// What the freshness gate knows of an open document beside its record.
+#[derive(Default)]
+pub(crate) struct OpenDocRecord {
+    /// Whether the OPEN-DOC lane has recorded a surface yet: a `Background`
+    /// write yields to that record, never to a doc that is merely open,
+    /// whose writer may not exist.
+    pub(crate) recorded: bool,
+    /// The surface the REGISTERED copy last had. Other files' types are read
+    /// off that copy, which only a save moves.
+    pub(crate) registered: Option<u64>,
 }
 
 impl IndexCore {
@@ -683,9 +692,11 @@ impl IndexCore {
     }
 
     /// The ONE freshness write (`canon` pre-canonicalized): applies the
-    /// `SurfaceWrite` provenance rule — a `Background` write is suppressed on
-    /// a path the OPEN-DOC lane has already recorded, because consumers read
-    /// that buffer and what they read didn't move.
+    /// `SurfaceWrite` provenance rule — a `Background` write never takes the
+    /// record of a path the OPEN-DOC lane has already recorded: the buffer is
+    /// what the next edit is compared with. It still answers whether the
+    /// registered copy moved. Consumers read their types off that copy, so
+    /// a save is what they see, though the buffer said the same before it.
     ///
     /// Keyed on "an open-doc write has landed", NOT on "a doc is open here".
     /// The protection only means something once there is an open-doc baseline
@@ -702,14 +713,19 @@ impl IndexCore {
         surface: crate::model::surface::Surface,
         write: SurfaceWrite,
     ) -> crate::model::surface::SurfaceVerdict {
-        if write == SurfaceWrite::Background
-            && self.open_doc_paths.get(canon).is_some_and(|r| *r)
-        {
-            return crate::model::surface::SurfaceVerdict::Unchanged;
-        }
-        if write == SurfaceWrite::OpenDoc {
-            if let Some(mut e) = self.open_doc_paths.get_mut(canon) {
-                *e = true;
+        if let Some(mut open) = self.open_doc_paths.get_mut(canon) {
+            match write {
+                SurfaceWrite::OpenDoc => open.recorded = true,
+                SurfaceWrite::Background => {
+                    let now = Some(crate::model::surface::surface_fingerprint(&surface));
+                    let before = std::mem::replace(&mut open.registered, now);
+                    if open.recorded {
+                        return match before == now {
+                            true => crate::model::surface::SurfaceVerdict::Unchanged,
+                            false => crate::model::surface::SurfaceVerdict::Changed,
+                        };
+                    }
+                }
             }
         }
         let verdict = self.freshness.record(canon, surface);

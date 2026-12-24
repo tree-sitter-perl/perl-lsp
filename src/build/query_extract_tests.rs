@@ -151,8 +151,6 @@ fn resolve_imports_with_pack(
     Ok(())
 }
 
-
-
 fn python_parser() -> tree_sitter::Parser {
     let mut p = tree_sitter::Parser::new();
     p.set_language(&tree_sitter_python::LANGUAGE.into()).unwrap();
@@ -417,7 +415,6 @@ fn python_workspace_rename_for_free() {
     assert_eq!(texts[&pa], "def fetch_all(x):\n    return x\n");
     assert_eq!(texts[&pb], "from a import fetch_all\n\nz = fetch_all(1)\n");
 }
-
 
 #[test]
 fn dbg_r_cst() {
@@ -785,7 +782,6 @@ fn cpp_obstacle_course_damage_report() {
     let (errors, _, _) = count_damage(tree.root_node());
     assert_eq!(errors, 0, "clean baseline must parse error-free");
 }
-
 
 #[test]
 fn dbg_cpp_attr_probe() {
@@ -1316,13 +1312,10 @@ fn cmake_cross_file_function_rename_and_subdirectory_resolution() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-
-
-
 #[test]
 fn python_union_annotations_are_unions() {
     use crate::model::file_analysis::format_inferred_type;
-    let at = |t: &str| (python_pack().annot_type)(t).map(|t| t.into_bag_value());
+    let at = |t: &str| (python_pack().annot_type)(t).map(|t| crate::model::witnesses::BagType::from(t).raw().clone());
     let spelled = |t: &str| at(t).map(|t| format_inferred_type(&t));
     for (src, want) in [
         ("Cat | Bird", "Bird|Cat"),
@@ -3066,7 +3059,7 @@ fn canonical_template_spelling_normalizes_whitespace() {
 #[test]
 fn cpp_annot_type_peels_template_spellings_to_instance() {
     use crate::model::file_analysis::{InferredType, ParametricType};
-    let at = |t: &str| (cpp_pack().annot_type)(t).map(|t| t.into_bag_value());
+    let at = |t: &str| (cpp_pack().annot_type)(t).map(|t| crate::model::witnesses::BagType::from(t).raw().clone());
     match at("Box<Widget>") {
         Some(InferredType::Parametric(ParametricType::Instance { base, .. })) => {
             assert_eq!(base, "Box")
@@ -3278,7 +3271,7 @@ fn each_declaration_of_a_member_keeps_its_own_facts() {
                 .for_attachment(&WA::Place(Box::new(fa.declared_place(s.id))))
                 .iter()
                 .filter_map(|w| match &w.payload {
-                    WP::Bound { ty: crate::model::witnesses::BoundType::Type(t), .. } => Some(t.clone()),
+                    WP::Bound { ty: crate::model::witnesses::BoundType::Type(t), .. } => Some(t.raw().clone()),
                     _ => None,
                 })
                 .collect()
@@ -3311,7 +3304,7 @@ fn members_declared_at_one_token_keep_their_own_facts() {
             .for_attachment(&WA::Place(Box::new(fa.declared_place(s.id))))
             .iter()
             .filter_map(|w| match &w.payload {
-                WP::Bound { ty: crate::model::witnesses::BoundType::Type(t), .. } => Some(t.clone()),
+                WP::Bound { ty: crate::model::witnesses::BoundType::Type(t), .. } => Some(t.raw().clone()),
                 _ => None,
             })
             .collect()
@@ -3527,8 +3520,6 @@ typedef union {
     }
     assert!(!labels.contains(&"(union)"), "synthetic container leaked: {labels:?}");
 }
-
-
 
 // ---- Instantiation-aware typing (template arc slice (c)) ----
 
@@ -3909,7 +3900,7 @@ struct H {
     let fa = LanguageRegistry::compiled().for_path(&p).unwrap().analyze_with_path(src, Some(&p));
     let at = Point::new(13, 8);
     let ty = |v: &str| fa.inferred_type_via_bag(v, at);
-    assert_eq!(ty("a"), Some(InferredType::ClassName("Bar".into())), "an undeclared member takes its write");
+    assert_eq!(ty("a"), Some(InferredType::Open(Box::new(InferredType::ClassName("Bar".into())))), "an undeclared member takes its write, or another file's");
     assert_eq!(ty("b"), Some(InferredType::ClassName("Foo".into())), "a declared member keeps its type");
 }
 
@@ -4250,7 +4241,6 @@ fn cpp_a_branch_joins_what_its_arms_leave() {
     assert_eq!(fa.inferred_type_via_bag("n", tree_sitter::Point { row: 3, column: 13 }), Some(crate::model::file_analysis::InferredType::Numeric));
 }
 
-
 /// A def or lambda runs later, so it reads a variable of the code around it
 /// as it may stand then: as narrowed where it was made, or as written after.
 #[cfg(feature = "python")]
@@ -4437,4 +4427,37 @@ fn a_recovery_pair_names_tokens_of_the_grammar_once() {
     assert!(read(r#"((ERROR) (#recover-pair! "(" "<<<"))"#).unwrap_err().contains("not a token"));
     assert!(read(r#"((ERROR) (#recover-pair! "(" ")") (#recover-pair! "(" "]"))"#).unwrap_err().contains("two closers"));
     assert!(read(r#"((ERROR) (#recover-pair! "("))"#).is_err());
+}
+
+/// As `a_sub_reads_every_value_that_many_subs_write`, for a member that 36
+/// inline methods each write and read.
+#[test]
+fn cpp_inline_methods_share_the_writes_of_a_member() {
+    use crate::model::witnesses::{JoinRole, WitnessAttachment};
+    let methods: String = (1..=36).map(|i| format!("    int f{i}() {{ x = {i}; return x; }}\n")).collect();
+    let src = format!("class A {{\n    int x;\npublic:\n{methods}}};\n");
+    let fa = crate::build::language_driver::LanguageRegistry::compiled().for_path(std::path::Path::new("a.cpp")).unwrap().analyze(&src);
+    let arms = fa.witnesses.all().iter().filter(|w| matches!(&w.attachment, WitnessAttachment::Join { role: JoinRole::Entry | JoinRole::Shared, .. })).count();
+    // bodies that each listed every write they see would hold 703
+    assert_eq!(arms, 419);
+    assert_eq!(fa.sub_return_type_at_arity("f36", Some(0)).map(|t| fa.render_type(&t)).as_deref(), Some("Numeric"));
+}
+
+/// An assignment stores once its value is made, so a write inside the value
+/// is gone past it, whatever branch held it.
+#[cfg(feature = "php")]
+#[test]
+fn php_an_assignment_stands_past_every_branch_in_its_value() {
+    use crate::model::file_analysis::InferredType as T;
+    let after = |value: &str| past_a_gated_write("/x/a.php", &format!("<?php\nfunction f($c) {{\n$x = 's';\n$x = {value};\n$y = $x;\n}}\n"), "x", 4);
+    assert_eq!(after("[g($c ? 1 : ($x = 2))]").as_ref().map(crate::model::file_analysis::format_type_shape).as_deref(), Some("Sequence<unknown>"));
+    assert_eq!(after("$c ? 1 : g($x = 's')"), Some(T::Unknown), "`g` says nothing of what it gives");
+}
+
+#[cfg(feature = "python")]
+#[test]
+fn python_an_assignment_stands_past_every_branch_in_its_value() {
+    use crate::model::file_analysis::InferredType as T;
+    let after = |value: &str| past_a_gated_write("/x/a.py", &format!("def f(c):\n    x = 's'\n    x = {value}\n    y = x\n"), "x", 3);
+    assert_eq!(after("1 if c else g(x := 's')"), Some(T::Unknown), "`g` says nothing of what it gives");
 }

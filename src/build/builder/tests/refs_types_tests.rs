@@ -437,7 +437,7 @@ fn a_returned_captured_hash_escapes() {
     use crate::model::file_analysis::format_type_shape;
     let fa = build_fa("my %c = (a => 1);\nsub get { return \\%c }\nmy $v = $c{a};\nsub own { my %h = (a => 1); return \\%h }\n");
     let v = fa.inferred_type_via_bag("$v", Point::new(3, 0)).expect("typed");
-    assert_eq!(format_type_shape(&v), "Hopefully<Numeric|…>");
+    assert_eq!(format_type_shape(&v), "Numeric|…");
     let own = fa.sub_return_type_at_arity("own", None).expect("typed");
     assert_eq!(format_type_shape(&own), "{ a: Numeric }");
 }
@@ -460,7 +460,24 @@ fn an_escape_reaches_what_the_value_holds() {
     use crate::model::file_analysis::format_type_shape;
     let fa = build_fa("sub g { my %h = (inner => { k => 1 }); f(\\%h); my $k = $h{inner}{k}; return $k }\n");
     let k = fa.sub_return_type_at_arity("g", None).expect("typed");
-    assert_eq!(format_type_shape(&k), "Hopefully<Numeric|…>");
+    assert_eq!(format_type_shape(&k), "Numeric|…");
+}
+
+/// A list in a hash's slot opens where it is handed on, whether the hash
+/// names the slot or a computed key may have written it: the sub may push.
+#[test]
+fn a_list_handed_on_from_a_slot_is_a_list_of_any_length() {
+    use crate::model::file_analysis::format_type_shape;
+    for (made, given) in [
+        ("my %h = (d => ['T']);", "f($h{d})"),
+        ("my %h; $h{d} = ['T'];", "f($h{d})"),
+        ("my %h; $h{d} = ['T'];", "f(%h)"),
+        ("my %h = (d => ['T']); $h{$_[0]} = ['x'];", "f($h{d})"),
+    ] {
+        let fa = build_fa(&format!("sub g {{ {made} {given}; return $h{{d}} }}\n"));
+        let d = fa.sub_return_type_at_arity("g", None).expect("typed");
+        assert_eq!(format_type_shape(&d), "Sequence<String|…, unknown…>|…", "{made} {given}");
+    }
 }
 
 /// An escape in one branch holds through that branch and leaves with it at
@@ -472,16 +489,12 @@ fn an_escape_in_a_branch_stays_out_of_its_sibling() {
     use crate::model::file_analysis::format_type_shape;
     let fa = build_fa("sub t { my ($c) = @_; my $v = $c ? [] : {}; if (ref $v eq 'ARRAY') { for (@$v) { $_ = 1 } } elsif (ref $v eq 'HASH') { my $k = $v; return $k } return $v }\n");
     let k = fa.inferred_type_via_bag("$k", Point::new(0, 138)).expect("the hash arm reads");
-    // the hash arm: `{}`, or any hash beside it (`HashRef|{}`)
-    let hashes = |t: &InferredType| match t {
-        InferredType::Union(arms) => arms.iter().all(|a| a.is_hash_shaped()),
-        t => t.is_hash_shaped(),
-    };
-    assert!(hashes(&k), "{}", format_type_shape(&k));
+    assert!(k.is_hash_shaped(), "{}", format_type_shape(&k));
     let t = fa.sub_return_type_at_arity("t", None).expect("typed");
     let t = format_type_shape(&t);
-    // An array the loop writes reads `Sequence<…>` or, opened, `ArrayRef`.
-    assert!((t.contains("Sequence") || t.contains("ArrayRef")) && t.contains('{'), "both arms come back: {t}");
+    // An array the loop writes reads `Sequence<…>` or, opened, `ArrayRef`;
+    // the hash, opened, `HashRef`.
+    assert!((t.contains("Sequence") || t.contains("ArrayRef")) && (t.contains('{') || t.contains("HashRef")), "both arms come back: {t}");
 }
 
 /// A write in an inner branch's test runs before both its arms, so neither
@@ -586,7 +599,9 @@ fn a_write_after_a_closure_keeps_what_the_closure_may_write() {
     let fa = build_fa("sub t { my ($s) = @_; my %h; $s->each(sub { $h{a} = 'x' }); $h{b} = 1; return \\%h }\n");
     let t = fa.sub_return_type_at_arity("t", None).expect("typed");
     // The closure may have written any key, so the hash is open, and a
-    // write on an open value keeps its keys hoped.
+    // write on an open value keeps its keys hoped. What the closure hands
+    // back is what `$h{a}` holds, so whoever takes it may write there too:
+    // `a` holds anything, which the open rest says already.
     assert_eq!(format_type_shape(&t), "{ b: Hopefully<Numeric|…>, … }");
 }
 
@@ -617,6 +632,8 @@ fn a_call_opens_a_scalar_only_when_its_callee_may_write_it() {
         "sub tails { my $x = 'a'; tail($x); return $x }\n",
         "sub unseen { my $x = 'a'; nowhere($x); return $x }\n",
         "sub reads { read(STDIN, my $buf, 10); return $buf }\n",
+        "sub stats { my $x = 'a'; r() if -d $x; r() if -e $x && -f -r $x; return $x }\n",
+        "sub stats_part { my $h = { p => 'a' }; r() if -s $h->{p}; return $h->{p} }\n",
         "sub fresh { my $x; return $x }\n",
         "sub explicit { my $x = undef; return $x }\n",
     ));
@@ -632,6 +649,9 @@ fn a_call_opens_a_scalar_only_when_its_callee_may_write_it() {
     assert_eq!(ret("unseen").as_deref(), Some("String|…"));
     // A builtin writes the positions its row names.
     assert_ne!(ret("reads").as_deref(), Some("Undef"));
+    // A file test asks about the name it is handed.
+    assert_eq!(ret("stats").as_deref(), Some("String"));
+    assert_eq!(ret("stats_part").as_deref(), Some("String"));
     assert_eq!(ret("fresh").as_deref(), Some("Undef"));
     assert_eq!(ret("explicit").as_deref(), Some("Undef"));
 }
@@ -1059,10 +1079,10 @@ fn test_refgen_types_by_what_it_references() {
     // `my %h` / `my @a` start empty; taking a reference hands them on,
     // so anything may be added.
     assert_eq!(at("$hr"), Some(super::escaped_empty_hash_shape()));
-    assert_eq!(at("$ar"), Some(super::escaped_empty_list_shape()));
+    assert_eq!(at("$ar"), Some(InferredType::ArrayRef));
     assert_eq!(at("$sr"), None);
     assert!(matches!(at("$cr"), Some(InferredType::CodeRef { return_edge: Some(_) })), "{:?}", at("$cr"));
-    assert_eq!(at("$dr"), Some(super::escaped_empty_list_shape()));
+    assert_eq!(at("$dr"), Some(InferredType::ArrayRef));
 }
 
 #[test]
@@ -1804,6 +1824,25 @@ fn test_resolve_expr_type_method_call_return() {
     );
 }
 
+/// A call typed since the last build, on a receiver that may be two
+/// classes: the value each class's method returns.
+#[test]
+fn a_call_the_build_never_saw_reads_every_class_of_its_receiver() {
+    let head = "package Cat;\nsub new { bless {}, shift }\nsub toy { Yarn->new }\n\
+                package Dog;\nsub new { bless {}, shift }\nsub toy { Bone->new }\n\
+                package Yarn;\nsub new { bless {}, shift }\npackage Bone;\nsub new { bless {}, shift }\n\
+                package main;\nmy $p = $ENV{CAT} ? Cat->new : Dog->new;\n";
+    let built = format!("{head}$p;\n");
+    let fa = build(&parse(&built), built.as_bytes());
+    let typed_since = format!("{head}$p->toy;\n");
+    let tree = parse(&typed_since);
+    let call = find_node_at(tree.root_node(), Point::new(12, 0), "method_call_expression").expect("the new call");
+    let ty = crate::lsp::cursor_context::resolve_expression_type(&fa, call, typed_since.as_bytes(), None).expect("typed");
+    let mut classes: Vec<String> = fa.dispatch_classes_of(&ty, None).into_iter().collect();
+    classes.sort();
+    assert_eq!(classes, ["Bone", "Yarn"]);
+}
+
 #[test]
 fn test_resolve_expr_type_scalar_variable() {
     let src = "my $x = {};\n$x;\n";
@@ -2233,6 +2272,78 @@ fn a_builtins_value_is_the_same_through_core() {
     }
 }
 
+/// What a builtin does with its operand it does through `CORE::` too, one
+/// row for each thing one does. Each want covers what perl leaves in `$v`;
+/// the file's own `shift` is what `CORE::` is written to bypass.
+#[test]
+fn a_builtin_called_through_core_does_what_its_row_says() {
+    use crate::model::file_analysis::format_type_shape;
+    for (body, want) in [
+        // Takes a value off an end, or adds one.
+        ("my @q = (Foo->new, 1); my $v = CORE::shift(@q);", "Foo"),
+        ("my @q = (Foo->new, 1); CORE::shift(@q); my $v = $q[0];", "Numeric"),
+        ("my $h = { l => [Foo->new, 1] }; CORE::shift(@{ $h->{l} }); my $v = $h->{l}[0];", "Numeric"),
+        ("my @q; CORE::push(@q, Foo->new); my $v = $q[0];", "Foo"),
+        // Handed nothing, it takes the object off the arguments.
+        ("my $self = CORE::shift; my $v = $self;", "Stack"),
+        ("my $self = CORE::shift(); my $v = $self;", "Stack"),
+        // Lists its operand, or reads it as one value.
+        ("my %h = (k => Foo->new); my ($v) = CORE::values(%h);", "Foo"),
+        ("my @q = (Foo->new); my $v = CORE::scalar(@q);", "Numeric"),
+        // Takes the element out of its container.
+        ("my %h = (k => Foo->new); CORE::delete($h{k}); my $v = $h{k};", "Undef"),
+        // Proves something of its operand.
+        ("my $u; $u = Foo->new if $_[1]; die unless CORE::defined($u); my $v = $u;", "Foo"),
+        ("my (undef, $v) = @_; CORE::length($v);", "String|…"),
+        // Writes its operand, whole or in part, or runs text that may.
+        ("my $v; CORE::open($v, '<', 'f');", "unknown"),
+        ("my $v; CORE::substr($v, 0, 0, 'x');", "Maybe<String>"),
+        ("my $v; CORE::eval($_[1]);", "unknown"),
+    ] {
+        let src = format!("package Foo; sub new {{ bless {{}}, shift }}\npackage Stack;\nsub shift {{ 1 }}\nsub f {{ {body}\nreturn; }}\n1;\n");
+        let got = build_fa(&src).inferred_type_via_bag("$v", Point::new(4, 0));
+        assert_eq!(got.as_ref().map(format_type_shape).as_deref(), Some(want), "{body}");
+    }
+}
+
+/// `CORE::shift(@list)` takes off the list, not off the arguments: what it
+/// gives is no object of the sub's own class.
+#[test]
+fn a_shift_of_a_list_through_core_is_not_the_receiver() {
+    let fa = build_fa("package Stack;\nsub first {\n my ($self) = @_;\n my $it = CORE::shift(@{ $self->{items} });\n return $it; }\n1;\n");
+    let it = fa.inferred_type_via_bag("$it", Point::new(4, 0));
+    assert!(it.as_ref().and_then(|t| t.class_name()).is_none(), "{it:?}");
+}
+
+/// A tied container hands back what its class fetches, whether the call
+/// declares it or finds it declared: no element of it is known missing.
+#[test]
+fn a_tied_container_is_open_where_the_call_declares_it() {
+    for body in ["tie my %h, 'T'; my $z = $h{a};", "my %h; tie %h, 'T'; my $z = $h{a};", "tie my @a, 'T'; my $z = $a[0];", "tie(my %h, 'T') or die; my $z = $h{k};"] {
+        let src = format!("sub f {{ {body}\nreturn $z; }}\n");
+        let z = build_fa(&src).inferred_type_via_bag("$z", Point::new(1, 0));
+        assert!(z.as_ref().is_none_or(|t| *t == InferredType::Unknown), "{body}: {z:?}");
+    }
+}
+
+/// A `format` runs at its `write`, not where it stands, and a pattern's
+/// escaped `(?{` is text: neither opens the variables in view.
+#[test]
+fn text_that_does_not_run_opens_nothing() {
+    for (between, open) in [
+        ("format STDOUT =\n@<<<\n$x\n.\n", false),
+        ("print 1 if /\\(?{/;", false),
+        ("print 1 if /[(?{]/;", false),
+        ("print 1 if /a(?{ $x = 2 })/;", true),
+        // Text run as code that holds a format says nothing of its lines.
+        ("eval \"format STDOUT =\\n@<<<\\n\\$x\\n.\\n\";", true),
+    ] {
+        let src = format!("my $x = 1;\n{between}\n$x;\n");
+        let x = build_fa(&src).inferred_type_via_bag("$x", Point::new(src.matches('\n').count() - 1, 0));
+        assert_eq!(x != Some(InferredType::Numeric), open, "{between}: {x:?}");
+    }
+}
+
 /// A file that declares no package is `main`, so the `main::` spelling of its
 /// own subs still binds.
 #[test]
@@ -2354,9 +2465,162 @@ fn postfix_guard_narrows_the_statement_it_guards() {
         "package P;\nsub f {\n    my ($h, $e) = @_;\n    print $h if ref($h) eq 'HASH';\n    print $h unless ref($h) eq 'HASH';\n    return $e if ref($e) eq 'ARRAY';\n    print $e;\n}\n",
     );
     assert_eq!(fa.inferred_type_via_bag("$h", Point::new(3, 10)), Some(InferredType::HashRef));
-    assert_eq!(fa.inferred_type_via_bag("$h", Point::new(4, 10)), Some(InferredType::Unknown), "`unless` asserts the negation, which `ref-eq` lacks");
+    assert_eq!(fa.inferred_type_via_bag("$h", Point::new(4, 10)), Some(InferredType::Unknown), "an untyped value that is no hash may be anything else");
     assert_eq!(fa.inferred_type_via_bag("$e", Point::new(5, 11)), Some(InferredType::ArrayRef), "the exit itself");
-    assert_eq!(fa.inferred_type_via_bag("$e", Point::new(6, 10)), Some(InferredType::Unknown), "`ref-eq` has no negation");
+    assert_eq!(fa.inferred_type_via_bag("$e", Point::new(6, 10)), Some(InferredType::Unknown), "an untyped value that is no array may be anything else");
+}
+
+/// A failed test of the reference drops the kinds it passes and nothing
+/// else: undef stays, and so does a class, whose value may be its name.
+#[test]
+fn a_failed_reference_test_drops_what_it_passes() {
+    let kinds = |t: InferredType, body: &str| {
+        let known = match t.without_hope() {
+            InferredType::Optional(inner) => inner,
+            t => t,
+        };
+        let mut arms: Vec<&str> = known
+            .receiver_arms()
+            .iter()
+            .map(|a| match a {
+                InferredType::Sequence(_) => "array",
+                InferredType::HashWithKeys { .. } => "hash",
+                InferredType::CodeRef { .. } => "code",
+                InferredType::ClassName(_) => "object",
+                InferredType::String => "string",
+                InferredType::Undef => "undef",
+                other => panic!("{body}: {other:?}"),
+            })
+            .collect();
+        arms.extend((t.may_be_undef() && !arms.contains(&"undef")).then_some("undef"));
+        arms.sort();
+        arms.join(" ")
+    };
+    let rows = [
+        ("READ;", "array code hash undef", "array object string undef"),
+        ("if (ref $f eq 'ARRAY') { 1 } else { READ }", "code hash undef", "object string undef"),
+        ("if (ref($f) ne 'ARRAY') { READ }", "code hash undef", "object string undef"),
+        ("return if ref $f eq 'ARRAY'; READ;", "code hash undef", "object string undef"),
+        ("ref $f eq 'ARRAY' ? 1 : READ;", "code hash undef", "object string undef"),
+        ("reftype($f) eq 'HASH' ? 1 : READ;", "array code undef", "array object string undef"),
+        ("if (ref $f eq 'ARRAY') { 1 } elsif (ref $f eq 'HASH') { 1 } else { READ }", "code undef", "object string undef"),
+        ("if (!ref $f) { 1 } elsif (ref $f eq 'ARRAY') { 1 } else { READ }", "code hash", "object"),
+        ("if (not ref $f) { 1 } elsif (ref $f eq 'ARRAY') { return } READ;", "code hash undef", "object string undef"),
+        ("if (ref $f eq 'ARRAY') { 1 } elsif (ref $f eq 'HASH') { 1 } elsif (ref $f) { READ }", "code", "object"),
+        // A last test that proves nothing more leaves what an earlier one did.
+        ("if (!$f) { 1 } elsif ($g || !$f) { 1 } else { READ }", "array code hash", "array object string"),
+        ("if (!defined $f) { 1 } elsif ($f) { READ }", "array code hash", "array object string"),
+        ("if (!defined $f) { 1 } elsif (!$f) { return } READ;", "array code hash undef", "array object string undef"),
+        ("if (!$f) { return } elsif (!$f) { return } READ;", "array code hash", "array object string"),
+        ("if (ref $f eq 'ARRAY') { 1 } elsif (!$f) { 1 } else { READ }", "code hash", "object string"),
+        ("if (!defined $f) { 1 } elsif (ref $f eq 'ARRAY') { 1 } elsif ($g || !defined $f) { 1 } else { READ }", "code hash", "object string"),
+        ("if (ref $f eq 'ARRAY') { 1 } elsif (!defined $f) { 1 } else { READ }", "code hash", "object string"),
+        ("if (!defined $f || ref $f eq 'ARRAY') { 1 } else { READ }", "code hash", "object string"),
+        ("if (ref $f eq 'ARRAY' || !defined $f) { 1 } else { READ }", "code hash", "object string"),
+        ("if (ref $f eq 'ARRAY') { 1 } elsif (defined $f) { READ }", "code hash", "object string"),
+        ("return if ref $f eq 'ARRAY' || ref $f eq 'HASH'; READ;", "code undef", "object string undef"),
+        ("return if ref $f && ref $f eq 'ARRAY'; READ;", "code hash undef", "object string undef"),
+        ("return if $f && ref $f eq 'ARRAY'; READ;", "code hash undef", "object string undef"),
+        ("return if defined $f && ref $f eq 'ARRAY'; READ;", "code hash undef", "object string undef"),
+        ("return if $g && ref $f eq 'ARRAY'; READ;", "array code hash undef", "array object string undef"),
+        ("return unless ref $f; READ;", "array code hash", "array object"),
+        ("ref $f ? 1 : READ;", "undef", "object string undef"),
+        ("blessed $f ? 1 : READ;", "array code hash undef", "array object string undef"),
+        ("return unless !$f || ref $f ne 'ARRAY'; READ;", "code hash undef", "object string undef"),
+    ];
+    // Four kinds at a time: a value of more is untyped.
+    let mut src = String::from(
+        "package Obj;\nsub new { bless {}, shift }\npackage P;\nuse Scalar::Util qw(blessed reftype);\n\
+         sub refs { my ($k) = @_; return [7] if $k == 1; return { a => 1 } if $k == 2; return sub { 1 } if $k == 3; return undef }\n\
+         sub mixed { my ($k) = @_; return [7] if $k == 1; return Obj->new if $k == 4; return 'text' if $k == 5; return undef }\n",
+    );
+    let mut asked = Vec::new();
+    for (body, of_refs, of_mixed) in rows {
+        let at = body.find("READ").expect("the body reads somewhere");
+        for (value, expected) in [("refs", of_refs), ("mixed", of_mixed)] {
+            src += &format!("sub f{} {{ my $f = {value}(@_); my $g = $_[1];\n", asked.len());
+            asked.push((body, expected, Point::new(src.lines().count(), at + 6)));
+            src += &format!("{}\n}}\n", body.replace("READ", "print $f"));
+        }
+    }
+    let fa = build_fa(&src);
+    for (body, expected, at) in asked {
+        let t = fa.inferred_type_via_bag("$f", at).expect(body);
+        assert_eq!(kinds(t, body), expected, "{body}");
+    }
+}
+
+/// A later test that can't hold of what an earlier one left proves nothing
+/// more, and keeps what the earlier one proved.
+#[test]
+fn an_else_keeps_what_every_test_before_it_proved() {
+    for (value, body, left) in [
+        ("$_[0] ? 5 : undef", "if (!defined $x) { 1 } elsif (!$x) { 2 } else { READ }", "Numeric"),
+        ("$_[0] ? 5 : undef", "if (!defined $x) { 1 } elsif ($x) { READ }", "Numeric"),
+        ("$_[0] ? 5 : undef", "if (!defined $x) { return } elsif (!$x) { return } READ;", "Numeric"),
+        ("$_[0] ? A->new : undef", "if (!$x) { 1 } elsif ($y || !$x) { 2 } else { READ }", "A"),
+        ("$_[0] ? A->new : undef", "if (!$x) { 1 } elsif (ref $x eq 'HASH') { 2 } elsif ($y || !defined $x) { 3 } else { READ }", "A"),
+        ("$_[0] ? A->new : {}", "if (ref $x eq 'HASH') { 1 } elsif (!$x) { 2 } else { READ }", "A"),
+        ("$_[0] ? A->new : [1]", "if (ref $x eq 'ARRAY') { 1 } elsif (!defined $x) { 2 } else { READ }", "A"),
+        ("$_[0] ? A->new : [1]", "if (ref $x eq 'ARRAY') { return } elsif (!defined $x) { return } READ;", "A"),
+    ] {
+        let fa = build_fa(&format!(
+            "package A;\nsub new {{ bless {{}}, shift }}\npackage main;\nsub f {{ my $y = $_[1]; my $x = {value};\n{}\n}}\n",
+            body.replace("READ", "print $x")
+        ));
+        let at = body.find("READ").expect("the body reads somewhere");
+        let t = fa.inferred_type_via_bag("$x", Point::new(4, at + 6)).expect(body);
+        assert_eq!(format_type_shape(&t), left, "{value}: {body}");
+    }
+}
+
+/// The rest of a condition may say more of a value than the test that found
+/// it set, and the arm keeps that.
+#[test]
+fn an_arm_keeps_what_the_rest_of_its_condition_showed() {
+    for body in [
+        "if (defined $x && $x->{id}) { READ }",
+        "if (!$x) { 1 } elsif ($x && $x->{id}) { READ }",
+        "if ($y) { 1 } elsif ($x && $x->{id}) { READ }",
+    ] {
+        let fa = build_fa(&format!("sub f {{ my ($o, $y) = @_; my $x = $o->get;\n{}\n}}\n", body.replace("READ", "print $x")));
+        let at = body.find("READ").expect("the body reads somewhere");
+        let t = fa.inferred_type_via_bag("$x", Point::new(1, at + 6)).expect(body);
+        assert_eq!(format_type_shape(&t), "HashRef", "{body}");
+    }
+}
+
+/// The solver reads the refusal as the registry does, for a value a loop
+/// holds by name until it closes.
+/// Nothing an arm does stands past a `return`, also one that hands out a choice.
+#[test]
+fn a_return_of_a_choice_leaves_the_arm_it_ends() {
+    let fa = build_fa(concat!(
+        "sub any { my ($k) = @_; return [7] if $k == 1; return { a => 1 } }\n",
+        "sub f { my ($k) = @_; my $x = any($k); if (ref $x eq 'ARRAY') { return $k ? 1 : 2 }\n",
+        "return $x }\n",
+        "sub g { my ($k, $y) = @_; if ($k) { my $n = $y + 1; return $k ? 1 : 2 }\n",
+        "return $y }\n",
+    ));
+    let x = fa.inferred_type_via_bag("$x", Point::new(2, 8)).expect("the hash is left");
+    assert!(matches!(x, InferredType::HashWithKeys { .. }), "no array is left: {x:?}");
+    // The sum the arm takes says nothing of the value past it.
+    assert_eq!(fa.inferred_type_via_bag("$y", Point::new(4, 8)).filter(|t| t.is_known()), None);
+}
+
+#[test]
+fn a_failed_reference_test_drops_what_it_passes_inside_a_loop() {
+    let fa = build_fa(concat!(
+        "sub f { my ($n) = @_; my $x = [1]; my $rest;\n",
+        "while ($n--) { if (ref $x eq 'ARRAY') { $x = { a => $x } } else { $rest = $x; $x = 'done' } }\n",
+        "return $rest }\n",
+        "sub g { my ($n) = @_; my $x = [1]; my $refs = 0;\n",
+        "while ($n--) { if (ref $x) { $refs = $x; $x = 'done' } else { $x = [$x] } }\n",
+        "return $refs }\n",
+    ));
+    let ret = |n: &str| format_type_shape(&fa.sub_return_type_at_arity(n, None).expect(n));
+    assert_eq!(ret("f"), "Maybe<String|{ a: Hopefully<Sequence<Numeric|…, unknown…>|…>, … }>");
+    assert_eq!(ret("g"), "Numeric|Sequence<Numeric|String|…, unknown…>");
 }
 
 /// A path that skips a modified statement never ran it, so the facts its

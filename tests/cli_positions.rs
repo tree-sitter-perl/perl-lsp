@@ -367,3 +367,25 @@ fn positional_definition_renders_engine_coordinates() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+const FAMILY: &str = "package Base;\nsub run { 1 }\npackage Kid;\nour @ISA = ('Base');\nsub run { 2 }\npackage main;\nBase->run;\nKid->run;\n";
+
+/// `--override-scope` reaches the rename. How it is spelled and what a
+/// `--batch` request does with it are `override_scope_tests` in the CLI.
+#[test]
+fn rename_takes_the_editors_override_scope() {
+    let dir = write_fixture("rename-scope");
+    std::fs::write(dir.join("family.pl"), FAMILY).unwrap();
+    let out = Command::new(BIN)
+        .args(["--rename", "--override-scope", "dispatch", dir.to_str().unwrap(), "family.pl", "1", "4", "go"])
+        .current_dir(&dir)
+        .env("XDG_CACHE_HOME", dir.join(".test-cache"))
+        .output()
+        .expect("run perl-lsp --rename");
+    assert!(out.status.success(), "{out:?}");
+    let edits: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let mut rows: Vec<u64> =
+        edits.as_object().unwrap().values().flat_map(|f| f.as_array().unwrap()).map(|e| e["line"].as_u64().unwrap()).collect();
+    rows.sort();
+    assert_eq!(rows, [1, 6], "Base's definition and its call, never Kid's");
+}

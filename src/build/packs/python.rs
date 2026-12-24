@@ -11,7 +11,10 @@ use std::path::Path;
 
 /// Python's subsumption rules: `bool <: int`.
 const PYTHON_LATTICE: crate::model::file_analysis::LatticeRules =
-    crate::model::file_analysis::LatticeRules::new(&[crate::model::file_analysis::Subsumption::BoolIntoNumeric]);
+    crate::model::file_analysis::LatticeRules::new(&[
+        crate::model::file_analysis::Subsumption::BoolIntoNumeric,
+        crate::model::file_analysis::Subsumption::StringIntoLetters,
+    ]);
 
 pub fn python_pack() -> LangPack {
     LangPack {

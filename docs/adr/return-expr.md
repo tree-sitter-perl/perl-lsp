@@ -125,6 +125,14 @@ rule lives in one place (the parametric ADR's per-flavor
 methods), evaluated whether the value arrives via direct
 emission or through `ReturnExpr` substitution.
 
+### A name the file gives more than once
+
+`*f = sub {…}` and `*f = \&g` install a sub over whatever the name held, and
+which one a call reaches depends on when it runs (`sub mtime { *mtime = sub
+{…}; goto &mtime }` answers through both). So each later install of a name is
+one more return arm of the first (`join_glob_installs`), and may end any way.
+A sub told apart by its argument count still reads only its own arms.
+
 ### Class-scoped union via `publish_class_accessor_union`
 
 When two symbols with the same name carry distinct per-arity
@@ -204,11 +212,9 @@ states, exactly as before.
 
 - **The producer mints the binding.** The `@_` window is stated where it
   is bound (`infra.rs::push_arg_window`): beside the `Sequence` the window
-  holds, a `ReturnExpr::Passed { from, known }` on the same `@_` place says
-  "slots `from..` of this window are the call's arguments past the
-  `known` head". `my (...) = @_` seeds it at slot 0, each unconditional
-  `shift` advances `from`, and a conditional shift leaves `from` unknown
-  (`None`), so nothing past it substitutes. A signature parameter is a
+  holds, a `ReturnExpr::Passed { known }` on the same `@_` place says "this
+  is what the call passes, past the `known` head". It is stated once, at the
+  sub's entry; a `shift` is a write that takes the first slot off. A signature parameter is a
   `Projected` edge to its `@_` slot (`visit_decl.rs::push_param_slot`;
   a `method` signature starts at slot 1), so every binding spelling —
   list assign, `shift`, `$_[N]`, signature — reads the one window. One
@@ -243,17 +249,58 @@ states, exactly as before.
   reads a type to decide it.
 - **Cost.** Arguments are in the answer-memo keys (in-query, fold memo,
   fan-out, session, sweep) by value — `ArgTypes`, shared, hashed as the
-  types themselves, never a rendering — but not in the cycle keys, so a recursive call
-  with new argument types still terminates on the frame. Calls passing
-  different argument types no longer share an answer. A stored system
+  types themselves, never a rendering — but not in the cycle keys, so a
+  recursion on ever-new argument types meets itself (next bullet). Calls passing
+  different argument types do not share an answer. A stored system
   keeps each argument a free unknown (`docs/adr/stored-equations.md`), so
   an argument-dependent answer is solved per reader, never stored as a value.
+- **A recursion on other arguments.** A call that comes back round to its own
+  callee reads the call it is in only where that one was walked for
+  arguments that take in its own, place by place (`takes_in`). `$n + 1`
+  under a number does; `$self->wrap([$x])` under a string does not, and
+  reading the outer call there answers `String` for a sub that returns the
+  array. Such a call reads the callee's **round call** (`registry.rs`,
+  `RoundCall`): one more walk of the callee, whose arguments are unknowns,
+  each equal to the join of what every call that comes back round passes
+  there. The calls inside the round call come back round to it, so the
+  callee is walked twice, never once per depth of its arguments. The unknowns
+  are part of the cycle key, so nothing asked inside a round call is taken for
+  the same question outside it.
+  - A frame between the outermost call and a round call may solve the round
+    call with its own system: the answer holds for the arguments met so far,
+    and a call met later that passes no more reads it. One that passes more
+    asks a round call of its own. The last one's answer may be in what the
+    next call passes (`{@_}` handed on), and then there is no end of them
+    (Moose's `Class::MOP::Class`; `stress/shapes/lib/HandedOn.pm`), so a
+    place that grows a second time takes anything (`Rounds::widened`): a
+    callee has at most twice as many round calls as places, and one. What
+    may not close a round call is another system's solve while the outer
+    call is open: its calls would not have been dispatched yet, and it would
+    read the top (`engine::waits_for`).
+  - One rule, asked in two places: a call met on the path
+    (`ReducerRegistry::answer_round`), and a call the solver dispatches once
+    its receiver is known (`QueryState::dispatch_round`), which has left the
+    path and finds the call it is in by the names set aside under it.
+  - Two calls read the top whole: one that counts its places otherwise than
+    the round call does (`f(@_, 1)` has no last count), and one inside a
+    round call whose arguments a question of the body has already closed. The
+    second can turn on the order questions come in; no file of the
+    core corpus shows it.
+  - Proved in Lean (formalisms, `Solver/OtherArgs.lean`): one solution for
+    the join of all the arguments is an answer for each of them
+    (`joined_sound`), reading the outer call is sound where its arguments
+    take in the inner ones (`round_sound`) and false otherwise
+    (`round_wrong`), and the top is always sound (`top_sound`).
 - **Limits.** A closure reading its outer sub's parameter does not get the
-  outer call's arguments: the call binds the closure. Slurpy parameters
-  (`@rest`, `%opts`) and `@_` aliasing are not minted —
-  `TODO(arg-window-writes)`: the owner is the window producer, which mints
-  `Passed { from: None }` at a write to `@_` or a `local @_`, and a
-  slurpy parameter is a `Passed` slice, never a consumer branch.
+  outer call's arguments: the call binds the closure. Slurpy signature
+  parameters (`@rest`, `%opts`) are not minted (`TODO(slurpy-parameter)`:
+  a `Tail` read of `@_`), nor is a write that reaches the caller's
+  variable through an element of `@_`.
+- **`@_` is an array.** The window is what the call leaves in it at the
+  sub's entry, once. A bare `shift` or `pop`, `push @_`, `unshift @_`,
+  `splice @_`, `@_ = (…)` and `$_[1] = …` are writes of it like any other
+  array's, so they join at loops and branches as those do, and `&f;` and
+  `goto &f` hand on what it holds there.
 
 ## Demand
 
@@ -321,7 +368,8 @@ one: `my ($self, $name) = (shift, shift); return … unless @_` is
 A call's `arity_hint` is the length of the list it passes, measured where
 the call is read: a spread argument (`f(@pair)`, `f(%h)`) gives its values
 when its list is exact, and leaves the arity unknown otherwise — never a
-guess. `@_` is one more such list. The build mints it as
+guess. `@_` is one more such list, passed by `f(@_)` and by a call by sigil
+with no parentheses (`&f;`, `goto &f`). The build mints it as
 `CallArg::Window` (the syntax fact: this entry is the callable's own
 argument array); under the call that entered that callable its length is
 what the call passed less the shifts the window has pulled where `@_` is

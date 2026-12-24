@@ -32,7 +32,7 @@ pub enum ControlKind {
 pub enum Catches {
     Nothing,
     Break,
-    /// A `break` and a `continue`.
+    /// A `break`, a `continue` and a `redo`.
     Both,
     Return,
 }
@@ -42,7 +42,7 @@ impl Catches {
         match self {
             Catches::Nothing => false,
             Catches::Break => kind == LeaveKind::Break,
-            Catches::Both => matches!(kind, LeaveKind::Break | LeaveKind::Continue),
+            Catches::Both => matches!(kind, LeaveKind::Break | LeaveKind::Continue | LeaveKind::Redo),
             Catches::Return => kind == LeaveKind::Return,
         }
     }
@@ -101,6 +101,8 @@ pub struct Construct {
     pub cond: Option<Span>,
     /// Where the test's value ends, as an [`Arm::tail`] reads it.
     pub cond_tail: Option<Point>,
+    /// A loop whose body runs while its test fails (`until`).
+    pub until: bool,
     /// What a loop iterates: it runs once before the first test, so a
     /// read in it sees the value entering the loop even where it is
     /// written after the loop's variable (`for my $k (keys %$h)`).
@@ -118,6 +120,9 @@ pub enum LeaveKind {
     Exit,
     Break,
     Continue,
+    /// The body runs again from its start, no test and no step between
+    /// (perl's `redo`). A block it runs again is a loop there.
+    Redo,
     Jump,
 }
 
@@ -207,6 +212,37 @@ fn entry_point(c: &Construct) -> Point {
     }
 }
 
+/// Whether something is spelled between the test of `c` and an arm it sends
+/// control to, or the arm ahead of the test (`STMT if A`, `STMT while A`, the
+/// body of a C-style `for`): what the test wrote is then not the latest thing
+/// the arm finds above it.
+fn runs_out_of_order(c: &Construct) -> bool {
+    let Some(cond) = c.cond else { return false };
+    match c.kind {
+        ControlKind::Branch => !c.arms.is_empty() && c.arms.iter().all(|a| a.span.end <= cond.start),
+        ControlKind::Loop { once: false, .. } => c.arms.iter().find(|a| a.role == ArmRole::Body).is_some_and(|body| {
+            body.span.end <= cond.start || c.arms.iter().any(|a| a.role == ArmRole::Step && cond.end <= a.span.start && a.span.end <= body.span.start)
+        }),
+        _ => false,
+    }
+}
+
+/// Per span, sorted outer before inner, the nearest one holding it. The
+/// spans nest (one holds another or they are apart), so the open ones form
+/// a stack.
+fn nearest_around(spans: impl Iterator<Item = Span>) -> Vec<Option<usize>> {
+    let mut around = Vec::new();
+    let mut open: Vec<(usize, Span)> = Vec::new();
+    for (i, s) in spans.enumerate() {
+        while open.last().is_some_and(|&(_, o)| !contains(o, s)) {
+            open.pop();
+        }
+        around.push(open.last().map(|&(o, _)| o));
+        open.push((i, s));
+    }
+    around
+}
+
 fn contains(outer: Span, inner: Span) -> bool {
     let start = |s: Span| (s.start.row, s.start.column);
     let end = |s: Span| (s.end.row, s.end.column);
@@ -223,7 +259,7 @@ fn aims(view: &ControlView) -> Vec<Aim> {
     let returned_to = view.constructs.iter().any(|c| c.kind == ControlKind::Block { catches: Catches::Return });
     let mut order: Vec<usize> = (0..view.leaves.len())
         .filter(|&i| match view.leaves[i].kind {
-            LeaveKind::Break | LeaveKind::Continue => true,
+            LeaveKind::Break | LeaveKind::Continue | LeaveKind::Redo => true,
             LeaveKind::Return => returned_to,
             LeaveKind::Throw | LeaveKind::Exit | LeaveKind::Jump => false,
         })
@@ -308,8 +344,21 @@ struct LoopParts {
 
 /// Just past `span`: where a join past a construct lands, so a read at
 /// the construct's own end (its last arm's) never meets the join it feeds.
-fn past(span: Span) -> Point {
+pub(crate) fn past(span: Span) -> Point {
     Point { row: span.end.row, column: span.end.column + 1 }
+}
+
+/// Where the join past `c` lands. A construct its own closer ends (`do { … }`)
+/// has every arm's end inside it, so its join lands at its end: a store the
+/// construct is the value of lands there too, and runs after it
+/// (`docs/adr/flow-narrowing.md` §Evaluation order). One an arm ends with it
+/// (`$a || $b`) lands past it, clear of that arm's read.
+fn landing(c: &Construct) -> Point {
+    if c.arms.iter().map(|a| a.tail).chain(c.cond_tail).all(|t| t < c.span.end) {
+        c.span.end
+    } else {
+        past(c.span)
+    }
 }
 
 /// One join a branch mints for a place: past the construct (`After`)
@@ -320,6 +369,11 @@ pub struct BranchJoin {
     pub role: crate::model::witnesses::JoinRole,
     pub of: Span,
     pub lands: Vec<Point>,
+    /// Where it stops holding, for one that holds over an arm alone: an arm
+    /// spelled ahead of its test (`STMT if A && B`) holds what the test
+    /// left, which the test, written after it, never reads. `None`: until
+    /// something later says otherwise.
+    pub until: Option<Point>,
     pub arms: Vec<JoinArm>,
 }
 
@@ -356,6 +410,10 @@ pub struct JoinPlan<'v> {
     /// nearest arm around it.
     arms: Vec<(usize, usize)>,
     around: Vec<Option<usize>>,
+    /// Every construct with a test, by where the test starts, outer before
+    /// inner, with the nearest test around it.
+    tests: Vec<usize>,
+    tests_around: Vec<Option<usize>>,
     /// Per arm in `arms`: control never comes out of its end.
     leaves: Vec<bool>,
     /// Per arm in `arms`: a block's body that a jump out of the block ends,
@@ -402,18 +460,11 @@ impl<'v> JoinPlan<'v> {
             let s = span(k);
             (s.start, std::cmp::Reverse(s.end))
         });
-        // Arms nest (one holds another or they are apart), so the open
-        // ones form a stack.
-        let mut around = Vec::with_capacity(arms.len());
-        let mut open: Vec<usize> = Vec::new();
-        for (i, k) in arms.iter().enumerate() {
-            let s = span(k);
-            while open.last().is_some_and(|&o| !contains(span(&arms[o]), s)) {
-                open.pop();
-            }
-            around.push(open.last().copied());
-            open.push(i);
-        }
+        let around = nearest_around(arms.iter().map(span));
+        let mut tested: Vec<(usize, Span)> = view.constructs.iter().enumerate().filter_map(|(i, c)| Some((i, c.cond?))).collect();
+        tested.sort_by_key(|&(_, s)| (s.start, std::cmp::Reverse(s.end)));
+        let tests_around = nearest_around(tested.iter().map(|&(_, s)| s));
+        let tests = tested.into_iter().map(|(i, _)| i).collect();
         let mut ends: HashMap<Point, Vec<usize>> = HashMap::new();
         for (i, c) in view.constructs.iter().enumerate() {
             if !c.arms.is_empty() {
@@ -428,7 +479,7 @@ impl<'v> JoinPlan<'v> {
         }
         let aims = aims(view);
         let n = arms.len();
-        let mut plan = JoinPlan { view, leaves: vec![false; n], jumps_off: vec![false; n], gone: vec![false; view.constructs.len()], gates: vec![Vec::new(); n], arms, around, index, at_span, ends, arm_spans, aims };
+        let mut plan = JoinPlan { view, leaves: vec![false; n], jumps_off: vec![false; n], gone: vec![false; view.constructs.len()], gates: vec![Vec::new(); n], arms, around, tests, tests_around, index, at_span, ends, arm_spans, aims };
         plan.mark_leaving();
         for &g in &view.gates {
             if let Some(i) = plan.holding_arm(g) {
@@ -596,6 +647,131 @@ impl<'v> JoinPlan<'v> {
         })
     }
 
+    /// The branches and loops whose test holds a write at `written` that
+    /// text order alone does not carry on: one in an arm of a branch in the
+    /// test (`A && ($x = f())`), so the place stands past the test, and in
+    /// each arm, as the way the test went left it; or any at all, where an
+    /// arm or a loop's step is spelled between the test and what it sends
+    /// control to ([`runs_out_of_order`]), or the test is a loop's:
+    /// the next pass's test starts from what this one's wrote (`while (my
+    /// $x = shift @q)`). Innermost first.
+    pub fn deciding_tests(&self, written: Span) -> impl Iterator<Item = &'v Construct> + '_ {
+        let cond = |i: usize| self.view.constructs[self.tests[i]].cond.expect("only constructs with a test are listed");
+        let last = self.tests.partition_point(|&k| self.view.constructs[k].cond.is_some_and(|s| s.start <= written.start));
+        let arm_in = move |test: Span| {
+            self.arms_holding(written.start)
+                .take_while(move |(k, _)| contains(test, k.span))
+                .any(|(k, a)| k.kind == ControlKind::Branch && contains(a.span, written))
+        };
+        std::iter::successors(last.checked_sub(1), move |&i| self.tests_around[i])
+            .filter(move |&i| contains(cond(i), written))
+            .map(|i| &self.view.constructs[self.tests[i]])
+            .filter(move |k| matches!(k.kind, ControlKind::Loop { .. }) || runs_out_of_order(k) || k.cond.is_some_and(arm_in))
+            .filter(|k| matches!(k.kind, ControlKind::Branch | ControlKind::Loop { .. }))
+    }
+
+    /// The joins `c` mints for a place written in its test
+    /// ([`Self::deciding_tests`]): past it, and where each arm the test
+    /// sends control to starts, the place as the test left it going that
+    /// way. `A && B` going well went through `B`, so an `if`'s block never
+    /// sees the place as a failed `A` left it.
+    ///
+    /// `past_unread` says nothing reads the place where `c` itself ends
+    /// ([`Holding::past_unread`]), so no join is laid there.
+    pub fn tested_joins(&self, c: &'v Construct, bound_from: Option<Point>, writes: Writes<'_>, localizes: bool, past_unread: bool) -> Vec<BranchJoin> {
+        use crate::model::witnesses::JoinRole;
+        let Some(cond) = c.cond else { return Vec::new() };
+        let looped = matches!(c.kind, ControlKind::Loop { .. });
+        let mut out = match looped {
+            true => self.loop_joins(c, bound_from, writes, localizes),
+            false if self.is_lifted(c) || past_unread => Vec::new(),
+            false => vec![self.after_join(c, bound_from, writes).0],
+        };
+        let mut start = |role: JoinRole, of: Span, until: Option<Point>, mut arms: Vec<JoinArm>| {
+            arms.retain(|a| bound_from.is_none_or(|b| b <= a.at));
+            if !arms.is_empty() {
+                out.push(BranchJoin { role, of, lands: vec![of.start], until, arms });
+            }
+        };
+        // Nothing the test left is out of text order for an arm it runs
+        // straight into, once one before it has started from the test
+        // (`A && ($x = f()) && B && C`: `C` reads what `B` did).
+        let straight = self.starts_every_arm(c)
+            && !runs_out_of_order(c)
+            && self.last_operand(cond).is_some_and(|last| !writes.at.iter().any(|w| contains(last, w.tokens)));
+        for a in c.arms.iter().filter(|a| self.tested_into(c, a).is_some()) {
+            let arms = self.tested_paths(c, cond, self.tested_into(c, a), writes);
+            let one = matches!(arms.as_slice(), [p] if p.untaken.is_none());
+            if one && straight && cond.end <= a.span.start {
+                continue;
+            }
+            // One column on, so what the test proves over the arm is the
+            // inner fact and stands on top of what the test left.
+            let until = (a.span.end <= cond.start).then(|| past(a.span));
+            start(JoinRole::Tested, a.span, until, arms);
+        }
+        // A test spelled after its arms runs before them, from the value
+        // entering the construct; a loop's head lands there already.
+        if !looped && c.arms.iter().all(|a| a.span.end <= cond.start) {
+            start(JoinRole::ArmStart, cond, None, vec![read(before(c.span.start))]);
+        }
+        out
+    }
+
+    /// The way the test of `c` goes where it sends control to arm `a`;
+    /// `None` for an arm no test does, as what a loop runs before its first.
+    fn tested_into(&self, c: &Construct, a: &Arm) -> Option<bool> {
+        match (c.kind, a.role) {
+            (ControlKind::Loop { once: true, .. }, _) => None,
+            (_, ArmRole::Body) => Some(!c.until),
+            (_, role) => role.went(),
+        }
+    }
+
+    /// The last test after `k`'s own that decides the arm of `k` starting at
+    /// `s` and writes the place, with the way it goes there. A chain whose
+    /// clauses stand side by side (php's `elseif`) lists its `else` under
+    /// each test before it, and the last of them is what the `else` runs from.
+    fn later_test(&self, k: &Construct, s: Point, writes: Writes<'_>) -> Option<Decider<'v>> {
+        self.arms_holding(s)
+            .filter(|(j, a)| a.span.start == s && j.kind == ControlKind::Branch && j.cond.map(|c| c.start) > k.cond.map(|c| c.start))
+            .filter_map(|(j, a)| Some(Decider { construct: j, arm: a, cond: j.cond?, went: self.tested_into(j, a) }))
+            .filter(|j| writes.at.iter().any(|w| contains(j.cond, w.tokens)))
+            .max_by_key(|j| j.cond.start)
+    }
+
+    /// Whether the test of `c` sends control to every arm of it but a step.
+    fn starts_every_arm(&self, c: &Construct) -> bool {
+        c.arms.iter().all(|a| a.role == ArmRole::Step || self.tested_into(c, a).is_some())
+    }
+
+    /// The one operand the branch spelled `span` ends with (`B` of
+    /// `A && B`).
+    fn last_operand(&self, span: Span) -> Option<Span> {
+        let k = self.at_span.get(&span)?.iter().map(|&i| &self.view.constructs[i]).find(|k| k.kind == ControlKind::Branch)?;
+        match k.arms.as_slice() {
+            [arm] => Some(arm.span),
+            _ => None,
+        }
+    }
+
+    /// `holding` a write, each with what is left to join of it. A branch
+    /// that is wholly the test of another held for its test is read past by
+    /// nothing: every arm of the other starts from a way out of it, and so
+    /// does what follows the other. A chain of `n` terms is `n` such
+    /// branches, each with as many ways out as it is long.
+    pub fn held(&self, holding: Vec<(&'v Construct, bool)>) -> Vec<Holding<'v>> {
+        let tests: HashSet<Span> = holding
+            .iter()
+            .filter(|(c, tested)| *tested && self.starts_every_arm(c))
+            .filter_map(|(c, _)| c.cond)
+            .collect();
+        holding
+            .into_iter()
+            .map(|(construct, tested)| Holding { construct, tested, past_unread: construct.kind == ControlKind::Branch && tests.contains(&construct.span) })
+            .collect()
+    }
+
     /// Whether some path through `c` (or a branch closing one of its arms)
     /// is one control never comes out of, or may not be: past a gate.
     pub fn drops_a_path(&self, c: &'v Construct) -> bool {
@@ -740,11 +916,15 @@ impl<'v> JoinPlan<'v> {
     /// inside the branch that carries it out, is already gone where the next
     /// arm begins, and needs no entry there. A path on which the variable is not yet bound
     /// reaches no read of it.
-    pub fn branch_joins(&self, c: &'v Construct, bound_from: Option<Point>, held_in: &WriteScopes, written: Span, writes: Writes<'_>) -> Vec<BranchJoin> {
+    pub fn branch_joins(&self, c: &'v Construct, bound_from: Option<Point>, held_in: &WriteScopes, written: Span, writes: Writes<'_>, past_unread: bool) -> Vec<BranchJoin> {
         use crate::model::witnesses::JoinRole;
+        // One arm starts over from no sibling's write.
+        if past_unread && c.arms.len() == 1 && !runs_out_of_order(c) {
+            return Vec::new();
+        }
         let bound = |p: &Point| bound_from.is_none_or(|b| b <= *p);
         let (after, reached) = self.after_join(c, bound_from, writes);
-        let mut out = vec![after];
+        let mut out = if past_unread { Vec::new() } else { vec![after] };
         // An arm starts over from the entering value only past a write in an
         // arm spelled before it; a construct around no write reads the same.
         // A try it reaches joins its own arms (`try_joins`).
@@ -764,6 +944,17 @@ impl<'v> JoinPlan<'v> {
                 .map(|a| a.span.start)
                 .filter(|&s| s > entry && Some(s) != first && from_written_arm(s) && contains(written_in, Span { start: s, end: s }))
                 .collect();
+            // An arm a later test in the chain also decides starts from that
+            // test, where it writes the place.
+            lands.retain(|&s| {
+                let Some(Decider { construct, arm, cond, went }) = self.later_test(k, s, writes) else { return true };
+                let mut arms = self.tested_paths(construct, cond, went, writes);
+                arms.retain(|a| bound(&a.at));
+                if !arms.is_empty() {
+                    out.push(BranchJoin { role: JoinRole::Tested, of: arm.span, lands: vec![s], until: None, arms });
+                }
+                false
+            });
             // A test written after what it guards runs first.
             if let Some(cond) = k.cond.filter(|cond| k.arms.iter().all(|a| a.span.end <= cond.start)) {
                 lands.push(cond.start);
@@ -775,7 +966,7 @@ impl<'v> JoinPlan<'v> {
             let went = ways.next().flatten().filter(|w| ways.all(|o| o == Some(*w)));
             // Unbound on entry, an arm's read never comes from the entry.
             if !lands.is_empty() && bound(&entry) {
-                out.push(BranchJoin { role: JoinRole::ArmStart, of: k.span, lands, arms: self.entry_paths(k, went, writes) });
+                out.push(BranchJoin { role: JoinRole::ArmStart, of: k.span, lands, until: None, arms: self.entry_paths(k, went, writes) });
             }
         }
         out
@@ -790,8 +981,10 @@ impl<'v> JoinPlan<'v> {
     /// A step's entry (`ArmStart`): the body's end and each `continue`.
     ///
     /// A test written before the body lands the head there, so a write in
-    /// the test stands for the body; a step between the two (a C-style
-    /// `for`) lands it at the body too, where that write is then hidden.
+    /// the test stands for the body. Where a step stands between the two (a
+    /// C-style `for`) or the body comes first, the head lands at the body
+    /// too, unless the test writes: then the body starts from the test
+    /// ([`Self::tested_joins`]).
     ///
     /// A loop that `localizes` the place (binds it for its passes, as a
     /// `foreach` binds `$_`) joins nothing at its head and leaves it, by
@@ -801,6 +994,7 @@ impl<'v> JoinPlan<'v> {
         let Some(parts) = self.loop_parts(c) else { return Vec::new() };
         let LoopParts { ix, body, step, heads, .. } = parts;
         let span = |a: usize| c.arms[a].span;
+        let tested = runs_out_of_order(c) && c.cond.is_some_and(|t| writes.at.iter().any(|w| contains(t, w.tokens)));
         let continues: Vec<JoinArm> = self.aimed(ix, LeaveKind::Continue).collect();
         // The value entering is read ahead of every land the loop makes:
         // a C-style `for` with no test lands its step's entry before the
@@ -811,24 +1005,30 @@ impl<'v> JoinPlan<'v> {
         match step {
             Some(s) => {
                 let mut entering = continues;
-                self.pass_end(c, body, &mut entering, writes);
+                self.pass_end(c, body, true, &mut entering, writes);
                 self.arm_end(c, s, &mut head, &mut Vec::new(), writes);
                 out.push((JoinRole::ArmStart, vec![span(s).start], entering));
             }
             None => {
-                self.pass_end(c, body, &mut head, writes);
+                self.pass_end(c, body, true, &mut head, writes);
                 head.extend(continues);
             }
         }
+        head.extend(self.aimed(ix, LeaveKind::Redo));
+        // What the loop iterates runs once, ahead of the body it is written
+        // after: it reads the value entering, never what a pass left.
+        let late_list = c.iterates.filter(|l| l.start >= span(body).end).map(|l| (JoinRole::ArmStart, vec![l.start], vec![read(before(first))]));
         // A pass that binds the place afresh carries nothing of the last
         // pass or of the value entering into it: no head to join there.
         if localizes {
             out.clear();
         } else {
+            let heads = heads.into_iter().filter(|&h| !tested || h != span(body).start).collect();
             out.push((JoinRole::Head, heads, head));
         }
+        out.extend(late_list);
         let exits = if localizes { vec![read(before(first))] } else { self.exit_points(c, writes) };
-        out.push((JoinRole::Exit, vec![past(c.span)], exits));
+        out.push((JoinRole::Exit, vec![landing(c)], exits));
 
         let bound = |p: Point| bound_from.is_none_or(|b| b <= p);
         out.into_iter()
@@ -838,7 +1038,7 @@ impl<'v> JoinPlan<'v> {
                 arms.dedup();
                 lands.sort();
                 lands.dedup();
-                BranchJoin { role, of: c.span, lands, arms }
+                BranchJoin { role, of: c.span, lands, until: None, arms }
             })
             .filter(|j| !j.arms.is_empty())
             .collect()
@@ -877,8 +1077,10 @@ impl<'v> JoinPlan<'v> {
             None => {}
         }
         heads.extend(other.map(|e| span(e).start));
-        // Nothing tests before what the loop iterates has run.
-        if let Some(list) = c.iterates {
+        // Nothing tests before what the loop iterates has run. A list written
+        // after the body (`map { … } @l`) still runs first, but the head
+        // lands where the body reads it, ahead of the body.
+        if let Some(list) = c.iterates.filter(|l| l.end <= span(body).start) {
             heads.iter_mut().for_each(|h| *h = (*h).max(list.end));
         }
         heads.sort();
@@ -887,14 +1089,15 @@ impl<'v> JoinPlan<'v> {
     }
 
     /// Where a pass through loop `c`'s body comes out: the body's end (past
-    /// the test, for a body that runs before it).
-    fn pass_end(&self, c: &'v Construct, body: usize, out: &mut Vec<JoinArm>, writes: Writes<'_>) {
+    /// the test, for a body that runs before it, as it runs the loop `again`
+    /// or leaves it).
+    fn pass_end(&self, c: &'v Construct, body: usize, again: bool, out: &mut Vec<JoinArm>, writes: Writes<'_>) {
         match c.cond {
             Some(cond) if matches!(c.kind, ControlKind::Loop { once: true, .. }) => {
                 let mut ended = Vec::new();
                 self.arm_end(c, body, &mut ended, &mut Vec::new(), writes);
                 if !ended.is_empty() {
-                    out.extend(self.tested_paths(c, cond, None, writes));
+                    out.extend(self.tested_paths(c, cond, Some(again != c.until), writes));
                 }
             }
             _ => self.arm_end(c, body, out, &mut Vec::new(), writes),
@@ -908,11 +1111,11 @@ impl<'v> JoinPlan<'v> {
         let mut out = Vec::new();
         match (other, c.cond) {
             (Some(e), _) => self.arm_end(c, e, &mut out, &mut Vec::new(), writes),
-            (None, Some(_)) if once => self.pass_end(c, body, &mut out, writes),
+            (None, Some(_)) if once => self.pass_end(c, body, false, &mut out, writes),
             // The test failing is no arm of the loop: what it proves there
             // is the loop's untaken path, as for an `if` with no `else`.
             // A loop that iterates a list tests past it, not past its variable.
-            (None, Some(cond)) => out.extend(self.tested_paths(c, cond, None, writes).into_iter().map(|p| JoinArm {
+            (None, Some(cond)) => out.extend(self.tested_paths(c, cond, Some(c.until), writes).into_iter().map(|p| JoinArm {
                 at: p.at.max(heads[0]),
                 untaken: Some(Untaken { of: c.span, tested: cond.end }),
                 ..p
@@ -934,10 +1137,21 @@ impl<'v> JoinPlan<'v> {
     }
 
     /// The join past block `c`: what its body leaves, and what each jump
-    /// out of it carries.
+    /// out of it carries; and the one at its start, where a `redo` runs it
+    /// again.
     pub fn block_joins(&self, c: &'v Construct, bound_from: Option<Point>, writes: Writes<'_>) -> Vec<BranchJoin> {
-        let (after, _) = self.after_join(c, bound_from, writes);
-        if after.arms.is_empty() { Vec::new() } else { vec![after] }
+        use crate::model::witnesses::JoinRole;
+        let mut out = vec![self.after_join(c, bound_from, writes).0];
+        // A body run again starts from the value entering or from what each
+        // `redo` left.
+        let again: Vec<JoinArm> = self.aimed_at(Aim::Block(self.index[&(c as *const Construct)]), LeaveKind::Redo).collect();
+        if let (Some(body), false) = (c.arms.first().map(|a| a.span.start), again.is_empty()) {
+            let mut arms: Vec<JoinArm> = std::iter::once(read(before(body))).chain(again).collect();
+            arms.retain(|a| bound_from.is_none_or(|b| b <= a.at));
+            out.push(BranchJoin { role: JoinRole::Head, of: c.span, lands: vec![body], until: None, arms });
+        }
+        out.retain(|j| !j.arms.is_empty());
+        out
     }
 
     /// The join past `c` for a place bound from `bound_from`, and every
@@ -955,80 +1169,27 @@ impl<'v> JoinPlan<'v> {
         arms.retain(|a| bound_from.is_none_or(|b| b <= a.at));
         arms.sort_by_key(|a| (a.at, a.arm.map(|s| (s.start, s.end)), a.untaken.map(|u| (u.tested, u.of.start, u.of.end))));
         arms.dedup();
-        (BranchJoin { role: JoinRole::After, of: c.span, lands: vec![past(c.span)], arms }, reached)
+        (BranchJoin { role: JoinRole::After, of: c.span, lands: vec![landing(c)], until: None, arms }, reached)
     }
 
-    /// The joins a test of a place makes, from the branch at `of` (or the
-    /// one it is lifted into) out through each branch around it inside
-    /// `within`: one is made only where some path out of its construct is
-    /// gone and every path that comes out carries a proof about the place.
-    /// A path proves it when no arm runs on it and the test proves something
-    /// there (`untaken_proved`), when a test narrows the place over the code
-    /// it runs (`narrowed`: its arm, or for a path no arm runs, its
-    /// construct, which an arm narrowed around it answers too), or when its
-    /// arm holds a construct already joined.
-    pub fn guard_joins(
-        &self,
-        of: Span,
-        asserts: bool,
-        within: Span,
-        bound_from: Option<Point>,
-        untaken_proved: impl Fn(Span) -> bool,
-        narrowed: impl Fn(Span) -> bool,
-    ) -> Vec<BranchJoin> {
-        use crate::model::witnesses::JoinRole;
+    /// The construct at `of` as a test every place it proves something about
+    /// asks of ([`GuardTest::joins`]); `None` where no way on is gone, so it
+    /// joins none of them. What a path is does not depend on the place, so a
+    /// test of many places (`$h->{a} && $h->{b} && …`) walks its paths once.
+    pub fn guard_test(&self, of: Span, asserts: bool) -> Option<GuardTest<'_, 'v>> {
         // A statement that asserts leaves where its test fails and comes out
         // of itself only where it held: one way on, which no arm runs.
-        let (start, first, own, left) = if asserts {
-            if !untaken_proved(of) {
-                return Vec::new();
-            }
-            let on = JoinArm { untaken: Some(Untaken { of, tested: of.end }), ..read(before(of.start)) };
-            (of, Some(BranchJoin { role: JoinRole::After, of, lands: vec![past(of)], arms: vec![on] }), None, true)
-        } else {
-            // A loop's test holding never leads out of it: only failing does.
-            let looped = self.construct_at(of, ControlKind::Loop { once: false, catches: Catches::Both });
-            let Some(found) = self.construct_at(of, ControlKind::Branch).or(looped) else { return Vec::new() };
-            let c = self.lifted_into(found);
-            if !(looped.is_some() || self.drops_a_path(c)) {
-                return Vec::new();
-            }
-            (c.span, None, Some(c), looped.is_some() || self.drops_by(c, false))
-        };
-        if !contains(within, start) {
-            return Vec::new();
+        if asserts {
+            return Some(GuardTest { plan: self, start: of, own: None, left: true });
         }
-        let outer = self
-            .arms_holding(start.start)
-            .filter(|(k, _)| contains(k.span, start) && k.span != start)
-            .take_while(|(_, a)| contains(within, a.span))
-            // Past a loop the place holds what its exit joins, which no
-            // test inside it decides; a bare block runs once, and comes
-            // out where its paths do.
-            .take_while(|(k, _)| k.kind == ControlKind::Branch)
-            .filter(|(k, _)| !self.is_lifted(k) && contains(within, k.span))
-            .map(|(k, _)| k);
-        let mut out: Vec<BranchJoin> = first.into_iter().collect();
-        for k in own.into_iter().chain(outer) {
-            let (mut after, _) = self.after_join(k, bound_from, Writes::NONE);
-            let proved = |a: &JoinArm| match (a.untaken, a.arm) {
-                (Some(u), _) => untaken_proved(u.of) || narrowed(u.of),
-                (None, Some(arm)) => narrowed(arm) || out.iter().any(|inner| contains(arm, inner.of)),
-                (None, None) => false,
-            };
-            // A path past a gate may still not come back. Where it does, it
-            // speaks for nothing (`guard_region_witnesses`) if it proves
-            // nothing, or if no path leaves but past a gate: then the test
-            // drops no path and the value coming in stands.
-            for a in &mut after.arms {
-                a.mute = !a.gates.is_empty() && (!left || !proved(a));
-            }
-            if after.arms.is_empty() || !after.arms.iter().all(|a| a.mute || proved(a)) {
-                break;
-            }
-            out.push(after);
+        // A loop's test holding never leads out of it: only failing does.
+        let looped = self.construct_at(of, ControlKind::Loop { once: false, catches: Catches::Both });
+        let c = self.lifted_into(self.construct_at(of, ControlKind::Branch).or(looped)?);
+        if !(looped.is_some() || self.drops_a_path(c)) {
+            return None;
         }
-        out
+        let left = looped.is_some() || self.drops_by(c, false);
+        Some(GuardTest { plan: self, start: c.span, own: Some(self.after_join(c, None, Writes::NONE).0), left })
     }
 
     /// Where each path through `c` comes out of it: the end of every arm
@@ -1057,22 +1218,33 @@ impl<'v> JoinPlan<'v> {
             }
             return;
         }
+        if let Some((untaken, went, cond)) = self.untaken_path(c, writes) {
+            let paths = match cond {
+                Some(cond) => self.tested_paths(c, cond, Some(went), writes),
+                None => vec![read(entry_point(c))],
+            };
+            out.extend(paths.into_iter().map(|p| JoinArm { untaken: Some(untaken), ..p }));
+        }
+    }
+
+    /// The path through branch `c` that runs none of its arms, when its test
+    /// can send it there: the way the test went, and the test, unless the
+    /// path is read where the construct is entered.
+    fn untaken_path(&self, c: &'v Construct, writes: Writes<'_>) -> Option<(Untaken, bool, Option<Span>)> {
         let has = |b: bool| c.arms.iter().any(|a: &Arm| a.role.went() == Some(b));
         // A block tests nothing: its body runs every time it is reached.
-        if c.kind == ControlKind::Branch && !(has(true) && has(false)) && !c.arms.is_empty() {
-            let tested = c.cond.map_or(entry_point(c), |cond| cond.end);
-            // A test spelled after its arms (`$b = "" if $b->m`) still runs
-            // first, and the path that skips them leaves with what the test
-            // wrote. Text order can't put those writes ahead of the arm's,
-            // so that path reads past the test, arm writes and all: a
-            // wider answer, never a narrower one.
-            let went = Some(!has(true));
-            let paths = match c.cond {
-                Some(cond) if entry_point(c) < cond.end && writes.at.iter().any(|w| contains(cond, w.tokens)) => self.tested_paths(c, cond, went, writes),
-                _ => self.entry_paths(c, went, writes),
-            };
-            out.extend(paths.into_iter().map(|p| JoinArm { untaken: Some(Untaken { of: c.span, tested }), ..p }));
+        if c.kind != ControlKind::Branch || (has(true) && has(false)) || c.arms.is_empty() {
+            return None;
         }
+        let entry = entry_point(c);
+        // A test spelled after its arms (`$b = "" if $b->m`) still runs
+        // first, and the path that skips them leaves with what the test
+        // wrote. Text order can't put those writes ahead of the arm's,
+        // so that path reads past the test, arm writes and all: a
+        // wider answer, never a narrower one.
+        let read_past = |cond: &Span| entry == cond.end || (entry < cond.end && writes.at.iter().any(|w| contains(*cond, w.tokens)));
+        let tested = c.cond.map_or(entry, |cond| cond.end);
+        Some((Untaken { of: c.span, tested }, !has(true), c.cond.filter(read_past)))
     }
 
     /// Where control comes out at the end of arm `ai` of `c`: the paths out
@@ -1082,6 +1254,11 @@ impl<'v> JoinPlan<'v> {
         let a = &c.arms[ai];
         let k = self.index[&(c as *const Construct)];
         let ix = self.arm_ix(k, ai);
+        // Asked of the arm before what closes it: a branch in what a
+        // `return` hands out (`return $x ? 1 : 2`) runs ahead of the leaving.
+        if self.leaves[ix] || self.jumps_off[ix] {
+            return;
+        }
         let from = out.len();
         match self.closing(c, a, writes).filter(|k| reached.len() < 64 && !reached.iter().any(|r| std::ptr::eq(*r, *k))) {
             // A branch's arm holding a write that gives no kind would carry
@@ -1091,12 +1268,10 @@ impl<'v> JoinPlan<'v> {
             // past it stands the join of `c` itself.
             Some(inner)
                 if inner.kind == ControlKind::Branch
-                    && past(inner.span) < past(c.span)
+                    && landing(inner) < landing(c)
                     && writes.kindless.is_some_and(|e| inner.arms.iter().any(|a| contains(a.span, e))) =>
             {
-                if !self.leaves[ix] && !self.jumps_off[ix] {
-                    out.push(JoinArm { at: past(inner.span), arm: Some(a.span), untaken: None, gates: Vec::new(), mute: false })
-                }
+                out.push(JoinArm { at: landing(inner), arm: Some(a.span), untaken: None, gates: Vec::new(), mute: false })
             }
             Some(inner) if matches!(inner.kind, ControlKind::Branch | ControlKind::Try { .. } | ControlKind::Block { .. }) => {
                 reached.push(inner);
@@ -1104,7 +1279,6 @@ impl<'v> JoinPlan<'v> {
             }
             // Its paths out are paths through `a`, so what holds over `a` holds there.
             Some(inner) => out.extend(self.exit_points(inner, writes).into_iter().map(|p| JoinArm { arm: Some(a.span), ..p })),
-            None if self.leaves[ix] || self.jumps_off[ix] => {}
             None => out.push(JoinArm { at: a.tail, arm: Some(a.span), untaken: None, gates: Vec::new(), mute: false }),
         }
         // Every path out of the arm runs past the calls the arm itself makes.
@@ -1257,7 +1431,7 @@ impl<'v> JoinPlan<'v> {
             arms.sort_by_key(|a| (a.at, a.arm.map(|s| (s.start, s.end))));
             arms.dedup();
             if !lands.is_empty() && !arms.is_empty() {
-                out.push(BranchJoin { role: JoinRole::ArmStart, of, lands, arms });
+                out.push(BranchJoin { role: JoinRole::ArmStart, of, lands, until: None, arms });
             }
         };
         let handlers: Vec<Point> = c.arms.iter().filter(|a| a.role == ArmRole::Handler).map(|a| a.span.start).collect();
@@ -1292,56 +1466,167 @@ impl<'v> JoinPlan<'v> {
     /// (`None`: either). Read at the test's end alone, the place would hold
     /// what `A` proves over `B` in `A && B` also where `A` failed.
     fn tested_paths(&self, c: &'v Construct, cond: Span, went: Option<bool>, writes: Writes<'_>) -> Vec<JoinArm> {
-        self.value_paths(cond, c.cond_tail.unwrap_or(cond.end), went, writes)
+        self.value_paths(c, cond, c.cond_tail.unwrap_or(cond.end), went, writes)
     }
 
-    /// Each path out of the value `of`, ending at `tail`, on which it went
-    /// the way `went` says. A branch that closes it (`A && B`, `p ? A : B`)
-    /// leaves by the end of an operand, or past one it never ran. `A && B`
-    /// holds only by the end of `B`, and `A || B` fails only there. `A // B`
-    /// fails there, or where `A` is set and false. A branch
+    /// Each path out of the value `of` inside `c`, ending at `tail`, on
+    /// which it went the way `went` says. A branch that closes it (`A && B`,
+    /// `p ? A : B`) leaves by the end of an operand, or past one it never
+    /// ran. `A && B` holds only by the end of `B`, and `A || B` fails only
+    /// there; `A // B` fails there, or where `A` is set and false. A branch
     /// under anything else (`!(A && B)`) may have gone either way.
-    fn value_paths(&self, of: Span, tail: Point, went: Option<bool>, writes: Writes<'_>) -> Vec<JoinArm> {
-        let closing = self
-            .ends
-            .get(&tail)
-            .into_iter()
-            .flatten()
-            .map(|&i| &self.view.constructs[i])
-            .filter(|k| k.kind == ControlKind::Branch && contains(of, k.span))
-            // `$x = (A && B)` writes past every way out of the branch.
-            .filter(|k| !writes.any_past(k, of))
-            .min_by_key(|k| k.span.start);
-        let Some(k) = closing else { return vec![read(of.end)] };
-        let went = went.filter(|_| k.span == of);
-        if let [arm] = k.arms.as_slice() {
-            if went.is_some_and(|w| arm.role == ArmRole::When(w)) {
-                return self.value_paths(arm.span, arm.tail, went, writes);
-            }
-        }
+    ///
+    /// `A && B && C` is a branch whose test is a branch: its paths are taken
+    /// in one pass down the tests, never copied from one to the next.
+    fn value_paths(&self, mut c: &'v Construct, mut of: Span, mut tail: Point, mut went: Option<bool>, writes: Writes<'_>) -> Vec<JoinArm> {
         let mut out = Vec::new();
-        self.arm_points(k, &mut out, &mut vec![k], writes);
+        // The outermost branch none of whose arms ran, and its first path.
+        let mut untaken: Option<(usize, Untaken)> = None;
+        loop {
+            let ending = self.ending(c, of, tail, writes).filter(|k| k.kind == ControlKind::Branch);
+            let Some(k) = ending.min_by_key(|k| k.span.start) else {
+                out.push(read(tail));
+                break;
+            };
+            went = went.filter(|_| k.span == of);
+            if let [arm] = k.arms.as_slice() {
+                if went.is_some_and(|w| arm.role == ArmRole::When(w)) {
+                    (c, of, tail) = (k, arm.span, arm.tail);
+                    continue;
+                }
+            }
+            let from = out.len();
+            let mut reached = vec![k];
+            for ai in 0..k.arms.len() {
+                self.arm_end(k, ai, &mut out, &mut reached, writes);
+            }
+            let Some((past, way, cond)) = self.untaken_path(k, writes) else {
+                // A test that never comes out runs nothing after it.
+                if out.len() == from {
+                    out.push(read(tail));
+                }
+                break;
+            };
+            untaken.get_or_insert((out.len(), past));
+            let Some(cond) = cond else {
+                out.push(read(entry_point(k)));
+                break;
+            };
+            (c, of, tail, went) = (k, cond, k.cond_tail.unwrap_or(cond.end), Some(way));
+        }
+        if let Some((from, past)) = untaken {
+            out[from..].iter_mut().for_each(|p| p.untaken = Some(past));
+        }
         // Whether the calls a test makes come back is not asked of what runs
         // after it, on this path as on any other.
         out.iter_mut().for_each(|p| p.gates.clear());
-        // A test that never comes out runs nothing after it.
-        if out.is_empty() { vec![read(of.end)] } else { out }
+        crate::util::ghost_stats::count_by("joins.test_paths", out.len() as u64);
+        out
     }
 
     /// The outermost branch or loop inside arm `a` of `c` that ends where
     /// `a` does: its paths are the arm's, since nothing in the arm runs
-    /// after it. A write landing there that it does not hold
-    /// (`$x = f() || return`) does run after it, on every path out of it,
-    /// so the arm ends at the write; one in its test (`return unless
-    /// defined $r`, which hands `$r` on) runs before its arms.
+    /// after it.
     fn closing(&self, c: &Construct, a: &Arm, writes: Writes<'_>) -> Option<&'v Construct> {
+        self.ending(c, a.span, a.tail, writes).min_by_key(|k| k.span.start)
+    }
+
+    /// The constructs in `of`, a part of `c`, that end where it does, at
+    /// `tail`: the one way a walk goes from a construct into another. Each
+    /// is strictly smaller than `c`, so a walk ends. Being in `of` says less:
+    /// all of a macro's code stands at its one token, where the test of an
+    /// `if` holds the `if`.
+    ///
+    /// A write landing at the end that the construct does not hold
+    /// (`$x = f() || return`, `$x = (A && B)`) runs after it, on every path
+    /// out of it, so `of` ends at the write; one in its test (`return unless
+    /// defined $r`, which hands `$r` on) runs before its arms.
+    fn ending<'s>(&'s self, c: &'s Construct, of: Span, tail: Point, writes: Writes<'s>) -> impl Iterator<Item = &'v Construct> + 's {
         self.ends
-            .get(&a.tail)?
-            .iter()
+            .get(&tail)
+            .into_iter()
+            .flatten()
             .map(|&i| &self.view.constructs[i])
-            .filter(|k| !std::ptr::eq(*k, c) && k.span != c.span && contains(a.span, k.span))
-            .filter(|k| !writes.any_past(k, a.span))
-            .min_by_key(|k| k.span.start)
+            .filter(move |k| k.span != c.span && contains(c.span, k.span) && contains(of, k.span))
+            .filter(move |k| !writes.any_past(k, of))
+    }
+}
+
+/// A test some path past which is gone ([`JoinPlan::guard_test`]).
+pub struct GuardTest<'p, 'v> {
+    plan: &'p JoinPlan<'v>,
+    /// The construct it joins with: the one the test is of, or the one that
+    /// is lifted into.
+    start: Span,
+    /// The join past it; none for a statement that asserts, which has one
+    /// path on.
+    own: Option<BranchJoin>,
+    /// Whether some path leaves for good, not only past a gate.
+    left: bool,
+}
+
+impl GuardTest<'_, '_> {
+    /// The joins the test makes of a place bound from `bound_from`: past its
+    /// own construct, then out through each branch around it inside
+    /// `within`. One is made only where every path that comes out carries a
+    /// proof about the place. A path proves it when no arm runs on it and
+    /// the test proves something there (`untaken_proved`), when a test
+    /// narrows the place over the code it runs (`narrowed`: its arm, or for
+    /// a path no arm runs, its construct, which an arm narrowed around it
+    /// answers too), or when its arm holds a construct already joined.
+    pub fn joins(
+        &self,
+        within: Span,
+        bound_from: Option<Point>,
+        untaken_proved: impl Fn(Span) -> bool,
+        narrowed: impl Fn(Span) -> bool,
+    ) -> Vec<BranchJoin> {
+        use crate::model::witnesses::JoinRole;
+        let (plan, start) = (self.plan, self.start);
+        let asserts = self.own.is_none();
+        if !contains(within, start) || (asserts && !untaken_proved(start)) {
+            return Vec::new();
+        }
+        let mut out: Vec<BranchJoin> = Vec::new();
+        if asserts {
+            let on = JoinArm { untaken: Some(Untaken { of: start, tested: start.end }), ..read(before(start.start)) };
+            out.push(BranchJoin { role: JoinRole::After, of: start, lands: vec![past(start)], until: None, arms: vec![on] });
+        }
+        let outer = plan
+            .arms_holding(start.start)
+            .filter(|(k, _)| contains(k.span, start) && k.span != start)
+            .take_while(|(_, a)| contains(within, a.span))
+            // Past a loop the place holds what its exit joins, which no
+            // test inside it decides; a bare block runs once, and comes
+            // out where its paths do.
+            .take_while(|(k, _)| k.kind == ControlKind::Branch)
+            .filter(|(k, _)| !plan.is_lifted(k) && contains(within, k.span))
+            .map(|(k, _)| std::borrow::Cow::Owned(plan.after_join(k, None, Writes::NONE).0));
+        for after in self.own.iter().map(std::borrow::Cow::Borrowed).chain(outer) {
+            let proved = |a: &JoinArm| match (a.untaken, a.arm) {
+                (Some(u), _) => untaken_proved(u.of) || narrowed(u.of),
+                (None, Some(arm)) => narrowed(arm) || out.iter().any(|inner| contains(arm, inner.of)),
+                (None, None) => false,
+            };
+            // A path past a gate may still not come back. Where it does, it
+            // speaks for nothing (`guard_region_witnesses`) if it proves
+            // nothing, or if no path leaves but past a gate: then the test
+            // drops no path and the value coming in stands.
+            let mute = |a: &JoinArm| !a.gates.is_empty() && (!self.left || !proved(a));
+            let reaches = |a: &&JoinArm| bound_from.is_none_or(|b| b <= a.at);
+            let arms: Option<Vec<JoinArm>> = after
+                .arms
+                .iter()
+                .filter(reaches)
+                .map(|a| match mute(a) {
+                    true => Some(JoinArm { mute: true, ..a.clone() }),
+                    false => proved(a).then(|| a.clone()),
+                })
+                .collect();
+            let Some(arms) = arms.filter(|arms| !arms.is_empty()) else { break };
+            out.push(BranchJoin { arms, role: after.role, of: after.of, lands: after.lands.clone(), until: None });
+        }
+        out
     }
 }
 
@@ -1406,6 +1691,8 @@ pub struct BoundWrite {
     pub at: Point,
     /// The scope the write is made in.
     pub scope: super::ScopeId,
+    /// Where the write names the variable, where its producer states it.
+    pub target: Option<Point>,
     /// A plain assignment to a variable already bound, not its declaration.
     pub reassigns: bool,
     /// The expression whose whole value the write stores, where it stores
@@ -1565,7 +1852,14 @@ pub fn body_joins(
             read_at.entry(sid).or_default().push(r.span.start);
         }
     }
-    read_at.values_mut().for_each(|at| at.sort_unstable());
+    // A pack's reference to a plain write's target says `Read`; the token a
+    // write names its variable by reads nothing.
+    for (sid, at) in &mut read_at {
+        let mut targets: Vec<Point> = written[sid].iter().filter_map(|w| w.target).collect();
+        targets.sort_unstable();
+        at.retain(|p| targets.binary_search(p).is_err());
+        at.sort_unstable();
+    }
     let grows = |w: &BoundWrite| {
         let Some((_, body)) = bodies_around(scopes, &symbols[w.sym.0 as usize], w.scope, &body_of).into_iter().next() else { return false };
         let at = read_at.get(&w.sym).map_or(&[][..], Vec::as_slice);
@@ -1573,6 +1867,7 @@ pub fn body_joins(
     };
     let mut seen: HashSet<(super::SymbolId, super::ScopeId)> = HashSet::new();
     let mut entries: HashMap<super::SymbolId, EntryWrites> = HashMap::new();
+    let mut minted: HashSet<(super::SymbolId, Run)> = HashSet::new();
     for r in refs {
         if !matches!(r.kind, RefKind::Variable | RefKind::ContainerAccess) || !matches!(r.access, super::AccessKind::Read) {
             continue;
@@ -1599,18 +1894,24 @@ pub fn body_joins(
                 out.push(Witness { attachment: read_of(sid), source: source(), payload, span: Span { start: body.span.start, end: made.end } });
             }
             out.push(arm(&join, sid, from, None));
-            for run in entry.runs(first) {
-                let ws = entry.writes(&run);
-                if matches!(run, Run::Grown(_)) || ws.len() < SHARED_ENTRY_MIN {
-                    out.extend(ws.iter().map(|w| arm(&join, sid, w.at, w.value)));
-                    continue;
+            // The entry's own arms, and those of each run it is first to share.
+            let mut joins = vec![(join, from, entry.arms_from(first))];
+            while let Some((join, at, arms)) = joins.pop() {
+                for a in arms {
+                    let run = match a {
+                        EntryArm::Writes(ws) => {
+                            out.extend(ws.iter().map(|w| arm(&join, sid, w.at, w.value)));
+                            continue;
+                        }
+                        EntryArm::Shared(run) => run,
+                    };
+                    let of = entry.span(run);
+                    let part = WitnessAttachment::Join { place: Box::new(Place::variable(Binding::Lexical(sid))), of, role: JoinRole::Shared };
+                    out.push(Witness { attachment: join.clone(), source: source(), payload: WitnessPayload::Edge(part.clone()), span: Span { start: at, end: at } });
+                    if minted.insert((sid, run)) {
+                        joins.push((part, of.start, entry.arms_of(run)));
+                    }
                 }
-                let of = Span { start: ws[0].at, end: ws[ws.len() - 1].at };
-                let shared = WitnessAttachment::Join { place: Box::new(Place::variable(Binding::Lexical(sid))), of, role: JoinRole::Shared };
-                if entry.minted.insert(run.clone()) {
-                    out.extend(entry.writes(&run).iter().map(|w| arm(&shared, sid, w.at, w.value)));
-                }
-                out.push(Witness { attachment: join.clone(), source: source(), payload: WitnessPayload::Edge(shared), span: Span { start: from, end: from } });
             }
         }
     }
@@ -1679,9 +1980,10 @@ const SHARED_ENTRY_MIN: usize = 16;
 /// The writes to one variable that the bodies reading it may see at their
 /// entry. A named sub sees all of them and a body made at a point those from
 /// there on, so a file whose N subs each write and read one variable has
-/// N × N (body, write) pairs. The bodies share them instead, as runs that
-/// are one `Shared` join each ([`Run`]), named by the span from its first
-/// write to its last (no body's span starts where a write lands).
+/// N × N (body, write) pairs. The bodies share them instead, as runs to the
+/// last write that are one `Shared` join each ([`Run`]), named by the span
+/// from its first write to its last (no body's span starts where a write
+/// lands).
 struct EntryWrites<'w> {
     /// Some later-running body writes a part of the variable: every entry
     /// reads open, and such a write is no arm.
@@ -1692,22 +1994,28 @@ struct EntryWrites<'w> {
     fresh: Vec<&'w BoundWrite>,
     grown: Vec<&'w BoundWrite>,
     any_reassigns: bool,
-    minted: HashSet<Run>,
 }
 
-/// Writes that stand together as arms of an entry.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// A run of writes the entries share as one join.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Run {
     /// Every write: what a body that sees them all reads, so the recursion
     /// through the writes that grow the value is one, solved once.
     All,
-    /// A block of the fresh writes: a power of two long, starting at a
-    /// multiple of its length, so a suffix of them is at most log N blocks.
-    Fresh(std::ops::Range<usize>),
-    /// The writes from one on that may grow the value, never shared: each
-    /// waits on its own body's entry, and a join of them between the two is
-    /// one more recursion inside every entry's.
-    Grown(usize),
+    /// The fresh writes from one on: a block of them, and the run from the
+    /// block's end. A block is a power of two long and starts at a multiple
+    /// of its length, so a run is at most log N blocks deep and N runs hold
+    /// N log N writes between them. Runs nest rather than stand side by side
+    /// in an entry: a run's values are weighed against each other once,
+    /// where it is joined, and not again in every body.
+    FreshFrom(usize),
+}
+
+/// Arms of an entry, or of a run.
+enum EntryArm<'e, 'w> {
+    /// Each write an arm of its own.
+    Writes(&'e [&'w BoundWrite]),
+    Shared(Run),
 }
 
 impl<'w> EntryWrites<'w> {
@@ -1715,7 +2023,7 @@ impl<'w> EntryWrites<'w> {
         let mut kept: Vec<&BoundWrite> = ws.iter().copied().filter(|w| !inner_part(w)).collect();
         kept.sort_by_key(|w| w.at);
         let (grown, fresh) = kept.iter().copied().partition(|w| grows(w));
-        EntryWrites { opened: kept.len() < ws.len(), any_reassigns: kept.iter().any(|w| w.reassigns), kept, fresh, grown, minted: HashSet::new() }
+        EntryWrites { opened: kept.len() < ws.len(), any_reassigns: kept.iter().any(|w| w.reassigns), kept, fresh, grown }
     }
 
     fn first_at(&self, from: Point) -> usize {
@@ -1728,29 +2036,53 @@ impl<'w> EntryWrites<'w> {
         first < self.kept.len() && (self.any_reassigns || self.kept[self.kept.len() - 1].at >= from)
     }
 
-    /// The runs that make up the writes from `first` on.
-    fn runs(&self, first: usize) -> Vec<Run> {
+    /// The writes from `first` on, as arms. Those that may grow the value are
+    /// never shared short of [`Run::All`]: each waits on its own body's
+    /// entry, and a join of them between the two is one more recursion inside
+    /// every entry's.
+    fn arms_from(&self, first: usize) -> Vec<EntryArm<'_, 'w>> {
         let Some(from) = self.kept.get(first).map(|w| w.at) else { return Vec::new() };
         if first == 0 {
-            return vec![Run::All];
+            return vec![if self.kept.len() < SHARED_ENTRY_MIN { EntryArm::Writes(&self.kept) } else { EntryArm::Shared(Run::All) }];
         }
-        let n = self.fresh.len();
-        let mut out = vec![Run::Grown(self.grown.partition_point(|w| w.at < from))];
-        let mut at = self.fresh.partition_point(|w| w.at < from);
-        while at < n {
-            let len = 1usize << at.trailing_zeros().min((n - at).ilog2());
-            out.push(Run::Fresh(at..at + len));
-            at += len;
-        }
-        out
+        let grown = &self.grown[self.grown.partition_point(|w| w.at < from)..];
+        [EntryArm::Writes(grown)].into_iter().chain(self.fresh_from(self.fresh.partition_point(|w| w.at < from))).collect()
     }
 
-    fn writes(&self, run: &Run) -> &[&'w BoundWrite] {
-        match run {
-            Run::All => &self.kept,
-            Run::Fresh(of) => &self.fresh[of.clone()],
-            Run::Grown(first) => &self.grown[*first..],
+    /// The fresh writes from `at` on: block after block up to the first one
+    /// long enough to share, and the run from there.
+    fn fresh_from(&self, at: usize) -> Vec<EntryArm<'_, 'w>> {
+        let mut end = at;
+        while end < self.fresh.len() && self.block(end) < SHARED_ENTRY_MIN {
+            end += self.block(end);
         }
+        let run = (end < self.fresh.len()).then_some(EntryArm::Shared(Run::FreshFrom(end)));
+        [EntryArm::Writes(&self.fresh[at..end])].into_iter().chain(run).collect()
+    }
+
+    /// How long the block of fresh writes starting at `at` is.
+    fn block(&self, at: usize) -> usize {
+        1 << at.trailing_zeros().min((self.fresh.len() - at).ilog2())
+    }
+
+    /// The arms of a run's own join.
+    fn arms_of(&self, run: Run) -> Vec<EntryArm<'_, 'w>> {
+        match run {
+            Run::All => vec![EntryArm::Writes(&self.kept)],
+            Run::FreshFrom(at) => {
+                let end = at + self.block(at);
+                [EntryArm::Writes(&self.fresh[at..end])].into_iter().chain(self.fresh_from(end)).collect()
+            }
+        }
+    }
+
+    /// From a run's first write to its last.
+    fn span(&self, run: Run) -> Span {
+        let ws = match run {
+            Run::All => &self.kept[..],
+            Run::FreshFrom(at) => &self.fresh[at..],
+        };
+        Span { start: ws[0].at, end: ws[ws.len() - 1].at }
     }
 }
 
@@ -1840,7 +2172,7 @@ pub fn guard_region_witnesses(
     cut: impl Fn(Span) -> Option<Span>,
 ) -> Vec<crate::model::witnesses::Witness> {
     use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource, JOIN_SOURCE};
-    let BranchJoin { role, of, lands, arms } = join;
+    let BranchJoin { role, of, lands, until: _, arms } = join;
     let attachment = WitnessAttachment::Join { place: Box::new(place.clone()), of, role };
     // Every path out carries a proof, so the region is one too: under a
     // declared bound it reads by the guard rule, not as a write.
@@ -1890,7 +2222,7 @@ impl super::FileAnalysis {
     /// For every write a branch holds, the joins of that branch, from the
     /// write out to the variable's binding (or the callable the write runs
     /// in); for every test that proves something of a place, the region
-    /// joins it makes past its construct (`JoinPlan::guard_joins`), each cut
+    /// joins it makes past its construct (`GuardTest::joins`), each cut
     /// where the place is rebound or, for a member place, disturbed
     /// (`place_cut`). For an analysis whose variable facts are bound
     /// (`bind_variable_witnesses`).
@@ -1904,7 +2236,7 @@ impl super::FileAnalysis {
         untraced: &[UntracedWrite],
     ) {
         use super::{Binding, Place};
-        use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let mut view = std::borrow::Cow::Borrowed(view);
         // A call gates: its callee's own file says how it ends, read on the
         // effect lane at query time.
@@ -1967,10 +2299,10 @@ impl super::FileAnalysis {
             .enumerate()
             .filter_map(|(i, w)| match self.variable_binding_of(&w.name, w.at, w.scope).0 {
                 Binding::Lexical(sym) => Some(match self.flow_edges.get(i) {
-                    Some(fe) => BoundWrite { sym, at: w.at, scope: w.scope, reassigns: fe.reassigns, value: fe.stored_value(), part: false },
+                    Some(fe) => BoundWrite { sym, at: w.at, scope: w.scope, target: fe.target_token.map(|t| t.start), reassigns: fe.reassigns, value: fe.stored_value(), part: false },
                     // A part write stores no whole value: past a
                     // later-running body the variable may be what it left.
-                    None => BoundWrite { sym, at: w.at, scope: w.scope, reassigns: false, value: None, part: true },
+                    None => BoundWrite { sym, at: w.at, scope: w.scope, target: None, reassigns: false, value: None, part: true },
                 }),
                 _ => None,
             })
@@ -1992,9 +2324,13 @@ impl super::FileAnalysis {
         if view.constructs.is_empty() || (rows.is_empty() && guards.seeds.is_empty() && stores.is_empty()) {
             return;
         }
-        let mut minted: HashSet<(Place, Span, JoinRole)> = HashSet::new();
+        let mut minted = Minted::default();
         let mut joins: Vec<Witness> = Vec::new();
         let mut landings = Landings::default();
+        let mut proofs: Proofs<'_> = HashMap::new();
+        for (of, place, payload) in &guards.untaken {
+            proofs.entry(*of).or_default().push((place, payload));
+        }
         let bound: Vec<(Place, super::ScopeId)> = rows
             .iter()
             .map(|w| {
@@ -2018,12 +2354,13 @@ impl super::FileAnalysis {
                 _ => None,
             };
             let site = WriteSite { place, at, scope: w.scope, home: *home, bound_from, written: w.token, writes: Writes::of(&writes_of[place]) };
-            for (scope, join, arms) in self.write_joins(&plan, &site, &mut minted) {
-                landings.add(&WitnessAttachment::Variable { name: w.name.clone(), scope }, place, &join);
+            for (scope, join, arms) in self.write_joins(&plan, &site, &proofs, &mut minted) {
+                landings.add(place, &join, (scope != *home).then(|| self.scopes[scope.0 as usize].span.end));
                 joins.extend(arms);
             }
         }
-        joins.extend(landings.into_witnesses());
+        let stored = self.flow_edges.iter().zip(&bound).map(|(fe, (place, _))| Stored { place: place.clone(), value: fe.source, at: fe.target_at });
+        joins.extend(landings.into_witnesses(stored));
         // A member's writes join it as a variable's do; its place is its
         // own attachment, with no name to bind.
         let mut member_joins: Vec<Witness> = Vec::new();
@@ -2038,55 +2375,52 @@ impl super::FileAnalysis {
                 written: store.token,
                 writes: Writes::of(&writes_of[&store.place]),
             };
-            let read = WitnessAttachment::Place(Box::new(store.place.clone()));
-            for (_, join, arms) in self.write_joins(&plan, &site, &mut minted) {
-                landings.add(&read, &store.place, &join);
+            for (_, join, arms) in self.write_joins(&plan, &site, &proofs, &mut minted) {
+                landings.add(&store.place, &join, None);
                 member_joins.extend(arms);
             }
         }
-        member_joins.extend(landings.into_witnesses());
+        let stored = stores.iter().filter_map(|(s, _)| Some(Stored { place: s.place.clone(), value: s.value?, at: s.at }));
+        member_joins.extend(landings.into_witnesses(stored));
 
         // A test changes nothing a place holds, so its joins hold as
         // regions, and where one answers nothing the value coming in stands.
-        let mut proofs: Proofs<'_> = HashMap::new();
-        for (of, place, payload) in &guards.untaken {
-            proofs.entry(*of).or_default().push((place, payload));
-        }
         let rebinds = self.rebind_index_with(untraced);
         let mut regions: Vec<Witness> = Vec::new();
         let mut seen: HashSet<(Span, &Place)> = HashSet::new();
-        for (of, place, scope) in &guards.seeds {
-            if !seen.insert((*of, place)) {
-                continue;
-            }
-            let (home, bound_from) = match &place.root {
-                Binding::Lexical(sym) => (self.symbols[sym.0 as usize].scope, Some(self.symbols[sym.0 as usize].span.start)),
-                Binding::Receiver(sym) => (self.symbols[sym.0 as usize].scope, None),
-                Binding::Arguments(callable) => (*callable, None),
-                Binding::Package(..) => (super::outermost_scope(&self.scopes, *scope), None),
-            };
-            let reach = Reach::of(&self.scopes, *scope, home);
-            let found = plan.guard_joins(
-                *of,
-                false,
-                reach.within,
-                bound_from,
-                |of| proofs.get(&of).is_some_and(|ps| ps.iter().any(|(p, _)| *p == place)),
-                |arm| guards.narrowed.iter().any(|(p, over)| p == place && contains(*over, arm)),
-            );
-            for after in found {
-                if !minted.insert((place.clone(), after.of, after.role)) {
+        for asked in guards.seeds.chunk_by(|a, b| a.0 == b.0) {
+            let Some(test) = plan.guard_test(asked[0].0, false) else { continue };
+            for (of, place, scope) in asked {
+                if !seen.insert((*of, place)) {
                     continue;
                 }
-                let held = self.scopes[reach.holding_scope(&self.scopes, after.of).0 as usize].span.end;
-                let end = guards.bounds.get(&after.of).map_or(held, |&b| b.min(held));
-                regions.extend(guard_region_witnesses(place, after, end, &proofs, |region| {
-                    let cut = match place.is_variable() {
-                        true => rebinds.earliest_in(place, region),
-                        false => place_cut.and_then(|idx| idx.earliest_in(place, region)),
-                    };
-                    super::cut_region(region, [cut])
-                }));
+                let (home, bound_from) = match &place.root {
+                    Binding::Lexical(sym) => (self.symbols[sym.0 as usize].scope, Some(self.symbols[sym.0 as usize].span.start)),
+                    Binding::Receiver(sym) => (self.symbols[sym.0 as usize].scope, None),
+                    Binding::Arguments(callable) => (*callable, None),
+                    Binding::Package(..) => (super::outermost_scope(&self.scopes, *scope), None),
+                };
+                let reach = Reach::of(&self.scopes, *scope, home);
+                let found = test.joins(
+                    reach.within,
+                    bound_from,
+                    |of| proofs.get(&of).is_some_and(|ps| ps.iter().any(|(p, _)| *p == place)),
+                    |arm| guards.narrowed.iter().any(|(p, over)| p == place && contains(*over, arm)),
+                );
+                for after in found {
+                    if !minted.join(&place, &after) {
+                        continue;
+                    }
+                    let held = self.scopes[reach.holding_scope(&self.scopes, after.of).0 as usize].span.end;
+                    let end = guards.bounds.get(&after.of).map_or(held, |&b| b.min(held));
+                    regions.extend(guard_region_witnesses(place, after, end, &proofs, |region| {
+                        let cut = match place.is_variable() {
+                            true => rebinds.earliest_in(place, region),
+                            false => place_cut.and_then(|idx| idx.earliest_in(place, region)),
+                        };
+                        super::cut_region(region, [cut])
+                    }));
+                }
             }
         }
 
@@ -2106,28 +2440,35 @@ impl super::FileAnalysis {
         &self,
         plan: &JoinPlan<'_>,
         site: &WriteSite<'_>,
-        minted: &mut HashSet<(super::Place, Span, crate::model::witnesses::JoinRole)>,
+        proofs: &Proofs<'_>,
+        minted: &mut Minted,
     ) -> Vec<(super::ScopeId, BranchJoin, Vec<crate::model::witnesses::Witness>)> {
         use crate::model::witnesses::WitnessAttachment;
         let reach = Reach::of(&self.scopes, site.scope, site.home);
-        let holding: Vec<&Construct> = plan
+        let holding: Vec<_> = plan
             .arms_holding(site.at)
             .filter(|(_, a)| contains(a.span, site.written))
             .take_while(|(_, a)| contains(reach.within, a.span))
-            .filter(|(c, _)| !plan.is_lifted(c) && contains(reach.within, c.span))
+            .filter(|(c, _)| !plan.is_lifted(c))
+            .map(|(c, _)| (c, false))
+            .chain(plan.deciding_tests(site.written).map(|c| (c, true)))
+            .filter(|(c, _)| contains(reach.within, c.span))
             .filter(|(c, _)| site.bound_from.is_none_or(|b| !plan.binds_each_pass(c, b)))
-            .map(|(c, _)| c)
             .collect();
         let mut out = Vec::new();
         // The scope the write is held to, and the one around each construct
         // that carries it out.
         let held_in = WriteScopes {
             write: self.scopes[site.scope.0 as usize].span,
-            carried: holding.iter().map(|c| (c.span, self.scopes[reach.holding_scope(&self.scopes, c.span).0 as usize].span)).collect(),
+            carried: holding.iter().map(|&(c, _)| (c.span, self.scopes[reach.holding_scope(&self.scopes, c.span).0 as usize].span)).collect(),
         };
-        for c in holding {
+        for Holding { construct: c, tested, past_unread } in plan.held(holding) {
+            if tested && !minted.test(site.place, c) {
+                continue;
+            }
             let found = match c.kind {
-                ControlKind::Branch => plan.branch_joins(c, site.bound_from, &held_in, site.written, site.writes),
+                _ if tested => plan.tested_joins(c, site.bound_from, site.writes, false, past_unread),
+                ControlKind::Branch => plan.branch_joins(c, site.bound_from, &held_in, site.written, site.writes, past_unread),
                 ControlKind::Loop { .. } => plan.loop_joins(c, site.bound_from, site.writes, false),
                 ControlKind::Try { .. } => plan.try_joins(c, site.bound_from, site.writes),
                 ControlKind::Block { .. } => plan.block_joins(c, site.bound_from, site.writes),
@@ -2136,16 +2477,56 @@ impl super::FileAnalysis {
             // never sees them.
             let scope = reach.joins_scope(&self.scopes, c.span, &found);
             for join in found {
-                if !minted.insert((site.place.clone(), join.of, join.role)) {
+                if !minted.join(site.place, &join) {
                     continue;
                 }
                 let att = WitnessAttachment::Join { place: Box::new(site.place.clone()), of: join.of, role: join.role };
-                let arms = join_arms(&att, site.place, &join.arms, &Proofs::new());
+                let arms = join_arms(&att, site.place, &join.arms, proofs);
                 out.push((scope, join, arms));
             }
         }
         out
     }
+}
+
+/// The joins minted so far, by the place each is of: many writes of a place
+/// reach one construct, and each asks for the same.
+#[derive(Default)]
+pub struct Minted {
+    joins: HashSet<(super::Place, Span, crate::model::witnesses::JoinRole)>,
+    tests: HashSet<(super::Place, Span)>,
+}
+
+impl Minted {
+    /// Whether `join` of `place` is new.
+    pub fn join(&mut self, place: &super::Place, join: &BranchJoin) -> bool {
+        self.joins.insert((place.clone(), join.of, join.role))
+    }
+
+    /// Whether what `c`'s test does to `place` ([`JoinPlan::tested_joins`])
+    /// is still to be walked. Asked before the walk: a chain of `n` tests
+    /// holds writes `n` deep, each walk as long as the chain.
+    pub fn test(&mut self, place: &super::Place, c: &Construct) -> bool {
+        self.tests.insert((place.clone(), c.span))
+    }
+}
+
+/// A test and the arm it sends control to, going the way `went`.
+struct Decider<'v> {
+    construct: &'v Construct,
+    arm: &'v Arm,
+    cond: Span,
+    went: Option<bool>,
+}
+
+/// A construct around a write, and what is to be joined of the place there.
+pub struct Holding<'v> {
+    pub construct: &'v Construct,
+    /// The write is in its test ([`JoinPlan::deciding_tests`]).
+    pub tested: bool,
+    /// It is wholly the test of another one held for its test, whose arms
+    /// all start from the ways out of it.
+    pub past_unread: bool,
 }
 
 /// The scopes a write is held to on its way out of the constructs around it.
@@ -2175,43 +2556,74 @@ impl WriteScopes {
 /// hold every path of the inner one, so it alone says what the place holds
 /// there: a read takes both as facts of one point, and the inner one's
 /// narrower answer would stand for the whole.
+///
+/// So does an assignment of the place whose value holds the construct
+/// (`$x = do { $x = 5; Foo->new }`): it stores once the value is made, so
+/// what the construct left is replaced where its join would land.
 #[derive(Default)]
 pub struct Landings(Vec<Landing>);
 
+/// A place given a whole new value: what it is made of, and where the place
+/// holds it.
+pub struct Stored {
+    pub place: super::Place,
+    pub value: Span,
+    pub at: Point,
+}
+
 struct Landing {
-    /// The place as the read spells it.
-    read: crate::model::witnesses::WitnessAttachment,
     place: super::Place,
     of: Span,
     role: crate::model::witnesses::JoinRole,
     at: Point,
+    until: Option<Point>,
 }
 
 impl Landings {
-    /// `join` of `place` lands at each of its points, read as `read`.
-    pub fn add(&mut self, read: &crate::model::witnesses::WitnessAttachment, place: &super::Place, join: &BranchJoin) {
-        self.0.extend(join.lands.iter().map(|&at| Landing { read: read.clone(), place: place.clone(), of: join.of, role: join.role, at }));
+    /// `join` of `place` lands at each of its points. `held` is the end of
+    /// the scope it holds to, where the place outlives that scope. It lands
+    /// on the place, never on a name: at the landing the name may be an
+    /// inner variable's (`for my $x (@$x)`).
+    pub fn add(&mut self, place: &super::Place, join: &BranchJoin, held: Option<Point>) {
+        let until = join.until.into_iter().chain(held).min();
+        self.0.extend(join.lands.iter().map(|&at| Landing { place: place.clone(), of: join.of, role: join.role, at, until }));
     }
 
-    pub fn into_witnesses(self) -> Vec<crate::model::witnesses::Witness> {
+    /// The joins that stand, over what each place is `stored`.
+    pub fn into_witnesses(self, stored: impl IntoIterator<Item = Stored>) -> Vec<crate::model::witnesses::Witness> {
         use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource, JOIN_SOURCE};
+        if self.0.is_empty() {
+            return Vec::new();
+        }
+        let mut stores: HashMap<super::Place, std::collections::BTreeMap<Point, Vec<Span>>> = HashMap::new();
+        for s in stored {
+            stores.entry(s.place).or_default().entry(s.at).or_default().push(s.value);
+        }
+        // A store the construct ends with, before its join is read.
+        let replaced = |l: &Landing| {
+            l.of.end <= l.at
+                && stores
+                    .get(&l.place)
+                    .is_some_and(|at| at.range(l.of.end..=l.at).any(|(_, values)| values.iter().any(|&v| contains(v, l.of))))
+        };
         let mut here: HashMap<(&super::Place, Point), Vec<Span>> = HashMap::new();
         for l in &self.0 {
             here.entry((&l.place, l.at)).or_default().push(l.of);
         }
         let stands: Vec<bool> =
-            self.0.iter().map(|l| !here[&(&l.place, l.at)].iter().any(|&of| of != l.of && contains(of, l.of))).collect();
+            self.0.iter().map(|l| !here[&(&l.place, l.at)].iter().any(|&of| of != l.of && contains(of, l.of)) && !replaced(l)).collect();
         self.0
             .into_iter()
             .zip(stands)
             .filter(|(_, stands)| *stands)
-            .flat_map(|(Landing { read, place, of, role, at }, _)| {
+            .flat_map(|(Landing { place, of, role, at, until }, _)| {
+                let read = WitnessAttachment::Place(Box::new(place.clone()));
                 let join = WitnessAttachment::Join { place: Box::new(place), of, role };
                 [WitnessPayload::Reset, WitnessPayload::Edge(join)].map(|payload| Witness {
                     attachment: read.clone(),
                     source: WitnessSource::Builder(JOIN_SOURCE.into()),
                     payload,
-                    span: Span { start: at, end: at },
+                    span: Span { start: at, end: until.unwrap_or(at) },
                 })
             })
             .collect()
@@ -2496,14 +2908,6 @@ impl super::FileAnalysis {
         let source = || WitnessSource::Builder("untraced_write".into());
         let mut minted: Vec<Witness> = Vec::new();
         for w in self.witnesses.all() {
-            // A static member is read through its class, as a member, from
-            // any code that names the class: past whatever ran before.
-            if let (WA::Member { .. }, WP::Edge(WA::Place(p))) = (&w.attachment, &w.payload) {
-                if matches!(p.root, Binding::Lexical(sid) if stored.contains(&sid)) && p.path.is_empty() {
-                    minted.push(Witness { attachment: w.attachment.clone(), source: source(), payload: top.clone(), span: w.span });
-                }
-                continue;
-            }
             if let (WA::Expr(at), WP::Invoke { .. }) = (&w.attachment, &w.payload) {
                 if let Some(body) = body_of(*at) {
                     calls.push((*at, body));
@@ -2583,6 +2987,47 @@ impl super::FileAnalysis {
             self.witnesses.push(w);
         }
         laid
+    }
+
+    /// A member is read through its object or its class, by code that runs
+    /// after whatever else names it, so a read of it takes what the writes
+    /// seen here leave, or anything: each member an assignment may store to
+    /// takes one more write, of the top. A constant is set where it is
+    /// declared, an instance member with a declared type holds what the
+    /// declaration says whoever writes it, and a private one is written by
+    /// its own class, in this file.
+    // TODO(closed-stored-reads): a member reads closed once the whole
+    // program vouches for every file naming its class. Owner: the
+    // whole-program epic.
+    pub(crate) fn lay_unseen_member_writes(&mut self) {
+        use super::{Binding, SymbolFlags};
+        use crate::model::witnesses::{MemberAspect, Witness, WitnessAttachment as WA, WitnessPayload as WP, WitnessSource};
+        let spaces = self.member_spaces();
+        let mut stored: HashMap<WA, Span> = HashMap::new();
+        for w in self.witnesses.all() {
+            let WA::Member { aspect: MemberAspect::Holds, .. } = &w.attachment else { continue };
+            let WP::Edge(from) = &w.payload else { continue };
+            let written = match from {
+                WA::Place(p) => match p.root {
+                    Binding::Lexical(sid) if p.path.is_empty() => {
+                        let sym = self.symbol(sid);
+                        self.is_stored(sym)
+                            || (!sym.flags.intersects(SymbolFlags::CONSTANT | SymbolFlags::PRIVATE) && self.witnesses.bounds_of(from).next().is_none())
+                    }
+                    _ => false,
+                },
+                _ => true,
+            };
+            if written && w.attachment.is_stored_place(&spaces) {
+                stored.entry(w.attachment.clone()).or_insert(w.span);
+            }
+        }
+        let mut stored: Vec<(WA, Span)> = stored.into_iter().collect();
+        stored.sort_by_key(|(at, span)| ((span.start.row, span.start.column), format!("{at:?}")));
+        for (attachment, span) in stored {
+            let payload = crate::model::witnesses::StatedType::unknown().into();
+            self.witnesses.push(Witness { attachment, source: WitnessSource::Builder("unseen_write".into()), payload, span });
+        }
     }
 
     /// Where the callable whose body is `body` is named: ahead of the body.

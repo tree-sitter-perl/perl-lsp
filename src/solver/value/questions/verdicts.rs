@@ -109,4 +109,17 @@ impl<K: Kinds> Value<K> {
             _ => IsA::Unsaid,
         }
     }
+
+    /// Whether no arm of the value can be an object of `class` itself: an
+    /// arm's own class is the one it names or one below it, so `class` must
+    /// be neither. The other way is never proved: no value says which class
+    /// below its own an object is of.
+    pub fn is_never_exactly(&self, class: &str, order: &dyn TypeOrder) -> bool {
+        let arms = self.receiver_arms();
+        self.is_known()
+            && !self.receiver_is_open()
+            && !arms.is_empty()
+            && order.ancestry_closed(class)
+            && arms.iter().all(|a| a.class_name().is_some_and(|c| !order.isa(class, c)))
+    }
 }

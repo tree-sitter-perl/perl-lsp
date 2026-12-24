@@ -6,7 +6,7 @@
 //! the paid set's queue and in the open frame. So this module keeps all of
 //! them private and `hit` is the one function that takes an answer.
 
-use super::{add, Cost, CostNode, Fixed, Span, Walk, FRAMES, LOG};
+use super::{add, Cost, CostNode, Fixed, Runs, Span, Walk, FRAMES, LOG};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -85,19 +85,30 @@ pub(super) struct Owed {
     node: Arc<CostNode>,
     cost: Cost,
     nodes: Vec<Arc<CostNode>>,
-}
-
-impl Owed {
-    pub(super) fn cost(&self) -> Cost {
-        self.cost
-    }
+    pub(super) fits: bool,
 }
 
 /// The exact charge of a hit on `node` now, every bound before it settled.
-pub(super) fn owed(node: &Arc<CostNode>) -> Owed {
+/// More than `room`, it is what was counted when that showed, and the rest of
+/// the graph is not walked. A query near its limit is refused at answer after
+/// answer, each time over most of the graph it cannot afford; and one that
+/// has to take such an answer (a cut one) is spent whatever else it holds.
+pub(super) fn owed(node: &Arc<CostNode>, room: impl Fn(Cost) -> bool) -> Owed {
     settle();
-    let (cost, nodes) = LEDGER.with(|l| l.borrow().paid.unpaid(node));
-    Owed { node: Arc::clone(node), cost, nodes }
+    let (cost, nodes) = LEDGER.with(|l| {
+        let mut l = l.borrow_mut();
+        let (cost, nodes) = l.paid.unpaid(node, &room);
+        l.walked += nodes.len() as u64;
+        (cost, nodes)
+    });
+    let fits = room(cost);
+    Owed { node: Arc::clone(node), cost, nodes, fits }
+}
+
+/// Whether the query has walked more of its hits' graphs than it has done
+/// work.
+pub(super) fn overwalked() -> bool {
+    LEDGER.with(|l| l.borrow().walked) > upper().work
 }
 
 /// Take `node` for nothing, when the query took or closed this very node
@@ -119,7 +130,7 @@ pub(super) fn hit(charged: Charged) {
                 l.log(Pending::Bounded(Arc::clone(node), cost));
                 (Arc::clone(node), cost)
             }
-            Charged::Exact(Owed { node, cost, nodes }) => {
+            Charged::Exact(Owed { node, cost, nodes, .. }) => {
                 l.paid.pay(&node, &nodes);
                 l.taken.insert(Arc::as_ptr(&node) as usize);
                 (node, cost)
@@ -190,6 +201,12 @@ fn settle() {
     }
 }
 
+/// How many nodes the open query counted to decide hits.
+#[cfg(test)]
+pub(super) fn walked() -> u64 {
+    LEDGER.with(|l| l.borrow().walked)
+}
+
 /// How many closes and bounds wait to be settled.
 #[cfg(test)]
 pub(super) fn pending() -> usize {
@@ -239,8 +256,9 @@ impl Paid {
         self.mark(node);
     }
 
-    /// What `node` costs on top of what is paid, and the nodes that pays for.
-    fn unpaid(&self, node: &Arc<CostNode>) -> (Cost, Vec<Arc<CostNode>>) {
+    /// What `node` costs on top of what is paid, and the nodes that pays for,
+    /// counted until it is more than `room` takes.
+    fn unpaid(&self, node: &Arc<CostNode>, room: impl Fn(Cost) -> bool) -> (Cost, Vec<Arc<CostNode>>) {
         let mut seen: HashSet<usize, Fixed> = HashSet::default();
         let mut counted = Vec::new();
         let mut stack = vec![node];
@@ -251,8 +269,12 @@ impl Paid {
             }
             cost = add(cost, n.own);
             counted.push(Arc::clone(n));
+            if !room(cost) {
+                break;
+            }
             stack.extend(n.deps.iter());
         }
+        super::super::ghost_stats::count_by("budget.meter.walked", counted.len() as u64);
         (cost, counted)
     }
 }
@@ -264,8 +286,7 @@ impl Paid {
 #[derive(Default)]
 struct Cover {
     waiting: Vec<Arc<CostNode>>,
-    /// Per query, disjoint runs: start to end.
-    runs: std::collections::HashMap<u64, std::collections::BTreeMap<u64, u64>, Fixed>,
+    runs: Runs,
     sum: Cost,
 }
 
@@ -274,7 +295,7 @@ impl Cover {
         for n in std::mem::take(&mut self.waiting) {
             for s in n.runs().iter() {
                 self.sum = add(self.sum, self.uncovered(s));
-                self.lay(s);
+                self.runs.lay(s);
             }
         }
         self.sum
@@ -287,21 +308,10 @@ impl Cover {
             return Cost::default();
         }
         let whole = s.log.sum(s.lo, s.hi);
-        let Some(runs) = self.runs.get(&s.log.id) else { return whole };
-        runs.range(..=s.hi).rev().take_while(|&(_, &hi)| hi >= s.lo).fold(whole, |c, (&lo, &hi)| {
-            let held = s.log.sum(lo.max(s.lo), hi.min(s.hi));
+        self.runs.held(s).fold(whole, |c, (lo, hi)| {
+            let held = s.log.sum(lo, hi);
             Cost { work: c.work - held.work, bytes: c.bytes - held.bytes }
         })
-    }
-
-    fn lay(&mut self, s: &Span) {
-        let runs = self.runs.entry(s.log.id).or_default();
-        let (mut lo, mut hi) = (s.lo, s.hi);
-        while let Some((&l, &h)) = runs.range(..=hi).next_back().filter(|&(_, &h)| h >= lo) {
-            runs.remove(&l);
-            (lo, hi) = (lo.min(l), hi.max(h));
-        }
-        runs.insert(lo, hi);
     }
 
     /// `total`, were `node` hit too, not taking it.
@@ -324,6 +334,8 @@ struct Ledger {
     /// nothing more, settled or not, since a paid node stays paid.
     taken: HashSet<usize, Fixed>,
     cover: Cover,
+    /// Nodes counted to decide hits (`owed`).
+    walked: u64,
 }
 
 enum Pending {
@@ -348,7 +360,7 @@ impl Ledger {
             match p {
                 Pending::Closed(n) => self.paid.mark(&n),
                 Pending::Bounded(n, charged) => {
-                    let (cost, counted) = self.paid.unpaid(&n);
+                    let (cost, counted) = self.paid.unpaid(&n, |_| true);
                     self.paid.pay(&n, &counted);
                     excess = add(excess, Cost { work: charged.work.saturating_sub(cost.work), bytes: charged.bytes.saturating_sub(cost.bytes) });
                 }

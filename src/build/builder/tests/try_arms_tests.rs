@@ -8,7 +8,7 @@ fn class(n: &str) -> InferredType {
 }
 
 fn either(a: &str, b: &str) -> Option<InferredType> {
-    crate::model::file_analysis::join_all(&[class(a), class(b)], &crate::model::file_analysis::Unordered)
+    Some(InferredType::Union(crate::model::file_analysis::UnionArms::unjoined(vec![class(a), class(b)])))
 }
 
 fn completes(fa: &FileAnalysis, name: &str) -> bool {

@@ -3427,6 +3427,52 @@ function f($x, $y) {
     assert_eq!(fa.inferred_type_via_bag("y", at(src, "return", 0)), None, "not the exit's own arm");
 }
 
+/// A test of an assignment tests what it wrote, and each later clause of an
+/// `if` starts from the last test that ran, with what that test wrote.
+#[cfg(feature = "php")]
+#[test]
+fn a_test_that_assigns_proves_what_it_wrote() {
+    let read = |body: &str| {
+        let src = format!(
+            "<?php\nclass Foo {{}}\nclass Bar {{}}\nfunction nx(): ?Foo {{ return r() ? new Foo() : null; }}\nfunction f() {{\n    $x = new Bar();\n    {body}\n}}\n"
+        );
+        php(&src).inferred_type_via_bag("x", at(&src, "$x->run", 0)).as_ref().map(crate::model::file_analysis::format_inferred_type)
+    };
+    for body in [
+        "if ($x = nx()) { $x->run(); }",
+        "if (!$x = nx()) { return; } $x->run();",
+        "if (($x = nx()) === null) { return; } $x->run();",
+        "if (null !== ($x = nx())) { $x->run(); }",
+        "if (is_null($x = nx())) { return; } $x->run();",
+        "if (r() && $x = nx()) { $x->run(); }",
+        "if (r() || !($x = nx())) { return; } $x->run();",
+        "$x = nx(); if (!$x || !($x = nx())) { return; } $x->run();",
+        "if (r()) { } elseif (!($x = nx())) { } else { $x->run(); }",
+        "for (; r() && ($x = new Foo()); r()) { $x->run(); }",
+    ] {
+        assert_eq!(read(body).as_deref(), Some("Foo"), "{body}");
+    }
+    assert_eq!(read("if (r()) { } elseif ($x = null) { } elseif (r()) { } else { $x->run(); }").as_deref(), Some("Undef"));
+    assert_eq!(read("if (r() && ($x = new Foo())) { } else if (r()) { $x = null; } else { $x->run(); }").as_deref(), Some("Bar|Foo"));
+}
+
+/// A write that runs after a test, in the rest of its condition, leaves a
+/// value the test never saw.
+#[cfg(feature = "php")]
+#[test]
+fn a_write_after_a_test_ends_what_it_proved() {
+    let read = |body: &str, var: &str| {
+        let src = format!("<?php\nclass Foo {{}}\nclass Bar {{}}\nfunction f($x, $y) {{\n    {body}\n}}\n");
+        php(&src).inferred_type_via_bag(var, at(&src, "$x->run", 0))
+    };
+    let class = |c: &str| Some(InferredType::ClassName(c.into()));
+    assert_eq!(read("if ($x instanceof Foo && ($x = new Bar())) { $x->run(); }", "x"), class("Bar"));
+    assert_eq!(read("while ((($y && ($x = new Bar())))) { $x->run(); }", "x"), class("Bar"), "parentheses change nothing");
+    assert_eq!(read("if ($x instanceof Foo && ($x = new Bar())) { } else { return; } $x->run();", "x"), class("Bar"));
+    assert_eq!(read("if (($x = $y) && $x instanceof Foo) { $x->run(); }", "x"), class("Foo"));
+    assert_eq!(read("if ($x instanceof Foo && ($y = 1)) { $x->run(); }", "x"), class("Foo"));
+}
+
 /// An `if` with no later clause whose body leaves the block leaves the
 /// rest of the block to run where its condition fails: `die` in either
 /// spelling, `exit`, and an exit after work or a comment, or before more
@@ -4135,8 +4181,8 @@ fn a_literal_types_and_an_initializer_flows_into_its_property() {
     assert_eq!(ty("a"), Some(T::Numeric));
     assert_eq!(ty("b"), Some(T::String));
     assert_eq!(ty("c"), Some(T::Bool));
-    assert_eq!(ty("d"), Some(T::String), "the initializer of an untyped property");
-    assert_eq!(ty("e"), Some(T::Numeric));
+    assert_eq!(ty("d"), Some(T::Open(Box::new(T::String))), "the initializer of an untyped property, or what another file writes");
+    assert_eq!(ty("e"), Some(T::Open(Box::new(T::Numeric))));
 }
 
 const FLOWING_LITERALS: &str = "<?php
@@ -6116,6 +6162,34 @@ fn a_declared_array_is_a_map() {
     assert_eq!(shown("c"), "array");
 }
 
+/// A loop over an array with named keys binds each of its values, whether the
+/// array is written there, built in a loop or returned.
+#[cfg(feature = "php")]
+#[test]
+fn a_loop_over_a_map_binds_its_values() {
+    let fa = php("<?php
+function a() { $m = ['k' => 1]; foreach ($m as $x) { return $x; } }
+function b(array $ys) { $r = []; foreach ($ys as $y) { $r['k'] = 's'; } foreach ($r as $x) { return $x; } }
+function g($c) { if ($c) { return [2]; } return ['k' => 's']; }
+function e($c) { foreach (g($c) as $x) { return $x; } }
+function n($c) { foreach ([['k' => 1]] as $m) { foreach ($m as $x) { return $x; } } }
+");
+    let ret = |name: &str| fa.sub_return_type_at_arity(name, None).map(|t| fa.render_type(&t)).unwrap_or_default();
+    assert_eq!(["a", "b", "e", "n"].map(ret), ["int|float", "string", "int|float|string", "int|float"]);
+}
+
+/// A letter of a string is a string.
+#[cfg(feature = "php")]
+#[test]
+fn a_letter_of_a_string_is_a_string() {
+    let fa = php("<?php
+function a() { $s = 'abc'; return $s[0]; }
+function b(string $s) { return $s[2]; }
+");
+    let ret = |name: &str| fa.sub_return_type_at_arity(name, None).map(|t| fa.render_type(&t)).unwrap_or_default();
+    assert_eq!(["a", "b"].map(ret), ["string"; 2]);
+}
+
 /// A `foreach` value holds an element of what it iterates, its key a key.
 #[cfg(feature = "php")]
 #[test]
@@ -6319,11 +6393,35 @@ class F {
     // No code writes a constant: what it declares is all it holds.
     let closed: Vec<String> = ["x", "o", "fr", "d"].iter().map(|v| shown(v)).collect();
     assert_eq!(closed, ["array{string, string}"; 4]);
-    // A property is written by code this file need not hold, and its open
+    // The parts of a property's value are open, static or not, and an open
     // tuple ends as an open shape does; a static one is the class's, set
     // past whatever ran before, so the whole value is open too.
     let open: Vec<String> = ["s", "b", "m"].iter().map(|v| shown(v)).collect();
     assert_eq!(open, ["array{string|…, string|…, …}|…", "array{string|…, string|…, …}", "array{k: Hopefully<int|float|…>, …}"]);
+}
+
+/// A property's default is one write among those other files may make, so a
+/// read is what the writes seen leave or anything; a declared type holds
+/// whoever writes, and no code writes a constant.
+#[cfg(feature = "php")]
+#[test]
+fn a_property_default_is_one_write_among_others() {
+    use crate::model::file_analysis::InferredType as T;
+    let ret = |member: &str, read: &str| {
+        php(&format!("<?php\nclass C {{ {member}\nfunction f() {{ return {read}; }} }}\n")).sub_return_type_at_arity("f", Some(0))
+    };
+    let open = |t: T| Some(T::Open(Box::new(t)));
+    assert_eq!(ret("public $p = null;", "$this->p"), Some(T::Unknown), "null, or anything");
+    assert_eq!(ret("public $p = '';", "$this->p"), open(T::String));
+    assert_eq!(ret("public $p = 1;", "$this->p"), ret("public static $p = 1;", "self::$p"), "an instance property reads as a static one");
+    assert_eq!(ret("function w() { $this->q = 1; }", "$this->q"), open(T::Numeric), "a property no declaration names");
+    assert_eq!(ret("public int $p = 1;", "$this->p"), Some(T::Numeric), "a declared type");
+    assert_eq!(ret("private $p = 1;", "$this->p"), Some(T::Numeric), "a private property, written by its own class");
+    assert_eq!(ret("protected $p = 1;", "$this->p"), open(T::Numeric), "a subclass writes a protected one");
+    assert_eq!(ret("const P = 1;", "self::P"), Some(T::Numeric), "a constant");
+    let looped = php("<?php\nclass C { public $p = null;\nfunction f() { foreach ($this->p as $x) { return $x; } return 1; } }\n");
+    assert_ne!(looped.sub_return_type_at_arity("f", Some(0)), Some(T::Never));
+    assert_ne!(looped.inferred_type_via_bag("x", tree_sitter::Point { row: 2, column: 52 }), Some(T::Never), "the loop may run");
 }
 
 /// A static property, a global and a function's static local are places
@@ -6353,9 +6451,36 @@ fn a_list_a_loop_turns_into_a_map_settles() {
         let fa = php(&format!("<?php\nfunction f($k) {{\n    $h = [];\n    while (1) {{ {body} }}\n    return $h;\n}}\n"));
         fa.sub_return_type_at_arity("f", None).map(|t| fa.render_type(&t)).unwrap_or_default()
     };
+    // One rest holds the values under numbers and under other keys, so `a`,
+    // missing where the loop never ran, may hold any of them.
     assert_eq!(ret("$h[$k] = 1; $h['a'] = 1;"), "array{a: Hopefully<int|float>, …}", "a computed key, then a named one");
     assert_eq!(ret("unset($h['a']);"), "array", "a key taken out");
-    assert_eq!(ret("$h[$k] = 1; if ($k) { $h['a'] = 1; }"), "array{a: Hopefully<int|float|…>, …}", "a named key on one path");
+    assert_eq!(ret("$h[$k] = 1; if ($k) { $h['a'] = 1; }"), "array{a: Hopefully<int|float>, …}", "a named key on one path");
+}
+
+/// What the file holds beside a sub changes nothing it returns: two lists and
+/// a map join to one type whichever the solver met first.
+#[cfg(feature = "php")]
+#[test]
+fn a_list_and_a_map_join_the_same_beside_another_function() {
+    let f = "
+    public function f(int $x, array $ys) {
+        if ($x == 1) { return [1]; }
+        if ($x == 2) { $r = []; foreach ($ys as $y) { $r[] = 's'; } return $r; }
+        return ['k' => 1];
+    }
+    public function at($x, array $ys) { $v = $this->f($x, $ys); return $v[0]; }
+}
+";
+    let e = "    public function e(int $x) { if ($x) { return ['k' => 1]; } return 5; }";
+    let returns = |src: String, name: &str| {
+        let fa = php(&src);
+        fa.sub_return_type_at_arity(name, None).map(|t| fa.render_type(&t)).unwrap_or_default()
+    };
+    for (name, says) in [("f", "array{k: Hopefully<int|float>, …}"), ("at", "Hopefully<int|float|string>")] {
+        assert_eq!(returns(format!("<?php\nclass A {{{f}"), name), says, "{name}");
+        assert_eq!(returns(format!("<?php\nclass A {{\n{e}{f}"), name), says, "{name}, beside `e`");
+    }
 }
 
 /// A list is a map keyed by position (`Subsumption::ListIntoMap`): a key
@@ -6392,4 +6517,23 @@ function f($c, $i) {
             "array{a: int|float, …}",
         ]
     );
+}
+/// What a loop over nothing binds has no type: PHP's own functions fill an
+/// array they take by reference, which no fact here says, so an empty value
+/// is no proof that the loop never runs. What does fill it still binds.
+#[test]
+fn a_loop_over_nothing_in_sight_gives_no_answer() {
+    for (before, looped, want) in [
+        ("$c = []; preg_match_all('/./', $q, $c);", "$c[0]", None),
+        ("$c = []; preg_match_all('/./', $q, $c);", "$c", None),
+        ("$c = null; preg_match('/./', $q, $c);", "$c", None),
+        ("$c = ['a' => 1];", "$c['b']", None),
+        ("if ($q) { $c = null; } else { $c = [1]; }", "$c", Some(InferredType::Numeric)),
+    ] {
+        let src = format!("<?php\nfunction f($q) {{ {before} foreach ({looped} as $x) {{ $y = $x; return 1; }} }}\n");
+        let at = crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(1, src.lines().nth(1).unwrap().find("return").unwrap()));
+        let fa = php(&src);
+        assert_eq!(fa.inferred_type_via_bag_ctx("x", at, None), want, "{src}");
+        assert_eq!(fa.inferred_type_via_bag_ctx("y", at, None), want, "{src}");
+    }
 }

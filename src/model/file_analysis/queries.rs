@@ -359,13 +359,13 @@ impl FileAnalysis {
     /// tests that assert on raw seed state.
     #[cfg(test)]
     pub fn inferred_type(&self, var_name: &str, point: Point) -> Option<&InferredType> {
-        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
+        use crate::model::witnesses::{BagType, WitnessAttachment, WitnessPayload};
         let scope = self.scope_at(point)?;
         let place = Place::variable(self.variable_binding_of(var_name, point, scope).0);
         let mut best: Option<(&InferredType, Point)> = None;
         for w in self.witnesses.iter_attachment(&WitnessAttachment::Place(Box::new(place))) {
             if w.span.start > point { continue; }
-            let WitnessPayload::InferredType(t) = &w.payload else { continue };
+            let WitnessPayload::InferredType(BagType(t)) = &w.payload else { continue };
             if best.is_none() || w.span.start > best.unwrap().1 {
                 best = Some((t, w.span.start));
             }
@@ -546,47 +546,12 @@ impl FileAnalysis {
             WitnessAttachment,
         };
 
-        // The call's value enters at its `Expr`, where brand overlays sit.
-        let att = WitnessAttachment::Expr(self.refs[ref_idx].span);
-        let reg = ReducerRegistry::with_defaults();
-        let ctx = self.bag_context(module_index);
-        // Thread the receiver's resolved type so a receiver-relative
-        // return (`Operator(RowOf(Receiver))` — DBIC `find`/`search`)
-        // projects at query time. The receiver lives at the call ref's
-        // `invocant_span`; resolve it tree-free via `expr_type_at_span`
-        // (recurses through inner chain hops). This is what lets a
-        // chained-method-return invocant — `$rs->find(1)->name`, where
-        // `->name`'s receiver is the `find` call, not a variable — type
-        // `find`'s return as the Row class without an intermediate var.
+        // The call's value enters at its `Expr`, where brand overlays sit. The
+        // `Invoke` there names its own receiver and arguments: a receiver on
+        // this question would be what the ENCLOSING sub was called on, and a
+        // chain that starts at `$self` would be walked again from its end.
         let own_span = self.refs[ref_idx].span;
-        let receiver = if let RefKind::MethodCall { invocant_span: Some(span), .. } =
-            &self.refs[ref_idx].kind
-        {
-            // Only chase a receiver whose span is STRICTLY inside the
-            // call's own span — a genuine inner chain hop. Equal-or-wider
-            // spans (degenerate overlapping refs route branding can emit)
-            // would recurse back onto this same call; skipping them keeps
-            // the receiver `None` (build-time chain typing already pinned
-            // those via `bag_query_call`).
-            let strictly_inside = (span.start.row, span.start.column)
-                >= (own_span.start.row, own_span.start.column)
-                && (span.end.row, span.end.column) <= (own_span.end.row, own_span.end.column)
-                && *span != own_span;
-            if strictly_inside {
-                self.expr_type_at_span(*span, module_index)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        let q = ReducerQuery::new(&att, Some(&ctx))
-            .with_receiver(receiver.clone())
-            .with_args(crate::model::witnesses::CallArgs::passed(Vec::new(), None));
-        let primary = match reg.query_reading(&self.witnesses, &q, reads) {
-            ReducedValue::Type(t) => Some(t),
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
-        };
+        let primary = self.bag_query_expr_span(own_span, module_index, reads);
         // Fallback for a chain receiver whose class the BUILDER couldn't
         // pin (so `emit_method_call_return_edges` never emitted the
         // `Expression → Edge(Member{package, method})` for this
@@ -598,7 +563,15 @@ impl FileAnalysis {
         // the primary Expression query is empty AND the receiver's class
         // is known, so ordinary calls (whose build edge already answered)
         // are untouched.
-        let resolved = primary.or_else(|| {
+        primary.or_else(|| {
+            let RefKind::MethodCall { invocant_span: Some(span), .. } = &self.refs[ref_idx].kind else { return None };
+            // Only a receiver whose span is STRICTLY inside the call's own is
+            // an inner chain hop. An equal or wider one (overlapping refs that
+            // route branding emits) would recurse back onto this same call.
+            let strictly_inside = (span.start.row, span.start.column) >= (own_span.start.row, own_span.start.column)
+                && (span.end.row, span.end.column) <= (own_span.end.row, own_span.end.column)
+                && *span != own_span;
+            let receiver = strictly_inside.then(|| self.expr_type_at_span(*span, module_index)).flatten();
             let class = receiver.as_ref()?.class_name()?.to_string();
             let method = crate::model::conventions::MethodToken::parse(
                 &self.refs[ref_idx].target_name,
@@ -607,15 +580,15 @@ impl FileAnalysis {
             .to_string();
             let arity = self.refs[ref_idx].arg_count.map(|c| c as u32);
             let moc = WitnessAttachment::returns_of(class, method);
+            let ctx = self.bag_context(module_index);
             let mq = ReducerQuery::new(&moc, Some(&ctx))
                 .with_arity(arity)
                 .with_receiver(receiver);
-            match reg.query_reading(&self.witnesses, &mq, reads) {
+            match ReducerRegistry::with_defaults().query_reading(&self.witnesses, &mq, reads) {
                 ReducedValue::Type(t) => Some(t),
                 ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
             }
-        });
-        resolved
+        })
     }
 
     /// Registry query against `Expr(span)` — the bag attachment the
@@ -1136,26 +1109,26 @@ impl FileAnalysis {
     }
 
     /// Bind facts that hold over a region to their places, each cut at the
-    /// first rebind of its binding inside the region; one rebound before
-    /// its region opens holds nowhere.
-    pub(crate) fn bind_variable_regions(&mut self, facts: Vec<crate::model::witnesses::Witness>, untraced: &[super::UntracedWrite]) {
+    /// first rebind of its binding inside the region; one rebound between
+    /// its test and the region holds nowhere.
+    pub(crate) fn bind_variable_regions(&mut self, facts: Vec<super::VariableRegion>, untraced: &[super::UntracedWrite]) {
         use crate::model::witnesses::WitnessAttachment;
         if facts.is_empty() {
             return;
         }
         let rebinds = self.rebind_index_with(untraced);
         let mut held = Vec::with_capacity(facts.len());
-        for mut w in facts {
+        for super::VariableRegion { fact: mut w, since } in facts {
             bind_variable_witness(&mut w, &self.scopes, |n, at, sc| self.variable_binding_of(n, at, sc));
             let place = match &w.attachment {
                 WitnessAttachment::Uses(of) => &**of,
                 a => a,
             };
-            let cut = match place {
-                WitnessAttachment::Place(p) => rebinds.earliest_in(p, w.span),
+            let written = |over| match place {
+                WitnessAttachment::Place(p) => rebinds.earliest_in(p, over),
                 _ => None,
             };
-            let Some(span) = cut_region(w.span, [cut]) else { continue };
+            let Some(span) = super::proved_region(w.span, since.as_slice(), written) else { continue };
             w.span = span;
             held.push(w);
         }

@@ -338,3 +338,37 @@ fn a_fluent_answer_settles_to_the_callers_own_value() {
         assert!(!matches!(t, Some(InferredType::FirstParam { .. })), "{body}: the Self leaked out: {t:?}");
     }
 }
+
+/// `@_` is an array: what a sub takes off it or writes to it is what every
+/// later read of it sees, `&second;` and `goto &second` among them. Each
+/// want is perl's.
+#[test]
+fn an_edit_of_the_argument_array_is_a_write_like_any_other() {
+    use crate::model::file_analysis::format_type_shape;
+    for (edit, passed, want) in [
+        ("unshift @_, 'p'; return &second", "P->new", "P"),
+        ("unshift @_, 'p'; goto &second", "P->new", "P"),
+        ("push @_, P->new; return &second", "1", "P"),
+        ("@_ = ('x', @_); return &second", "P->new", "P"),
+        ("$_[1] = P->new; return &second", "1", "P"),
+        ("$_[1] //= P->new; return &second", "1", "P"),
+        ("my $s = shift; unshift @_, 'p', $s; return &second", "P->new", "P"),
+        ("unshift @_, 'p'; return $_[1]", "P->new", "P"),
+        ("unshift @_, 'p'; my @x = @_; return $x[1]", "P->new", "P"),
+        ("unshift @_, 'p'; my ($p, $q) = @_; return $q", "P->new", "P"),
+        ("unshift @_, 'p'; shift; return shift", "P->new", "P"),
+        ("@_ = (P->new); return shift", "", "P"),
+        ("push @_, P->new; return pop", "1", "P"),
+        ("shift; return &second", "1, 2, P->new", "P"),
+        ("shift; return &second", "1, P->new", "Undef"),
+        // A shift that runs once a pass, or on one path, takes its slot there.
+        ("my $r = 'a'; while (@_) { my $k = shift; $r = $k } return $r", "1, P->new", "Hopefully<Numeric|String|P>"),
+        ("my $r; while (my $k = shift) { $r = $k } return $r", "1, P->new", "Maybe<Numeric|P>"),
+        ("shift if rand > 0.5; return shift", "1, P->new", "Numeric|P"),
+    ] {
+        let src = format!("package P; sub new {{ bless {{}}, shift }}\npackage main;\nsub second {{ return $_[1] }}\nsub f {{ {edit} }}\nsub top {{ return f({passed}) }}\n");
+        let fa = build_fa(&src);
+        let said = fa.sub_return_type_at_arity("top", None).as_ref().map_or_else(|| "-".into(), format_type_shape);
+        assert_eq!(said, want, "{edit}");
+    }
+}

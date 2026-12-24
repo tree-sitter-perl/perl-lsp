@@ -254,9 +254,7 @@ impl PackBagCache {
     /// a wrap guard — every credited size was debited before its entry became
     /// visible, so the total can't legitimately go negative.
     fn credit(&self, sz: usize) {
-        let _ = self.bytes.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |b| {
-            Some(b.saturating_sub(sz))
-        });
+        self.bytes.update(Ordering::Relaxed, Ordering::Relaxed, |b| b.saturating_sub(sz));
     }
 
     /// Drop LRU-tail entries until the retained byte total is within cap. Never

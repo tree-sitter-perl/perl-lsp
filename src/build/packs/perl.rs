@@ -23,7 +23,7 @@ pub fn perl_pack() -> LangPack {
         // raw text already carries it.
         shape_name: |raw| raw.to_string(),
         default_name: |kind, _| match kind {
-            DefCap::Anon => Some("(anon)".to_string()),
+            DefCap::Anon => Some(crate::model::conventions::ANONYMOUS_SUB.to_string()),
             _ => None,
         },
         annot_type: |_| None,

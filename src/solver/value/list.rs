@@ -2,9 +2,9 @@
 //! it gives where a list is read, and what a list of entries measures to
 //! (`docs/adr/sequence-types.md` §Reads).
 
-use super::join::{join, join_all, merge_seqs, EntryGives, ListValues};
-use crate::solver::graph::{ListOp, COMPUTED_SLOTS};
+use super::join::{join, join_all, merge_seqs, ListValues};
 use super::*;
+use crate::solver::graph::Stride;
 use crate::solver::order::{Subsumption, TypeOrder, Unordered};
 use crate::solver::value as v;
 
@@ -81,7 +81,7 @@ impl<K: Kinds> v::Seq<K> {
         if n <= p.len() {
             return v::Seq::new(p[n..].to_vec(), self.rest().to_vec(), self.suffix().to_vec(), self.form);
         }
-        let all: Vec<Value<K>> = self.rest().iter().chain(self.suffix()).map(present).collect();
+        let all: Vec<Value<K>> = self.rest().iter().chain(self.suffix()).map(|h| h.open().into_owned()).collect();
         v::Seq::new(Vec::new(), vec![v::Held::new(join_all(&all, order).unwrap_or(Value::Unknown))], Vec::new(), self.form)
     }
 
@@ -133,73 +133,6 @@ impl<K: Kinds> v::Seq<K> {
         }
     }
 
-    /// The list `entries` give where each is read as the values it gives
-    /// (`return (1, @rows)`, `[$x, f()]`): a list of values splices in, a
-    /// hash its pairs, anything else is one value. After a list of unknown
-    /// length the entries are a suffix; after two, one rest slot holds
-    /// anything between them. A list a spread made is computed, and past
-    /// `COMPUTED_SLOTS` positions its slots fold into a rest. An entry of a
-    /// list written out reaches here through `InferredType::as_entry`, so
-    /// one nothing types counts as one value only where its syntax gives one.
-    pub fn measured(entries: Vec<Value<K>>, form: ListForm, order: &dyn TypeOrder) -> v::Seq<K> {
-        // A free binder (a stored system's receiver or argument n) is one
-        // value: the call measured its places before binding them.
-        let free = |t: &Value<K>| matches!(t, Value::Pending { pass, so_far: None, part } if part.is_empty() && K::is_free(*pass));
-        v::Seq::measure(entries, form, order, &|_, t| !free(t))
-    }
-
-    /// The values a call passes, each entry one place as the call counted
-    /// it: a value the solver still holds by name is one value, since the
-    /// syntax of its place gave one, up to `lists_from`, the first place
-    /// that may give a list nothing has measured yet (`PassedArgs`).
-    pub fn measured_places(entries: Vec<Value<K>>, lists_from: Option<usize>, form: ListForm, order: &dyn TypeOrder) -> v::Seq<K> {
-        v::Seq::measure(entries, form, order, &|i, _| lists_from.is_some_and(|n| i >= n))
-    }
-
-    /// `measured`, a value the solver holds by name taken for a list of any
-    /// length where `held_list` says it may be one, else for one value.
-    fn measure(entries: Vec<Value<K>>, form: ListForm, order: &dyn TypeOrder, held_list: &dyn Fn(usize, &Value<K>) -> bool) -> v::Seq<K> {
-        let mut prefix: Vec<v::Held<K>> = Vec::new();
-        let mut rest: Vec<v::Held<K>> = Vec::new();
-        let mut suffix: Vec<v::Held<K>> = Vec::new();
-        let mut spliced = false;
-        for (i, t) in entries.into_iter().enumerate() {
-            // A value the solver still holds by name may be a list of any
-            // length: a caller that can hold the list as a term builds it
-            // with `InferredType::listed`, every other reads it so.
-            let held = t.holds_solver_name();
-            let t = match held && held_list(i, &t) {
-                true => Value::list_of(Value::Unknown, ListForm::Values),
-                false => t,
-            };
-            let one = held && !matches!(t, Value::Sequence(_));
-            let Some(s) = (!one).then(|| t.spread(order)).flatten() else {
-                (if rest.is_empty() { &mut prefix } else { &mut suffix }).push(v::Held::new(t));
-                continue;
-            };
-            spliced = true;
-            (if rest.is_empty() { &mut prefix } else { &mut suffix }).extend(s.prefix().iter().cloned());
-            if s.is_exact() {
-                continue;
-            }
-            if rest.is_empty() {
-                rest = s.rest().to_vec();
-            } else {
-                let all: Vec<Value<K>> = rest.iter().chain(&suffix).chain(s.rest()).map(present).collect();
-                rest = vec![v::Held::new(join_all(&all, order).unwrap_or(Value::Unknown))];
-                suffix.clear();
-            }
-            suffix.extend(s.suffix().iter().cloned());
-        }
-        // A list made of others is computed: past its room it keeps a rest
-        // (pick 7). A written one keeps every slot.
-        let seq = v::Seq::new(prefix, rest, suffix, form);
-        if spliced {
-            seq.capped(order)
-        } else {
-            seq
-        }
-    }
 }
 
 impl<K: Kinds> Value<K> {
@@ -234,12 +167,17 @@ impl<K: Kinds> Value<K> {
             // none, the read would depend on whether an earlier query had
             // solved the pass.
             Value::Pending { so_far: Some(_), .. } => self.so_far(order).spread(order),
-            // a list that may be absent or undef: `@{undef}` gives no values
-            // (or dies, under strict), never an undef value
+            // a list that may be absent gives no values there; one that may be
+            // undef gives that one value (`@{undef}`, which gives none, is
+            // `dereferenced`'s)
             Value::Hopefully(inner) | Value::Optional(inner) => {
                 let s = inner.spread(order)?;
-                let none = v::Seq::tuple(v::SharedSeq::new(Vec::new()), ListForm::Values);
-                Some(match merge_seqs(&[&s, &none], order, &mut |_| {}) {
+                let without = match self {
+                    Value::Optional(_) => vec![v::Held::new(Value::Undef)],
+                    _ => Vec::new(),
+                };
+                let without = v::Seq::tuple(v::SharedSeq::new(without), ListForm::Values);
+                Some(match merge_seqs(&[&s, &without], order, &mut |_| {}) {
                     Value::Sequence(m) => m,
                     _ => v::Seq::new(Vec::new(), vec![v::Held::new(Value::Unknown)], Vec::new(), ListForm::Values),
                 })
@@ -297,21 +235,6 @@ impl<K: Kinds> Value<K> {
         }
     }
 
-
-    /// What an entry of a list written out gives, `self` being what its
-    /// value reads (`Unknown` where nothing types it): an entry whose syntax
-    /// can give a list (`EntryGives::List`) and that nothing types is a list
-    /// of unknown length, so no position after it is known. A typed entry
-    /// gives what its type gives.
-    pub fn as_entry(self, gives: EntryGives) -> Value<K> {
-        match (self, gives) {
-            (Value::Unknown, EntryGives::List) => {
-                Value::Sequence(v::Seq::new(Vec::new(), vec![v::Held::new(Value::Unknown)], Vec::new(), ListForm::Values))
-            }
-            (t, _) => t,
-        }
-    }
-
     /// How many values this gives where a list is read (a call among a
     /// call's arguments): a list of values its length, a hash twice its
     /// keys, a list or hash of unknown length some number (an even one for
@@ -342,6 +265,7 @@ impl<K: Kinds> Value<K> {
         match self {
             Value::Sequence(seq) => Some(seq.element_at(i, order)).filter(Value::is_known),
             Value::Hopefully(inner) => inner.element(i, order).map(Value::hoped),
+            t if t.is_string() && order.holds(Subsumption::StringIntoLetters) => Some(Value::String),
             _ => None,
         }
     }
@@ -352,21 +276,25 @@ impl<K: Kinds> Value<K> {
         match self {
             Value::Hopefully(inner) => inner.slot(n, order).map(Value::hoped),
             Value::Unknown => None,
-            t => match t.spread(order) {
-                Some(seq) => Value::Sequence(seq).element(n as i32, order),
-                None if n == 0 => Some(t.clone()),
-                None => Some(Value::Undef),
-            },
+            t => Value::Sequence(t.values(order)).element(n as i32, order),
         }
     }
 
-    /// The list from index `n` on, for a value that is a list.
-    pub fn tail(&self, n: usize, order: &dyn TypeOrder) -> Option<Value<K>> {
+    /// The values this gives where a list is read, whatever it is: any value
+    /// that gives no other number of them is a list of one, and one nothing
+    /// types may be any list (`ProjectionStep::Values`).
+    pub fn values(&self, order: &dyn TypeOrder) -> v::Seq<K> {
+        let any = || v::Seq::new(Vec::new(), vec![v::Held::new(Value::Unknown)], Vec::new(), ListForm::Values);
+        if let Some(list) = self.spread(order) {
+            return list;
+        }
         match self {
-            Value::Sequence(seq) => Some(Value::Sequence(seq.tail(n, order))),
-            Value::ArrayRef => Some(Value::ArrayRef),
-            Value::Hopefully(inner) => inner.tail(n, order).map(Value::hoped),
-            _ => None,
+            Value::Unknown => any(),
+            Value::Open(known) => match merge_seqs(&[&known.values(order), &any()], order, &mut |_| {}) {
+                Value::Sequence(m) => m,
+                _ => any(),
+            },
+            one => v::Seq::tuple(v::SharedSeq::new(vec![v::Held::new(one.clone().stored())]), ListForm::Values),
         }
     }
 }
@@ -397,6 +325,28 @@ impl<K: Kinds> Value<K> {
                 Some(known.any_element(order).map_or(Value::Unknown, |e| join(&e, &Value::Unknown, order)))
             }
             _ => None,
+        }
+    }
+
+    /// Any of the values a list takes this for (`ProjectionStep::ListElement`):
+    /// a list's values, a hash's pairs, any other value itself. Of `every`
+    /// names taking that many a pass, those the name `at` binds; where the
+    /// list may end inside the last pass, hoped.
+    pub fn listed_element(&self, at: u32, every: u32, order: &dyn TypeOrder) -> Option<Value<K>> {
+        let stride = Stride { at: at as usize, every: every as usize };
+        let Some(list) = self.spread(order) else {
+            return if at == 0 { Some(self.clone()) } else { Some(Value::Undef) };
+        };
+        if every == 1 {
+            return list.any_element(order);
+        }
+        let (n, rest, suffix) = (list.slots().len(), list.rest().len(), list.suffix().len());
+        let taken: Vec<Value<K>> =
+            list.slots().iter().enumerate().filter(|(i, _)| stride.takes(n, rest, suffix, *i)).map(|(_, s)| present(s)).collect();
+        match (join_all(&taken, order), stride.runs_out(n, rest)) {
+            (Some(t), true) => Some(Value::hoped(t)),
+            (None, true) => Some(Value::Undef),
+            (t, false) => t,
         }
     }
 
@@ -436,7 +386,7 @@ impl<K: Kinds> Value<K> {
             Value::Sequence(seq) if order.holds(Subsumption::ListIntoMap) => seq.as_keyed(order).spread_keys(order),
             Value::Sequence(seq) => {
                 let slots: Vec<Value<K>> = seq.slots().iter().map(present).collect();
-                let pairs = seq.is_exact() && slots.len() % 2 == 0;
+                let pairs = crate::solver::graph::in_pairs(slots.len(), seq.rest().len(), seq.suffix().len());
                 let (keys, values): (Vec<Value<K>>, Vec<Value<K>>) = match pairs {
                     true => (slots.iter().step_by(2).cloned().collect(), slots.iter().skip(1).step_by(2).cloned().collect()),
                     false => (slots.clone(), slots),
@@ -481,18 +431,23 @@ impl<K: Kinds> Value<K> {
 
     /// The reference `\@a` / `\%h` takes to a container read as this: the
     /// same list or keyed shape, held by reference. `None` for a value that
-    /// is not the container the reference takes.
+    /// is not the container the reference takes: its reference is `bare`.
     pub fn referenced(&self, hash: bool, order: &dyn TypeOrder) -> Option<Value<K>> {
         match self {
             Value::Sequence(seq) if !hash => {
                 let mut seq = seq.clone();
                 seq.form = ListForm::Ref;
-                Some(Value::Sequence(seq))
+                Some(seq.into_value())
             }
             Value::HashWithKeys { keys, rest, .. } if hash => {
                 Some(Value::HashWithKeys { keys: keys.clone(), rest: rest.clone(), form: ListForm::Ref })
             }
-            Value::Open(inner) => inner.referenced(hash, order).map(|t| Value::Open(Box::new(t))),
+            // Whatever else the container may hold, the reference is one to a
+            // container of its kind (the solver's `referenced`).
+            Value::Open(inner) | Value::Optional(inner) | Value::Hopefully(inner) => inner.referenced(hash, order).map(|t| super::join::join(&t, &Self::bare_reference(hash), order)),
+            Value::Union(_) => self.join_over_arms(order, |a| Some(a.referenced(hash, order).unwrap_or_else(|| Self::bare_reference(hash)))),
+            // A container never made has no reference taken to it.
+            Value::Never => Some(Value::Never),
             // A reference taken to a pass still being solved holds the
             // container as far as it is solved, as a spread reads it.
             Value::Pending { so_far: Some(_), .. } => self.so_far(order).referenced(hash, order),
@@ -501,6 +456,14 @@ impl<K: Kinds> Value<K> {
                 None
             }
             _ => None,
+        }
+    }
+
+    /// A reference to a container nothing is known of.
+    pub fn bare_reference(hash: bool) -> Value<K> {
+        match hash {
+            true => Value::HashRef,
+            false => Value::ArrayRef,
         }
     }
 
@@ -529,6 +492,18 @@ impl<K: Kinds> Value<K> {
             Value::Hopefully(inner) => inner.dereferenced(hash).map(Value::hoped),
             _ => None,
         }
+    }
+
+    /// What a subscript reaches through this outside `strict refs`, where it
+    /// may be a string (a number is one): the container a string names is out
+    /// of sight, and every other arm is itself. `None` where no arm names one.
+    pub fn named_container(&self, order: &dyn TypeOrder) -> Option<Value<K>> {
+        let names = |t: &Value<K>| t.is_string() || matches!(t, Value::Numeric | Value::Bool);
+        if !self.receiver_arms().iter().any(|t| names(t)) {
+            return None;
+        }
+        let others = self.join_over_arms(order, |t| (!names(t)).then(|| t.clone()));
+        Some(others.map_or(Value::Unknown, |t| super::join::join(&t, &Value::Unknown, order)))
     }
 
     /// The container `@$r` / `%$r` reads where `$r` holds no reference
@@ -562,7 +537,7 @@ impl<K: Kinds> Value<K> {
 impl<K: Kinds> Value<K> {
     /// A list of any length, each value `elem`.
     pub fn list_of(elem: Value<K>, form: ListForm) -> Value<K> {
-        Value::Sequence(v::Seq::new(vec![], vec![v::Held::new(elem)], vec![], form))
+        v::Seq::new(vec![], vec![v::Held::new(elem)], vec![], form).into_value()
     }
 
     /// A list of exactly these values, in order, then (with `rest`) any
@@ -570,32 +545,6 @@ impl<K: Kinds> Value<K> {
     pub fn tuple_of(slots: Vec<Value<K>>, rest: Option<Value<K>>, form: ListForm) -> Value<K> {
         let rest = rest.into_iter().map(v::Held::new).collect();
         Value::Sequence(v::Seq::new(slots.into_iter().map(v::Held::new).collect(), rest, vec![], form))
-    }
-
-    /// A tuple as a declaration spells it, entry by entry: a list of
-    /// values among them splices in (`Tuple[Int, Slurpy[ArrayRef[Str]]]`),
-    /// and from the first entry that may be absent (`Optional[Str]`) on, the
-    /// entries are one rest — a slot that may be missing is a rest's.
-    pub fn declared_tuple(entries: Vec<Value<K>>, form: ListForm) -> Value<K> {
-        let order = &Unordered;
-        let Some(first_hoped) = entries.iter().position(|t| matches!(t, Value::Hopefully(_))) else {
-            return Value::Sequence(v::Seq::measured(entries, form, order));
-        };
-        let mut entries = entries;
-        let optional: Vec<Value<K>> = entries
-            .split_off(first_hoped)
-            .into_iter()
-            .map(|t| match t {
-                Value::Hopefully(inner) => *inner,
-                t => match t.spread(order) {
-                    Some(s) => s.any_element(order).unwrap_or(Value::Unknown),
-                    None => t,
-                },
-            })
-            .collect();
-        let rest = join_all(&optional, order).unwrap_or(Value::Unknown);
-        entries.push(Value::Sequence(v::Seq::new(vec![], vec![v::Held::new(rest)], vec![], ListForm::Values)));
-        Value::Sequence(v::Seq::measured(entries, form, order))
     }
 
     /// A map from `key` to `value`, no key named.
@@ -616,160 +565,6 @@ impl<K: Kinds> Value<K> {
             rest: rest.map(|(k, v)| v::KeyRest { key: v::Held::new(k), value: v::Held::new(v) }),
             form,
         }
-    }
-}
-
-/// The list operators (`map`, `grep`, `sort`, `reverse`) and views (`keys`,
-/// `values`, `each`), each over a list of values.
-impl<K: Kinds> v::Seq<K> {
-    /// A computed list past `COMPUTED_SLOTS` positions, its slots folded
-    /// into one rest.
-    pub fn capped(self, order: &dyn TypeOrder) -> v::Seq<K> {
-        if self.slots().len() <= COMPUTED_SLOTS {
-            return self;
-        }
-        let all: Vec<Value<K>> = self.slots().iter().map(present).collect();
-        v::Seq::new(Vec::new(), vec![v::Held::new(join_all(&all, order).unwrap_or(Value::Unknown))], Vec::new(), self.form)
-    }
-
-    /// `map`: each element gives what one pass of the block gives, so a
-    /// pass of k values over n elements makes k×n slots, and over a list of
-    /// unknown length a rest group of k. A pass of unknown length leaves
-    /// one rest slot holding any of its values.
-    pub fn mapped(&self, pass: &v::Seq<K>, order: &dyn TypeOrder) -> v::Seq<K> {
-        if self.is_exact() && self.slots().is_empty() {
-            return v::Seq::tuple(v::SharedSeq::new(Vec::new()), ListForm::Values);
-        }
-        if !pass.is_exact() {
-            let all: Vec<Value<K>> = pass.slots().iter().map(present).collect();
-            return v::Seq::new(Vec::new(), vec![v::Held::new(join_all(&all, order).unwrap_or(Value::Unknown))], Vec::new(), ListForm::Values);
-        }
-        let times = |n: usize| -> Vec<v::Held<K>> { (0..n).flat_map(|_| pass.slots().iter().cloned()).collect() };
-        let rest = if self.is_exact() { Vec::new() } else { pass.slots().to_vec() };
-        v::Seq::new(times(self.prefix().len()), rest, times(self.suffix().len()), ListForm::Values).capped(order)
-    }
-
-    /// `grep`: any of the elements, how many unknown.
-    pub fn grepped(&self, order: &dyn TypeOrder) -> v::Seq<K> {
-        if self.is_exact() && self.slots().is_empty() {
-            return v::Seq::tuple(v::SharedSeq::new(Vec::new()), ListForm::Values);
-        }
-        let one = self.any_element(order).unwrap_or(Value::Unknown);
-        v::Seq::new(Vec::new(), vec![v::Held::new(one)], Vec::new(), ListForm::Values)
-    }
-
-    /// `sort`: as many values, each any of the elements.
-    pub fn sorted(&self, order: &dyn TypeOrder) -> v::Seq<K> {
-        let one = v::Held::new(self.any_element(order).unwrap_or(Value::Unknown));
-        let each = |hs: &[v::Held<K>]| -> Vec<v::Held<K>> { hs.iter().map(|_| one.clone()).collect() };
-        v::Seq::new(each(self.prefix()), each(self.rest()), each(self.suffix()), ListForm::Values)
-    }
-
-    /// `(LIST) x N`: the list's slots `times` over, capped; where the
-    /// count is not written (`times` is `None`) or the list's own length is
-    /// not known, any of its values, how many unknown.
-    pub fn repeated(&self, times: Option<u32>, order: &dyn TypeOrder) -> v::Seq<K> {
-        match times {
-            Some(0) => v::Seq::tuple(v::SharedSeq::new(Vec::new()), ListForm::Values),
-            Some(n) if self.is_exact() && self.slots().len().saturating_mul(n as usize) <= COMPUTED_SLOTS => {
-                let slots: Vec<v::Held<K>> = (0..n).flat_map(|_| self.slots().iter().cloned()).collect();
-                v::Seq::tuple(v::SharedSeq::new(slots), ListForm::Values)
-            }
-            _ if self.is_exact() && self.slots().is_empty() => v::Seq::tuple(v::SharedSeq::new(Vec::new()), ListForm::Values),
-            _ => {
-                let one = self.any_element(order).unwrap_or(Value::Unknown);
-                v::Seq::new(Vec::new(), vec![v::Held::new(one)], Vec::new(), ListForm::Values)
-            }
-        }
-    }
-
-    /// `reverse`: the positions back to front.
-    pub fn reversed(&self) -> v::Seq<K> {
-        let back = |hs: &[v::Held<K>]| -> Vec<v::Held<K>> { hs.iter().rev().cloned().collect() };
-        v::Seq::new(back(self.suffix()), back(self.rest()), back(self.prefix()), ListForm::Values)
-    }
-}
-
-impl<K: Kinds> Value<K> {
-    /// The list a list operator or view makes of this value, where this is
-    /// what it is given; `None` where this says nothing of what it holds.
-    pub fn list_op(&self, op: ListOp, pass: Option<&Value<K>>, order: &dyn TypeOrder) -> Option<Value<K>> {
-        // `T|…` is `T ⊔ Unknown`: the operator applies to each, and what it
-        // makes of the unknown is a list too.
-        if let Value::Open(known) = self.without_hope() {
-            let made = known.list_op(op, pass, order)?;
-            let of_unknown = Value::Unknown.list_op(op, pass, order)?;
-            return Some(join(&made, &of_unknown, order));
-        }
-        // A list op makes a list whatever it is given: of a value that says
-        // nothing of what it holds, a list of any length of unknowns.
-        let values = || match self.without_hope() {
-            Value::Unknown => Some(v::Seq::new(Vec::new(), vec![v::Held::new(Value::Unknown)], Vec::new(), ListForm::Values)),
-            other => other.spread(order),
-        };
-        let seq = match op {
-            ListOp::Map => {
-                let pass = pass?;
-                let pass = pass.spread(order).unwrap_or_else(|| v::Seq::tuple(v::SharedSeq::new(vec![v::Held::new(pass.clone())]), ListForm::Values));
-                values()?.mapped(&pass, order)
-            }
-            ListOp::Grep => values()?.grepped(order),
-            ListOp::Sort => values()?.sorted(order),
-            ListOp::Reverse => values()?.reversed(),
-            // `(VALUE) x N` repeats a list of one; an operand some path
-            // leaves untyped may be a list of any length, so it says nothing.
-            ListOp::Repeat(times) => match values() {
-                Some(seq) => seq,
-                None if self.is_open() => return None,
-                None => v::Seq::tuple(v::SharedSeq::new(vec![v::Held::new(self.clone())]), ListForm::Values),
-            }
-            .repeated(times, order),
-            ListOp::Keys | ListOp::Values => self.view(op == ListOp::Keys, order)?,
-            ListOp::Each => {
-                let key = self.view(true, order)?.any_element(order).unwrap_or(Value::Unknown);
-                let value = self.view(false, order)?.any_element(order).unwrap_or(Value::Unknown);
-                v::Seq::tuple(v::SharedSeq::new(vec![v::Held::new(key), v::Held::new(value)]), ListForm::Values)
-            }
-        };
-        Some(Value::Sequence(seq))
-    }
-
-    /// The engine's list projection step on this value: the list op, where `map`'s base is the pair
-    /// `[list, pass]`.
-    pub fn list_step(&self, op: ListOp, order: &dyn TypeOrder) -> Option<Value<K>> {
-        match op {
-            ListOp::Map => {
-                let Value::Sequence(pair) = self.without_hope() else { return Value::Unknown.list_op(op, Some(&Value::Unknown), order) };
-                let [list, pass] = &pair.slots()[..] else { return Value::Unknown.list_op(op, Some(&Value::Unknown), order) };
-                present(list).list_op(op, Some(&present(pass)), order)
-            }
-            _ => self.list_op(op, None, order),
-        }
-    }
-
-    /// `keys` / `values` of a container read whole (`keys %h`, `values
-    /// @$r`): one slot per entry where every entry is proven, each any of
-    /// the keys or values, since the order is the container's own; else a
-    /// rest of them. A list's keys are its positions.
-    fn view(&self, keys: bool, order: &dyn TypeOrder) -> Option<v::Seq<K>> {
-        let (n, one) = match self.without_hope() {
-            Value::HashWithKeys { keys: known, rest, .. } => {
-                let proven = rest.is_none() && known.iter().all(|(_, v)| !v.as_ref().is_some_and(v::Held::is_hoped));
-                let one = if keys { self.any_key(order) } else { self.any_element(order) };
-                (proven.then_some(known.len()), one)
-            }
-            Value::Sequence(seq) => {
-                let one = if keys { Some(Value::Numeric) } else { seq.any_element(order) };
-                (seq.is_exact().then(|| seq.slots().len()), one)
-            }
-            Value::Unknown => (None, None),
-            _ => return None,
-        };
-        let one = v::Held::new(one.unwrap_or(Value::Unknown));
-        Some(match n {
-            Some(n) => v::Seq::tuple(v::SharedSeq::new(vec![one; n]), ListForm::Values),
-            None => v::Seq::new(Vec::new(), vec![one], Vec::new(), ListForm::Values),
-        })
     }
 }
 

@@ -11,23 +11,29 @@ use crate::model::file_analysis::InferredType;
 #[derive(Debug, Clone, PartialEq)]
 pub struct LazyRhs {
     /// The bag the write is in: only a chase over that bag, unchanged
-    /// since, can force the term.
+    /// since, or over a copy the index has of its file, can force the term.
     pub bag: super::BagId,
+    /// The file the bag is of, where its analysis knows it.
+    pub file: Option<std::sync::Arc<std::path::Path>>,
     pub expr: WitnessAttachment,
     /// The element of the right side the slot takes (a list assignment's
     /// n-th value).
-    pub slot: Option<i32>,
+    pub slot: Option<u32>,
     pub point: Option<ReadPoint>,
     pub arity: Option<u32>,
     pub demand: Option<CallDemand>,
     pub receiver: Option<InferredType>,
     pub args: CallArgs,
+    /// The slot was handed to someone who may write to what it holds (an
+    /// escape): the value is that of the right side, opened, once it is
+    /// typed.
+    pub opened: bool,
 }
 
 impl LazyRhs {
     /// What the term is told apart by, cheaply: everything but the
     /// arguments and the bag, which compare only on a tie.
-    fn key(&self) -> (&WitnessAttachment, Option<i32>, Option<(tree_sitter::Point, Option<crate::model::file_analysis::Span>)>, Option<u32>, Option<u8>, &Option<InferredType>) {
+    fn key(&self) -> (&WitnessAttachment, Option<u32>, Option<(tree_sitter::Point, Option<crate::model::file_analysis::Span>)>, Option<u32>, Option<u8>, &Option<InferredType>, bool) {
         (
             &self.expr,
             self.slot,
@@ -35,6 +41,7 @@ impl LazyRhs {
             self.arity,
             self.demand.map(|d| d as u8),
             &self.receiver,
+            self.opened,
         )
     }
 }

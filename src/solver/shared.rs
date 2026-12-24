@@ -37,7 +37,7 @@ pub struct Shared<T: HoldsShared>(std::mem::ManuallyDrop<std::sync::Arc<SharedLi
 /// whole by every frame that returned it).
 pub struct SharedList<T: HoldsShared> {
     items: Vec<T>,
-    facts: std::sync::atomic::AtomicU8,
+    facts: std::sync::atomic::AtomicU16,
     /// What is made once of this list ([`ListMemo`]), boxed so a list
     /// nothing asks it of spends one word on it.
     memo: std::sync::OnceLock<Box<ListMemo<T>>>,
@@ -72,7 +72,7 @@ struct Opened<T: HoldsShared> {
 
 impl<T: HoldsShared> SharedList<T> {
     fn fresh(items: Vec<T>) -> Self {
-        SharedList { items, facts: std::sync::atomic::AtomicU8::new(0), memo: std::sync::OnceLock::new() }
+        SharedList { items, facts: std::sync::atomic::AtomicU16::new(0), memo: std::sync::OnceLock::new() }
     }
 
     fn memo(&self) -> &ListMemo<T> {
@@ -87,7 +87,6 @@ enum Asked {
     Common(Vec<String>, Option<String>),
     Holds(Subsumption, bool),
     Closed(String, bool),
-    Merges(bool),
 }
 
 impl Asked {
@@ -97,7 +96,6 @@ impl Asked {
             Asked::Common(cs, out) => order.common_class(&cs.iter().map(String::as_str).collect::<Vec<_>>()) == *out,
             Asked::Holds(rule, yes) => order.holds(*rule) == *yes,
             Asked::Closed(c, yes) => order.ancestry_closed(c) == *yes,
-            Asked::Merges(yes) => order.merges_lists() == *yes,
         }
     }
 }
@@ -111,11 +109,12 @@ const KEPT_ANSWERS: usize = 16;
 pub struct OrderLog<'a> {
     order: &'a dyn TypeOrder,
     asked: std::cell::RefCell<Vec<Asked>>,
+    cut: std::cell::Cell<bool>,
 }
 
 impl<'a> OrderLog<'a> {
     pub fn new(order: &'a dyn TypeOrder) -> Self {
-        OrderLog { order, asked: std::cell::RefCell::new(Vec::new()) }
+        OrderLog { order, asked: Default::default(), cut: Default::default() }
     }
 
     fn note(&self, a: Asked) {
@@ -125,10 +124,11 @@ impl<'a> OrderLog<'a> {
         }
     }
 
-    /// The answers given, or `None` when too many were asked to keep.
+    /// The answers given, or `None` when too many were asked to keep, or a
+    /// union was cut early.
     fn answers(self) -> Option<Vec<Asked>> {
         let asked = self.asked.into_inner();
-        (asked.len() <= KEPT_ANSWERS).then_some(asked)
+        (asked.len() <= KEPT_ANSWERS && !self.cut.get()).then_some(asked)
     }
 }
 
@@ -157,10 +157,17 @@ impl TypeOrder for OrderLog<'_> {
         yes
     }
 
-    fn merges_lists(&self) -> bool {
-        let yes = self.order.merges_lists();
-        self.note(Asked::Merges(yes));
-        yes
+    fn withholds(&self) -> bool {
+        self.order.withholds()
+    }
+
+    /// The asker hears of it, so what it was made for is never kept: a
+    /// reader of the kept value would not.
+    fn note_early_cut(&self) {
+        if self.order.withholds() {
+            self.cut.set(true);
+            self.order.note_early_cut();
+        }
     }
 }
 
@@ -188,15 +195,23 @@ pub enum NodeMark {
     Nests,
     /// A lazy right side (`Lazy`), which no answer leaving the registry holds.
     Lazy,
+    /// A part with no value (`Never`), which a join drops or carries up
+    /// (`joined_alone`).
+    Never,
+    /// A reference back into the recursion around it (`RecVar`), which
+    /// means nothing read outside that recursion.
+    Back,
 }
 
 impl NodeMark {
-    fn bits(self) -> (u8, u8) {
+    fn bits(self) -> (u16, u16) {
         match self {
             NodeMark::Pass => (1, 2),
             NodeMark::Invocant => (4, 8),
             NodeMark::Nests => (16, 32),
             NodeMark::Lazy => (64, 128),
+            NodeMark::Never => (256, 512),
+            NodeMark::Back => (1024, 2048),
         }
     }
 }
@@ -334,6 +349,8 @@ mod shared_walk {
         pub written: RefCell<HashMap<usize, u32>>,
         /// Allocations read back, by that number.
         pub read: RefCell<Vec<std::sync::Arc<dyn std::any::Any + Send + Sync>>>,
+        /// The hash of each allocation hashed whole ([`hashed_whole`]).
+        pub hashed: RefCell<HashMap<usize, u64>>,
         /// Allocations printed.
         pub printed: RefCell<HashSet<usize>>,
     }
@@ -341,6 +358,7 @@ mod shared_walk {
     thread_local! {
         static EQ: Tables = Tables::default();
         static SER: Tables = Tables::default();
+        static HASH: Tables = Tables::default();
         static DE: Tables = Tables::default();
         static FMT: Tables = Tables::default();
     }
@@ -349,21 +367,32 @@ mod shared_walk {
     pub(super) enum Kind {
         Eq,
         Ser,
+        Hash,
         De,
         Fmt,
+    }
+
+    /// Whether a walk of `kind` is under way.
+    pub(super) fn under_way(kind: Kind) -> bool {
+        table(kind, |t| t.depth.get() > 0)
+    }
+
+    fn table<R>(kind: Kind, f: impl FnOnce(&Tables) -> R) -> R {
+        let key = match kind {
+            Kind::Eq => &EQ,
+            Kind::Ser => &SER,
+            Kind::Hash => &HASH,
+            Kind::De => &DE,
+            Kind::Fmt => &FMT,
+        };
+        key.with(f)
     }
 
     /// Run `f` inside the walk of `kind`, clearing its tables when the
     /// outermost one ends (an unwind included: a table outliving its walk
     /// would name freed allocations).
     pub(super) fn within<R>(kind: Kind, f: impl FnOnce(&Tables) -> R) -> R {
-        let key = match kind {
-            Kind::Eq => &EQ,
-            Kind::Ser => &SER,
-            Kind::De => &DE,
-            Kind::Fmt => &FMT,
-        };
-        key.with(|t| {
+        table(kind, |t| {
             struct Leave<'a>(&'a Tables);
             impl Drop for Leave<'_> {
                 fn drop(&mut self) {
@@ -372,6 +401,7 @@ mod shared_walk {
                     if d == 0 {
                         self.0.equal.borrow_mut().clear();
                         self.0.written.borrow_mut().clear();
+                        self.0.hashed.borrow_mut().clear();
                         self.0.read.borrow_mut().clear();
                         self.0.printed.borrow_mut().clear();
                     }
@@ -445,14 +475,36 @@ impl<T: Ord + HoldsShared> Ord for Shared<T> {
 
 /// Consistent with `PartialEq`: by content, except that a list nesting
 /// shared lists hashes only its length, since hashing through shared parts
-/// would walk a shape once per path to it.
+/// would walk a shape once per path to it. Such a hash tells two lists apart
+/// only by a comparison that follows; one taken in the place of a comparison
+/// is [`hashed_whole`].
 impl<T: std::hash::Hash + HoldsShared> std::hash::Hash for Shared<T> {
     fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
         self.0.len().hash(h);
         if !self.nests() {
-            self.0.hash(h)
+            return self.0.hash(h);
+        }
+        if shared_walk::under_way(shared_walk::Kind::Hash) {
+            shared_walk::within(shared_walk::Kind::Hash, |t| {
+                let known = t.hashed.borrow().get(&self.addr()).copied();
+                let whole = known.unwrap_or_else(|| {
+                    let mut own = std::collections::hash_map::DefaultHasher::new();
+                    with_stack_headroom(|| self.0.hash(&mut own));
+                    let whole = std::hash::Hasher::finish(&own);
+                    t.hashed.borrow_mut().insert(self.addr(), whole);
+                    whole
+                });
+                h.write_u64(whole)
+            })
         }
     }
+}
+
+/// Hash `x` by all it holds, each shared list walked once: what a digest
+/// kept in place of the value takes. Equal values hash equal, however their
+/// lists are shared.
+pub fn hashed_whole<X: std::hash::Hash>(x: &X, h: &mut impl std::hash::Hasher) {
+    shared_walk::within(shared_walk::Kind::Hash, |_| x.hash(h))
 }
 
 impl<T: PartialEq + HoldsShared> PartialEq for Shared<T> {

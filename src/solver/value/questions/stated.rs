@@ -183,17 +183,14 @@ impl<K: Kinds> Stated<K> {
         over_template(&self.0, reader)
     }
 
-    /// The value, for the bag: the model's payloads, bounds and deferred
-    /// returns are made from it (`model/witnesses/stated.rs`), and nothing
-    /// that mints one opens it (`layering_tests::only_the_model_opens_a_stated_type`).
-    pub(crate) fn into_bag_value(self) -> Value<K> {
+    /// The value, for whoever keeps the bag ([`Kinds::Opener`]): its
+    /// payloads, bounds and deferred returns are made from it.
+    pub fn into_bag_value(self, _: K::Opener) -> Value<K> {
         self.0
     }
 
-    /// The way back in, for a value something outside the source states: the
-    /// model names each one (`model/witnesses/stated.rs`), and the same test
-    /// holds this there.
-    pub(crate) fn from_bag_value(value: Value<K>) -> Self {
+    /// The way back in, for a value something outside the source states.
+    pub fn from_bag_value(value: Value<K>, _: K::Opener) -> Self {
         Stated(value)
     }
 }

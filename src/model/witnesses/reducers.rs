@@ -1,7 +1,7 @@
 //! The reducer vocabulary (`ReducerQuery` / `BagContext` /
 //! `WitnessReducer`) and the built-in reducer implementations.
 
-use crate::model::file_analysis::Acquire;
+use crate::model::file_analysis::EntryGives;
 use super::*;
 
 // ---- Reducers ----
@@ -378,30 +378,36 @@ pub struct Handed {
 /// A call's argument types, shared: a memo key holding them costs a
 /// refcount, and they key by value (`Hash`/`Eq` on `InferredType`), never by
 /// a rendering. `whole`: they are every value the call passes; otherwise a
-/// spread nothing measured follows them, so the list goes on past them.
+/// spread nothing measured follows them, so the list goes on past them. The
+/// places that may give a list are few and rare, so they cost every other
+/// key one word.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ArgTypes(std::sync::Arc<[InferredType]>, bool, Option<u32>);
+pub struct ArgTypes(std::sync::Arc<[InferredType]>, bool, std::sync::Arc<[EntryGives]>, Option<u32>);
 
-/// The values a call passes, one per place as the call counted them: a
-/// place whose syntax gives one value holds one, even a value the solver
-/// still holds by name. `lists_from`: the first place that may give a list
-/// whose length nothing knows yet (`CallArg::MayGiveList` holding a name
-/// the solver holds), from which on the places a window counts are unknown.
+/// The values a call passes, one per place as the call counted them, and
+/// what each place's syntax gives where its value does not say
+/// (`InferredType::gives`): the argument window lists them by it
+/// (`InferredType::listed`). `gives` ends at the last place that is not
+/// `One`, so a call whose every place is one value holds none.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct PassedArgs {
     values: Vec<InferredType>,
-    lists_from: Option<u32>,
+    gives: Vec<EntryGives>,
+    /// The name of the round call (`RoundCall`) whose unknowns the values
+    /// are, standing for what every call that comes back round passes. Its
+    /// own, not an unknown's: a round call may pass no counted place.
+    round: Option<u32>,
 }
 
 impl PassedArgs {
     /// Places that each hold one value, or the list their type says.
     pub fn new(values: Vec<InferredType>) -> Self {
-        PassedArgs { values, lists_from: None }
+        PassedArgs { values, gives: Vec::new(), round: None }
     }
 
-    /// Places as a stored system spelled them (`solver::stored`).
-    pub fn from_places(values: Vec<InferredType>, lists_from: Option<u32>) -> Self {
-        PassedArgs { values, lists_from }
+    /// Places as counted before (`PassedArgs::gives`), holding `values`.
+    pub fn from_places(values: Vec<InferredType>, gives: &[EntryGives]) -> Self {
+        PassedArgs { values, gives: gives.to_vec(), round: None }
     }
 
     pub fn push_one(&mut self, t: InferredType) {
@@ -412,12 +418,19 @@ impl PassedArgs {
         self.values.extend(ts);
     }
 
-    /// A place that may give a list: what its value gives, once solved.
-    pub fn push_list(&mut self, t: InferredType) {
-        if self.lists_from.is_none() && t.holds_solver_name() {
-            self.lists_from = Some(self.values.len() as u32);
+    /// A place whose syntax may give a list.
+    pub fn push_entry(&mut self, t: InferredType, gives: EntryGives) {
+        let gives = t.gives(gives);
+        if gives != EntryGives::One {
+            self.gives.resize(self.values.len(), EntryGives::One);
+            self.gives.push(gives);
         }
         self.values.push(t);
+    }
+
+    /// The same places, holding the unknowns `names` of the call `round`.
+    pub(super) fn held(&self, names: &[u32], round: u32) -> PassedArgs {
+        PassedArgs { values: names.iter().map(|&n| InferredType::pending(n, None)).collect(), gives: self.gives.clone(), round: Some(round) }
     }
 
     /// The first place, taken off as a receiver (`$cb->($obj, …)`).
@@ -425,12 +438,15 @@ impl PassedArgs {
         if self.values.is_empty() {
             return None;
         }
-        self.lists_from = self.lists_from.and_then(|n| n.checked_sub(1));
+        if !self.gives.is_empty() {
+            self.gives.remove(0);
+        }
         Some(self.values.remove(0))
     }
 
-    pub fn lists_from(&self) -> Option<u32> {
-        self.lists_from
+    /// What each place gives, up to the last that is not one value.
+    pub fn gives(&self) -> &[EntryGives] {
+        &self.gives
     }
 }
 
@@ -448,6 +464,11 @@ impl std::ops::DerefMut for PassedArgs {
 }
 
 impl ArgTypes {
+    /// No value, and no round call that asks with none.
+    fn states_nothing(&self) -> bool {
+        self.0.is_empty() && self.3.is_none()
+    }
+
     /// The bytes a memo entry holding these accounts for.
     pub(super) fn heap_bytes(&self) -> usize {
         self.0.len() * std::mem::size_of::<InferredType>()
@@ -504,28 +525,32 @@ impl CallArgs {
     /// `passed`, each place as the call counted it (`PassedArgs`).
     pub fn passed_args(args: PassedArgs, arity: Option<u32>) -> Self {
         let whole = arity == Some(args.values.len() as u32);
-        CallArgs(Frame::Passed(ArgTypes(args.values.into(), whole, args.lists_from)))
+        CallArgs(Frame::Passed(ArgTypes(args.values.into(), whole, args.gives.into(), args.round)))
     }
 
     /// The values passed, each place as the call counted it.
     pub(super) fn passed_values(&self) -> PassedArgs {
-        PassedArgs { values: self.types().map_or_else(Vec::new, |t| t.0.to_vec()), lists_from: self.lists_from() }
+        PassedArgs { values: self.types().map_or_else(Vec::new, |t| t.0.to_vec()), gives: self.gives().to_vec(), round: self.round() }
     }
 
-    /// The first place that may give a list of a length nothing knows yet
-    /// (`PassedArgs::lists_from`).
-    pub(super) fn lists_from(&self) -> Option<u32> {
-        self.types().and_then(|t| t.2)
+    /// What each place gives (`PassedArgs::gives`).
+    pub(super) fn gives(&self) -> &[EntryGives] {
+        self.types().map_or(&[], |t| &t.2)
     }
 
     /// These arguments, each value as `f` reads it, in the same frame.
     pub(super) fn map_types(&self, mut f: impl FnMut(&InferredType) -> InferredType) -> CallArgs {
-        let map = |t: &ArgTypes, f: &mut dyn FnMut(&InferredType) -> InferredType| ArgTypes(t.0.iter().map(f).collect(), t.1, t.2);
+        let map = |t: &ArgTypes, f: &mut dyn FnMut(&InferredType) -> InferredType| ArgTypes(t.0.iter().map(f).collect(), t.1, t.2.clone(), t.3);
         CallArgs(match &self.0 {
             Frame::None => Frame::None,
             Frame::Passed(t) => Frame::Passed(map(t, &mut f)),
             Frame::Bound(t, at) => Frame::Bound(map(t, &mut f), *at),
         })
+    }
+
+    /// `PassedArgs::round`.
+    pub(super) fn round(&self) -> Option<u32> {
+        self.types().and_then(|t| t.3)
     }
 
     /// Are these every value the call passed (`ArgTypes`)?
@@ -546,7 +571,7 @@ impl CallArgs {
         let at = (sid, bag.id());
         match &self.0 {
             Frame::None => None,
-            Frame::Passed(types) if types.0.is_empty() && !has_receiver => Some(CallArgs::default()),
+            Frame::Passed(types) if types.states_nothing() && !has_receiver => Some(CallArgs::default()),
             Frame::Passed(types) => Some(CallArgs(Frame::Bound(types.clone(), at))),
             Frame::Bound(_, bound) if *bound == at => None,
             Frame::Bound(..) => Some(CallArgs::default()),
@@ -583,7 +608,7 @@ impl CallArgs {
     pub(super) fn types_key(&self, has_receiver: bool) -> Option<ArgTypes> {
         match &self.0 {
             Frame::None => None,
-            Frame::Passed(t) if t.0.is_empty() && !has_receiver => None,
+            Frame::Passed(t) if t.states_nothing() && !has_receiver => None,
             Frame::Passed(t) | Frame::Bound(t, _) => Some(t.clone()),
         }
     }
@@ -633,9 +658,10 @@ impl ReadPoint {
         site <= self.at && !self.skips_site(site)
     }
 
-    /// Is `site` inside the statement this read is evaluated before?
+    /// Is `site` made by the statement this read is evaluated before: inside
+    /// it, or just past it, where the joins of a construct ending it land?
     pub fn skips_site(&self, site: Point) -> bool {
-        self.skips.is_some_and(|s| s.start <= site && site <= s.end)
+        self.skips.is_some_and(|s| s.start <= site && site <= crate::model::file_analysis::control::past(s))
     }
 }
 
@@ -710,14 +736,17 @@ impl crate::model::file_analysis::TypeOrder for BagContext<'_> {
         self.lattice.holds(rule)
     }
 
-    /// A class this file declares, or one the index has a candidate for.
     fn ancestry_closed(&self, class: &str) -> bool {
-        use crate::model::file_analysis::SymKind;
-        let declared = |c: &str| {
-            self.symbols.iter().any(|s| matches!(s.kind, SymKind::Class | SymKind::Package) && s.name == c)
-                || self.index.lookup().is_some_and(|idx| idx.holds_class(c, Acquire::Land))
-        };
+        let declared = |c: &str| crate::model::file_analysis::class_declared(c, self.symbols, self.index.lookup());
         crate::model::file_analysis::ancestry_closed(class, self.package_parents, self.index.lookup(), &declared)
+    }
+
+    fn withholds(&self) -> bool {
+        self.index.holds_exits()
+    }
+
+    fn note_early_cut(&self) {
+        self.index.note_early_cut()
     }
 }
 
@@ -778,7 +807,7 @@ impl ReducedValue {
 }
 
 pub trait WitnessReducer: Send + Sync {
-    #[expect(dead_code, reason = "names the reducer in a debugger")]
+    #[cfg_attr(not(test), expect(dead_code, reason = "names the reducer in a debugger"))]
     fn name(&self) -> &str;
 
     fn claims(&self, w: &Witness) -> bool;
@@ -947,14 +976,14 @@ impl WitnessReducer for FrameworkAwareTypeFold {
             let narrowed = match tied.as_slice() {
                 [] => None,
                 [w] => match &w.payload {
-                    WitnessPayload::InferredType(t) => Some((t.clone(), *w)),
+                    WitnessPayload::InferredType(BagType(t)) => Some((t.clone(), *w)),
                     _ => None,
                 },
                 arms => {
                     let types: Vec<InferredType> = arms
                         .iter()
                         .filter_map(|w| match &w.payload {
-                            WitnessPayload::InferredType(t) => Some(t.clone()),
+                            WitnessPayload::InferredType(BagType(t)) => Some(t.clone()),
                             _ => None,
                         })
                         .collect();
@@ -1013,7 +1042,7 @@ impl WitnessReducer for FrameworkAwareTypeFold {
             }
             let prio = w.source.priority();
             match &w.payload {
-                WitnessPayload::InferredType(t) => match t {
+                WitnessPayload::InferredType(BagType(t)) => match t {
                     InferredType::ClassName(name) => {
                         class_assertion.assert(name, prio);
                     }
@@ -1023,20 +1052,13 @@ impl WitnessReducer for FrameworkAwareTypeFold {
                     b @ InferredType::Branded { base, .. } if base.class_name().is_some() => {
                         branded = Some(b.clone())
                     }
-                    // Latest wins UNLESS the standing answer subsumes the
-                    // newcomer — structure dominates rep (`HashWithKeys` is
-                    // not downgraded by a deref's re-derived `HashRef`),
-                    // mirroring class-over-rep. A declared type is no
-                    // witness here: it bounds what this fold answers
+                    // The latest value stands: what a use shows of a value is
+                    // no value (`registry::meet_uses`), and a declared type
+                    // bounds what this fold answers
                     // (`ReducerRegistry::cap_by_bound`).
                     other => {
-                        let subsumed = plain_type
-                            .as_ref()
-                            .is_some_and(|have| have.subsumes_narrowing(other));
-                        if !subsumed {
-                            plain_type = Some(other.clone());
-                            plain_type_at = Some(w.span.start);
-                        }
+                        plain_type = Some(other.clone());
+                        plain_type_at = Some(w.span.start);
                     }
                 },
                 // A reset's `Unknown` has supremacy over its PAST only: it
@@ -1157,8 +1179,8 @@ impl WitnessReducer for BranchArmFold {
             let is_fallback =
                 matches!(&w.source, WitnessSource::Builder(t) if t == "fallback_arm");
             match &w.payload {
-                WitnessPayload::InferredType(t) if is_fallback => fallback.push(t.clone()),
-                WitnessPayload::InferredType(t) => typed.push(t.clone()),
+                WitnessPayload::InferredType(BagType(t)) if is_fallback => fallback.push(t.clone()),
+                WitnessPayload::InferredType(BagType(t)) => typed.push(t.clone()),
                 WitnessPayload::Fact { family, .. } if family == tags::FACT_UNDEF_ARM => undef_arms += 1,
                 // An arm nothing types is an arm: the registry leaves the
                 // join open beside it (`X|…`).
@@ -1255,7 +1277,7 @@ impl WitnessReducer for JoinFold {
         let arms: Vec<InferredType> = ws
             .iter()
             .filter_map(|w| match &w.payload {
-                WitnessPayload::InferredType(t) => Some(t.clone()),
+                WitnessPayload::InferredType(BagType(t)) => Some(t.clone()),
                 _ => None,
             })
             .collect();
@@ -1266,21 +1288,17 @@ impl WitnessReducer for JoinFold {
     }
 }
 
-/// The arms of a join folded: at a loop head, list arms merge structurally
-/// (pick 25), so the value coming in and each pass's appends are one list
-/// and the passes settle; anywhere else, the lattice join. An arm that is a
-/// shared part of this join (`JoinRole::Shared`) joins as the arms it holds,
-/// so the width cap counts them all once, here.
+/// The arms of a join folded by the lattice join, opened where the join
+/// says its writes are not all in sight. An arm that is a shared
+/// part of this join (`JoinRole::Shared`) joins as the arms it holds, so the
+/// width cap counts them all once, here.
 pub(super) fn join_arms_at(att: &WitnessAttachment, arms: &[InferredType], order: &dyn crate::model::file_analysis::TypeOrder) -> Option<InferredType> {
-    let arms = &arms.iter().cloned().flat_map(|t| t.parts()).collect::<Vec<_>>();
     match att {
-        WitnessAttachment::Join { role: super::JoinRole::Head, .. } => {
-            if let Some(t) = crate::model::file_analysis::merge_list_arms(arms, order) {
-                return Some(t);
-            }
-        }
         WitnessAttachment::Join { role: super::JoinRole::EntryOpen | super::JoinRole::WritesOpen, .. } => {
-            return crate::model::file_analysis::join_all(arms, order).map(|t| super::mutation_extension::opened(t, order));
+            return crate::model::file_analysis::join_with_part(arms, order).map(|t| super::mutation_extension::opened(t, order));
+        }
+        WitnessAttachment::Join { role: super::JoinRole::Entry, .. } => {
+            return crate::model::file_analysis::join_with_part(arms, order);
         }
         WitnessAttachment::Join { role: super::JoinRole::Shared, .. } => {
             return crate::model::file_analysis::join_part(arms, order);
@@ -1369,7 +1387,7 @@ impl WitnessReducer for SymbolReturnArmFold {
         let mut value_arms = 0usize;
         for w in ws {
             match &w.payload {
-                WitnessPayload::InferredType(t) => arms.push(t.clone()),
+                WitnessPayload::InferredType(BagType(t)) => arms.push(t.clone()),
                 // Where the caller asks for a list, `return;` and `()` give
                 // no values: an empty list, not an undef (`tags::UndefArm`).
                 WitnessPayload::Fact { family, value, .. }
@@ -1428,7 +1446,7 @@ fn agree_slot_arms(ws: &[&Witness], q: &ReducerQuery) -> ReducedValue {
     let arms: Vec<InferredType> = ws
         .iter()
         .filter_map(|w| match &w.payload {
-            WitnessPayload::InferredType(t) => Some(t.clone()),
+            WitnessPayload::InferredType(BagType(t)) => Some(t.clone()),
             _ => None,
         })
         .collect();
@@ -1468,7 +1486,7 @@ impl WitnessReducer for ExprReturn {
 
     fn reduce(&self, ws: &[&Witness], _q: &ReducerQuery) -> ReducedValue {
         for w in ws.iter().rev() {
-            if let WitnessPayload::InferredType(t) = &w.payload {
+            if let WitnessPayload::InferredType(BagType(t)) = &w.payload {
                 return ReducedValue::Type(t.clone());
             }
         }
@@ -1504,7 +1522,7 @@ impl WitnessReducer for SubReturnReducer {
 
     fn reduce(&self, ws: &[&Witness], _q: &ReducerQuery) -> ReducedValue {
         for w in ws.iter().rev() {
-            if let WitnessPayload::InferredType(t) = &w.payload {
+            if let WitnessPayload::InferredType(BagType(t)) = &w.payload {
                 return ReducedValue::Type(t.clone());
             }
         }
@@ -1537,7 +1555,7 @@ impl WitnessReducer for MemberReturnsReducer {
 
     fn reduce(&self, ws: &[&Witness], _q: &ReducerQuery) -> ReducedValue {
         for w in ws.iter().rev() {
-            if let WitnessPayload::InferredType(t) = &w.payload {
+            if let WitnessPayload::InferredType(BagType(t)) = &w.payload {
                 return ReducedValue::Type(t.clone());
             }
         }
@@ -1567,7 +1585,7 @@ impl WitnessReducer for TypeNameReducer {
 
     fn reduce(&self, ws: &[&Witness], _q: &ReducerQuery) -> ReducedValue {
         for w in ws.iter().rev() {
-            if let WitnessPayload::InferredType(t) = &w.payload {
+            if let WitnessPayload::InferredType(BagType(t)) = &w.payload {
                 return ReducedValue::Type(t.clone());
             }
         }
@@ -1626,7 +1644,7 @@ impl WitnessReducer for ParamBindingReducer {
 
     fn reduce(&self, ws: &[&Witness], _q: &ReducerQuery) -> ReducedValue {
         for w in ws.iter().rev() {
-            if let WitnessPayload::InferredType(t) = &w.payload {
+            if let WitnessPayload::InferredType(BagType(t)) = &w.payload {
                 return ReducedValue::Type(t.clone());
             }
         }
@@ -1754,7 +1772,7 @@ impl WitnessReducer for PluginOverrideReducer {
             }
         }
         if let Some((w, _)) = best {
-            if let WitnessPayload::InferredType(t) = &w.payload {
+            if let WitnessPayload::InferredType(BagType(t)) = &w.payload {
                 return ReducedValue::Type(t.clone());
             }
         }
@@ -1901,6 +1919,12 @@ pub(crate) fn arms_genuinely_agree(
         fn holds(&self, rule: Subsumption) -> bool {
             self.0.holds(rule)
         }
+        fn withholds(&self) -> bool {
+            self.0.withholds()
+        }
+        fn note_early_cut(&self) {
+            self.0.note_early_cut()
+        }
     }
     match crate::model::file_analysis::join_all(types, &Agreement(order))? {
         // Several values, or a value only some arms return: no agreement.
@@ -1917,7 +1941,7 @@ pub(crate) fn arms_genuinely_agree(
 ///     the operator can't project (`RowOf(NotAResultSet)` → `None`).
 pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<InferredType> {
     match re {
-        ReturnExpr::Concrete(t) => Some(t.clone()),
+        ReturnExpr::Concrete(BagType(t)) => Some(t.clone()),
         ReturnExpr::Receiver => q.receiver().clone(),
         ReturnExpr::Arg(i) => q.args().get(*i as usize).cloned(),
         // The registry resolves `Of` before reducing; one left here had no answer.
@@ -1928,7 +1952,7 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
         // Resolved by the registry under the call it reads; one left here was
         // read outside one.
         ReturnExpr::Called(_) => None,
-        ReturnExpr::ReceiverOr(fallback) => Some(q.receiver().clone().unwrap_or_else(|| fallback.clone())),
+        ReturnExpr::ReceiverOr(BagType(fallback)) => Some(q.receiver().clone().unwrap_or_else(|| fallback.clone())),
         // A class's name stands for the class: `bless {}, ref $x` is `$x`'s
         // class. A string that spells no class known here names no value.
         ReturnExpr::New(inner) => {

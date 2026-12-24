@@ -63,67 +63,23 @@ impl<'a> Builder<'a> {
         *self.scope_stack.last().expect("scope stack empty")
     }
 
-    /// A bare `shift` consumes `@_`'s head: from the call's end the window
-    /// is the tail. Recorded here with the arms it lies in and laid by
-    /// `seed_arg_window`, which knows the window it opened.
-    pub(super) fn consume_arg_head(&mut self, node: Node<'a>) {
-        let Some(scope) = self.enclosing_sub_scope() else { return };
-        let arms = super::control::arms_around(self.syntax, self.control_roles(), node);
-        self.arg_head_consumes.push((scope, node.end_position(), arms));
-    }
-
-    /// Seed `scope`'s argument window at `span` with `window`, then the
-    /// window wherever a shift changes it. A shift is counted at a point
-    /// after it when the point lies in every arm the shift does; it is not
-    /// counted in another arm of a construct that runs one arm only (the
-    /// `else` of `ref $_[0] ? ref shift : shift`); anywhere else it may or
-    /// may not have run, so the window is unknown. The window's values are
-    /// the builder's own, so its tails are computed here, never read back
-    /// from the bag.
-    // TODO(source-order-fold): evaluate making the variable fold latest-wins
-    // by source position (on the whole-program branch, design/whole-program-residuals.md);
-    // a late seed would then lose to the shifts below it and this replay goes.
-    pub(super) fn seed_arg_window(&mut self, scope: ScopeId, span: Span, window: Vec<StatedType>, guess: Option<InvocantGuess>) {
-        self.push_arg_window(scope, span, window.clone(), Some(0), guess.as_ref());
-        let consumes: Vec<(Point, Vec<super::control::ArmAround>)> =
-            self.arg_head_consumes.iter().filter(|(s, ..)| *s == scope).map(|(_, at, arms)| (*at, arms.clone())).collect();
-        // Where the window may change: after each shift, and where each arm
-        // and construct around one ends.
-        let mut points: Vec<Point> = consumes
-            .iter()
-            .flat_map(|(at, arms)| std::iter::once(*at).chain(arms.iter().flat_map(|a| [a.arm.end, a.construct.end])))
-            .collect();
-        points.sort();
-        points.dedup();
-        let inside = |s: Span, p: Point| s.start <= p && p < s.end;
-        for p in points {
-            let mut counted: Option<u32> = Some(0);
-            for (at, arms) in consumes.iter().filter(|(at, _)| *at <= p) {
-                let _ = at;
-                match arms.iter().take_while(|a| !inside(a.arm, p)).last() {
-                    None => counted = counted.map(|k| k + 1),
-                    Some(a) if a.exclusive && inside(a.construct, p) => {}
-                    Some(_) => counted = None,
-                }
-            }
-            let (tail, from) = match counted {
-                Some(k) => (window.iter().skip(k as usize).cloned().collect(), Some(k)),
-                None => (Vec::new(), None),
-            };
-            self.push_arg_window(scope, Span { start: p, end: p }, tail, from, guess.as_ref());
+    /// A `shift` or `pop` with no argument takes an end off `@_`, as the
+    /// one that names it does (`record_list_edit`).
+    pub(super) fn take_arg_end(&mut self, call: Node<'a>, end: i32) {
+        use crate::model::file_analysis::WriteKey;
+        if self.enclosing_sub_scope().is_none() {
+            return;
         }
+        let key = if end == 0 { WriteKey::Shift } else { WriteKey::Pop };
+        self.record_named_edits(call, crate::model::conventions::ARGUMENT_ARRAY.to_string(), self.current_scope(), vec![(key, None)]);
     }
 
-    /// `@_` at `span` is `window` as the sub states it, and — where `from`
-    /// knows its position — what a call passes from slot `from` on past it
-    /// (`ReturnExpr::Passed`, resolved only under a call). Every parameter
-    /// binding reads `@_` positionally, so this one fact is each parameter's.
-    // TODO(arg-window-writes): a write to `@_` itself (`@_ = (…)`, `local
-    // @_`) retires the TC window but not the `Passed` one standing before it,
-    // so a call still reads its own arguments past such a write. Owner rule:
-    // the write mints a `Passed { from: None }` at its site, as a `shift`
-    // that may not have run does.
-    fn push_arg_window(&mut self, scope: ScopeId, span: Span, window: Vec<StatedType>, from: Option<u32>, guess: Option<&InvocantGuess>) {
+    /// `@_` as `scope` is entered, at `span`: `window` as the sub states it,
+    /// and what a call passes past it (`ReturnExpr::Passed`, resolved only
+    /// under a call). Every parameter binding reads `@_` positionally, so
+    /// this one fact is each parameter's; what takes from `@_` or writes it
+    /// is a write of the array like any other's.
+    pub(super) fn push_arg_window(&mut self, scope: ScopeId, span: Span, window: Vec<StatedType>, guess: Option<InvocantSaid>) {
         use crate::model::witnesses::{Evidence, Extent, ReturnExpr, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         // The head the sub states, then whatever else a call passes: the
         // window's length is not known.
@@ -151,7 +107,7 @@ impl<'a> Builder<'a> {
             // A guessed head is no statement: it lives only under its
             // question, so nothing reads it (the file's demand, for one)
             // where the guess does not hold.
-            payload: WitnessPayload::ReturnExpr(ReturnExpr::passed(from, if guess.is_some() { Vec::new() } else { window })),
+            payload: WitnessPayload::ReturnExpr(ReturnExpr::passed(if guess.is_some() { Vec::new() } else { window })),
             span: Span { start: span.start, end: span.start },
         });
     }
@@ -189,7 +145,7 @@ impl<'a> Builder<'a> {
 
     /// The order fact a ref or deref site minted for `node` carries.
     pub(super) fn evaluated_before(&self, node: Node<'a>) -> Option<Box<Span>> {
-        self.skipped_statement(node).map(Box::new)
+        self.runs_before(node).map(Box::new)
     }
 
     /// As [`Self::evaluated_before`], for a site that holds only its span (a
@@ -201,7 +157,7 @@ impl<'a> Builder<'a> {
 
     /// Where a read of `node` asks.
     pub(super) fn read_point_of(&self, node: Node<'a>) -> crate::model::witnesses::ReadPoint {
-        crate::model::witnesses::ReadPoint { at: node.start_position(), skips: self.skipped_statement(node) }
+        crate::model::witnesses::ReadPoint { at: node.start_position(), skips: self.runs_before(node) }
     }
 
     /// The scope `node` sits in: the nearest scope its arena chain opens
@@ -214,6 +170,14 @@ impl<'a> Builder<'a> {
 
     pub(super) fn scope_of(&self, node: Node<'a>) -> ScopeId {
         self.syntax.lift(node).map_or(ScopeId(0), |n| self.scope_up_from(n))
+    }
+
+    /// The body of the sub `node` sits in, by the tree, so it holds after the
+    /// walk has left it (`enclosing_sub_scope` is the walk's own).
+    pub(super) fn sub_scope_of(&self, node: Node<'a>) -> Option<ScopeId> {
+        crate::model::file_analysis::callable_reach(&self.scopes, self.scope_of(node))
+            .last()
+            .filter(|id| matches!(self.scopes[id.0 as usize].kind, ScopeKind::Sub { .. } | ScopeKind::Method { .. }))
     }
 
     /// The scope a reader holding only a point is in: the smallest node
@@ -656,12 +620,12 @@ impl<'a> Builder<'a> {
 pub(super) fn guessed(
     value: crate::model::witnesses::WitnessPayload,
     otherwise: Option<crate::model::witnesses::WitnessPayload>,
-    guess: Option<&InvocantGuess>,
+    guess: Option<InvocantSaid>,
 ) -> crate::model::witnesses::WitnessPayload {
     match guess {
         None => value,
-        Some(g) => crate::model::witnesses::WitnessPayload::Where {
-            question: Box::new(crate::model::file_analysis::Question::ReadsAsMethod(Box::new(g.clone()))),
+        Some(said) => crate::model::witnesses::WitnessPayload::Where {
+            question: Box::new(crate::model::file_analysis::Question::ReadsAsMethod(said)),
             then: Box::new(value),
             otherwise: otherwise.map(Box::new),
         },

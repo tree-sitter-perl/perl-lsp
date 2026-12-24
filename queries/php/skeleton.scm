@@ -639,6 +639,66 @@
  (#not-eq? @narrow.var "this"))
 ((conditional_expression condition: [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var] @narrow.truthy)
  (#not-eq? @narrow.var "this"))
+; `if ($x = f())`, `($x = f()) !== null`: a test of what an assignment
+; stored is a test of what it wrote, read as the value written.
+((binary_expression
+   left: (parenthesized_expression (assignment_expression
+     left: [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]
+     right: (_) @narrow.value))
+   operator: "instanceof"
+   right: [(name) (qualified_name)] @narrow.type) @narrow.is
+ (#not-eq? @narrow.var "this"))
+((binary_expression
+   left: (parenthesized_expression (assignment_expression
+     left: [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]
+     right: (_) @narrow.value))
+   operator: "!=="
+   right: (null)) @narrow.set
+ (#not-eq? @narrow.var "this"))
+((binary_expression
+   left: (null)
+   operator: "!=="
+   right: (parenthesized_expression (assignment_expression
+     left: [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]
+     right: (_) @narrow.value))) @narrow.set
+ (#not-eq? @narrow.var "this"))
+((binary_expression
+   left: (parenthesized_expression (assignment_expression
+     left: [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]
+     right: (_) @narrow.value))
+   operator: "==="
+   right: (null)) @narrow.unset
+ (#not-eq? @narrow.var "this"))
+((binary_expression
+   left: (null)
+   operator: "==="
+   right: (parenthesized_expression (assignment_expression
+     left: [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]
+     right: (_) @narrow.value))) @narrow.unset
+ (#not-eq? @narrow.var "this"))
+((function_call_expression
+   function: [(name) @_fn (qualified_name . (name) @_fn)]
+   arguments: (arguments . (argument (assignment_expression
+     left: [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]
+     right: (_) @narrow.value)) .)) @narrow.unset
+ (#eq? @_fn "is_null")
+ (#not-eq? @narrow.var "this"))
+((parenthesized_expression (assignment_expression
+     left: [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]
+     right: (_) @narrow.value) @narrow.truthy)
+ (#not-eq? @narrow.var "this"))
+((unary_op_expression
+   operator: "!"
+   argument: (assignment_expression
+     left: [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]
+     right: (_) @narrow.value) @narrow.truthy)
+ (#not-eq? @narrow.var "this"))
+((binary_expression
+   operator: ["&&" "and" "||" "or"]
+   right: (assignment_expression
+     left: [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]
+     right: (_) @narrow.value) @narrow.truthy)
+ (#not-eq? @narrow.var "this"))
 ; A condition built of atoms decides them through its connectives.
 (unary_op_expression operator: "!") @narrow.not
 (binary_expression operator: ["&&" "and"]) @narrow.and
@@ -663,6 +723,11 @@
 (conditional_expression condition: (_) @ctl.cond alternative: (_) @ctl.else) @ctl.branch
 (binary_expression left: (_) @ctl.cond operator: ["&&" "and"] right: (_) @ctl.then) @ctl.branch
 (binary_expression left: (_) @ctl.cond operator: ["||" "or"] right: (_) @ctl.else) @ctl.branch
+; TODO(php-coalesce-branches): `??`, `??=` and `match` are no branches yet, so
+; what their right side or an arm writes reads as if it always ran. Rule:
+; `A ?? B` and `A ??= B` run `B` only where `A` is null or unset
+; (`@ctl.else.unset`, as Perl's `//`); a `match` runs one arm, or throws where
+; none matches and there is no `default`. Owner: the PHP 0.12 thread.
 ; A loop runs its body while its test holds (a `foreach` while items
 ; remain), a `for`'s update after each pass. `break` and `continue` leave a
 ; `switch` as they leave a loop, and `break 2` the second around them.

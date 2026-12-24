@@ -327,7 +327,6 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
 /// callable returns is asked by the read that reaches it
 /// (`ModuleIndex::get_cached`).
 fn descent(providers: &[Arc<CachedModule>]) -> Vec<Ask> {
-    use crate::model::file_analysis::InferredType;
     let mut asks: Vec<String> = Vec::new();
     // Every provider's, not just the winner's: a shadowed twin has its own
     // `use` list and `@ISA`, and a class only it names must still resolve.
@@ -349,9 +348,7 @@ fn descent(providers: &[Arc<CachedModule>]) -> Vec<Ask> {
         // target); asked as candidates, like every other feed of gated
         // content.
         for w in fa.gated_candidates().witnesses {
-            if let crate::model::witnesses::WitnessPayload::InferredType(InferredType::ClassName(c)) = w.payload {
-                asks.push(c);
-            }
+            w.payload.for_each_class_name(&mut |c| asks.push(c.to_string()));
         }
     }
     asks.retain(|n| !n.is_empty());

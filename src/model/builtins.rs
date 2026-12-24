@@ -33,7 +33,7 @@ pub enum BuiltinKind {
     /// unresolved hints.
     BarewordFilehandle,
     /// Declarator / flow-control / operator / quote-like keyword (`my`,
-    /// `if`, `eq`, `tr`). Suppression-only: never offered as a callable.
+    /// `if`, `eq`, `tr`, `-d`). Suppression-only: never offered as a callable.
     Keyword,
 }
 
@@ -114,11 +114,40 @@ pub enum Asked {
 }
 
 /// `(name, kind, return_type, first_arg_use, ends, handles, as_one_value)` — sorted by name (ASCII:
-/// uppercase filehandles first), so membership is a binary search. Names
+/// file tests, then uppercase filehandles, first), so membership is a binary search. Names
 /// come from perlfunc.pod (see the module doc's tripwire). Type columns
 /// carry only stable scalar contracts.
 #[rustfmt::skip]
 static BUILTINS: &[(&str, BuiltinKind, Option<OneValueKind>, Option<ScalarUse>, Option<Ends>, Option<Handles>, Option<ScalarReads>)] = &[
+    // The file tests (perlfunc `-X`): each asks the file system about the name
+    // or handle it is handed, and writes neither.
+    ("-A", K::Keyword, X, XU, XE, XH, XS),
+    ("-B", K::Keyword, X, XU, XE, XH, XS),
+    ("-C", K::Keyword, X, XU, XE, XH, XS),
+    ("-M", K::Keyword, X, XU, XE, XH, XS),
+    ("-O", K::Keyword, X, XU, XE, XH, XS),
+    ("-R", K::Keyword, X, XU, XE, XH, XS),
+    ("-S", K::Keyword, X, XU, XE, XH, XS),
+    ("-T", K::Keyword, X, XU, XE, XH, XS),
+    ("-W", K::Keyword, X, XU, XE, XH, XS),
+    ("-X", K::Keyword, X, XU, XE, XH, XS),
+    ("-b", K::Keyword, X, XU, XE, XH, XS),
+    ("-c", K::Keyword, X, XU, XE, XH, XS),
+    ("-d", K::Keyword, X, XU, XE, XH, XS),
+    ("-e", K::Keyword, X, XU, XE, XH, XS),
+    ("-f", K::Keyword, X, XU, XE, XH, XS),
+    ("-g", K::Keyword, X, XU, XE, XH, XS),
+    ("-k", K::Keyword, X, XU, XE, XH, XS),
+    ("-l", K::Keyword, X, XU, XE, XH, XS),
+    ("-o", K::Keyword, X, XU, XE, XH, XS),
+    ("-p", K::Keyword, X, XU, XE, XH, XS),
+    ("-r", K::Keyword, X, XU, XE, XH, XS),
+    ("-s", K::Keyword, X, XU, XE, XH, XS),
+    ("-t", K::Keyword, X, XU, XE, XH, XS),
+    ("-u", K::Keyword, X, XU, XE, XH, XS),
+    ("-w", K::Keyword, X, XU, XE, XH, XS),
+    ("-x", K::Keyword, X, XU, XE, XH, XS),
+    ("-z", K::Keyword, X, XU, XE, XH, XS),
     ("ARGV", K::BarewordFilehandle, X, XU, XE, XH, XS),
     ("ARGVOUT", K::BarewordFilehandle, X, XU, XE, XH, XS),
     ("DATA", K::BarewordFilehandle, X, XU, XE, XH, XS),

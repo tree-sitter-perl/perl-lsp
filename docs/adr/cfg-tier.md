@@ -36,6 +36,8 @@ re-emitted by the fold. They are sparse: none is minted where no arm can
 change the place. Where a construct ends with one inside it (`$f or do {
 … }`, an `if` closing a Python suite) both joins land on one point, and only
 the outer one is laid there (`Landings`): its paths hold the inner one's.
+Nor is a join laid where an assignment of the place, whose value holds the
+construct, stores as the construct ends (`$x = do { $x = 5; Foo->new }`).
 
 A path that runs no arm, and an arm that starts over from the value entering
 its construct, read the place where control left the **test**, one arm per
@@ -49,10 +51,20 @@ is left at its own end. The rule for `&&`, `||` and `?:`, nested, is proved in
 formalisms `Solver/Tests.lean`; under any other operator the branch is read as
 having gone either way.
 
+A place its test writes starts each arm from the test as well
+(`JoinPlan::tested_joins`): the ways out of it that send control to that arm.
+In `if ($h && ($x = Leaf->new)) { … }` the block runs only once the write did,
+so `$x` is a `Leaf` there and the either-way join past the `&&` is not what it
+reads. `until` turns the way round (`@ctl.loop.until`). An arm written ahead of
+its test (`STMT if A && B`) holds that join as a region over itself, so the
+test, further down the page, never reads its own answer.
+
 An arm control never comes out of is no arm of the join: one holding a
 leaving statement with no arm between them, or a branch with both ways
 covered whose every arm leaves (`JoinPlan`, from the control view's
-leaves). A jump out of a block (`last` in a bare block) leaves the arms
+leaves). That is asked of the arm before the branch that closes it: the
+ternary in `return $x ? 1 : 2` runs ahead of the leaving, and none of its
+paths comes out. A jump out of a block (`last` in a bare block) leaves the arms
 inside the block and comes out past it. A test changes nothing its subject holds, so a join a test
 makes, rather than a write, lands as a region from past the construct to
 the end of the scope around it instead of a `Reset`: where it answers
@@ -261,6 +273,28 @@ diagnostics. A diagnostic that reports on a narrowed type asks
 `FileAnalysis::place_type_at` and stays silent where the answer is open
 (`X|…`).
 
+## An arm starts from how its test ended
+
+A test that writes a place leaves it differently on each way it can end:
+`A && B` holds only where `B` ran, so an arm it opens reads what `B` left
+(`JoinPlan::tested_joins`). The landing is at the start of the arm, on the
+`Place` the join is of, never on a name: an inner variable may share it.
+
+- **One landing per arm.** A write already covered by a landing of the same
+  construct adds none, so a chain of N writes costs N landings, not N per
+  outer term.
+- **An arm spelled before its test** (`STMT if TEST`, a `for (;;)` step)
+  runs after it. Its landing is a region over the arm alone
+  (`JoinRole::Tested`), and what the arm writes to a part of the place is
+  met only inside it (`WitnessBag::part_writes`): read by position, the
+  test would start from the arm that starts from the test, and a system
+  that feeds only itself holds nothing. What comes after the construct
+  reads the arm through its end.
+- **A C-style `for` body** starts from its test, not the loop's head, where
+  the test writes.
+- **`else` after side-by-side `elseif` clauses** (PHP) starts from the last
+  test that writes.
+
 ## Try
 
 A `try` is a construct of four arm roles: the tried body, its handlers
@@ -371,7 +405,9 @@ bitflags! { pub struct Ends: u8 { const COMPLETES = 1; const UNWINDS = 2; const 
   other callee another file defines.
 - **Inference.** A callable mints how it ends from its body: each leave
   in it, any `return` anywhere in it, and its end where control reaches
-  it, gated by the calls it makes there. What sits in a body nested inside
+  it, gated by the calls it makes there. Perl's `goto &f` leaves with what
+  `f` hands back (`cst::handed_back`), and a `goto LABEL` stays in the code
+  around it. What sits in a body nested inside
   it is the nested callable's. A body the parser could not read states
   nothing. A pack document names the bodies (`@ctl.body`) and the calls
   its statements run (`@ctl.gate`, each led out to its statement by the
@@ -384,9 +420,13 @@ bitflags! { pub struct Ends: u8 { const COMPLETES = 1; const UNWINDS = 2; const 
   paths out carry it (§Try).
 - **Cycles.** A callable already on the path is assumed to have no way of
   ending; since "comes back" is inductive, the frame that asked first gets
-  the exact least fixed point. An answer worked out under that assumption
-  is forgotten when the assuming frame closes, so the same question asked
-  later in the query is asked again.
+  the exact least fixed point. A cut says whether its reader went on from
+  the assumption (`CutRead::assumed`) or holds the frame's name, which the
+  frame closes. An answer under an assumption is forgotten when the assumed
+  frame closes (`forget_assumed`) and enters no memo that outlives the
+  query, so no later question reads it. An expression met again along its
+  own walk adds nothing to the join; met again through a callee, it is
+  walked there, and the callable on the path is where the cycle is cut.
 - It rides the Surface (`MethodSurface.ends`, what the file alone can tell:
   `None` where a path runs through a callee elsewhere), so a callee edit
   that changes how it ends dirties its consumers and nothing else.
@@ -409,6 +449,13 @@ bitflags! { pub struct Ends: u8 { const COMPLETES = 1; const UNWINDS = 2; const 
   receiver arm naming no class, a class nothing holds, parents set at run
   time, or a name no class defines is the top. A name no callable known
   may fail to come back from passes without resolving the receiver.
+  In a file's own bag those names are worked out once, for all of them,
+  from the calls its bodies state (`comes_back.rs`): the least set where a
+  callable comes back by one way out all of whose calls do, and a name does
+  when every callable of it does. Asked one at a time, a name met inside its
+  own recursion was still open and its receivers were typed: 33 of 15,187
+  asks were most of what loading Math::BigInt cost. A name the set leaves
+  out may still come back, and is asked as before.
 - Later variants (`OnParam` writes, moves, kills) go on the same lane with
   their own join; set union is the join of `Ends`, not of the lane.
 
@@ -432,9 +479,7 @@ and `exit` are reserved words, so its document spells them.
 
 ## Not in this tier yet
 
-A loop condition's
-polarity (`TODO(cfg-loop-polarity)`: an `until` body runs where its test
-fails), R's `<<-` (`TODO(write-capture-declarations)`: a write capture
+R's `<<-` (`TODO(write-capture-declarations)`: a write capture
 nothing states yet, so the write binds a local), a comprehension's `:=`, effects through a wrapper in
 another file (waits on the whole-program engine's `EffectsOf` key), and the
 diagnostics that wait on the tier (must/may use-after-move, the cpp D-codes, D9:

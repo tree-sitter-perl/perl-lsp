@@ -29,7 +29,7 @@ impl<K: Kinds> Value<K> {
             },
             Ty::Class(c) => Value::ClassName(c.clone()),
             Ty::Hash { form, keys, rest } => Value::HashWithKeys {
-                keys: Shared::new(
+                keys: SharedKeys::in_order(
                     keys.iter()
                         .map(|(k, v)| Some((k.clone(), match v { Some(v) => Some(held(v, names)?), None => None })))
                         .collect::<Option<Vec<_>>>()?,
@@ -40,11 +40,12 @@ impl<K: Kinds> Value<K> {
                 },
                 form: ListForm::try_from(*form).ok()?,
             },
-            Ty::Seq { form, slots, layout } => Value::Sequence(Seq::from_wire_parts(
+            Ty::Seq { form, slots, layout } => Seq::from_wire_parts(
                 Shared::new(slots.iter().map(|s| held(s, names)).collect::<Option<Vec<_>>>()?),
                 *layout,
                 ListForm::try_from(*form).ok()?,
-            )),
+            )
+            .into_value(),
             Ty::Optional(t) => Value::Optional(Box::new(Value::from_solver(t, names)?)),
             Ty::Hopefully(t) => Value::Hopefully(Box::new(Value::from_solver(t, names)?)),
             Ty::Open(t) => Value::Open(Box::new(Value::from_solver(t, names)?)),
@@ -75,9 +76,9 @@ fn held<K: Kinds>(t: &Ty, names: Option<DefNameOf<'_, K>>) -> Option<Held<K>> {
 /// Reads a minimised graph (`graph::Writer`'s) into values. A node outside
 /// any recursion reads alike wherever it stands, so it is read once and
 /// every later meeting takes the same value, its lists shared. The print
-/// budget is charged as the tree it spells, so a read cuts exactly where
-/// the printer would: a node read before is taken whole only while the
-/// budget left covers what it spelled. A recursion reads through the
+/// budget is charged as the tree it spells, by the count a caller sizes it
+/// with (`lower::printed_size`): a node read before is taken whole only
+/// while the budget left covers what it spelled. A recursion reads through the
 /// printer (`Writer::slot`) and is spelled as `from_solver` spells it.
 pub(crate) struct Reader<'w, 'a, 'n, K: Kinds> {
     w: &'w Writer<'a>,
@@ -130,9 +131,17 @@ impl<'w, 'a, 'n, K: Kinds> Reader<'w, 'a, 'n, K> {
         v
     }
 
+    /// `Writer::past_budget`, as a value.
+    fn past_budget(&self, c: usize) -> Value<K> {
+        match self.w.may_be_missing(c) {
+            true => Value::Hopefully(Box::new(Value::Unknown)),
+            false => Value::Unknown,
+        }
+    }
+
     fn head_fresh(&self, c: usize) -> Option<Value<K>> {
         if !self.take() {
-            return Some(Value::Unknown);
+            return Some(self.past_budget(c));
         }
         let v = &self.w.g[c];
         let mut arms: Vec<Value<K>> = Vec::with_capacity(v.arms.len());
@@ -146,8 +155,8 @@ impl<'w, 'a, 'n, K: Kinds> Reader<'w, 'a, 'n, K> {
         if !spelled {
             return None;
         }
-        arms.sort_by(ty_order);
-        arms.dedup_by(|a, b| ty_order(a, b).is_eq());
+        arms.sort_by(arm_order);
+        arms.dedup_by(|a, b| arm_order(a, b).is_eq());
         let inner = match arms.len() {
             0 => None,
             1 => arms.pop(),
@@ -176,9 +185,6 @@ impl<'w, 'a, 'n, K: Kinds> Reader<'w, 'a, 'n, K> {
             let t = self.w.slot(s, None);
             return Value::from_solver(&t.hope_outermost().engine_top(), self.names);
         }
-        if !self.take() {
-            return Some(Value::Unknown);
-        }
         self.head(n)
     }
 
@@ -186,7 +192,19 @@ impl<'w, 'a, 'n, K: Kinds> Reader<'w, 'a, 'n, K> {
         Some(Held::from_wire(self.slot(s)?))
     }
 
+    /// An arm's value, charged what it spells: a list of anything and a hash
+    /// of anything come out as one name (`ArrayRef`, `HashRef`), so as one
+    /// node, whatever slots the solver held them by.
     fn arm(&self, a: &Arm) -> Option<Value<K>> {
+        let left = self.w.left.get();
+        let v = self.arm_parts(a)?;
+        if matches!(v, Value::HashRef | Value::ArrayRef) && !self.w.cut.get() {
+            self.w.left.set(left);
+        }
+        Some(v)
+    }
+
+    fn arm_parts(&self, a: &Arm) -> Option<Value<K>> {
         Some(match a {
             Arm::Atom(x) => match self.w.opaque.get(&**x) {
                 Some(value) => value.as_ref()?.downcast_ref::<Value<K>>()?.clone(),
@@ -209,7 +227,7 @@ impl<'w, 'a, 'n, K: Kinds> Reader<'w, 'a, 'n, K> {
                     }
                     None => None,
                 };
-                let hash = Value::HashWithKeys { keys: Shared::new(ks), rest, form: ListForm::try_from(*form).ok()? };
+                let hash = Value::HashWithKeys { keys: SharedKeys::in_order(ks), rest, form: ListForm::try_from(*form).ok()? };
                 // the engine's canonical spelling of an untyped hash ref
                 match matches!(hash, Value::HashWithKeys { form: ListForm::Ref, .. }) && hash.is_any_hash() {
                     true => Value::HashRef,
@@ -219,11 +237,7 @@ impl<'w, 'a, 'n, K: Kinds> Reader<'w, 'a, 'n, K> {
             Arm::Seq { form, slots, rest, suffix, .. } => {
                 let held = slots.iter().map(|s| self.held(*s)).collect::<Option<Vec<_>>>()?;
                 let seq = Seq::from_wire_parts(Shared::new(held), (*rest > 0).then_some((*rest, *suffix)), ListForm::try_from(*form).ok()?);
-                // the engine's canonical spelling of an untyped list ref
-                match seq.is_any_array() {
-                    true => Value::ArrayRef,
-                    false => Value::Sequence(seq),
-                }
+                seq.into_value()
             }
             // `minimised` opens every location to its cell's arms
             Arm::Loc { hash, .. } => match hash {
@@ -249,10 +263,10 @@ fn unit<K: Kinds>(u: &str) -> Option<Value<K>> {
     })
 }
 
-/// The order the printer sorts a value's arms in (`Ty`'s own: units by
+/// The order a union's arms stand in, the printer's (`Ty`'s own: units by
 /// name, classes, hashes, lists, then values held whole by spelling), read
 /// off the values themselves.
-fn ty_order<K: Kinds>(a: &Value<K>, b: &Value<K>) -> std::cmp::Ordering {
+pub(super) fn arm_order<K: Kinds>(a: &Value<K>, b: &Value<K>) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     fn rank<K: Kinds>(t: &Value<K>) -> u8 {
         match t {
@@ -285,7 +299,7 @@ fn ty_order<K: Kinds>(a: &Value<K>, b: &Value<K>) -> std::cmp::Ordering {
     /// A slot as the printer spells it: `Hopefully(term)` when hoped.
     fn held<K: Kinds>(a: &Held<K>, b: &Held<K>) -> Ordering {
         match (a.is_hoped(), b.is_hoped()) {
-            (true, true) | (false, false) => ty_order(a.term(), b.term()),
+            (true, true) | (false, false) => arm_order(a.term(), b.term()),
             (true, false) => hoped_vs(a.term(), b.term()),
             (false, true) => hoped_vs(b.term(), a.term()).reverse(),
         }
@@ -293,7 +307,7 @@ fn ty_order<K: Kinds>(a: &Value<K>, b: &Value<K>) -> std::cmp::Ordering {
     /// `Hopefully(x)` against `b`.
     fn hoped_vs<K: Kinds>(x: &Value<K>, b: &Value<K>) -> Ordering {
         match b {
-            Value::Hopefully(y) => ty_order(x, y),
+            Value::Hopefully(y) => arm_order(x, y),
             b => 5.cmp(&rank(b)),
         }
     }
@@ -340,10 +354,10 @@ fn ty_order<K: Kinds>(a: &Value<K>, b: &Value<K>) -> std::cmp::Ordering {
                 x.slots().len().cmp(&y.slots().len())
             })
             .then_with(|| layout(x).cmp(&layout(y))),
-        (Value::Optional(x), Value::Optional(y)) | (Value::Hopefully(x), Value::Hopefully(y)) | (Value::Open(x), Value::Open(y)) => ty_order(x, y),
+        (Value::Optional(x), Value::Optional(y)) | (Value::Hopefully(x), Value::Hopefully(y)) | (Value::Open(x), Value::Open(y)) => arm_order(x, y),
         (Value::Union(x), Value::Union(y)) => {
             for (p, q) in x.iter().zip(y.iter()) {
-                let o = ty_order(p, q);
+                let o = arm_order(p, q);
                 if o.is_ne() {
                     return o;
                 }
@@ -352,7 +366,7 @@ fn ty_order<K: Kinds>(a: &Value<K>, b: &Value<K>) -> std::cmp::Ordering {
         }
         (Value::Rec(x), Value::Rec(y)) => {
             for (p, q) in x.defs().iter().zip(y.defs().iter()) {
-                let o = ty_order(p, q);
+                let o = arm_order(p, q);
                 if o.is_ne() {
                     return o;
                 }

@@ -81,16 +81,8 @@ async fn main() {
             cli_document_link(&args[2], &args[3]);
             return;
         }
-        // `--rename <root> <file> <line> <col> <new>` or
-        // `--rename <root> --at <file>:<line>:<col> <new>`.
-        Some("--rename")
-            if args.len() == 6 && args.get(3).map(|s| s == "--at").unwrap_or(false) =>
-        {
-            cli_rename(&args[2], &args[3..5], &args[5]);
-            return;
-        }
-        Some("--rename") if args.len() == 7 => {
-            cli_rename(&args[2], &args[3..6], &args[6]);
+        Some("--rename") if args.len() >= 3 => {
+            cli_rename(&args[2..]);
             return;
         }
         Some("--workspace-symbol") if args.len() >= 4 => {

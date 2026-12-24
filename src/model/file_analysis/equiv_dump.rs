@@ -26,9 +26,8 @@ use crate::model::witnesses::{ReducedValue, ReducerQuery, ReducerRegistry};
 /// Listed by name rather than detected: once serialized, an array of scalars is
 /// indistinguishable from a set, and for some (`package_parents` values carry
 /// MRO) order is meaning. A new `HashSet` field (or any field serialized in
-/// a process-dependent order) belongs here;
-/// `build::equiv_dump::tests::canonical_dump_survives_a_rehash` fails when one is
-/// missed.
+/// a process-dependent order) belongs here, with a written case in
+/// `build::equiv_dump::tests::canonical_dump_survives_a_rehash`.
 const SET_FIELDS: &[&str] = &[
     "column_keyed_verbs",
     "export_lookup",
@@ -117,5 +116,5 @@ impl FileAnalysis {
 
 fn asks_in_reverse() -> bool {
     static REVERSE: OnceLock<bool> = OnceLock::new();
-    *REVERSE.get_or_init(|| crate::util::settings::PendingRuling::EquivAskOrder.choice().as_deref() == Some("reverse"))
+    *REVERSE.get_or_init(|| crate::util::settings::TestNet::EquivAskOrder.is("reverse"))
 }

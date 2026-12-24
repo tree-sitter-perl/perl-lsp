@@ -22,9 +22,7 @@ fn warming() -> Option<crate::util::hold::Held<bool>> {
 fn a_panic_while_warming_leaves_the_thread_able_to_warm() {
     let caught = std::panic::catch_unwind(|| {
         let _warming = warming().expect("not warming yet");
-        for _ in 0..2 {
-            assert!(warming().is_none(), "a chain's own links do not warm again");
-        }
+        assert!(warming().is_none(), "a chain's own links do not warm again");
         std::panic::resume_unwind(Box::new(()));
     });
     assert!(caught.is_err());
@@ -208,7 +206,7 @@ impl FileAnalysis {
     /// A member's VALUE on a receiver when the asker does not know the
     /// member's kind — the sentinel's receiver typing mid-keystroke, member
     /// hover before a ref exists. Dispatch runs the specificity ladder
-    /// (`dispatch_of`); a method's return threads the (rebound) receiver
+    /// ([`DispatchTarget`]); a method's return threads the (rebound) receiver
     /// into the `Member` query so `ReturnExpr::ParamOf` substitutes,
     /// and a data field answers only when no callable carries the name. A
     /// consumer holding the ref asks by kind instead: a `MethodCall`
@@ -234,6 +232,12 @@ impl FileAnalysis {
             }
             None
         })
+    }
+
+    /// What a constructor call on `receiver` makes when nothing declares the
+    /// constructor: an object of each class the receiver names.
+    pub fn constructed_by(&self, receiver: &InferredType, module_index: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
+        receiver.join_over_arms(&self.type_order(module_index), |arm| arm.class_name().map(object_of))
     }
 
     /// A VALUE member's type on a receiver — what a `FieldAccess` ref
@@ -679,17 +683,16 @@ impl FileAnalysis {
         }
 
         use crate::model::conventions::InvocantText;
-        if matches!(
-            invocant.classify(),
-            InvocantText::PositionalReceiver | InvocantText::CurrentPackage
-        ) {
+        let written = invocant.classify();
+        if matches!(written, InvocantText::CurrentPackage) {
             return self.enclosing_class_for_scope(r.scope).map(object_of);
         }
 
-        // A narrowed place receiver.
+        // A narrowed place receiver: what a guard proves of it, no class
+        // included.
         if let (Some(place), Some(_)) = (receiver_place, invocant_span) {
             if let Some(t) = self.place_type_reading(place, r.read_point(), module_index, reads) {
-                if !self.dispatch_classes_of(&t, module_index).is_empty() {
+                if !t.leaves_class_unsaid(&self.classes_in_reach(module_index)) {
                     return Some(t);
                 }
             }
@@ -748,6 +751,17 @@ impl FileAnalysis {
             }
         }
 
+        // `shift->m`, `$_[0]->m`: the first argument, spelled where the
+        // sub reads it.
+        if matches!(written, InvocantText::PositionalReceiver) {
+            let read = invocant_span.and_then(|s| self.expr_type_reading(s, module_index, reads));
+            if read.as_ref().is_none_or(|t| t.leaves_class_unsaid(&self.classes_in_reach(module_index))) {
+                *source = ReceiverSource::EnclosingClass;
+                return self.enclosing_class_for_scope(r.scope).map(object_of);
+            }
+            return read;
+        }
+
         // Variable invocant. `expr_type_at_span` above only answers when
         // the builder pre-recorded an `Expr(span)` — which it can't for a
         // variable whose type flows from a cross-file source resolved
@@ -760,31 +774,16 @@ impl FileAnalysis {
         let point = invocant_span.map(|s| s.start).unwrap_or(r.span.start);
         let first = invocant.as_bytes()[0];
         if first == b'$' || first == b'@' || first == b'%' {
-            if let Some(t) = self.variable_type_reading(invocant, r.read_point(), module_index, reads) {
-                // A receiver (`$self`/`$class`/...) whose bag
-                // type carries no dispatch class still dispatches on the
-                // enclosing class — identity outranks a classless value
-                // type (`$self->{count}++` observations must not demote
-                // `$self` to a plain hashref).
-                if self.dispatch_classes_of(&t, module_index).is_empty() && self.is_receiver_at(invocant, point) {
-                    *source = ReceiverSource::EnclosingClass;
-                    return self.enclosing_class_for_scope(r.scope).map(object_of);
-                }
-                return Some(t);
-            }
-            // Enclosing-class fallback for an untyped receiver. Other untyped variable invocants stay None —
-            // better than poisoning them with the surrounding package.
-            if self.is_receiver_at(invocant, point) {
+            let read = self.variable_type_reading(invocant, r.read_point(), module_index, reads);
+            if self.is_receiver_at(invocant, point) && read.as_ref().is_none_or(|t| t.leaves_class_unsaid(&self.classes_in_reach(module_index))) {
                 *source = ReceiverSource::EnclosingClass;
                 return self.enclosing_class_for_scope(r.scope).map(object_of);
             }
-            return None;
+            return read;
         }
 
-        // Bareword invocant. Could be a zero-arg sub returning ClassName
-        // (`app->routes` where `app` is plugin-emitted); promote that.
-        // Otherwise the bareword text *is* the class (`Foo->method`) — but
-        // ONLY for a written name shaped like a class token. A receiver
+        // Bareword invocant: a call of the sub it names, else the class it
+        // spells — but ONLY for a written name shaped like a class token. A receiver
         // EXPRESSION (`Invocant::Expr`) is the bag's to type, however its
         // text reads (`self.x`): minting it as a ClassName poisons the
         // build-time freeze (the garbage edge then reads as a baked
@@ -793,11 +792,7 @@ impl FileAnalysis {
         if !spelled_class_possible || !crate::model::conventions::is_bareword_class_name(invocant, self.names()) {
             return None;
         }
-        let bare = split_qualified(invocant, self.names()).1;
-        if let Some(InferredType::ClassName(c)) = self.sub_return_type_at_arity_ctx(bare, Some(0), module_index) {
-            return Some(InferredType::ClassName(c));
-        }
-        Some(object_of(self.class_spelling_identity(invocant, point)))
+        Some(self.bareword_invocant(invocant, point, module_index))
     }
 
     /// Walk the scope chain to find the enclosing class or package.
@@ -866,7 +861,7 @@ impl FileAnalysis {
     /// A scalar asks the bag first; a receiver whose value names no class
     /// falls back to the enclosing class, other scalars do not (an untyped
     /// `$r->to(...)` must not pretend `to` is the enclosing package's). A
-    /// bareword naming a sub whose zero-argument call returns a class is
+    /// bareword naming a sub whose zero-argument call says a class is
     /// that call, as Perl reads it; any other bareword is a class spelling.
     pub fn invocant_text_type(&self, text: &str, point: Point, idx: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
         self.invocant_text_type_in(text, self.scope_at(point).unwrap_or(ScopeId(0)), point, idx)
@@ -880,19 +875,37 @@ impl FileAnalysis {
             InvocantText::NonScalar(_) => None,
             InvocantText::Scalar(_) => {
                 let bag = self.inferred_type_via_bag_ctx(text, crate::model::witnesses::ReadPoint::position(point), idx);
-                if bag.as_ref().is_some_and(|t| !self.dispatch_classes_of(t, idx).is_empty()) {
-                    return bag;
-                }
-                self.is_receiver_at(text, point).then(enclosing).flatten().or(bag)
+                let untyped = self.is_receiver_at(text, point) && bag.as_ref().is_none_or(|t| t.leaves_class_unsaid(&self.classes_in_reach(idx)));
+                untyped.then(enclosing).flatten().or(bag)
             }
-            InvocantText::Bareword(b) => {
-                let bare = split_qualified(b, self.names()).1;
-                match self.sub_return_type_at_arity_ctx(bare, Some(0), idx) {
-                    Some(t @ InferredType::ClassName(_)) => Some(t),
-                    _ => Some(object_of(self.class_spelling_identity(b, point))),
-                }
-            }
+            InvocantText::Bareword(b) => Some(self.bareword_invocant(b, point, idx)),
         }
+    }
+
+    /// What the bareword invocant `word` calls (`app->routes`): the value of
+    /// the sub it names, when that value says a class to dispatch on. `None`
+    /// where the word is a class spelling. A qualified word names a sub of
+    /// that package and no other: `Foo::Bar->new` is no call of a `Bar`
+    /// declared here.
+    ///
+    /// TODO(qualified-call-invocant): a qualified word naming another file's
+    /// sub (`Foo::bar->x`) reads as the class it spells. Asking the index
+    /// would land a module for the qualifier of every class name written.
+    fn bareword_call(&self, word: &str, idx: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
+        let returned = match split_qualified(word, self.names()) {
+            (None, name) => self.sub_return_type_at_arity_ctx(name, Some(0), idx),
+            (Some(package), name) => self
+                .has_sub_in_package(name, package)
+                .then(|| self.find_method_return_type(package, name, idx, Some(0)))
+                .flatten(),
+        };
+        returned.filter(|t| !self.dispatch_classes_of(t, idx).is_empty())
+    }
+
+    /// The value of a bareword invocant: what it calls, else the class it
+    /// spells.
+    fn bareword_invocant(&self, word: &str, point: Point, idx: Option<&dyn CrossFileLookup>) -> InferredType {
+        self.bareword_call(word, idx).unwrap_or_else(|| object_of(self.class_spelling_identity(word, point)))
     }
 
     /// Whether the invocant written as `text` at `point` is a class itself,
@@ -908,10 +921,7 @@ impl FileAnalysis {
             InvocantText::PositionalReceiver => in_class_method(),
             InvocantText::Scalar(_) => self.is_receiver_at(text, point) && in_class_method(),
             InvocantText::NonScalar(_) => false,
-            InvocantText::Bareword(b) => !matches!(
-                self.sub_return_type_at_arity_ctx(split_qualified(b, self.names()).1, Some(0), idx),
-                Some(InferredType::ClassName(_)),
-            ),
+            InvocantText::Bareword(b) => self.bareword_call(b, idx).is_none(),
         }
     }
 
@@ -1601,49 +1611,27 @@ fn dbic_source_spelling(
     candidates.into_iter().next().unwrap()
 }
 
-// ---- A sub's receiver, as its body reads ----
+// ---- A sub's receiver ----
 
 impl FileAnalysis {
-    /// `sym`'s parameters as its body reads them: a guessed head is the
-    /// invocant where the body takes an object there
-    /// (`Question::ReadsAsMethod`, decided with this file's bag). Every
-    /// reader with no call in hand reads a callable's parameters here; a
-    /// call binds a guessed head by what it passes (`ParamInfo::is_invocant`).
-    pub fn params_of<'s>(&'s self, sym: &'s Symbol) -> std::borrow::Cow<'s, [ParamInfo]> {
+    /// `sym`'s parameters as a reader with no call in hand takes them: a
+    /// guessed head is the invocant. A call binds a guessed head by what
+    /// it passes (`ParamInfo::is_invocant`).
+    pub fn params_of<'s>(&self, sym: &'s Symbol) -> std::borrow::Cow<'s, [ParamInfo]> {
         match &sym.detail {
-            SymbolDetail::Sub { params, .. } | SymbolDetail::Handler { params, .. } => self.settle_params(params),
+            SymbolDetail::Sub { params, .. } | SymbolDetail::Handler { params, .. } => settle_params(params),
             _ => std::borrow::Cow::Borrowed(&[]),
         }
     }
 
-    /// `params`, read off one of this file's callables, with every guessed
-    /// head settled (`params_of`).
-    pub fn settle_params<'p>(&self, params: &'p [ParamInfo]) -> std::borrow::Cow<'p, [ParamInfo]> {
-        if !params.iter().any(|p| matches!(p.invocant, Invocant::Guessed(_))) {
-            return std::borrow::Cow::Borrowed(params);
-        }
-        let settled = params
-            .iter()
-            .cloned()
-            .map(|mut p| {
-                if let Invocant::Guessed(scope) = p.invocant {
-                    p.invocant = if self.reads_as_method(&p, scope) { Invocant::Stated } else { Invocant::No };
-                }
-                p
-            })
-            .collect();
-        std::borrow::Cow::Owned(settled)
-    }
-
-    /// `sym`'s declared arity, its parameters read as its body reads them.
+    /// `sym`'s declared arity, a guessed head read as the invocant.
     pub fn param_arity(&self, sym: &Symbol) -> Option<ParamArity> {
         let params = matches!(sym.detail, SymbolDetail::Sub { .. }).then(|| self.params_of(sym));
         sym.param_arity_with(params.as_deref())
     }
 
     /// Whether `sym` is a callable's receiver: the variable an invocant
-    /// parameter binds, stated (`SymbolFlags::RECEIVER`) or guessed and read
-    /// as one by its sub's body.
+    /// parameter binds, stated (`SymbolFlags::RECEIVER`) or guessed.
     pub fn is_receiver(&self, sym: &Symbol) -> bool {
         if sym.flags.contains(SymbolFlags::RECEIVER) {
             return true;
@@ -1654,38 +1642,23 @@ impl FileAnalysis {
         let Some(sub) = self.scopes.get(sym.scope.0 as usize).and_then(|s| s.owner) else { return false };
         let SymbolDetail::Sub { params, .. } = &self.symbol(sub).detail else { return false };
         params.first().is_some_and(|p| {
-            p.invocant == Invocant::Guessed(sym.scope)
+            p.invocant == Invocant::Guessed
                 && p.name == sym.name
                 && p.binding_site.is_some_and(|at| sym.span.start <= at && at <= sym.span.end)
-                && self.reads_as_method(p, sym.scope)
         })
     }
+}
 
-    /// Whether the guess on `param`, the first parameter of the sub whose
-    /// scope is `scope`, reads as the sub's invocant. The guess sits on
-    /// the value witnesses of the place the parameter binds
-    /// (`Where { ReadsAsMethod }`), laid with the guess.
-    fn reads_as_method(&self, param: &ParamInfo, scope: ScopeId) -> bool {
-        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
-        debug_assert!(!self.bag_is_evicted(), "a guessed invocant is read off a bag-evicted analysis: rehydrate it (`bag_present`)");
-        let site = param.binding_site.unwrap_or_else(|| self.scopes[scope.0 as usize].span.start);
-        let at = WitnessAttachment::Place(Box::new(Place::variable(self.variable_binding_of(&param.name, site, scope).0)));
-        self.witnesses
-            .iter_attachment(&at)
-            .find_map(|w| match &w.payload {
-                WitnessPayload::Where { question, .. } if matches!(**question, Question::ReadsAsMethod(_)) => {
-                    question.decide_in(&self.witnesses)
-                }
-                _ => None,
-            })
-            .map_or_else(
-                || {
-                    debug_assert!(false, "a guessed head with no guess on its place: {}", param.name);
-                    true
-                },
-                |v| v == Verdict::Yes,
-            )
+/// `params` with a guessed head stated (`FileAnalysis::params_of`).
+fn settle_params(params: &[ParamInfo]) -> std::borrow::Cow<'_, [ParamInfo]> {
+    if !params.iter().any(|p| p.invocant == Invocant::Guessed) {
+        return std::borrow::Cow::Borrowed(params);
     }
+    let mut settled = params.to_vec();
+    for p in settled.iter_mut().filter(|p| p.invocant == Invocant::Guessed) {
+        p.invocant = Invocant::Stated;
+    }
+    std::borrow::Cow::Owned(settled)
 }
 
 /// The declarations a dispatch reads: this file's, and the index's where

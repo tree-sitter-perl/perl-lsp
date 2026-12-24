@@ -53,21 +53,14 @@ minting a second path. Pair-walking is separator-agnostic and
 positional (fat-comma carries no code semantics — CLAUDE.md), and a
 spread occupies ONE list slot, so pairing skips it as a unit.
 
-### Structure dominates rep; structured-vs-structured subsumes on equality only
+### The latest value stands
 
-Two `subsumes_narrowing` rules keep shapes sound under latest-wins
-reduction:
-
-- `HashWithKeys` subsumes `HashRef` (and `Sequence` subsumes
-  `ArrayRef`): a deref site re-deriving the coarse rep cannot
-  downgrade the shape it's reading through.
-- Two structured types subsume only on EQUALITY: a genuinely
-  different shape — a reassignment, a mutation extension — must win
-  as latest. Anything cleverer (key-subset subsumption) would let a
-  stale wider shape mask a legitimate replacement.
-  A union is structure too: a write that grew each list a place may
-  hold (`push` past a branch that left two) is a different union, and
-  the one standing before it does not subsume it.
+A deref shows how a value is used, not what it is, so it lands as a `Used`
+witness the read meets after the fold (`docs/adr/flow-narrowing.md`) and
+never as a value beside the shape it reads through. Every value left is one a
+write made, so the last write before the read is the answer, whatever it
+says: `my $l = [1]; @$l = f()` holds a list of unknown length, not the `[1]`
+that is gone.
 
 Return-arm folding stays coarse: arms that are all hash-shaped unify
 to `HashRef`, not to a key union — arm disagreement is not a shape
@@ -240,7 +233,8 @@ by a named sub among them), a file or text run as code (`require`,
 `eval $s`, `s/…/…/ee`: `eval_text::runs_text`), a write through a scalar
 reference.
 Perl sets a few by itself to report how something went, so each of those
-has sites of its own (`conventions::status_set_by`): `$@` where an `eval`
+has sites of its own (`conventions::status_set_by`, asked by the name Perl knows the variable
+by, so `use English`'s `$EVAL_ERROR` counts as `$@`): `$@` where an `eval`
 block opens and at the end of every `eval`, `$!`, `$?`, `$^E` and `$.` at
 every builtin, command, glob and line read.
 A site sets what it sets as it ends, after whatever runs inside it, so it

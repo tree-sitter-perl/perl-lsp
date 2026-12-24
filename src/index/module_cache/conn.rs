@@ -70,29 +70,13 @@ pub(super) const WRITER_BUSY_TIMEOUT: std::time::Duration = std::time::Duration:
 /// One speller, because the recreate path below opens a second connection and
 /// a pragma set on only one of them is the kind of drift nobody notices.
 fn apply_pragmas(conn: &Connection, busy: std::time::Duration) {
-    // `PERL_LSP_SQLITE_SYNC` picks among the registered levels; an
-    // unrecognized value keeps the default rather than reaching SQL.
-    let sync = match crate::util::settings::PendingRuling::SqliteSync
-        .choice()
-        .map(|v| v.to_ascii_uppercase())
-        .as_deref()
-    {
-        Some("OFF" | "0") => sql::PRAGMA_SYNC_OFF,
-        Some("FULL" | "2") => sql::PRAGMA_SYNC_FULL,
-        Some("EXTRA" | "3") => sql::PRAGMA_SYNC_EXTRA,
-        Some("NORMAL" | "1") | None => sql::PRAGMA_SYNC_NORMAL,
-        Some(other) => {
-            log::warn!("PERL_LSP_SQLITE_SYNC={other} is not a synchronous level; using NORMAL");
-            sql::PRAGMA_SYNC_NORMAL
-        }
-    };
     // Two writers share the Perl DB (resolver thread + workspace indexer); a
     // busy writer must wait, not fail its txn — a failed commit after resident
     // copies were stripped is unrecoverable for the session. Set first, so the
     // WAL switch on a fresh file waits for a sibling opener too.
     let _ = conn.busy_timeout(busy);
     let _ = conn.execute_batch(sql::PRAGMA_JOURNAL_WAL.registered());
-    let _ = conn.execute_batch(sync.registered());
+    let _ = conn.execute_batch(sql::PRAGMA_SYNC_NORMAL.registered());
     // Every generation write is a savepoint, whose statement journal on a
     // temp file cost the writer 15-22% of its busy time on a cold index
     // (docs/adr/storage-engine.md, "Generation writes are savepoints").

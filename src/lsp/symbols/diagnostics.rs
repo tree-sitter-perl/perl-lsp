@@ -25,6 +25,7 @@ pub mod codes {
     pub const LIST_IN_PAIRS: &str = "list-in-pairs";
     pub const UNCHECKED_INDEX: &str = "unchecked-index";
     pub const UNCHECKED_KEY: &str = "unchecked-key";
+    pub const OVERRIDE_BREAKS_PARENT: &str = "override-breaks-parent";
 }
 
 /// `list-in-pairs`: a call among a call's key/value arguments that gives
@@ -184,6 +185,11 @@ pub struct DiagnosticOptions {
     /// already `Foo` or an unrelated class). Off by default — needs confident
     /// prior types and MRO relatedness, so it earns trust before promotion.
     pub redundant_guard: bool,
+    /// Fire `misspelled-class`: a class test (`$x->isa('Foo::Bar')`,
+    /// `ref $x eq 'Foo::Bar'`) naming a class nothing declares where one
+    /// with nearly that name is declared, so the test can only fail. Off by
+    /// default: a class made at run time is not seen as declared.
+    pub misspelled_class: bool,
     /// Fire the deref lane (D6) over what a deref makes of its receiver:
     /// `deref-shape-mismatch` where every arm dies on it (`$x->{k}` on an
     /// array ref or, under `strict refs`, a string), `deref-may-die` where
@@ -202,6 +208,10 @@ pub struct DiagnosticOptions {
     /// the shape may lack (through a map's rest, or written on some paths
     /// only). Off by default.
     pub unchecked_key: bool,
+    /// Fire `override-breaks-parent`: a class's method returns what the
+    /// parent's own code cannot use (`docs/adr/child-contracts.md`). Off by
+    /// default.
+    pub override_breaks_parent: bool,
 }
 
 impl DiagnosticOptions {
@@ -217,10 +227,12 @@ impl DiagnosticOptions {
             unresolved_method_cross_file: has("--unresolved-method-cross-file"),
             optional_deref: has("--optional-deref"),
             redundant_guard: has("--redundant-guard"),
+            misspelled_class: has("--misspelled-class"),
             deref_shape: has("--deref-shape"),
             disable_missing_declaration: has("--disable-missing-declaration"),
             unchecked_index: has("--unchecked-index"),
             unchecked_key: has("--unchecked-key"),
+            override_breaks_parent: has("--override-breaks-parent"),
         }
     }
 }
@@ -749,6 +761,25 @@ fn collect_diagnostics_once(
         }
     }
 
+    if options.override_breaks_parent {
+        for b in analysis.child_contract_breaches(Some(module_index)) {
+            diagnostics.extend(render_contract_breach(analysis, &b));
+        }
+    }
+
+    if options.misspelled_class {
+        for m in analysis.misspelled_class_tests(Some(module_index)) {
+            diagnostics.push(Diagnostic {
+                range: span_to_range(m.span),
+                severity: Some(DiagnosticSeverity::INFORMATION),
+                code: Some(NumberOrString::String("misspelled-class".into())),
+                source: Some("perl-lsp".into()),
+                message: format!("no class is named '{}'; did you mean '{}'?", m.name, m.near.join("' or '")),
+                ..Default::default()
+            });
+        }
+    }
+
     // D3/D4 — a guard whose outcome the lattice already fixes: redundant
     // (always true → the `else` is dead) or contradictory (always false →
     // the `then` is dead). Opt-in; gated hard on confident prior types in
@@ -943,6 +974,56 @@ fn render_arms(analysis: &FileAnalysis, arms: &[InferredType]) -> String {
     arms.iter().map(|t| analysis.render_type(t)).collect::<Vec<_>>().join(" or ")
 }
 
+/// One finding per place that gives the value, worded from the parent's side:
+/// what its code does with the result, then what this hands it.
+fn render_contract_breach(analysis: &FileAnalysis, b: &crate::model::file_analysis::ContractBreach) -> Vec<Diagnostic> {
+    use crate::model::file_analysis::{ContractGives, ContractNeed};
+    use crate::model::witnesses::RefRep;
+    let caller = format!("{}::{}", b.caller.class, b.caller.method);
+    let uses = match b.needs {
+        ContractNeed::Object => format!("{caller} calls a method on what {} returns", b.method),
+        ContractNeed::Reference(rep) => {
+            let rep = match rep {
+                RefRep::Hash => "a hash",
+                RefRep::Array => "an array",
+                RefRep::Code => "a code reference",
+            };
+            format!("{caller} uses what {} returns as {rep}", b.method)
+        }
+    };
+    let gives = match (&b.gives, b.provider.is_some()) {
+        (ContractGives::Undef { always: true }, _) => "is undef".to_string(),
+        (ContractGives::Undef { always: false }, _) => "may be undef".to_string(),
+        (ContractGives::Arms { arms, all: true }, _) | (ContractGives::Arms { arms, .. }, false) => format!("is {}", render_arms(analysis, arms)),
+        (ContractGives::Arms { arms, all: false }, true) => format!("may be {}", render_arms(analysis, arms)),
+    };
+    let message = match &b.provider {
+        None => format!("{uses} (`{}`), but this {gives}", b.value),
+        Some(p) => format!("{uses} (`{}`), but in {} it comes from {p}, where it {gives}", b.value, b.class),
+    };
+    let severity = match b.gives {
+        ContractGives::Undef { .. } => DiagnosticSeverity::HINT,
+        ContractGives::Arms { .. } => DiagnosticSeverity::WARNING,
+    };
+    let related = b.caller.path.as_ref().and_then(|p| tower_lsp::lsp_types::Url::from_file_path(p).ok()).map(|uri| {
+        vec![tower_lsp::lsp_types::DiagnosticRelatedInformation {
+            location: tower_lsp::lsp_types::Location { uri, range: span_to_range(b.caller.site) },
+            message: format!("{caller} uses it here"),
+        }]
+    });
+    b.at.iter()
+        .map(|at| Diagnostic {
+            range: span_to_range(*at),
+            severity: Some(severity),
+            code: Some(NumberOrString::String(codes::OVERRIDE_BREAKS_PARENT.into())),
+            source: Some("perl-lsp".into()),
+            message: message.clone(),
+            related_information: related.clone(),
+            ..Default::default()
+        })
+        .collect()
+}
+
 /// Render a D3/D4 verdict into its user-facing message. The phrasing lives
 /// here in the adapter, not on the neutral `FileAnalysis` IR — a per-language
 /// concern in the multi-language design (`language_driver.rs`).
@@ -950,13 +1031,14 @@ fn render_guard_message(
     analysis: &FileAnalysis,
     g: &crate::model::file_analysis::GuardRedundancy,
 ) -> String {
-    use crate::model::file_analysis::GuardPredicate;
+    use crate::model::file_analysis::{ClassTest, GuardPredicate};
     let subject = &g.subject;
     let fact = match (g.satisfied, &g.predicate) {
         (true, GuardPredicate::Defined) => format!("'{subject}' is always defined here"),
         (false, GuardPredicate::Defined) => format!("'{subject}' is undef here"),
-        (true, GuardPredicate::IsType(t)) => format!("'{subject}' is already {}", analysis.render_type(t)),
-        (false, GuardPredicate::IsType(t)) => format!("'{subject}' is not {} here", analysis.render_type(t)),
+        (true, GuardPredicate::IsType(t, _)) => format!("'{subject}' is already {}", analysis.render_type(t)),
+        (false, GuardPredicate::IsType(t, ClassTest::InstanceOf)) => format!("'{subject}' is not {} here", analysis.render_type(t)),
+        (false, GuardPredicate::IsType(t, ClassTest::Exactly)) => format!("'{subject}' is never exactly {} here", analysis.render_type(t)),
     };
     let consequence = match g.verdict {
         GuardVerdict::AlwaysTrue => "this guard is redundant",

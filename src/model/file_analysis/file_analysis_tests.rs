@@ -41,7 +41,7 @@ fn constraint(var: &str, row: usize, inferred_type: InferredType) -> TypeConstra
             start: Point::new(row, 0),
             end: Point::new(row, 20),
         },
-        inferred_type,
+        inferred_type: crate::model::witnesses::BagType(inferred_type),
     }
 }
 
@@ -188,7 +188,7 @@ fn test_resolve_sub_return_type() {
     fa.witnesses.push(Witness {
         attachment: WitnessAttachment::Symbol(SymbolId(0)),
         source: WitnessSource::Builder("local_return".into()),
-        payload: WitnessPayload::InferredType(InferredType::HashRef),
+        payload: WitnessPayload::InferredType(crate::model::witnesses::BagType(InferredType::HashRef)),
         span: zero_span,
     });
     assert_eq!(
@@ -215,6 +215,12 @@ impl TypeOrder for Perl {
     fn holds(&self, rule: Subsumption) -> bool {
         crate::model::conventions::PERL_CONVENTIONS.lattice.holds(rule)
     }
+
+    fn withholds(&self) -> bool {
+        false
+    }
+
+    fn note_early_cut(&self) {}
 }
 
 #[test]
@@ -302,6 +308,12 @@ impl TypeOrder for Farm {
     fn holds(&self, rule: Subsumption) -> bool {
         Perl.holds(rule)
     }
+
+    fn withholds(&self) -> bool {
+        false
+    }
+
+    fn note_early_cut(&self) {}
 }
 
 fn class(c: &str) -> InferredType {
@@ -386,23 +398,6 @@ fn join_lifts_a_plain_arm_into_an_optional() {
 
 fn tuple(form: ListForm, slots: &[InferredType]) -> InferredType {
     InferredType::Sequence(Seq::tuple(slots.to_vec().into(), form))
-}
-
-/// The join is associative: a union arm at a loop head is each of its
-/// lists, so it merges as those arms would side by side.
-#[test]
-fn a_union_arm_merges_as_each_of_its_lists() {
-    use crate::solver::value::Value::{Numeric as N, String as S};
-    let (a, b, c) = (tuple(ListForm::Values, &[N]), tuple(ListForm::Values, &[N, N]), tuple(ListForm::Values, &[N, S]));
-    let entered = join(&a, &b, &Unordered);
-    assert!(matches!(entered, InferredType::Union(_)), "{entered:?}");
-    let side_by_side = merge_list_arms(&[a.clone(), b.clone(), c.clone()], &Unordered);
-    assert!(matches!(side_by_side, Some(InferredType::Sequence(_))), "{side_by_side:?}");
-    assert_eq!(merge_list_arms(&[entered.clone(), c.clone()], &Unordered), side_by_side);
-    assert_eq!(merge_list_arms(&[c.clone(), entered.clone()], &Unordered), side_by_side);
-    assert_eq!(merge_list_arms(std::slice::from_ref(&entered), &Unordered), merge_list_arms(&[a, b], &Unordered));
-    let mixed = join(&entered, &S, &Unordered);
-    assert_eq!(merge_list_arms(&[mixed, c], &Unordered), None, "an arm that is no list");
 }
 
 #[test]
@@ -572,6 +567,27 @@ fn test_resolve_return_type_object_beside_hashref() {
     assert!(matches!(&both, InferredType::Union(arms) if arms.len() == 2), "got {both:?}");
     // Order shouldn't matter
     assert_eq!(join_all(&[InferredType::HashRef, InferredType::ClassName("Foo".into())], &Perl), Some(both));
+}
+
+#[test]
+fn a_bare_container_joined_with_a_shape_stays_open() {
+    // The join names the shape's parts and says nothing more of the bare
+    // hash or array: it may still be blessed.
+    let shape = InferredType::HashWithKeys {
+        keys: SharedKeys::in_order(vec![("a".to_string(), Some(Held::new(InferredType::Numeric)))]),
+        rest: None,
+        form: ListForm::Ref,
+    };
+    let pair = tuple(ListForm::Ref, &[InferredType::Numeric]);
+    let hash = join(&InferredType::HashRef, &shape, &Unordered);
+    assert!(hash.key_value("a").is_some(), "{hash:?}");
+    for t in [InferredType::HashRef, hash] {
+        assert!(t.is_open_container() && t.dispatches_open(), "{t:?}");
+    }
+    let list = join(&InferredType::ArrayRef, &pair, &Unordered);
+    for t in [InferredType::ArrayRef, list] {
+        assert!(t.is_open_container() && t.dispatches_open(), "{t:?}");
+    }
 }
 
 #[test]
@@ -2897,10 +2913,10 @@ fn a_sigil_call_is_never_the_builtin_of_its_name() {
     use crate::model::witnesses::ReadPoint;
     let after = |call: &str| {
         let fa = build_fa_from_source(&format!("sub log {{ 1 }}\nsub f {{\n    my ($z) = @_;\n    {call};\n    return $z;\n}}\n1;\n"));
-        fa.inferred_type_via_bag_ctx("$z", ReadPoint::position(Point { row: 4, column: 11 }), None)
+        fa.inferred_type_via_bag_ctx("$z", ReadPoint::position(Point { row: 4, column: 11 }), None).as_ref().map(crate::model::file_analysis::format_type_shape)
     };
-    assert_ne!(after("log($z)"), after("1"), "the builtin takes a number");
-    assert_eq!(after("&log($z)"), after("1"));
+    assert_eq!(after("log($z)").as_deref(), Some("Numeric|…"), "the builtin takes a number");
+    assert_eq!(after("&log($z)").as_deref(), Some("unknown"), "the sub may be handed anything");
 }
 
 /// `ref` of a union spells each arm's class, so a constructor called on
@@ -2926,7 +2942,9 @@ fn ref_of_a_union_names_each_arms_class() {
     assert_eq!(classes("$twin"), both, "{:?}", at("$twin"));
     assert_eq!(classes("$blessed"), both, "{:?}", at("$blessed"));
     assert_eq!(classes("$named"), both, "{:?}", at("$named"));
-    assert!(classes("$mt").is_empty(), "{:?}", at("$mt"));
+    // The `{}` arm says no class of its own; it takes none from the other.
+    assert_eq!(classes("$mt"), vec!["A".to_string()], "{:?}", at("$mt"));
+    assert!(at("$mt").is_some_and(|t| t.is_open()), "{:?}", at("$mt"));
     assert_eq!(classes("$ot"), vec!["A".to_string()], "{:?}", at("$ot"));
     assert!(at("$ot").is_some_and(|t| t.is_open()), "{:?}", at("$ot"));
 }
@@ -3808,6 +3826,54 @@ shop->buy;
     assert_eq!(fa.invocant_text_type("shop", point, None), Some(InferredType::ClassName("Shop".into())));
 }
 
+/// The sub's value may be several classes, or undef on some path: the word
+/// is still its call. A sub whose value says no class leaves the word a
+/// class spelling.
+#[test]
+fn bareword_invocant_is_the_call_whenever_its_value_says_a_class() {
+    let fa = build_fa_from_source(
+        r#"
+package Cat;
+sub new { my $class = shift; return bless {}, $class }
+package Dog;
+sub new { my $class = shift; return bless {}, $class }
+
+package main;
+sub pet { return $ENV{CAT} ? Cat->new : Dog->new }
+sub maybe { return unless $ENV{CAT}; return Cat->new }
+sub count { return 3 }
+pet->x; maybe->x; count->x;
+        "#,
+    );
+    let point = Point { row: 10, column: 5 };
+    let classes = |word| fa.invocant_text_classes(Some(word), point, None).into_iter().collect::<Vec<_>>();
+    assert_eq!(classes("pet"), ["Cat", "Dog"]);
+    assert_eq!(classes("maybe"), ["Cat"]);
+    assert_eq!(classes("count"), ["count"]);
+    assert!(!fa.invocant_names_class("pet", point, None));
+    assert!(!fa.invocant_names_class("maybe", point, None));
+    assert!(fa.invocant_names_class("count", point, None));
+}
+
+/// A qualified word is a call only of its own package's sub.
+#[test]
+fn a_qualified_bareword_invocant_calls_that_packages_sub() {
+    let fa = build_fa_from_source(
+        r#"
+package Cat;
+sub new { my $class = shift; return bless {}, $class }
+package Foo;
+sub pet { return Cat->new }
+package main;
+sub Bar { return Cat->new }
+Foo::pet->x; Foo::Bar->x;
+        "#,
+    );
+    let point = Point { row: 7, column: 6 };
+    assert_eq!(fa.invocant_text_classes(Some("Foo::pet"), point, None).single(), Some("Cat"));
+    assert_eq!(fa.invocant_text_classes(Some("Foo::Bar"), point, None).single(), Some("Foo::Bar"));
+}
+
 /// A receiver reassigned in its method dispatches on its new value: the
 /// inferred type answers before the enclosing package does.
 #[test]
@@ -4257,7 +4323,7 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
             candidate_may_declare, candidate_bag_may_answer, refs_present, ref_candidate_paths,
             ref_indexed_paths, prefetch_refs, cached_by_path, parents_cached, module_has_symbol,
             search_roots, file_role, workspace_root_path, module_path_cached, is_scoped,
-            visibility_scope, flat_scope, for_each_cached_file, for_each_workspace_file,
+            visibility_scope, flat_scope, for_each_cached_file, for_each_class_name, for_each_workspace_file,
             for_each_entity_bridged_to_named, for_each_handler_bridged_to,
             direct_specializations_of, includers_of, visible_defs_with_prefix, defs_with_prefix,
         );
@@ -4323,7 +4389,7 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
         key: crate::model::witnesses::ConclusionKey::returns_of("Shop::Cart", "total"),
         receiver: true,
         nargs: 0,
-        lists_from: None,
+        gives: Vec::new(),
         arity: None,
         demand: None,
     };
@@ -4357,6 +4423,12 @@ fn where_a_list_is_a_map_a_list_joins_a_keyed_shape() {
         fn holds(&self, rule: Subsumption) -> bool {
             rule == Subsumption::ListIntoMap
         }
+
+        fn withholds(&self) -> bool {
+            false
+        }
+
+        fn note_early_cut(&self) {}
     }
     let list = tuple(ListForm::Ref, &[InferredType::Numeric]);
     let map = InferredType::HashWithKeys {
@@ -4592,7 +4664,7 @@ fn a_constructed_value_is_each_arms_new_object() {
     fa.witnesses.push(Witness {
         attachment: WitnessAttachment::Expr(class_of),
         source: WitnessSource::Builder("test".into()),
-        payload: WitnessPayload::InferredType(arms),
+        payload: WitnessPayload::InferredType(crate::model::witnesses::BagType(arms)),
         span: class_of,
     });
     fa.witnesses.push(Witness {
@@ -4802,43 +4874,76 @@ fn delete_takes_the_element_out() {
 }
 
 #[test]
-fn a_guessed_invocant_holds_only_where_the_body_takes_an_object() {
+fn a_guard_takes_a_guessed_invocant_away_on_its_own_side() {
     // No caller is in hand in a sub's body, so its first argument is
-    // guessed to be the invocant, and the body decides: `ref $e eq
-    // 'ARRAY'` refuses an object, `$s->{x}` reaches through one.
-    let fa = build_fa_from_source(
-        "package T;\nsub new { bless {}, shift }\n\
+    // guessed to be the invocant. `ref $e eq 'ARRAY'` says what one branch
+    // holds, and nothing of the rest of the body.
+    let src = "package T;\nsub new { bless {}, shift }\n\
          sub meth { my ($s) = @_; return $s->{x} }\n\
-         sub plain { my ($e) = @_; return 1 if ref $e eq 'ARRAY'; $e }\n1;\n",
-    );
-    let at = |var: &str, row| fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(Point { row, column: 26 }), None);
-    assert_eq!(at("$s", 2), Some(InferredType::ClassName("T".into())));
-    assert_ne!(at("$e", 3), Some(InferredType::ClassName("T".into())));
+         sub guarded { my ($e) = @_; if (ref $e eq 'ARRAY') { $e; 1 } else { $e; 2 } $e; 3 }\n1;\n";
+    let fa = build_fa_from_source(src);
+    let class_before = |mark: &str, row: usize, var: &str| {
+        let line = src.lines().nth(row).unwrap();
+        let col = line[..line.find(mark).unwrap()].rfind(var).unwrap();
+        let t = fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(Point { row, column: col }), None);
+        t.and_then(|t| t.class_name().map(str::to_string))
+    };
+    assert_eq!(class_before("->{x}", 2, "$s").as_deref(), Some("T"));
+    assert_eq!(class_before("; 1", 3, "$e"), None, "the array side");
+    assert_eq!(class_before("; 2", 3, "$e").as_deref(), Some("T"), "the other side");
+    assert_eq!(class_before("; 3", 3, "$e").as_deref(), Some("T"), "past the guard");
 }
 
 #[test]
-fn a_guessed_head_shows_as_the_invocant_only_where_the_body_reads_one() {
-    // Outline, signature help and the receiver flag ask the body the
-    // question the head's type asks: `meth`'s `$s` is its receiver and is
-    // left out of what a caller writes; `plain`'s `$e` is a parameter.
+fn a_reftype_test_keeps_an_object_on_every_way_past_it() {
+    // An object is made of something, so `reftype` answering 'HASH' rules
+    // none out, read under the test or past a statement that leaves
+    // without it.
+    let forms = [
+        "if (reftype($o) eq 'HASH') { $o; 1 }",
+        "return 1 unless reftype($o) eq 'HASH'; $o; 1",
+        "die if !(reftype($o) eq 'HASH'); $o; 1",
+        "unless (reftype($o) eq 'HASH') { return 1 } $o; 1",
+        "reftype($o) eq 'HASH' or return 1; $o; 1",
+    ];
+    let mut src = String::from("package T; use Scalar::Util 'reftype';\nsub new { bless {}, shift }\n");
+    for (i, form) in forms.iter().enumerate() {
+        src.push_str(&format!("sub f{i} {{ my $o = T->new; {form} }}\n"));
+    }
+    let fa = build_fa_from_source(&src);
+    for (row, line) in src.lines().enumerate().skip(2) {
+        let column = line.rfind("$o; 1").unwrap();
+        let t = fa.inferred_type_via_bag_ctx("$o", crate::model::witnesses::ReadPoint::position(Point { row, column }), None);
+        assert_eq!(t.as_ref().and_then(|t| t.class_name()), Some("T"), "{line}: {t:?}");
+    }
+}
+
+#[test]
+fn a_guessed_head_shows_as_the_invocant() {
+    // Outline, signature help and the receiver flag answer as the head's
+    // type does: a guard in the body changes none of them, and a sub the
+    // file only calls plainly has no invocant.
     let src = "package T;\nsub new { bless {}, shift }\n\
                sub meth { my ($s, $y) = @_; return $s->{x} }\n\
-               sub plain { my ($e, $y) = @_; return 1 if ref $e eq 'ARRAY'; $e }\n1;\n";
+               sub guarded { my ($g, $y) = @_; return 1 if ref $g eq 'ARRAY'; $g }\n\
+               sub plain { my ($e, $y) = @_; $e }\nplain(1, 2);\n1;\n";
     let fa = build_fa_from_source(src);
     let names = |sub: &str| {
         let sym = fa.symbols().iter().find(|s| s.name == sub).expect(sub);
         fa.params_of(sym).iter().filter(|p| !p.is_invocant()).map(|p| p.name.clone()).collect::<Vec<_>>()
     };
     assert_eq!(names("meth"), ["$y"]);
+    assert_eq!(names("guarded"), ["$y"]);
     assert_eq!(names("plain"), ["$e", "$y"]);
     let receiver = |name: &str, row: usize| {
         let col = src.lines().nth(row).unwrap().find(name).unwrap();
         fa.is_receiver_at(name, Point::new(row, col))
     };
     assert!(receiver("$s", 2));
-    assert!(!receiver("$e", 3));
+    assert!(receiver("$g", 3));
+    assert!(!receiver("$e", 4));
     let arity = |sub: &str| fa.param_arity(fa.symbols().iter().find(|s| s.name == sub).unwrap()).unwrap().total;
-    assert_eq!((arity("meth"), arity("plain")), (1, 2));
+    assert_eq!((arity("meth"), arity("guarded"), arity("plain")), (1, 1, 2));
 }
 
 #[test]

@@ -20,6 +20,9 @@ pub enum Subsumption {
     /// meeting a keyed shape joins as the keyed shape its positions make
     /// (`Seq::as_keyed`), so `[1, 2]` and `['k' => 2]` are one array.
     ListIntoMap,
+    /// A string is read by position like a list, its letters strings
+    /// (`$s[0]`, `s[0]`, `for c in s`).
+    StringIntoLetters,
 }
 
 /// What a join reads beyond the types themselves: the class order and the
@@ -46,12 +49,21 @@ pub trait TypeOrder {
     fn ancestry_closed(&self, _class: &str) -> bool {
         false
     }
-    /// Two lists join as their structural merge (the engine's `merge_seqs`) rather
-    /// than staying arms: a loop head's join, where each pass's list is one
-    /// value seen at another length.
-    fn merges_lists(&self) -> bool {
-        false
-    }
+    /// Does this order leave out what other files declare, for a reader to
+    /// fill in? Its joins then may keep two classes apart that the reader's
+    /// makes one.
+    fn withholds(&self) -> bool;
+    /// A union was cut that an order seeing more classes might have kept
+    /// whole ([`cut_early`]): where the order withholds, no answer made
+    /// from here on stands for what a reader gets (Lean: `cut_early_wrong`).
+    fn note_early_cut(&self);
+}
+
+/// Would a union of `kinds` kinds be within `cap` under some other class
+/// order, `classes` of them being objects of classes? At the most, one class
+/// takes in all the others.
+pub fn cut_early(kinds: usize, classes: usize, cap: usize) -> bool {
+    kinds > cap && kinds - classes.saturating_sub(1) <= cap
 }
 
 /// No inheritance and no language rules in hand: a class is an instance
@@ -71,4 +83,10 @@ impl TypeOrder for Unordered {
     fn holds(&self, _: Subsumption) -> bool {
         false
     }
+
+    fn withholds(&self) -> bool {
+        false
+    }
+
+    fn note_early_cut(&self) {}
 }

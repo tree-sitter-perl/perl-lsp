@@ -1036,15 +1036,11 @@ pub struct KeyWrite {
     /// value it stores (`Builder::record_key_write_through`): its temporal
     /// anchor and per-var ordering.
     pub span: Span,
-    /// What types the value written: the right-hand side's expression, or
-    /// the arms a second name of the place may have stored
+    /// What types the value written: the right-hand side, or the arms a
+    /// second name of the place may have stored
     /// (`Builder::lay_second_name_write`). `None`: the write stores nothing
     /// a type names.
-    pub rhs: Option<crate::model::witnesses::WitnessAttachment>,
-    /// A list-assignment slot (`($v->{k}, $x) = f()`): the value is element
-    /// N of the RHS, not the RHS itself.
-    #[serde(default)]
-    pub rhs_slot: Option<i32>,
+    pub rhs: Option<crate::model::witnesses::WrittenValue>,
     /// The write leaves the key holding the value it stores, so a value no
     /// type names leaves the key untyped instead of keeping what it held:
     /// an assignment, or `delete`/`undef`/`local`, which store none. False
@@ -1112,6 +1108,19 @@ pub enum WriteKey {
     /// slot leaves a list of unknown length. A removal makes no level: where
     /// the container is not there, nothing changes.
     Remove,
+}
+
+impl WriteKey {
+    /// Whether the places at `a` and `b` below one variable share nothing:
+    /// they part at a key or a slot both name.
+    pub fn apart(a: &[WriteKey], b: &[WriteKey]) -> bool {
+        a.iter().zip(b).find(|(x, y)| x != y).is_some_and(|parted| match parted {
+            (WriteKey::Hash(_), WriteKey::Hash(_)) => true,
+            // `-1` may be any slot.
+            (WriteKey::Index(x), WriteKey::Index(y)) => *x >= 0 && *y >= 0,
+            _ => false,
+        })
+    }
 }
 
 impl KeyWrite {
@@ -1665,15 +1674,23 @@ impl ArrowDerefSite {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum GuardPredicate {
     /// `isa`/`DOES`/`ref…eq` proving a concrete type.
-    IsType(InferredType),
+    IsType(crate::model::witnesses::BagType, ClassTest),
     /// `defined`/`blessed` — asserts the subject is not undef.
     Defined,
 }
 
+/// Which objects a guard naming a class passes.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ClassTest {
+    /// `isa`/`DOES`: those of the class or of one below it.
+    InstanceOf,
+    /// `ref…eq`/`blessed…eq`: those blessed into the class itself.
+    Exactly,
+}
+
 /// A guard condition recorded at build time for the redundancy diagnostics
 /// (D3/D4). The narrowing engine already recognizes these; this captures
-/// the subject + predicate + the point to read the subject's PRIOR type
-/// (in the guard, before any narrowed region).
+/// the subject + predicate + the point where the guard reads the subject.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GuardSite {
     pub subject: Place,
@@ -1687,9 +1704,9 @@ pub struct GuardSite {
     /// Diagnostic range: the guard literal (the predicate plus the `!`s
     /// applied directly to it), not the whole condition around it.
     pub span: Span,
-    /// Where to read the subject's prior (un-narrowed) type.
+    /// Where the guard reads its subject: before what it proves holds.
     #[serde(with = "PointDef")]
-    pub before_point: Point,
+    pub read_at: Point,
     /// For a guard on a statement (`STMT if G`, `G or STMT`), what the
     /// statement runs: the call it makes (the value an assignment stores),
     /// else the statement. The guard decides the rest of the block only where
@@ -1706,6 +1723,16 @@ pub enum GuardVerdict {
     AlwaysTrue,
     /// The condition is always false (D4).
     AlwaysFalse,
+}
+
+/// A class test naming a class nothing declares, and the declared classes
+/// whose names are nearly it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MisspelledClass {
+    /// The class name in the test.
+    pub span: Span,
+    pub name: String,
+    pub near: Vec<String>,
 }
 
 /// A resolved redundant/contradictory-guard finding — the **neutral** facts

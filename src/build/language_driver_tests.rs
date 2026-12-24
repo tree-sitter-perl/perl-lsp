@@ -1116,3 +1116,33 @@ fn this_is_an_instance_of_the_methods_class() {
         .collect();
     assert_eq!(classes, [Some("C".to_string()), Some("C".to_string())]);
 }
+
+/// All of a macro's code stands at its one token, so the test of an `if` a
+/// macro spells, the `if` itself, and an `if` in its body can end together.
+/// A walk from one into another still ends.
+#[cfg(feature = "cpp")]
+#[test]
+fn a_walk_over_the_branches_of_a_macro_ends() {
+    let after = |macros: &str, open: &str| {
+        let src = format!("{macros}\nstruct Guard {{ Guard(int m); operator bool(); }};\nint f(int x) {{\n    auto out = 1;\n    {open}\n        out = \"two\";\n    }}\n    return out;\n}}\n");
+        let fa = cpp_driver().analyze(&src);
+        fa.inferred_type_via_bag("out", tree_sitter::Point { row: 7, column: 4 }).as_ref().map(crate::model::file_analysis::format_inferred_type)
+    };
+    // The body may run or not, so `out` is the 1 or the string.
+    for (macros, open) in [("#define TRY if (true)", "TRY {"), ("#define TRY(m) if (Guard g = Guard(m))", "TRY(x) {")] {
+        assert_eq!(after(macros, open).as_deref(), Some("Numeric|String"), "{macros}");
+    }
+    // TODO(macro-control-spans): these are `Numeric|String` too. With a second
+    // branch at the token, the branch around the body reads as an arm of it,
+    // and one of the two values is lost. Move a row up when it reads right.
+    for (macros, open, reads) in [
+        ("#define TRY if (g() && h())", "TRY {", "Numeric"),
+        ("#define TRY(m) if (m && (h() || m))", "TRY(x) {", "Numeric"),
+        ("#define TRY if (g()) if (h())", "TRY {", "Numeric"),
+        ("#define TRY(m) if (m) {} else if (h() && m)", "TRY(x) {", "Numeric"),
+        ("#define TRY while (g() && h())", "TRY {", "String"),
+        ("#define TRY(m) for (int i = 0; i < m && h(); i++) if (g())", "TRY(x) {", "Numeric"),
+    ] {
+        assert_eq!(after(macros, open).as_deref(), Some(reads), "{macros}");
+    }
+}

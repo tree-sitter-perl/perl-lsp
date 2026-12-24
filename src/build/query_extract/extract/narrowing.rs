@@ -255,6 +255,16 @@ fn control_view(ad: &Adorned<'_, '_>) -> crate::model::file_analysis::ControlVie
             site = up.id();
         }
     };
+    // A value in parentheses is the value: a test or an arm spelled `(A && B)`
+    // is the branch in it.
+    let ungrouped = |site: crate::cst::NodeId| {
+        let mut node = ad.tree.node(site);
+        while ad.tags.on(node.id()).any(|ix| ad.events()[ix].cap == Capture::Narrow(NarrowCap::Group)) {
+            let Some(inner) = statements(ad.tree, node).next() else { break };
+            node = inner;
+        }
+        node
+    };
     let mut returns = Vec::new();
     let mut unread = Vec::new();
     let mut by_match: std::collections::BTreeMap<usize, Vec<(CtlCap, usize, Span, &str, tree_sitter::Point)>> = Default::default();
@@ -279,11 +289,16 @@ fn control_view(ad: &Adorned<'_, '_>) -> crate::model::file_analysis::ControlVie
             if !placed {
                 continue;
             }
-            let tail = match c {
-                c if c.is_arm() => statements(ad.tree, ad.tree.node(e.site)).last().map_or(e.span().end, |s| s.ts().end_position()),
-                _ => e.span().end,
+            let node = ungrouped(e.site);
+            let span = match node.id() == e.site || !(c.is_arm() || c == CtlCap::Cond) {
+                true => e.span(),
+                false => crate::cst::node_to_span(node.ts()),
             };
-            by_match.entry(e.match_id).or_default().push((c, e.site.index(), e.span(), &e.text, tail));
+            let tail = match c {
+                c if c.is_arm() => statements(ad.tree, node).last().map_or(span.end, |s| s.ts().end_position()),
+                _ => span.end,
+            };
+            by_match.entry(e.match_id).or_default().push((c, e.site.index(), span, &e.text, tail));
         }
     }
     let mut view = crate::build::builder::control::control_view(by_match.into_values());
@@ -369,9 +384,11 @@ pub(super) fn finish(st: &mut ExtractState) {
         let member = node.is_some_and(|v| ad.on_ixs(v).any(|i| st.minted[i].projects.is_some()));
         let Some(v) = node else { continue };
         let subject_expr = expr_on(ad, &mut st.minted, out, v);
+        let value = ad.in_match(mid, Capture::Narrow(NarrowCap::Value)).map_or_else(|| subject_value(ad, v), Event::span);
         // What the atom proves of its subject where the condition is `holds`,
         // read where the test leaves control (`at`).
-        let proof = |holds: bool, at: Point, path: &[Connective]| {
+        use crate::model::witnesses::Unstripped;
+        let proof = |holds: bool, at: Point, path: &[Connective], unstripped: Unstripped| {
             use crate::model::witnesses::{ProjectionStep, WitnessAttachment, WitnessPayload};
             Some(match atom.proves(through(path, holds)?)? {
                 Proof::Is(t) => WitnessPayload::from(match relative {
@@ -382,37 +399,40 @@ pub(super) fn finish(st: &mut ExtractState) {
                 // regions it decides are disjoint, so the projection never
                 // reads its own narrowing.
                 Proof::Defined => WitnessPayload::Projected {
-                    base: WitnessAttachment::Expr(subject_value(ad, v)),
-                    step: ProjectionStep::Defined,
+                    base: WitnessAttachment::Expr(value),
+                    step: ProjectionStep::Defined(unstripped),
                 },
             })
         };
-        let record = |of: Span, fact: GuardFact| GuardRecord {
+        let record = |of: Span, since: Span, fact: GuardFact| GuardRecord {
             subject: v.span(),
             subject_expr,
             variable: (!member).then(|| subject.clone()),
             scope,
             of,
+            since,
             fact,
         };
         for Decision { mid: cond, of, path } in decisions(ad, at_atom) {
             let mut decided = false;
+            let tested = ad.in_match(cond, Capture::Ctl(CtlCap::Cond)).map_or(of.end, |c| c.span().end);
+            let since = Span { start: at_atom.span().end, end: tested };
             for (region, holds) in positions(ad, cond) {
-                let Some(refined) = proof(holds, region.start, &path) else { continue };
+                let Some(refined) = proof(holds, region.start, &path, Unstripped::Silent) else { continue };
                 decided = true;
-                guards.push(record(of, GuardFact::Narrowed(region)));
+                guards.push(record(of, since, GuardFact::Narrowed(region)));
                 narrowings.push(crate::build::query_extract::PlaceNarrowing {
                     subject: subject_expr,
                     refined: refined.clone(),
                     region,
+                    since,
                 });
                 if !member {
-                    pending.push((subject.clone(), refined, region, scope));
+                    pending.push((subject.clone(), refined, region, since, scope));
                 }
             }
             // A construct with no arm where its condition goes one way runs
             // none there: that path carries what the test proves.
-            let tested = ad.in_match(cond, Capture::Ctl(CtlCap::Cond)).map_or(of.end, |c| c.span().end);
             // A loop's body runs where its test holds.
             use crate::model::file_analysis::{ArmRole, ControlKind};
             let construct = out
@@ -425,13 +445,13 @@ pub(super) fn finish(st: &mut ExtractState) {
                 if construct.is_some_and(|c| c.arms.iter().any(|a| runs(a.role))) {
                     continue;
                 }
-                if let Some(payload) = proof(holds, tested, &path) {
+                if let Some(payload) = proof(holds, tested, &path, Unstripped::Itself) {
                     decided = true;
-                    guards.push(record(of, GuardFact::Untaken(payload)));
+                    guards.push(record(of, since, GuardFact::Untaken(payload)));
                 }
             }
             if decided {
-                guards.push(record(of, GuardFact::Seed));
+                guards.push(record(of, Span { start: of.end, end: of.end }, GuardFact::Seed));
             }
         }
     }
@@ -440,20 +460,21 @@ pub(super) fn finish(st: &mut ExtractState) {
     // Each region ends at the first rebind of its subject's binding, which
     // only the assembled analysis knows (`bind_variable_regions`). Every one
     // is a guard's proof, and says so beside it, cut with it.
-    for (name, refined, region, scope) in pending {
+    for (name, refined, region, since, scope) in pending {
         let attachment = crate::model::witnesses::WitnessAttachment::Variable { name, scope };
         for payload in [refined, crate::model::witnesses::WitnessPayload::Proof] {
-            out.variable_regions.push(crate::model::witnesses::Witness {
+            let fact = crate::model::witnesses::Witness {
                 attachment: attachment.clone(),
                 source: crate::model::witnesses::WitnessSource::Builder("skeleton-narrow".into()),
                 payload,
                 span: region,
-            });
+            };
+            out.variable_regions.push(crate::model::file_analysis::VariableRegion { fact, since: Some(since) });
         }
     }
     // A use holds where the variable read holds, so it is cut with it.
     for (name, scope, obs, region) in std::mem::take(&mut st.flow.observations) {
-        out.variable_regions.push(crate::model::witnesses::Witness {
+        let fact = crate::model::witnesses::Witness {
             attachment: crate::model::witnesses::WitnessAttachment::Uses(Box::new(crate::model::witnesses::WitnessAttachment::Variable { name, scope })),
             source: crate::model::witnesses::WitnessSource::Builder("skeleton-use".into()),
             payload: crate::model::witnesses::WitnessPayload::Used {
@@ -461,7 +482,8 @@ pub(super) fn finish(st: &mut ExtractState) {
                 operand: crate::model::file_analysis::Span { start: region.start, end: region.start },
             },
             span: region,
-        });
+        };
+        out.variable_regions.push(crate::model::file_analysis::VariableRegion { fact, since: None });
     }
     // std::move sites → moved-from facts. The qualifier/name verify the
     // call IS `std::move` here (no query predicates), so the diagnostic never

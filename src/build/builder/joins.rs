@@ -6,7 +6,7 @@
 
 use super::control::ReturnsFrom;
 use super::*;
-use crate::model::file_analysis::{body_joins, BoundWrite, guard_region_witnesses, join_arms, Binding, BranchJoin, Construct, ControlKind, WriteScopes, JoinPlan, Landings, Place, Proofs, Reach, Writes, Written};
+use crate::model::file_analysis::{body_joins, BoundWrite, guard_region_witnesses, join_arms, Binding, BranchJoin, Construct, Holding, ControlKind, WriteScopes, JoinPlan, Landings, Minted, Place, Proofs, Reach, Stored, Writes, Written};
 use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment, WitnessPayload, WitnessSource, JOIN_SOURCE};
 use std::collections::{HashMap, HashSet};
 
@@ -23,6 +23,9 @@ impl<'a> Builder<'a> {
         // arm's value is the place at its end, its deltas laid over what
         // came in.
         let parts = std::mem::take(&mut self.part_writes);
+        // What a `local` gives back lands where its block is left, not where
+        // the source writes it.
+        let given_back = std::mem::take(&mut self.given_back);
         // A call's write lands in the variable as a weak arm at the call
         // (`record_call_out_write`) and joins as any rebind does.
         let call_writes = std::mem::take(&mut self.call_writes);
@@ -30,14 +33,15 @@ impl<'a> Builder<'a> {
         let name_writes = std::mem::take(&mut self.name_writes);
         // Each with the binding it writes where the write names it itself
         // (a call handed `my $buf`, bound before its name is in scope).
-        let assignments: Vec<(Node<'a>, String, Option<Binding>, bool)> = self
+        let assignments: Vec<(Node<'a>, String, Option<Binding>, bool, Option<Point>)> = self
             .variable_write_sites()
             .into_iter()
-            .map(|(n, var)| (n, var, None, false))
-            .chain(parts.iter().map(|(n, var)| (*n, var.clone(), None, false)))
-            .chain(call_writes.iter().map(|(n, var, binding)| (*n, var.clone(), Some(binding.clone()), false)))
-            .chain(self.alias_part_writes.iter().map(|(n, var, binding)| (*n, var.clone(), Some(binding.clone()), false)))
-            .chain(name_writes.iter().map(|w| (w.site, w.var_text.clone(), Some(w.binding.clone()), w.opens)))
+            .map(|(n, var)| (n, var, None, false, None))
+            .chain(parts.iter().map(|(n, var)| (*n, var.clone(), None, false, None)))
+            .chain(call_writes.iter().map(|(n, var, binding)| (*n, var.clone(), Some(binding.clone()), false, None)))
+            .chain(self.alias_part_writes.iter().map(|(n, var, binding)| (*n, var.clone(), Some(binding.clone()), false, None)))
+            .chain(name_writes.iter().map(|w| (w.site, w.var_text.clone(), Some(w.binding.clone()), w.opens, None)))
+            .chain(given_back.iter().map(|(n, var, lands)| (*n, var.clone(), None, false, Some(*lands))))
             .collect();
         let seeds = std::mem::take(&mut self.guard_seeds);
         let main = self.syntax.main().root().ts();
@@ -130,16 +134,15 @@ impl<'a> Builder<'a> {
             .flow_edges
             .iter()
             .filter_map(|fe| match self.binding_of(&fe.target_name, fe.target_at, fe.target_scope).0 {
-                Binding::Lexical(sym) => Some(BoundWrite { sym, at: fe.target_at, scope: fe.target_scope, reassigns: fe.reassigns, value: fe.stored_value(), part: false }),
+                Binding::Lexical(sym) => Some(BoundWrite { sym, at: fe.target_at, scope: fe.target_scope, target: None, reassigns: fe.reassigns, value: fe.stored_value(), part: false }),
                 _ => None,
             })
             // A part write stores no whole value: past a later-running
             // body the variable may be what the write left.
-            .chain(parts.iter().filter_map(|&(node, ref var)| {
-                let at = crate::cst::assignment_write_point(node);
+            .chain(parts.iter().map(|(n, var)| (*n, var, crate::cst::assignment_write_point(*n))).chain(given_back.iter().map(|(n, var, lands)| (*n, var, *lands))).filter_map(|(node, var, at)| {
                 let scope = self.scope_of(node);
                 match self.binding_of(var, at, scope).0 {
-                    Binding::Lexical(sym) => Some(BoundWrite { sym, at, scope, reassigns: false, value: None, part: true }),
+                    Binding::Lexical(sym) => Some(BoundWrite { sym, at, scope, target: None, reassigns: false, value: None, part: true }),
                     _ => None,
                 }
             }))
@@ -158,7 +161,7 @@ impl<'a> Builder<'a> {
                 let at = node_to_span(call).end;
                 let scope = self.scope_of(call);
                 match binding {
-                    Binding::Lexical(sym) => Some(BoundWrite { sym: *sym, at, scope, reassigns: false, value: None, part: true }),
+                    Binding::Lexical(sym) => Some(BoundWrite { sym: *sym, at, scope, target: None, reassigns: false, value: None, part: true }),
                     _ => None,
                 }
             }))
@@ -174,9 +177,13 @@ impl<'a> Builder<'a> {
         let untaken = std::mem::take(&mut self.untaken_proofs);
         let mut proofs: Proofs<'_> = HashMap::new();
         for p in &untaken {
+            let disturbed = |over: Span| self.place_disturbed(self.place_disturbances.as_ref(), &p.place, &p.key_vars, p.scope, p.of.end, over);
+            if !crate::model::file_analysis::still_proved(&p.since, disturbed) {
+                continue;
+            }
             proofs.entry(p.of).or_default().push((&p.place, &p.payload));
         }
-        let mut minted: HashSet<(Place, Span, JoinRole)> = HashSet::new();
+        let mut minted = Minted::default();
         let mut witnesses: Vec<Witness> = Vec::new();
         let mut landings = Landings::default();
         // Each loop's head join for each place it carries, for the
@@ -186,9 +193,9 @@ impl<'a> Builder<'a> {
 
         let assignments: Vec<_> = assignments
             .into_iter()
-            .map(|(node, var, written, opens)| {
+            .map(|(node, var, written, opens, lands)| {
                 let span = node_to_span(node);
-                let at = crate::cst::assignment_write_point(node);
+                let at = lands.unwrap_or_else(|| crate::cst::assignment_write_point(node));
                 let sid = self.scope_of(node);
                 let (binding, home) = match written {
                     Some(b) => {
@@ -197,7 +204,7 @@ impl<'a> Builder<'a> {
                     }
                     None => self.binding_of(&var, at, sid),
                 };
-                (node, var, span, at, sid, binding, home, opens)
+                (node, span, at, sid, binding, home, opens)
             })
             .collect();
         // Where each variable is written: the points a try's body may
@@ -206,13 +213,13 @@ impl<'a> Builder<'a> {
         // What each variable is given: an escape opens what it holds and
         // leaves what it is, so no test of it sees one.
         let mut defined_by: HashMap<Binding, Vec<Written>> = HashMap::new();
-        for (node, _, span, at, _, binding, _, opens) in &assignments {
+        for (node, span, at, _, binding, _, opens) in &assignments {
             writes_of.entry(binding.clone()).or_default().push(Written { at: *at, tokens: *span, opens: *opens });
             if !self.escape_writes.contains(&node.id()) {
                 defined_by.entry(binding.clone()).or_default().push(Written { at: *at, tokens: *span, opens: *opens });
             }
         }
-        for (node, var, span, at, sid, binding, home, _) in assignments {
+        for (node, span, at, sid, binding, home, _) in assignments {
             let reach = self.reach(sid, home);
             let place = Place::variable(binding.clone());
             let writes = Writes { at: &writes_of[&binding], kindless: self.escape_writes.contains(&node.id()).then_some(span) };
@@ -230,14 +237,15 @@ impl<'a> Builder<'a> {
             // an escape never changes. A loop inside still joins: the escape
             // reaches the reads before it on the next pass round the back edge.
             let held = self.escape_writes.contains(&node.id()).then(|| self.scopes[self.scope_at_point(node.start_position()).0 as usize].span);
-            let holding: Vec<&Construct> = plan
+            let holding: Vec<_> = plan
                 .arms_holding(at)
                 .filter(|(_, a)| contains(a.span, span))
                 .take_while(|(_, a)| contains(reach.within, a.span))
+                .map(|(c, _)| (c, false))
+                .chain(plan.deciding_tests(span).map(|c| (c, true)))
                 .filter(|(c, _)| contains(reach.within, c.span))
                 .filter(|(c, _)| born.is_none_or(|b| !plan.binds_each_pass(c, b)))
                 .filter(|(c, _)| held.is_none_or(|h| matches!(c.kind, ControlKind::Loop { .. }) || !contains(h, c.span)))
-                .map(|(c, _)| c)
                 .collect();
             // The scope the write is held to, and the one around each
             // construct that carries it out.
@@ -245,18 +253,22 @@ impl<'a> Builder<'a> {
                 write: self.scopes[sid.0 as usize].span,
                 carried: holding
                     .iter()
-                    .filter(|c| !plan.is_lifted(c))
-                    .map(|c| (c.span, self.scopes[self.holding_scope(&reach, c.span).0 as usize].span))
+                    .filter(|(c, _)| !plan.is_lifted(c))
+                    .map(|(c, _)| (c.span, self.scopes[self.holding_scope(&reach, c.span).0 as usize].span))
                     .collect(),
             };
-            for c in &holding {
+            for Holding { construct: c, tested, past_unread } in plan.held(holding) {
                 // An `elsif` (a branch that is wholly another's arm) joins
                 // with the construct it is the arm of.
-                if plan.is_lifted(c) || writes.opened_by(c) {
+                if (plan.is_lifted(c) && !tested) || writes.opened_by(c) {
+                    continue;
+                }
+                if tested && !minted.test(&place, c) {
                     continue;
                 }
                 let joins = match c.kind {
-                    ControlKind::Branch => plan.branch_joins(c, None, &held_in, span, writes),
+                    _ if tested => plan.tested_joins(c, None, writes, localizes(c, &binding), past_unread),
+                    ControlKind::Branch => plan.branch_joins(c, None, &held_in, span, writes, past_unread),
                     ControlKind::Loop { .. } => plan.loop_joins(c, None, writes, localizes(c, &binding)),
                     ControlKind::Try { .. } => plan.try_joins(c, None, writes),
                     ControlKind::Block { .. } => plan.block_joins(c, None, writes),
@@ -274,8 +286,8 @@ impl<'a> Builder<'a> {
                 // landing would stand for the next arm's test.
                 for join in joins {
                     let scope = reach.joins_scope(&self.scopes, join.of, std::slice::from_ref(&join));
-                    if minted.insert((place.clone(), join.of, join.role)) {
-                        landings.add(&WitnessAttachment::Variable { name: var.clone(), scope }, &place, &join);
+                    if minted.join(&place, &join) {
+                        landings.add(&place, &join, (scope != home).then(|| self.scopes[scope.0 as usize].span.end));
                         let att = WitnessAttachment::Join { place: Box::new(place.clone()), of: join.of, role: join.role };
                         witnesses.extend(join_arms(&att, &place, &join.arms, &proofs));
                     }
@@ -286,7 +298,12 @@ impl<'a> Builder<'a> {
             // variable past the callable as a `MayBe` (`body_joins`).
         }
 
-        witnesses.extend(landings.into_witnesses());
+        let stored = self.flow_edges.iter().map(|fe| Stored {
+            place: Place::variable(self.binding_of(&fe.target_name, fe.target_at, fe.target_scope).0),
+            value: fe.source,
+            at: fe.target_at,
+        });
+        witnesses.extend(landings.into_witnesses(stored));
         witnesses.extend(self.partitioned_heads(&plan, &heads, &defined_by, &proofs));
 
         // A test changes nothing a place holds, so its joins never replace
@@ -296,6 +313,7 @@ impl<'a> Builder<'a> {
         // proof about the place, and some path is gone.
         let narrowed = std::mem::take(&mut self.narrowed_arms);
         for seed in &seeds {
+            let Some(test) = plan.guard_test(node_to_span(seed.construct), seed.asserts) else { continue };
             for (place, key_vars) in &seed.places {
                 let home = self.home_of(&place.root, seed.scope);
                 let reach = self.reach(seed.scope, home);
@@ -303,16 +321,14 @@ impl<'a> Builder<'a> {
                     Binding::Lexical(sym) => Some(self.symbols[sym.0 as usize].span.start),
                     _ => None,
                 };
-                let joins = plan.guard_joins(
-                    node_to_span(seed.construct),
-                    seed.asserts,
+                let joins = test.joins(
                     reach.within,
                     bound_from,
                     |of| proofs.get(&of).is_some_and(|ps| ps.iter().any(|(p, _)| *p == place)),
                     |arm| narrowed.iter().any(|(p, over)| p == place && contains(*over, arm)),
                 );
                 for after in joins {
-                    if !minted.insert((place.clone(), after.of, after.role)) {
+                    if !minted.join(&place, &after) {
                         continue;
                     }
                     let scope = self.holding_scope(&reach, after.of);
@@ -459,16 +475,8 @@ impl<'a> Builder<'a> {
     fn guard_region(&self, place: &Place, key_vars: &[String], scope: ScopeId, join: BranchJoin, proofs: &Proofs<'_>) -> Vec<Witness> {
         let end = self.scopes[scope.0 as usize].span.end;
         guard_region_witnesses(place, join, end, proofs, |region| {
-            let disturbed = match place.is_variable() {
-                true => self.rebinds.earliest_in(place, region),
-                false => self.place_disturbances.as_ref().and_then(|idx| idx.earliest_in(place, region)),
-            };
-            let at = region.start;
-            let rebound = key_vars.iter().map(|kv| {
-                let var = Place::variable(self.binding_of(kv, at, scope).0);
-                self.rebinds.earliest_in(&var, region)
-            });
-            crate::model::file_analysis::cut_region(region, std::iter::once(disturbed).chain(rebound))
+            let disturbed = self.place_disturbed(self.place_disturbances.as_ref(), place, key_vars, scope, region.start, region);
+            crate::model::file_analysis::cut_region(region, [disturbed])
         })
     }
 

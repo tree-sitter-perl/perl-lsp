@@ -14,7 +14,9 @@ use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+mod lanes;
 mod ledger;
+pub use lanes::{lane_ended, lane_would_end, open_question};
 pub use ledger::used;
 
 /// A budget no query reaches: `unbounded` on the command line.
@@ -122,15 +124,31 @@ pub struct OriginLog {
     id: u64,
     /// (tick a frame closed at, the `own` of every frame closed up to it).
     closes: std::sync::RwLock<Vec<(u64, Cost)>>,
+    /// (tick a question was entered at, the question): what a walk entered
+    /// is the one run of ticks its frame spanned, as what it cost is.
+    entries: std::sync::RwLock<Vec<(u64, u64)>>,
 }
 
 impl OriginLog {
     fn new(id: u64) -> Arc<OriginLog> {
-        Arc::new(OriginLog { id, closes: std::sync::RwLock::new(Vec::new()) })
+        Arc::new(OriginLog { id, closes: Default::default(), entries: Default::default() })
     }
 
     fn heap_bytes(&self) -> usize {
-        std::mem::size_of::<OriginLog>() + self.closes.read().unwrap_or_else(|e| e.into_inner()).capacity() * std::mem::size_of::<(u64, Cost)>()
+        std::mem::size_of::<OriginLog>()
+            + self.closes.read().unwrap_or_else(|e| e.into_inner()).capacity() * std::mem::size_of::<(u64, Cost)>()
+            + self.entries.read().unwrap_or_else(|e| e.into_inner()).capacity() * std::mem::size_of::<(u64, u64)>()
+    }
+
+    fn entered(&self, tick: u64, question: u64) {
+        self.entries.write().unwrap_or_else(|e| e.into_inner()).push((tick, question));
+    }
+
+    /// Every question entered at a tick in `lo..=hi`.
+    fn each_entered(&self, lo: u64, hi: u64, mut f: impl FnMut(u64)) {
+        let entries = self.entries.read().unwrap_or_else(|e| e.into_inner());
+        let from = entries.partition_point(|&(t, _)| t < lo);
+        entries[from..].iter().take_while(|&&(t, _)| t <= hi).for_each(|&(_, q)| f(q));
     }
 
     fn record(&self, tick: u64, own: Cost) {
@@ -170,6 +188,42 @@ fn normalize(mut v: Vec<Span>) -> Vec<Span> {
         }
     }
     out
+}
+
+/// Runs of ticks already counted or looked through, per query and disjoint:
+/// start to end.
+#[derive(Default)]
+struct Runs(std::collections::HashMap<u64, std::collections::BTreeMap<u64, u64>, Fixed>);
+
+impl Runs {
+    /// The parts of `s` laid already.
+    fn held<'a>(&'a self, s: &'a Span) -> impl Iterator<Item = (u64, u64)> + 'a {
+        let runs = self.0.get(&s.log.id).into_iter();
+        runs.flat_map(|runs| runs.range(..=s.hi).rev().take_while(|&(_, &hi)| hi >= s.lo).map(|(&lo, &hi)| (lo.max(s.lo), hi.min(s.hi))))
+    }
+
+    /// The parts of `s` not laid yet.
+    fn gaps(&self, s: &Span) -> Vec<(u64, u64)> {
+        let mut gaps = Vec::new();
+        // Latest first, as `held` answers.
+        let mut end = Some(s.hi);
+        for (lo, hi) in self.held(s) {
+            gaps.extend(end.filter(|&end| hi < end).map(|end| (hi + 1, end)));
+            end = lo.checked_sub(1);
+        }
+        gaps.extend(end.filter(|&end| s.lo <= end).map(|end| (s.lo, end)));
+        gaps
+    }
+
+    fn lay(&mut self, s: &Span) {
+        let runs = self.0.entry(s.log.id).or_default();
+        let (mut lo, mut hi) = (s.lo, s.hi);
+        while let Some((&l, &h)) = runs.range(..=hi).next_back().filter(|&(_, &h)| h >= lo) {
+            runs.remove(&l);
+            (lo, hi) = (lo.min(l), hi.max(h));
+        }
+        runs.insert(lo, hi);
+    }
 }
 
 /// The meter of the query this guard opened, or of the one it is nested in.
@@ -260,6 +314,9 @@ pub fn charge_bytes(n: u64) {
 }
 
 pub fn charge(c: Cost) {
+    // Work a memo hit saved is `reuse`'s, never counted here.
+    super::ghost_stats::count_by("work.steps", c.work);
+    super::ghost_stats::count_by("work.bytes", c.bytes);
     if !metering() {
         return;
     }
@@ -290,6 +347,17 @@ fn stop_past_limit() {
     } else {
         return;
     };
+    cut_at(lane);
+}
+
+/// Cut the open query though its meters stand.
+fn stop() {
+    if SPENT.with(|s| s.get()).is_none() {
+        cut_at(Lane::Work);
+    }
+}
+
+fn cut_at(lane: Lane) {
     SPENT.with(|s| s.set(Some(lane)));
     CUTS.with(|k| k.set(k.get() + 1));
     if let Some(t) = STARTED.with(|t| t.get()) {
@@ -337,6 +405,8 @@ pub struct OwnLane<R> {
     pub value: R,
     /// The lane ran out: the answer is the question's under `limits`.
     pub cut: bool,
+    /// It ended at a question open above it (`lanes`): no answer at all.
+    pub ended: bool,
     /// The lane's cold walk, which the asker is charged as a hit on it is.
     pub node: Option<Arc<CostNode>>,
 }
@@ -388,10 +458,10 @@ pub fn own_lane<R>(key: u64, f: impl FnOnce() -> R) -> OwnLane<R> {
         let guard = enter();
         LIMIT.with(|l| l.set(limit));
         let frame = open_frame();
-        let value = f();
+        let (value, ended) = lanes::run(f);
         // A lane's answer is filed for every asker under its limits.
         let node = frame.close(key, Walk::Whole);
-        let lane = OwnLane { value, cut: SPENT.with(|s| s.get()).is_some(), node };
+        let lane = OwnLane { value, ended, cut: SPENT.with(|s| s.get()).is_some(), node };
         drop(guard);
         lane
     };
@@ -724,7 +794,21 @@ type Fixed = BuildHasherDefault<Spread>;
 /// it the query has not paid for, when that leaves the budget standing.
 /// `false`: the asker walks it instead, and stops where a cold walk stops.
 pub fn hit(node: Option<&Arc<CostNode>>) -> bool {
-    take(node, false)
+    !node.is_some_and(|n| metering() && lanes::ends_at_hit(n)) && take(node, false)
+}
+
+/// `hit` on an answer a lane was cut in. The query is cut in it, whatever its
+/// meters read: the walk passes the limit from nothing, and what the query has
+/// paid of it is part of what the query has spent, so walking the rest passes
+/// it too.
+pub fn hit_cut(node: Option<&Arc<CostNode>>) -> bool {
+    let Some(node) = node.filter(|_| metering()) else { return true };
+    if lanes::ends_at_hit(node) {
+        return false;
+    }
+    reuse(Some(node));
+    stop();
+    true
 }
 
 /// `hit`, charged whatever the budget says: an answer the query already holds.
@@ -766,10 +850,26 @@ fn take_bounded(node: &Arc<CostNode>, forced: bool) -> Option<bool> {
 }
 
 /// A hit charged by walking its graph.
+///
+/// A query just short of its limit is refused at one answer after another,
+/// and each refusal walks as many nodes as there is budget left. So the walks
+/// are held to the query's own work: past it, an answer is refused unwalked.
+/// That costs time and never an answer, since the asker then walks the
+/// question itself and stops where a cold walk stops.
 fn take_exact(node: &Arc<CostNode>, forced: bool) -> bool {
     super::ghost_stats::count("budget.meter.exact");
-    let owed = ledger::owed(node);
-    if !forced && !affords(owed.cost()) {
+    if !forced && ledger::overwalked() {
+        super::ghost_stats::count("budget.meter.overwalked");
+        return false;
+    }
+    // Settled before the walk, so what is spent is exact and does not move
+    // under it.
+    let (used, limit) = (used(), limits());
+    if !forced && spent().is_some() {
+        return false;
+    }
+    let owed = ledger::owed(node, |c| within(used, c, limit));
+    if !forced && !owed.fits {
         return false;
     }
     ledger::hit(ledger::Charged::Exact(owed));
@@ -1000,6 +1100,64 @@ mod tests {
         });
     }
 
+    /// An answer that costs more than is left is refused, or spends the query
+    /// that has to take it, once the walk of its graph has counted more than
+    /// is left, whatever lies beyond.
+    #[test]
+    fn an_answer_past_the_budget_is_not_walked_to_its_end() {
+        let row = {
+            let _q = enter();
+            let top = open_frame();
+            for key in 0..1_000 {
+                let f = open_frame();
+                charge_work(1);
+                f.close(key, Walk::Whole);
+            }
+            top.close(1_000, Walk::Whole).expect("metered")
+        };
+        with_budgets(Budgets { work: 10, bytes: UNBOUNDED }, || {
+            let _q = enter();
+            let counted = Cell::new(0);
+            let owed = ledger::owed(&row, |c| {
+                counted.set(counted.get() + 1);
+                c.work <= 10
+            });
+            assert!(!owed.fits);
+            assert!(counted.get() < 20, "{} nodes counted for 10 units of room", counted.get());
+            assert!(!hit(Some(&row)));
+            assert!(spent().is_none(), "refused, not charged");
+            reuse(Some(&row));
+            assert_eq!(spent(), Some(Lane::Work));
+            assert_eq!(used().work, 11, "counted until it was past the limit");
+        });
+    }
+
+    /// Answers a query cannot afford, asked over and over: the walks that say
+    /// so stop at the work it has done.
+    #[test]
+    fn a_query_short_of_its_limit_does_not_walk_every_answer_it_is_refused() {
+        let row = |keys: std::ops::Range<u64>| {
+            let _q = enter();
+            let top = open_frame();
+            for key in keys {
+                let f = open_frame();
+                charge_work(1);
+                f.close(key, Walk::Whole);
+            }
+            top.close(u64::MAX, Walk::Whole).expect("metered")
+        };
+        let rows: Vec<_> = (0..200).map(|i| row(i * 1_000..(i + 1) * 1_000)).collect();
+        with_budgets(Budgets { work: 1_000, bytes: UNBOUNDED }, || {
+            let _q = enter();
+            charge_work(500);
+            for row in &rows {
+                assert!(!hit(Some(row)));
+            }
+            assert!(ledger::walked() <= 1_100, "{} nodes walked for 500 units of work", ledger::walked());
+            assert!(spent().is_none());
+        });
+    }
+
     /// An answer beneath a question another query's walk already paid is
     /// reached but not paid, so a later hit on it still pays: what the hits
     /// reach is an upper count of the whole query, never of one hit.
@@ -1025,6 +1183,44 @@ mod tests {
                 assert_eq!(hit(Some(&beneath)), fits, "5 + 3 + 20 within {limit}");
             });
         }
+    }
+
+    /// An answer a lane was cut in cuts whoever takes it, room left or not.
+    #[test]
+    fn a_cut_answer_cuts_its_reader() {
+        let cut = {
+            let _q = enter();
+            let f = open_frame();
+            charge_work(10);
+            f.close(1, Walk::Assumed).expect("metered")
+        };
+        with_budgets(Budgets { work: 12, bytes: UNBOUNDED }, || {
+            let _q = enter();
+            assert!(spent().is_none());
+            assert!(hit_cut(Some(&cut)));
+            assert!(spent().is_some(), "whoever reads a cut answer is cut in it");
+        });
+    }
+
+    /// A lane that enters a question open above it ends there, live or by the
+    /// answer a hit hands it; one that enters none answers.
+    #[test]
+    fn a_lane_ends_at_a_question_open_above_it() {
+        let reaches = {
+            let _q = enter();
+            let f = open_frame();
+            let _inner = open_question(7);
+            f.close(1, Walk::Whole).expect("metered")
+        };
+        let _q = enter();
+        let _above = open_question(7);
+        assert!(own_lane(2, || drop(open_question(7))).ended);
+        assert!(lane_would_end(), "so would one asked anywhere beneath that question");
+        assert!(own_lane(2, || assert!(!hit(Some(&reaches)))).ended);
+        assert!(!own_lane(2, || drop(open_question(8))).ended);
+        assert!(spent().is_none(), "a lane that ends is no spend of its asker's");
+        drop(_above);
+        assert!(!lane_would_end());
     }
 
     /// A holder counts the whole graph an answer keeps alive, and a node two

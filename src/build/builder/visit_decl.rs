@@ -10,9 +10,13 @@ impl<'a> Builder<'a> {
 
     pub(super) fn visit_node(&mut self, node: Node<'a>) {
         self.observe_deref(node);
+        if let Some(end) = crate::cst::bare_list_end_taken(node, self.source) {
+            self.take_arg_end(node, end);
+        }
         if super::eval_text::runs_text(&self.syntax, node, self.source, || self.patterns_run_text_at(node)) {
-            self.text_runs.push(node);
             self.record_run_text_writes(node);
+        } else if node.is(Kind::SubstitutionRegexp) {
+            self.record_replacement_writes(node);
         }
         match node.kind_of() {
             Kind::PackageStatement => self.visit_package(node),
@@ -32,6 +36,13 @@ impl<'a> Builder<'a> {
                 }
             }
             Kind::RequireExpression => self.visit_require(node),
+            // `undef %$r` empties what `$r` holds.
+            Kind::UndefExpression => {
+                if let Some(target) = node.elements().next().filter(|t| crate::cst::whole_referent(*t).is_some()) {
+                    self.record_referent_write(node, target, super::visit_calls::Assigned::Nothing, self.current_scope());
+                }
+                self.queue_children(node);
+            }
             Kind::AssignmentExpression => {
                 let at = self.walk_tick();
                 self.visit_assignment(node, at)
@@ -134,6 +145,7 @@ impl<'a> Builder<'a> {
                 self.push_builtin_ends(node);
                 self.narrow_assertion(node);
                 self.visit_function_call(node);
+                self.add_class_test_ref(node);
             }
             // A builtin called with no arguments and no parens (`die;`): the
             // word alone is the call. Inside a call it is the call's name,
@@ -145,15 +157,15 @@ impl<'a> Builder<'a> {
             // Built-in calls: abs($x), length($s), time(), etc.
             Kind::Func1opCallExpression | Kind::Func0opCallExpression => {
                 self.push_builtin_ends(node);
-                self.record_shift_or_pop(node);
-                if self.is_shift_call(node) {
-                    self.consume_arg_head(node);
+                if let Some(edit) = crate::cst::callee_word(node, self.source).and_then(crate::model::builtins::list_end_edit) {
+                    self.visit_array_edit_call(node, edit);
                 }
                 self.visit_func1op(node);
             }
             Kind::MethodCallExpression => {
                 self.narrow_assertion(node);
                 self.visit_method_call(node);
+                self.add_class_test_ref(node);
             }
 
             // Code-ref capture: `\&handler` or `\&Pkg::handler`.
@@ -167,6 +179,7 @@ impl<'a> Builder<'a> {
             Kind::HashElementExpression => self.visit_hash_element(node),
             Kind::SliceExpression | Kind::KeyvalExpression => {
                 self.visit_hash_slice(node);
+                self.record_slice_copy_out(node);
                 // A slice through a reference (`$h{n}->@{qw(a b)}`) makes it.
                 if let Some(b) = node.field(Field::Hashref) {
                     self.lay_vivify(b, crate::model::witnesses::RefRep::Hash, node);
@@ -218,7 +231,13 @@ impl<'a> Builder<'a> {
             }
             Kind::EqualityExpression | Kind::RelationalExpression => {
                 self.infer_comparison_type(node);
-                self.queue_children(node);
+                self.add_class_test_ref(node);
+                match self.isa_operands(node) {
+                    // The bare word after `isa` is a class's name, never a
+                    // call or a constant, and the test has named it.
+                    Some((object, class)) if class.is(Kind::Bareword) => self.queue_node(object),
+                    _ => self.queue_children(node),
+                }
             }
 
             // Unary operators
@@ -237,17 +256,22 @@ impl<'a> Builder<'a> {
             // bodies returns `Edge(Expression(refidx))`; finding
             // refidx requires the ref to exist, which requires the
             // walker to have visited the method-call expression.
-            // `next` / `last` / `redo` / `goto`: control leaves to a target
-            // the construct names, so evaluation never ends here.
-            Kind::LoopexExpression | Kind::GotoExpression => {
+            // `goto &f` is one: `f` runs in this sub's place.
+            // `next` / `last` / `redo` / `goto LABEL`: control leaves to a
+            // target the construct names, so evaluation never ends here.
+            Kind::LoopexExpression | Kind::GotoExpression | Kind::ReturnExpression => {
                 self.push_leave_effect(node);
-                self.queue_children(node);
-            }
-            Kind::ReturnExpression => {
-                self.push_leave_effect(node);
-                let body = crate::cst::nth_element(node, 0);
-                let body_span = Some(node_to_span(body.unwrap_or(node)));
-                let undef = body.is_none_or(|b| matches!(b.kind_of(), Kind::UndefExpression | Kind::StubExpression));
+                let Some(back) = crate::cst::handed_back(node) else {
+                    self.queue_children(node);
+                    return;
+                };
+                let (body_span, undef) = match back {
+                    crate::cst::HandedBack::Value(body) => (
+                        Some(node_to_span(body.unwrap_or(node))),
+                        body.is_none_or(|b| matches!(b.kind_of(), Kind::UndefExpression | Kind::StubExpression)),
+                    ),
+                    crate::cst::HandedBack::Unseen => (None, false),
+                };
                 // One that ends a block is a way out of that block's value
                 // (`eval_payload`), none of the sub's.
                 let scope = match self.returns_from(node) {
@@ -840,7 +864,7 @@ impl<'a> Builder<'a> {
             }
         }
         let sub_id = self.ensure_anon_sub_symbol(node, &params);
-        self.push_callable_scope(ScopeKind::Sub { name: "(anon)".into() }, node, sub_id);
+        self.push_callable_scope(ScopeKind::Sub { name: crate::model::conventions::ANONYMOUS_SUB.into() }, node, sub_id);
         let input = HashKeyOwner::AnonInput { callable: sub_id, slot: crate::model::file_analysis::InputSlot::Named };
         self.record_signature_params(node, &params, Some(input));
         self.detect_first_param_type(&params, node, self.current_package.clone());
@@ -883,7 +907,7 @@ impl<'a> Builder<'a> {
                     // A `return` already minted its own arm. A postfix
                     // `return undef if $x` is a `postfix_conditional_expression`,
                     // which is right: the sub can still fall past it.
-                    if expr.is(Kind::ReturnExpression) {
+                    if crate::cst::handed_back(expr).is_some() {
                         continue;
                     }
                     let runs = self.demands_at(expr);
@@ -956,7 +980,7 @@ impl<'a> Builder<'a> {
             return *id;
         }
         let sym_id = self.add_symbol(
-            "(anon)".into(),
+            crate::model::conventions::ANONYMOUS_SUB.into(),
             SymKind::Sub,
             span,
             self.sub_keyword_span(node).unwrap_or(span),
@@ -1174,13 +1198,6 @@ impl<'a> Builder<'a> {
         crate::cst::shifts_arg_array(node, self.source)
     }
 
-    /// `shift @q` / `pop @q` takes a slot off the array it names.
-    fn record_shift_or_pop(&mut self, node: Node<'a>) {
-        let Some(edit) = node.child(0).and_then(|k| k.utf8_text(self.source).ok()).and_then(crate::model::builtins::list_end_edit) else { return };
-        let Some(array) = crate::cst::nth_element(node, 0) else { return };
-        self.record_list_edit(node, array, edit, &[]);
-    }
-
     /// Whether `node` reads or hands on the sub's argument array: `@_` or
     /// `$_[N]` by name, a bare `shift` / `pop` (which default to it), and
     /// `&f;` / `goto &f` (which pass it on). Perl has no other way to.
@@ -1190,10 +1207,7 @@ impl<'a> Builder<'a> {
             let hit = match n.kind_of() {
                 Kind::Array | Kind::ContainerVariable => crate::cst::names_arg_array(n, self.source),
                 Kind::GotoExpression => true,
-                Kind::FunctionCallExpression => {
-                    n.field(Field::Arguments).is_none()
-                        && n.utf8_text(self.source).is_ok_and(|t| t.starts_with('&') && !t.ends_with(')'))
-                }
+                Kind::FunctionCallExpression => crate::cst::hands_args_on(n, self.source),
                 _ => crate::cst::bare_list_end_taken(n, self.source).is_some(),
             };
             if hit {
@@ -1288,9 +1302,15 @@ impl<'a> Builder<'a> {
                                     SymbolDetail::Variable { sigil, decl_kind, initializer: crate::model::file_analysis::Initializer::Opaque, keys_of: None },
                                 );
                                 self.symbols[id.0 as usize].in_force = Some(param_node.end_position());
-                                // TODO(arg-window-writes): a slurpy parameter is the window's
-                                // tail from `slot` on — a `Passed` slice the producer mints here,
-                                // never a branch at the reader.
+                                // TODO(slurpy-parameter): a slurpy parameter is the window's
+                                // tail from `slot` on: a `Tail(slot)` read of `@_` minted here,
+                                // never a branch at the reader. Owner: the unification stack.
+                                // TODO(named-parameter-default): `:$s = D` gives the
+                                // parameter no type. Rule: it holds what a call passes
+                                // by its key (open until TODO(named-arg-binding) binds
+                                // it), or `D` where no call names it, read as a
+                                // positional default is (`push_param_slot`). Owner: the
+                                // whole-program epic, with TODO(named-arg-binding).
                                 if p.pass == ParamPass::Positional {
                                     self.push_param_slot(&p.name, scope, slot, param_node, var);
                                 }
@@ -1351,8 +1371,12 @@ impl<'a> Builder<'a> {
             // runs only where none is.
             Some(default) => {
                 self.emit_expr_witness(default);
+                // `= @$k` holds what the scalar it fills reads of `@$k`.
+                let clause = Span { start: passed.end, end: at.end };
+                let value = self.slot_value(default);
                 let entry = |of, gives| ListEntry { value: WitnessAttachment::Expr(of), gives };
-                let list = vec![entry(passed, EntryGives::List), entry(node_to_span(default), EntryGives::OneIfReached)];
+                let list = vec![entry(passed, EntryGives::List), entry(clause, EntryGives::OneIfReached)];
+                self.push_witness(w(WitnessAttachment::Expr(clause), value, node_to_span(default)));
                 self.push_witness(w(WitnessAttachment::Expr(passed), window(ProjectionStep::Tail(slot)), passed));
                 self.push_witness(w(WitnessAttachment::Expr(at), WitnessPayload::Tuple(list), at));
                 WitnessPayload::Projected { base: WitnessAttachment::Expr(at), step: ProjectionStep::ArrayIndex(0) }
@@ -1490,9 +1514,9 @@ impl<'a> Builder<'a> {
     /// at `span` is called on. Nothing states it, so it is also an assumed
     /// bound on the parameter: a guard there tests what a caller passed,
     /// never the guess (docs/adr/declared-bounds.md §Assumed bounds). Under
-    /// a `guess`, the value holds only where the body reads as a method
+    /// a `guess`, the value holds only where the sub reads as a method
     /// (`Question::ReadsAsMethod`).
-    pub(super) fn push_invocant_type(&mut self, invocant: &ParamInfo, pkg: String, scope: ScopeId, span: Span, guess: Option<&InvocantGuess>) {
+    pub(super) fn push_invocant_type(&mut self, invocant: &ParamInfo, pkg: String, scope: ScopeId, span: Span, guess: Option<InvocantSaid>) {
         use crate::model::witnesses::{Evidence, Extent, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let head = StatedType::first_param(pkg);
         // Anchored at the invocant's binding token: the declaration's
@@ -1515,26 +1539,7 @@ impl<'a> Builder<'a> {
         });
         // `@_`'s argument window for this scope, headed by the same
         // invocant, laid after the walk with the scopes that have none.
-        self.arg_window_seeds.push((scope, span, vec![head], guess.cloned()));
-    }
-
-    /// The guess that `scope`'s sub, in `package`, is a method: its first
-    /// argument, held from entry by its named parameter (if any) and by
-    /// `$_[0]` until the first `shift`.
-    pub(super) fn invocant_guess(&self, package: &str, scope: ScopeId, param: Option<&ParamInfo>, said: InvocantSaid) -> InvocantGuess {
-        use crate::model::file_analysis::{Binding, EntryHolder, PathStep, Place, Slot, Slots};
-        let entry = self.scopes[scope.0 as usize].span.start;
-        let shifted = self.arg_head_consumes.iter().filter(|(s, ..)| *s == scope).map(|(_, at, _)| *at).min();
-        let mut holders = vec![EntryHolder {
-            place: Place { root: Binding::Arguments(scope), path: vec![PathStep::Array(Slots::One(Slot::Const(0)))] },
-            from: entry,
-            until: shifted,
-        }];
-        if let Some(p) = param.filter(|p| p.name.starts_with('$')) {
-            let site = p.binding_site.unwrap_or(entry);
-            holders.push(EntryHolder { place: Place::variable(self.binding_of(&p.name, site, scope).0), from: site, until: None });
-        }
-        InvocantGuess { package: package.to_string(), holders, said }
+        self.arg_window_seeds.push((scope, span, vec![head], guess));
     }
 
     /// Whether `pkg`'s sub `name` is a plain function, which is what decides
@@ -1558,8 +1563,7 @@ impl<'a> Builder<'a> {
 
     /// Post-walk: every named sub of a package guesses that its first
     /// argument is its invocant, with what the file says of how it is
-    /// called (`InvocantSaid`); the read decides, with the index and the
-    /// sub's body (`Question::ReadsAsMethod`).
+    /// called (`InvocantSaid`); the read decides (`Question::ReadsAsMethod`).
     pub(super) fn guess_invocants(&mut self) {
         let pending = std::mem::take(&mut self.method_or_helper_subs);
         let mut guessed = Vec::new();
@@ -1588,25 +1592,24 @@ impl<'a> Builder<'a> {
             // With no named first parameter the window alone holds the
             // argument, guessed with the scopes that have none.
             let Some(mut invocant) = params.first().filter(|p| p.name.starts_with('$')).cloned() else { continue };
-            let guess = self.invocant_guess(&c.package, c.scope, Some(&invocant), said);
-            // A sub the file says is plain has none. A guess the name
-            // decides is still a guess, asked where it is read, so the
-            // build places no call's keys by it.
-            invocant.invocant = match guess.said_verdict() {
-                Some(Verdict::No) => Invocant::No,
-                Some(Verdict::Yes) | None => Invocant::Guessed(c.scope),
+            // A sub the file says is plain has none. The rest are asked
+            // where they are read, so the build places no call's keys by
+            // one.
+            invocant.invocant = match said.verdict() {
+                Verdict::No => Invocant::No,
+                Verdict::Yes => Invocant::Guessed,
             };
             if let SymbolDetail::Sub { params, .. } = &mut self.symbols[c.sub_id.0 as usize].detail {
                 params[0].invocant = invocant.invocant;
             }
-            self.push_invocant_type(&invocant, c.package, c.scope, c.span, Some(&guess));
+            self.push_invocant_type(&invocant, c.package, c.scope, c.span, Some(said));
         }
     }
 
     /// Every callable's stated invocant is a `RECEIVER` symbol: the
-    /// variable its binding site declares. A guessed head is asked of its
-    /// body at read (`FileAnalysis::is_receiver`); consumers ask that,
-    /// never the name.
+    /// variable its binding site declares. A guessed head is asked at
+    /// read (`FileAnalysis::is_receiver`); consumers ask that, never the
+    /// name.
     pub(super) fn flag_receiver_symbols(&mut self) {
         let receivers: Vec<(String, Point)> = self
             .symbols
@@ -1683,7 +1686,7 @@ impl<'a> Builder<'a> {
             );
             // `read($fh, my $buf, 10)`: declared where a call is handed it.
             if vars.len() == 1 {
-                self.record_call_out_write(name, node, |_| crate::model::file_analysis::Binding::Lexical(sym_id));
+                self.record_call_out_write(name, super::extract::Handed::read(node), |_| crate::model::file_analysis::Binding::Lexical(sym_id));
             }
             // A lexical declared bare starts empty, so the writes that
             // follow grow it from nothing: an array or hash with nothing in
@@ -1839,7 +1842,7 @@ impl<'a> Builder<'a> {
                 let topic = crate::model::conventions::TOPIC_VARIABLE;
                 b.topic_rebinds.push((node, body.start_position(), &[crate::model::conventions::TOPIC_VARIABLE]));
                 b.push_scope(ScopeKind::ForLoop { vars: vec![topic.to_string()] }, body, None);
-                b.bind_element(topic, list_node, body.start_position());
+                b.bind_looped(&[topic], list_node, body.start_position());
                 b.element_aliases.push(super::aliases::ElementAlias { name: topic.to_string(), list: list_node, region: body });
             });
             return;
@@ -1906,8 +1909,9 @@ impl<'a> Builder<'a> {
                 for (i, (_, var_name)) in vars.iter().enumerate() {
                     let mine = values.iter().skip(i).step_by(n).cloned().collect();
                     self.write_iteration(var_name, body.start_position(), mine);
-                    self.bind_element(var_name, list_node, body.start_position());
                 }
+                let names: Vec<&str> = vars.iter().map(|(_, name)| name.as_str()).collect();
+                self.bind_looped(&names, list_node, body.start_position());
                 return;
             };
             let var_name = single.clone();
@@ -1932,7 +1936,7 @@ impl<'a> Builder<'a> {
             // Each pass binds the name where its scope starts: the
             // list is read outside it.
             self.write_iteration(&var_name, body.start_position(), values);
-            self.bind_element(&var_name, list_node, body.start_position());
+            self.bind_looped(&[&var_name], list_node, body.start_position());
             self.element_aliases.push(super::aliases::ElementAlias { name: var_name.clone(), list: list_node, region: body });
         }
     }
@@ -1983,22 +1987,75 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// The names a `for` binds each pass. Over one array and nothing else
+    /// Perl walks the array itself, so a value the body pushes gets its pass
+    /// (`for (@todo) { push @todo, more($_) }`): a name holds an element of
+    /// the array as each pass finds it. Over anything else it walks a list
+    /// made before the first pass. Of several names each takes its own places
+    /// of the list (`for my ($k, $v) (%h)`).
+    fn bind_looped(&mut self, names: &[&str], iterable: Node<'a>, at: Point) {
+        use crate::model::witnesses::{ProjectionStep, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        let deref = crate::cst::deref_sigil(self.syntax, iterable) == Some(crate::model::conventions::Sigil::Array);
+        let operand = if deref { crate::cst::deref_operand_expr(iterable) } else { None };
+        let var = match operand {
+            Some(operand) => operand.is(Kind::Scalar).then_some(operand),
+            None => (deref && iterable.is(Kind::Array)).then_some(iterable),
+        };
+        let text = var.and_then(|v| v.utf8_text(self.source).ok()).filter(|t| !crate::model::conventions::is_argument_array(t));
+        let placed = |i: usize| ProjectionStep::ListElement { at: i as u32, every: names.len() as u32 };
+        let Some(text) = text else {
+            let list = self.emit_outside(iterable);
+            for (i, name) in names.iter().enumerate() {
+                self.push_element(name, list.clone(), placed(i), at);
+            }
+            return;
+        };
+        self.emit_outside(iterable);
+        // The array is named outside the scope the loop binds in.
+        let bound = self.scope_stack.pop();
+        let scope = self.current_scope();
+        let binding = self.binding_key_in(text, iterable.start_position(), scope);
+        self.scope_stack.extend(bound);
+        // Each pass takes its elements where the body starts, whoever reads
+        // the names later.
+        let taken = WitnessAttachment::Expr(Span { start: at, end: at });
+        let array = WitnessAttachment::Place(Box::new(crate::model::file_analysis::Place::variable(binding)));
+        self.push_witness(Witness {
+            attachment: taken.clone(),
+            source: WitnessSource::Builder("iteration".into()),
+            payload: match operand.is_some() {
+                true => WitnessPayload::Projected { base: array, step: ProjectionStep::Deref { hash: false } },
+                false => WitnessPayload::Edge(array),
+            },
+            span: Span { start: at, end: at },
+        });
+        for (i, name) in names.iter().enumerate() {
+            self.push_element(name, taken.clone(), placed(i), at);
+        }
+    }
+
+    /// The witnesses of a list read outside the scope being visited, which
+    /// binds names in it (`for my $n (@$n)`, `map { … } @$_` read the outer
+    /// name).
+    fn emit_outside(&mut self, list: Node<'a>) -> crate::model::witnesses::WitnessAttachment {
+        let bound = self.scope_stack.pop();
+        self.emit_expr_witness(list);
+        self.scope_stack.extend(bound);
+        crate::model::witnesses::WitnessAttachment::Expr(node_to_span(list))
+    }
+
     /// `name`, in the scope being visited, holds each element of `iterable`
     /// from `at` on: a loop variable, `$_` in a loop or a `map`/`grep`
-    /// block, `$a`/`$b` in a `sort` block. Iterating a dereference
-    /// (`@$xs`, `@{$self->{items}}`) iterates the reference's elements.
+    /// block, `$a`/`$b` in a `sort` block.
     pub(super) fn bind_element(&mut self, name: &str, iterable: Node<'a>, at: Point) {
-        use crate::model::witnesses::{ProjectionStep, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-        let iterable = match crate::cst::deref_sigil(self.syntax, iterable) {
-            Some(crate::model::conventions::Sigil::Array) => crate::cst::deref_operand_expr(iterable).unwrap_or(iterable),
-            _ => iterable,
-        };
-        // The list is read outside the scope it binds the name in
-        // (`for my $n (@$n)`, `map { … } @$_` read the outer name).
+        let list = self.emit_outside(iterable);
+        self.push_element(name, list, crate::model::witnesses::ProjectionStep::EACH_LISTED, at);
+    }
+
+    /// `name` holds, from `at` on, what `step` reads off `base`.
+    fn push_element(&mut self, name: &str, base: crate::model::witnesses::WitnessAttachment, step: crate::model::witnesses::ProjectionStep, at: Point) {
+        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let scope = self.current_scope();
-        let bound = self.scope_stack.pop();
-        self.emit_expr_witness(iterable);
-        self.scope_stack.extend(bound);
         // Each pass binds the name afresh: an element nothing types is
         // still this binding, never the one around it (`$_` of an outer
         // `map` inside an inner `grep` over untyped rows).
@@ -2012,8 +2069,8 @@ impl<'a> Builder<'a> {
             attachment: WitnessAttachment::Variable { name: name.to_string(), scope },
             source: WitnessSource::Builder("iteration".into()),
             payload: WitnessPayload::Projected {
-                base: WitnessAttachment::Expr(node_to_span(iterable)),
-                step: ProjectionStep::Element,
+                base,
+                step,
             },
             span: Span { start: at, end: at },
         });
