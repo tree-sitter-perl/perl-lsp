@@ -116,9 +116,11 @@ impl<K: Kinds> v::Seq<K> {
         v::Seq { slots, rest, suffix, form }
     }
 
-    /// The value this sequence's layout over other slots is, in the same order.
+    /// The value this sequence's layout over other slots is, in the same
+    /// order. The rest group and the suffix are counted from the end, so what
+    /// more or less there is stands in the prefix.
     pub fn with_slots(&self, slots: v::SharedSeq<K>) -> Value<K> {
-        debug_assert_eq!(slots.len(), self.slots.len());
+        debug_assert!(slots.len() >= (self.rest + self.suffix) as usize);
         if absent_at(&slots).is_some() {
             return v::Seq::split(&slots, self.rest, self.suffix, self.form).into_value();
         }
@@ -349,20 +351,61 @@ impl<K: Kinds> HoldsMark for Value<K> {
     fn holds_mark_below(&self, m: NodeMark) -> bool {
         self.holds_mark(m)
     }
+
+    fn name_passes(&self, out: &mut Vec<u32>) {
+        use Value as T;
+        with_stack_headroom(|| match self {
+            T::HashWithKeys { keys, rest, .. } => {
+                if let Some(r) = rest {
+                    r.key.name_passes(out);
+                    r.value.name_passes(out);
+                }
+                keys.name_passes(out);
+            }
+            T::Sequence(seq) => seq.slots().name_passes(out),
+            T::Parametric(v::ParametricType::Instance { args, .. }) => args.iter().for_each(|t| t.name_passes(out)),
+            T::Union(arms) => arms.iter().for_each(|t| t.name_passes(out)),
+            T::Pending { pass, so_far, .. } => {
+                if !out.contains(pass) {
+                    out.push(*pass);
+                }
+                if let Some(t) = so_far {
+                    t.name_passes(out);
+                }
+            }
+            T::Optional(t) | T::Open(t) | T::Hopefully(t) | T::TypeConstraintOf(Some(t)) => t.name_passes(out),
+            T::Branded { base, .. } => base.name_passes(out),
+            T::Rec(r) => r.defs().name_passes(out),
+            _ => {}
+        })
+    }
 }
 
 impl<K: Kinds> HoldsMark for v::Held<K> {
     fn holds_mark_below(&self, m: NodeMark) -> bool {
-        self.holds_mark(m)
+        match m {
+            NodeMark::Sure => !self.is_hoped(),
+            NodeMark::Loops => super::focus::holds_itself(self.term()),
+            m => self.holds_mark(m),
+        }
+    }
+
+    fn name_passes(&self, out: &mut Vec<u32>) {
+        self.term().name_passes(out)
     }
 }
 
 impl<K: Kinds> HoldsMark for (String, Option<v::Held<K>>) {
     fn holds_mark_below(&self, m: NodeMark) -> bool {
         match m {
-            NodeMark::Sure => self.1.as_ref().is_none_or(|h| !h.is_hoped()),
-            NodeMark::Loops => self.1.as_ref().is_some_and(|h| super::focus::holds_itself(h.term())),
-            m => self.1.as_ref().is_some_and(|h| h.holds_mark(m)),
+            NodeMark::Sure => self.1.as_ref().is_none_or(|h| h.holds_mark_below(m)),
+            m => self.1.as_ref().is_some_and(|h| h.holds_mark_below(m)),
+        }
+    }
+
+    fn name_passes(&self, out: &mut Vec<u32>) {
+        if let Some(h) = &self.1 {
+            h.name_passes(out);
         }
     }
 }
@@ -2836,6 +2879,9 @@ fn keys_beside_rest<K: Kinds>(
 /// allocation, so a rewrite is linear in the DAG and leaves it one.
 struct Rewrite<'f, K: Kinds> {
     order: &'f dyn TypeOrder,
+    /// The nodes it can change, where they are of one mark: a part holding
+    /// none is passed over whole.
+    only: Option<NodeMark>,
     pre: &'f mut dyn FnMut(&Value<K>) -> Option<Value<K>>,
     post: &'f mut dyn FnMut(&Value<K>) -> Option<Value<K>>,
     /// By the shared list a node holds: each node met holding it (a node is
@@ -2855,6 +2901,9 @@ struct Rewrite<'f, K: Kinds> {
 
 impl<K: Kinds> v::Held<K> {
     fn rewrite_in(&self, rw: &mut Rewrite<K>) -> Option<v::Held<K>> {
+        if rw.only.is_some_and(|m| !self.holds_mark(m)) {
+            return None;
+        }
         match self.term() {
             Value::Rec(r) => {
                 let defs = r.defs();
@@ -2895,20 +2944,6 @@ impl<K: Kinds> v::Held<K> {
         }
     }
 
-    fn any_node_marked_in(
-        &self,
-        m: NodeMark,
-        f: &mut dyn FnMut(&Value<K>) -> bool,
-        seen: &mut crate::solver::HashSet<usize>,
-    ) -> bool {
-        match self.term() {
-            t @ Value::Rec(r) => {
-                f(t) || r.defs().holds_mark(m) && seen.insert(r.defs().addr()) && r.defs().iter().any(|d| d.any_node_marked_in(m, f, seen))
-            }
-            t => t.any_node_marked_in(m, f, seen),
-        }
-    }
-
     fn holds_mark(&self, m: NodeMark) -> bool {
         match self.term() {
             t => t.holds_mark(m),
@@ -2929,7 +2964,20 @@ impl<K: Kinds> Value<K> {
         pre: &mut dyn FnMut(&Value<K>) -> Option<Value<K>>,
         post: &mut dyn FnMut(&Value<K>) -> Option<Value<K>>,
     ) -> Option<Value<K>> {
-        self.rewrite_in(&mut Rewrite { order, pre, post, done: Default::default(), recursions: Default::default(), in_defs: 0 })
+        self.rewrite_in(&mut Rewrite { order, only: None, pre, post, done: Default::default(), recursions: Default::default(), in_defs: 0 })
+    }
+
+    /// `rewrite` where only a node of mark `m` starts a change: a value grown
+    /// a part at a time is rewritten at the parts that hold one, and not
+    /// walked whole at each.
+    pub fn rewrite_marked(
+        &self,
+        m: NodeMark,
+        order: &dyn TypeOrder,
+        pre: &mut dyn FnMut(&Value<K>) -> Option<Value<K>>,
+        post: &mut dyn FnMut(&Value<K>) -> Option<Value<K>>,
+    ) -> Option<Value<K>> {
+        self.rewrite_in(&mut Rewrite { order, only: Some(m), pre, post, done: Default::default(), recursions: Default::default(), in_defs: 0 })
     }
 
     fn rewrite_in(&self, rw: &mut Rewrite<K>) -> Option<Value<K>> {
@@ -2940,6 +2988,9 @@ impl<K: Kinds> Value<K> {
         // A rewrite of one large value is where a single join can run on
         // without end: a spent query rewrites nothing further.
         if crate::util::query_budget::spent().is_some() {
+            return None;
+        }
+        if rw.only.is_some_and(|m| !self.holds_mark(m)) {
             return None;
         }
         let out = self.rewrite_node_parts(rw);
@@ -2965,13 +3016,16 @@ impl<K: Kinds> Value<K> {
         }
         let parts: Option<Value<K>> = match self {
             T::HashWithKeys { keys, rest, form } => {
-                let new: Vec<Option<v::Held<K>>> = keys.iter().map(|(_, v)| v.as_ref().and_then(|s| s.rewrite_in(rw))).collect();
+                let only = rw.only;
+                // A slot rewritten to a value nothing names is a key nothing
+                // types, spelled the one way (`SharedKeys::in_order`).
+                let new = keys.mapped_in(&|n| only.is_none_or(|m| n.holds_mark_below(m)), &mut |(k, v)| {
+                    v.as_ref().and_then(|s| s.rewrite_in(rw)).map(|n| (k.clone(), (!untyped(&n)).then_some(n)))
+                });
                 let new_rest = rest.as_ref().map(|r| (r.key.rewrite_in(rw), r.value.rewrite_in(rw)));
                 let rest_changed = new_rest.as_ref().is_some_and(|(k, v)| k.is_some() || v.is_some());
-                (rest_changed || new.iter().any(Option::is_some)).then(|| T::HashWithKeys {
-                    // A slot rewritten to a value nothing names is a key nothing
-                    // types, spelled the one way (`SharedKeys::in_order`).
-                    keys: keys.iter().zip(new).map(|((k, v), n)| (k.clone(), match n { Some(n) => (!untyped(&n)).then_some(n), None => v.clone() })).collect(),
+                (rest_changed || new.is_some()).then(|| T::HashWithKeys {
+                    keys: new.unwrap_or_else(|| keys.clone()),
                     rest: rest.as_ref().zip(new_rest).map(|(r, (k, v))| v::KeyRest {
                         key: k.unwrap_or_else(|| r.key.clone()),
                         value: v.unwrap_or_else(|| r.value.clone()),
@@ -3116,53 +3170,10 @@ impl<K: Kinds> Value<K> {
             NodeMark::Never => self.is_never(),
             NodeMark::Back => matches!(self, Value::RecVar(_)),
             NodeMark::Wide => super::focus::is_wide(self),
-            NodeMark::Sure | NodeMark::Loops => unreachable!("asked of a hash's keys alone"),
+            NodeMark::Crowded => super::focus::is_crowded(self),
+            NodeMark::PassPart => matches!(self, Value::Pending { so_far, part, .. } if so_far.is_some() || !part.is_empty()),
+            NodeMark::Sure | NodeMark::Loops => unreachable!("asked of a container's own parts alone"),
         }
-    }
-
-    /// `any_node` where `f` can only answer `true` on a node of mark `m`: a
-    /// shared list holding none is passed over without a walk.
-    pub(crate) fn any_node_marked(&self, m: NodeMark, f: &mut dyn FnMut(&Value<K>) -> bool) -> bool {
-        self.any_node_marked_in(m, f, &mut Default::default())
-    }
-
-    fn any_node_marked_in(
-        &self,
-        m: NodeMark,
-        f: &mut dyn FnMut(&Value<K>) -> bool,
-        seen: &mut crate::solver::HashSet<usize>,
-    ) -> bool {
-        use Value as T;
-        if f(self) {
-            return true;
-        }
-        with_stack_headroom(|| match self {
-            T::HashWithKeys { keys, rest, .. } => {
-                rest.as_ref().is_some_and(|r| r.key.any_node_marked_in(m, f, seen) || r.value.any_node_marked_in(m, f, seen))
-                    || keys.holds_mark(m)
-                        && keys.any_unseen(seen, &mut |(_, v), seen| v.as_ref().is_some_and(|s| s.any_node_marked_in(m, f, seen)))
-            }
-            T::Sequence(seq) => {
-                let elems = seq.slots();
-                elems.holds_mark(m) && (!elems.nests() || seen.insert(elems.addr())) && elems.iter().any(|s| s.any_node_marked_in(m, f, seen))
-            }
-            T::Parametric(v::ParametricType::Instance { args, .. }) => args.iter().any(|t| t.any_node_marked_in(m, f, seen)),
-            T::Union(arms) => arms.iter().any(|t| t.any_node_marked_in(m, f, seen)),
-            T::Optional(t)
-            | T::Open(t)
-            | T::Hopefully(t)
-            | T::TypeConstraintOf(Some(t))
-            | T::Pending {
-                so_far: Some(t), ..
-            } => t.any_node_marked_in(m, f, seen),
-            T::Branded { base, .. } => base.any_node_marked_in(m, f, seen),
-            // As `holds_mark` reads one.
-            T::Rec(r) if !matches!(m, NodeMark::Back) => {
-                let defs = r.defs();
-                defs.holds_mark(m) && seen.insert(defs.addr()) && defs.iter().any(|d| d.any_node_marked_in(m, f, seen))
-            }
-            _ => false,
-        })
     }
 
     /// Does any part of this value hold a lazy right side? No answer that

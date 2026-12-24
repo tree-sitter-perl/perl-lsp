@@ -287,6 +287,14 @@ struct RouteBase {
     on_class: String,
 }
 
+/// An expression that writes parts of a variable.
+struct PartSite<'a> {
+    node: Node<'a>,
+    var_text: String,
+    /// The key writes it makes, by index into `key_writes`.
+    writes: std::ops::Range<usize>,
+}
+
 /// A part write or an edit through the variable `name`, evaluated around a
 /// node, and the ones of other variables further out.
 struct PartWrite {
@@ -684,10 +692,10 @@ struct Builder<'a> {
     /// Flushed into `FileAnalysis.key_writes`.
     key_writes: Vec<crate::model::file_analysis::KeyWrite>,
 
-    /// The expression making each part write and the variable it writes:
+    /// The expression making each part write and what it writes:
     /// `assemble_joins` plans a join past every construct holding one, as
     /// for a rebind.
-    part_writes: Vec<(Node<'a>, String)>,
+    part_writes: Vec<PartSite<'a>>,
     /// What each `local` of an element gives back where its block is left:
     /// the code in the block that leaves it, the variable written and where
     /// that lands (`Builder::lay_restored_elements`).
@@ -810,6 +818,9 @@ struct Builder<'a> {
     /// the walk reaches the outer element first, so the pair is bound once
     /// both refs exist (`bind_element_value_keys`). **Build-only**.
     element_key_refs: std::collections::HashMap<usize, usize>,
+    /// Where each variable read for one named slot of its hash stands, and
+    /// the slot (`Mentions`).
+    keyed_reads: Vec<(tree_sitter::Point, String)>,
     element_value_keys: Vec<(usize, usize)>,
 
     /// Each hash literal stored as the value of a key, with the key that

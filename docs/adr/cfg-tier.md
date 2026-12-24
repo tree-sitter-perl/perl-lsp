@@ -298,6 +298,46 @@ Lean: formalisms `Steps.lean`.
 `JoinArm::from` holds a `Ways`, never a list, so a chain has no other way to
 say it.
 
+## Ways out
+
+N variables, each set in its own rung of one long `elsif`, meet N constructs
+each. A join per variable and rung is N² joins that all say the same: nothing
+here touches the variable. So a place never lists the ways out that do not
+touch it. `ways.rs` owns this:
+
+- **`Mentions`** is where the file says something of each place: its refs, its
+  facts, its writes, the tests that prove something of it. `Mentions::of` hands
+  a write its place's `Touches`, and `Writes` carries them, so what mints a
+  join has them in hand. Between two touches the place reads the same.
+- **`WayTree`** holds every construct's ways out once per file, each inside
+  the ways that name it. `WayTree::through` takes a place to the innermost
+  ways that hold all its touches, in logarithmic steps. Everything beside the
+  way there is one arm that reads one value.
+- **`WitnessAttachment::ComesOut(WayPart)`** says whether control comes out by
+  some way of a part, past the calls on it. It names no place, so it is laid
+  once however many places are gated by it, and its parts are halves of
+  halves: N ways are N parts, and any run of them is a few.
+- An arm that makes several calls is one part as well (`WayPart::Past`): M
+  calls and N variables in one `if` are M + N gates.
+
+A run stops where one value stops being true: at a test whose arms read what
+it left (`Found::uneven`, and between `Past` and `Unrun` of one construct).
+
+The same rule bounds what a write carries out. It is joined at a construct
+only where the construct touches its place somewhere else or something reads
+past it (`arms_joining`, `starts_over`, `passed_over`, `deciding_tests`):
+each climbs by a doubling table, never link by link.
+
+A loop's `next`s are the same story on one construct: N of them and N
+variables are N² arms. A join names all the jumps of a kind to a place as one
+path (`JoinArm::jumps`), and `Laid` tells apart only those a change of the
+place stands between, once every join is laid: a landing or a guard's region
+is such a change, so nothing earlier could know. `Laid` is the one door from a
+join to its facts, so no join can lay a jump per variable.
+
+A new kind of join asks `JoinPlan::named` for its paths. It takes the touches
+and hands back runs, so it cannot list a construct's ways by accident.
+
 ## An arm starts from how its test ended
 
 A test that writes a place leaves it differently on each way it can end:

@@ -201,6 +201,11 @@ pub enum WitnessAttachment {
     /// and a read of the attachment never folds them. Kept at the END for
     /// bincode variant-index stability.
     Uses(Box<WitnessAttachment>),
+    /// Whether control comes out by any of some of a file's ways out of its
+    /// constructs: how the calls on them end, for every place that reads one
+    /// value on all of them (`docs/adr/cfg-tier.md` §Ways out). Kept at the
+    /// END for bincode variant-index stability.
+    ComesOut(crate::model::file_analysis::WayPart),
 }
 
 impl WitnessAttachment {
@@ -225,6 +230,7 @@ impl WitnessAttachment {
             WitnessAttachment::KeyValue(_) => "KeyValue",
             WitnessAttachment::CallableArgs { .. } => "CallableArgs",
             WitnessAttachment::Uses(_) => "Uses",
+            WitnessAttachment::ComesOut(_) => "ComesOut",
         }
     }
 }
@@ -475,7 +481,7 @@ impl WitnessAttachment {
     pub fn asks_effects(&self) -> bool {
         matches!(
             self,
-            WitnessAttachment::SymbolEffects(_) | WitnessAttachment::Member { aspect: MemberAspect::Effects, .. }
+            WitnessAttachment::SymbolEffects(_) | WitnessAttachment::ComesOut(_) | WitnessAttachment::Member { aspect: MemberAspect::Effects, .. }
         )
     }
 

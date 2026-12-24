@@ -2,6 +2,7 @@
 //! query (`query_rec`), and its cycle-guard/memo state.
 
 use crate::model::file_analysis::{Acquire, DispatchTarget, SymbolTable};
+use crate::solver::shared::NodeMark;
 use super::solver::listed::{Calls, Listed};
 use super::*;
 
@@ -500,7 +501,8 @@ fn force_under(t: InferredType, keys: &[crate::model::file_analysis::WriteKey], 
             return drop_slot_lazies(t, order);
         }
         let typed: Vec<InferredType> = asked.iter().map(&mut *force).collect();
-        let next = t.rewrite(
+        let next = t.rewrite_marked(
+            NodeMark::Lazy,
             order,
             &mut |n| match n {
                 InferredType::Lazy(l) => asked.iter().position(|a| *a == **l).map(|i| typed[i].clone()),
@@ -548,7 +550,8 @@ pub(super) fn force_each_with(t: InferredType, order: &dyn crate::model::file_an
     if !t.holds_lazy() {
         return t;
     }
-    let forced = t.rewrite(
+    let forced = t.rewrite_marked(
+        NodeMark::Lazy,
         order,
         &mut |n| match n {
             InferredType::Lazy(l) => Some(force(l)),
@@ -577,7 +580,8 @@ pub(super) fn force_top_with(t: InferredType, order: &dyn crate::model::file_ana
     if !at_top(&t) {
         return t;
     }
-    let forced = t.rewrite(
+    let forced = t.rewrite_marked(
+        NodeMark::Lazy,
         order,
         &mut |n| match n {
             InferredType::Lazy(l) => Some(force(l)),
@@ -596,7 +600,8 @@ pub(super) fn drop_slot_lazies(t: InferredType, order: &dyn crate::model::file_a
     if !t.holds_lazy() {
         return t;
     }
-    t.rewrite(
+    t.rewrite_marked(
+        NodeMark::Lazy,
         order,
         &mut |n| match n {
             InferredType::Lazy(_) => Some(InferredType::Unknown),
@@ -2090,6 +2095,9 @@ pub(super) struct QueryState {
     /// How far this run and the earlier ones laid each place's writes, for a
     /// run no memo shares (`FoldHome::Run`).
     write_folds: RunFolds,
+    /// Those of the earlier runs, each good in this one as it stands: apart,
+    /// so a run looks again at its own alone when it ends.
+    earlier_write_folds: RunFolds,
     /// The memo and fan-out entries a frame on the path shaped, by its
     /// position: re-filed when it closes.
     cut_at: super::QueryMap<u32, Vec<CutEntry>>,
@@ -2386,7 +2394,10 @@ impl QueryState {
     /// The write folds kept under `fk` that a read laying `laid` continues.
     fn write_folds_of(&self, home: &FoldHome, fk: &WriteFoldKey, laid: &[usize]) -> Vec<KeptWriteFold> {
         match home {
-            FoldHome::Run => longest_first(laid, |slot| self.write_folds.get(&(fk.clone(), slot)).cloned()),
+            FoldHome::Run => longest_first(laid, |slot| {
+                let key = (fk.clone(), slot);
+                self.write_folds.get(&key).or_else(|| self.earlier_write_folds.get(&key)).cloned()
+            }),
             FoldHome::Memo(stamp) => with_current_memo(stamp, |memo| {
                 longest_first(laid, |slot| match memo.get(&MemoKey::WriteFold(fk.clone(), slot)) {
                     Some((MemoAnswer::WriteFold(fold), effect, paid)) => Some((std::sync::Arc::clone(fold), std::sync::Arc::clone(effect), paid.clone())),
@@ -2428,8 +2439,9 @@ impl QueryState {
             }
             answers.insert(key, entry);
         }
-        let mut write_folds = std::mem::take(&mut self.write_folds);
-        write_folds.retain(|_, (fold, ..)| fold.values().all(|t| t.passes_named().iter().all(|p| exits.hold(*p))));
+        let mut write_folds = std::mem::take(&mut self.earlier_write_folds);
+        let made = std::mem::take(&mut self.write_folds).into_iter();
+        write_folds.extend(made.filter(|(_, (fold, ..))| fold.values().all(|t| t.passes_named().iter().all(|p| exits.hold(*p)))));
         EdgeMemo { answers, by_reads, write_folds, exits }
     }
 
@@ -3112,7 +3124,7 @@ impl QueryState {
         // value as the top, which is above that, as `close_pass` does. The
         // rewrites spend too, so whether it is spent is asked of each.
         let read_top = |t: InferredType| {
-            let read = t.rewrite(order, &mut |_| None, &mut |n| top(n)).unwrap_or(t);
+            let read = t.rewrite_marked(NodeMark::Pass, order, &mut |_| None, &mut |n| top(n)).unwrap_or(t);
             match crate::util::query_budget::spent().is_some() {
                 true => InferredType::Unknown,
                 false => read,
@@ -3238,7 +3250,7 @@ impl QueryState {
                                 InferredType::Pending { pass, .. } if *pass != name && !filling.inside.contains(pass) => Some(InferredType::Unknown),
                                 _ => None,
                             };
-                            t.rewrite(class_order(q), &mut |_| None, &mut |n| foreign(n)).unwrap_or(t)
+                            t.rewrite_marked(NodeMark::Pass, class_order(q), &mut |_| None, &mut |n| foreign(n)).unwrap_or(t)
                         });
                     filling.fill(i, key, ret);
                 }
@@ -3861,6 +3873,7 @@ impl QueryState {
             memo: Default::default(),
             earlier: Default::default(),
             write_folds: Default::default(),
+            earlier_write_folds: Default::default(),
             earlier_by_reads: Default::default(),
             path_len: 1,
             low_cut: Taint::CLEAN,
@@ -6384,7 +6397,7 @@ impl ReducerRegistry {
         use super::solver::engine::{mint_aux, AuxOp};
         let written = match &w.payload {
             WitnessPayload::Extend(x) => {
-                let mut waits = Vec::new();
+                let mut waits = Calls::default();
                 if let Some(call) = &x.written_by {
                     let ends = self.expr_ends(bag, q, state, call, EndsAsk::ArgWrites);
                     waits = waits_of(bag, q, std::slice::from_ref(call), EndsAsk::ArgWrites);
@@ -6737,7 +6750,7 @@ impl ReducerRegistry {
             let WitnessPayload::Extend(x) = &d.payload else { unreachable!("filtered above") };
             // A call's write through an alias is no write where its callee
             // writes no argument it is handed.
-            let mut waits = Vec::new();
+            let mut waits = Calls::default();
             if let Some(call) = &x.written_by {
                 let ends = self.expr_ends(bag, q, state, call, EndsAsk::ArgWrites);
                 waits = waits_of(bag, q, std::slice::from_ref(call), EndsAsk::ArgWrites);
@@ -6802,13 +6815,13 @@ impl ReducerRegistry {
             // A right side put off that is no expression carries the read's
             // point (`laid_value`).
             own_read |= matches!(&value, Some(InferredType::Lazy(l)) if !matches!(l.expr, WitnessAttachment::Expr(_)));
-            if let (true, true, [call], Some(base)) = (temporal, x.weak, waits.as_slice(), current.as_mut()) {
+            if let (true, true, Some(call), Some(base)) = (temporal, x.weak, waits.only(), current.as_mut()) {
                 let known = run.as_ref().and_then(|r| r.parts.iter().position(|p| p.hops == x.hops && p.replaces == x.replaces && p.value == value));
                 let laid = match (known, &mut run) {
                     // One more call of a part: every part again, over what
                     // stood before the first.
                     (Some(k), Some(r)) => {
-                        r.parts[k].on.push(*call);
+                        r.parts[k].on.push(call);
                         *base = r.under.clone();
                         &r.parts[..]
                     }
@@ -6817,7 +6830,7 @@ impl ReducerRegistry {
                             *r = Some(HeldRun { under: base.clone(), parts: Vec::new() });
                         }
                         let parts = &mut r.as_mut().expect("just set").parts;
-                        parts.push(HeldPart { hops: x.hops.clone(), replaces: x.replaces, value, on: Calls::from_iter([*call]) });
+                        parts.push(HeldPart { hops: x.hops.clone(), replaces: x.replaces, value, on: Calls::from_iter([call]) });
                         &parts[parts.len() - 1..]
                     }
                 };
@@ -6896,6 +6909,7 @@ impl ReducerRegistry {
             };
             if changed {
                 last_effective = Some(i);
+                current = current.take().map(|t| self.force_crowds(bag, q.context, state, t));
             }
         }
         // A slot's writes run in any order and any number of times, as a
@@ -7137,7 +7151,7 @@ impl ReducerRegistry {
             return t;
         }
         crate::util::ghost_stats::count("handed.arg_cut");
-        t.rewrite(order_in(ctx), &mut |_| None, &mut |n| matches!(n, InferredType::Pending { .. }).then_some(InferredType::Unknown)).unwrap_or(t)
+        t.rewrite_marked(NodeMark::Pass, order_in(ctx), &mut |_| None, &mut |n| matches!(n, InferredType::Pending { .. }).then_some(InferredType::Unknown)).unwrap_or(t)
     }
 
     /// `t` with every lazy right side in it typed. A spent budget leaves
@@ -7171,7 +7185,26 @@ impl ReducerRegistry {
     /// slot): those at its top, through the wrappers a slot read adds, and
     /// none held inside a container.
     fn force_top(&self, bag: &WitnessBag, ctx: Option<&BagContext>, state: &mut QueryState, t: InferredType) -> InferredType {
-        force_top_with(t, order_in(ctx), &mut |l| self.force_lazy(bag, ctx, state, l))
+        let t = force_top_with(t, order_in(ctx), &mut |l| self.force_lazy(bag, ctx, state, l));
+        self.force_crowds(bag, ctx, state, t)
+    }
+
+    /// `t` with the right sides of a slot that holds more of them than a join
+    /// leaves kinds typed: each write that may land in one slot adds its own,
+    /// and every read after it would carry them all.
+    fn force_crowds(&self, bag: &WitnessBag, ctx: Option<&BagContext>, state: &mut QueryState, t: InferredType) -> InferredType {
+        if !t.holds_mark(NodeMark::Crowded) {
+            return t;
+        }
+        crate::util::ghost_stats::count("lazy_rhs.crowd");
+        let order = order_in(ctx);
+        t.rewrite_marked(
+            NodeMark::Crowded,
+            order,
+            &mut |n| n.is_crowded().then(|| force_top_with(n.clone(), order, &mut |l| self.force_lazy(bag, ctx, state, l))),
+            &mut rejoin_forced,
+        )
+        .unwrap_or(t)
     }
 
     /// Each grown shape as the witness standing at its delta, on the place
@@ -7671,7 +7704,7 @@ impl ReducerRegistry {
         let mut dropped = vec![false; if gated { raw.len() } else { 0 }];
         // The calls each witness holds under, where this file does not say
         // how they end and the run holds what it does not say.
-        let mut waits: Vec<Vec<u32>> = vec![Vec::new(); if gated { raw.len() } else { 0 }];
+        let mut waits: Vec<Calls> = vec![Calls::default(); if gated { raw.len() } else { 0 }];
         for (i, w) in raw.iter().enumerate().take_while(|_| gated) {
             let payload = match &w.payload {
                 WitnessPayload::Gated { gates, arm } => match (self.closed_gate(bag, q, state, gates), arm) {
@@ -7754,7 +7787,7 @@ impl ReducerRegistry {
                 && raw.iter().zip(&dropped).any(|(w, d)| *d && matches!(w.payload, WitnessPayload::ArgWritten { .. }));
         let first = raw.first().copied();
         // Most attachments hold no gated witness; they skip the rebuild.
-        let waits: Vec<Vec<u32>> = waits.into_iter().zip(&dropped).filter(|(_, d)| !**d).map(|(w, _)| w).collect();
+        let waits: Vec<Calls> = waits.into_iter().zip(&dropped).filter(|(_, d)| !**d).map(|(w, _)| w).collect();
         let raw: Vec<&Witness> = if gated {
             raw.iter().enumerate().filter(|(i, _)| !dropped[*i]).map(|(i, w)| opened[i].as_ref().unwrap_or(w)).collect()
         } else {
@@ -7797,7 +7830,7 @@ impl ReducerRegistry {
             if window.edge_is_dead(&raw, w) {
                 continue;
             }
-            let on = waits.get(i).map_or(&[][..], |on| on.as_slice());
+            let on = waits.get(i).cloned().unwrap_or_default();
             match &w.payload {
                 // An edge into the effect lane carries how its target ends,
                 // never a type (the `Member{.., Effects}` mirror).
@@ -8310,7 +8343,7 @@ impl ReducerRegistry {
         if q.context.is_none_or(|c| c.index.left_open().is_none()) {
             return t;
         }
-        let mut on: Vec<Vec<u32>> = Vec::new();
+        let mut on: Vec<Calls> = Vec::new();
         for gates in bag.silencing_gates(join) {
             if self.closed_gate(bag, q, state, gates).is_none() {
                 on.push(waits_of(bag, q, gates, EndsAsk::Ends));
@@ -8437,7 +8470,7 @@ impl ReducerRegistry {
             .iter()
             .map(|r| {
                 let t = self.chase_edge(bag, q, r.w, r.target, read, sole_witness, state);
-                held_if(r.on.to_vec(), Default::default(), t)
+                held_if(r.on.clone(), Default::default(), t)
             })
             .collect();
         state.low_cut = outer_low.min(state.low_cut);
@@ -9193,6 +9226,9 @@ impl ReducerRegistry {
         att: &WitnessAttachment,
         ask: EndsAsk,
     ) -> Option<Ends> {
+        if let WitnessAttachment::ComesOut(_) = att {
+            return self.ask_ends(bag, q, state, att.clone());
+        }
         match self.ends_walk(bag, q, state, att, ask) {
             EndsWalk::Ends(e) => Some(e),
             EndsWalk::Top | EndsWalk::OnlyCycle => None,
@@ -9926,7 +9962,7 @@ fn bailed(name: u32, body: ReducedValue, order: &dyn crate::model::file_analysis
                 InferredType::Pending { pass, .. } if *pass == name => Some(InferredType::Unknown),
                 _ => None,
             };
-            ReducedValue::Type(t.rewrite(order, &mut |_| None, &mut |n| top(n)).unwrap_or(t))
+            ReducedValue::Type(t.rewrite_marked(NodeMark::Pass, order, &mut |_| None, &mut |n| top(n)).unwrap_or(t))
         }
         other @ (ReducedValue::Effects(_) | ReducedValue::None) => other,
     }
@@ -10473,7 +10509,7 @@ impl ReducerRegistry {
         let mut own = QueryState::new();
         own.earlier = std::mem::take(&mut solved.answers);
         own.earlier_by_reads = std::mem::take(&mut solved.by_reads);
-        own.write_folds = std::mem::take(&mut solved.write_folds);
+        own.earlier_write_folds = std::mem::take(&mut solved.write_folds);
         let before = own.solver_scope.with_exits(std::mem::take(&mut solved.exits));
         let raw = (*self.query_rec(&full.witnesses, &free_q, &mut own)).clone();
         // What a system given up says less of, the file's equations say.
@@ -10844,7 +10880,7 @@ impl ReducerRegistry {
                 InferredType::Pending { pass, so_far: None, part } if part.is_empty() => by.get(pass).map(|v| v.clone().unwrap_or(InferredType::Never)),
                 _ => None,
             };
-            t = t.rewrite(class_order(q), &mut |_| None, &mut sub).unwrap_or(t);
+            t = t.rewrite_marked(NodeMark::Pass, class_order(q), &mut |_| None, &mut sub).unwrap_or(t);
         }
         Ok(Some(settle_invocant(self.force_all(bag, q.context, state, t), &receiver, class_order(q))))
     }
@@ -11264,7 +11300,7 @@ struct Recurring<'w> {
     target: &'w WitnessAttachment,
     cut: u32,
     /// The calls it holds under (`waits_of`).
-    on: &'w [u32],
+    on: Calls,
 }
 
 /// In a run of one key (`IndexReads::residual_of`), the calls of `calls` whose
@@ -11272,12 +11308,44 @@ struct Recurring<'w> {
 /// stands or falls with one is held under it (`held_if`), so the system says
 /// which value waits on which call (formalisms `Solver/Gates.lean`,
 /// `held_exact`; kept apart, two swapped calls read alike, `apart_wrong`).
-fn waits_of(bag: &WitnessBag, q: &ReducerQuery, calls: &[WitnessAttachment], want: EndsAsk) -> Vec<u32> {
-    let Some(ctx) = q.context else { return Vec::new() };
-    let Some(reads) = ctx.index.left_open() else { return Vec::new() };
+fn waits_of(bag: &WitnessBag, q: &ReducerQuery, calls: &[WitnessAttachment], want: EndsAsk) -> Calls {
+    let Some(ctx) = q.context else { return Calls::default() };
+    let Some(reads) = ctx.index.left_open() else { return Calls::default() };
+    waits_of_all(bag, ctx, reads, calls, want)
+}
+
+fn waits_of_all(bag: &WitnessBag, ctx: &BagContext, reads: &super::EdgeReads, calls: &[WitnessAttachment], want: EndsAsk) -> Calls {
     let mut on: Vec<u32> = calls.iter().filter_map(|c| waits_on(bag, ctx, reads, c, want)).collect();
     on.sort_unstable();
     on.dedup();
+    let parts = calls.iter().filter_map(|c| if let WitnessAttachment::ComesOut(part) = c { Some((c, *part)) } else { None });
+    parts.fold(on.into_iter().collect(), |on: Calls, (at, part)| on.and(&part_waits(bag, ctx, reads, at, part)))
+}
+
+/// What a part of the ways out, at `at`, waits on.
+fn part_waits(bag: &WitnessBag, ctx: &BagContext, reads: &super::EdgeReads, at: &WitnessAttachment, part: crate::model::file_analysis::WayPart) -> Calls {
+    if let Some(on) = reads.parts.borrow().get(&part) {
+        return on.clone();
+    }
+    let mut ways: Vec<Calls> = bag
+        .iter_attachment(at)
+        .filter_map(|w| match &w.payload {
+            WitnessPayload::Gated { gates, .. } => Some(crate::util::stack::with_stack_headroom(|| waits_of_all(bag, ctx, reads, gates, EndsAsk::Ends))),
+            _ => None,
+        })
+        .collect();
+    // Any one of several ways may be the one that comes out, which no term
+    // says.
+    let on = match ways.len() {
+        0 | 1 => ways.pop().unwrap_or_default(),
+        _ => {
+            if ways.iter().any(|w| !w.is_empty()) {
+                reads.unsaid.set(true);
+            }
+            Calls::default()
+        }
+    };
+    reads.parts.borrow_mut().insert(part, on.clone());
     on
 }
 
@@ -11340,11 +11408,11 @@ fn sub_name(ctx: &BagContext, sid: SymbolId) -> String {
 
 /// `value` held under the calls `on`, and `back` where one of them comes
 /// back; `value` as it is where there are none.
-fn held_if(on: Vec<u32>, back: super::reducers::PassedArgs, value: Option<InferredType>) -> Option<InferredType> {
+fn held_if(on: Calls, back: super::reducers::PassedArgs, value: Option<InferredType>) -> Option<InferredType> {
     if on.is_empty() {
         return value;
     }
-    Some(held_under(super::solver::engine::Question::HoldsIf(on.into_iter().collect()), back, value))
+    Some(held_under(super::solver::engine::Question::HoldsIf(on), back, value))
 }
 
 /// `value` where the calls `under` names are as it says, else `back`.
@@ -11355,7 +11423,7 @@ fn held_under(under: super::solver::engine::Question, back: super::reducers::Pas
 
 /// Hold what `out` gained since `stood`, from the `i`-th witness, under the
 /// calls `on` that witness waits on: nothing where it waits on none.
-fn hold_since(q: &ReducerQuery, out: &mut [Witness], stood: &mut usize, on: Option<&Vec<u32>>, i: usize) {
+fn hold_since(q: &ReducerQuery, out: &mut [Witness], stood: &mut usize, on: Option<&Calls>, i: usize) {
     let from = std::mem::replace(stood, out.len());
     let Some(on) = on.filter(|on| !on.is_empty()) else { return };
     let (Some(ctx), Some(reads)) = (q.context, q.context.and_then(|c| c.index.left_open())) else { return };
@@ -11368,12 +11436,14 @@ fn hold_since(q: &ReducerQuery, out: &mut [Witness], stood: &mut usize, on: Opti
             WitnessPayload::Fact { family, .. } if family == super::tags::FACT_UNTYPED_ARM => {
                 w.payload = WitnessPayload::InferredType(BagType(held_if(on.clone(), Default::default(), None).expect("a held value")));
             }
+            // What is gated by it is held under what it waits on (`part_waits`).
+            WitnessPayload::Effect(_) if matches!(q.attachment, WitnessAttachment::ComesOut(_)) => {}
             WitnessPayload::Effect(e) => {
                 let of = match q.attachment {
                     WitnessAttachment::SymbolEffects(sid) => sub_name(ctx, *sid),
                     other => format!("{other:?}"),
                 };
-                reads.ends.borrow_mut().extend(on.iter().map(|n| (format!("{of} {i} {e:?}"), *n)));
+                reads.ends.borrow_mut().extend(Vec::from(on.clone()).into_iter().map(|n| (format!("{of} {i} {e:?}"), n)));
             }
             _ => {
                 crate::util::ghost_stats::count("edge.wait_unsaid");

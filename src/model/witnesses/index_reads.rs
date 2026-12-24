@@ -45,6 +45,9 @@ pub struct EdgeReads {
     /// Something stood or fell with a call and no term says which: only the
     /// file's equations say what it answers.
     pub unsaid: std::cell::Cell<bool>,
+    /// What each part of the ways out waits on: one list, however many
+    /// values are held under it.
+    pub(super) parts: std::cell::RefCell<HashMap<crate::model::file_analysis::WayPart, super::solver::listed::Calls>>,
     /// The subs an earlier one of their package and name hides, each with
     /// how many do.
     hidden: std::cell::OnceCell<HashMap<SymbolId, u32>>,
