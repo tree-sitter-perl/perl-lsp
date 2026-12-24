@@ -110,3 +110,17 @@ fn a_held_join_is_up_to_date_before_anything_reads_it() {
     });
     assert_eq!(got[2], BASE_AND_THREE);
 }
+
+/// `$y = $x | Base`, where `$x` gains K1..K5 the round after `$y` took Base
+/// in: what comes is cut with what is held, never before it.
+#[test]
+fn what_a_join_gains_is_cut_with_what_it_holds() {
+    let mut s = store();
+    let k = classes(&mut s);
+    let base = s.class("Base");
+    let got = solved(&mut s, 2, |s, x| {
+        let later: Vec<N> = k.iter().map(|&k| s.read(k, &[Step::P(PStep::Stored)])).collect();
+        vec![s.join(&later), s.join(&[x[0], base])]
+    });
+    assert_eq!(got, [TOP, BASE_AND_THREE]);
+}
