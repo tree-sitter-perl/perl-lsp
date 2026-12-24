@@ -10,7 +10,7 @@ use tree_sitter::{Node, Point, Tree};
 pub(super) use crate::cst::{Field, Kind, NodeExt};
 use crate::cst::{fq_tail_span, node_to_span};
 use crate::model::file_analysis::*;
-use crate::model::witnesses::{RefIdx, ScalarUse};
+use crate::model::witnesses::{RefIdx, ScalarUse, StatedType};
 
 /// A ready-to-parse tree-sitter Parser for the Perl grammar — the one
 /// constructor every parse site (resolver, document, CLI, the s///e
@@ -317,7 +317,7 @@ struct Builder<'a> {
     /// The argument windows the walk saw a head for (a declared invocant):
     /// `(sub scope, where the window opens, its values)`, laid with the
     /// rest by `seed_arg_windows`.
-    arg_window_seeds: Vec<(ScopeId, Span, Vec<InferredType>, Option<InvocantGuess>)>,
+    arg_window_seeds: Vec<(ScopeId, Span, Vec<StatedType>, Option<InvocantGuess>)>,
     /// `(package, name)` of each sub the file calls as a plain function
     /// (`name(...)`; a `\&name` reference is not a call).
     plain_called_subs: std::collections::HashSet<(String, String)>,
@@ -795,7 +795,7 @@ struct Builder<'a> {
     call_sites: Vec<(crate::cst::NodeId, CallSite<'a>)>,
 
     /// MethodCall ref indices for which we've published an
-    /// `InferredType::Parametric` witness on `Expression(refidx)`
+    /// result-set witness on `Expression(refidx)`
     /// — `recv->resultset('Foo')` and search-family threading
     /// targets. `emit_method_call_return_edges` consults this set
     /// and skips publishing its standard `Edge(Member)` for
