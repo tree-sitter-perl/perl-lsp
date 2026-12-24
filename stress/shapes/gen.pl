@@ -1,6 +1,7 @@
 #!/usr/bin/env perl
 # Writes the generated cases of the shape stress corpus into lib/: the ones
-# whose size is the point (a chain is as long as its source).
+# whose size is the point (a chain is as long as its source), and the ones
+# made of several files, each a directory of its own.
 use strict;
 use warnings;
 my $lib = shift // 'lib';
@@ -181,4 +182,19 @@ for my $n (750, 3000) {
     };
     emit("FileTable$n", 'our $table = {' . "\n" . $table->('{', '}') . "};\n");
     emit_as("FileTablePhp$n.php", "<?php\nreturn [\n" . $table->('[', ']') . "];\n");
+}
+for my $n (16, 128) {
+    # One file that declares N packages (Camelcade's `_Deparsed_XSubs.pm`
+    # declares about a thousand), each with a parent and a sub of its own and
+    # one every package has.
+    emit("ManyPackages$n", join('', map { "package ManyPackages::P$_; our \@ISA = ('ManyPackages::Ext$_'); sub own$_ { $_ } sub new { bless {}, shift }\n" } 0 .. $n - 1));
+}
+for my $n (16, 128) {
+    # One package filled by N files, each calling into the next (FHEM's
+    # `main`, 534 files).
+    mkdir "$lib/OnePackage$n" or die $!;
+    for my $i (0 .. $n - 1) {
+        open my $fh, '>', "$lib/OnePackage$n/m$i.pm" or die $!;
+        print $fh "package main;\n", (map { "sub m${i}_$_ { m@{[($i + 1) % $n]}_$_() }\n" } 1 .. 10), "1;\n";
+    }
 }
