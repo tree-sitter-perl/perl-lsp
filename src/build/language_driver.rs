@@ -1249,7 +1249,8 @@ fn remap_spans(
             body: _,
         } = s;
         for p in params.iter_mut().flatten() {
-            p.binding_site = p.binding_site.map(r);
+            p.info.binding_site = p.info.binding_site.map(r);
+            p.default = p.default.map(&rspan);
         }
         *start = r(*start);
         *end = r(*end);

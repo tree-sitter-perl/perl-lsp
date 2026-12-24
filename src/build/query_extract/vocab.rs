@@ -730,7 +730,11 @@ spelled! {
         Args = "args",
         Arg = "arg",
         Sig = "sig",
+        /// A call argument that unpacks a collection into places (python's
+        /// `*xs`), into names (`**kw`), or, where a pattern states both,
+        /// into whichever it holds (php's `...$xs`).
         Spread = "spread",
+        SpreadNames = "spread_names",
         /// A call argument passed by name (`f(a: 1)`, `f(a=1)`): its name
         /// token, a key of the callee's named input.
         Label = "label",

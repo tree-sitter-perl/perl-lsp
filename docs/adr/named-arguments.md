@@ -164,7 +164,8 @@ A call's label rides its argument as `CallArg::Named { key, value }`
 (`@arity.label` inside the `@arity.arg`). It fills no place: the arity a
 call states and the places `ReturnExpr::Arg(n)` reads count the unnamed
 arguments only, so `pick(1, c: 3)` is one place and one name, never two
-places. TODO(named-arg-binding): bind each named argument to the callee's
-parameter whose `ParamInfo::key` it names, which needs the callee's
-parameters at query time (cross-file: from the index) and has its first
-consumer in typing a parameter from its call sites (whole-program).
+places. In the callee's body the parameter that name reaches holds the value
+(`docs/adr/return-expr.md` §Parameters). TODO(named-arg-binding): the other
+direction, from a call's named argument to the callee's parameter whose
+`ParamInfo::key` it names, has its first consumer in typing a parameter from
+its call sites (whole-program).

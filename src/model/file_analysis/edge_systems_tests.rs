@@ -45,7 +45,7 @@ fn answers(fa: &FileAnalysis, idx: Option<&dyn CrossFileLookup>) -> std::collect
             for n in 0..=passed.len() {
                 for demand in [CallDemand::Scalar, CallDemand::List] {
                     let arity = Some(n as u32);
-                    let args = PassedArgs::from_places(passed[..n].to_vec(), &[]);
+                    let args = PassedArgs::new(passed[..n].to_vec());
                     let q = ReducerQuery::new(&att, Some(&ctx))
                         .with_receiver(receiver.clone())
                         .with_arity(arity)
@@ -238,6 +238,26 @@ fn a_union_cut_before_its_classes_are_ordered_has_no_digest() {
     assert_eq!(without(&["A2", "A3", "A4"]), Vec::<String>::new());
     let cut = without(&["A2", "A3", "A4", "KidA"]);
     assert!(cut.iter().any(|k| k.contains("\"h\"")), "{cut:?}");
+}
+
+/// What a call passes by name, and what stands where it passes nothing, is
+/// part of what a function answers: each pair answers alike every call that
+/// fills each place.
+#[cfg(all(feature = "php", feature = "python"))]
+#[test]
+fn a_parameters_name_and_default_show_in_the_surface() {
+    let surface = |path: &str, src: &str| {
+        let fa = crate::build::language_driver::LanguageRegistry::compiled().for_path(std::path::Path::new(path)).unwrap().analyze(src);
+        surface_fingerprint(&Surface::project(&fa))
+    };
+    for (what, path, one, other) in [
+        ("names traded", "t.php", "<?php\nfunction f($a, $b) { return $b; }\n", "<?php\nfunction f($b, $a) { return $a; }\n"),
+        ("the default", "t.php", "<?php\nfunction f($a, $b = 1) { return $b; }\n", "<?php\nfunction f($a, $b = '') { return $b; }\n"),
+        ("which name-only parameter", "t.py", "def f(*, a, b):\n    return a\n", "def f(*, a, b):\n    return b\n"),
+        ("which gathered name", "t.py", "def f(**ks):\n    return ks['a']\n", "def f(**ks):\n    return ks['b']\n"),
+    ] {
+        assert_ne!(surface(path, one), surface(path, other), "{what}");
+    }
 }
 
 /// Perl looks a method up in a class's parents in the order they stand.

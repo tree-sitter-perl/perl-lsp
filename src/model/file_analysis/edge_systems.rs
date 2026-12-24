@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::model::witnesses::solver::stored::{Spell, StoredRow};
-use crate::model::witnesses::{ArgGuard, Binders, CallArgs, CallDemand, ConclusionKey, EdgeMemo, EdgeReads, IndexReads, MemberAspect, PassedArgs, ProjectionStep, ReadPoint, ReducerQuery, ReducerRegistry, ReturnExpr, WitnessAttachment, WitnessPayload};
+use crate::model::witnesses::{ArgGuard, Binders, CallArgs, CallDemand, ConclusionKey, EdgeMemo, EdgeReads, IndexReads, MemberAspect, PassedArgs, ProjectionStep, ReadPoint, ReducerQuery, ReducerRegistry, ReturnExpr, Takes, WitnessAttachment, WitnessPayload};
 
 /// The most argument places a question is asked with. A file that reads one
 /// past it says what it answers by its equations instead
@@ -176,13 +176,19 @@ fn digest_waits(waits: &[(String, Option<Skeleton>)]) -> Vec<u64> {
 }
 
 /// How a question is asked so that its system says what every call gets: a
-/// place for each argument the file reads by position, one arity on each
+/// place for each argument the file reads by position, every name only a name
+/// reaches, nothing at all where a parameter has a default, one arity on each
 /// side of every count it tests, and a callable with and without a receiver.
 /// A shape left out must look like an asked one to everything the file reads
 /// (formalisms `Solver/Edge.lean`, `shapes_cover`).
 struct Shapes {
     /// `None`: a place or a count past `MOST_PLACES` is read.
     places: Option<u32>,
+    /// The names only a parameter that fills no place takes. What a name
+    /// says of one that does, its place says (`MethodSurface::names`).
+    names: Vec<String>,
+    /// Whether a parameter holds something where the call passes it nothing.
+    defaults: bool,
     arities: Vec<u32>,
     /// How much the rows so far wrote (`StoredRow::written`), and the most they may.
     written: std::cell::Cell<usize>,
@@ -194,15 +200,35 @@ impl Shapes {
         let mut index = 0u32;
         // How many slots the reads of one argument array may stand past its first.
         let mut shifts: crate::model::witnesses::QueryMap<&WitnessAttachment, u32> = Default::default();
+        let mut names = std::collections::BTreeSet::new();
+        let mut defaults = false;
+        // Whether a parameter gathers names, and the keys read of anything.
+        let mut collects = false;
+        let mut keys = std::collections::BTreeSet::new();
         let mut arities = std::collections::BTreeSet::from([0u32]);
         for w in fa.witnesses.all() {
             match &w.payload {
                 WitnessPayload::Projected { step, .. } => match step {
                     ProjectionStep::Slot(n) | ProjectionStep::Tail(n) => index = index.max(*n + 1),
                     ProjectionStep::ArrayIndex(n) => index = index.max(n.unsigned_abs() + 1),
+                    ProjectionStep::HashKey(k) => _ = keys.insert(k),
                     _ => {}
                 },
                 WitnessPayload::Extend(x) if x.hops == [crate::model::file_analysis::WriteKey::Shift] && w.attachment.names_arguments() => *shifts.entry(&w.attachment).or_default() += 1,
+                WitnessPayload::Parameter(p) => {
+                    defaults |= p.default.is_some();
+                    match &p.takes {
+                        Takes::One { place: Some(n), .. } => index = index.max(n + 1),
+                        Takes::One { place: None, name } => names.extend(name.clone()),
+                        // One place more than those before it says what it
+                        // makes of the rest.
+                        Takes::Places { from, .. } => {
+                            index = index.max(from + 1);
+                            arities.insert(from + 1);
+                        }
+                        Takes::Names { .. } => collects = true,
+                    }
+                }
                 WitnessPayload::ReturnExpr(ReturnExpr::Arg(n)) => index = index.max(*n + 1),
                 WitnessPayload::ReturnExpr(ReturnExpr::UnionOnArgs { branches }) => {
                     for (g, _) in branches {
@@ -216,10 +242,13 @@ impl Shapes {
                 _ => {}
             }
         }
+        if collects {
+            names.extend(keys.into_iter().cloned());
+        }
         let from = shifts.into_values().max().unwrap_or(0);
         let most = arities.last().copied().unwrap_or(0).max(from + index);
         let places = (most <= MOST_PLACES).then_some(from + index);
-        Shapes { places, arities: arities.into_iter().collect(), written: Default::default(), most: copies * fa.witnesses.len() }
+        Shapes { places, names: names.into_iter().collect(), defaults, arities: arities.into_iter().collect(), written: Default::default(), most: copies * fa.witnesses.len() }
     }
 
     /// Whether the rows wrote more than the file is worth.
@@ -245,15 +274,15 @@ impl Shapes {
         for &receiver in receivers {
             // Each row is taken with the shape it was asked at: the same
             // rows at other counts are another answer.
-            let mut take = |arity: Option<u32>, demand: Option<CallDemand>| -> Option<Binders> {
-                let shape = Shape { receiver, places: arity.unwrap_or(places), arity, demand };
+            let mut take = |arity: Option<u32>, demand: Option<CallDemand>, names: &[String]| -> Option<Binders> {
+                let shape = Shape { receiver, places: arity.unwrap_or(places), names, arity, demand };
                 let (row, read) = ask(fa, att, site, shape, reads, solved);
                 shape.hash(&mut h);
                 self.written.set(self.written.get() + row.written());
                 row.digest(spell, &mut waits)?.hash(&mut h);
                 Some(read)
             };
-            let read = take(None, None)?;
+            let read = take(None, None, &[])?;
             let demands: &[Option<CallDemand>] = match read.contains(Binders::DEMAND) {
                 true => &[None, Some(CallDemand::List), Some(CallDemand::Scalar), Some(CallDemand::Void)],
                 false => &[None],
@@ -262,8 +291,16 @@ impl Shapes {
             for arity in std::iter::once(None).chain(counted) {
                 for demand in demands {
                     if (arity, *demand) != (None, None) {
-                        take(arity, *demand)?;
+                        take(arity, *demand, &[])?;
                     }
+                }
+            }
+            if read.contains(Binders::ARGS) {
+                if self.defaults && !read.contains(Binders::ARITY) {
+                    take(Some(0), None, &[])?;
+                }
+                if !self.names.is_empty() {
+                    take(None, None, &self.names)?;
                 }
             }
         }
@@ -273,16 +310,17 @@ impl Shapes {
 
 /// What one ask passes, apart from the values.
 #[derive(Clone, Copy, Hash)]
-struct Shape {
+struct Shape<'n> {
     receiver: bool,
     places: u32,
+    names: &'n [String],
     arity: Option<u32>,
     demand: Option<CallDemand>,
 }
 
 /// `att`'s row at `shape`, read at `site` where it is a place.
-fn ask(fa: &FileAnalysis, att: &WitnessAttachment, site: Option<Point>, shape: Shape, reads: &EdgeReads, solved: &mut EdgeMemo) -> (StoredRow, Binders) {
-    let args = PassedArgs::from_places(vec![InferredType::Unknown; shape.places as usize], &[]);
+fn ask(fa: &FileAnalysis, att: &WitnessAttachment, site: Option<Point>, shape: Shape<'_>, reads: &EdgeReads, solved: &mut EdgeMemo) -> (StoredRow, Binders) {
+    let args = PassedArgs::with_names(vec![InferredType::Unknown; shape.places as usize], shape.names.iter().map(|n| (n.clone(), InferredType::Unknown)));
     let at = site.filter(|_| att.is_temporal()).map(ReadPoint::position);
     let q = ReducerQuery::new(att, None)
         .with_receiver(shape.receiver.then_some(InferredType::Unknown))

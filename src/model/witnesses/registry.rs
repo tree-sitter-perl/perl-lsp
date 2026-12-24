@@ -4140,8 +4140,16 @@ fn passed_window(
 /// receiver first.
 fn passed_list(q: &ReducerQuery) -> InferredType {
     use crate::model::file_analysis::EntryGives;
-    let gives = q.args().gives().iter().copied().chain(std::iter::repeat(EntryGives::One));
-    let entries = q.receiver().iter().map(|r| (r.clone(), EntryGives::One)).chain(q.args().iter().cloned().zip(gives)).collect();
+    let gives = q
+        .args()
+        .passed_as()
+        .iter()
+        .map_while(|p| match p {
+            super::reducers::PassedAs::Place(gives) => Some(*gives),
+            super::reducers::PassedAs::Name(_) => None,
+        })
+        .chain(std::iter::repeat(EntryGives::One));
+    let entries = q.receiver().iter().map(|r| (r.clone(), EntryGives::One)).chain(q.args().by_place().iter().cloned().zip(gives)).collect();
     InferredType::listed(entries, crate::model::file_analysis::ListForm::Values, class_order(q))
 }
 
@@ -4154,6 +4162,31 @@ fn measured_spread(t: &InferredType, order: &dyn crate::model::file_analysis::Ty
     }
     let seq = t.spread(order).filter(|s| s.is_exact())?;
     Some(seq.slots().iter().map(|h| h.open().into_owned()).collect())
+}
+
+/// The places and names a collection unpacked into a call gives, when it is
+/// known whole: a list's values in their places, a keyed value's under their
+/// keys. A key not proven there may be left to a default, and one that is a
+/// number is a place php counts, so neither is measured.
+fn unpacked(t: &InferredType, fills: super::Unpacked) -> Option<(Vec<InferredType>, Vec<(String, InferredType)>)> {
+    use crate::model::file_analysis::Held;
+    let proven = |h: &Held| match h.open().into_owned() {
+        InferredType::Hopefully(_) => None,
+        t => Some(t),
+    };
+    match t {
+        InferredType::Sequence(seq) if fills != super::Unpacked::Names && seq.is_exact() => {
+            Some((seq.slots().iter().map(proven).collect::<Option<_>>()?, Vec::new()))
+        }
+        InferredType::HashWithKeys { keys, rest: None, .. } if fills != super::Unpacked::Places => {
+            let named = |(k, v): &(String, Option<Held>)| {
+                let value = v.as_ref().map_or(Some(InferredType::Unknown), proven)?;
+                k.parse::<i64>().is_err().then(|| (k.clone(), value))
+            };
+            Some((Vec::new(), keys.iter().map(named).collect::<Option<_>>()?))
+        }
+        _ => None,
+    }
 }
 
 /// How many values the argument array of `scope` holds where `read` reads
@@ -5095,7 +5128,7 @@ impl ReducerRegistry {
         crate::util::ghost_stats::count("args.round_call.path");
         let passed = state.rounds.widened(met, passed, args.whole(), order);
         let held = state.round_call(&passed, args.whole(), with);
-        let asked = q.whole().whole_as(q).with_args(CallArgs::passed_args(held, args.whole().then_some(passed.len() as u32)));
+        let asked = q.whole().whole_as(q).with_args(CallArgs::passed_args(held, args.whole().then_some(passed.places() as u32)));
         state.push_effect(Some(q));
         let round = state.rounds.0.len() - 1;
         let v = self.query_rec(bag, &asked, state);
@@ -7445,6 +7478,7 @@ impl ReducerRegistry {
                     | WitnessPayload::Where { .. }
                     | WitnessPayload::TagGuard(_)
                     | WitnessPayload::Receives { .. }
+                    | WitnessPayload::Parameter(_)
                     | WitnessPayload::Demanded(_)
                     | WitnessPayload::ScalarOf { .. }
                     | WitnessPayload::KeyedArm { .. }
@@ -7508,6 +7542,21 @@ impl ReducerRegistry {
                     };
                     read.then(|| g.proves.clone())
                 }
+                WitnessPayload::Parameter(p) if q.args().binds(bag, p.callable) => {
+                    use super::reducers::Given;
+                    let given = q.args().given(&p.takes);
+                    // Whether the call passes every value it could decides
+                    // all but one value found where the parameter takes it.
+                    if !matches!((&given, &p.takes), (Given::Value(_), super::Takes::One { .. })) {
+                        q.arity_hint();
+                    }
+                    match given {
+                        Given::Value(InferredType::Unknown) | Given::Untold => None,
+                        Given::Value(t) => Some(WitnessPayload::InferredType(BagType(t))),
+                        Given::Nothing => p.default.clone().map(WitnessPayload::Edge),
+                    }
+                }
+                WitnessPayload::Parameter(_) => None,
                 // The contract's plugin states the type, so the opened
                 // witness carries its source, not the parameter's.
                 WitnessPayload::Receives { callable, index } => {
@@ -8093,7 +8142,7 @@ impl ReducerRegistry {
             ReducedValue::Effects(_) | ReducedValue::None => None,
         };
         on.into_iter().fold(t, |t, on| {
-            let args = super::reducers::PassedArgs::from_places(vec![t], &[]);
+            let args = super::reducers::PassedArgs::new(vec![t]);
             held_if(on, args, standing.clone()).unwrap_or(InferredType::Unknown)
         })
     }
@@ -8334,16 +8383,38 @@ impl ReducerRegistry {
         };
         // Positional argument types up to the first spread; an operand that
         // types nothing holds its position as `Unknown`. A named argument
-        // fills no place: the places after it count without it.
-        // TODO(named-arg-binding): bind each named argument to the callee's
-        // parameter whose `ParamInfo::key` it names, so `Arg(n)` reads it.
+        // fills no place: the places after it count without it, and it goes
+        // to the parameter that takes its name (`Takes`).
         // TODO(prototypes): a callee prototype like `(\@)` takes an aggregate
         // as ONE value, so whether an argument spreads is the callee's call;
         // the operand only says it can flatten. Needs prototype parsing.
         let mut arg_types = super::reducers::PassedArgs::default();
         let mut spread = false;
+        // Names an unmeasured collection may give are unknown, not unpassed.
+        let mut names_open = false;
+        let mut names: Vec<(String, InferredType)> = Vec::new();
         for a in args.unwrap_or_default() {
             match a {
+                CallArg::Named { key, value } => {
+                    names.push((key.clone(), self.operand_type(bag, q, state, site, value).unwrap_or(InferredType::Unknown)));
+                }
+                CallArg::Unpack { value, fills } => {
+                    let t = self.operand_type(bag, q, state, site, value);
+                    match t.as_ref().and_then(|t| unpacked(t, *fills)) {
+                        Some((places, named)) => {
+                            if !spread {
+                                arg_types.extend(places);
+                            }
+                            names.extend(named);
+                        }
+                        None => {
+                            spread |= *fills != super::Unpacked::Names;
+                            names_open |= *fills != super::Unpacked::Places;
+                        }
+                    }
+                }
+                // Past a spread nothing measured no place is known.
+                _ if spread => {}
                 CallArg::One(att) => arg_types.push_one(
                     self.operand_type(bag, q, state, site, att).unwrap_or(InferredType::Unknown),
                 ),
@@ -8356,10 +8427,7 @@ impl ReducerRegistry {
                 // answer that passes it on keeps the places after it.
                 CallArg::Spread(att) => match self.operand_type(bag, q, state, site, att).and_then(|t| measured_spread(&t, class_order(q))) {
                     Some(values) => arg_types.extend(values),
-                    None => {
-                        spread = true;
-                        break;
-                    }
+                    None => spread = true,
                 },
                 // The callable's own `@_`: its values where they read, else
                 // as many unknowns as the call that entered it left there.
@@ -8368,10 +8436,7 @@ impl ReducerRegistry {
                         Some(values) => arg_types.extend(values),
                         None => match window_length(bag, q, site, value, *scope) {
                             Some(n) => arg_types.extend(std::iter::repeat_n(InferredType::Unknown, n)),
-                            None => {
-                                spread = true;
-                                break;
-                            }
+                            None => spread = true,
                         },
                     }
                 }
@@ -8388,10 +8453,10 @@ impl ReducerRegistry {
                         None => arg_types.push_entry(t, e.gives),
                     }
                 }
-                CallArg::Named { .. } => {}
             }
         }
-        let exact = args.is_some() && !spread;
+        arg_types.name(names);
+        let exact = args.is_some() && !spread && !names_open;
         if let Some(base) = held {
             let call = super::solver::engine::SendCall {
                 site,
@@ -8410,10 +8475,10 @@ impl ReducerRegistry {
         if let Callee::Function { name, member_of: Some(class), .. } = callee {
             let att = WitnessAttachment::returns_of(class.clone(), name.clone());
             let sub_q = q.derive(&att)
-                .with_arity(exact.then_some(arg_types.len() as u32))
+                .with_arity(exact.then_some(arg_types.places() as u32))
                 .handed(demand)
                 .with_receiver(self_receiver(Some(InferredType::ClassName(class.clone()))))
-                .with_args(CallArgs::passed_args(arg_types.clone(), exact.then_some(arg_types.len() as u32)));
+                .with_args(CallArgs::passed_args(arg_types.clone(), exact.then_some(arg_types.places() as u32)));
             let member = match &*self.query_rec(bag, &sub_q, state) {
                 ReducedValue::Type(t) => Some(settle_self(t.clone(), &Some(InferredType::ClassName(class.clone())), class_order(q))),
                 ReducedValue::Effects(_) | ReducedValue::None => None,
@@ -8527,7 +8592,7 @@ impl ReducerRegistry {
                     .collect()
             }
             Callee::Function { name, local: None, constructs, fallback, .. } => {
-                let arity = exact.then_some(arg_types.len() as u32);
+                let arity = exact.then_some(arg_types.places() as u32);
                 let ask = FreeAsk::Returns { constructs: constructs.clone() };
                 return self.free_name(bag, q, state, name, fallback.as_deref(), &ask, arity, demand, recv, &arg_types);
             }
@@ -8545,7 +8610,7 @@ impl ReducerRegistry {
                 vec![target]
             }
         };
-        let arity = exact.then_some(arg_types.len() as u32);
+        let arity = exact.then_some(arg_types.places() as u32);
         // A method the receiver's class declares nothing for may still be
         // one its value's flavor answers (`$rs->first` is the row).
         let flavor_method = lookups.iter().find_map(|att| match att {
@@ -8714,7 +8779,7 @@ impl ReducerRegistry {
         }
         // What the asker hands another file leaves no term behind.
         let receiver = receiver.map(|t| self.force_crossing(bag, q.context, state, t));
-        let args = super::reducers::PassedArgs::from_places(args.iter().map(|t| self.arg_leaving(bag, q.context, state, t.clone())).collect(), args.gives());
+        let args = super::reducers::PassedArgs::passed_like(args.iter().map(|t| self.arg_leaving(bag, q.context, state, t.clone())).collect(), args.passed_as());
         self.free_name_cross_file(ctx, &names, ask, arity_hint, demand, receiver, &args, state)
     }
 
@@ -9766,7 +9831,7 @@ impl RoundCall {
 
 /// Whether two calls pass their arguments in the same places.
 fn lines_up(a: &super::reducers::PassedArgs, a_whole: bool, b: &super::reducers::PassedArgs, b_whole: bool) -> bool {
-    a_whole == b_whole && a.len() == b.len() && a.gives() == b.gives()
+    a_whole == b_whole && a.len() == b.len() && a.passed_as() == b.passed_as()
 }
 
 /// Whether a body walked for `with` was walked for `args`.
@@ -10174,10 +10239,9 @@ impl ReducerRegistry {
         use super::solver::engine as eng;
         let ctx = full.bag_context_reading(reads);
         let nargs = ask.args().iter().count() as u32;
-        let frees = super::reducers::PassedArgs::from_places((0..nargs).map(|i| eng::free(1 + i)).collect(), ask.args().gives());
+        let frees = super::reducers::PassedArgs::passed_like((0..nargs).map(|i| eng::free(1 + i)).collect(), ask.args().passed_as());
         let free_q = shape(ask.derive(ask.attachment).at(None))
-            .with_receiver(ask.receiver().is_some().then(|| eng::free(0)))
-            .with_args(super::reducers::CallArgs::passed_args(frees, ask.arity_hint()))
+            .with_values_handed(ask.receiver().is_some().then(|| eng::free(0)), super::reducers::CallArgs::passed_args(frees, ask.arity_hint()))
             .with_context(Some(&ctx))
             // A right side left lazy is typed by its site in this bag, which
             // no row can name.
@@ -11143,7 +11207,7 @@ mod stored {
             key,
             receiver: q.receiver().is_some(),
             nargs: q.args().iter().count() as u32,
-            gives: q.args().gives().to_vec(),
+            passed_as: q.args().passed_as().to_vec(),
             arity: if callable { q.arity_hint() } else { None },
             demand: if callable { q.keyed().demand } else { None },
         })

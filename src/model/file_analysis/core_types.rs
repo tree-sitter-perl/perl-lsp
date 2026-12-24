@@ -2187,6 +2187,17 @@ impl ParamInfo {
     }
 }
 
+/// The parameters a call's arguments go to, in order, each with the place it
+/// fills or starts at where it takes any: the receiver is no argument.
+pub fn arguments_of<'p>(params: impl IntoIterator<Item = &'p ParamInfo>) -> impl Iterator<Item = (&'p ParamInfo, Option<u32>)> {
+    let mut next = 0;
+    params.into_iter().filter(|p| !p.is_invocant()).map(move |p| {
+        let place = p.pass.takes_position().then_some(next);
+        next += (place.is_some() && !p.pass.is_rest()) as u32;
+        (p, place)
+    })
+}
+
 /// Where a dispatch call writes the arguments its handler receives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HandlerRegion {

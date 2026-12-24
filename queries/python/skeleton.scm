@@ -377,7 +377,11 @@
 ; every argument of every list, the list tagged too so a list nested in an
 ; argument holds its own
 (argument_list (_) @arity.arg) @arity.args
-(argument_list [(list_splat) (dictionary_splat)] @arity.spread)
+(argument_list (list_splat) @arity.spread)
+(argument_list (dictionary_splat) @arity.spread_names)
+; A starred argument and one passed by name hold the value written in them.
+(argument_list [(list_splat (_) @expr.wrapper.inner) (dictionary_splat (_) @expr.wrapper.inner)] @expr.wrapper)
+(argument_list (keyword_argument value: (_) @expr.wrapper.inner) @expr.wrapper)
 (call
   function: (attribute attribute: (identifier) @ref.method))
 

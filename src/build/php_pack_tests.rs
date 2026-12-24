@@ -814,9 +814,10 @@ fn a_parameters_declared_type_is_its_value_in_the_body() {
         .witnesses
         .for_attachment(&WA::Place(Box::new(fa.declared_place(at.id))))
         .into_iter()
+        .filter(|w| matches!(w.payload, crate::model::witnesses::WitnessPayload::Bound { .. }))
         .map(|w| w.span.start)
         .collect();
-    assert_eq!(declared, [at.selection_span.start], "the witness stands at the binding site");
+    assert_eq!(declared, [at.selection_span.start], "the bound stands at the binding site");
     // the read's value is the parameter's
     let read = crate::model::file_analysis::Span {
         start: tree_sitter::Point { row: 6, column: 11 },
@@ -1183,7 +1184,7 @@ fn member_calls_and_reads_name_their_member_on_the_receiver() {
                         other => panic!("unexpected call shape {other:?}"),
                     }
                 },
-                args.iter().flatten().map(|a| matches!(a, CallArg::Spread(_))).collect(),
+                args.iter().flatten().map(|a| matches!(a, CallArg::Unpack { .. })).collect(),
             )),
             _ => None,
         })
@@ -1386,7 +1387,7 @@ fn call_invokes(fa: &FileAnalysis) -> Vec<(String, Option<String>, bool, Option<
                 name.clone(),
                 fallback.as_deref().map(str::to_string),
                 local.is_some(),
-                args.as_ref().map(|a| a.iter().map(|a| matches!(a, CallArg::Spread(_))).collect()),
+                args.as_ref().map(|a| a.iter().map(|a| matches!(a, CallArg::Unpack { .. })).collect()),
             )),
             _ => None,
         })
@@ -4206,9 +4207,9 @@ class K {
 ";
 
 /// A literal states its kind only where its value flows on: a write, a
-/// return, an argument, a declared initializer, an operand, an array
-/// entry's value (the literal's shape reads it). One nothing reads that way
-/// (an array key, a `case` label, a parameter's default) states nothing.
+/// return, an argument, a declared initializer, a parameter's default, an
+/// operand, an array entry's value (the literal's shape reads it). One
+/// nothing reads that way (an array key, a `case` label) states nothing.
 #[cfg(feature = "php")]
 #[test]
 fn a_literal_states_its_kind_only_where_its_value_flows() {
@@ -4219,10 +4220,10 @@ fn a_literal_states_its_kind_only_where_its_value_flows() {
         let end = tree_sitter::Point { column: start.column + needle.len(), ..start };
         fa.expr_type_at_span(Span { start, end }, None)
     };
-    for flowing in ["11", "12", "14", "15", "16", "17", "18", "19", "21", "23"] {
+    for flowing in ["11", "12", "13", "14", "15", "16", "17", "18", "19", "21", "23"] {
         assert_eq!(lit(flowing), Some(T::Numeric), "`{flowing}` flows on");
     }
-    for idle in ["13", "20", "22"] {
+    for idle in ["20", "22"] {
         assert_eq!(lit(idle), None, "`{idle}` flows nowhere");
     }
 }
@@ -6586,4 +6587,109 @@ fn a_loop_over_nothing_in_sight_gives_no_answer() {
         assert_eq!(fa.inferred_type_via_bag_ctx("x", at, None), want, "{src}");
         assert_eq!(fa.inferred_type_via_bag_ctx("y", at, None), want, "{src}");
     }
+}
+
+/// A parameter holds what the call that entered its function passes it: by
+/// place, by name, unpacked from an array, or gathered by `...$rest`. Its
+/// default stands where the call passes it nothing.
+#[cfg(feature = "php")]
+#[test]
+fn a_parameter_holds_what_the_call_passes() {
+    use crate::model::file_analysis::format_inferred_type;
+    let src = "<?php
+class A { function go() {} }
+class B {}
+class T {
+    public function id($x) { return $x; }
+    public static function sid($x) { return $x; }
+    public static function via($x) { return self::sid($x); }
+}
+function same($x) { return $x; }
+function second($a, $b = new A()) { return $b; }
+function alone($x = new B(), $n = 'n') { return $x; }
+function word($x, $n = 'n') { return $n; }
+function first(...$xs) { return $xs[0]; }
+function tail($a, ...$xs) { return $xs; }
+function hand(...$xs) { return second(...$xs); }
+function reset_it($x) { $x = new B(); return $x; }
+$t = new T();
+$place = same(new A());
+$method = $t->id(new A());
+$static = T::sid(new A());
+$twice = T::via(new A());
+$other = same(new B());
+$default = second(1);
+$nothing = alone();
+$by_name_alone = alone(n: 1);
+$literal = word(1);
+$passed = second(1, new B());
+$named = second(b: new B(), a: 1);
+$left_out = second(a: 1);
+$rest = first(new A(), 1);
+$rest_tail = tail(1, new A(), new B());
+$handed = hand(1, new B());
+$list = [1, new B()];
+$from_list = second(...$list);
+$keyed = ['b' => new B(), 'a' => 1];
+$from_keys = second(...$keyed);
+$written = reset_it(new A());
+end();
+";
+    let fa = php(src);
+    let end = at(src, "end();", 0);
+    for (var, holds) in [
+        ("place", "A"),
+        ("method", "A"),
+        ("static", "A"),
+        ("twice", "A"),
+        ("other", "B"),
+        ("default", "A"),
+        ("nothing", "B"),
+        ("by_name_alone", "B"),
+        ("literal", "String"),
+        ("passed", "B"),
+        ("named", "B"),
+        ("left_out", "A"),
+        ("rest", "A"),
+        ("rest_tail", "Sequence<A, B>"),
+        ("handed", "B"),
+        ("from_list", "B"),
+        ("from_keys", "B"),
+        ("written", "B"),
+    ] {
+        let t = fa.inferred_type_via_bag(var, end);
+        assert_eq!(t.as_ref().map(format_inferred_type).as_deref(), Some(holds), "${var}");
+    }
+}
+
+/// An array nobody has measured may fill any place and any name, so a
+/// parameter it may reach holds neither its default nor a guess.
+#[cfg(feature = "php")]
+#[test]
+fn an_unmeasured_array_leaves_the_parameters_it_may_fill_untold() {
+    let src = "<?php
+class A {}
+function second($a, $b = new A()) { return $b; }
+$r = second(1, ...load());
+end();
+";
+    assert_eq!(php(src).inferred_type_via_bag("r", at(src, "end();", 0)).filter(|t| t.class_name().is_some()), None);
+}
+
+/// The call and the function it reaches may be in two files.
+#[cfg(feature = "php")]
+#[test]
+fn a_parameter_holds_what_a_call_in_another_file_passes() {
+    let lib = "<?php
+function second($a, $b = null) { return $b; }
+";
+    let user = "<?php
+class A { function go() {} }
+class B { function go() {} }
+second(1, new A())->go();
+second(b: new B(), a: 1)->go();
+";
+    let ws = Workspace::new(&[("/fake/lib.php", lib), ("/fake/user.php", user)]);
+    assert_eq!(ws.defs("user.php", "new A())->go", 11), [site("user.php", 1, 19)]);
+    assert_eq!(ws.defs("user.php", "a: 1)->go", 8), [site("user.php", 2, 19)]);
 }
