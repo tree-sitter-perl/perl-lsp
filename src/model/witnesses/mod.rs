@@ -41,6 +41,8 @@ mod index_reads;
 mod comes_back;
 #[cfg(test)]
 mod comes_back_tests;
+#[cfg(test)]
+mod other_args_tests;
 pub use index_reads::{EdgeReads, IndexReads, Wait};
 pub(crate) mod read_audit;
 
