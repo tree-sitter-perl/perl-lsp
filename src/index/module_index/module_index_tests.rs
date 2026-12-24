@@ -3776,6 +3776,32 @@ fn read_through_rows(deps: &[&Arc<CachedModule>], src: &str, var: &str, point: t
     (t, rows)
 }
 
+/// `$q->{id} = one($c, $q)` reads one argument out of a list that also holds
+/// `$q`, whose `id` is that same read. The argument it reads is all it needs:
+/// waiting for the whole list, `id` and then all of `$q` would have no value,
+/// and every use of what `mk` returns would be code that never runs.
+#[test]
+fn a_call_storing_into_the_hash_it_is_passed_reads_its_other_argument() {
+    let u = parse_source_to_cached(
+        "package U;\nsub mk { my ($c) = @_; my $q = { a => 1 }; $q->{id} = one($c, $q); return (1, $q) }\nsub one { my ($t) = @_; return $t }\n1;\n",
+        "U",
+    );
+    let (id, _) = read_through_rows(&[&u], "use U;\nmy ($p, $q) = U::mk('x'); my $id = $q->{id};\n1;\n", "$id", tree_sitter::Point::new(2, 0));
+    assert_eq!(id, Some(InferredType::String));
+}
+
+/// The same, where the call reads another key of the hash: a part of the part
+/// it reads is all it needs of either.
+#[test]
+fn a_call_storing_into_the_hash_it_is_passed_reads_another_key_of_it() {
+    let u = parse_source_to_cached(
+        "package U;\nsub mk { my ($c) = @_; my $q = { a => 1 }; $q->{b} = $c; $q->{id} = nm($c, $q); return (1, $q) }\nsub nm { my ($c, $s) = @_; return $s->{b} }\n1;\n",
+        "U",
+    );
+    let (id, _) = read_through_rows(&[&u], "use U;\nmy ($p, $q) = U::mk('x'); my $id = $q->{id};\n1;\n", "$id", tree_sitter::Point::new(2, 0));
+    assert_eq!(id, Some(InferredType::Open(Box::new(InferredType::String))));
+}
+
 /// A call on the receiver inside a dependency's sub (`$c->box($v)`) is kept
 /// in the row as the call, and each reader dispatches it on the receiver it
 /// passes: a subclass in another file that overrides `box` answers through
