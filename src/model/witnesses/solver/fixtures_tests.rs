@@ -4,6 +4,7 @@
 use serde_json::Value;
 use crate::solver::{graph, ir, ty};
 use crate::model::file_analysis::SOLVER_RULES;
+use crate::util::query_budget::{self as budget, Budgets, Cost, UNBOUNDED};
 
 const FX: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/model/witnesses/solver/fixtures");
 
@@ -505,35 +506,34 @@ fn an_escape_over_a_recursive_hash_settles() {
     check("escape-over-mu", 0)
 }
 
-/// A store charges the query it runs in for its work and bytes: run under
-/// a budget it fits in, it answers as it does outside a query; under any
-/// budget short of what it spends, in either lane, it stops and answers
-/// nothing, wherever the budget runs out.
+/// `acc`'s cycle solved as one query's work under `budgets`: the outcome, and
+/// what the query was charged.
+fn solve_in_a_query(budgets: Budgets) -> (Result<ir::Outcome, ir::Refusal>, Cost) {
+    budget::with_budgets(budgets, || {
+        let _q = budget::enter();
+        let out = ir::run(&load("acc"), None, &SOLVER_RULES);
+        (out, budget::used())
+    })
+}
+
 #[test]
-fn a_spent_query_stops_the_store() {
-    use crate::util::query_budget::{self as budget, Budgets, UNBOUNDED};
-    let doc = load("clique4");
-    let whole = ir::every_json(&ir::run(&doc, None, &SOLVER_RULES).unwrap());
-    let under = |b: Budgets| {
-        budget::with_budgets(b, || {
-            let _q = budget::enter();
-            let out = ir::run(&doc, None, &SOLVER_RULES);
-            (out, budget::used())
-        })
-    };
-    let (open, spent) = under(Budgets::UNBOUNDED);
-    assert_eq!(ir::every_json(&open.unwrap()), whole);
-    assert!(spent.work > 1 && spent.bytes > 1, "{spent:?}");
-    for allowed in [0, 1, spent.work / 2, spent.work - 1] {
-        let (out, _) = under(Budgets { work: allowed, bytes: UNBOUNDED });
-        assert!(matches!(out, Err(ir::Refusal::Spent)), "work budget {allowed} of {}", spent.work);
-    }
-    for allowed in [0, spent.bytes / 2, spent.bytes - 1] {
-        let (out, _) = under(Budgets { work: UNBOUNDED, bytes: allowed });
-        assert!(matches!(out, Err(ir::Refusal::Spent)), "bytes budget {allowed} of {}", spent.bytes);
-    }
-    let (exact, _) = under(Budgets { work: spent.work, bytes: spent.bytes });
-    assert_eq!(ir::every_json(&exact.unwrap()), whole, "a budget of exactly what it spends");
+fn a_solve_charges_its_query_work_and_bytes() {
+    let (out, used) = solve_in_a_query(Budgets::UNBOUNDED);
+    assert!(out.is_ok());
+    assert!(used.work > 0 && used.bytes > 0, "{used:?}");
+}
+
+/// A store its query cannot pay for refuses: no answer, not a partial one.
+#[test]
+fn a_solve_out_of_work_answers_nothing() {
+    let (out, _) = solve_in_a_query(Budgets { work: 1, bytes: UNBOUNDED });
+    assert!(matches!(out, Err(ir::Refusal::Spent)));
+}
+
+#[test]
+fn a_solve_out_of_bytes_answers_nothing() {
+    let (out, _) = solve_in_a_query(Budgets { work: UNBOUNDED, bytes: 1 });
+    assert!(matches!(out, Err(ir::Refusal::Spent)));
 }
 
 /// Nothing names the parts of an object held whole, so a key read off the

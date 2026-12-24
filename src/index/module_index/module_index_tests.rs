@@ -3134,6 +3134,35 @@ fn a_settled_gated_copy_serves_unsettled_readers() {
     assert_eq!(applies.get(), 3, "a different gate verdict is a different copy");
 }
 
+/// Deciding a gate types its receiver, a cross-file query, and one handler
+/// walk views the same file many times: the verdicts are decided once until
+/// the index moves, whichever view asks.
+#[test]
+fn a_gated_file_decides_its_gates_once_until_the_index_moves() {
+    let idx = ModuleIndex::new_for_test();
+    let module = |path: &str, src: &str| {
+        Arc::new(CachedModule::new(
+            crate::util::canonical_path::CanonicalPath::fixture(PathBuf::from(path)),
+            Arc::new(build_fa(src)),
+        ))
+    };
+    idx.insert_cache("Mid", Some(module("/fake/Mid.pm", "package Mid;\nuse base 'DBIx::Class::Core';\n1;\n")));
+    let leaf = module("/fake/Leaf.pm", "package Leaf;\nuse base 'Mid';\n__PACKAGE__->add_columns(qw/id name/);\n1;\n");
+    idx.insert_cache("Leaf", Some(leaf.clone()));
+    let decided = || idx.gated_views.gates.settles.load(std::sync::atomic::Ordering::Relaxed);
+
+    idx.symbols_present(&leaf);
+    idx.whole_present(&leaf);
+    idx.bag_present(&leaf);
+    idx.shown_gated_symbols(&leaf, "nam");
+    assert_eq!(decided(), 1, "three views and a listing share one decision");
+
+    idx.insert_cache("Mid", Some(module("/fake/Mid.pm", "package Mid;\n1;\n")));
+    idx.symbols_present(&leaf);
+    idx.whole_present(&leaf);
+    assert_eq!(decided(), 2, "the index moved: decided once more");
+}
+
 /// `defining_module_cached` over a name many files declare (`main`): a
 /// stripped candidate whose rows prove it declares no sub of the name is
 /// not rehydrated, and the answer is the one a store-less walk gives.
@@ -3574,7 +3603,6 @@ fn a_question_asked_inside_a_row_closes_none_of_the_row_s_unknowns() {
     );
     let prod = parse_source_to_cached("package Prod;\nuse parent -norequire, 'Obj';\n1;\n", "Prod");
     let src = "use Prod;\nmy @products = Prod->get_all;\nmy $b = $products[1];\n1;\n";
-    let names_prod = |t: &Option<InferredType>| t.as_ref().is_some_and(|t| t.receiver_arms().iter().any(|a| matches!(a, InferredType::ClassName(c) if c == "Prod")));
     for (fetch, far) in [
         ("return Far->go($c)", "sub other { 1 }"),
         ("return Far::go(1)", "sub go { stop(@_) }\nsub stop { print 1; return Far::go(2) }"),
@@ -3582,8 +3610,10 @@ fn a_question_asked_inside_a_row_closes_none_of_the_row_s_unknowns() {
         let ext = parse_source_to_cached(&format!("package Ext;\nsub fetch {{ my $c = shift; {fetch} }}\n1;\n"), "Ext");
         let far = parse_source_to_cached(&format!("package Far;\n{far}\n1;\n"), "Far");
         let [off, on] = read_rows_off_and_on(&[&obj, &prod, &ext, &far], src, "$b", tree_sitter::Point::new(3, 0));
-        assert!(names_prod(&off), "{fetch}: decoding the files reads the elements the loop writes: {off:?}");
-        assert_eq!(on, off, "{fetch}: rows on reads as rows off");
+        for (read, t) in [("decoded", off), ("rows on", on)] {
+            let arms = t.as_ref().map(InferredType::receiver_arms).unwrap_or_default();
+            assert_eq!(arms, [InferredType::ClassName("Prod".into())], "{fetch}, {read}: the loop writes the elements: {t:?}");
+        }
     }
 }
 
