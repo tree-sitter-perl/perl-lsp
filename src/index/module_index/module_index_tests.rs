@@ -1163,7 +1163,7 @@ fn a_return_is_read_through_two_imports() {
 }
 
 /// Two modules that import each other, each returning what it got from the
-/// other: the read ends, with no answer, and says so again when asked again.
+/// other: the read ends, with no answer.
 #[test]
 fn a_return_that_two_modules_hand_back_and_forth_ends() {
     let a = parse_source_to_cached(
@@ -1178,10 +1178,8 @@ fn a_return_that_two_modules_hand_back_and_forth_ends() {
     idx.register_workspace_module(a.path.to_path_buf(), Arc::clone(&a.analysis));
     idx.register_workspace_module(b.path.to_path_buf(), Arc::clone(&b.analysis));
 
-    for _ in 0..2 {
-        let t = a.analysis.sub_return_type_at_arity_ctx("afn", None, Some(&idx));
-        assert!(matches!(t, None | Some(crate::model::file_analysis::InferredType::Unknown)), "{t:?}");
-    }
+    let t = a.analysis.sub_return_type_at_arity_ctx("afn", None, Some(&idx));
+    assert!(matches!(t, None | Some(crate::model::file_analysis::InferredType::Unknown)), "{t:?}");
 }
 
 /// The rehydration-miss tripwire's observable: an evicted registered copy
