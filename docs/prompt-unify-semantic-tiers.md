@@ -353,7 +353,7 @@ pack enrichment answering OPEN cpp docs stays query-time.
 
 **Gate:** phase-1 gate + R4 seam tests + abseil warm RSS flat + the
 enrichment cycle tests (mutual include A↔B terminates, no poisoned
-cache — reuse `transitive_enrichment_mutual_import_terminates_without_poison`
+cache — reuse `subs_that_only_return_each_other_across_files_never_return`
 as the template).
 
 ---

@@ -979,10 +979,8 @@ impl FileAnalysis {
         out
     }
 
-    /// Get the return type of a named sub/method (local definitions
-    /// only). Routes through the bag — `Symbol(sid)` writeback witness
-    /// is the post-field-deletion authority. Returns owned because
-    /// the value is synthesized by the reducer, not stored.
+    /// The return type this file states for a named sub/method.
+    #[cfg(test)]
     pub fn sub_return_type_local(&self, name: &str) -> Option<InferredType> {
         self.symbols.callables_named(name).find_map(|s| self.symbol_return_type_stated(s.id, None))
     }

@@ -6,10 +6,10 @@ use crate::model::witnesses::ArgCount;
 
 impl FileAnalysis {
     /// What this file states `Symbol(sym_id)` returns at this arity, no
-    /// other file consulted: the Surface's `ret`, the resolver's descent
-    /// and the cross-file chase read the file as written. A reader that
-    /// wants the answer asks `symbol_return_type_via_bag_ctx` with its
-    /// index, since a chain through another file answers only there.
+    /// other file consulted. Tests only: a reader asks
+    /// `symbol_return_type_via_bag_ctx` with its index, since a chain
+    /// through another file answers only there.
+    #[cfg(test)]
     pub(crate) fn symbol_return_type_stated(
         &self,
         sym_id: SymbolId,

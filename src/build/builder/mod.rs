@@ -382,8 +382,6 @@ struct Builder<'a> {
     /// One-argument member calls (`$o->m($x)`): a write of `$x` to the slot
     /// `m` keeps, if `m` is a slot's accessor.
     setter_writes: Vec<(String, Span, Span, crate::model::witnesses::WitnessAttachment)>,
-    /// Values that are what a call returns (assignments, `return other()`).
-    call_bindings: Vec<CallBinding>,
     /// Raw POD text blocks collected during the walk (for tail-POD post-pass).
     pod_texts: Vec<String>,
     /// Parent classes for each package (from use parent/base, @ISA, class :isa).

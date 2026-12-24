@@ -863,8 +863,7 @@ fn test_qualified_call_does_not_cross_package() {
 
 /// Dynamic method dispatch: `my $m = 'get_config'; __PACKAGE__->$m()`.
 /// Constant folding recovers the method name "get_config" from the
-/// string assignment, so the MethodCallBinding fires and $c picks up
-/// the return type. The access $c->{host} then links to the HashKeyDef.
+/// string assignment, so $c picks up the return type. The access $c->{host} then links to the HashKeyDef.
 /// This path already worked for method-call types in the old builder;
 /// the phase 5 tests pin it so we don't regress when we refactor the
 /// fixup.
@@ -1093,8 +1092,33 @@ fn an_enrichment_time_delta_does_not_outrank_a_later_write() {
     assert!(typos.is_empty(), "{:?}", typos);
 }
 
+/// What an imported sub gives can turn on what the call passes it: an open
+/// document's variable holds what the call gives, never what the sub gives
+/// a caller that passes nothing.
 #[test]
-fn enrichment_scan_is_call_binding_keyed_uncalled_imports_contribute_nothing() {
+fn a_stored_imported_call_reads_its_arguments() {
+    use crate::index::module_index::ModuleIndex;
+    let idx = ModuleIndex::new_for_test();
+    let lib = "package Lib; use Exporter 'import'; our @EXPORT_OK = ('pick');
+sub pick { my ($n, $x) = @_; return $n ? $x : undef }
+1;
+";
+    idx.register_workspace_module(std::path::PathBuf::from("/tmp/Lib.pm"), std::sync::Arc::new(build_fa_from_source(lib)));
+    let mut fa = build_fa_from_source(
+        "package A; sub new { bless {}, shift }
+package main;
+use Lib 'pick';
+my $v = pick(1, A->new);
+$v;
+",
+    );
+    fa.enrich_imported_types_with_keys(Some(&idx));
+    let held = fa.inferred_type_via_bag_ctx("$v", crate::model::witnesses::ReadPoint::position(Point::new(4, 0)), Some(&idx));
+    assert_eq!(held, Some(InferredType::Optional(Box::new(InferredType::ClassName("A".into())))));
+}
+
+#[test]
+fn an_import_the_file_never_calls_adds_nothing() {
     use crate::index::module_index::ModuleIndex;
     use std::sync::Arc;
 
@@ -1117,7 +1141,7 @@ sub get_other  { return { secret => 's', token => 't' }; }
     );
     fa.enrich_imported_types_with_keys(Some(&idx));
 
-    // The CALLED import still enriches: owner stamp on the access...
+    // The called import's keys are its producer's...
     let hka = fa
         .refs
         .iter()
@@ -1144,9 +1168,7 @@ sub get_other  { return { secret => 's', token => 't' }; }
         keys,
     );
 
-    // The NEVER-called import contributes nothing — exactly as before the
-    // narrowing (its map entries were dead weight: every consumer of the
-    // scan's output is keyed by `call_bindings`).
+    // The import never called adds nothing.
     assert!(
         !fa.symbols.iter().any(|s| s.name == "secret" || s.name == "token"),
         "no artifacts for an imported sub the file never calls",
