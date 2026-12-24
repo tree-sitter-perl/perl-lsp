@@ -6513,8 +6513,11 @@ impl ReducerRegistry {
         let reset = (!uses.is_empty()).then(|| bag.latest_reset(q.attachment, point)).flatten();
         // A read of the place after an earlier one lays only the writes that
         // one did not (`WriteFold`). Only a top-level read keeps its fold:
-        // laying a write under an open loop head reads the head's passes.
-        let shared = (temporal && point.is_some_and(|p| p.skips.is_none()) && state.open_joins.is_empty())
+        // laying a write under an open loop head reads the head's passes. A
+        // read made before the statement it is written in (`ReadPoint::skips`)
+        // sees none of that statement's writes, so what it lays before them
+        // is what any other read does.
+        let shared = (temporal && point.is_some() && state.open_joins.is_empty())
             .then(|| write_fold_key(bag, q, &uses))
             .flatten();
         // The writes a later read lays too, in the same order: up to the
