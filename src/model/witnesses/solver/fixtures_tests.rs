@@ -535,3 +535,23 @@ fn a_solve_out_of_bytes_answers_nothing() {
     let (out, _) = solve_in_a_query(Budgets { work: UNBOUNDED, bytes: 1 });
     assert!(matches!(out, Err(ir::Refusal::Spent)));
 }
+
+/// Nothing names the parts of an object held whole, so a key read off the
+/// invocant is anything, and may be absent. Read as nothing, a call on it
+/// has no value. A code reference has no keys: the read dies.
+#[test]
+fn a_part_of_an_object_held_whole_reads_as_anything() {
+    use crate::model::file_analysis::{opaque_text, InferredType};
+    let mut s = graph::Store::new(&SOLVER_RULES);
+    let mut key_of = |t: InferredType| {
+        let text = opaque_text(&t).expect("a closed value has a spelling");
+        let held = s.opaque(&ty::Opaque::of(text, std::sync::Arc::new(t)));
+        let part = s.read(held, &[graph::Step::Key("k".into())]);
+        s.settle();
+        s.finalize(&[part]).pop().flatten().map(|t| t.to_json().to_string())
+    };
+    let invocant = key_of(InferredType::FirstParam { package: "Foo".into() });
+    let code = key_of(InferredType::CodeRef { return_edge: None });
+    assert_eq!(invocant.as_deref(), Some(r#"{"Hopefully":"Unknown"}"#));
+    assert_eq!(code, None);
+}
