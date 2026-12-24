@@ -54,6 +54,10 @@ impl<'a> Solver<'a> {
     }
 
     fn cycle_writes(&mut self, t: &T, comp: &BTreeSet<u32>) -> T {
+        crate::util::stack::with_stack_headroom(|| self.cycle_writes_in(t, comp))
+    }
+
+    fn cycle_writes_in(&mut self, t: &T, comp: &BTreeSet<u32>) -> T {
         let r = |s: &mut Self, u: &T| s.cycle_writes(u, comp);
         match &**t {
             Term::Val(_) | Term::X(_) => t.clone(),
@@ -401,6 +405,10 @@ impl Paths<'_> {
     /// keeps the container (`Deref`, `Values`, a guard) passes it on, a
     /// part read or a template starts another.
     fn whole(&mut self, t: &T) -> Rc<Reached> {
+        crate::util::stack::with_stack_headroom(|| self.whole_in(t))
+    }
+
+    fn whole_in(&mut self, t: &T) -> Rc<Reached> {
         if let Some(r) = self.whole.get(&term::ptr(t)) {
             return r.clone();
         }
@@ -428,6 +436,10 @@ impl Paths<'_> {
 
     /// The writes this value reaches through any position.
     fn any(&mut self, t: &T) -> Rc<Reached> {
+        crate::util::stack::with_stack_headroom(|| self.any_in(t))
+    }
+
+    fn any_in(&mut self, t: &T) -> Rc<Reached> {
         if let Some(r) = self.any.get(&term::ptr(t)) {
             return r.clone();
         }
@@ -488,6 +500,10 @@ fn inline_pushes(t: &T, comp: &BTreeSet<u32>, spread: &HashMap<u32, bool>, store
 }
 
 fn inline_in(t: &T, r: &Reach<'_>, memo: &mut HashMap<usize, T>) -> T {
+    crate::util::stack::with_stack_headroom(|| inline_node(t, r, memo))
+}
+
+fn inline_node(t: &T, r: &Reach<'_>, memo: &mut HashMap<usize, T>) -> T {
     if let Some(d) = memo.get(&term::ptr(t)) {
         return d.clone();
     }
@@ -525,6 +541,10 @@ fn inline_in(t: &T, r: &Reach<'_>, memo: &mut HashMap<usize, T>) -> T {
 
 /// The list writes a term spells (`cycle_writes` stars them), each once.
 fn collect_writes(t: &T, out: &mut Vec<T>, ids: &mut HashMap<usize, usize>, seen: &mut std::collections::HashSet<usize>) {
+    crate::util::stack::with_stack_headroom(|| collect_writes_in(t, out, ids, seen))
+}
+
+fn collect_writes_in(t: &T, out: &mut Vec<T>, ids: &mut HashMap<usize, usize>, seen: &mut std::collections::HashSet<usize>) {
     if !seen.insert(term::ptr(t)) {
         return;
     }
@@ -565,6 +585,10 @@ struct Reach<'a> {
 impl Reach<'_> {
     /// Whether this value may be a list of values, which a push splices.
     fn spread(&self, t: &T) -> bool {
+        crate::util::stack::with_stack_headroom(|| self.spread_in(t))
+    }
+
+    fn spread_in(&self, t: &T) -> bool {
         match &**t {
             Term::X(u) if self.comp.contains(u) => self.spread.get(u).copied().unwrap_or(false),
             // an unknown of no comp solved here is a value fixed before it
@@ -595,6 +619,10 @@ fn gives_values(st: &Step) -> bool {
 
 /// Every key, list length and index literal a term names.
 fn note_shapes(t: &T, store: &mut Store, seen: &mut std::collections::HashSet<usize>) {
+    crate::util::stack::with_stack_headroom(|| note_shapes_in(t, store, seen))
+}
+
+fn note_shapes_in(t: &T, store: &mut Store, seen: &mut std::collections::HashSet<usize>) {
     if !seen.insert(term::ptr(t)) {
         return;
     }

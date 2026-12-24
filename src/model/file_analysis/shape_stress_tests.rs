@@ -409,15 +409,21 @@ fn subs_that_hold_each_other_round_a_loop() {
             // The solver prints the whole value afresh on each write, parts
             // it never reached included; those should come back as they were.
             // Owner: the solver port thread.
-            let cap = if sub == "item" { 3_000 } else { 2_000 };
+            // `tree` holds `item`'s list of `climb`s, each holding itself:
+            // a μ each, where the least solution had no value (~2.2 kB)
+            let cap = if sub == "item" || sub == "tree" { 3_000 } else { 2_000 };
             assert!(wire(&t) < cap, "{sub}: {} bytes", wire(&t));
             t
         })
         .collect();
     for (sub, expected) in [
-        // `prim` and `expr` each call the other before they return: no call
-        // comes back, so neither has a value.
-        ("expr", "-"),
+        // `prim` and `expr` each call the other before they return, and each
+        // value holds the other's: a value that holds itself is the μ, base
+        // case or none.
+        (
+            "expr",
+            "μT1. { lhs: Hopefully<μT2. { lhs: Hopefully<μT3. { lhs: Hopefully<T3>, params: Hopefully<μT4. { lhs: Hopefully<T2>, params: Hopefully<T1>, rhs: Hopefully<μT5. { params: Hopefully<T4>, … }> }|…>, rhs: Hopefully<μT6. { params: Hopefully<T4>, … }|…>, … }|…>, params: Hopefully<T4>, rhs: Hopefully<T6>, … }>, params: Hopefully<T1>, rhs: Hopefully<T5> }",
+        ),
         // TODO(solver-cycle-none): inside `tree`'s ask, `$self->item` meets
         // the ring with no name the solver holds and answers nothing, so the
         // argument counts as a list of unknown length and `$lhs` may be the
@@ -427,7 +433,7 @@ fn subs_that_hold_each_other_round_a_loop() {
         // a hash, the `Numeric` the cycle read there gone.
         (
             "tree",
-            "{ lhs: Hopefully<{ lhs: Hopefully<μT1. { lhs: Hopefully<T1>, params: Hopefully<μT2. HashRef|{ lhs: Hopefully<μT3. Numeric|{ lhs: Hopefully<T3>, rhs: Hopefully<μT4. Numeric|{ lhs: Hopefully<T3>, params: Hopefully<T2>, rhs: Hopefully<T4>, … }|…>, … }|…>, list: Hopefully<Sequence<Hopefully<T3>>>, rhs: Hopefully<T4>, type: Hopefully<String> }|…>, rhs: Hopefully<T1>, … }|…>, params: Hopefully<T2>, rhs: Hopefully<T1>, … }>, params: Hopefully<HashRef|{ lhs: Hopefully<T3>, list: Hopefully<unknown>, rhs: unknown, type: unknown }>, rhs: unknown }",
+            "{ lhs: Hopefully<{ lhs: Hopefully<μT1. { lhs: Hopefully<T1>, params: Hopefully<μT2. HashRef|{ lhs: Hopefully<μT3. Numeric|{ lhs: Hopefully<T3>, rhs: Hopefully<μT4. Numeric|{ lhs: Hopefully<T3>, params: Hopefully<T2>, rhs: Hopefully<T4>, … }|…>, … }|…>, list: Hopefully<Sequence<Hopefully<T3>>>, rhs: Hopefully<T4>, type: Hopefully<String> }|…>, rhs: Hopefully<T1>, … }|…>, params: Hopefully<T2>, rhs: Hopefully<T1>, … }>, params: Hopefully<HashRef|{ lhs: Hopefully<T3>, list: Hopefully<Sequence<Hopefully<μT5. Numeric|{ lhs: Hopefully<T5>, rhs: Hopefully<unknown>, … }|…>>>, rhs, type }>, rhs }",
         ),
     ] {
         assert_eq!(shape(&fa, sub), expected, "{sub}");
@@ -493,20 +499,21 @@ fn a_part_several_reads_deep_closes_the_same_from_either_end() {
         let alone = close_pass(7, Some(&body), &[], &Default::default(), &Unordered);
         let held = close_pass(7, Some(&body), &[&part], &Default::default(), &Unordered);
         let value = alone.value.expect("closed");
-        assert_eq!(value, join(&whole, &leaf, &Unordered), "{}", format_type_shape(&value));
+        // the reads of keys the leaf lacks: the pass may be absent
+        assert_eq!(value, InferredType::Hopefully(Box::new(join(&whole, &leaf, &Unordered))), "{}", format_type_shape(&value));
         assert_eq!(held.value.as_ref(), Some(&value), "{path:?}");
-        // A part the reader took no copy of adds nothing to the pass, and
-        // reads the finished pass from either end.
+        // A part the reader took no copy of is the same read of the pass,
+        // and reads the finished pass from either end.
         let bare = InferredType::Pending { pass: 7, so_far: None, part: reads };
         let body = InferredType::Union(UnionArms::unjoined(vec![whole.clone(), bare.clone()]));
         let alone = close_pass(7, Some(&body), &[], &Default::default(), &Unordered);
         let holder = hash("x", InferredType::pending(7, None));
         let pass_first = close_pass(7, Some(&body), &[&bare, &holder], &Default::default(), &Unordered);
         let part_first = close_pass(7, Some(&body), &[&holder, &bare], &Default::default(), &Unordered);
-        assert_eq!(alone.value.as_ref(), Some(&whole), "{path:?}");
+        assert_eq!(alone.value.as_ref(), Some(&value), "{path:?}");
         assert_eq!(pass_first.value, alone.value, "{path:?}");
         assert_eq!(part_first.value, alone.value, "{path:?}");
-        assert_eq!(pass_first.holders[0], Some(leaf.clone()), "{path:?}");
+        assert_eq!(pass_first.holders[0], Some(InferredType::Hopefully(Box::new(leaf.clone()))), "{path:?}");
         assert_eq!(part_first.holders[1], pass_first.holders[0], "{path:?}");
     }
 }
@@ -556,9 +563,10 @@ fn a_part_among_its_passes_values_closes_the_same_from_either_end() {
     let alone = close_pass(7, Some(&body), &[], &Default::default(), &Unordered);
     let held = close_pass(7, Some(&body), &[&part], &Default::default(), &Unordered);
     let value = alone.value.expect("closed");
-    assert_eq!(value, join(&whole, &leaf, &Unordered), "{}", format_type_shape(&value));
+    // `$n->{prev}` of the leaf is a key it lacks: the pass may be absent
+    assert_eq!(value, InferredType::Hopefully(Box::new(join(&whole, &leaf, &Unordered))), "{}", format_type_shape(&value));
     assert_eq!(held.value.as_ref(), Some(&value));
-    assert_eq!(held.holders, vec![Some(leaf)]);
+    assert_eq!(held.holders, vec![Some(InferredType::Hopefully(Box::new(leaf)))]);
 }
 
 /// Two recursions through a list join into the recursion through the
@@ -647,11 +655,12 @@ fn unlike_recursions_in_one_value() {
     let fa = build(include_str!("../../../stress/shapes/lib/Unions.pm"));
     for (sub, expected) in [
         ("la", "μT1. { a: Numeric, next: Hopefully<T1> }"),
-        // Never returns: each call waits on the next.
-        ("lf", "-"),
+        // Each call holds the next: a value that holds itself is the μ,
+        // base case or none.
+        ("lf", "μT1. { f: Sequence<T1> }"),
         (
             "any",
-            "String|{ a: Hopefully<Numeric>, b: Hopefully<Numeric>, c: Hopefully<Numeric>, next: Hopefully<μT1. { a: Hopefully<Numeric>, b: Hopefully<Numeric>, c: Hopefully<Numeric>, next: Hopefully<T1> }> }|Sequence<String>|Sequence<String, μT2. Sequence<String>|Sequence<String, T2>>|Sequence<String, μT3. Sequence<String>|Sequence<String, T3, T3>, T3>",
+            "String|{ a: Hopefully<Numeric>, b: Hopefully<Numeric>, c: Hopefully<Numeric>, f: Hopefully<μT1. Sequence<{ f: T1 }>>, next: Hopefully<μT2. { a: Hopefully<Numeric>, b: Hopefully<Numeric>, c: Hopefully<Numeric>, next: Hopefully<T2> }> }|Sequence<String>|Sequence<String, μT3. Sequence<String>|Sequence<String, T3>>|Sequence<String, μT4. Sequence<String>|Sequence<String, T4, T4>, T4>",
         ),
         // The recursions `again` holds are the ones `v` holds, so the
         // text names them once, though each lies in its own answer. `$v`
