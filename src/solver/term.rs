@@ -3,7 +3,8 @@
 use super::graph::{Guard, Hop, PStep, Step, Store, N};
 use super::ty::Ty;
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
+use super::HashMap;
 use std::rc::Rc;
 
 pub type T = Rc<Term>;
@@ -565,7 +566,7 @@ pub fn subst(t: &T, map: &HashMap<u32, T>, fv: &mut Fv, count: &mut u64) -> T {
         memo.insert(ptr(t), r.clone());
         r
     }
-    let mut memo = HashMap::new();
+    let mut memo = HashMap::default();
     go(t, map, fv, &mut memo, count)
 }
 
@@ -626,7 +627,7 @@ pub fn build_in(t: &T, bound: &[(u32, N)], store: &mut Store, fv: &mut Fv) -> N 
         n
     }
     let env: HashMap<u32, N> = bound.iter().copied().collect();
-    let mut memo = HashMap::new();
+    let mut memo = HashMap::default();
     let _ = fv;
     go(t, &env, store, fv, &mut memo)
 }
@@ -638,20 +639,13 @@ thread_local! {
 /// A term as text, cut past a few thousand nodes (a term is a DAG; printed
 /// as a tree it can be exponential).
 pub fn show(t: &T) -> String {
-    let outer = SHOW_BUDGET.with(|b| b.get()) < 0;
-    if outer {
-        SHOW_BUDGET.with(|b| b.set(4000));
-    }
+    let _budget = (SHOW_BUDGET.get() < 0).then(|| crate::util::hold::hold(&SHOW_BUDGET, 4000));
     let left = SHOW_BUDGET.with(|b| {
         let v = b.get();
         b.set(v - 1);
         v
     });
-    let out = if left <= 0 { "…".to_string() } else { show_node(t) };
-    if outer {
-        SHOW_BUDGET.with(|b| b.set(-1));
-    }
-    out
+    if left <= 0 { "…".to_string() } else { show_node(t) }
 }
 
 fn show_node(t: &T) -> String {
@@ -776,6 +770,10 @@ fn proj_step(v: &Value) -> PStep {
     if let Some((form, gives)) = v.get("Entries").and_then(|e| Some((e.get("form")?.as_u64()?, serde_json::from_value::<Vec<_>>(e.get("gives")?.clone()).ok()?))) {
         return PStep::Entries(form as u8, gives.into());
     }
+    if let Some(l) = v.get("ListElement") {
+        let of = |k: &str| l.get(k).and_then(|n| n.as_u64()).map(|n| n as u32);
+        return PStep::ListElement { at: of("at").unwrap_or(0), every: of("every").unwrap_or(1) };
+    }
     if v.get("RefTag").is_some() {
         return PStep::RefTag(super::ty::Opaque::spelled(v.to_string()));
     }
@@ -787,16 +785,17 @@ fn proj_step(v: &Value) -> PStep {
         Some("Values") => PStep::Values,
         Some("Defined") => PStep::Defined,
         Some("Constructed") => PStep::Constructed,
+        Some("Named") => PStep::Named,
         _ => PStep::Other(v.to_string()),
     }
 }
 
 /// Distinct nodes of a term DAG.
 pub fn size(t: &T) -> usize {
-    fn go(t: &T, seen: &mut std::collections::HashSet<*const Term>) {
+    fn go(t: &T, seen: &mut super::HashSet<*const Term>) {
         crate::util::stack::with_stack_headroom(|| go_node(t, seen))
     }
-    fn go_node(t: &T, seen: &mut std::collections::HashSet<*const Term>) {
+    fn go_node(t: &T, seen: &mut super::HashSet<*const Term>) {
         if !seen.insert(Rc::as_ptr(t)) {
             return;
         }
@@ -818,7 +817,7 @@ pub fn size(t: &T) -> usize {
             }
         }
     }
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = super::HashSet::default();
     go(t, &mut seen);
     seen.len()
 }

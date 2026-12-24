@@ -48,6 +48,7 @@ impl<K: Kinds> Held<K> {
     }
 }
 
+pub mod questions;
 pub mod join;
 pub mod list;
 pub mod lower;
@@ -531,8 +532,14 @@ impl RefTagFn {
 pub struct UnionArms<K: Kinds>(Vec<Value<K>>);
 
 impl<K: Kinds> UnionArms<K> {
-    /// Arms already in canonical form, from a constructor that made them so.
-    fn of(arms: Vec<Value<K>>) -> Self {
+    /// Arms already joined with one another, put in the one order a union
+    /// is spelled in: a union the engine's own join made, one read out of
+    /// the solver and one a rewrite passed over are then one value.
+    fn of(mut arms: Vec<Value<K>>) -> Self {
+        let order = |a: &Value<K>, b: &Value<K>| readback::arm_order(a, b).then_with(|| a.cmp(b));
+        if !arms.is_sorted_by(|a, b| order(a, b).is_le()) {
+            arms.sort_by(order);
+        }
         UnionArms(arms)
     }
 }
@@ -668,6 +675,23 @@ impl<K: Kinds> DefName<K> {
     pub fn new(name: RecName, site: Option<DeclSite<K>>) -> Self {
         DefName { name, site }
     }
+
+    /// The one name of a value all of `names` name, whichever is met first:
+    /// one text keeps a site only while they all give it, and two texts
+    /// name nothing.
+    pub fn agreed(names: impl IntoIterator<Item = DefName<K>>) -> Option<Self> {
+        let mut names = names.into_iter();
+        let mut kept = names.next()?;
+        for n in names {
+            if n.name != kept.name {
+                return None;
+            }
+            if n.site != kept.site {
+                kept.site = None;
+            }
+        }
+        Some(kept)
+    }
 }
 
 /// The name of each def of a recursion, by its place in `defs`; empty when
@@ -764,7 +788,7 @@ impl DefIndex {
 pub(crate) fn thread_scratch<T: Default + 'static>() -> std::rc::Rc<T> {
     use std::any::{Any, TypeId};
     thread_local! {
-        static SCRATCH: std::cell::RefCell<std::collections::HashMap<TypeId, std::rc::Rc<dyn Any>>> = Default::default();
+        static SCRATCH: std::cell::RefCell<crate::solver::HashMap<TypeId, std::rc::Rc<dyn Any>>> = Default::default();
     }
     let any = SCRATCH.with(|s| s.borrow_mut().entry(TypeId::of::<T>()).or_insert_with(|| std::rc::Rc::new(T::default())).clone());
     any.downcast::<T>().unwrap_or_else(|_| unreachable!("keyed by its own type"))

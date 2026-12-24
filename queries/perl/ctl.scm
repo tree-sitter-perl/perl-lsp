@@ -6,10 +6,12 @@
 ;                             that runs before the first test
 ;   @ctl.cond                 the condition its arms are taken on
 ;   @ctl.then / @ctl.else     what runs where the condition holds / fails
+;   @ctl.else.unset           what runs where the condition's value is unset
 ;   @ctl.loop.body            what a loop runs while its test holds
 ;   @ctl.loop.step            what runs after each pass, before the next test
 ;   @ctl.loop.list            what a loop iterates: runs once, before the first test
 ;   @ctl.block.next           a block `last` and `next` leave, testing nothing
+;   @ctl.block.return         a block a `return` leaves, landing past it
 ;   @ctl.try / @ctl.try.quiet a body and what runs where it dies
 ;   @ctl.try.body / .catch / .finally   its arms
 ;   @ctl.raise    where a tried body may die
@@ -35,20 +37,31 @@
 (postfix_conditional_expression . (_) @ctl.else "unless" condition: (_) @ctl.cond) @ctl.branch
 
 ; ---- ?: and the short-circuits ----
-; `//`'s right runs where its left is undefined: the else of a definedness
-; test. `xor` evaluates both sides, so it decides nothing.
+; `//`'s right runs where its left is undefined; a left that is defined and
+; false skips it and still fails the test around. `xor` evaluates both
+; sides, so it decides nothing.
 (conditional_expression condition: (_) @ctl.cond consequent: (_) @ctl.then) @ctl.branch
 (conditional_expression condition: (_) @ctl.cond alternative: (_) @ctl.else) @ctl.branch
 (lowprec_logical_expression left: (_) @ctl.cond "and" right: (_) @ctl.then) @ctl.branch
 (lowprec_logical_expression left: (_) @ctl.cond "or" right: (_) @ctl.else) @ctl.branch
 (binary_expression left: (_) @ctl.cond "&&" right: (_) @ctl.then) @ctl.branch
-(binary_expression left: (_) @ctl.cond ["||" "//"] right: (_) @ctl.else) @ctl.branch
+(binary_expression left: (_) @ctl.cond "||" right: (_) @ctl.else) @ctl.branch
+(binary_expression left: (_) @ctl.cond "//" right: (_) @ctl.else.unset) @ctl.branch
+; `$x ||= f()` is `$x || ($x = f())`: the right side runs, and the write
+; lands, only where the target's test sends it there.
+(assignment_expression left: (_) @ctl.cond "&&=" right: (_) @ctl.then) @ctl.branch
+(assignment_expression left: (_) @ctl.cond "||=" right: (_) @ctl.else) @ctl.branch
+(assignment_expression left: (_) @ctl.cond "//=" right: (_) @ctl.else.unset) @ctl.branch
+; A parameter's default runs only where the call leaves the argument out.
+[(optional_parameter default: (_) @ctl.else) (named_parameter default: (_) @ctl.else)] @ctl.branch
 
 ; ---- evaluation order ----
 ; What is written first runs first, except these parts, which run after
 ; what is written after them. A `do … while` body runs first, but a
 ; modifier's body is marked late whatever it is: later is never wrong.
-(assignment_expression left: (_) @ctl.order.late)
+; Only a plain `=` reads its target last: a compound one reads the old value
+; before its right side runs.
+(assignment_expression left: (_) @ctl.order.late "=")
 (postfix_conditional_expression . (_) @ctl.order.late)
 (postfix_loop_expression . (_) @ctl.order.late)
 (postfix_for_expression . (_) @ctl.order.late)
@@ -104,6 +117,8 @@
 (try_statement catch_block: (_) @ctl.try.catch) @ctl.try
 (try_statement finally_block: (_) @ctl.try.finally) @ctl.try
 (eval_expression (block) @ctl.try.body) @ctl.try.quiet
+; A `return` in it ends the eval, not the sub around it.
+(eval_expression (block) @ctl.block.return @ctl.loop.body)
 
 ; Where a tried block may die: a call of any kind (`die` among them), a
 ; `require`, or a division, which dies on a zero divisor. A write nothing

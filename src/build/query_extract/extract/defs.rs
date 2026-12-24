@@ -177,7 +177,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             st.minted[ix].return_home = super::scopes::enclosing_class(st).map(str::to_string);
             None
         }
-        Some(t) => (pack.annot_type)(&t.text).map(crate::model::witnesses::ReturnExpr::Concrete),
+        Some(t) => (pack.annot_type)(&t.text).map(StatedReturn::Type),
         None => None,
     };
     // Flags another pattern states about the def's name token
@@ -268,12 +268,10 @@ pub(super) fn resolve_returns(st: &mut ExtractState) {
                 let class = st.minted[ix].return_home.take();
                 class.and_then(|c| st.out.relative_class(rel, &c)).map(|c| rel.returns(c))
             }
-            None => match st.out.symbols[i].return_type.take() {
-                Some(crate::model::witnesses::ReturnExpr::Concrete(t)) => Some(crate::model::witnesses::ReturnExpr::Concrete(
-                    written_type_at(&st.out, &st.pack.names, t, written.start),
-                )),
-                other => other,
-            },
+            None => {
+                let stated = st.out.symbols[i].return_type.take();
+                stated.map(|r| r.map_stated(|t| written_type_at(&st.out, &st.pack.names, t, written.start)))
+            }
         };
         st.out.symbols[i].return_type = t;
     }
@@ -436,8 +434,8 @@ pub(super) fn dedup(st: &mut ExtractState) {
 /// `TypeName` witnesses (the alias graph).
 ///
 /// `typedef unsigned short U16` / `using U16 = unsigned short` push
-/// `TypeName("U16") → <underlying>`: a primitive leaf stays an
-/// `InferredType`; a class-shaped underlying edges to `TypeName(that)` so
+/// `TypeName("U16") → <underlying>`: a primitive stays a
+/// leaf; a class-shaped underlying edges to `TypeName(that)` so
 /// an alias chain (`typedef V16 W16`) chases; an unrecognized leaf spelling
 /// (`unsigned short` — has a space) is `ClassName(text)` so hover shows the
 /// raw spelling. Struct/union/enum tag typedefs (`typedef struct op OP`)

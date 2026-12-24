@@ -1,6 +1,6 @@
 //! Hover rendering for Perl and pack languages.
 
-use crate::model::file_analysis::Acquire;
+use crate::model::file_analysis::{Acquire, Shown};
 use super::*;
 
 /// Hover for pack languages: a presentation of the CandidateSet's hover
@@ -38,17 +38,9 @@ pub fn pack_hover_markdown(
             let recv_ty = r
                 .member_site()
                 .and_then(|m| m.invocant_span)
-                .and_then(|sp| analysis.expr_type_at_span(sp, Some(midx)))
-                .map(InferredType::into_invocant);
-            let arm_for = |cn: &str| {
-                let arms = recv_ty.as_ref().map_or(&[][..], InferredType::receiver_arms);
-                match arms {
-                    [one] => Some(one),
-                    arms => arms
-                        .iter()
-                        .find(|a| analysis.dispatch_class_of(a, Some(midx)).as_deref() == Some(cn)),
-                }
-            };
+                .and_then(|sp| analysis.expr_type_at_span(sp, Some(midx)));
+            let receiver_in =
+                |cn: &str| recv_ty.as_ref().and_then(|t| analysis.receiver_in_class(t, cn, Some(midx)));
             // A cross-file method's declaration is the projection's
             // candidate, rendered from its own file.
             let declaration = |via: &CallView<'_>, defining: &str| {
@@ -60,7 +52,7 @@ pub fn pack_hover_markdown(
                 .filter_map(|cn| {
                     // A construction names each class's constructor.
                     let field = analysis.called_member(r, cn, Some(midx))?;
-                    member_hover_on(analysis, cn, &field, want, arm_for(cn), source, language, midx, &declaration)
+                    member_hover_on(analysis, cn, &field, want, receiver_in(cn).as_ref(), source, language, midx, &declaration)
                 })
                 .collect();
             if !sections.is_empty() {
@@ -132,7 +124,7 @@ fn value_point(analysis: &FileAnalysis, point: Point) -> Point {
 /// gives there (a receiver-relative or template-substituted one).
 struct CallView<'a> {
     class: &'a str,
-    returns: Option<InferredType>,
+    returns: Option<Shown>,
 }
 
 /// The callable `member` of class `defining`, declared in another file,
@@ -294,7 +286,7 @@ fn render_symbol_hover(
     if matches!(sym.kind, FaSymKind::Variable | FaSymKind::Field | FaSymKind::Enumerator) {
         if let Some(ty) = analysis
             .declared_value_type(sym.id, type_point, module_index)
-            .filter(InferredType::is_known)
+            .and_then(Shown::known)
         {
             // Config-variant macro type → display the concrete leaf recovered
             // from the config-active variant's alias chain, not the join
@@ -318,7 +310,7 @@ fn render_symbol_hover(
                 "```{}\n{}: {}{}\n```\n\n*{}*",
                 language, sym.listed_name(), display, overlay, hover_kind_label(sym)
             );
-            out.push_str(&crate::model::file_analysis::formal_line(analysis.render_type_formal(&ty).as_deref()));
+            out.push_str(&analysis.formal_line(&ty));
             doc(&mut out);
             return out;
         }
@@ -345,18 +337,14 @@ fn render_symbol_hover(
         (None, d) => d.map(str::to_string),
     };
     let word = if via.is_some() || sym.kind == FaSymKind::Method { "class" } else { "namespace" };
-    let returns_ty = match via {
+    let returns = match via {
         Some(v) => v.returns.clone(),
-        None => analysis.symbol_return_type_via_bag_ctx(sym.id, None, module_index),
-    }
-    .filter(InferredType::is_known);
-    let returns = returns_ty.as_ref().map(|rt| analysis.render_type(rt));
-    let formal = returns_ty.as_ref().and_then(|rt| analysis.render_type_formal(rt));
+        None => analysis.symbol_return_type_via_bag_ctx(sym.id, None, module_index).and_then(Shown::known),
+    };
     let relation = returns.as_ref().and_then(|_| analysis.return_relation(sym, module_index));
-    out.push_str(&crate::model::file_analysis::callable_hover_tail(
+    out.push_str(&analysis.callable_hover_tail(
         owner.as_deref().map(|o| (word, o)),
-        returns.as_deref(),
-        formal.as_deref(),
+        returns.as_ref(),
         relation.as_ref(),
         sym.doc(),
     ));
@@ -528,25 +516,13 @@ fn member_hover_on(
     midx: &dyn crate::model::file_analysis::CrossFileLookup,
     declaration: &dyn Fn(&CallView<'_>, &str) -> Option<String>,
 ) -> Option<String> {
-    // The ref's family picks the rung: a value read never answers
-    // through a method's return.
-    let substituted = |raw: Option<InferredType>| -> Option<InferredType> {
-        let sub = recv.and_then(|t| match want.mode {
-            crate::model::file_analysis::MemberMode::Value => {
-                analysis.field_value_type(t, field, Some(midx), want)
-            }
-            crate::model::file_analysis::MemberMode::Callable => {
-                analysis.member_value_type(t, field, Some(midx), None)
-            }
-        })?;
-        (raw.as_ref() != Some(&sub)).then_some(sub)
-    };
-    // The return the call gives on `cn`: asked of `cn`, so a
-    // receiver-relative return (php's `static`) names it, and refined by
-    // the receiver's template arguments where they change it.
+    // The return the call gives on `cn`: on the receiver's own value (its
+    // template arguments refine a param-shaped return), else asked of `cn`,
+    // so a receiver-relative return (php's `static`) names it.
     let call_returns = || {
-        let raw = analysis.find_method_return_type(cn, field, Some(midx), None);
-        substituted(raw.clone()).or(raw)
+        recv.and_then(|t| analysis.member_value_type(t, field, Some(midx), None))
+            .or_else(|| analysis.find_method_return_type(cn, field, Some(midx), None))
+            .and_then(Shown::known)
     };
     let resolution = analysis.resolve_member_in_ancestors(cn, field, Some(midx), want);
     if let Some(crate::model::file_analysis::MethodResolution::Local { sym_id, .. }) = resolution {
@@ -566,11 +542,11 @@ fn member_hover_on(
         };
         return declaration(&CallView { class: cn, returns: call_returns() }, &class);
     }
-    // A param-typed field substitutes the same way (`T v_;` on `Box<int>`
-    // reads `v_: int`).
-    if let Some(sub) =
-        substituted(analysis.field_type_on_class(cn, field, Some(midx), want))
-    {
+    // A param-typed field reads through the receiver's arguments (`T v_;`
+    // on `Box<int>` reads `v_: int`); one they leave as declared takes the
+    // richer lines below.
+    let declared = analysis.field_type_on_class(cn, field, Some(midx), want);
+    if let Some(sub) = recv.and_then(|t| analysis.field_value_type(t, field, Some(midx), want)).filter(|t| Some(t) != declared.as_ref()) {
         return Some(format!(
             "```{}\n{}: {}\n```\n\n*field*",
             language,

@@ -23,8 +23,8 @@ pub fn index_pack_language(
     progress: Option<&(dyn Fn(usize, usize) + Sync)>,
     // Slice-2 rehydration LRU byte cap (`maxCacheMb * 1 MiB`). The resident
     // pack analyses are bag-stripped after indexing; a type query into an
-    // evicted file rehydrates its exact bag from SQLite into this cap. `0`
-    // disables retention (rehydrate-and-drop). See `docs/adr/memory-slice-2-lru.md`.
+    // evicted file rehydrates its exact bag from SQLite into this cap.
+    // See `docs/adr/memory-slice-2-lru.md`.
     bag_cache_bytes: usize,
 ) -> usize {
     use crate::build::source_files;
@@ -429,13 +429,13 @@ pub fn index_pack_language(
             );
         }
     }
-    if std::env::var_os("PERL_LSP_MEM_REPORT").is_some() {
+    if crate::util::settings::Instrument::MemReport.on() {
         eprintln!("[mem-report] {}", crate::build::cpp_reparse::cache_size_report());
     }
     // Heap-composition of the resident pack `FileAnalysis` set — the Slice-2
     // eviction target (`docs/adr/memory-slice-2-lru.md`). Env-gated, inert by
     // default, no query-path cost.
-    if std::env::var_os("PERL_LSP_HEAP_DUMP").is_some() || crate::util::json_sink::Sink::Heap.requested() {
+    if crate::util::settings::Instrument::HeapDump.on() || crate::util::json_sink::Sink::Heap.requested() {
         let mut agg = crate::model::file_analysis::HeapBreakdown::default();
         let mut hj = crate::model::file_analysis::HeapJson::new();
         index.for_each_registered_file(&mut |cached| {

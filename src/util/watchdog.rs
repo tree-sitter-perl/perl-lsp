@@ -71,12 +71,9 @@ fn rss_kb() -> Option<u64> {
 /// No-op when neither is set, so a normal run pays one env read and nothing
 /// else. Idempotent in effect: arming twice just costs a second poller.
 pub fn arm() {
-    let max_rss_mb: Option<u64> = std::env::var("PERL_LSP_MAX_RSS_MB")
-        .ok()
-        .and_then(|v| v.parse().ok());
-    let max_secs: Option<u64> = std::env::var("PERL_LSP_MAX_SECONDS")
-        .ok()
-        .and_then(|v| v.parse().ok());
+    use super::settings::Budget;
+    let max_rss_mb: Option<u64> = Budget::MaxRss.number();
+    let max_secs: Option<u64> = Budget::MaxSeconds.number();
 
     // The SIGTERM path arms unconditionally: an external stop should always
     // flush what was learned, whether or not a self-cap was asked for.

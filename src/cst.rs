@@ -345,21 +345,17 @@ fn is_perl(node: Node) -> bool {
 }
 
 /// Declare a zero-copy typed wrapper for one grammar node kind. Generated
-/// surface: `cast(node)` (kind-checked), `node()`, and one
-/// `Option<Node>`-returning accessor per listed field.
+/// surface: `cast(node)` (kind-checked) and one `Option<Node>`-returning
+/// accessor per listed field.
 macro_rules! typed_node {
     ($(#[$meta:meta])* $name:ident($kind:ident) { $($(#[$fmeta:meta])* $field:ident: $variant:ident),* $(,)? }) => {
         $(#[$meta])*
         #[derive(Clone, Copy)]
         pub(crate) struct $name<'a>(Node<'a>);
 
-        #[allow(dead_code)]
         impl<'a> $name<'a> {
             pub(crate) fn cast(node: Node<'a>) -> Option<Self> {
                 node.is(Kind::$kind).then_some(Self(node))
-            }
-            pub(crate) fn node(&self) -> Node<'a> {
-                self.0
             }
             $(
                 $(#[$fmeta])*
@@ -376,23 +372,6 @@ typed_node! {
     MethodCall(MethodCallExpression) {
         invocant: Invocant,
         method: Method,
-        arguments: Arguments,
-    }
-}
-
-typed_node! {
-    /// `name(args)` — the parenthesized call form.
-    FunctionCall(FunctionCallExpression) {
-        function: Function,
-        arguments: Arguments,
-    }
-}
-
-typed_node! {
-    /// `name args` — no parens; also `bless { ... }`.
-    AmbiguousFunctionCall(AmbiguousFunctionCallExpression) {
-        function: Function,
-        arguments: Arguments,
     }
 }
 
@@ -404,8 +383,10 @@ typed_node! {
 pub(crate) enum AssignOp {
     /// `=` — the value is the RHS.
     Plain,
-    /// `||=` / `//=` — the old value when true/defined, else the RHS.
-    Fallback,
+    /// `||=` — the old value when true, else the RHS.
+    OrElse,
+    /// `//=` — the old value when defined, else the RHS.
+    DefinedOr,
     /// `&&=` — the RHS when the old value is true, else the (false) old value.
     AndThen,
     /// `.=` — string append.
@@ -423,7 +404,7 @@ impl AssignOp {
     /// Whether the value can be the RHS itself, so facts about the RHS (its
     /// type, the call it came from) are facts about the target.
     pub(crate) fn carries_rhs(self) -> bool {
-        matches!(self, AssignOp::Plain | AssignOp::Fallback | AssignOp::AndThen)
+        matches!(self, AssignOp::Plain | AssignOp::OrElse | AssignOp::DefinedOr | AssignOp::AndThen)
     }
 }
 
@@ -464,22 +445,31 @@ pub(crate) fn scalar_assign_target(node: Node) -> Option<Node> {
     matches!(target.kind_of(), Kind::Scalar | Kind::HashElementExpression | Kind::ArrayElementExpression).then_some(target)
 }
 
-/// The operator of an `assignment_expression`. `None` for any other kind, or
-/// an operator this table doesn't know.
+/// The operator of an `assignment_expression`, or of a signature parameter's
+/// default. `None` for any other kind, or an operator this table doesn't know.
 pub(crate) fn assign_op(node: Node) -> Option<AssignOp> {
-    if !node.is(Kind::AssignmentExpression) {
-        return None;
+    let named = |op: Node| {
+        Some(match op.kind() {
+            "=" => AssignOp::Plain,
+            "||=" => AssignOp::OrElse,
+            "//=" => AssignOp::DefinedOr,
+            "&&=" => AssignOp::AndThen,
+            ".=" => AssignOp::Append,
+            "x=" => AssignOp::Repeat,
+            "+=" | "-=" | "*=" | "/=" | "%=" | "**=" | "<<=" | ">>=" => AssignOp::Numeric,
+            "|=" | "&=" | "^=" => AssignOp::Bitwise,
+            _ => return None,
+        })
+    };
+    match node.kind_of() {
+        Kind::AssignmentExpression => named(node.field(Field::Operator)?),
+        // The grammar names no field for a parameter's: it is the one of
+        // its tokens this table knows.
+        Kind::OptionalParameter | Kind::NamedParameter => {
+            (0..node.child_count()).filter_map(|i| node.child(i)).filter(|c| !c.is_named()).find_map(named)
+        }
+        _ => None,
     }
-    Some(match node.field(Field::Operator)?.kind() {
-        "=" => AssignOp::Plain,
-        "||=" | "//=" => AssignOp::Fallback,
-        "&&=" => AssignOp::AndThen,
-        ".=" => AssignOp::Append,
-        "x=" => AssignOp::Repeat,
-        "+=" | "-=" | "*=" | "/=" | "%=" | "**=" | "<<=" | ">>=" => AssignOp::Numeric,
-        "|=" | "&=" | "^=" => AssignOp::Bitwise,
-        _ => return None,
-    })
 }
 
 /// The shape of a literal, whatever grammar kind spells it. Readers match on
@@ -594,6 +584,68 @@ pub(crate) fn argument_list<'a>(call: Node<'a>) -> Option<Node<'a>> {
         }
         _ => call.field(Field::Arguments),
     }
+}
+
+/// What an expression that ends its callable hands the caller.
+pub(crate) enum HandedBack<'a> {
+    /// A value it spells: a `return`'s, or that of the sub a `goto &f` runs
+    /// in this one's place. `None` for a bare `return;`.
+    Value(Option<Node<'a>>),
+    /// `goto EXPR` picks a sub or a label as it runs, so its value may be any.
+    Unseen,
+}
+
+/// What `node` hands its callable's caller, for a `return` or a `goto` out of
+/// it. A `goto LABEL` stays in the code around it and hands nothing back.
+pub(crate) fn handed_back<'a>(node: Node<'a>) -> Option<HandedBack<'a>> {
+    match node.kind_of() {
+        Kind::ReturnExpression => Some(HandedBack::Value(nth_element(node, 0))),
+        Kind::GotoExpression => {
+            let to = nth_element(node, 0)?;
+            // `&f`, `&$f`, `&{..}`: a call by its sub. `f()` is one by its
+            // word, whose value is what the `goto` takes.
+            let by_sub = |call: Node<'a>| call.field(Field::Function).is_some_and(|f| nth_element(f, 0).is_some());
+            match to.kind_of() {
+                Kind::Label => None,
+                Kind::FunctionCallExpression if by_sub(to) => Some(HandedBack::Value(Some(to))),
+                _ => Some(HandedBack::Unseen),
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The code value a call runs: `$f` in `$f->(1)`, `&$f(1)`, `&{ $f };`.
+/// `None` for a call by name.
+pub(crate) fn called_value<'a>(call: Node<'a>) -> Option<Node<'a>> {
+    match call.kind_of() {
+        Kind::CoderefCallExpression => nth_element(call, 0),
+        Kind::FunctionCallExpression => {
+            let by = nth_element(call.field(Field::Function)?, 0)?;
+            match by.is(Kind::CodeDerefExpression) {
+                true => lone_expression(nth_element(by, 0)?),
+                false => nth_element(by, 0).filter(|v| v.is(Kind::Scalar)),
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The sub a call names with its sigil (`&f`, `&f(1)`, `&Foo::f;`), without
+/// it: always a sub, never the builtin of that name. `None` for a call by
+/// its word, and for one of a value (`&$f`, `&{..}`).
+pub(crate) fn sub_by_sigil<'a>(call: Node<'a>, src: &'a [u8]) -> Option<&'a str> {
+    let named = call.is(Kind::FunctionCallExpression).then(|| call.field_text(Field::Function, src)).flatten()?;
+    named.strip_prefix('&').filter(|n| !n.is_empty() && n.chars().all(|c| c.is_alphanumeric() || c == '_' || c == ':'))
+}
+
+/// `&f;` / `&$f;`: a call by sigil with no parentheses, which runs its sub on
+/// the caller's own `@_`. `&f()` passes an empty list.
+pub(crate) fn hands_args_on(call: Node<'_>, src: &[u8]) -> bool {
+    call.is(Kind::FunctionCallExpression)
+        && call.field_text(Field::Function, src).is_some_and(|f| f.starts_with('&'))
+        && call.field(Field::Arguments).is_none()
+        && !call.utf8_text(src).is_ok_and(|t| t.ends_with(')'))
 }
 
 /// The word a call names its callee by (`f(..)`, `f ..`, a named unary);
@@ -769,6 +821,18 @@ pub(crate) fn is_assignment_target<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -
     }) || list_assignment_target_of(syn, node).is_some()
 }
 
+/// Whether the place `node` reads is written where it stands: stored into,
+/// edited in place (`=~ s///`), or handed out by reference.
+pub(crate) fn is_written_through<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -> bool {
+    is_assignment_target(syn, node)
+        || syn.parent(node).is_some_and(|p| {
+            p.is(Kind::RefgenExpression)
+                || p.is(Kind::BinaryExpression)
+                    && p.field(Field::Left) == Some(node)
+                    && p.field(Field::Right).is_some_and(|r| r.is(Kind::SubstitutionRegexp) || r.is(Kind::TransliterationExpression))
+        })
+}
+
 /// What an assignment's target names through `local`: `local $h{k} = v`
 /// assigns `$h{k}` as `$h{k} = v` does (the localizing saves the old value
 /// for the dynamic scope's end). A target that localizes a list or nothing
@@ -805,11 +869,7 @@ pub(crate) fn is_value_reset_target<'t>(syn: &SyntaxForest<'t>, node: Node<'t>, 
     }
     parent.is_some_and(|p| match p.kind_of() {
         Kind::UndefExpression | Kind::LocalizationExpression => true,
-        Kind::Func1opCallExpression => p
-            .child(0)
-            .and_then(|k| k.utf8_text(source).ok())
-            .is_some_and(crate::model::builtins::removes_its_element_argument),
-        _ => false,
+        _ => callee_word(p, source).is_some_and(crate::model::builtins::removes_its_element_argument),
     })
 }
 
@@ -1125,29 +1185,26 @@ pub(crate) fn is_positional_receiver(node: Node, src: &[u8]) -> bool {
     arg_slot_index(node, src).is_some_and(|i| i.utf8_text(src).ok() == Some("0"))
 }
 
-/// A call of builtin `op` written with no argument (`shift`, `pop`,
-/// `shift()`), which defaults to the argument array.
-pub(crate) fn is_bare_call_of(node: Node, src: &[u8], op: &str) -> bool {
-    match node.kind_of() {
-        Kind::Bareword => node.utf8_text(src).ok() == Some(op),
-        Kind::Func1opCallExpression => {
-            nth_element(node, 0).is_none() && node.child(0).and_then(|c| c.utf8_text(src).ok()) == Some(op)
-        }
-        Kind::AmbiguousFunctionCallExpression | Kind::FunctionCallExpression => node.field_text(Field::Function, src) == Some(op),
-        _ => false,
-    }
+/// The end of the argument array (`0` its first slot, `-1` its last) a
+/// `shift` or `pop` written with no argument takes off (`shift`,
+/// `shift()`, `CORE::shift`): it defaults to that array.
+pub(crate) fn bare_list_end_taken(node: Node, src: &[u8]) -> Option<i32> {
+    let name = match node.kind_of() {
+        Kind::Bareword => node.utf8_text(src).ok(),
+        _ if argument_list(node).is_none() => callee_word(node, src),
+        _ => None,
+    };
+    name.and_then(crate::model::builtins::takes_list_end)
 }
 
 /// `shift`, or `shift @_` spelled out: one pull off the head of the
 /// argument array.
 pub(crate) fn shifts_arg_array(node: Node, src: &[u8]) -> bool {
-    if is_bare_call_of(node, src, "shift") {
+    if bare_list_end_taken(node, src) == Some(0) {
         return true;
     }
-    node.is(Kind::Func1opCallExpression)
-        && node.child(0).and_then(|c| c.utf8_text(src).ok()) == Some("shift")
-        && nth_element(node, 1).is_none()
-        && nth_element(node, 0).is_some_and(|a| a.is(Kind::Array) && names_arg_array(a, src))
+    callee_word(node, src).and_then(crate::model::builtins::takes_list_end) == Some(0)
+        && matches!(call_args(node)[..], [a] if a.is(Kind::Array) && names_arg_array(a, src))
 }
 
 /// `no Module LIST`: a `use_statement` led by the `no` keyword (the grammar
@@ -1258,14 +1315,56 @@ pub(crate) fn deref_operand<'a>(node: Node<'a>) -> Option<Node<'a>> {
 /// that is more than one expression.
 pub(crate) fn deref_operand_expr<'a>(node: Node<'a>) -> Option<Node<'a>> {
     let operand = deref_operand(node)?;
-    if !operand.is(Kind::Block) {
-        return Some(operand);
+    match operand.is(Kind::Block) {
+        true => lone_expression(operand),
+        false => Some(operand),
     }
-    let mut stmts = operand.elements();
+}
+
+/// The one expression `block` holds; `None` for a block that is more.
+fn lone_expression<'a>(block: Node<'a>) -> Option<Node<'a>> {
+    let mut stmts = block.elements();
     let stmt = stmts.next().filter(|s| s.is(Kind::ExpressionStatement))?;
     let mut exprs = stmt.elements();
     let expr = exprs.next()?;
     (stmts.next().is_none() && exprs.next().is_none()).then_some(expr)
+}
+
+/// The reference an array or hash, a slice of one or its length is reached
+/// through: `$r` in `@$r`, `%{ $r }`, `$r->%*`, `@$r{…}`, `$r->@[0]` and
+/// `$#$r`. `None` for a named one.
+pub(crate) fn container_reference<'a>(node: Node<'a>) -> Option<Node<'a>> {
+    match node.kind_of() {
+        Kind::ArrayDerefExpression | Kind::HashDerefExpression | Kind::ArraylenDerefExpression => node.elements().next(),
+        Kind::SliceExpression | Kind::KeyvalExpression => {
+            let through = node.field(Field::Hashref).or_else(|| node.field(Field::Arrayref));
+            through.or_else(|| node.field(Field::Hash).or_else(|| node.field(Field::Array)).and_then(deref_operand_expr))
+        }
+        _ => deref_operand_expr(node),
+    }
+}
+
+/// The sigil of the array or hash `node` is the whole of (`@a`, `%$r`,
+/// `$r->@*`), however it is reached.
+pub(crate) fn whole_container(node: Node) -> Option<Sigil> {
+    match node.kind_of() {
+        Kind::Array | Kind::ArrayDerefExpression => Some(Sigil::Array),
+        Kind::Hash | Kind::HashDerefExpression => Some(Sigil::Hash),
+        _ => None,
+    }
+}
+
+/// The sigil of the array or hash an assignment to `left` stores whole
+/// (`@a = …`, `my %h = …`, `local @a = …`, `%$r = …`).
+pub(crate) fn assigned_container(left: Node) -> Option<Sigil> {
+    let declared = left.field(Field::Variable).filter(|_| left.is(Kind::VariableDeclaration));
+    whole_container(declared.unwrap_or_else(|| localized_target(left)))
+}
+
+/// [`whole_container`] reached through a reference (`%$r`): a write of it
+/// is a write to what the reference holds, and names no variable.
+pub(crate) fn whole_referent(node: Node) -> Option<Sigil> {
+    whole_container(node).filter(|_| !matches!(node.kind_of(), Kind::Array | Kind::Hash) || deref_operand(node).is_some())
 }
 
 /// The deref `node` is the operand of (`@$r`, `@{ $r }`, `$r->@*`), if
@@ -1349,6 +1448,21 @@ fn access_base(node: Node) -> Option<(Node, bool)> {
     Some((node.elements().next()?, true))
 }
 
+/// The element or slice access that subscripts `node`, however the deref
+/// between them is spelled: `$x->{a}{b}`, `${$x->{a}}{b}`, `@{$x->{a}}{..}`
+/// and `$x->{a}->@{..}` all subscript `$x->{a}`.
+pub(crate) fn subscript_of<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -> Option<Node<'t>> {
+    let base_of = |base: Node<'t>| {
+        let access = syn.parent(base)?;
+        let subscripts = matches!(
+            access.kind_of(),
+            Kind::HashElementExpression | Kind::ArrayElementExpression | Kind::SliceExpression | Kind::KeyvalExpression
+        );
+        (subscripts && access_base(access).is_some_and(|(b, _)| b == base)).then_some(access)
+    };
+    base_of(node).or_else(|| base_of(deref_of(syn, node)?))
+}
+
 /// The operand an element access subscripts through the reference it
 /// holds (`$x` in `$x->[0]`, `$x->{a}` in `$x->{a}[0]`); `None` for a
 /// named container (`$a[0]`, `$h{k}`).
@@ -1396,7 +1510,7 @@ pub(crate) fn deref_of_part(node: Node) -> Option<(Node, crate::model::file_anal
 /// The autovivification category of an element access: the context of
 /// the outermost access in its chain, since `$x->{a}{b} = 1` stores
 /// through `$x->{a}` too, and `exists $x->{a}{b}` probes through it.
-pub(crate) fn vivify_context<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -> crate::model::file_analysis::VivifyContext {
+pub(crate) fn vivify_context<'t>(syn: &SyntaxForest<'t>, node: Node<'t>, src: &[u8]) -> crate::model::file_analysis::VivifyContext {
     use crate::model::file_analysis::{VivifyAccess, VivifyContext};
     let mut n = node;
     let parent = loop {
@@ -1414,11 +1528,14 @@ pub(crate) fn vivify_context<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -> crat
     match parent.kind_of() {
         Kind::AssignmentExpression if is_left => VivifyContext::Is(VivifyAccess::Store),
         Kind::AssignmentExpression => VivifyContext::Is(VivifyAccess::Fetch),
-        Kind::Func1opCallExpression => match parent.child(0).map(|c| c.kind()) {
-            Some("exists") => VivifyContext::Is(VivifyAccess::Exists),
-            Some("delete") => VivifyContext::Is(VivifyAccess::Delete),
-            _ => VivifyContext::FetchOrStore,
-        },
+        Kind::Func1opCallExpression | Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => {
+            use crate::model::builtins::{asks_of_operand, removes_its_element_argument, Asked};
+            match callee_word(parent, src) {
+                Some(op) if asks_of_operand(op) == Some(Asked::Exists) => VivifyContext::Is(VivifyAccess::Exists),
+                Some(op) if removes_its_element_argument(op) => VivifyContext::Is(VivifyAccess::Delete),
+                _ => VivifyContext::FetchOrStore,
+            }
+        }
         Kind::ConditionalStatement | Kind::LoopStatement | Kind::ConditionalExpression if is_condition => {
             VivifyContext::Is(VivifyAccess::Fetch)
         }
@@ -1673,6 +1790,80 @@ pub(crate) fn plain_string_literal_text(node: Node, src: &[u8]) -> Option<String
         content = c.utf8_text(src).ok().map(|s| s.to_string());
     }
     content.filter(|s| !s.is_empty())
+}
+
+/// The value of a quoted node whose text is all there: its escapes read,
+/// empty for an empty literal. `None` where it interpolates, or where an
+/// escape says more than one character plainly (`\x41`, `\Q`).
+pub(crate) fn whole_string_value(node: Node, src: &[u8]) -> Option<String> {
+    let interpolates = match node.kind_of() {
+        Kind::InterpolatedStringLiteral => true,
+        Kind::StringLiteral => false,
+        _ => return None,
+    };
+    let Some(content) = string_content(node) else { return Some(String::new()) };
+    let mut out = String::new();
+    let mut at = content.start_byte();
+    for escape in content.named() {
+        out.push_str(std::str::from_utf8(src.get(at..escape.start_byte())?).ok()?);
+        at = escape.end_byte();
+        let said = escape.text(src)?.strip_prefix('\\')?;
+        match escape.kind_of() {
+            Kind::EscapedDelimiter => out.push_str(said),
+            Kind::EscapeSequence if !interpolates => out.push_str(said),
+            Kind::EscapeSequence => out.push(match said {
+                "n" => '\n',
+                "t" => '\t',
+                "r" => '\r',
+                "f" => '\x0c',
+                "a" => '\x07',
+                "e" => '\x1b',
+                "b" => '\x08',
+                _ => {
+                    let mut chars = said.chars();
+                    let c = chars.next().filter(|c| !c.is_alphanumeric())?;
+                    if chars.next().is_some() {
+                        return None;
+                    }
+                    c
+                }
+            }),
+            _ => return None,
+        }
+    }
+    out.push_str(std::str::from_utf8(src.get(at..content.end_byte())?).ok()?);
+    Some(out)
+}
+
+/// Whether a bareword is the name its statement or call is about (a sub's
+/// own name, a package's, a module's, the function a call names), not a
+/// value of its own. `no Foo;` is a `use_statement` here too.
+pub(crate) fn is_name_slot<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -> bool {
+    let Some(parent) = syn.parent(node) else { return false };
+    match parent.kind_of() {
+        Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => {
+            parent.field(Field::Function).is_some_and(|f| f.id() == node.id())
+        }
+        Kind::SubroutineDeclarationStatement
+        | Kind::MethodDeclarationStatement
+        | Kind::PackageStatement
+        | Kind::ClassStatement
+        | Kind::UseStatement
+        | Kind::RequireExpression => true,
+        _ => false,
+    }
+}
+
+/// The declared name a variable node reads: `$x` for `$x` and `${x}`, `@x`
+/// for `$x[0]`, `@x[..]` and `$#x`, `%x` for `$x{k}`. `None` for a deref
+/// (its operand is a node of its own) and for any other node.
+pub(crate) fn variable_named<'t>(syn: &SyntaxForest<'t>, node: Node<'t>, src: &'t [u8]) -> Option<String> {
+    match node.kind_of() {
+        Kind::ContainerVariable | Kind::SliceContainerVariable | Kind::KeyvalContainerVariable | Kind::Arraylen => {
+            canonical_container_name(syn, node, src)
+        }
+        _ => canonical_var_name(node, src),
+    }
 }
 
 /// Span of the `string_content` inside a quoted node (selection span);
@@ -2013,25 +2204,6 @@ pub(crate) fn modifier_runs_head_first<'a>(modifier: Node<'a>) -> Option<(Node<'
     (!body_first).then_some((stmt, head))
 }
 
-/// The scalar wrapped by a container node's deref varname (`@$h{…}` —
-/// `slice_container_variable > varname > scalar`). `None` for plain
-/// (non-deref) containers, whose varname is a leaf.
-pub(crate) fn varname_inner_scalar_text<'a>(node: Node<'a>, src: &'a [u8]) -> Option<String> {
-    for i in 0..node.named_child_count() {
-        let c = node.named_child(i)?;
-        if !c.is(Kind::Varname) {
-            continue;
-        }
-        for j in 0..c.named_child_count() {
-            let gc = c.named_child(j)?;
-            if gc.is(Kind::Scalar) {
-                return gc.text(src).map(|s| s.to_string());
-            }
-        }
-    }
-    None
-}
-
 /// `$v->{k}` (arrow deref of the scalar's referent) vs `$foo{k}`
 /// (element of `%foo` spelled with a `$` sigil): same node kind,
 /// different variable — only the arrow form goes through the scalar.
@@ -2047,30 +2219,6 @@ pub(crate) fn element_arrow_deref(element: Node, src: &[u8]) -> bool {
     };
     src.get(container.end_byte()..sub.start_byte())
         .is_some_and(|gap| gap.windows(2).any(|w| w == b"->"))
-}
-
-/// `node` is a value its callable hands to the caller: the operand of a
-/// `return`, or the value of the body's last statement, itself, a
-/// reference to it (`return \%h`), one of a returned list's values, or a
-/// value of a literal the return builds (`return [$n->{a}, $n->{b}]`).
-/// The frame ends there, so nothing in it holds the value afterwards.
-pub(crate) fn is_returned_value<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -> bool {
-    let mut at = node;
-    while let Some(p) = syn.parent(at) {
-        match p.kind_of() {
-            Kind::ReturnExpression => return true,
-            Kind::RefgenExpression | Kind::ListExpression | Kind::AnonymousArrayExpression | Kind::AnonymousHashExpression => at = p,
-            Kind::ExpressionStatement => {
-                return syn.parent(p).is_some_and(|body| {
-                    body.is(Kind::Block)
-                        && syn.is_last_element(body, p)
-                        && syn.parent(body).is_some_and(|c| is_callable_boundary(c.kind_of()))
-                })
-            }
-            _ => return false,
-        }
-    }
-    false
 }
 
 /// True when this node is the *container* of an element access —

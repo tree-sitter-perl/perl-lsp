@@ -125,6 +125,14 @@ rule lives in one place (the parametric ADR's per-flavor
 methods), evaluated whether the value arrives via direct
 emission or through `ReturnExpr` substitution.
 
+### A name the file gives more than once
+
+`*f = sub {…}` and `*f = \&g` install a sub over whatever the name held, and
+which one a call reaches depends on when it runs (`sub mtime { *mtime = sub
+{…}; goto &mtime }` answers through both). So each later install of a name is
+one more return arm of the first (`join_glob_installs`), and may end any way.
+A sub told apart by its argument count still reads only its own arms.
+
 ### Class-scoped union via `publish_class_accessor_union`
 
 When two symbols with the same name carry distinct per-arity
@@ -211,7 +219,13 @@ states, exactly as before.
   (`None`), so nothing past it substitutes. A signature parameter is a
   `Projected` edge to its `@_` slot (`visit_decl.rs::push_param_slot`;
   a `method` signature starts at slot 1), so every binding spelling —
-  list assign, `shift`, `$_[N]`, signature — reads the one window.
+  list assign, `shift`, `$_[N]`, signature — reads the one window. One
+  with a default (`$d = D`) is the first value of the list `(@_[N..], D)`:
+  what was passed, undef among it, else the default (an entry made only
+  where the ones before it give nothing, `EntryGives::OneIfReached`: one
+  that dies leaves the list built); `//=` and `||=` read
+  as `$_[N] // D` and `$_[N] || D`. The default runs only where the
+  argument is missing, so `queries/perl/ctl.scm` makes it a branch's arm.
 - **The query substitutes.** `ReducerQuery::args` is a `CallArgs`, a
   typed call frame: only a call mints one (`CallArgs::passed` — an
   `Invoke`, a free-name ask, or a question that is itself a call, like a
@@ -261,7 +275,7 @@ are scalar; a statement that is not the callable's last is void. A
 (`SiteDemand::Caller`): a tail call forwards the demand it was asked
 under, and forwarding is not a read, so only a callee whose answer turns
 on it makes the caller binder-dependent. The last statement of a `do` /
-`eval` block takes the demand on the block, of a `map` callback a list,
+`eval` block, and a `return` that ends an `eval`, takes the demand on the block, of a `map` callback a list,
 of a `grep` / `sort` callback one value.
 
 Only a call takes a demand. Anything else where one value is asked of it
@@ -277,8 +291,8 @@ a short-circuit read as one value, whose tested side always is. The
 expression's own value stays its value as written. `ScalarReads` is the
 rule, by the expression's kind: an array or hash gives its count, a comma
 list its last slot, a list assignment the count of its right side, a `do`
-/ `eval` block its last statement's read as one (the operator moves
-inside), a builtin what its `model::builtins` row states as one value
+block its last statement's read as one (the operator moves inside), a
+builtin what its `model::builtins` row states as one value
 (`grep`, `map`, `keys`, `values`, `split` a count; `reverse`,
 `localtime`, `caller` a string; `stat` whether it succeeded; `sort`,
 `each`, `unpack` nothing typed), and a call to a sub its value, since it
@@ -289,8 +303,11 @@ A return arm runs under the demands the conditions in force at it leave
 (`Builder::conditions_in_force`, read off `queries/perl/ctl.scm`):
 `wantarray` holding is list, failing is scalar or void; `defined
 wantarray` is list or scalar. An early `return … unless wantarray` leaves
-list holding below it. A returned choice whose test is the demand, or
-whose arms read otherwise as one value, is two arms. The arm also states
+list holding below it. A returned value made of choices, `do`s and
+`eval`s is one arm per way out of it (`Builder::ways_out`) where one of
+them runs only under some demands or reads otherwise as one value; an
+`eval`'s ways are its returns, its end and the undef a die leaves
+(`Builder::eval_ways`, which its own value folds too). The arm also states
 what it gives where one value is asked, by the same rule (`ScalarReads`):
 `return grep …` is a count to a caller asking one value and the list to
 one asking a list. Both ride the arm as
@@ -312,7 +329,8 @@ one: `my ($self, $name) = (shift, shift); return … unless @_` is
 A call's `arity_hint` is the length of the list it passes, measured where
 the call is read: a spread argument (`f(@pair)`, `f(%h)`) gives its values
 when its list is exact, and leaves the arity unknown otherwise — never a
-guess. `@_` is one more such list. The build mints it as
+guess. `@_` is one more such list, passed by `f(@_)` and by a call by sigil
+with no parentheses (`&f;`, `goto &f`). The build mints it as
 `CallArg::Window` (the syntax fact: this entry is the callable's own
 argument array); under the call that entered that callable its length is
 what the call passed less the shifts the window has pulled where `@_` is

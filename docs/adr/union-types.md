@@ -134,8 +134,11 @@ spellings of one type serialize to the same bytes (the engine hashes
 bincode bytes; there is no `HashSet` in the type).
 `file_analysis/join_law_tests.rs` holds it to the laws over generated
 values. Each value has one spelling for that: a shape's keys stand in
-`key_order` (`SharedKeys::in_order`, whoever makes the shape), a proven key
-nothing types is `None`, an array nothing is known of is `ArrayRef`.
+`key_order` (`SharedKeys::in_order`, whoever makes the shape), a union's arms
+in `arm_order` (`UnionArms::of`), a proven key nothing types is `None`, an
+array nothing is known of is `ArrayRef`. A container that needs a part with
+no value is `Never`, joined alone or beside another, and handed to the solver
+it goes through the literal's own constructor (`Core::built`).
 
 Two gaps are named there: where a list is a map (`ListIntoMap`) a list's
 positions are kept or dropped by whether it met a map first
@@ -147,14 +150,15 @@ level (`TODO(recursion-normal-form)`).
 The cap is no part of the join. A union cut to `Unknown` half way through a
 fold has forgotten arms a later value would have absorbed (`A1|A2|Int|Str|
 Regexp` is over the cap; with their parent `Base` it is `Base|Int|Str|
-Regexp`), so no capped join is associative. The join is exact at every
-depth and its answer is widened once, when the outermost join returns
+Regexp`), so no capped join is associative. The join is exact at every depth
+and its answer is widened once, when the outermost join returns
 (`as_one_join`, `InferredType::widened`): every union wider than the cap,
-wherever it lies in the value. Whatever joins more than two values to one
-answer (`join_all`, a list's slots merged, a graph node's members) is one
-join, so the same values widen to the same answer in any order. A widened
-answer joined again is a new join: `join(join(a, b), c)` and `join(a,
-join(b, c))` may differ where one of them crossed the cap.
+wherever it lies in the value. A step answered by the value store is a step
+like any other, so the store caps only a join nothing stands around. Whatever
+joins more than two values to one answer (`join_all`, a list's slots merged, a
+graph node's members) is one join, so the same values widen to the same answer
+in any order. A widened answer joined again is a new join: `join(join(a, b),
+c)` and `join(a, join(b, c))` may differ where one of them crossed the cap.
 
 Two strings `ref`/`blessed` gave (`RefTagOf`) name different subjects, so
 they stay two arms, as two lists of different lengths do; merging them to
@@ -163,6 +167,10 @@ later member may be (`ref $x` with `Foo`, then a `Foo`). They count as one
 kind at the cap and merge to `String` past it, and they print as one
 `String`. A string that names a class is taken in by that class and by its
 ancestors.
+
+A class takes in another only where the order goes one way
+(`TypeOrder::takes_in`): two classes that inherit from each other stay two
+arms, or the join would keep whichever it met last.
 
 Inside one outermost join, a pair of shared parts is joined once: two
 keyed shapes or two lists that meet the same pair of shared part lists

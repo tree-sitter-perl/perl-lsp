@@ -1,6 +1,6 @@
 //! The query skeleton's extraction, pattern by pattern.
 
-use crate::model::file_analysis::Acquire;
+use crate::model::file_analysis::{Acquire, InferredType};
 use super::*;
 use crate::build::packs::*;
 
@@ -1322,7 +1322,7 @@ fn cmake_cross_file_function_rename_and_subdirectory_resolution() {
 #[test]
 fn python_union_annotations_are_unions() {
     use crate::model::file_analysis::format_inferred_type;
-    let at = python_pack().annot_type;
+    let at = |t: &str| (python_pack().annot_type)(t).map(|t| t.into_bag_value());
     let spelled = |t: &str| at(t).map(|t| format_inferred_type(&t));
     for (src, want) in [
         ("Cat | Bird", "Bird|Cat"),
@@ -3066,7 +3066,7 @@ fn canonical_template_spelling_normalizes_whitespace() {
 #[test]
 fn cpp_annot_type_peels_template_spellings_to_instance() {
     use crate::model::file_analysis::{InferredType, ParametricType};
-    let at = cpp_pack().annot_type;
+    let at = |t: &str| (cpp_pack().annot_type)(t).map(|t| t.into_bag_value());
     match at("Box<Widget>") {
         Some(InferredType::Parametric(ParametricType::Instance { base, .. })) => {
             assert_eq!(base, "Box")
@@ -3680,7 +3680,7 @@ template <> struct codec<int, char> {
     let ladder: Vec<String> = fa
         .dispatch_ladder_of(&inst("codec<Widget*, char>"), None)
         .into_iter()
-        .map(|(c, _)| c)
+        .map(|t| t.class)
         .collect();
     assert_eq!(ladder, vec!["codec<T*, char>".to_string(), "codec".to_string()]);
 }
@@ -4437,4 +4437,23 @@ fn a_recovery_pair_names_tokens_of_the_grammar_once() {
     assert!(read(r#"((ERROR) (#recover-pair! "(" "<<<"))"#).unwrap_err().contains("not a token"));
     assert!(read(r#"((ERROR) (#recover-pair! "(" ")") (#recover-pair! "(" "]"))"#).unwrap_err().contains("two closers"));
     assert!(read(r#"((ERROR) (#recover-pair! "("))"#).is_err());
+}
+
+/// An assignment stores once its value is made, so a write inside the value
+/// is gone past it, whatever branch held it.
+#[cfg(feature = "php")]
+#[test]
+fn php_an_assignment_stands_past_every_branch_in_its_value() {
+    use crate::model::file_analysis::InferredType as T;
+    let after = |value: &str| past_a_gated_write("/x/a.php", &format!("<?php\nfunction f($c) {{\n$x = 's';\n$x = {value};\n$y = $x;\n}}\n"), "x", 4);
+    assert_eq!(after("[g($c ? 1 : ($x = 2))]").as_ref().map(crate::model::file_analysis::format_type_shape).as_deref(), Some("Sequence<unknown>"));
+    assert_eq!(after("$c ? 1 : g($x = 's')"), Some(T::Unknown), "`g` says nothing of what it gives");
+}
+
+#[cfg(feature = "python")]
+#[test]
+fn python_an_assignment_stands_past_every_branch_in_its_value() {
+    use crate::model::file_analysis::InferredType as T;
+    let after = |value: &str| past_a_gated_write("/x/a.py", &format!("def f(c):\n    x = 's'\n    x = {value}\n    y = x\n"), "x", 3);
+    assert_eq!(after("1 if c else g(x := 's')"), Some(T::Unknown), "`g` says nothing of what it gives");
 }

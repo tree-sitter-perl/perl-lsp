@@ -42,11 +42,10 @@ pub(crate) struct Tally {
 /// Run `f` audited, and return what the audit saw beside its result.
 #[cfg(test)]
 pub(crate) fn with_audit<T>(f: impl FnOnce() -> T) -> (T, Tally) {
-    let outer = FORCED.with(|c| c.replace(true));
+    let _audited = crate::util::hold::hold(&FORCED, true);
     let before = TALLY.with(|t| std::mem::take(&mut *t.borrow_mut()));
     let out = f();
     let tally = TALLY.with(|t| std::mem::replace(&mut *t.borrow_mut(), before));
-    FORCED.with(|c| c.set(outer));
     (out, tally)
 }
 

@@ -376,7 +376,7 @@ impl<'a> Builder<'a> {
             std::collections::HashSet::new();
         // An arm that returns `undef` is that value, not an `Expr` read.
         let arm = |span: Span, undef: bool| match undef {
-            true => ReturnExpr::Concrete(InferredType::Undef),
+            true => StatedType::null().into(),
             false => ReturnExpr::Of(WitnessAttachment::Expr(span)),
         };
         for ri in &self.return_infos {
@@ -558,8 +558,10 @@ impl<'a> Builder<'a> {
 
     /// Step 7: writeback. Mirror per-sym answers onto
     /// `Member{owner, name}` for the primary sym of each
-    /// `(class, name)` pair, plus plugin-namespace bridges and
-    /// inheritance edges. The primary mirror is published as
+    /// `(class, name)` pair, plus plugin-namespace bridges. What a class
+    /// inherits is asked up its parents at the read
+    /// (`ReducerRegistry::class_ancestry`): which of two parents answers
+    /// first can turn on another file. The primary mirror is published as
     /// `Edge(Symbol(sid))` — pure edge, no value duplication. The
     /// registry's materialization routes class-keyed queries through
     /// to the sym's own bag answer (UnionOnArgs, plugin override,
@@ -582,14 +584,13 @@ impl<'a> Builder<'a> {
     /// `--dump-package` shows.
     ///
     /// Idempotent across re-runs: `bag.remove_by_source_tag("local_return")`
-    /// (and `"plugin_bridge"` / `"inheritance"`) at the start of every
+    /// (and `"plugin_bridge"`) at the start of every
     /// call drops the prior pass's witnesses before re-emitting.
     pub(super) fn write_back_sub_return_types(&mut self) {
         use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
 
         self.bag.remove_by_source_tag("local_return");
         self.bag.remove_by_source_tag("plugin_bridge");
-        self.bag.remove_by_source_tag("inheritance");
 
         // Publish `Member{owner, name} → Edge(Symbol(sid))`
         // for the primary sym of each (class, name) pair. The edge
@@ -666,74 +667,6 @@ impl<'a> Builder<'a> {
                         attachment: WitnessAttachment::returns_of(class.clone(), sym.name.clone()),
                         source: WitnessSource::Builder("plugin_bridge".into()),
                         payload: WitnessPayload::Edge(WitnessAttachment::Symbol(*sym_id)),
-                        span: zero,
-                    });
-                }
-            }
-        }
-        // Inheritance edges: for every (child, parent) entry in
-        // `package_parents`, emit `Member(child, m) →
-        // Edge(Member(parent, m))` for each method `m` known
-        // on the parent (locally-declared or framework-synthesized).
-        // The registry's edge-chase walks these the same way it
-        // walks any other Edge — no procedural ancestor walker
-        // needed in `query_rec`. Cross-file parents inherit via
-        // the registry's existing cached-bag recursion in
-        // `query_rec`'s `Member` arm: an edge into
-        // `Member(P_cross, m)` re-enters `query` with the
-        // same attachment shape, and the shared visited set closes
-        // any mutual loops.
-        //
-        // Methods on the parent are enumerated locally — for parents
-        // that are themselves cross-file the recursion delivers
-        // their methods via the cached bag. Each local method-name
-        // emission is enough: when child's `Member(C, m)`
-        // bag has no local witness, the inheritance Edge points at
-        // `Member(P, m)` and the registry follows it.
-        // Sorted by child: `package_parents` is a `HashMap`, so iterating it
-        // raw lands these witnesses in hash order — which differs between two
-        // builds of the same file, making the bag (and the cache blob minted
-        // from it) nondeterministic. Parent order within a child is `@ISA`
-        // order and is left alone; that one IS semantic.
-        let mut parents_snapshot: Vec<(String, Vec<String>)> = self
-            .package_parents
-            .iter()
-            .map(|(c, ps)| (c.clone(), ps.clone()))
-            .collect();
-        parents_snapshot.sort_by(|a, b| a.0.cmp(&b.0));
-        for (child, parents) in &parents_snapshot {
-            // Per-child: track which methods already got an
-            // inheritance edge, so the FIRST parent in `@ISA` order
-            // wins (Perl's default DFS-MRO is left-to-right). Without
-            // this dedup, two parents both defining `m` would push
-            // two edges on `Member(child, m)` and the
-            // materializer's latest-wins reducer would silently pick
-            // the second-emitted parent.
-            // Seeded with the child's OWN method names: an override must
-            // never receive a parent edge, because Perl dispatch goes to the
-            // local sub and the parent's answer would silently stand in for
-            // it (a base's `sub file { undef }` typing an overriding
-            // subclass's `file` as undef is the canonical miscarriage).
-            let mut emitted_for_child: std::collections::HashSet<String> =
-                crate::model::file_analysis::own_method_names(&self.symbols, child).collect();
-            for parent in parents {
-                if parent == child {
-                    continue;
-                }
-                for sym in &self.symbols {
-                    if sym.package.as_deref() != Some(parent.as_str()) {
-                        continue;
-                    }
-                    if !matches!(sym.kind, SymKind::Sub | SymKind::Method) {
-                        continue;
-                    }
-                    if !emitted_for_child.insert(sym.name.clone()) {
-                        continue;
-                    }
-                    writeback_witnesses.push(Witness {
-                        attachment: WitnessAttachment::returns_of(child.clone(), sym.name.clone()),
-                        source: WitnessSource::Builder("inheritance".into()),
-                        payload: WitnessPayload::Edge(WitnessAttachment::returns_of(parent.clone(), sym.name.clone())),
                         span: zero,
                     });
                 }

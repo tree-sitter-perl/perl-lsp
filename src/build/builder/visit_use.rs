@@ -2,6 +2,7 @@
 //! lists, string folding, assignments, and callee-symbol lookup.
 
 use super::*;
+use super::visit_calls::Assigned;
 use crate::cst::LiteralShape;
 
 impl<'a> Builder<'a> {
@@ -651,32 +652,10 @@ impl<'a> Builder<'a> {
             Ok(t) => t,
             Err(_) => return,
         };
-        // A `MAX_RETRIES()` call already gets its FunctionCall ref from
-        // `visit_function_call` (the `function` field). Don't double-emit.
-        // Declaration/name slots aren't value-position barewords either:
-        // a sub's own `name`, a package/class/use statement's module —
-        // their refs belong to their visitors.
-        if let Some(parent) = self.syntax.parent(node) {
-            if matches!(
-                parent.kind_of(),
-                Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression
-            ) && parent.field(Field::Function).map(|f| f.id()) == Some(node.id())
-            {
-                return;
-            }
-            if matches!(
-                parent.kind_of(),
-                Kind::SubroutineDeclarationStatement
-                    | Kind::MethodDeclarationStatement
-                    | Kind::PackageStatement
-                    | Kind::ClassStatement
-                    | Kind::UseStatement
-                    // `no Foo;` parses as use_statement too — there is
-                    // no separate no_statement kind in this grammar.
-                    | Kind::RequireExpression
-            ) {
-                return;
-            }
+        // A name slot's ref belongs to its own visitor
+        // (`visit_function_call`, `visit_sub`, …).
+        if crate::cst::is_name_slot(&self.syntax, node) {
+            return;
         }
         // A fully-qualified value-position bareword (`URI::HAS_RESERVED_...`)
         // names a constant sub in another package. Mirror the FQ function-call
@@ -1242,7 +1221,8 @@ impl<'a> Builder<'a> {
         }
     }
 
-    pub(super) fn visit_assignment(&mut self, node: Node<'a>) {
+    /// `walked` is the walk's stamp at the assignment (`walk_tick`).
+    pub(super) fn visit_assignment(&mut self, node: Node<'a>, walked: u32) {
         let mut const_writes: Vec<(String, ConstFold<'a>)> = Vec::new();
         // Check for @ISA assignment: `our @ISA = (...)`
         if let Some(left) = node.field(Field::Left) {
@@ -1396,6 +1376,7 @@ impl<'a> Builder<'a> {
                 // attachment without a per-shape dispatch in the
                 // chase site.
                 self.queue_node_then(right, move |b| {
+                    b.narrowing_as_of(walked, |b| b.narrow_fallback_rhs(node));
                     b.assignment_after_rhs(node, left, right);
                     if let Some(id) = declared_scalar {
                         if let Some(root) = b.stored_root(right) {
@@ -1530,11 +1511,17 @@ impl<'a> Builder<'a> {
             match self.lhs_list_targets(left) {
                 Some(targets) => {
                     for (vt, _) in targets {
+                        if !left.is(Kind::VariableDeclaration) {
+                            self.place_rewritten(&vt, &[], !vt.starts_with('$'), node, at);
+                        }
                         self.push_reset_marker(vt, scope, at);
                     }
                 }
                 None => {
                     if let Some(vt) = self.get_var_text_from_lhs(left) {
+                        if !left.is(Kind::VariableDeclaration) {
+                            self.place_rewritten(&vt, &[], !vt.starts_with('$'), node, at);
+                        }
                         self.push_reset_marker(vt, scope, at);
                     }
                 }
@@ -1553,6 +1540,10 @@ impl<'a> Builder<'a> {
         let stored = self.stored_value(node, right);
         let mut value_span = node_to_span(stored);
         let mut inferred = None;
+        // The array or hash assigned whole, named or behind a reference
+        // (`%$r = …`).
+        use crate::model::conventions::Sigil;
+        let assigned = crate::cst::assigned_container(left);
         // `my %h = (k => v, …)` — the list IS a hash literal in
         // this position, the hashref's second spelling. The
         // list's own Expr witness can't carry that (its meaning
@@ -1563,28 +1554,26 @@ impl<'a> Builder<'a> {
         {
             // `()` is a `stub_expression`: the empty list, so `my %h = ()`
             // is the empty closed shape.
-            if let Some(vt) = self.get_var_text_from_lhs(left) {
-                if vt.starts_with('%') {
-                    inferred = Some(self.hash_literal_payload(right, crate::model::file_analysis::ListForm::Values));
-                } else if vt.starts_with('@') {
-                    inferred = self.list_literal_payload(right);
-                }
+            match assigned {
+                Some(Sigil::Hash) => inferred = Some(self.hash_literal_payload(right, crate::model::file_analysis::ListForm::Values)),
+                Some(Sigil::Array) => inferred = self.list_literal_payload(right),
+                _ => {}
             }
         } else if op == Some(crate::cst::AssignOp::Plain) && self.lhs_list_targets(left).is_none() {
             // Any other value assigned to a hash is read as its pairs, and
             // one assigned to an array as its values: `my %h = @pairs`,
             // `my @l = %h`.
-            use crate::model::witnesses::{Composite, HashPart, WitnessAttachment, WitnessPayload};
+            use crate::model::witnesses::{Composite, HashPart, ProjectionStep, WitnessAttachment, WitnessPayload};
             let value = WitnessAttachment::Expr(node_to_span(right));
-            match self.get_var_text_from_lhs(left) {
-                Some(vt) if vt.starts_with('%') => {
+            match assigned {
+                Some(Sigil::Hash) => {
                     inferred = Some(WitnessPayload::Composite(Box::new(Composite::Hash {
                         parts: vec![HashPart::Spread(value)],
                         form: crate::model::file_analysis::ListForm::Values,
                     })));
                 }
-                Some(vt) if vt.starts_with('@') => {
-                    inferred = Some(WitnessPayload::Projected { base: value, step: crate::model::witnesses::ProjectionStep::Values });
+                Some(Sigil::Array) => {
+                    inferred = Some(WitnessPayload::Projected { base: value, step: ProjectionStep::Values { gives: self.entry_gives(right) } });
                 }
                 _ => {}
             }
@@ -1687,73 +1676,31 @@ impl<'a> Builder<'a> {
             use crate::model::witnesses::{WitnessAttachment, WrittenValue};
             self.record_key_write(target, Some(WrittenValue::Of(WitnessAttachment::Expr(node_to_span(stored)))), true, self.current_scope());
         }
+        if crate::cst::whole_referent(target).is_some() {
+            // `x=` repeats what is there: how often, nothing says.
+            let stored = match op == Some(crate::cst::AssignOp::Plain) {
+                false => Assigned::Unseen,
+                true if right.is(Kind::StubExpression) || crate::cst::list_elements_or_self(right).is_empty() => Assigned::Nothing,
+                true => Assigned::Values(node),
+            };
+            self.record_referent_write(node, target, stored, self.current_scope());
+        }
         // Slice / keyval writes (`@h{qw(a b)} = …`, `%h{k} = …`,
         // `@$h{…}`) land several keys at once: a write of any key of
         // a hash, so a closed shape can't claim the slice-written keys
         // as misses, and an undef container vivifies to a hash.
-        // An array slice or a length write (`@a[0, 1] = …`, `$#a = 0`)
-        // rewrites positions and the length: what the list was is open.
-        let rewritten_list = match target.kind_of() {
-            Kind::SliceExpression | Kind::KeyvalExpression => target
-                .field(Field::Array)
-                .map(|c| (c, crate::cst::varname_inner_scalar_text(c, self.source).or_else(|| crate::cst::canonical_container_name(self.syntax, c, self.source))))
-                .or_else(|| target.field(Field::Arrayref).filter(|c| c.is(Kind::Scalar)).map(|c| (c, c.utf8_text(self.source).ok().map(str::to_string)))),
-            Kind::Arraylen => Some((
-                target,
-                match crate::cst::deref_operand_expr(target).filter(|o| o.is(Kind::Scalar)) {
-                    Some(o) => o.utf8_text(self.source).ok().map(str::to_string),
-                    None => crate::cst::canonical_container_name(self.syntax, target, self.source),
-                },
-            )),
+        // An array slice (`@a[0, 1] = …`) rewrites positions, a length
+        // write (`$#a = 0`) how many there are.
+        let edited = match target.kind_of() {
+            Kind::SliceExpression | Kind::KeyvalExpression if target.field(Field::Hash).or_else(|| target.field(Field::Hashref)).is_some() => Some(WriteKey::AnyKey),
+            Kind::SliceExpression | Kind::KeyvalExpression => Some(WriteKey::AnyIndex),
+            Kind::Arraylen | Kind::ArraylenDerefExpression => Some(WriteKey::Unknown),
             _ => None,
         };
-        if let Some((container, Some(var_text))) = rewritten_list {
-            if self.first_escape_of(self.binding_key_here(&var_text, container.start_position()), container) {
-                self.record_escape_write(var_text, container);
-            }
-        } else if matches!(target.kind_of(), Kind::SliceExpression | Kind::KeyvalExpression) {
-            {
-                // Three container spellings: sigil (`@h{…}` →
-                // canonical `%h`), sigil-deref (`@$h{…}` — the
-                // varname wraps the scalar; canonical would mint
-                // a garbage `%$h`, so the inner scalar wins),
-                // and postfix deref (`$h->@{…}` / `$h->%{…}` —
-                // grammar field `hashref:`, a plain scalar).
-                let name = match target.field(Field::Hash) {
-                    Some(container) => {
-                        crate::cst::varname_inner_scalar_text(container, self.source)
-                            .or_else(|| {
-                                crate::cst::canonical_container_name(self.syntax, 
-                                    container,
-                                    self.source,
-                                )
-                            })
-                    }
-                    None => target
-                        .field(Field::Hashref)
-                        .filter(|c| c.is(Kind::Scalar))
-                        .and_then(|c| c.utf8_text(self.source).ok())
-                        .map(|s| s.to_string()),
-                };
-                if let Some(var_text) = name {
-                    let span = node_to_span(target);
-                    self.key_writes.push(crate::model::file_analysis::KeyWrite {
-                        var_text,
-                        key: crate::model::file_analysis::WriteKey::AnyKey,
-                        path: Vec::new(),
-                        scope: self
-                            .scope_stack
-                            .last()
-                            .copied()
-                            .unwrap_or(crate::model::file_analysis::ScopeId(0)),
-                        span,
-                        rhs: None,
-                        replaces: false,
-                        written_by: None,
-                    });
-                }
-            }
+        if let Some(key) = edited {
+            self.record_container_edits(node, target, self.current_scope(), vec![(key, None)]);
         }
+        self.hand_on_assignment(node);
         // Visit LHS children (except the variable_declaration we already handled)
         if !left.is(Kind::VariableDeclaration) {
             self.queue_node(left);

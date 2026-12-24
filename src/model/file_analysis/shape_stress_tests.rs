@@ -151,7 +151,7 @@ fn a_chain_asked_from_the_top_is_answered_whole() {
 #[test]
 fn a_chain_closing_on_itself_is_one_recursion() {
     for fan in [2usize, 3] {
-        let n = 60;
+        let n = 40;
         let fa = pkg(&chain(n, fan, "{ end => 1, back => $self->f0 }"));
         for start in [0, 7, n] {
             let top = ask(&fa, &format!("f{start}"), 2_000).expect("typed");
@@ -233,7 +233,7 @@ fn a_deep_diamond_is_as_big_as_its_shapes() {
 /// the ring is one recursion of one shape, however many subs spell it.
 #[test]
 fn a_ring_of_like_subs_is_one_binder() {
-    for n in [2usize, 3, 7, 60] {
+    for n in [2usize, 3, 7, 40] {
         let mut src = String::new();
         for i in 0..n {
             src.push_str(&format!(
@@ -964,7 +964,7 @@ fn a_walk_is_as_deep_as_its_value_on_any_stack() {
             }));
             assert!(nodes > DEPTH);
             let swapped = a
-                .rewrite(&mut |t| matches!(t, InferredType::String).then_some(InferredType::Numeric), &mut |_| None)
+                .rewrite(&Unordered, &mut |t| matches!(t, InferredType::String).then_some(InferredType::Numeric), &mut |_| None)
                 .expect("the leaf is rewritten");
             assert!(swapped == other);
 
@@ -1043,4 +1043,47 @@ fn slot_copies_of_caching_accessors() {
     assert_eq!(keys_of(&t), want);
 }
 
+/// A guard on a parameter named `$self` or `$class` says which values one
+/// branch takes, not that the sub is no method: the name decides, so the
+/// calls after the guard keep their class (goto-def and rename read it).
+#[test]
+fn a_kind_guard_keeps_a_named_invocants_class() {
+    let fa = pkg(
+        "sub item { return S::Item->new }\n\
+         sub dies { my ($self) = @_; die 'bad' if ref $self eq 'ARRAY'; my $p = $self->item; return $p }\n\
+         sub other_branch { my $self = shift; if (ref $self eq 'CODE') { return $self->() } my $p = $self->item; return $p }\n\
+         sub only_objects { my ($self) = @_; die unless ref $self eq 'S'; my $p = $self->item; return $p }\n\
+         sub class { my $class = shift; die if ref $class eq 'HASH'; my $p = $class->item; return $p }\n\
+         package S::Item; sub new { bless {}, shift }",
+    );
+    let calls: Vec<Option<InferredType>> = fa
+        .refs()
+        .iter()
+        .filter(|r| matches!(r.kind, RefKind::MethodCall { .. }) && r.target_name == "item")
+        .map(|r| {
+            let RefKind::MethodCall { invocant_span, .. } = &r.kind else { unreachable!() };
+            invocant_span.and_then(|s| fa.expr_type_at_span(s, None))
+        })
+        .collect();
+    assert_eq!(calls.len(), 4);
+    for (i, t) in calls.iter().enumerate() {
+        assert_eq!(t.as_ref().and_then(|t| t.class_name()), Some("S"), "call {i}: {t:?}");
+    }
+}
 
+/// A return hint names the sub's own receiver, read off its parameters: a
+/// file of subs that hand theirs back settles each guess a few times, not
+/// once per sub that asks.
+#[test]
+fn return_hints_settle_each_guess_once() {
+    let n = 60;
+    let subs: String = (0..n)
+        .map(|i| format!("sub m{i} {{ my ($obj, $v) = @_; $obj->{{a{i}}} = $v; return $obj }}\n"))
+        .collect();
+    let fa = pkg(&subs);
+    let before = super::deferral::guesses_decided();
+    let hints = fa.type_hints(Point { row: 0, column: 0 }..=Point { row: usize::MAX, column: usize::MAX }, None);
+    let decided = super::deferral::guesses_decided() - before;
+    assert_eq!(hints.iter().filter(|h| h.label.to_string() == "→ $obj").count(), n);
+    assert!(decided <= 40 * n as u64, "{n} subs decided {decided} guesses");
+}

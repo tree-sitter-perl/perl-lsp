@@ -37,7 +37,7 @@ pub struct Shared<T: HoldsShared>(std::mem::ManuallyDrop<std::sync::Arc<SharedLi
 /// whole by every frame that returned it).
 pub struct SharedList<T: HoldsShared> {
     items: Vec<T>,
-    facts: std::sync::atomic::AtomicU8,
+    facts: std::sync::atomic::AtomicU16,
     /// What is made once of this list ([`ListMemo`]), boxed so a list
     /// nothing asks it of spends one word on it.
     memo: std::sync::OnceLock<Box<ListMemo<T>>>,
@@ -72,7 +72,7 @@ struct Opened<T: HoldsShared> {
 
 impl<T: HoldsShared> SharedList<T> {
     fn fresh(items: Vec<T>) -> Self {
-        SharedList { items, facts: std::sync::atomic::AtomicU8::new(0), memo: std::sync::OnceLock::new() }
+        SharedList { items, facts: std::sync::atomic::AtomicU16::new(0), memo: std::sync::OnceLock::new() }
     }
 
     fn memo(&self) -> &ListMemo<T> {
@@ -180,15 +180,19 @@ pub enum NodeMark {
     Nests,
     /// A lazy right side (`Lazy`), which no answer leaving the registry holds.
     Lazy,
+    /// A part with no value (`Never`), which a join drops or carries up
+    /// (`joined_alone`).
+    Never,
 }
 
 impl NodeMark {
-    fn bits(self) -> (u8, u8) {
+    fn bits(self) -> (u16, u16) {
         match self {
             NodeMark::Pass => (1, 2),
             NodeMark::Invocant => (4, 8),
             NodeMark::Nests => (16, 32),
             NodeMark::Lazy => (64, 128),
+            NodeMark::Never => (256, 512),
         }
     }
 }
@@ -315,19 +319,19 @@ impl<'a, T: HoldsShared> IntoIterator for &'a Shared<T> {
 /// exit (`Walk`), so an address in it is of an allocation the walk holds.
 mod shared_walk {
     use std::cell::{Cell, RefCell};
-    use std::collections::{HashMap, HashSet};
+    use crate::solver::{HashMap, HashSet};
 
     #[derive(Default)]
     pub(super) struct Tables {
         depth: Cell<u32>,
         /// Pairs found equal.
-        pub equal: RefCell<HashSet<(usize, usize), crate::solver::FixedState>>,
+        pub equal: RefCell<HashSet<(usize, usize)>>,
         /// Allocations written, by the number the wire form names them.
-        pub written: RefCell<HashMap<usize, u32, crate::solver::FixedState>>,
+        pub written: RefCell<HashMap<usize, u32>>,
         /// Allocations read back, by that number.
         pub read: RefCell<Vec<std::sync::Arc<dyn std::any::Any + Send + Sync>>>,
         /// Allocations printed.
-        pub printed: RefCell<HashSet<usize, crate::solver::FixedState>>,
+        pub printed: RefCell<HashSet<usize>>,
     }
 
     thread_local! {

@@ -58,9 +58,11 @@ pub fn projection_step(s: &crate::model::witnesses::ProjectionStep) -> PStep {
         // its spelling is only its identity in a system's key.
         P::RefTag { .. } => PStep::RefTag(Opaque::of(serde_json::to_string(s).expect("a ref tag step has a spelling"), Arc::new(s.clone()))),
         P::Element => PStep::Element,
-        P::Values => PStep::Values,
+        P::ListElement { at, every } => PStep::ListElement { at: *at, every: *every },
+        P::Values { .. } => PStep::Values,
         P::Defined => PStep::Defined,
         P::Constructed => PStep::Constructed,
+        P::Named => PStep::Named,
         P::ValueHop { .. } | P::Key | P::ParamOf { .. } | P::ConstrainedInner | P::ElementOrKey | P::Splice => PStep::Other(format!("{s:?}")),
     }
 }

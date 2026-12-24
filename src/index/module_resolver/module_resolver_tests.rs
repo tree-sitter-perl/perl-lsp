@@ -496,6 +496,10 @@ fn a_full_queue_throttles_the_producer_to_drain_rate() {
     let depth = write_queue_depth();
     std::env::remove_var("PERL_LSP_WRITE_QUEUE_DEPTH");
     assert_eq!(depth, PERSIST_CHUNK, "depth floors at one transaction");
+    std::env::set_var("PERL_LSP_WRITE_QUEUE_DEPTH", usize::MAX.to_string());
+    let (huge, _rx) = bounded_persist_channel::<usize>();
+    std::env::remove_var("PERL_LSP_WRITE_QUEUE_DEPTH");
+    drop(huge);
 
     let (tx, rx) = std::sync::mpsc::sync_channel::<usize>(depth);
     let sent = Arc::new(AtomicUsize::new(0));

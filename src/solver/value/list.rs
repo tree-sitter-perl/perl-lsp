@@ -4,6 +4,7 @@
 
 use super::join::{join, join_all, merge_seqs, ListValues};
 use super::*;
+use crate::solver::graph::Stride;
 use crate::solver::order::{Subsumption, TypeOrder, Unordered};
 use crate::solver::value as v;
 
@@ -165,13 +166,18 @@ impl<K: Kinds> Value<K> {
             // values would be held in a slot by the pass's name; taken for
             // none, the read would depend on whether an earlier query had
             // solved the pass.
-            Value::Pending { so_far: Some(_), .. } => self.so_far().spread(order),
-            // a list that may be absent or undef: `@{undef}` gives no values
-            // (or dies, under strict), never an undef value
+            Value::Pending { so_far: Some(_), .. } => self.so_far(order).spread(order),
+            // a list that may be absent gives no values there; one that may be
+            // undef gives that one value (`@{undef}`, which gives none, is
+            // `dereferenced`'s)
             Value::Hopefully(inner) | Value::Optional(inner) => {
                 let s = inner.spread(order)?;
-                let none = v::Seq::tuple(v::SharedSeq::new(Vec::new()), ListForm::Values);
-                Some(match merge_seqs(&[&s, &none], order, &mut |_| {}) {
+                let without = match self {
+                    Value::Optional(_) => vec![v::Held::new(Value::Undef)],
+                    _ => Vec::new(),
+                };
+                let without = v::Seq::tuple(v::SharedSeq::new(without), ListForm::Values);
+                Some(match merge_seqs(&[&s, &without], order, &mut |_| {}) {
                     Value::Sequence(m) => m,
                     _ => v::Seq::new(Vec::new(), vec![v::Held::new(Value::Unknown)], Vec::new(), ListForm::Values),
                 })
@@ -259,6 +265,7 @@ impl<K: Kinds> Value<K> {
         match self {
             Value::Sequence(seq) => Some(seq.element_at(i, order)).filter(Value::is_known),
             Value::Hopefully(inner) => inner.element(i, order).map(Value::hoped),
+            t if t.is_string() && order.holds(Subsumption::StringIntoLetters) => Some(Value::String),
             _ => None,
         }
     }
@@ -269,21 +276,25 @@ impl<K: Kinds> Value<K> {
         match self {
             Value::Hopefully(inner) => inner.slot(n, order).map(Value::hoped),
             Value::Unknown => None,
-            t => match t.spread(order) {
-                Some(seq) => Value::Sequence(seq).element(n as i32, order),
-                None if n == 0 => Some(t.clone()),
-                None => Some(Value::Undef),
-            },
+            t => Value::Sequence(t.values(order)).element(n as i32, order),
         }
     }
 
-    /// The list from index `n` on, for a value that is a list.
-    pub fn tail(&self, n: usize, order: &dyn TypeOrder) -> Option<Value<K>> {
+    /// The values this gives where a list is read, whatever it is: any value
+    /// that gives no other number of them is a list of one, and one nothing
+    /// types may be any list (`ProjectionStep::Values`).
+    pub fn values(&self, order: &dyn TypeOrder) -> v::Seq<K> {
+        let any = || v::Seq::new(Vec::new(), vec![v::Held::new(Value::Unknown)], Vec::new(), ListForm::Values);
+        if let Some(list) = self.spread(order) {
+            return list;
+        }
         match self {
-            Value::Sequence(seq) => Some(Value::Sequence(seq.tail(n, order))),
-            Value::ArrayRef => Some(Value::ArrayRef),
-            Value::Hopefully(inner) => inner.tail(n, order).map(Value::hoped),
-            _ => None,
+            Value::Unknown => any(),
+            Value::Open(known) => match merge_seqs(&[&known.values(order), &any()], order, &mut |_| {}) {
+                Value::Sequence(m) => m,
+                _ => any(),
+            },
+            one => v::Seq::tuple(v::SharedSeq::new(vec![v::Held::new(one.clone().stored())]), ListForm::Values),
         }
     }
 }
@@ -314,6 +325,28 @@ impl<K: Kinds> Value<K> {
                 Some(known.any_element(order).map_or(Value::Unknown, |e| join(&e, &Value::Unknown, order)))
             }
             _ => None,
+        }
+    }
+
+    /// Any of the values a list takes this for (`ProjectionStep::ListElement`):
+    /// a list's values, a hash's pairs, any other value itself. Of `every`
+    /// names taking that many a pass, those the name `at` binds; where the
+    /// list may end inside the last pass, hoped.
+    pub fn listed_element(&self, at: u32, every: u32, order: &dyn TypeOrder) -> Option<Value<K>> {
+        let stride = Stride { at: at as usize, every: every as usize };
+        let Some(list) = self.spread(order) else {
+            return if at == 0 { Some(self.clone()) } else { Some(Value::Undef) };
+        };
+        if every == 1 {
+            return list.any_element(order);
+        }
+        let (n, rest, suffix) = (list.slots().len(), list.rest().len(), list.suffix().len());
+        let taken: Vec<Value<K>> =
+            list.slots().iter().enumerate().filter(|(i, _)| stride.takes(n, rest, suffix, *i)).map(|(_, s)| present(s)).collect();
+        match (join_all(&taken, order), stride.runs_out(n, rest)) {
+            (Some(t), true) => Some(Value::hoped(t)),
+            (None, true) => Some(Value::Undef),
+            (t, false) => t,
         }
     }
 
@@ -353,7 +386,7 @@ impl<K: Kinds> Value<K> {
             Value::Sequence(seq) if order.holds(Subsumption::ListIntoMap) => seq.as_keyed(order).spread_keys(order),
             Value::Sequence(seq) => {
                 let slots: Vec<Value<K>> = seq.slots().iter().map(present).collect();
-                let pairs = seq.is_exact() && slots.len() % 2 == 0;
+                let pairs = crate::solver::graph::in_pairs(slots.len(), seq.rest().len(), seq.suffix().len());
                 let (keys, values): (Vec<Value<K>>, Vec<Value<K>>) = match pairs {
                     true => (slots.iter().step_by(2).cloned().collect(), slots.iter().skip(1).step_by(2).cloned().collect()),
                     false => (slots.clone(), slots),
@@ -398,8 +431,8 @@ impl<K: Kinds> Value<K> {
 
     /// The reference `\@a` / `\%h` takes to a container read as this: the
     /// same list or keyed shape, held by reference. `None` for a value that
-    /// is not the container the reference takes.
-    pub fn referenced(&self, hash: bool) -> Option<Value<K>> {
+    /// is not the container the reference takes: its reference is `bare`.
+    pub fn referenced(&self, hash: bool, order: &dyn TypeOrder) -> Option<Value<K>> {
         match self {
             Value::Sequence(seq) if !hash => {
                 let mut seq = seq.clone();
@@ -409,15 +442,28 @@ impl<K: Kinds> Value<K> {
             Value::HashWithKeys { keys, rest, .. } if hash => {
                 Some(Value::HashWithKeys { keys: keys.clone(), rest: rest.clone(), form: ListForm::Ref })
             }
-            Value::Open(inner) => inner.referenced(hash).map(|t| Value::Open(Box::new(t))),
+            // Whatever else the container may hold, the reference is one to a
+            // container of its kind (the solver's `referenced`).
+            Value::Open(inner) | Value::Optional(inner) | Value::Hopefully(inner) => inner.referenced(hash, order).map(|t| super::join::join(&t, &Self::bare_reference(hash), order)),
+            Value::Union(_) => self.join_over_arms(order, |a| Some(a.referenced(hash, order).unwrap_or_else(|| Self::bare_reference(hash)))),
+            // A container never made has no reference taken to it.
+            Value::Never => Some(Value::Never),
             // A reference taken to a pass still being solved holds the
             // container as far as it is solved, as a spread reads it.
-            Value::Pending { so_far: Some(_), .. } => self.so_far().referenced(hash),
+            Value::Pending { so_far: Some(_), .. } => self.so_far(order).referenced(hash, order),
             Value::Pending { pass, so_far: None, .. } => {
                 super::recursion::asked_unsolved_at(*pass, "referenced");
                 None
             }
             _ => None,
+        }
+    }
+
+    /// A reference to a container nothing is known of.
+    pub fn bare_reference(hash: bool) -> Value<K> {
+        match hash {
+            true => Value::HashRef,
+            false => Value::ArrayRef,
         }
     }
 
@@ -446,6 +492,18 @@ impl<K: Kinds> Value<K> {
             Value::Hopefully(inner) => inner.dereferenced(hash).map(Value::hoped),
             _ => None,
         }
+    }
+
+    /// What a subscript reaches through this outside `strict refs`, where it
+    /// may be a string (a number is one): the container a string names is out
+    /// of sight, and every other arm is itself. `None` where no arm names one.
+    pub fn named_container(&self, order: &dyn TypeOrder) -> Option<Value<K>> {
+        let names = |t: &Value<K>| t.is_string() || matches!(t, Value::Numeric | Value::Bool);
+        if !self.receiver_arms().iter().any(|t| names(t)) {
+            return None;
+        }
+        let others = self.join_over_arms(order, |t| (!names(t)).then(|| t.clone()));
+        Some(others.map_or(Value::Unknown, |t| super::join::join(&t, &Value::Unknown, order)))
     }
 
     /// The container `@$r` / `%$r` reads where `$r` holds no reference

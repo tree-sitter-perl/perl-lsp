@@ -5,12 +5,11 @@
 use super::*;
 
 pub fn cache_base_dir() -> Option<PathBuf> {
-    if let Ok(xdg) = std::env::var("XDG_CACHE_HOME") {
-        if !xdg.is_empty() {
-            return Some(PathBuf::from(xdg).join("perl-lsp"));
-        }
+    use crate::util::settings::Host;
+    if let Some(xdg) = Host::XdgCacheHome.value() {
+        return Some(PathBuf::from(xdg).join("perl-lsp"));
     }
-    if let Ok(home) = std::env::var("HOME") {
+    if let Some(home) = Host::Home.value() {
         return Some(PathBuf::from(home).join(".cache").join("perl-lsp"));
     }
     None
@@ -73,15 +72,16 @@ pub(super) const WRITER_BUSY_TIMEOUT: std::time::Duration = std::time::Duration:
 fn apply_pragmas(conn: &Connection, busy: std::time::Duration) {
     // `PERL_LSP_SQLITE_SYNC` picks among the registered levels; an
     // unrecognized value keeps the default rather than reaching SQL.
-    let sync = match std::env::var("PERL_LSP_SQLITE_SYNC")
+    let sync = match crate::util::settings::PendingRuling::SqliteSync
+        .choice()
         .map(|v| v.to_ascii_uppercase())
         .as_deref()
     {
-        Ok("OFF" | "0") => sql::PRAGMA_SYNC_OFF,
-        Ok("FULL" | "2") => sql::PRAGMA_SYNC_FULL,
-        Ok("EXTRA" | "3") => sql::PRAGMA_SYNC_EXTRA,
-        Ok("NORMAL" | "1") | Err(_) => sql::PRAGMA_SYNC_NORMAL,
-        Ok(other) => {
+        Some("OFF" | "0") => sql::PRAGMA_SYNC_OFF,
+        Some("FULL" | "2") => sql::PRAGMA_SYNC_FULL,
+        Some("EXTRA" | "3") => sql::PRAGMA_SYNC_EXTRA,
+        Some("NORMAL" | "1") | None => sql::PRAGMA_SYNC_NORMAL,
+        Some(other) => {
             log::warn!("PERL_LSP_SQLITE_SYNC={other} is not a synchronous level; using NORMAL");
             sql::PRAGMA_SYNC_NORMAL
         }

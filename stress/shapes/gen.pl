@@ -4,6 +4,7 @@
 use strict;
 use warnings;
 my $lib = shift // 'lib';
+sub emit_as { my ($file, $text) = @_; open my $fh, '>', "$lib/$file" or die $!; print $fh $text; close $fh }
 sub emit { my ($name, $body) = @_; open my $fh, '>', "$lib/$name.pm" or die $!; print $fh "package $name;\nsub new { bless {}, shift }\n$body\n1;\n"; close $fh }
 
 # A chain of N subs, each holding the next one's answer under FAN keys.
@@ -144,4 +145,13 @@ for my $n (2, 3, 60) {
 {
     my $n = 10000;
     emit('ManyUses', "sub run { my (\$h) = \@_;\n" . join('', map { "    ManyUses::Ext::log_it(\$h, $_);\n    my \$v$_ = \$h->{k$_};\n" } 1 .. $n) . "    return \$h;\n}\n");
+}
+
+# One variable of the file that each of N subs, or a member that each of N
+# inline methods, writes and reads: every body may see every write, so N
+# bodies that each list them all make N x N arms.
+{
+    my $n = 1000;
+    emit('SharedWrites', "my \$x = 0;\n" . join('', map { "sub f$_ { \$x = $_; return \$x }\n" } 1 .. $n));
+    emit_as('SharedWrites.cpp', "class A {\n    int x;\npublic:\n" . join('', map { "    int f$_() { x = $_; return x; }\n" } 1 .. $n) . "};\n");
 }

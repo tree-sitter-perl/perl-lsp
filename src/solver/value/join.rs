@@ -11,7 +11,7 @@ use crate::util::stack::with_stack_headroom;
 
 /// What [`Value::holds_never_part`] found of each shared list it walked, by
 /// the list and the layout it was read through.
-type NeverParts = std::collections::HashMap<(usize, u32, u32), bool, crate::solver::FixedState>;
+type NeverParts = crate::solver::HashMap<(usize, u32, u32), bool>;
 
 /// Where a list ends early: its first slot that may be missing and holds
 /// nothing (`Seq::new`).
@@ -74,7 +74,8 @@ impl<K: Kinds> v::Seq<K> {
             return v::Seq { slots: v::SharedSeq::new(slots), rest: 0, suffix: 0, form };
         }
         if !suffix.is_empty() {
-            return v::Seq::folded(prefix, rest.into_iter().chain(suffix), form);
+            let h = crate::solver::graph::suffix_period(rest.len() as u32, suffix.len() as u32);
+            return v::Seq::folded(prefix, &rest.into_iter().chain(suffix).collect::<Vec<_>>(), h, form);
         }
         let r = rest.len() as u32;
         let slots = prefix.into_iter().chain(rest).collect::<Vec<_>>();
@@ -82,16 +83,22 @@ impl<K: Kinds> v::Seq<K> {
     }
 
     /// An open list keeps a prefix and a repeated part, no suffix: what
-    /// follows the prefix is one repeated slot of any of `tail`. A list of
-    /// that family has a least join with any other (the solver's L5, Lean
-    /// `Lists5.lean`): `[a, b…]` and `[c…, d]` have no least common layout.
-    fn folded(prefix: Vec<v::Held<K>>, tail: impl Iterator<Item = v::Held<K>>, form: ListForm) -> v::Seq<K> {
-        let one = tail
-            .map(|h| h.open().into_owned())
-            .reduce(|a, b| join(&a, &b, &Unordered))
-            .expect("an open list repeats a slot");
-        let slots = prefix.into_iter().chain([v::Held::new(one)]).collect::<Vec<_>>();
-        v::Seq { slots: v::SharedSeq::new(slots), rest: 1, suffix: 0, form }
+    /// follows the prefix is a group of `period` slots, each any of the
+    /// `tail`'s a lap apart (the solver's rule, `Core::folded`).
+    fn folded(prefix: Vec<v::Held<K>>, tail: &[v::Held<K>], period: u32, form: ListForm) -> v::Seq<K> {
+        let period = period as usize;
+        let lap = (0..period).map(|k| {
+            let one = tail
+                .iter()
+                .skip(k)
+                .step_by(period)
+                .map(|h| h.open().into_owned())
+                .reduce(|a, b| join(&a, &b, &Unordered))
+                .expect("an open list repeats a slot");
+            v::Held::new(one)
+        });
+        let slots = prefix.into_iter().chain(lap).collect::<Vec<_>>();
+        v::Seq { slots: v::SharedSeq::new(slots), rest: period as u32, suffix: 0, form }
     }
 
     /// `slots` laid out as a group of `rest` slots and `suffix` slots after
@@ -104,18 +111,18 @@ impl<K: Kinds> v::Seq<K> {
         }
         if suffix > 0 {
             let p = slots.len() - (rest + suffix) as usize;
-            return v::Seq::folded(slots[..p].to_vec(), slots[p..].iter().cloned(), form);
+            return v::Seq::folded(slots[..p].to_vec(), &slots[p..], crate::solver::graph::suffix_period(rest, suffix), form);
         }
         v::Seq { slots, rest, suffix, form }
     }
 
-    /// This sequence's layout over other slots, in the same order.
-    pub fn with_slots(&self, slots: v::SharedSeq<K>) -> v::Seq<K> {
+    /// The value this sequence's layout over other slots is, in the same order.
+    pub fn with_slots(&self, slots: v::SharedSeq<K>) -> Value<K> {
         debug_assert_eq!(slots.len(), self.slots.len());
         if absent_at(&slots).is_some() {
-            return v::Seq::split(&slots, self.rest, self.suffix, self.form);
+            return v::Seq::split(&slots, self.rest, self.suffix, self.form).into_value();
         }
-        v::Seq { slots, rest: self.rest, suffix: self.suffix, form: self.form }
+        v::Seq { slots, rest: self.rest, suffix: self.suffix, form: self.form }.into_value()
     }
 
     /// `slots` read as a prefix, a `rest` group and a `suffix`, through
@@ -721,7 +728,7 @@ impl<K: Kinds> Value<K> {
     /// class name never reaches the bag unresolved whatever shape wraps it.
     pub fn map_class_names(self, f: &mut dyn FnMut(&str) -> String) -> Self {
         use crate::solver::value::Value::*;
-        let mapped = self.rewrite(&mut |_| None, &mut |t| match t {
+        let mapped = self.rewrite(&Unordered, &mut |_| None, &mut |t| match t {
             ClassName(c) => Some(ClassName(f(c))),
             FirstParam { package } => Some(FirstParam { package: f(package) }),
             Parametric(v::ParametricType::ResultSet { base, row }) => Some(Parametric(v::ParametricType::ResultSet {
@@ -823,9 +830,23 @@ impl<K: Kinds> Value<K> {
     /// in, or that none runs at all.
     pub(crate) fn says_its_class(&self) -> bool {
         match self.without_hope() {
-            Value::RefTagOf { names, .. } => names.is_some(),
+            Value::RefTagOf { names, .. } => names.as_ref().is_some_and(|c| !c.receiver_is_open()),
             Value::Undef | Value::Never | Value::Parametric(_) | Value::Pending { .. } | Value::Lazy(_) => true,
             t => t.class_name().is_some(),
+        }
+    }
+
+    /// Whether this is a reference to a hash or an array that may hold parts
+    /// it does not name: a bare one, or a shape with a rest, which is what a
+    /// bare one joined with a shape is. What a reader allows a bare one it
+    /// allows these, or joining a shape in would take an answer away. The
+    /// rest's type is not asked: a rest still to be typed may prove any.
+    pub fn is_open_container(&self) -> bool {
+        match self.without_hope() {
+            Value::HashRef | Value::ArrayRef => true,
+            Value::HashWithKeys { rest, form, .. } => *form == ListForm::Ref && rest.is_some(),
+            Value::Sequence(s) => s.form == ListForm::Ref && !s.is_exact(),
+            _ => false,
         }
     }
 
@@ -914,7 +935,7 @@ impl<K: Kinds> Value<K> {
             }
             Value::Sequence(s) if s.prefix().iter().chain(s.suffix()).any(never) => {
                 let slots = s.slots().iter().map(|h| if never(h) { h.clone().hoped(true) } else { h.clone() }).collect::<Vec<_>>();
-                Some(Value::Sequence(s.with_slots(v::SharedSeq::new(slots))))
+                Some(s.with_slots(v::SharedSeq::new(slots)))
             }
             _ => None,
         }
@@ -1160,18 +1181,19 @@ impl<K: Kinds> Value<K> {
     /// `site`: on each arm of the defined part, the class that arm is (its
     /// marks ride along, so `(ref $self)->new` builds on the class the call
     /// was made on), and the string names them all (`Fixed|Percent`). An
-    /// arm that is no object spells a reftype token or nothing, so the
-    /// string names no class; an open value names its known classes open,
-    /// as the value is. An operand with no value makes none.
-    pub fn ref_tag(&self, via: RefTagFn, site: K::Site, subject: Option<String>) -> Value<K> {
+    /// arm that says no class (a shape may still be blessed) leaves the
+    /// others named and the string open (`Fixed|…`), as an open value does:
+    /// one more arm never takes a name away. An operand with no value makes
+    /// none.
+    pub fn ref_tag(&self, via: RefTagFn, site: K::Site, subject: Option<String>, order: &dyn TypeOrder) -> Value<K> {
         if matches!(self, Value::Never) {
             return self.clone();
         }
-        let value = self.so_far();
-        let spelled: Option<Vec<Value<K>>> = value
-            .receiver_arms()
+        let value = self.so_far(order);
+        let arms = value.receiver_arms();
+        let spelled: Vec<Value<K>> = arms
             .iter()
-            .map(|arm| match arm.without_hope() {
+            .filter_map(|arm| match arm.without_hope() {
                 // The invocant's class is still the invocant's: `ref $self`
                 // names whatever class the call was made on.
                 Value::FirstParam { package } => Some(Value::FirstParam { package: package.clone() }),
@@ -1180,8 +1202,9 @@ impl<K: Kinds> Value<K> {
             .collect();
         // The arms come from one canonical value, so no class is beside an
         // ancestor of its own: the join only dedups two arms of one class.
-        let names = spelled.and_then(|arms| join_all(&arms, &Unordered)).map(|named| match value.receiver_is_open() {
-            true => join(&named, &Value::Unknown, &Unordered),
+        let unnamed = spelled.len() < arms.len();
+        let names = join_all(&spelled, order).map(|named| match unnamed || value.receiver_is_open() {
+            true => join(&named, &Value::Unknown, order),
             false => named,
         });
         Value::RefTagOf { subject, site, via, of: None, names: names.map(Box::new) }
@@ -1300,6 +1323,7 @@ impl<K: Kinds> Value<K> {
     /// variant that grows an attachment can't be skipped by a span rewrite.
     pub fn for_each_attachment_mut(&mut self, f: &mut dyn FnMut(&mut K::Attachment)) {
         let rewritten = self.rewrite(
+            &Unordered,
             &mut |t| match t {
                 Value::CodeRef { return_edge: Some(a) } => {
                     let mut a = a.clone();
@@ -1334,8 +1358,9 @@ impl<K: Kinds> Value<K> {
 
     /// The value with each invocant it holds replaced by what `f` says a
     /// method of that package was called on.
-    pub fn settle_invocant(self, f: &mut dyn FnMut(&str) -> Value<K>) -> Value<K> {
+    pub fn settle_invocant(self, order: &dyn TypeOrder, f: &mut dyn FnMut(&str) -> Value<K>) -> Value<K> {
         let settled = self.rewrite(
+            order,
             &mut |t| match t {
                 Value::FirstParam { package } => Some(f(package)),
                 _ => None,
@@ -1348,11 +1373,20 @@ impl<K: Kinds> Value<K> {
     /// This value as the receiver a method called on it runs with: a
     /// string naming a class calls the class's method (`(ref $self)->new`),
     /// whose `$class` is that class, and one naming several dispatches on
-    /// each. Every reader that splits a receiver into the classes it
-    /// dispatches on reads it through this.
+    /// each. One rule per arm, whatever stands beside it (`ref($i) || $i` is
+    /// a class's name or the object). Every reader that splits a receiver
+    /// into the classes it dispatches on reads it through this.
     pub fn into_invocant(self) -> Value<K> {
+        let names = |t: &Value<K>| matches!(t, Value::RefTagOf { names: Some(_), .. });
         match self {
             Value::RefTagOf { names: Some(c), .. } => *c,
+            Value::Union(arms) if arms.iter().any(names) => {
+                let called_on: Vec<Value<K>> = arms.iter().cloned().map(Value::into_invocant).collect();
+                join_all(&called_on, &Unordered).unwrap_or(Value::Unknown)
+            }
+            Value::Open(known) if !known.is_string() || names(&known) => join(&known.into_invocant(), &Value::Unknown, &Unordered),
+            Value::Optional(inner) => join(&inner.into_invocant(), &Value::Undef, &Unordered),
+            Value::Hopefully(inner) => Value::hoped(inner.into_invocant()),
             t => t,
         }
     }
@@ -1418,70 +1452,6 @@ impl<K: Kinds> Value<K> {
                 Some(keys.iter().map(|(k, _)| k.clone()).collect())
             }
             _ => None,
-        }
-    }
-
-    pub fn subsumes_narrowing(&self, narrowing: &Value<K>) -> bool {
-        match (self, narrowing) {
-            // Refinable-payload variants — `self` subsumes only
-            // if its payload is at least as specific.
-            (
-                Value::CodeRef { return_edge: have },
-                Value::CodeRef { return_edge: want },
-            ) => want.is_none() || have.is_some(),
-            (Value::ClassName(a), Value::ClassName(b)) => a == b,
-            (Value::FirstParam { package: a }, Value::FirstParam { package: b }) => {
-                a == b
-            }
-            (Value::Parametric(a), Value::Parametric(b)) => a == b,
-            // A value carrying every mark of the narrowing (and more) is at
-            // least as informative, so a re-derivation with fewer marks never
-            // clobbers an accumulated brand.
-            (
-                Value::Branded { base: hb, marks: hm },
-                Value::Branded { base: wb, marks: wm },
-            ) => hb.subsumes_narrowing(wb) && wm.iter().all(|m| hm.contains(m)),
-            // Structure dominates rep: a keyed hash / positional tuple is
-            // strictly more informative than the bare ref a deref-
-            // narrowing observation re-derives. Structured-vs-structured
-            // only subsumes on equality (a genuine reassignment with a
-            // different shape must win as latest).
-            (Value::HashWithKeys { .. }, Value::HashRef) => true,
-            (a @ Value::HashWithKeys { .. }, b @ Value::HashWithKeys { .. }) => {
-                a == b
-            }
-            (Value::Sequence(_), Value::ArrayRef) => true,
-            (a @ Value::Sequence(_), b @ Value::Sequence(_)) => a == b,
-            // Several shapes the value may be are structure too: a write
-            // that grew each of them is a different value, and wins as latest.
-            (a @ Value::Union(_), b @ Value::Union(_)) => a == b,
-            // A name is a value of its own: a write over a pass (an aux
-            // unknown) is not the pass, and wins as latest.
-            (a @ Value::Pending { .. }, b @ Value::Pending { .. }) => a == b,
-            // Identity dominates rep: a blessed object accessed as
-            // `$self->{field}` / `$self->[i]` / `$self->()` reveals its
-            // internal REPRESENTATION, it does not narrow the object's TYPE
-            // to a bare ref. The class identity stays — the same
-            // structure-over-rep rule above, lifted to class-over-rep. So a
-            // deref-narrowing never clobbers an invocant's class at its
-            // access site (which would otherwise mask the identity at inner-
-            // scope reads, since the rep witness lands on the nested block
-            // while the class lives on the sub scope).
-            (
-                a,
-                Value::HashRef | Value::ArrayRef | Value::CodeRef { .. },
-            ) if a.class_name().is_some() => true,
-            // An optional subsumes a narrowing only as specifically as its
-            // inner does; a CONCRETE self is at least as specific as an
-            // optional narrowing (the narrowing already happened). The
-            // reverse — `Optional` vs a concrete narrowing — falls to the
-            // discriminant check below and is `false`, so a `defined` /
-            // `blessed` guard's `Optional<T> → T` refinement wins.
-            (Value::Optional(a), Value::Optional(b)) => a.subsumes_narrowing(b),
-            (a, Value::Optional(b)) => a.subsumes_narrowing(b),
-            // Unit-shape variants subsume themselves; mismatched
-            // discriminants don't subsume.
-            (a, b) => std::mem::discriminant(a) == std::mem::discriminant(b),
         }
     }
 }
@@ -1577,11 +1547,16 @@ fn refines<K: Kinds>(value: &Value<K>, bound: &Value<K>, order: &dyn TypeOrder) 
             let elem = b.rest()[0].open();
             s.slots().iter().all(|v| fits(&v.open(), &elem))
         }
-        // A shaped hash is a hash: it sits under a bare `HashRef` though the
-        // join keeps it beside one (its keys stay readable). So is a list
-        // where every list is a map.
-        (Value::HashWithKeys { .. }, Value::HashRef) => true,
-        (Value::Sequence(_) | Value::ArrayRef, Value::HashRef) => order.holds(Subsumption::ListIntoMap),
+        // What is known of a reference's inside keeps it under the bare kind
+        // of reference, though the join leaves the two apart (its keys, slots
+        // or return stay readable). The values of a hash or a list spread
+        // out (`%h`, `@a`) are no reference to it.
+        (Value::HashWithKeys { form, .. }, Value::HashRef) => *form == ListForm::Ref,
+        (Value::Sequence(s), Value::ArrayRef) => s.form == ListForm::Ref,
+        (Value::CodeRef { .. }, Value::CodeRef { return_edge: None }) => true,
+        // Where every list is a map, so is a list.
+        (Value::Sequence(s), Value::HashRef) => s.form == ListForm::Ref && order.holds(Subsumption::ListIntoMap),
+        (Value::ArrayRef, Value::HashRef) => order.holds(Subsumption::ListIntoMap),
         // An instance of the class a generic bound names, its arguments
         // unwritten, is one of the bound's.
         (v, Value::Parametric(v::ParametricType::Instance { base, .. }))
@@ -1619,12 +1594,22 @@ pub fn join_traced<K: Kinds>(
     trace: &mut dyn FnMut(&dyn Fn() -> Widening<K>),
 ) -> Value<K> {
     if a == b {
-        return a.clone();
+        return joined_alone(a, order);
     }
     if let Some(v) = in_store(&[a, b], order) {
         return v;
     }
     as_one_join(order, trace, |trace| join_exact(a, b, order, trace))
+}
+
+/// The join of one value: the value as any join spells it, each container in
+/// it built from what its parts hold (Lean `Built.lean`). Only a part that has
+/// no value makes the two differ, so a value holding none is itself.
+fn joined_alone<K: Kinds>(t: &Value<K>, order: &dyn TypeOrder) -> Value<K> {
+    if t.is_never() || !t.holds_mark(NodeMark::Never) {
+        return t.clone();
+    }
+    in_store(&[t], order).unwrap_or_else(|| if t.holds_never_part() { Value::Never } else { t.clone() })
 }
 
 thread_local! {
@@ -1654,15 +1639,21 @@ pub(super) fn in_value_stores<K: Kinds, R>(f: impl FnOnce(&mut super::store::Val
 /// What `path` reads off `base`, a value no unknown names, by the solver's
 /// read; `None` where the store cannot hold or print it.
 pub(crate) fn part_in_store<K: Kinds>(base: &Value<K>, path: &[crate::solver::graph::Step], order: &dyn TypeOrder) -> Option<Value<K>> {
-    let budget = super::lower::printed_size(base).saturating_add(crate::solver::graph::PRINT_BUDGET);
+    let budget = crate::solver::graph::print_room(super::lower::printed_size(base), crate::solver::graph::runs_list_op(path));
     let v = in_value_stores(|stores| stores.part(base, path, order, budget));
     super::store::charge(&[base], v.as_ref());
     v
 }
 
 /// TMP(one-join): the join in the asker's value store, or `None` where
-/// the store cannot hold or print it.
+/// the store cannot hold or print it, or a join under way on this thread
+/// takes the answer as its own part: the store widens what it answers, and
+/// that join widens once, at its end ([`Exact`]).
 fn in_store<K: Kinds>(values: &[&Value<K>], order: &dyn TypeOrder) -> Option<Value<K>> {
+    if ONE_JOIN.with(|(depth, _)| depth.get() > 0) {
+        crate::util::ghost_stats::count("join.exact");
+        return None;
+    }
     if IN_STORE.with(|g| g.get()) {
         crate::util::ghost_stats::count("join.nested");
         return None;
@@ -1680,7 +1671,15 @@ fn in_store<K: Kinds>(values: &[&Value<K>], order: &dyn TypeOrder) -> Option<Val
     }
     let _out = Out;
     let budget = values.iter().map(|v| super::lower::printed_size(*v)).fold(crate::solver::graph::PRINT_BUDGET, usize::saturating_add);
-    let v = K::with_value_stores(|stores| stores.join(values, order, budget));
+    // A step of a join under way is exact, like every other of its steps:
+    // what it answers is widened once, with the whole (`as_one_join`).
+    let step = ONE_JOIN.with(|(depth, wide)| {
+        let step = depth.get() > 0;
+        wide.set(wide.get() || step);
+        step
+    });
+    let width_cap = if step { usize::MAX } else { UNION_WIDTH_CAP };
+    let v = K::with_value_stores(|stores| stores.join_within(values, order, budget, width_cap));
     // charged as the question it is, whatever the store held already
     super::store::charge(values, v.as_ref());
     if v.is_none() {
@@ -1784,24 +1783,36 @@ fn join_arms<K: Kinds>(
     order: &dyn TypeOrder,
     trace: &mut dyn FnMut(&dyn Fn() -> Widening<K>),
 ) -> Value<K> {
-    let mut arms = Vec::new();
-    let mut absent = Absence::Proven;
-    let mut open = false;
-    for t in [a, b] {
-        t.collect_arms(&mut arms, &mut absent, &mut open);
+    arms_joined(&[a, b], None, order, trace)
+}
+
+/// The arms of `types` (none `Never`, none marked hoped-for) as one value.
+/// `settled` names the one whose arms no two join precisely under `order`:
+/// the others fold into them, and they are not weighed against each other
+/// again.
+fn arms_joined<K: Kinds>(
+    types: &[&Value<K>],
+    settled: Option<usize>,
+    order: &dyn TypeOrder,
+    trace: &mut dyn FnMut(&dyn Fn() -> Widening<K>),
+) -> Value<K> {
+    let (mut held, mut arms, mut absent, mut open) = (Vec::new(), Vec::new(), Absence::Proven, false);
+    for (i, t) in types.iter().enumerate() {
+        let into = if settled == Some(i) { &mut held } else { &mut arms };
+        t.collect_arms(into, &mut absent, &mut open);
     }
     if !open {
-        return from_arms(arms, absent, order, trace);
+        return from_arms(held, arms, absent, order, trace);
     }
     // An arm nothing names leaves the known arms standing as possibilities
     // (`X | …`), and may itself be undef or missing: what the known arms
     // say of the value's presence says nothing of the whole, so an open
     // value carries no such mark. Kept, the mark would be there or not by
     // whether the unnamed arm met the undef one before any known arm did.
-    if arms.is_empty() {
+    if held.is_empty() && arms.is_empty() {
         return Value::Unknown;
     }
-    match from_arms(arms, Absence::Proven, order, trace) {
+    match from_arms(held, arms, Absence::Proven, order, trace) {
         Value::Unknown => Value::Unknown,
         known => Value::Open(Box::new(known)),
     }
@@ -1810,7 +1821,7 @@ fn join_arms<K: Kinds>(
 /// The key lists one outermost [`join`] has joined, by the pair of lists.
 struct SharedJoins<K: Kinds>(std::marker::PhantomData<K>);
 
-type JoinedKeys<K: Kinds> = std::collections::HashMap<
+type JoinedKeys<K: Kinds> = crate::solver::HashMap<
     (usize, usize),
     Vec<(
         v::SharedKeys<K>,
@@ -1819,16 +1830,14 @@ type JoinedKeys<K: Kinds> = std::collections::HashMap<
         Option<v::KeyRest<K>>,
         v::SharedKeys<K>,
     )>,
-    crate::solver::FixedState,
 >;
 
 /// The lists one outermost [`join`] has merged, by the pair of slot lists:
 /// each entry holds both sides (so neither address is reused while it
 /// stands), whether the order merged lists of two lengths, and the merge.
-type JoinedSeqs<K: Kinds> = std::collections::HashMap<
+type JoinedSeqs<K: Kinds> = crate::solver::HashMap<
     (usize, usize),
     Vec<(v::Seq<K>, v::Seq<K>, Value<K>)>,
-    crate::solver::FixedState,
 >;
 
 thread_local! {
@@ -1988,21 +1997,21 @@ fn width<K: Kinds>(arms: &[Value<K>]) -> usize {
 /// `Undef` or `Unknown`), `Optional` or `Hopefully` as `absent` says. Each arm folds into one it
 /// joins precisely with, until no two do; the result depends only on the
 /// set of arms, not their order, so a join folded in any order (callers in
-/// path order, arms in source order) answers the same everywhere.
+/// path order, arms in source order) answers the same everywhere. `out` is
+/// what they fold into: arms no two of which join precisely already.
 fn from_arms<K: Kinds>(
+    mut out: Vec<Value<K>>,
     arms: Vec<Value<K>>,
     absent: Absence,
     order: &dyn TypeOrder,
     trace: &mut dyn FnMut(&dyn Fn() -> Widening<K>),
 ) -> Value<K> {
-    let mut out: Vec<Value<K>> = Vec::new();
     for t in arms {
         insert_arm(&mut out, t, order, trace);
     }
     if over_cap(&out) {
         ONE_JOIN.with(|(_, wide)| wide.set(true));
     }
-    out.sort();
     let value = match out.len() {
         0 => None,
         1 => out.pop(),
@@ -2041,7 +2050,6 @@ fn capped<K: Kinds>(
         out = others;
         out.push(Value::String);
     }
-    out.sort();
     match out.len() {
         1 => out.pop().expect("one arm"),
         _ => Value::Union(v::UnionArms::of(out)),
@@ -2072,7 +2080,7 @@ impl<K: Kinds> Value<K> {
     fn widened(self, order: &dyn TypeOrder, trace: &mut dyn FnMut(&dyn Fn() -> Widening<K>)) -> Value<K> {
         use Value as T;
         let trace = std::cell::RefCell::new(trace);
-        let narrow = self.rewrite(&mut |_| None, &mut |t| match t {
+        let narrow = self.rewrite(order, &mut |_| None, &mut |t| match t {
             T::Union(arms) if over_cap(arms) => {
                 let capped = capped(arms.to_vec(), order, &mut **trace.borrow_mut());
                 // Within the cap as it stands (more lists than kinds, none
@@ -2183,7 +2191,7 @@ fn join_precise<K: Kinds>(
     if order.holds(Subsumption::ClassNameIsClass) {
         match (a, b) {
             (T::RefTagOf { names: Some(c), .. }, other) | (other, T::RefTagOf { names: Some(c), .. })
-                if other.class_name().zip(c.class_name()).is_some_and(|(o, n)| o == n || order.isa(n, o)) =>
+                if other.class_name().zip(c.class_name()).is_some_and(|(o, n)| order.takes_in(o, n)) =>
             {
                 return Some(other.clone());
             }
@@ -2195,8 +2203,8 @@ fn join_precise<K: Kinds>(
         // parametric flavor) stays two arms until the join agrees on the
         // base and keeps the shared marks (docs/adr/brands.md).
         (Some(x), Some(y)) if x == y => return None,
-        (Some(x), Some(y)) if order.isa(x, y) => return Some(b.clone()),
-        (Some(x), Some(y)) if order.isa(y, x) => return Some(a.clone()),
+        (Some(x), Some(y)) if order.takes_in(y, x) => return Some(b.clone()),
+        (Some(x), Some(y)) if order.takes_in(x, y) => return Some(a.clone()),
         (Some(_), Some(_)) => return None,
         // An object and a hash overlap without either holding the other: an
         // object may be no hash (`bless [], C`, a core `class`), and a bare
@@ -2457,9 +2465,7 @@ pub(super) fn merge_seqs<K: Kinds>(
             if s.is_exact() { (slots, slots.len(), 0) } else { (slots, s.prefix().len(), slots.len() - s.prefix().len()) }
         })
         .collect();
-    fn gcd(a: usize, b: usize) -> usize {
-        if b == 0 { a } else { gcd(b, a % b) }
-    }
+    use crate::solver::graph::gcd;
     let p = sides.iter().map(|s| s.1).min().unwrap_or(0);
     let g = sides.iter().fold(0, |acc, s| gcd(gcd(acc, s.2), s.1 - p));
     let prefix: Vec<v::Held<K>> = (0..p).map(|i| fold(&mut sides.iter().map(|s| &s.0[i]), trace)).collect();
@@ -2498,6 +2504,7 @@ fn join_key_rests<K: Kinds>(
 /// many times the value holds it, and a part nothing changed keeps its
 /// allocation, so a rewrite is linear in the DAG and leaves it one.
 struct Rewrite<'f, K: Kinds> {
+    order: &'f dyn TypeOrder,
     pre: &'f mut dyn FnMut(&Value<K>) -> Option<Value<K>>,
     post: &'f mut dyn FnMut(&Value<K>) -> Option<Value<K>>,
     /// By the shared list a node holds: each node met holding it (a node is
@@ -2505,9 +2512,9 @@ struct Rewrite<'f, K: Kinds> {
     /// rewrote to.
     /// Keyed by whether the node stood inside a recursion's defs, where
     /// its unions are gathered, not joined (`in_defs`).
-    done: std::collections::HashMap<(usize, bool), Vec<(Value<K>, Option<Value<K>>)>, crate::solver::FixedState>,
+    done: crate::solver::HashMap<(usize, bool), Vec<(Value<K>, Option<Value<K>>)>>,
     /// Each recursion rewritten, by its defs: what each def is now.
-    recursions: std::collections::HashMap<usize, Option<Vec<Value<K>>>, crate::solver::FixedState>,
+    recursions: crate::solver::HashMap<usize, Option<Vec<Value<K>>>>,
     /// How many recursions' defs the rewrite stands inside: a def's arms
     /// may hold its back-references, free there, which no join outside the
     /// recursion's graph can read, so they are gathered as they are and
@@ -2526,7 +2533,7 @@ impl<K: Kinds> v::Held<K> {
                     rw.in_defs += 1;
                     let now = rewrite_all(defs, rw);
                     rw.in_defs -= 1;
-                    let now = now.map(|defs| super::recursion::recanon(&Shared::new(defs), r));
+                    let now = now.map(|defs| super::recursion::recanon(&Shared::new(defs), r, rw.order));
                     rw.recursions.insert(defs.addr(), now);
                 }
                 let hoped = self.hoped;
@@ -2535,14 +2542,19 @@ impl<K: Kinds> v::Held<K> {
                     .map(|now| v::Held::raw(now[r.root() as usize].clone()).hoped(hoped))
             }
             Value::RecVar(_) => None,
-            t => t.rewrite_in(rw).map(|t| v::Held::new(t).hoped(self.hoped)),
+            // A slot proven present holds undef where its value turns out to
+            // be missing, as the solver lays one (`PStep::Stored`).
+            t => t.rewrite_in(rw).map(|t| match self.hoped {
+                true => v::Held::new(t).hoped(true),
+                false => v::Held::new(t.stored()),
+            }),
         }
     }
 
     fn any_node_in(
         &self,
         f: &mut dyn FnMut(&Value<K>) -> bool,
-        seen: &mut std::collections::HashSet<usize, crate::solver::FixedState>,
+        seen: &mut crate::solver::HashSet<usize>,
     ) -> bool {
         match self.term() {
             t @ Value::Rec(r) => {
@@ -2556,7 +2568,7 @@ impl<K: Kinds> v::Held<K> {
         &self,
         m: NodeMark,
         f: &mut dyn FnMut(&Value<K>) -> bool,
-        seen: &mut std::collections::HashSet<usize, crate::solver::FixedState>,
+        seen: &mut crate::solver::HashSet<usize>,
     ) -> bool {
         match self.term() {
             t @ Value::Rec(r) => {
@@ -2577,12 +2589,17 @@ impl<K: Kinds> v::Held<K> {
 impl<K: Kinds> Value<K> {
     /// This value rewritten by `pre` and `post` (`Rewrite`), or `None`
     /// where neither changed anything.
+    ///
+    /// Arms the rewrite made alike, or made one a kind of another, are
+    /// joined again under `order`: the order the value was made under, so
+    /// a part put in later folds as one there from the start would have.
     pub fn rewrite(
         &self,
+        order: &dyn TypeOrder,
         pre: &mut dyn FnMut(&Value<K>) -> Option<Value<K>>,
         post: &mut dyn FnMut(&Value<K>) -> Option<Value<K>>,
     ) -> Option<Value<K>> {
-        self.rewrite_in(&mut Rewrite { pre, post, done: Default::default(), recursions: Default::default(), in_defs: 0 })
+        self.rewrite_in(&mut Rewrite { order, pre, post, done: Default::default(), recursions: Default::default(), in_defs: 0 })
     }
 
     fn rewrite_in(&self, rw: &mut Rewrite<K>) -> Option<Value<K>> {
@@ -2636,7 +2653,7 @@ impl<K: Kinds> Value<K> {
                 let elems = seq.slots();
                 let new: Vec<Option<v::Held<K>>> = elems.iter().map(|s| s.rewrite_in(rw)).collect();
                 new.iter().any(Option::is_some).then(|| {
-                    T::Sequence(seq.with_slots(elems.iter().zip(new).map(|(s, n)| n.unwrap_or_else(|| s.clone())).collect()))
+                    seq.with_slots(elems.iter().zip(new).map(|(s, n)| n.unwrap_or_else(|| s.clone())).collect())
                 })
             }
             T::Parametric(v::ParametricType::Instance { base, args }) => {
@@ -2644,19 +2661,19 @@ impl<K: Kinds> Value<K> {
             }
             // Two arms the rewrite made alike are one arm.
             T::Union(arms) => rewrite_all(arms, rw).map(|arms| match rw.in_defs {
-                0 => join_all(&arms, &Unordered).unwrap_or(Value::Unknown),
-                _ => gathered_arms(arms),
+                n if n > 0 && arms.iter().any(refers_back) => gathered_arms(arms),
+                _ => join_all(&arms, rw.order).unwrap_or(Value::Unknown),
             }),
             // A wrapper over what the rewrite made a wrapped value is one
             // wrapper, spelled as the join spells it (`Open(Open(T))` is
             // `Open(T)`), as a union's alike arms are one arm.
             T::Optional(t) => t.rewrite_in(rw).map(|t| match rw.in_defs {
-                0 => join(&t, &T::Undef, &Unordered),
-                _ => T::Optional(Box::new(t)),
+                n if n > 0 && refers_back(&t) => T::Optional(Box::new(t)),
+                _ => join(&t, &T::Undef, rw.order),
             }),
             T::Open(t) => t.rewrite_in(rw).map(|t| match rw.in_defs {
-                0 => join(&t, &T::Unknown, &Unordered),
-                _ => T::Open(Box::new(t)),
+                n if n > 0 && refers_back(&t) => T::Open(Box::new(t)),
+                _ => join(&t, &T::Unknown, rw.order),
             }),
             // Absence is a fact beside the value (`hoped`): a held value the
             // rewrite found untyped is still a part that may be missing.
@@ -2728,7 +2745,7 @@ impl<K: Kinds> Value<K> {
     /// there is passed over, and every list met here is added to it.
     pub(crate) fn any_node_beyond(
         &self,
-        seen: &mut std::collections::HashSet<usize, crate::solver::FixedState>,
+        seen: &mut crate::solver::HashSet<usize>,
         f: &mut dyn FnMut(&Value<K>) -> bool,
     ) -> bool {
         self.any_node_in(f, seen)
@@ -2753,7 +2770,7 @@ impl<K: Kinds> Value<K> {
             T::Optional(t) | T::Open(t) | T::Hopefully(t) | T::TypeConstraintOf(Some(t)) | T::Pending { so_far: Some(t), .. } => t.holds_mark(m),
             T::Branded { base, .. } => base.holds_mark(m),
             // As `any_node_marked_in` reads one.
-            T::Rec(r) if matches!(m, NodeMark::Lazy) => r.defs().holds_mark(m),
+            T::Rec(r) if matches!(m, NodeMark::Lazy | NodeMark::Never) => r.defs().holds_mark(m),
             _ => false,
         })
     }
@@ -2764,6 +2781,7 @@ impl<K: Kinds> Value<K> {
             NodeMark::Invocant => matches!(self, Value::FirstParam { .. }),
             NodeMark::Nests => self.holds_shared(),
             NodeMark::Lazy => matches!(self, Value::Lazy(_)),
+            NodeMark::Never => self.is_never(),
         }
     }
 
@@ -2777,7 +2795,7 @@ impl<K: Kinds> Value<K> {
         &self,
         m: NodeMark,
         f: &mut dyn FnMut(&Value<K>) -> bool,
-        seen: &mut std::collections::HashSet<usize, crate::solver::FixedState>,
+        seen: &mut crate::solver::HashSet<usize>,
     ) -> bool {
         use Value as T;
         if f(self) {
@@ -2824,7 +2842,7 @@ impl<K: Kinds> Value<K> {
     /// at every place it stands (as the wire's `Ref`s expand); saturates.
     /// Linear in the value as held: a shared list is sized once.
     pub fn expanded_nodes(&self) -> u64 {
-        type Sizes = std::collections::HashMap<usize, u64, crate::solver::FixedState>;
+        type Sizes = crate::solver::HashMap<usize, u64>;
         fn held<K: Kinds>(h: &v::Held<K>, sizes: &mut Sizes) -> u64 {
             match h.term() {
                 Value::Rec(r) => {
@@ -2889,7 +2907,7 @@ impl<K: Kinds> Value<K> {
     fn any_node_in(
         &self,
         f: &mut dyn FnMut(&Value<K>) -> bool,
-        seen: &mut std::collections::HashSet<usize, crate::solver::FixedState>,
+        seen: &mut crate::solver::HashSet<usize>,
     ) -> bool {
         use Value as T;
         if f(self) {
@@ -2928,9 +2946,16 @@ const fn rewrite_memo_entry_bytes<K: Kinds>() -> u64 {
     (std::mem::size_of::<(Value<K>, Option<Value<K>>)>() + std::mem::size_of::<(usize, Vec<(Value<K>, Option<Value<K>>)>)>()) as u64
 }
 
+/// Whether `t`, a part of a recursion's def, may hold a reference back to
+/// the recursion: only its graph can join such a value. One closed inside a
+/// recursion of its own reads so too, and is left to the graph with them.
+fn refers_back<K: Kinds>(t: &Value<K>) -> bool {
+    t.any_node(&mut |n| matches!(n, Value::RecVar(_)))
+}
+
 /// Arms gathered into one union without joining them: nested unions
-/// flattened, equal arms once. Only for a recursion's def, which `recanon`
-/// settles whole after.
+/// flattened, equal arms once. Only for a recursion's def, whose arms
+/// `recanon` joins (`Graph::gathered`).
 fn gathered_arms<K: Kinds>(arms: Vec<Value<K>>) -> Value<K> {
     let mut out: Vec<Value<K>> = Vec::new();
     for a in arms {
@@ -2978,12 +3003,87 @@ pub(super) fn join_all_traced_by<K: Kinds>(
 ) -> Option<Value<K>> {
     let (first, rest) = types.split_first()?;
     if rest.is_empty() {
-        return Some(first.clone());
+        return Some(joined_alone(first, order));
     }
     if let Some(v) = in_store(&types.iter().collect::<Vec<_>>(), order) {
         return Some(v);
     }
     Some(as_one_join(order, trace, |trace| rest.iter().fold(first.clone(), |acc, t| join_exact(&acc, t, order, trace))))
+}
+
+/// `join` over `types` for a join that reads the answer as one of its own
+/// arms ([`join_with_part`]): never widened, since the cap is the asking
+/// join's to take, once, over all it joins. Cut here, the part would read
+/// `Unknown` there, and the few arms beside it would be all the answer
+/// names. `None` for an empty list.
+pub fn join_part<K: Kinds>(types: &[Value<K>], order: &dyn TypeOrder) -> Option<Value<K>> {
+    let _exact = Exact::enter();
+    let joined = gathered_join(types, widest_part(types), order, &mut |_| {})?;
+    super::store::charge(&types.iter().collect::<Vec<_>>(), Some(&joined));
+    Some(joined)
+}
+
+/// [`join_all`] where some of `types` may be parts ([`join_part`]) answered
+/// under the same `order`. A part past the cap holds one arm for each value
+/// its run stores, and every body that shares it asks this, so its arms are
+/// taken as they stand: weighing them against each other is what the part
+/// did, once.
+pub fn join_with_part<K: Kinds>(types: &[Value<K>], order: &dyn TypeOrder) -> Option<Value<K>> {
+    if !types.iter().any(|t| over_cap(union_arms(t))) {
+        return match types {
+            [one] => Some(spelled(one.clone(), order)),
+            types => join_all(types, order),
+        };
+    }
+    let joined = as_one_join(order, &mut |_| {}, |trace| gathered_join(types, widest_part(types), order, trace).expect("a part"));
+    super::store::charge(&types.iter().collect::<Vec<_>>(), None);
+    Some(spelled(joined, order))
+}
+
+/// `t` as the store spells it. The store prints a union's arms in an order
+/// of its own, so an answer it did not make goes through it to equal the
+/// same answer from every other join.
+fn spelled<K: Kinds>(t: Value<K>, order: &dyn TypeOrder) -> Value<K> {
+    in_store(&[&t], order).unwrap_or(t)
+}
+
+/// The arms of a union, whatever it says of its presence; none for any
+/// other value.
+fn union_arms<K: Kinds>(t: &Value<K>) -> &[Value<K>] {
+    match t {
+        Value::Union(arms) => &arms.0,
+        Value::Open(t) | Value::Optional(t) | Value::Hopefully(t) => union_arms(t),
+        _ => &[],
+    }
+}
+
+/// Which of `types` is the widest part of more kinds than the cap: only a
+/// join never widened answers one.
+fn widest_part<K: Kinds>(types: &[Value<K>]) -> Option<usize> {
+    let arms = |i: &usize| union_arms(&types[*i]);
+    (0..types.len()).filter(|i| width(arms(i)) > UNION_WIDTH_CAP).max_by_key(|i| arms(i).len())
+}
+
+/// [`join_exact`] over all of `types` at once, `settled` as [`arms_joined`]
+/// reads it: one pass over their arms, where a fold weighs what it has
+/// joined so far again at every step.
+fn gathered_join<K: Kinds>(
+    types: &[Value<K>],
+    settled: Option<usize>,
+    order: &dyn TypeOrder,
+    trace: &mut dyn FnMut(&dyn Fn() -> Widening<K>),
+) -> Option<Value<K>> {
+    if types.is_empty() {
+        return None;
+    }
+    let split: Vec<(bool, &Value<K>)> = types.iter().map(|t| if t.holds_never_part() { (false, &Value::Never) } else { t.split_absence() }).collect();
+    let settled = settled.map(|i| split[..i].iter().filter(|(_, t)| !t.is_never()).count());
+    let live: Vec<&Value<K>> = split.iter().map(|(_, t)| *t).filter(|t| !t.is_never()).collect();
+    let joined = match live.is_empty() {
+        true => Value::Never,
+        false => arms_joined(&live, settled, order, trace),
+    };
+    Some(if split.iter().any(|(hoped, _)| *hoped) { Value::hoped(joined) } else { joined })
 }
 
 /// Join return/branch arms where some arm may be `undef` (a bare

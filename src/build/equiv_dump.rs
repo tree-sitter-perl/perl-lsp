@@ -30,7 +30,7 @@ pub fn enable(dir: PathBuf) -> Result<(), String> {
 
 fn dir() -> Option<&'static PathBuf> {
     DIR.get_or_init(|| {
-        let d = std::env::var_os("PERL_LSP_EQUIV_DUMP_DIR").map(PathBuf::from)?;
+        let d = crate::util::settings::Instrument::EquivDumpDir.path()?;
         std::fs::create_dir_all(&d).ok()?;
         Some(d)
     })
@@ -133,10 +133,15 @@ mod tests {
     /// (`SET_FIELDS`) shows up here as a reordered array — and the
     /// across-build diff would otherwise report it as a change. The
     /// analysis is what holds the sets; its answers are asked of it.
-    #[test]
-    fn canonical_dump_survives_a_rehash() {
-        let files = fixtures();
-        assert!(files.len() > 10, "fixture walk found {} files", files.len());
+    ///
+    /// One test per language: a process pays each language's query compile
+    /// once, so one test over every language spent its budget on setup.
+    fn canonical_dump_survives_a_rehash(lang: &str) {
+        let files: Vec<_> = fixtures()
+            .into_iter()
+            .filter(|p| LanguageRegistry::compiled().for_path(p).is_some_and(|d| d.id() == lang))
+            .collect();
+        assert!(!files.is_empty(), "no {lang} fixture");
         for path in files {
             let Ok(src) = crate::util::text::read_source(&path) else { continue };
             let driver = LanguageRegistry::compiled().for_path(&path).unwrap();
@@ -154,5 +159,38 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Every language a fixture is in has its own test below.
+    #[test]
+    fn every_fixture_language_has_a_rehash_test() {
+        let mut langs: Vec<_> = fixtures().iter().filter_map(|p| LanguageRegistry::compiled().for_path(p).map(|d| d.id())).collect();
+        langs.sort();
+        langs.dedup();
+        let tested: &[&str] = &[
+            "perl",
+            #[cfg(feature = "cpp")]
+            "cpp",
+            #[cfg(feature = "python")]
+            "python",
+        ];
+        assert_eq!(langs, { let mut t = tested.to_vec(); t.sort(); t });
+    }
+
+    #[test]
+    fn canonical_dump_survives_a_rehash_perl() {
+        canonical_dump_survives_a_rehash("perl");
+    }
+
+    #[cfg(feature = "cpp")]
+    #[test]
+    fn canonical_dump_survives_a_rehash_cpp() {
+        canonical_dump_survives_a_rehash("cpp");
+    }
+
+    #[cfg(feature = "python")]
+    #[test]
+    fn canonical_dump_survives_a_rehash_python() {
+        canonical_dump_survives_a_rehash("python");
     }
 }

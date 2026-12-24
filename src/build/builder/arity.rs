@@ -127,21 +127,8 @@ pub(super) fn node_is_arity_magnitude(node: tree_sitter::Node, source: &[u8]) ->
     if node.is(Kind::Array) {
         return crate::cst::names_arg_array(node, source);
     }
-    if node.is(Kind::Func1opCallExpression) {
-        let Some(kw) = node.child(0) else { return false };
-        let Ok(name) = kw.utf8_text(source) else { return false };
-        if name != "scalar" {
-            return false;
-        }
-        for i in 0..node.named_child_count() {
-            if let Some(c) = node.named_child(i) {
-                if c.is(Kind::Array) {
-                    return crate::cst::names_arg_array(c, source);
-                }
-            }
-        }
-    }
-    false
+    crate::cst::callee_word(node, source).is_some_and(crate::model::builtins::gives_operand_as_one_value)
+        && matches!(crate::cst::call_args(node)[..], [a] if a.is(Kind::Array) && crate::cst::names_arg_array(a, source))
 }
 
 /// Extract a small unsigned numeric literal from a `number` node.

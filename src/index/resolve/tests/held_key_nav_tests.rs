@@ -115,22 +115,37 @@ fn goto_def_reaches_the_file_that_returns_the_hash() {
     assert_eq!(sites(&defs, &f.queue), vec![(2, col(QUEUE, 2, "job", 0))], "{defs:?}");
 }
 
-#[test]
-fn references_reach_every_drill() {
+/// `job`'s references from `row` of QUEUE: every drill in the file and the
+/// one in the other file.
+fn references_of_job_from(row: usize) {
     let f = fixture();
     // One request, as the server answers a verb (`Backend::run_query`).
     let _request = crate::model::witnesses::FoldMemoScope::for_request(&f.idx);
     let fa = f.idx.workspace_file_for_test(&f.queue).unwrap();
-    // From the declaration and from the deepest read alike.
-    for (row, nth) in [(2, 0), (3, 0)] {
-        let refs = at(&f, &fa, &f.queue, QUEUE, row, "job", nth).references();
-        assert_eq!(
-            sites(&refs, &f.queue),
-            vec![(2, col(QUEUE, 2, "job", 0)), (3, col(QUEUE, 3, "job", 0)), (4, col(QUEUE, 4, "job", 0))],
-            "from row {row}: {refs:?}"
-        );
-        assert_eq!(sites(&refs, &f.worker), vec![(2, col(WORKER, 2, "job", 0))], "from row {row}: {refs:?}");
-    }
+    let refs = at(&f, &fa, &f.queue, QUEUE, row, "job", 0).references();
+    assert_eq!(
+        sites(&refs, &f.queue),
+        vec![(2, col(QUEUE, 2, "job", 0)), (3, col(QUEUE, 3, "job", 0)), (4, col(QUEUE, 4, "job", 0))],
+        "from row {row}: {refs:?}"
+    );
+    assert_eq!(sites(&refs, &f.worker), vec![(2, col(WORKER, 2, "job", 0))], "from row {row}: {refs:?}");
+}
+
+#[test]
+fn references_reach_every_drill_from_the_declaration() {
+    references_of_job_from(2);
+}
+
+#[test]
+fn references_reach_every_drill_from_the_deepest_read() {
+    references_of_job_from(3);
+}
+
+#[test]
+fn references_of_a_drilled_key_reach_every_drill_of_it() {
+    let f = fixture();
+    let _request = crate::model::witnesses::FoldMemoScope::for_request(&f.idx);
+    let fa = f.idx.workspace_file_for_test(&f.queue).unwrap();
     let next = at(&f, &fa, &f.queue, QUEUE, 3, "next", 1).references();
     assert_eq!(
         sites(&next, &f.queue),
@@ -140,14 +155,21 @@ fn references_reach_every_drill() {
 }
 
 #[test]
-fn references_reach_every_drill_of_a_loop_built_list() {
+fn references_reach_every_drill_of_a_returned_loop_built_list() {
     let f = fixture();
     let _request = crate::model::witnesses::FoldMemoScope::for_request(&f.idx);
     let fa = f.idx.workspace_file_for_test(&f.queue).unwrap();
     // The sub that returns the list, read by a caller.
     let refs = at(&f, &fa, &f.queue, QUEUE, 6, "job", 1).references();
     assert_eq!(sites(&refs, &f.queue), vec![(5, col(QUEUE, 5, "job", 0)), (6, col(QUEUE, 6, "job", 1))], "{refs:?}");
-    // The list walked where it is built: both literals' `job`, both reads.
+}
+
+#[test]
+fn references_reach_every_drill_of_a_loop_built_list_where_it_is_built() {
+    let f = fixture();
+    let _request = crate::model::witnesses::FoldMemoScope::for_request(&f.idx);
+    let fa = f.idx.workspace_file_for_test(&f.queue).unwrap();
+    // Both literals' `job`, both reads.
     let local = at(&f, &fa, &f.queue, QUEUE, 9, "job", 2).references();
     let all: Vec<(usize, usize)> = (0..4).map(|nth| (9, col(QUEUE, 9, "job", nth))).collect();
     assert_eq!(sites(&local, &f.queue), all, "{local:?}");
@@ -545,7 +567,8 @@ fn an_enrichment_that_pushes_no_witness_moves_the_content_key() {
     let remembered = owners(&copy);
     copy.enrich_imported_types_with_keys(Some(&idx));
     let after = copy.content_generation().unwrap();
-    assert_eq!(after.0, before.0, "fixture: the enrichment pushes no witness");
+    assert_eq!(copy.witnesses.len(), fa.witnesses.len(), "fixture: the enrichment pushes no witness");
+    assert_ne!((after.1, after.2), (before.1, before.2), "rebinding refs draws the lane a fresh generation");
     assert_ne!(after, before, "rebinding refs left the content key where it was");
     let fresh = crate::model::witnesses::without_fold_memo(|| owners(&copy));
     assert_eq!(owners(&copy), fresh, "an answer after the enrichment is a fresh walk's");

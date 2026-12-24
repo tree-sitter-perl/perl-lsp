@@ -42,7 +42,7 @@ pub(crate) fn emit_mutation_extension_witnesses(
         // TODO(escape-own-read): an escape stands at the start of the read
         // that hands the value on, so that read sees it (`f(\%h)` passes
         // `%h` already opened). A returned value records no escape at all
-        // (`cst::is_returned_value`). Rule (Veesh 2026-12-15, "only after
+        // (`Builder::is_returned_value`). Rule (Veesh 2026-12-15, "only after
         // it is handed on"): an escape holds from the end of its read. Moved
         // naively, a self-store (`$n->{tail} = $n`) closes its recursion
         // before the escape and reads narrower; land it with its own census.
@@ -166,7 +166,8 @@ pub(crate) fn lays_writes(t: &InferredType, adds: impl Fn() -> bool) -> bool {
 }
 
 /// The shape a write on `t` grows: a shape itself, or `ArrayRef`, the list
-/// of anything (`[unknown…]`) the join takes it for. Written apart, it would
+/// of anything (`[unknown…]`), or `HashRef`, the hash of anything, the join
+/// takes it for. Written apart, it would
 /// take less before a join took it in than after.
 fn written_as_shape(t: &InferredType) -> Option<std::borrow::Cow<'_, InferredType>> {
     match t {
@@ -177,6 +178,11 @@ fn written_as_shape(t: &InferredType) -> Option<std::borrow::Cow<'_, InferredTyp
             Vec::new(),
             ListForm::Ref,
         )))),
+        InferredType::HashRef => Some(std::borrow::Cow::Owned(InferredType::HashWithKeys {
+            keys: crate::model::file_analysis::SharedKeys::new(Vec::new()),
+            rest: Some(KeyRest::unknown()),
+            form: ListForm::Ref,
+        })),
         _ => None,
     }
 }
@@ -280,7 +286,7 @@ fn untyped_slot(h: &Held) -> bool {
 fn in_registry_spelling(base: &InferredType, t: InferredType, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
     use crate::model::file_analysis::join;
     let mut spelled = false;
-    base.rewrite(&mut |x: &InferredType| { spelled |= *x == InferredType::ArrayRef; None }, &mut |_| None);
+    base.rewrite(order, &mut |x: &InferredType| { spelled |= *x == InferredType::ArrayRef; None }, &mut |_| None);
     let any_list = InferredType::Sequence(Seq::new(vec![], vec![Held::new(InferredType::Unknown)], vec![], ListForm::Ref));
     let refold = |x: &InferredType| match x {
         InferredType::Union(arms) => arms.iter().cloned().reduce(|a, b| join(&a, &b, order)).filter(|j| j != x),
@@ -288,7 +294,7 @@ fn in_registry_spelling(base: &InferredType, t: InferredType, order: &dyn crate:
     };
     let mut post = |x: &InferredType| refold(x);
     let mut pre = |x: &InferredType| (spelled && *x == any_list).then_some(InferredType::ArrayRef);
-    let t = t.rewrite(&mut pre, &mut post).unwrap_or(t);
+    let t = t.rewrite(order, &mut pre, &mut post).unwrap_or(t);
     refold(&t).unwrap_or(t)
 }
 
@@ -349,8 +355,8 @@ fn extend_on_stack(
                     break;
                 };
                 let mut typed = |x: &InferredType| super::solver::engine::lazy_named(x, &names).map(&mut **type_lazy);
-                let b = base.rewrite(&mut typed, &mut |_| None);
-                let v = value.as_ref().and_then(|v| v.rewrite(&mut typed, &mut |_| None));
+                let b = base.rewrite(order, &mut typed, &mut |_| None);
+                let v = value.as_ref().and_then(|v| v.rewrite(order, &mut typed, &mut |_| None));
                 if b.is_none() && v.is_none() {
                     break;
                 }
@@ -805,10 +811,10 @@ fn extend_on_stack(
                 WriteKey::Hash(_) | WriteKey::AnyKey | WriteKey::Unknown => false,
             }
         }
-        InferredType::ArrayRef => {
-            let start = written_as_shape(shape).expect("a list of anything").into_owned();
+        InferredType::ArrayRef | InferredType::HashRef => {
+            let start = written_as_shape(shape).expect("a container of anything").into_owned();
             let mut grown = start.clone();
-            // A write that leaves a list of anything as it was leaves the
+            // A write that leaves a container of anything as it was leaves the
             // value as it was written.
             let changed = extend_in_place(&mut grown, hops, vtype, replaces, order) && grown != start;
             if changed {
@@ -847,7 +853,7 @@ fn extend_on_stack(
             false
         }
         InferredType::Pending { so_far: Some(_), .. } => {
-            let mut grown = shape.so_far().into_owned();
+            let mut grown = shape.so_far(order).into_owned();
             let changed = extend_in_place(&mut grown, hops, vtype, replaces, order);
             if changed {
                 *shape = grown;

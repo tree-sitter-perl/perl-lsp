@@ -10,8 +10,9 @@
 use super::lower::{Lower, LowerMemo};
 use super::lower::{held_size, printed_size};
 use super::{Kinds, Value};
+use crate::solver::arms::Arms;
 use crate::solver::graph::{SolveConfig, Step, Store, N};
-use std::collections::HashMap;
+use crate::solver::HashMap;
 
 /// Bytes a store's cells may hold before it starts afresh: a store is a
 /// memo, so starting afresh costs time, never an answer. Every worker holds
@@ -39,7 +40,7 @@ pub struct ValueStore<K: Kinds> {
 struct Kept<K: Kinds> {
     value: Option<Value<K>>,
     budget: usize,
-    names: Vec<(N, super::DefName<K>)>,
+    names: super::lower::CellNames<K>,
 }
 
 /// A closed write's answer (`ValueStore::write`).
@@ -102,7 +103,7 @@ impl<K: Kinds> ValueStore<K> {
     fn read(&mut self, n: N, budget: usize) -> Option<Option<Value<K>>> {
         let n = self.store.resolve(n);
         if let Some(kept) = self.read.get(&n) {
-            if kept.budget <= budget && kept.names == self.memo.names() {
+            if kept.budget <= budget && kept.names == *self.memo.names() {
                 crate::util::ghost_stats::count("value_store.read_hit");
                 return Some(kept.value.clone());
             }
@@ -116,7 +117,7 @@ impl<K: Kinds> ValueStore<K> {
         let cut_before = self.store.stats.print_cut;
         let names = self.memo.names();
         let cell_tags: Vec<(N, u32)> = names.iter().enumerate().map(|(i, (c, _))| (*c, i as u32)).collect();
-        let name = |tags: &[u32]| agreed(tags.iter().map(|&t| names.get(t as usize).map(|(_, n)| n.clone())));
+        let name = |tags: &[u32]| super::DefName::agreed(tags.iter().filter_map(|&t| names.get(t as usize).map(|(_, n)| n.clone())));
         let v = self.store.read_back::<K>(&[n], &[None], &cell_tags, Some(&name)).pop().flatten();
         if self.store.stats.print_cut > cut_before {
             let cuts = self.cut.len();
@@ -127,7 +128,7 @@ impl<K: Kinds> ValueStore<K> {
             }
             return None;
         }
-        let kept = Kept { value: v.clone(), budget, names: names.to_vec() };
+        let kept = Kept { value: v.clone(), budget, names: names.clone() };
         let holds = |k: &Kept<K>| {
             use std::mem::size_of;
             (size_of::<(N, Kept<K>)>() + size_of_val(&k.names[..]) + k.value.as_ref().map_or(0, held_size) * size_of::<Value<K>>()) as u64
@@ -138,13 +139,6 @@ impl<K: Kinds> ValueStore<K> {
         }
         Some(v)
     }
-}
-
-/// The one name `all` give a cell. A cell two different names name is the
-/// value of neither: the name is no part of the type, so it prints as the μ.
-fn agreed<K: Kinds>(mut all: impl Iterator<Item = Option<super::DefName<K>>>) -> Option<super::DefName<K>> {
-    let first = all.next().flatten()?;
-    all.all(|n| n.as_ref() == Some(&first)).then_some(first)
 }
 
 /// A join's answer (`ValueStore::join`).
@@ -219,7 +213,7 @@ impl<K: Kinds> ValueStore<K> {
                 }
             });
         }
-        classes.len() <= 1 || self.store.order_classes(&classes, &mut |x, y| order.isa(x, y))
+        classes.len() <= 1 || self.store.order_classes(&classes, &mut |x, y| order.takes_in(y, x))
     }
 }
 
@@ -262,7 +256,7 @@ impl<K: Kinds> ValueStore<K> {
                 }
             });
         }
-        if classes.len() > 1 && !self.store.order_classes(&classes, &mut |x, y| order.isa(x, y)) {
+        if classes.len() > 1 && !self.store.order_classes(&classes, &mut |x, y| order.takes_in(y, x)) {
             return Closed::Reordered;
         }
         let unknowns: HashMap<u32, u32> = passes.iter().enumerate().map(|(i, (p, _))| (*p, i as u32)).collect();
@@ -311,7 +305,7 @@ impl<K: Kinds> ValueStore<K> {
         }
         let held = self.memo.names();
         let name = |t: &[u32]| {
-            agreed(t.iter().map(|&t| match t.checked_sub(base) {
+            super::DefName::agreed(t.iter().filter_map(|&t| match t.checked_sub(base) {
                 None => held.get(t as usize).map(|(_, n)| n.clone()),
                 Some(i) => names.get(i as usize).cloned().flatten(),
             }))
@@ -351,7 +345,7 @@ pub fn join_traced<K: Kinds>(values: &[&Value<K>], order: &dyn crate::solver::or
     let mut read = |arms: Vec<crate::solver::graph::Arm>| -> Option<Vec<Value<K>>> {
         arms.into_iter()
             .map(|a| {
-                let n = vs.store.done(Val { arms: vec![a], ..Val::default() });
+                let n = vs.store.done(Val { arms: Arms::one(a), ..Val::default() });
                 vs.read(n, usize::MAX).flatten()
             })
             .collect()
@@ -395,16 +389,22 @@ impl<K: Kinds> ValueStores<K> {
     /// store whose class order the asker contradicts starts afresh.
     /// `None` where the store cannot hold or print the answer.
     pub fn join(&mut self, values: &[&Value<K>], order: &dyn crate::solver::order::TypeOrder, budget: usize) -> Option<Value<K>> {
-        self.joined(order, &mut |store| store.join(values, order, budget))
+        self.join_within(values, order, budget, crate::solver::graph::UNION_WIDTH_CAP)
+    }
+
+    /// [`Self::join`] under another cap on kinds: a step of a join its
+    /// caller widens once, at the end, takes none.
+    pub fn join_within(&mut self, values: &[&Value<K>], order: &dyn crate::solver::order::TypeOrder, budget: usize, width_cap: usize) -> Option<Value<K>> {
+        self.joined(order, width_cap, &mut |store| store.join(values, order, budget))
     }
 
     /// `ValueStore::part`, as `join`.
     pub fn part(&mut self, base: &Value<K>, path: &[Step], order: &dyn crate::solver::order::TypeOrder, budget: usize) -> Option<Value<K>> {
-        self.joined(order, &mut |store| store.part(base, path, order, budget))
+        self.joined(order, crate::solver::graph::UNION_WIDTH_CAP, &mut |store| store.part(base, path, order, budget))
     }
 
-    fn joined(&mut self, order: &dyn crate::solver::order::TypeOrder, ask: &mut dyn FnMut(&mut ValueStore<K>) -> Joined<K>) -> Option<Value<K>> {
-        let cfg = SolveConfig { rules: crate::solver::graph::LangRules::of(order), ..SolveConfig::new(K::engine()) };
+    fn joined(&mut self, order: &dyn crate::solver::order::TypeOrder, width_cap: usize, ask: &mut dyn FnMut(&mut ValueStore<K>) -> Joined<K>) -> Option<Value<K>> {
+        let cfg = SolveConfig { width_cap, rules: crate::solver::graph::LangRules::of(order), ..SolveConfig::new(K::engine()) };
         for _ in 0..2 {
             match self.with(cfg.clone(), &mut *ask) {
                 Joined::Value(v) => return Some(v),
@@ -463,3 +463,7 @@ impl<K: Kinds> ValueStores<K> {
         r
     }
 }
+
+#[cfg(test)]
+#[path = "send_tests.rs"]
+mod send_tests;

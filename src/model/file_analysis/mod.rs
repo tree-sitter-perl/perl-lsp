@@ -40,6 +40,7 @@ pub type DefNameOf<'a> = crate::solver::value::readback::DefNameOf<'a, EngineKin
 pub use recursion::{asked_unsolved, asked_unsolved_at, close_pass, close_passes, pass_ends, round_begins, round_opaque, DeclSite, DefName, Naming, RecName, Recursion};
 pub use types::*;
 pub use crate::solver::order::{Subsumption, TypeOrder, Unordered};
+pub use crate::solver::value::questions::receivers::{object_of, ClassTable, ReceiverClasses};
 mod dispatch;
 pub use dispatch::*;
 mod imports;
@@ -64,11 +65,12 @@ mod enrichment;
 mod class_queries;
 mod cursor_queries;
 mod invocants;
+pub use invocants::DispatchTarget;
 pub(crate) use invocants::dbic_row_class;
 mod hover;
 mod type_hints;
 pub use type_hints::ReturnRelation;
-pub(crate) use hover::{callable_hover_tail, formal_line, markdown_prose};
+pub(crate) use hover::markdown_prose;
 mod sym_index;
 mod completion;
 mod callee;
@@ -77,6 +79,8 @@ mod key_owners;
 pub use key_owners::KeyOwners;
 pub(crate) use key_owners::{KeyOwnersEntry, KeyOwnersQuestion};
 pub use completion::*;
+mod shown;
+pub use shown::*;
 mod equiv_dump;
 
 // ---- FileAnalysis ----
@@ -509,15 +513,7 @@ impl FileAnalysis {
         // chains walk through, whether or not any token spells it
         // (`->resultset('X')` is a `DBIx::Class::ResultSet`).
         for w in self.witnesses.all() {
-            match &w.payload {
-                crate::model::witnesses::WitnessPayload::InferredType(t) => {
-                    t.for_each_class_name(&mut |c| out.push(c.to_string()))
-                }
-                crate::model::witnesses::WitnessPayload::ReturnExpr(re) => {
-                    re.for_each_class_name(&mut |c| out.push(c.to_string()))
-                }
-                _ => {}
-            }
+            w.payload.for_each_class_name(&mut |c| out.push(c.to_string()));
         }
         out.retain(|id| !id.is_empty() && !self.packages.contains_key(id) && self.find_type_decl(id).is_none());
         out.sort();
@@ -933,14 +929,14 @@ struct FieldGroup {
 /// across FileAnalysis instances (a chained cross-file return-type query
 /// re-enters the receiver's file) and mints a fresh `ReducerRegistry`
 /// query per hop, so the registry's own bag-keyed visited set never sees
-/// the repeat — only this outer guard can. Keyed by (FileAnalysis
-/// identity, span/ref) just as the registry keys on the bag pointer.
+/// the repeat — only this outer guard can. Keyed by the file's
+/// bag (`BagId`) and span/ref, as the registry's own is.
 #[derive(PartialEq, Eq, Hash, Clone, Copy)]
 enum ResolveNode {
-    /// `expr_type_at_span(span)` on a given FileAnalysis instance.
-    Expr(usize, Span, crate::model::witnesses::Reads),
-    /// `method_call_return_type_via_bag(ref_idx)` on a given instance.
-    MethodCall(usize, usize, crate::model::witnesses::Reads),
+    /// `expr_type_at_span(span)` of a file.
+    Expr(crate::model::witnesses::BagId, Span, crate::model::witnesses::Reads),
+    /// `method_call_return_type_via_bag(ref_idx)` of a file.
+    MethodCall(crate::model::witnesses::BagId, usize, crate::model::witnesses::Reads),
 }
 
 thread_local! {

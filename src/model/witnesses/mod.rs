@@ -5,11 +5,6 @@
 //! (which builder pass / plugin emitted it). A bag of witnesses is
 //! folded into concrete answers by **reducers** — pure projections that
 //! claim the witnesses they care about.
-//!
-//! A few API surfaces carry `#[allow(dead_code)]` (`WitnessBag::all`,
-//! `filter`, `is_empty`; `ReducedValue::FactMap`; `WitnessReducer::name`):
-//! they're the bag's stable contract for plugins and future reducers,
-//! held in the public surface deliberately rather than chased dead.
 
 use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
@@ -24,6 +19,8 @@ pub mod tags;
 
 mod types;
 pub use types::*;
+mod stated;
+pub use stated::*;
 mod reducers;
 pub use reducers::*;
 pub(crate) mod registry;
@@ -78,15 +75,48 @@ pub struct WitnessBag {
     /// the kinds whose region holds it without walking every use.
     #[serde(skip)]
     uses: BagMap<WitnessAttachment, Vec<UseKind>>,
-    /// Names this bag's content: every mutation draws a fresh value from
-    /// [`next_generation`], so a memo that outlives one query can tell
-    /// whether the bag it answered from is still the bag being asked.
+    /// Names this bag's content (`BagId`): every mutation draws a fresh one.
     #[serde(skip)]
-    generation: u64,
+    id: BagId,
     /// While the fold tracks it, the sum of every witness's hash: kept as
     /// witnesses come and go, so the fixed-point check reads it in O(1).
     #[serde(skip)]
     content: Option<u64>,
+}
+
+/// Which bag: the only way a key or a value a chase builds names one. A
+/// copy is the same bag wherever it lives, and a changed bag is another.
+///
+/// An address names a bag worse twice over: two copies of one are two
+/// addresses, and a freed copy's address goes to the next one, so what a
+/// run shares, and the order it takes values in, would turn on where the
+/// allocator put them. A name drawn per copy has the first fault too: a
+/// dependency is dropped once it is on disk and read back when asked, on
+/// another thread's clock, and a chase that met both copies would walk the
+/// file twice and close its loops a level later.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum BagId {
+    /// A bag nobody has named: no two can be told apart, so nothing is
+    /// shared over one.
+    #[default]
+    Unnamed,
+    /// The empty bag a stored row is answered over (`WitnessBag::of_row`),
+    /// by its row: what a row asks speaks in the ids of its own file, so two
+    /// rows' questions are never one question though neither holds a witness.
+    Row(u64),
+    /// A settled bag, by its file, what it holds and what the file declares
+    /// beside it (`WitnessBag::settle`), since an answer reads both:
+    /// the same in every copy, every run and every process.
+    Settled(u64),
+    /// A bag written since, by a number no other has. Files are read in
+    /// parallel, so which is lower is a race.
+    Written(u64),
+}
+
+impl BagId {
+    fn written() -> Self {
+        BagId::Written(next_generation())
+    }
 }
 
 /// The map the bag's indexes are keyed in. A read hashes a whole attachment
@@ -130,6 +160,7 @@ impl Lane {
 pub(crate) use crate::solver::FixedState;
 
 pub(crate) type QueryMap<K, V> = HashMap<K, V, FixedState>;
+pub(crate) type QuerySet<K> = std::collections::HashSet<K, FixedState>;
 
 /// One process-wide counter for every generation stamp, so two stamped
 /// stores never share a value unless their content is the same.
@@ -141,6 +172,11 @@ pub(crate) fn next_generation() -> u64 {
 /// One witness's hash, over its serialized form (the payload types carry
 /// no `Hash`).
 fn witness_hash(w: &Witness) -> u64 {
+    wire_hash(w)
+}
+
+/// A stable hash of a value's wire form.
+pub(crate) fn wire_hash(w: &(impl Serialize + ?Sized)) -> u64 {
     use std::hash::Hasher;
     struct HashWriter(std::collections::hash_map::DefaultHasher);
     impl std::io::Write for HashWriter {
@@ -464,7 +500,7 @@ impl<'de> Deserialize<'de> for WitnessBag {
             spans: Default::default(),
             lanes: Default::default(),
             uses: Default::default(),
-            generation: 0,
+            id: BagId::default(),
             content: None,
         };
         bag.rebuild_index();
@@ -508,6 +544,31 @@ impl WitnessBag {
         (vec_bytes, idx_bytes)
     }
 
+    /// Name the bag by its file and content, now that whoever was writing it
+    /// is done. `sealed` is the stamp of the file as built
+    /// (`FileAnalysis::equations_stamp`), and
+    /// `enriched_from` how many witnesses that covers when enrichment has
+    /// run over the copy: an enriched copy reads other files too, so it is
+    /// never the bag it was made from, added to or not. An evicted bag is
+    /// not the one it once was either, or it would pass for the whole copy
+    /// beside it.
+    pub(crate) fn settle(&mut self, file: Option<&std::path::Path>, sealed: u64, enriched_from: Option<usize>) {
+        use std::hash::{Hash, Hasher};
+        let added = enriched_from.map(|n| self.witnesses.iter().skip(n).map(witness_hash).collect::<Vec<_>>());
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (file, sealed, added, self.witnesses.is_empty()).hash(&mut h);
+        self.id = BagId::Settled(h.finish());
+    }
+
+    /// The empty bag the stored row `key` of `file` is answered over.
+    pub(crate) fn of_row(file: &std::path::Path, stamp: u64, key: &impl std::hash::Hash) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (file, stamp).hash(&mut h);
+        key.hash(&mut h);
+        WitnessBag { id: BagId::Row(h.finish()), ..Default::default() }
+    }
+
     /// Start keeping a fingerprint of the bag's content: equal fingerprints
     /// mean the same witnesses (as a multiset). The fold's fixed-point check
     /// reads it, since a clear-and-emit pass can replace a witness with a
@@ -544,8 +605,17 @@ impl WitnessBag {
         }
     }
 
-    pub fn generation(&self) -> u64 {
-        self.generation
+    /// The bag's witnesses in order, as one number: two witnesses that
+    /// answer by which came last make another bag the other way round.
+    pub(crate) fn sealed_fingerprint(&self) -> u64 {
+        use std::hash::Hasher;
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.witnesses.iter().for_each(|w| h.write_u64(witness_hash(w)));
+        h.finish()
+    }
+
+    pub fn id(&self) -> BagId {
+        self.id
     }
 
     pub fn push(&mut self, w: Witness) -> usize {
@@ -553,7 +623,7 @@ impl WitnessBag {
             !matches!(&w.payload, WitnessPayload::InferredType(t) if t.is_never()),
             "`Never` is a projection of the effect lane and is never stored: {w:?}"
         );
-        self.generation = next_generation();
+        self.id = BagId::written();
         let idx = self.witnesses.len();
         let slot = self.index.entry(w.attachment.clone()).or_default();
         if slot.is_empty() {
@@ -583,7 +653,18 @@ impl WitnessBag {
         idx
     }
 
-    #[allow(dead_code)]
+    /// Where each of `raw` stands in the bag, which is the same in every
+    /// copy; `None` when one is no witness of this bag.
+    pub(crate) fn places_of(&self, raw: &[&Witness]) -> Option<Vec<usize>> {
+        let held = self.witnesses.as_ptr_range();
+        raw.iter()
+            .map(|w| {
+                let w: *const Witness = *w;
+                held.contains(&w).then(|| (w as usize - held.start as usize) / std::mem::size_of::<Witness>())
+            })
+            .collect()
+    }
+
     pub fn all(&self) -> &[Witness] {
         &self.witnesses
     }
@@ -676,14 +757,13 @@ impl WitnessBag {
     }
 
     /// Iterate witnesses matching a predicate. O(n).
-    #[allow(dead_code)]
     pub fn filter<P: Fn(&Witness) -> bool>(&self, pred: P) -> Vec<&Witness> {
         self.witnesses.iter().filter(|w| pred(w)).collect()
     }
 
     pub fn rebuild_index(&mut self) {
         // Every removal path rebuilds, so this is where they all mutate.
-        self.generation = next_generation();
+        self.id = BagId::written();
         let _t = crate::util::ghost_stats::ScopedNs::start("bag::rebuild_index");
         crate::util::ghost_stats::count_by("bag.rebuild_index_witnesses", self.witnesses.len() as u64);
         self.index.clear();
@@ -1005,7 +1085,6 @@ impl WitnessBag {
         self.witnesses.len()
     }
 
-    #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.witnesses.is_empty()
     }

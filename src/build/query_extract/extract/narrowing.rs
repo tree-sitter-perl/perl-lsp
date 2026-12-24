@@ -79,7 +79,7 @@ pub(super) fn handle(st: &mut ExtractState, e: &Event) {
 /// What an atom proves of its subject.
 enum Atom {
     /// The subject is this type where the atom holds.
-    Is(InferredType),
+    Is(StatedType),
     Set,
     Unset,
     Truthy,
@@ -88,7 +88,7 @@ enum Atom {
 /// What the subject is over a region an atom decides.
 enum Proof {
     /// This type, whatever came in.
-    Is(InferredType),
+    Is(StatedType),
     /// The value it held at the test, without its null. Only the query
     /// knows that value, so the region carries a projection of it.
     Defined,
@@ -100,7 +100,7 @@ impl Atom {
     fn proves(&self, holds: bool) -> Option<Proof> {
         match (self, holds) {
             (Atom::Is(t), true) => Some(Proof::Is(t.clone())),
-            (Atom::Set, false) | (Atom::Unset, true) => Some(Proof::Is(InferredType::Undef)),
+            (Atom::Set, false) | (Atom::Unset, true) => Some(Proof::Is(StatedType::null())),
             (Atom::Set, true) | (Atom::Unset, false) | (Atom::Truthy, true) => Some(Proof::Defined),
             (Atom::Is(_) | Atom::Truthy, false) => None,
         }
@@ -348,10 +348,10 @@ pub(super) fn finish(st: &mut ExtractState) {
         let atom = match kind {
             NarrowCap::Is => match (ad.in_match(mid, Capture::Narrow(NarrowCap::Type)), &relative) {
                 (Some(_), Some((rel, class))) => {
-                    class.as_ref().and_then(|c| out.relative_class(*rel, c)).map(InferredType::ClassName)
+                    class.as_ref().and_then(|c| out.relative_class(*rel, c)).map(StatedType::class)
                 }
                 (Some(t), None) => {
-                    Some((st.pack.annot_type)(&t.text).unwrap_or_else(|| InferredType::ClassName(t.text.clone())))
+                    Some((st.pack.annot_type)(&t.text).unwrap_or_else(|| StatedType::class(t.text.as_ref() as &str)))
                 }
                 (None, _) => annot.as_deref().and_then(st.pack.narrow_guard),
             }
@@ -374,7 +374,7 @@ pub(super) fn finish(st: &mut ExtractState) {
         let proof = |holds: bool, at: Point, path: &[Connective]| {
             use crate::model::witnesses::{ProjectionStep, WitnessAttachment, WitnessPayload};
             Some(match atom.proves(through(path, holds)?)? {
-                Proof::Is(t) => WitnessPayload::InferredType(match relative {
+                Proof::Is(t) => WitnessPayload::from(match relative {
                     Some(_) => t,
                     None => written_type_at(out, &st.pack.names, t, at),
                 }),

@@ -14,10 +14,17 @@ fn class(t: Option<InferredType>) -> Option<String> {
     t.and_then(|t| t.class_name().map(str::to_string))
 }
 
+fn class_type(n: &str) -> InferredType {
+    match n {
+        "Numeric" => InferredType::Numeric,
+        n => InferredType::ClassName(n.into()),
+    }
+}
+
 fn either(a: &str, b: &str) -> InferredType {
     crate::model::file_analysis::join(
-        &InferredType::ClassName(a.into()),
-        &InferredType::ClassName(b.into()),
+        &class_type(a),
+        &class_type(b),
         &crate::model::file_analysis::Unordered,
     )
 }
@@ -418,6 +425,114 @@ fn a_package_variable_opens_past_entry_and_each_untraced_write() {
     assert!(!open(&topic), "{topic}");
 }
 
+/// `$@` is set by the end of an `eval`, `$!` and its like by an operation
+/// that may fail, and any package variable by text run as code: none of the
+/// three is an assignment the file spells.
+#[test]
+fn what_perl_or_run_text_sets_opens_a_package_variable() {
+    let v = |body: &str, var: &str| {
+        let src = format!("package Bar; sub new {{ bless {{}}, shift }}\nour $G;\n{body}\n{var};\n");
+        build_fa(&src).inferred_type_via_bag(var, Point::new(3, 0)).as_ref().map_or_else(|| "-".into(), crate::model::file_analysis::format_type_shape)
+    };
+    for (body, var, want) in [
+        ("$@ = ''; eval { die { code => 1 } };", "$@", "String|…"),
+        ("$@ = ''; eval 'die';", "$@", "String|…"),
+        ("$@ = ''; my $t = eval { 1 } || $@;", "$@", "String|…"),
+        ("$! = 0; open(my $f, '<', 'x');", "$!", "Numeric|…"),
+        ("$? = 0; my $o = `ls`;", "$?", "Numeric|…"),
+        ("$. = 0; my $l = <STDIN>;", "$.", "Numeric|…"),
+        ("$G = 1; eval '$G = Bar->new';", "$G", "Numeric|…"),
+        ("$G = 1; my $c = '1'; eval $c;", "$G", "Numeric|…"),
+        ("$G = 1; evalbytes('$G = 2');", "$G", "Numeric|…"),
+        ("$G = 1; require Foo;", "$G", "Numeric|…"),
+        ("$G = 1; my @l = sort by_g @x;", "$G", "Numeric|…"),
+        ("$G = 1; $s =~ s/(a)/$1/ee;", "$G", "Numeric|…"),
+        ("$! = 0; my @l = <*.c>;", "$!", "Numeric|…"),
+        ("$G = 1; eval { dies() };", "$G", "Numeric|…"),
+        // Each sets its own and nothing else.
+        ("$G = 1; my @l = sort { $a <=> $b } @x;", "$G", "Numeric"),
+        ("$G = 1; $s =~ s/(a)/$1/e;", "$G", "Numeric"),
+        ("$G = 1; require 5.010;", "$G", "Numeric"),
+        ("$G = 1; eval { die };", "$G", "Numeric"),
+        ("$G = 1; open(my $f, '<', 'x');", "$G", "Numeric"),
+        ("$@ = ''; open(my $f, '<', 'x');", "$@", "String"),
+        ("$! = 0; my $d = defined $!;", "$!", "Numeric"),
+        ("eval { die }; $@ = '';", "$@", "String"),
+    ] {
+        assert_eq!(v(body, var), want, "{body}");
+    }
+}
+
+/// `$c // B` fails where `B` does, and where `$c` is set and false, which
+/// never ran `B`.
+#[test]
+fn a_failed_defined_or_may_have_skipped_its_right_side() {
+    for (test, want) in [("$c // ($v = undef)", "Maybe<Bar>"), ("$c || ($v = undef)", "Undef"), ("$c //= ($v = undef)", "Maybe<Bar>")] {
+        let src = format!("package Bar; sub new {{ bless {{}}, shift }}\nsub f {{ my ($c) = @_; my $v = Bar->new; if ({test}) {{ 1 }} else {{\n$v;\n}} }}\n");
+        let got = build_fa(&src).inferred_type_via_bag("$v", Point::new(2, 0)).as_ref().map(crate::model::file_analysis::format_type_shape);
+        assert_eq!(got.as_deref(), Some(want), "{test}");
+    }
+}
+
+/// An `eval` sets `$@` as it ends, whatever it is the last thing of and
+/// however its body ends.
+#[test]
+fn an_eval_that_ends_what_holds_it_sets_its_error() {
+    let mut bad = Vec::new();
+    for eval in ["eval { foo(); 1 }", "eval { die Bar->new }", "eval { die 'x' }", "eval { dies() }", "eval { 1 }", "eval '1'"] {
+        for around in [
+            "EVAL;",
+            "if ($_[0]) { EVAL }",
+            "if ($_[0]) { my $ok = EVAL; }",
+            "if ($_[0]) { EVAL; 1 }",
+            "for my $f (@_) { EVAL; }",
+            "{ local $_ = 1; EVAL }",
+            "$_[0] and EVAL;",
+            "my $r = $_[0] ? EVAL : 0;",
+            "EVAL or print 1;",
+        ] {
+            let body = around.replace("EVAL", eval);
+            let src = format!(
+                "package Bar; sub new {{ bless {{}}, shift }}\nsub foo {{ 1 }} sub dies {{ die 'x' }}\nsub f {{ $@ = undef; {body}\n$@;\n}}\n"
+            );
+            let got = build_fa(&src).inferred_type_via_bag("$@", Point::new(3, 0));
+            if got == Some(InferredType::Undef) || got == Some(InferredType::Never) {
+                bad.push(format!("{body}: {got:?}"));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    // It starts out empty in the block, whatever it held before.
+    let src = "sub f { $@ = { a => 1 }; eval {\n$@;\n1 }; }\n";
+    assert_ne!(build_fa(src).inferred_type_via_bag("$@", Point::new(1, 0)).map(|t| t.is_open()), Some(false));
+}
+
+/// `use English` gives Perl's own variables a second name, which is set where
+/// they are; a variable that only shares the spelling is not.
+#[test]
+fn an_english_name_is_set_where_perl_sets_its_variable() {
+    let past = |uses: &str, name: &str, site: &str| {
+        let src = format!("{uses}\nsub f {{ my ($o) = @_; {name} = undef; {site}\n{name};\n}}\n");
+        build_fa(&src).inferred_type_via_bag(name, Point::new(2, 0)) == Some(InferredType::Undef)
+    };
+    let mut bad = Vec::new();
+    for uses in ["use English;", "use English qw(-no_match_vars);", "use English qw($EVAL_ERROR $ERRNO $PID);"] {
+        for (name, site, undef) in [
+            ("$EVAL_ERROR", "eval { die $o };", false),
+            ("$EVAL_ERROR", "close $o;", true),
+            ("$ERRNO", "close $o;", false),
+            ("$ERRNO", "eval { 1 };", true),
+            ("$PID", "eval { die $o };", true),
+        ] {
+            if past(uses, name, site) != undef {
+                bad.push(format!("{uses} {name} = undef; {site}"));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    assert!(past("our $EVAL_ERROR;", "$EVAL_ERROR", "eval { die $o };"), "no English, no second name");
+}
+
 #[test]
 fn a_call_on_the_right_side_runs_before_its_store() {
     let pre = "my @stash; sub keep { push @stash, $_[0]; return }";
@@ -444,4 +559,343 @@ fn a_write_into_a_slot_put_off_lands_on_its_typed_value() {
         Some(InferredType::HashWithKeys { keys: SharedKeys::in_order(vec![key("a"), key("k")]), rest: None, form: ListForm::Ref }),
         "{t:?}"
     );
+}
+
+/// `$x ||= f()` runs its right side only where the target's test sends it
+/// there: what the right side writes, or never comes back from, is one path
+/// of two.
+#[test]
+fn a_logical_assignment_runs_its_right_side_on_one_outcome() {
+    let mut bad = Vec::new();
+    for op in ["||=", "//=", "&&="] {
+        for (body, want) in [
+            // The right side dies: the statements after it still run.
+            ("my $v; $f OP die 'no'; $v = Bar->new; return $v", class_type("Bar")),
+            ("my $v; $f->{k} OP die 'no'; $v = Bar->new; return $v", class_type("Bar")),
+            ("my $v; if ($n) { $f OP die 'no'; $v = Bar->new } else { return 1 } $v", either("Bar", "Numeric")),
+            ("my $v = Baz->new; $f OP do { $v = Bar->new; 1 }; return $v", either("Baz", "Bar")),
+        ] {
+            let body = body.replace("OP", op);
+            let got = returns(&format!("my ($f, $n) = @_; {body}"));
+            if got.as_ref() != Some(&want) {
+                bad.push(format!("{body}: {got:?}"));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// The right side of `&&=` runs where the target is true, that of `||=`
+/// where it is false.
+#[test]
+fn a_logical_assignment_narrows_its_target_on_its_right() {
+    let at_read = |op: &str| {
+        let src = format!("{PRELUDE}sub probe {{\nmy $s = $_[0] ? Bar->new : undef;\n$s {op}\n$s;\n}}\n");
+        build_fa(&src).inferred_type_via_bag("$s", Point::new(7, 0))
+    };
+    assert_eq!(at_read("&&="), Some(class_type("Bar")));
+    // A class may overload truth, so a failed test proves nothing of `Bar`.
+    assert_eq!(at_read("||="), Some(InferredType::Optional(Box::new(class_type("Bar")))));
+    assert_eq!(at_read("="), Some(InferredType::Optional(Box::new(class_type("Bar")))));
+}
+
+/// A `shift` that may not run doesn't move the arity a later guard tests.
+#[test]
+fn a_shift_on_one_outcome_moves_no_arity_band() {
+    for step in ["$f ||= shift", "$f || shift", "$f or shift", "$f ? shift : 1"] {
+        let body = format!("my $self = shift; my $f = $self->{{f}}; {step}; return Bar->new unless @_; return Baz->new");
+        let src = format!("{PRELUDE}sub probe {{ {body} }}\n1;\n");
+        assert_eq!(class(build_fa(&src).sub_return_type_at_arity("probe", Some(0))).as_deref(), Some("Bar"), "{step}");
+    }
+}
+
+/// A value handed to a call may have been written there; a value assigned
+/// after that is a new one, which only a later hand-out opens, and a hash or
+/// array assigned in place is still what its references hold. `fill` stores
+/// `m`, `more` pushes. "open" is any answer that is not proven undef.
+#[test]
+fn an_escape_ends_with_the_value_it_opened() {
+    let holds = |body: &str| {
+        let src = format!(
+            "package A; sub new {{ bless {{}}, shift }}\nsub fill {{ $_[0]{{m}} = A->new }}\nsub more {{ push @{{$_[0]}}, A->new }}\nsub f {{ {body} }}\n"
+        );
+        let fa = build_fa(&src);
+        match fa.sub_return_type_at_arity("f", None) {
+            Some(InferredType::Undef) => "Undef",
+            _ => "open",
+        }
+    };
+    for (body, want) in [
+        ("my $c={}; fill($c); $c={n=>1}; fill($c); return $c->{m};", "open"),
+        ("my $c={}; fill($c); $c={n=>1}; return $c->{m};", "Undef"),
+        ("my $c; ($c)=({}); fill($c); ($c)=({n=>1}); fill($c); return $c->{m};", "open"),
+        ("my $c={}; my @k; push @k,$c; $c={n=>1}; push @k,$c; $k[1]{m}=A->new; return $c->{m};", "open"),
+        // A hash or array assigned whole is the one its references hold.
+        ("my %c; fill(\\%c); %c=(n=>1); fill(\\%c); return $c{m};", "open"),
+        ("my %c; my $r=\\%c; %c=(n=>1); fill($r); return $c{m};", "open"),
+        ("my %c; my $r=\\%c; %c=(n=>1); $r->{m}=A->new; return $c{m};", "open"),
+        ("my %c; %c=(n=>1); return $c{m};", "Undef"),
+        ("my @c; my $r=\\@c; @c=(1); push @$r, A->new; return $c[1];", "open"),
+        ("my @l; more(\\@l); @l=(); more(\\@l); return $l[0];", "open"),
+        // A value held in an element, and the one that replaces it.
+        ("my %h=(k=>{}); fill($h{k}); $h{k}={n=>1}; fill($h{k}); return $h{k}{m};", "open"),
+        ("my $h={k=>{}}; fill($h->{k}); $h={k=>{}}; fill($h->{k}); return $h->{k}{m};", "open"),
+        ("my %h=(k=>{},z=>{}); fill($h{k}); $h{z}={n=>1}; return $h{z}{m};", "Undef"),
+        // An element's value typed only when it is read is opened too.
+        ("my %h; $h{k}={n=>1}; fill($h{k}); return $h{k}{m};", "open"),
+    ] {
+        assert_eq!(holds(body), want, "{body}");
+    }
+}
+
+/// A whole array or hash assigned through a reference is what the reference
+/// holds from there on, by every spelling and wherever the reference is
+/// kept. Each want is what perl leaves there.
+#[test]
+fn a_whole_write_through_a_reference_is_what_it_holds() {
+    let holds = |body: &str| {
+        let src = format!("package A; sub new {{ bless {{}}, shift }}\nsub f {{ {body} }}\n");
+        let fa = build_fa(&src);
+        fa.sub_return_type_at_arity("f", None).as_ref().map_or_else(|| "-".into(), crate::model::file_analysis::format_type_shape)
+    };
+    for (body, want) in [
+        ("my $c={ n=>undef }; %$c=(n=>A->new); return $c->{n};", "A"),
+        ("my $c={ n=>undef }; $c->%* = (n=>A->new); return $c->{n};", "A"),
+        ("my $c; %$c = (n=>A->new); return $c->{n};", "A"),
+        ("my $c={ n=>A->new }; %$c=(); return $c->{n};", "Undef"),
+        ("my $c={ n=>A->new }; undef %$c; return $c->{n};", "Undef"),
+        ("my $l=[1]; @$l=(A->new); return $l->[0];", "A"),
+        ("my $l=[1]; @{$l} = (A->new, 2); return $l->[1];", "Numeric"),
+        ("my $l=[1]; my @s=(A->new); $l->@* = @s; return $l->[0];", "A"),
+        ("my $l=[1]; @$l = (); return $l->[0];", "Undef"),
+        // How many values a list nothing types gives, nothing says.
+        ("my $l=[1]; @$l = zork(); return $l->[3];", "unknown"),
+        ("my $l=[1]; my ($q)=@_; @$l = @$q; return $l->[3];", "unknown"),
+        ("my $l=[A->new]; $l->$#* = 0; return $l->[0];", "A|…"),
+        // The value is read before the container is emptied.
+        ("my $c={ n=>A->new }; %$c = (%$c, m=>1); return $c->{n};", "A"),
+        ("my $l=[3, 1]; @$l = sort @$l; return $l->[0];", "Numeric"),
+        // Held in an element.
+        ("my $h={ c=>{ n=>undef } }; %{$h->{c}} = (n=>A->new); return $h->{c}{n};", "A"),
+        ("my $h={ l=>[1] }; $h->{l}->@* = (A->new); return $h->{l}[0];", "A"),
+        // Where the write may not run, both.
+        ("my $c={ n=>1 }; if ($_[0]) { %$c=(n=>A->new) } return $c->{n};", "Numeric|A"),
+        // Several parts at once, through a block as through a bare scalar.
+        ("my $c={ n=>undef }; @{$c}{qw(n m)}=(A->new,A->new); return $c->{n};", "unknown"),
+        ("my $c={ n=>undef }; @$c{qw(n m)}=(A->new,A->new); return $c->{n};", "unknown"),
+        ("my $l=[1]; (my $x, @$l) = (1, A->new); return $l->[0];", "unknown"),
+        // Another holder of the container writes what it was given last.
+        ("my $c={}; my @k=($c); %$c=(n=>1); $k[0]{n}=A->new; return $c->{n};", "Numeric|…"),
+        // An object assigned whole is still the object.
+        ("my $o = A->new; %$o = (n=>2); return $o;", "A"),
+    ] {
+        assert_eq!(holds(body), want, "{body}");
+    }
+}
+
+/// An assignment whose value something else takes gives that value two
+/// names: a write through either is seen by the other, and a key neither
+/// wrote is still missing. Each want is what the two statements it stands
+/// for (`$d = {}; $c = $d`) answer.
+#[test]
+fn an_assignment_hands_on_what_it_stores() {
+    let holds = |body: &str| {
+        let src = format!("package A; sub new {{ bless {{}}, shift }}\nsub fill {{ $_[0]{{m}} = A->new }}\nsub f {{ my ($k) = @_; my ($c, $d, @k); my $h = {{}}; {body} }}\n");
+        let fa = build_fa(&src);
+        fa.sub_return_type_at_arity("f", None).as_ref().map_or_else(|| "-".into(), crate::model::file_analysis::format_type_shape)
+    };
+    // What nothing names may be missing as much as anything.
+    const OPEN: &str = "unknown";
+    for (body, want) in [
+        // The names a chain gives one value.
+        ("$c = $d = {}; fill($c); return $d->{m};", OPEN),
+        ("$c = $d = {}; fill($d); return $c->{m};", OPEN),
+        ("$c = $k ? ($d = {}) : {}; fill($d); return $c->{m};", OPEN),
+        ("$c = do { $d = {} }; fill($d); return $c->{m};", OPEN),
+        ("$h->{k} = my $e = {}; $e->{m} = A->new; return $h->{k}{m};", OPEN),
+        ("my $e = $h->{$k} = {}; $h->{$k}{m} = A->new; return $e->{m};", OPEN),
+        // Nothing but the chain's own names holds it: each reads the
+        // other's writes, and no more.
+        ("my $e = my $g = {}; $g->{m} = A->new; return $e->{m};", "Hopefully<A>"),
+        ("my $e = my $g = {}; $g->{m} = A->new; return $e->{no};", "Undef"),
+        ("my $e = $h->{k} = {}; $e->{m} = A->new; return $h->{k}{m};", "Hopefully<A>"),
+        ("my $e = $h->{k} ||= {}; $h->{k}{m} = A->new; return $e->{m};", "Hopefully<A>"),
+        // Handed to a call, a list or a loop.
+        ("fill($c = {}); return $c->{m};", OPEN),
+        ("fill($c ||= {}); return $c->{m};", OPEN),
+        ("fill(my $e = {}); return $e->{m};", OPEN),
+        ("fill($h->{x} = {}); return $h->{x}{m};", OPEN),
+        ("push @k, $c = {}; fill($c); return $k[0]{m};", OPEN),
+        ("my $r = [$c = {}]; fill($r->[0]); return $c->{m};", OPEN),
+        ("for my $r (@{ $c ||= [{}] }) { fill($r) } return $c->[0]{m};", OPEN),
+        ("for my $q ($c = undef) { $q = A->new } return $c;", "Maybe<A>"),
+        ("my $r = \\(my $e = 5); return $e;", "Numeric|…"),
+        // A test keeps no value, a return moves it, and a value with no
+        // parts has nothing to open.
+        ("if ($c = { a => 1 }) { return $c->{no} }", "Hopefully<Undef>"),
+        ("return $c = { a => 1 };", "{ a: Numeric }"),
+        ("$c = $d = 5; return $c;", "Numeric"),
+        ("$c = $d = A->new; return $c;", "A"),
+    ] {
+        assert_eq!(holds(body), want, "{body}");
+    }
+}
+
+/// `goto &f` runs `f` in the sub's place, so the caller gets what `f`
+/// returns; it is no proof that the sub never comes back.
+#[test]
+fn a_sub_that_hands_over_to_another_returns_what_that_one_does() {
+    let fa = build_fa(
+        "sub g { return 1 }
+sub f { goto &g }
+sub early { if ($_[0]) { goto &g } return 'x' }
+sub by_ref { my $c = \\&g; goto &$c }
+sub picked { goto $_[0] }
+sub again { my $n = 0; AGAIN: $n++; goto AGAIN if $n < 3; return $n }
+sub used { my $x = f(); return $x }
+sub after { f(); return 'x' }
+sub picked_used { my $x = picked(\\&g); return 'x' }
+",
+    );
+    for (sub, want) in [
+        ("f", "Numeric"),
+        ("early", "Numeric|String"),
+        ("by_ref", "Numeric"),
+        ("picked", "unknown"),
+        ("again", "Numeric"),
+        ("used", "Numeric"),
+        ("after", "String"),
+        ("picked_used", "String"),
+    ] {
+        let got = fa.sub_return_type_at_arity(sub, None).as_ref().map_or_else(|| "-".into(), crate::model::file_analysis::format_type_shape);
+        assert_eq!(got, want, "{sub}");
+    }
+}
+
+/// A call by sigil runs its sub as a call by word does. With no parentheses
+/// it runs on the caller's own `@_`, as the shifts before it left it.
+#[test]
+fn a_call_by_its_sigil_has_its_subs_value() {
+    let fa = build_fa(
+        "sub mk { return bless [], 'Mk' }
+sub push { return 'mine' }
+sub pick { return $_[1] ? [] : 'one' if @_ == 1; return { two => $_[1] } }
+sub bare { &mk }
+sub parens { &mk(1) }
+sub empty { &mk() }
+sub qualified { return &main::mk; }
+sub held { my $c = \\&mk; return &$c(1) }
+sub block { my $c = \\&mk; return &{ $c } }
+sub not_builtin { return &push(1) }
+sub rest { shift; &pick }
+sub over { shift; goto &pick }
+sub none { shift; return &pick() }
+sub rest_two { return rest(1, 2) }
+sub rest_three { return rest(1, 2, 3) }
+sub over_three { return over(1, 2, 3) }
+sub by_word { shift; return pick(@_) }
+sub word_three { return by_word(1, 2, 3) }
+",
+    );
+    let of = |sub: &str| fa.sub_return_type_at_arity(sub, None).as_ref().map_or_else(|| "-".into(), crate::model::file_analysis::format_type_shape);
+    for sub in ["bare", "parens", "empty", "qualified", "held", "block"] {
+        assert_eq!(of(sub), "Mk", "{sub}");
+    }
+    assert_eq!(of("not_builtin"), "String");
+    assert_eq!(of("rest_three"), of("word_three"));
+    assert_eq!(of("over_three"), of("word_three"));
+    assert_ne!(of("rest_two"), of("rest_three"));
+}
+
+/// `*f = sub {…}` gives `f` another sub: a call may run either, so what it
+/// returns and how it ends is both. A sub that replaces itself and then calls
+/// its own name comes back.
+#[test]
+fn a_call_joins_every_sub_the_file_gives_its_name() {
+    let src = "sub by_word { *by_word = sub { 1 }; return by_word(@_) }
+sub by_goto { *by_goto = sub { 1 }; goto &by_goto }
+sub calls_word { my $x = by_word(); if ($x) { print 'after' } return $x }
+sub calls_goto { my $x = by_goto(); if ($x) { print 'after' } return $x }
+sub dog { return 'Rex' }
+sub cat { return [] }
+sub pet { return 'Rex' }
+*pet = \\&cat;
+if ($ENV{A}) { *either = \\&dog } else { *either = \\&cat }
+if ($ENV{A}) { *first_open = sub { 1 } } else { *first_open = \\&dog }
+if ($ENV{A}) { *last_open = \\&dog } else { *last_open = sub { 1 } }
+sub alone { return alone(@_) }
+sub calls_alone { my $x = alone(); return $x }
+";
+    let fa = build_fa(src);
+    let of = |sub: &str| fa.sub_return_type_at_arity(sub, None).as_ref().map_or_else(|| "-".into(), crate::model::file_analysis::format_type_shape);
+    let held = |sub: &str| {
+        let line = src.lines().position(|l| l.starts_with(&format!("sub {sub} "))).unwrap();
+        let column = src.lines().nth(line).unwrap().rfind("$x").unwrap();
+        fa.inferred_type_via_bag("$x", Point::new(line, column))
+    };
+    // A sub that only calls itself gives nothing; one that also installs
+    // another in its place gives what that gives.
+    assert!(matches!(held("calls_alone"), None | Some(InferredType::Never)));
+    for sub in ["calls_word", "calls_goto"] {
+        assert!(!matches!(held(sub), None | Some(InferredType::Never)), "{sub}");
+    }
+    assert_eq!(of("pet"), of("either"));
+    assert_eq!(of("pet"), "String|Sequence<>");
+    assert_eq!(of("first_open"), "String|…");
+    assert_eq!(of("last_open"), "String|…");
+}
+
+/// A paren round the stored value moves no store: the construct whose last
+/// statement it is joins it as it joins the bare spelling.
+#[test]
+fn a_grouped_value_is_stored_inside_the_construct_it_ends() {
+    let returns = |stored: &str| {
+        [
+            "for (1, 2) { push @f, STORED } return @f",
+            "for (1, 2) { push @f, STORED; } return @f",
+            "while ($_[0]) { unshift @f, STORED } return @f",
+            "if ($_[0]) { push @f, STORED } return @f",
+            "$_[0] and push @f, STORED; return @f",
+            "for (1, 2) { $f[0] = STORED } return @f",
+            "for (1, 2) { $h{k} = STORED } return \\%h",
+            "for (1, 2) { $s = STORED } return $s",
+            "if ($_[0]) { splice @f, 0, 0, STORED } return @f",
+        ]
+        .map(|body| {
+            let fa = build_fa(&format!("sub f {{ my (@f, %h, $s); {} }}\n", body.replace("STORED", stored)));
+            let t = fa.sub_return_type_at_arity("f", None);
+            format!("{body}: {}", t.as_ref().map_or_else(|| "-".into(), crate::model::file_analysis::format_type_shape))
+        })
+    };
+    let bare = returns("3");
+    assert!(bare.iter().all(|t| t.contains("Numeric")), "{bare:#?}");
+    assert_eq!(returns("(3)"), bare);
+    assert_eq!(returns("((3))"), bare);
+    let choice = returns("$_[1] ? 3 : 4");
+    assert_eq!(returns("($_[1] ? 3 : 4)"), choice);
+}
+
+/// A level a store goes through is made by it, however the store below it is
+/// spelled; reading one is a read of a key the shape must have.
+#[test]
+fn a_level_a_store_goes_through_is_no_missing_key() {
+    let missing = |body: &str| {
+        let fa = build_fa(&format!("sub f {{ my $s = {{ D => 1 }}; {body} 1 }}\n"));
+        fa.closed_shape_key_typos(None).into_iter().map(|t| t.key).collect::<Vec<_>>()
+    };
+    for stores in [
+        "@{$s->{K}}{qw(a b)} = (1, 2);",
+        "@{$s->{K}}[0, 1] = (1, 2);",
+        "$s->{K}->@{qw(a b)} = (1, 2);",
+        "${$s->{K}}[1] = 1;",
+        "${$s->{K}}{a}{b} = 1;",
+        "@{${$s->{K}}{a}}{qw(b)} = 1;",
+        "$s->{K}[1]{b} = 1;",
+        "push @{$s->{K}}, 1;",
+    ] {
+        assert!(missing(stores).is_empty(), "{stores} {:?}", missing(stores));
+    }
+    for reads in ["print @{$s->{K}}{qw(a b)};", "print ${$s->{K}}[1];", "my $x = $s->{K};"] {
+        assert_eq!(missing(reads), ["K"], "{reads}");
+    }
 }

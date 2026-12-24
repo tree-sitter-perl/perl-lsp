@@ -7,7 +7,7 @@
 //! its count per seed is pinned (`PRECISION`), so a change that makes the
 //! lattice lossier or slower to settle fails until the pin moves with it.
 
-use super::graph::{Hop, PStep, Slot, Step, Store, N, UNION_WIDTH_CAP};
+use super::graph::{Hop, LangRules, PStep, SolveConfig, Slot, Step, Store, N, UNION_WIDTH_CAP};
 use super::solve::Rng;
 use super::ty::Ty;
 use std::collections::BTreeMap;
@@ -558,6 +558,121 @@ fn fuzz_lattice_laws_hold() {
     assert_eq!(got, pinned, "precision counts moved; the counts now:\n{}", rows.join("\n"));
 }
 
+/// A join that changes a value raises its rank, whatever rules the
+/// language declares: a solve's rounds end by it, and `Store::commit`
+/// panics where it fails. The values each start a store of their own, so a
+/// round is cheap and the few that turn a list into a map come up often.
+#[test]
+fn a_join_raises_the_rank_under_every_languages_rules() {
+    let all = |b: bool| LangRules { bool_into_numeric: b, list_into_map: b, class_name_is_class: b, string_into_letters: b };
+    for (name, rules) in [
+        ("Perl's", LangRules::PERL),
+        ("a list is a map", LangRules { list_into_map: true, ..all(false) }),
+        ("a list is a map, class names too", LangRules { list_into_map: true, class_name_is_class: true, ..all(false) }),
+        ("every rule", all(true)),
+    ] {
+        let mut r = Rng(11);
+        for round in 0..400 {
+            let mut s = Store::with_config(SolveConfig { rules, ..SolveConfig::new(&super::graph::NoRules) });
+            let mut held = super::graph::Val::default();
+            for _ in 0..6 {
+                let n = if coin(&mut r, 50) { one_arm(&mut s, &mut r) } else { value(&mut s, &mut r, 2) };
+                let v = s.force(n);
+                let next = s.join_vals(&held, &v);
+                assert!(
+                    next == held || s.rank(&next) > s.rank(&held),
+                    "{name}, round {round}: rank {:?} -> {:?}\n  held {held:?}\n  joined {v:?}\n  next {next:?}",
+                    s.rank(&held),
+                    s.rank(&next)
+                );
+                held = next;
+            }
+        }
+    }
+}
+
+/// The three ways a list was seen to become a map while a cell settles: a
+/// key written on it, a key taken out of it, and one path of a branch.
+#[test]
+fn an_open_list_ranks_under_every_map() {
+    let mut s = Store::with_config(SolveConfig { rules: LangRules { list_into_map: true, ..LangRules::PERL }, ..SolveConfig::new(&super::graph::NoRules) });
+    let num = s.atom("Numeric");
+    let empty_hash = s.hash(0, vec![], None);
+    let small_hash = s.hash(0, vec![("a".into(), Slot { n: num })], None);
+    let empty_list = s.seq(0, vec![], 0, 0);
+    let long_list = s.seq(0, vec![Slot { n: num }; 9], 0, 0);
+    let open_list = s.seq(0, vec![Slot { n: num }], 1, 0);
+    let any_list = s.atom("ArrayRef");
+    for list in [empty_list, long_list, open_list, any_list] {
+        for map in [empty_hash, small_hash] {
+            let both = s.join(&[list, map]);
+            let (l, b) = (s.force(list), s.force(both));
+            assert!(s.rank(&b) > s.rank(&l), "{l:?} -> {b:?}");
+        }
+    }
+}
+
+/// Solves a small random system under Perl's rules: up to three unknowns,
+/// each the join of values, reads and writes of the others. The debug build
+/// checks what the solve settled (`check_idempotent`).
+fn solve_a_random_system(seed: u64) {
+    let mut r = Rng(seed.wrapping_mul(0x9e3779b97f4a7c15) | 1);
+    let mut s = Store::new(&super::graph::NoRules);
+    let given: Vec<N> = (0..4).map(|_| if coin(&mut r, 50) { one_arm(&mut s, &mut r) } else { value(&mut s, &mut r, 1) }).collect();
+    let start = s.next_node();
+    let unknowns: Vec<N> = (0..1 + r.next() % 3).map(|_| s.hole()).collect();
+    for &x in &unknowns {
+        let arms: Vec<N> = (0..1 + r.next() % 4)
+            .map(|_| {
+                let of = *pick(&mut r, &unknowns);
+                match r.next() % 4 {
+                    0 => *pick(&mut r, &given),
+                    1 | 2 => s.read(of, pick(&mut r, &reads())),
+                    _ => {
+                        let put = if coin(&mut r, 50) { *pick(&mut r, &unknowns) } else { *pick(&mut r, &given) };
+                        apply(&mut s, of, pick(&mut r, &writes()), put)
+                    }
+                }
+            })
+            .collect();
+        let all = s.join(&arms);
+        s.fill_hole(x, all);
+    }
+    s.seal(start);
+    s.settle();
+}
+
+/// Systems whose last round moves a join nothing reads: it lags for good, is
+/// forgotten when the rounds close, and is no settled value that moved.
+#[test]
+fn a_join_nothing_reads_may_lag_when_its_system_settles() {
+    [7663, 134136, 230015].into_iter().for_each(solve_a_random_system);
+}
+
+#[test]
+fn fuzz_a_solved_system_stays_as_it_settled() {
+    let bad: Vec<u64> = (0..150_000).filter(|&seed| std::panic::catch_unwind(|| solve_a_random_system(seed)).is_err()).collect();
+    assert!(bad.is_empty(), "{} systems, first {:?}", bad.len(), &bad[..bad.len().min(20)]);
+}
+
+/// `\@a` and `\%h` of every value answer in the form a join holds, so the
+/// next round, which joins the answer with itself, changes nothing.
+#[test]
+fn a_reference_to_a_container_is_in_a_joins_form() {
+    for hash in [false, true] {
+        let mut r = Rng(5);
+        for round in 0..400 {
+            let mut s = Store::new(&super::graph::NoRules);
+            let ns: Vec<N> = (0..3).map(|_| if coin(&mut r, 60) { one_arm(&mut s, &mut r) } else { value(&mut s, &mut r, 2) }).collect();
+            let of = s.join(&ns);
+            let made = s.read(of, &[Step::P(PStep::Reference(hash)), Step::P(PStep::Defined)]);
+            let (of, made) = (s.force(of), s.force(made));
+            let again = s.join_vals(&made, &made);
+            assert_eq!(again, made, "hash {hash}, round {round}: a reference to {of:?}");
+        }
+    }
+}
+
 /// G5: strict literals, bottom and top as operands, and the L3 width
 /// normal form (a join of more than UNION_WIDTH_CAP arms).
 #[allow(clippy::too_many_arguments)]
@@ -862,6 +977,87 @@ fn a_literal_over_a_wider_slot_is_wider() {
 
 fn list(s: &mut Store, items: &[N], rest: u32) -> N {
     s.seq(0, items.iter().map(|&n| Slot { n }).collect(), rest, 0)
+}
+
+/// Hashes around the hash of anything, under both its spellings.
+fn hashes(s: &mut Store) -> Vec<N> {
+    let (num, foo, u, unk) = (s.atom("Numeric"), s.class("Foo"), s.undef, s.unknown);
+    let (hoped, inner) = (s.with_hope(num), hash_of(s, &[("b", foo)], None));
+    let any = Slot { n: unk };
+    vec![
+        s.atom("HashRef"),
+        s.hash(0, vec![], Some((any, any))),
+        s.hash(0, vec![("a".into(), Slot { n: num })], Some((any, any))),
+        hash_of(s, &[], None),
+        hash_of(s, &[("a", u)], None),
+        hash_of(s, &[("a", hoped), ("b", foo)], None),
+        hash_of(s, &[("a", inner)], None),
+        hash_of(s, &[], Some(unk)),
+        hash_of(s, &[("b", num)], Some(inner)),
+        hash_of(s, &[], Some(foo)),
+    ]
+}
+
+/// `$h->{$k}{b} = 'x'` over `{}` and over `{ a => undef }` joins to the same
+/// write over their join: the first leaves the hash of anything, which must
+/// join the second's as the hash it is and not stand beside it as an arm.
+#[test]
+fn a_write_below_an_unknown_key_distributes() {
+    let mut s = Store::new(&super::graph::NoRules);
+    let (st, undef) = (s.atom("String"), s.undef);
+    let (a, b) = (hash_of(&mut s, &[], None), hash_of(&mut s, &[("a", undef)], None));
+    let ab = s.join(&[a, b]);
+    let wr = w(&[Hop::AnyKey, Hop::Hash("b".into())], true);
+    let (wa, wb, wab) = (apply(&mut s, a, &wr, st), apply(&mut s, b, &wr, st), apply(&mut s, ab, &wr, st));
+    let j = s.join(&[wa, wb]);
+    let t = s.finalize(&[wab, j]);
+    assert_eq!(t[0], t[1]);
+}
+
+/// `HashRef` and the hash with no keys and an untyped rest are one value: a
+/// third hash joins both alike, in any grouping.
+#[test]
+fn the_hash_of_anything_joins_alike_in_either_spelling() {
+    let mut s = Store::new(&super::graph::NoRules);
+    let hs = hashes(&mut s);
+    for &x in &hs {
+        let (atom, spelled) = (s.join(&[hs[0], x]), s.join(&[hs[1], x]));
+        let t = s.finalize(&[atom, spelled]);
+        assert_eq!(t[0], t[1], "x = {}", shown(&mut s, x));
+        for &y in &hs {
+            for &z in &hs {
+                let (xy, yz) = (s.join(&[x, y]), s.join(&[y, z]));
+                let (l, r) = (s.join(&[xy, z]), s.join(&[x, yz]));
+                let t = s.finalize(&[l, r]);
+                assert_eq!(t[0], t[1], "x = {}\ny = {}\nz = {}", shown(&mut s, x), shown(&mut s, y), shown(&mut s, z));
+            }
+        }
+    }
+}
+
+/// Every write and read over a pair of those hashes is monotone, and never
+/// answers less over their join than over each.
+#[test]
+fn writes_and_reads_around_the_hash_of_anything_are_monotone() {
+    let mut s = Store::new(&super::graph::NoRules);
+    let hs = hashes(&mut s);
+    let st = s.atom("String");
+    let mut rs = reads();
+    rs.extend([vec![Step::Key("a".into())], vec![Step::ERestKey], vec![Step::P(PStep::Values)], vec![Step::P(PStep::Values), Step::P(PStep::Element)]]);
+    for &a in &hs {
+        for &b in &hs {
+            let ab = s.join(&[a, b]);
+            assert!(s.le(a, ab), "a = {}\na|b = {}", shown(&mut s, a), shown(&mut s, ab));
+            for wr in writes() {
+                let (wa, wab) = (apply(&mut s, a, &wr, st), apply(&mut s, ab, &wr, st));
+                assert!(below(&mut s, wa, wab), "W = {:?}\na = {}\na|b = {}\nW(a) = {}\nW(a|b) = {}", wr.hops, shown(&mut s, a), shown(&mut s, ab), shown(&mut s, wa), shown(&mut s, wab));
+            }
+            for rd in &rs {
+                let (ra, rab) = (s.read(a, rd), s.read(ab, rd));
+                assert!(below(&mut s, ra, rab), "R = {rd:?}\na = {}\na|b = {}\nR(a) = {}\nR(a|b) = {}", shown(&mut s, a), shown(&mut s, ab), shown(&mut s, ra), shown(&mut s, rab));
+            }
+        }
+    }
 }
 
 /// `[S] <= [S, N*]`, so popping each keeps the order, though `[S]` pops

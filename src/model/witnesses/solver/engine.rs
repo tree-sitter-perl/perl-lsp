@@ -12,8 +12,8 @@ pub use crate::solver::graph::LangRules;
 use crate::solver::ir;
 use crate::solver::ty::Ty;
 use crate::solver::graph::N;
-use crate::model::file_analysis::{DefName, InferredType, KTerm, Keyer, Lower, Unlowered};
-use std::collections::HashMap;
+use crate::model::file_analysis::{DefName, InferredType, KTerm, Keyer, Lower, TypeOrder, Unlowered};
+use crate::solver::{HashMap, HashSet};
 
 /// Why a system could not be spelled as the solver's terms.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,7 +97,7 @@ impl AuxOp {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum AuxOp {
     /// `extend_in_place(base, hops, value, replaces)`.
     Extend { hops: Vec<crate::model::file_analysis::WriteKey>, value: Option<InferredType>, replaces: bool },
@@ -132,11 +132,13 @@ pub enum AuxOp {
 
 /// An exit of a chase solved with no index: the question, with what the
 /// reader's index answered once it is asked.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AskCall {
     pub question: Question,
     pub args: crate::model::witnesses::reducers::PassedArgs,
-    pub exact: bool,
+    /// How many values the asker passes, where it knows (a spread nothing
+    /// measured, a question no call carried: unknown).
+    pub arity: Option<u32>,
     pub demand: crate::model::witnesses::reducers::Handed,
     /// Whether the question carries a receiver (the aux's base).
     pub on_receiver: bool,
@@ -148,8 +150,19 @@ pub struct AskCall {
     pub otherwise: Option<InferredType>,
 }
 
+impl AskCall {
+    /// `rq` asked as this question was: with its arguments, their count and
+    /// its demand, and none of what the asker of the whole answer passes.
+    pub fn asked<'q>(&self, rq: crate::model::witnesses::ReducerQuery<'q>) -> crate::model::witnesses::ReducerQuery<'q> {
+        rq.at(None)
+            .with_arity(self.arity)
+            .handed(self.demand)
+            .with_args(crate::model::witnesses::reducers::CallArgs::passed_args(self.args.clone(), self.arity))
+    }
+}
+
 /// What an exit asks: a call the index dispatches, or an attachment it reads.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Question {
     Call(crate::model::witnesses::Callee),
     Read(crate::model::witnesses::WitnessAttachment),
@@ -165,7 +178,7 @@ pub type Cases = Vec<(Receiver, Option<InferredType>)>;
 /// A part read (`$obj->{k}`) off a base the solver holds by name. Its cases
 /// are filled as a call's are: one per class the system can reach, each the
 /// step read off that class alone.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MemberRead {
     pub step: crate::model::witnesses::ProjectionStep,
     pub cases: Cases,
@@ -174,7 +187,7 @@ pub struct MemberRead {
 /// A call whose receiver the solver holds by name. Its cases are filled
 /// when its system is solved: one per class the system can reach, each the
 /// call dispatched on that class alone.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SendCall {
     pub site: tree_sitter::Point,
     pub callee: crate::model::witnesses::Callee,
@@ -186,12 +199,11 @@ pub struct SendCall {
 }
 
 /// Which systems can fill a call's cases.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SendHome {
     /// A callee only the bag the call was met in names (a code value, a sub
-    /// of the file's own): only a system solved over that bag (its address)
-    /// dispatches it.
-    Bag(usize),
+    /// of the file's own): only a system solved over that bag dispatches it.
+    Bag(crate::model::witnesses::BagId),
     /// A callee named the same in every file: any reader's index dispatches
     /// it, so the call can be stored with its file's answer.
     Index,
@@ -202,7 +214,7 @@ impl SendCall {
     pub fn home_of(callee: &crate::model::witnesses::Callee, bag: &crate::model::witnesses::WitnessBag) -> SendHome {
         match callee.is_portable() {
             true => SendHome::Index,
-            false => SendHome::Bag(bag as *const _ as usize),
+            false => SendHome::Bag(bag.id()),
         }
     }
 
@@ -210,7 +222,7 @@ impl SendCall {
     pub fn fills_in(&self, bag: &crate::model::witnesses::WitnessBag) -> bool {
         match self.home {
             SendHome::Index => true,
-            SendHome::Bag(at) => at == bag as *const _ as usize,
+            SendHome::Bag(at) => at == bag.id(),
         }
     }
 }
@@ -329,7 +341,7 @@ fn shape_hash(a: &Aux) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     a.base.hash(&mut h);
-    format!("{:?}", a.op).hash(&mut h);
+    a.op.hash(&mut h);
     h.finish()
 }
 
@@ -408,7 +420,7 @@ thread_local! {
     static AUX_NEXT: std::cell::Cell<u32> = const { std::cell::Cell::new(AUX_BASE) };
     /// Aux unknowns whose terms a closing name was read into: the ones that
     /// may now hold nothing outside their own system (`set_aside_closed`).
-    static REREAD: std::cell::RefCell<std::collections::HashSet<u32>> = Default::default();
+    static REREAD: std::cell::RefCell<HashSet<u32>> = Default::default();
     /// The unknowns `set_aside_closed` has to look at: each one whose
     /// equation was written, or that was solved, since it last found the
     /// unknown held open. Any other is held open still, or is an aux it does
@@ -424,7 +436,7 @@ thread_local! {
     /// unknowns of a system the solver will take. A query's frame names are
     /// its own (`QueryState::name_pass`), so they never reach another
     /// query's table.
-    static FRAMES_OPEN: std::cell::RefCell<std::collections::HashSet<u32>> = Default::default();
+    static FRAMES_OPEN: std::cell::RefCell<HashSet<u32>> = Default::default();
     /// The stored rows now being read, outermost first (`RowReading`).
     static READING: std::cell::RefCell<Reading> = Default::default();
 }
@@ -442,9 +454,9 @@ fn retest(k: u32) {
 struct Tables {
     aux: AuxTable,
     deferred: DeferredTable,
-    reread: std::collections::HashSet<u32>,
+    reread: HashSet<u32>,
     retest: std::collections::BTreeSet<u32>,
-    frames: std::collections::HashSet<u32>,
+    frames: HashSet<u32>,
     reading: Reading,
 }
 
@@ -561,9 +573,11 @@ impl Drop for Scope {
             outer.put();
         }
         // A question closes every name it opened (`system` takes each
-        // set-aside equation whose names all lie in a solved system), and
-        // solves every aux unknown it minted.
-        for (left, what) in [(!mine.deferred.is_empty(), "deferred"), (mine.aux.len() != 0, "aux")] {
+        // set-aside equation whose names all lie in a solved system). An
+        // aux whose equations name nothing but each other waits on nothing:
+        // a step no answer took in the end, and nothing holds it.
+        let waits = mine.aux.names.values().flatten().any(|n| mine.aux.get(n).is_none() && !mine.deferred.contains_key(n));
+        for (left, what) in [(!mine.deferred.is_empty(), "deferred"), (waits, "aux")] {
             if !left {
                 continue;
             }
@@ -627,30 +641,27 @@ pub fn is_deferred(name: u32) -> bool {
 }
 
 /// An unknown set aside for a later system: an aux or a deferred frame.
-fn is_unknown(name: u32) -> bool {
+pub fn is_unknown(name: u32) -> bool {
     is_aux(name) || is_deferred(name)
 }
 
-fn aux_names(a: &Aux) -> Vec<u32> {
-    let mut n = a.base.passes_named();
+/// Every term of the equation of `a`: its base, and what its operation
+/// writes, is passed, or has filled (a filled case is one of them).
+fn aux_terms(a: &Aux) -> Vec<&InferredType> {
+    let mut ts = vec![&a.base];
     match &a.op {
-        AuxOp::Extend { value: Some(v), .. } | AuxOp::When { value: v, .. } => n.extend(v.passes_named()),
-        // a filled case is one of the call's equation's terms
-        // its arguments and filled cases are its equation's terms
-        AuxOp::Send(call) => {
-            n.extend(call.args.iter().flat_map(InferredType::passes_named));
-            n.extend(call.cases.iter().filter_map(|(_, t)| t.as_ref()).flat_map(InferredType::passes_named));
-        }
-        AuxOp::Ask(ask) => {
-            n.extend(ask.args.iter().flat_map(InferredType::passes_named));
-            n.extend(ask.answer.iter().flat_map(InferredType::passes_named));
-            n.extend(ask.otherwise.iter().flat_map(InferredType::passes_named));
-        }
-        AuxOp::Member(read) => n.extend(read.cases.iter().filter_map(|(_, t)| t.as_ref()).flat_map(InferredType::passes_named)),
-        AuxOp::Relay { writes } => n.extend(writes.iter().filter_map(|(_, v)| v.as_ref()).flat_map(InferredType::passes_named)),
+        AuxOp::Extend { value: Some(v), .. } | AuxOp::When { value: v, .. } => ts.push(v),
+        AuxOp::Send(call) => ts.extend(call.args.iter().chain(call.cases.iter().filter_map(|(_, t)| t.as_ref()))),
+        AuxOp::Ask(ask) => ts.extend(ask.args.iter().chain(&ask.answer).chain(&ask.otherwise)),
+        AuxOp::Member(read) => ts.extend(read.cases.iter().filter_map(|(_, t)| t.as_ref())),
+        AuxOp::Relay { writes } => ts.extend(writes.iter().filter_map(|(_, v)| v.as_ref())),
         AuxOp::Extend { value: None, .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
     }
-    n
+    ts
+}
+
+pub fn aux_names(a: &Aux) -> Vec<u32> {
+    aux_terms(a).into_iter().flat_map(InferredType::passes_named).collect()
 }
 
 /// Whether `t`, through the unknowns it reaches, holds a frame open above
@@ -658,14 +669,8 @@ fn aux_names(a: &Aux) -> Vec<u32> {
 /// `name`'s. A frame set aside (deferred) whose names all lie at or below
 /// `name` is one of `name`'s own.
 pub fn holds_frame_open_above(name: u32, t: &InferredType) -> bool {
-    let mut names = t.passes_named();
-    for k in aux_reached(t) {
-        match aux_of(k) {
-            Some(a) => names.extend(aux_names(&a)),
-            None => names.extend(deferred_body(k).map(|b| b.passes_named()).unwrap_or_default()),
-        }
-    }
-    names.into_iter().any(|p| p != name && !is_unknown(p) && frame_open(p))
+    let above = |p: &u32| *p != name && !is_unknown(*p) && frame_open(*p);
+    t.passes_named().iter().any(above) || aux_reached(t).into_iter().any(|k| with_names(k, |held| held.iter().any(above)))
 }
 
 /// Whether `t` itself may be a value the solver still holds by name, so
@@ -681,9 +686,9 @@ pub fn mint_aux(base: InferredType, op: AuxOp) -> InferredType {
     // One operation on one value is one unknown, however often the chase
     // meets it; an opening (a write of nothing typed at an unknown key) on
     // a value already so opened leaves it as it is.
-    let same = |a: &Aux| a.base == base && format!("{:?}", a.op) == format!("{op:?}");
+    let same = |a: &Aux| a.base == base && a.op == op;
     if let InferredType::Pending { pass, so_far: None, part } = &base {
-        if part.is_empty() && is_aux(*pass) && op.is_opening() && aux_of(*pass).is_some_and(|a| format!("{:?}", a.op) == format!("{op:?}")) {
+        if part.is_empty() && is_aux(*pass) && op.is_opening() && aux_of(*pass).is_some_and(|a| a.op == op) {
             return base;
         }
     }
@@ -727,87 +732,192 @@ pub fn is_free(name: u32) -> bool {
     (FREE_BASE..AUX_BASE).contains(&name)
 }
 
+/// The value to put in for a name, where there is one.
+pub type Bind<'a> = &'a dyn Fn(u32) -> Option<InferredType>;
+
 /// Read every free unknown of `t`'s system as the value `bind` gives it:
 /// the term and each aux equation it reaches, rewritten in place. What a
 /// stored system says once a caller supplies its receiver and arguments,
 /// before its calls are filled and it is solved.
-pub fn instantiate(t: &InferredType, bind: &dyn Fn(u32) -> Option<InferredType>) -> InferredType {
-    bind_names(t, &|n| if is_free(n) { bind(n - FREE_BASE) } else { None })
+pub fn instantiate(t: &InferredType, order: &dyn TypeOrder, bind: Bind) -> InferredType {
+    bind_names(t, order, &|n| if is_free(n) { bind(n - FREE_BASE) } else { None })
 }
 
 /// Read each name `bind` gives a value for as that value, in `t` and in
 /// every equation of its system.
-pub fn bind_names(t: &InferredType, bind: &dyn Fn(u32) -> Option<InferredType>) -> InferredType {
-    rewrite_system(t, &|n| match n {
-        InferredType::Pending { pass, so_far: None, part } if part.is_empty() => bind(*pass),
-        _ => None,
-    })
+pub fn bind_names(t: &InferredType, order: &dyn TypeOrder, bind: Bind) -> InferredType {
+    rewrite_system(t, order, &|n| bound(n, bind))
 }
 
+/// [`bind_names`] in the equation of the aux `k` alone: the equation as it
+/// now stands.
+pub fn bind_aux(k: u32, order: &dyn TypeOrder, bind: Bind) -> Option<Aux> {
+    rewrite_aux(k, order, &|n| bound(n, bind))
+}
+
+fn bound(n: &InferredType, bind: Bind) -> Option<InferredType> {
+    match n {
+        InferredType::Pending { pass, so_far: None, part } if part.is_empty() => bind(*pass),
+        _ => None,
+    }
+}
+
+/// What a rewrite of a system reads at each node, bottom-up.
+type Post<'a> = &'a dyn Fn(&InferredType) -> Option<InferredType>;
+
 /// `t` and every equation of its system rewritten bottom-up by `post`.
-pub fn rewrite_system(t: &InferredType, post: &dyn Fn(&InferredType) -> Option<InferredType>) -> InferredType {
-    rewrite_equations(aux_reached(t), post);
-    t.rewrite(&mut |_| None, &mut |n| post(n)).unwrap_or_else(|| t.clone())
+pub fn rewrite_system(t: &InferredType, order: &dyn TypeOrder, post: Post) -> InferredType {
+    rewrite_equations(aux_reached(t), order, post);
+    let mut now = t.clone();
+    rewrite_in(&mut now, order, post);
+    now
 }
 
 /// The equations of `names` rewritten bottom-up by `post`.
-fn rewrite_equations(names: Vec<u32>, post: &dyn Fn(&InferredType) -> Option<InferredType>) {
-    let mut sub = |n: &InferredType| post(n);
-    let mut read = |x: &InferredType| x.rewrite(&mut |_| None, &mut sub).unwrap_or_else(|| x.clone());
+fn rewrite_equations(names: Vec<u32>, order: &dyn TypeOrder, post: Post) {
     for k in names {
-        AUX.with(|a| {
-            a.borrow_mut().edit(k, |aux| {
-                aux.base = read(&aux.base);
-                match &mut aux.op {
-                    AuxOp::Extend { value: Some(v), .. } | AuxOp::When { value: v, .. } => *v = read(v),
-                    AuxOp::Send(call) => {
-                        call.args.iter_mut().for_each(|v| *v = read(v));
-                        call.cases.iter_mut().filter_map(|(_, c)| c.as_mut()).for_each(|v| *v = read(v));
-                    }
-                    AuxOp::Ask(ask) => {
-                        ask.args.iter_mut().for_each(|v| *v = read(v));
-                        ask.answer.iter_mut().for_each(|v| *v = read(v));
-                        ask.otherwise.iter_mut().for_each(|v| *v = read(v));
-                    }
-                    AuxOp::Member(m) => m.cases.iter_mut().filter_map(|(_, c)| c.as_mut()).for_each(|v| *v = read(v)),
-                    AuxOp::Relay { writes } => writes.iter_mut().filter_map(|(_, v)| v.as_mut()).for_each(|v| *v = read(v)),
-                    AuxOp::Extend { value: None, .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
-                }
-            });
-        });
-        DEFERRED.with(|d| d.borrow_mut().edit(k, |b| *b = read(b)));
+        rewrite_aux(k, order, post);
+        if let Some(mut body) = deferred_body(k) {
+            if rewrite_in(&mut body, order, post) {
+                DEFERRED.with(|d| d.borrow_mut().edit(k, |b| *b = body));
+            }
+        }
     }
 }
 
-/// The body `t` and the equations of the system of frame `name`, with each
-/// right side spelled in `names` read as what `force` types it as. `None`
-/// where the system holds none of them.
-pub fn type_lazies(name: u32, t: &InferredType, names: &[String], force: &mut dyn FnMut(&crate::model::witnesses::LazyRhs) -> InferredType) -> Option<InferredType> {
-    let equations: Vec<u32> = system(name, t).into_iter().chain(aux_reached(t)).collect();
-    // Typing one asks a query, which writes the tables: found first.
-    let held: std::cell::RefCell<Vec<InferredType>> = Default::default();
-    let find = |n: &InferredType| {
-        if lazy_named(n, names).is_some() && !held.borrow().contains(n) {
-            held.borrow_mut().push(n.clone());
+/// The equation of the aux `k` rewritten by `post`: as it now stands.
+fn rewrite_aux(k: u32, order: &dyn TypeOrder, post: Post) -> Option<Aux> {
+    let mut moved = false;
+    let mut read = |x: &mut _| moved |= rewrite_in(x, order, post);
+    // Read outside the tables: a join asks the class order, which reads
+    // the index.
+    let mut aux = aux_of(k)?;
+    read(&mut aux.base);
+    match &mut aux.op {
+        AuxOp::Extend { value: Some(v), .. } | AuxOp::When { value: v, .. } => read(v),
+        AuxOp::Send(call) => {
+            call.args.iter_mut().for_each(&mut read);
+            call.cases.iter_mut().filter_map(|(_, c)| c.as_mut()).for_each(&mut read);
         }
-        None
-    };
-    rewrite_equations(equations.clone(), &find);
-    t.rewrite(&mut |_| None, &mut |n| find(n));
-    let typed: Vec<(InferredType, InferredType)> = held
-        .into_inner()
-        .into_iter()
-        .filter_map(|n| match &n {
-            InferredType::Lazy(l) => Some((n.clone(), force(l))),
-            _ => None,
-        })
-        .collect();
-    if typed.is_empty() {
-        return None;
+        AuxOp::Ask(ask) => {
+            ask.args.iter_mut().for_each(&mut read);
+            ask.answer.iter_mut().for_each(&mut read);
+            ask.otherwise.iter_mut().for_each(&mut read);
+        }
+        AuxOp::Member(m) => m.cases.iter_mut().filter_map(|(_, c)| c.as_mut()).for_each(&mut read),
+        AuxOp::Relay { writes } => writes.iter_mut().filter_map(|(_, v)| v.as_mut()).for_each(&mut read),
+        AuxOp::Extend { value: None, .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
     }
-    let read = |n: &InferredType| typed.iter().find(|(l, _)| l == n).map(|(_, v)| v.clone());
-    rewrite_equations(equations, &read);
-    Some(t.rewrite(&mut |_| None, &mut |n| read(n)).unwrap_or_else(|| t.clone()))
+    if moved {
+        AUX.with(|a| a.borrow_mut().edit(k, |held| *held = aux.clone()));
+    }
+    Some(aux)
+}
+
+/// The value `x` rewritten by `post`; whether that changed it.
+fn rewrite_in(x: &mut InferredType, order: &dyn TypeOrder, post: Post) -> bool {
+    let now = x.rewrite(order, &mut |_| None, &mut |n| post(n));
+    now.map(|now| *x = now).is_some()
+}
+
+/// The lazy right sides in the set-aside equations the names of `t` reach.
+pub fn lazies_reached(t: &InferredType) -> Vec<crate::model::witnesses::LazyRhs> {
+    let mut out: Vec<crate::model::witnesses::LazyRhs> = Vec::new();
+    if !t.names_a_pass() {
+        return out;
+    }
+    for k in aux_reached(t) {
+        let mut meet = |x: &InferredType| {
+            if x.holds_lazy() {
+                x.rewrite(
+                    &crate::model::file_analysis::Unordered,
+                    &mut |_| None,
+                    &mut |n| {
+                        if let InferredType::Lazy(l) = n {
+                            if !out.contains(l) {
+                                out.push((**l).clone());
+                            }
+                        }
+                        None
+                    },
+                );
+            }
+        };
+        AUX.with(|a| a.borrow().get(&k).into_iter().flat_map(aux_terms).for_each(&mut meet));
+        DEFERRED.with(|d| d.borrow().get(&k).into_iter().for_each(&mut meet));
+    }
+    out
+}
+
+/// The set-aside equations the names of `t` reach, rewritten by `post`.
+pub fn read_reached(t: &InferredType, order: &dyn TypeOrder, post: &dyn Fn(&InferredType) -> Option<InferredType>) {
+    rewrite_equations(aux_reached(t), order, post);
+}
+
+/// The body `t` and the equations of the system of frame `name`, with each
+/// right side spelled in `names`, and up to `more` others, read as what
+/// `force` types it as. `None` where the system holds none of `names`.
+///
+/// What a right side types as can hold equations with right sides of their
+/// own, so a solve that looks into one may next look into those. The asker
+/// doubles `more` each time the solve comes back (`solve_frame_untyped`):
+/// after `r` solves at least `2^r - 1` are typed or none is left, so a system
+/// that ever holds `n` of them is solved at most `log2(n + 1) + 1` times.
+/// The ones a typed value brought in go first, being the ones the solve was
+/// on its way to.
+pub fn type_lazies(name: u32, t: &InferredType, names: &[String], more: usize, order: &dyn TypeOrder, force: &mut dyn FnMut(&crate::model::witnesses::LazyRhs) -> InferredType) -> Option<InferredType> {
+    let mut seen: std::collections::HashSet<u32> = Default::default();
+    let mut t = t.clone();
+    let mut left = more;
+    // Right sides met and not typed yet, the last met first.
+    let mut waiting: Vec<InferredType> = Vec::new();
+    let mut first = true;
+    loop {
+        let equations: Vec<u32> = system(name, &t).into_iter().chain(aux_reached(&t)).collect();
+        // Typing one asks a query, which writes the tables: found first.
+        let held: std::cell::RefCell<Vec<InferredType>> = Default::default();
+        let find = |n: &InferredType| {
+            if matches!(n, InferredType::Lazy(_)) && !held.borrow().contains(n) {
+                held.borrow_mut().push(n.clone());
+            }
+            None
+        };
+        rewrite_equations(equations.iter().copied().filter(|k| seen.insert(*k)).collect(), order, &find);
+        if first {
+            t.rewrite(order, &mut |_| None, &mut |n| find(n));
+        }
+        for n in held.into_inner() {
+            if !waiting.contains(&n) {
+                waiting.push(n);
+            }
+        }
+        let now: Vec<InferredType> = if first {
+            let (asked, rest) = std::mem::take(&mut waiting).into_iter().partition(|n| lazy_named(n, names).is_some());
+            waiting = rest;
+            asked
+        } else {
+            let from = waiting.len() - left.min(waiting.len());
+            left -= waiting.len() - from;
+            waiting.split_off(from)
+        };
+        if now.is_empty() {
+            return (!first).then_some(t);
+        }
+        first = false;
+        let typed: Vec<(InferredType, InferredType)> = now
+            .into_iter()
+            .filter_map(|n| match &n {
+                InferredType::Lazy(l) => Some((n.clone(), force(l))),
+                _ => None,
+            })
+            .collect();
+        let read = |n: &InferredType| typed.iter().find(|(l, _)| l == n).map(|(_, v)| v.clone());
+        rewrite_equations(equations, order, &read);
+        t = t.rewrite(order, &mut |_| None, &mut |n| read(n)).unwrap_or(t);
+        if left == 0 {
+            return Some(t);
+        }
+    }
 }
 
 /// The aux equation of `name`, while its system stands.
@@ -819,18 +929,14 @@ pub fn aux_of(name: u32) -> Option<Aux> {
 /// order met.
 pub fn aux_reached(t: &InferredType) -> Vec<u32> {
     let mut out: Vec<u32> = Vec::new();
-    let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    let mut seen: HashSet<u32> = HashSet::default();
     let mut stack: Vec<u32> = t.passes_named().into_iter().filter(|n| is_unknown(*n)).collect();
     while let Some(n) = stack.pop() {
         if !seen.insert(n) {
             continue;
         }
         out.push(n);
-        let more = match aux_of(n) {
-            Some(a) => aux_names(&a),
-            None => DEFERRED.with(|d| d.borrow().names.get(&n).cloned().unwrap_or_default()),
-        };
-        stack.extend(more.into_iter().filter(|m| is_unknown(*m)));
+        with_names(n, |more| stack.extend(more.iter().copied().filter(|m| is_unknown(*m))));
     }
     out
 }
@@ -880,18 +986,13 @@ enum Reach {
 /// given, stands for those of a call still being filled); a question's
 /// answer. A call's receiver and arguments, and a question's, are no part
 /// of its value: they reach it only through what a case or the answer holds.
-fn value_terms<'a>(a: &'a Aux, cases: Option<&'a [InferredType]>, reach: Reach) -> Vec<(&'a InferredType, Reach)> {
+fn value_terms<'a>(a: &'a Aux, cases: Option<Vec<&'a InferredType>>, reach: Reach) -> Vec<(&'a InferredType, Reach)> {
     // A write below the value itself lands in one of its parts.
     let written = |hops: &[crate::model::file_analysis::WriteKey], value: &'a Option<InferredType>| match reach {
         Reach::Itself if !hops.is_empty() => None,
         Reach::Itself | Reach::Parts => value.as_ref(),
     };
-    let filled = |held: &'a Cases| -> Vec<&'a InferredType> {
-        match cases {
-            Some(ts) => ts.iter().collect(),
-            None => held.iter().filter_map(|(_, t)| t.as_ref()).collect(),
-        }
-    };
+    let filled = |held: &'a Cases| cases.unwrap_or_else(|| held.iter().filter_map(|(_, t)| t.as_ref()).collect());
     let alike = |ts: Vec<&'a InferredType>| ts.into_iter().map(|t| (t, reach)).collect::<Vec<_>>();
     match &a.op {
         AuxOp::Extend { hops, value, .. } => alike(std::iter::once(&a.base).chain(written(hops, value)).collect()),
@@ -915,10 +1016,22 @@ fn value_terms<'a>(a: &'a Aux, cases: Option<&'a [InferredType]>, reach: Reach) 
 /// `frame` is the frame whose system is being filled, with its body (it
 /// is no set-aside unknown, so its equation is not in the tables);
 /// `filling` gives the cases of a call still being filled.
-pub fn send_receivers(send: u32, frame: Option<(u32, &InferredType)>, filling: &dyn Fn(u32) -> Option<Vec<InferredType>>) -> Receivers {
+pub fn send_receivers<'f>(send: u32, frame: Option<(u32, &InferredType)>, filling: &dyn Fn(u32) -> Option<Vec<&'f InferredType>>) -> Receivers {
+    // The equations are read in place: a walk meets most of the system's,
+    // and is made for each call of it.
+    AUX.with(|aux| DEFERRED.with(|deferred| receivers_from(send, frame, filling, &aux.borrow(), &deferred.borrow())))
+}
+
+fn receivers_from<'f>(
+    send: u32,
+    frame: Option<(u32, &InferredType)>,
+    filling: &dyn Fn(u32) -> Option<Vec<&'f InferredType>>,
+    aux: &AuxTable,
+    deferred: &DeferredTable,
+) -> Receivers {
     let mut out = Receivers::new();
-    let Some(a) = aux_of(send) else { return out };
-    let mut seen: std::collections::HashSet<(u32, Reach)> = std::collections::HashSet::new();
+    let Some(a) = aux.get(&send) else { return out };
+    let mut seen: HashSet<(u32, Reach)> = HashSet::default();
     let mut stack: Vec<(u32, Reach)> = Vec::new();
     let take = |t: &InferredType, reach: Reach, out: &mut Receivers, stack: &mut Vec<(u32, Reach)>| match reach {
         Reach::Itself => crate::solver::value::lower::dispatched_as(t, &mut |d| receiver_of(d, out), &mut |n| stack.push((n, reach))),
@@ -932,13 +1045,12 @@ pub fn send_receivers(send: u32, frame: Option<(u32, &InferredType)>, filling: &
         if !seen.insert((n, reach)) {
             continue;
         }
-        if let Some(a) = aux_of(n) {
-            let filled = filling(n);
-            for (t, reach) in value_terms(&a, filled.as_deref(), reach) {
+        if let Some(a) = aux.get(&n) {
+            for (t, reach) in value_terms(a, filling(n), reach) {
                 take(t, reach, &mut out, &mut stack);
             }
-        } else if let Some(b) = deferred_body(n) {
-            take(&b, reach, &mut out, &mut stack);
+        } else if let Some(b) = deferred.get(&n) {
+            take(b, reach, &mut out, &mut stack);
         } else if let Some((_, body)) = frame.filter(|(f, _)| *f == n) {
             take(body, reach, &mut out, &mut stack);
         }
@@ -952,7 +1064,7 @@ pub type Receivers = std::collections::BTreeMap<Receiver, InferredType>;
 /// A call's case key: what the solver tells the receiver apart by. Keys
 /// order by their text alone, whichever kind they are, so a system's cases
 /// (and so its memo key) stand in one order however its receivers are read.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Receiver {
     /// A class, by its name (the solver's `isa`).
     Class(String),
@@ -1137,8 +1249,8 @@ fn reached_from(k: u32) -> Vec<u32> {
 /// held open by it, so the walk to the holders stops there.
 fn no_longer_held_open() -> std::collections::BTreeSet<u32> {
     let mut look: Vec<u32> = RETEST.with(|r| std::mem::take(&mut *r.borrow_mut())).into_iter().collect();
-    let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
-    let mut found: HashMap<u32, bool> = HashMap::new();
+    let mut seen: HashSet<u32> = HashSet::default();
+    let mut found: HashMap<u32, bool> = HashMap::default();
     let mut ready = std::collections::BTreeSet::new();
     let held = held_by_rows();
     let mut walked = held.len() as u64;
@@ -1175,7 +1287,7 @@ fn held_open(k: u32, held: &Holders, found: &mut HashMap<u32, bool>, walked: &mu
     if let Some(&open) = found.get(&k) {
         return open;
     }
-    let mut from: HashMap<u32, u32> = HashMap::from([(k, k)]);
+    let mut from: HashMap<u32, u32> = HashMap::from_iter([(k, k)]);
     let mut stack = vec![k];
     while let Some(at) = stack.pop() {
         *walked += 1;
@@ -1249,6 +1361,11 @@ pub fn names_outside(name: u32, body: &InferredType) -> Vec<u32> {
     held
 }
 
+/// Whether the equation of a live unknown names `n`.
+pub fn is_held(n: u32) -> bool {
+    AUX.with(|a| a.borrow().held_by.contains_key(&n)) || DEFERRED.with(|d| d.borrow().held_by.contains_key(&n))
+}
+
 /// The live unknowns whose equation names `n` (who holds whom).
 fn holders_of(n: u32, out: &mut Vec<u32>) {
     AUX.with(|a| out.extend(a.borrow().held_by.get(&n).into_iter().flatten().copied()));
@@ -1278,7 +1395,7 @@ fn is_live(k: u32) -> bool {
 /// walking only the part of the live table that holds the system or that
 /// a holder of it holds, where `system_in` scans the whole table per call.
 fn system_indexed(name: u32, body: &InferredType) -> Vec<u32> {
-    type Set = std::collections::HashSet<u32, crate::solver::FixedState>;
+    type Set = HashSet<u32>;
     let reached: Set = aux_reached(body).into_iter().collect();
     // Both tables are read in place for the whole walk: a call visits about
     // a thousand candidates, and a copy of each one's names was the cost.
@@ -1317,7 +1434,7 @@ fn system_indexed(name: u32, body: &InferredType) -> Vec<u32> {
             // The greatest set of candidates whose names all lie in the system or
             // the set: walk every candidate the upward ones reach, then strike out
             // from each that holds a name nothing can supply.
-            let mut names: HashMap<u32, &[u32], crate::solver::FixedState> = HashMap::default();
+            let mut names: HashMap<u32, &[u32]> = HashMap::default();
             let mut stack: Vec<u32> = up;
             while let Some(k) = stack.pop() {
                 if names.contains_key(&k) {
@@ -1336,7 +1453,7 @@ fn system_indexed(name: u32, body: &InferredType) -> Vec<u32> {
             }
             // Empty-named or unreachable: not candidates.
             names.retain(|_, ns| !ns.is_empty());
-            let mut rev: HashMap<u32, Vec<u32>, crate::solver::FixedState> = HashMap::default();
+            let mut rev: HashMap<u32, Vec<u32>> = HashMap::default();
             for (k, ns) in &names {
                 for n in *ns {
                     if names.contains_key(n) {
@@ -1381,7 +1498,7 @@ fn system_indexed(name: u32, body: &InferredType) -> Vec<u32> {
 /// The live aux unknowns that hold `name` (directly or through other aux).
 pub fn aux_holding(name: u32) -> Vec<u32> {
     let mut out: Vec<u32> = Vec::new();
-    let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    let mut seen: HashSet<u32> = HashSet::default();
     let mut stack = vec![name];
     let mut buf = Vec::new();
     while let Some(n) = stack.pop() {
@@ -1573,13 +1690,13 @@ impl SysKey {
         use crate::solver::solve::{solve_system, Solver, System};
         // An answer may be as large as what the equations hold, and a print
         // past that is only its shared parts unfolding: as every seam that
-        // reads a value back (`ValueStore::join`), the budget is the
-        // question's own size and room for what the solve adds.
-        let print_budget = (self.nodes() as usize).saturating_add(crate::solver::graph::PRINT_BUDGET);
+        // reads a value back (`ValueStore::join`), the budget is
+        // `print_room`.
+        let print_budget = crate::solver::graph::print_room(self.nodes() as usize, self.eqs.iter().any(|(t, _)| t.runs_list_op()));
         let cfg = crate::solver::graph::SolveConfig { rules: self.rules, print_budget, ..crate::solver::graph::SolveConfig::new(&crate::model::file_analysis::SOLVER_RULES) };
         let mut store = crate::solver::graph::Store::with_config(cfg);
         let mut sys = System::default();
-        let mut labels = HashMap::new();
+        let mut labels = HashMap::default();
         {
             let mut lower = Lower::new(&mut store);
             for (i, (t, aux)) in self.eqs.iter().enumerate() {
@@ -1716,7 +1833,7 @@ pub fn list_term(
     match op {
         ListOp::Map => {
             let pass = pass.map_or(InferredType::Unknown, values);
-            list(vec![values(source), pass], ListForm::Ref)
+            InferredType::Sequence(Seq::new(vec![Held::new(values(source))], vec![Held::new(pass)], vec![], ListForm::Ref))
         }
         ListOp::Keys | ListOp::Values | ListOp::Each => source.0,
         ListOp::Grep | ListOp::Sort | ListOp::Reverse | ListOp::Repeat(_) => values(source),
@@ -1814,21 +1931,9 @@ fn unknown_name(name: u32, names: &dyn Fn(u32) -> Option<DefName>) -> Option<Def
     None
 }
 
-/// One name for a def that is the value of several unknowns, agreeing as
-/// the engine's own recursions do: one text keeps a site only while every
-/// unknown gives the same one, and two texts name nothing.
+/// The name of a def that is the value of the unknowns `of`.
 fn agreed_name(of: &[u32], eqs: &[Equation<'_>], names: &dyn Fn(u32) -> Option<DefName>) -> Option<DefName> {
-    let mut agreed: Option<DefName> = None;
-    for &i in of {
-        let Some(n) = eqs.get(i as usize).and_then(|e| unknown_name(e.name, names)) else { continue };
-        match &mut agreed {
-            None => agreed = Some(n),
-            Some(a) if a.name != n.name => return None,
-            Some(a) if a.site != n.site => a.site = None,
-            Some(_) => {}
-        }
-    }
-    agreed
+    DefName::agreed(of.iter().filter_map(|&i| eqs.get(i as usize).and_then(|e| unknown_name(e.name, names))))
 }
 
 pub fn solve_frames_named(eqs: &[Equation<'_>], rules: LangRules, untyped: Untyped, names: &dyn Fn(u32) -> Option<DefName>) -> Result<Vec<(u32, Option<InferredType>)>, Unspelled> {
@@ -2041,7 +2146,8 @@ mod tests {
         // `$x->m->n`: `n`'s receiver is what `m` answers, not `m`'s receiver.
         let d = send_on(c.clone(), vec![]);
         assert!(send_receivers(pass_of(&d), Some((frame, &body)), &|_| None).is_empty());
-        let filling = |k: u32| (k == pass_of(&c)).then(|| vec![InferredType::ClassName("Answer".into())]);
+        let answer = InferredType::ClassName("Answer".into());
+        let filling = |k: u32| (k == pass_of(&c)).then(|| vec![&answer]);
         assert_eq!(classes(&send_receivers(pass_of(&d), Some((frame, &body)), &filling)), vec!["Answer"]);
         forget_aux(&[pass_of(&a), pass_of(&b), pass_of(&c), pass_of(&d)]);
     }
@@ -2053,7 +2159,7 @@ mod tests {
         keys.sort_unstable();
         let held = held_by_rows();
         keys.into_iter().find_map(|k| {
-            let (mut reached, mut stack) = (std::collections::HashSet::new(), vec![k]);
+            let (mut reached, mut stack) = (HashSet::default(), vec![k]);
             while let Some(n) = stack.pop() {
                 if held.contains(&n) || !is_live(n) && !is_aux(n) {
                     return None;
@@ -2071,7 +2177,7 @@ mod tests {
     /// operations are minted, names close, and stored rows are read, step
     /// and are done in.
     #[test]
-    fn a_look_at_what_was_written_finds_what_a_look_at_everything_does() {
+    fn fuzz_a_look_at_what_was_written_finds_what_a_look_at_everything_does() {
         let found: usize = (1..400).map(|seed| a_random_run(seed).0).sum();
         assert!(found > 400, "{found}");
     }
@@ -2079,9 +2185,20 @@ mod tests {
     /// What the looks charge is the same every time: a question near its
     /// limit is cut in every run or in none.
     #[test]
-    fn the_looks_of_one_run_charge_the_same_every_time() {
+    fn fuzz_the_looks_of_one_run_charge_the_same_every_time() {
         for seed in 1..200 {
             assert_eq!(a_random_run(seed).1, a_random_run(seed).1, "seed {seed}");
+        }
+    }
+
+    /// Four fixed runs of the two sweeps above, so a change that breaks
+    /// either rule fails here and not only in the nightly's.
+    #[test]
+    fn four_runs_look_only_at_what_was_written_and_charge_alike() {
+        for seed in 1..=4 {
+            let (found, work) = a_random_run(seed);
+            assert!(found > 0, "seed {seed} sets no system aside");
+            assert_eq!(a_random_run(seed), (found, work), "seed {seed}");
         }
     }
 

@@ -15,9 +15,13 @@ fn perl_chain(links: usize) -> FileAnalysis {
         src.push_str("$x = $x->add;\n");
     }
     src.push_str("}\n1;\n");
+    analyze(&src)
+}
+
+fn analyze(src: &str) -> FileAnalysis {
     let mut parser = tree_sitter::Parser::new();
     parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
-    let tree = parser.parse(&src, None).unwrap();
+    let tree = parser.parse(src, None).unwrap();
     crate::build::builder::build(&tree, src.as_bytes())
 }
 
@@ -207,4 +211,25 @@ fn a_foreach_ends_where_its_test_runs_past_the_list() {
     let ret = |name: &str| format!("{:?}", fa.sub_return_type_at_arity(name, None));
     assert_eq!(ret("looped"), ret("bare"));
     assert_ne!(ret("looped"), ret("once"), "a loop's push repeats");
+}
+
+/// Each read of a hash goes on from the read before it. A write lands at a
+/// point and holds past it, so an earlier read has the later writes in sight
+/// too: they are none of what it read.
+#[test]
+fn a_read_of_a_hash_lays_only_the_writes_since_the_last_one() {
+    let laid = |n: usize| {
+        let writes: String = (0..n).map(|i| format!("$bits{{a{i}}}{{0}} = $bf[0];\n@{{$bits{{b{i}}}}}{{1,0}} = ($bf[1], $bf[1]);\n")).collect();
+        let loops: String = (0..8).map(|i| format!("$bits{{$_}}{{{i}}} = 'X' for qw(p q);\n")).collect();
+        let fa = analyze(&format!("package Ops;\nour %bits;\n{loops}my @bf = ({{ label => '-' }}, {{ mask => 1 }});\n{writes}1;\n"));
+        let spans: Vec<_> = fa.witnesses.all().iter().filter(|w| matches!(w.attachment, crate::model::witnesses::WitnessAttachment::Expr(_))).map(|w| w.span).collect();
+        let _scope = crate::model::witnesses::FoldMemoScope::enter();
+        let before = crate::model::witnesses::writes_laid();
+        for span in spans {
+            fa.expr_type_at_span(span, None);
+        }
+        crate::model::witnesses::writes_laid() - before
+    };
+    let (few, many) = (laid(8), laid(24));
+    assert!(many <= few * 4, "8 pairs of writes laid {few}, 24 laid {many}");
 }

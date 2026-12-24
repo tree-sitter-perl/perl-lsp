@@ -14,7 +14,8 @@
 use tree_sitter::{Node, Point};
 
 use crate::cst::{node_to_span, Field, Kind, NodeExt};
-use crate::model::file_analysis::{Access, Binding, InferredType, Place, PlaceDisturbanceIndex, ScopeId, Span};
+use crate::model::file_analysis::{Access, Binding, Place, PlaceDisturbanceIndex, ScopeId, Span};
+use crate::model::witnesses::StatedType;
 
 use super::extract::ListSlot;
 use super::{connector_keyword_between, raw_leading_op, raw_mid_op, Builder};
@@ -115,7 +116,11 @@ impl crate::cst::PlaceBinder for SurveyBinder<'_, '_> {
 #[derive(Clone)]
 pub(super) enum NarrowOp {
     /// `isa` / `ref…eq` prove a concrete type.
-    To(InferredType),
+    To(StatedType),
+    /// `ref…eq` / `blessed…eq` name the class the subject was blessed into:
+    /// the region narrows as [`NarrowOp::To`], but the test fails on an
+    /// object of a class below, where an `isa` passes.
+    Exactly(StatedType),
     /// `defined` / `blessed` prove the value the guard `read` once set: the
     /// region holds `Projected { base: Expr(read), step: Defined }`, an edge
     /// the registry resolves when asked. The read sits in the guard, outside
@@ -151,8 +156,8 @@ impl NarrowOp {
     /// wins). See `docs/adr/flow-narrowing.md` negative-polarity rows.
     fn negated(&self) -> Option<NarrowOp> {
         match self {
-            NarrowOp::To(_) | NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } | NarrowOp::ImpliesDefined { .. } | NarrowOp::Admits { .. } => None,
-            NarrowOp::Defined { .. } => Some(NarrowOp::To(InferredType::Undef)),
+            NarrowOp::To(_) | NarrowOp::Exactly(_) | NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } | NarrowOp::ImpliesDefined { .. } | NarrowOp::Admits { .. } => None,
+            NarrowOp::Defined { .. } => Some(NarrowOp::To(StatedType::null())),
         }
     }
 
@@ -173,7 +178,7 @@ impl NarrowOp {
     fn payload(self) -> Option<crate::model::witnesses::WitnessPayload> {
         use crate::model::witnesses::{ProjectionStep, WitnessAttachment, WitnessPayload};
         match self {
-            NarrowOp::To(ty) => Some(WitnessPayload::InferredType(ty)),
+            NarrowOp::To(ty) | NarrowOp::Exactly(ty) => Some(ty.into()),
             NarrowOp::Defined { read } | NarrowOp::ImpliesDefined { read } => Some(WitnessPayload::Projected {
                 base: WitnessAttachment::Expr(read),
                 step: ProjectionStep::Defined,
@@ -279,20 +284,19 @@ pub(super) struct PendingNarrow {
 }
 
 
-/// Map a `ref(...) eq STRING` right-hand string to the type it proves.
-/// The builtin reftype tokens are a fixed Perl language constant (reading
-/// a grammar constant, not a rule-#10 shape-table over an open behavior
-/// set); tokens with no lattice variant yield `None` (recognized, not
-/// narrowable). Anything else is a class name (a blessed ref).
-fn ref_string_to_type(s: &str) -> Option<InferredType> {
-    Some(match s {
+/// What the builtin reftype token `s` proves: the tokens are a fixed Perl
+/// language constant (reading a grammar constant, not a rule-#10 shape-table
+/// over an open behavior set). `None` when `s` is no token, `Some(None)` when
+/// it is one that states no type.
+fn reftype_token(s: &str) -> Option<Option<StatedType>> {
+    match s {
         // A container token is a meet with what the operand held
         // (`ref_tag_proof`), never a type standing alone.
-        "HASH" | "ARRAY" | "CODE" => return None,
-        "Regexp" => InferredType::Regexp,
-        "SCALAR" | "REF" | "GLOB" | "LVALUE" | "FORMAT" | "IO" | "VSTRING" => return None,
-        other => InferredType::ClassName(other.to_string()),
-    })
+        "HASH" | "ARRAY" | "CODE" => Some(None),
+        "Regexp" => Some(Some(StatedType::regexp())),
+        "SCALAR" | "REF" | "GLOB" | "LVALUE" | "FORMAT" | "IO" | "VSTRING" => Some(None),
+        _ => None,
+    }
 }
 
 /// What a tag from `via` equal to `s` proves of the operand `read`: a
@@ -306,7 +310,7 @@ fn ref_tag_proof(via: crate::model::file_analysis::RefTagFn, s: &str, read: Span
         "HASH" => RefRep::Hash,
         "ARRAY" => RefRep::Array,
         "CODE" => RefRep::Code,
-        _ => return tag_string_to_type(via, s).map(NarrowOp::To),
+        _ => return tag_string_to_type(via, s).map(NarrowOp::Exactly),
     };
     let objects = match via {
         RefTagFn::Ref => false,
@@ -318,12 +322,12 @@ fn ref_tag_proof(via: crate::model::file_analysis::RefTagFn, s: &str, read: Span
 
 /// What a tag from `via` equal to `s` proves: `ref` names a reftype token
 /// or a class, `reftype` only a token, `blessed` only a class.
-fn tag_string_to_type(via: crate::model::file_analysis::RefTagFn, s: &str) -> Option<InferredType> {
+fn tag_string_to_type(via: crate::model::file_analysis::RefTagFn, s: &str) -> Option<StatedType> {
     use crate::model::file_analysis::RefTagFn;
     match via {
-        RefTagFn::Ref => ref_string_to_type(s),
-        RefTagFn::RefType => ref_string_to_type(s).filter(|t| !t.is_object()),
-        RefTagFn::Blessed => (!s.is_empty()).then(|| InferredType::ClassName(s.to_string())),
+        RefTagFn::Ref => reftype_token(s).unwrap_or_else(|| Some(StatedType::class(s))),
+        RefTagFn::RefType => reftype_token(s).flatten(),
+        RefTagFn::Blessed => (!s.is_empty()).then(|| StatedType::class(s)),
     }
 }
 
@@ -336,11 +340,11 @@ fn is_subject_node_kind(kind: Kind) -> bool {
     )
 }
 
-/// The subject argument of a `func1op_call_expression` (`ref($x)` /
-/// `ref $self->{x}`) — the first scalar/place operand, groups peeled.
+/// The subject a one-argument call asks about (`defined($x)` /
+/// `defined $self->{x}`) — the first scalar/place operand, groups peeled.
 /// Does NOT descend into a call/deref (`ref(f($x))` is `f`'s return, not
 /// `$x`), so the group-peeling child finder is exactly right.
-fn func1op_subject_arg<'a>(node: Node<'a>) -> Option<Node<'a>> {
+fn call_subject<'a>(node: Node<'a>) -> Option<Node<'a>> {
     crate::cst::first_named_child_where(node, is_subject_node_kind)
 }
 
@@ -406,7 +410,7 @@ fn conjoin<'a>(mut facts: Vec<(NarrowSubject, NarrowOp, Node<'a>)>) -> Vec<(Narr
     let typed: Vec<Place> = facts
         .iter()
         .filter(|(_, op, _)| match op {
-            NarrowOp::To(t) => !t.may_be_undef(),
+            NarrowOp::To(t) | NarrowOp::Exactly(t) => !t.may_be_undef(),
             NarrowOp::Admits { needs, .. } => needs.undef != crate::model::witnesses::UndefAtUse::Stays,
             _ => false,
         })
@@ -456,9 +460,10 @@ fn recognize_atom<'a>(builder: &Builder<'a>, cond: Node<'a>) -> Option<GuardFact
             recognize_isa_guard(builder, cond, source).or_else(|| recognize_type_check(builder, cond).map(|(f, _)| f))
         }
         Kind::EqualityExpression => recognize_ref_eq_guard(builder, cond, source),
-        Kind::Func1opCallExpression => recognize_defined_guard(builder, cond, source),
-        Kind::AmbiguousFunctionCallExpression | Kind::FunctionCallExpression => {
-            recognize_blessed_guard(builder, cond).or_else(|| recognize_type_check(builder, cond).map(|(f, _)| f))
+        Kind::Func1opCallExpression | Kind::AmbiguousFunctionCallExpression | Kind::FunctionCallExpression => {
+            recognize_defined_guard(builder, cond, source)
+                .or_else(|| recognize_blessed_guard(builder, cond))
+                .or_else(|| recognize_type_check(builder, cond).map(|(f, _)| f))
         }
         kind if is_subject_node_kind(kind) => Some(GuardFact {
             subject: builder.narrow_subject_of(cond)?,
@@ -503,7 +508,7 @@ pub(super) fn recognize_type_check<'a>(builder: &Builder<'a>, call: Node<'a>) ->
     let at = call.start_position();
     let (check, arg) = crate::cst::subject_call(call, builder.source, |name| builder.type_check_fn(name, at))?;
     let op = match check.constraint {
-        crate::build::plugin::CheckedConstraint::Proves(ty) => NarrowOp::To(ty),
+        crate::build::plugin::CheckedConstraint::Proves(ty) => NarrowOp::To(StatedType::from_plugin(ty)),
         crate::build::plugin::CheckedConstraint::Declared { library, name } => NarrowOp::Constrained {
             constraint: crate::model::witnesses::WitnessAttachment::returns_of(library, name),
         },
@@ -521,10 +526,10 @@ pub(super) fn recognize_type_check<'a>(builder: &Builder<'a>, call: Node<'a>) ->
 
 /// `defined $x` / `defined($x)` → strip `Optional` off the subject.
 fn recognize_defined_guard<'a>(builder: &Builder<'a>, call: Node<'a>, source: &[u8]) -> Option<GuardFact<'a>> {
-    if call.child(0)?.utf8_text(source).ok()? != "defined" {
+    if crate::model::builtins::asks_of_operand(crate::cst::callee_word(call, source)?) != Some(crate::model::builtins::Asked::Defined) {
         return None;
     }
-    let arg = func1op_subject_arg(call)?;
+    let arg = call_subject(call)?;
     Some(GuardFact {
         subject: builder.narrow_subject_of(arg)?,
         op: NarrowOp::Defined { read: node_to_span(arg) },
@@ -549,13 +554,14 @@ fn recognize_blessed_guard<'a>(builder: &Builder<'a>, call: Node<'a>) -> Option<
     })
 }
 
-/// `$x->isa('Foo')` / `$x->DOES('Role')` → narrow `$x` to `ClassName`.
+/// `$x->isa('Foo')` / `$x->DOES('Role')` → narrow `$x` to `ClassName`;
+/// `$x->isa('UNIVERSAL')` holds of any object and says only that it is one.
 /// The class argument is a string literal, or a scalar that the builder's
 /// constant fold pins to a single class (`my $C = 'Foo'; $x->isa($C)`).
 fn recognize_isa_guard<'a>(builder: &Builder<'a>, call: Node<'a>, source: &[u8]) -> Option<GuardFact<'a>> {
     let mc = crate::cst::MethodCall::cast(call)?;
     let method = mc.method()?.utf8_text(source).ok()?;
-    if method != "isa" && method != "DOES" {
+    if !crate::model::conventions::is_instance_test_name(method) {
         return None;
     }
     let read = mc.invocant()?;
@@ -566,7 +572,10 @@ fn recognize_isa_guard<'a>(builder: &Builder<'a>, call: Node<'a>, source: &[u8])
         .or_else(|| builder.current_package_literal(arg))?;
     Some(GuardFact {
         subject,
-        op: NarrowOp::To(InferredType::ClassName(class)),
+        op: match crate::model::conventions::is_universal_class(&class) {
+            true => NarrowOp::ImpliesDefined { read: node_to_span(read) },
+            false => NarrowOp::To(StatedType::class(class)),
+        },
         asserts_when_true: true,
         read,
     })
@@ -587,7 +596,7 @@ fn recognize_ref_eq_guard<'a>(builder: &Builder<'a>, eq: Node<'a>, source: &[u8]
     if let Some(((via, operand), lit)) = call(left).map(|c| (c, right)).or_else(|| call(right).map(|c| (c, left))) {
         let op = match crate::cst::plain_string_literal_text(lit, source) {
             Some(s) => ref_tag_proof(via, &s, node_to_span(operand))?,
-            None => NarrowOp::To(InferredType::ClassName(builder.current_package_literal(lit)?)),
+            None => NarrowOp::Exactly(StatedType::class(builder.current_package_literal(lit)?)),
         };
         return Some(GuardFact {
             subject: builder.narrow_subject_of(operand)?,
@@ -771,14 +780,15 @@ impl<'a> Builder<'a> {
     /// (un-narrowed) type (the condition's own location, before any
     /// narrowed region). Recognition is shared with emission.
     fn record_guard_sites(&mut self, condition: Node<'a>, exit: Option<Span>) {
-        use crate::model::file_analysis::{GuardPredicate, GuardSite};
+        use crate::model::file_analysis::{ClassTest, GuardPredicate, GuardSite};
         let scope = self.current_scope();
         let before = condition.start_position();
         let mut literals = Vec::new();
         guard_literals(self, condition, &mut literals);
         for (fact, literal) in literals {
             let predicate = match &fact.op {
-                NarrowOp::To(ty) => GuardPredicate::IsType(ty.clone()),
+                NarrowOp::To(ty) => GuardPredicate::is_type(ty.clone(), ClassTest::InstanceOf),
+                NarrowOp::Exactly(ty) => GuardPredicate::is_type(ty.clone(), ClassTest::Exactly),
                 NarrowOp::Defined { .. } => GuardPredicate::Defined,
                 // What it proves is a fold answer; D3/D4 read the prior
                 // type at the guard, which a tag guard has no subject for.
@@ -787,11 +797,14 @@ impl<'a> Builder<'a> {
                 // ($n)` on a number always defined still decides something.
                 NarrowOp::ImpliesDefined { .. } => continue,
                 // A container token's guard: the reftype it tests.
-                NarrowOp::Admits { needs, .. } => GuardPredicate::IsType(match needs.rep {
-                    crate::model::witnesses::RefRep::Hash => InferredType::HashRef,
-                    crate::model::witnesses::RefRep::Array => InferredType::ArrayRef,
-                    crate::model::witnesses::RefRep::Code => InferredType::CodeRef { return_edge: None },
-                }),
+                NarrowOp::Admits { needs, .. } => {
+                    let container = match needs.rep {
+                        crate::model::witnesses::RefRep::Hash => StatedType::any_map(),
+                        crate::model::witnesses::RefRep::Array => StatedType::any_list(),
+                        crate::model::witnesses::RefRep::Code => StatedType::callable(None),
+                    };
+                    GuardPredicate::is_type(container, ClassTest::InstanceOf)
+                }
             };
             self.guard_sites.push(GuardSite {
                 subject: fact.subject.subject().clone(),
@@ -873,12 +886,14 @@ impl<'a> Builder<'a> {
     /// `G ? A : B` — A runs where G holds, B where it fails.
     pub(super) fn narrow_ternary(&mut self, expr: Node<'a>) {
         let Some(condition) = expr.field(Field::Condition) else { return };
+        let mut subjects = Vec::new();
         if let Some(a) = expr.field(Field::Consequent) {
-            self.narrow_arm(condition, a, true);
+            subjects.extend(self.narrow_arm(condition, a, true));
         }
         if let Some(b) = expr.field(Field::Alternative) {
-            self.narrow_arm(condition, b, false);
+            subjects.extend(self.narrow_arm(condition, b, false));
         }
+        self.seed_guard_joins(expr, subjects);
     }
 
     /// `L && R` / `L and R` — R runs where L holds; `||` / `or` where it
@@ -896,6 +911,21 @@ impl<'a> Builder<'a> {
             self.prove_untaken(subject, op, read, of);
         }
         self.seed_guard_joins(expr, subjects);
+    }
+
+    /// `X &&= R` — R runs where X holds; `X ||= R` where it fails. Past the
+    /// assignment X is what the write left, which the assignment's own value
+    /// says, so nothing its test proves reaches there.
+    pub(super) fn narrow_fallback_rhs(&mut self, assign: Node<'a>) {
+        let holds = match crate::cst::assign_op(assign) {
+            Some(crate::cst::AssignOp::AndThen) => true,
+            Some(crate::cst::AssignOp::OrElse) => false,
+            // `//=` runs R where X is undefined, which truth can't state.
+            _ => return,
+        };
+        if let (Some(target), Some(right)) = (assign.field(Field::Left), assign.field(Field::Right)) {
+            self.narrow_arm(target, right, holds);
+        }
     }
 
     /// Narrow `arm`, which runs only where `condition` is `holds`; the
@@ -1072,7 +1102,7 @@ impl<'a> Builder<'a> {
         });
     }
 
-    fn walk_tick(&mut self) -> u32 {
+    pub(super) fn walk_tick(&mut self) -> u32 {
         self.walk_clock += 1;
         self.walk_clock
     }
@@ -1083,11 +1113,14 @@ impl<'a> Builder<'a> {
     /// the walk met the construct.
     pub(super) fn narrow_after_children(&mut self, construct: Node<'a>, narrow: fn(&mut Builder<'a>, Node<'a>)) {
         let at = self.walk_tick();
-        self.queue_children_then(construct, move |b| {
-            let outer = b.narrowing_at.replace(at);
-            narrow(b, construct);
-            b.narrowing_at = outer;
-        });
+        self.queue_children_then(construct, move |b| b.narrowing_as_of(at, |b| narrow(b, construct)));
+    }
+
+    /// Runs `narrow` with what it proves stamped `at`.
+    pub(super) fn narrowing_as_of(&mut self, at: u32, narrow: impl FnOnce(&mut Builder<'a>)) {
+        let outer = self.narrowing_at.replace(at);
+        narrow(self);
+        self.narrowing_at = outer;
     }
 
     /// Tag guards. A guard `$ref eq 'LIT'` narrows the variable whose tag
@@ -1274,8 +1307,9 @@ impl<'a> Builder<'a> {
             let (binding, _) = self.binding_of(&fe.target_name, fe.target_at, fe.target_scope);
             self.add_rebind(&mut idx, site, fe.target_at, Place::variable(binding));
         }
-        for (call, _, binding) in self.call_writes.iter().chain(&self.name_writes) {
-            self.add_rebind(&mut idx, *call, call.end_position(), Place::variable(binding.clone()));
+        let named = self.name_writes.iter().map(|w| (w.site, &w.binding));
+        for (call, binding) in self.call_writes.iter().map(|(n, _, b)| (*n, b)).chain(named) {
+            self.add_rebind(&mut idx, call, call.end_position(), Place::variable(binding.clone()));
         }
         for (construct, start, names) in &self.topic_rebinds {
             for name in *names {
@@ -1424,16 +1458,12 @@ impl<'a> Builder<'a> {
                     // `my %h;` is an empty hash, a closed shape its element
                     // writes extend — the same value as `my %h = ()`.
                     if name.starts_with('%') && bare.is(Kind::VariableDeclaration) {
-                        self.push_type_constraint(crate::model::file_analysis::TypeConstraint {
-                            variable: name.clone(),
-                            scope: self.scope_of(bare),
-                            constraint_span: node_to_span(bare),
-                            inferred_type: crate::model::file_analysis::InferredType::HashWithKeys {
-                                keys: crate::model::file_analysis::SharedKeys::new(Vec::new()),
-                                rest: None,
-                                form: crate::model::file_analysis::ListForm::Values,
-                            },
-                        });
+                        self.push_type_constraint(crate::model::file_analysis::TypeConstraint::stated(
+                            name.clone(),
+                            self.scope_of(bare),
+                            node_to_span(bare),
+                            StatedType::no_keys(crate::model::file_analysis::ListForm::Values),
+                        ));
                     }
                     // Record the rebind (for the narrowing cutoff). A scalar
                     // clears to undef — but that `Undef` is a REGION assertion
@@ -1501,6 +1531,11 @@ impl<'a> Builder<'a> {
                     for slot in slots {
                         let (vt, extraction) = match slot {
                             ListSlot::Var(vt, extraction) => (vt, extraction),
+                            ListSlot::Referent(target) => {
+                                let write = self.syntax.parent(src).unwrap_or(target);
+                                self.record_referent_write(write, target, super::visit_calls::Assigned::Unseen, self.scope_of(target));
+                                continue;
+                            }
                             ListSlot::Element(elem, n) => {
                                 let scope = self.scope_of(elem);
                                 let n = n.filter(|_| plain);

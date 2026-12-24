@@ -376,7 +376,7 @@ impl<'a> Builder<'a> {
             }
         }
 
-        // Map isa value to InferredType
+        // The type the isa value states
         let return_type = match mode {
             FrameworkMode::Moo | FrameworkMode::Moose => {
                 // A spelling (`'Str'`, `'My::Class'`, `InstanceOf['Foo']`)
@@ -386,14 +386,14 @@ impl<'a> Builder<'a> {
                     crate::cst::Element::Node(n) => self.isa_type_of(n, mode),
                     crate::cst::Element::Word { text, .. } => self
                         .isa_type_of_string(&text, mode)
-                        .map(crate::model::witnesses::ReturnExpr::Concrete),
+                        .map(crate::model::witnesses::ReturnExpr::from),
                 })
             }
             FrameworkMode::MojoBase => {
                 // Fluent return: ClassName(current_package)
                 self.current_package
                     .as_ref()
-                    .map(|pkg| crate::model::witnesses::ReturnExpr::Concrete(InferredType::ClassName(pkg.clone())))
+                    .map(|pkg| StatedType::class(pkg.as_str()).into())
             }
         };
 
@@ -571,7 +571,7 @@ impl<'a> Builder<'a> {
                 let fluent_type = self
                     .current_package
                     .as_ref()
-                    .map(|pkg| InferredType::ClassName(pkg.clone()));
+                    .map(|pkg| StatedType::class(pkg.as_str()));
                 let framework = "Mojo::Base";
 
                 // Mojo::Base `has` produces getter + setter (two symbols)
@@ -720,7 +720,7 @@ impl<'a> Builder<'a> {
     /// capture. Falls back to `Moo` when the match-site
     /// package has no recorded framework mode (a `Dancer2::Plugin` /
     /// `MooX::Options` package whose `has` is still Moo-backed).
-    pub(crate) fn isa_type_in_option_tail(&mut self, args_node: Node<'a>) -> Option<InferredType> {
+    pub(crate) fn isa_type_in_option_tail(&mut self, args_node: Node<'a>) -> Option<StatedType> {
         let mode = self
             .current_package
             .as_ref()
@@ -1278,7 +1278,7 @@ impl<'a> Builder<'a> {
     ) -> Option<crate::model::witnesses::ReturnExpr> {
         use crate::model::witnesses::{ReturnExpr, WitnessAttachment};
         if let Some(t) = self.isa_spelled(node, mode) {
-            return Some(ReturnExpr::Concrete(t));
+            return Some(t.into());
         }
         if self.extract_node_string(node).is_some() || self.fold_constraint(node, self.source, Spelled::Written).is_some() {
             // The vocabulary owns it and it constrains nothing expressible.
@@ -1295,7 +1295,7 @@ impl<'a> Builder<'a> {
     /// string in Moose's type grammar, or a constraint constructor written
     /// in the file. Nothing is typed; a value that is not a spelling has no
     /// answer here.
-    pub(super) fn isa_spelled(&mut self, node: Node<'a>, mode: FrameworkMode) -> Option<InferredType> {
+    pub(super) fn isa_spelled(&mut self, node: Node<'a>, mode: FrameworkMode) -> Option<StatedType> {
         // A string is Moose's type grammar, which is Perl-parsable — so parse
         // it rather than pattern-matching brackets. `Maybe[Int]`,
         // `InstanceOf['Foo']` and `ArrayRef[Str]` all yield the shapes the
@@ -1303,16 +1303,16 @@ impl<'a> Builder<'a> {
         if let Some(text) = self.extract_node_string(node) {
             return self.isa_type_of_string(&text, mode);
         }
-        self.fold_constraint(node, self.source, Spelled::Written)?.constrained_inner().cloned()
+        self.fold_constraint(node, self.source, Spelled::Written)?.constrained_inner()
     }
 
-    fn isa_type_of_string(&mut self, text: &str, mode: FrameworkMode) -> Option<InferredType> {
+    fn isa_type_of_string(&mut self, text: &str, mode: FrameworkMode) -> Option<StatedType> {
         let tree = super::with_fragment_parser(|p| p.parse(text, None))?;
         let src = text.as_bytes();
         let root = tree.root_node();
 
         if let Some(c) = self.fold_constraint(root, src, Spelled::InString) {
-            return c.constrained_inner().cloned();
+            return c.constrained_inner();
         }
 
         // The vocabulary declined. Moose reads an unknown type string as a
@@ -1323,7 +1323,7 @@ impl<'a> Builder<'a> {
         // or a parameterized spelling now declines instead of becoming a
         // class called `Str|Undef`.
         if mode.unknown_isa_string_names_class() && bare_identifier_text(root, src).is_some() {
-            return Some(InferredType::ClassName(text.to_string()));
+            return Some(StatedType::class(text));
         }
         None
     }
@@ -1334,10 +1334,10 @@ impl<'a> Builder<'a> {
     /// variable holding a constraint, a method call) folds to nothing, so the
     /// plugin reads that param as unknown. `None` means the vocabulary does
     /// not own the name — which is what lets Moose read it as a class.
-    pub(super) fn fold_constraint(&mut self, node: Node<'_>, src: &[u8], from: Spelled) -> Option<InferredType> {
+    pub(super) fn fold_constraint(&mut self, node: Node<'_>, src: &[u8], from: Spelled) -> Option<StatedType> {
         if let Some(name) = bare_identifier_text(node, src) {
             let name = self.owned_constraint_name(name, node.start_position(), from)?;
-            return self.plugins.type_constraint_inner(&name, &[]);
+            return self.plugins.type_constraint_inner(&name, &[]).map(StatedType::from_plugin);
         }
         let call = match from {
             Spelled::InString => find_constraint_call(node)?,
@@ -1350,10 +1350,10 @@ impl<'a> Builder<'a> {
             .into_iter()
             .map(|el| match crate::cst::string_content_text(el, src).or_else(|| autoquoted_text(el, src)) {
                 Some(string) => plugin::ConstraintParam { string: Some(string), ty: None },
-                None => plugin::ConstraintParam { string: None, ty: self.fold_constraint(el, src, from) },
+                None => plugin::ConstraintParam { string: None, ty: self.fold_constraint(el, src, from).map(StatedType::for_plugin) },
             })
             .collect();
-        self.plugins.type_constraint_inner(&name, &params)
+        self.plugins.type_constraint_inner(&name, &params).map(StatedType::from_plugin)
     }
 
     /// The name a constraint spelling asks the vocabulary under. A string is

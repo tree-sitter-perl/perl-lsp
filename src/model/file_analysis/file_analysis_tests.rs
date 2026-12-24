@@ -558,6 +558,27 @@ fn test_resolve_return_type_object_beside_hashref() {
 }
 
 #[test]
+fn a_bare_container_joined_with_a_shape_stays_open() {
+    // The join names the shape's parts and says nothing more of the bare
+    // hash or array: it may still be blessed.
+    let shape = InferredType::HashWithKeys {
+        keys: SharedKeys::in_order(vec![("a".to_string(), Some(Held::new(InferredType::Numeric)))]),
+        rest: None,
+        form: ListForm::Ref,
+    };
+    let pair = tuple(ListForm::Ref, &[InferredType::Numeric]);
+    let hash = join(&InferredType::HashRef, &shape, &Unordered);
+    assert!(hash.key_value("a").is_some(), "{hash:?}");
+    for t in [InferredType::HashRef, hash] {
+        assert!(t.is_open_container() && t.dispatches_open(), "{t:?}");
+    }
+    let list = join(&InferredType::ArrayRef, &pair, &Unordered);
+    for t in [InferredType::ArrayRef, list] {
+        assert!(t.is_open_container() && t.dispatches_open(), "{t:?}");
+    }
+}
+
+#[test]
 fn test_resolve_return_type_object_does_not_subsume_arrayref() {
     // Object + ArrayRef → their union, not the object
     let t = join_all(&[InferredType::ClassName("Foo".into()), InferredType::ArrayRef], &Perl).unwrap();
@@ -2237,7 +2258,6 @@ $dog->speak();
 /// namespace that owns `list`.
 #[test]
 fn test_route_controller_token_resolves_cross_file() {
-    use crate::index::module_index::ModuleIndex;
     use std::sync::Arc;
 
     // App file declaring the route. The mojo-routes plugin turns the
@@ -2303,7 +2323,6 @@ fn test_route_controller_token_resolves_cross_file() {
 /// ```
 #[test]
 fn test_partial_route_brand_composes_with_camelize_cross_file() {
-    use crate::index::module_index::ModuleIndex;
     use std::sync::Arc;
 
     let app = build_fa_from_source(
@@ -2398,7 +2417,6 @@ fn test_partial_route_brand_composes_with_camelize_cross_file() {
 /// actually defines the method is chosen.
 #[test]
 fn test_route_controller_token_disambiguates_by_ownership() {
-    use crate::index::module_index::ModuleIndex;
     use std::sync::Arc;
 
     let app = build_fa_from_source(
@@ -2796,6 +2814,99 @@ fn a_string_eval_may_write_the_lexicals_it_can_reach() {
     assert_eq!(at("$d", 15), Some(InferredType::Undef));
 }
 
+/// The names a string eval reaches are read off its text's own tree: a
+/// name's sigil is its container's, a word that only looks like `eval` runs
+/// nothing, an escaped quote hides nothing, and text that runs text of its
+/// own reaches everything.
+#[test]
+fn a_string_evals_names_come_from_its_tree() {
+    use crate::model::witnesses::ReadPoint;
+    // Whether `$v`, undef before the eval, is still undef for certain after.
+    let untouched = |eval: &str| {
+        let fa = build_fa_from_source(&format!("sub f {{\n    my $v = undef;\n    {eval};\n    return;\n}}\n1;\n"));
+        fa.inferred_type_via_bag_ctx("$v", ReadPoint::position(Point { row: 3, column: 4 }), None) == Some(InferredType::Undef)
+    };
+    for writes in [
+        r#"eval '$v = 1'"#,
+        r#"eval '${ v } = 1'"#,
+        r#"eval "\$v = \"a\\n\"""#,
+        r#"eval 'print "$v"'"#,
+        r#"eval 's/x/$v = 1/e'"#,
+        r#"eval 's/x/f(\'$v\')/ee'"#,
+        r#"eval '/(?{ $n++ })/'"#,
+        r#"eval 'eval $code'"#,
+        r#"eval 'evalbytes $code'"#,
+        r#"eval '$x = ; foo( {'"#,
+        r#"eval "f($code)""#,
+        r#"evalbytes '$v = 1'"#,
+        r#"evalbytes $code"#,
+        // Text the names are not read from.
+        r#"eval 'CORE::eval($code)'"#,
+        r#"eval 'CORE::evalbytes $code'"#,
+        r#"eval 'evalbytes'"#,
+        r#"CORE::eval($code)"#,
+        r#"evalbytes"#,
+        r#"s/x/f()/ee"#,
+        r#"/(?{ $v = 1 })/"#,
+        r#"eval "format X =\n@<\n\\\$v = 1\n.\nwrite""#,
+        r#"eval 'use re "eval"; /$p/'"#,
+        r#"use re 'eval'; /$p/"#,
+        r#"use re 'eval'; eval '/$p/'"#,
+        // Builtins that write what they are handed.
+        r#"tie $v, 'T'"#,
+        r#"vec($v, 3, 1) = 1"#,
+        r#"substr($v, 0, 0) = 'x'"#,
+        r#"substr($v, 0, 0) =~ s/x/y/"#,
+        r#"substr($v, 0, 0, 'x')"#,
+        r#"CORE::chomp($v)"#,
+    ] {
+        assert!(!untouched(writes), "{writes}");
+    }
+    for spares in [
+        r#"eval '$w = 1'"#,
+        r#"eval '$v[0] = 1; $v{k} = 1; $#v'"#,
+        r#"eval '$evaluate = 1'"#,
+        r#"eval '# $v'"#,
+        r#"eval 'eval { $w = 1 }'"#,
+        r#"eval '$w = \'a\''"#,
+        r#"eval "\$w = \"a\"""#,
+        r#"eval '$main::v = 1'"#,
+        // The pragma ends with its block, and a sub may be called anything.
+        r#"{ use re 'eval'; } /$p/"#,
+        r#"use re 'eval'; no re 'eval'; /$p/"#,
+        r#"use re '/x'; /$p/"#,
+        r#"sub evalbytes { 1 }"#,
+        r#"eval ''"#,
+        r#"evalbytes '$w = 1'"#,
+        // Text ending in a name the grammar reads to a line end.
+        r#"eval '\${^LAST_FH}'"#,
+        // The file's own subs, which the sigil calls past the builtin.
+        r#"&eval"#,
+        r#"&eval($code)"#,
+        r#"&evalbytes($code)"#,
+        r#"s/x/f()/e"#,
+        r#"/$p/"#,
+        r#"eval '/$p/'"#,
+        r#"vec($v, 3, 1)"#,
+        r#"substr($v, 0, 1)"#,
+    ] {
+        assert!(untouched(spares), "{spares}");
+    }
+}
+
+/// `&log($z)` calls the file's own `log`, so it says nothing the builtin's
+/// row says of its argument; `log($z)` does.
+#[test]
+fn a_sigil_call_is_never_the_builtin_of_its_name() {
+    use crate::model::witnesses::ReadPoint;
+    let after = |call: &str| {
+        let fa = build_fa_from_source(&format!("sub log {{ 1 }}\nsub f {{\n    my ($z) = @_;\n    {call};\n    return $z;\n}}\n1;\n"));
+        fa.inferred_type_via_bag_ctx("$z", ReadPoint::position(Point { row: 4, column: 11 }), None)
+    };
+    assert_ne!(after("log($z)"), after("1"), "the builtin takes a number");
+    assert_eq!(after("&log($z)"), after("1"));
+}
+
 /// `ref` of a union spells each arm's class, so a constructor called on
 /// it, or a bless into it, builds one of each; an arm that is no object
 /// spells no class, and an open value's classes stay open.
@@ -2819,7 +2930,9 @@ fn ref_of_a_union_names_each_arms_class() {
     assert_eq!(classes("$twin"), both, "{:?}", at("$twin"));
     assert_eq!(classes("$blessed"), both, "{:?}", at("$blessed"));
     assert_eq!(classes("$named"), both, "{:?}", at("$named"));
-    assert!(classes("$mt").is_empty(), "{:?}", at("$mt"));
+    // The `{}` arm says no class of its own; it takes none from the other.
+    assert_eq!(classes("$mt"), vec!["A".to_string()], "{:?}", at("$mt"));
+    assert!(at("$mt").is_some_and(|t| t.is_open()), "{:?}", at("$mt"));
     assert_eq!(classes("$ot"), vec!["A".to_string()], "{:?}", at("$ot"));
     assert!(at("$ot").is_some_and(|t| t.is_open()), "{:?}", at("$ot"));
 }
@@ -3701,6 +3814,54 @@ shop->buy;
     assert_eq!(fa.invocant_text_type("shop", point, None), Some(InferredType::ClassName("Shop".into())));
 }
 
+/// The sub's value may be several classes, or undef on some path: the word
+/// is still its call. A sub whose value says no class leaves the word a
+/// class spelling.
+#[test]
+fn bareword_invocant_is_the_call_whenever_its_value_says_a_class() {
+    let fa = build_fa_from_source(
+        r#"
+package Cat;
+sub new { my $class = shift; return bless {}, $class }
+package Dog;
+sub new { my $class = shift; return bless {}, $class }
+
+package main;
+sub pet { return $ENV{CAT} ? Cat->new : Dog->new }
+sub maybe { return unless $ENV{CAT}; return Cat->new }
+sub count { return 3 }
+pet->x; maybe->x; count->x;
+        "#,
+    );
+    let point = Point { row: 10, column: 5 };
+    let classes = |word| fa.invocant_text_classes(Some(word), point, None).into_iter().collect::<Vec<_>>();
+    assert_eq!(classes("pet"), ["Cat", "Dog"]);
+    assert_eq!(classes("maybe"), ["Cat"]);
+    assert_eq!(classes("count"), ["count"]);
+    assert!(!fa.invocant_names_class("pet", point, None));
+    assert!(!fa.invocant_names_class("maybe", point, None));
+    assert!(fa.invocant_names_class("count", point, None));
+}
+
+/// A qualified word is a call only of its own package's sub.
+#[test]
+fn a_qualified_bareword_invocant_calls_that_packages_sub() {
+    let fa = build_fa_from_source(
+        r#"
+package Cat;
+sub new { my $class = shift; return bless {}, $class }
+package Foo;
+sub pet { return Cat->new }
+package main;
+sub Bar { return Cat->new }
+Foo::pet->x; Foo::Bar->x;
+        "#,
+    );
+    let point = Point { row: 7, column: 6 };
+    assert_eq!(fa.invocant_text_classes(Some("Foo::pet"), point, None).single(), Some("Cat"));
+    assert_eq!(fa.invocant_text_classes(Some("Foo::Bar"), point, None).single(), Some("Foo::Bar"));
+}
+
 /// A receiver reassigned in its method dispatches on its new value: the
 /// inferred type answers before the enclosing package does.
 #[test]
@@ -4324,12 +4485,12 @@ fn a_rewrite_into_a_wrapper_spells_one_wrapper() {
     let held = InferredType::Open(Box::new(InferredType::pending(7, None)));
     let solved = InferredType::Open(Box::new(InferredType::String));
     let out = held
-        .rewrite(&mut |_| None, &mut |t| matches!(t, InferredType::Pending { pass: 7, .. }).then(|| solved.clone()))
+        .rewrite(&Unordered, &mut |_| None, &mut |t| matches!(t, InferredType::Pending { pass: 7, .. }).then(|| solved.clone()))
         .expect("the name was rewritten");
     assert_eq!(out, solved);
     let maybe = InferredType::Optional(Box::new(InferredType::pending(7, None)));
     let out = maybe
-        .rewrite(&mut |_| None, &mut |t| matches!(t, InferredType::Pending { pass: 7, .. }).then(|| InferredType::Optional(Box::new(InferredType::String))))
+        .rewrite(&Unordered, &mut |_| None, &mut |t| matches!(t, InferredType::Pending { pass: 7, .. }).then(|| InferredType::Optional(Box::new(InferredType::String))))
         .expect("the name was rewritten");
     assert_eq!(out, InferredType::Optional(Box::new(InferredType::String)));
 }

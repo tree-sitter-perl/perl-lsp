@@ -16,9 +16,9 @@ impl<'a> Builder<'a> {
 
     /// `bless $ref, $class` promotes `$ref`'s type from its hashref/
     /// arrayref rep to `ClassName($class)` — after the bless the value IS
-    /// an instance, so `$self->method` resolves. We push a `ClassName` TC
-    /// on the first arg scoped at the bless statement; the temporal fold
-    /// makes it win for queries past this point. Honest-miss when the class
+    /// an instance, so `$self->method` resolves. The new class lands on the
+    /// first arg past the call, as any write does: the call's own arguments
+    /// (`bless $o, $o->class`) still read what `$o` was. Honest-miss when the class
     /// isn't statically determinable (a computed `$class` that doesn't
     /// resolve to a class name) — no TC, the value keeps its rep type.
     ///
@@ -54,9 +54,7 @@ impl<'a> Builder<'a> {
                         },
                         source: crate::model::witnesses::WitnessSource::Builder("bless_class".into()),
                         payload,
-                        // A write: zero-width at its site, so it holds from
-                        // there on.
-                        span: Span { start: node.start_position(), end: node.start_position() },
+                        span: super::extract::past_node(node),
                     });
                     return;
                 }
@@ -67,7 +65,11 @@ impl<'a> Builder<'a> {
                 None => return,
             },
         };
-        self.push_var_type_constraint(obj, node, InferredType::ClassName(class));
+        if let (true, Ok(name)) = (obj.is(Kind::Scalar), obj.utf8_text(self.source)) {
+            let landing = super::extract::past_node(node);
+            let stated = crate::model::witnesses::StatedType::class(class);
+            self.push_type_constraint(TypeConstraint::stated(name.to_string(), self.current_scope(), landing, stated));
+        }
     }
 
     /// The class a `bless`'s class argument spells: `__PACKAGE__`, or a

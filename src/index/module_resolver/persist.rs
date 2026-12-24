@@ -11,7 +11,7 @@ use super::*;
 /// wrong answers — the cold-flake net. Off by default: a live server
 /// prefers degraded-but-useful.
 pub(crate) fn strict_residency() -> bool {
-    std::env::var_os("PERL_LSP_STRICT_RESIDENCY").is_some_and(|v| v != "0")
+    crate::util::settings::PendingRuling::StrictResidency.choice().is_some_and(|v| v != "0")
 }
 
 /// The post-bulk-index residency check, one speller for the pack tier and
@@ -101,15 +101,18 @@ pub(crate) const PERSIST_CHUNK: usize = 128;
 /// bar. Only reducing the writer's WORK moves time-to-ready.
 const DEFAULT_WRITE_QUEUE_DEPTH: usize = 2048;
 
+/// Deeper than this the queue is not a bound: at ~22 KB an entry it already
+/// lets 1.4 GB wait.
+const MAX_WRITE_QUEUE_DEPTH: usize = 1 << 16;
+
 /// `PERL_LSP_WRITE_QUEUE_DEPTH` overrides the default so the cap can be
 /// measured against a real corpus. Floored at one chunk: a channel shallower
-/// than a transaction would serialize the walk against every commit.
+/// than a transaction would serialize the walk against every commit. Bounded
+/// above because the channel allocates every slot when it opens.
 pub(crate) fn write_queue_depth() -> usize {
-    std::env::var("PERL_LSP_WRITE_QUEUE_DEPTH")
-        .ok()
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(DEFAULT_WRITE_QUEUE_DEPTH)
-        .max(PERSIST_CHUNK)
+    crate::util::settings::Cap::WriteQueue
+        .or_stock(DEFAULT_WRITE_QUEUE_DEPTH)
+        .clamp(PERSIST_CHUNK, MAX_WRITE_QUEUE_DEPTH)
 }
 
 /// The bounded channel every bulk indexer hands to `run_persist_writer`.

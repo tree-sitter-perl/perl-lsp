@@ -62,6 +62,57 @@ fn a_slurpy_target_takes_the_tail() {
     assert_eq!(at(&fa, "@rest", 1), "Sequence<String, Numeric>");
 }
 
+/// Whatever the right side is, it is given as a list: a value that is no list
+/// is one value, undef and a reference included, and nothing is left past it.
+#[test]
+fn a_target_past_one_value_takes_an_empty_list() {
+    let src = "my $x = $c ? 5 : undef;\nmy $r = [1, 'a'];\n\
+        my ($a, @zero) = (0);\nmy ($b, @none) = undef;\nmy ($d, @past) = $r;\nmy ($e, @left) = $x;\nmy @all = $x;\nmy ($f, @some) = $c ? (1, 'a') : 5;\n\
+        my $n = 1;\n";
+    let fa = build_fa(src);
+    for empty in ["@zero", "@none", "@past", "@left"] {
+        assert_eq!(at(&fa, empty, 8), "Sequence<>", "{empty}");
+    }
+    assert_eq!(at(&fa, "$e", 8), "Maybe<Numeric>");
+    assert_eq!(at(&fa, "@all", 8), "Sequence<Maybe<Numeric>>");
+    assert_eq!(at(&fa, "@some", 8), "Sequence<>|Sequence<String>");
+}
+
+/// `()` is no values where a list is asked for and undef where one value is,
+/// on an arm of a choice as on a return; `undef` is one value in both.
+#[test]
+fn an_empty_list_on_an_arm_gives_no_values() {
+    let src = "my @none = $c ? () : (1, 'a');\nmy @one = $c ? undef : 5;\nmy $s = $c ? () : 5;\n\
+        my ($p, @rest) = $c ? () : (1, 'a');\nmy @died = eval { die if $c; 5 };\nmy $n = 1;\n";
+    let fa = build_fa(src);
+    assert_eq!(at(&fa, "@none", 5), "Sequence<>|Sequence<Numeric, String>");
+    assert_eq!(at(&fa, "@one", 5), "Sequence<Maybe<Numeric>>");
+    assert_eq!(at(&fa, "$s", 5), "Maybe<Numeric>");
+    assert_eq!(at(&fa, "@rest", 5), "Sequence<>|Sequence<String>");
+    assert_eq!(at(&fa, "@died", 5), "Sequence<>|Sequence<Numeric>");
+}
+
+/// Each pass of a `map` picks its own arm, so passes of different lengths
+/// make a list no count of them fits; pairs or nothing are pairs still.
+#[test]
+fn a_map_whose_passes_differ_in_length_has_no_length() {
+    let src = "my @l = (1, 2, 3);\nmy @pairs = map { $c ? ('k' => 1) : () } @l;\nmy @odd = map { $c ? ('k', 1) : 5 } @l;\nmy @once = map { $c ? ('k', 1) : () } (1);\nmy @same = map { $c ? 'k' : 1 } @l;\nmy %h = map { $c ? ('k' => 1) : () } @l;\nmy $v = $h{k};\nmy $n = 1;\n";
+    let fa = build_fa(src);
+    assert_eq!(at(&fa, "@pairs", 5), "Sequence<String, Numeric…>");
+    assert_eq!(at(&fa, "$v", 7), "Hopefully<Numeric>");
+    assert_eq!(at(&fa, "@odd", 5), "Sequence<Numeric|String…>");
+    assert_eq!(at(&fa, "@once", 5), "Sequence<>|Sequence<String, Numeric>");
+    assert_eq!(at(&fa, "@same", 5), "Sequence<Numeric|String, Numeric|String, Numeric|String>");
+}
+
+/// A list left empty is empty where it is counted, so what a push may have
+/// added is still there after `@args == 0 and …` puts one value in.
+#[test]
+fn a_list_left_empty_grows_by_what_is_pushed() {
+    let fa = build_fa("sub f { my ($p, @args) = (0);\n  while (my $arg = shift) { push @args, $arg; }\n  @args == 0 and @args = (':full');\n  my $n = 1;\n  return \\@args; }\n");
+    assert_eq!(at(&fa, "@args", 3), "Sequence<(String|…)…>");
+}
+
 #[test]
 fn an_array_among_entries_splices_its_values() {
     let fa = build_fa(

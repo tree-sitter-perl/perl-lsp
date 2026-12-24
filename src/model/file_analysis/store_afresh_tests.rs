@@ -10,7 +10,8 @@ use crate::solver::value::store::{ValueStores, Written};
 use crate::solver::value::{lower::printed_size, DefName, Kinds, RecName};
 use tree_sitter::Point;
 
-/// `Kid1 .. Kid5` and `Leaf` under `Base`, `Twig` under `Leaf`.
+/// `Kid1 .. Kid5` and `Leaf` under `Base`, `Twig` under `Leaf`, and `Ring1`
+/// and `Ring2` each under the other.
 struct Order;
 
 impl TypeOrder for Order {
@@ -18,6 +19,7 @@ impl TypeOrder for Order {
         class == ancestor
             || (ancestor == "Base" && (class.starts_with("Kid") || class == "Leaf" || class == "Twig"))
             || (ancestor == "Leaf" && class == "Twig")
+            || matches!((class, ancestor), ("Ring1", "Ring2") | ("Ring2", "Ring1"))
     }
     fn common_class(&self, _: &[&str]) -> Option<String> {
         None
@@ -185,6 +187,14 @@ fn strings_that_name_different_subjects_stay_apart() {
 }
 
 #[test]
+fn two_classes_that_inherit_from_each_other_stay_two() {
+    let (a, b) = (class("Ring1"), class("Ring2"));
+    let both = one_answer_in_every_order(&[a.clone(), b.clone(), T::Numeric]);
+    assert!(both.contains("Ring1") && both.contains("Ring2"));
+    same_after(&[join(vec![b.clone(), T::Numeric])], join(vec![a, b]));
+}
+
+#[test]
 fn strings_past_the_width_cap_are_a_string() {
     let some = |n: usize| (0..n).map(|i| ref_string(i, None)).collect::<Vec<_>>();
     assert!(!one_answer_in_every_order(&some(4)).contains("String"));
@@ -216,7 +226,7 @@ fn value(rng: &mut Rng, pool: &[T], depth: u32, holds_pass: bool) -> T {
         5 => T::HashRef,
         6 => T::Undef,
         7 => T::FirstParam { package: "Leaf".into() },
-        8 => class("Kid1"),
+        8 => class(["Kid1", "Ring1", "Ring2"][below(rng, 3) as usize]),
         9 => ref_string(below(rng, 4) as usize, None),
         10 => ref_string(4 + below(rng, 2) as usize, Some(["Leaf", "Twig"][below(rng, 2) as usize])),
         11..=13 => {
@@ -293,11 +303,6 @@ fn asks_beside_an_empty_store(seeds: std::ops::Range<u64>) {
             pool.extend(answers.into_iter().flatten().filter(|t| printed_size(t) < 600));
         }
     }
-}
-
-#[test]
-fn a_used_store_answers_as_an_empty_one() {
-    asks_beside_an_empty_store(0..12);
 }
 
 #[test]

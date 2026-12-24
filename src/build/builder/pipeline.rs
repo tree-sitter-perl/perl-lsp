@@ -445,6 +445,7 @@ fn build_pass(
         framework_modes: std::collections::HashMap::new(),
         consts: Default::default(),
         glob_aliases: Vec::new(),
+        glob_installs: Vec::new(),
         var_decls: std::collections::HashMap::new(),
         declared_constants: std::collections::HashMap::new(),
         export_member_sites: Vec::new(),
@@ -528,6 +529,7 @@ fn build_pass(
         escape_writes: Default::default(),
         call_writes: Vec::new(),
         name_writes: Vec::new(),
+        text_runs: Vec::new(),
         element_aliases: Vec::new(),
         references: Vec::new(),
         escapes: Vec::new(),
@@ -809,13 +811,12 @@ fn build_pass(
             .bag
             .all()
             .iter()
-            .filter_map(|w| match (&w.attachment, &w.payload) {
-                (
-                    WitnessAttachment::Place(p),
-                    WitnessPayload::InferredType(_)
-                    | WitnessPayload::Projected { .. }
-                    | WitnessPayload::Edge(WitnessAttachment::Join { .. }),
-                ) => Some(&**p),
+            .filter(|w| {
+                w.payload.is_stated()
+                    || matches!(w.payload, WitnessPayload::Projected { .. } | WitnessPayload::Edge(WitnessAttachment::Join { .. }))
+            })
+            .filter_map(|w| match &w.attachment {
+                WitnessAttachment::Place(p) => Some(&**p),
                 _ => None,
             })
             .collect();
@@ -891,24 +892,11 @@ fn build_pass(
 }
 
 impl<'a> Builder<'a> {
-    /// Push a `TypeConstraint` shape into the witness bag — Variable
-    /// `InferredType` + class-assertion / FirstParam observation when
-    /// the type is a class identity. Mirrors `FileAnalysis::push_type_constraint`'s
+    /// Push a `TypeConstraint` shape into the witness bag. Mirrors `FileAnalysis::push_type_constraint`'s
     /// shape (the FA helper handles enrichment-time pushes after the
     /// builder's bag has been moved into the FA).
     pub(crate) fn push_type_constraint(&mut self, tc: TypeConstraint) {
         self.push_type_constraint_from(tc, crate::model::witnesses::WitnessSource::Builder("type_constraint".into()));
-    }
-
-    /// `push_type_constraint` with a plugin source so the witness carries
-    /// `Plugin` priority. A plugin that knows a variable's type
-    /// (`->helper(_ => sub/\&sub)` → `$c` is a controller) must dominate
-    /// builder heuristics for that variable — the `my $c = shift` idiom
-    /// otherwise types `$c` as the enclosing class. `FrameworkAwareTypeFold`
-    /// prefers the higher-priority class assertion (source-priority axis,
-    /// CLAUDE.md "Source priority breaks ties").
-    pub(crate) fn push_plugin_type_constraint(&mut self, tc: TypeConstraint, plugin_id: String) {
-        self.push_type_constraint_from(tc, crate::model::witnesses::WitnessSource::Plugin(plugin_id));
     }
 
     /// The reset marker for a plain assignment to an already-bound name:
@@ -985,14 +973,7 @@ impl<'a> Builder<'a> {
         tc: TypeConstraint,
         source: crate::model::witnesses::WitnessSource,
     ) {
-        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload};
-        let TypeConstraint { variable, scope, constraint_span: span, inferred_type: ty } = tc;
-        self.push_witness(Witness {
-            attachment: WitnessAttachment::Variable { name: variable, scope },
-            source,
-            payload: WitnessPayload::InferredType(ty),
-            span: Span { start: span.start, end: span.start },
-        });
+        self.push_witness(tc.witness(source));
     }
 
     /// `push_type_constraint` for a value the registry builds at query time
@@ -1069,7 +1050,7 @@ impl<'a> Builder<'a> {
             self.seed_arg_window(id, span, window, guess);
         }
         for (id, span, pkg, guess) in heads {
-            let head = pkg.map(|package| InferredType::FirstParam { package });
+            let head = pkg.map(crate::model::witnesses::StatedType::first_param);
             self.seed_arg_window(id, span, head.into_iter().collect(), guess);
         }
     }
@@ -1089,6 +1070,7 @@ impl<'a> Builder<'a> {
     /// name stating nothing.
     fn seed_glob_aliases(&mut self) {
         use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        let every = super::ArmDemand::runs(crate::model::witnesses::DemandSet::ALL);
         let aliases = std::mem::take(&mut self.glob_aliases);
         let installed: std::collections::HashSet<SymbolId> = aliases.iter().map(|(a, _, _)| *a).collect();
         for (alias, pkg, name) in &aliases {
@@ -1101,17 +1083,47 @@ impl<'a> Builder<'a> {
                 continue;
             };
             let (source, span) = (source.id, self.symbols[alias.0 as usize].span);
-            for (from, to) in [
-                (WitnessAttachment::Symbol(*alias), WitnessAttachment::Symbol(source)),
-                (WitnessAttachment::SymbolEffects(*alias), WitnessAttachment::SymbolEffects(source)),
-            ] {
-                self.push_witness(Witness {
-                    attachment: from,
-                    source: WitnessSource::Builder("glob_alias".into()),
-                    payload: WitnessPayload::Edge(to),
-                    span,
-                });
+            self.push_return_arm(*alias, span, WitnessPayload::Edge(WitnessAttachment::Symbol(source)), every);
+            self.push_witness(Witness {
+                attachment: WitnessAttachment::SymbolEffects(*alias),
+                source: WitnessSource::Builder("glob_alias".into()),
+                payload: WitnessPayload::Edge(WitnessAttachment::SymbolEffects(source)),
+                span,
+            });
+        }
+    }
+
+    /// A name the file gives its sub more than once (`sub f {…}` beside
+    /// `*f = sub {…}`, or two installs) runs whichever was given last, and
+    /// when that was is not ours to order: a call reaches the first symbol of
+    /// the name, so every later install is one more way out of it. An install
+    /// that states nothing leaves the answer open, never what the others say.
+    fn join_glob_installs(&mut self) {
+        use crate::model::witnesses::{Effect, Ends, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        let mut first: std::collections::HashMap<(Option<String>, String), SymbolId> = std::collections::HashMap::new();
+        for s in self.symbols.iter().filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method)) {
+            first.entry((s.package.clone(), s.name.clone())).or_insert(s.id);
+        }
+        let every = super::ArmDemand::runs(crate::model::witnesses::DemandSet::ALL);
+        let installs = std::mem::take(&mut self.glob_installs);
+        let by_glob: std::collections::HashSet<SymbolId> = installs.iter().copied().collect();
+        for installed in installs {
+            let s = &self.symbols[installed.0 as usize];
+            let (named, span) = (first[&(s.package.clone(), s.name.clone())], s.span);
+            if named == installed {
+                continue;
             }
+            let arms = WitnessAttachment::SymbolReturnArm(named);
+            if by_glob.contains(&named) && self.bag.iter_attachment(&arms).next().is_none() {
+                self.push_return_arm(named, self.symbols[named.0 as usize].span, crate::model::witnesses::StatedType::unknown().into(), every);
+            }
+            self.push_return_arm(named, span, WitnessPayload::Edge(WitnessAttachment::Symbol(installed)), every);
+            self.push_witness(Witness {
+                attachment: WitnessAttachment::SymbolEffects(named),
+                source: WitnessSource::Builder("glob_install".into()),
+                payload: WitnessPayload::Effect(Effect::Ends(Ends::all())),
+                span,
+            });
         }
     }
 
@@ -1161,6 +1173,7 @@ impl<'a> Builder<'a> {
         };
         self.seed_arg_windows();
         self.seed_glob_aliases();
+        self.join_glob_installs();
         let bindings: Vec<_> =
             self.key_writes.iter().map(|w| self.binding_of(&w.var_text, w.span.start, w.scope)).collect();
         crate::model::witnesses::emit_mutation_extension_witnesses(

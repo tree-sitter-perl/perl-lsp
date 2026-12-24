@@ -139,7 +139,11 @@ pub fn query_place_type(
     point: ReadPoint,
     reads: Reads,
 ) -> Option<InferredType> {
-    query_place_value(bag, ctx, place, point, reads).map(|t| super::registry::settle_invocant(t, &None))
+    query_place_value(bag, ctx, place, point, reads)
+        .map(|t| super::registry::settle_invocant(t, &None, ctx))
+        // No value where emptiness is no proof is no answer, unless the
+        // name is bound to nothing there: reading that dies.
+        .filter(|t| !t.is_never() || ctx.iteration.empty_is_proof || bag.unbound_at(&WitnessAttachment::Place(Box::new(place.clone())), point))
 }
 
 /// `query_place_type` with each method invocant it holds left as the
@@ -179,28 +183,4 @@ fn query_variable_place_value(
         .answer_type(t, &crate::model::file_analysis::Unordered, "Variable")
         .map(|t| reg.force_leaving(bag, Some(ctx), &mut state, t, reads))
         .map(|t| state.leaving(t))
-}
-
-/// Walk the scope chain from `scope` upward, folding every Variable
-/// witness for `var`; returns the first scope that produces a typed
-/// answer, else `None`.
-///
-/// Public entry: starts a fresh cycle-guard set. Recursive callers
-/// already inside `query_rec` must use `query_variable_with_visited`
-/// instead so the shared visited set catches mutual `Edge(Variable)`
-/// loops.
-pub fn query_variable_type(
-    bag: &WitnessBag,
-    ctx: &BagContext,
-    var: &str,
-    scope: ScopeId,
-    point: ReadPoint,
-) -> Option<InferredType> {
-    let reg = ReducerRegistry::with_defaults();
-    let mut state = QueryState::new();
-    let t = reg.query_variable_with_visited(bag, ctx, var, scope, point, None, &mut state);
-    state
-        .answer_type(t, &crate::model::file_analysis::Unordered, "Variable")
-        .map(|t| reg.force_all(bag, Some(ctx), &mut state, t))
-        .map(|t| super::registry::settle_invocant(state.leaving(t), &None))
 }

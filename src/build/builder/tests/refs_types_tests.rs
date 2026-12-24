@@ -582,7 +582,9 @@ fn a_write_after_a_closure_keeps_what_the_closure_may_write() {
     let fa = build_fa("sub t { my ($s) = @_; my %h; $s->each(sub { $h{a} = 'x' }); $h{b} = 1; return \\%h }\n");
     let t = fa.sub_return_type_at_arity("t", None).expect("typed");
     // The closure may have written any key, so the hash is open, and a
-    // write on an open value keeps its keys hoped.
+    // write on an open value keeps its keys hoped. What the closure hands
+    // back is what `$h{a}` holds, so whoever takes it may write there too:
+    // `a` holds anything, which the open rest says already.
     assert_eq!(format_type_shape(&t), "{ b: Hopefully<Numeric|…>, … }");
 }
 
@@ -1800,6 +1802,25 @@ fn test_resolve_expr_type_method_call_return() {
     );
 }
 
+/// A call typed since the last build, on a receiver that may be two
+/// classes: the value each class's method returns.
+#[test]
+fn a_call_the_build_never_saw_reads_every_class_of_its_receiver() {
+    let head = "package Cat;\nsub new { bless {}, shift }\nsub toy { Yarn->new }\n\
+                package Dog;\nsub new { bless {}, shift }\nsub toy { Bone->new }\n\
+                package Yarn;\nsub new { bless {}, shift }\npackage Bone;\nsub new { bless {}, shift }\n\
+                package main;\nmy $p = $ENV{CAT} ? Cat->new : Dog->new;\n";
+    let built = format!("{head}$p;\n");
+    let fa = build(&parse(&built), built.as_bytes());
+    let typed_since = format!("{head}$p->toy;\n");
+    let tree = parse(&typed_since);
+    let call = find_node_at(tree.root_node(), Point::new(12, 0), "method_call_expression").expect("the new call");
+    let ty = crate::lsp::cursor_context::resolve_expression_type(&fa, call, typed_since.as_bytes(), None).expect("typed");
+    let mut classes: Vec<String> = fa.dispatch_classes_of(&ty, None).into_iter().collect();
+    classes.sort();
+    assert_eq!(classes, ["Bone", "Yarn"]);
+}
+
 #[test]
 fn test_resolve_expr_type_scalar_variable() {
     let src = "my $x = {};\n$x;\n";
@@ -2197,8 +2218,8 @@ fn qualified_call_to_foreign_package_does_not_bind_to_local_sub() {
     );
 }
 
-/// `CORE::` needs no special case: it names no package the file declares, so
-/// the general rule already excludes it.
+/// `CORE::stat` answers from the builtin's own row, as `stat` does where no
+/// sub of the file takes the name.
 #[test]
 fn core_qualified_call_does_not_bind_to_local_sub() {
     let fa = build_fa(
@@ -2206,9 +2227,127 @@ fn core_qualified_call_does_not_bind_to_local_sub() {
     );
     assert_eq!(
         fa.inferred_type_via_bag("$s", Point::new(2, 47)),
-        None,
+        Some(InferredType::Bool),
         "CORE::stat names the builtin, never the local sub it is written to bypass",
     );
+}
+
+/// A builtin gives the same value under its own name and through `CORE::`.
+#[test]
+fn a_builtins_value_is_the_same_through_core() {
+    let value = |call: &str| {
+        let src = format!("sub f {{ my ($x, @q) = @_; my $v = {call}; return $v; }}\n");
+        let read = src.find("return").unwrap();
+        build_fa(&src).inferred_type_via_bag("$v", Point::new(0, read))
+    };
+    for (call, gives) in [
+        ("oct($x)", InferredType::Numeric),
+        ("length($x)", InferredType::Numeric),
+        ("join(',', $x)", InferredType::String),
+    ] {
+        assert_eq!(value(call), Some(gives.clone()), "{call}");
+        assert_eq!(value(&format!("CORE::{call}")), Some(gives), "CORE::{call}");
+    }
+}
+
+/// Every builtin that does something with its operand does the same through
+/// `CORE::`: what it gives, what it leaves behind and what it proves about
+/// its operand.
+fn through_core_as_plain(args: &[&str], takes: impl Fn(&str) -> bool) {
+    // `undef` has a grammar node of its own, which `CORE::undef` lacks, and
+    // `wantarray` takes no operand.
+    let names = crate::model::builtins::handled_names().filter(|n| !matches!(*n, "undef" | "wantarray") && takes(n));
+    let calls: Vec<String> = names.flat_map(|name| args.iter().map(move |args| format!("{name}{args}"))).collect();
+    // One sub per call: what each variable reads after it, and what `$x`
+    // reads where it held.
+    let read = |spelling: &str| -> Vec<Vec<String>> {
+        let mut src = "package Stack;\nsub shift { 1 }\n".to_string();
+        let mut rows = Vec::new();
+        for (i, call) in calls.iter().enumerate() {
+            let call = format!("{spelling}{call}");
+            src += &format!("sub f{i} {{ my ($self, $x, @rest) = @_; my $u; my @q = (Foo->new, 1); my %h = (k => Foo->new);\n");
+            src += &format!("my $it = {call}; if ({call}) {{\n$x; }}\n");
+            src += "my ($next) = @_; my $slot = $q[0]; my $key = $h{k};\nreturn; }\n";
+            rows.push(src.matches('\n').count() - 1);
+        }
+        let fa = build_fa(&(src + "1;\n"));
+        rows.into_iter()
+            .map(|end| {
+                let mut seen: Vec<String> = ["$self", "$it", "$u", "$x", "$next", "$slot", "$key"]
+                    .iter()
+                    .map(|v| format!("{v}: {:?}", fa.inferred_type_via_bag(v, Point::new(end, 0))))
+                    .collect();
+                seen.push(format!("$x tested: {:?}", fa.inferred_type_via_bag("$x", Point::new(end - 2, 0))));
+                seen
+            })
+            .collect()
+    };
+    let mut differ = Vec::new();
+    for ((call, plain), core) in calls.iter().zip(read("")).zip(read("CORE::")) {
+        for (p, c) in plain.iter().zip(&core).filter(|(p, c)| p != c) {
+            differ.push(format!("{call}  {p}  CORE:: {c}"));
+        }
+    }
+    assert!(differ.is_empty(), "{} differ:\n{}", differ.len(), differ.join("\n"));
+}
+
+#[test]
+fn a_builtin_handed_a_list_does_the_same_through_core() {
+    through_core_as_plain(&["(@q)", "(@_)"], |_| true);
+}
+
+#[test]
+fn a_builtin_handed_a_list_in_a_slot_does_the_same_through_core() {
+    through_core_as_plain(&["(@{ $self->{items} })", "($h{k})"], |_| true);
+}
+
+#[test]
+fn a_builtin_handed_a_value_does_the_same_through_core() {
+    through_core_as_plain(&["($x)", "($u)"], |_| true);
+}
+
+#[test]
+fn a_builtin_handed_nothing_does_the_same_through_core() {
+    use crate::model::builtins::{asks_of_operand, runs_its_text, takes_list_end, Asked};
+    through_core_as_plain(&["()", ""], |name| takes_list_end(name).is_some() || asks_of_operand(name) == Some(Asked::Defined) || runs_its_text(name));
+}
+
+/// `CORE::shift(@list)` takes off the list, not off the arguments: what it
+/// gives is no object of the sub's own class.
+#[test]
+fn a_shift_of_a_list_through_core_is_not_the_receiver() {
+    let fa = build_fa("package Stack;\nsub first {\n my ($self) = @_;\n my $it = CORE::shift(@{ $self->{items} });\n return $it; }\n1;\n");
+    let it = fa.inferred_type_via_bag("$it", Point::new(4, 0));
+    assert!(it.as_ref().and_then(|t| t.class_name()).is_none(), "{it:?}");
+}
+
+/// A tied container hands back what its class fetches, whether the call
+/// declares it or finds it declared: no element of it is known missing.
+#[test]
+fn a_tied_container_is_open_where_the_call_declares_it() {
+    for body in ["tie my %h, 'T'; my $z = $h{a};", "my %h; tie %h, 'T'; my $z = $h{a};", "tie my @a, 'T'; my $z = $a[0];", "tie(my %h, 'T') or die; my $z = $h{k};"] {
+        let src = format!("sub f {{ {body}\nreturn $z; }}\n");
+        let z = build_fa(&src).inferred_type_via_bag("$z", Point::new(1, 0));
+        assert!(z.as_ref().is_none_or(|t| *t == InferredType::Unknown), "{body}: {z:?}");
+    }
+}
+
+/// A `format` runs at its `write`, not where it stands, and a pattern's
+/// escaped `(?{` is text: neither opens the variables in view.
+#[test]
+fn text_that_does_not_run_opens_nothing() {
+    for (between, open) in [
+        ("format STDOUT =\n@<<<\n$x\n.\n", false),
+        ("print 1 if /\\(?{/;", false),
+        ("print 1 if /[(?{]/;", false),
+        ("print 1 if /a(?{ $x = 2 })/;", true),
+        // Text run as code that holds a format says nothing of its lines.
+        ("eval \"format STDOUT =\\n@<<<\\n\\$x\\n.\\n\";", true),
+    ] {
+        let src = format!("my $x = 1;\n{between}\n$x;\n");
+        let x = build_fa(&src).inferred_type_via_bag("$x", Point::new(src.matches('\n').count() - 1, 0));
+        assert_eq!(x != Some(InferredType::Numeric), open, "{between}: {x:?}");
+    }
 }
 
 /// A file that declares no package is `main`, so the `main::` spelling of its

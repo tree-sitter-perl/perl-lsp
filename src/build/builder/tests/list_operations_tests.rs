@@ -91,8 +91,8 @@ sub dl2 { my $r = [1, 'a']; my @l = $r->@*; return @l }";
     assert_eq!(returns(src, "dl2"), "Sequence<Numeric, String>");
 }
 
-/// A computed list keeps 64 positions and a rest for what lies past them
-/// (pick 7); a written one keeps every slot.
+/// A computed list past 64 positions keeps those and a rest (pick 7), the
+/// passes of a `map` as a repeated group; a written one keeps every slot.
 #[test]
 fn a_computed_list_past_its_room_folds_into_a_rest() {
     let many = (0..70).map(|_| "1").collect::<Vec<_>>().join(", ");
@@ -175,4 +175,46 @@ sub f { my @w = qw(a b) x 2; my $f = $w[3]; return $f }";
     assert_eq!(returns(src, "d"), "Hopefully<Numeric>");
     assert_eq!(returns(src, "e"), "String");
     assert_eq!(returns(src, "f"), "String");
+}
+
+/// `mid(7)` leaves `$more` unset: `count` still gets four values, the
+/// missing one an undef, though how many `other()` gives is not known.
+#[test]
+fn an_argument_the_caller_left_out_is_passed_on_as_undef() {
+    let subs = "sub count { my ($a, $b, $c, $d) = @_; return [$b, $c]; }\n\
+                sub mid { my ($x, $more) = @_; return count(1, $more, $x, other()); }\n\
+                sub top { return mid(7); }\n\
+                sub top2 { return mid(7, 'a'); }";
+    assert_eq!(returns(subs, "top"), "Sequence<Undef, Numeric>");
+    assert_eq!(returns(subs, "top2"), "Sequence<String, Numeric>");
+}
+
+/// A list copied or added from something nothing types has no known length:
+/// no slot past it reads as undef, and none is dropped. Each want is perl's.
+#[test]
+fn a_list_nothing_types_has_no_known_length() {
+    let holds = |body: &str| {
+        let src = format!("package A; sub new {{ bless {{}}, shift }}\nsub f {{ my ($q) = @_; {body} }}\n");
+        let fa = build_fa(&src);
+        fa.sub_return_type_at_arity("f", None).as_ref().map_or_else(|| "-".into(), crate::model::file_analysis::format_type_shape)
+    };
+    for (body, want) in [
+        ("my @l = @$q; return $l[3];", "unknown"),
+        ("my @l = @{$q->{k}}; return $l[3];", "unknown"),
+        ("my @l = $q->m; return $l[3];", "unknown"),
+        ("my @l; push @l, @$q; return $l[3];", "unknown"),
+        ("my @l; unshift @l, @$q; return $l[1];", "unknown"),
+        ("my @l = (1); splice @l, 0, 1, @$q; return $l[1];", "Numeric|…"),
+        ("my $l = ['a']; push @$l, @$q; return $l;", "Sequence<String, unknown…>"),
+        ("my $h = {}; push @{$h->{l}}, @$q; return $h->{l}[1];", "unknown"),
+        // One value is one slot, whatever it is.
+        ("my @l = $q; return $l[1];", "Undef"),
+        ("my @l; push @l, $q; return $l[1];", "Undef"),
+        ("my @l; push @l, A->new; return $l[1];", "Undef"),
+        // A push into a missing list splices as one onto a standing list.
+        ("my @k = (1, A->new); my $h = {}; push @{$h->{l}}, @k; return $h->{l}[1];", "A"),
+        ("my @k = (1, A->new); my $h = {}; unshift @{$h->{a}{b}}, @k; return $h->{a}{b};", "Sequence<Numeric, A>"),
+    ] {
+        assert_eq!(holds(body), want, "{body}");
+    }
 }

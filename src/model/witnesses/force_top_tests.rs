@@ -40,7 +40,8 @@ fn atom(rng: &mut Rng) -> InferredType {
 fn lazy(id: usize) -> InferredType {
     let p = tree_sitter::Point::new(id, 0);
     InferredType::Lazy(Box::new(LazyRhs {
-        bag: (0, 1),
+        bag: crate::model::witnesses::BagId::Written(1),
+        file: None,
         expr: WitnessAttachment::Expr(Span { start: p, end: p }),
         slot: None,
         point: None,
@@ -48,6 +49,7 @@ fn lazy(id: usize) -> InferredType {
         demand: None,
         receiver: None,
         args: CallArgs::default(),
+        opened: false,
     }))
 }
 
@@ -122,14 +124,14 @@ fn fuzz_force_top_keeps_the_top() {
     for round in 0..4000 {
         // What each write site forces to, this round.
         let forced: Vec<InferredType> = (0..LAZIES).map(|_| value(&mut rng, 2, 1)).collect();
-        let forced: Vec<InferredType> = forced.into_iter().map(|t| force_each_with(t, &mut |_| InferredType::Unknown)).collect();
+        let forced: Vec<InferredType> = forced.into_iter().map(|t| force_each_with(t, &Unordered, &mut |_| InferredType::Unknown)).collect();
         let x = value(&mut rng, 3, LAZIES);
         let mut force = |l: &LazyRhs| match &l.expr {
             WitnessAttachment::Expr(s) => forced[s.start.row].clone(),
             _ => unreachable!(),
         };
-        let whole = force_each_with(x.clone(), &mut force);
-        let top = drop_slot_lazies(force_top_with(x.clone(), &mut force));
+        let whole = force_each_with(x.clone(), &Unordered, &mut force);
+        let top = drop_slot_lazies(force_top_with(x.clone(), &Unordered, &mut force), &Unordered);
         assert!(!top.holds_lazy(), "round {round}: {top:?}");
         assert_eq!(top_of(&whole), top_of(&top), "round {round}\nx = {x:?}\nwhole = {whole:?}\ntop = {top:?}");
     }

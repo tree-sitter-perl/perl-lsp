@@ -140,7 +140,7 @@ fn a_frame_the_meter_stopped_is_shared_with_no_later_query() {
 
 /// A whole query's answer cut by its own budget is a function of the
 /// question and the budget: it is remembered, and the same question under
-/// the same budget is answered from it, charged as it was.
+/// the same budget is answered from it, and is spent by it as it was.
 #[test]
 fn a_whole_query_cut_by_its_budget_is_remembered_under_it() {
     let fa = analyze(RECURSIVE);
@@ -155,7 +155,9 @@ fn a_whole_query_cut_by_its_budget_is_remembered_under_it() {
     let (warm, warm_effect, warm_spent) = ask(&fa, tight);
     assert_eq!(warm, cold, "served from the memo, the same answer");
     assert_eq!(warm_effect.cut, cold_effect.cut);
-    assert!(warm_spent.work >= cold_spent.work, "a hit charges what the answer cost: {warm_spent:?} vs {cold_spent:?}");
+    for (spent, how) in [(cold_spent, "walked"), (warm_spent, "served")] {
+        assert!(spent.work > cost.work / 2, "{how}, the answer takes its asker past the budget: {spent:?}");
+    }
 }
 
 /// On a file whose first walk answers each question once, a query filled
@@ -380,6 +382,27 @@ fn a_frame_cut_inside_a_query_is_filed_on_its_own_lane() {
     let (_, effect, _) = ask_returns(&fa, "Tree", "again", tight);
     assert!(effect.cut, "again is cut inside parse");
     assert_eq!(fold_memo_entries(&parse), 1, "parse's return, cut inside again, is filed");
+}
+
+/// Subs that each call four others, so a cut question is in a cycle with
+/// every other: a lane that met one still being answered is thrown away, and
+/// starts no lane beneath it. Each would walk to the budget again, for
+/// nothing.
+#[test]
+fn a_lane_to_be_thrown_away_starts_no_other() {
+    let n = 6;
+    let calls = |i: usize| -> String {
+        [2, 5, 7, 11].iter().enumerate().map(|(a, k)| format!("return {{ k{a} => f{}($x) }} if $x == {a};", (i * k + a) % n)).collect()
+    };
+    let subs: String = (0..n).map(|i| format!("sub f{i} {{ my $x = shift; {} return $x }}\n", calls(i))).collect();
+    let fa = analyze(&format!("package Web;\n{subs}1;\n"));
+    let whole = ask_returns(&fa, "Web", "f1", Budgets::UNBOUNDED).2.work;
+    let _scope = FoldMemoScope::enter();
+    let before = budget::cuts();
+    let (_, effect, _) = ask_returns(&fa, "Web", "f1", work(whole / 8));
+    assert!(effect.cut, "f1 is cut in the cycle");
+    let cuts = budget::cuts() - before;
+    assert!(cuts < 50, "{cuts} walks ran to the budget: 44, or 55 with lanes beneath one to be thrown away");
 }
 
 /// A sub whose answer leaves right sides to force once it is answered, and

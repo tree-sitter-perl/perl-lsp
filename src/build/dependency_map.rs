@@ -169,6 +169,8 @@ impl DependencyMap {
     /// The reader's word that its inputs cover everything it read: no
     /// process run, no environment, no directory listing outside them. Only
     /// such a map is kept across runs (`encode`).
+    // Composer's reader is the one that can say it.
+    #[cfg_attr(not(feature = "php"), allow(dead_code))]
     pub fn with_complete_inputs(mut self) -> Self {
         self.inputs_complete = true;
         self

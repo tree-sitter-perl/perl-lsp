@@ -1874,7 +1874,7 @@ fn the_derivation_fingerprint_is_not_stale() {
     );
 
     let mut acc: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut fnv = |acc: &mut u64, bytes: &[u8]| {
+    let fnv = |acc: &mut u64, bytes: &[u8]| {
         for b in bytes {
             *acc ^= *b as u64;
             *acc = acc.wrapping_mul(0x0000_0100_0000_01b3);
@@ -2493,4 +2493,37 @@ fn an_edit_to_a_dependency_body_moves_its_surface() {
         crate::model::surface::surface_fingerprint(&sb),
         "and the fingerprint moves with the equations"
     );
+}
+
+/// A bag's name is its file and content, so a copy read back from disk is
+/// the bag it was stored from: a chase that meets a dependency before and
+/// after it is stripped walks one file, not two.
+#[test]
+fn a_copy_read_back_from_disk_is_the_same_bag() {
+    use crate::model::witnesses::BagId;
+    let build = |src: &str, at: &str| {
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+        let tree = parser.parse(src, None).unwrap();
+        let mut fa = crate::build::builder::build(&tree, src.as_bytes());
+        fa.set_origin(Some(std::path::Path::new(at)));
+        fa
+    };
+    let src = "package A;\nsub new { my $x = 1; return bless {}, shift }\n1;\n";
+    let fa = build(src, "/lib/A.pm");
+    assert!(matches!(fa.witnesses.id(), BagId::Settled(_)));
+
+    let enc = encode_analysis(&fa).expect("encode");
+    assert_eq!(decode_analysis_parts(&enc.analysis, Some(&enc.bag), true).unwrap().witnesses.id(), fa.witnesses.id(), "read back from disk");
+    assert_eq!(fa.clone().witnesses.id(), fa.witnesses.id(), "cloned");
+    assert_eq!(build(src, "/lib/A.pm").witnesses.id(), fa.witnesses.id(), "built again");
+
+    assert_ne!(build(src, "/other/A.pm").witnesses.id(), fa.witnesses.id(), "another file with the same text");
+    assert_ne!(build(&src.replace("= 1", "= 'x'"), "/lib/A.pm").witnesses.id(), fa.witnesses.id(), "edited");
+    let mut enriched = fa.clone();
+    enriched.enrich_types(None);
+    assert_ne!(enriched.witnesses.id(), fa.witnesses.id(), "enriched");
+
+    let stripped = decode_analysis_parts(&enc.analysis, None, false).unwrap();
+    assert_ne!(stripped.witnesses.id(), fa.witnesses.id(), "a stripped copy does not pass for the whole one");
 }

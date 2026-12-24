@@ -1529,11 +1529,12 @@ pub enum DerefForm {
 impl DerefForm {
     /// The container rep this form requires of its receiver, if any. A method
     /// call requires nothing structural (any object/value can receive one).
-    pub fn demands_rep(&self) -> Option<RepKind> {
+    pub fn demands_rep(&self) -> Option<crate::model::witnesses::RefRep> {
+        use crate::model::witnesses::RefRep;
         match self {
-            DerefForm::HashKey => Some(RepKind::Hash),
-            DerefForm::ArrayIndex => Some(RepKind::Array),
-            DerefForm::Call => Some(RepKind::Code),
+            DerefForm::HashKey => Some(RefRep::Hash),
+            DerefForm::ArrayIndex => Some(RefRep::Array),
+            DerefForm::Call => Some(RefRep::Code),
             DerefForm::Method(_) => None,
         }
     }
@@ -1561,8 +1562,30 @@ impl DerefForm {
     }
 }
 
-/// What a deref makes of the receiver it reaches, arm by arm
-/// ([`super::FileAnalysis::use_verdict`]).
+/// What the lints say of a deref: decided by the model on the site, so an
+/// adapter renders it and reads no type
+/// ([`super::FileAnalysis::deref_verdict`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DerefVerdict {
+    /// The receiver is, or may be, undef where that dies; `None` where it is
+    /// defined, where nothing is known of it, or where undef is taken.
+    pub undef: Option<UndefAtDeref>,
+    /// What the use makes of the receiver's defined arms.
+    pub takes: UseVerdict,
+}
+
+/// How a receiver comes to be undef at a deref that dies on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UndefAtDeref {
+    /// It is undef on every path here.
+    Is,
+    /// It is undef on some path here.
+    MayBe,
+    /// It was read where nothing proved a value present.
+    Unproven(HopedRead),
+}
+
+/// What a deref makes of the receiver it reaches, arm by arm.
 #[derive(Debug, Clone, PartialEq)]
 pub enum UseVerdict {
     /// Every arm takes the use, or the value is open and nothing is claimed.
@@ -1573,40 +1596,6 @@ pub enum UseVerdict {
     Dies(Vec<InferredType>),
     /// No value reaches the use: an earlier use or guard left none.
     NeverRuns,
-}
-
-/// The container rep of a value — what `ref()` reports. The D6 axis: a deref
-/// form demands one rep; a guard may prove the receiver is another.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RepKind {
-    Hash,
-    Array,
-    Code,
-}
-
-impl RepKind {
-    /// The rep of a type, if it has a concrete container rep. `ClassName`
-    /// (a blessed object) answers `None` — it can legitimately overload any
-    /// deref, so it is never a mismatch.
-    pub fn of(ty: &InferredType) -> Option<RepKind> {
-        if ty.is_hash_shaped() {
-            Some(RepKind::Hash)
-        } else if ty.is_array_shaped() {
-            Some(RepKind::Array)
-        } else if matches!(ty, InferredType::CodeRef { .. }) {
-            Some(RepKind::Code)
-        } else {
-            None
-        }
-    }
-
-    pub fn noun(self) -> &'static str {
-        match self {
-            RepKind::Hash => "a hash ref",
-            RepKind::Array => "an array ref",
-            RepKind::Code => "a code ref",
-        }
-    }
 }
 
 /// The read that leaves a value only hoped for (`Hopefully<T>`): an index
@@ -1629,9 +1618,9 @@ pub struct DerefSite {
     /// Where the deref reads its receiver.
     pub point: crate::model::witnesses::ReadPoint,
     /// Receiver type at the use point, with narrowing applied: its top
-    /// (`Reads::Top`), all a verdict reads. A message that shows the arms
-    /// reads them whole (`FileAnalysis::deref_site_whole`).
-    pub receiver_ty: InferredType,
+    /// (`Reads::Top`), all a verdict's decision reads. The model's alone: a
+    /// reader above asks `FileAnalysis::deref_verdict`.
+    pub(in crate::model) receiver_ty: InferredType,
     pub form: DerefForm,
     /// An undef receiver dies here (D1/D2 fire) rather than vivifying.
     pub dies_on_undef: bool,
@@ -1672,9 +1661,18 @@ impl ArrowDerefSite {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum GuardPredicate {
     /// `isa`/`DOES`/`ref…eq` proving a concrete type.
-    IsType(InferredType),
+    IsType(InferredType, ClassTest),
     /// `defined`/`blessed` — asserts the subject is not undef.
     Defined,
+}
+
+/// Which objects a guard naming a class passes.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ClassTest {
+    /// `isa`/`DOES`: those of the class or of one below it.
+    InstanceOf,
+    /// `ref…eq`/`blessed…eq`: those blessed into the class itself.
+    Exactly,
 }
 
 /// A guard condition recorded at build time for the redundancy diagnostics

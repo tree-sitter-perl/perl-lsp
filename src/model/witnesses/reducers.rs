@@ -2,7 +2,6 @@
 //! `WitnessReducer`) and the built-in reducer implementations.
 
 use crate::model::file_analysis::EntryGives;
-use crate::model::file_analysis::Acquire;
 use super::*;
 
 // ---- Reducers ----
@@ -379,8 +378,10 @@ pub struct Handed {
 /// A call's argument types, shared: a memo key holding them costs a
 /// refcount, and they key by value (`Hash`/`Eq` on `InferredType`), never by
 /// a rendering. `whole`: they are every value the call passes; otherwise a
-/// spread nothing measured follows them, so the list goes on past them.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+/// spread nothing measured follows them, so the list goes on past them. The
+/// places that may give a list are few and rare, so they cost every other
+/// key one word.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ArgTypes(std::sync::Arc<[InferredType]>, bool, std::sync::Arc<[EntryGives]>);
 
 /// The values a call passes, one per place as the call counted them, and
@@ -460,9 +461,9 @@ impl ArgTypes {
     }
 }
 
-/// `(bag address, callable)`: a `SymbolId` names a callable only in its own
+/// A callable and the bag it is in: a `SymbolId` names one only in its own
 /// file's bag.
-type CallableAt = (usize, crate::model::file_analysis::SymbolId);
+type CallableAt = (crate::model::file_analysis::SymbolId, super::BagId);
 
 /// `CallArgs::key`: the types and the callable they are bound to.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -485,10 +486,10 @@ impl CallArgsKey {
 /// callable after that — an alias, a default's closure, a bridge into a
 /// sub nobody called — binds nothing, so a window reads only the arguments
 /// of the call that reached it.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct CallArgs(Frame);
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
 enum Frame {
     /// No call: the question is about what the body states.
     #[default]
@@ -548,7 +549,7 @@ impl CallArgs {
         sid: crate::model::file_analysis::SymbolId,
         has_receiver: bool,
     ) -> Option<CallArgs> {
-        let at = (bag as *const _ as usize, sid);
+        let at = (sid, bag.id());
         match &self.0 {
             Frame::None => None,
             Frame::Passed(types) if types.0.is_empty() && !has_receiver => Some(CallArgs::default()),
@@ -560,7 +561,7 @@ impl CallArgs {
 
     /// Were these passed to the callable `sid` of `bag`?
     pub(super) fn binds(&self, bag: &WitnessBag, sid: crate::model::file_analysis::SymbolId) -> bool {
-        matches!(&self.0, Frame::Bound(_, at) if *at == (bag as *const _ as usize, sid))
+        matches!(&self.0, Frame::Bound(_, at) if *at == (sid, bag.id()))
     }
 
     fn types(&self) -> Option<&ArgTypes> {
@@ -716,13 +717,8 @@ impl crate::model::file_analysis::TypeOrder for BagContext<'_> {
         self.lattice.holds(rule)
     }
 
-    /// A class this file declares, or one the index has a candidate for.
     fn ancestry_closed(&self, class: &str) -> bool {
-        use crate::model::file_analysis::SymKind;
-        let declared = |c: &str| {
-            self.symbols.iter().any(|s| matches!(s.kind, SymKind::Class | SymKind::Package) && s.name == c)
-                || self.index.lookup().is_some_and(|idx| idx.holds_class(c, Acquire::Land))
-        };
+        let declared = |c: &str| crate::model::file_analysis::class_declared(c, self.symbols, self.index.lookup());
         crate::model::file_analysis::ancestry_closed(class, self.package_parents, self.index.lookup(), &declared)
     }
 }
@@ -766,7 +762,6 @@ pub(crate) fn class_order<'q>(q: &'q ReducerQuery) -> &'q dyn crate::model::file
 /// unproduced and unread; reaching for it does not avoid the above, because a
 /// reducer that starts returning it stops returning `Type` for those callers.
 #[derive(Debug, Clone, PartialEq)]
-#[allow(dead_code)] // FactMap reserved for payload-bearing reducers
 pub enum ReducedValue {
     Type(InferredType),
     FactMap(Vec<(String, FactValue)>),
@@ -785,7 +780,7 @@ impl ReducedValue {
 }
 
 pub trait WitnessReducer: Send + Sync {
-    #[allow(dead_code)] // identity for tracing/debug; see module-level note
+    #[cfg_attr(not(test), expect(dead_code, reason = "names the reducer in a debugger"))]
     fn name(&self) -> &str;
 
     fn claims(&self, w: &Witness) -> bool;
@@ -1030,20 +1025,13 @@ impl WitnessReducer for FrameworkAwareTypeFold {
                     b @ InferredType::Branded { base, .. } if base.class_name().is_some() => {
                         branded = Some(b.clone())
                     }
-                    // Latest wins UNLESS the standing answer subsumes the
-                    // newcomer — structure dominates rep (`HashWithKeys` is
-                    // not downgraded by a deref's re-derived `HashRef`),
-                    // mirroring class-over-rep. A declared type is no
-                    // witness here: it bounds what this fold answers
+                    // The latest value stands: what a use shows of a value is
+                    // no value (`registry::meet_uses`), and a declared type
+                    // bounds what this fold answers
                     // (`ReducerRegistry::cap_by_bound`).
                     other => {
-                        let subsumed = plain_type
-                            .as_ref()
-                            .is_some_and(|have| have.subsumes_narrowing(other));
-                        if !subsumed {
-                            plain_type = Some(other.clone());
-                            plain_type_at = Some(w.span.start);
-                        }
+                        plain_type = Some(other.clone());
+                        plain_type_at = Some(w.span.start);
                     }
                 },
                 // A reset's `Unknown` has supremacy over its PAST only: it
@@ -1274,11 +1262,19 @@ impl WitnessReducer for JoinFold {
 }
 
 /// The arms of a join folded by the lattice join, opened where the join
-/// says its writes are not all in sight.
+/// says its writes are not all in sight. An arm that is a shared
+/// part of this join (`JoinRole::Shared`) joins as the arms it holds, so the
+/// width cap counts them all once, here.
 pub(super) fn join_arms_at(att: &WitnessAttachment, arms: &[InferredType], order: &dyn crate::model::file_analysis::TypeOrder) -> Option<InferredType> {
     match att {
         WitnessAttachment::Join { role: super::JoinRole::EntryOpen | super::JoinRole::WritesOpen, .. } => {
-            return crate::model::file_analysis::join_all(arms, order).map(|t| super::mutation_extension::opened(t, order));
+            return crate::model::file_analysis::join_with_part(arms, order).map(|t| super::mutation_extension::opened(t, order));
+        }
+        WitnessAttachment::Join { role: super::JoinRole::Entry, .. } => {
+            return crate::model::file_analysis::join_with_part(arms, order);
+        }
+        WitnessAttachment::Join { role: super::JoinRole::Shared, .. } => {
+            return crate::model::file_analysis::join_part(arms, order);
         }
         _ => {}
     }
@@ -1835,8 +1831,8 @@ impl WitnessReducer for ReturnExprReducer {
             let call = super::solver::engine::AskCall {
                 question: super::solver::engine::Question::Stated(Box::new(re.clone())),
                 args: q.args().passed_values(),
-                exact: true,
-                demand: Handed { demand: q.keyed().demand, forwarded: false },
+                arity: q.arity_hint(),
+                demand: Handed { demand: q.demand(), forwarded: false },
                 on_receiver: q.receiver().is_some(),
                 answer: None,
                 otherwise: None,
