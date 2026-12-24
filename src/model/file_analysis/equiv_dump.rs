@@ -117,5 +117,5 @@ impl FileAnalysis {
 
 fn asks_in_reverse() -> bool {
     static REVERSE: OnceLock<bool> = OnceLock::new();
-    *REVERSE.get_or_init(|| crate::util::settings::PendingRuling::EquivAskOrder.choice().as_deref() == Some("reverse"))
+    *REVERSE.get_or_init(|| crate::util::settings::TestNet::EquivAskOrder.is("reverse"))
 }

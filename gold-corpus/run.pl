@@ -213,6 +213,7 @@ sub batch_req {
     $r{line} = $row->{line} // 0;
     $r{col}  = $row->{col}  // 0;
     $r{newname} = $row->{newname} // 'RENAMED' if $spec->{rename};
+    $r{overrideScope} = $row->{renameScope} if $row->{renameScope};
     return \%r;
 }
 # Run a batch of requests through ONE --batch process (one startup) against a
@@ -220,7 +221,7 @@ sub batch_req {
 # the caller: a process serves one language (`--lang`), so a C++ row in a Perl
 # batch is refused, never answered in Perl.
 sub run_batch {
-    my ($reqs, $root, $p5lib, $rename_scope, $lang) = @_;
+    my ($reqs, $root, $p5lib, $lang) = @_;
     $lang //= 'perl';
     $root  //= $corpus;
     $p5lib //= p5lib_for($root);
@@ -246,8 +247,6 @@ sub run_batch {
         open(STDIN, '<', $tpath) or exit 127;
         open(STDERR, '>', $epath);
         $ENV{PERL5LIB} = $p5lib if defined $p5lib;
-        if ($rename_scope) { $ENV{PERL_LSP_RENAME_SCOPE} = $rename_scope; }
-        else { delete $ENV{PERL_LSP_RENAME_SCOPE}; }
         exec($bin, '--lang', $lang, '--batch', $root) or exit 127;
     }
     # Read line-by-line (the binary flushes per response): each arrival
@@ -319,7 +318,7 @@ if (@ARGV && $ARGV[0] eq '--emit') {
             : $spec->{qarg}  ? { query => $rest[0] }
             :                  { file => $rest[0], line => ($rest[1] // 0) + 0, col => ($rest[2] // 0) + 0, newname => $rest[3] };
     my $req = batch_req($cap, $spec, $row, 'emit', $emit_root);
-    my $resp = run_batch([ $req ], $emit_root, $emit_root ? p5lib_for($emit_root) : undef, undef, $emit_lang);
+    my $resp = run_batch([ $req ], $emit_root, $emit_root ? p5lib_for($emit_root) : undef, $emit_lang);
     my $r = $resp->{emit};
     if    (!$r)        { print "<<CRASH: process aborted>>\n"; }
     elsif (!$r->{ok})  { print "<<ERR: $r->{err}>>\n"; }
@@ -367,16 +366,12 @@ for my $r (@rows) {
     $meta{$key} = [ $r, $spec ];
     push @order, $key;
     my $root = root_for($r);
-    # Rows that pin `renameScope` ("dispatch") run in their own batch with
-    # PERL_LSP_RENAME_SCOPE set — the override-fan-out mode is process-wide,
-    # so it groups separately from the default (hierarchy) rows for that root.
-    my $scope = $r->{renameScope} // '';
     # PERL5LIB is process-wide per batch, so rows differing in @INC group apart.
     my $inc = inc_roots_for($r);
     # One language per process: untagged rows are Perl.
     my $lang = $r->{lang} // 'perl';
-    my $gkey = "$root\x00$scope\x00$inc\x00$lang";
-    $gctx{$gkey} //= { root => $root, scope => $scope, inc => $inc, lang => $lang };
+    my $gkey = "$root\x00$inc\x00$lang";
+    $gctx{$gkey} //= { root => $root, inc => $inc, lang => $lang };
     push @{ $groups{$gkey} }, batch_req($r->{capability}, $spec, $r, $key, $root);
 }
 
@@ -398,8 +393,8 @@ my $n_roots = scalar keys %distinct_roots;
 sub run_all_batches {
     my %by; my @mets;
     for my $gkey (sort keys %groups) {
-        my ($root, $scope, $inc, $lang) = @{ $gctx{$gkey} }{qw(root scope inc lang)};
-        my ($b, $met) = run_batch($groups{$gkey}, $root, p5lib_for($root, $inc), $scope, $lang);
+        my ($root, $inc, $lang) = @{ $gctx{$gkey} }{qw(root inc lang)};
+        my ($b, $met) = run_batch($groups{$gkey}, $root, p5lib_for($root, $inc), $lang);
         %by = (%by, %$b);
         push @mets, $met;
     }
