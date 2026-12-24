@@ -1,7 +1,7 @@
 //! The shared list a value's parts are held in, and what is learned of
 //! one once per allocation.
 
-use super::order::{Subsumption, TypeOrder};
+use super::order::{Ancestry, Subsumption, TypeOrder};
 use crate::util::stack::with_stack_headroom;
 use serde::{Deserialize, Serialize};
 
@@ -92,7 +92,7 @@ struct ListMemo<T: HoldsShared> {
 /// A value made once, with the order's answers it was made from.
 struct Kept<V> {
     value: V,
-    answers: Vec<Asked>,
+    answers: Answers,
 }
 
 /// What [`Shared::opened_once`] made of a list: the layout it was opened
@@ -115,8 +115,6 @@ impl<T: HoldsShared> SharedList<T> {
 /// One question a [`TypeOrder`] was asked, with its answer.
 #[derive(Clone, PartialEq)]
 enum Asked {
-    Isa(String, String, bool),
-    Common(Vec<String>, Option<String>),
     Holds(Subsumption, bool),
     Closed(String, bool),
 }
@@ -124,11 +122,25 @@ enum Asked {
 impl Asked {
     fn holds_under(&self, order: &dyn TypeOrder) -> bool {
         match self {
-            Asked::Isa(c, a, yes) => order.isa(c, a) == *yes,
-            Asked::Common(cs, out) => order.common_class(&cs.iter().map(String::as_str).collect::<Vec<_>>()) == *out,
             Asked::Holds(rule, yes) => order.holds(*rule) == *yes,
             Asked::Closed(c, yes) => order.ancestry_closed(c) == *yes,
         }
+    }
+}
+
+/// Everything a value was made from.
+struct Answers {
+    /// Each class asked about. A join reads which of these stand above
+    /// which, and nothing of an ancestor no value names.
+    classes: Vec<Ancestry>,
+    asked: Vec<Asked>,
+}
+
+impl Answers {
+    fn hold_under(&self, order: &dyn TypeOrder) -> bool {
+        let named = self.classes.iter().map(Ancestry::class).collect();
+        self.asked.iter().all(|a| a.holds_under(order))
+            && self.classes.iter().all(|told| order.ancestry(told.class()).same_among(told, &named))
     }
 }
 
@@ -141,12 +153,13 @@ const KEPT_ANSWERS: usize = 16;
 pub struct OrderLog<'a> {
     order: &'a dyn TypeOrder,
     asked: std::cell::RefCell<Vec<Asked>>,
+    classes: std::cell::RefCell<Vec<Ancestry>>,
     cut: std::cell::Cell<bool>,
 }
 
 impl<'a> OrderLog<'a> {
     pub fn new(order: &'a dyn TypeOrder) -> Self {
-        OrderLog { order, asked: Default::default(), cut: Default::default() }
+        OrderLog { order, asked: Default::default(), classes: Default::default(), cut: Default::default() }
     }
 
     fn note(&self, a: Asked) {
@@ -158,23 +171,20 @@ impl<'a> OrderLog<'a> {
 
     /// The answers given, or `None` when too many were asked to keep, or a
     /// union was cut early.
-    fn answers(self) -> Option<Vec<Asked>> {
-        let asked = self.asked.into_inner();
-        (asked.len() <= KEPT_ANSWERS && !self.cut.get()).then_some(asked)
+    fn answers(self) -> Option<Answers> {
+        let (asked, classes) = (self.asked.into_inner(), self.classes.into_inner());
+        (asked.len() + classes.len() <= KEPT_ANSWERS && !self.cut.get()).then_some(Answers { classes, asked })
     }
 }
 
 impl TypeOrder for OrderLog<'_> {
-    fn isa(&self, child: &str, ancestor: &str) -> bool {
-        let yes = self.order.isa(child, ancestor);
-        self.note(Asked::Isa(child.to_string(), ancestor.to_string(), yes));
-        yes
-    }
-
-    fn common_class(&self, classes: &[&str]) -> Option<String> {
-        let out = self.order.common_class(classes);
-        self.note(Asked::Common(classes.iter().map(|c| c.to_string()).collect(), out.clone()));
-        out
+    fn ancestry(&self, class: &str) -> Ancestry {
+        let told = self.order.ancestry(class);
+        let mut classes = self.classes.borrow_mut();
+        if classes.len() <= KEPT_ANSWERS && !classes.iter().any(|a| a.class() == class) {
+            classes.push(told.clone());
+        }
+        told
     }
 
     fn holds(&self, rule: Subsumption) -> bool {
@@ -317,7 +327,7 @@ impl<T: Clone + HoldsShared> Shared<T> {
     /// opens to one allocation too.
     pub fn opened_once(&self, layout: u64, order: &dyn TypeOrder, open: impl FnOnce(&[T], &dyn TypeOrder) -> Option<Vec<T>>) -> Option<Shared<T>> {
         let kept = self.0.memo.get().and_then(|m| m.opened.get());
-        if let Some(done) = kept.filter(|k| k.value.layout == layout && k.answers.iter().all(|a| a.holds_under(order))) {
+        if let Some(done) = kept.filter(|k| k.value.layout == layout && k.answers.hold_under(order)) {
             crate::util::ghost_stats::count("list_memo.opened.hit");
             return done.value.list.clone();
         }
@@ -333,7 +343,7 @@ impl<T: Clone + HoldsShared> Shared<T> {
     /// kept on the list ([`ListMemo`]).
     pub fn joined_once(&self, order: &dyn TypeOrder, join: impl FnOnce(&[T], &dyn TypeOrder) -> Option<T::Joined>) -> Option<T::Joined> {
         let kept = self.0.memo.get().and_then(|m| m.joined.get());
-        if let Some(done) = kept.filter(|k| k.answers.iter().all(|a| a.holds_under(order))) {
+        if let Some(done) = kept.filter(|k| k.answers.hold_under(order)) {
             crate::util::ghost_stats::count("list_memo.joined.hit");
             return done.value.clone();
         }

@@ -29,22 +29,14 @@ pub enum Subsumption {
 /// language's subsumption rules. The lattice knows neither inheritance nor
 /// languages; it asks.
 pub trait TypeOrder {
-    /// `child` is `ancestor` or inherits from it.
-    fn isa(&self, child: &str, ancestor: &str) -> bool;
-    /// `ancestor` takes in an object of `child` where they join: `child` is
-    /// it or inherits from it, and not the other way round too. Two classes
-    /// that inherit from each other (Perl refuses them at the first method
-    /// call) are two values, or the answer would be whichever was met last.
-    fn takes_in(&self, ancestor: &str, child: &str) -> bool {
-        child == ancestor || (self.isa(child, ancestor) && !self.isa(ancestor, child))
-    }
-    /// The one least class every class in `classes` is an instance of;
-    /// `None` when there is none or it is not unique.
-    fn common_class(&self, classes: &[&str]) -> Option<String>;
+    /// `class` with every class it inherits from. The order answers about
+    /// one class at a time, and [`Ancestry`] about two: a question about a
+    /// pair, asked here, is asked of every pair in a value.
+    fn ancestry(&self, class: &str) -> Ancestry;
     /// The language whose values are joined declares `rule`.
     fn holds(&self, rule: Subsumption) -> bool;
-    /// Does the order see every class `class` inherits from, so that an
-    /// `isa` it answers no to is no? An order that holds no declarations
+    /// Does the order see every class `class` inherits from, so that a
+    /// class its ancestry leaves out is no ancestor? An order that holds no declarations
     /// sees none.
     fn ancestry_closed(&self, _class: &str) -> bool {
         false
@@ -59,6 +51,57 @@ pub trait TypeOrder {
     fn note_early_cut(&self);
 }
 
+/// A class and every class it inherits from, as an order answers it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ancestry {
+    class: String,
+    /// In order, each once, `class` itself left out.
+    above: Vec<String>,
+}
+
+impl Ancestry {
+    /// Each class told of is a unit of the query's work, so an ask is paid
+    /// for by whoever makes it.
+    pub fn of(class: &str, above: impl IntoIterator<Item = String>) -> Ancestry {
+        let mut above: Vec<String> = above.into_iter().filter(|a| a != class).collect();
+        above.sort_unstable();
+        above.dedup();
+        crate::util::query_budget::charge_work(1 + above.len() as u64);
+        Ancestry { class: class.to_string(), above }
+    }
+
+    pub fn class(&self) -> &str {
+        &self.class
+    }
+
+    /// The classes it inherits from, in order of their names.
+    pub fn above(&self) -> &[String] {
+        &self.above
+    }
+
+    /// The class is `ancestor` or inherits from it.
+    pub fn isa(&self, ancestor: &str) -> bool {
+        self.class == ancestor || self.above.binary_search_by(|a| a.as_str().cmp(ancestor)).is_ok()
+    }
+
+    /// An object of this class joins into one of `other`: it inherits from
+    /// it, and not the other way round too. Two classes that inherit from
+    /// each other (Perl refuses them at the first method call) are two
+    /// values, or the answer would be whichever was met last.
+    pub fn is_under(&self, other: &Ancestry) -> bool {
+        self.class != other.class && self.isa(&other.class) && !other.isa(&self.class)
+    }
+
+    /// Two orders' answers about one class that no join of `classes` can
+    /// tell apart: each of them stands above it in both or in neither.
+    pub(crate) fn same_among(&self, other: &Ancestry, classes: &super::HashSet<&str>) -> bool {
+        self == other || {
+            let only = |a: &Ancestry, b: &Ancestry| a.above.iter().any(|c| classes.contains(c.as_str()) && !b.isa(c));
+            !only(self, other) && !only(other, self)
+        }
+    }
+}
+
 /// Would a union of `kinds` kinds be within `cap` under some other class
 /// order, `classes` of them being objects of classes? At the most, one class
 /// takes in all the others.
@@ -71,13 +114,8 @@ pub fn cut_early(kinds: usize, classes: usize, cap: usize) -> bool {
 pub struct Unordered;
 
 impl TypeOrder for Unordered {
-    fn isa(&self, child: &str, ancestor: &str) -> bool {
-        child == ancestor
-    }
-
-    fn common_class(&self, classes: &[&str]) -> Option<String> {
-        let (first, rest) = classes.split_first()?;
-        rest.iter().all(|c| c == first).then(|| first.to_string())
+    fn ancestry(&self, class: &str) -> Ancestry {
+        Ancestry::of(class, [])
     }
 
     fn holds(&self, _: Subsumption) -> bool {

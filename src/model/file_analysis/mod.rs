@@ -49,7 +49,7 @@ pub type DefNameOf<'a> = crate::solver::value::readback::DefNameOf<'a, EngineKin
 pub use recursion::{asked_unsolved, asked_unsolved_at, close_pass, close_passes, pass_ends, round_begins, round_opaque, DeclSite, DefName, Naming, RecName, Recursion};
 pub use top::Top;
 pub use types::*;
-pub use crate::solver::order::{Subsumption, TypeOrder, Unordered};
+pub use crate::solver::order::{Ancestry, Subsumption, TypeOrder, Unordered};
 pub use crate::solver::value::questions::receivers::{object_of, ClassTable, ReceiverClasses};
 mod dispatch;
 pub use dispatch::*;
