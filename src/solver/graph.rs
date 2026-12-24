@@ -4727,6 +4727,50 @@ impl Store {
         out
     }
 
+    /// `finalize_tagged` read straight into values: each recursion's defs
+    /// named by `names`, absence and the top spelled as the engine spells
+    /// them (`Ty::hope_outermost`, `Ty::engine_top`). A node met again is
+    /// one value, its lists shared, so a shape held in many places is read
+    /// once.
+    pub fn read_back<K: super::value::Kinds>(
+        &mut self,
+        roots: &[N],
+        tags: &[Option<u32>],
+        names: Option<super::value::readback::DefNameOf<'_, K>>,
+    ) -> Vec<Option<super::value::Value<K>>> {
+        let (rep, cls, never_roots) = self.minimised(roots, true);
+        let mut w = Writer::new(&rep, self.cfg.print_budget, &self.opaque);
+        for (&c, tag) in cls.iter().zip(tags) {
+            if let Some(x) = tag {
+                let t = w.tags.entry(c).or_default();
+                if !t.contains(x) {
+                    t.push(*x);
+                    t.sort_unstable();
+                }
+            }
+        }
+        let reader = super::value::readback::Reader::new(&w, names);
+        let mut cut = vec![];
+        let out: Vec<Option<super::value::Value<K>>> = cls
+            .iter()
+            .zip(never_roots)
+            .enumerate()
+            .map(|(i, (&c, never))| {
+                let t = match reader.top(c) {
+                    Some(t) => t,
+                    None => never.then_some(super::value::Value::Never),
+                };
+                if w.cut.get() {
+                    cut.push(i);
+                }
+                t
+            })
+            .collect();
+        self.stats.print_cut += cut.len() as u64;
+        self.stats.cut_roots.extend(cut);
+        out
+    }
+
     /// The minimal graph (one node per bisimulation class) reachable from
     /// `roots`, and each root's class. Two roots in one class are the same
     /// value, whatever a printer would make of them.
@@ -4964,18 +5008,18 @@ impl Store {
 /// past the budget the rest prints as `…`.
 pub const PRINT_BUDGET: usize = 128;
 
-struct Writer<'a> {
-    left: std::cell::Cell<usize>,
-    cut: std::cell::Cell<bool>,
-    budget: usize,
-    g: &'a [Val],
+pub(crate) struct Writer<'a> {
+    pub(crate) left: std::cell::Cell<usize>,
+    pub(crate) cut: std::cell::Cell<bool>,
+    pub(crate) budget: usize,
+    pub(crate) g: &'a [Val],
     scc: Vec<usize>,
-    cyclic: Vec<bool>,
+    pub(crate) cyclic: Vec<bool>,
     members: Vec<Vec<usize>>,
     /// Per class, the unknowns whose value it is (`Ty::Rec`'s `of`).
     tags: HashMap<usize, Vec<u32>>,
     /// The values the opaque atoms hold, by spelling.
-    opaque: &'a HashMap<Name, Option<super::ty::OpaqueValue>>,
+    pub(crate) opaque: &'a HashMap<Name, Option<super::ty::OpaqueValue>>,
 }
 
 impl<'a> Writer<'a> {
@@ -5075,7 +5119,7 @@ impl<'a> Writer<'a> {
         seen
     }
 
-    fn slot(&self, s: Slot, ctx: Option<&Vec<usize>>) -> Ty {
+    pub(crate) fn slot(&self, s: Slot, ctx: Option<&Vec<usize>>) -> Ty {
         if self.left.get() == 0 {
             self.cut.set(true);
             return Ty::Unit("Unknown".into());
@@ -5128,7 +5172,7 @@ impl<'a> Writer<'a> {
         if v.abs.absent() { Ty::Hopefully(Box::new(t)) } else { t }
     }
 
-    fn is_unknown(&self, s: Slot) -> bool {
+    pub(crate) fn is_unknown(&self, s: Slot) -> bool {
         let v = &self.g[s.n as usize];
         v.open && !v.top && v.arms.is_empty() && !v.abs.absent()
     }

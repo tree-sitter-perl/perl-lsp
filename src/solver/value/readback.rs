@@ -71,3 +71,282 @@ impl<K: Kinds> Value<K> {
 fn held<K: Kinds>(t: &Ty, names: Option<DefNameOf<'_, K>>) -> Option<Held<K>> {
     Some(Held::from_wire(Value::from_solver(t, names)?))
 }
+
+/// Reads a minimised graph (`graph::Writer`'s) into values. A node outside
+/// any recursion reads alike wherever it stands, so it is read once and
+/// every later meeting takes the same value, its lists shared. The print
+/// budget is charged as the tree it spells, so a read cuts exactly where
+/// the printer would: a node read before is taken whole only while the
+/// budget left covers what it spelled. A recursion reads through the
+/// printer (`Writer::slot`) and is spelled as `from_solver` spells it.
+pub(crate) struct Reader<'w, 'a, 'n, K: Kinds> {
+    w: &'w Writer<'a>,
+    names: Option<DefNameOf<'n, K>>,
+    /// Per node: its value (`None`: the engine has no spelling for it) and
+    /// the budget its tree charged.
+    read: std::cell::RefCell<std::collections::HashMap<usize, (Option<Value<K>>, usize)>>,
+}
+
+use crate::solver::graph::{Arm, Slot, Writer};
+
+impl<'w, 'a, 'n, K: Kinds> Reader<'w, 'a, 'n, K> {
+    pub(crate) fn new(w: &'w Writer<'a>, names: Option<DefNameOf<'n, K>>) -> Self {
+        Reader { w, names, read: Default::default() }
+    }
+
+    /// A root's value: `None` for the bottom, `Some(None)` where the engine
+    /// has no spelling for a node.
+    pub(crate) fn top(&self, c: usize) -> Option<Option<Value<K>>> {
+        if self.w.g[c].is_bottom() {
+            return None;
+        }
+        self.w.left.set(self.w.budget);
+        self.w.cut.set(false);
+        Some(self.head(c))
+    }
+
+    fn take(&self) -> bool {
+        let left = self.w.left.get();
+        if left == 0 {
+            self.w.cut.set(true);
+            return false;
+        }
+        self.w.left.set(left - 1);
+        true
+    }
+
+    fn head(&self, c: usize) -> Option<Value<K>> {
+        if let Some((v, cost)) = self.read.borrow().get(&c) {
+            if *cost <= self.w.left.get() {
+                self.w.left.set(self.w.left.get() - cost);
+                return v.clone();
+            }
+        }
+        let (before, cut_before) = (self.w.left.get(), self.w.cut.get());
+        let v = self.head_fresh(c);
+        if !cut_before && !self.w.cut.get() {
+            self.read.borrow_mut().insert(c, (v.clone(), before - self.w.left.get()));
+        }
+        v
+    }
+
+    fn head_fresh(&self, c: usize) -> Option<Value<K>> {
+        if !self.take() {
+            return Some(Value::Unknown);
+        }
+        let v = &self.w.g[c];
+        let mut arms: Vec<Value<K>> = Vec::with_capacity(v.arms.len());
+        let mut spelled = true;
+        for a in &v.arms {
+            match self.arm(a) {
+                Some(t) => arms.push(t),
+                None => spelled = false,
+            }
+        }
+        if !spelled {
+            return None;
+        }
+        arms.sort_by(ty_order);
+        arms.dedup_by(|a, b| ty_order(a, b).is_eq());
+        let inner = match arms.len() {
+            0 => None,
+            1 => arms.pop(),
+            _ => Some(Value::Union(UnionArms::of(arms))),
+        };
+        // undef first, absence around it (`Writer::head`); the top is the
+        // engine's `Unknown` (`Ty::engine_top`)
+        let t = match (v.open, v.abs.undef(), inner) {
+            (true, _, None) => Value::Unknown,
+            (true, _, Some(t)) => Value::Open(Box::new(t)),
+            (false, true, None) => Value::Undef,
+            (false, true, Some(t)) => Value::Optional(Box::new(t)),
+            (false, false, None) => Value::Never,
+            (false, false, Some(t)) => t,
+        };
+        Some(if v.abs.absent() { Value::Hopefully(Box::new(t)) } else { t })
+    }
+
+    fn slot(&self, s: Slot) -> Option<Value<K>> {
+        let n = s.n as usize;
+        if self.w.cyclic[n] {
+            let t = self.w.slot(s, None);
+            return Value::from_solver(&t.hope_outermost().engine_top(), self.names);
+        }
+        if !self.take() {
+            return Some(Value::Unknown);
+        }
+        self.head(n)
+    }
+
+    fn held(&self, s: Slot) -> Option<Held<K>> {
+        Some(Held::from_wire(self.slot(s)?))
+    }
+
+    fn arm(&self, a: &Arm) -> Option<Value<K>> {
+        Some(match a {
+            Arm::Atom(x) => match self.w.opaque.get(&**x) {
+                Some(value) => value.as_ref()?.downcast_ref::<Value<K>>()?.clone(),
+                None => unit(x)?,
+            },
+            Arm::Class(c) => Value::ClassName(c.to_string()),
+            Arm::Hash { form, keys, rest } => {
+                let mut ks = Vec::with_capacity(keys.len());
+                for (k, s) in keys {
+                    let h = match self.w.is_unknown(*s) && !self.w.cyclic[s.n as usize] {
+                        true => None,
+                        false => Some(self.held(*s)?),
+                    };
+                    ks.push((k.to_string(), h));
+                }
+                let rest = match rest {
+                    Some((k, v)) => {
+                        let key = self.held(*k)?;
+                        Some(KeyRest { key, value: self.held(*v)? })
+                    }
+                    None => None,
+                };
+                Value::HashWithKeys { keys: Shared::new(ks), rest, form: ListForm::try_from(*form).ok()? }
+            }
+            Arm::Seq { form, slots, rest, suffix } => {
+                let held = slots.iter().map(|s| self.held(*s)).collect::<Option<Vec<_>>>()?;
+                Value::Sequence(Seq::from_wire_parts(Shared::new(held), (*rest > 0).then_some((*rest, *suffix)), ListForm::try_from(*form).ok()?))
+            }
+            // `minimised` opens every location to its cell's arms
+            Arm::Loc { hash, .. } => match hash {
+                true => Value::HashRef,
+                false => Value::ArrayRef,
+            },
+        })
+    }
+}
+
+fn unit<K: Kinds>(u: &str) -> Option<Value<K>> {
+    Some(match u {
+        "HashRef" => Value::HashRef,
+        "ArrayRef" => Value::ArrayRef,
+        "Regexp" => Value::Regexp,
+        "Numeric" => Value::Numeric,
+        "String" => Value::String,
+        "Undef" => Value::Undef,
+        "Bool" => Value::Bool,
+        "Unknown" => Value::Unknown,
+        "Never" => Value::Never,
+        _ => return None,
+    })
+}
+
+/// The order the printer sorts a value's arms in (`Ty`'s own: units by
+/// name, classes, hashes, lists, then values held whole by spelling), read
+/// off the values themselves.
+fn ty_order<K: Kinds>(a: &Value<K>, b: &Value<K>) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    fn rank<K: Kinds>(t: &Value<K>) -> u8 {
+        match t {
+            Value::HashRef | Value::ArrayRef | Value::Regexp | Value::Numeric | Value::String | Value::Undef | Value::Bool | Value::Unknown | Value::Never => 0,
+            Value::ClassName(_) => 1,
+            Value::HashWithKeys { .. } => 2,
+            Value::Sequence(_) => 3,
+            Value::Optional(_) => 4,
+            Value::Hopefully(_) => 5,
+            Value::Open(_) => 6,
+            Value::Union(_) => 7,
+            Value::Rec(_) => 8,
+            Value::RecVar(_) => 9,
+            _ => 10,
+        }
+    }
+    fn unit_name<K: Kinds>(t: &Value<K>) -> &'static str {
+        match t {
+            Value::HashRef => "HashRef",
+            Value::ArrayRef => "ArrayRef",
+            Value::Regexp => "Regexp",
+            Value::Numeric => "Numeric",
+            Value::String => "String",
+            Value::Undef => "Undef",
+            Value::Bool => "Bool",
+            Value::Unknown => "Unknown",
+            _ => "Never",
+        }
+    }
+    /// A slot as the printer spells it: `Hopefully(term)` when hoped.
+    fn held<K: Kinds>(a: &Held<K>, b: &Held<K>) -> Ordering {
+        match (a.is_hoped(), b.is_hoped()) {
+            (true, true) | (false, false) => ty_order(a.term(), b.term()),
+            (true, false) => hoped_vs(a.term(), b.term()),
+            (false, true) => hoped_vs(b.term(), a.term()).reverse(),
+        }
+    }
+    /// `Hopefully(x)` against `b`.
+    fn hoped_vs<K: Kinds>(x: &Value<K>, b: &Value<K>) -> Ordering {
+        match b {
+            Value::Hopefully(y) => ty_order(x, y),
+            b => 5.cmp(&rank(b)),
+        }
+    }
+    fn layout<K: Kinds>(s: &Seq<K>) -> Option<(u32, u32)> {
+        (s.rest().len() != 0 || s.suffix().len() != 0).then_some((s.rest().len() as u32, s.suffix().len() as u32))
+    }
+    let (ra, rb) = (rank(a), rank(b));
+    if ra != rb {
+        return ra.cmp(&rb);
+    }
+    match (a, b) {
+        (Value::ClassName(x), Value::ClassName(y)) => x.cmp(y),
+        (Value::HashWithKeys { keys: ka, rest: ra, form: fa }, Value::HashWithKeys { keys: kb, rest: rb, form: fb }) => u8::from(*fa)
+            .cmp(&u8::from(*fb))
+            .then_with(|| {
+                for (x, y) in ka.iter().zip(kb.iter()) {
+                    let o = x.0.cmp(&y.0).then_with(|| match (&x.1, &y.1) {
+                        (None, None) => Ordering::Equal,
+                        (None, Some(_)) => Ordering::Less,
+                        (Some(_), None) => Ordering::Greater,
+                        (Some(p), Some(q)) => held(p, q),
+                    });
+                    if o.is_ne() {
+                        return o;
+                    }
+                }
+                ka.len().cmp(&kb.len())
+            })
+            .then_with(|| match (ra, rb) {
+                (None, None) => Ordering::Equal,
+                (None, Some(_)) => Ordering::Less,
+                (Some(_), None) => Ordering::Greater,
+                (Some(p), Some(q)) => held(&p.key, &q.key).then_with(|| held(&p.value, &q.value)),
+            }),
+        (Value::Sequence(x), Value::Sequence(y)) => u8::from(x.form)
+            .cmp(&u8::from(y.form))
+            .then_with(|| {
+                for (p, q) in x.slots().iter().zip(y.slots().iter()) {
+                    let o = held(p, q);
+                    if o.is_ne() {
+                        return o;
+                    }
+                }
+                x.slots().len().cmp(&y.slots().len())
+            })
+            .then_with(|| layout(x).cmp(&layout(y))),
+        (Value::Optional(x), Value::Optional(y)) | (Value::Hopefully(x), Value::Hopefully(y)) | (Value::Open(x), Value::Open(y)) => ty_order(x, y),
+        (Value::Union(x), Value::Union(y)) => {
+            for (p, q) in x.iter().zip(y.iter()) {
+                let o = ty_order(p, q);
+                if o.is_ne() {
+                    return o;
+                }
+            }
+            x.len().cmp(&y.len())
+        }
+        (Value::Rec(x), Value::Rec(y)) => {
+            for (p, q) in x.defs().iter().zip(y.defs().iter()) {
+                let o = ty_order(p, q);
+                if o.is_ne() {
+                    return o;
+                }
+            }
+            x.defs().len().cmp(&y.defs().len()).then(x.root().cmp(&y.root()))
+        }
+        (Value::RecVar(x), Value::RecVar(y)) => x.get().cmp(&y.get()),
+        _ if ra == 0 => unit_name(a).cmp(unit_name(b)),
+        _ => super::lower::opaque_text(a).cmp(&super::lower::opaque_text(b)),
+    }
+}
