@@ -579,6 +579,26 @@ pub fn is_special_variable(name: &str) -> bool {
     crate::model::builtins::is_forced_into_main(name)
 }
 
+/// What sets a status variable, with no assignment in the code (perlvar
+/// §Error Variables).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusSetter {
+    /// The end of an `eval`.
+    Eval,
+    /// An operation that may fail, run a child or read a line.
+    Operation,
+}
+
+/// What sets `name`, a sigil-led variable, where Perl sets it itself to
+/// report how something went.
+pub fn status_set_by(name: &str) -> Option<StatusSetter> {
+    match name {
+        "$@" => Some(StatusSetter::Eval),
+        "$!" | "$?" | "$^E" | "${^CHILD_ERROR_NATIVE}" | "$." => Some(StatusSetter::Operation),
+        _ => None,
+    }
+}
+
 /// Whether `keyword` declares a new lexical name (`my`, `state`, a class's
 /// `field`), as opposed to `our` / `local`, which name a package variable
 /// that may be one of Perl's own.
