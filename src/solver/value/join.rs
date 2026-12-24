@@ -3016,8 +3016,7 @@ impl<K: Kinds> Value<K> {
             T::HashWithKeys { keys, rest, .. } => {
                 rest.as_ref().is_some_and(|r| r.key.any_node_marked_in(m, f, seen) || r.value.any_node_marked_in(m, f, seen))
                     || keys.holds_mark(m)
-                        && (!keys.nests() || seen.insert(keys.addr()))
-                        && keys.iter().filter_map(|(_, v)| v.as_ref()).any(|s| s.any_node_marked_in(m, f, seen))
+                        && keys.any_unseen(seen, &mut |(_, v), seen| v.as_ref().is_some_and(|s| s.any_node_marked_in(m, f, seen)))
             }
             T::Sequence(seq) => {
                 let elems = seq.slots();
@@ -3065,8 +3064,7 @@ impl<K: Kinds> Value<K> {
         with_stack_headroom(|| match self {
             T::HashWithKeys { keys, rest, .. } => {
                 rest.as_ref().is_some_and(|r| r.key.any_node_in(f, seen) || r.value.any_node_in(f, seen))
-                    || (!keys.nests() || seen.insert(keys.addr()))
-                        && keys.iter().filter_map(|(_, v)| v.as_ref()).any(|s| s.any_node_in(f, seen))
+                    || keys.any_unseen(seen, &mut |(_, v), seen| v.as_ref().is_some_and(|s| s.any_node_in(f, seen)))
             }
             T::Sequence(seq) => {
                 let elems = seq.slots();

@@ -168,6 +168,24 @@ impl<T: Keyed + HoldsShared + Clone> KeyedList<T> {
         }
     }
 
+    /// Whether `f` holds of an item no list `seen` names holds, and every
+    /// list met on the way is added to it: past a list `self` was made of by
+    /// one write, only what the write made is met. One short list of plain
+    /// items is met each time, which costs less than to remember it.
+    pub(crate) fn any_unseen(&self, seen: &mut super::HashSet<usize>, f: &mut dyn FnMut(&T, &mut super::HashSet<usize>) -> bool) -> bool {
+        fn go<T: Keyed + HoldsShared>(n: &Node<T>, seen: &mut super::HashSet<usize>, f: &mut dyn FnMut(&T, &mut super::HashSet<usize>) -> bool) -> bool {
+            seen.insert(n.addr())
+                && match n {
+                    Node::Items(l) => l.iter().any(|t| f(t, seen)),
+                    Node::Below(l) => l.iter().any(|k| go(k, seen, f)),
+                }
+        }
+        match &self.0 {
+            Node::Items(l) if !self.nests() => l.iter().any(|t| f(t, seen)),
+            n => go(n, seen, f),
+        }
+    }
+
     /// Each item changed as `f` says, `None` leaving it, its key kept. `None`
     /// when nothing changed; what did not change is shared.
     pub fn mapped(&self, f: &mut dyn FnMut(&T) -> Option<T>) -> Option<Self> {

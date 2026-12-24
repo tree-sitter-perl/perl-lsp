@@ -6650,11 +6650,11 @@ impl ReducerRegistry {
             }
         }
         let mut marks = write_fold_marks(start, laid.len());
-        // Files the fold of the first `n` writes. One the read passes on its
-        // way is taken up again at once, as another read of it would.
+        // Files the fold of the first `n` writes, and says what it was filed
+        // with.
         macro_rules! keep {
             ($n:expr) => {
-                if let Some((home, fk)) = shared.take() {
+                shared.take().and_then(|(home, fk)| {
                     let effect = state.pop_effect(Some(q));
                     // Once the query is spent a walk beneath leaves no new
                     // mark: the one that ran out left it.
@@ -6681,27 +6681,30 @@ impl ReducerRegistry {
                         };
                         let paid = Paid::of(node);
                         state.keep_write_fold(&home, fk.clone(), fold, &effect, paid.clone());
-                        if $n < laid.len() {
-                            cost_frame = Some(crate::util::query_budget::open_frame());
-                            state.push_effect(Some(q));
-                            state.replay_hit(Some(q), &effect, Taint::CLEAN);
-                            if paid.serve() {
-                                shared = Some((home, fk));
-                            } else {
-                                state.pop_effect(Some(q));
-                                cost_frame = None;
-                            }
-                        }
+                        return Some((home, fk, effect, paid));
                     }
-                }
+                    None
+                })
             };
         }
         for (k, (i, d)) in deltas.into_iter().enumerate().skip(start) {
             if k == laid.len() {
-                keep!(laid.len());
+                let _ = keep!(laid.len());
             } else if marks.last() == Some(&k) {
                 marks.pop();
-                keep!(k);
+                // One the read passes on its way is taken up again at once,
+                // as another read of it would.
+                if let Some((home, fk, effect, paid)) = keep!(k) {
+                    cost_frame = Some(crate::util::query_budget::open_frame());
+                    state.push_effect(Some(q));
+                    state.replay_hit(Some(q), &effect, Taint::CLEAN);
+                    if paid.serve() {
+                        shared = Some((home, fk));
+                    } else {
+                        state.pop_effect(Some(q));
+                        cost_frame = None;
+                    }
+                }
             }
             #[cfg(test)]
             WRITES_LAID.with(|c| c.set(c.get() + 1));
@@ -6884,7 +6887,7 @@ impl ReducerRegistry {
                 }
             }
         }
-        keep!(laid.len());
+        let _ = keep!(laid.len());
         if let (Some(t), Some(j)) = (current, last_effective) {
             grown.push((j, beside(t, &passes)));
         }
