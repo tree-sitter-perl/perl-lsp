@@ -457,6 +457,17 @@ fn what_perl_or_run_text_sets_opens_a_package_variable() {
     }
 }
 
+/// `$c // B` fails where `B` does, and where `$c` is set and false, which
+/// never ran `B`.
+#[test]
+fn a_failed_defined_or_may_have_skipped_its_right_side() {
+    for (test, want) in [("$c // ($v = undef)", "Maybe<Bar>"), ("$c || ($v = undef)", "Undef"), ("$c //= ($v = undef)", "Maybe<Bar>")] {
+        let src = format!("package Bar; sub new {{ bless {{}}, shift }}\nsub f {{ my ($c) = @_; my $v = Bar->new; if ({test}) {{ 1 }} else {{\n$v;\n}} }}\n");
+        let got = build_fa(&src).inferred_type_via_bag("$v", Point::new(2, 0)).as_ref().map(crate::model::file_analysis::format_type_shape);
+        assert_eq!(got.as_deref(), Some(want), "{test}");
+    }
+}
+
 #[test]
 fn a_call_on_the_right_side_runs_before_its_store() {
     let pre = "my @stash; sub keep { push @stash, $_[0]; return }";

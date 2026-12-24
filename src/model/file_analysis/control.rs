@@ -53,6 +53,9 @@ impl Catches {
 pub enum ArmRole {
     /// Where the condition holds (`true`) or fails (`false`).
     When(bool),
+    /// Where the condition's value is unset (`A // B`): a condition that is
+    /// set may still be false.
+    Unset,
     /// A loop's body.
     Body,
     /// What a loop runs after each pass of its body.
@@ -66,6 +69,17 @@ pub enum ArmRole {
     Settled,
     /// What a try runs past it on every path.
     Finally,
+}
+
+impl ArmRole {
+    /// The way the condition went where the arm runs.
+    fn went(self) -> Option<bool> {
+        match self {
+            ArmRole::When(holds) => Some(holds),
+            ArmRole::Unset => Some(false),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -463,7 +477,7 @@ impl<'v> JoinPlan<'v> {
         });
         for k in order {
             let c = &view.constructs[k];
-            let has = |b: bool| c.arms.iter().any(|a| a.role == ArmRole::When(b));
+            let has = |b: bool| c.arms.iter().any(|a| a.role.went() == Some(b));
             let gone = match c.kind {
                 ControlKind::Branch => has(true) && has(false) && (0..c.arms.len()).all(|a| self.leaves[self.arm_ix(k, a)]),
                 // A try is gone when no path comes out of it.
@@ -757,10 +771,7 @@ impl<'v> JoinPlan<'v> {
             lands.sort();
             lands.dedup();
             // The way the test went for every arm that starts over.
-            let mut ways = k.arms.iter().filter(|a| lands.contains(&a.span.start)).map(|a| match a.role {
-                ArmRole::When(holds) => Some(holds),
-                _ => None,
-            });
+            let mut ways = k.arms.iter().filter(|a| lands.contains(&a.span.start)).map(|a| a.role.went());
             let went = ways.next().flatten().filter(|w| ways.all(|o| o == Some(*w)));
             // Unbound on entry, an arm's read never comes from the entry.
             if !lands.is_empty() && bound(&entry) {
@@ -1046,7 +1057,7 @@ impl<'v> JoinPlan<'v> {
             }
             return;
         }
-        let has = |b: bool| c.arms.iter().any(|a: &Arm| a.role == ArmRole::When(b));
+        let has = |b: bool| c.arms.iter().any(|a: &Arm| a.role.went() == Some(b));
         // A block tests nothing: its body runs every time it is reached.
         if c.kind == ControlKind::Branch && !(has(true) && has(false)) && !c.arms.is_empty() {
             let tested = c.cond.map_or(entry_point(c), |cond| cond.end);
@@ -1286,7 +1297,8 @@ impl<'v> JoinPlan<'v> {
     /// Each path out of the value `of`, ending at `tail`, on which it went
     /// the way `went` says. A branch that closes it (`A && B`, `p ? A : B`)
     /// leaves by the end of an operand, or past one it never ran. `A && B`
-    /// holds only by the end of `B`, and `A || B` fails only there. A branch
+    /// holds only by the end of `B`, and `A || B` fails only there. `A // B`
+    /// fails there, or where `A` is set and false. A branch
     /// under anything else (`!(A && B)`) may have gone either way.
     fn value_paths(&self, of: Span, tail: Point, went: Option<bool>, writes: Writes<'_>) -> Vec<JoinArm> {
         let closing = self

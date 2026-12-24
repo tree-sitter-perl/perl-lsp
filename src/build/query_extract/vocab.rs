@@ -399,6 +399,7 @@ spelled! {
         Then = "then",
         /// What runs where the condition fails.
         Else = "else",
+        ElseUnset = "else.unset",
         /// A position match's construct that tests its condition again
         /// after each run of its arm (a loop): a `@ctl.leave.break` or
         /// `@ctl.leave.continue` in the arm goes to the loop, so the arm leaves only where none is in it.
@@ -495,6 +496,7 @@ impl CtlCap {
             self,
             CtlCap::Then
                 | CtlCap::Else
+                | CtlCap::ElseUnset
                 | CtlCap::LoopBody
                 | CtlCap::LoopStep
                 | CtlCap::TryBody
