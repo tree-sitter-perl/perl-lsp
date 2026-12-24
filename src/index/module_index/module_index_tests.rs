@@ -3768,21 +3768,18 @@ sub both { my $one = Utils::ways(7); my ($first) = Utils::ways(7); return { one 
     parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
     let tree = parser.parse(src, None).unwrap();
     let fa = crate::build::builder::build(&tree, src.as_bytes());
-    let mut answers = Vec::new();
-    for rows in [false, true] {
-        let idx = if rows { index_keeping_rows_in_memory() } else { ModuleIndex::new_for_test() };
-        for m in [&utils, &problem] {
-            idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
-        }
-        for _ in 0..2 {
-            let at = |v| fa.inferred_type_via_bag_ctx(v, crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(3, 0)), Some(&idx));
-            let (made, picked) = (at("$made"), at("$picked"));
-            let (one, first) = (at("$one"), at("$first"));
-            assert!(!format!("{made:?}").contains("Utils"), "rows {rows}: the first argument is not the sub's own class: {made:?}");
-            answers.push((made, picked, one, first));
-        }
+    let idx = index_keeping_rows_in_memory();
+    for m in [&utils, &problem] {
+        idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
     }
-    assert!(answers.windows(2).all(|w| w[0] == w[1]), "rows on reads as rows off: {answers:#?}");
+    for read in ["the row stored", "the row read back"] {
+        let at = |v| fa.inferred_type_via_bag_ctx(v, crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(3, 0)), Some(&idx));
+        assert_eq!(at("$made"), Some(InferredType::Unknown), "{read}: the first argument is what the caller passed, never the sub's own class");
+        let picked = at("$picked");
+        assert!(matches!(&picked, Some(InferredType::Open(t)) if t.is_array_shaped()), "{read}: `@$global` may hold something, so the list is not ruled out: {picked:?}");
+        assert_eq!(at("$one"), Some(InferredType::String), "{read}: asked for a scalar");
+        assert_eq!(at("$first"), Some(InferredType::Numeric), "{read}: asked for a list");
+    }
 }
 
 /// A slot written from a call on itself is read again through its parent
@@ -3803,16 +3800,14 @@ sub go { my $self = shift; $self->content($self->content->parse); my $content = 
     parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
     let tree = parser.parse(src, None).unwrap();
     let fa = crate::build::builder::build(&tree, src.as_bytes());
-    for rows in [false, true] {
-        let idx = if rows { index_keeping_rows_in_memory() } else { ModuleIndex::new_for_test() };
-        for m in [&emitter, &single] {
-            idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
-        }
-        for _ in 0..2 {
-            let t = fa.find_method_return_type("Message", "content", Some(&idx), Some(0));
-            let said = format!("{t:?}");
-            assert!(said.contains("Multi") && said.contains("Single"), "rows {rows}: the getter answers its default and the write: {said}");
-        }
+    let idx = index_keeping_rows_in_memory();
+    for m in [&emitter, &single] {
+        idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
+    }
+    for read in ["the row stored", "the row read back"] {
+        let t = fa.find_method_return_type("Message", "content", Some(&idx), Some(0));
+        let arms = t.as_ref().map(InferredType::receiver_arms).unwrap_or_default();
+        assert_eq!(arms, ["Multi", "Single"].map(|c| InferredType::ClassName(c.into())), "{read}: the write and the default: {t:?}");
     }
 }
 
