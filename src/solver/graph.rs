@@ -1380,7 +1380,7 @@ impl Store {
         let roots = cells.len();
         let check_mono = self.core.cfg.check_mono;
         let mut last_op: HashMap<N, Val> = HashMap::default();
-        let mut rd = Readers::default();
+        let mut rd = Readers::of(&self.core, &cells);
         // a cell's place in `cells`: the worklist keeps that order, so the
         // cells a round makes get the ids full rounds give them
         let mut pos: HashMap<N, usize> = cells.iter().enumerate().map(|(i, &c)| (c, i)).collect();
@@ -1590,7 +1590,7 @@ impl Store {
         (op, read, keyed)
     }
 
-    /// The parts that hold a cell of `moved`, and the parts among `made`,
+    /// The parts of this settle that hold a cell of `moved`, and the parts among `made`,
     /// take what their members hold now, members first (a part is made after
     /// each it holds). A part adds no equation of its own to the rounds, it
     /// is its members read together: left to a round it would tell of them a
@@ -1601,14 +1601,14 @@ impl Store {
         // the members to take in, `None` for all of them
         let mut due: std::collections::BTreeMap<N, Option<Vec<N>>> = Default::default();
         due.extend(made.iter().filter(|&&p| self.live(p) && self.core.is_part(p)).map(|&p| (p, None)));
-        let tell = |s: &Store, due: &mut std::collections::BTreeMap<N, Option<Vec<N>>>, m: N| {
-            for &p in s.core.part_holders.get(&m).into_iter().flatten().filter(|&&p| s.live(p)) {
+        let tell = |s: &Store, rd: &Readers, due: &mut std::collections::BTreeMap<N, Option<Vec<N>>>, m: N| {
+            for &p in s.core.part_holders.get(&m).into_iter().flatten().filter(|&&p| s.live(p) && rd.values(p)) {
                 if let Some(some) = due.entry(p).or_insert_with(|| Some(vec![])) {
                     some.push(m);
                 }
             }
         };
-        moved.iter().for_each(|&m| tell(self, &mut due, m));
+        moved.iter().for_each(|&m| tell(self, rd, &mut due, m));
         let mut out = Moved::default();
         while let Some((p, some)) = due.pop_first() {
             let members = some.unwrap_or_else(|| self.core.ops[p as usize].operands(&self.core.sites));
@@ -1641,7 +1641,7 @@ impl Store {
             if acc != self.vals[p as usize] {
                 out.readers.extend(self.commit(p, acc, rd));
                 out.cells.push(p);
-                tell(self, &mut due, p);
+                tell(self, rd, &mut due, p);
             }
         }
         out
@@ -1710,7 +1710,7 @@ impl Store {
     /// maker read, and both commit together (I1 holds as in the rounds).
     fn chaotic_rounds(&mut self, mut cells: Vec<N>, rng: &mut super::solve::Rng) -> u64 {
         let roots = cells.len();
-        let mut rd = Readers::default();
+        let mut rd = Readers::of(&self.core, &cells);
         let mut passes = 0u64;
         self.bring_parts_current(&[], &cells.clone(), &mut rd, &mut cells);
         loop {
@@ -1923,8 +1923,13 @@ struct Moved {
 }
 
 /// Who read what in a settle's rounds.
-#[derive(Default)]
 struct Readers {
+    /// The parts the settle values: those among the cells it began with, and
+    /// each made from this cell on. A part outside them waits for a settle
+    /// of its own: valued here, it would name cells this one forgets, no
+    /// value it reaches naming them (`Store::close_rounds`).
+    parts: HashSet<N>,
+    made_from: N,
     /// What each cell's last evaluation read, whole or by key: a read names
     /// the slots it joins only in its own evaluation (a hash's values, a
     /// moved slot), so a change there reaches the system through no value
@@ -1941,6 +1946,24 @@ struct Readers {
 }
 
 impl Readers {
+    fn of(core: &Core, cells: &[N]) -> Self {
+        Readers {
+            parts: cells.iter().copied().filter(|&c| core.is_part(c)).collect(),
+            made_from: core.ops.len() as N,
+            deps: Default::default(),
+            read: Default::default(),
+            keyed: Default::default(),
+            whole: Default::default(),
+            by_key: Default::default(),
+            joins: Default::default(),
+        }
+    }
+
+    /// Whether the settle values the part `p`.
+    fn values(&self, p: N) -> bool {
+        p >= self.made_from || self.parts.contains(&p)
+    }
+
     fn note(&mut self, frozen: &[bool], c: N, read: Vec<N>, keyed: Vec<(N, String)>) {
         let old = self.read.get(&c).map(|v| v.as_slice()).unwrap_or(&[]);
         for &r in &read {
