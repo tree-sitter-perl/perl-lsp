@@ -140,3 +140,12 @@ fn a_memoized_fan_out_replays_its_frames_cut() {
     });
     assert_eq!(replayed, Some(Taint::PATH));
 }
+
+/// A panic is caught per file: the thread that caught it reads the next one
+/// with its declared bounds.
+#[test]
+fn a_panic_with_bounds_set_aside_brings_them_back() {
+    let ended = std::panic::catch_unwind(|| with_bounds_unfilled(|| panic!("a file's analysis panicked")));
+    assert!(ended.is_err());
+    assert!(!bounds_unfilled());
+}

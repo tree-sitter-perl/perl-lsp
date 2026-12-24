@@ -350,7 +350,7 @@ impl LanguageServer for Backend {
         //
         // A per-URI `ReadyGate` marks the build in flight so read verbs
         // bounded-wait for it (`await_open_ready`) instead of racing the empty
-        // store. The `set_gather_cached_only` thread-local is set INSIDE the
+        // store. `gathering_cached_only` marks its own thread, so it runs INSIDE the
         // blocking closure so it applies exactly to this build's thread.
         let gate = Arc::new(ReadyGate::default());
         self.opening.insert(uri.clone(), Arc::clone(&gate));
@@ -358,10 +358,7 @@ impl LanguageServer for Backend {
         let uri_build = uri.clone();
         let build_started = std::time::Instant::now();
         let opened = tokio::task::spawn_blocking(move || {
-            crate::build::cpp_reparse::set_gather_cached_only(true);
-            let opened = open_docs.open(uri_build, text);
-            crate::build::cpp_reparse::set_gather_cached_only(false);
-            opened
+            crate::build::cpp_reparse::gathering_cached_only(|| open_docs.open(uri_build, text))
         })
         .await
         .unwrap_or(false);
