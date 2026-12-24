@@ -1,7 +1,7 @@
 //! Lazy right sides (`docs/adr/lazy-right-sides.md`): a slot write's value
 //! as a term, typed only when a read opens the slot.
 
-use super::{CallArgs, CallDemand, ReadPoint, WitnessAttachment};
+use super::{ArgCount, CallArgs, CallDemand, ReadPoint, WitnessAttachment};
 use crate::model::file_analysis::InferredType;
 
 /// A slot write's right side under the binders of the query that laid it:
@@ -20,7 +20,7 @@ pub struct LazyRhs {
     /// n-th value).
     pub slot: Option<u32>,
     pub point: Option<ReadPoint>,
-    pub arity: Option<u32>,
+    pub arity: ArgCount,
     pub demand: Option<CallDemand>,
     pub receiver: Option<InferredType>,
     pub args: CallArgs,
@@ -33,7 +33,7 @@ pub struct LazyRhs {
 impl LazyRhs {
     /// What the term is told apart by, cheaply: everything but the
     /// arguments and the bag, which compare only on a tie.
-    fn key(&self) -> (&WitnessAttachment, Option<u32>, Option<(tree_sitter::Point, Option<crate::model::file_analysis::Span>)>, Option<u32>, Option<u8>, &Option<InferredType>, bool) {
+    fn key(&self) -> (&WitnessAttachment, Option<u32>, Option<(tree_sitter::Point, Option<crate::model::file_analysis::Span>)>, ArgCount, Option<u8>, &Option<InferredType>, bool) {
         (
             &self.expr,
             self.slot,

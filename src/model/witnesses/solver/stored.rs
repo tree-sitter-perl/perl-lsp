@@ -14,7 +14,7 @@
 use super::engine::{self, AskCall, Aux, AuxOp, Question};
 use crate::model::file_analysis::{InferredType, WriteKey};
 use crate::model::witnesses::reducers::{Handed, PassedArgs};
-use crate::model::witnesses::{CallDemand, Callee, ConclusionKey, ProjectionStep, WitnessAttachment};
+use crate::model::witnesses::{ArgCount, CallDemand, Callee, ConclusionKey, ProjectionStep, WitnessAttachment};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -43,13 +43,13 @@ pub enum StoredOp {
     Opened { by: super::engine::Escapes },
     Project(ProjectionStep),
     Reference { hash: bool },
-    Ask { question: StoredQuestion, args: StoredArgs, arity: Option<u32>, demand: StoredDemand, on_receiver: bool, otherwise: Option<InferredType> },
+    Ask { question: StoredQuestion, args: StoredArgs, arity: ArgCount, demand: StoredDemand, on_receiver: bool, otherwise: Option<InferredType> },
     /// A call on a value the system holds, by a callee every index names
     /// alike (`SendHome::Index`). Its cases are not kept: each is a lookup
     /// through the index, which can answer from another file, and a row is
     /// stamped by its own file alone (Residual.lean `closed_needed`). The
     /// reader fills them with its own index.
-    Send { callee: Callee, args: StoredArgs, exact: bool, demand: StoredDemand },
+    Send { callee: Callee, args: StoredArgs, passes: ArgCount, demand: StoredDemand },
     /// A frame whose system reads the receiver or an argument: its body
     /// (the equation's `base`), solved once they are bound.
     Frame,
@@ -120,7 +120,7 @@ pub struct StoredKey {
     pub receiver: bool,
     pub nargs: u32,
     pub gives: Vec<crate::model::file_analysis::EntryGives>,
-    pub arity: Option<u32>,
+    pub arity: ArgCount,
     pub demand: Option<CallDemand>,
 }
 
@@ -292,7 +292,7 @@ pub(super) fn equation(k: u32, to_local: &dyn Fn(&InferredType) -> Result<Inferr
         AuxOp::Reference { hash } => StoredOp::Reference { hash },
         AuxOp::When { class, value } => StoredOp::When { class, value: to_local(&value)? },
         AuxOp::Send(call) => match call.home {
-            engine::SendHome::Index => StoredOp::Send { callee: call.callee, args: args(&call.args)?, exact: call.exact, demand: demand_of(call.demand) },
+            engine::SendHome::Index => StoredOp::Send { callee: call.callee, args: args(&call.args)?, passes: call.passes, demand: demand_of(call.demand) },
             engine::SendHome::Bag(_) => return Err(Unstorable::Send),
         },
         AuxOp::Ask(ask) => {
@@ -379,11 +379,11 @@ pub fn load(s: &StoredSystem) -> Option<InferredType> {
             StoredOp::Reference { hash } => AuxOp::Reference { hash: *hash },
             StoredOp::When { class, value } => AuxOp::When { class: class.clone(), value: read(value) },
             // A loaded call was met at no site of the reader's.
-            StoredOp::Send { callee, args: a, exact, demand } => AuxOp::Send(Box::new(engine::SendCall {
+            StoredOp::Send { callee, args: a, passes, demand } => AuxOp::Send(Box::new(engine::SendCall {
                 site: tree_sitter::Point::new(0, 0),
                 callee: callee.clone(),
                 args: args(a),
-                exact: *exact,
+                passes: *passes,
                 demand: handed(*demand),
                 home: engine::SendHome::Index,
                 cases: Vec::new(),

@@ -10,7 +10,7 @@ use tree_sitter::Point;
 use crate::model::conventions::{Invocant, InvocantName};
 use crate::model::file_analysis::{Access, Binding, PathStep, Place, PlaceDisturbanceIndex, Span};
 
-use super::{ExprId, MemberRead, PlaceWrite};
+use super::{ExprId, MemberRead, PlaceWrite, SkelReceiver};
 
 /// What a name read denotes: its place (its declaration, or a member of
 /// the elided receiver), the read's token, and where its value starts.
@@ -72,13 +72,13 @@ impl<'a> PackPlaces<'a> {
     /// A member access's receiver, carrying its place when it is a part of
     /// a variable that `valued` gives a value, so the receiver's narrowings
     /// reach the access.
-    pub(crate) fn receiver(&self, expr: ExprId, invocant: Invocant, valued: &HashSet<Place>) -> Invocant {
-        match self.at(expr) {
+    pub(crate) fn receiver(&self, recv: &SkelReceiver, source: &str, valued: &HashSet<Place>) -> Invocant {
+        match self.at(recv.expr) {
             Some(place) if !place.is_variable() && valued.contains(&place) => Invocant::Place {
-                name: InvocantName::assume_canonical(invocant.text()),
+                name: InvocantName::assume_canonical(&source[recv.bytes.clone()]),
                 place: Box::new(place),
             },
-            _ => invocant,
+            _ => recv.invocant.clone(),
         }
     }
 

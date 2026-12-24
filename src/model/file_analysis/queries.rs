@@ -2,7 +2,7 @@
 //! expression typing, member-op diagnostics.
 
 use super::*;
-use crate::model::witnesses::{ReadPoint, Reads};
+use crate::model::witnesses::{ArgCount, ReadPoint, Reads};
 
 /// The keys of the closed hash `read` gives, where it lacks `key`. Whether it
 /// is closed comes first: every keyed read of one value asks that one
@@ -353,7 +353,7 @@ impl FileAnalysis {
             let (Some(span), Some((typed, op_span))) = (site.invocant_span, site.member_op) else {
                 continue;
             };
-            let recv = site.invocant.text();
+            let Some(recv) = site.invocant.as_name() else { continue };
             let Some(stack) = self.var_deref_stack_at(recv, span.start) else {
                 continue;
             };
@@ -610,7 +610,7 @@ impl FileAnalysis {
             )
             .name()
             .to_string();
-            let arity = self.refs[ref_idx].arg_count.map(|c| c as u32);
+            let arity = self.passed_by(ref_idx);
             let moc = WitnessAttachment::returns_of(class, method);
             let ctx = self.bag_context(module_index);
             let mq = ReducerQuery::new(&moc, Some(&ctx))
@@ -621,6 +621,40 @@ impl FileAnalysis {
                 ReducedValue::Effects(_) | ReducedValue::None => None,
             }
         })
+    }
+
+    /// How many values the call at `ref_idx` passes, as it is written: what
+    /// its ref counts, else what its `Invoke` names. A call neither counts
+    /// passes any number.
+    pub(super) fn passed_by(&self, ref_idx: usize) -> ArgCount {
+        use crate::model::witnesses::{CallArg, RefIdx, WitnessAttachment, WitnessPayload};
+        let r = &self.refs[ref_idx];
+        if let Some(n) = r.arg_count {
+            return ArgCount::Exactly(n as u32);
+        }
+        let at = [WitnessAttachment::Expression(RefIdx(ref_idx as u32)), WitnessAttachment::Expr(r.span)];
+        let args = at.iter().flat_map(|a| self.witnesses.for_attachment(a)).find_map(|w| match &w.payload {
+            WitnessPayload::Invoke { args, .. } => args.as_ref(),
+            _ => None,
+        });
+        let Some(args) = args else { return ArgCount::AtLeast(0) };
+        let whole = args.iter().all(|a| matches!(a, CallArg::Named { .. }) || a.least_passed() == 1);
+        ArgCount::of_call(args.iter().map(CallArg::least_passed).sum(), whole)
+    }
+
+    /// What the function call `ref_idx`, written at `span`, returns. A call
+    /// whose ref counts no arguments is read off its own witness, which
+    /// names each one it passes.
+    fn function_call_return(
+        &self,
+        ref_idx: usize,
+        span: Span,
+        module_index: Option<&dyn CrossFileLookup>,
+        reads: Reads,
+    ) -> Option<InferredType> {
+        let r = &self.refs[ref_idx];
+        let own = r.arg_count.is_none().then(|| self.bag_query_expr_span(span, module_index, reads)).flatten();
+        own.or_else(|| self.sub_return_type_at_arity_ctx(&r.target_name, self.passed_by(ref_idx), module_index))
     }
 
     /// Registry query against `Expr(span)` — the bag attachment the
@@ -782,11 +816,7 @@ impl FileAnalysis {
                     }
                 }
                 RefKind::FunctionCall { .. } => {
-                    if let Some(t) = self.sub_return_type_at_arity_ctx(
-                        &self.refs[recv_idx].target_name,
-                        Some(self.refs[recv_idx].arg_count.unwrap_or(0) as u32),
-                        module_index,
-                    ) {
+                    if let Some(t) = self.function_call_return(recv_idx, span, module_index, reads) {
                         return Some(t);
                     }
                 }
@@ -805,24 +835,24 @@ impl FileAnalysis {
         // value on it — methods through `Member` with the receiver
         // threaded (`ParamOf` substitutes), fields through the declared
         // type with params substituted.
-        if let Some((inv, r)) = self
+        if let Some((inv, i)) = self
             .refs
             .member_hops_at(span.start)
             .iter()
-            .map(|&i| &self.refs[i])
-            .filter_map(|r| {
-                let site = r.member_site()?;
+            .filter_map(|&i| {
+                let site = self.refs[i].member_site()?;
                 let inv = site.invocant_span?;
                 let name_span = site.name_span;
                 // The index holds member-token refs opening at `span.start`.
                 if name_span.end > span.end || inv.end >= name_span.start {
                     return None;
                 }
-                Some((inv, r, name_span.start))
+                Some((inv, i, name_span.start))
             })
             .max_by_key(|(_, _, mstart)| (mstart.row, mstart.column))
-            .map(|(inv, r, _)| (inv, r))
+            .map(|(inv, i, _)| (inv, i))
         {
+            let r = &self.refs[i];
             if let Some(recv_ty) = self.expr_type_whole(inv, module_index) {
                 let member = r.unqualified_target_name(self.names());
                 // The ref's kind picks the rung: a value read never means
@@ -831,7 +861,7 @@ impl FileAnalysis {
                     RefKind::FieldAccess { .. } => {
                         self.field_value_type(&recv_ty, member, module_index, MemberKind::of_ref(&r.kind)?)
                     }
-                    _ => self.member_value_type(&recv_ty, member, module_index, None),
+                    _ => self.member_value_type(&recv_ty, member, module_index, self.passed_by(i)),
                 };
                 if let Some(t) = t {
                     return Some(t);
@@ -866,14 +896,7 @@ impl FileAnalysis {
                     }
                 }
                 RefKind::FunctionCall { .. } => {
-                    // Call-root chain arm: feed the call's real written arg
-                    // count so an arity-discriminated overload types by the
-                    // args actually passed, not a hardcoded 0.
-                    if let Some(t) = self.sub_return_type_at_arity_ctx(
-                        &self.refs[recv_idx].target_name,
-                        Some(self.refs[recv_idx].arg_count.unwrap_or(0) as u32),
-                        module_index,
-                    ) {
+                    if let Some(t) = self.function_call_return(recv_idx, span, module_index, reads) {
                         return Some(t);
                     }
                 }
@@ -896,7 +919,7 @@ impl FileAnalysis {
         sub_name: &str,
         arity: Option<u32>,
     ) -> Option<InferredType> {
-        self.sub_return_type_at_arity_ctx(sub_name, arity, None)
+        self.sub_return_type_at_arity_ctx(sub_name, ArgCount::stated(arity.map(|n| n as usize)), None)
     }
 
     /// Index-threaded sibling of `sub_return_type_at_arity`. A free-function
@@ -908,7 +931,7 @@ impl FileAnalysis {
     pub fn sub_return_type_at_arity_ctx(
         &self,
         sub_name: &str,
-        arity: Option<u32>,
+        arity: ArgCount,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Option<InferredType> {
         let ctx = self.bag_context(module_index);

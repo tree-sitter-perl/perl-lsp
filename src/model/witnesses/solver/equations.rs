@@ -308,8 +308,8 @@ impl Says<'_> {
                 self.args(args);
                 self.opt(otherwise);
             }
-            StoredOp::Send { callee, args, exact, demand } => {
-                self.plain(&(callee, exact, demand));
+            StoredOp::Send { callee, args, passes, demand } => {
+                self.plain(&(callee, passes, demand));
                 self.args(args);
             }
             StoredOp::Frame => {}

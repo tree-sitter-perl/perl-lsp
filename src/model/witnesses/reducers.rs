@@ -31,7 +31,7 @@ pub struct ReducerQuery<'a> {
     /// Arity hint for arity-dispatch reducers. `Some(N)` = caller passed
     /// N additional args; `None` = unknown (reducer returns the default
     /// branch).
-    arity_hint: Option<u32>,
+    arity_hint: ArgCount,
     /// What the caller does with the value (Perl's context), set by a
     /// call's `Invoke` and forwarded by a call in tail position. `None`:
     /// no call states one, and a demand-guarded arm reads as written.
@@ -172,7 +172,7 @@ impl Binders {
 /// A query's binders as a memo key reads them: identity, not a read.
 pub(crate) struct KeyedBinders<'q> {
     pub point: Option<ReadPoint>,
-    pub arity_hint: Option<u32>,
+    pub arity_hint: ArgCount,
     pub demand: Option<super::CallDemand>,
     pub receiver: &'q Option<InferredType>,
     pub args: &'q CallArgs,
@@ -187,7 +187,7 @@ impl<'a> ReducerQuery<'a> {
         ReducerQuery {
             attachment,
             point: None,
-            arity_hint: None,
+            arity_hint: ArgCount::NoCall,
             demand: None,
             receiver: None,
             args: CallArgs::default(),
@@ -226,7 +226,7 @@ impl<'a> ReducerQuery<'a> {
         self
     }
 
-    pub fn with_arity(mut self, arity_hint: Option<u32>) -> Self {
+    pub fn with_arity(mut self, arity_hint: ArgCount) -> Self {
         self.arity_hint = arity_hint;
         self.passed = self.passed.without(Binders::ARITY);
         self
@@ -360,7 +360,7 @@ impl<'a> ReducerQuery<'a> {
         self.point
     }
 
-    pub fn arity_hint(&self) -> Option<u32> {
+    pub fn arity_hint(&self) -> ArgCount {
         self.mark(Binders::ARITY);
         self.arity_hint
     }
@@ -416,6 +416,18 @@ impl<'a> ReducerQuery<'a> {
         entered.passed = Binders::ALL;
         entered.part = self.part.clone();
         Some(entered)
+    }
+
+    /// This query with each unknown call it was passed as the one value a
+    /// call is counted as; `None` where it was passed none. Its reads are
+    /// this one's, as `entering`'s are.
+    pub(super) fn counted_as_written(&self) -> Option<Self> {
+        let args = self.args().counted_as_written()?;
+        let mut counted = self.derive(self.attachment).at(self.point);
+        counted.args = args;
+        counted.passed = Binders::ALL;
+        counted.part = self.part.clone();
+        Some(counted)
     }
 
     /// A read of `b` made on this query's behalf by code that holds the
@@ -585,13 +597,13 @@ impl CallArgs {
     /// The arguments a call passes to its callee, as far as they are
     /// counted: `arity` is how many it passes, when that is known, so a
     /// call whose arity is their number passed exactly these.
-    pub fn passed(types: Vec<InferredType>, arity: Option<u32>) -> Self {
+    pub fn passed(types: Vec<InferredType>, arity: ArgCount) -> Self {
         CallArgs::passed_args(PassedArgs::new(types), arity)
     }
 
     /// `passed`, each place as the call counted it (`PassedArgs`).
-    pub fn passed_args(args: PassedArgs, arity: Option<u32>) -> Self {
-        let whole = arity == Some(args.values.len() as u32);
+    pub fn passed_args(args: PassedArgs, arity: ArgCount) -> Self {
+        let whole = arity == ArgCount::Exactly(args.values.len() as u32);
         CallArgs(Frame::Passed(ArgTypes(args.values.into(), whole, args.gives.into(), args.round)))
     }
 
@@ -613,6 +625,22 @@ impl CallArgs {
             Frame::Passed(t) => Frame::Passed(map(t, &mut f)),
             Frame::Bound(t, at) => Frame::Bound(map(t, &mut f), *at),
         })
+    }
+
+    /// These arguments with each unknown call as one value; `None` where
+    /// none is.
+    fn counted_as_written(&self) -> Option<CallArgs> {
+        let counted = |t: &ArgTypes| {
+            t.2.contains(&EntryGives::Call).then(|| {
+                let gives = t.2.iter().map(|g| if *g == EntryGives::Call { EntryGives::One } else { *g }).collect();
+                ArgTypes(t.0.clone(), t.1, gives, t.3)
+            })
+        };
+        Some(CallArgs(match &self.0 {
+            Frame::None => return None,
+            Frame::Passed(t) => Frame::Passed(counted(t)?),
+            Frame::Bound(t, at) => Frame::Bound(counted(t)?, *at),
+        }))
     }
 
     /// `PassedArgs::round`.
@@ -2082,19 +2110,31 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
                 arms_genuinely_agree(&guarded?, class_order(q))?;
                 eval_return_expr(&branches[at].1, q)
             };
-            // A concrete hint picks the first guard that admits it; every
-            // arm under that same guard can return there (`return undef
-            // unless $h; return join …`), so they join. A broader guard
-            // after it is a fall-through the picked one already left by.
-            if q.arity_hint().is_some() {
-                let Some(picked) = branches.iter().map(|(g, _)| *g).find(|g| g.matches(q.arity_hint())) else {
-                    return otherwise();
-                };
+            // A count picks the first guard that admits it; every arm under
+            // that same guard can return there (`return undef unless $h;
+            // return join …`), so they join. A broader guard after it is a
+            // fall-through the picked one already left by.
+            let band = |picked: Option<ArgGuard>| {
+                let Some(picked) = picked else { return otherwise() };
                 let arms: Option<Vec<InferredType>> =
                     branches.iter().filter(|(g, _)| *g == picked).map(|(_, sub)| eval_return_expr(sub, q)).collect();
-                return join_band(arms?, class_order(q));
+                join_band(arms?, class_order(q))
+            };
+            // A call past an unmeasured list may take the branch of any count
+            // it may have, so what each returns joins. One nothing types
+            // leaves the answer open beside the rest, never out of it.
+            match q.arity_hint().picked(branches.iter().map(|(g, _)| *g))[..] {
+                [] => {}
+                [picked] => return band(picked),
+                ref several => {
+                    let bands: Vec<_> = several.iter().map(|g| band(*g)).collect();
+                    if bands.iter().all(Option::is_none) {
+                        return None;
+                    }
+                    return join_band(bands.into_iter().map(|t| t.unwrap_or(InferredType::Unknown)).collect(), class_order(q));
+                }
             }
-            // Hint-less query (introspection / class-keyed lookup with no
+            // No call asks (introspection / class-keyed lookup with no
             // call site): prefer the `Any` arm (the union's catch-all),
             // else fall back to `Empty` (the typical primary for Mojo
             // `has` getter+writer pairs and DBIC accessors). Keeps
