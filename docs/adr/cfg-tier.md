@@ -273,6 +273,28 @@ diagnostics. A diagnostic that reports on a narrowed type asks
 `FileAnalysis::place_type_whole` and stays silent where the answer is open
 (`X|…`).
 
+## A step names the step before it
+
+A program is a chain of steps on a place, and a construct's ways out hold the
+ways out of what stands in its test. Spelled out, link N of
+`A && B && C && …` lists the N - 1 ways to fail before it, and a file of N
+links holds N² arms. So a construct never copies another's arms: it names
+them as one arm, a join of their own.
+
+- `JoinRole::Shared`: the ways past a construct that sits in another.
+- `JoinRole::Unrun`: the ways on which none of a construct's arms run. The
+  chain that fails at `C` names how `A && B` fails.
+
+Such a join (`JoinRole::names_ways`) is part of the joins that name it and is
+read by nothing else. It answers uncapped, so nesting never changes where a
+union widens, and `Never` where no path comes out of it, which silences the
+arm. A way out that proves nothing is not one never taken: the first is
+`mute` and says so to whoever names it (`WitnessBag::silencing_gates`).
+Lean: formalisms `Steps.lean`.
+
+`JoinArm::from` holds a `Ways`, never a list, so a chain has no other way to
+say it.
+
 ## An arm starts from how its test ended
 
 A test that writes a place leaves it differently on each way it can end:
