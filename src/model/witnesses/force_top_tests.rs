@@ -54,8 +54,15 @@ fn lazy(id: usize) -> InferredType {
 }
 
 /// A value as a solved system answers one: lazy right sides in its slots,
-/// and at its top where a read opened one.
+/// and at its top where a read opened one. A container needing a part that
+/// has no value is no value itself (`holds_never_part`): a slot holds
+/// `Never` only once a right side is forced to it.
 fn value(rng: &mut Rng, depth: usize, lazies: usize) -> InferredType {
+    let t = any_value(rng, depth, lazies);
+    if t.holds_never_part() { InferredType::Never } else { t }
+}
+
+fn any_value(rng: &mut Rng, depth: usize, lazies: usize) -> InferredType {
     use InferredType as T;
     if depth == 0 {
         return if rng.below(3) == 0 { lazy(rng.below(lazies)) } else { atom(rng) };
