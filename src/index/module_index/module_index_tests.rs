@@ -3926,6 +3926,24 @@ fn a_loop_that_calls_a_method_on_a_ref_string_has_a_value_with_rows_on() {
     }
 }
 
+/// `reverse` of a list of known length is a list of known length. Laid as
+/// "nothing repeated, then n", it had no prefix a reader could count: a
+/// `shift` ran past its start, and a loop turning it round panicked.
+#[test]
+fn a_reversed_list_is_read_and_shifted_like_any_other() {
+    let twice = "my @seg = (1, 'a');\nwhile (@seg) { my @rev = reverse @seg; my $last = shift @rev; print $last; @seg = reverse @rev; }\n$seg[0];\n";
+    let shifted = "my @l = (1, 2);\nmy $n = 3;\nwhile ($n--) { my @m = @l; @l = reverse @m; shift @l; push @l, 1; }\n$l[0];\n";
+    for (src, var, row) in [(twice, "@seg", 2), (shifted, "@l", 3)] {
+        let [off, on] = read_rows_off_and_on(&[], src, var, tree_sitter::Point::new(row, 0));
+        assert!(off.is_some(), "{var}: a value");
+        assert_eq!(on, off, "{var}: rows on reads as rows off");
+    }
+    let named = "my ($first, $second) = reverse(1, 'a');\n$first;\n";
+    let at = tree_sitter::Point::new(1, 0);
+    assert_eq!(read_rows_off_and_on(&[], named, "$first", at)[0], Some(InferredType::String));
+    assert_eq!(read_rows_off_and_on(&[], named, "$second", at)[0], Some(InferredType::Numeric));
+}
+
 /// A string test names the untyped part of its operand `String`, which
 /// takes in a `ref $x` string beside it. The two standing side by side made
 /// a value that lost an arm as it grew: "rank did not rise".
