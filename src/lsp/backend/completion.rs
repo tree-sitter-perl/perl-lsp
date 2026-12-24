@@ -24,11 +24,30 @@ pub fn pack_completion(
     path: Option<&crate::util::canonical_path::CanonicalPath>,
     module_index: &ModuleIndex,
     held: Option<&crate::build::cursor_sentinel::HeldCallee>,
+    types: symbols::MethodTypes<'_>,
+) -> (Vec<CompletionItem>, bool) {
+    // Scope member/type resolution to the file's include closure.
+    let scoped = crate::index::resolve::origin_scope(module_index, analysis, path);
+    let (mut items, is_incomplete) =
+        pack_completion_untyped(open_docs, analysis, source, tree, point, language, path, module_index, &scoped, held);
+    symbols::finish_method_rows(&mut items, types, analysis, &scoped);
+    (items, is_incomplete)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pack_completion_untyped(
+    open_docs: &crate::index::open_docs::OpenDocs,
+    analysis: &crate::model::file_analysis::FileAnalysis,
+    source: &str,
+    tree: &tree_sitter::Tree,
+    point: tree_sitter::Point,
+    language: &str,
+    path: Option<&crate::util::canonical_path::CanonicalPath>,
+    module_index: &ModuleIndex,
+    xidx: &dyn crate::model::file_analysis::CrossFileLookup,
+    held: Option<&crate::build::cursor_sentinel::HeldCallee>,
 ) -> (Vec<CompletionItem>, bool) {
     let base_idx: &dyn crate::model::file_analysis::CrossFileLookup = module_index;
-    // Scope member/type resolution to the file's include closure.
-    let scoped = crate::index::resolve::origin_scope(base_idx, analysis, path);
-    let xidx: &dyn crate::model::file_analysis::CrossFileLookup = &scoped;
     // The slot verdict — Member (sentinel reparse → receiver span →
     // type) or the bare-identifier fallback (no registered driver / no
     // LangPack / no dangling member access) — comes from the one
@@ -205,11 +224,13 @@ fn closure_symbol_completion(
         if seen.contains(&c.label) {
             continue;
         }
+        let row = symbols::candidate_to_completion_item(c);
         items.push(CompletionItem {
-            label: c.label.clone(),
-            kind: Some(symbols::fa_completion_kind(&c.kind)),
-            detail: c.detail,
-            sort_text: Some(format!("~{}", c.label)),
+            sort_text: Some(format!("~{}", row.label)),
+            label: row.label,
+            kind: row.kind,
+            detail: row.detail,
+            data: row.data,
             ..Default::default()
         });
     }

@@ -6,7 +6,7 @@
 //! the paid set's queue and in the open frame. So this module keeps all of
 //! them private and `hit` is the one function that takes an answer.
 
-use super::{add, Cost, CostNode, Fixed, Runs, Span, Walk, FRAMES, LOG};
+use super::{add, Cost, CostNode, Fixed, Reach, Walk, FRAMES, LOG};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -279,46 +279,36 @@ impl Paid {
     }
 }
 
-/// Every node the query's hits reach, as runs of the ticks they closed at:
-/// what they cost with each node counted once. A hit waits here until an
+/// Every node the query's hits reach, each once. A hit waits here until an
 /// upper count near the limit is asked for, so a query far from it works
-/// out no runs.
+/// nothing out.
 #[derive(Default)]
 struct Cover {
     waiting: Vec<Arc<CostNode>>,
-    runs: Runs,
-    sum: Cost,
+    reach: Reach,
 }
 
 impl Cover {
     fn total(&mut self) -> Cost {
         for n in std::mem::take(&mut self.waiting) {
-            for s in n.runs().iter() {
-                self.sum = add(self.sum, self.uncovered(s));
-                self.runs.lay(s);
-            }
+            self.reach = self.reach.union(n.reach());
         }
-        self.sum
-    }
-
-    /// What `s` holds outside the runs already laid.
-    fn uncovered(&self, s: &Span) -> Cost {
-        // The open query's own frames were charged as they ran.
-        if LOG.with(|l| l.borrow().as_ref().is_some_and(|l| l.id == s.log.id)) {
-            return Cost::default();
-        }
-        let whole = s.log.sum(s.lo, s.hi);
-        self.runs.held(s).fold(whole, |c, (lo, hi)| {
-            let held = s.log.sum(lo, hi);
-            Cost { work: c.work - held.work, bytes: c.bytes - held.bytes }
-        })
+        charged_apart(&self.reach)
     }
 
     /// `total`, were `node` hit too, not taking it.
     fn total_with(&mut self, node: &CostNode) -> Cost {
-        let total = self.total();
-        node.runs().iter().fold(total, |c, s| add(c, self.uncovered(s)))
+        self.total();
+        charged_apart(&self.reach.union(node.reach()))
     }
+}
+
+/// What the frames in `reach` spent, less the open query's own, which were
+/// charged as they ran.
+fn charged_apart(reach: &Reach) -> Cost {
+    let own = LOG.with(|l| l.borrow().as_ref().map_or_else(Cost::default, |log| reach.total_of(log)));
+    let all = reach.total();
+    Cost { work: all.work - own.work, bytes: all.bytes - own.bytes }
 }
 
 /// The query's charging, kept in the order it happened so the exact charge

@@ -27,7 +27,7 @@ Foo->bar(1);
     let callee = CalleeCtx {
         name: "bar".to_string(),
         is_method: true,
-        receiver: Some(crate::model::file_analysis::WrittenReceiver::name("Foo")),
+        receiver: Some(crate::model::file_analysis::WrittenReceiver::name("Foo", Point::new(7, 0))),
         active_param: 0,
         at_key_position: false,
         used_keys: Default::default(),
@@ -76,7 +76,7 @@ fn detect_slot_perl_method_position() {
     match slot {
         Slot::Member { receiver, op, .. } => {
             assert_eq!(op, MemberOp::Arrow);
-            assert_eq!(receiver.written.as_ref().map(|r| r.text()), Some("$f"));
+            assert_eq!(receiver.written.as_ref().and_then(|r| r.invocant.as_name()).map(|n| &**n), Some("$f"));
         }
         other => panic!("expected Member slot, got {:?}", other),
     }

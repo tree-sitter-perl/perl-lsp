@@ -139,14 +139,49 @@ pub enum AuxOp {
     /// `S = base ⊔ ⋃ extend(S, w)` (`lower_extensions_on_stack`'s re-lay,
     /// solved once over the name `S` where the base or a write holds one).
     Relay { writes: Vec<(Vec<crate::model::file_analysis::WriteKey>, Option<InferredType>)> },
-    /// Escapes of the base's parts, each of which may have run: the base
-    /// joined with what each leaves, in turn (`registry::opened_by`). Each
-    /// is its hops, and whether it replaces.
-    Opened { by: Vec<(Vec<crate::model::file_analysis::WriteKey>, bool)> },
+    /// Escapes of the base's parts, each of which may have run, any number
+    /// of times and in any order: the least `S` with `S = base ⊔ ⋃ open(S, e)`
+    /// (`registry::opened_by`).
+    Opened { by: Escapes },
     /// `value` where the base may be an object of `class`, nothing where it
     /// can't: a slot write whose object the solver holds by name, read as
     /// the slot of `class` (`registry::written_when`).
     When { class: String, value: InferredType },
+}
+
+/// The ways a value's parts may have been changed by whoever holds it: the
+/// hops to the part, and whether the change replaces it. A set: the holder
+/// goes through any of them, any number of times, so neither how often one
+/// was met nor in which order is part of the question (Lean: `closed_one`,
+/// formalisms Solver/Again.lean). A loop whose every arm hands the container
+/// out states a way per arm, mostly the same one.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize)]
+pub struct Escapes(Vec<Escape>);
+
+type Escape = (Vec<crate::model::file_analysis::WriteKey>, bool);
+
+impl Escapes {
+    /// The ways, in the order each was first met.
+    pub fn ways(&self) -> &[Escape] {
+        &self.0
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl FromIterator<Escape> for Escapes {
+    fn from_iter<I: IntoIterator<Item = Escape>>(ways: I) -> Escapes {
+        let mut met = HashSet::default();
+        Escapes(ways.into_iter().filter(|w| met.insert(w.clone())).collect())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Escapes {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Escapes, D::Error> {
+        Vec::<Escape>::deserialize(d).map(Escapes::from_iter)
+    }
 }
 
 /// An exit of a chase solved with no index: the question, with what the
@@ -156,8 +191,8 @@ pub struct AskCall {
     pub question: Question,
     pub args: crate::model::witnesses::reducers::PassedArgs,
     /// How many values the asker passes, where it knows (a spread nothing
-    /// measured, a question no call carried: unknown).
-    pub arity: Option<u32>,
+    /// measured gives the least, a question no call carried nothing).
+    pub arity: crate::model::witnesses::ArgCount,
     pub demand: crate::model::witnesses::reducers::Handed,
     /// Whether the question carries a receiver (the aux's base).
     pub on_receiver: bool,
@@ -193,10 +228,10 @@ pub enum Question {
     /// (`EdgeReads::nth_wait`): the value is `AskCall::otherwise` where they
     /// do, and the one argument, or no value at all, where one does not.
     /// Only a run whose answer is compared, never read, holds one.
-    HoldsIf(Vec<u32>),
+    HoldsIf(super::listed::Calls),
     /// As `HoldsIf`, where one of the calls is enough: a value any of them
     /// writes.
-    HoldsIfAny(Vec<u32>),
+    HoldsIfAny(super::listed::Calls),
 }
 
 /// What an operation answers on each receiver it was dispatched on.
@@ -219,7 +254,7 @@ pub struct SendCall {
     pub site: tree_sitter::Point,
     pub callee: crate::model::witnesses::Callee,
     pub args: crate::model::witnesses::reducers::PassedArgs,
-    pub exact: bool,
+    pub passes: crate::model::witnesses::ArgCount,
     pub demand: crate::model::witnesses::reducers::Handed,
     pub home: SendHome,
     pub cases: Cases,
@@ -237,6 +272,11 @@ pub enum SendHome {
 }
 
 impl SendCall {
+    /// Are `args` every value the call passes, each in its place?
+    pub fn whole(&self) -> bool {
+        self.passes == crate::model::witnesses::ArgCount::Exactly(self.args.len() as u32)
+    }
+
     /// The home of a call to `callee` met in `bag`.
     pub fn home_of(callee: &crate::model::witnesses::Callee, bag: &crate::model::witnesses::WitnessBag) -> SendHome {
         match callee.is_portable() {
@@ -270,6 +310,11 @@ struct AuxTable {
     by_shape: HashMap<u64, Vec<u32>>,
     /// The names this question gave a value (`forget_solved`).
     solved: HashSet<u32>,
+    /// The calls and member reads given cases (`set_send_cases`).
+    filled: Vec<u32>,
+    /// The unknowns, frames set aside among them, of every system that closed
+    /// over free names alone (`stand`).
+    standing: HashSet<u32>,
     /// What stands below this name came with the run (`Scope::with_exits`):
     /// the runs after it read it too, so a system given up here lets go of
     /// its value and not of it.
@@ -335,6 +380,15 @@ impl DeferredTable {
         self.unindex(k);
         self.map.insert(k, body);
         self.index(k);
+    }
+
+    /// Forget every frame but those `kept`, and who holds or waits for whom.
+    fn keep(&mut self, kept: impl Fn(&u32) -> bool) {
+        self.map.retain(|k, _| kept(k));
+        self.names.retain(|k, _| kept(k));
+        self.held_by.clear();
+        self.waits.clear();
+        self.waited.clear();
     }
 
     fn waits_for(&mut self, k: u32, frame: u32) {
@@ -617,15 +671,19 @@ pub struct Scope {
     depth: usize,
 }
 
-/// The questions one run left for other files, for the next run over the
-/// same bag to name alike (`Scope::keep_exits`).
+/// What one run left for other files to say, and what it says of that, for
+/// the next run over the same bag to name alike (`Scope::keep_exits`).
 #[derive(Default)]
-pub struct Exits(AuxTable);
+pub struct Exits {
+    aux: AuxTable,
+    /// The frames of the systems that stand.
+    deferred: DeferredTable,
+}
 
 impl Exits {
     /// Whether `name` stands for the same value in every run given these.
     pub fn hold(&self, name: u32) -> bool {
-        is_free(name) || self.0.map.contains_key(&name)
+        is_free(name) || self.aux.map.contains_key(&name) || self.deferred.contains_key(&name)
     }
 }
 
@@ -645,16 +703,28 @@ impl Scope {
     /// Forget what this scope minted, its aux and the frames it set aside: a
     /// run whose answer was copied out (a stored system) owns no name another
     /// query reads. All but the exits: each question another file answers
-    /// (`outside`), and each step taken from nothing the run minted but such
-    /// questions and steps (what a call that may write its argument leaves
-    /// in it). No close solves one, so it reads in the next run as in
-    /// this. `before` are those this run was given (`Scope::with_exits`).
+    /// (`outside`), and whatever is said of nothing the run minted but
+    /// exits, a call on one or a part read of one as much as a write. No
+    /// close solves one, so it reads in the next run as in this, and an
+    /// answer that names it serves there. No operation is left out by its
+    /// kind: a run would walk again all that led up to each one left out,
+    /// and one question a line makes that the lines squared.
+    /// `before` are those this run was given (`Scope::with_exits`).
     pub fn keep_exits(&self, before: Before) -> Exits {
         assert_eq!(OUTER.with(|o| o.borrow().len()), self.depth, "keep_exits on a scope that is not the innermost");
         let frames = FRAMES_OPEN.with(|f| std::mem::take(&mut *f.borrow_mut()));
-        let mut aux = Tables::take().aux;
+        let Tables { mut aux, mut deferred, .. } = Tables::take();
         FRAMES_OPEN.with(|f| *f.borrow_mut() = frames);
         aux.solved.clear();
+        // What a call answers on each class is worked out where it is read:
+        // its equation is the call, and the next run meets it so.
+        // A system that stands is met as it was solved, its cases with it.
+        for k in std::mem::take(&mut aux.filled) {
+            if aux.standing.contains(&k) {
+                continue;
+            }
+            aux.edit(k, |a| a.op.cases_mut().into_iter().for_each(|cases| cases.clear()));
+        }
         let new: Vec<u32> = match before.next <= aux_next() {
             true if ((aux_next() - before.next) as usize) < aux.len() => (before.next..aux_next()).filter(|k| aux.map.contains_key(k)).collect(),
             _ => aux.map.keys().copied().filter(|k| *k >= before.next).collect::<std::collections::BTreeSet<u32>>().into_iter().collect(),
@@ -662,15 +732,14 @@ impl Scope {
         assert_eq!(aux.len() - new.len(), before.len, "a run let go of a question it was given");
         // In the order they were minted, so what one is asked of is settled
         // before it.
+        let stands = |aux: &AuxTable, n: &u32| aux.standing.contains(n);
         for k in new {
-            let answered = aux.map.get(&k).is_some_and(|a| match &a.op {
-                AuxOp::Ask(ask) => ask.answer.as_ref() == Some(&outside()),
-                // Its cases are filled where it is read, with what that run made.
-                AuxOp::Send(_) | AuxOp::Member(_) => false,
-                AuxOp::Extend { .. } | AuxOp::Project(_) | AuxOp::Reference { .. } | AuxOp::Relay { .. } | AuxOp::Opened { .. } | AuxOp::When { .. } => true,
-            });
+            if stands(&aux, &k) {
+                continue;
+            }
+            let open = aux.map.get(&k).is_some_and(|a| !matches!(&a.op, AuxOp::Ask(ask) if ask.answer.as_ref() != Some(&outside())));
             // One that names nothing is no wait, and the next run may solve it.
-            let settled = answered && aux.names.get(&k).is_some_and(|ns| !ns.is_empty() && ns.iter().all(|n| is_free(*n) || (*n < k && aux.map.contains_key(n))));
+            let settled = open && aux.names.get(&k).is_some_and(|ns| !ns.is_empty() && ns.iter().all(|n| is_free(*n) || stands(&aux, n) || (*n < k && aux.map.contains_key(n))));
             if !settled {
                 aux.remove(&k);
             }
@@ -681,18 +750,20 @@ impl Scope {
         // on it. None of these waits: left in, each run's systems took in
         // what every run before had made of the same question.
         aux.held_by.clear();
-        Exits(aux)
+        deferred.keep(|k| aux.standing.contains(k));
+        Exits { aux, deferred }
     }
 
     /// This scope, just entered, holds `exits` as if it had minted them.
     pub fn with_exits(&self, exits: Exits) -> Before {
-        let before = Before { next: aux_next(), len: exits.0.len() };
+        let before = Before { next: aux_next(), len: exits.aux.len() };
         AUX.with(|a| {
             let mut a = a.borrow_mut();
             assert!(a.is_empty(), "exits come into a scope before it mints");
-            *a = exits.0;
+            *a = exits.aux;
             a.given = before.next;
         });
+        DEFERRED.with(|d| *d.borrow_mut() = exits.deferred);
         before
     }
 
@@ -788,6 +859,43 @@ pub fn waits_for(name: u32, frame: u32) {
     DEFERRED.with(|d| d.borrow_mut().waits_for(name, frame));
 }
 
+/// Close the system of frame `name`, set aside with `body`, where all it
+/// waits on is outside the query: free names, and systems that stand already.
+/// No frame above can add to it, so its unknowns are its solution as far as
+/// one is to be had here, and whatever is asked later names them as it does a
+/// free one. False, and nothing closed, where a frame open above is part of
+/// it, or where nothing outside holds it open: such a system is closed when
+/// its questions are answered (`set_aside_closed`), and kept standing it would
+/// be worked out again in every run it was handed to.
+pub fn stand(name: u32, body: &InferredType) -> bool {
+    let mut inside = system(name, body);
+    inside.push(name);
+    let own: HashSet<u32> = inside.iter().copied().collect();
+    let mut waits = false;
+    let mut only_outside = |n: &u32| {
+        let outside = is_free(*n) || is_standing(*n);
+        waits |= outside;
+        outside || own.contains(n)
+    };
+    let beneath = DEFERRED.with(|d| inside.iter().any(|k| d.borrow().waits.contains_key(k)));
+    if beneath || !inside.iter().all(|k| with_names(*k, |ns| ns.iter().all(&mut only_outside))) || !waits {
+        return false;
+    }
+    crate::util::ghost_stats::count("solver.system_stands");
+    AUX.with(|a| a.borrow_mut().standing.extend(inside));
+    true
+}
+
+/// Whether `name` is an unknown of a system that stands (`stand`).
+pub fn is_standing(name: u32) -> bool {
+    AUX.with(|a| a.borrow().standing.contains(&name))
+}
+
+/// Whether `t` waits on nothing the query has still to close.
+pub fn names_no_open_system(t: &InferredType) -> bool {
+    t.passes_named().iter().all(|n| is_free(*n) || is_standing(*n))
+}
+
 pub fn is_deferred(name: u32) -> bool {
     DEFERRED.with(|d| d.borrow().contains_key(&name))
 }
@@ -847,24 +955,26 @@ pub fn holds_frame_open_above(name: u32, t: &InferredType) -> bool {
     reached_until(t, &HashSet::default(), &|n| n != name && frame_open(n)).is_none()
 }
 
-/// Which names the system of frame `name` waits for, having no equation
-/// for them: a frame open above, whose system takes it, or a free name
-/// (`free`), which a reader of the stored system binds.
+/// Which names the system of frame `name` waits for, another's to supply: a
+/// frame open above, whose system takes it, or a free name (`free`), which a
+/// reader of the stored system binds. One that stands (`stand`) waits for
+/// such a reader itself, and so does all that reads it.
 pub fn waited_for_by(name: u32) -> impl Fn(u32) -> bool {
-    move |n| n != name && (is_free(n) || frame_open(n))
+    move |n| n != name && (is_free(n) || is_standing(n) || frame_open(n))
 }
 
 /// The unknowns `t` reaches without passing through one of `known`, or
-/// `None` where that comes to a name that has no equation and `stops`.
+/// `None` where that comes to a name that has no equation still to be read
+/// here and `stops`.
 /// `known` are unknowns that reach none, `t` read beside a system already
 /// taken in.
 pub fn reached_until(t: &InferredType, known: &HashSet<u32>, stops: &dyn Fn(u32) -> bool) -> Option<Vec<u32>> {
     let mut out: Vec<u32> = Vec::new();
     let mut open = false;
     walk_names(t, &mut |n| {
-        let unknown = is_unknown(n);
-        open |= !unknown && stops(n);
-        let go = unknown && !known.contains(&n);
+        let unread = is_unknown(n) && !is_standing(n);
+        open |= !unread && stops(n);
+        let go = unread && !known.contains(&n);
         if go {
             out.push(n);
         }
@@ -1196,6 +1306,19 @@ pub fn aux_reached(t: &InferredType) -> Vec<u32> {
     out
 }
 
+/// `aux_reached`, but for the unknowns of systems that stand.
+fn unsettled_reached(t: &InferredType) -> Vec<u32> {
+    let mut out: Vec<u32> = Vec::new();
+    walk_names(t, &mut |n| match is_unknown(n) && !is_standing(n) {
+        true => {
+            out.push(n);
+            Walk::Into
+        }
+        false => Walk::Past,
+    });
+    out
+}
+
 /// The system closing at frame `name`, whose body chased once is `body`:
 /// the frame's equation and every live aux unknown whose names lie inside
 /// the system (the frame, other aux of it). Solved by the order-free
@@ -1242,7 +1365,13 @@ const MOST_LEFT_OPEN: usize = 64;
 /// question no index has answered, and is small enough to leave to a reader
 /// with one.
 pub fn left_to_its_reader(name: u32, body: &InferredType) -> bool {
-    let inside = system(name, body);
+    waits_for_its_reader(&system(name, body))
+}
+
+/// Whether the system of the unknowns `inside` reads a question no index has
+/// answered, and is small enough to leave to a reader with one: solved here,
+/// the question would read as anything.
+fn waits_for_its_reader(inside: &[u32]) -> bool {
     inside.len() <= MOST_LEFT_OPEN && AUX.with(|a| inside.iter().any(|k| a.borrow().get(k).is_some_and(is_unanswered)))
 }
 
@@ -1455,7 +1584,9 @@ fn receiver_of(d: crate::solver::value::lower::Dispatched<'_, crate::model::file
 /// Fill the cases of the call or member read `name`.
 pub fn set_send_cases(name: u32, cases: Cases) {
     AUX.with(|a| {
-        a.borrow_mut().edit(name, |aux| {
+        let mut a = a.borrow_mut();
+        a.filled.push(name);
+        a.edit(name, |aux| {
             if let Some(held) = aux.op.cases_mut() {
                 *held = cases;
             }
@@ -1523,7 +1654,8 @@ pub fn close_live(passes: &[(u32, Option<InferredType>)], close: &dyn Fn(&[&Infe
 }
 
 /// The first unknown set aside (a deferred frame or an aux) whose system
-/// now holds nothing outside it: every name its equations held beyond the
+/// now holds nothing outside it and waits for no reader
+/// (`waits_for_its_reader`): every name its equations held beyond the
 /// system has closed (a closed name that reads as the top takes the names
 /// beside it with it), so no system still to be solved will take it. An
 /// unknown's value never waits on what holds it (an equation naming it
@@ -1548,7 +1680,10 @@ pub fn set_aside_closed() -> Option<(u32, Option<InferredType>, Vec<u32>)> {
     READY.with(|r| r.borrow_mut().extend(ready.into_iter().filter(taken)));
     while let Some(k) = READY.with(|r| r.borrow().first().copied()) {
         if is_live(k) && taken(&k) && !now_held_open(k) {
-            return Some((k, deferred_body(k), reached_from(k)));
+            let inside = reached_from(k);
+            if !waits_for_its_reader(&inside) {
+                return Some((k, deferred_body(k), inside));
+            }
         }
         READY.with(|r| r.borrow_mut().remove(&k));
     }
@@ -1614,8 +1749,7 @@ fn now_held_open(k: u32) -> bool {
 
 /// Whether the live unknown `k` reaches, through the names it holds and the
 /// frames it was asked beneath (`waits_for`), one still open, a frame
-/// name that is no live unknown, a question no index has answered, or an
-/// unknown the rows being read hold.
+/// name that is no live unknown, or an unknown the rows being read hold.
 /// `found` keeps what a walk settled: every unknown on the way to such a
 /// name, or every one it visited if it met none.
 fn held_open(k: u32, held: &Holders, found: &mut HashMap<u32, bool>, walked: &mut u64) -> bool {
@@ -1631,10 +1765,7 @@ fn held_open(k: u32, held: &Holders, found: &mut HashMap<u32, bool>, walked: &mu
             from.insert(n, at);
             stack.push(n);
         }
-        // A question no index has answered yet is its reader's, as
-        // `system_indexed` leaves it: solved here, it would read as anything.
-        let unanswered = AUX.with(|a| a.borrow().get(&at).is_some_and(is_unanswered));
-        let open = unanswered || held.contains(&at) || asked_beneath.is_some_and(frame_open) || with_names(at, |ns| {
+        let open = held.contains(&at) || asked_beneath.is_some_and(frame_open) || with_names(at, |ns| {
             for &n in ns.iter().filter(|n| **n != at) {
                 match is_live(n) {
                     true if found.get(&n) == Some(&true) => return true,
@@ -1715,7 +1846,7 @@ fn is_live(k: u32) -> bool {
 /// and nothing outside, found over the who-holds-whom index.
 fn system_indexed(name: u32, body: &InferredType) -> Vec<u32> {
     type Set = HashSet<u32>;
-    let reached: Set = aux_reached(body).into_iter().collect();
+    let reached: Set = unsettled_reached(body).into_iter().collect();
     // Both tables are read in place for the whole walk: a call visits about
     // a thousand candidates, and a copy of each one's names was the cost.
     AUX.with(|a| {
@@ -1725,7 +1856,7 @@ fn system_indexed(name: u32, body: &InferredType) -> Vec<u32> {
                 out.extend(a.held_by.get(&n).into_iter().flatten().copied());
                 out.extend(d.held_by.get(&n).into_iter().flatten().copied());
             };
-            let names_of = |k: u32| -> Option<&[u32]> { a.names.get(&k).or_else(|| d.names.get(&k)).map(Vec::as_slice) };
+            let names_of = |k: u32| -> Option<&[u32]> { if a.standing.contains(&k) { return None; } a.names.get(&k).or_else(|| d.names.get(&k)).map(Vec::as_slice) };
             let seed = |n: &u32| *n == name || reached.contains(n);
             // Whether `k` reaches a name nothing here supplies (a frame open
             // elsewhere), past the system's own. The first one met settles it:
@@ -1778,7 +1909,7 @@ fn system_indexed(name: u32, body: &InferredType) -> Vec<u32> {
                 buf.clear();
                 holders_of(n, &mut buf);
                 for &k in &buf {
-                    if !inside.contains(&k) && !leaves(k) {
+                    if !inside.contains(&k) && !a.standing.contains(&k) && !leaves(k) {
                         inside.insert(k);
                         stack.push(k);
                     }
@@ -1841,6 +1972,7 @@ pub fn forget_aux(names: &[u32]) {
         for n in names {
             if *n >= a.given {
                 a.remove(n);
+                a.standing.remove(n);
             }
         }
     });
@@ -1901,9 +2033,9 @@ fn write_path(hops: &[crate::model::file_analysis::WriteKey], replaces: bool) ->
     path
 }
 
-/// The escapes `by` (hops, whether it replaces) as the solver lays them.
-fn escape_paths(by: &[(Vec<crate::model::file_analysis::WriteKey>, bool)]) -> Vec<Vec<crate::solver::graph::Step>> {
-    crate::solver::graph::one_write_each(by.iter().map(|(hops, replaces)| write_path(hops, *replaces)).collect())
+/// The escapes `by` as the solver lays them.
+fn escape_paths(by: &Escapes) -> Vec<Vec<crate::solver::graph::Step>> {
+    crate::solver::graph::one_write_each(by.ways().iter().map(|(hops, replaces)| write_path(hops, *replaces)).collect())
 }
 
 impl SysKey {
@@ -1922,6 +2054,7 @@ impl SysKey {
                 EqTerm::Body(t) => (k.term(t)?, false),
                 EqTerm::Aux(a) => {
                     let base = k.term(&a.base)?;
+                    let itself = InferredType::pending(e.name, None);
                     let term = match &a.op {
                         AuxOp::Extend { hops, value, replaces } => {
                             let path = write_path(hops, *replaces);
@@ -1935,7 +2068,7 @@ impl SysKey {
                             KTerm::Read(Box::new(base), vec![Step::P(crate::model::file_analysis::projection_step(step))])
                         }
                         AuxOp::Relay { writes } => {
-                            let me = k.term(&InferredType::pending(e.name, None))?;
+                            let me = k.term(&itself)?;
                             let mut arms = vec![base];
                             for (hops, value) in writes {
                                 let value = match value {
@@ -1946,14 +2079,10 @@ impl SysKey {
                             }
                             KTerm::Join(arms)
                         }
-                        // One unknown per escape, so each reads the last.
                         AuxOp::Opened { by } => {
-                            let mut held = k.named(base);
-                            for path in escape_paths(by) {
-                                let opened = KTerm::Extend(Box::new(held.clone()), path, Box::new(KTerm::Const(C::NoValue)));
-                                held = k.named(KTerm::Join(vec![held, opened]));
-                            }
-                            held
+                            let me = k.term(&itself)?;
+                            let opened = escape_paths(by).into_iter().map(|path| KTerm::Extend(Box::new(me.clone()), path, Box::new(KTerm::Const(C::NoValue))));
+                            KTerm::Join(std::iter::once(base).chain(opened).collect())
                         }
                         // The parts the shapes hold, and what each class
                         // answers for its own; a receiver answering nothing
@@ -2111,24 +2240,12 @@ pub fn write_closed(
     // spreads only a list of values. Owner: the solver port thread.
     let spread;
     let value = match (hops.last(), value) {
-        (Some(crate::model::file_analysis::WriteKey::Insert), Some(v)) => {
+        (Some(crate::model::file_analysis::WriteKey::Insert(_)), Some(v)) => {
             spread = v.dereferenced(false);
             spread.as_ref().or(Some(v))
         }
         (_, v) => v,
     };
-    // The solver holds a value as a tree, so a value the registry holds
-    // shared (literals each holding the one before twice) unfolds as 2^n on
-    // the way in and again on the way out; past a bound that write stays the
-    // registry's.
-    // TODO(shared-print): take and print shared lists as the wire's `Ref`s
-    // so a shared value is one node. Owner: the solver port thread.
-    // Sized before the wire is made: making it is the cost the bound saves.
-    let size = base.expanded_nodes().saturating_add(value.map_or(0, InferredType::expanded_nodes));
-    if size > WRITE_SIZE_BOUND as u64 {
-        crate::util::ghost_stats::count("extend.native_too_big");
-        return Closed::Declined;
-    }
     let rules = lang_rules(order);
     // A write is a function of its four inputs and the language's rule, and
     // a value written once is written again at every read that lays it: the
@@ -2217,15 +2334,14 @@ pub fn lazy_named<'t>(x: &'t InferredType, names: &[String]) -> Option<&'t crate
     }
 }
 
-/// `base` after escapes through each of `writes` (hops, whether it replaces)
-/// that may have run: `base` joined with what each leaves, in one question to
+/// `base` after the escapes `by`, each of which may have run: `base` joined with what each leaves, in one question to
 /// the solver. `None` where the solver cannot hold the value: an unknown
 /// named in it, or a right side put off that a write looks into.
-pub fn opened_closed(base: &InferredType, writes: &[(Vec<crate::model::file_analysis::WriteKey>, bool)], order: &dyn crate::model::file_analysis::TypeOrder) -> Option<InferredType> {
-    if !base.passes_named().is_empty() || base.expanded_nodes() > WRITE_SIZE_BOUND as u64 {
+pub fn opened_closed(base: &InferredType, by: &Escapes, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<InferredType> {
+    if !base.passes_named().is_empty() || crate::model::file_analysis::printed_size(base) > WRITE_SIZE_BOUND {
         return None;
     }
-    crate::solver::value::join::opened_in_store(base, &escape_paths(writes), order)
+    crate::solver::value::join::opened_in_store(base, &escape_paths(by), order)
 }
 
 /// `write_closed`'s write, laid by the solver.
@@ -2235,24 +2351,46 @@ fn lay_closed(base: &InferredType, value: Option<&InferredType>, hops: &[crate::
     // budget cuts would lose what the registry holds whole, so that write
     // stays the registry's.
     use crate::model::file_analysis::printed_size;
-    let budget = printed_size(base) + value.map_or(0, printed_size) + path.len() + crate::solver::graph::PRINT_BUDGET;
-    let cfg = crate::solver::graph::SolveConfig { width_cap: usize::MAX, rules, ..crate::solver::graph::SolveConfig::new(&crate::model::file_analysis::SOLVER_RULES) };
     use crate::solver::value::store::{charge, ValueStores, Written};
-    let written = crate::model::witnesses::registry::with_scope_held(|stores: &mut ValueStores<crate::model::file_analysis::EngineKinds>| stores.with(cfg, |store| store.write(base, path, value, budget)));
-    let out = match written {
-        Written::Value(v) => v,
-        Written::Refused => return Closed::Declined,
-        Written::Lazy(names) => return Closed::Lazy(names),
-        Written::Cut => {
-            crate::util::ghost_stats::count("extend.native_print_cut");
-            return Closed::Declined;
+    let cfg = crate::solver::graph::SolveConfig { width_cap: usize::MAX, rules, ..crate::solver::graph::SolveConfig::new(&crate::model::file_analysis::SOLVER_RULES) };
+    let mut looks_into = Vec::new();
+    let out = crate::solver::value::focus::written(base, &path, value, cfg.rules.list_into_map, &mut |base, value| {
+        // The solver holds a value as a tree, so a value the registry holds
+        // shared (literals each holding the one before twice) unfolds as 2^n on
+        // the way in and again on the way out; past a bound that write stays the
+        // registry's.
+        // TODO(shared-print): take and print shared lists as the wire's `Ref`s
+        // so a shared value is one node. Owner: the solver port thread.
+        let size = printed_size(base).saturating_add(value.map_or(0, printed_size));
+        if size > WRITE_SIZE_BOUND {
+            crate::util::ghost_stats::count("extend.native_too_big");
+            return None;
         }
-    };
-    charge(&[base].into_iter().chain(value).collect::<Vec<_>>(), out.as_ref());
-    out.map_or(Closed::Declined, Closed::Laid)
+        let budget = size + path.len() + crate::solver::graph::PRINT_BUDGET;
+        let written = crate::model::witnesses::registry::with_scope_held(|stores: &mut ValueStores<crate::model::file_analysis::EngineKinds>| stores.with(cfg.clone(), |store| store.write(base, path.clone(), value, budget)));
+        let out = match written {
+            Written::Value(v) => v,
+            Written::Refused => None,
+            Written::Lazy(names) => {
+                looks_into = names;
+                None
+            }
+            Written::Cut => {
+                crate::util::ghost_stats::count("extend.native_print_cut");
+                None
+            }
+        };
+        charge(&[base].into_iter().chain(value).collect::<Vec<_>>(), out.as_ref());
+        out
+    });
+    match out {
+        _ if !looks_into.is_empty() => Closed::Lazy(looks_into),
+        Some(v) => Closed::Laid(v),
+        None => Closed::Declined,
+    }
 }
 
-/// Type nodes (`InferredType::expanded_nodes`) a closed write may take in
+/// Type nodes (`printed_size`) a closed write may take in
 /// (`write_closed`).
 const WRITE_SIZE_BOUND: usize = 1 << 14;
 
@@ -2431,6 +2569,29 @@ mod tests {
         serde_json::from_value(v).expect("an engine type")
     }
 
+    /// `sub f { return [g(), g(), ..] }`, each `g` one only the reader's index
+    /// can answer. The reader is left a small `f` to solve, and a large one is
+    /// solved where its frame closes: every question on it would solve it again.
+    #[test]
+    fn a_frame_too_large_for_its_reader_is_solved_where_it_closes() {
+        use crate::model::file_analysis::{ListForm, Seq};
+        let ask = |n: u32| {
+            let handed = crate::model::witnesses::reducers::Handed { demand: None, forwarded: false };
+            let ask = AskCall { question: Question::HoldsIf(vec![n].into()), args: Default::default(), arity: crate::model::witnesses::ArgCount::NoCall, demand: handed, on_receiver: false, answer: None, otherwise: None };
+            mint_aux(InferredType::String, AuxOp::Ask(Box::new(ask)))
+        };
+        let close = |asks: usize| {
+            let _scope = Scope::enter();
+            let slots: Vec<InferredType> = (0..asks as u32).map(ask).collect();
+            defer_frame(1, InferredType::Sequence(Seq::tuple(slots.into(), ListForm::Ref)));
+            let closed = set_aside_closed().map(|(k, ..)| k);
+            forget_aux(&[1]);
+            closed
+        };
+        assert_eq!(close(MOST_LEFT_OPEN), None);
+        assert_eq!(close(MOST_LEFT_OPEN + 1), Some(1));
+    }
+
     fn hold(pass: u32) -> Value {
         json!({ "Pending": { "pass": pass, "so_far": null, "part": [] } })
     }
@@ -2447,6 +2608,66 @@ mod tests {
         assert!(format!("{v:?}").contains("String"), "{v:?}");
     }
 
+    /// A frame that waits on a free name stands. What it holds that waits on
+    /// nothing is still solved, once, and then let go.
+    #[test]
+    fn a_part_that_waits_on_nothing_leaves_a_system_that_stands() {
+        let _scope = Scope::enter();
+        let part = |of: InferredType| {
+            let t = mint_aux(of, AuxOp::Opened { by: [(vec![crate::model::file_analysis::WriteKey::Unknown], false)].into_iter().collect() });
+            (t.passes_named()[0], t)
+        };
+        let (closed, a) = part(InferredType::ClassName("A".into()));
+        let (waits, b) = part(free(0));
+        let body = ty(json!({ "Union": [hold(7), a, b] }));
+        defer_frame(7, body.clone());
+        assert!(stand(7, &body));
+        assert!([7, closed, waits].into_iter().all(is_standing));
+        REREAD.with(|r| r.borrow_mut().insert(closed));
+        assert_eq!(set_aside_closed().map(|(k, _, inside)| (k, inside)), Some((closed, vec![closed])));
+        forget_aux(&[closed]);
+        assert_eq!(set_aside_closed().map(|(k, ..)| k), None);
+        assert!(is_standing(waits) && !is_standing(closed));
+        forget_aux(&[7, waits]);
+    }
+
+    /// A frame open above is part of the system: it can add to it still.
+    #[test]
+    fn a_system_under_an_open_frame_does_not_stand() {
+        let _scope = Scope::enter();
+        frame_opens(3);
+        let body = ty(json!({ "Union": ["String", hold(3)] }));
+        defer_frame(7, body.clone());
+        assert!(!stand(7, &body));
+        frame_closes(3);
+        forget_aux(&[7]);
+    }
+
+    /// A loop on itself alone waits for no name another supplies: it is closed
+    /// here once its questions are answered.
+    #[test]
+    fn a_system_nothing_outside_holds_open_does_not_stand() {
+        let _scope = Scope::enter();
+        let body = ty(json!({ "Union": ["String", hold(7)] }));
+        defer_frame(7, body.clone());
+        assert!(!stand(7, &body));
+        forget_aux(&[7]);
+    }
+
+    /// What reads a system that stands waits as long as that one does: its
+    /// calls are for the reader that binds the free name.
+    #[test]
+    fn a_reader_of_a_system_that_stands_waits_with_it() {
+        let _scope = Scope::enter();
+        let body = free(0);
+        defer_frame(7, body.clone());
+        assert!(stand(7, &body));
+        let reads = |t: InferredType| reached_until(&t, &HashSet::default(), &waited_for_by(8)).is_none();
+        assert!(reads(ty(json!({ "Union": ["Numeric", hold(7)] }))));
+        assert!(!reads(ty(json!({ "Union": ["Numeric", hold(8)] }))));
+        forget_aux(&[7]);
+    }
+
     #[test]
     fn a_hold_of_a_frame_outside_the_system_is_refused() {
         let t = ty(json!({ "Union": ["String", hold(3)] }));
@@ -2457,8 +2678,8 @@ mod tests {
         AuxOp::Send(Box::new(SendCall {
             site: tree_sitter::Point::default(),
             callee: crate::model::witnesses::Callee::Method { name: "m".into(), lookup: crate::model::witnesses::Lookup::Receiver, constructs: false },
+            passes: crate::model::witnesses::ArgCount::Exactly(args.len() as u32),
             args: crate::model::witnesses::reducers::PassedArgs::new(args),
-            exact: true,
             demand: crate::model::witnesses::reducers::Handed { demand: None, forwarded: false },
             home: SendHome::Index,
             cases,

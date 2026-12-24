@@ -128,7 +128,8 @@ Consumers: `Backend::republish_dirty` re-enriches open Perl
 documents on a Changed verdict (through `OpenDocs::enrich_open`, the one
 open-doc enrichment writer; the open doc's own record is its build-time
 `Document::baseline_surface`, so enrichment never reaches a freshness
-record); `PackInvalidator::file_changed`'s gate
+record; it is projected when the record first asks, off the message
+pipeline, so an edit answers its own file's verbs without paying it); `PackInvalidator::file_changed`'s gate
 (`src/index/pack_invalidator.rs`) re-analyzes the changed file first and
 records its surface — an Unchanged verdict skips consumer eviction and
 re-analysis entirely, open-document re-gathers included (a deep-header

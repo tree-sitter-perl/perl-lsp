@@ -1,12 +1,12 @@
 #!/usr/bin/env perl
 # Writes the generated cases of the shape stress corpus into lib/: the ones
-# whose size is the point (a chain is as long as its source).
+# whose size is the point (a chain is as long as its source), and the ones
+# made of several files, each a directory of its own.
 use strict;
 use warnings;
 my $lib = shift // 'lib';
 sub emit_as { my ($file, $text) = @_; open my $fh, ">", "$lib/$file" or die $!; print $fh $text; close $fh }
 sub emit { my ($name, $body) = @_; open my $fh, '>', "$lib/$name.pm" or die $!; print $fh "package $name;\nsub new { bless {}, shift }\n$body\n1;\n"; close $fh }
-sub emit_as { my ($file, $text) = @_; open my $fh, '>', "$lib/$file" or die $!; print $fh $text; close $fh }
 
 # A chain of N subs, each holding the next one's answer under FAN keys.
 sub chain {
@@ -148,6 +148,44 @@ for my $n (200, 800) {
         "class C$i { union { int u$i; char c$i; }; int p$i; public: int m$i(int x) { int y = x; C$j* o = nullptr; o->m$j(y); return p$i + u$i; } };\nint f$i(int a) { int b = a; return f$j(b); }\n" }));
 }
 
+# One list or one chain N long, of each kind a language has: which of its
+# siblings a node is, what encloses it and which statements a block holds are
+# the syntax tree's to answer without reading the list again. `tree.` counts
+# the children listed and the steps climbed. A query document that pairs each
+# item with every later one, or keeps a match open per level of a chain,
+# counts nothing and dies on the wall instead.
+for my $n (1000, 4000) {
+    my $each = sub { my ($join, $item) = @_; join $join, map { $item->($_) } 1 .. $n };
+    emit("LongPerl$n", join('',
+        "sub args { my \$x = shift; f(" . $each->(', ', sub { '$x' }) . ") }\n",
+        "sub refs { my \$x = shift; f(" . $each->(', ', sub { '\\$x' }) . ") }\n",
+        "sub joined { my \$x = shift; my \$y = " . $each->(' . ', sub { '$x' }) . "; return \$y }\n",
+        "sub leaves { my \$x = shift;\n" . $each->('', sub { "    return $_[0] if \$x;\n" }) . "}\n",
+        "sub arms { my \$x = shift;\n    if (\$x == 0) { return 0 }\n" . $each->('', sub { "    elsif (\$x == $_[0]) { \$x }\n" }) . "}\n"));
+    emit("LongSets$n", "sub sets { my \$x = shift; my \$y;\n    if (\$x == 0) { \$y = 0 }\n" . $each->('', sub { "    elsif (\$x == $_[0]) { \$y = $_[0] }\n" }) . "    return \$y }\n"
+        . "sub counts {\n    if (\@_ == 0) { return 0 }\n" . $each->('', sub { "    elsif (\@_ == $_[0]) { return $_[0] }\n" }) . "}\n"
+        . "sub leaves { local \$_ = shift; for my \$x (\@_) { local \$_ = \$x;\n    if (\$x == 0) { last }\n" . $each->('', sub { "    elsif (\$x == $_[0]) { next }\n" }) . "} }\n"
+        . "sub picks { my \$x = shift; return \$x == 0 ? g(0)\n" . $each->('', sub { "    : \$x == $_[0] ? g($_[0])\n" }) . "    : g(\$x) }\n"
+        . "sub tries { (my \$t0 = g(0))\n" . $each->('', sub { "    || (my \$t$_[0] = g($_[0]))\n" }) . "    || 0 }\n");
+    emit("LongSections$n", $each->('', sub { "package LongSections${n}::P$_[0]; our \@ISA = ('LongSections${n}::Ext$_[0]'); sub own$_[0] { $_[0] }\n" }));
+    emit_as("LongPhp$n.php", join('', "<?php\n",
+        "function args(\$x) { h(" . $each->(', ', sub { 'g($x)' }) . "); }\n",
+        "function params(" . $each->(', ', sub { "\$p$_[0]" }) . ") {}\n",
+        "function joined(\$x) { \$s = 'a' . " . $each->(' . ', sub { '$x' }) . "; return \$s; }\n",
+        "function arms(\$x) { if (\$x) {} " . $each->("\n", sub { "elseif (\$x == $_[0]) { g(\$x); }" }) . " }\n"));
+    emit_as("LongPy$n.py", join('',
+        "def args(x):\n    h(" . $each->(', ', sub { 'g(x)' }) . ")\n",
+        "def params(" . $each->(', ', sub { "p$_[0]" }) . "):\n    pass\n",
+        "def joined(x):\n    s = 1 + " . $each->(' + ', sub { 'x' }) . "\n    return s\n",
+        "def arms(x):\n    if x == 0:\n        return 0\n" . $each->('', sub { "    elif x == $_[0]:\n        return $_[0]\n" }),
+        "class Methods:\n" . $each->('', sub { "    def m$_[0](self):\n        return 1\n" }),
+        $each->('', sub { "\@decorated\n" }) . "def last():\n    pass\n"));
+    emit_as("LongCpp$n.cpp", join('',
+        "int g(int);\nvoid args(int x) { h(" . $each->(', ', sub { 'g(x)' }) . "); }\n",
+        "int joined(int x) { int s = " . $each->(' + ', sub { 'x' }) . "; return s; }\n",
+        "int leaves(int x) {\n" . $each->('', sub { "    if (x == $_[0]) return $_[0];\n" }) . "    return 0;\n}\n"));
+}
+
 # One literal wider than a value store keeps, joined with another value by
 # each of N subs: a store emptied after every join lays the literal N times.
 {
@@ -181,4 +219,26 @@ for my $n (750, 3000) {
     };
     emit("FileTable$n", 'our $table = {' . "\n" . $table->('{', '}') . "};\n");
     emit_as("FileTablePhp$n.php", "<?php\nreturn [\n" . $table->('[', ']') . "];\n");
+}
+for my $n (16, 128) {
+    # One file that declares N packages (Camelcade's `_Deparsed_XSubs.pm`
+    # declares about a thousand), each with a parent and a sub of its own and
+    # one every package has.
+    emit("ManyPackages$n", join('', map { "package ManyPackages::P$_; our \@ISA = ('ManyPackages::Ext$_'); sub own$_ { $_ } sub new { bless {}, shift }\n" } 0 .. $n - 1));
+}
+for my $n (16, 128) {
+    # One package filled by N files, each calling into the next (FHEM's
+    # `main`, 534 files).
+    mkdir "$lib/OnePackage$n" or die $!;
+    for my $i (0 .. $n - 1) {
+        open my $fh, '>', "$lib/OnePackage$n/m$i.pm" or die $!;
+        print $fh "package main;\n", (map { "sub m${i}_$_ { m@{[($i + 1) % $n]}_$_() }\n" } 1 .. 10), "1;\n";
+    }
+}
+
+# One chain of N calls. The receiver of each call is the whole chain before
+# it, so a call that keeps its receiver's text holds N times N.
+for my $n (1000, 4000) {
+    my $calls = join '', map { "\n    ->where('col$_', 'value$_')" } 1 .. $n;
+    emit_as("LongChainPhp$n.php", "<?php\nfunction build(\$q) {\n    return \$q$calls;\n}\n");
 }

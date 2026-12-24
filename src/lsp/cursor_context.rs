@@ -199,7 +199,8 @@ pub fn detect_cursor_context(
                 let var_prefix = prefix[..prefix.len() - 2].trim_end();
                 let var_text = extract_invocant_from_prefix(var_prefix);
                 if !var_text.is_empty() {
-                    let owner_type = resolve_text_invocant(var_text, point, analysis, module_index);
+                    let at = Point::new(point.row, var_prefix.len() - var_text.len());
+                    let owner_type = resolve_text_invocant(var_text, at, analysis, module_index);
                     return CursorContext::HashKey {
                         owner_type,
                         var_text: var_text.to_string(),
@@ -212,7 +213,8 @@ pub fn detect_cursor_context(
             // it opens a braced variable name, the sigil trigger below.
             let var_text = extract_invocant_from_prefix(prefix);
             if var_text.len() > 1 && var_text.starts_with('$') {
-                let owner_type = resolve_text_invocant(var_text, point, analysis, module_index);
+                let at = Point::new(point.row, prefix.len() - var_text.len());
+                let owner_type = resolve_text_invocant(var_text, at, analysis, module_index);
                 return CursorContext::HashKey {
                     owner_type,
                     var_text: var_text.to_string(),
@@ -230,8 +232,9 @@ pub fn detect_cursor_context(
             let prefix = check[..check.len() - 2].trim_end();
             let invocant = extract_invocant_from_prefix(prefix);
             if !invocant.is_empty() {
-                let invocant_type = resolve_text_invocant(invocant, point, analysis, module_index);
-                return CursorContext::Method { invocant_type, receiver: WrittenReceiver::name(invocant) };
+                let start = Point::new(point.row, prefix.len() - invocant.len());
+                let invocant_type = resolve_text_invocant(invocant, start, analysis, module_index);
+                return CursorContext::Method { invocant_type, receiver: WrittenReceiver::name(invocant, start) };
             }
         }
     }
@@ -331,21 +334,21 @@ fn is_perl_package_name(s: &str) -> bool {
 
 /// The receiver at `node`, as the build records one.
 fn written_receiver(node: Node, source: &[u8]) -> WrittenReceiver {
-    let spelled = crate::cst::invocant_spelling(node, source).unwrap_or_default();
-    WrittenReceiver { invocant: crate::model::conventions::Invocant::assume_canonical(spelled), span: Some(node_to_span(node)) }
+    let invocant = crate::cst::written_invocant(node, source).unwrap_or(crate::model::conventions::Invocant::Expr);
+    WrittenReceiver { invocant, span: node_to_span(node) }
 }
 
 /// Without an analysis there is no sub table or use-map to consult, so a
 /// bareword is its own spelling and nothing else has an answer.
 fn resolve_text_invocant(
     text: &str,
-    point: Point,
+    start: Point,
     analysis: Option<&FileAnalysis>,
     module_index: Option<&dyn CrossFileLookup>,
 ) -> Option<InferredType> {
     use crate::model::conventions::InvocantText;
     match (analysis, InvocantText::parse(text)) {
-        (Some(a), _) => a.written_receiver_type(&WrittenReceiver::name(text), point, module_index),
+        (Some(a), _) => a.written_receiver_type(&WrittenReceiver::name(text, start), module_index),
         (None, InvocantText::Bareword(b)) => Some(object_of(b.to_string())),
         (None, _) => None,
     }
@@ -560,7 +563,7 @@ pub fn detect_cursor_context_tree_with_index(
                                 if parent.is(Kind::AmbiguousFunctionCallExpression)
                                     || parent.is(Kind::FunctionCallExpression)
                                 {
-                                    return Some(method_context_on(parent, source, point, analysis, module_index));
+                                    return Some(method_context_on(parent, source, analysis, module_index));
                                 }
                             }
                         }
@@ -578,7 +581,7 @@ pub fn detect_cursor_context_tree_with_index(
                                 continue;
                             }
                         }
-                        return Some(method_context_on(invocant_node, source, point, analysis, module_index));
+                        return Some(method_context_on(invocant_node, source, analysis, module_index));
                     }
                 }
             }
@@ -676,9 +679,9 @@ fn resolve_node_type(
         Kind::Scalar | Kind::Array | Kind::Hash => {
             let text = node.utf8_text(source).ok()?;
             let at = analysis.read_at(span).unwrap_or(crate::model::witnesses::ReadPoint::position(point));
-            analysis.inferred_type_via_bag_ctx(text, at, module_index).or_else(|| analysis.expr_type_at_span(span, module_index))
+            analysis.variable_type_whole(text, at, module_index).or_else(|| analysis.expr_type_whole(span, module_index))
         }
-        _ => analysis.expr_type_at_span(span, module_index),
+        _ => analysis.expr_type_whole(span, module_index),
     }
 }
 
@@ -696,12 +699,11 @@ pub fn resolve_expression_type(
 fn method_context_on(
     node: Node,
     source: &[u8],
-    point: Point,
     analysis: &FileAnalysis,
     module_index: Option<&dyn CrossFileLookup>,
 ) -> CursorContext {
     let receiver = written_receiver(node, source);
-    CursorContext::Method { invocant_type: analysis.written_receiver_type(&receiver, point, module_index), receiver }
+    CursorContext::Method { invocant_type: analysis.written_receiver_type(&receiver, module_index), receiver }
 }
 
 /// The key slot on the hash `base` yields: its type, its text, and, for
@@ -801,7 +803,7 @@ fn detect_from_error_node(
         if saw_brace {
             return Some(key_context_on(expr, source, point, analysis, module_index));
         }
-        return Some(method_context_on(expr, source, point, analysis, module_index));
+        return Some(method_context_on(expr, source, analysis, module_index));
     }
 
     None
@@ -1324,12 +1326,15 @@ pub fn build_plugin_query_context(
         CallFrame {
             is_method: c.is_method,
             name: c.name.clone(),
-            receiver_text: c.receiver.as_ref().map(|r| r.text().to_string()),
+            receiver_text: c.receiver.as_ref().and_then(|r| {
+                let node = tree.root_node().descendant_for_point_range(r.span.start, r.span.end)?;
+                Some(node.utf8_text(source).ok()?.to_string())
+            }),
             // Every class the receiver may be, joined: a union receiver
             // reaches the hook as the union it is.
             receiver_type: {
                 let classes: Vec<_> = analysis
-                    .written_receiver_classes(c.receiver.as_ref(), point, module_index)
+                    .written_receiver_classes(c.receiver.as_ref(), module_index)
                     .into_iter()
                     .map(object_of)
                     .collect();

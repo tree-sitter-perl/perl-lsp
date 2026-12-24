@@ -53,7 +53,7 @@ pub struct RefTable {
     by_target: HashMap<SymbolId, Vec<usize>>,
 
     /// The refs by the place each covers, worked out when first asked. No
-    /// edit moves a ref, so only a change of which refs there are drops it.
+    /// edit can move a ref (`RefFacts`), so only a change of which refs there are drops it.
     #[serde(skip, default)]
     placed: OnceLock<Nesting>,
 
@@ -143,10 +143,11 @@ impl RefTable {
         Rows::of(&self.refs)
     }
 
-    pub fn every_mut(&mut self) -> std::slice::IterMut<'_, Ref> {
+    /// Every ref in order, to change what is known of it.
+    pub fn every_mut(&mut self) -> impl Iterator<Item = RefFacts<'_>> {
         self.touched();
         count_read::<Ref>(self.refs.len());
-        self.refs.iter_mut()
+        self.refs.iter_mut().map(RefFacts)
     }
 
     pub fn len(&self) -> usize {
@@ -361,10 +362,21 @@ impl std::ops::Index<usize> for RefTable {
     }
 }
 
-impl std::ops::IndexMut<usize> for RefTable {
-    fn index_mut(&mut self, i: usize) -> &mut Ref {
-        self.touched();
-        &mut self.refs[i]
+/// A filed ref as a pass may change it: what it means, never where it is or
+/// what it is spelled, which the table files it by (`placed`).
+pub struct RefFacts<'a>(&'a mut Ref);
+
+impl std::ops::Deref for RefFacts<'_> {
+    type Target = Ref;
+
+    fn deref(&self) -> &Ref {
+        self.0
+    }
+}
+
+impl RefFacts<'_> {
+    pub fn binding(&mut self) -> &mut Option<RefBinding> {
+        &mut self.0.binding
     }
 }
 

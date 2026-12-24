@@ -9,6 +9,7 @@
 use std::ops::Deref;
 
 use super::graph::{Arm, Slot};
+use super::mix::Underway;
 
 /// Says a list's layout came from [`Arm::seq`]: only this module makes one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -35,7 +36,7 @@ impl Arms {
 
     /// Joins `arm` in. `join` answers the one arm two arms make, or `None`
     /// where they stand side by side; what it makes meets the rest in turn.
-    pub(super) fn join_in(&mut self, mut arm: Arm, mut join: impl FnMut(&Arm, &Arm) -> Option<Arm>) {
+    pub(super) fn join_in(&mut self, _: &Underway, mut arm: Arm, mut join: impl FnMut(&Arm, &Arm) -> Option<Arm>) {
         while let Some((i, joined)) = self.0.iter().enumerate().find_map(|(i, held)| Some((i, join(held, &arm)?))) {
             // in order, so the place `arm` goes is a search away
             self.0.remove(i);
@@ -131,7 +132,7 @@ mod tests {
         for order in [["A", "B", "C", "AA"], ["AA", "C", "B", "A"], ["B", "AA", "A", "C"], ["C", "A", "AA", "B"]] {
             let mut arms = Arms::default();
             for x in order {
-                arms.join_in(atom(x), rule);
+                arms.join_in(&super::super::mix::Passing::begin(0, None).1, atom(x), rule);
             }
             assert_eq!(arms, Arms::one(atom("Z")), "{order:?}");
         }

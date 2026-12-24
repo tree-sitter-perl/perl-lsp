@@ -38,7 +38,7 @@ fn test_detect_method_context() {
         ctx,
         CursorContext::Method {
             invocant_type: None,
-            receiver: WrittenReceiver::name("$obj"),
+            receiver: WrittenReceiver::name("$obj", Point::new(0, 20)),
         }
     );
 }
@@ -52,7 +52,7 @@ fn test_detect_method_context_mid_word() {
         ctx,
         CursorContext::Method {
             invocant_type: None,
-            receiver: WrittenReceiver::name("$p"),
+            receiver: WrittenReceiver::name("$p", Point::new(0, 0)),
         }
     );
 }
@@ -65,7 +65,7 @@ fn test_detect_method_context_class_mid_word() {
         ctx,
         CursorContext::Method {
             invocant_type: Some(InferredType::ClassName("Foo".to_string())),
-            receiver: WrittenReceiver::name("Foo"),
+            receiver: WrittenReceiver::name("Foo", Point::new(0, 0)),
         }
     );
 }
@@ -145,7 +145,7 @@ fn test_detect_class_method_context() {
         ctx,
         CursorContext::Method {
             invocant_type: Some(InferredType::ClassName("Calculator".to_string())),
-            receiver: WrittenReceiver::name("Calculator"),
+            receiver: WrittenReceiver::name("Calculator", Point::new(0, 0)),
         }
     );
 }
@@ -347,10 +347,7 @@ fn test_tree_context_simple_var_method() {
         ctx,
         Some(CursorContext::Method {
             invocant_type: Some(InferredType::ClassName("Foo".to_string())),
-            receiver: WrittenReceiver {
-                span: Some(Span { start: Point::new(1, 0), end: Point::new(1, 4) }),
-                ..WrittenReceiver::name("$obj")
-            },
+            receiver: WrittenReceiver::name("$obj", Point::new(1, 0)),
         })
     );
 
@@ -360,7 +357,7 @@ fn test_tree_context_simple_var_method() {
         ctx,
         CursorContext::Method {
             invocant_type: Some(InferredType::ClassName("Foo".to_string())),
-            receiver: WrittenReceiver::name("$obj"),
+            receiver: WrittenReceiver::name("$obj", Point::new(1, 0)),
         }
     );
 }

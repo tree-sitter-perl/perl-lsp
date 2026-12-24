@@ -8,7 +8,7 @@
 //! nothing, live or by an answer it is handed (`docs/adr/answer-memo.md`
 //! §Cut answers).
 
-use super::{CostNode, Fixed, Runs, LOG, TICK};
+use super::{CostNode, Fixed, Reach, LOG, TICK};
 use std::cell::RefCell;
 use std::sync::Arc;
 
@@ -31,7 +31,7 @@ struct Lane {
     ended: bool,
     /// What its hits were found to enter, so an answer they share is looked
     /// through once.
-    looked: Runs,
+    looked: Reach,
 }
 
 thread_local! {
@@ -113,7 +113,7 @@ pub(super) fn run<R>(f: impl FnOnce() -> R) -> (R, bool) {
     OPEN.with(|o| {
         let mut o = o.borrow_mut();
         let beneath = o.questions.len();
-        o.lanes.push(Lane { beneath, ended: false, looked: Runs::default() });
+        o.lanes.push(Lane { beneath, ended: false, looked: Reach::default() });
     });
     let close = Close;
     let r = f();
@@ -144,12 +144,11 @@ pub(super) fn ends_at_hit(node: &Arc<CostNode>) -> bool {
         let lane = o.lanes.last_mut()?;
         let (first, beneath) = (&o.first, lane.beneath);
         let mut found: Option<usize> = None;
-        for run in node.runs().iter() {
-            for (lo, hi) in lane.looked.gaps(run) {
-                run.log.each_entered(lo, hi, |q| found = found.into_iter().chain(first.get(&q).copied().filter(|&at| at < beneath)).min());
-            }
-            lane.looked.lay(run);
-        }
+        let reach = node.reach();
+        reach.each_past(&lane.looked, &mut |log, lo, hi| {
+            log.each_entered(lo, hi, |q| found = found.into_iter().chain(first.get(&q).copied().filter(|&at| at < beneath)).min());
+        });
+        lane.looked = lane.looked.union(reach);
         found
     });
     at.inspect(|&at| end_lanes_beneath(at)).is_some()

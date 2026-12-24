@@ -659,7 +659,7 @@ fn test_self_completion_walks_ancestors() {
     let source = "package Base;\nsub inherited_m { 1 }\npackage Child;\nuse parent -norequire, 'Base';\nsub own_m {\n  my $class = shift;\n  my $self = $class->SUPER::new;\n  $self->\n}\n";
     let fa = build_fa(source);
     let names: Vec<String> = fa
-        .complete_methods(Some(&fa.written_receiver_classes(Some(&crate::model::file_analysis::WrittenReceiver::name("$self")), Point::new(7, 9), None)), None)
+        .complete_methods(Some(&fa.written_receiver_classes(Some(&crate::model::file_analysis::WrittenReceiver::name("$self", Point::new(7, 9))), None)), None)
         .into_iter()
         .map(|c| c.label)
         .collect();
@@ -676,7 +676,7 @@ fn test_self_completion_inside_method() {
     let source = "use v5.38;\nclass Point {\n    field $x :param :reader;\n    method magnitude () { }\n    method to_string () {\n        $self->;\n    }\n}\n";
     let fa = build_fa(source);
 
-    let candidates = fa.complete_methods(Some(&fa.written_receiver_classes(Some(&crate::model::file_analysis::WrittenReceiver::name("$self")), Point::new(5, 14), None)), None);
+    let candidates = fa.complete_methods(Some(&fa.written_receiver_classes(Some(&crate::model::file_analysis::WrittenReceiver::name("$self", Point::new(5, 14))), None)), None);
     let names: Vec<&str> = candidates.iter().map(|c| c.label.as_str()).collect();
     assert!(
         names.contains(&"magnitude"),
@@ -717,7 +717,7 @@ fn test_field_writer_synthesizes_method() {
 fn test_complete_methods_in_class() {
     let fa = build_fa("use v5.38;\nclass Point {\n    field $x :param :reader;\n    field $y :param;\n    method magnitude() { }\n    method to_string() { }\n}\nmy $p = Point->new(x => 1);\n$p->;\n");
     // $p-> is at line 8, col 4
-    let candidates = fa.complete_methods(Some(&fa.written_receiver_classes(Some(&crate::model::file_analysis::WrittenReceiver::name("$p")), Point::new(8, 4), None)), None);
+    let candidates = fa.complete_methods(Some(&fa.written_receiver_classes(Some(&crate::model::file_analysis::WrittenReceiver::name("$p", Point::new(8, 4))), None)), None);
     let names: Vec<&str> = candidates.iter().map(|c| c.label.as_str()).collect();
     assert!(names.contains(&"new"), "missing new, got: {:?}", names);
     assert!(
@@ -752,7 +752,7 @@ $p->;
     let inferred = fa.inferred_type_via_bag("$p", Point::new(8, 4));
     assert!(inferred.is_some(), "type inference for $p should resolve");
 
-    let candidates = fa.complete_methods(Some(&fa.written_receiver_classes(Some(&crate::model::file_analysis::WrittenReceiver::name("$p")), Point::new(8, 4), None)), None);
+    let candidates = fa.complete_methods(Some(&fa.written_receiver_classes(Some(&crate::model::file_analysis::WrittenReceiver::name("$p", Point::new(8, 4))), None)), None);
     let names: Vec<&str> = candidates.iter().map(|c| c.label.as_str()).collect();
     assert!(
         names.contains(&"magnitude"),
@@ -785,7 +785,7 @@ $p->;
 "#;
     let fa = build_fa(source);
 
-    let candidates = fa.complete_methods(Some(&fa.written_receiver_classes(Some(&crate::model::file_analysis::WrittenReceiver::name("$p")), Point::new(11, 4), None)), None);
+    let candidates = fa.complete_methods(Some(&fa.written_receiver_classes(Some(&crate::model::file_analysis::WrittenReceiver::name("$p", Point::new(11, 4))), None)), None);
     let names: Vec<&str> = candidates.iter().map(|c| c.label.as_str()).collect();
     assert!(names.contains(&"new"), "missing new, got: {:?}", names);
     assert!(
@@ -806,7 +806,7 @@ fn test_complete_methods_flat_class() {
     // class Foo; (no block) — methods follow as siblings, like package
     let source = "use v5.38;\nclass Foo;\nmethod bar () { }\nmethod baz () { }\n";
     let fa = build_fa(source);
-    let candidates = fa.complete_methods(Some(&fa.written_receiver_classes(Some(&crate::model::file_analysis::WrittenReceiver::name("Foo")), Point::new(3, 0), None)), None);
+    let candidates = fa.complete_methods(Some(&fa.written_receiver_classes(Some(&crate::model::file_analysis::WrittenReceiver::name("Foo", Point::new(3, 0))), None)), None);
     let names: Vec<&str> = candidates.iter().map(|c| c.label.as_str()).collect();
     assert!(names.contains(&"bar"), "missing bar, got: {:?}", names);
     assert!(names.contains(&"baz"), "missing baz, got: {:?}", names);
@@ -1415,13 +1415,15 @@ fn args_untouched_statements_do_not_end_the_unpack() {
          sub make_class { 1 }\n\
          sub counted { my $n = scalar(@_); my $x = shift; }\n\
          sub handed { &other; my $x = shift; }\n\
-         sub guarded { return unless defined $_[0]; my $x = shift; }\n",
+         sub guarded { return unless defined $_[0]; my $x = shift; }\n\
+         sub nested { my $cb = sub { shift }; my $x = shift; }\n",
     );
     assert_eq!(param_names(&fa, "import"), ["$class"]);
     assert!(fa.is_receiver_at("$class", Point::new(1, 60)), "the conventional invocant name settles it as the receiver");
     assert!(param_names(&fa, "counted").is_empty(), "`@_` read: the preamble ends");
     assert!(param_names(&fa, "handed").is_empty(), "`&other;` hands `@_` on");
     assert!(param_names(&fa, "guarded").is_empty(), "`$_[0]` read");
+    assert_eq!(param_names(&fa, "nested"), ["$x"], "the inner sub shifts its own `@_`");
 }
 
 /// A special variable binds like any global, but Perl owns its name: its

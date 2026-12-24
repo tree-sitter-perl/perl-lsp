@@ -19,7 +19,7 @@ pub fn write_hop(h: &super::WriteKey) -> Hop {
         W::Prepend => Hop::Prepend,
         W::Shift => Hop::Shift,
         W::Pop => Hop::Pop,
-        W::Insert => Hop::Insert,
+        W::Insert(at) => Hop::Insert(*at),
         W::Merge => Hop::Merge,
         W::Clear => Hop::Clear,
         W::Remove => Hop::Remove,

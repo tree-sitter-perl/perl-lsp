@@ -80,6 +80,24 @@ any capture is recorded. Both query runners use them: pack extraction,
 and the Perl plugin patterns, where `#receiver-isa?` is the one predicate
 deferred to query time.
 
+## Decision: a fact among repeated children is a tag, not a sibling step
+
+`(decorated_definition (decorator …) definition: …)` pairs every
+decorator with the definition after them. Tree-sitter starts the pattern
+once per decorator and carries each start past all the decorators that
+follow, so the pattern costs the square of the list. The same holds for
+any step that can match many children and is followed, unanchored, by
+another step (`(parameters (identifier) … (positional_separator))`).
+
+The fact is said by a pattern of its own, `(decorated_definition
+(decorator …)) @tag.dataclass`, and the pattern that needs it asks:
+`(#tagged? @node "dataclass")`, `(#not-tagged? @node "no_receiver")`. Tags are
+answered after the document has run, so the order of patterns and nodes
+does not matter; `vocab::tag_asks` refuses, at compile, a tag nobody
+states and an asking pattern whose captures are read earlier than that. A
+separator inside a list is captured alone and the reader of the list
+applies it to its neighbours (`@arity.by_name`, `@arity.by_place`).
+
 Ancestry is read by one descent from the walked root
 (`child_with_descendant`), because `Node::parent` descends from the root
 too and would repeat the walk per hop. Only patterns that carry a

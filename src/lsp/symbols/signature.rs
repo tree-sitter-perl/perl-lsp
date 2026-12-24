@@ -143,12 +143,11 @@ fn cursor_in_string_or_autoquote(tree: &Tree, point: Point) -> bool {
 pub(super) fn dispatch_target_completions(
     analysis: &FileAnalysis,
     module_index: &ModuleIndex,
-    receiver: Option<&crate::model::file_analysis::WrittenReceiver>,
+    classes: &crate::model::file_analysis::ReceiverClasses,
     method_name: &str,
     point: Point,
     tree: &Tree,
 ) -> Vec<CompletionCandidate> {
-    let classes = analysis.written_receiver_classes(receiver, point, Some(module_index));
 
     // Quote-aware insert_text. Three cases:
     //   * cursor inside a string_literal (`->emit('|')`) — the quotes
@@ -197,7 +196,7 @@ pub(super) fn dispatch_target_completions(
             // Handler kind flows to CompletionItemKind::EVENT via
             // `fa_completion_kind` — consistent with outline and hover.
             kind: FaSymKind::Handler,
-            detail: Some(detail),
+            detail: Some(detail.into()),
             // Bare inside quotes / autoquote, quoted otherwise — see
             // `needs_quotes` above. Accepting the suggestion lands
             // correct source text regardless of where the cursor was.
@@ -538,9 +537,8 @@ fn string_dispatch_signature(
     dispatcher: &str,
     handler_name: &str,
     active_param: usize,
-    point: Point,
 ) -> Option<SignatureHelp> {
-    analysis.written_receiver_classes(receiver, point, module_index).iter().find_map(|class| {
+    analysis.written_receiver_classes(receiver, module_index).iter().find_map(|class| {
         string_dispatch_signature_for(analysis, module_index, class, dispatcher, handler_name, None, active_param)
     })
 }
@@ -673,7 +671,6 @@ pub fn signature_help(
                 &call_ctx.name,
                 name,
                 call_ctx.active_param,
-                point,
             ) {
                 return Some(sig);
             }

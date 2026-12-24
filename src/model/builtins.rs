@@ -349,7 +349,7 @@ static BUILTINS: &[(&str, BuiltinKind, Option<OneValueKind>, Option<ScalarUse>, 
     ("socket", K::Function, X, XU, XE, Some(Handles::Assigns(&[0])), XS),
     ("socketpair", K::Function, X, XU, XE, Some(Handles::Assigns(&[0, 1])), XS),
     ("sort", K::Function, X, XU, XE, XH, UK),
-    ("splice", K::Function, X, XU, XE, Some(Handles::Edits(WriteKey::Insert)), UK),
+    ("splice", K::Function, X, XU, XE, Some(Handles::Edits(WriteKey::Insert(0))), UK),
     ("split", K::Function, X, XU, XE, XH, CT),
     ("sprintf", K::Function, S, XU, XE, XH, XS),
     ("sqrt", K::Function, N, NU, XE, XH, XS),
@@ -595,12 +595,12 @@ pub fn assigns_every_argument(name: &str) -> bool {
     matches!(handles(name), Some(Handles::Assigns(at)) if at.is_empty())
 }
 
-/// Whether a call of `name` with `args` arguments writes the string its
-/// value is a part of (`Handles::PartOf`), `through` saying that the value
-/// itself is written.
-pub fn writes_the_string_it_parts(name: &str, args: usize, through: bool) -> bool {
+/// Whether a call of `name` writes the string its value is a part of
+/// (`Handles::PartOf`): `passes` says whether the call has an argument at a
+/// position, `through` whether the value itself is written.
+pub fn writes_the_string_it_parts(name: &str, passes: impl FnOnce(usize) -> bool, through: bool) -> bool {
     match handles(name) {
-        Some(Handles::PartOf { replaced_by }) => through || replaced_by.is_some_and(|at| args > at as usize),
+        Some(Handles::PartOf { replaced_by }) => through || replaced_by.is_some_and(|at| passes(at as usize)),
         _ => false,
     }
 }

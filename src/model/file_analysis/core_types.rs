@@ -1310,7 +1310,7 @@ pub struct FlowEdge {
     #[serde(default)]
     pub target_token: Option<Span>,
     /// The source expression's span — resolved to a type at query time via
-    /// `expr_type_at_span`, and the value-provenance anchor.
+    /// `expr_type_whole`, and the value-provenance anchor.
     pub source: Span,
     pub extraction: Extraction,
     /// A plain assignment to a name the scope ALREADY binds (`$x = …`, never
@@ -1414,10 +1414,21 @@ pub struct VariableRegion {
 /// Where what a test proves of a place holds over `region`. The proof is of
 /// the value the test read, so a write in what ran between that read and the
 /// region (`since`: `$x->isa('A') and $x = f()`) leaves nothing of it, and a
-/// write inside the region ends it there. `disturbed` answers the earliest
-/// write of the place in a span.
-pub fn proved_region(region: Span, since: &[Span], disturbed: impl Fn(Span) -> Option<Point>) -> Option<Span> {
-    still_proved(since, &disturbed).then(|| cut_region(region, [disturbed(region)]))?
+/// write inside the region ends it there; but one in an arm of a branch
+/// inside the region never runs before that branch's other arms, so there it
+/// still holds (`paths`). `disturbed` answers the earliest write of the
+/// place in a span.
+pub fn proved_region(region: Span, since: &[Span], paths: &super::Paths, disturbed: impl Fn(Span) -> Option<Point>) -> Vec<Span> {
+    let mut held = Vec::new();
+    let mut left = Vec::from_iter(still_proved(since, &disturbed).then_some(region));
+    while let Some(over) = left.pop() {
+        let cut = disturbed(over);
+        held.extend(cut_region(over, [cut]));
+        if let Some(at) = cut.filter(|at| *at <= over.end) {
+            left.extend(paths.around_write(at, over));
+        }
+    }
+    held
 }
 
 /// Whether nothing that ran `since` a test read a place wrote it.
@@ -3307,18 +3318,16 @@ pub struct WrittenReceiver {
     /// `Name` for a variable or a bareword, `Expr` for any other expression:
     /// the text of an expression names nothing.
     pub invocant: crate::model::conventions::Invocant,
-    /// `None` where only the text before the cursor was read.
-    pub span: Option<Span>,
+    /// Where it is written, and so where it is read: the cursor past it may
+    /// read another value (`shift->`).
+    pub span: Span,
 }
 
 impl WrittenReceiver {
-    /// The variable or bareword `text`, read from the text alone.
-    pub fn name(text: impl Into<String>) -> Self {
-        WrittenReceiver { invocant: crate::model::conventions::Invocant::assume_canonical(text), span: None }
-    }
-
-    pub fn text(&self) -> &str {
-        self.invocant.text()
+    /// The variable or bareword `text`, read from the text alone, at `start`.
+    pub fn name(text: &str, start: Point) -> Self {
+        let end = Point::new(start.row, start.column + text.len());
+        WrittenReceiver { invocant: crate::model::conventions::Invocant::assume_canonical(text), span: Span { start, end } }
     }
 }
 

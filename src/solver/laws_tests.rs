@@ -95,7 +95,8 @@ fn writes() -> Vec<Write> {
         w(&[Prepend], true),
         w(&[Shift], false),
         w(&[Pop], false),
-        w(&[Insert], true),
+        w(&[Insert(0)], true),
+        w(&[Insert(1)], true),
         w(&[Clear], false),
         w(&[a(), Append], true),
         w(&[a(), Pop], false),
@@ -189,7 +190,7 @@ fn show(t: &Option<Ty>) -> String {
     }
 }
 
-fn shown(s: &mut Store, n: N) -> String {
+pub(super) fn shown(s: &mut Store, n: N) -> String {
     let t = s.finalize(&[n]);
     show(&t[0])
 }
@@ -641,7 +642,7 @@ fn a_join_nothing_reads_may_lag_when_its_system_settles() {
     let pushed = s.extend(part, vec![Step::W(Hop::Append)], chain);
     let all = s.join(&[pushed]);
     s.fill_hole(chain, all);
-    let put_in = s.extend(pair, vec![Step::W(Hop::Insert)], any_hash);
+    let put_in = s.extend(pair, vec![Step::W(Hop::Insert(0))], any_hash);
     let all = s.join(&[put_in, given]);
     s.fill_hole(pair, all);
     let second = s.read(pair, &[Step::Index(1)]);
@@ -1161,6 +1162,29 @@ fn an_escape_of_a_slot_opens_what_the_slot_holds_once() {
         let twice = apply(&mut s, once, &escape, none);
         assert_eq!(shown(&mut s, twice), want, "{at:?} twice of {}", shown(&mut s, held));
     }
+}
+
+/// One write under two keys below a third: made where nothing was, laid on
+/// the key that is there, and on both where both are.
+#[test]
+fn a_write_under_many_keys_lands_under_each_below_another() {
+    let mut s = Store::new(&super::graph::NoRules);
+    let (st, num) = (s.atom("String"), s.atom("Numeric"));
+    let both = w(&[Hop::Hash("a".into()), Hop::Keys(vec!["x".to_string(), "y".to_string()].into())], true);
+    let made = hash_of(&mut s, &[("x", num), ("y", num)], None);
+    let wanted = hash_of(&mut s, &[("a", made)], None);
+    let mut lands = |keys: &[&str]| {
+        let held: Vec<(&str, N)> = keys.iter().map(|k| (*k, st)).collect();
+        let inner = hash_of(&mut s, &held, None);
+        let of: &[(&str, N)] = if keys.is_empty() { &[] } else { &[("a", inner)] };
+        let h = hash_of(&mut s, of, None);
+        let written = apply(&mut s, h, &both, num);
+        let t = s.finalize(&[written, wanted]);
+        assert_eq!(t[0], t[1], "on {keys:?}");
+    };
+    lands(&[]);
+    lands(&["x"]);
+    lands(&["x", "y"]);
 }
 
 /// `$h{$k} =~ s/…//` over and over, on a hash of many keys: each value is
