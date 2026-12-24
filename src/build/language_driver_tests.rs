@@ -1123,24 +1123,26 @@ fn this_is_an_instance_of_the_methods_class() {
 #[cfg(feature = "cpp")]
 #[test]
 fn a_walk_over_the_branches_of_a_macro_ends() {
-    use crate::model::file_analysis::InferredType;
     let after = |macros: &str, open: &str| {
         let src = format!("{macros}\nstruct Guard {{ Guard(int m); operator bool(); }};\nint f(int x) {{\n    auto out = 1;\n    {open}\n        out = \"two\";\n    }}\n    return out;\n}}\n");
         let fa = cpp_driver().analyze(&src);
-        fa.inferred_type_via_bag("out", tree_sitter::Point { row: 7, column: 4 })
+        fa.inferred_type_via_bag("out", tree_sitter::Point { row: 7, column: 4 }).as_ref().map(crate::model::file_analysis::format_inferred_type)
     };
+    // The body may run or not, so `out` is the 1 or the string.
     for (macros, open) in [("#define TRY if (true)", "TRY {"), ("#define TRY(m) if (Guard g = Guard(m))", "TRY(x) {")] {
-        let either = after(macros, open).unwrap_or_else(|| panic!("{macros}"));
-        assert!(![InferredType::Numeric, InferredType::String].contains(&either), "{macros}: {either:?}");
+        assert_eq!(after(macros, open).as_deref(), Some("Numeric|String"), "{macros}");
     }
-    for (macros, open) in [
-        ("#define TRY if (g() && h())", "TRY {"),
-        ("#define TRY(m) if (m && (h() || m))", "TRY(x) {"),
-        ("#define TRY if (g()) if (h())", "TRY {"),
-        ("#define TRY(m) if (m) {} else if (h() && m)", "TRY(x) {"),
-        ("#define TRY while (g() && h())", "TRY {"),
-        ("#define TRY(m) for (int i = 0; i < m && h(); i++) if (g())", "TRY(x) {"),
+    // TODO(macro-control-spans): these are `Numeric|String` too. With a second
+    // branch at the token, the branch around the body reads as an arm of it,
+    // and one of the two values is lost. Move a row up when it reads right.
+    for (macros, open, reads) in [
+        ("#define TRY if (g() && h())", "TRY {", "Numeric"),
+        ("#define TRY(m) if (m && (h() || m))", "TRY(x) {", "Numeric"),
+        ("#define TRY if (g()) if (h())", "TRY {", "Numeric"),
+        ("#define TRY(m) if (m) {} else if (h() && m)", "TRY(x) {", "Numeric"),
+        ("#define TRY while (g() && h())", "TRY {", "String"),
+        ("#define TRY(m) for (int i = 0; i < m && h(); i++) if (g())", "TRY(x) {", "Numeric"),
     ] {
-        assert!(after(macros, open).is_some(), "{macros}");
+        assert_eq!(after(macros, open).as_deref(), Some(reads), "{macros}");
     }
 }

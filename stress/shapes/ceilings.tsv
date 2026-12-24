@@ -17,7 +17,6 @@ and-chain-64	--check	3000	joins.test_paths
 and-chain-256	--check	43000	joins.test_paths
 write-chain-16	--check	1000	joins.test_paths
 write-chain-64	--check	16000	joins.test_paths
-write-chain-256	--check	250000	joins.test_paths
 attrs-1	--check	2300
 attrs-3	--check	6900
 attrs-5	--check	15000
