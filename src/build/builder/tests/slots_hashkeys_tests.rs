@@ -131,7 +131,6 @@ fn slot_type(fa: &FileAnalysis, class: &str, key: &str) -> Option<InferredType> 
         file: None,
         scopes: &fa.scopes,
         symbols: fa.symbols(),
-        package_framework: &fa.packages,
         index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &fa.packages,
         app_surface_consumers: &fa.plugin.app_surface_consumers,
@@ -145,7 +144,7 @@ fn slot_type(fa: &FileAnalysis, class: &str, key: &str) -> Option<InferredType> 
     let reg = ReducerRegistry::with_defaults();
     match reg.query(&fa.witnesses, &q) {
         ReducedValue::Type(t) => Some(t),
-        ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+        ReducedValue::Effects(_) | ReducedValue::None => None,
     }
 }
 

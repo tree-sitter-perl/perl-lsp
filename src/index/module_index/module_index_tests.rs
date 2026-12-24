@@ -165,7 +165,7 @@ fn refs_present_answers_resident_when_only_bag_evicted() {
     let cached = Arc::new(CachedModule::new(full.path.clone(), Arc::new(bag_only)));
     let got = idx.refs_present(&cached);
     assert!(Arc::ptr_eq(&got, &cached.analysis), "rows-resident copy answers resident");
-    assert!(!got.refs().is_empty(), "refs axis is populated on the fast path");
+    assert!(got.refs().len() > 0, "refs axis is populated on the fast path");
 }
 
 /// The absence-as-answer tripwire for the refs axis: a WORKSPACE-strip copy
@@ -900,7 +900,6 @@ fn enriched_present_default_is_the_raw_bag() {
             refs_present,
             ref_candidate_paths,
             ref_indexed_paths,
-            prefetch_refs,
             cached_by_path,
             module_has_symbol,
             search_roots,
@@ -918,7 +917,6 @@ fn enriched_present_default_is_the_raw_bag() {
             includers_of,
             complete_module_names,
             visible_defs_with_prefix,
-            defs_with_prefix,
         );
         fn get_cached(&self, _m: &str, _acquire: Acquire) -> Option<Arc<CachedModule>> {
             Some(Arc::clone(&self.0))
@@ -2336,11 +2334,11 @@ fn typeglob_fallback_still_answers_from_a_candidate_the_ancestor_walk_rejected()
     // `Widget` declares `paint` itself, but only as a RE-EXPORT — the
     // ancestor walk sees through it (`is_reexport`) and finds no member.
     let mut widget = build_fa("package Widget;\nsub paint { 1 }\n1;\n");
-    for sym in widget.symbols_mut() {
+    widget.edit_symbols(|sym| {
         if sym.name == "paint" && matches!(sym.kind, SymKind::Sub | SymKind::Method) {
             sym.flags.insert(crate::model::file_analysis::SymbolFlags::REEXPORT);
         }
-    }
+    });
     reg("Widget", widget);
     // A second provider of `Widget`, sorting FIRST, that installs a
     // different method — so the fallback's scan must run past it and reach
@@ -2393,11 +2391,11 @@ fn typeglob_fallback_keeps_its_provider_ordering_across_the_overlap() {
     };
 
     let mut widget = build_fa("package Widget;\nsub paint { 1 }\n1;\n");
-    for sym in widget.symbols_mut() {
+    widget.edit_symbols(|sym| {
         if sym.name == "paint" && matches!(sym.kind, SymKind::Sub | SymKind::Method) {
             sym.flags.insert(crate::model::file_analysis::SymbolFlags::REEXPORT);
         }
-    }
+    });
     reg("Widget", widget);
     // Sorts first AND matches — so both providers are answers and only the
     // order decides.
@@ -4386,4 +4384,19 @@ fn a_constructor_that_says_nothing_returns_its_class() {
             assert_eq!(got.as_deref(), Some("Kid|…"), "{call}, new is {new}");
         }
     }
+}
+
+/// A sweep builds a scope for one file on every worker that reads it, and
+/// the memos are keyed by the scope's identity: a scope that named itself by
+/// its address had each worker resolve the file's receivers again.
+#[test]
+fn a_scope_is_named_by_the_file_it_serves() {
+    use crate::model::file_analysis::CrossFileLookup;
+    let idx = index_keeping_rows_in_memory();
+    let one = parse_source_to_cached("package One;\n1;\n", "One");
+    let two = parse_source_to_cached("package Two;\n1;\n", "Two");
+    let scope = |m: &Arc<CachedModule>| crate::index::resolve::origin_scope(&idx, &m.analysis, Some(&m.path));
+    let (first, again, other) = (scope(&one), scope(&one), scope(&two));
+    assert_eq!(first.identity(), again.identity());
+    assert_ne!(first.identity(), other.identity());
 }

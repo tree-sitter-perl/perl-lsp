@@ -17,34 +17,6 @@ impl FileAnalysis {
         self.symbol_return_type_via_bag_ctx(sym_id, arg_count, None)
     }
 
-    /// The edit that imports `fq` for a use at `row`: the pack's
-    /// `import_template` inserted after the last import row above the site,
-    /// else after the package/namespace line, else after the preamble —
-    /// `(insertion point, text)`. `None` when the pack has no import form.
-    pub fn import_edit_for(&self, fq: &str, row: usize) -> Option<(Point, String)> {
-        let template = self.pack.import_template.as_str();
-        if template.is_empty() {
-            return None;
-        }
-        let (line, lead) = match self.pack.import_insertion_line(row) {
-            Some(l) => (l, ""),
-            None => {
-                let after_package = self
-                    .symbols()
-                    .iter()
-                    .filter(|s| matches!(s.kind, SymKind::Package) && s.selection_span.start.row < row)
-                    .map(|s| s.selection_span.end.row + 1)
-                    .max();
-                match after_package {
-                    Some(l) => (l, "\n"),
-                    None => (self.pack.preamble_end.map_or(1, |r| r + 1), "\n"),
-                }
-            }
-        };
-        let stmt = template.replace("{}", fq);
-        Some((Point { row: line, column: 0 }, format!("{lead}{stmt}")))
-    }
-
     /// As `symbol_return_type_stated`, but with a `ModuleIndex` so the
     /// reducer chase can cross module boundaries — the sub's body may return
     /// a value typed by a cross-file method chain (`my $m = Foo->new->bar; …;
@@ -104,7 +76,7 @@ impl FileAnalysis {
             .with_receiver(receiver);
         match reg.query(&self.witnesses, &q) {
             ReducedValue::Type(t) => Some(t),
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+            ReducedValue::Effects(_) | ReducedValue::None => None,
         }
     }
 
@@ -161,7 +133,7 @@ impl FileAnalysis {
         let reg = ReducerRegistry::with_defaults();
         match reg.query(&self.witnesses, &q) {
             ReducedValue::Type(t) => Some(t),
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+            ReducedValue::Effects(_) | ReducedValue::None => None,
         }
     }
 
@@ -213,16 +185,9 @@ impl FileAnalysis {
     /// class (plugin helpers land in the file where the registration
     /// runs, not in the target class's own module).
     fn method_opaque_return(&self, class_name: &str, method_name: &str) -> bool {
-        let check = |sym: &Symbol| -> bool {
-            if sym.name != method_name { return false; }
-            if !matches!(sym.kind, SymKind::Sub | SymKind::Method) { return false; }
-            if sym.package.as_deref() != Some(class_name) { return false; }
-            matches!(&sym.detail, SymbolDetail::Sub { opaque_return: true, .. })
-        };
-        for sym in &self.symbols {
-            if check(sym) { return true; }
-        }
-        false
+        self.symbols
+            .callables_in(method_name, Some(class_name))
+            .any(|sym| matches!(sym.detail, SymbolDetail::Sub { opaque_return: true, .. }))
     }
 
     /// Cross-file-aware variant: used by `method_detail` during
@@ -286,8 +251,8 @@ impl FileAnalysis {
         let mut seen_names: HashSet<String> = HashSet::new();
 
         // Check for class definition → implicit new
-        for sym in &self.symbols {
-            if matches!(sym.kind, SymKind::Class) && sym.name == class_name {
+        for sym in self.symbols.types_named(class_name) {
+            if matches!(sym.kind, SymKind::Class) {
                 candidates.push(CompletionCandidate {
                     label: "new".to_string(),
                     kind: SymKind::Method,
@@ -338,7 +303,7 @@ impl FileAnalysis {
     ) {
         let class_body = self
             .symbols
-            .iter()
+            .every()
             .find(|s| {
                 matches!(s.kind, SymKind::Sub | SymKind::Method) && self.symbol_in_class(s.id, cls)
             })
@@ -356,7 +321,7 @@ impl FileAnalysis {
                 && (inner.end.row, inner.end.column) <= (outer.end.row, outer.end.column)
         };
         // An instance's slots first, as member access reads them.
-        for sym in &self.symbols {
+        for sym in self.symbols.every() {
             if self.slot_class_of(sym) == Some(cls) && self.lives_in(sym, space) && seen.insert(sym.name.clone()) {
                 candidates.push(CompletionCandidate {
                     label: sym.offered_as(spelled),
@@ -372,7 +337,7 @@ impl FileAnalysis {
                 });
             }
         }
-        for sym in &self.symbols {
+        for sym in self.symbols.every() {
             if matches!(sym.kind, SymKind::Variable | SymKind::Field)
                 && self.symbol_in_class(sym.id, cls)
                 // A Field is class content BY KIND — extraction only mints it
@@ -421,7 +386,7 @@ impl FileAnalysis {
         // extraction's "const"/"enumerator" flattened): `self::LIMIT`,
         // `Level::Debug` — members a scoped access completes, under the
         // same access gate.
-        for sym in &self.symbols {
+        for sym in self.symbols.every() {
             if matches!(sym.kind, SymKind::Enumerator)
                 && self.symbol_in_class(sym.id, cls)
                 && site.may_name(sym.flags, cls)
@@ -528,11 +493,8 @@ impl FileAnalysis {
             (o.start.row, o.start.column) <= (i.start.row, i.start.column)
                 && (i.end.row, i.end.column) <= (o.end.row, o.end.column)
         };
-        self.symbols.iter().find(|c| {
-            c.id != sym.id
-                && c.flags.contains(SymbolFlags::UNION)
-                && Some(c.scope) == sc.parent
-                && contains(&c.span, &sc.span)
+        self.symbols.declared_directly_in(sc.parent?).find(|c| {
+            c.id != sym.id && c.flags.contains(SymbolFlags::UNION) && contains(&c.span, &sc.span)
         })
     }
 
@@ -543,12 +505,8 @@ impl FileAnalysis {
         self.union_container_of(sym)?;
         Some(
             self.symbols
-                .iter()
-                .filter(|s| {
-                    s.id != sym.id
-                        && s.scope == sym.scope
-                        && matches!(s.kind, SymKind::Variable | SymKind::Field)
-                })
+                .declared_directly_in(sym.scope)
+                .filter(|s| s.id != sym.id && matches!(s.kind, SymKind::Variable | SymKind::Field))
                 .map(|s| {
                     match self.inferred_type_via_bag_ctx(&s.name, crate::model::witnesses::ReadPoint::position(s.span.end), idx) {
                         Some(ty) => format!("{}: {}", s.name, s.display_type(&ty)),
@@ -592,11 +550,9 @@ impl FileAnalysis {
                 std::iter::once(want.legal()).chain(want.illegal_only()).find_map(|ask| {
                     candidates.iter().find_map(|cached| {
                         let full = idx.whole_present(cached);
-                        let sym = full.symbols.iter().find(|s| {
+                        let sym = full.symbols.named_in(field, Some(class.as_str())).find(|s| {
                             matches!(s.kind, SymKind::Variable | SymKind::Field)
                                 && ask.admits_decl(s.kind, s.member_space, full.member_spaces())
-                                && s.name == field
-                                && s.package.as_deref() == Some(class.as_str())
                                 && full.symbol_is_class_content(s)
                         })?;
                         full.subject_type_at(&full.declared_place(sym.id), crate::model::witnesses::ReadPoint::position(sym.span.end), None)
@@ -626,7 +582,7 @@ impl FileAnalysis {
         // One naming site per writing class: its lineage is walked once.
         let mut sites: HashMap<Option<&str>, NamingSite> = HashMap::new();
         // TODO(unseen-member-writes): element, by-reference and destructuring writes mint no write ref (docs/prompt-php-member-access-residuals.md).
-        for r in self.refs().iter() {
+        for r in self.refs().every() {
             if !r.access.is_write() || MemberKind::of_ref(&r.kind).map(|k| k.mode) != Some(MemberMode::Value) {
                 continue;
             }
@@ -647,9 +603,14 @@ impl FileAnalysis {
             // nothing (`??=` fills only that, or a guard proves it unset)
             // is initialised; one that surely holds a value is set again,
             // which fails at runtime. A value nothing typed says neither.
-            let held = r.access_place().and_then(|place| self.place_type_at(place, r.read_point_at(site.name_span.start), module_index));
-            let lazy = r.access == AccessKind::WriteIfUnset || held.as_ref().is_some_and(|t| t.is_undef());
-            let set = !lazy && held.is_some_and(|t| t.is_known() && !t.may_be_undef());
+            // Only a write-once member turns on it, and few files have one.
+            let state = std::cell::LazyCell::new(|| {
+                let held = r.access_place().and_then(|place| self.place_type_at(place, r.read_point_at(site.name_span.start), module_index));
+                let lazy = r.access == AccessKind::WriteIfUnset || held.as_ref().is_some_and(|t| t.is_undef());
+                let set = !lazy && held.is_some_and(|t| t.is_known() && !t.may_be_undef());
+                (lazy, set)
+            });
+            let (lazy, set) = (|| state.0, || state.1);
             let in_constructor = self.scope_chain(r.scope).iter().any(|&sc| {
                 self.scope(sc)
                     .owner
@@ -671,7 +632,7 @@ impl FileAnalysis {
                 };
                 let scope = flags.set_scope();
                 let write_once = flags.contains(SymbolFlags::READONLY);
-                if scope == AccessScope::Anywhere && (!write_once || ((in_constructor || lazy) && !set)) {
+                if scope == AccessScope::Anywhere && (!write_once || ((in_constructor || lazy()) && !set())) {
                     return false;
                 }
                 let declaring = res.class();
@@ -689,8 +650,8 @@ impl FileAnalysis {
                     // Only a write-once member has a place it is set in good
                     // form; a write from outside the family to one any code
                     // may set is what its set scope declares.
-                    _ if write_once && in_family && set => MisplacedWriteKind::AlreadySet,
-                    _ if write_once && in_family && !in_constructor && !lazy => {
+                    _ if write_once && in_family && set() => MisplacedWriteKind::AlreadySet,
+                    _ if write_once && in_family && !in_constructor && !lazy() => {
                         MisplacedWriteKind::OutsideConstructor
                     }
                     _ => return false,
@@ -733,10 +694,8 @@ impl FileAnalysis {
                 // whichever candidate file holds the field.
                 idx.visible_def_candidates(&class, Acquire::Land).iter().find_map(|cached| {
                     let full = idx.whole_present(cached);
-                    let sym = full.symbols.iter().find(|s| {
+                    let sym = full.symbols.named_in(field, Some(class.as_str())).find(|s| {
                         matches!(s.kind, SymKind::Variable | SymKind::Field)
-                            && s.name == field
-                            && s.package.as_deref() == Some(class.as_str())
                     })?;
                     full.type_name_edge_of(sym.id)
                 })
@@ -763,10 +722,9 @@ impl FileAnalysis {
         }
         let packaged = |a: &FileAnalysis| {
             a.symbols
-                .iter()
+                .named(value)
                 .find(|s| {
-                    s.name == value
-                        && matches!(s.kind, SymKind::Variable | SymKind::Field | SymKind::Enumerator)
+                    matches!(s.kind, SymKind::Variable | SymKind::Field | SymKind::Enumerator)
                         && s.package.is_some()
                 })
                 .and_then(|s| s.package.clone())
@@ -821,6 +779,7 @@ impl FileAnalysis {
     /// onto the one subject (the Perl analog of the C domain-site routing).
     /// Parked: Perl domain typing isn't surfaced yet (go-live map "Deferred");
     /// the tests keep the routing proven until it is.
+    #[cfg(test)]
     pub fn field_subject_of_ref(
         &self,
         r: &Ref,
@@ -925,7 +884,7 @@ impl FileAnalysis {
         let q = ReducerQuery::new(&att, None);
         let domain = match reg.query(&bag, &q) {
             ReducedValue::Type(t) => t.class_name()?.to_string(),
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => return None,
+            ReducedValue::Effects(_) | ReducedValue::None => return None,
         };
         // Confidence = dominant share, recomputed from the same witnesses the
         // reducer folded (the coherence helper reports it deterministically).
@@ -950,7 +909,7 @@ impl FileAnalysis {
     ) -> Option<String> {
         let r = self
             .refs
-            .iter()
+            .starting_at(site.slot_span.start)
             .find(|r| r.span == site.slot_span && r.member_site().is_some())?;
         // A site votes for one subject; a union receiver names several.
         let classes = self.receiver_classes(r, module_index, ReceiverPolicy::Navigate);
@@ -994,7 +953,7 @@ impl FileAnalysis {
     ) -> Vec<String> {
         let collect = |a: &FileAnalysis| -> Vec<String> {
             a.symbols
-                .iter()
+                .every()
                 .filter(|s| {
                     matches!(s.kind, SymKind::Enumerator) && s.package.as_deref() == Some(enum_name)
                 })
@@ -1050,7 +1009,7 @@ impl FileAnalysis {
         let reg = ReducerRegistry::with_defaults();
         match reg.query(&self.witnesses, &q) {
             ReducedValue::Type(t) => Some(t),
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+            ReducedValue::Effects(_) | ReducedValue::None => None,
         }
     }
 
@@ -1079,7 +1038,7 @@ impl FileAnalysis {
     /// outside every section: the global namespace, or Perl before its
     /// first `package`).
     pub fn namespace_at(&self, point: Point) -> Option<&str> {
-        namespace_range_at(&self.namespace_ranges, point).map(|r| r.namespace.as_str())
+        self.namespace_ranges.at(point).map(|r| r.namespace.as_str())
     }
 
     /// Whether `point` lies in text the parser could not read.
@@ -1213,11 +1172,7 @@ impl FileAnalysis {
     /// free-name half of `find_type_decl` (`NameTable::holds`,
     /// `linkage_identity`).
     pub fn declared_free_name(&self, table: NameTable, identity: &str) -> Option<&Symbol> {
-        let leaf = name_match_key(identity, self.names());
-        self.symbols()
-            .iter()
-            .filter(|s| s.name == leaf)
-            .find(|s| table.holds(s) && self.linkage_identity(s) == identity)
+        self.filed_as(identity).find(|s| table.holds(s))
     }
 
     /// This file's own declaration the free-name reference `r` names: the
@@ -1271,19 +1226,13 @@ impl FileAnalysis {
     /// an exact lookup, never a leaf match: for a namespaced pack the
     /// symbol carries the FQN, for Perl the package name IS the identity.
     pub fn find_type_decl(&self, identity: &str) -> Option<Span> {
-        self.symbols_named(identity)
-            .iter()
-            .map(|&sid| self.symbol(sid))
-            .find(|s| matches!(s.kind, SymKind::Package | SymKind::Class) && s.name == identity)
-            .map(|s| s.selection_span)
+        self.symbols.types_named(identity).next().map(|s| s.selection_span)
     }
 
     /// This file's own class declaration whose leaf is `leaf`, under any
     /// namespace: what a widened candidate stands in with.
     pub fn declared_class_with_leaf(&self, leaf: &str) -> Option<&Symbol> {
-        self.symbols()
-            .iter()
-            .find(|s| matches!(s.kind, SymKind::Class) && name_match_key(&s.name, self.names()) == leaf)
+        self.symbols().types_with_leaf(leaf, self.names()).find(|s| s.kind == SymKind::Class)
     }
 
     /// The class, function and constant references in this file whose
@@ -1300,7 +1249,7 @@ impl FileAnalysis {
         let mut verdicts: std::collections::HashMap<(NameTable, Vec<String>), Option<(String, String)>> =
             std::collections::HashMap::new();
         let mut out = Vec::new();
-        for r in self.refs().iter() {
+        for r in self.refs().every() {
             let key = match (r.kind == RefKind::PackageRef, r.free_name_table()) {
                 (true, _) => (NameTable::Class, vec![self.spelled_identity(r)]),
                 (false, Some(table)) => (table, self.free_name_identities(r)),
@@ -1331,10 +1280,7 @@ impl FileAnalysis {
     /// (`None` package = the global namespace, spelled `""`). `None` when
     /// the file declares no such class.
     pub fn declared_class_namespace(&self, leaf: &str) -> Option<String> {
-        self.symbols()
-            .iter()
-            .find(|s| matches!(s.kind, SymKind::Class) && (s.name == leaf || name_match_key(&s.name, self.names()) == leaf))
-            .map(|s| s.package.clone().unwrap_or_default())
+        self.declared_class_with_leaf(leaf).map(|s| s.package.clone().unwrap_or_default())
     }
 
     /// The namespace `leaf` means AS SEEN FROM this file — the use-map
@@ -1342,6 +1288,7 @@ impl FileAnalysis {
     /// its `use` rows with aliases honored, its qualified spellings, and its
     /// own namespace for a leaf it spells bare). `None` = the file makes no
     /// claim, and every consumer of the pin stands down.
+    #[cfg(test)]
     pub fn leaf_namespace(&self, leaf: &str) -> Option<String> {
         self.use_map_pins().namespace_of(leaf).map(str::to_string)
     }
@@ -1372,7 +1319,7 @@ impl FileAnalysis {
     /// are identities as written (`ClassSpelling::Identity`): there is no
     /// map to resolve through.
     pub fn use_map_at(&self, site: Point) -> Option<UseMap<'_>> {
-        UseMap::at(&self.pack.use_rows, &self.namespace_ranges, &self.scopes, &self.pack.names, site, self)
+        UseMap::at(&self.pack.use_rows, &self.namespace_ranges, &self.scopes, &self.pack.names, site, &self.symbols)
     }
 
     /// The names this file's module gives what it imports, each with the
@@ -1392,7 +1339,7 @@ impl FileAnalysis {
     /// extraction minted (a header's code, a base class's, is the header
     /// scope's, outside the def's own).
     fn use_map_in(&self, site: Point, scope: ScopeId) -> Option<UseMap<'_>> {
-        UseMap::in_scope(&self.pack.use_rows, &self.namespace_ranges, &self.scopes, &self.pack.names, site, scope, self)
+        UseMap::in_scope(&self.pack.use_rows, &self.namespace_ranges, &self.scopes, &self.pack.names, site, scope, &self.symbols)
     }
 
     fn leaf_namespace_pins(&self) -> UseMapPins {
@@ -1431,7 +1378,7 @@ impl FileAnalysis {
                 None => pin(&mut pins, leaf, ns),
             }
         }
-        for s in self.symbols().iter() {
+        for s in self.symbols().every() {
             if s.kind == SymKind::Class {
                 // the symbol is filed under its identity (the FQN for a
                 // namespaced pack); the pin is keyed by the leaf it binds
@@ -1457,7 +1404,7 @@ impl FileAnalysis {
             }
         }
         let mut spelled: std::collections::HashSet<String> = std::collections::HashSet::new();
-        for r in self.refs() {
+        for r in self.refs().every() {
             // an import row's own leaf is not the file spelling the name
             if self.pack.in_import_row(&r.span) {
                 continue;
@@ -1484,15 +1431,6 @@ impl FileAnalysis {
             }
         }
         UseMapPins { pins, own_namespace: own_ns, spelled, visible, names: self.pack.names.clone() }
-    }
-}
-
-impl ScopeClasses for FileAnalysis {
-    fn declares_in(&self, scope: ScopeId, identity: &str) -> bool {
-        self.symbols.declared_directly_in(scope).iter().any(|sid| {
-            let s = &self.symbols[sid.0 as usize];
-            matches!(s.kind, SymKind::Package | SymKind::Class) && s.name == identity
-        })
     }
 }
 

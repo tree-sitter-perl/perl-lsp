@@ -8,6 +8,7 @@
 //! delegates its ref-shaped queries to it.
 
 use super::*;
+use std::sync::OnceLock;
 
 /// Every ref in one file, plus the derived lookups over them.
 ///
@@ -51,6 +52,11 @@ pub struct RefTable {
     #[serde(skip, default)]
     by_target: HashMap<SymbolId, Vec<usize>>,
 
+    /// The refs by the place each covers, worked out when first asked. No
+    /// edit moves a ref, so only a change of which refs there are drops it.
+    #[serde(skip, default)]
+    placed: OnceLock<Nesting>,
+
     /// Call-shaped refs (MethodCall / FunctionCall) sorted by
     /// `(start, end, index)`: the call spanning exactly an expression, by
     /// binary search.
@@ -90,6 +96,7 @@ impl RefDelegates {
     /// Stamp each ref `key_of` names a macro for with that macro's chain,
     /// asking `chain_for` once per distinct key (one entry per macro, not
     /// per site).
+    #[cfg(feature = "pack-langs")]
     pub fn stamp<'a>(
         refs: &'a [Ref],
         mut key_of: impl FnMut(&'a Ref) -> Option<&'a str>,
@@ -141,41 +148,24 @@ impl RefTable {
         self.generation
     }
 
-    /// Adopt a builder's walk-time ref vec. Indices are built by
-    /// `rebuild_indices`, which the owning `FileAnalysis` runs.
-    pub fn from_vec(refs: Vec<Ref>) -> Self {
-        RefTable { refs, ..Default::default() }
-    }
-
     /// `from_vec` plus the build's per-site macro delegation column.
     pub fn from_parts(refs: Vec<Ref>, delegates: RefDelegates) -> Self {
         RefTable { refs, delegates, ..Default::default() }
     }
 
-    pub fn as_slice(&self) -> &[Ref] {
-        &self.refs
+    /// Every ref in order: for a pass that reads the file once.
+    pub fn every(&self) -> Rows<'_, Ref> {
+        Rows::of(&self.refs)
     }
 
-    pub fn as_mut_slice(&mut self) -> &mut [Ref] {
+    pub fn every_mut(&mut self) -> std::slice::IterMut<'_, Ref> {
         self.touched();
-        &mut self.refs
-    }
-
-    pub fn iter(&self) -> std::slice::Iter<'_, Ref> {
-        self.refs.iter()
-    }
-
-    pub fn iter_mut(&mut self) -> std::slice::IterMut<'_, Ref> {
-        self.touched();
+        count_read::<Ref>(self.refs.len());
         self.refs.iter_mut()
     }
 
     pub fn len(&self) -> usize {
         self.refs.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.refs.is_empty()
     }
 
     pub fn get(&self, i: usize) -> Option<&Ref> {
@@ -186,30 +176,8 @@ impl RefTable {
     /// emissions) refresh the indices afterwards.
     pub fn push(&mut self, r: Ref) {
         self.touched();
+        self.placed = OnceLock::new();
         self.refs.push(r);
-    }
-
-    /// Re-key ref `i` to `target_name`, moving it between `by_key` buckets
-    /// so the lookups stay what a rebuild would make them.
-    pub fn rekey(&mut self, i: usize, target_name: String, names: &NameSpellings) {
-        self.touched();
-        let old = self.refs[i].match_key(names);
-        self.refs[i].target_name = target_name;
-        let new = self.refs[i].match_key(names);
-        if old == new {
-            return;
-        }
-        if let Some(bucket) = self.by_key.get_mut(&old) {
-            bucket.retain(|&j| j != i);
-            if bucket.is_empty() {
-                self.by_key.remove(&old);
-            }
-        }
-        // A delegate key already buckets the ref there.
-        let bucket = self.by_key.entry(new).or_default();
-        if let Err(at) = bucket.binary_search(&i) {
-            bucket.insert(at, i);
-        }
     }
 
     /// Link key ref `i` to the def it names, indexing it under that def
@@ -231,6 +199,42 @@ impl RefTable {
     /// Ref indexes resolving to `sym_id`.
     pub fn to_symbol(&self, sym_id: SymbolId) -> &[usize] {
         self.by_target.get(&sym_id).map_or(&[], |v| v.as_slice())
+    }
+
+    /// The refs `ids` names, in its order.
+    pub fn found<'s>(&'s self, ids: &'s [usize]) -> Found<'s, Ref, usize> {
+        Found::of(&self.refs, ids, |&i| i)
+    }
+
+    fn placed(&self) -> &Nesting {
+        self.placed.get_or_init(|| Nesting::of(self.refs.len(), |i| self.refs[i as usize].span))
+    }
+
+    /// The refs that start at `start`, in ref order.
+    pub fn starting_at(&self, start: Point) -> impl Iterator<Item = &Ref> + '_ {
+        let mut ids = self.placed().starting(start, start, |i| self.refs[i as usize].span).to_vec();
+        ids.sort_unstable();
+        ids.into_iter().map(self.reader())
+    }
+
+    /// The refs that hold `point`, innermost first (`Nesting::around`).
+    pub fn around(&self, point: Point) -> impl Iterator<Item = &Ref> + '_ {
+        self.placed().around(point, |i| self.refs[i as usize].span).map(self.reader())
+    }
+
+    /// The refs that lie wholly inside `span`, by where they start.
+    pub fn inside(&self, span: Span) -> impl Iterator<Item = &Ref> + '_ {
+        let ids = self.placed().starting(span.start, span.end, |i| self.refs[i as usize].span);
+        ids.iter().copied().map(self.reader()).filter(move |r| r.span.end <= span.end)
+    }
+
+    /// Reads a ref by its place in the table, counted.
+    fn reader<'s>(&'s self) -> impl FnMut(u32) -> &'s Ref {
+        let mut reads = Reads::of(Ref::READ);
+        move |i| {
+            reads.one();
+            &self.refs[i as usize]
+        }
     }
 
     /// Calls in the file's deepest fluent chain (`a->b->c` is 2, the
@@ -317,6 +321,7 @@ impl RefTable {
             return;
         }
         self.refs.truncate(base);
+        self.placed = OnceLock::new();
         self.by_key.retain(|_, v| {
             v.retain(|&i| i < base);
             !v.is_empty()
@@ -344,6 +349,7 @@ impl RefTable {
         self.by_target.clear();
         self.calls_by_span.clear();
         self.member_hops.clear();
+        self.placed = OnceLock::new();
         for i in 0..self.refs.len() {
             self.index_keys(i, names);
             let r = &self.refs[i];
@@ -425,6 +431,7 @@ impl RefTable {
         self.refs = Vec::new();
         self.by_key = HashMap::new();
         self.by_target = HashMap::new();
+        self.placed = OnceLock::new();
         self.calls_by_span = Vec::new();
         self.member_hops = Vec::new();
         self.longest_call_chain = 0;
@@ -460,7 +467,8 @@ impl RefTable {
 
         let mut b = mcap(&self.by_target)
             + mcap(&self.by_key)
-            + (self.calls_by_span.capacity() + self.member_hops.capacity()) * std::mem::size_of::<usize>();
+            + (self.calls_by_span.capacity() + self.member_hops.capacity()) * std::mem::size_of::<usize>()
+            + self.placed.get().map_or(0, Nesting::heap_bytes);
         for (k, v) in &self.by_key {
             b += k.capacity() + v.capacity() * std::mem::size_of::<usize>();
         }
@@ -493,49 +501,29 @@ impl std::ops::IndexMut<usize> for RefTable {
     }
 }
 
-impl<'a> IntoIterator for &'a RefTable {
-    type Item = &'a Ref;
-    type IntoIter = std::slice::Iter<'a, Ref>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.refs.iter()
+/// Tests walk a table as a plain list; shipped code says `every`.
+#[cfg(test)]
+impl RefTable {
+    pub fn iter(&self) -> Rows<'_, Ref> {
+        self.every()
     }
 }
 
-impl<'a> IntoIterator for &'a mut RefTable {
-    type Item = &'a mut Ref;
-    type IntoIter = std::slice::IterMut<'a, Ref>;
+#[cfg(test)]
+impl<'a> IntoIterator for &'a RefTable {
+    type Item = &'a Ref;
+    type IntoIter = Rows<'a, Ref>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.refs.iter_mut()
+        self.iter()
     }
 }
 
 impl FileAnalysis {
     /// Every ref this file records (rule #7: every meaningful token gets
     /// one). Empty on an evicted copy — see `refs_are_evicted`.
-    pub fn refs(&self) -> &[Ref] {
-        self.refs.as_slice()
-    }
-
-    /// Mutable ref view for the post-build stamping passes. Bindings only —
-    /// the vec's shape is fixed here, so the indices stay valid.
-    // Its one caller is the pack lane's implicit-`this` pass, compiled behind
-    // the pack language features; a Perl-only build has no mutator outside
-    // `model/`.
-    /// Adopt build-time refs minted after assembly (the driver's text
-    /// rails): appended, indexed, and sealed into the enrichment baseline —
-    /// they are facts of the build, not enrichment, so a re-enrichment
-    /// truncating to the baseline keeps them.
-    pub fn adopt_text_refs(&mut self, refs: Vec<Ref>) {
-        if refs.is_empty() {
-            return;
-        }
-        for r in refs {
-            self.refs.push(r);
-        }
-        self.refs.rebuild_indices(&self.pack.names);
-        self.refs.seal_baseline();
+    pub fn refs(&self) -> &RefTable {
+        &self.refs
     }
 
     /// All refs that resolve to this symbol — O(1) lookup via the index.

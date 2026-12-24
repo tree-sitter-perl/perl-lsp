@@ -15,7 +15,7 @@ pub(super) fn find_use_insertion_position(
     stable_packages: Option<&[(String, usize)]>,
 ) -> Position {
     // Collect package declaration lines from current parse
-    let mut pkg_lines: Vec<usize> = analysis.symbols().iter()
+    let mut pkg_lines: Vec<usize> = analysis.symbols().every()
         .filter(|s| matches!(s.kind, FaSymKind::Package | FaSymKind::Class))
         .map(|s| s.selection_span.start.row)
         .collect();
@@ -148,6 +148,10 @@ pub fn pack_diagnostics(
     module_index: &ModuleIndex,
     options: DiagnosticOptions,
 ) -> Vec<Diagnostic> {
+    // One resolution and one pass of answers serve every lint, as a Perl
+    // file's do (`collect_diagnostics`).
+    let _session = crate::model::witnesses::ResolutionSession::enter_with_receivers(module_index);
+    let _pass = analysis.query_pass(Some(module_index));
     let mut diags = pack_member_op_diagnostics(analysis);
     diags.extend(pack_member_op_peel_diagnostics(analysis));
     diags.extend(super::diagnostics::widening_diagnostics(analysis, module_index));
@@ -234,7 +238,7 @@ pub fn code_actions(
                 if let Some(imp) = last_import_above {
                     insert_pos = Position { line: imp.span.end.row as u32 + 1, character: 0 };
                 } else {
-                    let last_pkg_above = analysis.symbols().iter().rev()
+                    let last_pkg_above = analysis.symbols().every().rev()
                         .find(|s| matches!(s.kind, FaSymKind::Package | FaSymKind::Class) && s.selection_span.start.row < diag_point.row);
                     if let Some(pkg) = last_pkg_above {
                         insert_pos = Position { line: pkg.selection_span.start.row as u32 + 1, character: 0 };

@@ -347,12 +347,7 @@ impl<'a> Builder<'a> {
                     );
                 }
 
-                let already_emitted = self.symbols.iter().any(|s| {
-                    s.name == name
-                        && s.kind == SymKind::Method
-                        && s.package == target_pkg
-                        && s.namespace == ns
-                });
+                let already_emitted = self.symbols.callables_in(&name, target_pkg.as_deref()).any(|s| s.kind == SymKind::Method && s.namespace == ns);
                 if already_emitted { return; }
 
                 let sid = if let Some(pkg) = on_class {
@@ -368,11 +363,8 @@ impl<'a> Builder<'a> {
                 self.register_callable(callable.as_ref(), input);
                 // The ctor/column key the same plugin token minted first,
                 // if any — the pair is a fact of the token, recorded here.
-                let twin = self.symbols.iter().find(|s| {
-                    matches!(s.kind, SymKind::HashKeyDef)
-                        && s.name == self.symbols[sid.0 as usize].name
-                        && s.selection_span == selection_span
-                        && s.package == target_pkg
+                let twin = self.symbols.keys_in(&self.symbols[sid.0 as usize].name, target_pkg.as_deref()).find(|s| {
+                    s.selection_span == selection_span
                 }).map(|s| s.id);
                 if let Some(k) = twin {
                     self.pair_co_declared(k, sid);
@@ -380,13 +372,14 @@ impl<'a> Builder<'a> {
                 // Stamped post-mint; kept out of `add_symbol_ns` so the
                 // core constructor stays narrow (defaults for the
                 // builder-native paths, plugin policy only here).
-                *self.presentation_mut(sid) = crate::model::file_analysis::Presentation {
+                let presentation = crate::model::file_analysis::Presentation {
                     hide_in_outline,
                     doc: None,
                     deprecation: None,
                     display,
                     listing: crate::model::file_analysis::Presentation::listing(outline_label, verb),
                 };
+                self.symbols.edit(sid, |s| *s.presentation = presentation);
                 // Mirror the return type into the bag so walk-time and
                 // post-walk consumers see the plugin-synthesized sub
                 // through the same bag-query path locals + imports
@@ -448,11 +441,8 @@ impl<'a> Builder<'a> {
                     self.add_symbol_ns(name.clone(), SymKind::HashKeyDef, span, selection_span, detail, ns);
                 // The accessor the same plugin token minted (DBIC `add_columns`,
                 // Class::Accessor): one declaration, two symbols.
-                let twin = self.symbols.iter().find(|s| {
-                    matches!(s.kind, SymKind::Method)
-                        && s.name == name
-                        && s.selection_span == selection_span
-                        && s.package == pkg
+                let twin = self.symbols.callables_in(&name, pkg.as_deref()).find(|s| {
+                    matches!(s.kind, SymKind::Method) && s.selection_span == selection_span
                 }).map(|s| s.id);
                 if let Some(m) = twin {
                     self.pair_co_declared(m, key_id);
@@ -484,9 +474,8 @@ impl<'a> Builder<'a> {
                 // Dedup: the partial-route re-dispatch re-runs `->to`
                 // plugins post-fold, so the same Handler (same name +
                 // span) can be produced twice. Keep one.
-                let already = self.symbols.iter().any(|s| {
-                    s.name == name
-                        && s.kind == SymKind::Handler
+                let already = self.symbols.named(&name).any(|s| {
+                    s.kind == SymKind::Handler
                         && s.span == span
                         && s.namespace == ns
                 });
@@ -503,13 +492,14 @@ impl<'a> Builder<'a> {
                     qualifier: qualifier.map(|q| Box::new(q.of(&plugin_id))),
                 };
                 let sid = self.add_symbol_ns(name, SymKind::Handler, span, selection_span, detail, ns);
-                *self.presentation_mut(sid) = crate::model::file_analysis::Presentation {
+                let presentation = crate::model::file_analysis::Presentation {
                     hide_in_outline,
                     doc: None,
                     deprecation: None,
                     display: Some(display),
                     listing: crate::model::file_analysis::Presentation::listing(outline_label, verb),
                 };
+                self.symbols.edit(sid, |s| *s.presentation = presentation);
             }
             plugin::EmitAction::PluginLoad { name, config_span, namespace } => {
                 self.plugin_loads.push(crate::model::file_analysis::PluginLoadFact::new(name, config_span, namespace.as_deref(), None));
@@ -600,13 +590,14 @@ impl<'a> Builder<'a> {
                 // and pushes `Member{owner, name} → Edge(Symbol(sid))`
                 // for the primary slot when the sym carries a class.
                 let sid = self.add_symbol_ns(name, kind, span, selection_span, detail, ns);
-                *self.presentation_mut(sid) = crate::model::file_analysis::Presentation {
+                let presentation = crate::model::file_analysis::Presentation {
                     hide_in_outline,
                     doc: None,
                     deprecation: None,
                     display,
                     listing: crate::model::file_analysis::Presentation::listing(None, verb),
                 };
+                self.symbols.edit(sid, |s| *s.presentation = presentation);
                 if let Some(rt) = return_type {
                     use crate::model::witnesses::{
                         StatedType, Witness, WitnessAttachment, WitnessSource,
@@ -697,20 +688,17 @@ impl<'a> Builder<'a> {
                 // is resolved now against symbols already emitted by
                 // this plugin in THIS dispatch (and any earlier one).
                 let plugin_id_for_ns = plugin_id.clone();
-                // O(symbols) with O(1) name lookup — the previous
-                // `entity_names.iter().any(...)` inside the filter was
-                // O(symbols × entity_names). Helpers register dozens
-                // of names per app; the quadratic scan compounds.
-                let entity_name_set: std::collections::HashSet<&str> =
-                    entity_names.iter().map(|s| s.as_str()).collect();
-                let entities: Vec<_> = self.symbols.iter()
+                let mut entities: Vec<_> = entity_names
+                    .iter()
+                    .flat_map(|name| self.symbols.named(name))
                     .filter(|s| matches!(
                         &s.namespace,
                         crate::model::file_analysis::Namespace::Framework { id } if id == &plugin_id_for_ns
                     ))
-                    .filter(|s| entity_name_set.contains(s.name.as_str()))
                     .map(|s| s.id)
                     .collect();
+                entities.sort_unstable();
+                entities.dedup();
 
                 // Namespace identity is (plugin_id, id) — not just `id`.
                 // Two plugins that both pick "app" as an id belong to
@@ -869,22 +857,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// The input index with its callables caught up with the symbol table.
-    pub(super) fn input_index(&self) -> std::cell::Ref<'_, InputIndex> {
-        {
-            let mut ix = self.input_index.borrow_mut();
-            let ix = &mut *ix;
-            for s in &self.symbols[ix.callables_seen..] {
-                if matches!(s.kind, SymKind::Sub | SymKind::Method) {
-                    ix.callables.entry(s.name.to_string()).or_default().push(s.id);
-                }
-            }
-            ix.callables_seen = self.symbols.len();
-        }
-        self.input_index.borrow()
-    }
-
-    /// The input index with its keys caught up too.
+    /// The input index, caught up with the symbol table.
     pub(super) fn input_keys(&self) -> std::cell::Ref<'_, InputIndex> {
         let adoptions = (self.registered_inputs.len(), self.input_aliases.len());
         {
@@ -895,25 +868,20 @@ impl<'a> Builder<'a> {
                 ix.keys.clear();
                 ix.keys_seen = 0;
             }
-            for s in &self.symbols[ix.keys_seen..] {
+            for s in self.symbols.since(ix.keys_seen) {
                 if let SymbolDetail::HashKeyDef { owner, .. } = &s.detail {
                     ix.keys.entry(self.as_registered(owner)).or_default().insert(s.name.to_string());
                 }
             }
             ix.keys_seen = self.symbols.len();
         }
-        self.input_index()
+        self.input_index.borrow()
     }
 
     /// The subs and methods this file declares as `name` in `package`, in
     /// symbol order.
     pub(super) fn callables_declared(&self, package: Option<&str>, name: &str) -> Vec<SymbolId> {
-        let ix = self.input_index();
-        ix.callables_named(name)
-            .iter()
-            .copied()
-            .filter(|id| self.symbols[id.0 as usize].package.as_deref() == package)
-            .collect()
+        self.symbols.callables_in(name, package).map(|s| s.id).collect()
     }
 
     /// The input of a NAMED callable a registration runs (`\&mail`, or a
@@ -959,7 +927,7 @@ impl<'a> Builder<'a> {
             (to != *owner).then_some(to)
         };
         let mut sym_moves = Vec::new();
-        for s in &self.symbols {
+        for s in self.symbols.every() {
             if let SymbolDetail::HashKeyDef { owner, .. } = &s.detail {
                 if let Some(to) = adopted(owner) {
                     sym_moves.push((s.id, to));
@@ -967,7 +935,7 @@ impl<'a> Builder<'a> {
             }
         }
         let mut group_moves = Vec::new();
-        for s in &self.symbols {
+        for s in self.symbols.every() {
             if let SymbolDetail::Variable { keys_of: Some(roles), .. } = &s.detail {
                 let crate::model::file_analysis::KeysOf { input, returned } = &**roles;
                 let moved = crate::model::file_analysis::KeysOf {
@@ -980,7 +948,7 @@ impl<'a> Builder<'a> {
             }
         }
         let mut ref_moves = Vec::new();
-        for (i, r) in self.refs.iter().enumerate() {
+        for (i, r) in self.refs.every().enumerate() {
             if let Some(crate::model::file_analysis::RefBinding::HashKey { owner, .. }) = &r.binding {
                 if let Some(to) = adopted(owner) {
                     ref_moves.push((i, to));
@@ -994,9 +962,11 @@ impl<'a> Builder<'a> {
             ix.keys_seen = 0;
         }
         for (sid, to) in sym_moves {
-            if let SymbolDetail::HashKeyDef { owner, .. } = &mut self.symbols[sid.0 as usize].detail {
+            self.symbols.edit(sid, |s| {
+                if let SymbolDetail::HashKeyDef { owner, .. } = s.detail {
                 *owner = to;
-            }
+                }
+            });
         }
         for (i, to) in ref_moves {
             if let Some(crate::model::file_analysis::RefBinding::HashKey { owner, .. }) = &mut self.refs[i].binding {
@@ -1004,9 +974,11 @@ impl<'a> Builder<'a> {
             }
         }
         for (sid, to) in group_moves {
-            if let SymbolDetail::Variable { keys_of, .. } = &mut self.symbols[sid.0 as usize].detail {
+            self.symbols.edit(sid, |s| {
+                if let SymbolDetail::Variable { keys_of, .. } = s.detail {
                 *keys_of = Some(Box::new(to));
-            }
+                }
+            });
         }
     }
 }

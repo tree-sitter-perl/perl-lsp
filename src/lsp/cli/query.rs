@@ -777,7 +777,7 @@ fn run_one(
                 if !analysis.symbols_are_evicted() {
                     covered.insert(path.to_path_buf());
                 }
-                for sym in analysis.symbols().iter().chain(&idx.shown_gated_symbols(cached, &q)) {
+                for sym in analysis.symbols().every().chain(&idx.shown_gated_symbols(cached, &q)) {
                     if sym.hidden_in_outline() {
                         continue;
                     }
@@ -832,7 +832,7 @@ fn outline_json(analysis: &file_analysis::FileAnalysis, idx: &module_index::Modu
     let mut results = Vec::new();
     let mut seen: std::collections::HashSet<(String, String, usize, usize)> =
         std::collections::HashSet::new();
-    for sym in analysis.symbols() {
+    for sym in analysis.symbols().every() {
         match sym.kind {
             file_analysis::SymKind::Sub | file_analysis::SymKind::Method
             | file_analysis::SymKind::Package | file_analysis::SymKind::Class
@@ -1386,10 +1386,7 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
     let mut matches: Vec<(String, Arc<file_analysis::CachedModule>)> = Vec::new();
     module_index.for_each_registered_file(&mut |cm| {
         let analysis = file_analysis::CrossFileLookup::whole_present(&module_index, cm);
-        let has_package = analysis.symbols().iter().any(|s| {
-            matches!(s.kind, SymKind::Package | SymKind::Class)
-                && s.name == package_name
-        });
+        let has_package = analysis.symbols().types_named(package_name).next().is_some();
         if has_package {
             matches.push((cm.path.display().to_string(), Arc::clone(cm)));
         }
@@ -1440,7 +1437,7 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
     // Collect subs/methods declared inside this package.
     let mut subs: Vec<&file_analysis::Symbol> = analysis
         .symbols()
-        .iter()
+        .every()
         .filter(|s| {
             matches!(s.kind, SymKind::Sub | SymKind::Method)
                 && s.package.as_deref() == Some(package_name)

@@ -1522,6 +1522,11 @@ pub fn close_live(passes: &[(u32, Option<InferredType>)], close: &dyn Fn(&[&Infe
 /// since the last call are looked at (`RETEST`), and what holds each: an unknown is held open by the names it
 /// reaches, so one nothing written is reached from is held open still.
 pub fn set_aside_closed() -> Option<(u32, Option<InferredType>, Vec<u32>)> {
+    // Asked as every frame closes, and most queries set nothing aside. What
+    // is set aside later is written then, and so looked at then.
+    if DEFERRED.with(|d| d.borrow().is_empty()) && REREAD.with(|r| r.borrow().is_empty()) {
+        return None;
+    }
     let ready = no_longer_held_open();
     // Frames set aside, and the aux a closing name was read into: an aux
     // still being built (no name of it closed yet) is its frame's to solve.
@@ -1596,7 +1601,8 @@ fn now_held_open(k: u32) -> bool {
 
 /// Whether the live unknown `k` reaches, through the names it holds and the
 /// frames it was asked beneath (`waits_for`), one still open, a frame
-/// name that is no live unknown, or an unknown the rows being read hold.
+/// name that is no live unknown, a question no index has answered, or an
+/// unknown the rows being read hold.
 /// `found` keeps what a walk settled: every unknown on the way to such a
 /// name, or every one it visited if it met none.
 fn held_open(k: u32, held: &Holders, found: &mut HashMap<u32, bool>, walked: &mut u64) -> bool {
@@ -1612,7 +1618,10 @@ fn held_open(k: u32, held: &Holders, found: &mut HashMap<u32, bool>, walked: &mu
             from.insert(n, at);
             stack.push(n);
         }
-        let open = held.contains(&at) || asked_beneath.is_some_and(frame_open) || with_names(at, |ns| {
+        // A question no index has answered yet is its reader's, as
+        // `system_indexed` leaves it: solved here, it would read as anything.
+        let unanswered = AUX.with(|a| a.borrow().get(&at).is_some_and(is_unanswered));
+        let open = unanswered || held.contains(&at) || asked_beneath.is_some_and(frame_open) || with_names(at, |ns| {
             for &n in ns.iter().filter(|n| **n != at) {
                 match is_live(n) {
                     true if found.get(&n) == Some(&true) => return true,

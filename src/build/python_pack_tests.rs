@@ -977,6 +977,22 @@ fn a_class_body_binding_is_a_bare_name_in_the_body_only() {
     assert!(fa.resolve_variable("count", Point::new(11, 24)).is_none());
 }
 
+/// An attribute's default is one write among those out of sight, so a read
+/// keeps every arm the annotation names, and what a container is said to hold.
+#[test]
+fn an_attribute_default_leaves_what_its_annotation_says() {
+    for (attr, holds) in [
+        ("a: Usr | None = None", "Usr|…"),
+        ("a: int | Usr = 3", "Numeric|Usr|…"),
+        ("a: list[Usr] = []", "list[Usr|…]|…"),
+        ("a: dict[str, Usr] = {}", "dict[String|…, Usr|…]|…"),
+    ] {
+        let fa = py_in(&format!("class Usr:\n    pass\nclass H:\n    {attr}\ndef f(h: H):\n    return h.a\n"), None);
+        let held = fa.sub_return_type_at_arity("f", None).expect(attr);
+        assert_eq!(fa.render_type(&held), holds, "{attr}");
+    }
+}
+
 /// The first write through a method's receiver declares an instance slot
 /// on the receiver's class; later writes declare nothing, a write through
 /// an untyped name declares nothing, a write of a class-body name declares
@@ -1886,6 +1902,20 @@ def h():
         receivers,
         vec![(5, foo.clone()), (7, untyped.clone()), (11, untyped.clone()), (13, untyped), (16, foo.clone()), (18, foo)]
     );
+}
+
+/// Whether a call runs in sequence is asked of every call in a block. The
+/// block's statements are listed once for all of them, so a function's cost
+/// grows with its length and not with its square.
+#[test]
+fn a_blocks_statements_are_listed_once_for_all_its_calls() {
+    let listed = |calls: usize| {
+        let src = format!("def f(x):\n{}", "    g(x)\n".repeat(calls));
+        let before = super::extract::statements_listed();
+        skel_in(&src, None);
+        super::extract::statements_listed() - before
+    };
+    assert_eq!((listed(10), listed(40)), (10, 40));
 }
 
 #[test]

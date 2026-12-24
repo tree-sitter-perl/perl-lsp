@@ -62,7 +62,7 @@ impl<'a> Builder<'a> {
         }
         // Totals rather than a line per file — see `build.fold_iterations`.
         if crate::util::ghost_stats::enabled() {
-            let nsubs = self.symbols.iter().filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method)).count();
+            let nsubs = self.symbols.every().filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method)).count();
             let podbytes: usize = self.pod_texts.iter().map(|p| p.len()).sum();
             crate::util::ghost_stats::count_by("build.tail_pod_subs", nsubs as u64);
             crate::util::ghost_stats::count_by("build.tail_pod_texts", self.pod_texts.len() as u64);
@@ -82,18 +82,14 @@ impl<'a> Builder<'a> {
         if sections.is_empty() {
             return;
         }
-        for sym in &mut self.symbols {
+        self.symbols.edit_each(|sym| {
             if !matches!(sym.kind, SymKind::Sub | SymKind::Method) {
-                continue;
+                return;
             }
-            if let SymbolDetail::Sub { ref mut doc, .. } = sym.detail {
-                if doc.is_some() {
-                    continue; // already has preceding doc
-                }
-                if let Some(md) = sections.get(&sym.name) {
-                    *doc = Some(md.clone());
-                }
+            // A sub with a doc of its own keeps it.
+            if let SymbolDetail::Sub { doc: doc @ None, .. } = sym.detail {
+                *doc = sections.get(sym.name).cloned();
             }
-        }
+        });
     }
 }

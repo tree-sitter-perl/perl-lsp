@@ -466,10 +466,11 @@ impl<'a> Builder<'a> {
                         demand: self.call_demand(node),
                     });
                 }
-                let span = node_to_span(node);
-                let idx = self.refs.iter().position(|r| {
-                    matches!(r.kind, RefKind::MethodCall { .. }) && r.span == span
-                })?;
+                let idx = *self
+                    .call_refs
+                    .get(&node.id())?
+                    .iter()
+                    .find(|&&i| matches!(self.refs[i].kind, RefKind::MethodCall { .. }))?;
                 Some(WitnessPayload::Edge(WitnessAttachment::Expression(RefIdx(
                     idx as u32,
                 ))))

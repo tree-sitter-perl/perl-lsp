@@ -958,8 +958,8 @@ impl IndexCore {
         }
         m.analysis
             .symbols()
-            .iter()
-            .any(|s| matches!(s.kind, crate::model::file_analysis::SymKind::Class) && s.name == name)
+            .named(name)
+            .any(|s| matches!(s.kind, crate::model::file_analysis::SymKind::Class))
     }
 
     /// Record whether `path` loads plugins. Every write moves the shape

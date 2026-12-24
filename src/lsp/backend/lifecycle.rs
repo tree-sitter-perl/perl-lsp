@@ -30,7 +30,7 @@ impl PackHealCtx {
             }
         }
         self.clear_degraded(&uri).await;
-        self.pull_refresh.nudge(&self.client).await;
+        self.pull_refresh.nudge(&self.client);
     }
 
     /// Announce the degraded window: begin a work-done progress that says the
@@ -154,38 +154,43 @@ impl Backend {
 
         // We need Arc<ModuleIndex> so the refresh callback can access it.
         // Two-phase init: create ModuleIndex whose refresh callback references
-        // a later-set Arc<ModuleIndex>, then wire up the Arc.
+        // a later-set DiagCtx (which holds the Arc<ModuleIndex>), then set it.
         let diag_options = Arc::new(std::sync::Mutex::new(symbols::DiagnosticOptions::default()));
 
-        let module_index_holder: Arc<std::sync::OnceLock<Arc<ModuleIndex>>> =
-            Arc::new(std::sync::OnceLock::new());
+        let diag_holder: Arc<std::sync::OnceLock<DiagCtx>> = Arc::default();
 
         let pull_refresh: Arc<PullRefresh> = Arc::default();
-        let on_refresh = make_on_refresh(
-            client.clone(),
-            Arc::clone(&open_docs),
-            Arc::clone(&module_index_holder),
-            Arc::clone(&diag_options),
-            Arc::clone(&pull_refresh),
-        );
-
-        let module_index = Arc::new(ModuleIndex::new(client.clone(), on_refresh));
-        let _ = module_index_holder.set(Arc::clone(&module_index));
+        let module_index =
+            Arc::new(ModuleIndex::new(client.clone(), make_on_refresh(Arc::clone(&diag_holder))));
+        let indexed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let index_ready: Arc<ReadyGate> = Arc::default();
+        let diag = DiagCtx {
+            open_docs: Arc::clone(&open_docs),
+            module_index: Arc::clone(&module_index),
+            client: client.clone(),
+            options: Arc::clone(&diag_options),
+            indexed: Arc::clone(&indexed),
+            index_ready: Arc::clone(&index_ready),
+            gates: Arc::default(),
+            slots: Arc::new(tokio::sync::Semaphore::new(REFRESHES_AT_ONCE)),
+            pull_refresh: Arc::clone(&pull_refresh),
+        };
+        let _ = diag_holder.set(diag.clone());
 
         Backend {
             module_index,
             client,
             open_docs,
             change_debounce: Arc::new(dashmap::DashMap::new()),
-            diag_debounce: Arc::new(dashmap::DashMap::new()),
-            indexed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            diag,
+            indexed,
             work_done_progress: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             pull_refresh,
             type_hierarchy_dynamic: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             pack_invalidator: Arc::new(crate::index::pack_invalidator::PackInvalidator::default()),
             diag_options,
             rename_options: Arc::new(std::sync::Mutex::new(crate::index::resolve::RenameOptions::default())),
-            index_ready: Arc::new(ReadyGate::default()),
+            index_ready,
             cold_wait_ms: Arc::new(std::sync::atomic::AtomicU64::new(DEFAULT_COLD_WAIT_MS)),
             max_cache_mb: Arc::new(std::sync::atomic::AtomicUsize::new(max_cache_mb_default())),
             opening: Arc::new(dashmap::DashMap::new()),
@@ -315,19 +320,6 @@ impl Backend {
         });
     }
 
-    /// Build the shared context a background diagnostics derivation runs
-    /// with — Arcs only, safe to move into a spawned task.
-    pub(super) fn diag_ctx(&self) -> DiagCtx {
-        DiagCtx {
-            open_docs: Arc::clone(&self.open_docs),
-            module_index: Arc::clone(&self.module_index),
-            client: self.client.clone(),
-            options: self.diagnostic_options(),
-            indexed: Arc::clone(&self.indexed),
-            index_ready: Arc::clone(&self.index_ready),
-        }
-    }
-
     /// Debounced, OFF-pipeline diagnostics refresh for one open doc: surface
     /// record → publish → dirty-consumer republish, the exact sequence
     /// `did_open`/`did_change`/`did_save` used to run INLINE in their handler
@@ -339,15 +331,10 @@ impl Backend {
     /// (b) serialized per URI so bodies never stack, and (c) derived on the
     /// blocking pool so no reactor thread ever runs it.
     pub(super) fn schedule_diag_refresh(&self, uri: Url) {
-        let gate = Arc::clone(
-            self.diag_debounce
-                .entry(uri.clone())
-                .or_default()
-                .value(),
-        );
-        let ctx = self.diag_ctx();
+        let ctx = self.diag.clone();
+        let gate = ctx.gate(&uri);
         let handle = tokio::runtime::Handle::current();
-        let debounce = Arc::clone(&gate.debounce);
+        let debounce = Arc::clone(&gate.edits);
         debounce.fire(&handle, std::time::Duration::from_millis(150), move |latest| async move {
             // One refresh body per URI at a time; a waiter superseded while
             // queued drops instead of replaying a stale generation.
@@ -365,24 +352,28 @@ impl Backend {
             // (Unchanged → empty dirty set); a contract change republishes
             // the open docs that can see it.
             if let Some(sd) = recorded {
-                ctx.republish_dirty(&sd.dirty).await;
+                ctx.republish_dirty(&sd.dirty);
             }
         });
     }
+}
 
-    /// Fire-and-forget republish of a dirty closure's OPEN docs — the
-    /// didClose/watcher spelling. Never awaited by a handler: each publish
-    /// re-enriches, and enrichment must not run (or be waited on) inside the
-    /// message pipeline.
-    pub(super) fn spawn_republish(&self, dirty: std::collections::HashSet<std::path::PathBuf>) {
-        if dirty.is_empty() {
-            return;
-        }
-        let ctx = self.diag_ctx();
-        tokio::spawn(async move {
-            ctx.republish_dirty(&dirty).await;
-        });
-    }
+/// How many documents' refreshes derive at once. More than one, so a
+/// document waiting for its dependencies to land doesn't hold up the
+/// others; bounded, because each holds a private copy of its analysis while
+/// it derives. An edit's own publish takes no slot, so the document being
+/// typed in never queues behind these.
+const REFRESHES_AT_ONCE: usize = 4;
+
+/// One document's diagnostics gate. `run` lets one derivation at a time
+/// publish the document, whatever caused it, so an older answer never lands
+/// on top of a newer one. Edits and refreshes collapse apart: a refresh
+/// must not swallow an edit's surface record.
+#[derive(Default)]
+pub(super) struct DiagGate {
+    edits: Arc<DebouncedLatest>,
+    refreshes: Arc<DebouncedLatest>,
+    run: tokio::sync::Mutex<()>,
 }
 
 /// Everything a background diagnostics derivation needs, detached from
@@ -393,12 +384,62 @@ pub(super) struct DiagCtx {
     open_docs: Arc<OpenDocs>,
     module_index: Arc<ModuleIndex>,
     client: Client,
-    options: symbols::DiagnosticOptions,
+    options: Arc<std::sync::Mutex<symbols::DiagnosticOptions>>,
     indexed: Arc<std::sync::atomic::AtomicBool>,
     index_ready: Arc<ReadyGate>,
+    /// Per open document; `did_close` drops its entry.
+    gates: Arc<dashmap::DashMap<Url, Arc<DiagGate>>>,
+    slots: Arc<tokio::sync::Semaphore>,
+    pull_refresh: Arc<PullRefresh>,
 }
 
 impl DiagCtx {
+    fn gate(&self, uri: &Url) -> Arc<DiagGate> {
+        Arc::clone(self.gates.entry(uri.clone()).or_default().value())
+    }
+
+    /// The document closed: its gate has no further fires to collapse. An
+    /// in-flight one holds its own Arc and finishes against that (its
+    /// publish then reads a closed doc → empty diagnostics).
+    pub(super) fn forget(&self, uri: &Url) {
+        self.gates.remove(uri);
+    }
+
+    /// Something outside these documents moved (a dependency landed, the
+    /// index finished, a file they read changed): re-derive and publish each
+    /// on its own task, so every document's warnings go out as soon as they
+    /// are ready. The one path for every multi-document refresh. A refresh
+    /// that a newer one overtakes while it queues drops, so a burst costs
+    /// each document at most the run it is in and one more.
+    ///
+    /// Returns at once; call from a tokio context.
+    fn refresh(&self, uris: Vec<Url>) {
+        let handle = tokio::runtime::Handle::current();
+        for uri in uris {
+            let ctx = self.clone();
+            let gate = self.gate(&uri);
+            let debounce = Arc::clone(&gate.refreshes);
+            debounce.fire(&handle, std::time::Duration::ZERO, move |latest| async move {
+                // The slot before the gate: queued for a slot, a refresh
+                // must not hold off its own document's edits.
+                let _slot = ctx.slots.acquire().await;
+                let _serialized = gate.run.lock().await;
+                if latest.still() && ctx.publish(&uri).await {
+                    // The hints and highlighting the client holds were
+                    // answered before the move too.
+                    ctx.pull_refresh.nudge(&ctx.client);
+                }
+            });
+        }
+    }
+
+    /// `refresh` every open document.
+    pub(super) fn refresh_open(&self) {
+        let mut uris: Vec<Url> = Vec::new();
+        self.open_docs.for_each_open(|uri, _| uris.push(uri.clone()));
+        self.refresh(uris);
+    }
+
     /// The freshness engine's consumption half for OPEN docs: after an
     /// edit to `uri` rebuilt its analysis, record the new surface. An
     /// `Unchanged` verdict is the early-cutoff — a body edit refreshes
@@ -429,13 +470,10 @@ impl DiagCtx {
         ))
     }
 
-    /// Re-enrich + republish every OPEN doc in a dirty closure — the one
-    /// speller of the membership rule (canonical-path match), shared by
-    /// the in-editor verdict path and the watcher's aggregated closure.
-    pub(super) async fn republish_dirty(
-        &self,
-        dirty: &std::collections::HashSet<std::path::PathBuf>,
-    ) {
+    /// `refresh` every OPEN doc in a dirty closure — the one speller of the
+    /// membership rule (canonical-path match), shared by the in-editor
+    /// verdict path, didClose and the watcher's aggregated closure.
+    pub(super) fn republish_dirty(&self, dirty: &std::collections::HashSet<std::path::PathBuf>) {
         if dirty.is_empty() {
             return;
         }
@@ -445,9 +483,7 @@ impl DiagCtx {
                 to_refresh.push(u.clone());
             }
         });
-        for u in to_refresh {
-            self.publish(&u).await;
-        }
+        self.refresh(to_refresh);
     }
 
     /// Publish `uri`'s diagnostics — a pure read over the derived enriched
@@ -457,8 +493,10 @@ impl DiagCtx {
     /// The derivation (enrichment + collection) runs on the BLOCKING pool:
     /// it is minutes of synchronous CPU against a large index, and any
     /// future that runs it inline stalls tower-lsp's single serve task.
-    pub(super) async fn publish(&self, uri: &Url) {
+    /// `false` when the publish was deferred to the index's landing.
+    pub(super) async fn publish(&self, uri: &Url) -> bool {
         crate::util::ghost_stats::count("publish_diagnostics");
+        let options = *self.options.lock().unwrap();
         let language = self.open_docs.get_open(uri).map(|d| d.language);
         let diagnostics = match language {
             Some(l) if crate::build::language_driver::LanguageRegistry::caps(l).hub_enrichment => {
@@ -478,11 +516,10 @@ impl DiagCtx {
                 if self.indexed.load(Ordering::Relaxed) && !self.index_ready.is_open()
                 {
                     crate::util::ghost_stats::count("publish_diagnostics.deferred");
-                    return;
+                    return false;
                 }
                 let open_docs = Arc::clone(&self.open_docs);
                 let idx = Arc::clone(&self.module_index);
-                let options = self.options;
                 let uri = uri.clone();
                 tokio::task::spawn_blocking(move || {
                     // One session for the stamp and the lints after it, so
@@ -509,131 +546,41 @@ impl DiagCtx {
             Some(_) => self
                 .open_docs
                 .get_open(uri)
-                .map(|doc| symbols::pack_diagnostics(&doc.analysis, &self.module_index, self.options))
+                .map(|doc| symbols::pack_diagnostics(&doc.analysis, &self.module_index, options))
                 .unwrap_or_default(),
             None => vec![],
         };
         self.client
             .publish_diagnostics(uri.clone(), diagnostics, None)
             .await;
+        true
     }
 }
 
 /// The resolver thread's diagnostics-refresh callback. Each resolved module
-/// fires it (~33 in ~400ms opening a Perl file with a dozen `use`s), each
-/// otherwise a full all-open re-enrich + publish — CPU + stdout pressure
-/// that WIDENS the cold-open degraded window. `DebouncedLatest` collapses
-/// the burst: only the latest fire surviving the settle window republishes.
-/// The tokio handle is captured at construction because the callback runs on
-/// the resolver thread, which has no tokio context.
+/// fires it (~33 in ~400ms opening a Perl file with a dozen `use`s);
+/// `DebouncedLatest` collapses the burst, and the fire that survives the
+/// settle window refreshes every open document, each on its own
+/// (`DiagCtx::refresh_open`).
 ///
-/// The debounce bounds how many fires are SCHEDULED, not how many run at
-/// once: a body that outlives the settle window is overtaken by the next
-/// surviving fire, and on a large dep tree the bodies (a whole-analysis
-/// re-enrich each) stacked ~20 deep and took the process to multi-GB. `run`
-/// serializes them, and each waiter re-probes `Latest::still` after
-/// acquiring it, so a queue of superseded fires collapses to the newest
-/// instead of replaying every one.
-fn make_on_refresh(
-    client: Client,
-    open_docs: Arc<OpenDocs>,
-    holder: Arc<std::sync::OnceLock<Arc<ModuleIndex>>>,
-    diag_options: Arc<std::sync::Mutex<symbols::DiagnosticOptions>>,
-    pull_refresh: Arc<PullRefresh>,
-) -> impl Fn() + Send + Sync + 'static {
+/// `holder` is empty until the `ModuleIndex` this callback is built into
+/// exists.
+fn make_on_refresh(holder: Arc<std::sync::OnceLock<DiagCtx>>) -> impl Fn() + Send + Sync + 'static {
     let debounce = Arc::new(DebouncedLatest::default());
-    let run = Arc::new(tokio::sync::Mutex::new(()));
+    // Captured here because the callback runs on the resolver thread, which
+    // has no tokio context.
     let handle = tokio::runtime::Handle::current();
     move || {
-        let client = client.clone();
-        let open_docs = Arc::clone(&open_docs);
         let holder = Arc::clone(&holder);
-        let diag_options = Arc::clone(&diag_options);
-        let pull_refresh = Arc::clone(&pull_refresh);
-        let run = Arc::clone(&run);
         crate::util::ghost_stats::count("on_refresh.fired");
         log::debug!("diag-refresh fired");
-        debounce.fire(&handle, std::time::Duration::from_millis(120), move |latest| async move {
-            let module_index = match holder.get() {
-                Some(idx) => idx,
-                None => return,
-            };
-            // One refresh body at a time; whoever waited out a long one and
-            // was superseded meanwhile drops instead of re-running it.
-            let _serialized = run.lock().await;
-            if !latest.still() {
-                return;
-            }
+        debounce.fire(&handle, std::time::Duration::from_millis(120), move |_| async move {
+            let Some(ctx) = holder.get() else { return };
             crate::util::ghost_stats::count("on_refresh.executed");
             log::debug!("diag-refresh executing");
-            // Derive (uri, diagnostics) first without holding the store lock
-            // across the await — publishing is async and could deadlock.
-            // The derive runs on the BLOCKING pool: this body is a tokio
-            // task, and a whole-open-set re-enrich is synchronous CPU that
-            // must never pin a reactor worker.
-            let options = *diag_options.lock().unwrap();
-            let pending = {
-                let open_docs = Arc::clone(&open_docs);
-                let module_index = Arc::clone(module_index);
-                tokio::task::spawn_blocking(move || {
-                    refresh_open_diagnostics(&open_docs, &module_index, options)
-                })
-                .await
-                .unwrap_or_default()
-            };
-            for (uri, diags) in pending {
-                client.publish_diagnostics(uri, diags, None).await;
-            }
-            // Dependencies landed under the open documents: the hints and
-            // highlighting the client holds were answered without them.
-            pull_refresh.nudge(&client).await;
+            ctx.refresh_open();
         });
     }
-}
-
-/// Re-derive diagnostics for open docs: hub-enriched docs re-enrich through
-/// `OpenDocs::enrich_open` (the one enrichment writer) and are read from
-/// the returned artifact; the rest are read as-is. URIs are collected
-/// under the read iterator first, then each doc is derived with no store
-/// guard held — safe to run from any task, publish after.
-pub(super) fn refresh_open_diagnostics(
-    open_docs: &OpenDocs,
-    module_index: &ModuleIndex,
-    options: symbols::DiagnosticOptions,
-) -> Vec<(Url, Vec<Diagnostic>)> {
-    crate::util::ghost_stats::count("refresh_open_diagnostics");
-    let mut docs: Vec<(Url, &'static str)> = Vec::new();
-    let hub = |language: &str| {
-        crate::build::language_driver::LanguageRegistry::caps(language).hub_enrichment
-    };
-    open_docs.for_each_open(|uri, doc| {
-        docs.push((uri.clone(), doc.language));
-    });
-    let mut pending: Vec<(Url, Vec<Diagnostic>)> = Vec::new();
-    for (uri, language) in docs {
-        let diagnostics = if hub(language) {
-            // One session per doc for its stamp and lints (see
-            // `publish_diagnostics`).
-            let _session =
-                crate::model::witnesses::ResolutionSession::enter_with_receivers(module_index);
-            let diagnostics = module_index.waiting(|| {
-                open_docs
-                    .enrich_open(&uri, module_index)
-                    .map(|analysis| symbols::collect_diagnostics(&analysis, module_index, options))
-            });
-            match diagnostics {
-                Some(d) => d,
-                None => continue, // closed mid-iteration
-            }
-        } else {
-            match open_docs.get_open(&uri) {
-                Some(doc) => symbols::pack_diagnostics(&doc.analysis, module_index, options),
-                None => continue,
-            }
-        };
-        pending.push((uri, diagnostics));
-    }
-    pending
 }
 
 /// `(RefLocation, text)` pairs → one `WorkspaceEdit` (per-member texts).
@@ -725,4 +672,52 @@ fn parent_process_alive(pid: u32) -> bool {
 #[cfg(not(target_os = "linux"))]
 fn parent_process_alive(_pid: u32) -> bool {
     true
+}
+
+#[cfg(test)]
+mod refresh_tests {
+    use super::*;
+    use futures::StreamExt;
+    use tower::{Service, ServiceExt};
+    use tower_lsp::LspService;
+
+    /// A document still being worked on (its gate held) doesn't hold up the
+    /// ones refreshed after it: `fast.pl`'s warnings go out first, and
+    /// `slow.pl`'s once its gate frees.
+    #[tokio::test]
+    async fn a_busy_document_does_not_hold_up_the_others_warnings() {
+        let (mut service, mut socket) = LspService::new(Backend::new);
+        // The socket drops what the server sends before `initialize`.
+        let init = tower_lsp::jsonrpc::Request::build("initialize")
+            .params(serde_json::json!({ "capabilities": {} }))
+            .id(1)
+            .finish();
+        service.ready().await.unwrap().call(init).await.unwrap();
+
+        let backend = service.inner();
+        let slow = Url::parse("file:///refresh/slow.pl").unwrap();
+        let fast = Url::parse("file:///refresh/fast.pl").unwrap();
+        for uri in [&slow, &fast] {
+            assert!(backend.open_docs.open(uri.clone(), "use strict;\n$undeclared = 1;\n".into()));
+        }
+        let gate = backend.diag.gate(&slow);
+        let busy = gate.run.lock().await;
+        backend.diag.refresh(vec![slow.clone(), fast.clone()]);
+
+        assert_eq!(next_published(&mut socket).await, (fast, 1));
+        drop(busy);
+        assert_eq!(next_published(&mut socket).await, (slow, 1));
+    }
+
+    /// The next `publishDiagnostics`: its document and how many warnings.
+    async fn next_published(socket: &mut tower_lsp::ClientSocket) -> (Url, usize) {
+        loop {
+            let sent = socket.next().await.expect("the server is running");
+            if sent.method() == "textDocument/publishDiagnostics" {
+                let params: PublishDiagnosticsParams =
+                    serde_json::from_value(sent.params().unwrap().clone()).unwrap();
+                return (params.uri, params.diagnostics.len());
+            }
+        }
+    }
 }
