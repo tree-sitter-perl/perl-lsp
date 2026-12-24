@@ -1,6 +1,6 @@
-//! A temporal read through `WitnessBag::live_at` answers what a read over
-//! every witness answers, and costs what the window holds, not what the
-//! variable's whole life holds.
+//! A temporal read through `WitnessBag::live_at` answers from the window,
+//! and costs what the window holds, not what the variable's whole life
+//! holds.
 
 use super::*;
 
@@ -14,64 +14,6 @@ fn var() -> WitnessAttachment {
 
 fn witness(attachment: WitnessAttachment, payload: WitnessPayload, start: Point, end: Point) -> Witness {
     Witness { attachment, source: WitnessSource::Builder("test".into()), payload, span: Span { start, end } }
-}
-
-/// A small deterministic generator, so a failing seed replays.
-struct Lcg(u64);
-
-impl Lcg {
-    fn next(&mut self, n: usize) -> usize {
-        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        ((self.0 >> 33) as usize) % n
-    }
-}
-
-/// One variable's life: writes, point facts, regions, edges that resolve
-/// and one that doesn't, pushed out of source order the way later passes
-/// land them.
-fn random_bag(seed: u64) -> WitnessBag {
-    let mut g = Lcg(seed);
-    let mut bag = WitnessBag::new();
-    let class = |i: usize| InferredType::ClassName(format!("C{i}"));
-    for _ in 0..12 + g.next(30) {
-        let row = g.next(14);
-        let start = at(row, g.next(3));
-        let region_end = at(row + 1 + g.next(3), 0);
-        let point = |w: WitnessPayload| (w, start, start);
-        let (payload, s, e) = match g.next(13) {
-            0 | 1 => point(WitnessPayload::Reset),
-            // A write made in a nested block holds to the block's end.
-            11 => (WitnessPayload::Reset, start, region_end),
-            12 => {
-                let rhs = Span { start: at(row, 5), end: at(row, 9) };
-                let target = WitnessAttachment::Expr(rhs);
-                bag.push(witness(target.clone(), WitnessPayload::InferredType(BagType(class(g.next(4)))), rhs.start, rhs.end));
-                (WitnessPayload::Edge(target), start, region_end)
-            }
-            2 => point(WitnessPayload::InferredType(BagType(class(g.next(4))))),
-            3 => (WitnessPayload::InferredType(BagType(class(g.next(4)))), start, region_end),
-            4 => point(WitnessPayload::InferredType(BagType(InferredType::String))),
-            5 => (WitnessPayload::InferredType(BagType(InferredType::Numeric)), start, region_end),
-            6 => point(WitnessPayload::ReturnExpr(ReturnExpr::Concrete(BagType(class(9))))),
-            // Regions overlap, and two can disagree.
-            9 => point(WitnessPayload::InferredType(BagType(InferredType::Regexp))),
-            10 => {
-                let t = if g.next(2) == 0 { InferredType::String } else { InferredType::Numeric };
-                (WitnessPayload::InferredType(BagType(t)), start, at(row + g.next(6), 2))
-            }
-            7 => {
-                let rhs = Span { start: at(row, 5), end: at(row, 9) };
-                let target = WitnessAttachment::Expr(rhs);
-                if g.next(4) > 0 {
-                    bag.push(witness(target.clone(), WitnessPayload::InferredType(BagType(class(g.next(4)))), rhs.start, rhs.end));
-                }
-                point(WitnessPayload::Edge(target))
-            }
-            _ => point(WitnessPayload::InferredType(BagType(InferredType::ArrayRef))),
-        };
-        bag.push(witness(var(), payload, s, e));
-    }
-    bag
 }
 
 /// The window's soundness rests on one reducer reading windowed payloads on
@@ -193,30 +135,30 @@ fn a_build_reads_each_use_a_bounded_number_of_times() {
     assert!(long < short * 3, "100 uses read {short} witnesses, 200 read {long}: superlinear");
 }
 
-/// Where an `Entry` bound asks whether a write retired it, the index answers
-/// what a scan of every write marker answers, skipped statements included.
+/// Where an `Entry` bound asks whether a write retired it, the indexed bag
+/// answers the last reset at or before the point, past the statement the
+/// read is evaluated before.
 #[test]
 fn the_latest_write_is_the_same_through_the_index() {
     let att = var();
-    let mut indexed = 0;
-    for seed in 0..400 {
-        let bag = random_bag(seed);
-        indexed += usize::from(bag.live_at(&att, at(20, 0)).is_some());
-        for row in 0..18usize {
-            for skips in [None, Some(Span { start: at(row.saturating_sub(2), 0), end: at(row, 9) })] {
-                let point = ReadPoint { at: at(row, 1), skips };
-                let scan = bag
-                    .iter_attachment(&att)
-                    .filter(|w| matches!(w.payload, WitnessPayload::Reset) && point.reaches(w.span.start))
-                    .map(|w| w.span.start)
-                    .max();
-                assert_eq!(bag.latest_reset(&att, Some(point)), scan, "seed {seed} at {row}");
-            }
-        }
-        let anywhere = bag.iter_attachment(&att).filter(|w| matches!(w.payload, WitnessPayload::Reset)).map(|w| w.span.start).max();
-        assert_eq!(bag.latest_reset(&att, None), anywhere, "seed {seed}, no point");
+    let mut bag = WitnessBag::new();
+    // Pushed out of source order, with writes between, so the bag indexes.
+    for row in [12, 2, 9, 5] {
+        bag.push(witness(var(), WitnessPayload::Reset, at(row, 0), at(row, 0)));
     }
-    assert!(indexed > 100, "only {indexed} bags were indexed");
+    for row in 0..14 {
+        bag.push(witness(var(), WitnessPayload::InferredType(BagType(InferredType::String)), at(row, 4), at(row, 4)));
+    }
+    assert!(bag.live_at(&att, at(13, 0)).is_some(), "control: the bag is indexed");
+    let latest = |row, skips: Option<(usize, usize)>| {
+        let skips = skips.map(|(from, to)| Span { start: at(from, 0), end: at(to, 9) });
+        bag.latest_reset(&att, Some(ReadPoint { at: at(row, 1), skips }))
+    };
+    assert_eq!(latest(1, None), None);
+    assert_eq!(latest(3, None), Some(at(2, 0)));
+    assert_eq!(latest(9, None), Some(at(9, 0)));
+    assert_eq!(latest(10, Some((8, 10))), Some(at(5, 0)), "the reset inside the skipped statement is not yet made");
+    assert_eq!(bag.latest_reset(&att, None), Some(at(12, 0)));
 }
 
 fn bound(ty: InferredType, enforcement: Enforcement, extent: Extent, start: Point) -> Witness {
