@@ -1,8 +1,161 @@
-//! How a type is written for a person: the label renderer and its parts
-//! (`TypeLabel`), over a language's words (`TypeWords`).
+//! What a person is shown of a type. [`Shown`] is an answer read back to be
+//! written, and there is no way from one to a type again: a label can't
+//! reach a query, a dispatch or the solver. One renderer writes it
+//! (`TypeRender`), over a language's words ([`TypeWords`]), as the parts of a
+//! [`TypeLabel`].
 
 use super::*;
 use crate::model::conventions::{CarrierKind, CarrierSpelling};
+
+/// A query's answer as a person is shown it. Made from the answer by the
+/// `From`s here and nowhere else, and it hands no type back: a reader asks it
+/// for its text or for one of the few things that decide what gets written.
+/// Code that computes asks the value itself.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shown(InferredType);
+
+impl From<InferredType> for Shown {
+    fn from(answer: InferredType) -> Shown {
+        Shown(answer)
+    }
+}
+
+impl From<&InferredType> for Shown {
+    fn from(answer: &InferredType) -> Shown {
+        Shown(answer.clone())
+    }
+}
+
+impl From<&Shown> for Shown {
+    fn from(shown: &Shown) -> Shown {
+        shown.clone()
+    }
+}
+
+/// A container a type names while saying nothing about what it holds that
+/// a hint would write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BareContainer {
+    Hash,
+    Array,
+}
+
+impl Shown {
+    /// The answer, where it says something: an unknown type is not shown.
+    pub fn known(answer: impl Into<Shown>) -> Option<Shown> {
+        Some(answer.into()).filter(|s| s.0.is_known())
+    }
+
+    /// Whether the type names one class.
+    pub fn names_a_class(&self) -> bool {
+        self.0.class_name().is_some()
+    }
+
+    /// Whether the type is `class` and no more: no template arguments, no
+    /// marks, not a guess at an invocant.
+    pub fn is_exactly(&self, class: &str) -> bool {
+        matches!(&self.0, InferredType::ClassName(c) if c == class)
+    }
+
+    /// Whether the type is a number or a string, which the literal beside a
+    /// declaration already says.
+    pub fn is_plain_scalar(&self) -> bool {
+        matches!(self.0, InferredType::Numeric) || self.0.is_string()
+    }
+
+    /// The container the type is, where a hint could add nothing to its name.
+    pub fn bare_container(&self) -> Option<BareContainer> {
+        match &self.0 {
+            // A hint writes no more of a known key set than its keys.
+            InferredType::HashRef | InferredType::HashWithKeys { .. } => Some(BareContainer::Hash),
+            InferredType::ArrayRef => Some(BareContainer::Array),
+            InferredType::Sequence(seq) if seq.slots().is_empty() => Some(BareContainer::Array),
+            _ => None,
+        }
+    }
+
+    /// Whether the type holds itself, so that a label may write a
+    /// back-reference by name.
+    pub(super) fn is_recursive(&self) -> bool {
+        self.0.any_node(&mut |t| matches!(t, InferredType::Rec(_)))
+    }
+
+    /// The type a declaration is written with: a template instance in full
+    /// (`Box<Widget>`), any other type that names a class as that class.
+    pub(super) fn declared_label(&self, vocab: TypeVocab, detail: TypeDetail) -> TypeLabel {
+        match (&self.0, self.0.class_name()) {
+            (InferredType::Parametric(p @ ParametricType::Instance { .. }), _) => parametric_label(p, vocab),
+            (_, Some(class)) => TypeLabel::class(class),
+            (_, None) => type_label_in(self, vocab, detail),
+        }
+    }
+
+    /// The word a declaration of this type is found by among a language's
+    /// native spellings: the class of a plain class, else the outermost
+    /// constructor ([`format_type_root`]).
+    pub(super) fn native_root(&self) -> NativeRoot {
+        match &self.0 {
+            InferredType::ClassName(class) => NativeRoot::Class(class.clone()),
+            t => NativeRoot::Engine(format_type_root(t)),
+        }
+    }
+}
+
+/// One step of a join that lost something ([`Widening`]), as
+/// `--dump-package` writes it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ShownWidening {
+    /// Too many arms, or arms nothing sits above: the join is unknown.
+    Top { members: Vec<Shown> },
+    /// The members read as `to`.
+    Merged { members: Vec<Shown>, to: Shown },
+}
+
+/// What a type's native spelling is looked up by ([`Shown::native_root`]).
+pub(super) enum NativeRoot {
+    Class(String),
+    Engine(String),
+}
+
+impl FileAnalysis {
+    /// What the join of `sym`'s return arms widened, step by step: joined again
+    /// from the arms, never read from storage.
+    pub fn return_widening(&self, sym: SymbolId, module_index: Option<&dyn CrossFileLookup>) -> Vec<ShownWidening> {
+        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
+        let arms: Vec<InferredType> = self
+            .witnesses
+            .for_attachment(&WitnessAttachment::SymbolReturnArm(sym))
+            .iter()
+            .filter_map(|w| match w.payload.written() {
+                WitnessPayload::InferredType(t) => Some(t.clone()),
+                WitnessPayload::Edge(WitnessAttachment::Expr(span)) => self.expr_type_at_span(*span, module_index),
+                _ => None,
+            })
+            .collect();
+        let shown = |ts: Vec<InferredType>| ts.into_iter().map(Shown::from).collect();
+        join_all_traced(&arms, &self.type_order(module_index))
+            .map(|(_, steps)| steps)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|step| match step {
+                Widening::Top { members } => ShownWidening::Top { members: shown(members) },
+                Widening::Merged { members, to } => ShownWidening::Merged { members: shown(members), to: to.into() },
+            })
+            .collect()
+    }
+
+    /// The class a label's piece names, as this file sees it: the class
+    /// itself, or the one the index says a source's moniker is.
+    pub fn class_of_label(&self, target: &LabelTarget, module_index: Option<&dyn CrossFileLookup>) -> Option<String> {
+        match target {
+            LabelTarget::Site(_) => None,
+            LabelTarget::Class(class) => Some(class.clone()),
+            LabelTarget::Source { moniker, schema } => {
+                self.resolve_dbic_source_moniker(moniker.clone(), schema.as_deref(), module_index)
+            }
+        }
+    }
+}
 
 /// A language's words for a rendering, consulted per part at render time
 /// instead of re-tokenizing the rendered label (rule #13).
@@ -48,22 +201,22 @@ impl TypeWords for EngineWords {
 }
 
 /// The engine's own rendering — every tag spelled as the engine names it.
-pub(crate) fn format_inferred_type(ty: &InferredType) -> String {
+pub(crate) fn format_inferred_type(ty: impl Into<Shown>) -> String {
     format_type_with(ty, &EngineWords)
 }
 
-pub(crate) fn format_type_with(ty: &InferredType, vocab: TypeVocab) -> String {
+pub(crate) fn format_type_with(ty: impl Into<Shown>, vocab: TypeVocab) -> String {
     format_type_in(ty, vocab, TypeDetail::Label)
 }
 
-pub(crate) fn format_type_in(ty: &InferredType, vocab: TypeVocab, detail: TypeDetail) -> String {
+pub(crate) fn format_type_in(ty: impl Into<Shown>, vocab: TypeVocab, detail: TypeDetail) -> String {
     type_label_in(ty, vocab, detail).to_string()
 }
 
 /// A type's rendering as its parts: the text of `format_type_in`, with each
 /// piece that names something declared carrying what it names.
-pub(crate) fn type_label_in(ty: &InferredType, vocab: TypeVocab, detail: TypeDetail) -> TypeLabel {
-    TypeRender::new(vocab, detail).render(ty)
+pub(crate) fn type_label_in(ty: impl Into<Shown>, vocab: TypeVocab, detail: TypeDetail) -> TypeLabel {
+    TypeRender::new(vocab, detail).render(ty.into())
 }
 
 /// A rendered type, in the order it reads: what a human surface writes,
@@ -86,10 +239,11 @@ pub enum LabelTarget {
     /// The declaration a recursion's back-reference is written by
     /// (`DefName`), as the pass that closed it saw it.
     Site(super::DeclSite),
-    /// The class a value of this type dispatches on
-    /// (`FileAnalysis::dispatch_class_of`): a `ClassName`, or a `Row`
-    /// whose moniker the index resolves.
-    Class(InferredType),
+    /// A class, by its name.
+    Class(String),
+    /// The result class of a DBIC source, by the moniker the code wrote; the
+    /// index says which class that is (`FileAnalysis::class_of_label`).
+    Source { moniker: String, schema: Option<String> },
 }
 
 impl TypeLabel {
@@ -103,7 +257,7 @@ impl TypeLabel {
 
     /// A class's name, naming the class.
     fn class(name: &str) -> TypeLabel {
-        TypeLabel::named(name, LabelTarget::Class(InferredType::ClassName(name.to_string())))
+        TypeLabel::named(name, LabelTarget::Class(name.to_string()))
     }
 
     pub fn parts(&self) -> &[LabelPart] {
@@ -191,8 +345,8 @@ pub enum TypeDetail {
 /// A type with every key of every shape written out, however deep:
 /// `{ type: String, of: T1 }`. What `--dump-package` prints beside the
 /// label, which elides.
-pub(crate) fn format_type_shape(ty: &InferredType) -> String {
-    TypeRender::new(&EngineWords, TypeDetail::Whole).render(ty).to_string()
+pub(crate) fn format_type_shape(ty: impl Into<Shown>) -> String {
+    TypeRender::new(&EngineWords, TypeDetail::Whole).render(ty.into()).to_string()
 }
 
 /// One rendering of a type. A value that holds itself is never unrolled: a
@@ -259,10 +413,10 @@ impl<'v> TypeRender<'v> {
         }
     }
 
-    fn render(mut self, ty: &InferredType) -> TypeLabel {
+    fn render(mut self, shown: Shown) -> TypeLabel {
         // A value that is a recursion read one level out is written as the
         // recursion.
-        let held = super::types::Held::new(ty.clone());
+        let held = super::types::Held::new(shown.0);
         self.count(held.term());
         let mut out = self.fmt_held(&held);
         if !self.defs.is_empty() {
@@ -644,7 +798,7 @@ fn holds_list(t: &InferredType) -> bool {
 /// class, the base for a parametric, the engine tag for a container
 /// (`Sequence`, `Maybe`, …) — asked of the type, never peeled back out of
 /// its label. What `native_type_spellings` is keyed by.
-pub(crate) fn format_type_root(ty: &InferredType) -> String {
+fn format_type_root(ty: &InferredType) -> String {
     match ty {
         InferredType::ClassName(name) => name.clone(),
         InferredType::FirstParam { package } => package.clone(),
@@ -669,14 +823,19 @@ pub(super) fn format_parametric_type(p: &ParametricType) -> String {
 /// Presentation keeps the args (`b: Box<Widget>`) even though dispatch
 /// projects the base; the args render through the same vocabulary. The
 /// dispatch KEY is `exact_spelling`, which never takes a vocabulary.
-pub(super) fn parametric_label(p: &ParametricType, vocab: TypeVocab) -> TypeLabel {
+fn parametric_label(p: &ParametricType, vocab: TypeVocab) -> TypeLabel {
     match p {
         ParametricType::ResultSet { base, row } => {
-            let row = TypeLabel::named(row.to_string(), LabelTarget::Class(row.row_type()));
+            let target = match row {
+                RowSource::Class(class) => LabelTarget::Class(class.clone()),
+                RowSource::Moniker { moniker, schema } => LabelTarget::Source { moniker: moniker.clone(), schema: schema.clone() },
+            };
+            let row = TypeLabel::named(row.to_string(), target);
             TypeLabel::class(base).then_str("<").then(row).then_str(">")
         }
-        ParametricType::Row { moniker, .. } => {
-            let row = TypeLabel::named(moniker.clone(), LabelTarget::Class(InferredType::Parametric(p.clone())));
+        ParametricType::Row { moniker, schema } => {
+            let target = LabelTarget::Source { moniker: moniker.clone(), schema: schema.clone() };
+            let row = TypeLabel::named(moniker.clone(), target);
             TypeLabel::text("Row<").then(row).then_str(">")
         }
         ParametricType::Instance { base, args } => {
