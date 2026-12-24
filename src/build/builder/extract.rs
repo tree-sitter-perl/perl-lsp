@@ -149,10 +149,8 @@ impl<'a> Builder<'a> {
             return true;
         }
         let Some(container) = crate::cst::deref_container_of(self.syntax, elem) else { return false };
-        if let Some(p) = self.syntax.parent(container) {
-            if p.is(Kind::AssignmentExpression) && p.field(Field::Left) == Some(container) {
-                return true;
-            }
+        if crate::cst::assignment_targeting(self.syntax, container).is_some() {
+            return true;
         }
         if crate::cst::list_assignment_target_of(self.syntax, container).is_some() {
             return true;
@@ -309,7 +307,7 @@ impl<'a> Builder<'a> {
     /// one) copies its values out: anywhere but as what an assignment or a
     /// list assignment writes, or what a builtin only adds to (`push`).
     pub(super) fn copies_values_out(&self, container: Node<'a>) -> bool {
-        if self.syntax.parent(container).is_some_and(|p| p.is(Kind::AssignmentExpression) && p.field(Field::Left) == Some(container)) {
+        if crate::cst::assignment_targeting(self.syntax, container).is_some() {
             return false;
         }
         if crate::cst::list_assignment_target_of(self.syntax, container).is_some() {
@@ -809,16 +807,7 @@ impl<'a> Builder<'a> {
     /// Whether `$_[n]` is written as a scalar: assigned, edited in place
     /// (`=~ s///`, `++`), referenced or handed to a call by alias.
     fn writes_element(&self, n: Node<'a>) -> bool {
-        let Some(p) = self.syntax.parent(n) else { return false };
-        match p.kind_of() {
-            Kind::AssignmentExpression => p.field(Field::Left) == Some(n),
-            Kind::BinaryExpression => {
-                p.field(Field::Left) == Some(n)
-                    && p.field(Field::Right).is_some_and(|r| r.is(Kind::SubstitutionRegexp) || r.is(Kind::TransliterationExpression))
-            }
-            Kind::PreincExpression | Kind::PostincExpression | Kind::RefgenExpression => true,
-            _ => self.argument_of(n).is_some(),
-        }
+        crate::cst::is_written_through(self.syntax, n) || self.argument_of(n).is_some()
     }
 
     pub(super) fn record_escape_write(&mut self, var_text: String, node: Node<'a>) {
@@ -1011,10 +1000,12 @@ impl<'a> Builder<'a> {
                 None => return false,
             }
         }
+        if crate::cst::assignment_targeting(self.syntax, held).is_some() {
+            return true;
+        }
         match p.kind_of() {
             Kind::ForStatement | Kind::PostfixForExpression | Kind::MapGrepExpression if p.field(Field::List) == Some(held) => true,
             Kind::RefgenExpression => true,
-            Kind::AssignmentExpression if p.field(Field::Left) == Some(held) => true,
             _ => match self.argument_of(deref) {
                 Some((_, pos, Some(name), _)) => crate::model::builtins::takes_its_container(name, pos),
                 Some((_, _, None, _)) => true,
