@@ -320,10 +320,7 @@ where
 /// them to one value (0 ⇒ never retain — the most aggressive footprint, for
 /// A/B'ing the cap's cost). Mirrors the `maxCacheMb` / `PERL_LSP_*` precedents.
 pub(super) fn gather_cap_bytes(default_mb: usize) -> usize {
-    let mb = std::env::var("PERL_LSP_GATHER_CACHE_MB")
-        .ok()
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(default_mb);
+    let mb = crate::util::settings::Cap::GatherCache.number().unwrap_or(default_mb);
     mb.saturating_mul(1024 * 1024)
 }
 

@@ -16,6 +16,8 @@
 
 use std::fmt::Write as _;
 
+use super::settings::Instrument;
+
 /// Escape a string for a JSON scalar. Keys here are counter tags and file
 /// paths — both can carry anything a filesystem allows.
 pub fn esc(s: &str) -> String {
@@ -36,9 +38,8 @@ pub fn esc(s: &str) -> String {
     out
 }
 
-/// The machine-readable sinks. Each names its file variable, its directory
-/// variable and its file prefix, so the variables a sink reads are a closed
-/// list the layering test sees as literals.
+/// The machine-readable sinks. Each names its file setting, its directory
+/// setting and its file prefix.
 #[derive(Clone, Copy)]
 pub enum Sink {
     Ghost,
@@ -47,35 +48,19 @@ pub enum Sink {
 }
 
 impl Sink {
-    fn file_var(self) -> &'static str {
+    fn file(self) -> Instrument {
         match self {
-            Sink::Ghost => "PERL_LSP_GHOST_JSON",
-            Sink::Timings => "PERL_LSP_TIMINGS_JSON",
-            Sink::Heap => "PERL_LSP_HEAP_JSON",
+            Sink::Ghost => Instrument::GhostJson,
+            Sink::Timings => Instrument::TimingsJson,
+            Sink::Heap => Instrument::HeapJson,
         }
     }
 
-    fn file_path(self) -> Option<std::ffi::OsString> {
+    fn dir(self) -> Instrument {
         match self {
-            Sink::Ghost => std::env::var_os("PERL_LSP_GHOST_JSON"),
-            Sink::Timings => std::env::var_os("PERL_LSP_TIMINGS_JSON"),
-            Sink::Heap => std::env::var_os("PERL_LSP_HEAP_JSON"),
-        }
-    }
-
-    fn dir_var(self) -> &'static str {
-        match self {
-            Sink::Ghost => "PERL_LSP_GHOST_JSON_DIR",
-            Sink::Timings => "PERL_LSP_TIMINGS_JSON_DIR",
-            Sink::Heap => "PERL_LSP_HEAP_JSON_DIR",
-        }
-    }
-
-    fn dir_path(self) -> Option<std::ffi::OsString> {
-        match self {
-            Sink::Ghost => std::env::var_os("PERL_LSP_GHOST_JSON_DIR"),
-            Sink::Timings => std::env::var_os("PERL_LSP_TIMINGS_JSON_DIR"),
-            Sink::Heap => std::env::var_os("PERL_LSP_HEAP_JSON_DIR"),
+            Sink::Ghost => Instrument::GhostJsonDir,
+            Sink::Timings => Instrument::TimingsJsonDir,
+            Sink::Heap => Instrument::HeapJsonDir,
         }
     }
 
@@ -90,7 +75,7 @@ impl Sink {
     /// Whether either variable is set, so a caller can skip building a body
     /// nobody will read.
     pub fn requested(self) -> bool {
-        self.file_path().is_some() || self.dir_path().is_some()
+        self.file().on() || self.dir().on()
     }
 }
 
@@ -106,20 +91,20 @@ impl Sink {
 /// an instrument that aborts the run it is measuring is worse than a missing
 /// file, and the harness treats an absent sink as a failed run anyway.
 pub fn write_if_requested(sink: Sink, body: &str) -> bool {
-    if let Some(path) = sink.file_path() {
+    if let Some(path) = sink.file().path() {
         return match std::fs::write(&path, body) {
             Ok(()) => true,
             Err(e) => {
                 eprintln!(
                     "[{}] could not write {}: {e}",
-                    sink.file_var(),
-                    std::path::Path::new(&path).display()
+                    sink.file().name(),
+                    path.display()
                 );
                 false
             }
         };
     }
-    let Some(dir) = sink.dir_path() else {
+    let Some(dir) = sink.dir().path() else {
         return false;
     };
     // ONE file per process, stable across flushes: the server flushes at LSP
@@ -140,7 +125,7 @@ pub fn write_if_requested(sink: Sink, body: &str) -> bool {
     match std::fs::write(&path, body) {
         Ok(()) => true,
         Err(e) => {
-            eprintln!("[{}] could not write {}: {e}", sink.dir_var(), path.display());
+            eprintln!("[{}] could not write {}: {e}", sink.dir().name(), path.display());
             false
         }
     }

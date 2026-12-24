@@ -11,7 +11,7 @@ use super::*;
 /// wrong answers — the cold-flake net. Off by default: a live server
 /// prefers degraded-but-useful.
 pub(crate) fn strict_residency() -> bool {
-    std::env::var_os("PERL_LSP_STRICT_RESIDENCY").is_some_and(|v| v != "0")
+    crate::util::settings::PendingRuling::StrictResidency.choice().is_some_and(|v| v != "0")
 }
 
 /// The post-bulk-index residency check, one speller for the pack tier and
@@ -105,9 +105,8 @@ const DEFAULT_WRITE_QUEUE_DEPTH: usize = 2048;
 /// measured against a real corpus. Floored at one chunk: a channel shallower
 /// than a transaction would serialize the walk against every commit.
 pub(crate) fn write_queue_depth() -> usize {
-    std::env::var("PERL_LSP_WRITE_QUEUE_DEPTH")
-        .ok()
-        .and_then(|v| v.parse::<usize>().ok())
+    crate::util::settings::Cap::WriteQueue
+        .number()
         .unwrap_or(DEFAULT_WRITE_QUEUE_DEPTH)
         .max(PERSIST_CHUNK)
 }
