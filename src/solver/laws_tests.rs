@@ -1085,3 +1085,71 @@ fn an_index_into_an_escaped_empty_list_has_a_value() {
     let at0 = s.read(x, &[Step::Index(0)]);
     assert!(s.finalize(&[at0])[0].is_some(), "{} [0] has no value", shown(&mut s, x));
 }
+
+/// An escape of a slot opens what the slot holds, in each arm that may be
+/// there, and nothing beside it; a second one of the same place adds nothing.
+/// A string has nothing in it to write to.
+#[test]
+fn an_escape_of_a_slot_opens_what_the_slot_holds_once() {
+    use Hop::*;
+    let mut s = Store::new(&super::graph::NoRules);
+    let (st, num) = (s.atom("String"), s.atom("Numeric"));
+    let map = hash_of(&mut s, &[("k", num)], None);
+    let row = list(&mut s, &[st], 0);
+    let copy = s.read(row, &[Step::P(PStep::Stored)]);
+    let either = s.join(&[map, row]);
+
+    // `{k: Numeric}` and `[String]`, closed and opened: anything may have
+    // been written to `k` or added beside it, or pushed.
+    const MAP: &str = r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["k","Numeric"]]},"rest":null}}"#;
+    const MAP_OPEN: &str = r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["k",{"Hopefully":{"Open":"Numeric"}}]]},"rest":{"key":"Unknown","value":"Unknown"}}}"#;
+    const ROW: &str = r#"{"Sequence":{"form":0,"layout":null,"slots":{"Def":["String"]}}}"#;
+    const ROW_OPEN: &str = r#"{"Sequence":{"form":0,"layout":[1,0],"slots":{"Def":[{"Open":"String"},"Unknown"]}}}"#;
+    const STRING: &str = r#""String""#;
+    let under_a = |a: &str| format!(r#"{{"HashWithKeys":{{"form":0,"keys":{{"Def":[["a",{a}]]}},"rest":null}}}}"#);
+    let under_a_b = |a: &str, b: &str| format!(r#"{{"HashWithKeys":{{"form":0,"keys":{{"Def":[["a",{a}],["b",{b}]]}},"rest":null}}}}"#);
+    let pair = |x: &str, y: &str| format!(r#"{{"Sequence":{{"form":0,"layout":null,"slots":{{"Def":[{x},{y}]}}}}}}"#);
+
+    let cases = [
+        (hash_of(&mut s, &[("a", map), ("b", map)], None), Hash("a".into()), under_a_b(MAP_OPEN, MAP)),
+        (hash_of(&mut s, &[("a", map), ("b", st)], None), AnyKey, under_a_b(MAP_OPEN, STRING)),
+        (hash_of(&mut s, &[("a", either)], None), Hash("a".into()), under_a(&format!(r#"{{"Union":[{MAP_OPEN},{ROW_OPEN}]}}"#))),
+        (hash_of(&mut s, &[("a", copy)], None), Hash("a".into()), under_a(ROW_OPEN)),
+        (list(&mut s, &[map, row], 0), Index(0), pair(MAP_OPEN, ROW)),
+        (list(&mut s, &[map, row], 0), Index(-1), pair(MAP, ROW_OPEN)),
+        (list(&mut s, &[map, st], 0), AnyIndex, pair(MAP_OPEN, STRING)),
+    ];
+    for (held, at, want) in cases {
+        let escape = w(&[at.clone(), Unknown], false);
+        let none = s.novalue;
+        let once = apply(&mut s, held, &escape, none);
+        assert_eq!(shown(&mut s, once), want, "{at:?} of {}", shown(&mut s, held));
+        let twice = apply(&mut s, once, &escape, none);
+        assert_eq!(shown(&mut s, twice), want, "{at:?} twice of {}", shown(&mut s, held));
+    }
+}
+
+/// `$h{$k} =~ s/…//` over and over, on a hash of many keys: each value is
+/// opened once, wherever it is held, so another escape makes no cell for a
+/// key nothing wrote since.
+#[test]
+fn an_escape_of_every_key_opens_each_value_once() {
+    let cells = |escapes: usize| {
+        let mut s = Store::new(&super::graph::NoRules);
+        let (none, any) = (s.novalue, w(&[Hop::AnyKey, Hop::Unknown], false));
+        let st = s.atom("String");
+        let named: Vec<String> = (0..50).map(|k| format!("k{k}")).collect();
+        let keys: Vec<(&str, N)> = named.iter().map(|k| (k.as_str(), hash_of(&mut s, &[(k, st)], None))).collect();
+        let mut h = hash_of(&mut s, &keys, None);
+        for _ in 0..escapes {
+            // a key written anew is the one value the next escape finds closed
+            let fresh = hash_of(&mut s, &[("n", h)], None);
+            h = apply(&mut s, h, &w(&[Hop::Hash("k0".into())], true), fresh);
+            h = apply(&mut s, h, &any, none);
+        }
+        s.finalize(&[h]);
+        s.len()
+    };
+    let (few, many) = (cells(10), cells(40));
+    assert!(many - few <= 30 * 10, "30 more escapes of 50 keys made {} cells", many - few);
+}
