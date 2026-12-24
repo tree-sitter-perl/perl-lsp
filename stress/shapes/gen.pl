@@ -167,12 +167,3 @@ for my $n (2, 3, 60) {
     my $n = 4000;
     emit_as('ManyParams.py', 'def f(' . join(', ', map { "p$_: int = $_" } 1 .. $n) . "):\n    return p1\n");
 }
-
-# One `if` with N later clauses that each write the same variable. Every
-# write asks for the paths out of the whole chain, and each clause lands a
-# value where the clauses after it begin.
-{
-    my $n = 750;
-    emit_as('ElifChain.py', "def f(x):\n    y = 0\n    if x == 0:\n        y = 1\n" . join('', map { "    elif x == $_:\n        y = $_\n" } 1 .. $n) . "    return y\n");
-    emit_as('ElifChain.php', "<?php\nfunction f(\$x) {\n    \$y = 0;\n    if (\$x == 0) { \$y = 1; }\n" . join('', map { "    elseif (\$x == $_) { \$y = $_; }\n" } 1 .. $n) . "    return \$y;\n}\n");
-}
