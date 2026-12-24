@@ -266,7 +266,7 @@ mod tests {
             _ => None,
         };
         for order in [["A", "B", "C", "AA"], ["AA", "C", "B", "A"], ["B", "AA", "A", "C"], ["C", "A", "AA", "B"]] {
-            let mut arms = Underway::over(Arms::default(), &Passing::begin(0, None));
+            let mut arms = Underway::over(Arms::default(), &Passing::begin(0, 1));
             for x in order {
                 arms.join_in(atom(x), rule);
             }
@@ -276,7 +276,7 @@ mod tests {
 
     #[test]
     fn what_a_join_makes_holds_no_room_it_does_not_use() {
-        let mut one = Underway::over(Arms::default(), &Passing::begin(0, None));
+        let mut one = Underway::over(Arms::default(), &Passing::begin(0, 1));
         one.place(atom("A"));
         assert_eq!(one.done().heap_bytes(), std::mem::size_of::<Arm>());
     }
