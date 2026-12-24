@@ -33,6 +33,24 @@ a feature gate, add the gate in the PR you are working on, even when that test
 is outside its scope.** (Tests that build a grammar's parser directly need no
 gate: the grammars are dev-dependencies.)
 
+**A test states its answer. No fuzz sweeps and no equivalence tests in CI.**
+Veesh's words: "Make no mistake, there is zero value to an equivalence test. In
+CI. There is zero value to a fuzz sweep, because if you know, because you need to
+figure out what is the thing that you're testing and test the damn thing
+directly."
+
+A test in the default run builds one small case and asserts a value written in
+the test. Banned at any size: values from a random generator, even with a fixed
+seed; loops over a corpus, a grid or ask orders, hoping one breaks; two runs of
+our own code compared with each other (memo on or off, forward or reverse, cold
+or warm) in place of a written answer; sleeping, polling or waiting for something
+to settle; asserting elapsed time (assert a work count). Fewer rounds, a smaller
+grid or a split does not make a sweep a test. A case a nightly `fuzz_*` run finds
+becomes a test with its answer written out.
+
+**Run the `test-review` skill before you finish any work in this repo, and put its
+result line in the PR body.** Work without that line is not finished.
+
 The gold harness (`gold-corpus/README.md`) is an exact-assertion regression
 net over real CPAN modules from a snapshot-pinned substrate
 (`gold-corpus/local/`). `fixtures/*.json` is the source of truth; statuses:
