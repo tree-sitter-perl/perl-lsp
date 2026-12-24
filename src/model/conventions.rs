@@ -617,6 +617,9 @@ pub fn is_argument_array(name: &str) -> bool {
 /// The argument array's spelling.
 pub const ARGUMENT_ARRAY: &str = "@_";
 
+/// A parameter no name binds, as a signature spells it (`sub f ($, $x)`).
+pub const UNNAMED_PARAM: &str = "$";
+
 /// The topic: what a loop without a variable, and a `map` / `grep` block,
 /// binds to each element.
 pub const TOPIC_VARIABLE: &str = "$_";
@@ -1088,10 +1091,10 @@ pub struct InvocantMark {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Invocant {
     Name(InvocantName),
-    /// A receiver EXPRESSION (a pack's `recv.m`, `obj->m`): its value is
-    /// whatever the bag types at its span, and its text is never a class
-    /// spelling, however much it looks like one (`self.x`).
-    Expr(InvocantName),
+    /// A receiver EXPRESSION (`f()->m`, a pack's `a.b.m`): its value is
+    /// whatever the bag types at its span. It holds no text: receivers
+    /// nest, so the texts of one chain add up to its length squared.
+    Expr,
     Bridged { plugin: String, token: String, match_mode: BridgedMatch },
     /// A plugin-routed token read off a VALUE at query time: the `key` mark
     /// the plugin `plugin` laid on the value at `value` (`docs/adr/brands.md`),
@@ -1128,9 +1131,14 @@ impl Invocant {
         Invocant::Name(InvocantName::assume_canonical(s))
     }
 
-    /// A receiver expression, typed only by the bag at its span.
-    pub fn expr(s: impl Into<String>) -> Self {
-        Invocant::Expr(InvocantName::assume_canonical(s))
+    /// The receiver the source writes as `text`: a name where one token
+    /// names it, else an expression, whose text stays in the source.
+    pub fn written(text: &str, names: &NameSpellings) -> Self {
+        match InvocantText::parse(text) {
+            InvocantText::CurrentPackage | InvocantText::PositionalReceiver => Self::assume_canonical(text),
+            _ if is_bareword_class_name(text, names) => Self::assume_canonical(text),
+            _ => Invocant::Expr,
+        }
     }
 
     /// A plugin-routed token: `plugin` names the emitting plugin (provenance),
@@ -1144,13 +1152,25 @@ impl Invocant {
         Invocant::Bridged { plugin: plugin.into(), token: token.into(), match_mode }
     }
 
-    /// The ordinary receiver, or `None` when this is a plugin-bridged
-    /// token. Consumers that only handle real receivers (`$self->`,
-    /// `Class->`) bind through this and skip bridged tokens.
+    /// The receiver as the source spells it, where it is a name or a part
+    /// of a variable: `None` for an expression and for a plugin's token.
     pub fn as_name(&self) -> Option<&InvocantName> {
         match self {
-            Invocant::Name(n) | Invocant::Expr(n) | Invocant::Place { name: n, .. } => Some(n),
-            Invocant::Bridged { .. } | Invocant::Marked(_) => None,
+            Invocant::Name(n) | Invocant::Place { name: n, .. } => Some(n),
+            Invocant::Expr | Invocant::Bridged { .. } | Invocant::Marked(_) => None,
+        }
+    }
+
+    /// Whether the code writes the value or class the method runs on, so
+    /// its class is the code's claim: not the class the body itself runs on
+    /// (`__PACKAGE__`, `shift`), and not a plugin's token.
+    pub fn is_stated_by_code(&self) -> bool {
+        match self {
+            Invocant::Name(n) | Invocant::Place { name: n, .. } => {
+                matches!(n.classify(), InvocantText::Bareword(_) | InvocantText::Scalar(_))
+            }
+            Invocant::Expr => true,
+            Invocant::Bridged { .. } | Invocant::Marked(_) => false,
         }
     }
 
@@ -1158,24 +1178,12 @@ impl Invocant {
     pub fn place(&self) -> Option<&crate::model::file_analysis::Place> {
         match self {
             Invocant::Place { place, .. } => Some(place),
-            Invocant::Name(_) | Invocant::Expr(_) | Invocant::Bridged { .. } | Invocant::Marked(_) => None,
+            Invocant::Name(_) | Invocant::Expr | Invocant::Bridged { .. } | Invocant::Marked(_) => None,
         }
     }
 
     pub fn is_bridged(&self) -> bool {
         matches!(self, Invocant::Bridged { .. } | Invocant::Marked(_))
-    }
-
-    /// The raw text of the invocant — receiver text for `Name`, the token
-    /// for `Bridged`. A deliberate projection for peripheral string
-    /// consumers (completion display, dedup keys); resolution-bearing
-    /// callers match the variant instead.
-    pub fn text(&self) -> &str {
-        match self {
-            Invocant::Name(n) | Invocant::Expr(n) | Invocant::Place { name: n, .. } => n,
-            Invocant::Bridged { token, .. } => token,
-            Invocant::Marked(_) => "",
-        }
     }
 }
 

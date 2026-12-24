@@ -8,8 +8,8 @@ use tree_sitter::{Point, Tree};
 use crate::lsp::cursor_context;
 use crate::lsp::cursor_slot::Slot;
 use crate::model::file_analysis::{
-    CompletionCandidate, CrossFileLookup, FileAnalysis, FoldKind,
-    GuardVerdict, InferredType, OutlineSymbol, ParamInfo, ReceiverPolicy, RefKind, Span,
+    CandidateDetail, CompletionCandidate, CrossFileLookup, FileAnalysis, FoldKind,
+    GuardVerdict, InferredType, MethodRow, OutlineSymbol, ParamInfo, ReceiverPolicy, RefKind, Span,
     SymKind as FaSymKind, SymbolDetail,
 };
 use crate::index::module_index::{ModuleIndex, SubInfo};

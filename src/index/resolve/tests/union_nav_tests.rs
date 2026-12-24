@@ -130,7 +130,7 @@ fn a_text_receiver_completes_what_every_arm_has() {
          package main;\nmy $pet = rand() ? Cat->new : Bird->new;\n1;\n",
     );
     let labels: Vec<String> = fa
-        .complete_methods(Some(&fa.written_receiver_classes(Some(&crate::model::file_analysis::WrittenReceiver::name("$pet")), tree_sitter::Point { row: 10, column: 0 }, None)), None)
+        .complete_methods(Some(&fa.written_receiver_classes(Some(&crate::model::file_analysis::WrittenReceiver::name("$pet", tree_sitter::Point { row: 10, column: 0 })), None)), None)
         .into_iter()
         .map(|c| c.label)
         .collect();
@@ -224,7 +224,7 @@ fn hover_on_a_union_receiver_shows_every_arm() {
 fn signature_help_on_a_union_receiver_offers_every_arm() {
     let fa = parse(HOVER_PETS);
     let col = HOVER_PETS.lines().nth(10).unwrap().find('(').unwrap() + 1;
-    let sigs = fa.signatures_for_call("sound", true, Some(&crate::model::file_analysis::WrittenReceiver::name("$pet")), tree_sitter::Point { row: 10, column: col }, None);
+    let sigs = fa.signatures_for_call("sound", true, Some(&crate::model::file_analysis::WrittenReceiver::name("$pet", tree_sitter::Point { row: 10, column: col })), tree_sitter::Point { row: 10, column: col }, None);
     let mut params: Vec<Vec<String>> = sigs.iter().map(|s| s.params.iter().map(|p| p.name.clone()).collect()).collect();
     params.sort();
     assert_eq!(params, vec![vec!["$loud".to_string()], vec!["$pitch".to_string()]]);

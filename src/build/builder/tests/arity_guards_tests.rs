@@ -85,13 +85,102 @@ fn a_spread_of_a_measured_list_counts_its_values() {
     assert!(is_p(&returns("my $o = P->new; my %h = (a => 1); return $o->fixed(%h);")), "a hash's pairs");
 }
 
-#[test]
-fn a_spread_of_an_unmeasured_list_gives_no_arity() {
-    // `@ARGV` may hold any number of values: no arm is picked for it.
-    let t = returns("my $o = P->new; return $o->fixed(@ARGV);");
-    assert_ne!(t, Some(InferredType::String), "{t:?}");
+/// What `sub t { <body> }` returns beside the subs a call of unknown count
+/// is asked of.
+fn shown(body: &str) -> Option<String> {
+    let src = format!("\
+package Q;
+sub new {{ return bless {{}}, shift }}
+sub zero {{ return 1 unless @_; return [] }}
+sub three {{ return 'none' if @_ == 0; return 1 if @_ == 1; return [] }}
+sub under_two {{ return 1 if @_ < 2; return [] }}
+sub again {{ return 1 unless @_; return again(@_) }}
+sub half {{ return mystery() unless @_; return [] }}
+sub meth {{ my $self = shift; return 'got' unless @_; return [] }}
+sub t {{ {body} }}
+1;
+");
+    let fa = build_fa(&src);
+    fa.sub_return_type_at_arity("t", None).map(|t| fa.render_type(&t))
 }
 
+#[test]
+fn a_call_of_unknown_count_may_take_the_no_argument_return() {
+    assert_eq!(shown("my $v = zero(@_); return $v").as_deref(), Some("Numeric|Sequence<>"));
+}
+
+#[test]
+fn a_call_of_unknown_count_may_take_every_band() {
+    assert_eq!(shown("my $v = three(@ARGV); return $v").as_deref(), Some("Numeric|String|Sequence<>"));
+}
+
+#[test]
+fn a_call_of_unknown_count_may_take_both_sides_of_a_bound() {
+    assert_eq!(shown("my $v = under_two(@_); return $v").as_deref(), Some("Numeric|Sequence<>"));
+}
+
+#[test]
+fn a_method_call_of_unknown_count_may_take_the_getter() {
+    assert_eq!(shown("my $o = Q->new; my $v = $o->meth(@_); return $v").as_deref(), Some("String|Sequence<>"));
+}
+
+#[test]
+fn a_list_operator_may_pass_nothing() {
+    assert_eq!(shown("my ($n) = @_; my $v = zero(grep { $_ } @$n); return $v").as_deref(), Some("Numeric|Sequence<>"));
+}
+
+#[test]
+fn what_a_call_passes_before_a_list_operator_is_counted() {
+    assert_eq!(shown("my ($n) = @_; my $v = zero(1, grep { $_ } @$n); return $v").as_deref(), Some("Sequence<>"));
+}
+
+#[test]
+fn what_a_call_passes_before_a_spread_is_counted() {
+    // At least one: the no-argument return is out of reach.
+    assert_eq!(shown("my $v = zero(1, @_); return $v").as_deref(), Some("Sequence<>"));
+}
+
+#[test]
+fn what_a_call_passes_after_a_spread_is_counted() {
+    assert_eq!(shown("my $v = zero(@_, 1); return $v").as_deref(), Some("Sequence<>"));
+}
+
+#[test]
+fn a_sub_that_hands_its_arguments_to_itself_answers_its_exit() {
+    // Read as one argument or more, the call was all its own answer: `never`.
+    assert_eq!(shown("my $v = again(@_); return $v").as_deref(), Some("Numeric"));
+}
+
+#[test]
+fn a_band_nothing_types_leaves_an_unknown_count_open() {
+    assert_eq!(shown("my $v = half(@_); return $v").as_deref(), Some("Sequence<>|…"));
+}
+
+#[test]
+fn an_accessor_read_as_a_receiver_is_the_getter() {
+    // The getter reads nothing typed; the writer's object is no answer to it.
+    let fa = build_fa(&format!("{PRELUDE}package P;\nsub t {{ my $self = shift; return $self->fluent->go }}\nsub fluent {{ my $self = shift; return $self->{{f}} unless @_; $self->{{f}} = shift; return $self }}\n1;\n"));
+    let r = fa.refs().iter().find(|r| r.target_name == "go").expect("the call");
+    let on = fa.method_call_invocant_type(r, None);
+    assert_eq!(on.as_ref().and_then(|t| t.class_name()), None, "{on:?}");
+}
+
+#[test]
+fn a_call_read_as_a_receiver_counts_what_it_passes() {
+    let fa = build_fa("\
+package D1; sub new { return bless {}, shift }
+package D2; sub new { return bless {}, shift } sub two { return 'x' }
+package M;
+sub pick { return D1->new unless @_; return D2->new }
+sub t { return pick(1)->two }
+1;
+");
+    assert_eq!(fa.sub_return_type_at_arity("t", None), Some(InferredType::String), "the call's own value");
+    let r = fa.refs().iter().find(|r| r.target_name == "two" && matches!(r.kind, RefKind::MethodCall { .. })).expect("the call");
+    let RefKind::MethodCall { invocant_span: Some(on), .. } = r.kind else { panic!("{r:?}") };
+    let t = fa.expr_type_at_span(on, None);
+    assert_eq!(t.as_ref().and_then(|t| t.class_name()), Some("D2"), "{t:?}");
+}
 
 #[test]
 fn returns_in_one_band_join() {

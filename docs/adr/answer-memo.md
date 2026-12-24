@@ -24,7 +24,15 @@ A memo exists only while a `FoldMemoScope` is open, one per thread:
 There is no switch that runs the binary with the scopes closed: the memo is
 the path production runs, and a run without it measures nothing anyone
 pays. `--equiv-dump` asks its answers as one pass (`query_pass`), as the lints do.
-So does a class's member list, which types every member it shows (`member_list_pass`).
+So do the two readers that ask one question per row while a cursor waits
+(`sweep_pass`, a pass plus one `ResolutionSession`): the typing of a member
+list's method rows (`typed_rows`; when a list types its rows at all is
+`cursor-context-completion.md` §Method rows), and the keys of a class, where
+every written key asks whose hash it lands on.
+
+A per-file pass inside a walk over many files is not free: it takes the place
+of the request's scope until it drops, and the key-owner answers the request
+shares across files are out of reach meanwhile.
 
 ## Key and validity
 
@@ -373,6 +381,12 @@ asker's budget.
   bytes at 11M work, 12.5 s and 9.8 s in, each answering under a second
   later, 23 s of the run's 38 s; SQL::Abstract::Tree's cut query is cut by
   work 4.7 s in, of an 85 s run.
+- **What an answer reaches is a tree it shares** (`query_budget/reach.rs`).
+  Whether a hit fits is decided on the frames its cold walk would open, each
+  once. An answer made over the last query's answer reaches all that one did,
+  so the frames are held as trees that share what they have in common, and a
+  join of two costs what tells them apart. Held as a list per answer, 5,000
+  calls that may each write a hash were 1.1 GB of lists (2026-12-24).
 - **A spent query answers open.** The meter is polled where the solver can
   stop: entering a frame (`query_rec`), a frame's pass rounds, the
   recursion graph's `settle` worklist, `join_skels`, and the solver's
@@ -566,8 +580,8 @@ asker's budget.
   a cap of its own (`cache_policy::sweep_answers_cap`, 512 MiB or half of
   RAM): past it a verdict is not kept and is walked again by its next asker.
 - **What charges nothing.** A persisted Surface's return
-  and the resolve memo carry no node: their hit is a lookup, so the meter
-  misses the walk it replaces but not any work the query does. The persisted
+  carries no node: its hit is a lookup, so the meter misses the walk it
+  replaces but not any work the query does. The persisted
   Surface and the warm stubs are keyed by the budgets as the stored rows
   are (`schema::answer_steering`): a Surface projected under
   `--query-work 1000` holds returns its budget cut, and a run under other

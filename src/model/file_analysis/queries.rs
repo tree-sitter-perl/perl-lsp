@@ -2,7 +2,20 @@
 //! expression typing, member-op diagnostics.
 
 use super::*;
-use crate::model::witnesses::{ReadPoint, Reads};
+use crate::model::witnesses::{ArgCount, ReadPoint, Reads};
+
+/// The keys of the closed hash `read` gives, where it lacks `key`. Whether it
+/// is closed comes first: every keyed read of one value asks that one
+/// question, where each asking after its own key walks the value's writes by
+/// itself. The other keys' names are read once there is a typo to report.
+fn keys_lacking(key: &str, read: impl Fn(Reads) -> Option<InferredType>) -> Option<Vec<String>> {
+    if !read(Reads::Top)?.is_closed_hash() {
+        return None;
+    }
+    // Whether the key is there, and nothing of what it holds.
+    read(Reads::Under(&[WriteKey::Hash(key.to_string()), WriteKey::AnyKey]))?.closed_keys_lacking(key)?;
+    read(Reads::Keys)?.closed_keys_lacking(key)
+}
 
 impl FileAnalysis {
     /// How this analysis's language spells names (`PackFacts::names`).
@@ -340,7 +353,7 @@ impl FileAnalysis {
             let (Some(span), Some((typed, op_span))) = (site.invocant_span, site.member_op) else {
                 continue;
             };
-            let recv = site.invocant.text();
+            let Some(recv) = site.invocant.as_name() else { continue };
             let Some(stack) = self.var_deref_stack_at(recv, span.start) else {
                 continue;
             };
@@ -375,11 +388,11 @@ impl FileAnalysis {
 
     /// Test-only: a variable's type at a position with no index, so a
     /// chain through another file stops at the file's edge. Production
-    /// asks `inferred_type_via_bag_ctx` with the index it holds
+    /// asks `variable_type_whole` with the index it holds
     /// (`layering_tests::type_queries_take_the_askers_index`).
     #[cfg(test)]
     pub fn inferred_type_via_bag(&self, var_name: &str, point: Point) -> Option<InferredType> {
-        self.inferred_type_via_bag_ctx(var_name, ReadPoint::position(point), None)
+        self.variable_type_whole(var_name, ReadPoint::position(point), None)
     }
 
     /// The registry-query context over this analysis. Every bag query
@@ -418,7 +431,11 @@ impl FileAnalysis {
     /// Foo->new->bar`) resolves — the chase keeps the index when it crosses
     /// the `Variable` edge instead of dead-ending. Pass the index from
     /// query-time callers (hover/completion).
-    pub fn inferred_type_via_bag_ctx(
+    ///
+    /// Types every slot the value holds: for a reader that shows the value
+    /// or goes into its slots. One that asks its class, its keys' names or
+    /// whether it is undef asks `variable_top`.
+    pub fn variable_type_whole(
         &self,
         var_name: &str,
         point: ReadPoint,
@@ -427,7 +444,18 @@ impl FileAnalysis {
         self.variable_type_reading(var_name, point, module_index, Reads::Whole)
     }
 
-    /// `inferred_type_via_bag_ctx` for a reader that reads `reads` of it.
+    /// The top of what the variable `var_name` holds at `point`.
+    pub fn variable_top(&self, var_name: &str, point: ReadPoint, module_index: Option<&dyn CrossFileLookup>) -> Option<Top> {
+        self.variable_type_reading(var_name, point, module_index, Reads::Top).map(Top::of)
+    }
+
+    /// Test-only spelling of `variable_type_whole`.
+    #[cfg(test)]
+    pub fn inferred_type_via_bag_ctx(&self, var_name: &str, point: ReadPoint, module_index: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
+        self.variable_type_whole(var_name, point, module_index)
+    }
+
+    /// `variable_type_whole` for a reader that reads `reads` of it.
     pub(crate) fn variable_type_reading(
         &self,
         var_name: &str,
@@ -441,8 +469,8 @@ impl FileAnalysis {
     }
 
     /// What `place` holds at `point`: the narrowings and use evidence its
-    /// regions carry there.
-    pub fn place_type_at(
+    /// regions carry there, every slot typed.
+    pub fn place_type_whole(
         &self,
         place: &Place,
         point: ReadPoint,
@@ -451,7 +479,18 @@ impl FileAnalysis {
         self.place_type_reading(place, point, module_index, Reads::Whole)
     }
 
-    /// `place_type_at` for a reader that reads `reads` of it.
+    /// The top of what `place` holds at `point`.
+    pub fn place_top(&self, place: &Place, point: ReadPoint, module_index: Option<&dyn CrossFileLookup>) -> Option<Top> {
+        self.place_type_reading(place, point, module_index, Reads::Top).map(Top::of)
+    }
+
+    /// Test-only spelling of `place_type_whole`.
+    #[cfg(test)]
+    pub fn place_type_at(&self, place: &Place, point: ReadPoint, module_index: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
+        self.place_type_whole(place, point, module_index)
+    }
+
+    /// `place_type_whole` for a reader that reads `reads` of it.
     pub(crate) fn place_type_reading(
         &self,
         place: &Place,
@@ -472,29 +511,19 @@ impl FileAnalysis {
         narrowest.filter(|r| r.span == span).map(Ref::read_point)
     }
 
-    /// What a narrowing subject holds at `point`, each method invocant left
-    /// as the object a caller will pass (`query_place_value`).
-    pub fn subject_value_at(
+    /// The top of what a narrowing subject holds at `point`, a method's own
+    /// invocant left as the object a caller will pass (`query_place_value`).
+    pub fn subject_value_top(
         &self,
         subject: &Place,
         point: ReadPoint,
         module_index: Option<&dyn CrossFileLookup>,
-    ) -> Option<InferredType> {
+    ) -> Option<Top> {
         self.scope_at(point.at)?;
-        crate::model::witnesses::query_place_value(&self.witnesses, &self.bag_context(module_index), subject, point, Reads::Whole)
+        crate::model::witnesses::query_place_value(&self.witnesses, &self.bag_context(module_index), subject, point, Reads::Top).map(Top::of)
     }
 
-    /// What a narrowing subject holds at `point`.
-    pub fn subject_type_at(
-        &self,
-        subject: &Place,
-        point: ReadPoint,
-        module_index: Option<&dyn CrossFileLookup>,
-    ) -> Option<InferredType> {
-        self.place_type_at(subject, point, module_index)
-    }
-
-    /// The value of the call at `ref_idx`: what `expr_type_at_span` answers
+    /// The top of the value of the call at `ref_idx`: what `expr_top` answers
     /// at the call's own span.
     #[cfg(test)]
     pub fn call_value_type(
@@ -502,7 +531,7 @@ impl FileAnalysis {
         ref_idx: usize,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Option<InferredType> {
-        self.expr_type_at_span(self.refs.get(ref_idx)?.span, module_index)
+        self.expr_type_whole(self.refs.get(ref_idx)?.span, module_index)
     }
 
     /// The value of plugin `ns`'s `key` mark on the value at `span`: the
@@ -515,7 +544,7 @@ impl FileAnalysis {
         key: &str,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Option<String> {
-        self.expr_type_at_span(span, module_index)?
+        self.expr_top(span, module_index)?
             .marks()
             .iter()
             .find(|m| m.ns == ns && m.key == key)
@@ -529,7 +558,10 @@ impl FileAnalysis {
     /// stored first (`my $y = f($x); $y->m`) are one question. Nothing here
     /// may answer from the shape at `span` instead: a call looked up by its
     /// name has lost its arguments.
-    pub fn expr_type_at_span(
+    ///
+    /// Types every slot the value holds; `expr_top` is for a reader that
+    /// goes into none.
+    pub fn expr_type_whole(
         &self,
         span: Span,
         module_index: Option<&dyn CrossFileLookup>,
@@ -537,7 +569,18 @@ impl FileAnalysis {
         self.expr_type_reading(span, module_index, Reads::Whole)
     }
 
-    /// `expr_type_at_span` for a reader that reads `reads` of it.
+    /// The top of the value of the expression occupying `span`.
+    pub fn expr_top(&self, span: Span, module_index: Option<&dyn CrossFileLookup>) -> Option<Top> {
+        self.expr_type_reading(span, module_index, Reads::Top).map(Top::of)
+    }
+
+    /// Test-only spelling of `expr_type_whole`.
+    #[cfg(test)]
+    pub fn expr_type_at_span(&self, span: Span, module_index: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
+        self.expr_type_whole(span, module_index)
+    }
+
+    /// `expr_type_whole` for a reader that reads `reads` of it.
     pub(crate) fn expr_type_reading(
         &self,
         span: Span,
@@ -567,19 +610,19 @@ impl FileAnalysis {
         sub_name: &str,
         arity: Option<u32>,
     ) -> Option<InferredType> {
-        self.sub_return_type_at_arity_ctx(sub_name, arity, None)
+        self.sub_return_type_at_arity_ctx(sub_name, ArgCount::stated(arity.map(|n| n as usize)), None)
     }
 
     /// Index-threaded sibling of `sub_return_type_at_arity`. A free-function
     /// call whose callee's prototype lives in an INCLUDED header carries no
     /// local symbol and no Perl export edge; its return type crosses the file
     /// boundary only through `query_sub_return_type`'s include-closure arm,
-    /// which needs the index. `expr_type_at_span`'s call arms route here so a
+    /// which needs the index. `expr_type_whole`'s call arms route here so a
     /// pack `makeGadget()->field` types its receiver cross-file.
     pub fn sub_return_type_at_arity_ctx(
         &self,
         sub_name: &str,
-        arity: Option<u32>,
+        arity: ArgCount,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Option<InferredType> {
         let ctx = self.bag_context(module_index);
@@ -752,7 +795,7 @@ impl FileAnalysis {
         point: Point,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Option<InferredType> {
-        self.subject_type_at(&self.declared_place(sym), ReadPoint::position(point), module_index)
+        self.place_type_whole(&self.declared_place(sym), ReadPoint::position(point), module_index)
     }
 
     /// The type parameter `param` is DECLARED to take: its declaration's
@@ -804,12 +847,13 @@ impl FileAnalysis {
     /// Bind facts that hold over a region to their places, each cut at the
     /// first rebind of its binding inside the region; one rebound between
     /// its test and the region holds nowhere.
-    pub(crate) fn bind_variable_regions(&mut self, facts: Vec<super::VariableRegion>, untraced: &[super::UntracedWrite]) {
+    pub(crate) fn bind_variable_regions(&mut self, facts: Vec<super::VariableRegion>, control: &super::ControlView, untraced: &[super::UntracedWrite]) {
         use crate::model::witnesses::WitnessAttachment;
         if facts.is_empty() {
             return;
         }
         let rebinds = self.rebind_index_with(untraced);
+        let paths = super::Paths::of(control);
         let mut held = Vec::with_capacity(facts.len());
         for super::VariableRegion { fact: mut w, since } in facts {
             bind_variable_witness(&mut w, &self.scopes, |n, at, sc| self.variable_binding_of(n, at, sc));
@@ -821,9 +865,9 @@ impl FileAnalysis {
                 WitnessAttachment::Place(p) => rebinds.earliest_in(p, over),
                 _ => None,
             };
-            let Some(span) = super::proved_region(w.span, since.as_slice(), written) else { continue };
-            w.span = span;
-            held.push(w);
+            for span in super::proved_region(w.span, since.as_slice(), &paths, written) {
+                held.push(crate::model::witnesses::Witness { span, ..w.clone() });
+            }
         }
         for w in held {
             self.witnesses.push(w);
@@ -867,15 +911,11 @@ impl FileAnalysis {
             if r.access.is_write() {
                 continue;
             }
-            let Some(t) =
-                self.inferred_type_via_bag_ctx(var_text, r.read_point(), module_index)
-            else {
-                continue;
-            };
-            let Some(known_keys) = t.closed_keys_lacking(&r.target_name) else { continue };
             if !self.closed_shape_is_whole_story(var_text, r.span.start) {
                 continue;
             }
+            let read = |reads: Reads| self.variable_type_reading(var_text, r.read_point(), module_index, reads);
+            let Some(known_keys) = keys_lacking(&r.target_name, read) else { continue };
             out.push(KeyTypoSite {
                 span: r.span,
                 key: r.target_name.clone(),
@@ -927,10 +967,7 @@ impl FileAnalysis {
             if base_is_variable {
                 continue;
             }
-            let Some(t) = self.expr_type_at_span(base_span, module_index) else {
-                continue;
-            };
-            let Some(known_keys) = t.closed_keys_lacking(key) else { continue };
+            let Some(known_keys) = keys_lacking(key, |reads| self.expr_type_reading(base_span, module_index, reads)) else { continue };
             out.push(KeyTypoSite {
                 span: w.span,
                 key: key.clone(),

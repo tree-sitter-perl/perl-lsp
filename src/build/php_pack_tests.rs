@@ -4639,7 +4639,7 @@ fn completion_items_in(path: &str, lang: &str, src: &str) -> Vec<tower_lsp::lsp_
     let tree = driver.for_path(&path).unwrap().make_parser().parse(&src, None).unwrap();
     let store = crate::index::open_docs::OpenDocs::new();
     let canon = crate::util::canonical_path::CanonicalPath::fixture(path);
-    let (items, _) = crate::lsp::backend::pack_completion(&store, &fa, &src, &tree, point, lang, Some(&canon), &idx, None);
+    let (items, _) = crate::lsp::backend::pack_completion(&store, &fa, &src, &tree, point, lang, Some(&canon), &idx, None, crate::lsp::symbols::MethodTypes::InList);
     items
 }
 
@@ -6388,7 +6388,30 @@ function f($xs) {
         fa.inferred_type_via_bag(v, tree_sitter::Point { row: 8, column: 4 }).map(|t| fa.render_type(&t)).unwrap_or_default()
     };
     let got: Vec<String> = ["u", "s", "o"].iter().map(|v| shown(v)).collect();
-    assert_eq!(got, ["array{string, int|float}", "list<int|float|string>", "array{int|float|string, int|float|string}"]);
+    assert_eq!(got, ["array{string, int|float}", "Sequence<int|float, int|float|string…>", "array{int|float|string, int|float|string}"]);
+}
+
+/// What stands before the offset stays; a computed one may be the front.
+#[cfg(feature = "php")]
+#[test]
+fn array_splice_keeps_what_stands_before_its_offset() {
+    let src = "<?php
+function f($n) {
+    $a = ['a', 1];
+    array_splice($a, 1);
+    $b = ['a', 1];
+    array_splice($b, 1, 1);
+    $c = ['a', 1];
+    array_splice($c, $n, 1);
+    $z = 0;
+}
+";
+    let fa = php(src);
+    let shown = |v: &str| {
+        fa.inferred_type_via_bag(v, tree_sitter::Point { row: 8, column: 4 }).map(|t| fa.render_type(&t)).unwrap_or_default()
+    };
+    let got: Vec<String> = ["a", "b", "c"].iter().map(|v| shown(v)).collect();
+    assert_eq!(got, ["Sequence<string, int|float…>", "Sequence<string, int|float…>", "list<int|float|string>"]);
 }
 
 /// `unset` takes the element out, as php does (php 8, run offline:
@@ -6572,6 +6595,7 @@ function f($c, $i) {
 /// What a loop over nothing binds has no type: PHP's own functions fill an
 /// array they take by reference, which no fact here says, so an empty value
 /// is no proof that the loop never runs. What does fill it still binds.
+#[cfg(feature = "php")]
 #[test]
 fn a_loop_over_nothing_in_sight_gives_no_answer() {
     for (before, looped, want) in [
@@ -6692,4 +6716,15 @@ second(b: new B(), a: 1)->go();
     let ws = Workspace::new(&[("/fake/lib.php", lib), ("/fake/user.php", user)]);
     assert_eq!(ws.defs("user.php", "new A())->go", 11), [site("user.php", 1, 19)]);
     assert_eq!(ws.defs("user.php", "a: 1)->go", 8), [site("user.php", 2, 19)]);
+}
+
+/// A write in one arm ends what the test said of the variable there and
+/// nowhere else: the next arm runs only when the first did not.
+#[cfg(feature = "php")]
+#[test]
+fn a_rebind_in_one_arm_leaves_the_later_arms_their_fact() {
+    let fa = php("<?php\nfunction f($x, $c) {\n    if ($x !== null) {\n        $x = 1;\n    } elseif ($c) {\n        $x = 'a';\n        g($x);\n    } else {\n        g($x);\n    }\n}\n");
+    let at = |row: usize| fa.inferred_type_via_bag("x", tree_sitter::Point::new(row, 10));
+    assert_eq!(at(6), Some(crate::model::file_analysis::InferredType::String), "rebound in this arm");
+    assert_eq!(at(8), Some(crate::model::file_analysis::InferredType::Undef), "neither write ran");
 }

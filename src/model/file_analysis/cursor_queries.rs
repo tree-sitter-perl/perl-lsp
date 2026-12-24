@@ -145,7 +145,7 @@ impl FileAnalysis {
                     // same-name fallback — a typed OR chained-method-return
                     // receiver now carries a real edge
                     // (`resolve_receiver` resolves chain
-                    // receivers via `expr_type_at_span`), so jumping to an
+                    // receivers via `expr_type_whole`), so jumping to an
                     // arbitrary same-named sub when the class can't infer is
                     // never right (the `->new` / `'Users#create'` flood, the
                     // libwww untyped-receiver case).

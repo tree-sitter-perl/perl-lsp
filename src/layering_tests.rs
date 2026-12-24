@@ -476,7 +476,7 @@ fn a_recursion_is_named_only_by_the_type_module() {
 /// Count-exact, shrink-only.
 #[test]
 fn type_queries_take_the_askers_index() {
-    const ENTRIES: &[&str] = &["inferred_type_via_bag_ctx", "sub_return_type_at_arity_ctx", "symbol_return_type_via_bag_ctx"];
+    const ENTRIES: &[&str] = &["variable_type_whole", "variable_top", "sub_return_type_at_arity_ctx", "symbol_return_type_via_bag_ctx"];
     const SITES: &[(&str, usize, &str)] = &[
         ("model/file_analysis/queries.rs", 2, "the `#[cfg(test)]` wrappers `inferred_type_via_bag` and `sub_return_type_at_arity`"),
         ("model/file_analysis/class_queries.rs", 1, "`symbol_return_type_stated`: what the file states, for the Surface, descent and the cross-file chase"),
@@ -512,6 +512,48 @@ fn type_queries_take_the_askers_index() {
     assert_eq!(found, want, "a type query passes no index: hand it the asker's (`Some(idx)`), or add the site with the reason it reads one file alone");
 }
 
+/// A whole read types every slot of the value, so a reader that asks one
+/// per reference costs the size of the value times the references to it. It
+/// is asked for by name, and the reader that needs only the value's top asks
+/// for that (`Top`), which has no slots to read. This pins every whole read,
+/// with what it does with the slots.
+#[test]
+fn a_whole_read_says_why() {
+    const SITES: &[(&str, usize, &str)] = &[
+        ("build/cursor_sentinel.rs", 1, "cursor time: member completion goes on into the value"),
+        ("index/resolve/hierarchy.rs", 1, "a member's receiver, whose slot the member may be"),
+        ("lsp/cli/query.rs", 4, "`--type-at` and `--dump-package` print the type"),
+        ("lsp/cursor_context.rs", 2, "cursor time: key completion offers the slots"),
+        ("lsp/symbols/completion.rs", 1, "whether a variable suits a parameter's type, slots included"),
+        ("lsp/symbols/hover.rs", 1, "hover shows the receiver's own arguments"),
+        ("model/file_analysis/callee.rs", 1, "a list's length, which a slot that never finishes moves"),
+        ("model/file_analysis/child_contracts.rs", 1, "a value handed to a parent's method"),
+        ("model/file_analysis/class_queries.rs", 3, "a member's declared type, shown or gone into"),
+        ("model/file_analysis/completion.rs", 1, "a parameter's type, shown"),
+        ("model/file_analysis/cross_file.rs", 1, "a parameter's type, shown"),
+        ("model/file_analysis/enrichment.rs", 2, "a load's config; the arms a message names, once there is one"),
+        ("model/file_analysis/hover.rs", 2, "the type, shown"),
+        ("model/file_analysis/invocants.rs", 2, "a test-only entry, and an invocant's value, whose member is read on"),
+        ("model/file_analysis/queries.rs", 9, "the whole entries and their test-only spellings"),
+        ("model/file_analysis/shown.rs", 1, "the return's arms, shown"),
+        ("model/file_analysis/type_hints.rs", 1, "the type, shown"),
+        ("model/surface.rs", 1, "a load's config, kept in the surface"),
+        ("model/witnesses/registry.rs", 5, "the registry's own: the default entries, and what `Whole` does"),
+    ];
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let files: Vec<(String, String)> = source_files()
+        .into_iter()
+        .map(|(path, _, stem)| (path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/"), stem.to_string(), path))
+        .filter(|(rel, stem, _)| !stem.ends_with("_tests") && !stem.ends_with("_test") && stem != "tests" && !rel.contains("/tests/"))
+        .map(|(rel, _, path)| (rel, without_test_modules(&code_only(&fs::read_to_string(&path).unwrap()))))
+        .collect();
+    let seen = count_lines(&files, &|l| {
+        [".variable_type_whole(", ".expr_type_whole(", ".place_type_whole(", "Reads::Whole"].iter().any(|n| l.contains(n))
+    });
+    let drift = allowlist_drift("a whole read", &seen, SITES);
+    assert!(drift.is_empty(), "ask for the top (`variable_top`, `expr_top`, `place_top`), or add the site with what it does with the slots:\n{}", drift.join("\n"));
+}
+
 /// The build reads no type: it records syntax, edges and witnesses, and a
 /// type is the registry's answer at the read, with the asker's index
 /// (`docs/adr/bag-canonical.md`). A build that asks the registry answers
@@ -527,13 +569,14 @@ fn the_build_reads_no_type() {
         "query_place_type",
         "query_sub_return_type",
         "inferred_type_via_bag",
-        "inferred_type_via_bag_ctx",
+        "variable_type_whole",
+        "variable_top",
         "sub_return_type_at_arity",
         "sub_return_type_at_arity_ctx",
         "symbol_return_type_stated",
         "symbol_return_type_via_bag_ctx",
-        "expr_type_at_span",
-        "call_value_type",
+        "expr_type_whole",
+        "expr_top",
         "find_method_return_type",
     ];
     const SITES: &[(&str, usize, &str)] = &[
@@ -602,7 +645,6 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("index/module_index/lookup.rs", 1, "(c) packs and the plugin API's declarations: loader shapes"),
         ("index/module_index/queries.rs", 1, "(a) receivers and dispatch: a cached sub return"),
         ("index/module_index/mod.rs", 1, "(a) receivers and dispatch: the test-only cached sub return's import"),
-        ("index/resolve/hierarchy.rs", 1, "(a) receivers and dispatch"),
         ("lsp/cursor_context.rs", 6, "(a) receivers and dispatch: completion's receiver"),
         ("lsp/cursor_slot.rs", 5, "(d) completion by expected type"),
         ("lsp/cli/query.rs", 1, "minted payloads: layer 4 (the bag speaks it) (`--dump-package` lists the writes whose payload is a type)"),
@@ -616,11 +658,12 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/file_analysis/completion.rs", 5, "(d) completion by expected type: signature param types and what a parameter takes"),
         ("model/file_analysis/cross_file.rs", 4, "(a) receivers and dispatch: a cross-file sub's return; loader shapes are (c) packs and the plugin API's declarations"),
         ("model/file_analysis/dispatch.rs", 4, "(b) key owners, narrowing and the lints they decide: deref verdicts and guard predicates; receiver owners are (a) receivers and dispatch"),
-        ("model/file_analysis/enrichment.rs", 5, "(b) key owners, narrowing and the lints they decide: guard redundancy, deref verdicts; loader config params are (c) packs and the plugin API's declarations"),
+        ("model/file_analysis/enrichment.rs", 4, "(b) key owners, narrowing and the lints they decide: guard redundancy, deref verdicts; loader config params are (c) packs and the plugin API's declarations"),
         ("model/file_analysis/hover.rs", 1, "hover applies the use to the read (`used`): (b) key owners, narrowing and the lints they decide"),
-        ("model/file_analysis/invocants.rs", 19, "(a) receivers and dispatch: the invocant ladder and dispatch projections"),
+        ("model/file_analysis/invocants.rs", 19, "(a) receivers and dispatch: the invocant ladder and dispatch projections (+1 the object `shift` and `$_[0]` read while it is still first)"),
         ("model/file_analysis/mod.rs", 5, "the `DefNameOf`, `KTerm`, `Keyer` and `Lower` aliases and plugin loader config ((c) packs and the plugin API's declarations)"),
-        ("model/file_analysis/queries.rs", 18, "(a) receivers and dispatch: the query front doors shape their answers"),
+        ("model/file_analysis/queries.rs", 20, "(a) receivers and dispatch: the query front doors shape their answers"),
+        ("model/file_analysis/top.rs", 4, "(a) receivers and dispatch: `Top` holds an answer and passes its questions on"),
         ("model/file_analysis/recursion.rs", 5, "the engine's aliases for the solver's recursion types: go with the alias at layer 6"),
         ("model/file_analysis/solver_rules.rs", 23, "the typed bridge: deleted at layer 6 (the engine-kind rules)"),
         ("model/surface.rs", 9, "the stored form: layer 6"),
@@ -628,12 +671,13 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/witnesses/index_reads.rs", 2, "(c) packs and the plugin API's declarations: loader shapes"),
         ("model/witnesses/lazy.rs", 3, "minted payloads and literal types: layer 4 (the bag speaks it)"),
         ("model/witnesses/mod.rs", 2, "minted payloads and literal types: layer 4 (the bag speaks it)"),
-        ("model/witnesses/mutation_extension.rs", 101, "engine value rules: layer 3 (one join, write, part read) (the write; +1 typing the right sides a write looks into)"),
-        ("model/witnesses/query.rs", 7, "engine value rules: layer 3 (one join, write, part read)"),
-        ("model/witnesses/reducers.rs", 113, "engine value rules: layer 3 (one join, write, part read) (+9 `PassedArgs` and `Given`: the values a call passes by name, and what a parameter finds among them)"),
-        ("model/witnesses/registry.rs", 405, "engine value rules: layer 3 (one join, write, part read); payload reads: layer 4 (+5 `HeldRun`: the values a run of calls may write, whether one is anything at all, and what stood under them; +2 `Filling`: the body a call's receivers are looked for in, and the case it is given; +14 `RoundCall`: arguments held as unknowns, what a call reads of it, and the top a further one takes; +9 `unpacked` and `Parameter`: what a collection unpacked into a call gives, and what a parameter holds)"),
-        ("model/witnesses/solver/engine.rs", 107, "the typed bridge: deleted at layer 6 (+2 `Closed::Lazy`: which right sides a write looks into; +1 `opened_closed`: the store read as a type; +2 `or_else`: what a call answers when the reader finds nothing; +3 what a question is asked with, and whether a value or a system reaches one)"),
+        ("model/witnesses/mutation_extension.rs", 99, "engine value rules: layer 3 (one join, write, part read) (the write; +1 typing the right sides a write looks into)"),
+        ("model/witnesses/query.rs", 9, "engine value rules: layer 3 (one join, write, part read) (+2 the object a sub is asked to be called on, and what is first in its `@_` then)"),
+        ("model/witnesses/reducers.rs", 114, "engine value rules: layer 3 (one join, write, part read) (+9 `PassedArgs` and `Given`: the values a call passes by name, and what a parameter finds among them; +1 a branch nothing types leaves a call of unknown count open)"),
+        ("model/witnesses/registry.rs", 420, "engine value rules: layer 3 (one join, write, part read); payload reads: layer 4 (+5 `HeldRun`: the values a run of calls may write, whether one is anything at all, and what stood under them; +2 `Filling`: the body a call's receivers are looked for in, and the case it is given; +14 `RoundCall`: arguments held as unknowns, what a call reads of it, and the top a further one takes; +1 `edge_row`: what takes a row's answer down; +7 `held_at`: what a write put under the keys asked for; +4 the read a later one continues from: what it is told, and whether writes are laid over it; +1 `receiver_under`: the object a method asked again is asked on; +9 `unpacked` and `Parameter`: what a collection unpacked into a call gives, and what a parameter holds)"),
+        ("model/witnesses/solver/engine.rs", 109, "the typed bridge: deleted at layer 6 (+2 `or_else`: what a call answers when the reader finds nothing; +6 what an answer names: whether it names an open system, which names still settle, the one name many stand as; +2 `Closed::Lazy`: which right sides a write looks into; +1 `opened_closed`: the store read as a type)"),
         ("model/witnesses/solver/mod.rs", 5, "the typed bridge: deleted at layer 6"),
+        ("model/witnesses/solver/equations.rs", 5, "the stored form: layer 6 (what a digest hashes of each equation)"),
         ("model/witnesses/solver/stored.rs", 26, "the stored form: layer 6"),
         ("model/witnesses/stated.rs", 10, "the form the bag holds a type in (`BagType`) and what opens a stated one: layer 6"),
         ("model/witnesses/types.rs", 28, "minted payloads and literal types: layer 4 (the bag speaks it) (the payload enum)"),
@@ -738,7 +782,7 @@ fn stated_types_cross_the_plugin_api_at_counted_sites() {
 #[test]
 fn never_is_made_only_by_the_registry() {
     const SITES: &[(&str, usize, &str)] = &[
-        ("model/witnesses/registry.rs", 4, "an expression that states it leaves; a call whose callee cannot come back; a read of a name a write unbound; the solver's least value an equation set aside reads for a name that answered nothing"),
+        ("model/witnesses/registry.rs", 5, "an expression that states it leaves; a join's arm that no path comes out of; a call whose callee cannot come back; a read of a name a write unbound; the solver's least value an equation set aside reads for a name that answered nothing"),
     ];
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut found: Vec<(String, usize)> = Vec::new();
@@ -810,11 +854,12 @@ fn a_narrow_axis_view_is_never_asked_a_bag_question() {
     // `SubInfo` projection, whose answer is a bag query one hop away.
     const BAG_BACKED: &[&str] = &[
         "inferred_type_via_bag",
-        "inferred_type_via_bag_ctx",
+        "variable_type_whole",
+        "variable_top",
         "sub_return_type_at_arity",
         "find_method_return_type",
-        "call_value_type",
-        "expr_type_at_span",
+        "expr_type_whole",
+        "expr_top",
         "mutated_keys_on_class",
         "applicable_dispatches",
         "witness_bag",
@@ -2447,7 +2492,7 @@ fn node_kinds_are_read_by_id() {
         ("build/cpp_reparse/synthetic.rs", 7, "the C++ reparse compiles in builds that do not link its grammar: legacy"),
         ("build/cpp_reparse/validate.rs", 9, "the C++ reparse compiles in builds that do not link its grammar: legacy"),
         ("build/cursor_sentinel.rs", 5, "kinds a pack declares by name, for any grammar"),
-        ("build/query_predicates.rs", 3, "kinds a query document names, for any grammar"),
+        ("build/query_predicates.rs", 2, "kinds a query document names, for any grammar"),
         ("cst.rs", 4, "tokens: the assignment operator, a binary operator, `no` and `{`"),
         ("cst/syntax.rs", 2, "`SyntaxNode::kind`, the name itself, and its Debug"),
         ("lsp/cli/mod.rs", 1, "`--parse` prints the kind's name"),
@@ -2476,13 +2521,14 @@ fn build_facts_are_not_keyed_by_position() {
         }
     }
     let allow: &[(&str, usize, &str)] = &[
-        ("build/builder/mod.rs", 5, "a slot write's stored value by the key's span, read back from the write's ref, which holds a span and no node (TODO(ref-site-links)); `use`, dispatch and method-call emissions deduplicated by the span the emission names, a plugin's own data with no node behind it; the arms a test narrows a place over, by the arm's span, as the model's join planner names an arm"),
+        ("build/builder/demand.rs", 1, "the early exits of a block, searched by element index, not a position"),
+        ("build/builder/mod.rs", 4, "a slot write's stored value by the key's span, read back from the write's ref, which holds a span and no node (TODO(ref-site-links)); `use`, dispatch and method-call emissions deduplicated by the span the emission names, a plugin's own data with no node behind it"),
         ("build/builder/pattern_dispatch.rs", 2, "a match seen again in a later round, by the union of its captures' spans, which is no one node; a pattern's owner by pattern index, not a position"),
         ("build/cpp_reparse/defs.rs", 1, "a sorted keyword table, not a position"),
         ("build/cpp_reparse/mod.rs", 1, "the splice map: a transformed byte offset to the source's, a map between two texts"),
         ("build/dependency_map.rs", 1, "a dependency map's name table, searched by name, not a position"),
         ("build/language_driver.rs", 3, "the line index (a byte to its row, text not tree); macro expansion sites by span, which cross from an expansion to its call site (the macro rework's)"),
-        ("build/query_extract/extract/narrowing.rs", 1, "how far past each construct a test's join holds, by the construct's span, the key the model's `GuardFacts::bounds` is read by"),
+        ("build/query_extract/extract/narrowing.rs", 2, "how far past each construct a test's join holds, by the construct's span, the key the model's `GuardFacts::bounds` is read by; which construct tests at a node, by the span the control view names a construct by"),
         ("build/query_extract/skeleton.rs", 5, "call arguments and claimed refs, which cross from a macro's expansion to its call site (the macro rework's); how far past each construct a test's join holds, by the construct's span, the key the model's `GuardFacts::bounds` is read by"),
     ];
     let drift = allowlist_drift("position-keyed side indexes", &seen, allow);
@@ -2549,12 +2595,60 @@ fn position_keyed_sites(code: &str) -> usize {
     n
 }
 
+/// A query runs through `build/query_run.rs`: a cursor of its own keeps a
+/// match open at every level of a deep expression, and a chain of N costs
+/// N².
+#[test]
+fn queries_run_in_one_place() {
+    let files: Vec<(String, String)> = layer_files(&[Layer::Cst, Layer::Build, Layer::Lsp, Layer::Index])
+        .into_iter()
+        .filter(|(rel, _)| !rel.contains("/tests/") && !rel.ends_with("_tests.rs"))
+        .map(|(rel, text)| (rel, without_test_modules(&code_only(&text))))
+        .collect();
+    let seen = count_lines(&files, &|l| l.contains("QueryCursor"));
+    let drift = allowlist_drift("query cursors (query_run::each_match)", &seen, &[("build/query_run.rs", 2, "the one home")]);
+    assert!(drift.is_empty(), "{}", drift.join("\n"));
+}
+
+/// A climb to the root asked by every node of a chain costs the square of
+/// it: an `elsif` is a level deeper than the arm before it. An answer read
+/// off the nodes above is kept per node (`Climbed`, `SyntaxForest::around`).
+/// The sites left climb each node once themselves, or through what a list
+/// literal's own parens hold. Shrink-only.
+#[test]
+fn climbs_keep_their_answers() {
+    let files: Vec<(String, String)> = layer_files(&[Layer::Cst, Layer::Build])
+        .into_iter()
+        .filter(|(rel, _)| rel != "cst/syntax.rs")
+        .map(|(rel, text)| (rel, code_only(&text)))
+        .collect();
+    let seen = count_lines(&files, &|l| {
+        l.contains(".ancestors(") || l.contains("while let") && (l.contains(".parent(") || l.contains(".parent_raw(") || l.contains(".up()"))
+    });
+    let allow: &[(&str, usize, &str)] = &[
+        ("build/builder/joins.rs", 1, "stops at the first node a climb before it passed"),
+        ("cst.rs", 4, "a fixed few levels, or out through the list literals nested around a target"),
+    ];
+    assert_eq!(seen, allow.iter().map(|(f, n, _)| (f.to_string(), *n)).collect());
+}
+
+/// A node's text is read off the node (`utf8_text`). Reading the whole file
+/// as text to slice one node out of it checks every byte of the file, once
+/// per node asked.
+#[test]
+fn a_node_never_decodes_the_whole_file() {
+    let files: Vec<(String, String)> = layer_files(&[Layer::Build]).into_iter().map(|(rel, text)| (rel, code_only(&text))).collect();
+    let seen = count_lines(&files, &|l| l.contains("from_utf8(self.source)") || l.contains("from_utf8_lossy(self.source)"));
+    assert!(seen.is_empty(), "{seen:?}");
+}
+
 /// Upward and sideways steps go through the core syntax tree
 /// (`cst::SyntaxForest`, `docs/adr/core-syntax-tree.md`). tree-sitter's
 /// `Node::parent` and its sibling steps rescan from the root on every call
 /// — linear in each level's width, so a climb on a flat 750-statement file
 /// costs hundreds of steps per hop, and per-use climbs are what made
-/// Webmin's build slower with every feature. The raw sites left run once per
+/// Webmin's build slower with every feature. The tree's own steps have names
+/// of their own (`SyntaxNode::up` / `next` / `prev`). The raw sites left run once per
 /// request, read a `Path`, or walk a tree no build forest holds yet; each says
 /// which. Shrink-only.
 #[test]
@@ -2631,7 +2725,7 @@ fn raw_scope_climbs_are_containment_only() {
         chain_call || parent_step || t.contains("scope_parent") || (t.contains("successors(") && t.contains(".parent"))
     });
     let allow: &[(&str, usize, &str)] = &[
-        ("cst/syntax.rs", 5, "the syntax tree's own node parents, not scopes"),
+        ("cst/syntax.rs", 4, "the syntax tree's own node parents, not scopes"),
         ("build/builder/visit_use.rs", 2, "find_sub_symbol_for[_scope]: the Sub/Method body a scope sits in"),
         ("model/file_analysis/core_types.rs", 2, "scope_depth: nesting depth, the innermost-scope tie-break and the variable-completion rank; owning_callable: the first body up the tree that names its callable"),
         ("model/file_analysis/class_queries.rs", 3, "a member's declaring scope inside its class body; package_at's innermost scope that names a package; whether a member write sits inside a constructor body, its closures included"),
@@ -3141,6 +3235,7 @@ fn lane_mutators_move_their_generation() {
     let allow: &[(&str, &str, &str)] = &[
         ("ref_table.rs", "touched", "the bump itself"),
         ("ref_table.rs", "index_keys", "private, reached only from `push`, which bumps"),
+        ("ref_table.rs", "binding", "on `RefFacts`, handed out only by `every_mut`, which bumps"),
         ("symbol_table.rs", "touched", "the bump itself"),
         ("symbol_table.rs", "adopt_path_symbols", "on `FileAnalysis`: mutates through `SymbolTable::push`"),
         ("symbol_table.rs", "edit_symbols", "on `FileAnalysis`: mutates through `SymbolTable::edit_each`"),

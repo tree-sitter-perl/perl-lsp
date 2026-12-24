@@ -108,7 +108,7 @@ extra, whatever the pattern.
   (`w.get().spin()`) hops through each receiver's value. The dispatch
   class is the receiver's `class_name()`, which is a template's BASE: an
   explicit specialization (`Box<bool>`) answers the primary's return here.
-  `expr_type_at_span`'s member-chain arm still asks first, and it walks
+  `expr_type_whole`'s member-chain arm still asks first, and it walks
   the specializations, so a cursor on the chain sees the specialization;
   a variable the chain flows into sees the primary.
 - A receiver token that names a class has that class as its value
@@ -205,7 +205,7 @@ extra, whatever the pattern.
 - A receiver is typed by the value at its exact span. Every call states
   one at its whole span (Perl's builder and the packs' `@expr.call` alike),
   so under `f()->a->b` the receiver of `b` is `f()->a`, never `f`, the
-  innermost call at its start. That value (`expr_type_at_span`) is the one a
+  innermost call at its start. That value (`expr_type_whole`) is the one a
   variable the receiver was stored in edges to, so `f($x)->m` and
   `my $y = f($x); $y->m` are one question; no reader looks a call up by its
   name instead, which would lose its arguments.

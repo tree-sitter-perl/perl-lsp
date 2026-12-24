@@ -4,8 +4,9 @@
 //! (`docs/adr/stored-equations.md`).
 
 use super::*;
+use crate::model::witnesses::solver::equations::{Equations, Said};
 use crate::model::witnesses::solver::stored::{Spell, StoredRow};
-use crate::model::witnesses::{ArgGuard, Binders, CallArgs, CallDemand, ConclusionKey, EdgeMemo, EdgeReads, IndexReads, MemberAspect, PassedArgs, ProjectionStep, ReadPoint, ReducerQuery, ReducerRegistry, ReturnExpr, Takes, WitnessAttachment, WitnessPayload};
+use crate::model::witnesses::{ArgCount, ArgGuard, Binders, CallArgs, CallDemand, ConclusionKey, EdgeMemo, EdgeReads, IndexReads, MemberAspect, PassedArgs, ProjectionStep, ReadPoint, ReducerQuery, ReducerRegistry, ReturnExpr, Takes, WitnessAttachment, WitnessPayload};
 
 /// The most argument places a question is asked with. A file that reads one
 /// past it says what it answers by its equations instead
@@ -24,7 +25,7 @@ const MOST_COPIES: usize = 8;
 /// (`FileAnalysis::edge_answers`).
 pub(crate) struct EdgeAnswers {
     /// Each key's digest; `None` where the answer is no system of its own
-    /// (`StoredRow::digest`), so only the file's equations say what it is.
+    /// (`Unstorable`), so only the file's equations say what it is.
     pub keys: Vec<(ConclusionKey, Option<u64>)>,
     /// What the answers went on without, as another file would say it
     /// (`EdgeReads::asked`).
@@ -32,19 +33,12 @@ pub(crate) struct EdgeAnswers {
     /// How each callable of the file ends where a call decides it: the arm
     /// of it, and the call's digest.
     pub ends: std::collections::BTreeSet<(String, u64)>,
-    /// Every call waited on, by its digest. A digest stops where the calls of
-    /// this file are told apart, so one an answer names need not say what the
-    /// next one it waits on is called on; compared one by one they say it all
-    /// (formalisms `Solver/WaitRounds.lean`, `all_compared`).
+    /// Every call waited on, by its digest: those no answer names too.
     pub waits: std::collections::BTreeSet<u64>,
     /// Whether the rest says all the file answers; what it leaves out only
     /// the file's equations say.
     pub whole: bool,
 }
-
-/// A row's digest, and the calls its values wait on in the order it names
-/// them (`StoredRow::digest`).
-type Skeleton = (u64, Vec<u32>);
 
 impl FileAnalysis {
     /// Every type question another file can ask of this one, with a digest
@@ -57,17 +51,18 @@ impl FileAnalysis {
     /// the file decides. `None` past `MOST_COPIES`: the file's equations then
     /// say what it answers, so more is redone than needed, never less.
     pub(crate) fn edge_answers(&self, spell: &Spell) -> Option<EdgeAnswers> {
-        self.edge_answers_within(spell, MOST_COPIES)
+        self.edge_answers_said(spell, MOST_COPIES, &mut Equations::default())
     }
 
-    fn edge_answers_within(&self, spell: &Spell, copies: usize) -> Option<EdgeAnswers> {
+    /// `edge_answers`, its equations read into `said`.
+    fn edge_answers_said(&self, spell: &Spell, copies: usize, said: &mut Equations) -> Option<EdgeAnswers> {
         let shapes = Shapes::of(self, copies);
         let mut solved = EdgeMemo::default();
         let reads = EdgeReads::default();
-        let mut keys: Vec<(ConclusionKey, Option<Skeleton>)> = Vec::new();
+        let mut keys: Vec<(ConclusionKey, Option<Said>)> = Vec::new();
         let mut take = |att: &WitnessAttachment, key: ConclusionKey| {
-            let digest = shapes.digest(self, att, None, &reads, &mut solved, spell);
-            keys.push((key, digest));
+            let answers = shapes.answers(self, att, None, &reads, &mut solved, said, spell);
+            keys.push((key, answers));
         };
         let mut asked: std::collections::HashSet<WitnessAttachment> = Default::default();
         for att in self.witnesses.attachments() {
@@ -125,19 +120,23 @@ impl FileAnalysis {
         // A receiver's value is no key, and it decides which callee runs, so
         // whether control comes back from the call. One can wait on calls of
         // its own.
-        let mut waits: Vec<(String, Option<Skeleton>)> = Vec::new();
-        let mut whole = true;
+        let mut waits: Vec<Said> = Vec::new();
+        let mut whole = !reads.unsaid.get();
         while let Some(wait) = reads.nth_wait(waits.len()) {
-            let receiver = wait.receiver.map(|(att, site)| shapes.digest(self, &att, Some(site), &reads, &mut solved, spell));
+            let receiver = wait.receiver.map(|(att, site)| shapes.answers(self, &att, Some(site), &reads, &mut solved, said, spell));
             whole &= receiver != Some(None);
-            waits.push((spell.text(wait.what), receiver.flatten()));
+            waits.push(said.of(&spell.text(wait.what), receiver.flatten().into_iter().collect()));
             if shapes.spent() {
                 return None;
             }
         }
-        let waits = digest_waits(&waits);
+        // In an order an edit elsewhere in the file leaves alone.
+        keys.sort_by(|a, b| a.0.cmp(&b.0));
+        let digests = said.digests(&waits, keys.iter().filter_map(|(_, s)| *s).chain(waits.iter().copied()));
+        // One with none leaves the file not whole, and its equations say the rest.
+        let waits: Vec<u64> = waits.into_iter().map(|w| digests.of(w).unwrap_or(0)).collect();
         let ends = reads.ends.take().into_iter().map(|(arm, call)| (spell.text(arm), waits[call as usize])).collect();
-        let mut keys: Vec<(ConclusionKey, Option<u64>)> = keys.into_iter().map(|(k, d)| (k, d.map(|d| over(&d, &waits)))).collect();
+        let mut keys: Vec<(ConclusionKey, Option<u64>)> = keys.into_iter().map(|(k, s)| (k, s.and_then(|s| digests.of(s)))).collect();
         whole &= !reads.unsaid.get() && keys.iter().all(|(_, d)| d.is_some());
         keys.sort_unstable();
         for (n, on) in [("edge.unsaid", reads.unsaid.get()), ("edge.not_whole", !whole)] {
@@ -146,32 +145,6 @@ impl FileAnalysis {
         crate::util::ghost_stats::count_by("edge.waits", waits.len() as u64);
         let asked = reads.asked.into_inner().into_iter().map(|s| spell.text(s)).collect();
         Some(EdgeAnswers { keys, asked, ends, waits: waits.into_iter().collect(), whole })
-    }
-}
-
-/// `row` with each call it waits on told by `waits`.
-fn over(row: &Skeleton, waits: &[u64]) -> u64 {
-    let on: Vec<u64> = row.1.iter().map(|w| waits[*w as usize]).collect();
-    crate::model::witnesses::wire_hash(&(row.0, on))
-}
-
-/// A digest of each call waited on: what it calls, and its receiver's system,
-/// whose own calls are told by theirs. They can name each other in a circle,
-/// so each round tells apart what the last one did not, until one tells
-/// nothing more apart.
-fn digest_waits(waits: &[(String, Option<Skeleton>)]) -> Vec<u64> {
-    let kinds = |ds: &[u64]| ds.iter().collect::<std::collections::HashSet<_>>().len();
-    let mut now: Vec<u64> = waits.iter().map(|(what, _)| crate::model::witnesses::wire_hash(what)).collect();
-    loop {
-        let next: Vec<u64> = waits
-            .iter()
-            .map(|(what, receiver)| crate::model::witnesses::wire_hash(&(what, receiver.as_ref().map(|r| over(r, &now)))))
-            .collect();
-        let settled = kinds(&next) == kinds(&now);
-        now = next;
-        if settled {
-            return now;
-        }
     }
 }
 
@@ -190,7 +163,7 @@ struct Shapes {
     /// Whether a parameter holds something where the call passes it nothing.
     defaults: bool,
     arities: Vec<u32>,
-    /// How much the rows so far wrote (`StoredRow::written`), and the most they may.
+    /// How much the rows so far wrote (`Equations::written`), and the most they may.
     written: std::cell::Cell<usize>,
     most: usize,
 }
@@ -260,11 +233,14 @@ impl Shapes {
         spent
     }
 
-    fn digest(&self, fa: &FileAnalysis, att: &WitnessAttachment, site: Option<Point>, reads: &EdgeReads, solved: &mut EdgeMemo, spell: &Spell) -> Option<Skeleton> {
-        use std::hash::{Hash, Hasher};
+    /// What `att` answers at every shape it is asked with; `None` where one
+    /// answer is not to be had.
+    fn answers<'s>(&'s self, fa: &FileAnalysis, att: &WitnessAttachment, site: Option<Point>, reads: &EdgeReads, solved: &mut EdgeMemo, said: &mut Equations, spell: &Spell) -> Option<Said> {
         let places = self.places?;
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        let mut waits = Vec::new();
+        // Each row is taken with the shape it was asked at: the same rows at
+        // other counts are another answer.
+        let mut shapes: Vec<(Shape<'s>, bool)> = Vec::new();
+        let mut rows: Vec<Said> = Vec::new();
         // A callable is also called as a plain function, whose first
         // argument is then no receiver.
         let receivers: &[bool] = match att {
@@ -272,39 +248,43 @@ impl Shapes {
             _ => &[true],
         };
         for &receiver in receivers {
-            // Each row is taken with the shape it was asked at: the same
-            // rows at other counts are another answer.
-            let mut take = |arity: Option<u32>, demand: Option<CallDemand>, names: &[String]| -> Option<Binders> {
-                let shape = Shape { receiver, places: arity.unwrap_or(places), names, arity, demand };
-                let (row, read) = ask(fa, att, site, shape, reads, solved);
-                shape.hash(&mut h);
-                self.written.set(self.written.get() + row.written());
-                row.digest(spell, &mut waits)?.hash(&mut h);
+            let mut take = |arity: ArgCount, demand: Option<CallDemand>, names: &'s [String]| -> Option<Binders> {
+                let shape = Shape { receiver, places: match arity { ArgCount::Exactly(n) => n, ArgCount::NoCall | ArgCount::AtLeast(_) => places }, names, arity, demand };
+                let (row, read) = ask(fa, att, site, shape, reads, solved, said, spell);
+                self.written.set(said.written());
+                match row {
+                    StoredRow::System(answer) => rows.push(answer),
+                    StoredRow::Nothing => {}
+                    StoredRow::Decode(_) => return None,
+                }
+                shapes.push((shape, matches!(row, StoredRow::System(_))));
                 Some(read)
             };
-            let read = take(None, None, &[])?;
+            let read = take(ArgCount::NoCall, None, &[])?;
             let demands: &[Option<CallDemand>] = match read.contains(Binders::DEMAND) {
                 true => &[None, Some(CallDemand::List), Some(CallDemand::Scalar), Some(CallDemand::Void)],
                 false => &[None],
             };
-            let counted = self.arities.iter().filter(|_| read.contains(Binders::ARITY)).map(|n| Some(*n));
-            for arity in std::iter::once(None).chain(counted) {
+            // Any number of arguments, then each count a guard tells apart.
+            let counts = std::iter::once(ArgCount::AtLeast(0)).chain(self.arities.iter().map(|n| ArgCount::Exactly(*n)));
+            let counted = counts.filter(|_| read.contains(Binders::ARITY));
+            for arity in std::iter::once(ArgCount::NoCall).chain(counted) {
                 for demand in demands {
-                    if (arity, *demand) != (None, None) {
+                    if (arity, *demand) != (ArgCount::NoCall, None) {
                         take(arity, *demand, &[])?;
                     }
                 }
             }
             if read.contains(Binders::ARGS) {
                 if self.defaults && !read.contains(Binders::ARITY) {
-                    take(Some(0), None, &[])?;
+                    take(ArgCount::Exactly(0), None, &[])?;
                 }
                 if !self.names.is_empty() {
-                    take(None, None, &self.names)?;
+                    take(ArgCount::NoCall, None, &self.names)?;
                 }
             }
         }
-        Some((h.finish(), waits))
+        Some(said.of(&shapes, rows))
     }
 }
 
@@ -314,12 +294,14 @@ struct Shape<'n> {
     receiver: bool,
     places: u32,
     names: &'n [String],
-    arity: Option<u32>,
+    arity: ArgCount,
     demand: Option<CallDemand>,
 }
 
-/// `att`'s row at `shape`, read at `site` where it is a place.
-fn ask(fa: &FileAnalysis, att: &WitnessAttachment, site: Option<Point>, shape: Shape<'_>, reads: &EdgeReads, solved: &mut EdgeMemo) -> (StoredRow, Binders) {
+/// `att`'s row at `shape`, read at `site` where it is a place. What it says
+/// is read into `said` before the run's unknowns go, and those the next run is
+/// given are the ones `said` keeps the names of.
+fn ask(fa: &FileAnalysis, att: &WitnessAttachment, site: Option<Point>, shape: Shape<'_>, reads: &EdgeReads, solved: &mut EdgeMemo, said: &mut Equations, spell: &Spell) -> (StoredRow<Said>, Binders) {
     let args = PassedArgs::with_names(vec![InferredType::Unknown; shape.places as usize], shape.names.iter().map(|n| (n.clone(), InferredType::Unknown)));
     let at = site.filter(|_| att.is_temporal()).map(ReadPoint::position);
     let q = ReducerQuery::new(att, None)
@@ -327,7 +309,9 @@ fn ask(fa: &FileAnalysis, att: &WitnessAttachment, site: Option<Point>, shape: S
         .with_arity(shape.arity)
         .with_demand(shape.demand)
         .with_args(CallArgs::passed_args(args, shape.arity));
-    ReducerRegistry::with_defaults().edge_row(fa, IndexReads::residual_of(att.clone(), reads), &q, |q| q.at(at), solved)
+    let row = ReducerRegistry::with_defaults().edge_row(fa, IndexReads::residual_of(att.clone(), reads), &q, |q| q.at(at), solved, |t| said.answer(t, spell));
+    said.keep(|n| solved.exits.hold(n));
+    row
 }
 
 #[cfg(test)]

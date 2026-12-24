@@ -80,10 +80,12 @@
 ((decorated_definition
    (decorator [(identifier) @_gen
                (attribute attribute: (identifier) @_gen)
-               (call function: [(identifier) @_gen (attribute attribute: (identifier) @_gen)])])
+               (call function: [(identifier) @_gen (attribute attribute: (identifier) @_gen)])])) @tag.dataclass
+ (#eq? @_gen "dataclass"))
+((decorated_definition
    definition: (class_definition
-     name: (identifier) @def.method @def.method.anchor @mark.constructor))
- (#eq? @_gen "dataclass")
+     name: (identifier) @def.method @def.method.anchor @mark.constructor)) @_decorated
+ (#tagged? @_decorated "dataclass")
  (#set! def.name "__init__"))
 ((class_definition
    name: (identifier) @def.method @def.method.anchor @mark.constructor
@@ -104,14 +106,11 @@
 ; owners should include every ancestor's generated constructor input.
 ; Owner: Python pack follow-up.
 ((decorated_definition
-   (decorator [(identifier) @_gen
-               (attribute attribute: (identifier) @_gen)
-               (call function: [(identifier) @_gen (attribute attribute: (identifier) @_gen)])])
    definition: (class_definition
      body: (block
        (expression_statement
-         (assignment left: (identifier) @def.input.name type: (type) @_ty) @def.input @def.pair))))
- (#eq? @_gen "dataclass")
+         (assignment left: (identifier) @def.input.name type: (type) @_ty) @def.input @def.pair)))) @_decorated
+ (#tagged? @_decorated "dataclass")
  (#not-match? @_ty "^(typing[.])?ClassVar"))
 ((class_definition
    superclasses: (argument_list [(identifier) @_gen (attribute attribute: (identifier) @_gen)])
@@ -238,12 +237,8 @@
    (typed_default_parameter value: (_) @arity.default)] @arity.optional @arity.either)
 (parameters [(list_splat_pattern) (typed_parameter (list_splat_pattern))] @arity.variadic @arity.rest_places)
 (parameters [(dictionary_splat_pattern) (typed_parameter (dictionary_splat_pattern))] @arity.variadic @arity.rest_names)
-(parameters
-  [(keyword_separator) (list_splat_pattern) (typed_parameter (list_splat_pattern))]
-  [(identifier) (typed_parameter . (identifier)) (default_parameter) (typed_default_parameter)] @arity.by_name)
-(parameters
-  [(identifier) (typed_parameter . (identifier)) (default_parameter) (typed_default_parameter)] @arity.by_place
-  (positional_separator))
+(parameters [(keyword_separator) (list_splat_pattern) (typed_parameter (list_splat_pattern))] @arity.by_name)
+(parameters (positional_separator) @arity.by_place)
 
 ; A lambda's parameter list is a `def`'s, written without parentheses.
 (lambda
@@ -261,12 +256,8 @@
    (typed_default_parameter value: (_) @arity.default)] @arity.optional @arity.either)
 (lambda_parameters [(list_splat_pattern) (typed_parameter (list_splat_pattern))] @arity.variadic @arity.rest_places)
 (lambda_parameters [(dictionary_splat_pattern) (typed_parameter (dictionary_splat_pattern))] @arity.variadic @arity.rest_names)
-(lambda_parameters
-  [(keyword_separator) (list_splat_pattern) (typed_parameter (list_splat_pattern))]
-  [(identifier) (typed_parameter . (identifier)) (default_parameter) (typed_default_parameter)] @arity.by_name)
-(lambda_parameters
-  [(identifier) (typed_parameter . (identifier)) (default_parameter) (typed_default_parameter)] @arity.by_place
-  (positional_separator))
+(lambda_parameters [(keyword_separator) (list_splat_pattern) (typed_parameter (list_splat_pattern))] @arity.by_name)
+(lambda_parameters (positional_separator) @arity.by_place)
 
 ; An annotated parameter holds a value of its annotation, as an annotated
 ; assignment's target does.
@@ -290,14 +281,15 @@
     (function_definition
       parameters: (parameters
         . [(identifier) @receiver (typed_parameter . (identifier) @receiver)]))))
+((decorated_definition (decorator) @_decorator) @tag.no_receiver
+ (#eq? @_decorator "@staticmethod"))
 ((class_definition
   body: (block
     (decorated_definition
-      (decorator)+ @_decorators
       definition: (function_definition
         parameters: (parameters
-          . [(identifier) @receiver (typed_parameter . (identifier) @receiver)])))))
- (#not-match? @_decorators "^@staticmethod$"))
+          . [(identifier) @receiver (typed_parameter . (identifier) @receiver)]))) @_decorated))
+ (#not-tagged? @_decorated "no_receiver"))
 
 ; ---- imports: the module a statement loads, and the names it binds ----
 (import_statement
@@ -487,13 +479,13 @@
  (#eq? @_m "extend"))
 ((call
    function: (attribute object: (_) @edit.list attribute: (identifier) @_m)
-   arguments: (argument_list . (_) . (_) @edit.value .)) @edit.insert
+   arguments: (argument_list . (_) @edit.at . (_) @edit.value .)) @edit.insert
  (#eq? @_m "insert"))
 ((call
    function: (attribute object: (_) @edit.list attribute: (identifier) @_m)
-   arguments: (argument_list . (integer) @_i .)) @edit.insert
+   arguments: (argument_list . (integer) @edit.at .)) @edit.insert
  (#eq? @_m "pop")
- (#not-eq? @_i "0"))
+ (#not-eq? @edit.at "0"))
 ((call
    function: (attribute object: (_) @edit.list attribute: (identifier) @_m)
    arguments: (argument_list) @_args) @edit.clear
@@ -530,7 +522,7 @@
 (assignment right: (identifier) @flow.escape)
 (return_statement (identifier) @flow.escape)
 (yield (identifier) @flow.escape)
-([(list) (tuple) (set)] (identifier) @flow.escape)
+[(list (identifier) @flow.escape) (tuple (identifier) @flow.escape) (set (identifier) @flow.escape)]
 (pair value: (identifier) @flow.escape)
 
 ; Guard narrowing. An atom states what a test proves of its subject, a
@@ -563,18 +555,14 @@
 (boolean_operator operator: "or") @narrow.or
 (parenthesized_expression) @narrow.group
 ; Where a condition decides what runs: an `if` or `elif` body runs where it
-; holds, every later clause of the chain where it fails; a conditional
+; holds, the rest of its chain where it fails (each later clause is captured
+; alone, as `@ctl.branch.later`); a conditional
 ; expression yields its first value or its last; the right of `and` runs
 ; where the left holds, of `or` where it fails. An `else` arm is its body;
 ; the `else` of a `try` is no arm of a condition.
 (if_statement condition: (_) @ctl.cond consequence: (_) @ctl.then) @ctl.branch
-(if_statement
-  condition: (_) @ctl.cond
-  alternative: [(elif_clause) @ctl.else (else_clause body: (_) @ctl.else)]) @ctl.branch
-(elif_clause condition: (_) @ctl.cond consequence: (_) @ctl.then) @ctl.branch
-(if_statement
-  alternative: (elif_clause condition: (_) @ctl.cond) @ctl.branch
-  alternative: [(elif_clause) @ctl.else (else_clause body: (_) @ctl.else)])
+(elif_clause condition: (_) @ctl.cond consequence: (_) @ctl.then) @ctl.branch.later
+(if_statement (else_clause body: (_) @ctl.else) @ctl.branch.later)
 ; TODO(walrus-evaluation-order): `c` runs before `a` in `a if c else b`;
 ; once `:=` is a write, a read in `c` must skip `a` (`EvaluatedBefore`).
 (conditional_expression
