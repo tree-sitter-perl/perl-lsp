@@ -663,6 +663,11 @@
 (conditional_expression condition: (_) @ctl.cond alternative: (_) @ctl.else) @ctl.branch
 (binary_expression left: (_) @ctl.cond operator: ["&&" "and"] right: (_) @ctl.then) @ctl.branch
 (binary_expression left: (_) @ctl.cond operator: ["||" "or"] right: (_) @ctl.else) @ctl.branch
+; TODO(php-coalesce-branches): `??`, `??=` and `match` are no branches yet, so
+; what their right side or an arm writes reads as if it always ran. Rule:
+; `A ?? B` and `A ??= B` run `B` only where `A` is null or unset
+; (`@ctl.else.unset`, as Perl's `//`); a `match` runs one arm, or throws where
+; none matches and there is no `default`. Owner: the PHP 0.12 thread.
 ; A loop runs its body while its test holds (a `foreach` while items
 ; remain), a `for`'s update after each pass. `break` and `continue` leave a
 ; `switch` as they leave a loop, and `break 2` the second around them.

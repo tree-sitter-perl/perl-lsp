@@ -497,6 +497,29 @@ fn an_eval_that_ends_what_holds_it_sets_its_error() {
     assert_ne!(build_fa(src).inferred_type_via_bag("$@", Point::new(1, 0)).map(|t| t.is_open()), Some(false));
 }
 
+/// `use English` gives Perl's own variables a second name, which is set where
+/// they are; a variable that only shares the spelling is not.
+#[test]
+fn an_english_name_is_set_where_perl_sets_its_variable() {
+    let past = |uses: &str, name: &str, site: &str| {
+        let src = format!("{uses}\nsub f {{ my ($o) = @_; {name} = undef; {site}\n{name};\n}}\n");
+        build_fa(&src).inferred_type_via_bag(name, Point::new(2, 0))
+    };
+    for (uses, name, site, want) in [
+        ("use English;", "$EVAL_ERROR", "eval { die $o };", InferredType::Unknown),
+        ("use English;", "$EVAL_ERROR", "close $o;", InferredType::Undef),
+        ("use English;", "$ERRNO", "close $o;", InferredType::Unknown),
+        ("use English;", "$ERRNO", "eval { 1 };", InferredType::Undef),
+        ("use English;", "$PID", "eval { die $o };", InferredType::Undef),
+        ("use English qw(-no_match_vars);", "$EVAL_ERROR", "eval { die $o };", InferredType::Unknown),
+        ("use English qw($EVAL_ERROR);", "$EVAL_ERROR", "eval { die $o };", InferredType::Unknown),
+        // No English, no second name.
+        ("our $EVAL_ERROR;", "$EVAL_ERROR", "eval { die $o };", InferredType::Undef),
+    ] {
+        assert_eq!(past(uses, name, site), Some(want), "{uses} {name} = undef; {site}");
+    }
+}
+
 #[test]
 fn a_call_on_the_right_side_runs_before_its_store() {
     let pre = "my @stash; sub keep { push @stash, $_[0]; return }";

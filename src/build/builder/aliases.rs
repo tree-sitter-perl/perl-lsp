@@ -816,10 +816,11 @@ impl<'a> Builder<'a> {
         reads.sort_by_key(|(i, c)| (*i, c.map(|s| s.0)));
         for (i, callable) in reads {
             let (binding, var_text, named) = places[i].clone();
+            let own_name = self.imported_variable(&var_text, named).unwrap_or_else(|| var_text.clone());
             let written = writes.get(&(i, callable)).cloned().unwrap_or_default();
             let body = callable.and_then(|c| self.owner_scope.get(&c)).and_then(|(_, decl)| decl.field(Field::Body));
             let own: Vec<(&Untraced<'a>, Span)> =
-                sites.get(&callable).into_iter().flatten().copied().filter(|(u, _)| u.sets.reaches(&var_text) && !replaced(&binding, u.site)).collect();
+                sites.get(&callable).into_iter().flatten().copied().filter(|(u, _)| u.sets.reaches(&own_name) && !replaced(&binding, u.site)).collect();
             let spans: Vec<(Span, Span)> = own.iter().map(|&(u, holds)| (u.span(), holds)).collect();
             let opening = |b: &mut Self, block: Node<'a>| {
                 b.lay_weak_write(binding.clone(), block, block.start_position(), opened(block), &top);
@@ -837,6 +838,23 @@ impl<'a> Builder<'a> {
                 }
             }
         }
+    }
+
+    /// The variable `name` is another name of at `at`, where an import binds
+    /// it to one (`use English`: `$EVAL_ERROR` is `$@`), itself or through
+    /// its glob.
+    // TODO(imported-variable-binding): the two names still bind apart, so a
+    // write through one is not seen through the other (`$@ = Foo->new;
+    // $EVAL_ERROR->m`). Rule: `binding_key_in` and `variable_binding_of`
+    // both bind an imported name to the variable the row names. Owner: the
+    // whole-program epic, with imported `our` variables of other files.
+    fn imported_variable(&self, name: &str, at: tree_sitter::Point) -> Option<String> {
+        let scope = self.import_scope_at(at);
+        let named = |n: &str| self.imports.binding(scope, n).and_then(|(_, sym)| sym.remote_name.clone());
+        named(name).or_else(|| {
+            let glob = named(&crate::model::conventions::glob_of_variable(name))?;
+            Some(crate::model::conventions::variable_of_glob(name, &glob))
+        })
     }
 
     /// The code after `u` that sees what it set: the rest of the scope it is

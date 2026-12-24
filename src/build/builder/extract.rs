@@ -395,6 +395,12 @@ impl<'a> Builder<'a> {
         held(args).then_some((call, pos, name, by_ref))
     }
 
+    // TODO(tied-variables): `tie $v, 'T'; $v = undef; $v->hi` warns, though
+    // reading a tied variable calls its class's FETCH, which may give
+    // anything. Rule: past a `tie` of a place, and until its `untie`, every
+    // read of the place is open, whatever was stored since. The `tie` row
+    // (`builtins`) says only that the call itself writes the place. Owner:
+    // [Find false warnings across all codebases].
     /// What the builtin `call` names may write to its argument `pos`, `None`
     /// where its row says it writes nothing there.
     pub(super) fn builtin_writes(&self, call: Node<'a>, name: &str, pos: usize) -> Option<StatedType> {
