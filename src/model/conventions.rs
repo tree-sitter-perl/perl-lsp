@@ -1226,6 +1226,16 @@ mod tests {
     use crate::model::file_analysis::{ClassSpelling, NameSpellings};
 
     #[test]
+    fn a_name_through_core_is_the_builtins() {
+        use super::core_function;
+        assert_eq!(core_function("CORE::push"), "push");
+        assert_eq!(core_function("push"), "push");
+        assert_eq!(core_function("Foo::push"), "Foo::push");
+        // The sub a module put in the builtin's place.
+        assert_ne!(core_function("CORE::GLOBAL::push"), "push");
+    }
+
+    #[test]
     fn a_pattern_holds_code_where_perl_reads_it() {
         use super::pattern_holds_code;
         for code in ["(?{ 1 })", "a(??{ $r })", "(*{ 1 })", "[a](?{1})", r"\\(?{1})", "(?# note )(?{1})", r"[\]](?{1})", "[]a](?{1})", "[^]](?{1})", "[(?{1})", "[[:alpha:]](?{1})"] {
