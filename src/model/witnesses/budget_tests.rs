@@ -72,7 +72,7 @@ const PARSED: &str = "μT1. Sequence<Sequence<String, String|…, T1>|Sequence<S
 const PARSED_BUT_THE_LAST: &str = "Sequence<μT1. Sequence<String, String|…, μT2. Sequence<T1…>>|Sequence<String, T2>|……>|…";
 
 /// What `Tree::parse` costs, asked whole.
-const PARSE_COST: Cost = Cost { work: 3573, bytes: 74971 };
+const PARSE_COST: Cost = Cost { work: 3466, bytes: 74971 };
 
 fn is_open(v: &ReducedValue) -> bool {
     matches!(v, ReducedValue::Type(InferredType::Unknown) | ReducedValue::Type(InferredType::Open(_)))
@@ -103,6 +103,18 @@ fn a_spent_byte_budget_answers_open_too() {
     assert!(effect.cut && is_open(&cut), "{cut:?} {effect:?}");
     let (_, effect, _) = ask(&fa, bytes(cost.bytes));
     assert!(!effect.cut, "exactly what it costs is enough");
+}
+
+/// A question that closes on a frame already open reads none of what that
+/// frame reads, so it is charged none of it. Each of the 60 calls below comes
+/// back to `f`, which states 61 arms: 3,660 witnesses if each were charged.
+#[test]
+fn a_question_that_closes_on_an_open_frame_is_charged_nothing() {
+    let calls: String = (0..60).map(|i| format!("    return f({i}) if $n == {i};\n")).collect();
+    let fa = analyze(&format!("package Rec;\nsub f {{\n    my ($n) = @_;\n{calls}    return 1;\n}}\n1;\n"));
+    let (_, effect, cost) = ask_returns(&fa, "Rec", "f", Budgets::UNBOUNDED);
+    assert!(!effect.cut, "nothing stops it");
+    assert!(cost.work < 3_660, "{cost:?}");
 }
 
 #[test]
@@ -210,7 +222,7 @@ fn the_same_query_costs_the_same_every_time() {
         let (value, _, spent) = ask(&fa, Budgets::UNBOUNDED);
         assert_eq!((shown(&value).as_str(), spent), (PARSED, PARSE_COST));
         let (value, _, spent) = ask(&fa, work(PARSE_COST.work / 2));
-        assert_eq!((shown(&value).as_str(), spent), ("ArrayRef|…", Cost { work: 1908, bytes: 44952 }));
+        assert_eq!((shown(&value).as_str(), spent), ("ArrayRef|…", Cost { work: 1859, bytes: 49432 }));
     }
     let there = std::thread::spawn(|| ask(&analyze(RECURSIVE), Budgets::UNBOUNDED).2).join().unwrap();
     assert_eq!(there, PARSE_COST);
