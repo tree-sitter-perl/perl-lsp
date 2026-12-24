@@ -257,7 +257,7 @@ impl Says<'_> {
     /// recursion's defs are presentation and take no part (`InferredType`'s `Hash`).
     fn ty(&mut self, t: &InferredType) {
         self.written += t.held_nodes();
-        crate::solver::shared::hashed_whole(&self.spell.ty(t), &mut self.h);
+        self.spell.ty(t).hash(&mut self.h);
     }
 
     fn opt(&mut self, t: &Option<InferredType>) {
