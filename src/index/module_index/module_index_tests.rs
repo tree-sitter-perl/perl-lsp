@@ -3134,6 +3134,35 @@ fn a_settled_gated_copy_serves_unsettled_readers() {
     assert_eq!(applies.get(), 3, "a different gate verdict is a different copy");
 }
 
+/// Deciding a gate types its receiver, a cross-file query, and one handler
+/// walk views the same file many times: the verdicts are decided once until
+/// the index moves, whichever view asks.
+#[test]
+fn a_gated_file_decides_its_gates_once_until_the_index_moves() {
+    let idx = ModuleIndex::new_for_test();
+    let module = |path: &str, src: &str| {
+        Arc::new(CachedModule::new(
+            crate::util::canonical_path::CanonicalPath::fixture(PathBuf::from(path)),
+            Arc::new(build_fa(src)),
+        ))
+    };
+    idx.insert_cache("Mid", Some(module("/fake/Mid.pm", "package Mid;\nuse base 'DBIx::Class::Core';\n1;\n")));
+    let leaf = module("/fake/Leaf.pm", "package Leaf;\nuse base 'Mid';\n__PACKAGE__->add_columns(qw/id name/);\n1;\n");
+    idx.insert_cache("Leaf", Some(leaf.clone()));
+    let decided = || idx.gated_views.gates.settles.load(std::sync::atomic::Ordering::Relaxed);
+
+    idx.symbols_present(&leaf);
+    idx.whole_present(&leaf);
+    idx.bag_present(&leaf);
+    idx.shown_gated_symbols(&leaf, "nam");
+    assert_eq!(decided(), 1, "three views and a listing share one decision");
+
+    idx.insert_cache("Mid", Some(module("/fake/Mid.pm", "package Mid;\n1;\n")));
+    idx.symbols_present(&leaf);
+    idx.whole_present(&leaf);
+    assert_eq!(decided(), 2, "the index moved: decided once more");
+}
+
 /// `defining_module_cached` over a name many files declare (`main`): a
 /// stripped candidate whose rows prove it declares no sub of the name is
 /// not rehydrated, and the answer is the one a store-less walk gives.
@@ -3554,6 +3583,20 @@ fn read_rows_off_and_on(deps: &[&Arc<CachedModule>], src: &str, var: &str, point
     })
 }
 
+/// The answer of `$var` at `point` in `src`, read against the stored rows
+/// of `deps`.
+fn answer_from_rows(deps: &[&Arc<CachedModule>], src: &str, var: &str, point: tree_sitter::Point) -> Option<InferredType> {
+    let idx = index_keeping_rows_in(Default::default());
+    for m in deps {
+        idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
+    }
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+    let tree = parser.parse(src, None).unwrap();
+    let fa = crate::build::builder::build(&tree, src.as_bytes());
+    fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(point), Some(&idx))
+}
+
 /// A list a loop rebuilds element by element, its first value an exit that
 /// answers nothing (`Ext->fetch`, a class no file declares), reads through
 /// the row as through the file: the exit is a value nothing names inside
@@ -3584,7 +3627,6 @@ fn a_question_asked_inside_a_row_closes_none_of_the_row_s_unknowns() {
     );
     let prod = parse_source_to_cached("package Prod;\nuse parent -norequire, 'Obj';\n1;\n", "Prod");
     let src = "use Prod;\nmy @products = Prod->get_all;\nmy $b = $products[1];\n1;\n";
-    let names_prod = |t: &Option<InferredType>| t.as_ref().is_some_and(|t| t.receiver_arms().iter().any(|a| matches!(a, InferredType::ClassName(c) if c == "Prod")));
     for (fetch, far) in [
         ("return Far->go($c)", "sub other { 1 }"),
         ("return Far::go(1)", "sub go { stop(@_) }\nsub stop { print 1; return Far::go(2) }"),
@@ -3592,8 +3634,10 @@ fn a_question_asked_inside_a_row_closes_none_of_the_row_s_unknowns() {
         let ext = parse_source_to_cached(&format!("package Ext;\nsub fetch {{ my $c = shift; {fetch} }}\n1;\n"), "Ext");
         let far = parse_source_to_cached(&format!("package Far;\n{far}\n1;\n"), "Far");
         let [off, on] = read_rows_off_and_on(&[&obj, &prod, &ext, &far], src, "$b", tree_sitter::Point::new(3, 0));
-        assert!(names_prod(&off), "{fetch}: decoding the files reads the elements the loop writes: {off:?}");
-        assert_eq!(on, off, "{fetch}: rows on reads as rows off");
+        for (read, t) in [("decoded", off), ("rows on", on)] {
+            let arms = t.as_ref().map(InferredType::receiver_arms).unwrap_or_default();
+            assert_eq!(arms, [InferredType::ClassName("Prod".into())], "{fetch}, {read}: the loop writes the elements: {t:?}");
+        }
     }
 }
 
@@ -3608,14 +3652,13 @@ fn a_call_on_a_slot_of_an_object_a_loop_writes_has_a_value_with_rows_on() {
         "Lay",
     );
     let src = "use Lay;\nmy $l = Lay->new;\n1;\n";
-    let [off, on] = read_rows_off_and_on(&[&lay], src, "$l", tree_sitter::Point::new(2, 0));
-    assert!(off.as_ref().is_some_and(|t| t.class_name() == Some("Lay")), "decoding the file reads the object: {off:?}");
-    assert_eq!(on, off, "rows on reads as rows off");
+    let l = answer_from_rows(&[&lay], src, "$l", tree_sitter::Point::new(2, 0));
+    assert_eq!(l, Some(InferredType::ClassName("Lay".into())));
 }
 
 /// A call on a string that names a class (`$self->row_class->new`), and on
-/// one a branch may not reach: the solver has no case for a string, which
-/// is no answer and never a proof that the call does not come back.
+/// one a branch may not reach: the solver has no case for a string, so the
+/// call may answer anything.
 #[test]
 fn a_call_on_a_string_naming_a_class_has_a_value_with_rows_on() {
     let row = parse_source_to_cached("package Row;\nsub new { my $class = shift; my $self = bless({}, $class); return $self }\n1;\n", "Row");
@@ -3625,10 +3668,8 @@ fn a_call_on_a_string_naming_a_class_has_a_value_with_rows_on() {
             &format!("package Tab;\nsub new {{ my $class = shift; return bless({{}}, $class) }}\nsub row_class {{ return 'Row' }}\nsub add {{ my ($s, $x, $n) = @_; {body} return $n }}\n1;\n"),
             "Tab",
         );
-        let [off, on] = read_rows_off_and_on(&[&tab, &row], src, "$r", tree_sitter::Point::new(2, 0));
-        for (rows, t) in [("off", &off), ("on", &on)] {
-            assert!(t.as_ref().is_none_or(|t| !t.is_never()), "{body}: rows {rows}: {t:?}");
-        }
+        let r = answer_from_rows(&[&tab, &row], src, "$r", tree_sitter::Point::new(2, 0));
+        assert_eq!(r, Some(InferredType::Unknown), "{body}");
     }
 }
 
@@ -3808,10 +3849,16 @@ fn a_loop_that_calls_a_method_on_a_ref_string_has_a_value_with_rows_on() {
          sub by_object { my ($self, $c) = @_; my $l = Leaf->new; my $x = ref($l); while ($c) { $x = $l if $c > 2; $x = $x->same; } return $x }\n1;\n",
         "Leaf",
     );
-    for sub in ["by_name", "by_new", "by_same", "by_object"] {
+    let leaf_object = || InferredType::ClassName("Leaf".into());
+    for (sub, answer) in [
+        // `'abc'->name` may answer anything
+        ("by_name", InferredType::Open(Box::new(InferredType::String))),
+        ("by_new", leaf_object()),
+        ("by_same", leaf_object()),
+        ("by_object", leaf_object()),
+    ] {
         let src = format!("use Leaf;\nmy $x = Leaf->new->{sub}(3);\n1;\n");
-        let [off, on] = read_rows_off_and_on(&[&leaf], &src, "$x", tree_sitter::Point::new(2, 0));
-        assert!(off.is_some(), "{sub}: a value");
-        assert_eq!(on, off, "{sub}: rows on reads as rows off");
+        let x = answer_from_rows(&[&leaf], &src, "$x", tree_sitter::Point::new(2, 0));
+        assert_eq!(x, Some(answer), "{sub}");
     }
 }
