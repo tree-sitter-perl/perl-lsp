@@ -3560,7 +3560,6 @@ fn a_question_asked_inside_a_row_closes_none_of_the_row_s_unknowns() {
     );
     let prod = parse_source_to_cached("package Prod;\nuse parent -norequire, 'Obj';\n1;\n", "Prod");
     let src = "use Prod;\nmy @products = Prod->get_all;\nmy $b = $products[1];\n1;\n";
-    let names_prod = |t: &Option<InferredType>| t.as_ref().is_some_and(|t| t.receiver_arms().iter().any(|a| matches!(a, InferredType::ClassName(c) if c == "Prod")));
     for (fetch, far) in [
         ("return Far->go($c)", "sub other { 1 }"),
         ("return Far::go(1)", "sub go { stop(@_) }\nsub stop { print 1; return Far::go(2) }"),
@@ -3568,8 +3567,10 @@ fn a_question_asked_inside_a_row_closes_none_of_the_row_s_unknowns() {
         let ext = parse_source_to_cached(&format!("package Ext;\nsub fetch {{ my $c = shift; {fetch} }}\n1;\n"), "Ext");
         let far = parse_source_to_cached(&format!("package Far;\n{far}\n1;\n"), "Far");
         let [off, on] = read_rows_off_and_on(&[&obj, &prod, &ext, &far], src, "$b", tree_sitter::Point::new(3, 0));
-        assert!(names_prod(&off), "{fetch}: decoding the files reads the elements the loop writes: {off:?}");
-        assert_eq!(on, off, "{fetch}: rows on reads as rows off");
+        for (read, t) in [("decoded", off), ("rows on", on)] {
+            let arms = t.as_ref().map(InferredType::receiver_arms).unwrap_or_default();
+            assert_eq!(arms, [InferredType::ClassName("Prod".into())], "{fetch}, {read}: the loop writes the elements: {t:?}");
+        }
     }
 }
 
