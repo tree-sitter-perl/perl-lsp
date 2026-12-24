@@ -105,7 +105,7 @@ impl<'a> Builder<'a> {
     /// the construct holding it states none this reader knows.
     pub(super) fn call_demand(&self, call: Node<'a>) -> Option<SiteDemand> {
         let at = self.syntax.lift(call)?;
-        self.demands.from(
+        self.control_roles().kept.demands.from(
             at,
             |p| crate::cst::is_callable_boundary(p.kind_of()),
             |n, above| self.demand_under(n.ts(), n.up()?.ts(), above.flatten()),
@@ -244,7 +244,7 @@ impl<'a> Builder<'a> {
             _ => return true,
         }
         let Some(at) = self.syntax.lift(expr) else { return false };
-        self.held.from(
+        self.control_roles().kept.held.from(
             at,
             |p| crate::cst::is_callable_boundary(p.kind_of()),
             |n, above| {
@@ -313,7 +313,7 @@ impl<'a> Builder<'a> {
     /// last statement of a sub's body, or of an arm of a branch that is.
     pub(super) fn is_tail_statement(&self, stmt: Node<'a>) -> bool {
         let Some(at) = self.syntax.lift(stmt).filter(|s| s.up().is_some_and(|b| b.kind_of::<Kind>() == Kind::Block)) else { return false };
-        self.tails.from(
+        self.control_roles().kept.tails.from(
             at,
             |p| crate::cst::is_callable_boundary(p.kind_of()),
             |n, above| {
@@ -338,7 +338,7 @@ impl<'a> Builder<'a> {
     fn conditions_in_force(&self, node: Node<'a>) -> InForce<'a> {
         let Some(at) = self.syntax.lift(node) else { return InForce::default() };
         let roles = self.control_roles();
-        self.in_force.from(
+        self.control_roles().kept.in_force.from(
             at,
             |p| crate::cst::is_callable_boundary(p.kind_of()) || p.kind_of::<Kind>() == Kind::SourceFile,
             |n, above| {
@@ -447,7 +447,7 @@ impl<'a> Builder<'a> {
     fn args_taken_before(&self, node: Node<'a>) -> Option<ArgsTaken> {
         let none = Some(ArgsTaken::default());
         let Some(at) = self.syntax.lift(node) else { return none };
-        let found = self.body_statements.from(
+        let found = self.control_roles().kept.body_statements.from(
             at,
             |p| crate::cst::is_callable_boundary(p.kind_of()),
             |n, above| {
