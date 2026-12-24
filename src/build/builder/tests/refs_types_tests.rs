@@ -2443,9 +2443,93 @@ fn postfix_guard_narrows_the_statement_it_guards() {
         "package P;\nsub f {\n    my ($h, $e) = @_;\n    print $h if ref($h) eq 'HASH';\n    print $h unless ref($h) eq 'HASH';\n    return $e if ref($e) eq 'ARRAY';\n    print $e;\n}\n",
     );
     assert_eq!(fa.inferred_type_via_bag("$h", Point::new(3, 10)), Some(InferredType::HashRef));
-    assert_eq!(fa.inferred_type_via_bag("$h", Point::new(4, 10)), Some(InferredType::Unknown), "`unless` asserts the negation, which `ref-eq` lacks");
+    assert_eq!(fa.inferred_type_via_bag("$h", Point::new(4, 10)), Some(InferredType::Unknown), "an untyped value that is no hash may be anything else");
     assert_eq!(fa.inferred_type_via_bag("$e", Point::new(5, 11)), Some(InferredType::ArrayRef), "the exit itself");
-    assert_eq!(fa.inferred_type_via_bag("$e", Point::new(6, 10)), Some(InferredType::Unknown), "`ref-eq` has no negation");
+    assert_eq!(fa.inferred_type_via_bag("$e", Point::new(6, 10)), Some(InferredType::Unknown), "an untyped value that is no array may be anything else");
+}
+
+/// A failed test of the reference drops the kinds it passes and nothing
+/// else: undef stays, and so does a class, whose value may be its name.
+#[test]
+fn a_failed_reference_test_drops_what_it_passes() {
+    let kinds = |t: InferredType, body: &str| {
+        let known = match t.without_hope() {
+            InferredType::Optional(inner) => inner,
+            t => t,
+        };
+        let mut arms: Vec<&str> = known
+            .receiver_arms()
+            .iter()
+            .map(|a| match a {
+                InferredType::Sequence(_) => "array",
+                InferredType::HashWithKeys { .. } => "hash",
+                InferredType::CodeRef { .. } => "code",
+                InferredType::ClassName(_) => "object",
+                InferredType::String => "string",
+                InferredType::Undef => "undef",
+                other => panic!("{body}: {other:?}"),
+            })
+            .collect();
+        arms.extend((t.may_be_undef() && !arms.contains(&"undef")).then_some("undef"));
+        arms.sort();
+        arms.join(" ")
+    };
+    let rows = [
+        ("READ;", "array code hash undef", "array object string undef"),
+        ("if (ref $f eq 'ARRAY') { 1 } else { READ }", "code hash undef", "object string undef"),
+        ("if (ref($f) ne 'ARRAY') { READ }", "code hash undef", "object string undef"),
+        ("return if ref $f eq 'ARRAY'; READ;", "code hash undef", "object string undef"),
+        ("ref $f eq 'ARRAY' ? 1 : READ;", "code hash undef", "object string undef"),
+        ("reftype($f) eq 'HASH' ? 1 : READ;", "array code undef", "array object string undef"),
+        ("if (ref $f eq 'ARRAY') { 1 } elsif (ref $f eq 'HASH') { 1 } else { READ }", "code undef", "object string undef"),
+        ("if (ref $f eq 'ARRAY') { 1 } elsif (defined $f) { READ }", "code hash", "object string"),
+        ("return if ref $f eq 'ARRAY' || ref $f eq 'HASH'; READ;", "code undef", "object string undef"),
+        ("return if ref $f && ref $f eq 'ARRAY'; READ;", "code hash undef", "object string undef"),
+        ("return if $f && ref $f eq 'ARRAY'; READ;", "code hash undef", "object string undef"),
+        ("return if defined $f && ref $f eq 'ARRAY'; READ;", "code hash undef", "object string undef"),
+        ("return if $g && ref $f eq 'ARRAY'; READ;", "array code hash undef", "array object string undef"),
+        ("return unless ref $f; READ;", "array code hash", "array object"),
+        ("ref $f ? 1 : READ;", "undef", "object string undef"),
+        ("blessed $f ? 1 : READ;", "array code hash undef", "array object string undef"),
+        ("return unless !$f || ref $f ne 'ARRAY'; READ;", "code hash undef", "object string undef"),
+    ];
+    // Four kinds at a time: a value of more is untyped.
+    let mut src = String::from(
+        "package Obj;\nsub new { bless {}, shift }\npackage P;\nuse Scalar::Util qw(blessed reftype);\n\
+         sub refs { my ($k) = @_; return [7] if $k == 1; return { a => 1 } if $k == 2; return sub { 1 } if $k == 3; return undef }\n\
+         sub mixed { my ($k) = @_; return [7] if $k == 1; return Obj->new if $k == 4; return 'text' if $k == 5; return undef }\n",
+    );
+    let mut asked = Vec::new();
+    for (body, of_refs, of_mixed) in rows {
+        let at = body.find("READ").expect("the body reads somewhere");
+        for (value, expected) in [("refs", of_refs), ("mixed", of_mixed)] {
+            src += &format!("sub f{} {{ my $f = {value}(@_); my $g = $_[1];\n", asked.len());
+            asked.push((body, expected, Point::new(src.lines().count(), at + 6)));
+            src += &format!("{}\n}}\n", body.replace("READ", "print $f"));
+        }
+    }
+    let fa = build_fa(&src);
+    for (body, expected, at) in asked {
+        let t = fa.inferred_type_via_bag("$f", at).expect(body);
+        assert_eq!(kinds(t, body), expected, "{body}");
+    }
+}
+
+/// The solver reads the refusal as the registry does, for a value a loop
+/// holds by name until it closes.
+#[test]
+fn a_failed_reference_test_drops_what_it_passes_inside_a_loop() {
+    let fa = build_fa(concat!(
+        "sub f { my ($n) = @_; my $x = [1]; my $rest;\n",
+        "while ($n--) { if (ref $x eq 'ARRAY') { $x = { a => $x } } else { $rest = $x; $x = 'done' } }\n",
+        "return $rest }\n",
+        "sub g { my ($n) = @_; my $x = [1]; my $refs = 0;\n",
+        "while ($n--) { if (ref $x) { $refs = $x; $x = 'done' } else { $x = [$x] } }\n",
+        "return $refs }\n",
+    ));
+    let ret = |n: &str| format_type_shape(&fa.sub_return_type_at_arity(n, None).expect(n));
+    assert_eq!(ret("f"), "Maybe<String|{ a: Hopefully<Sequence<Numeric|…, unknown…>|…>, … }>");
+    assert_eq!(ret("g"), "Numeric|Sequence<Numeric|String|…, unknown…>");
 }
 
 /// A path that skips a modified statement never ran it, so the facts its

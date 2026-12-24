@@ -295,17 +295,36 @@ guard dominates either asserts the guard TRUE or FALSE;
 `op_for_region(holds)` returns the fact's op when polarity matches, else
 `op.negated()`. `To(_).negated()` is `None` ("not Foo" has no positive
 lookup target → emit nothing, stay wide); `Defined.negated()` is
-`To(Undef)`; `ImpliesDefined.negated()` is `None`. `undef` is false whatever an
+`To(Undef)`. `undef` is false whatever an
 overload says, so a true subject is defined (the same strip as `defined`),
-but a false one may be `0` or `''` (an unblessed ref, for `blessed`), so a
-failed test proves nothing, and D3/D4 never judge one. So the `defined`-family negatives (`else` of `if (defined
+but a false one may be `0` or `''`, so a failed truth test says nothing of
+definedness, and D3/D4 never judge one.
+
+A test of the reference itself has a complement, `Refuses { read, test }`: a
+meet that drops the arms the test always passes (`Use::Failed(RefTest)`,
+`RefTest` being the set of kinds it passes). `ref $x eq 'ARRAY'` failed drops
+the array references, `ref $x` every unblessed reference. A false `$x` is no
+reference either, but alone it lays nothing: `else` arms of truth tests are
+everywhere and reading a reference there is not.
+It names nothing: what is untyped stays untyped, and undef and absence stay,
+since no reference test passes them. It never drops a class: the type `Foo`
+holds an object of `Foo` and the name `'Foo'` alike (`my $class = ref($self) ||
+$self`), so a failed `ref` or `blessed` may have seen the name. `ne`
+is `eq` at the other polarity. Tests that failed one after another (an `else`
+past two `elsif`s, `return if A || B`) join into one refusal of all they pass;
+where only one of two is known to have failed (`A && B` false) it refuses what
+both pass, so `ref $x && ref $x eq 'HASH'` failed still means no hash, and so
+does `$x && ref $x eq 'HASH'` (`refusals`). A tag kept in a variable (`my $r = ref $x; … if $r eq
+'HASH'`) narrows only where it matches; its failure says nothing yet.
+
+ So the `defined`-family negatives (`else` of `if (defined
 $x)`, `return if defined $x`, `unless (defined $x)`) narrow to the bottom
 `Undef`, lighting up the early-exit rows **for free** through the
 existing polarity plumbing. `narrow_block_guard` walks the whole
 `if`/`elsif`*/`else` chain: each arm narrows by its own condition plus the
 cumulative negation of every preceding condition, so an elsif-chain `else`
-(and the intervening elsif blocks) light up the `defined`-family negatives
-too — non-representable negations (`isa`) contribute nothing, making the
+(and the intervening elsif blocks, and the conditions between them) light up
+the `defined`-family and `ref` negatives too — non-representable negations (`isa`) contribute nothing, making the
 cross-condition intersection automatic. General negation stays parked
 (see `optional-types.md`).
 
@@ -314,7 +333,7 @@ A condition is read through its connectives before any atom is
 and chain calls). `!X` / `not X` read X at the flipped polarity. `A && B`
 (or `and`) proves both sides only where it holds, and `A || B` (or `or`)
 proves both sides false only where it fails; the other outcome of each
-proves nothing about either side alone, so `return if (defined($x) && $y)`
+proves of a subject only what both sides would, so `return if (defined($x) && $y)`
 leaves `$x` as it was rather than `Undef`. D3/D4 judge each guard literal
 (an atom with the negations applied directly to it) at its own span and
 polarity, since a verdict on one conjunct is not a verdict on the

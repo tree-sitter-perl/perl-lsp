@@ -494,7 +494,7 @@ impl Step {
             Step::Key(_) | Step::Index(_) | Step::Elem | Step::AnyKey => true,
             Step::EKey(_) | Step::ERestKey | Step::ERestValue | Step::ESlot(..) => true,
             Step::P(PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Slot(_)) => true,
-            Step::Deref | Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Tail(_) | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::RefTag(_) | PStep::List(_) | PStep::Entries(..) | PStep::Named | PStep::Other(_)) => false,
+            Step::Deref | Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Tail(_) | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::RefTag(_) | PStep::List(_) | PStep::Entries(..) | PStep::Named | PStep::Other(_)) => false,
         }
     }
 
@@ -605,6 +605,12 @@ pub enum PStep {
     /// `ProjectionStep::Admits`: the arms a use as a reference leaves
     /// standing (`InferredType::admitted`).
     Admits(Needs),
+    /// `ProjectionStep::Admits(Use::Failed)`: every arm but those this
+    /// test always passes.
+    Refuses(NeedTest),
+    /// `ProjectionStep::Admits(Use::Reference)`: every arm but those that are
+    /// no reference.
+    Referring,
     /// `ProjectionStep::Admits(Use::Scalar)`: the base, its untyped part
     /// named by what the context makes of it (`"String"`, `"Numeric"`,
     /// `"Regexp"`): `InferredType::used`.
@@ -638,7 +644,7 @@ impl PStep {
     /// (`keeps_container`).
     pub(super) fn keeps_its_base(&self) -> bool {
         match self {
-            PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Scalar(_) | PStep::Named => true,
+            PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Named => true,
             PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Values | PStep::Deref(_) | PStep::Slot(_) | PStep::Tail(_) => false,
             PStep::Reference(_) | PStep::Constructed | PStep::RefTag(_) | PStep::List(_) | PStep::Entries(..) | PStep::Other(_) => false,
         }
@@ -660,6 +666,19 @@ pub enum NeedRep {
     Hash,
     Array,
     Code,
+}
+
+/// `RefTest`, as the solver reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct NeedTest {
+    pub hash: bool,
+    pub array: bool,
+    pub code: bool,
+}
+
+impl NeedTest {
+    /// `RefTest::ANY`.
+    const ANY: NeedTest = NeedTest { hash: true, array: true, code: true };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -4056,6 +4075,20 @@ impl Core {
             let a = self.admitted(v, *needs);
             return (self.norm(a), vec![]);
         }
+        if let PStep::Refuses(test) = ps {
+            if v.top {
+                return (v.clone(), vec![]);
+            }
+            let rest = Val { arms: v.arms.kept(|a| self.refers(a, *test) != Some(true)), ..v.clone() };
+            return (self.norm(rest), vec![]);
+        }
+        if let PStep::Referring = ps {
+            if v.top {
+                return (v.clone(), vec![]);
+            }
+            let rest = Val { arms: v.arms.kept(|a| self.refers(a, NeedTest::ANY) != Some(false)), abs: Abs::Proven, ..v.clone() };
+            return (self.norm(rest), vec![]);
+        }
         if let PStep::Scalar(made) = ps {
             // Every arm stands; only an open value's untyped part is named.
             // The top absorbs the arm.
@@ -4806,6 +4839,32 @@ impl Core {
         }
         out.never = !out.open && out.arms.is_empty() && out.abs == Abs::Proven;
         out
+    }
+
+    /// Whether `test` passes on the values `a` stands for: on each, on
+    /// none, or not known (a class, whose value may be its name; a container
+    /// by value).
+    fn refers(&self, a: &Arm, test: NeedTest) -> Option<bool> {
+        match a {
+            Arm::Hash { form: 0, .. } => Some(test.hash),
+            Arm::Seq { form: 0, .. } => Some(test.array),
+            Arm::Hash { .. } | Arm::Seq { .. } => None,
+            Arm::Loc { hash, .. } => Some(if *hash { test.hash } else { test.array }),
+            Arm::Class(_) => None,
+            Arm::Atom(x) => match self.opaque.get(&**x) {
+                Some(value) => match value.as_ref().map_or(WholeKind::Other, |v| self.cfg.engine.kind(v)) {
+                    WholeKind::Code => Some(test.code),
+                    WholeKind::String => Some(false),
+                    WholeKind::Object | WholeKind::Other => None,
+                },
+                None => match &**x {
+                    "HashRef" => Some(test.hash),
+                    "ArrayRef" => Some(test.array),
+                    "String" | "Numeric" | "Bool" => Some(false),
+                    _ => None,
+                },
+            },
+        }
     }
 
     /// `ProjectionStep::Values` of one arm: a list's values, a hash's pairs,
