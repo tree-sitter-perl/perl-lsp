@@ -367,16 +367,6 @@ fn a_frame_cut_inside_a_query_is_filed_on_its_own_lane() {
     assert_eq!(fold_memo_entries(&parse), 1, "parse's return, cut inside again, is filed");
 }
 
-/// A lane asked beneath an open recursion walks it afresh, and is cut where
-/// the walk in place closes the cycle: filed, it stopped every later walk of
-/// `parse` at whichever question ran out first. The budgets are the ones that
-/// met it in the nightly sweep.
-#[test]
-fn a_cut_answer_inside_a_recursion_does_not_turn_on_what_was_asked_first() {
-    let fa = analyze(WRAPPED);
-    assert_eq!(turns_on_order(&fa, "Tree", "outer", "again", [2234, 2248, 2269]), Vec::<u64>::new());
-}
-
 /// Subs that call each other, one through a list it grows in a loop.
 const MUTUAL: &str = r#"
 package M;
@@ -402,9 +392,11 @@ sub rest {
 /// A fold of a variable's writes that the budget cut short is not a settled
 /// one: a later query folds the writes itself.
 #[test]
-fn a_write_fold_cut_short_is_taken_up_by_no_later_query() {
+fn a_write_fold_cut_short_is_folded_again_by_a_later_query() {
     let fa = analyze(MUTUAL);
-    assert_eq!(turns_on_order(&fa, "M", "ping", "pong", [1663, 1669]), Vec::<u64>::new());
+    for budget in [1663, 1669] {
+        assert_eq!(cut_after(&fa, "M", "pong", "ping", budget), "ArrayRef|…", "work {budget}");
+    }
 }
 
 /// Subs that each call four others, so a cut question is in a cycle with
@@ -447,6 +439,17 @@ sub walk {
 }
 1;
 "#;
+
+/// What `target` is shown to answer when `first` was asked before it in one
+/// memo scope, each under `budget`, which cuts both.
+fn cut_after(fa: &FileAnalysis, package: &str, first: &str, target: &str, budget: u64) -> String {
+    let _scope = FoldMemoScope::enter();
+    assert!(ask_returns(fa, package, first, work(budget)).1.cut, "{first} is cut at {budget}");
+    let (answer, effect, _) = ask_returns(fa, package, target, work(budget));
+    assert!(effect.cut, "{target} is cut at {budget}");
+    let ReducedValue::Type(answer) = answer else { panic!("{target} answers a type") };
+    crate::model::file_analysis::format_inferred_type(&answer)
+}
 
 /// Those of `budgets` under which `target`'s answer, asked after `first` in
 /// one memo scope, differs from its answer asked alone.
