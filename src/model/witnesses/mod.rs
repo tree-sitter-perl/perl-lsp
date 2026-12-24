@@ -21,6 +21,7 @@ mod types;
 pub use types::*;
 mod stated;
 pub use stated::*;
+mod later_bodies;
 mod part_window;
 mod reducers;
 pub use reducers::*;
@@ -289,6 +290,7 @@ struct SpanOrder {
     parts: part_window::PartOrder,
     /// The joins landing on a place, made when a read of one part asks.
     landed: std::sync::OnceLock<part_window::Landed>,
+    later_bodies: std::sync::OnceLock<later_bodies::LaterBodies>,
     /// Witnesses whose payload is not windowed: always read.
     kept: Vec<usize>,
     /// Point facts, which every read holds wherever it is asked.
@@ -363,6 +365,7 @@ impl SpanOrder {
     fn file(&mut self, ws: &[Witness], idx: usize) {
         self.note(&ws[idx], idx);
         self.landed = Default::default();
+        self.later_bodies = Default::default();
         let at = ws[idx].span.start;
         let settle = |v: &mut Vec<usize>| {
             if v.last() != Some(&idx) {

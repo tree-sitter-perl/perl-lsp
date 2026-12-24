@@ -258,7 +258,7 @@ fn is_construct_join(role: JoinRole) -> bool {
 }
 
 impl Landed {
-    fn of(bag: &WitnessBag, order: &SpanOrder, writes: &SpanOrder) -> Self {
+    pub(super) fn of(bag: &WitnessBag, order: &SpanOrder, writes: &SpanOrder) -> Self {
         let ws = &bag.witnesses;
         let mut landed = Landed::default();
         // A landing is a marker and an edge to its join, made at one site.
@@ -334,6 +334,37 @@ impl Landed {
         })
         .take_while(move |&i| from.is_none_or(|from| from <= ws[i].span.start))
         .filter(move |&i| !read.skips_site(ws[i].span.start))
+    }
+}
+
+/// The steps that may change one part of a place.
+pub(super) struct Steps<'b> {
+    ws: &'b [Witness],
+    landed: &'b Landed,
+    lists: Vec<&'b [usize]>,
+}
+
+impl Landed {
+    /// Those that touch what lies down `keys`.
+    pub(super) fn steps<'b>(&'b self, bag: &'b WitnessBag, writes: &'b SpanOrder, keys: &[WriteKey]) -> Steps<'b> {
+        let lists = writes.parts.touching(keys).into_iter().map(Vec::as_slice).collect();
+        Steps { ws: &bag.witnesses, landed: self, lists }
+    }
+}
+
+impl Steps<'_> {
+    /// Where the part last changed up to `at`: a step that touches it, or a
+    /// join of paths one is on.
+    pub(super) fn last_change(&self, at: Point) -> Option<Point> {
+        let site = |i: usize| self.ws[i].span.start;
+        let upto = |list: &[usize]| list.partition_point(|&i| site(i) <= at);
+        let touched = self.lists.iter().filter_map(|list| list[..upto(list)].last()).map(|&i| site(i)).max();
+        // One held to a body that ended changes nothing past it.
+        let past = Until::At(Point { row: at.row, column: at.column + 1 });
+        let whole = self.landed.solid_until.last_from(upto(&self.landed.solid), past).map(|k| site(self.landed.solid[k]));
+        let step = touched.max(whole)?;
+        let joined = self.landed.starts.last_from(upto(&self.landed.marks), Reverse(step)).map(|k| site(self.landed.marks[k]));
+        Some(joined.map_or(step, |j| j.max(step)))
     }
 }
 
@@ -429,7 +460,7 @@ impl WitnessBag {
         }
     }
 
-    fn part_order(&self, place: &WitnessAttachment) -> Option<&SpanOrder> {
+    pub(super) fn part_order(&self, place: &WitnessAttachment) -> Option<&SpanOrder> {
         let WitnessAttachment::Place(p) = place else { return None };
         self.spans.get(&WitnessAttachment::PlaceWrites(p.clone()))
     }

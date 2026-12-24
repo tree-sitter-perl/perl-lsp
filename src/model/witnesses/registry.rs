@@ -9479,12 +9479,12 @@ impl ReducerRegistry {
     /// query point may leave it holding. One that holds no type leaves the
     /// place untyped, as an untyped arm leaves a join.
     fn join_may_be(&self, bag: &WitnessBag, q: &ReducerQuery, held: Option<InferredType>, state: &mut QueryState) -> Option<InferredType> {
-        let standing = |w: &&Witness| match (&w.payload, q.point()) {
-            (WitnessPayload::MayBe(WitnessAttachment::Join { of, .. }), Some(p)) => p.reaches(w.span.start) && !(of.start <= p.at && p.at < of.end),
-            (WitnessPayload::MayBe(_), _) => true,
+        // A hoisted body's own reads leave out what it writes.
+        let inside = |w: &&Witness| match (&w.payload, q.point()) {
+            (WitnessPayload::MayBe(WitnessAttachment::Join { of, .. }), Some(p)) => of.start <= p.at && p.at < of.end,
             _ => false,
         };
-        let mut may = bag.may_be(q.attachment).filter(standing).peekable();
+        let mut may = bag.may_be_at(q.attachment, q.part(), q.point()).into_iter().filter(|w| !inside(w)).peekable();
         if may.peek().is_none() {
             return held;
         }
