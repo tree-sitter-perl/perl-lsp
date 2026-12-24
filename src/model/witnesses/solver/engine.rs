@@ -124,10 +124,38 @@ pub struct SendCall {
     pub args: crate::model::witnesses::reducers::PassedArgs,
     pub exact: bool,
     pub demand: crate::model::witnesses::reducers::Handed,
-    /// The bag the call was met in (its address): only a system solved
-    /// over that bag can dispatch it.
-    pub bag: usize,
+    pub home: SendHome,
     pub cases: Vec<(Receiver, Option<InferredType>)>,
+}
+
+/// Which systems can fill a call's cases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendHome {
+    /// A callee only the bag the call was met in names (a code value, a sub
+    /// of the file's own): only a system solved over that bag (its address)
+    /// dispatches it.
+    Bag(usize),
+    /// A callee named the same in every file: any reader's index dispatches
+    /// it, so the call can be stored with its file's answer.
+    Index,
+}
+
+impl SendCall {
+    /// The home of a call to `callee` met in `bag`.
+    pub fn home_of(callee: &crate::model::witnesses::Callee, bag: &crate::model::witnesses::WitnessBag) -> SendHome {
+        match callee.is_portable() {
+            true => SendHome::Index,
+            false => SendHome::Bag(bag as *const _ as usize),
+        }
+    }
+
+    /// Whether a system solved over `bag` can fill this call's cases.
+    pub fn fills_in(&self, bag: &crate::model::witnesses::WitnessBag) -> bool {
+        match self.home {
+            SendHome::Index => true,
+            SendHome::Bag(at) => at == bag as *const _ as usize,
+        }
+    }
 }
 
 /// Aux names live above every frame name a query hands out.
@@ -764,22 +792,22 @@ impl PartialOrd for Receiver {
     }
 }
 
-/// Every receiver `t` names (`invocants::dispatch_class_of` dispatches on
-/// each of these kinds).
+/// Every receiver `t` names, keyed as the solver's send guards tell them
+/// apart (`dispatched_in`): a class by its name, any other atom whole, so
+/// a case filled for it is the case the solver reads. Each is dispatched
+/// on as the invocant it is (`into_invocant`: `ref($self)`'s call runs on
+/// the class it names), under the key of the value itself.
 pub fn receivers_in(t: &InferredType, out: &mut Receivers) {
-    t.any_node(&mut |n| {
-        match n {
-            InferredType::ClassName(c) => {
-                out.entry(Receiver::Class(c.clone())).or_insert_with(|| n.clone());
-            }
-            InferredType::FirstParam { .. } | InferredType::Parametric(_) | InferredType::Branded { .. } => {
-                if let Some(atom) = crate::model::file_analysis::opaque_text(n) {
-                    out.entry(Receiver::Whole(atom)).or_insert_with(|| n.clone());
-                }
-            }
-            _ => {}
+    use crate::solver::value::lower::Dispatched;
+    crate::solver::value::lower::dispatched_in(t, &mut |d| match d {
+        Dispatched::Class(c) => {
+            out.entry(Receiver::Class(c.to_string())).or_insert_with(|| InferredType::ClassName(c.to_string()));
         }
-        false
+        Dispatched::Atom(n) => {
+            if let Some(atom) = crate::model::file_analysis::opaque_text(n) {
+                out.entry(Receiver::Whole(atom)).or_insert_with(|| n.clone().into_invocant());
+            }
+        }
     });
 }
 
@@ -1679,7 +1707,7 @@ mod tests {
             args: crate::model::witnesses::reducers::PassedArgs::from_places(args, None),
             exact: true,
             demand: crate::model::witnesses::reducers::Handed { demand: None, forwarded: false },
-            bag: 0,
+            home: SendHome::Index,
             cases: Vec::new(),
         };
         mint_aux(base, AuxOp::Send(Box::new(call)))

@@ -26,6 +26,9 @@ mem=${3:-2000000000}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 export XDG_CACHE_HOME=$work/cache
+# `deps/` is a dependency every case can load and none indexes: a case that
+# crosses into a dependency's stored rows `use`s a module from it.
+export PERL5LIB=$here/deps${PERL5LIB:+:$PERL5LIB}
 
 mkdir -p "$work/gen"
 perl "$here/gen.pl" "$work/gen" || exit 2

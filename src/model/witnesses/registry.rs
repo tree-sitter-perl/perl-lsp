@@ -1974,6 +1974,15 @@ struct UnsettledCandidate {
     paid: Paid,
 }
 
+/// Who solves the systems set aside in a term once names in it close.
+#[derive(Clone, Copy)]
+enum SetAside {
+    /// The close itself: no query is left to dispatch their calls.
+    Solve,
+    /// The stored row's reader holding them, after it fills their calls.
+    LeftToReader,
+}
+
 /// Read each closed name of `passes` as its value in every equation still
 /// set aside (`engine::close_live`).
 fn close_live(passes: &[(u32, Option<InferredType>)], order: &dyn crate::model::file_analysis::TypeOrder) {
@@ -1995,11 +2004,20 @@ fn least() -> InferredType {
 struct Closing<'a> {
     order: &'a dyn crate::model::file_analysis::TypeOrder,
     index: Option<&'a dyn crate::model::file_analysis::CrossFileLookup>,
+    set_aside: SetAside,
 }
 
 impl<'a> Closing<'a> {
     fn of(q: &'a ReducerQuery) -> Closing<'a> {
-        Closing { order: super::reducers::class_order(q), index: q.context.and_then(|ctx| ctx.index.answering()) }
+        Closing { order: super::reducers::class_order(q), index: q.context.and_then(|ctx| ctx.index.answering()), set_aside: SetAside::Solve }
+    }
+
+    /// A close a stored row's reader (`answer_residual`) runs on its own
+    /// steps: the systems set aside in its term are its own, solved once it
+    /// has dispatched their calls. Solved here, where no query dispatches, a
+    /// system holding a call is given up as the top.
+    fn for_reader(q: &'a ReducerQuery) -> Closing<'a> {
+        Closing { set_aside: SetAside::LeftToReader, ..Closing::of(q) }
     }
 }
 
@@ -2617,8 +2635,7 @@ impl QueryState {
         if sends.is_empty() {
             return Ok(());
         }
-        let here = bag as *const WitnessBag as usize;
-        if sends.iter().any(|(_, c)| c.bag != here) {
+        if sends.iter().any(|(_, c)| !c.fills_in(bag)) {
             return Err(SendGap::Why("send_foreign_bag"));
         }
         let mut cases: Vec<std::collections::BTreeMap<eng::Receiver, Option<InferredType>>> = vec![Default::default(); sends.len()];
@@ -2714,7 +2731,9 @@ impl QueryState {
     }
 
     /// Close the solved aux unknowns `auxes` over every remembered answer
-    /// that holds any of them, reading each such answer once.
+    /// that holds any of them, reading each such answer once, and solve each
+    /// set-aside system that closing them left closed, unless `closing`
+    /// leaves them to a reader.
     fn close_aux_over(&mut self, auxes: Vec<(u32, Option<InferredType>)>, closing: &Closing) {
         if auxes.is_empty() {
             return;
@@ -2731,7 +2750,10 @@ impl QueryState {
         }
         self.settled.extend(auxes.iter().cloned());
         close_live(&auxes, closing.order);
-        self.close_deferred_closed(closing);
+        match closing.set_aside {
+            SetAside::Solve => self.close_deferred_closed(closing),
+            SetAside::LeftToReader => {}
+        }
         let names: Vec<u32> = auxes.iter().map(|(k, _)| *k).collect();
         let mut holders: Vec<u32> = names.iter().flat_map(|k| self.holders.remove(k).unwrap_or_default()).collect();
         holders.sort_unstable();
@@ -7487,7 +7509,7 @@ impl ReducerRegistry {
                 args: arg_types,
                 exact,
                 demand,
-                bag: bag as *const WitnessBag as usize,
+                home: super::solver::engine::SendCall::home_of(callee, bag),
                 cases: Vec::new(),
             };
             return Some(super::solver::engine::mint_aux(base, super::solver::engine::AuxOp::Send(Box::new(call))));
@@ -7826,7 +7848,7 @@ impl ReducerRegistry {
             arity_hint,
             demand.demand,
         );
-        let returns = matches!(ask, FreeAsk::Returns { .. }).then_some(Closing { order: ctx, index: Some(idx) });
+        let returns = matches!(ask, FreeAsk::Returns { .. }).then_some(Closing { order: ctx, index: Some(idx), set_aside: SetAside::Solve });
         let v = state.fan_out_node(None, key, CallArgs::passed_args(args.clone(), arity_hint).types_key(receiver.is_some()), returns, None, |state, _| {
             names.iter().enumerate().find_map(|(i, name)| {
                 self.free_name_fan_out(idx, name, ask, i == 0, arity_hint, demand, receiver.clone(), args, state)
@@ -8913,6 +8935,12 @@ impl ReducerRegistry {
         // term, and the top inside a value.
         let mut nothing: Vec<u32> = Vec::new();
         loop {
+            // A close the dispatch below ran may have solved and forgotten
+            // unknowns `t` still names.
+            t = match state.read_settled(ReducedValue::Type(t), q) {
+                ReducedValue::Type(t) => t,
+                ReducedValue::None | ReducedValue::FactMap(_) | ReducedValue::Effects(_) => return Ok(None),
+            };
             let mut closed: Vec<(u32, InferredType)> = Vec::new();
             let mut none_now: Vec<u32> = Vec::new();
             for k in eng::aux_reached(&t) {
@@ -8948,7 +8976,7 @@ impl ReducerRegistry {
                     }
                     // Its cases are the registry's dispatch per class, joined
                     // by the solver's send rule.
-                    eng::AuxOp::Send(call) if (call.bag == bag as *const WitnessBag as usize || call.callee.is_portable()) && call.args.iter().all(|a| a.passes_named().is_empty()) => {
+                    eng::AuxOp::Send(call) if call.fills_in(bag) && call.args.iter().all(|a| a.passes_named().is_empty()) => {
                         // The send alone, as a frame of a name no other
                         // system holds (a reader nested in this one names
                         // its own). One it cannot close here stays in the
@@ -8999,6 +9027,14 @@ impl ReducerRegistry {
                     }
                     _ => continue,
                 };
+                // A step that reads back the unknown itself (an `Extend`
+                // whose value is still held interns to its own aux) has
+                // taken nothing: closed over itself it would read as the
+                // least value. It waits for what it holds, as an unknown
+                // whose base is held does.
+                if v.passes_named().contains(&k) {
+                    continue;
+                }
                 closed.push((k, v));
             }
             if !none_now.is_empty() {
@@ -9007,12 +9043,16 @@ impl ReducerRegistry {
             }
             if closed.is_empty() && !nothing.is_empty() {
                 // No answer is the join's identity, as the registry's folds
-                // drop an arm that answers nothing: an arm of it goes. An
-                // optional or a hope of it is none: the undef beside it is
-                // no proof the value is undef.
+                // drop an arm of the answer that answers nothing: an arm of
+                // it goes. An optional or a hope of it is none: the undef
+                // beside it is no proof the value is undef. Inside another
+                // unknown's equation it is the top, as every value holding
+                // it reads it (closed below): dropped there, a loop whose
+                // base is an exit that answered nothing would read as no
+                // value at all.
                 let is_nothing = |x: &InferredType| matches!(x, InferredType::Pending { pass, so_far: None, part } if part.is_empty() && nothing.contains(pass));
                 let order = class_order(q);
-                t = eng::rewrite_system(&t, &|n| match n {
+                let without_nothing = match &t {
                     InferredType::Union(arms) if arms.iter().any(is_nothing) => {
                         let rest: Vec<InferredType> = arms.iter().filter(|a| !is_nothing(a)).cloned().collect();
                         Some(match crate::model::file_analysis::join_all(&rest, order) {
@@ -9023,11 +9063,13 @@ impl ReducerRegistry {
                     InferredType::Optional(inner) if is_nothing(inner) => Some((**inner).clone()),
                     InferredType::Hopefully(inner) if is_nothing(inner) => Some((**inner).clone()),
                     _ => None,
-                });
+                };
+                t = without_nothing.unwrap_or(t);
             }
             if closed.is_empty() {
                 if matches!(&t, InferredType::Pending { pass, so_far: None, part } if part.is_empty() && nothing.contains(pass)) {
                     eng::forget_aux(&nothing);
+                    state.close_aux_over(nothing.iter().map(|k| (*k, None)).collect(), &Closing::of(q));
                     return Ok(None);
                 }
                 if nothing.is_empty() {
@@ -9038,6 +9080,9 @@ impl ReducerRegistry {
             let names: Vec<u32> = closed.iter().map(|(k, _)| *k).collect();
             t = eng::bind_names(&t, &|n| closed.iter().find(|(k, _)| *k == n).map(|(_, v)| v.clone()));
             eng::forget_aux(&names);
+            // Closed as a solved system's unknowns are: an answer the
+            // dispatch above remembered while one was live reads its value.
+            state.close_aux_over(closed.into_iter().map(|(k, v)| (k, Some(v))).collect(), &Closing::for_reader(q));
         }
         if !eng::aux_reached(&t).is_empty() {
             let inst = state.name_pass();
@@ -9048,6 +9093,10 @@ impl ReducerRegistry {
                 Ok(()) => eng::holds_frame_open_above(inst, &t),
                 Err(SendGap::Open) => true,
                 Err(SendGap::Why(w)) => return Err(w),
+            };
+            t = match state.read_settled(ReducedValue::Type(t), q) {
+                ReducedValue::Type(t) => t,
+                ReducedValue::None | ReducedValue::FactMap(_) | ReducedValue::Effects(_) => return Ok(None),
             };
             if open_above {
                 crate::util::ghost_stats::count("stored.answer_held_open");
@@ -9453,4 +9502,3 @@ mod stored {
         });
     }
 }
-

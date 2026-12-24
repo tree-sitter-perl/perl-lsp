@@ -490,6 +490,56 @@ fn unit_name<K: Kinds>(t: &Value<K>) -> Option<&'static str> {
     })
 }
 
+/// What a value the solver lowers can be told apart by where a call is
+/// dispatched on it (`Guard::Isa`, `Guard::Atom`).
+pub enum Dispatched<'a, K: Kinds> {
+    /// A class, by its name.
+    Class(&'a str),
+    /// A value the solver holds as an atom (`opaque_text`), whole: what is
+    /// inside it is no value the call is made on.
+    Atom(&'a Value<K>),
+}
+
+/// Each class and atom `t` holds, walked as `Lower::closed` walks it: into
+/// unions, wrappers, slots and recursions, never into an atom.
+pub fn dispatched_in<'a, K: Kinds>(t: &'a Value<K>, f: &mut dyn FnMut(Dispatched<'a, K>)) {
+    fn walk<'a, K: Kinds>(t: &'a Value<K>, f: &mut dyn FnMut(Dispatched<'a, K>), seen: &mut std::collections::HashSet<usize>) {
+        with_stack_headroom(|| walk_node(t, f, seen))
+    }
+    fn walk_node<'a, K: Kinds>(t: &'a Value<K>, f: &mut dyn FnMut(Dispatched<'a, K>), seen: &mut std::collections::HashSet<usize>) {
+        use Value as I;
+        match t {
+            I::ClassName(c) => f(Dispatched::Class(c)),
+            I::HashWithKeys { keys, rest, .. } => {
+                if seen.insert(keys.addr()) {
+                    for h in keys.iter().filter_map(|(_, h)| h.as_ref()) {
+                        walk(held_parts(h).1, f, seen);
+                    }
+                }
+                if let Some(r) = rest {
+                    walk(held_parts(&r.key).1, f, seen);
+                    walk(held_parts(&r.value).1, f, seen);
+                }
+            }
+            I::Sequence(s) => {
+                if seen.insert(s.slots().addr()) {
+                    for h in s.slots().iter() {
+                        walk(held_parts(h).1, f, seen);
+                    }
+                }
+            }
+            I::Optional(x) | I::Hopefully(x) | I::Open(x) => walk(x, f, seen),
+            I::Union(arms) => arms.iter().for_each(|a| walk(a, f, seen)),
+            I::Rec(r) => r.defs().iter().for_each(|d| walk(d, f, seen)),
+            // A name: what it holds is reached through the name's equation.
+            I::RecVar(_) | I::Pending { .. } => {}
+            t if unit_name(t).is_some() => {}
+            t => f(Dispatched::Atom(t)),
+        }
+    }
+    walk(t, f, &mut Default::default())
+}
+
 /// A variant the solver holds as an atom, named by its whole serde form
 /// with its shared lists written out, so two equal values name one atom.
 /// `None` where the value has no serde form here (a lazy right side
