@@ -2553,7 +2553,7 @@ mod tests {
                 forget_aux(names);
             };
             let mut seen = Vec::new();
-            let mut look = |seen: &mut Vec<Option<(u32, Vec<u32>)>>| seen.push(set_aside_closed().map(|(k, _, inside)| (k, inside)));
+            let look = |seen: &mut Vec<Option<(u32, Vec<u32>)>>| seen.push(set_aside_closed().map(|(k, _, inside)| (k, inside)));
             // 1 and 2 hold each other, and a row being read holds 2.
             let row = RowReading::enter();
             row.holds(vec![2]);
