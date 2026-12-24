@@ -618,6 +618,11 @@ impl<'a> Builder<'a> {
             if let Some(key_node) = node.field(Field::Key) {
                 if let Some((key_text, is_dynamic)) = self.extract_key_text(key_node) {
                     if !is_dynamic {
+                        // `$h->{a}{b}` starts where `$h->{a}` does, which
+                        // is the read of `$h`.
+                        if arrow_receiver.is_some() || node.field(Field::Hash).is_some() {
+                            self.keyed_reads.push((node.start_position(), key_text.clone()));
+                        }
                         // Grouped in post-pass (`group_lexical_hash_keys`); owned at query (`key_owner`).
                         self.add_ref(
                             RefKind::HashKeyAccess {

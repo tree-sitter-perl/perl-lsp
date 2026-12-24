@@ -442,6 +442,12 @@ pub fn lattice_for(language: &str) -> &'static LatticeRules {
     &registered.unwrap_or(&UNREGISTERED).lattice
 }
 
+/// The last word of `name`, less its sigil and qualifiers: what every
+/// spelling of it ends with, in any language.
+pub fn last_word(name: &str) -> &str {
+    name.rsplit(|c: char| !(c.is_alphanumeric() || c == '_')).find(|w| !w.is_empty()).unwrap_or(name)
+}
+
 /// Split a possibly-qualified name into `(Option<package>, basename)`.
 ///
 /// A name token may carry a `Pkg::` qualifier (`Foo::Bar::baz`, `@Pkg::EXPORT`,

@@ -212,24 +212,32 @@ pub struct HeldRegions<K> {
     /// Each fact's regions by where they start, none inside another, so
     /// their ends rise with their starts.
     held: HashMap<K, std::collections::BTreeMap<Point, Point>>,
+    /// Where each region each fact was stated over starts, covered or not.
+    stated: HashMap<K, Vec<Point>>,
 }
 
 impl<K> Default for HeldRegions<K> {
     fn default() -> Self {
-        HeldRegions { held: HashMap::new() }
+        HeldRegions { held: HashMap::new(), stated: HashMap::new() }
     }
 }
 
-impl<K: std::hash::Hash + Eq> HeldRegions<K> {
+impl<K: std::hash::Hash + Eq + Clone> HeldRegions<K> {
     /// Whether a region `fact` is stated over covers `region`.
     pub fn holds(&self, fact: &K, region: Span) -> bool {
         let before = self.held.get(fact).and_then(|regions| regions.range(..=region.start).next_back());
         before.is_some_and(|(_, end)| region.end <= *end)
     }
 
+    /// Where each region `fact` was stated over starts, one inside another too.
+    pub fn starts(&self, fact: &K) -> impl Iterator<Item = Point> + '_ {
+        self.stated.get(fact).into_iter().flatten().copied()
+    }
+
     /// States `fact` over `region`. `false` where a region already stated
     /// for it covers this one.
     pub fn hold(&mut self, fact: K, region: Span) -> bool {
+        self.stated.entry(fact.clone()).or_default().push(region.start);
         let regions = self.held.entry(fact).or_default();
         if regions.range(..=region.start).next_back().is_some_and(|(_, end)| region.end <= *end) {
             return false;

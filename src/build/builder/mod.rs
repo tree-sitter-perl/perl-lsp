@@ -809,6 +809,9 @@ struct Builder<'a> {
     /// the walk reaches the outer element first, so the pair is bound once
     /// both refs exist (`bind_element_value_keys`). **Build-only**.
     element_key_refs: std::collections::HashMap<usize, usize>,
+    /// Where each variable read for one named slot of its hash stands, and
+    /// the slot (`Mentions`).
+    keyed_reads: Vec<(tree_sitter::Point, String)>,
     element_value_keys: Vec<(usize, usize)>,
 
     /// Each hash literal stored as the value of a key, with the key that
