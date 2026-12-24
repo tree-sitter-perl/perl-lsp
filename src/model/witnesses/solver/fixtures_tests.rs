@@ -146,7 +146,7 @@ fn arm_key_cmp_is_key_order() {
         Arm::Hash { form: 0, keys: keys(&["\u{200b}", "~"]), rest: None },
     ];
     for (f, n, r, x) in [(0u8, 0usize, 0u32, 0u32), (0, 9, 1, 0), (0, 10, 1, 0), (1, 2, 0, 0), (0, 12, 2, 1), (0, 1, 1, 0), (0, 100, 0, 0)] {
-        arms.push(Arm::Seq { form: f, slots: vec![s(1); n], rest: r, suffix: x });
+        arms.push(Arm::seq(f, vec![s(1); n], r, x));
     }
     for a in &arms {
         for b in &arms {
@@ -283,6 +283,7 @@ fn a_lazy_term_is_carried_and_reads_anything() {
         demand: None,
         receiver: None,
         args: Default::default(),
+        opened: false,
     };
     let value = crate::model::file_analysis::InferredType::Lazy(Box::new(term));
     let lazy = s.opaque(&ty::Opaque::of(r#"{"Lazy":0}"#.to_string(), std::sync::Arc::new(value)));
@@ -549,7 +550,7 @@ fn a_part_of_an_object_held_whole_reads_as_a_class_s_does() {
     use crate::model::file_analysis::{opaque_text, InferredType, Mark, ParametricType, RefTagFn, Span};
     use graph::{PStep, Step};
     let mut s = graph::Store::new(&SOLVER_RULES);
-    let mut held = |s: &mut graph::Store, t: InferredType| {
+    let held = |s: &mut graph::Store, t: InferredType| {
         let text = opaque_text(&t).expect("a closed value has a spelling");
         s.opaque(&ty::Opaque::of(text, std::sync::Arc::new(t)))
     };
@@ -580,7 +581,7 @@ fn a_part_of_an_object_held_whole_reads_as_a_class_s_does() {
         Step::P(PStep::Deref(true)),
     ];
     for st in &steps {
-        let mut read = |s: &mut graph::Store, n| {
+        let read = |s: &mut graph::Store, n| {
             let r = s.read(n, std::slice::from_ref(st));
             s.settle();
             s.finalize(&[r]).pop().flatten().map(|t| t.to_json().to_string())

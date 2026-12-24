@@ -42,6 +42,13 @@ step on it. The fill loop runs solve → fill until nothing new
 band, demand)`: the shape of what the reader passes, never its values, so
 one row answers every caller with that shape.
 
+`gives` says what each argument place's syntax gives where its value does
+not say (`InferredType::gives`): one value, a list, or a call's. A row holds
+one free binder for each place, and `@_` is a term over them: the list the
+places give (`InferredType::listed`), read once the reader's values are in.
+So `f(two())` with `sub two { (3, 'x') }` fills `$_[1]` and `$_[2]` whether
+the reader learned what `two` gives from its file or from its row.
+
 ### Where rows live
 
 Table `stored_systems(path, key, source_fingerprint, row)` in the derived

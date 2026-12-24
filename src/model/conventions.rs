@@ -104,6 +104,12 @@ pub struct IterationProtocol {
     pub through: Vec<Vec<String>>,
     /// Classes iterated by their type arguments.
     pub classes: Vec<IteratedClass>,
+    /// A loop over nothing proves its body never runs. It does where every
+    /// call that may write what it is handed is recorded as an escape
+    /// (Perl). A pack's extractor cannot see that a callee takes its
+    /// argument by reference (`preg_match_all($re, $s, $found)`), so an
+    /// empty value there says only that nothing in sight fills it.
+    pub empty_is_proof: bool,
 }
 
 /// A class whose type argument `element` is what a pass binds, and `key`
@@ -117,7 +123,7 @@ pub struct IteratedClass {
 
 impl IterationProtocol {
     /// A language that iterates no class by a protocol.
-    pub const NONE: IterationProtocol = IterationProtocol { through: Vec::new(), classes: Vec::new() };
+    pub const NONE: IterationProtocol = IterationProtocol { through: Vec::new(), classes: Vec::new(), empty_is_proof: false };
 
     /// Read an iteration document: `#` comments, `through m1 m2 …` lines
     /// and `class Name element=N [key=M]` lines. A line it cannot read is
@@ -363,7 +369,7 @@ pub static PERL_CONVENTIONS: LanguageConventions = LanguageConventions {
     // No Perl member is protected.
     family_reach: FamilyReach::Descendants,
     file_identity: FileIdentity::Packages,
-    iteration: IterationProtocol::NONE,
+    iteration: IterationProtocol { through: Vec::new(), classes: Vec::new(), empty_is_proof: true },
 };
 
 /// Each pack language's conventions, by `FileAnalysis::language`. The model
@@ -554,6 +560,38 @@ fn invocant_word(name: &str) -> &str {
     name.strip_prefix('$').unwrap_or(name)
 }
 
+/// Whether a pattern's text holds code (`(?{ … })`, `(??{ … })`,
+/// `(*{ … })`), read as perl's lexer looks for it: past an escape
+/// (`\(?{`), a character class (`[(?{]`) and a comment (`(?#…)`). A `[`
+/// nothing closes opens no class.
+pub fn pattern_holds_code(text: &str) -> bool {
+    let mut rest = text;
+    while let Some(at) = rest.find(['\\', '[', '(']) {
+        let from = &rest[at + 1..];
+        rest = match rest.as_bytes()[at] {
+            b'\\' => from.strip_prefix(|_: char| true).unwrap_or(from),
+            b'[' => class_end(from).map_or(from, |end| &from[end..]),
+            _ if ["?{", "??{", "*{"].iter().any(|open| from.starts_with(open)) => return true,
+            _ if from.starts_with("?#") => from.find(')').map_or("", |end| &from[end + 1..]),
+            _ => from,
+        };
+    }
+    false
+}
+
+/// Where a character class ends, `body` being the text past its `[`. A `]`
+/// that comes first (`[]a]`, `[^]a]`) is one of its characters.
+fn class_end(body: &str) -> Option<usize> {
+    let negated = usize::from(body.starts_with('^'));
+    let first = negated + usize::from(body[negated..].starts_with(']'));
+    let mut escaped = false;
+    body[first..].char_indices().find_map(|(i, c)| {
+        let ends = c == ']' && !escaped;
+        escaped = c == '\\' && !escaped;
+        ends.then_some(first + i + 1)
+    })
+}
+
 /// Perl's `@_`: each call's own arguments, so it names a different array
 /// in every callable rather than one package variable.
 pub fn is_argument_array(name: &str) -> bool {
@@ -577,6 +615,26 @@ pub const SORT_OPERANDS: [&str; 2] = ["$a", "$b"];
 /// not an implicit global. `name` is sigil-led, as a variable ref spells it.
 pub fn is_special_variable(name: &str) -> bool {
     crate::model::builtins::is_forced_into_main(name)
+}
+
+/// What sets a status variable, with no assignment in the code (perlvar
+/// §Error Variables).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusSetter {
+    /// The end of an `eval`.
+    Eval,
+    /// An operation that may fail, run a child or read a line.
+    Operation,
+}
+
+/// What sets `name`, a sigil-led variable, where Perl sets it itself to
+/// report how something went.
+pub fn status_set_by(name: &str) -> Option<StatusSetter> {
+    match name {
+        "$@" => Some(StatusSetter::Eval),
+        "$!" | "$?" | "$^E" | "${^CHILD_ERROR_NATIVE}" | "$." => Some(StatusSetter::Operation),
+        _ => None,
+    }
 }
 
 /// Whether `keyword` declares a new lexical name (`my`, `state`, a class's
@@ -646,11 +704,30 @@ pub fn glob_of_variable(name: &str) -> String {
     format!("*{}", name.get(1..).unwrap_or(""))
 }
 
+/// The variable of `glob` with the sigil `name` has (`$x`, `*y` → `$y`).
+pub fn variable_of_glob(name: &str, glob: &str) -> String {
+    format!("{}{}", name.get(..1).unwrap_or(""), glob.get(1..).unwrap_or(""))
+}
+
 /// Conventional constructor method name. Perl has no `new` keyword — this is
 /// pure convention, but it's the convention every framework and the inference
 /// rules ("`Class->new` returns `Class`") build on.
 pub fn is_constructor_name(name: &str) -> bool {
     name == "new"
+}
+
+/// The methods that say whether an object is of a class. Every class answers
+/// them from its parents, unless it has a method of that name itself.
+pub fn is_instance_test_name(name: &str) -> bool {
+    INSTANCE_TESTS.contains(&name)
+}
+
+pub const INSTANCE_TESTS: [&str; 2] = ["isa", "DOES"];
+
+/// The class every class inherits from without saying so: `isa` it holds of
+/// any object, whatever its class.
+pub fn is_universal_class(name: &str) -> bool {
+    name == "UNIVERSAL"
 }
 
 /// A sub whose leading underscore says it is its package's own business
@@ -805,6 +882,13 @@ pub fn is_current_package_token(text: &str) -> bool {
 pub fn qualifier_names_a_package(qualifier: &str) -> bool {
     let core = qualifier.strip_prefix("CORE").is_some_and(|rest| rest.is_empty() || rest.starts_with(PERL_SEP));
     !(qualifier.is_empty() || qualifier == "SUPER" || core)
+}
+
+/// The builtin `name` calls when it reaches one through `CORE::`
+/// (`CORE::push` is `push`), else `name` as it is. `CORE::GLOBAL::push` is
+/// the sub a module put in the builtin's place, not the builtin.
+pub fn core_function(name: &str) -> &str {
+    name.strip_prefix("CORE::").unwrap_or(name)
 }
 
 /// The functions Perl defines under `namespace`: its built-ins under their
@@ -1146,6 +1230,17 @@ impl<'a> MethodToken<'a> {
 mod tests {
     use super::{is_bareword_class_name, InvocantText, MethodToken, PERL_SPELLINGS};
     use crate::model::file_analysis::{ClassSpelling, NameSpellings};
+
+    #[test]
+    fn a_pattern_holds_code_where_perl_reads_it() {
+        use super::pattern_holds_code;
+        for code in ["(?{ 1 })", "a(??{ $r })", "(*{ 1 })", "[a](?{1})", r"\\(?{1})", "(?# note )(?{1})", r"[\]](?{1})", "[]a](?{1})", "[^]](?{1})", "[(?{1})", "[[:alpha:]](?{1})"] {
+            assert!(pattern_holds_code(code), "{code}");
+        }
+        for text in [r"\(?{", r"\\\(?{", "[(?{]", "[](?{]", r"[\](?{]", "(?# (?{ )", "(?:a)", "(a)?{2}", "", r"\"] {
+            assert!(!pattern_holds_code(text), "{text}");
+        }
+    }
 
     #[test]
     fn a_sub_name_states_its_role() {

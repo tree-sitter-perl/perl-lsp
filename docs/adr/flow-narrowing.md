@@ -383,7 +383,7 @@ the Perl rule above uses decides from there which arms leave. Each test
 records, per construct it decides, the arms it narrows and what it proves
 on a path no arm runs; assembly roots the subject as a place (a member
 through `PackPlaces`, a variable through its binding at the test) and
-mints the same region joins as Perl (`JoinPlan::guard_joins`), each held
+mints the same region joins as Perl (`GuardTest::joins`), each held
 no further than the end of the node the construct runs in, so a test in
 a loop's body or a `try` says nothing past it. A comment is no statement, so where it sits does not matter. A
 call that never returns by its callee's nature (`sys.exit()`,
@@ -542,6 +542,19 @@ statement's end), so the binding a read names is still asked at `at`.
 written and carries no order fact. A `while`/`until` modifier's condition
 skips the statement as a prefix loop's condition skips its body: no loop
 join yet (`docs/prompt-cfg-tier.md`).
+
+**A store lands past everything its statement evaluates.** `$h->{v} = EXPR`,
+`push @a, LIST` and `%$r = LIST` change the place last, so their deltas stand
+at the end of the assignment or call (`extract::past_node`), and a read inside
+EXPR stands at its own place, before them. A construct in EXPR joins what its
+arms did at its own end when each arm ends before it does (`do { … }`, `if
+{ … }`), and past its span when an arm's last token is its own (`$c ? A : B`,
+`A && B`) (`control::landing`). Where a join and a store share a site the join
+is first. A reference handed on as the value stored is read past the store
+(`EvaluatedAfter`), because whoever follows it finds the store done: `$n->{t}
+= $n` holds itself. Left out: a store whose value ends in a `?:` or `&&` with
+a part write of the same place in an arm (`$h->{v} = $c && push @{$h->{v}},
+1`); the join past it hides the store.
 
 What the shape cannot say:
 

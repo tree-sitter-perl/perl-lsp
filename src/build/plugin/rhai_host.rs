@@ -30,14 +30,9 @@ use super::{
 pub fn make_engine() -> Engine {
     let mut engine = Engine::new();
     engine.set_max_expr_depths(64, 64);
-    // Kill switch: a runaway Rhai script (infinite loop, stuck on a bad
-    // input) would otherwise hang the LSP build thread indefinitely.
-    // 1M operations is comfortably more than any sensible plugin hook
-    // needs (emit hooks top out in the hundreds; query hooks lower) and
-    // low enough to bail in well under a second on modern hardware.
-    // Override via `PERL_LSP_RHAI_MAX_OPS` for debugging heavy plugins.
-    let max_ops = crate::util::settings::Budget::PluginOperations.number().unwrap_or(1_000_000);
-    engine.set_max_operations(max_ops);
+    // A runaway Rhai script (infinite loop, stuck on a bad input) would
+    // otherwise hang the LSP build thread indefinitely.
+    engine.set_max_operations(crate::util::settings::BuildBudget::PluginOperations.in_force());
 
     // Shorthand constructors for `HashKeyOwner` — Rhai scripts avoid writing
     // enum discriminants by using these helper functions.
@@ -742,6 +737,7 @@ const BUNDLED: &[(&str, &str)] = &[
     ("vars", include_str!("../../../frameworks/vars.rhai")),
     ("strict", include_str!("../../../frameworks/strict.rhai")),
     ("autovivification", include_str!("../../../frameworks/autovivification.rhai")),
+    ("re", include_str!("../../../frameworks/re.rhai")),
     ("dbic-resultddl", include_str!("../../../frameworks/dbic-resultddl.rhai")),
     ("dbic", include_str!("../../../frameworks/dbic.rhai")),
     ("type-tiny", include_str!("../../../frameworks/type-tiny.rhai")),
@@ -866,6 +862,8 @@ pub fn plugin_search_dirs() -> Vec<std::path::PathBuf> {
 ///     path — catches user-plugin add / remove / rename / edit across
 ///     LSP restarts, whether the plugin lives in `$PERL_LSP_PLUGIN_DIR`
 ///     or a repo-local `.perl-lsp/`.
+///   * The build budgets in force: a hook that ran out of operations left
+///     its emissions out, so a run that allows more must build again.
 ///
 /// Read-only: no compile, no side effects, no log spam. Fails open
 /// (returns the bundled-only hash) if a dir can't be read, matching
@@ -878,6 +876,7 @@ pub fn plugin_fingerprint() -> String {
 
     // A host that speaks another API reads the same plugins differently.
     crate::build::plugin::PLUGIN_API.hash(&mut hasher);
+    crate::util::settings::build_budgets_in_force().hash(&mut hasher);
     for (id, src) in BUNDLED {
         id.hash(&mut hasher);
         src.hash(&mut hasher);
@@ -1080,7 +1079,7 @@ mod tests {
         //   2. Sensitivity — editing a `.rhai` in the user plugin dir
         //      must change the fingerprint, so the cache invalidates
         //      on the next LSP restart and the author can QA their
-        //      changes.
+        //      changes. So must raising a build budget.
         let dir = std::env::temp_dir().join(format!(
             "perl-lsp-fp-test-{}-{}",
             std::process::id(),
@@ -1102,6 +1101,13 @@ mod tests {
         std::fs::write(&plugin_path, r#"fn id() { "v2" } fn triggers() { [] }"#).unwrap();
         let v2 = plugin_fingerprint();
 
+        let limit = crate::util::settings::BuildBudget::PluginOperations.name();
+        std::env::set_var(limit, "1");
+        let lowered = plugin_fingerprint();
+        std::env::set_var(limit, "2000000");
+        let raised = plugin_fingerprint();
+        std::env::remove_var(limit);
+
         // Restore env BEFORE asserting so a panic doesn't leak the override.
         match saved {
             Some(v) => std::env::set_var("PERL_LSP_PLUGIN_DIR", v),
@@ -1113,6 +1119,8 @@ mod tests {
         assert!(!v1a.is_empty(), "fingerprint should never be empty");
         assert_eq!(v1a, v1b, "fingerprint must be deterministic");
         assert_ne!(v1a, v2, "fingerprint must change when a user plugin's source changes");
+        assert_eq!(v2, lowered, "a limit under stock is stock, so it keys the same store");
+        assert_ne!(v2, raised, "a raised limit can record more, so it keys another");
     }
 
     #[test]
@@ -1135,6 +1143,7 @@ mod tests {
             ("vars", include_str!("../../../frameworks/vars.rhai")),
             ("strict", include_str!("../../../frameworks/strict.rhai")),
             ("autovivification", include_str!("../../../frameworks/autovivification.rhai")),
+            ("re", include_str!("../../../frameworks/re.rhai")),
     ("autovivification", include_str!("../../../frameworks/autovivification.rhai")),
             ("dbic-resultddl", include_str!("../../../frameworks/dbic-resultddl.rhai")),
             ("dbic", include_str!("../../../frameworks/dbic.rhai")),

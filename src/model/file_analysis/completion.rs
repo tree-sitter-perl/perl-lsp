@@ -49,7 +49,6 @@ pub struct UnfulfilledRequire {
 
 /// Result of resolving a method through the inheritance chain.
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub enum MethodResolution {
     /// Found in a local class within this file.
     Local { class: String, sym_id: SymbolId },
@@ -244,7 +243,6 @@ pub struct CompletionCandidate {
 
 /// Signature info for a sub/method, resolved from the symbol table.
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct SignatureInfo {
     pub name: String,
     pub params: Vec<ParamInfo>,
@@ -916,6 +914,21 @@ impl FileAnalysis {
             .into_iter()
             .filter_map(|resolved| self.signature_of(name, is_method, resolved))
             .collect()
+    }
+
+    /// The type the parameter at `i` of a call's signature takes: what its
+    /// declaration states, else what the body makes of it by its end. A sub
+    /// of another file answered both in its own file.
+    pub fn taken_type(&self, sig: &SignatureInfo, i: usize, module_index: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
+        match &sig.param_types {
+            Some(types) => types.get(i).cloned().flatten(),
+            None => {
+                let param = sig.params.get(i)?;
+                self.param_declared_type(param, module_index).or_else(|| {
+                    self.inferred_type_via_bag_ctx(&param.name, crate::model::witnesses::ReadPoint::position(sig.body_end), module_index)
+                })
+            }
+        }
     }
 
     fn signature_of(&self, name: &str, is_method: bool, resolved: ResolvedSub<'_>) -> Option<SignatureInfo> {

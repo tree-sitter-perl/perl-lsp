@@ -242,7 +242,7 @@ fn bodyless_define_joins_the_config_universe() {
 #endif
 ";
     // Identity lane: the flag is a MacroDef (goto-def on the flag lands).
-    let defs = crate::build::cpp_reparse::collect_macro_defs(&mut p, src);
+    let defs = crate::build::cpp_reparse::collect_file_macros(&mut p, src).defs;
     let flag = defs.iter().find(|d| d.name == "MY_FEATURE").expect("bodyless define collected");
     assert!(flag.body.is_empty());
     assert!(flag.guards.is_empty());
@@ -347,7 +347,7 @@ fn variant_model_ranks_by_reachability() {
         .all(|(_, r)| matches!(r, Reachability::Unknown { .. })));
 }
 
-/// The macro identity lane: `collect_macro_defs` captures each `#define` with
+/// The macro identity lane: `collect_file_macros` captures each `#define` with
 /// its def span and — for a function-like DIRECT-DELEGATION wrapper — the
 /// callee it forwards to. Only a body that IS one whole call `G(args)` is a
 /// delegation; `F(x) + 1` and object-like macros are not.
@@ -360,7 +360,7 @@ fn collect_macro_defs_recognizes_delegation() {
 #define NOTDELEG(x) realFunc(x) + 1
 #define OBJLIKE 100
 ";
-    let defs = crate::build::cpp_reparse::collect_macro_defs(&mut p, src);
+    let defs = crate::build::cpp_reparse::collect_file_macros(&mut p, src).defs;
     let by_name: std::collections::HashMap<&str, &crate::model::file_analysis::MacroDef> =
         defs.iter().map(|d| (d.name.as_str(), d)).collect();
 

@@ -2514,7 +2514,7 @@ fn a_copy_read_back_from_disk_is_the_same_bag() {
     assert!(matches!(fa.witnesses.id(), BagId::Settled(_)));
 
     let enc = encode_analysis(&fa).expect("encode");
-    assert_eq!(enc.decode_whole().unwrap().witnesses.id(), fa.witnesses.id(), "read back from disk");
+    assert_eq!(decode_analysis_parts(&enc.analysis, Some(&enc.bag), true).unwrap().witnesses.id(), fa.witnesses.id(), "read back from disk");
     assert_eq!(fa.clone().witnesses.id(), fa.witnesses.id(), "cloned");
     assert_eq!(build(src, "/lib/A.pm").witnesses.id(), fa.witnesses.id(), "built again");
 

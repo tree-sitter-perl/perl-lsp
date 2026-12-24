@@ -284,6 +284,24 @@ fn test_find_exporters() {
     assert!(idx.find_exporters("nonexistent").is_empty());
 }
 
+/// Two modules export `load`: one that dies, one whose value nothing types.
+/// Which one the call runs is not known, so it may come back.
+#[test]
+fn a_call_two_modules_export_never_returns_only_when_neither_does() {
+    use crate::model::witnesses::ReadPoint;
+    let typed = |other: &str| {
+        let idx = ModuleIndex::new_for_test();
+        for (name, body) in [("A::Dies", "die 'renamed'"), ("B::Loads", other)] {
+            let src = format!("package {name};\nour @EXPORT = qw(load);\nsub load {{ {body} }}\n1;");
+            idx.insert_cache(name, Some(parse_source_to_cached(&src, name)));
+        }
+        let fa = parse_source_to_cached("package T;\nuse B::Loads;\nmy $x = load(1);\n$x;\n1;", "T");
+        fa.analysis.inferred_type_via_bag_ctx("$x", ReadPoint::position(tree_sitter::Point { row: 3, column: 0 }), Some(&idx))
+    };
+    assert_ne!(typed("my ($s) = @_; return $s->decode"), Some(InferredType::Never));
+    assert_eq!(typed("exit 1"), Some(InferredType::Never));
+}
+
 #[test]
 fn test_find_exporters_uses_reverse_index() {
     let idx = ModuleIndex::new_for_test();
@@ -1900,9 +1918,9 @@ fn an_exhausted_consult_budget_degrades_instead_of_running_forever() {
 }
 
 /// An answer a walk out of budget made short of a consult is that walk's
-/// alone: the next walk, with budget, asks again in place of reading it from
-/// the memo the two share. An answer that asked no other file is whole
-/// whatever the budget, and is filed.
+/// alone: a later question of the same walk reads it, since the budget stays
+/// spent and walking again is refused the same consult; the next walk, with
+/// budget, asks again in place of reading it from the memo the two share.
 #[test]
 fn an_answer_refused_a_consult_is_not_remembered_past_its_walk() {
     use crate::model::witnesses::{FoldMemoScope, ResolutionSession};
@@ -1913,7 +1931,7 @@ fn an_answer_refused_a_consult_is_not_remembered_past_its_walk() {
     let idx = ModuleIndex::new_for_test();
     idx.register_workspace_module(provider.path.to_path_buf(), Arc::clone(&provider.analysis));
     let caller = parse_source_to_cached(
-        "package Caller;\nuse Prov;\nsub wrap { return Prov->make }\nsub here { return bless {}, 'Here' }\n1;\n",
+        "package Caller;\nuse Prov;\nsub wrap { return Prov->make }\n1;\n",
         "Caller",
     );
     let lookup: &dyn crate::model::file_analysis::CrossFileLookup = &idx;
@@ -1927,11 +1945,15 @@ fn an_answer_refused_a_consult_is_not_remembered_past_its_walk() {
     {
         let _s = ResolutionSession::enter_with_budget(Some(lookup), 0);
         assert_eq!(ask(), None, "no budget: no cross-file answer");
+        let walked = crate::model::witnesses::query_rec_bodies();
+        assert_eq!(ask(), None);
+        assert_eq!(crate::model::witnesses::query_rec_bodies(), walked, "the walk stays out of budget, so it asks once");
         let wrap = crate::model::witnesses::WitnessAttachment::returns_of("Caller", "wrap");
-        let local = crate::model::witnesses::WitnessAttachment::returns_of("Caller", "here");
-        let _ = caller.analysis.find_method_return_type("Caller", "here", Some(lookup), None);
-        assert_eq!(crate::model::witnesses::fold_memo_entries(&wrap), 0, "an answer short of a consult is not filed");
-        assert_eq!(crate::model::witnesses::fold_memo_entries(&local), 1, "one that asked no other file is, budget or none");
+        assert_eq!(crate::model::witnesses::fold_memo_entries(&wrap), 1, "an answer short of a consult is filed for its walk");
+        let refusals = || ResolutionSession::stats().unwrap().refusals;
+        let walked = refusals();
+        assert_eq!(ask(), None);
+        assert_eq!(refusals(), walked, "asked again in the same walk, it is read and not walked");
     }
     let _s = ResolutionSession::enter(Some(lookup));
     assert_eq!(ask().as_deref(), Some("Res"), "a walk with budget asks again");
@@ -3597,7 +3619,7 @@ fn a_question_asked_inside_a_row_closes_none_of_the_row_s_unknowns() {
     let names_prod = |t: &Option<InferredType>| t.as_ref().is_some_and(|t| t.receiver_arms().iter().any(|a| matches!(a, InferredType::ClassName(c) if c == "Prod")));
     for (fetch, far) in [
         ("return Far->go($c)", "sub other { 1 }"),
-        ("return Far::go(1)", "sub go { stop(@_) }\nsub stop { print 1; return $main::row if $main::done; return Far::go(2) }"),
+        ("return Far::go(1)", "sub go { stop(@_) }\nsub stop { print 1; return Far::go(2) }"),
     ] {
         let ext = parse_source_to_cached(&format!("package Ext;\nsub fetch {{ my $c = shift; {fetch} }}\n1;\n"), "Ext");
         let far = parse_source_to_cached(&format!("package Far;\n{far}\n1;\n"), "Far");
@@ -3865,6 +3887,46 @@ sub build {{ my $invocant = shift; my $class = ref($invocant) || $invocant; retu
     }
 }
 
+/// A hash written many times over, each write in a branch of its own: in
+/// the stored answer each write's base is a union of every write before it,
+/// so putting the closed ones in a name at a time joins each of those bases
+/// again for each write.
+#[test]
+fn reading_a_row_of_many_writes_joins_each_base_once() {
+    reads_a_row_of_writes(&|i| format!("Conf->value({i})"), 20, 15_000);
+}
+
+/// Each write reads the one before it, so what it writes waits for that one
+/// as its base does.
+#[test]
+fn reading_a_row_of_chained_writes_joins_each_base_once() {
+    reads_a_row_of_writes(&|i| format!("Conf->id($ctx->{{k{}}} || Conf->value({i}))", i.wrapping_sub(1)), 8, 6_500);
+}
+
+fn reads_a_row_of_writes(value: &dyn Fn(u32) -> String, writes: u32, most: u64) {
+    let conf = parse_source_to_cached("package Conf;\nsub ctx { return { a => 1 } }\nsub value { return $_[1] ? 'x' : 2 }\nsub id { return $_[1] }\n1;\n", "Conf");
+    let writes: String = (0..writes).map(|i| format!("    if ($_[{i}]) {{ $ctx->{{k{i}}} = {} }}\n", value(i))).collect();
+    let loader = parse_source_to_cached(&format!("package Loader;\nuse Conf;\nsub load {{\n    my $ctx = Conf->ctx;\n{writes}    return $ctx;\n}}\n1;\n"), "Loader");
+    let src = "use Loader;\nmy $c = Loader->load;\n1;\n";
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+    let tree = parser.parse(src, None).unwrap();
+    let fa = crate::build::builder::build(&tree, src.as_bytes());
+    let mut answers = Vec::new();
+    for idx in [ModuleIndex::new_for_test(), index_keeping_rows_in_memory()] {
+        for m in [&conf, &loader] {
+            idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
+        }
+        for _ in 0..2 {
+            answers.push(fa.inferred_type_via_bag_ctx("$c", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0)), Some(&idx)));
+        }
+    }
+    // The last question alone, answered from the row.
+    let work = crate::util::query_budget::used().work;
+    assert!(answers[0].is_some() && answers.windows(2).all(|w| w[0] == w[1]), "rows on reads as rows off: {answers:?}");
+    assert!(work < most, "reading the row took {work} steps");
+}
+
 /// A list another file's sub pushes its arguments onto (`add_kid`'s
 /// `push @{ $s->{kids} }, @_`) reads the same through a stored row as
 /// through the file.
@@ -3900,7 +3962,7 @@ fn a_slot_list_pushed_from_arguments_reads_the_same_with_rows_on() {
 #[test]
 fn an_argument_still_being_solved_crosses_the_file_edge_as_the_top() {
     let xb = parse_source_to_cached(
-        "package XB;\nsub new { bless {}, shift }\nsub wrap { my ($s, $v) = @_; return [$v] }\nsub wrap_fn { return [$_[0]] }\n1;\n",
+        "package XB;\nsub new { bless {}, shift }\nsub two { return (3, 'x') }\nsub second { return $_[2] }\nsub third { return $_[3] }\nsub wrap { my ($s, $v) = @_; return [$v] }\nsub wrap_fn { return [$_[0]] }\n1;\n",
         "XB",
     );
     let mut answers = Vec::new();
@@ -3977,6 +4039,24 @@ fn a_function_called_by_its_package_through_two_files_gets_its_own_arguments() {
     }
 }
 
+/// `reverse` of a list of known length is a list of known length. Laid as
+/// "nothing repeated, then n", it had no prefix a reader could count: a
+/// `shift` ran past its start, and a loop turning it round panicked.
+#[test]
+fn a_reversed_list_is_read_and_shifted_like_any_other() {
+    let twice = "my @seg = (1, 'a');\nwhile (@seg) { my @rev = reverse @seg; my $last = shift @rev; print $last; @seg = reverse @rev; }\n$seg[0];\n";
+    let shifted = "my @l = (1, 2);\nmy $n = 3;\nwhile ($n--) { my @m = @l; @l = reverse @m; shift @l; push @l, 1; }\n$l[0];\n";
+    for (src, var, row) in [(twice, "@seg", 2), (shifted, "@l", 3)] {
+        let [off, on] = read_rows_off_and_on(&[], src, var, tree_sitter::Point::new(row, 0));
+        assert!(off.is_some(), "{var}: a value");
+        assert_eq!(on, off, "{var}: rows on reads as rows off");
+    }
+    let named = "my ($first, $second) = reverse(1, 'a');\n$first;\n";
+    let at = tree_sitter::Point::new(1, 0);
+    assert_eq!(read_rows_off_and_on(&[], named, "$first", at)[0], Some(InferredType::String));
+    assert_eq!(read_rows_off_and_on(&[], named, "$second", at)[0], Some(InferredType::Numeric));
+}
+
 /// A string test names the untyped part of its operand `String`, which
 /// takes in a `ref $x` string beside it. The two standing side by side made
 /// a value that lost an arm as it grew: "rank did not rise".
@@ -3986,4 +4066,139 @@ fn a_string_test_takes_in_the_ref_string_it_reads() {
     let [off, on] = read_rows_off_and_on(&[], src, "$b1", tree_sitter::Point::new(3, 37));
     assert!(off.is_some(), "a value");
     assert_eq!(on, off, "rows on reads as rows off");
+}
+
+
+/// A class handed up through `ref($p) || $p` and `SUPER::new` is the caller's
+/// where parent and child share a file too: while that file's answer is
+/// stored the receiver is not known yet, which is not a receiver naming no
+/// class.
+// TODO(receiver-string-term) (owner: the solver/engine unification): a
+// receiver that is only `ref($p)`, `$p` not known yet, goes in as the string
+// and not as the class it will name, so the parent's own `ref($p)` reads a
+// string and the answer stays open. Rule: the solver reads a receiver through
+// a term for `into_invocant`, as the engine reads a known one.
+#[test]
+fn a_class_handed_up_within_one_file_is_the_callers() {
+    let parents = ["my $p = shift; my $class = ref($p) || $p; return bless {}, $class", "my $class = shift; return bless {}, $class"];
+    let children = ["my $p = shift; my $class = ref($p) || $p; return $class->SUPER::new(@_)", "my $p = shift; my $class = ref($p); return $class->SUPER::new", "my $class = shift; return $class->SUPER::new"];
+    for parent in parents {
+        for child in children {
+            let a = parse_source_to_cached(&format!("package Kid;\nour @ISA = ('Base');\nsub new {{ {child} }}\npackage Base;\nsub new {{ {parent} }}\n1;\n"), "Kid");
+            let mut parser = tree_sitter::Parser::new();
+            parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+            let src = "use Kid;\nmy $q = Kid->new;\n1;\n";
+            let fa = crate::build::builder::build(&parser.parse(src, None).unwrap(), src.as_bytes());
+            let mut answers = Vec::new();
+            for idx in [ModuleIndex::new_for_test(), index_keeping_rows_in_memory()] {
+                idx.register_workspace_module(a.path.to_path_buf(), Arc::clone(&a.analysis));
+                for _ in 0..2 {
+                    let t = fa.inferred_type_via_bag_ctx("$q", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0)), Some(&idx));
+                    answers.push(t);
+                }
+            }
+            let names_kid = |t: &Option<InferredType>| match t {
+                Some(InferredType::Open(known)) if child.contains("ref($p);") => known.class_name() == Some("Kid"),
+                Some(t) => *t == InferredType::ClassName("Kid".into()),
+                None => false,
+            };
+            assert!(answers.iter().all(names_kid), "{parent} / {child}: {answers:?}");
+        }
+    }
+}
+
+/// A parent whose files the walk was refused may hold the method, so the
+/// next parent in `@ISA` does not answer for it, asked for the method or
+/// through `SUPER`.
+#[test]
+fn a_search_ends_where_the_walk_was_refused() {
+    use crate::model::witnesses::ResolutionSession;
+    let idx = ModuleIndex::new_for_test();
+    for (name, src) in [
+        ("Far", "package Far;\nsub far { return {} }\n1;\n"),
+        ("Mid", "package Mid;\nuse Far;\nsub s0 { return Far->far }\n1;\n"),
+        ("Alt", "package Alt;\nour @ISA = ('Mid', 'Me');\nsub new { return bless {}, shift }\nsub up { my $self = shift; return $self->SUPER::s0 }\n1;\n"),
+    ] {
+        let m = parse_source_to_cached(src, name);
+        idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
+    }
+    let src = "package Me;\nsub s0 { return [] }\nmy $o = Alt->new;\nmy $r = $o->s0;\nmy $u = $o->up;\n1;\n";
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+    let fa = crate::build::builder::build(&parser.parse(src, None).unwrap(), src.as_bytes());
+    let lookup: &dyn crate::model::file_analysis::CrossFileLookup = &idx;
+    let mut whole = [false; 2];
+    for fuel in 0..16 {
+        for (i, var) in ["$r", "$u"].into_iter().enumerate() {
+            let _s = ResolutionSession::enter_with_budget(Some(lookup), fuel);
+            let t = fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(5, 0)), Some(lookup));
+            assert!(!t.as_ref().is_some_and(|t| t.is_array_shaped()), "{var} with fuel {fuel}: {t:?}, the second parent's");
+            whole[i] = !ResolutionSession::degraded() && t.as_ref().is_some_and(|t| t.is_known());
+        }
+    }
+    assert_eq!(whole, [true; 2], "with fuel enough both are the first parent's hash");
+}
+
+/// The first parent in `@ISA` that has the method answers, whichever of the
+/// parents the asking file declares, enriched or not.
+#[test]
+fn a_parent_in_this_file_does_not_answer_ahead_of_one_in_another() {
+    let idx = ModuleIndex::new_for_test();
+    let m = parse_source_to_cached("package Mid;\nsub s0 { return {} }\n1;\n", "Mid");
+    idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
+    let lookup: &dyn crate::model::file_analysis::CrossFileLookup = &idx;
+    for (isa, hash) in [("'Mid', 'Me'", true), ("'Me', 'Mid'", false)] {
+        let src = format!("package Me;\nsub s0 {{ return [] }}\npackage Alt;\nour @ISA = ({isa});\npackage main;\nmy $o = bless {{}}, 'Alt';\nmy $r = $o->s0;\n1;\n");
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+        let mut fa = crate::build::builder::build(&parser.parse(&src, None).unwrap(), src.as_bytes());
+        for enriched in [false, true] {
+            if enriched {
+                fa.enrich_imported_types_with_keys(Some(lookup));
+            }
+            let t = fa.inferred_type_via_bag_ctx("$r", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(7, 0)), Some(lookup)).unwrap();
+            assert_eq!((t.is_hash_shaped(), t.is_array_shaped()), (hash, !hash), "@ISA = ({isa}), enriched {enriched}: {t:?}");
+        }
+    }
+}
+
+/// An argument that is itself a call counts as many places as the inner call
+/// gives, whether the reader learns that from the file or from its row.
+#[test]
+fn a_call_passed_to_a_call_reads_the_same_with_rows_on() {
+    let conf = parse_source_to_cached(
+        "package Conf;\nsub one { return $_[1] ? 'x' : 2 }\nsub two { return (3, 'x') }\nsub first { return $_[1] }\nsub second { return $_[2] }\nsub third { return $_[3] }\nsub wrap { my ($s, $v) = @_; return [$v] }\n1;\n",
+        "Conf",
+    );
+    let string = |t: &InferredType| matches!(t, InferredType::String);
+    let number = |t: &InferredType| matches!(t, InferredType::Numeric);
+    let either = |t: &InferredType| t.receiver_arms().len() == 2;
+    let open = |t: &InferredType| !t.is_known() || matches!(t.without_hope(), InferredType::Open(_));
+    let cases: [(&str, &dyn Fn(&InferredType) -> bool); 8] = [
+        ("Conf->first(Conf->one(1))", &either),
+        ("Conf->wrap(Conf->one(1))->[0]", &either),
+        ("Conf->first(Conf->two)", &number),
+        ("Conf->second(Conf->two)", &string),
+        ("Conf->third(Conf->two, 'x')", &string),
+        ("Conf->first(3, Conf->nope)", &number),
+        ("Conf->second(3, Conf->nope)", &open),
+        ("Conf->third(Conf->nope, 'x', 3)", &open),
+    ];
+    for (call, right) in cases {
+        let loader = parse_source_to_cached(&format!("package Loader;\nuse Conf;\nsub load {{ return {call} }}\n1;\n"), "Loader");
+        let src = "use Loader;\nmy $c = Loader->load;\n1;\n";
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+        let fa = crate::build::builder::build(&parser.parse(src, None).unwrap(), src.as_bytes());
+        let mut answers = Vec::new();
+        for idx in [ModuleIndex::new_for_test(), index_keeping_rows_in_memory()] {
+            for m in [&conf, &loader] {
+                idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
+            }
+            for _ in 0..2 {
+                answers.push(fa.inferred_type_via_bag_ctx("$c", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0)), Some(&idx)).unwrap());
+            }
+        }
+        assert!(right(&answers[0]) && answers.windows(2).all(|w| w[0] == w[1]), "{call}: {answers:?}");
+    }
 }

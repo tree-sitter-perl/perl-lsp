@@ -119,7 +119,6 @@ impl FileAnalysis {
     }
 
     /// Find all refs that resolve to a specific symbol.
-    #[allow(dead_code)]
     pub fn refs_to(&self, target: SymbolId) -> Vec<&Ref> {
         self.refs.iter()
             .filter(|r| r.resolved_symbol() == Some(target))
@@ -127,7 +126,6 @@ impl FileAnalysis {
     }
 
     /// Find all hash key accesses/definitions for a given owner.
-    #[allow(dead_code)]
     pub fn hash_keys_for_owner(&self, owner: &HashKeyOwner) -> Vec<&Ref> {
         self.refs.iter()
             .filter(|r| r.hash_key_owner() == Some(owner))

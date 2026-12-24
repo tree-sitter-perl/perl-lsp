@@ -76,7 +76,6 @@ pub struct FoldRange {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[allow(dead_code)]
 pub enum FoldKind {
     Region,
     Comment,
@@ -210,6 +209,9 @@ pub enum LexicalHint {
     /// 'refs'`). Off everywhere else, even where no `use strict` is in
     /// force: code that wants symbolic references says so.
     SymbolicRefs,
+    /// A pattern runs the code blocks held in the variables it interpolates
+    /// (`use re 'eval'`).
+    PatternsRunText,
 }
 
 /// An autovivification category: how an element access reaches through
@@ -237,7 +239,6 @@ pub enum VivifyContext {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[allow(dead_code)]
 pub enum ScopeKind {
     File,
     /// `class Foo { ... }` block.
@@ -1384,8 +1385,8 @@ impl FlowEdge {
                 step: ProjectionStep::HashKey(k.clone()),
             },
             // A bare bind clears to undef — a value the bind uniquely knows
-            // (like a literal), so a direct `InferredType`, not an edge.
-            Extraction::Cleared => WitnessPayload::InferredType(InferredType::Undef),
+            // (like a literal), so a stated type, not an edge.
+            Extraction::Cleared => crate::model::witnesses::StatedType::null().into(),
             // Rebind-only: recorded in `flow_edges` for the cutoff, no type.
             Extraction::Rebind => return None,
         };
@@ -1959,7 +1960,6 @@ impl KeysOf {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[allow(dead_code)]
 pub enum SymbolDetail {
     Variable {
         sigil: char,
@@ -2366,7 +2366,6 @@ impl ParamPass {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[allow(dead_code)]
 pub struct FieldDetail {
     pub name: String,
     pub sigil: char,
@@ -3159,7 +3158,6 @@ pub enum RenameKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[allow(dead_code)]
 pub enum RefKind {
     Variable,
     /// Bare `foo()` or `Pkg::foo()` call. The build-time package pin

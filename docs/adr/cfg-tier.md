@@ -33,12 +33,29 @@ at build time; types reach arms through edges at query time, so a join sees
 across files like every other edge. Joins are minted once, after
 `resolve_variable_refs` (Perl) or after variable binding (packs), and are not
 re-emitted by the fold. They are sparse: none is minted where no arm can
-change the place.
+change the place. Where a construct ends with one inside it (`$f or do {
+… }`, an `if` closing a Python suite) both joins land on one point, and only
+the outer one is laid there (`Landings`): its paths hold the inner one's.
+Nor is a join laid where an assignment of the place, whose value holds the
+construct, stores as the construct ends (`$x = do { $x = 5; Foo->new }`).
+
+A path that runs no arm, and an arm that starts over from the value entering
+its construct, read the place where control left the **test**, one arm per
+way out of it (`JoinPlan::value_paths`). `A && B` that failed left by the end
+of `B` or past `A` without running `B`; that it held means `B` ran to its
+end. Read at the test's end alone, the place would hold what `A` proves over
+`B` on the path where `A` failed: `if ($o->isa('P') && $x) { … } else { $o->m }`
+would take `$o` for a `P`. A write that lands past the branch
+(`if ($x = ($p && $q))`) comes after every way out of it, so there the test
+is left at its own end. The rule for `&&`, `||` and `?:`, nested, is proved in
+formalisms `Solver/Tests.lean`; under any other operator the branch is read as
+having gone either way.
 
 An arm control never comes out of is no arm of the join: one holding a
 leaving statement with no arm between them, or a branch with both ways
 covered whose every arm leaves (`JoinPlan`, from the control view's
-leaves). A test changes nothing its subject holds, so a join a test
+leaves). A jump out of a block (`last` in a bare block) leaves the arms
+inside the block and comes out past it. A test changes nothing its subject holds, so a join a test
 makes, rather than a write, lands as a region from past the construct to
 the end of the scope around it instead of a `Reset`: where it answers
 nothing, the value coming in stands. It is minted only where some path is
@@ -251,7 +268,9 @@ diagnostics. A diagnostic that reports on a narrowed type asks
 A `try` is a construct of four arm roles: the tried body, its handlers
 (`catch`, `except`), the body that runs when the tried one ends (Python's
 `else`) and `finally`. Perl's `eval BLOCK` is a quiet `try`: no handler,
-but it swallows what its body throws (`@ctl.try.quiet`).
+but it swallows what its body throws (`@ctl.try.quiet`), and a block a
+`return` leaves (`@ctl.block.return`): its value is one of the eval's, and
+control goes on past the eval, not out of the sub.
 
 - **A handler starts** from any point the tried body could have stopped
   at: the value entering the `try`, or past a write in the body that a
@@ -354,7 +373,9 @@ bitflags! { pub struct Ends: u8 { const COMPLETES = 1; const UNWINDS = 2; const 
   other callee another file defines.
 - **Inference.** A callable mints how it ends from its body: each leave
   in it, any `return` anywhere in it, and its end where control reaches
-  it, gated by the calls it makes there. What sits in a body nested inside
+  it, gated by the calls it makes there. Perl's `goto &f` leaves with what
+  `f` hands back (`cst::handed_back`), and a `goto LABEL` stays in the code
+  around it. What sits in a body nested inside
   it is the nested callable's. A body the parser could not read states
   nothing. A pack document names the bodies (`@ctl.body`) and the calls
   its statements run (`@ctl.gate`, each led out to its statement by the

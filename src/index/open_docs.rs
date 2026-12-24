@@ -16,24 +16,8 @@ use tower_lsp::lsp_types::Url;
 use crate::index::document::Document;
 use crate::model::file_analysis::FileAnalysis;
 
-/// Role tag — the only behavioral difference between store entries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
-pub enum FileRole {
-    /// User is editing; full Document state available.
-    Open,
-    /// Project file, not currently open.
-    Workspace,
-    /// @INC module. (Managed by ModuleIndex; this variant is reserved for
-    /// the phase 3/4 merge that folds deps into OpenDocs.)
-    Dependency,
-    /// Pre-seeded built-in symbols (future).
-    BuiltIn,
-}
-
 /// Identifier used by callers who want a role-tagged lookup.
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub enum FileKey {
     Path(CanonicalPath),
     /// A document addressed by URL, with the canonical path it names (empty

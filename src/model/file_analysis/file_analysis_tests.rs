@@ -2840,6 +2840,25 @@ fn a_string_evals_names_come_from_its_tree() {
         r#"eval "f($code)""#,
         r#"evalbytes '$v = 1'"#,
         r#"evalbytes $code"#,
+        // Text the names are not read from.
+        r#"eval 'CORE::eval($code)'"#,
+        r#"eval 'CORE::evalbytes $code'"#,
+        r#"eval 'evalbytes'"#,
+        r#"CORE::eval($code)"#,
+        r#"evalbytes"#,
+        r#"s/x/f()/ee"#,
+        r#"/(?{ $v = 1 })/"#,
+        r#"eval "format X =\n@<\n\\\$v = 1\n.\nwrite""#,
+        r#"eval 'use re "eval"; /$p/'"#,
+        r#"use re 'eval'; /$p/"#,
+        r#"use re 'eval'; eval '/$p/'"#,
+        // Builtins that write what they are handed.
+        r#"tie $v, 'T'"#,
+        r#"vec($v, 3, 1) = 1"#,
+        r#"substr($v, 0, 0) = 'x'"#,
+        r#"substr($v, 0, 0) =~ s/x/y/"#,
+        r#"substr($v, 0, 0, 'x')"#,
+        r#"CORE::chomp($v)"#,
     ] {
         assert!(!untouched(writes), "{writes}");
     }
@@ -2852,6 +2871,11 @@ fn a_string_evals_names_come_from_its_tree() {
         r#"eval '$w = \'a\''"#,
         r#"eval "\$w = \"a\"""#,
         r#"eval '$main::v = 1'"#,
+        // The pragma ends with its block, and a sub may be called anything.
+        r#"{ use re 'eval'; } /$p/"#,
+        r#"use re 'eval'; no re 'eval'; /$p/"#,
+        r#"use re '/x'; /$p/"#,
+        r#"sub evalbytes { 1 }"#,
         r#"eval ''"#,
         r#"evalbytes '$w = 1'"#,
         // Text ending in a name the grammar reads to a line end.
@@ -2860,6 +2884,11 @@ fn a_string_evals_names_come_from_its_tree() {
         r#"&eval"#,
         r#"&eval($code)"#,
         r#"&evalbytes($code)"#,
+        r#"s/x/f()/e"#,
+        r#"/$p/"#,
+        r#"eval '/$p/'"#,
+        r#"vec($v, 3, 1)"#,
+        r#"substr($v, 0, 1)"#,
     ] {
         assert!(untouched(spares), "{spares}");
     }
@@ -3783,6 +3812,54 @@ shop->buy;
     let point = Point { row: 7, column: 6 };
     assert_eq!(fa.invocant_text_classes(Some("shop"), point, None).single(), Some("Shop"));
     assert_eq!(fa.invocant_text_type("shop", point, None), Some(InferredType::ClassName("Shop".into())));
+}
+
+/// The sub's value may be several classes, or undef on some path: the word
+/// is still its call. A sub whose value says no class leaves the word a
+/// class spelling.
+#[test]
+fn bareword_invocant_is_the_call_whenever_its_value_says_a_class() {
+    let fa = build_fa_from_source(
+        r#"
+package Cat;
+sub new { my $class = shift; return bless {}, $class }
+package Dog;
+sub new { my $class = shift; return bless {}, $class }
+
+package main;
+sub pet { return $ENV{CAT} ? Cat->new : Dog->new }
+sub maybe { return unless $ENV{CAT}; return Cat->new }
+sub count { return 3 }
+pet->x; maybe->x; count->x;
+        "#,
+    );
+    let point = Point { row: 10, column: 5 };
+    let classes = |word| fa.invocant_text_classes(Some(word), point, None).into_iter().collect::<Vec<_>>();
+    assert_eq!(classes("pet"), ["Cat", "Dog"]);
+    assert_eq!(classes("maybe"), ["Cat"]);
+    assert_eq!(classes("count"), ["count"]);
+    assert!(!fa.invocant_names_class("pet", point, None));
+    assert!(!fa.invocant_names_class("maybe", point, None));
+    assert!(fa.invocant_names_class("count", point, None));
+}
+
+/// A qualified word is a call only of its own package's sub.
+#[test]
+fn a_qualified_bareword_invocant_calls_that_packages_sub() {
+    let fa = build_fa_from_source(
+        r#"
+package Cat;
+sub new { my $class = shift; return bless {}, $class }
+package Foo;
+sub pet { return Cat->new }
+package main;
+sub Bar { return Cat->new }
+Foo::pet->x; Foo::Bar->x;
+        "#,
+    );
+    let point = Point { row: 7, column: 6 };
+    assert_eq!(fa.invocant_text_classes(Some("Foo::pet"), point, None).single(), Some("Cat"));
+    assert_eq!(fa.invocant_text_classes(Some("Foo::Bar"), point, None).single(), Some("Foo::Bar"));
 }
 
 /// A receiver reassigned in its method dispatches on its new value: the

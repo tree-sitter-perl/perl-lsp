@@ -2,7 +2,7 @@
 //! one place a stated type is opened: a producer hands it here whole.
 
 use super::{BoundType, OneValueKind, ParametricOp, ReturnExpr, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-use crate::model::file_analysis::{EngineKinds, GuardPredicate, LoaderConfigParam, ScopeId, Span, TypeConstraint};
+use crate::model::file_analysis::{ClassTest, EngineKinds, GuardPredicate, LoaderConfigParam, ScopeId, Span, TypeConstraint};
 use crate::solver::value::questions::stated::{Stated, TemplateReader};
 
 /// The type a source site states, over the engine's kinds: what a pack's
@@ -32,21 +32,28 @@ impl From<StatedType> for BoundType {
 
 impl From<OneValueKind> for StatedType {
     fn from(kind: OneValueKind) -> StatedType {
-        kind.ty().into()
+        StatedType::from_bag_value(kind.ty())
     }
 }
 
-impl From<StatedType> for GuardPredicate {
-    fn from(t: StatedType) -> GuardPredicate {
-        GuardPredicate::IsType(t.into_bag_value())
+impl GuardPredicate {
+    pub fn is_type(t: StatedType, test: ClassTest) -> GuardPredicate {
+        GuardPredicate::IsType(t.into_bag_value(), test)
     }
 }
 
 impl StatedType {
-    /// The type as a plugin's callback is handed it.
+    /// A type a plugin declares.
     // TODO(plugin-stated-types): the plugin API's payloads (`ConstraintParam`,
-    // `CallContext::isa`) take a `StatedType` and this goes. Owner: plugin
+    // `CallContext::isa`, a declared return) hold a `StatedType` and this pair
+    // goes; until then its callers are counted
+    // (`layering_tests::only_the_model_opens_a_stated_type`). Owner: plugin
     // API v2.
+    pub fn from_plugin(declared: crate::solver::value::Value<EngineKinds>) -> StatedType {
+        StatedType::from_bag_value(declared)
+    }
+
+    /// The type as a plugin's callback is handed it.
     pub fn for_plugin(self) -> crate::solver::value::Value<EngineKinds> {
         self.into_bag_value()
     }

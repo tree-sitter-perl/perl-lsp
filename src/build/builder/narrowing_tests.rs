@@ -1952,3 +1952,67 @@ fn a_call_on_the_invocant_takes_every_override() {
     let t = build_fa(src).inferred_type_via_bag("$io", Point::new(6, 14));
     assert!(format!("{t:?}").contains("IO::File"), "the override's answer: {t:?}");
 }
+
+/// What `$o` holds at each `$o->rN` of `body`, in order: `P1` and `P2` name
+/// two classes, `$x` is unknown and `f` is not declared.
+fn reads_of_o(body: &str) -> Vec<String> {
+    let src = format!(
+        "package P1; sub new {{ bless {{}}, shift }}\npackage P2; sub new {{ bless {{}}, shift }}\npackage M;\nsub g {{\n    my ($o, $x) = @_;\n{body}\n}}\n1;\n"
+    );
+    let fa = build_fa(&src);
+    let mut out = Vec::new();
+    for (row, line) in src.lines().enumerate() {
+        for (column, _) in line.match_indices("$o->r") {
+            let t = fa.inferred_type_via_bag("$o", Point::new(row, column)).unwrap_or(InferredType::Unknown);
+            out.push(crate::model::file_analysis::format_inferred_type(&t));
+        }
+    }
+    out
+}
+
+#[test]
+fn a_failed_conjunction_carries_no_conjunct_out_of_the_test() {
+    let is = "$o->isa('P1')";
+    // A write past the test makes the next arm start over from the value
+    // entering it, which is not what `isa` proved over `$x` alone.
+    let open = "P1|…";
+    for test in [format!("{is} && $x"), format!("{is} and $x"), format!("$x && {is} && f()"), format!("{is} && ($x && f())")] {
+        assert_eq!(reads_of_o(&format!("if ({test}) {{ 1 }} else {{ $o->r1; f($o); }}")), [open], "{test}: else");
+        assert_eq!(reads_of_o(&format!("if ({test}) {{ 1 }} elsif ($o->r1) {{ $o->r2 }} elsif (f($o)) {{ }}")), [open; 2], "{test}: elsif");
+        assert_eq!(reads_of_o(&format!("if({test}){{ $o = P2->new; }}\n$o->r1;")), ["P1|P2|…"], "{test}: past it");
+        assert_eq!(reads_of_o(&format!("while({test}){{ $o = P2->new; }}\n$o->r1;")), ["P1|P2|…"], "{test}: past the loop");
+    }
+    // Nor is a use a conjunct makes, in a test that writes and proves nothing.
+    for test in ["ref $o and @$o > 3", "ref($o) && @$o > 3", "!!(ref $o && @$o > 3)"] {
+        assert_eq!(reads_of_o(&format!("if ({test}) {{ $o = P2->new; }}\n$o->r1;")), ["ArrayRef|P2|…"], "{test}");
+    }
+    // The path past the test, whatever spells it, when the arm that ran wrote.
+    for stmt in [
+        "unless (!$o->isa('P1') || $x) { $o = P2->new }",
+        "($o->isa('P1') && $x) ? ($o = P2->new) : 0;",
+        "$o->isa('P1') && $x and $o = P2->new;",
+    ] {
+        assert_eq!(reads_of_o(&format!("{stmt}\n$o->r1;")), ["P1|P2|…"], "{stmt}");
+    }
+    // A ternary's operand is no different.
+    assert_eq!(reads_of_o(&format!("if (!{is} ? f() : $x) {{ 1 }} else {{ $o->r1; f($o); }}")), [open]);
+}
+
+#[test]
+fn a_test_that_decides_still_says_so_past_a_write() {
+    // The test failing proves both halves of a disjunction.
+    assert_eq!(reads_of_o("if (!$o->isa('P1') || $x) { 1 } else { $o->r1; $o = P2->new; }"), ["P1"]);
+    // A write in the test is seen on the paths that ran it.
+    assert_eq!(reads_of_o("if (($o = P2->new) && $x) { 1 } else { $o->r1; f($o); }"), ["P2"]);
+    // One made of the test's halves comes after every way out of them, as
+    // does one a later operand makes.
+    for test in ["$o = ($x && f())", "($x && f()) == ($o = P2->new)", "g($x && f(), $o = P2->new)", "($o = P2->new) == ($x && f())"] {
+        let read = reads_of_o(&format!("$o = 'old';\nif ({test}) {{ 1 }} else {{ $o->r1; $o = 1; }}"));
+        assert!(!read[0].contains("String"), "{test}: {read:?}");
+    }
+    // Where the test held, every half of it ran.
+    assert_eq!(reads_of_o("return unless $x && ($o = P2->new);\n$o->r1;"), ["P2"]);
+    assert_eq!(reads_of_o("unless ($x and ($o = P2->new)) { 1 } else { $o->r1; f($o); }"), ["P2"]);
+    // … and where it failed, the last may not have.
+    assert_eq!(reads_of_o("if ($x && ($o = P2->new)) { 1 } else { $o->r1; f($o); }"), ["P2|…"]);
+}

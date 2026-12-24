@@ -6116,6 +6116,34 @@ fn a_declared_array_is_a_map() {
     assert_eq!(shown("c"), "array");
 }
 
+/// A loop over an array with named keys binds each of its values, whether the
+/// array is written there, built in a loop or returned.
+#[cfg(feature = "php")]
+#[test]
+fn a_loop_over_a_map_binds_its_values() {
+    let fa = php("<?php
+function a() { $m = ['k' => 1]; foreach ($m as $x) { return $x; } }
+function b(array $ys) { $r = []; foreach ($ys as $y) { $r['k'] = 's'; } foreach ($r as $x) { return $x; } }
+function g($c) { if ($c) { return [2]; } return ['k' => 's']; }
+function e($c) { foreach (g($c) as $x) { return $x; } }
+function n($c) { foreach ([['k' => 1]] as $m) { foreach ($m as $x) { return $x; } } }
+");
+    let ret = |name: &str| fa.sub_return_type_at_arity(name, None).map(|t| fa.render_type(&t)).unwrap_or_default();
+    assert_eq!(["a", "b", "e", "n"].map(ret), ["int|float", "string", "int|float|string", "int|float"]);
+}
+
+/// A letter of a string is a string.
+#[cfg(feature = "php")]
+#[test]
+fn a_letter_of_a_string_is_a_string() {
+    let fa = php("<?php
+function a() { $s = 'abc'; return $s[0]; }
+function b(string $s) { return $s[2]; }
+");
+    let ret = |name: &str| fa.sub_return_type_at_arity(name, None).map(|t| fa.render_type(&t)).unwrap_or_default();
+    assert_eq!(["a", "b"].map(ret), ["string"; 2]);
+}
+
 /// A `foreach` value holds an element of what it iterates, its key a key.
 #[cfg(feature = "php")]
 #[test]
@@ -6392,4 +6420,23 @@ function f($c, $i) {
             "array{a: int|float, …}",
         ]
     );
+}
+/// What a loop over nothing binds has no type: PHP's own functions fill an
+/// array they take by reference, which no fact here says, so an empty value
+/// is no proof that the loop never runs. What does fill it still binds.
+#[test]
+fn a_loop_over_nothing_in_sight_gives_no_answer() {
+    for (before, looped, want) in [
+        ("$c = []; preg_match_all('/./', $q, $c);", "$c[0]", None),
+        ("$c = []; preg_match_all('/./', $q, $c);", "$c", None),
+        ("$c = null; preg_match('/./', $q, $c);", "$c", None),
+        ("$c = ['a' => 1];", "$c['b']", None),
+        ("if ($q) { $c = null; } else { $c = [1]; }", "$c", Some(InferredType::Numeric)),
+    ] {
+        let src = format!("<?php\nfunction f($q) {{ {before} foreach ({looped} as $x) {{ $y = $x; return 1; }} }}\n");
+        let at = crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(1, src.lines().nth(1).unwrap().find("return").unwrap()));
+        let fa = php(&src);
+        assert_eq!(fa.inferred_type_via_bag_ctx("x", at, None), want, "{src}");
+        assert_eq!(fa.inferred_type_via_bag_ctx("y", at, None), want, "{src}");
+    }
 }

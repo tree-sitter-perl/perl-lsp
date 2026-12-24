@@ -42,7 +42,7 @@ pub const FACT_UNTYPED_ARM: &str = "untyped_arm";
 /// and the spelling is only known where the arm is minted. A return's arm is
 /// read by its caller's demand (`SymbolReturnArmFold`), so the spelling rides
 /// the Fact's `value`; an arm of a choice stands where the syntax states the
-/// demand, so it is minted as what it gives there (`push_valueless_arm`).
+/// demand, so it is minted as what it gives there (`push_branch_arm`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UndefArm {
     /// `undef` — a ONE-element list in list context.

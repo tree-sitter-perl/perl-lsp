@@ -4,8 +4,9 @@
 //! the tests that prove something of a place; the registry folds them at
 //! query time.
 
+use super::control::ReturnsFrom;
 use super::*;
-use crate::model::file_analysis::{body_joins, BoundWrite, guard_region_witnesses, join_arms, Binding, BranchJoin, Construct, ControlKind, JoinPlan, Place, Proofs, Reach, Writes, Written};
+use crate::model::file_analysis::{body_joins, BoundWrite, guard_region_witnesses, join_arms, Binding, BranchJoin, Construct, ControlKind, WriteScopes, JoinPlan, Landings, Place, Proofs, Reach, Stored, Writes, Written};
 use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment, WitnessPayload, WitnessSource, JOIN_SOURCE};
 use std::collections::{HashMap, HashSet};
 
@@ -29,14 +30,14 @@ impl<'a> Builder<'a> {
         let name_writes = std::mem::take(&mut self.name_writes);
         // Each with the binding it writes where the write names it itself
         // (a call handed `my $buf`, bound before its name is in scope).
-        let assignments: Vec<(Node<'a>, String, Option<Binding>)> = self
+        let assignments: Vec<(Node<'a>, String, Option<Binding>, bool)> = self
             .variable_write_sites()
             .into_iter()
-            .map(|(n, var)| (n, var, None))
-            .chain(parts.iter().map(|(n, var)| (*n, var.clone(), None)))
-            .chain(call_writes.iter().map(|(n, var, binding)| (*n, var.clone(), Some(binding.clone()))))
-            .chain(self.alias_part_writes.iter().map(|(n, var, binding)| (*n, var.clone(), Some(binding.clone()))))
-            .chain(name_writes.iter().map(|(n, var, binding)| (*n, var.clone(), Some(binding.clone()))))
+            .map(|(n, var)| (n, var, None, false))
+            .chain(parts.iter().map(|(n, var)| (*n, var.clone(), None, false)))
+            .chain(call_writes.iter().map(|(n, var, binding)| (*n, var.clone(), Some(binding.clone()), false)))
+            .chain(self.alias_part_writes.iter().map(|(n, var, binding)| (*n, var.clone(), Some(binding.clone()), false)))
+            .chain(name_writes.iter().map(|w| (w.site, w.var_text.clone(), Some(w.binding.clone()), w.opens)))
             .collect();
         let seeds = std::mem::take(&mut self.guard_seeds);
         let main = self.syntax.main().root().ts();
@@ -91,7 +92,21 @@ impl<'a> Builder<'a> {
         drop(local);
         self.gate_calls = gates;
         if !bodies.is_empty() {
-            view.returns = self.syntax.file_nodes_of_kind(&[Kind::ReturnExpression, Kind::GotoExpression]).into_iter().map(|n| node_to_span(n.ts())).collect();
+            // A `goto` may land anywhere; a `return` comes back from its own
+            // callable only, and one that runs in place is no body here.
+            let returns = |n: Node<'a>| match super::control::returns_from(self.syntax, self.control_roles(), n) {
+                Some(ReturnsFrom::Callable(sub)) => sub.field(Field::Body).is_none_or(|b| !now.contains(&b.id())),
+                Some(ReturnsFrom::Block(_)) => false,
+                None => true,
+            };
+            view.returns = self
+                .syntax
+                .file_nodes_of_kind(&[Kind::ReturnExpression, Kind::GotoExpression])
+                .into_iter()
+                .map(|n| n.ts())
+                .filter(|&n| n.is(Kind::GotoExpression) || returns(n))
+                .map(node_to_span)
+                .collect();
         }
         let plan = JoinPlan::new(&view);
         // A loop that binds the topic for its passes (`for (@xs)`, `map`,
@@ -139,9 +154,9 @@ impl<'a> Builder<'a> {
         // does.
         let writes: Vec<BoundWrite> = writes
             .into_iter()
-            .chain(call_writes.iter().chain(name_writes.iter()).filter_map(|(call, _, binding)| {
-                let at = node_to_span(*call).end;
-                let scope = self.scope_of(*call);
+            .chain(call_writes.iter().map(|(n, _, b)| (*n, b)).chain(name_writes.iter().map(|w| (w.site, &w.binding))).filter_map(|(call, binding)| {
+                let at = node_to_span(call).end;
+                let scope = self.scope_of(call);
                 match binding {
                     Binding::Lexical(sym) => Some(BoundWrite { sym: *sym, at, scope, reassigns: false, value: None, part: true }),
                     _ => None,
@@ -163,6 +178,7 @@ impl<'a> Builder<'a> {
         }
         let mut minted: HashSet<(Place, Span, JoinRole)> = HashSet::new();
         let mut witnesses: Vec<Witness> = Vec::new();
+        let mut landings = Landings::default();
         // Each loop's head join for each place it carries, for the
         // partitioned heads below.
         // In write order, so what they mint is in source order.
@@ -170,7 +186,7 @@ impl<'a> Builder<'a> {
 
         let assignments: Vec<_> = assignments
             .into_iter()
-            .map(|(node, var, written)| {
+            .map(|(node, var, written, opens)| {
                 let span = node_to_span(node);
                 let at = crate::cst::assignment_write_point(node);
                 let sid = self.scope_of(node);
@@ -181,7 +197,7 @@ impl<'a> Builder<'a> {
                     }
                     None => self.binding_of(&var, at, sid),
                 };
-                (node, var, span, at, sid, binding, home)
+                (node, var, span, at, sid, binding, home, opens)
             })
             .collect();
         // Where each variable is written: the points a try's body may
@@ -190,13 +206,13 @@ impl<'a> Builder<'a> {
         // What each variable is given: an escape opens what it holds and
         // leaves what it is, so no test of it sees one.
         let mut defined_by: HashMap<Binding, Vec<Written>> = HashMap::new();
-        for (node, _, span, at, _, binding, _) in &assignments {
-            writes_of.entry(binding.clone()).or_default().push(Written { at: *at, tokens: *span });
+        for (node, _, span, at, _, binding, _, opens) in &assignments {
+            writes_of.entry(binding.clone()).or_default().push(Written { at: *at, tokens: *span, opens: *opens });
             if !self.escape_writes.contains(&node.id()) {
-                defined_by.entry(binding.clone()).or_default().push(Written { at: *at, tokens: *span });
+                defined_by.entry(binding.clone()).or_default().push(Written { at: *at, tokens: *span, opens: *opens });
             }
         }
-        for (node, var, span, at, sid, binding, home) in assignments {
+        for (node, var, span, at, sid, binding, home, _) in assignments {
             let reach = self.reach(sid, home);
             let place = Place::variable(binding.clone());
             let writes = Writes { at: &writes_of[&binding], kindless: self.escape_writes.contains(&node.id()).then_some(span) };
@@ -223,14 +239,24 @@ impl<'a> Builder<'a> {
                 .filter(|(c, _)| held.is_none_or(|h| matches!(c.kind, ControlKind::Loop { .. }) || !contains(h, c.span)))
                 .map(|(c, _)| c)
                 .collect();
+            // The scope the write is held to, and the one around each
+            // construct that carries it out.
+            let held_in = WriteScopes {
+                write: self.scopes[sid.0 as usize].span,
+                carried: holding
+                    .iter()
+                    .filter(|c| !plan.is_lifted(c))
+                    .map(|c| (c.span, self.scopes[self.holding_scope(&reach, c.span).0 as usize].span))
+                    .collect(),
+            };
             for c in &holding {
                 // An `elsif` (a branch that is wholly another's arm) joins
                 // with the construct it is the arm of.
-                if plan.is_lifted(c) {
+                if plan.is_lifted(c) || writes.opened_by(c) {
                     continue;
                 }
                 let joins = match c.kind {
-                    ControlKind::Branch => plan.branch_joins(c, None, self.scopes[sid.0 as usize].span, span, writes),
+                    ControlKind::Branch => plan.branch_joins(c, None, &held_in, span, writes),
                     ControlKind::Loop { .. } => plan.loop_joins(c, None, writes, localizes(c, &binding)),
                     ControlKind::Try { .. } => plan.try_joins(c, None, writes),
                     ControlKind::Block { .. } => plan.block_joins(c, None, writes),
@@ -248,7 +274,11 @@ impl<'a> Builder<'a> {
                 // landing would stand for the next arm's test.
                 for join in joins {
                     let scope = reach.joins_scope(&self.scopes, join.of, std::slice::from_ref(&join));
-                    self.mint(&var, scope, &place, vec![join], &proofs, &mut minted, &mut witnesses);
+                    if minted.insert((place.clone(), join.of, join.role)) {
+                        landings.add(&WitnessAttachment::Variable { name: var.clone(), scope }, &place, &join);
+                        let att = WitnessAttachment::Join { place: Box::new(place.clone()), of: join.of, role: join.role };
+                        witnesses.extend(join_arms(&att, &place, &join.arms, &proofs));
+                    }
                 }
             }
 
@@ -256,6 +286,12 @@ impl<'a> Builder<'a> {
             // variable past the callable as a `MayBe` (`body_joins`).
         }
 
+        let stored = self.flow_edges.iter().map(|fe| Stored {
+            place: Place::variable(self.binding_of(&fe.target_name, fe.target_at, fe.target_scope).0),
+            value: fe.source,
+            at: fe.target_at,
+        });
+        witnesses.extend(landings.into_witnesses(stored));
         witnesses.extend(self.partitioned_heads(&plan, &heads, &defined_by, &proofs));
 
         // A test changes nothing a place holds, so its joins never replace
@@ -265,6 +301,7 @@ impl<'a> Builder<'a> {
         // proof about the place, and some path is gone.
         let narrowed = std::mem::take(&mut self.narrowed_arms);
         for seed in &seeds {
+            let Some(test) = plan.guard_test(node_to_span(seed.construct), seed.asserts) else { continue };
             for (place, key_vars) in &seed.places {
                 let home = self.home_of(&place.root, seed.scope);
                 let reach = self.reach(seed.scope, home);
@@ -272,9 +309,7 @@ impl<'a> Builder<'a> {
                     Binding::Lexical(sym) => Some(self.symbols[sym.0 as usize].span.start),
                     _ => None,
                 };
-                let joins = plan.guard_joins(
-                    node_to_span(seed.construct),
-                    seed.asserts,
+                let joins = test.joins(
                     reach.within,
                     bound_from,
                     |of| proofs.get(&of).is_some_and(|ps| ps.iter().any(|(p, _)| *p == place)),
@@ -422,32 +457,6 @@ impl<'a> Builder<'a> {
         decl.field(Field::Body).filter(|b| b.is(Kind::Block))
     }
 
-    /// The joins of a variable, each landing as a write (`Reset` and its
-    /// edge), held to `scope` so a sibling arm never sees it.
-    #[allow(clippy::too_many_arguments)]
-    fn mint(
-        &self,
-        var: &str,
-        scope: ScopeId,
-        place: &Place,
-        joins: Vec<BranchJoin>,
-        proofs: &Proofs<'_>,
-        minted: &mut HashSet<(Place, Span, JoinRole)>,
-        out: &mut Vec<Witness>,
-    ) {
-        for BranchJoin { role, of, lands, arms } in joins {
-            if !minted.insert((place.clone(), of, role)) {
-                continue;
-            }
-            let join = WitnessAttachment::Join { place: Box::new(place.clone()), of, role };
-            for at in lands {
-                out.push(self.join_point(var, scope, at, WitnessPayload::Reset));
-                out.push(self.join_point(var, scope, at, WitnessPayload::Edge(join.clone())));
-            }
-            out.extend(join_arms(&join, place, &arms, proofs));
-        }
-    }
-
     /// The join a test makes, holding as a region from past its construct
     /// to the end of `scope`, cut where the place (or a key its subscripts
     /// read) is first written or disturbed.
@@ -475,17 +484,6 @@ impl<'a> Builder<'a> {
     /// The innermost scope of the reach holding `span`.
     fn holding_scope(&self, reach: &Reach, span: Span) -> ScopeId {
         reach.holding_scope(&self.scopes, span)
-    }
-
-    /// One witness on the variable at a join point, held to `scope` so a
-    /// sibling arm never sees it.
-    fn join_point(&self, var: &str, scope: ScopeId, at: Point, payload: WitnessPayload) -> Witness {
-        Witness {
-            attachment: WitnessAttachment::Variable { name: var.to_string(), scope },
-            source: WitnessSource::Builder(JOIN_SOURCE.into()),
-            payload,
-            span: Span { start: at, end: at },
-        }
     }
 }
 

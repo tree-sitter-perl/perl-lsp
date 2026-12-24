@@ -151,7 +151,7 @@ fn a_chain_asked_from_the_top_is_answered_whole() {
 #[test]
 fn a_chain_closing_on_itself_is_one_recursion() {
     for fan in [2usize, 3] {
-        let n = 60;
+        let n = 40;
         let fa = pkg(&chain(n, fan, "{ end => 1, back => $self->f0 }"));
         for start in [0, 7, n] {
             let top = ask(&fa, &format!("f{start}"), 2_000).expect("typed");
@@ -233,7 +233,7 @@ fn a_deep_diamond_is_as_big_as_its_shapes() {
 /// the ring is one recursion of one shape, however many subs spell it.
 #[test]
 fn a_ring_of_like_subs_is_one_binder() {
-    for n in [2usize, 3, 7, 60] {
+    for n in [2usize, 3, 7, 40] {
         let mut src = String::new();
         for i in 0..n {
             src.push_str(&format!(

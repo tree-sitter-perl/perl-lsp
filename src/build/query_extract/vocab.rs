@@ -19,7 +19,6 @@ macro_rules! spelled {
             /// Every word, for a test that checks the whole vocabulary; an
             /// enum no such test reads leaves it unused.
             #[cfg(test)]
-            #[allow(dead_code)]
             pub const ALL: &'static [Self] = &[$($name::$var),*];
             pub fn spelling(self) -> &'static str {
                 match self { $($name::$var => $s),* }
@@ -400,6 +399,7 @@ spelled! {
         Then = "then",
         /// What runs where the condition fails.
         Else = "else",
+        ElseUnset = "else.unset",
         /// A position match's construct that tests its condition again
         /// after each run of its arm (a loop): a `@ctl.leave.break` or
         /// `@ctl.leave.continue` in the arm goes to the loop, so the arm leaves only where none is in it.
@@ -428,6 +428,9 @@ spelled! {
         /// (Perl's bare block, a loop that runs once; php's `switch`).
         Block = "block",
         BlockNext = "block.next",
+        /// A block that runs once and that a `return` in it leaves, landing
+        /// past it; no other jump does (Perl's `eval {}`).
+        BlockReturn = "block.return",
         /// A block that runs once and that no jump leaves (Perl's `do {}`).
         BlockThrough = "block.through",
         /// A construct that runs its body and, where the body unwinds, a
@@ -493,6 +496,7 @@ impl CtlCap {
             self,
             CtlCap::Then
                 | CtlCap::Else
+                | CtlCap::ElseUnset
                 | CtlCap::LoopBody
                 | CtlCap::LoopStep
                 | CtlCap::TryBody

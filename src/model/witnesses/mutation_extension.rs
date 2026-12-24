@@ -42,7 +42,7 @@ pub(crate) fn emit_mutation_extension_witnesses(
         // TODO(escape-own-read): an escape stands at the start of the read
         // that hands the value on, so that read sees it (`f(\%h)` passes
         // `%h` already opened). A returned value records no escape at all
-        // (`cst::is_returned_value`). Rule (Veesh 2026-12-15, "only after
+        // (`Builder::is_returned_value`). Rule (Veesh 2026-12-15, "only after
         // it is handed on"): an escape holds from the end of its read. Moved
         // naively, a self-store (`$n->{tail} = $n`) closes its recursion
         // before the escape and reads narrower; land it with its own census.

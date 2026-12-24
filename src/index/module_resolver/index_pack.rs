@@ -23,8 +23,8 @@ pub fn index_pack_language(
     progress: Option<&(dyn Fn(usize, usize) + Sync)>,
     // Slice-2 rehydration LRU byte cap (`maxCacheMb * 1 MiB`). The resident
     // pack analyses are bag-stripped after indexing; a type query into an
-    // evicted file rehydrates its exact bag from SQLite into this cap. `0`
-    // disables retention (rehydrate-and-drop). See `docs/adr/memory-slice-2-lru.md`.
+    // evicted file rehydrates its exact bag from SQLite into this cap.
+    // See `docs/adr/memory-slice-2-lru.md`.
     bag_cache_bytes: usize,
 ) -> usize {
     use crate::build::source_files;

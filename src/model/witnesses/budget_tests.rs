@@ -140,7 +140,7 @@ fn a_frame_the_meter_stopped_is_shared_with_no_later_query() {
 
 /// A whole query's answer cut by its own budget is a function of the
 /// question and the budget: it is remembered, and the same question under
-/// the same budget is answered from it, charged as it was.
+/// the same budget is answered from it, and is spent by it as it was.
 #[test]
 fn a_whole_query_cut_by_its_budget_is_remembered_under_it() {
     let fa = analyze(RECURSIVE);
@@ -155,7 +155,9 @@ fn a_whole_query_cut_by_its_budget_is_remembered_under_it() {
     let (warm, warm_effect, warm_spent) = ask(&fa, tight);
     assert_eq!(warm, cold, "served from the memo, the same answer");
     assert_eq!(warm_effect.cut, cold_effect.cut);
-    assert!(warm_spent.work >= cold_spent.work, "a hit charges what the answer cost: {warm_spent:?} vs {cold_spent:?}");
+    for (spent, how) in [(cold_spent, "walked"), (warm_spent, "served")] {
+        assert!(spent.work > cost.work / 2, "{how}, the answer takes its asker past the budget: {spent:?}");
+    }
 }
 
 /// On a file whose first walk answers each question once, a query filled

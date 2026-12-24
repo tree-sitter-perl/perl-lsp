@@ -426,6 +426,9 @@ struct Builder<'a> {
     /// symbol and the `(package, name)` it reads, joined post-walk because
     /// the sub it names may be declared later in the file.
     glob_aliases: Vec<(SymbolId, String, String)>,
+    /// Every sub a glob installs, joined post-walk with the other subs of its
+    /// name (`join_glob_installs`).
+    glob_installs: Vec<SymbolId>,
     /// Variable/field declarations by sigiled name, then scope, in walk
     /// order — the walk-time half of variable visibility, for
     /// `binding_key_in`. Name first so a lookup borrows the name it is
@@ -610,9 +613,11 @@ struct Builder<'a> {
     /// `KeyWrite`, with the scopes it is recorded in (walk-local dedup: one
     /// escape write opens the place from that point on through its scope,
     /// and the mutation-extension pass charges one bag query per record).
-    /// Keyed by binding and the hops below it (none for the variable's own
-    /// value): two subs' `my $p` are two variables.
-    escape_recorded: std::collections::HashMap<EscapedPlace, Vec<crate::model::file_analysis::ScopeId>>,
+    /// Keyed by binding, then the hops of the escape's write: two subs'
+    /// `my $p` are two variables, and a new value at a place forgets the
+    /// escapes at and below it (`place_rewritten`).
+    escape_recorded:
+        std::collections::HashMap<crate::model::file_analysis::Binding, std::collections::HashMap<Vec<crate::model::file_analysis::WriteKey>, Vec<crate::model::file_analysis::ScopeId>>>,
     /// The control document's roles per construct node, read on first use
     /// (`control::ControlRoles`).
     control_roles: std::cell::OnceCell<control::ControlRoles<'a>>,
@@ -679,7 +684,9 @@ struct Builder<'a> {
     /// Each write a second name makes of a scalar (a reference taken to it,
     /// a loop or `map`/`grep` alias of it written, a ternary target arm),
     /// with the variable and what it binds to: joined as a call's write.
-    name_writes: Vec<(Node<'a>, String, crate::model::file_analysis::Binding)>,
+    name_writes: Vec<aliases::NameWrite<'a>>,
+    /// Each node that runs text as code (`eval_text::runs_text`).
+    text_runs: Vec<Node<'a>>,
     /// Each loop and `map`/`grep` pass whose alias is each element of its
     /// list (`aliases.rs`).
     element_aliases: Vec<aliases::ElementAlias<'a>>,

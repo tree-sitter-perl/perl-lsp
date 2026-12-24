@@ -19,16 +19,6 @@ fn empty_list_shape() -> InferredType {
     InferredType::Sequence(crate::model::file_analysis::Seq::new(Vec::new(), Vec::new(), Vec::new(), crate::model::file_analysis::ListForm::Ref))
 }
 
-/// `[]` after it escaped: anything may have been added.
-fn escaped_empty_list_shape() -> InferredType {
-    InferredType::Sequence(crate::model::file_analysis::Seq::new(
-        Vec::new(),
-        vec![crate::model::file_analysis::Held::new(InferredType::Unknown)],
-        Vec::new(),
-        crate::model::file_analysis::ListForm::Ref,
-    ))
-}
-
 /// `{}` after it escaped: any key may have been written.
 fn escaped_empty_hash_shape() -> InferredType {
     InferredType::HashWithKeys { keys: SharedKeys::new(Vec::new()), rest: Some(crate::model::file_analysis::KeyRest::unknown()), form: crate::model::file_analysis::ListForm::Ref }
@@ -53,7 +43,10 @@ mod comment_trivia_tests;
 mod const_fold_tests;
 mod union_tests;
 mod alias_groups_tests;
+mod eval_returns_tests;
 mod runs_now_tests;
+mod shared_end_tests;
+mod signature_defaults_tests;
 mod list_reads_tests;
 mod list_operations_tests;
 mod effect_gate_tests;

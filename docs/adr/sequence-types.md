@@ -122,7 +122,7 @@ All of them live in `model/file_analysis/list_reads.rs`.
 
 `()` gives no values where a list is asked for and undef where one value is.
 Which of the two is syntax, so an arm of a choice (`$c ? () : @l`, the die
-path of `eval`) states it as it is minted (`Builder::push_valueless_arm`),
+path of `eval`) states it as it is minted (`Builder::push_branch_arm`),
 as a return's arm does by its caller's demand (`tags::UndefArm`).
 
 A `map` whose passes may differ in length has no counted length: each pass
@@ -305,6 +305,11 @@ edit writes below. What a delta does to the list it lands on
   container is not there, nothing changes (Perl's `delete $h{n}{m}` still
   makes `n`, because the delete reads through it, `lay_vivify`).
 
+A store lands where its statement ends (`cst::value_end`), past everything
+its right side reads and writes. That is also where the join of a construct
+the statement closes lands (`for (…) { push @l, (3) }`), and there the join
+is read first and the store last.
+
 A bare `my @a` / `my %h` declares the empty list or map, and an empty
 literal (`[]`, `{}`, PHP's `[]`, Python's `[]` and `{}`) is one, so the
 writes after it grow from nothing; an escape opens it. Whether a write ran is the CFG's: past a
@@ -315,6 +320,10 @@ joins as any other place does: `my @q; for (…) { push @q, User->new }` is
 `my @best = (1, 2)`) stay two arms. A member's slot has no order of writes:
 its methods run in any order, any number of times, so the slot is one
 unknown over its own writes, solved the same way.
+
+A pack's empty list is no proof that a loop over it never runs
+(`IterationProtocol::empty_is_proof`): a callee may have filled it through a
+reference the pack does not see.
 
 A pack states the same deltas in its query document. A subscript write
 is a `@flow.place` (a removal also `@flow.remove`) whose `@expr.drill` names the hop: a literal key or
