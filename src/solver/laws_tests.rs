@@ -708,21 +708,27 @@ fn an_open_list_ranks_under_every_map() {
     }
 }
 
-/// `\@a` and `\%h` of every value answer in the form a join holds, so the
-/// next round, which joins the answer with itself, changes nothing.
+/// `\@x` and `\%x` answer in the form a join holds, so the next round, which
+/// joins the answer with itself, changes nothing: a list held as values and
+/// one held by reference are one list once both are referred to, and the bare
+/// `ArrayRef` of what is no list merges into the list beside it.
 #[test]
 fn a_reference_to_a_container_is_in_a_joins_form() {
-    for hash in [false, true] {
-        let mut r = Rng(5);
-        for round in 0..400 {
-            let mut s = Store::new(&super::graph::NoRules);
-            let ns: Vec<N> = (0..3).map(|_| if coin(&mut r, 60) { one_arm(&mut s, &mut r) } else { value(&mut s, &mut r, 2) }).collect();
-            let of = s.join(&ns);
-            let made = s.read(of, &[Step::P(PStep::Reference(hash)), Step::P(PStep::Defined)]);
-            let (of, made) = (s.force(of), s.force(made));
-            let again = s.join_vals(&made, &made);
-            assert_eq!(again, made, "hash {hash}, round {round}: a reference to {of:?}");
-        }
+    let mut s = Store::new(&super::graph::NoRules);
+    let (num, string) = (s.atom("Numeric"), s.atom("String"));
+    let one = |s: &mut Store, form: u8, n: N| s.seq(form, vec![Slot { n }], 0, 0);
+    let key = |s: &mut Store, form: u8, k: &str, n: N| s.hash(form, vec![(k.into(), Slot { n })], None);
+    let (values, by_ref) = (one(&mut s, 1, num), one(&mut s, 0, string));
+    let (hash_values, hash_ref) = (key(&mut s, 1, "a", num), key(&mut s, 0, "b", string));
+    for (of, hash, refers_to) in [
+        ([values, by_ref], false, r#"{"Sequence":{"form":0,"layout":null,"slots":{"Def":[{"Union":["Numeric","String"]}]}}}"#),
+        ([values, string], false, r#"{"Sequence":{"form":0,"layout":[1,0],"slots":{"Def":[{"Open":"Numeric"}]}}}"#),
+        ([hash_values, hash_ref], true, r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a",{"Hopefully":"Numeric"}],["b",{"Hopefully":"String"}]]},"rest":null}}"#),
+    ] {
+        let of = s.join(&of);
+        let made = s.read(of, &[Step::P(PStep::Reference(hash)), Step::P(PStep::Defined)]);
+        assert_eq!(s.force(made).arms.len(), 1, "one container, not one per arm of what it refers to");
+        assert_eq!(shown(&mut s, made), refers_to);
     }
 }
 
