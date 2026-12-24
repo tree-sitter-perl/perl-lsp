@@ -1106,27 +1106,32 @@ pub(crate) fn is_positional_receiver(node: Node, src: &[u8]) -> bool {
     arg_slot_index(node, src).is_some_and(|i| i.utf8_text(src).ok() == Some("0"))
 }
 
-/// A call of builtin `op` written with no argument (`shift`, `pop`,
-/// `shift()`), which defaults to the argument array.
-pub(crate) fn is_bare_call_of(node: Node, src: &[u8], op: &str) -> bool {
-    match node.kind_of() {
-        Kind::Bareword => node.utf8_text(src).ok() == Some(op),
-        Kind::Func1opCallExpression => {
-            nth_element(node, 0).is_none() && node.child(0).and_then(|c| c.utf8_text(src).ok()) == Some(op)
-        }
-        Kind::AmbiguousFunctionCallExpression | Kind::FunctionCallExpression => node.field_text(Field::Function, src) == Some(op),
-        _ => false,
-    }
+/// The keyword of a call the grammar reads as a one-operand builtin
+/// (`shift @q`, `defined $x`).
+pub(crate) fn func1op_name<'a>(node: Node, src: &'a [u8]) -> Option<&'a str> {
+    node.is(Kind::Func1opCallExpression).then(|| node.child(0)?.utf8_text(src).ok()).flatten()
+}
+
+/// The end of the argument array (`0` its first slot, `-1` its last) a
+/// `shift` or `pop` written with no argument takes off (`shift`,
+/// `shift()`): it defaults to that array.
+pub(crate) fn bare_list_end_taken(node: Node, src: &[u8]) -> Option<i32> {
+    let name = match node.kind_of() {
+        Kind::Bareword => node.utf8_text(src).ok(),
+        Kind::Func1opCallExpression if nth_element(node, 0).is_none() => func1op_name(node, src),
+        Kind::AmbiguousFunctionCallExpression | Kind::FunctionCallExpression => node.field_text(Field::Function, src),
+        _ => None,
+    };
+    name.and_then(crate::model::builtins::takes_list_end)
 }
 
 /// `shift`, or `shift @_` spelled out: one pull off the head of the
 /// argument array.
 pub(crate) fn shifts_arg_array(node: Node, src: &[u8]) -> bool {
-    if is_bare_call_of(node, src, "shift") {
+    if bare_list_end_taken(node, src) == Some(0) {
         return true;
     }
-    node.is(Kind::Func1opCallExpression)
-        && node.child(0).and_then(|c| c.utf8_text(src).ok()) == Some("shift")
+    func1op_name(node, src).and_then(crate::model::builtins::takes_list_end) == Some(0)
         && nth_element(node, 1).is_none()
         && nth_element(node, 0).is_some_and(|a| a.is(Kind::Array) && names_arg_array(a, src))
 }
@@ -1377,7 +1382,7 @@ pub(crate) fn deref_of_part(node: Node) -> Option<(Node, crate::model::file_anal
 /// The autovivification category of an element access: the context of
 /// the outermost access in its chain, since `$x->{a}{b} = 1` stores
 /// through `$x->{a}` too, and `exists $x->{a}{b}` probes through it.
-pub(crate) fn vivify_context<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -> crate::model::file_analysis::VivifyContext {
+pub(crate) fn vivify_context<'t>(syn: &SyntaxForest<'t>, node: Node<'t>, src: &[u8]) -> crate::model::file_analysis::VivifyContext {
     use crate::model::file_analysis::{VivifyAccess, VivifyContext};
     let mut n = node;
     let parent = loop {
@@ -1395,11 +1400,14 @@ pub(crate) fn vivify_context<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -> crat
     match parent.kind_of() {
         Kind::AssignmentExpression if is_left => VivifyContext::Is(VivifyAccess::Store),
         Kind::AssignmentExpression => VivifyContext::Is(VivifyAccess::Fetch),
-        Kind::Func1opCallExpression => match parent.child(0).map(|c| c.kind()) {
-            Some("exists") => VivifyContext::Is(VivifyAccess::Exists),
-            Some("delete") => VivifyContext::Is(VivifyAccess::Delete),
-            _ => VivifyContext::FetchOrStore,
-        },
+        Kind::Func1opCallExpression => {
+            use crate::model::builtins::{asks_of_operand, removes_its_element_argument, Asked};
+            match func1op_name(parent, src) {
+                Some(op) if asks_of_operand(op) == Some(Asked::Exists) => VivifyContext::Is(VivifyAccess::Exists),
+                Some(op) if removes_its_element_argument(op) => VivifyContext::Is(VivifyAccess::Delete),
+                _ => VivifyContext::FetchOrStore,
+            }
+        }
         Kind::ConditionalStatement | Kind::LoopStatement | Kind::ConditionalExpression if is_condition => {
             VivifyContext::Is(VivifyAccess::Fetch)
         }
