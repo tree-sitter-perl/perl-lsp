@@ -3682,14 +3682,19 @@ impl Core {
     fn insert_arm(&mut self, under: &mut Underway, t: Arm) {
         // one value, one spelling, one a merge made too
         let t = self.spelled(t);
-        if under.holds(&t) {
+        // a shape is not looked up: its key is the text of all its keys, and
+        // the join below finds an equal one anyway
+        if let Some(by) = self.named(&t) {
+            if !under.holds(&t) {
+                self.insert_named(under, by, t);
+            }
             return;
         }
-        if let Some(by) = self.named(&t) {
-            return self.insert_named(under, by, t);
-        }
         if self.stands_alone(&t) {
-            return under.place(t);
+            if !under.holds(&t) {
+                under.place(t);
+            }
+            return;
         }
         under.join_in(t, |held, new| {
             if self.stands_alone(held) || self.named(held).is_some() {

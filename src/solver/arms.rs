@@ -125,7 +125,10 @@ impl Underway {
         Underway { arms, named: None }
     }
 
-    pub(super) fn done(self) -> Arms {
+    /// What the join made, in no more room than it takes: a cell keeps it as
+    /// long as the store lives, and room to grow is charged and held too.
+    pub(super) fn done(mut self) -> Arms {
+        self.arms.0.shrink_to_fit();
         self.arms
     }
 
@@ -269,6 +272,13 @@ mod tests {
             }
             assert_eq!(arms.done(), Arms::one(atom("Z")), "{order:?}");
         }
+    }
+
+    #[test]
+    fn what_a_join_makes_holds_no_room_it_does_not_use() {
+        let mut one = Underway::over(Arms::default(), &Passing::begin(0, None));
+        one.place(atom("A"));
+        assert_eq!(one.done().heap_bytes(), std::mem::size_of::<Arm>());
     }
 
     /// What a value's arms hold grows with every key and slot of every arm:
