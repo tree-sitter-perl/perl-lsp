@@ -3907,3 +3907,14 @@ fn a_loop_that_calls_a_method_on_a_ref_string_has_a_value_with_rows_on() {
         assert_eq!(x, Some(answer), "{sub}");
     }
 }
+
+/// A string test names the untyped part of its operand `String`, which
+/// takes in a `ref $x` string beside it. The two standing side by side made
+/// a value that lost an arm as it grew: "rank did not rise".
+#[test]
+fn a_string_test_takes_in_the_ref_string_it_reads() {
+    let src = "$b1 = ref $c1;\n$b1->{n} = walk($d1);\nfor my $i2 (1..3) {\n if (defined $b1 && $b1 eq 'Foo') { $b1->(); }\n}\n$b1;\n";
+    let [off, on] = read_rows_off_and_on(&[], src, "$b1", tree_sitter::Point::new(3, 37));
+    assert!(off.is_some(), "a value");
+    assert_eq!(on, off, "rows on reads as rows off");
+}

@@ -7,7 +7,7 @@
 //! `graph` is the lattice and the rounds (a store of cells: constants, joins,
 //! reads, writes, guards), `term` the equation terms and their build into
 //! cells, `solve` the driver (strongly connected groups, one settle each),
-//! `ty` the TYPE spelling a value prints as, `ir` the lab document runner,
+//! `arms` the one form a value's arms are held in, `ty` the TYPE spelling a value prints as, `ir` the lab document runner,
 //! `order` the class order a join consults, `shared` the list a value's
 //! parts are held in.
 //! Design: docs/adr/order-free-solver.md.
@@ -17,6 +17,7 @@
 //! engine it asks through `graph::EngineRules`, which the model implements
 //! and every solve is handed (`graph::SolveConfig::new`).
 
+pub mod arms;
 pub mod graph;
 pub mod ir;
 pub mod order;
