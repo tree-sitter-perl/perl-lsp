@@ -521,7 +521,7 @@ impl FileAnalysis {
         // ref already on the stack is a cross-file return-type cycle →
         // answer None; one resolved earlier in this outermost query is
         // reused (see `expr_type_at_span` for the exponential rationale).
-        let node = ResolveNode::MethodCall(self.witnesses.id(), ref_idx, reads);
+        let node = ResolveNode::MethodCall(self.witnesses.id(), ref_idx, reads.kind());
         if let Some(hit) = ResolveGuard::memo_get(&node) {
             return hit;
         }
@@ -671,7 +671,7 @@ impl FileAnalysis {
         // None; a span resolved earlier in this same outermost query is
         // reused rather than recomputed (the graph is a dense DAG in mojo,
         // so recomputation is exponential without the memo).
-        let node = ResolveNode::Expr(self.witnesses.id(), span, reads);
+        let node = ResolveNode::Expr(self.witnesses.id(), span, reads.kind());
         if let Some(hit) = ResolveGuard::memo_get(&node) {
             return hit;
         }

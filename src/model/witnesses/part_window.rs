@@ -1,0 +1,489 @@
+//! The facts a read of one part of a place takes (`reducers::Part`).
+//!
+//! A place's writes are steps, and so are the joins they land past the
+//! constructs that hold them. A read of `$h{k}` takes the steps that touch
+//! `k`: the writes to it or to a key nothing names, the writes of the whole
+//! place, and the joins of the constructs one of those is in. It never walks
+//! the others, so reading N keys past N writes costs N steps and not N².
+
+use std::cmp::Reverse;
+use std::collections::HashMap;
+
+use tree_sitter::Point;
+
+use super::reducers::{Part, ReadPoint};
+use super::types::{JoinRole, Witness, WitnessAttachment, WitnessPayload};
+use super::{reaches, SpanOrder, WitnessBag};
+use crate::model::file_analysis::{Span, WriteKey};
+
+/// A place's part writes by the hash keys they go down, each list by the
+/// same order as `SpanOrder`'s.
+#[derive(Debug, Default, Clone)]
+pub(super) struct PartOrder {
+    /// By the keys above it (its node, by index) and its own name.
+    below: HashMap<(usize, String), usize>,
+    /// The first is the place itself.
+    nodes: Vec<PartNode>,
+    /// The writes that hand the value on and write nothing themselves
+    /// (`registry::is_escape`), whatever they touch.
+    pub(super) escapes: Vec<usize>,
+}
+
+#[derive(Debug, Default, Clone)]
+struct PartNode {
+    /// The writes that go down the keys to here and then somewhere no name
+    /// says: each touches every part below.
+    at: Vec<usize>,
+    /// Every write that goes down the keys to here.
+    through: Vec<usize>,
+}
+
+impl PartOrder {
+    /// Hand `f` each list the write `w` belongs in.
+    pub(super) fn file(&mut self, w: &Witness, mut f: impl FnMut(&mut Vec<usize>)) {
+        let WitnessPayload::Extend(x) = &w.payload else { return };
+        if self.nodes.is_empty() {
+            self.nodes.push(PartNode::default());
+        }
+        let mut n = 0;
+        let mut rest = &x.hops[..];
+        f(&mut self.nodes[n].through);
+        while let [WriteKey::Hash(k), after @ ..] = rest {
+            let fresh = self.nodes.len();
+            n = *self.below.entry((n, k.clone())).or_insert(fresh);
+            if n == fresh {
+                self.nodes.push(PartNode::default());
+            }
+            f(&mut self.nodes[n].through);
+            rest = after;
+        }
+        // A use that makes a container where there is none touches none of
+        // the parts the container has.
+        if !matches!(rest, [WriteKey::Admits(_)]) {
+            f(&mut self.nodes[n].at);
+        }
+        if super::registry::is_escape(w) {
+            f(&mut self.escapes);
+        }
+    }
+
+    pub(super) fn lists_mut(&mut self) -> impl Iterator<Item = &mut Vec<usize>> {
+        self.nodes.iter_mut().flat_map(|n| [&mut n.at, &mut n.through]).chain([&mut self.escapes])
+    }
+
+    /// The nodes down `keys` that some write goes through, the place first,
+    /// and whether they reach the last key.
+    fn down(&self, keys: &[WriteKey]) -> (Vec<usize>, bool) {
+        let mut nodes = Vec::new();
+        if self.nodes.is_empty() {
+            return (nodes, false);
+        }
+        nodes.push(0);
+        for key in keys {
+            let below = match key {
+                WriteKey::Hash(k) => self.below.get(&(nodes[nodes.len() - 1], k.clone())),
+                _ => None,
+            };
+            let Some(&below) = below else { return (nodes, false) };
+            nodes.push(below);
+        }
+        (nodes, true)
+    }
+
+    /// The writes that touch what lies down `keys`.
+    fn touching(&self, keys: &[WriteKey]) -> Vec<&Vec<usize>> {
+        let (nodes, whole) = self.down(keys);
+        let last = nodes.len();
+        nodes.iter().enumerate().map(|(d, &n)| if whole && d + 1 == last { &self.nodes[n].through } else { &self.nodes[n].at }).collect()
+    }
+
+    /// `keys` as the writes name them: past the first none does, every key
+    /// reads alike.
+    fn named(&self, keys: &[WriteKey]) -> Vec<WriteKey> {
+        let mut n = 0;
+        let mut named = Vec::new();
+        for key in keys {
+            let below = match key {
+                WriteKey::Hash(k) => self.below.get(&(n, k.clone())),
+                _ => None,
+            };
+            let Some(&below) = below else {
+                named.push(WriteKey::AnyKey);
+                break;
+            };
+            named.push(key.clone());
+            n = below;
+        }
+        named
+    }
+
+    pub(super) fn heap_bytes(&self) -> usize {
+        let held: usize = self.nodes.iter().map(|n| n.at.capacity() + n.through.capacity()).sum();
+        (held + self.escapes.capacity()) * std::mem::size_of::<usize>()
+            + self.nodes.capacity() * std::mem::size_of::<PartNode>()
+            + self.below.capacity() * (std::mem::size_of::<((usize, String), usize)>() + 1)
+    }
+}
+
+/// A row of values that finds the last one at or past a bound without
+/// walking the ones after it: the greatest of each block of 2, 4, 8, ….
+#[derive(Debug, Clone)]
+struct Greatest<T>(Vec<Vec<T>>);
+
+impl<T> Default for Greatest<T> {
+    fn default() -> Self {
+        Greatest(Vec::new())
+    }
+}
+
+impl<T: Ord + Copy> Greatest<T> {
+    fn of(row: Vec<T>) -> Self {
+        let mut levels = vec![row];
+        while levels.last().is_some_and(|l| l.len() > 1) {
+            let up = levels.last().expect("just checked").chunks(2).map(|c| *c.iter().max().expect("no empty chunk")).collect();
+            levels.push(up);
+        }
+        Greatest(levels)
+    }
+
+    /// The greatest value in `lo..hi`.
+    fn greatest(&self, mut lo: usize, mut hi: usize) -> Option<T> {
+        let mut most = None;
+        for level in &self.0 {
+            if lo >= hi {
+                break;
+            }
+            if !lo.is_multiple_of(2) {
+                most = most.max(Some(level[lo]));
+                lo += 1;
+            }
+            if !hi.is_multiple_of(2) {
+                hi -= 1;
+                most = most.max(Some(level[hi]));
+            }
+            (lo, hi) = (lo / 2, hi / 2);
+        }
+        most
+    }
+
+    /// The last index before `to` whose value is `least` or more.
+    fn last_from(&self, to: usize, least: T) -> Option<usize> {
+        let mut end = to.min(self.0.first()?.len());
+        let mut level = 0;
+        while end > 0 {
+            let block = end - 1;
+            if self.0[level][block] >= least {
+                // It is in this block: down to the row, the right half first.
+                let mut i = block;
+                for below in self.0[..level].iter().rev() {
+                    i = match below.get(2 * i + 1) {
+                        Some(v) if *v >= least => 2 * i + 1,
+                        _ => 2 * i,
+                    };
+                }
+                return Some(i);
+            }
+            end = block;
+            while end > 0 && end.is_multiple_of(2) && level + 1 < self.0.len() {
+                end /= 2;
+                level += 1;
+            }
+        }
+        None
+    }
+}
+
+/// Where the joins of a place land, and its other facts.
+#[derive(Debug, Default, Clone)]
+pub(super) struct Landed {
+    /// Each join that lands as a write does, by site: its marker's bag index.
+    marks: Vec<usize>,
+    /// What each is over: the construct and everywhere its paths are read.
+    starts: Greatest<Reverse<Point>>,
+    ends: Greatest<Point>,
+    /// Every other fact that starts a value of the whole place, by site: a
+    /// write of it, and where a body that runs later starts.
+    solid: Vec<usize>,
+    /// How far each holds.
+    solid_until: Greatest<Until>,
+    /// The regions that are no write, by where they start.
+    regions: Vec<usize>,
+    region_ends: Greatest<Point>,
+    /// By node of the place's `PartOrder`, how far each write through it is
+    /// one every path to a read has made.
+    settled: Vec<Greatest<Until>>,
+}
+
+/// How far on something holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Until {
+    Never,
+    At(Point),
+    Always,
+}
+
+impl Until {
+    fn of(w: &Witness) -> Until {
+        if w.span.start == w.span.end { Until::Always } else { Until::At(w.span.end) }
+    }
+}
+
+/// A construct's join: past it, or where a path into it or out of it starts.
+/// The others say what a call or a body that runs later leaves.
+fn is_construct_join(role: JoinRole) -> bool {
+    matches!(role, JoinRole::After | JoinRole::ArmStart | JoinRole::Tested | JoinRole::Head | JoinRole::Exit)
+}
+
+impl Landed {
+    fn of(bag: &WitnessBag, order: &SpanOrder, writes: &SpanOrder) -> Self {
+        let ws = &bag.witnesses;
+        let mut landed = Landed::default();
+        // A landing is a marker and an edge to its join, made at one site.
+        let joins: HashMap<(Point, Point), Span> = order
+            .windowed
+            .iter()
+            .filter_map(|&i| match &ws[i].payload {
+                WitnessPayload::Edge(j @ WitnessAttachment::Join { .. }) => bag.join_over(j).map(|over| ((ws[i].span.start, ws[i].span.end), over)),
+                _ => None,
+            })
+            .collect();
+        let mut over: Vec<Span> = Vec::new();
+        for &i in &order.windowed {
+            let w = &ws[i];
+            let site = (w.span.start, w.span.end);
+            match (&w.payload, joins.get(&site)) {
+                (WitnessPayload::Reset, Some(of)) => {
+                    landed.marks.push(i);
+                    over.push(Span { start: of.start.min(w.span.start), end: of.end.max(w.span.start) });
+                }
+                (WitnessPayload::Edge(WitnessAttachment::Join { .. }), Some(_)) if order.landing_marker(ws, w.span).is_some() => {}
+                (WitnessPayload::Reset | WitnessPayload::Unbind, _) => landed.solid.push(i),
+                _ if w.span.start == w.span.end || order.landing_marker(ws, w.span).is_some() => landed.solid.push(i),
+                _ => landed.regions.push(i),
+            }
+        }
+        // A write in a construct is made on every path only up to where the
+        // construct's paths join.
+        let joined = {
+            let sites: Vec<Point> = writes.by_start.iter().map(|&i| ws[i].span.start).collect();
+            let mut joined: HashMap<usize, Point> = HashMap::new();
+            let (mut open, mut next) = (Vec::new(), 0);
+            for (&m, of) in landed.marks.iter().zip(&over) {
+                let at = ws[m].span.start;
+                while next < sites.len() && sites[next] <= at {
+                    open.push(next);
+                    next += 1;
+                }
+                while let Some(k) = open.pop_if(|k| sites[*k] >= of.start) {
+                    joined.insert(writes.by_start[k], at);
+                }
+            }
+            joined
+        };
+        let settled = |&i: &usize| match &ws[i].payload {
+            WitnessPayload::Extend(x) if x.weak => Until::Never,
+            _ => joined.get(&i).map_or(Until::Always, |p| Until::At(*p)).min(Until::of(&ws[i])),
+        };
+        landed.settled = writes.parts.nodes.iter().map(|n| Greatest::of(n.through.iter().map(settled).collect())).collect();
+        landed.starts = Greatest::of(over.iter().map(|s| Reverse(s.start)).collect());
+        landed.ends = Greatest::of(over.iter().map(|s| s.end).collect());
+        landed.solid_until = Greatest::of(landed.solid.iter().map(|&i| Until::of(&ws[i])).collect());
+        landed.region_ends = Greatest::of(landed.regions.iter().map(|&i| ws[i].span.end).collect());
+        landed
+    }
+
+    /// The facts among `solid` from `from` on that hold at `read`, the last
+    /// first.
+    fn standing<'a>(&'a self, ws: &'a [Witness], from: Option<Point>, read: ReadPoint) -> impl Iterator<Item = usize> + 'a {
+        let mut upto = self.solid.partition_point(|&i| ws[i].span.start <= read.at);
+        std::iter::from_fn(move || {
+            upto = self.solid_until.last_from(upto, Until::At(read.at))?;
+            Some(self.solid[upto])
+        })
+        .take_while(move |&i| from.is_none_or(|from| from <= ws[i].span.start))
+        .filter(move |&i| !read.skips_site(ws[i].span.start))
+    }
+}
+
+impl SpanOrder {
+    /// The marker `j` and the join it lands with.
+    fn landing<'b>(&'b self, ws: &'b [Witness], j: usize) -> impl Iterator<Item = usize> + 'b {
+        let site = ws[j].span.start;
+        let from = self.by_start.partition_point(|&i| ws[i].span.start < site);
+        self.by_start[from..].iter().copied().take_while(move |&i| ws[i].span.start == site).filter(move |&i| ws[i].span == ws[j].span)
+    }
+
+    /// The write marker made over exactly `span`.
+    fn landing_marker(&self, ws: &[Witness], span: Span) -> Option<usize> {
+        let from = self.resets.members.partition_point(|&i| ws[i].span.start < span.start);
+        self.resets.members[from..].iter().copied().take_while(|&i| ws[i].span.start == span.start).find(|&i| ws[i].span == span)
+    }
+}
+
+/// What a read of one part of a place takes (`WitnessBag::part_window`).
+pub(super) struct PartFacts<'b> {
+    /// The place's own facts that stand at the read.
+    pub(super) standing: Vec<&'b Witness>,
+    /// The part writes laid over them.
+    pub(super) writes: Vec<&'b Witness>,
+    /// For each level of the part, what the writes to its other parts leave
+    /// of it: a container where there may have been none. One stands for
+    /// them all.
+    pub(super) makes: Vec<Witness>,
+}
+
+impl WitnessBag {
+    /// `part` as a question to `att` names it: one key for all those no
+    /// write of the place names, and the whole where it holds no place's
+    /// value or the place's writes are too few to be worth telling apart.
+    pub(super) fn part_named(&self, att: &WitnessAttachment, part: &Part) -> Part {
+        let Part::Under(keys) = part else { return part.clone() };
+        let place = match att {
+            WitnessAttachment::Place(_) => Some(att),
+            _ => self.iter_attachment(att).find_map(|w| match &w.payload {
+                WitnessPayload::Edge(p @ WitnessAttachment::Place(_)) => Some(p),
+                _ => None,
+            }),
+        };
+        match place.and_then(|p| self.part_order(p)) {
+            Some(writes) => Part::Under(writes.parts.named(keys).into()),
+            None => Part::Whole,
+        }
+    }
+
+    fn part_order(&self, place: &WitnessAttachment) -> Option<&SpanOrder> {
+        let WitnessAttachment::Place(p) = place else { return None };
+        self.spans.get(&WitnessAttachment::PlaceWrites(p.clone()))
+    }
+
+    /// All a construct's `join` is over: the construct, and every point one
+    /// of its paths is read at.
+    fn join_over(&self, join: &WitnessAttachment) -> Option<Span> {
+        let WitnessAttachment::Join { of, role, .. } = join else { return None };
+        is_construct_join(*role).then(|| {
+            self.iter_attachment(join).fold(*of, |over, w| Span { start: over.start.min(w.span.start), end: over.end.max(w.span.start) })
+        })
+    }
+
+    /// The last thing at or before `at` that touches what lies down `keys`
+    /// in `place`, and the first after it.
+    fn touched_around(&self, landed: &Landed, writes: &SpanOrder, keys: &[WriteKey], at: Point) -> (Option<Point>, Option<Point>) {
+        let site = |i: usize| self.witnesses[i].span.start;
+        let mut around = (None, None);
+        for list in writes.parts.touching(keys).into_iter().chain([&landed.solid]) {
+            let k = list.partition_point(|&i| site(i) <= at);
+            around.0 = around.0.max(k.checked_sub(1).map(|k| site(list[k])));
+            around.1 = match (around.1, list.get(k).map(|&i| site(i))) {
+                (Some(a), Some(b)) => Some(std::cmp::min::<Point>(a, b)),
+                (a, b) => a.or(b),
+            };
+        }
+        around
+    }
+
+    /// The facts of `place` a read of `part` at `read` takes; `None` where
+    /// the part is the whole, or the place has no order to find them by.
+    pub(super) fn part_window(&self, place: &WitnessAttachment, part: &Part, read: ReadPoint) -> Option<PartFacts<'_>> {
+        let Part::Under(keys) = part else { return None };
+        let (order, writes) = (self.temporal_order(place)?, self.part_order(place)?);
+        let ws = &self.witnesses;
+        let site = |i: usize| ws[i].span.start;
+        let landed = order.landed.get_or_init(|| Landed::of(self, order, writes));
+        let visible = |i: usize| read.reaches(site(i)) && reaches(&ws[i], read.at);
+        // The latest join over a step that touches the part. Any other
+        // leaves the part as it was where its construct begins.
+        let (before, after) = self.touched_around(landed, writes, keys, read.at);
+        let mut upto = landed.marks.partition_point(|&i| site(i) <= read.at);
+        let join = loop {
+            let starts = before.and_then(|b| landed.starts.last_from(upto, Reverse(b)));
+            // Every construct ends, so one with nothing after to touch it is
+            // over none by its end.
+            let ends = after.and_then(|a| landed.ends.last_from(upto, a));
+            let Some(k) = starts.max(ends) else { break None };
+            if visible(landed.marks[k]) {
+                break Some(landed.marks[k]);
+            }
+            upto = k;
+        };
+        let written = landed.standing(ws, None, read).find(|&i| matches!(ws[i].payload, WitnessPayload::Reset | WitnessPayload::Unbind));
+        let from = join.into_iter().chain(written).map(site).max();
+        let mut standing: Vec<usize> = landed.standing(ws, from, read).collect();
+        if let Some(j) = join.filter(|&j| Some(site(j)) == from) {
+            standing.extend(order.landing(ws, j));
+        }
+        // A marker before the one read from says something was bound there.
+        standing.extend(order.resets.members.first().copied().filter(|&i| from.is_some_and(|from| site(i) < from) && visible(i)));
+        let mut upto = landed.regions.partition_point(|&i| site(i) <= read.at);
+        while let Some(k) = landed.region_ends.last_from(upto, read.at) {
+            standing.push(landed.regions[k]);
+            upto = k;
+        }
+        standing.extend(order.kept.iter().copied().filter(|&i| !read.skips_site(site(i)) && reaches(&ws[i], read.at)));
+        standing.sort_unstable();
+        standing.dedup();
+        let mut met: Vec<usize> = writes.parts.touching(keys).into_iter().flat_map(|list| SpanOrder::made(ws, list, from, read)).collect();
+        met.sort_unstable();
+        // A join passed over may still hold what a later pass of its loop
+        // writes.
+        let to = landed.over_until(ws, from, read.at);
+        let makes = (0..keys.len()).filter_map(|depth| self.made_beside(landed, writes, keys, depth, from, read, to, &met)).collect();
+        let writes_at = |i: &usize| &ws[*i];
+        Some(PartFacts {
+            standing: standing.iter().map(writes_at).collect(),
+            writes: self.met_in(place, met.iter().map(writes_at).collect(), Some(read)),
+            makes,
+        })
+    }
+
+    /// The write to a part beside the one `keys` go to at `depth` that says
+    /// the container they share is there: one every path to `read` made
+    /// since `from`, else one some path may have, up to `to`. None where a
+    /// write the read lays anyway says so.
+    #[allow(clippy::too_many_arguments)]
+    fn made_beside(&self, landed: &Landed, writes: &SpanOrder, keys: &[WriteKey], depth: usize, from: Option<Point>, read: ReadPoint, to: Point, met: &[usize]) -> Option<Witness> {
+        let ws = &self.witnesses;
+        let site = |i: usize| ws[i].span.start;
+        let node = *writes.parts.down(&keys[..depth]).0.get(depth)?;
+        let through = &writes.parts.nodes[node].through;
+        let first = from.map_or(0, |from| through.partition_point(|&i| site(i) < from));
+        let mut upto = through.partition_point(|&i| site(i) <= read.at);
+        let sure = loop {
+            match landed.settled[node].last_from(upto, Until::At(read.at)).filter(|k| *k >= first) {
+                Some(k) if read.skips_site(site(through[k])) => upto = k,
+                k => break k.map(|k| through[k]),
+            }
+        };
+        let laid = |i: &usize| met.binary_search(i).is_ok();
+        let (i, weak) = match sure {
+            Some(i) if laid(&i) => return None,
+            Some(i) => (i, false),
+            None => {
+                let last = through.partition_point(|&i| site(i) <= to);
+                let made = through[first.min(last)..last].iter().rev();
+                (made.copied().find(|i| !laid(i) && !read.skips_site(site(*i)))?, true)
+            }
+        };
+        let WitnessPayload::Extend(x) = &ws[i].payload else { return None };
+        let at = if weak { read.at } else { site(i) };
+        let hops = x.hops[..=depth.min(x.hops.len() - 1)].to_vec();
+        Some(Witness {
+            payload: WitnessPayload::Extend(super::types::KeyExtension { hops, value: None, replaces: true, weak, written_by: None }),
+            span: Span { start: at, end: at },
+            ..ws[i].clone()
+        })
+    }
+}
+
+impl Landed {
+    /// How far on what a join since `from` that lands before `at` is over
+    /// goes.
+    fn over_until(&self, ws: &[Witness], from: Option<Point>, at: Point) -> Point {
+        let lo = from.map_or(0, |from| self.marks.partition_point(|&i| ws[i].span.start < from));
+        let hi = self.marks.partition_point(|&i| ws[i].span.start <= at);
+        self.ends.greatest(lo, hi).map_or(at, |end| end.max(at))
+    }
+}
+
+#[cfg(test)]
+#[path = "part_window_tests.rs"]
+mod tests;

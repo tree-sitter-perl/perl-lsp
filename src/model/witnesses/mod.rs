@@ -21,6 +21,7 @@ mod types;
 pub use types::*;
 mod stated;
 pub use stated::*;
+mod part_window;
 mod reducers;
 pub use reducers::*;
 pub(crate) mod registry;
@@ -280,6 +281,10 @@ struct SpanOrder {
     /// The arms spelled before the test that runs them, by the same order
     /// (`WitnessBag::part_writes`).
     tested: Reaching,
+    /// The part writes of a part-write bucket, by what they touch.
+    parts: part_window::PartOrder,
+    /// The joins landing on a place, made when a read of one part asks.
+    landed: std::sync::OnceLock<part_window::Landed>,
     /// Witnesses whose payload is not windowed: always read.
     kept: Vec<usize>,
     /// Point facts, which every read holds wherever it is asked.
@@ -341,6 +346,7 @@ impl SpanOrder {
         if runs_after_its_test(w) {
             self.tested.members.push(idx);
         }
+        self.parts.file(w, |list| list.push(idx));
         if w.payload.is_windowed() {
             self.windowed.push(idx);
         } else {
@@ -352,20 +358,26 @@ impl SpanOrder {
     /// witnesses mostly land in source order, so the move is short.
     fn file(&mut self, ws: &[Witness], idx: usize) {
         self.note(&ws[idx], idx);
+        self.landed = Default::default();
         let at = ws[idx].span.start;
-        let plain = [&mut self.by_start, &mut self.markers, &mut self.regions, &mut self.windowed];
-        for v in plain.into_iter().chain([&mut self.resets.members, &mut self.tested.members]) {
+        let settle = |v: &mut Vec<usize>| {
             if v.last() != Some(&idx) {
-                continue;
+                return;
             }
             let mut i = v.len() - 1;
             while i > 0 && ws[v[i - 1]].span.start > at {
                 v.swap(i - 1, i);
                 i -= 1;
             }
+        };
+        for v in [&mut self.by_start, &mut self.markers, &mut self.regions, &mut self.windowed] {
+            settle(v);
         }
+        self.parts.file(&ws[idx], settle);
         for held in [&mut self.resets, &mut self.tested] {
-            if let Some(k) = held.members.iter().rposition(|&i| i == idx) {
+            if held.members.last() == Some(&idx) {
+                settle(&mut held.members);
+                let k = held.members.iter().rposition(|&i| i == idx).expect("`note` filed it");
                 held.relink_from(ws, k);
             }
         }
@@ -378,6 +390,9 @@ impl SpanOrder {
             order.note(&ws[i], i);
         }
         for v in [&mut order.by_start, &mut order.markers, &mut order.regions, &mut order.windowed] {
+            v.sort_by_key(|&i| (ws[i].span.start, i));
+        }
+        for v in order.parts.lists_mut() {
             v.sort_by_key(|&i| (ws[i].span.start, i));
         }
         for held in [&mut order.resets, &mut order.tested] {
@@ -442,7 +457,7 @@ impl SpanOrder {
 
     fn heap_bytes(&self) -> usize {
         let chained: usize = [&self.resets, &self.tested].iter().map(|r| r.members.capacity() + r.up.capacity()).sum();
-        (self.by_start.capacity() + self.markers.capacity() + self.regions.capacity() + self.windowed.capacity() + self.kept.capacity() + chained) * std::mem::size_of::<usize>()
+        (self.by_start.capacity() + self.markers.capacity() + self.regions.capacity() + self.windowed.capacity() + self.kept.capacity() + chained) * std::mem::size_of::<usize>() + self.parts.heap_bytes()
     }
 }
 
@@ -669,7 +684,7 @@ impl WitnessBag {
             }
         }
         slot.push(idx);
-        let ordered = (w.attachment.is_ordered() && slot.len() >= SPAN_ORDER_MIN).then(|| w.attachment.clone());
+        let ordered = (w.attachment.is_ordered() && (slot.len() >= SPAN_ORDER_MIN || self.spans.contains_key(&w.attachment))).then(|| w.attachment.clone());
         if let Some(lane) = Lane::of(&w.payload) {
             self.lanes[lane as usize].entry(w.attachment.clone()).or_default().push(idx);
         }
@@ -683,11 +698,28 @@ impl WitnessBag {
                 Some(order) => order.file(&self.witnesses, idx),
                 None => {
                     let order = SpanOrder::of(&self.witnesses, &self.index[&att]);
-                    self.spans.insert(att, order);
+                    self.spans.insert(att.clone(), order);
                 }
             }
+            self.order_the_place(&att);
         }
         idx
+    }
+
+    /// Where `writes_at` holds a place's part writes, in order now: the
+    /// place's own facts are ordered beside them, however few, since a read
+    /// of one part finds its facts by both.
+    fn order_the_place(&mut self, writes_at: &WitnessAttachment) {
+        let WitnessAttachment::PlaceWrites(p) = writes_at else { return };
+        let place = WitnessAttachment::Place(p.clone());
+        match self.spans.get_mut(&place) {
+            Some(order) => order.landed = Default::default(),
+            None => {
+                let Some(members) = self.index.get(&place) else { return };
+                let order = SpanOrder::of(&self.witnesses, members);
+                self.spans.insert(place, order);
+            }
+        }
     }
 
     /// Where each of `raw` stands in the bag, which is the same in every
@@ -826,6 +858,8 @@ impl WitnessBag {
                 self.spans.insert(att.clone(), SpanOrder::of(&self.witnesses, members));
             }
         }
+        let written: Vec<WitnessAttachment> = self.spans.keys().filter(|att| matches!(att, WitnessAttachment::PlaceWrites(_))).cloned().collect();
+        written.iter().for_each(|att| self.order_the_place(att));
     }
 
     /// The witnesses of temporal `att` that can bear on a read at `point`,
@@ -882,8 +916,9 @@ impl WitnessBag {
     /// `att`'s witnesses made at `lo` or after it that reach `read`, in bag
     /// order: a binary search over its order when it has one, else a scan of
     /// its few witnesses.
-    fn made_from(&self, att: &WitnessAttachment, lo: Option<Point>, read: ReadPoint) -> Vec<&Witness> {
+    fn made_from(&self, att: &WitnessAttachment, lo: Option<Point>, read: Option<ReadPoint>) -> Vec<&Witness> {
         let ws = &self.witnesses;
+        let Some(read) = read else { return self.iter_attachment(att).collect() };
         let Some(order) = self.spans.get(att) else {
             return self.iter_attachment(att).filter(|w| lo.is_none_or(|lo| lo <= w.span.start) && read.reaches(w.span.start)).collect();
         };
@@ -892,17 +927,36 @@ impl WitnessBag {
         placed.into_iter().map(|i| &ws[i]).collect()
     }
 
-    /// The writes to parts of `place`, filed under `writes_at`, that a read at
-    /// `point` meets, in bag order: from `from` on where the read stands on a
-    /// whole write.
-    ///
-    /// An arm spelled before its test (`JoinRole::Tested`) runs after it, so
-    /// a write in the arm is met inside the arm alone; what comes after the
+    /// The writes to parts of `place`, filed under `writes_at`, that a read
+    /// at `point` meets, in bag order: from `from` on where the read stands
+    /// on a whole write.
+    pub(crate) fn part_writes(&self, place: &WitnessAttachment, writes_at: &WitnessAttachment, from: Option<Point>, point: Option<ReadPoint>) -> Vec<&Witness> {
+        self.met_in(place, self.made_from(writes_at, from, point), point)
+    }
+
+    /// The writes that hand `place`'s value on (`registry::is_escape`), as
+    /// `part_writes` takes them.
+    pub(crate) fn escapes_of(&self, place: &WitnessAttachment, writes_at: &WitnessAttachment, part: &reducers::Part, from: Option<Point>, point: Option<ReadPoint>) -> Vec<&Witness> {
+        let ws = &self.witnesses;
+        let mut handed: Vec<&Witness> = match (self.spans.get(writes_at), point) {
+            (Some(order), Some(p)) => {
+                let mut on: Vec<usize> = SpanOrder::made(ws, &order.parts.escapes, from, p).collect();
+                on.sort_unstable();
+                on.into_iter().map(|i| &ws[i]).collect()
+            }
+            _ => self.made_from(writes_at, from, point),
+        };
+        handed.retain(|w| registry::is_escape(w) && !matches!(&w.payload, WitnessPayload::Extend(x) if part.untouched_by(&x.hops)));
+        self.met_in(place, handed, point)
+    }
+
+    /// `writes`, less those a read at `point` meets elsewhere: an arm
+    /// spelled before its test (`JoinRole::Tested`) runs after it, so a
+    /// write in the arm is met inside the arm alone; what comes after the
     /// construct reads it through the arm's end. Position would hand it to
     /// the test, whose read the arm starts from.
-    pub(crate) fn part_writes(&self, place: &WitnessAttachment, writes_at: &WitnessAttachment, from: Option<Point>, point: Option<ReadPoint>) -> Vec<&Witness> {
-        let Some(p) = point else { return self.iter_attachment(writes_at).collect() };
-        let mut writes = self.made_from(writes_at, from, p);
+    fn met_in<'b>(&'b self, place: &WitnessAttachment, mut writes: Vec<&'b Witness>, point: Option<ReadPoint>) -> Vec<&'b Witness> {
+        let Some(p) = point.filter(|_| !writes.is_empty()) else { return writes };
         let holds = |arm: &Witness, site: Point| arm.span.start <= site && site <= arm.span.end && !reaches(arm, p.at);
         match self.temporal_order(place) {
             Some(order) => writes.retain(|w| !order.tested.around(&self.witnesses, w.span.start).any(|arm| holds(arm, w.span.start))),
@@ -969,7 +1023,7 @@ impl WitnessBag {
     }
 
     /// `att`'s order, when it is a temporal attachment that has one: the
-    /// windowed readers' (a part-write bucket is ordered for `starting_in`
+    /// windowed readers' (a part-write bucket is ordered for `part_writes`
     /// only).
     fn temporal_order(&self, att: &WitnessAttachment) -> Option<&SpanOrder> {
         att.is_temporal().then(|| self.spans.get(att)).flatten()

@@ -933,9 +933,9 @@ struct FieldGroup {
 #[derive(PartialEq, Eq, Hash, Clone, Copy)]
 enum ResolveNode {
     /// `expr_type_at_span(span)` of a file.
-    Expr(crate::model::witnesses::BagId, Span, crate::model::witnesses::Reads),
+    Expr(crate::model::witnesses::BagId, Span, crate::model::witnesses::Reads<'static>),
     /// `method_call_return_type_via_bag(ref_idx)` of a file.
-    MethodCall(crate::model::witnesses::BagId, usize, crate::model::witnesses::Reads),
+    MethodCall(crate::model::witnesses::BagId, usize, crate::model::witnesses::Reads<'static>),
 }
 
 thread_local! {

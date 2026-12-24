@@ -178,7 +178,7 @@ fn query_variable_place_value(
 ) -> Option<InferredType> {
     let reg = ReducerRegistry::with_defaults();
     let mut state = QueryState::new();
-    let t = reg.query_variable_place(bag, ctx, place, Some(point), None, &mut state);
+    let t = reg.query_variable_part(bag, ctx, place, Some(point), None, reads, &mut state);
     state
         .answer_type(t, &crate::model::file_analysis::Unordered, "Variable")
         .map(|t| reg.force_leaving(bag, Some(ctx), &mut state, t, reads))

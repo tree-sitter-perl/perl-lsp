@@ -58,17 +58,70 @@ pub struct ReducerQuery<'a> {
     passed: Binders,
     /// The binders read so far and not yet collected by the chase.
     reads: std::cell::Cell<Binders>,
-    /// Only what the value is as a whole is asked (its classes and its
-    /// kind, as a write's object is), which a write to one of its parts
-    /// never changes: a place reads without laying its part writes over
-    /// it. Carried only along hops whose answer is the whole value read
-    /// (`ReducerQuery::whole_as`); a derived question is a full one.
-    identity: bool,
+    /// What of the value is asked. Carried only along hops whose answer is
+    /// the value read (`ReducerQuery::whole_as`); a derived question is a
+    /// full one.
+    part: Part,
     /// The question forces what it answers: every lazy right side in the
     /// value is typed before it is handed back (`LazyRhs`), inside this
     /// frame, so a right side that reaches the frame again closes the cycle
     /// here as the eager lay did.
     forcing: bool,
+}
+
+/// What of a value a question reads. A write is a step, and a read takes
+/// only the steps that touch what it asks for: one of the others changes
+/// nothing it can see.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub(crate) enum Part {
+    #[default]
+    Whole,
+    /// Only what the value is as a whole (its classes and its kind, as a
+    /// write's object is), which a write to one of its parts never changes:
+    /// a place reads without laying its part writes over it.
+    Identity,
+    /// What it holds down these hash keys, outermost first; `AnyKey` last
+    /// for one no write names, which every such key reads alike. The answer
+    /// is the value as far as they go: it may lack any other key, so only a
+    /// read down them looks at it.
+    Under(std::sync::Arc<[crate::model::file_analysis::WriteKey]>),
+}
+
+impl Part {
+    /// This part of what holds the value at `key`.
+    pub(super) fn below(&self, key: &str) -> Part {
+        let first = crate::model::file_analysis::WriteKey::Hash(key.to_string());
+        let rest: &[crate::model::file_analysis::WriteKey] = match self {
+            Part::Under(keys) => keys,
+            Part::Whole | Part::Identity => &[],
+        };
+        Part::Under(std::iter::once(first).chain(rest.iter().cloned()).collect())
+    }
+
+    /// What of `to` is asked where `from` is read by an edge to it. Keys are
+    /// carried between a place and its joins alone: what a whole write
+    /// stored is one value every later key read shares.
+    fn carried(&self, from: &WitnessAttachment, to: &WitnessAttachment) -> Part {
+        use WitnessAttachment::{Expr, Join, Place};
+        match (self, from, to) {
+            (Part::Under(_), Place(_), Join { .. }) | (Part::Under(_), Join { .. } | Expr(_), Place(_)) | (Part::Under(_), Join { .. }, Join { .. }) => self.clone(),
+            (Part::Under(_), ..) => Part::Whole,
+            (Part::Whole | Part::Identity, ..) => self.clone(),
+        }
+    }
+
+    /// The keys it lies under.
+    pub(super) fn keys(&self) -> &[crate::model::file_analysis::WriteKey] {
+        match self {
+            Part::Under(keys) => keys,
+            Part::Whole | Part::Identity => &[],
+        }
+    }
+
+    /// Whether a write through `hops` leaves what this part asks for alone.
+    pub(super) fn untouched_by(&self, hops: &[crate::model::file_analysis::WriteKey]) -> bool {
+        crate::model::file_analysis::WriteKey::apart(self.keys(), hops)
+    }
 }
 
 /// A set of a query's binders (`ReducerQuery`).
@@ -147,7 +200,7 @@ impl<'a> ReducerQuery<'a> {
             context,
             passed: Binders::NONE,
             reads: std::cell::Cell::new(Binders::NONE),
-            identity: false,
+            part: Part::Whole,
             forcing: false,
         }
     }
@@ -168,7 +221,7 @@ impl<'a> ReducerQuery<'a> {
             context: self.context,
             passed: Binders::ALL,
             reads: std::cell::Cell::new(Binders::NONE),
-            identity: false,
+            part: Part::Whole,
             forcing: false,
         }
     }
@@ -227,15 +280,15 @@ impl<'a> ReducerQuery<'a> {
     /// This question asks only what the value is as a whole
     /// (`ReducerQuery::identity`).
     pub(super) fn for_identity(mut self) -> Self {
-        self.identity = true;
+        self.part = Part::Identity;
         self
     }
 
     /// This question, asked as `from` asks its own: a hop whose answer is
     /// the whole value `from` reads (an edge, a variable's binding, a
-    /// join's arm) keeps whether only its identity is asked.
+    /// join's arm) keeps what of it is asked.
     pub(super) fn whole_as(mut self, from: &ReducerQuery) -> Self {
-        self.identity = from.identity;
+        self.part = from.part.carried(from.attachment, self.attachment);
         self
     }
 
@@ -251,7 +304,17 @@ impl<'a> ReducerQuery<'a> {
 
     /// Whether only what the value is as a whole is asked.
     pub(super) fn identity(&self) -> bool {
-        self.identity
+        self.part == Part::Identity
+    }
+
+    pub(super) fn part(&self) -> &Part {
+        &self.part
+    }
+
+    /// This question asking for `part`.
+    pub(super) fn for_part(mut self, part: Part) -> Self {
+        self.part = part;
+        self
     }
 
     /// This question forcing its answer (`ReducerQuery::forcing`).
@@ -279,7 +342,7 @@ impl<'a> ReducerQuery<'a> {
             context,
             passed: q.passed,
             reads: std::cell::Cell::new(q.reads.take()),
-            identity: q.identity,
+            part: std::mem::take(&mut q.part),
             forcing: q.forcing,
         }
     }
@@ -347,7 +410,7 @@ impl<'a> ReducerQuery<'a> {
         let mut entered = self.derive(self.attachment).at(self.point);
         entered.args = args;
         entered.passed = Binders::ALL;
-        entered.identity = self.identity;
+        entered.part = self.part.clone();
         Some(entered)
     }
 

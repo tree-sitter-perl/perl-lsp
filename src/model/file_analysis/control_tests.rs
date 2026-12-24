@@ -156,7 +156,9 @@ fn a_write_past_the_branch_that_ends_a_body_ends_the_pass() {
         let joins = plan.loop_joins(&v.constructs[0], None, Writes::of(&[Written { at: end, tokens, opens: false }]), false);
         let arms = joins.into_iter().find(|j| j.role == JoinRole::Head).expect("a head").arms;
         let arms = plan.spelled_out(arms, Writes::of(&[Written { at: end, tokens, opens: false }]));
-        arms.into_iter().map(|a| a.at).collect::<Vec<_>>()
+        let mut at: Vec<Point> = arms.into_iter().map(|a| a.at).collect();
+        at.sort();
+        at
     };
     let entry = Point::new(0, 9);
 
