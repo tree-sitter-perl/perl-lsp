@@ -42,11 +42,9 @@ guarded-scalar-64	--check	2300
 # A read off a value the solver holds is an equation of its own: `$x->{items}`
 # asked of each class `$x` may be, `[0]`, `|| 0`. The curves hold 1,300 of
 # them where the engine read 430 and guessed the rest: +600 on merge-2.
-# A recursive sub is walked once more, for what it does to its arguments: +12
-# for each merge method, a straight line.
-merge-2	--check	4300	solver.system_equations
-merge-4	--check	4400	solver.system_equations
-merge-8	--check	4800	solver.system_equations
+merge-2	--check	3100	solver.system_equations
+merge-4	--check	3300	solver.system_equations
+merge-8	--check	3700	solver.system_equations
 mutator-1	--check	23000
 mutator-3	--check	91000
 mutator-5	--check	230000
