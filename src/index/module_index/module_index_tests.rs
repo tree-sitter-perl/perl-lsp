@@ -3879,19 +3879,22 @@ fn reading_a_row_of_many_writes_joins_each_base_once() {
     parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
     let tree = parser.parse(src, None).unwrap();
     let fa = crate::build::builder::build(&tree, src.as_bytes());
-    let mut answers = Vec::new();
-    for idx in [ModuleIndex::new_for_test(), index_keeping_rows_in_memory()] {
-        for m in [&conf, &loader] {
-            idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
-        }
-        for _ in 0..2 {
-            answers.push(fa.inferred_type_via_bag_ctx("$c", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0)), Some(&idx)));
-        }
+    let idx = index_keeping_rows_in_memory();
+    for m in [&conf, &loader] {
+        idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
     }
+    let ask = || fa.inferred_type_via_bag_ctx("$c", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0)), Some(&idx));
+    ask();
+    let read = ask().expect("the row answers");
     // The last question alone, answered from the row: 10,629 steps, and
     // 27,859 when each round of closed writes was joined in by itself.
     let work = crate::util::query_budget::used().work;
-    assert!(answers[0].is_some() && answers.windows(2).all(|w| w[0] == w[1]), "rows on reads as rows off: {answers:?}");
+    let key = |k: &str| read.key_value(k).flatten().map(|v| v.without_hope().clone());
+    assert_eq!(key("a"), Some(InferredType::Numeric));
+    let written = crate::model::file_analysis::join(&InferredType::Numeric, &InferredType::String, &crate::model::file_analysis::Unordered);
+    for i in 0..20 {
+        assert_eq!(key(&format!("k{i}")), Some(written.clone()), "k{i} of {read:?}");
+    }
     assert!(work < 15_000, "reading the row took {work} steps");
 }
 
