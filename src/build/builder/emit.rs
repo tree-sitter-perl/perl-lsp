@@ -1492,15 +1492,20 @@ impl<'a> Builder<'a> {
     fn imported_call_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
         let calls = match node.kind_of() {
             Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => true,
-            // A bare word may call an imported sub (`my $v = mk;`): the
-            // `Invoke` answers when one is found. Before an arrow it names a
-            // class unless an import list says it is a sub (`mk->go`).
-            // TODO(qualified-call-invocant): `Foo::bar->x`, and a sub only
-            // the module's own `@EXPORT` names (`use Lib; mk->go->x`).
+            // A bare word may call another file's sub (`my $v = mk;`): the
+            // `Invoke` answers when one is found. Before an arrow it is the
+            // class it spells unless the sub is known: one its package has
+            // (`Foo::bar->x`), or one an import list names (`mk->go`).
+            // TODO(default-import-invocant): `use Lib; mk->go->x`, where
+            // only Lib's own `@EXPORT` names `mk`, and `Foo::mk->go`, where Foo
+            // imported it: ask `declarer_of` (PR 948) once that stack and
+            // this code meet. An unknown name's guess, any module exporting
+            // it, must not answer here.
             Kind::Bareword => node.text(self.source).is_some_and(|w| {
                 crate::model::builtins::is_builtin(w)
-                    || crate::model::file_analysis::split_qualified(w, &crate::model::conventions::PERL_SPELLINGS).0.is_none()
-                        && (!self.receiver_words.contains(&node.id()) || self.import_bound_callee(node, w).is_some())
+                    || crate::model::file_analysis::split_qualified(w, &crate::model::conventions::PERL_SPELLINGS).0.is_some()
+                    || !self.receiver_words.contains(&node.id())
+                    || self.import_bound_callee(node, w).is_some()
             }),
             _ => false,
         };

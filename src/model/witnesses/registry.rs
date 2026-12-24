@@ -8583,7 +8583,15 @@ impl ReducerRegistry {
                 return self.free_name(bag, q, state, name, fallback.as_deref(), &ask, arity, demand, recv, &arg_types);
             }
             Callee::Function { local: Some(sid), .. } => vec![(WitnessAttachment::Symbol(*sid), recv.clone())],
-            Callee::Package { package, name } => vec![(WitnessAttachment::returns_of(package.clone(), name.clone()), recv.clone())],
+            Callee::Package { package, name } => {
+                let own = WitnessAttachment::returns_of(package.clone(), name.clone());
+                // `Foo::bar()` runs Foo's own sub, never a parent's. An index
+                // held for its reader leaves that to the reader.
+                if !q.context.is_some_and(|ctx| ctx.index.holds_exits() || class_defines(bag, ctx, &own)) {
+                    return None;
+                }
+                vec![(own, recv.clone())]
+            }
             Callee::Value(att) => {
                 let target = self.operand_type(bag, q, state, site, att)?.callable_return_edge()?.clone();
                 // Invoking a method through a coderef passes its invocant as

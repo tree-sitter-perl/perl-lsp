@@ -4084,6 +4084,28 @@ fn a_loop_that_calls_a_method_on_a_ref_string_has_a_value_with_rows_on() {
     }
 }
 
+/// `Foo::bar->x` calls Foo's own sub `bar`; `Foo::Bar->new` is the class
+/// `Foo::Bar`, though Foo's parent has a sub `Bar`, which `Foo::Bar()` never
+/// runs either.
+#[test]
+fn a_call_named_by_its_package_runs_that_packages_own_sub_with_rows_on() {
+    let par = parse_source_to_cached("package Par;\nsub Bar { return bless {}, 'Wrong' }\n1;\n", "Par");
+    let foo = parse_source_to_cached("package Foo;\nuse parent 'Par';\nsub bar { return bless {}, 'Thing' }\n1;\n", "Foo");
+    let class = parse_source_to_cached("package Foo::Bar;\nsub new { return bless {}, shift }\n1;\n", "Foo::Bar");
+    let thing = parse_source_to_cached("package Thing;\nsub go { return bless {}, 'Far' }\n1;\n", "Thing");
+    let made = parse_source_to_cached(
+        "package Made;\nsub far { return Foo::bar->go }\nsub class { return Foo::Bar->new }\nsub none { return Foo::Bar() }\n1;\n",
+        "Made",
+    );
+    let read = |sub: &str| {
+        let src = format!("use Made;\nmy $x = Made::{sub}();\n1;\n");
+        read_through_rows(&[&par, &foo, &class, &thing, &made], &src, "$x", tree_sitter::Point::new(2, 0)).0
+    };
+    assert_eq!(read("far"), Some(InferredType::ClassName("Far".into())));
+    assert_eq!(read("class"), Some(InferredType::ClassName("Foo::Bar".into())));
+    assert_eq!(read("none"), None);
+}
+
 /// `Foo` may be a sub `Tool` exports or a class. With no such sub it is the
 /// class, for a reader of the row too.
 #[test]
