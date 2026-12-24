@@ -212,6 +212,7 @@ impl DeferredTable {
     }
 
     fn unindex(&mut self, k: u32) {
+        retest(k);
         if let Some(ns) = self.names.remove(&k) {
             unhold(&mut self.held_by, k, &ns);
         }
@@ -259,19 +260,6 @@ impl DeferredTable {
         }
         self.index(k);
     }
-
-    /// Change every body in place; `f` says whether it changed one, and
-    /// only those are filed again.
-    fn edit_all(&mut self, mut f: impl FnMut(&mut InferredType) -> bool) {
-        let keys: Vec<u32> = self.map.keys().copied().collect();
-        for k in keys {
-            let changed = self.map.get_mut(&k).is_some_and(&mut f);
-            if changed {
-                self.unindex(k);
-                self.index(k);
-            }
-        }
-    }
 }
 
 fn shape_hash(a: &Aux) -> u64 {
@@ -292,6 +280,7 @@ impl AuxTable {
     }
 
     fn unindex(&mut self, k: u32) {
+        retest(k);
         if let Some(old) = self.map.get(&k) {
             let h = shape_hash(old);
             if let Some(v) = self.by_shape.get_mut(&h) {
@@ -357,6 +346,11 @@ thread_local! {
     /// Aux unknowns whose terms a closing name was read into: the ones that
     /// may now hold nothing outside their own system (`set_aside_closed`).
     static REREAD: std::cell::RefCell<std::collections::HashSet<u32>> = Default::default();
+    /// The unknowns `set_aside_closed` has to look at: each one whose
+    /// equation was written, or that was solved, since it last found the
+    /// unknown held open. Any other is held open still, or is an aux it does
+    /// not take (none in `REREAD`), which only a write can put there.
+    static RETEST: std::cell::RefCell<std::collections::BTreeSet<u32>> = Default::default();
     /// The tables of every query open below the innermost, put away while
     /// it runs: a query's unknowns are its own, so one query nested in
     /// another (a stored row recorded while a reader fills a call, a fresh
@@ -370,6 +364,13 @@ thread_local! {
     static FRAMES_OPEN: std::cell::RefCell<std::collections::HashSet<u32>> = Default::default();
 }
 
+/// The equation of `k` changes, or goes: what it and its holders wait on may
+/// be another name now. Called by the tables' own writes, so no writer has
+/// to remember it.
+fn retest(k: u32) {
+    RETEST.with(|r| r.borrow_mut().insert(k));
+}
+
 /// One query's set-aside equations: its aux unknowns, its deferred frames
 /// and the aux a closing name was read into.
 #[derive(Default)]
@@ -377,6 +378,7 @@ struct Tables {
     aux: AuxTable,
     deferred: DeferredTable,
     reread: std::collections::HashSet<u32>,
+    retest: std::collections::BTreeSet<u32>,
     frames: std::collections::HashSet<u32>,
 }
 
@@ -386,6 +388,7 @@ impl Tables {
             aux: AUX.with(|a| std::mem::take(&mut *a.borrow_mut())),
             deferred: DEFERRED.with(|d| std::mem::take(&mut *d.borrow_mut())),
             reread: REREAD.with(|r| std::mem::take(&mut *r.borrow_mut())),
+            retest: RETEST.with(|r| std::mem::take(&mut *r.borrow_mut())),
             frames: FRAMES_OPEN.with(|f| std::mem::take(&mut *f.borrow_mut())),
         }
     }
@@ -394,6 +397,7 @@ impl Tables {
         AUX.with(|a| *a.borrow_mut() = self.aux);
         DEFERRED.with(|d| *d.borrow_mut() = self.deferred);
         REREAD.with(|r| *r.borrow_mut() = self.reread);
+        RETEST.with(|r| *r.borrow_mut() = self.retest);
         FRAMES_OPEN.with(|f| *f.borrow_mut() = self.frames);
     }
 }
@@ -497,15 +501,6 @@ pub fn is_deferred(name: u32) -> bool {
 /// An unknown set aside for a later system: an aux or a deferred frame.
 fn is_unknown(name: u32) -> bool {
     is_aux(name) || is_deferred(name)
-}
-
-/// The live unknowns set aside (aux and deferred frames), each with the
-/// names its equation holds other than its own.
-fn live_unknowns() -> Vec<(u32, Vec<u32>)> {
-    let mut v: Vec<(u32, Vec<u32>)> = AUX.with(|a| a.borrow().names.iter().map(|(k, ns)| (*k, ns.clone())).collect());
-    DEFERRED.with(|d| v.extend(d.borrow().names.iter().map(|(k, ns)| (*k, ns.clone()))));
-    v.sort_by_key(|(k, _)| *k);
-    v
 }
 
 fn aux_names(a: &Aux) -> Vec<u32> {
@@ -839,13 +834,26 @@ pub fn close_live(passes: &[(u32, Option<InferredType>)], close: &dyn Fn(&[&Infe
         }
         true
     };
-    // Every set-aside equation is visited per close: charged as the walk it is.
-    crate::util::query_budget::charge_work((DEFERRED.with(|d| d.borrow().len()) + AUX.with(|a| a.borrow().len())) as u64);
-    DEFERRED.with(|d| d.borrow_mut().edit_all(|body| read(&mut [body])));
+    // The equations to read, found by who holds the closed names. A body
+    // naming its own frame is filed under no holder: it is asked by name.
+    let mut holders: Vec<u32> = passes.iter().map(|(n, _)| *n).collect();
+    passes.iter().for_each(|(n, _)| holders_of(*n, &mut holders));
+    holders.sort_unstable();
+    holders.dedup();
+    crate::util::query_budget::charge_work(holders.len() as u64);
+    DEFERRED.with(|d| {
+        let mut d = d.borrow_mut();
+        for &k in &holders {
+            if d.get(&k).is_some_and(&names) {
+                d.edit(k, |body| {
+                    read(&mut [body]);
+                });
+            }
+        }
+    });
     AUX.with(|a| {
         let mut a = a.borrow_mut();
-        let keys: Vec<u32> = a.keys().copied().collect();
-        for k in keys {
+        for &k in &holders {
             if !a.names.get(&k).is_some_and(|ns| ns.iter().any(|n| passes.iter().any(|(q, _)| q == n))) {
                 continue;
             }
@@ -884,58 +892,95 @@ pub fn close_live(passes: &[(u32, Option<InferredType>)], close: &dyn Fn(&[&Infe
 /// reads it once it closes), so it is solved where it is found, with the
 /// system it holds. The unknown, a deferred frame's body, and the system's
 /// unknowns (an aux's own name among them).
+///
+/// Only the unknowns written or solved since the last call are looked at
+/// (`RETEST`), and what holds each: an unknown is held open by the names it
+/// reaches, so one nothing written is reached from is held open still.
 pub fn set_aside_closed() -> Option<(u32, Option<InferredType>, Vec<u32>)> {
-    // Read once for every key tried: the table does not change while they
-    // are.
-    let table = live_unknowns();
-    let live: HashMap<u32, Vec<u32>> = table.iter().cloned().collect();
+    let ready = no_longer_held_open();
     // Frames set aside, and the aux a closing name was read into: an aux
     // still being built (no name of it closed yet) is its frame's to solve.
-    let mut keys: Vec<u32> = DEFERRED.with(|d| d.borrow().keys().copied().collect());
-    REREAD.with(|r| keys.extend(r.borrow().iter().filter(|k| live.contains_key(k))));
-    keys.sort_unstable();
-    keys.dedup();
-    // The walk below is work like any chase's: charged, so the query's
-    // budget sees a run of closes that rescans a large live table.
-    crate::util::query_budget::charge_work((table.len() + table.iter().map(|(_, ns)| ns.len()).sum::<usize>()) as u64);
-    let blocked = held_open(&table, &live);
-    keys.retain(|k| !blocked.contains(k));
+    // Its close writes it, which puts it up for a look again.
+    let keys: Vec<u32> = ready.into_iter().filter(|k| is_deferred(*k) || REREAD.with(|r| r.borrow().contains(k))).collect();
+    // One is taken a call: the rest are looked at again by the next.
+    RETEST.with(|r| r.borrow_mut().extend(&keys));
     keys.into_iter().find_map(|k| {
         let body = deferred_body(k);
         let inside = system_indexed(k, body.as_ref().unwrap_or(&InferredType::pending(k, None)));
         let holds_only_itself = std::iter::once(&k)
             .chain(&inside)
-            .all(|m| live.get(m).is_none_or(|ns| ns.iter().all(|n| *n == k || inside.binary_search(n).is_ok())));
+            .all(|m| names_of(*m).is_none_or(|ns| ns.iter().all(|n| *n == k || inside.binary_search(n).is_ok())));
         holds_only_itself.then_some((k, body, inside))
     })
 }
 
-/// The live unknowns that reach, through the names they hold, a name that
-/// is no live unknown: a frame still open above, so no system holding them
-/// can close yet (`set_aside_closed`'s check fails on that holder). One
-/// backward pass from the holders of such names, where testing each key
-/// with `system_in` rescanned the whole table per key, per close.
-fn held_open(table: &[(u32, Vec<u32>)], live: &HashMap<u32, Vec<u32>>) -> std::collections::HashSet<u32> {
-    let mut holders: HashMap<u32, Vec<u32>> = HashMap::new();
-    let mut stack: Vec<u32> = Vec::new();
-    for (k, ns) in table {
-        for n in ns {
-            // An aux name no longer live is read where it stands, as
-            // `aux_reached` takes it: only a frame name is held open.
-            if is_aux(*n) || live.contains_key(n) {
-                holders.entry(*n).or_default().push(*k);
-            } else if n != k {
-                stack.push(*k);
+/// The live unknowns up for a look (`RETEST`, taken) and those holding them
+/// that reach, through the names they hold, only live unknowns: none is a
+/// frame still open above, whose system would take them. A holder of one
+/// still held open is held open by it, so the walk to the holders stops
+/// there.
+fn no_longer_held_open() -> std::collections::BTreeSet<u32> {
+    let mut look: Vec<u32> = RETEST.with(|r| std::mem::take(&mut *r.borrow_mut())).into_iter().collect();
+    let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    let mut found: HashMap<u32, bool> = HashMap::new();
+    let mut ready = std::collections::BTreeSet::new();
+    let mut walked = 0u64;
+    while let Some(k) = look.pop() {
+        if !seen.insert(k) {
+            continue;
+        }
+        walked += 1;
+        let live = is_live(k);
+        // An aux solved is read where it stands: what holds it may be free
+        // of it now. A frame name that is no live unknown holds it open.
+        if live && !held_open(k, &mut found, &mut walked) {
+            ready.insert(k);
+        } else if live || !is_aux(k) {
+            continue;
+        }
+        holders_of(k, &mut look);
+    }
+    // Charged as the walk it is, so the query's budget sees a run of closes.
+    crate::util::query_budget::charge_work(walked);
+    ready
+}
+
+/// Whether the live unknown `k` reaches, through the names it holds, a frame
+/// name that is no live unknown. `found` keeps what a walk settled: every
+/// unknown on the way to such a name, or every one it visited if it met none.
+fn held_open(k: u32, found: &mut HashMap<u32, bool>, walked: &mut u64) -> bool {
+    if let Some(&open) = found.get(&k) {
+        return open;
+    }
+    let mut from: HashMap<u32, u32> = HashMap::from([(k, k)]);
+    let mut stack = vec![k];
+    while let Some(at) = stack.pop() {
+        *walked += 1;
+        let open = with_names(at, |ns| {
+            for &n in ns.iter().filter(|n| **n != at) {
+                match is_live(n) {
+                    true if found.get(&n) == Some(&true) => return true,
+                    true if found.contains_key(&n) || from.contains_key(&n) => {}
+                    true => {
+                        from.insert(n, at);
+                        stack.push(n);
+                    }
+                    false if is_aux(n) => {}
+                    false => return true,
+                }
             }
+            false
+        });
+        if open {
+            let mut on_the_way = at;
+            while found.insert(on_the_way, true) != Some(true) && on_the_way != k {
+                on_the_way = from[&on_the_way];
+            }
+            return true;
         }
     }
-    let mut out: std::collections::HashSet<u32> = std::collections::HashSet::new();
-    while let Some(k) = stack.pop() {
-        if out.insert(k) {
-            stack.extend(holders.get(&k).into_iter().flatten().copied());
-        }
-    }
-    out
+    found.extend(from.into_keys().map(|n| (n, false)));
+    false
 }
 
 /// Whether every call among the unknowns `inside` has a case for each
@@ -977,7 +1022,20 @@ fn holders_of(n: u32, out: &mut Vec<u32>) {
 /// The names a live unknown's equation holds (its own excepted for a
 /// deferred frame), or `None` when `k` is no live unknown.
 fn names_of(k: u32) -> Option<Vec<u32>> {
-    AUX.with(|a| a.borrow().names.get(&k).cloned()).or_else(|| DEFERRED.with(|d| d.borrow().names.get(&k).cloned()))
+    is_live(k).then(|| with_names(k, <[u32]>::to_vec))
+}
+
+/// `f` of those names, read in place; of none when `k` is no live unknown.
+fn with_names<R>(k: u32, f: impl FnOnce(&[u32]) -> R) -> R {
+    AUX.with(|a| DEFERRED.with(|d| {
+        let (a, d) = (a.borrow(), d.borrow());
+        f(a.names.get(&k).or_else(|| d.names.get(&k)).map_or(&[], Vec::as_slice))
+    }))
+}
+
+/// Whether `k` is an unknown with an equation still set aside.
+fn is_live(k: u32) -> bool {
+    AUX.with(|a| a.borrow().names.contains_key(&k)) || is_deferred(k)
 }
 
 /// `system_in` over the who-holds-whom index: the same unknowns, found by
@@ -1632,17 +1690,20 @@ mod tests {
         assert_eq!(solve_frames(&[Equation { name: 7, term: EqTerm::Body(&t) }], LangRules::PERL).err(), Some(Unspelled::Foreign(3)));
     }
 
-    fn send_on(base: InferredType, args: Vec<InferredType>) -> InferredType {
-        let call = SendCall {
+    fn call(args: Vec<InferredType>, cases: Vec<(Receiver, Option<InferredType>)>) -> AuxOp {
+        AuxOp::Send(Box::new(SendCall {
             site: tree_sitter::Point::default(),
             callee: crate::model::witnesses::Callee::Method { name: "m".into(), lookup: crate::model::witnesses::Lookup::Receiver, constructs: false },
             args: crate::model::witnesses::reducers::PassedArgs::from_places(args, None),
             exact: true,
             demand: crate::model::witnesses::reducers::Handed { demand: None, forwarded: false },
             home: SendHome::Index,
-            cases: Vec::new(),
-        };
-        mint_aux(base, AuxOp::Send(Box::new(call)))
+            cases,
+        }))
+    }
+
+    fn send_on(base: InferredType, args: Vec<InferredType>) -> InferredType {
+        mint_aux(base, call(args, Vec::new()))
     }
 
     fn classes(r: &Receivers) -> Vec<String> {
@@ -1680,6 +1741,85 @@ mod tests {
         let filling = |k: u32| (k == pass_of(&c)).then(|| vec![InferredType::ClassName("Answer".into())]);
         assert_eq!(classes(&send_receivers(pass_of(&d), Some((frame, &body)), &filling)), vec!["Answer"]);
         forget_aux(&[pass_of(&a), pass_of(&b), pass_of(&c), pass_of(&d)]);
+    }
+
+    /// `set_aside_closed` by its definition, over every unknown set aside.
+    fn closed_by_definition() -> Option<(u32, Vec<u32>)> {
+        let mut keys: Vec<u32> = DEFERRED.with(|d| d.borrow().keys().copied().collect());
+        REREAD.with(|r| keys.extend(r.borrow().iter().filter(|k| is_live(**k))));
+        keys.sort_unstable();
+        keys.into_iter().find_map(|k| {
+            let (mut reached, mut stack) = (std::collections::HashSet::new(), vec![k]);
+            while let Some(n) = stack.pop() {
+                if !is_live(n) && !is_aux(n) {
+                    return None;
+                }
+                if reached.insert(n) {
+                    stack.extend(names_of(n).unwrap_or_default().into_iter().filter(|m| *m != n));
+                }
+            }
+            let inside = system_indexed(k, &deferred_body(k).unwrap_or(InferredType::pending(k, None)));
+            let only_itself = std::iter::once(&k).chain(&inside).all(|m| names_of(*m).unwrap_or_default().iter().all(|n| *n == k || inside.contains(n)));
+            only_itself.then_some((k, inside))
+        })
+    }
+
+    /// Looking only at what was written since the last look finds the system
+    /// a look at every unknown finds, whatever order frames are set aside,
+    /// operations are minted and names close in.
+    #[test]
+    fn a_look_at_what_was_written_finds_what_a_look_at_everything_does() {
+        let mut found = 0;
+        for seed in 1..400u64 {
+            let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let mut roll = |n: u64| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x % n
+            };
+            let _scope = Scope::enter();
+            let string = InferredType::String;
+            let mut close = |names: &[u32]| {
+                let passes: Vec<(u32, Option<InferredType>)> = names.iter().map(|n| (*n, Some(string.clone()))).collect();
+                close_live(&passes, &|ts| ts.iter().map(|t| crate::model::file_analysis::close_passes(&passes, &[*t], &Default::default(), &crate::model::file_analysis::Unordered).pop().flatten().unwrap_or(string.clone())).collect());
+                forget_aux(names);
+            };
+            let mut open: Vec<u32> = (1..=8).collect();
+            let mut names = open.clone();
+            while !open.is_empty() && !names.is_empty() {
+                let at = names[roll(names.len() as u64) as usize];
+                match roll(4) {
+                    0 | 1 => {
+                        let arm = InferredType::pending(names[roll(names.len() as u64) as usize], None);
+                        names.push(pass_of(&mint_aux(InferredType::pending(at, None), call(vec![], vec![(Receiver::Class("C".into()), Some(arm))]))));
+                    }
+                    2 => {
+                        let k = open.swap_remove(roll(open.len() as u64) as usize);
+                        defer_frame(k, ty(json!({ "Union": ["Numeric", hold(at), hold(k)] })));
+                    }
+                    _ => {
+                        let k = open.swap_remove(roll(open.len() as u64) as usize);
+                        close(&[k]);
+                        names.retain(|n| *n != k);
+                    }
+                }
+                loop {
+                    let want = closed_by_definition();
+                    let got = set_aside_closed().map(|(k, _, inside)| (k, inside));
+                    assert_eq!(got, want, "seed {seed}");
+                    let Some((k, mut system)) = got else { break };
+                    found += 1;
+                    system.push(k);
+                    close(&system);
+                    names.retain(|n| !system.contains(n));
+                }
+            }
+            assert!(DEFERRED.with(|d| d.borrow().is_empty()), "seed {seed}: a frame is left set aside");
+            let left: Vec<u32> = AUX.with(|a| a.borrow().keys().copied().collect());
+            forget_aux(&left);
+        }
+        assert!(found > 400, "{found}");
     }
 
     #[test]
