@@ -637,7 +637,8 @@ impl FileAnalysis {
         source: &mut ReceiverSource,
         reads: crate::model::witnesses::Reads,
     ) -> Option<InferredType> {
-        self.invocant_value_sourced(r, module_index, source, reads).map(|t| t.into_invocant())
+        // A chain asks its receiver from here, once per call before it.
+        crate::util::stack::with_stack_headroom(|| self.invocant_value_sourced(r, module_index, source, reads)).map(|t| t.into_invocant())
     }
 
     fn invocant_value_sourced(

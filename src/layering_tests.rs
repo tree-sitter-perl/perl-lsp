@@ -534,7 +534,7 @@ fn a_whole_read_says_why() {
         ("model/file_analysis/enrichment.rs", 2, "a load's config; the arms a message names, once there is one"),
         ("model/file_analysis/hover.rs", 2, "the type, shown"),
         ("model/file_analysis/invocants.rs", 2, "a test-only entry, and an invocant's value, whose member is read on"),
-        ("model/file_analysis/queries.rs", 11, "the whole entries and their test-only spellings, and a chain's receiver, read on by its call"),
+        ("model/file_analysis/queries.rs", 10, "the whole entries and their test-only spellings"),
         ("model/file_analysis/shown.rs", 1, "the return's arms, shown"),
         ("model/file_analysis/type_hints.rs", 1, "the type, shown"),
         ("model/surface.rs", 1, "a load's config, kept in the surface"),
