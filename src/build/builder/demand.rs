@@ -393,12 +393,11 @@ impl<'a> Builder<'a> {
     /// The arity guard a `return` runs under: the innermost condition in
     /// force that tests the argument count, else none (`Default`).
     ///
-    /// A guard tests what is left of `@_`; a branch counts the arguments
-    /// past the invocant. So each value taken off `@_` ahead of the guard,
-    /// but for the first off its front (the invocant), moves the branch up
-    /// by one, and each value added moves it down:
-    /// `my ($self, $name) = (shift, shift); return … unless @_` is the
-    /// one-argument arm.
+    /// A guard tests what is left of `@_`; a branch counts what the call put
+    /// there, a method's object included. So each value taken off `@_` ahead
+    /// of the guard moves the branch up by one, and each value added moves it
+    /// down: `my $self = shift; return … unless @_` is the arm of a call that
+    /// passes its object alone, or nothing at all.
     ///
     /// Also whether a call in the guard's band may pass the `return` and
     /// return past the guarded arm: an arm of another test sits between them
@@ -412,23 +411,19 @@ impl<'a> Builder<'a> {
             return (ArityBranch::Default, false);
         };
         // Counted where the guard tests `@_`, not at the arm it leaves.
-        // TODO(function-arity-offset, array-types stack): the first shift is
-        // taken for the invocant, which a call's arity does not count; a sub
-        // called as a plain function (`_stash(name => @_)`) counts it. Rule:
-        // offset by every shift, less one only where the window is headed
-        // by the invocant (`seed_arg_windows`' method judgement), which needs
-        // the band read after the walk.
         let Some(taken) = self.args_taken_before(guard) else {
             return (ArityBranch::Default, false);
         };
-        let ahead = taken.back + if taken.front > 0 { taken.front - 1 } else { taken.front };
+        let ahead = taken.front + taken.back;
         let passed = |n: u32| u32::try_from(i64::from(n) + ahead).ok();
         let shifted = match branch {
             b if ahead == 0 => Some(b),
-            ArityBranch::Zero => passed(0).map(ArityBranch::Exact),
+            // Taking from an empty `@_` leaves it empty.
+            ArityBranch::Zero | ArityBranch::Exact(0) => passed(0).map(ArityBranch::AtMost),
             ArityBranch::Exact(n) => passed(n).map(ArityBranch::Exact),
             ArityBranch::AtMost(n) => passed(n).map(ArityBranch::AtMost),
-            // Below zero, every call passes the test.
+            // At or below zero, every call passes the test.
+            ArityBranch::AtLeast(0) => Some(ArityBranch::AtLeast(0)),
             ArityBranch::AtLeast(n) => Some(ArityBranch::AtLeast(passed(n).unwrap_or(0))),
             ArityBranch::Default => None,
         };

@@ -854,9 +854,10 @@ impl FileAnalysis {
         let returned = match split_qualified(word, self.names()) {
             (None, name) => self.sub_return_type_at_arity_ctx(name, ArgCount::Exactly(0), idx),
             (Some(package), name) => self
-                .has_sub_in_package(name, package)
-                .then(|| self.find_method_return_type(package, name, idx, Some(0)))
-                .flatten(),
+                .symbols
+                .callables_in(name, Some(package))
+                .next()
+                .and_then(|s| self.symbol_return_type_with_receiver(s.id, Some(0), idx, None)),
         };
         returned.filter(|t| !self.dispatch_classes_of(t, idx).is_empty())
     }
