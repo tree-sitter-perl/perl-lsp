@@ -127,43 +127,28 @@ fn subs_sharing_a_variable(n: usize, kinds: &[&str], closures: bool) -> String {
 }
 
 /// Bodies that see many writes of one variable share the joins of them
-/// (`body_joins`): each write is an arm once per block size, not once per
-/// body, and what a body reads is what it reads where every write is an arm
-/// of its own, whichever question comes first.
-fn sharing_the_writes_changes_no_read(kinds: &[&str], closures: bool) {
+/// (`body_joins`), so 37 bodies do not each hold an arm for all 37 writes. A
+/// body that runs after any of them reads every value written, the one only
+/// the first sub writes and the one only the last does among them.
+#[test]
+fn bodies_that_share_the_writes_of_a_variable_read_all_of_them() {
+    use crate::model::file_analysis::format_type_shape;
     use crate::model::witnesses::{JoinRole, ReadPoint, WitnessAttachment};
-    let read = |n: usize| {
-        let src = subs_sharing_a_variable(n, kinds, closures);
-        let fa = same_from_either_end(&src);
-        let answer = fa.inferred_type_via_bag_ctx("$x", ReadPoint::position(at(&src, "$x;")), None);
+    for (first, last, closures, want) in [
+        ("$x + 1", "$x + 1", false, "Numeric"),
+        ("Foo->new", "'a'", false, "Numeric|String|Foo"),
+        ("Foo->new", "'a'", true, "Numeric|String|Foo"),
+        ("undef", "Foo->new", false, "Maybe<Numeric|Foo>"),
+        // A list that holds the variable holds whatever it held.
+        ("[$x]", "unknown()", false, "μT1. Numeric|Sequence<T1, unknown…>|…"),
+    ] {
+        let mut writes = ["$x + 1"; 36];
+        (writes[0], writes[35]) = (first, last);
+        let src = subs_sharing_a_variable(36, &writes, closures);
+        let fa = analyze(&src);
+        let read = fa.inferred_type_via_bag_ctx("$x", ReadPoint::position(at(&src, "$x; }\n1;")), None);
+        assert_eq!(read.as_ref().map(format_type_shape).as_deref(), Some(want), "{first}, {last}");
         let arms = fa.witnesses.all().iter().filter(|w| matches!(&w.attachment, WitnessAttachment::Join { role: JoinRole::Entry, .. })).count();
-        (answer, arms)
-    };
-    let (alone, _) = read(12);
-    let (shared, arms) = read(60);
-    assert!(alone.is_some(), "a value");
-    assert_eq!(shared, alone);
-    assert!(arms < 60 * 20, "{arms} arms for 60 subs");
-}
-
-#[test]
-fn bodies_that_share_writes_of_one_kind_read_what_each_would_alone() {
-    sharing_the_writes_changes_no_read(&["$x + 1"], true);
-}
-
-#[test]
-fn bodies_that_share_writes_of_two_kinds_read_what_each_would_alone() {
-    sharing_the_writes_changes_no_read(&["$x + 1", "'a'"], true);
-}
-
-#[test]
-fn bodies_that_share_writes_of_an_object_or_undef_read_what_each_would_alone() {
-    sharing_the_writes_changes_no_read(&["Foo->new", "undef"], true);
-}
-
-/// No closure beside a list that holds itself: a file of those is slow to
-/// solve with or without the sharing.
-#[test]
-fn bodies_that_share_writes_of_a_list_holding_itself_read_what_each_would_alone() {
-    sharing_the_writes_changes_no_read(&["$x + 1", "[$x]", "unknown()"], false);
+        assert!(arms < 37 * 16, "{arms} arms: 37 bodies that share nothing hold 38 each");
+    }
 }
