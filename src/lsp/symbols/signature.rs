@@ -143,12 +143,11 @@ fn cursor_in_string_or_autoquote(tree: &Tree, point: Point) -> bool {
 pub(super) fn dispatch_target_completions(
     analysis: &FileAnalysis,
     module_index: &ModuleIndex,
-    invocant: Option<&str>,
+    classes: &crate::model::file_analysis::ReceiverClasses,
     method_name: &str,
     point: Point,
     tree: &Tree,
 ) -> Vec<CompletionCandidate> {
-    let classes = analysis.invocant_text_classes(invocant, point, Some(module_index));
 
     // Quote-aware insert_text. Three cases:
     //   * cursor inside a string_literal (`->emit('|')`) — the quotes
@@ -673,7 +672,7 @@ pub fn signature_help(
                 &call_ctx.name,
                 name,
                 call_ctx.active_param,
-                point,
+                call_ctx.invocant_point(point),
             ) {
                 return Some(sig);
             }
@@ -701,7 +700,7 @@ fn native_signature_help(
             &call_ctx.name,
             call_ctx.is_method,
             call_ctx.invocant.as_deref(),
-            point,
+            call_ctx.invocant_point(point),
             Some(module_index),
         )
         .into_iter()

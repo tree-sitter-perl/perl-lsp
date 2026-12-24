@@ -204,7 +204,8 @@ fn a_list_nothing_types_has_no_known_length() {
         ("my @l = $q->m; return $l[3];", "unknown"),
         ("my @l; push @l, @$q; return $l[3];", "unknown"),
         ("my @l; unshift @l, @$q; return $l[1];", "unknown"),
-        ("my @l = (1); splice @l, 0, 1, @$q; return $l[1];", "Numeric|…"),
+        ("my @l = (1); splice @l, 0, 1, @$q; return $l[1];", "unknown"),
+        ("my @l = (1); splice @l, 1, 0, @$q; return $l[1];", "Numeric|…"),
         ("my $l = ['a']; push @$l, @$q; return $l;", "Sequence<String, unknown…>"),
         ("my $h = {}; push @{$h->{l}}, @$q; return $h->{l}[1];", "unknown"),
         // One value is one slot, whatever it is.

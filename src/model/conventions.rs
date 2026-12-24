@@ -617,6 +617,9 @@ pub fn is_argument_array(name: &str) -> bool {
 /// The argument array's spelling.
 pub const ARGUMENT_ARRAY: &str = "@_";
 
+/// A parameter no name binds, as a signature spells it (`sub f ($, $x)`).
+pub const UNNAMED_PARAM: &str = "$";
+
 /// The topic: what a loop without a variable, and a `map` / `grep` block,
 /// binds to each element.
 pub const TOPIC_VARIABLE: &str = "$_";

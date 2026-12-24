@@ -1229,37 +1229,93 @@ impl<'a> Builder<'a> {
     /// a write to a part of it: one delta per pushed value, in order, each
     /// value read where the list is read, or where one of them may give a
     /// list (`push @q, f(), 3`), one delta of the list they are written as.
-    /// The array is a named one, the
+    /// A `splice` at the front is the shifts and the `unshift` it stands for
+    /// (`front_splice`). The array is a named one, the
     /// array a scalar refers to (`@$r`, `@{$r}`), or the one an element holds
     /// (`@{ $h->{k} }`, `$h->{k}->@*`), which the edit writes below.
     pub(super) fn record_list_edit(&mut self, call: Node<'a>, array: Node<'a>, key: crate::model::file_analysis::WriteKey, values: &[Node<'a>]) {
         use crate::model::file_analysis::{EntryGives, WriteKey};
         use crate::model::witnesses::WrittenValue;
-        // One delta per value, in the order the values stand once added:
-        // `unshift @a, 1, 2` puts 2 in front first. `splice`'s values follow
-        // its offset and length.
         for v in values {
             self.emit_expr_witness(*v);
         }
+        let front = if key == WriteKey::Insert { self.front_splice(values) } else { None };
+        // `splice`'s values follow its offset and length.
         let added = match key {
             WriteKey::Append | WriteKey::Prepend => values,
             WriteKey::Insert => values.get(2..).unwrap_or_default(),
             _ => &[],
         };
+        let (mut edits, key) = match front {
+            Some(FrontSplice::Takes(n)) => (vec![(WriteKey::Shift, None); n], WriteKey::Prepend),
+            Some(FrontSplice::TakesAll) => (vec![(WriteKey::Clear, None)], WriteKey::Prepend),
+            None => (Vec::new(), key),
+        };
         let entries: Vec<_> = added.iter().map(|v| self.list_entry(*v)).collect();
-        let writes: Vec<Option<WrittenValue>> = if added.is_empty() {
-            vec![None]
+        // One delta per value, in the order the values stand once added:
+        // `unshift @a, 1, 2` puts 2 in front first.
+        if added.is_empty() {
+            if front.is_none() {
+                edits.push((key, None));
+            }
         } else if entries.iter().all(|e| e.gives == EntryGives::One) {
-            let mut ones: Vec<_> = entries.into_iter().map(|e| Some(WrittenValue::Of(e.value))).collect();
+            let mut ones: Vec<_> = entries.into_iter().map(|e| (key.clone(), Some(WrittenValue::Of(e.value)))).collect();
             if key == WriteKey::Prepend {
                 ones.reverse();
             }
-            ones
+            edits.extend(ones);
         } else {
-            vec![Some(WrittenValue::List(entries))]
-        };
-        let edits = writes.into_iter().map(|v| (key.clone(), v)).collect();
+            edits.push((key, Some(WrittenValue::List(entries))));
+        }
         self.record_container_edits(call, array, self.current_scope(), edits);
+    }
+
+    /// What a `splice` whose operands after the array are `operands` takes
+    /// off the front: `splice @a, 0, 2` is two shifts, `splice @a, 0` takes
+    /// everything. `None` where it is written to start elsewhere, or its
+    /// length is not a small literal.
+    /// TODO(splice-position): `splice @a, 1, 0, $x` leaves the first slot
+    /// alone, and reads as if it might have changed it. Rule:
+    /// `WriteKey::Insert` carries its offset and length where both are
+    /// literal, and the slots before it stay.
+    pub(super) fn front_splice(&self, operands: &[Node<'a>]) -> Option<FrontSplice> {
+        let literal = |n: &Node<'a>| n.utf8_text(self.source).ok()?.trim().parse::<usize>().ok();
+        match operands {
+            [] => Some(FrontSplice::TakesAll),
+            [offset] if literal(offset)? == 0 => Some(FrontSplice::TakesAll),
+            [offset, length, ..] if literal(offset)? == 0 => literal(length).filter(|n| *n <= super::visit_decl::MAX_UNPACKED_PLACES).map(FrontSplice::Takes),
+            _ => None,
+        }
+    }
+
+    /// How many values the call `node` leaves `@_` short by, where it edits
+    /// it: `Some(None)` where the count is not written.
+    pub(super) fn args_taken(&self, node: Node<'a>) -> Option<Option<ArgsTaken>> {
+        let front = |n: i64| ArgsTaken { front: n, back: 0 };
+        let back = |n: i64| ArgsTaken { front: 0, back: n };
+        if let Some(end) = crate::cst::bare_list_end_taken(node, self.source) {
+            return Some(Some(if end == 0 { front(1) } else { back(1) }));
+        }
+        let edit = crate::cst::callee_word(node, self.source).and_then(crate::model::builtins::list_end_edit)?;
+        let args = crate::cst::call_args(node);
+        let (array, operands) = args.split_first()?;
+        if !crate::cst::names_arg_array(*array, self.source) {
+            return None;
+        }
+        let count = |values: &[Node<'a>]| {
+            values.iter().all(|v| self.entry_gives(*v) == crate::model::file_analysis::EntryGives::One).then_some(values.len() as i64)
+        };
+        Some(match edit {
+            WriteKey::Shift => Some(front(1)),
+            WriteKey::Pop => Some(back(1)),
+            WriteKey::Prepend => count(operands).map(|n| front(-n)),
+            WriteKey::Append => count(operands).map(|n| back(-n)),
+            WriteKey::Insert => match self.front_splice(operands) {
+                Some(FrontSplice::Takes(n)) => count(&operands[2..]).map(|added| front(n as i64 - added)),
+                _ => None,
+            },
+            _ => None,
+        })
     }
 
     /// Record edits of a whole array or hash as writes to a part of what
@@ -1802,4 +1858,19 @@ impl<'a> Builder<'a> {
             Err(_) => vec![],
         }
     }
+}
+
+/// How many values edits of `@_` leave it short by at each end: `shift` one
+/// at the front, `pop` one at the back, `unshift @_, $x` one fewer.
+#[derive(Clone, Copy, Default)]
+pub(super) struct ArgsTaken {
+    pub(super) front: i64,
+    pub(super) back: i64,
+}
+
+/// What a `splice` at the front of an array takes off it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum FrontSplice {
+    Takes(usize),
+    TakesAll,
 }

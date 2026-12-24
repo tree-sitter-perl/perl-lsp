@@ -303,6 +303,16 @@ states, exactly as before.
   parameters (`@rest`, `%opts`) are not minted (`TODO(slurpy-parameter)`:
   a `Tail` read of `@_`), nor is a write that reaches the caller's
   variable through an element of `@_`.
+- **The receiver is asked, never spelled.** `$_[0]->m`, `shift->m` and
+  completion after either ask what `@_` holds at that point with an object
+  of the enclosing class passed first (`query_front_argument`), and take its
+  first slot. So the object answers until something moves the front, on one
+  path or all, and a body's `$_[0]` after its `shift` is the first argument.
+  A `splice` written at offset 0 with a literal length is the shifts and the
+  `unshift` it stands for (`front_splice`); any other opens the whole list.
+- **A parameter sits at its argument's place.** `my (undef, $x) = @_`,
+  `shift; my $x = shift` and `$_[1]` each leave a nameless `$` where nothing
+  names the argument, as `sub f ($, $x)` does.
 - **`@_` is an array.** The window is what the call leaves in it at the
   sub's entry, once. A bare `shift` or `pop`, `push @_`, `unshift @_`,
   `splice @_`, `@_ = (…)` and `$_[1] = …` are writes of it like any other
@@ -366,10 +376,12 @@ Arity guards read the same conditions (`Builder::arity_branch_at`): the
 innermost one in force that tests the argument count, so an early
 `return X unless @_;` guards the rest of the body as `AtLeast(1)`.
 A guard tests what is left of `@_`, and a band counts the arguments past
-the invocant, so each `shift` of `@_` that runs on every path before the
+the invocant, so each value taken off `@_` (`Builder::args_taken`: `shift`,
+`pop`, a `splice` at the front) on every path before the
 guard (none under a branch, loop, modifier, ternary, the right side of a
 short-circuit or a nested sub) beyond the invocant's moves the band up by
-one: `my ($self, $name) = (shift, shift); return … unless @_` is
+one, and each value added moves it down; an edit of unknown length leaves
+no band: `my ($self, $name) = (shift, shift); return … unless @_` is
 `Exact(1)`.
 
 A call's `arity_hint` is the length of the list it passes, measured where
