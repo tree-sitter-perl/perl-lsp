@@ -697,7 +697,7 @@ enum Op {
 
 impl Op {
     /// The cells this equation reads by name (a `Below` reads its site's).
-    fn operands(&self, sites: &HashMap<N, (N, Vec<Step>, N)>) -> Vec<N> {
+    fn operands(&self, sites: &Sites) -> Vec<N> {
         match self {
             Op::Const | Op::Hole => vec![],
             Op::Alias(m) => vec![*m],
@@ -849,10 +849,8 @@ pub struct Core {
     /// (`EngineRules::is_placeholder`): no width counts them.
     placeholders: HashSet<Name>,
     /// Every static write by its cell: what a `Below` of it lays.
-    sites: HashMap<N, (N, Vec<Step>, N)>,
+    sites: Sites,
     below_memo: HashMap<Site, N>,
-    /// How many write-below cells the program can name (`below_bound`).
-    below_cap: Option<((usize, usize), u64)>,
     /// The containers a write makes below nothing (`vivify`), by site.
     viv_memo: HashMap<(N, Vec<Hop>, Option<N>, bool), N>,
     /// Inside a settle: every cell made now must be named by a site key
@@ -1703,9 +1701,8 @@ impl Core {
             isa_asked: HashMap::default(),
             opaque_class: HashMap::default(),
             placeholders: HashSet::default(),
-            sites: HashMap::default(),
+            sites: Sites::default(),
             below_memo: HashMap::default(),
-            below_cap: None,
             viv_memo: HashMap::default(),
             settling: false,
             keys: HashSet::default(),
@@ -2817,15 +2814,7 @@ impl Core {
             Some(n) => *n,
             None => {
                 // the program grows as SCCs are built: the bound with it
-                let at = (self.sites.len(), self.keys.len());
-                let cap = match self.below_cap {
-                    Some((k, c)) if k == at => c,
-                    _ => {
-                        let c = self.below_bound();
-                        self.below_cap = Some((at, c));
-                        c
-                    }
-                };
+                let cap = self.below_bound();
                 // termination rests on this: the cells are finite (and each
                 // cell's value climbs a lattice of finite height, `rank_bound`)
                 assert!((self.below_memo.len() as u64) < cap, "write-below cells past the bound the positions allow ({cap}): a position name is not from the finite alphabet");
@@ -2847,15 +2836,12 @@ impl Core {
         let classes = forms * (1 + 1 + (lc + 1));
         let p = self.keys.len() as u64 + 3 + classes * lc;
         let mut total = 0u64;
-        for (_, path, _) in self.sites.values() {
-            let d = hops_of(path).0.len() as u32;
-            let mut per = 0u64;
-            let mut pk = 1u64;
-            for _ in 0..d {
-                pk = pk.saturating_mul(p);
-                per = per.saturating_add(pk);
-            }
-            total = total.saturating_add(per);
+        let mut per = 0u64;
+        let mut pk = 1u64;
+        for n in self.sites.of_hops().iter().skip(1) {
+            pk = pk.saturating_mul(p);
+            per = per.saturating_add(pk);
+            total = total.saturating_add(per.saturating_mul(*n));
         }
         total.max(1)
     }
@@ -5757,6 +5743,44 @@ fn open_tail(n: usize, rest: u32, suffix: u32, i: i64) -> std::ops::Range<usize>
     }
 }
 
+/// The static writes by cell, and how many there are of each hop count:
+/// `below_bound` is asked at every new write-below cell, so it reads the
+/// counts, never the writes.
+#[derive(Default)]
+struct Sites {
+    map: HashMap<N, (N, Vec<Step>, N)>,
+    of_hops: Vec<u64>,
+}
+
+impl Sites {
+    fn insert(&mut self, n: N, site: (N, Vec<Step>, N)) {
+        let d = hop_count(&site.1);
+        if self.of_hops.len() <= d {
+            self.of_hops.resize(d + 1, 0);
+        }
+        self.of_hops[d] += 1;
+        if let Some(old) = self.map.insert(n, site) {
+            self.of_hops[hop_count(&old.1)] -= 1;
+        }
+    }
+    /// The writes of `d` hops, at index `d`.
+    fn of_hops(&self) -> &[u64] {
+        &self.of_hops
+    }
+}
+
+impl std::ops::Index<&N> for Sites {
+    type Output = (N, Vec<Step>, N);
+    fn index(&self, n: &N) -> &Self::Output {
+        &self.map[n]
+    }
+}
+
+/// How many hops `hops_of` gives for the path.
+fn hop_count(path: &[Step]) -> usize {
+    path.iter().filter(|s| !matches!(s, Step::W(Hop::Replaces))).count()
+}
+
 /// The hops of a write path and its `replaces` flag.
 pub fn hops_of(path: &[Step]) -> (Vec<Hop>, bool) {
     let mut hops = vec![];
@@ -6076,4 +6100,36 @@ fn debug_str_bytes(k: &str) -> impl Iterator<Item = u8> + '_ {
         }
         buf.into_iter().take(n)
     })
+}
+
+#[cfg(test)]
+mod sites_tests {
+    use super::*;
+
+    fn path(hops: usize, replaces: bool) -> Vec<Step> {
+        let mut p: Vec<Step> = (0..hops).map(|i| Step::W(Hop::Hash(i.to_string()))).collect();
+        if replaces {
+            p.push(Step::W(Hop::Replaces));
+        }
+        p
+    }
+
+    #[test]
+    fn a_site_written_again_is_counted_once_under_its_new_hops() {
+        let mut sites = Sites::default();
+        sites.insert(1, (0, path(2, true), 0));
+        sites.insert(2, (0, path(2, false), 0));
+        sites.insert(3, (0, path(0, true), 0));
+        assert_eq!(sites.of_hops(), &[1, 0, 2]);
+        sites.insert(1, (0, path(3, false), 0));
+        assert_eq!(sites.of_hops(), &[1, 0, 1, 1]);
+    }
+
+    #[test]
+    fn the_counts_follow_what_hops_of_gives() {
+        for (p, hops) in [(path(0, false), 0), (path(1, true), 1), (path(4, false), 4), (vec![Step::Deref, Step::Elem], 2)] {
+            assert_eq!(hop_count(&p), hops);
+            assert_eq!(hops_of(&p).0.len(), hops);
+        }
+    }
 }
