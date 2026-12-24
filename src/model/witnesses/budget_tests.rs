@@ -86,9 +86,10 @@ fn a_spent_work_budget_answers_what_was_proven_open() {
     assert!(effect.cut, "the budget stops it");
     assert!(!effect.truncated, "its own budget, not a frame's: the answer is the query's");
     assert_eq!(label(&cut), PARSE_CUT);
-    // Past its budget by the lane a frame cut inside it was asked again on,
-    // which it is charged, and by no more.
-    assert!(spent.work > TIGHT && spent.work < 2 * TIGHT, "{spent:?}");
+    // Past its budget by the lanes the frames cut inside it were asked again
+    // on, which it is charged: every cut frame is, beneath an open
+    // recurrence or not.
+    assert_eq!(spent.work, 3_667, "{TIGHT} and what the lanes walked");
 }
 
 #[test]
