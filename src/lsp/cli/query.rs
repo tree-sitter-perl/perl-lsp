@@ -2,6 +2,7 @@
 //! `run_one` — shared verbatim by the single-mode wrappers and `--batch`.
 
 use crate::model::file_analysis::Acquire;
+use crate::model::witnesses::ArgCount;
 use super::*;
 use crate::util::canonical_path::CanonicalPath;
 
@@ -1469,20 +1470,20 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
         let params = analysis.params_of(sym);
 
         let bag_default = analysis
-            .sub_return_type_at_arity_ctx(&sym.name, None, Some(&module_index))
+            .sub_return_type_at_arity_ctx(&sym.name, ArgCount::NoCall, Some(&module_index))
             .as_ref()
             .map(file_analysis::format_inferred_type);
         // The label reads every keyed shape as `HashRef`; the shape is the
         // keys, the binder of a value that holds itself, and each list the
         // value holds twice by a name.
         let bag_shape = analysis
-            .sub_return_type_at_arity_ctx(&sym.name, None, Some(&module_index))
+            .sub_return_type_at_arity_ctx(&sym.name, ArgCount::NoCall, Some(&module_index))
             .filter(|t| t.any_node(&mut |t| t.is_shape()))
             .as_ref()
             .map(file_analysis::format_type_shape);
         let mut by_arity = serde_json::Map::new();
         for arity in 0u32..=2 {
-            if let Some(t) = analysis.sub_return_type_at_arity_ctx(&sym.name, Some(arity), Some(&module_index)) {
+            if let Some(t) = analysis.sub_return_type_at_arity_ctx(&sym.name, ArgCount::Exactly(arity), Some(&module_index)) {
                 by_arity.insert(arity.to_string(), serde_json::json!(file_analysis::format_inferred_type(&t)));
             }
         }

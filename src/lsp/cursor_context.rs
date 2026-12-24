@@ -9,6 +9,7 @@ use tree_sitter::{Node, Point, Tree};
 
 use crate::cst::{extract_call_name, node_to_span, Field, Kind, NodeExt};
 use crate::model::file_analysis::{object_of, CrossFileLookup, FileAnalysis, InferredType, Span};
+use crate::model::witnesses::ArgCount;
 
 // ---- Types ----
 
@@ -332,6 +333,17 @@ fn is_perl_package_name(s: &str) -> bool {
     true
 }
 
+/// How many values `call` passes as written: up to the first argument that
+/// may be any number of them.
+fn written_count(call: tree_sitter::Node, source: &[u8]) -> ArgCount {
+    if crate::cst::hands_args_on(call, source) {
+        return ArgCount::AtLeast(0);
+    }
+    let args = crate::cst::call_args(call);
+    let spread = args.iter().position(|a| crate::cst::is_flattening(*a));
+    ArgCount::of_call(spread.unwrap_or(args.len()), spread.is_none())
+}
+
 /// Resolve the type of an arbitrary CST expression node.
 ///
 /// Recursive tree walk that composes existing atoms:
@@ -397,8 +409,7 @@ module_index: Option<&dyn CrossFileLookup>,
             if crate::model::conventions::is_constructor_name(method_text) {
                 return analysis.constructed_by(&invocant_type, module_index);
             }
-            let arg_count = crate::cst::call_args(node).len();
-            analysis.member_value_type(&invocant_type, method_text, module_index, Some(arg_count))
+            analysis.member_value_type(&invocant_type, method_text, module_index, written_count(node, source))
         }
         Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => {
             let func_node = node.field(Field::Function)?;
@@ -406,8 +417,7 @@ module_index: Option<&dyn CrossFileLookup>,
             // Route through the arity-aware helper so fluent
             // arity dispatch (`return X unless @_`) can pick the
             // right branch when the caller's arg count is known.
-            let arg_count = crate::cst::call_args(node).len() as u32;
-            analysis.sub_return_type_at_arity_ctx(name, Some(arg_count), module_index)
+            analysis.sub_return_type_at_arity_ctx(name, written_count(node, source), module_index)
                 .or_else(|| crate::model::builtins::builtin_returns(name).map(crate::model::witnesses::OneValueKind::ty))
         }
         Kind::Func1opCallExpression | Kind::Func0opCallExpression => {

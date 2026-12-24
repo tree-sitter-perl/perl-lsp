@@ -278,7 +278,7 @@ fn a_lazy_term_is_carried_and_reads_anything() {
         expr: crate::model::witnesses::WitnessAttachment::Expression(crate::model::witnesses::RefIdx(0)),
         slot: None,
         point: None,
-        arity: None,
+        arity: crate::model::witnesses::ArgCount::NoCall,
         demand: None,
         receiver: None,
         args: Default::default(),

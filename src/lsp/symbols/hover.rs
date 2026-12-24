@@ -518,7 +518,7 @@ fn member_hover_on(
     // template arguments refine a param-shaped return), else asked of `cn`,
     // so a receiver-relative return (php's `static`) names it.
     let call_returns = || {
-        recv.and_then(|t| analysis.member_value_type(t, field, Some(midx), None))
+        recv.and_then(|t| analysis.member_value_type(t, field, Some(midx), crate::model::witnesses::ArgCount::NoCall))
             .or_else(|| analysis.find_method_return_type(cn, field, Some(midx), None))
             .and_then(Shown::known)
     };
