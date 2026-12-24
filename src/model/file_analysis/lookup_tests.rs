@@ -118,6 +118,15 @@ fn a_fact_at_the_keyword_is_about_the_variable_declared_there() {
 }
 
 #[test]
+fn a_fact_at_a_fields_keyword_is_about_the_field() {
+    let fa = parse("use v5.38;\nuse feature 'class';\nclass P {\n  field $x = 1;\n  field $y = 2;\n  method m { $x }\n}\n");
+    let field = fa.symbols().named("$x").find(|s| s.kind == SymKind::Field).unwrap();
+    let opened = |name: &str, row| fa.symbols().variable_opened_at(name, field.scope, p(row, 2), "P");
+    assert_eq!(opened("$x", 3), Some(field.id));
+    assert_eq!(opened("$x", 4), None, "another field's statement");
+}
+
+#[test]
 fn a_key_is_found_under_its_new_owner_once_edited() {
     let mut fa = parse("package A;\nsub make { return { size => 1 } }\n");
     let made = HashKeyOwner::Sub { package: Some("A".into()), name: "make".into() };

@@ -25,6 +25,36 @@ pub(super) fn count_read<T: Row>(n: usize) {
     ghost_stats::count_by(T::READ, n as u64);
 }
 
+/// The rows one answer has read so far, counted once when it is done with:
+/// a count per row costs more than the read.
+pub(super) struct Reads {
+    of: &'static str,
+    n: usize,
+}
+
+impl Reads {
+    pub(super) fn of(of: &'static str) -> Self {
+        Reads { of, n: 0 }
+    }
+
+    pub(super) fn one(&mut self) {
+        self.n += 1;
+    }
+}
+
+/// A copy of an answer counts what it reads itself.
+impl Clone for Reads {
+    fn clone(&self) -> Self {
+        Reads::of(self.of)
+    }
+}
+
+impl Drop for Reads {
+    fn drop(&mut self) {
+        ghost_stats::count_by(self.of, self.n as u64);
+    }
+}
+
 /// The rows of one table in order, counting each one read when the walk
 /// ends.
 pub struct Rows<'a, T: Row> {
@@ -77,15 +107,16 @@ pub struct Found<'a, T, I> {
     rows: &'a [T],
     ids: std::slice::Iter<'a, I>,
     at: fn(&I) -> usize,
+    reads: Reads,
 }
 
 impl<'a, T: Row, I> Found<'a, T, I> {
     pub(super) fn of(rows: &'a [T], ids: &'a [I], at: fn(&I) -> usize) -> Self {
-        Found { rows, ids: ids.iter(), at }
+        Found { rows, ids: ids.iter(), at, reads: Reads::of(T::READ) }
     }
 
-    fn row(&self, id: &I) -> &'a T {
-        count_read::<T>(1);
+    fn row(&mut self, id: &I) -> &'a T {
+        self.reads.one();
         &self.rows[(self.at)(id)]
     }
 }

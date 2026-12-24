@@ -296,6 +296,7 @@ pub enum ScopeHolds {
 pub struct FoundSymbols<'a> {
     symbols: &'a [Symbol],
     runs: [&'a [(NamedAs, SymbolId)]; EVERY.len()],
+    reads: Reads,
 }
 
 impl<'a> Iterator for FoundSymbols<'a> {
@@ -305,7 +306,7 @@ impl<'a> Iterator for FoundSymbols<'a> {
         let first = self.runs.iter_mut().filter(|r| !r.is_empty()).min_by_key(|r| r[0].1)?;
         let id = first[0].1;
         *first = &first[1..];
-        count_read::<Symbol>(1);
+        self.reads.one();
         Some(&self.symbols[id.0 as usize])
     }
 }
@@ -520,7 +521,7 @@ impl SymbolTable {
 
     /// The symbols `of` picks from what is filed under `name`.
     fn look_up(&self, name: &str, of: impl FnOnce(&Named) -> [&[(NamedAs, SymbolId)]; EVERY.len()]) -> FoundSymbols<'_> {
-        FoundSymbols { symbols: &self.symbols, runs: self.by_name.get(name).map_or([&[]; EVERY.len()], of) }
+        FoundSymbols { symbols: &self.symbols, runs: self.by_name.get(name).map_or([&[]; EVERY.len()], of), reads: Reads::of(Symbol::READ) }
     }
 
     fn filed_as(&self, name: &str, as_a: NamedAs) -> FoundSymbols<'_> {
@@ -620,8 +621,9 @@ impl SymbolTable {
     pub fn written_around(&self, point: Point) -> impl Iterator<Item = &Symbol> + '_ {
         let token = |i: u32| self.symbols[i as usize].selection_span;
         let tokens = self.tokens.get_or_init(|| Nesting::of(self.symbols.len(), token));
-        tokens.around(point, token).map(|i| {
-            count_read::<Symbol>(1);
+        let mut reads = Reads::of(Symbol::READ);
+        tokens.around(point, token).map(move |i| {
+            reads.one();
             &self.symbols[i as usize]
         })
     }
@@ -769,11 +771,16 @@ impl SymbolTable {
     /// statement `at` opens: a fact stated at a declaration's keyword comes
     /// before the name it is about.
     pub fn variable_opened_at(&self, name: &str, scope: ScopeId, at: Point, package: &str) -> Option<SymbolId> {
+        let sym = |id: SymbolId| &self[id.0 as usize];
         [None, Some(package)].into_iter().find_map(|of| {
             let ids = self.variables_in(name, scope, of);
-            let next = ids.partition_point(|&id| in_force(&self[id.0 as usize]) <= InForce::From(at));
-            let s = self.found(&ids[next..]).next()?;
-            (s.variable_decl().is_some() && s.in_view().at(at)).then_some(s.id)
+            let (fields, rest) = ids.split_at(ids.partition_point(|&id| in_force(sym(id)) <= InForce::Field));
+            let next = rest.partition_point(|&id| in_force(sym(id)) <= InForce::From(at));
+            let next_field = fields.partition_point(|&id| sym(id).selection_span.start <= at);
+            [rest.get(next..), fields.get(next_field..)].into_iter().flatten().find_map(|ids| {
+                let s = self.found(ids).next()?;
+                (s.variable_decl().is_some() && s.in_view().at(at)).then_some(s.id)
+            })
         })
     }
 

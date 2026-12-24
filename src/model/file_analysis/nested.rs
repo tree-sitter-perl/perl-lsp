@@ -220,10 +220,11 @@ impl<T: Region> Nested<T> {
     pub fn around(&self, point: Point) -> impl Iterator<Item = &T> + '_ {
         let span = |i: u32| self.items[i as usize].span();
         let nesting = self.nesting.get_or_init(|| Nesting::of(self.items.len(), span));
-        nesting
-            .around(point, span)
-            .map(|i| &self.items[i as usize])
-            .inspect(|_| crate::util::ghost_stats::count("rows.regions"))
+        let mut reads = Reads::of("rows.regions");
+        nesting.around(point, span).map(move |i| {
+            reads.one();
+            &self.items[i as usize]
+        })
     }
 
     /// The innermost region `point` is in.

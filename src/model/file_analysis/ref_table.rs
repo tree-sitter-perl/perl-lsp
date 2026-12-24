@@ -251,23 +251,27 @@ impl RefTable {
     pub fn starting_at(&self, start: Point) -> impl Iterator<Item = &Ref> + '_ {
         let mut ids = self.placed().starting(start, start, |i| self.refs[i as usize].span).to_vec();
         ids.sort_unstable();
-        ids.into_iter().map(|i| self.read(i))
+        ids.into_iter().map(self.reader())
     }
 
     /// The refs that hold `point`, innermost first (`Nesting::around`).
     pub fn around(&self, point: Point) -> impl Iterator<Item = &Ref> + '_ {
-        self.placed().around(point, |i| self.refs[i as usize].span).map(|i| self.read(i))
+        self.placed().around(point, |i| self.refs[i as usize].span).map(self.reader())
     }
 
     /// The refs that lie wholly inside `span`, by where they start.
     pub fn inside(&self, span: Span) -> impl Iterator<Item = &Ref> + '_ {
         let ids = self.placed().starting(span.start, span.end, |i| self.refs[i as usize].span);
-        ids.iter().map(|&i| self.read(i)).filter(move |r| r.span.end <= span.end)
+        ids.iter().copied().map(self.reader()).filter(move |r| r.span.end <= span.end)
     }
 
-    fn read(&self, i: u32) -> &Ref {
-        count_read::<Ref>(1);
-        &self.refs[i as usize]
+    /// Reads a ref by its place in the table, counted.
+    fn reader<'s>(&'s self) -> impl FnMut(u32) -> &'s Ref {
+        let mut reads = Reads::of(Ref::READ);
+        move |i| {
+            reads.one();
+            &self.refs[i as usize]
+        }
     }
 
     /// Calls in the file's deepest fluent chain (`a->b->c` is 2, the
