@@ -152,11 +152,6 @@ marked otherwise; the drain re-derived each rationale against current code.
   parent leaves a stale entry (one i64 / one registration). Pre-existing
   shared convention, no new hazard class; consistency nit — route all
   three through the reconstruction if ever touched. [recorded 2026-07-19]
-- **`RESOLVE_MEMO` vs `PackBagCache`**: same surface shape ("cache of
-  computed values"), OPPOSITE contracts — thread-local stack-scoped
-  correctness memo cleared on resolve-stack drain vs long-lived
-  byte-accounted LRU invalidated on content change. Never unify under one
-  cache abstraction. [recorded 2026-07-17]
 - **The identifier class is ASCII, decided in the model.**
   `conventions::is_bareword_class_name` (and `is_callable_sub_name` over
   it) accepts a segment as an identifier only when it is
@@ -242,7 +237,7 @@ marked otherwise; the drain re-derived each rationale against current code.
   filters light up unchanged. `docs/adr/narrowing-diagnostics.md` (C/C++
   applicability matrix).
 - **C/C++ `unresolved-method` (D8)** — the facts resolve (verified: a cpp
-  receiver types to its class via `expr_type_at_span`, classes mint
+  receiver types to its class via `expr_type_whole`, classes mint
   `SymKind::Class`, inheritance rides `package_parents`, and the
   `class_has_unresolved_ancestor` valve silences the unscanned-base case).
   Blocked on **macro member-injection**: a `#define … void run();` /

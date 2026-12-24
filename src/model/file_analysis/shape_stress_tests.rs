@@ -942,7 +942,7 @@ fn a_closed_shape_is_named_by_the_one_value_it_is() {
 fn a_walk_is_as_deep_as_its_value_on_any_stack() {
     // Deep enough that one walk made per level (its square) runs past the
     // test's budget.
-    const DEPTH: usize = 2_000;
+    const DEPTH: usize = 4_000;
     // A join compares what it joins at every level, so it is run shallower.
     const JOINED: usize = 250;
     std::thread::Builder::new()

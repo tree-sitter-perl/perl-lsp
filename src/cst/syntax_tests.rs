@@ -288,3 +288,35 @@ fn the_generated_vocabulary_agrees_with_the_grammar() {
     assert_eq!(lang.field_id_for_name(crate::cst::Field::Right.name()).map(|i| i.get()), Some(crate::cst::Field::Right as u16));
     assert_eq!(lang.id_for_node_kind(Kind::Block.name(), true), Kind::Block as u16);
 }
+
+/// Which element a node is counts values: not commas, not a comment, and a
+/// redundant paren stands for what it holds.
+#[test]
+fn a_node_knows_which_element_it_is() {
+    let src = "f(1, # one\n (($b)), 'c' # last\n);\n";
+    let tree = parse(src);
+    let forest = SyntaxForest::new(tree.root_node());
+    let node = |text: &str| {
+        every_node(tree.root_node()).into_iter().rfind(|n| n.is_named() && &src[n.byte_range()] == text && n.kind() != "varname").unwrap()
+    };
+    let list = node("1, # one\n (($b)), 'c'");
+    let index = |text: &str| forest.element_index(list, node(text));
+    assert_eq!((index("1"), index("$b"), index("'c'")), (Some(0), Some(1), Some(2)));
+    assert_eq!(index("# one"), None, "a comment is no element");
+    assert!(forest.is_last_element(list, node("'c'")));
+    assert!(!forest.is_last_element(list, node("$b")));
+}
+
+/// A value ends short of the parens that only group it, at any depth.
+#[test]
+fn a_value_ends_short_of_its_grouping_parens() {
+    let src = "$x = ($a || ($b));\n$y = f($c);\n";
+    let tree = parse(src);
+    let forest = SyntaxForest::new(tree.root_node());
+    let ends = |text: &str| {
+        let node = every_node(tree.root_node()).into_iter().find(|n| n.is_named() && &src[n.byte_range()] == text).unwrap();
+        forest.value_end(node)
+    };
+    assert_eq!(ends("$x = ($a || ($b))"), Point::new(0, 15), "where `$b` ends");
+    assert_eq!(ends("$y = f($c)"), Point::new(1, 10), "a call's paren is its syntax");
+}

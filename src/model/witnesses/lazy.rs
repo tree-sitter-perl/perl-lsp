@@ -76,6 +76,13 @@ impl Ord for LazyRhs {
 // A number is never handed out twice on a thread: the value stores a memo
 // scope holds outlive the query, and an atom they keep must never name a
 // later query's term.
+#[cfg(test)]
+thread_local! {
+    /// The rows of the right sides typed on this thread, for a test that
+    /// states which values a question looks at.
+    pub(crate) static FORCED: std::cell::RefCell<std::collections::BTreeSet<usize>> = const { std::cell::RefCell::new(std::collections::BTreeSet::new()) };
+}
+
 thread_local! {
     static SPELLED: std::cell::RefCell<Spelled> = Default::default();
 }

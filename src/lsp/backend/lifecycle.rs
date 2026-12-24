@@ -192,6 +192,7 @@ impl Backend {
             rename_options: Arc::new(std::sync::Mutex::new(crate::index::resolve::RenameOptions::default())),
             index_ready,
             cold_wait_ms: Arc::new(std::sync::atomic::AtomicU64::new(DEFAULT_COLD_WAIT_MS)),
+            method_types_per_row: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             max_cache_mb: Arc::new(std::sync::atomic::AtomicUsize::new(max_cache_mb_default())),
             opening: Arc::new(dashmap::DashMap::new()),
             degraded_open: Arc::new(dashmap::DashMap::new()),

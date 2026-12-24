@@ -54,7 +54,7 @@ impl<'a> Builder<'a> {
                         },
                         source: crate::model::witnesses::WitnessSource::Builder("bless_class".into()),
                         payload,
-                        span: super::extract::past_node(node),
+                        span: super::extract::past_node(self.syntax, node),
                     });
                     return;
                 }
@@ -66,7 +66,7 @@ impl<'a> Builder<'a> {
             },
         };
         if let (true, Ok(name)) = (obj.is(Kind::Scalar), obj.utf8_text(self.source)) {
-            let landing = super::extract::past_node(node);
+            let landing = super::extract::past_node(self.syntax, node);
             let stated = crate::model::witnesses::StatedType::class(class);
             self.push_type_constraint(TypeConstraint::stated(name.to_string(), self.current_scope(), landing, stated));
         }

@@ -105,7 +105,7 @@ pub struct SkelRef {
     pub scope: crate::model::file_analysis::ScopeId,
     /// For a member access (`recv.field`), its receiver.
     /// `into_file_analysis` puts it on a `RefKind::MethodCall`/`FieldAccess`,
-    /// whose invocant types query-time via `expr_type_at_span(span)`. `None`
+    /// whose invocant types query-time via `expr_type_whole(span)`. `None`
     /// for plain calls / var refs.
     pub receiver: Option<SkelReceiver>,
     /// The written member operator (`.`/`->`) + its span, mapped from the
@@ -1632,6 +1632,7 @@ impl SkeletonAnalysis {
         if let Some(disturbances) = &disturbances {
             use crate::model::file_analysis::Binding;
             use crate::model::witnesses::{Witness, WitnessAttachment as WA, WitnessSource};
+            let paths = crate::model::file_analysis::Paths::of(&self.control);
             for (place, n) in narrowed {
                 if matches!(place.root, Binding::Package(..) | Binding::Arguments(_)) {
                     continue;
@@ -1639,17 +1640,16 @@ impl SkeletonAnalysis {
                 // A plain assignment to the root is one of `place_writes`; a
                 // declaration of the name binds a new variable.
                 let disturbed = |over| disturbances.earliest_in(&place, over);
-                let Some(held) = crate::model::file_analysis::proved_region(n.region, &[n.since], disturbed) else {
-                    continue;
-                };
-                let attachment = WA::Place(Box::new(place));
-                for payload in [n.refined, crate::model::witnesses::WitnessPayload::Proof] {
-                    bag.push(Witness {
-                        attachment: attachment.clone(),
-                        source: WitnessSource::Builder("skeleton-narrow".into()),
-                        payload,
-                        span: held,
-                    });
+                let attachment = WA::Place(Box::new(place.clone()));
+                for held in crate::model::file_analysis::proved_region(n.region, &[n.since], &paths, disturbed) {
+                    for payload in [n.refined.clone(), crate::model::witnesses::WitnessPayload::Proof] {
+                        bag.push(Witness {
+                            attachment: attachment.clone(),
+                            source: WitnessSource::Builder("skeleton-narrow".into()),
+                            payload,
+                            span: held,
+                        });
+                    }
                 }
             }
         }
@@ -1725,7 +1725,7 @@ impl SkeletonAnalysis {
                     }
                     // `recv.field` / `recv->field`: a value read. The
                     // invocant types query-time via
-                    // `expr_type_at_span(invocant_span)`.
+                    // `expr_type_whole(invocant_span)`.
                     RefCap::MemberValue => {
                         let recv = r.receiver.as_ref()?;
                         let place = places
@@ -2199,7 +2199,7 @@ impl SkeletonAnalysis {
         // A stored variable may change past a callable's entry and each
         // call; those writes cut what a test proves of it, as a rebind does.
         let untraced = fa.lay_untraced_writes(&self.control.bodies);
-        fa.bind_variable_regions(std::mem::take(&mut self.variable_regions), &untraced);
+        fa.bind_variable_regions(std::mem::take(&mut self.variable_regions), &self.control, &untraced);
         // A write to a part of a variable is a delta on the place it binds,
         // and a construct holding it joins the variable past it.
         let key_writes = std::mem::take(&mut self.key_writes);
@@ -2346,7 +2346,7 @@ fn declare_slots(
     let owners: Vec<Option<String>> = writes
         .iter()
         .map(|w| {
-            fa.inferred_type_via_bag_ctx(&w.receiver, crate::model::witnesses::ReadPoint::position(w.symbol.start), None)
+            fa.variable_top(&w.receiver, crate::model::witnesses::ReadPoint::position(w.symbol.start), None)
                 .and_then(|t| t.class_name().map(str::to_string))
         })
         .collect();
@@ -2453,7 +2453,7 @@ fn settle_rounds(
         let _answer_memo = crate::model::witnesses::FoldMemoScope::enter();
         for w in writes {
             let Some(class) =
-                fa.expr_type_at_span(w.receiver, None).and_then(|t| t.class_name().map(str::to_string))
+                fa.expr_top(w.receiver, None).and_then(|t| t.classes(&fa.classes_in_reach(None)).hoped().map(str::to_string))
             else {
                 continue;
             };
@@ -2631,7 +2631,9 @@ fn guard_facts(
                     out.untaken.push((g.of, place, payload));
                 }
             }
-            GuardFact::Narrowed(arm) => out.narrowed.push((place, arm)),
+            GuardFact::Narrowed(arm) => {
+                out.narrowed.hold(place, arm);
+            }
         }
     }
     out

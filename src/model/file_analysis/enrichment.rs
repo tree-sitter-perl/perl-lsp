@@ -111,8 +111,8 @@ impl FileAnalysis {
     /// Whether the value at `gate.at` isa `gate.class` under `module_index`:
     /// any arm of its type passing does. An untyped value does not.
     pub fn receiver_isa(&self, gate: &ReceiverIsa, module_index: Option<&dyn CrossFileLookup>) -> bool {
-        let Some(t) = self.expr_type_at_span(gate.at, module_index) else { return false };
-        self.dispatch_classes_of(&t, module_index)
+        let Some(t) = self.expr_top(gate.at, module_index) else { return false };
+        t.classes(&self.classes_in_reach(module_index))
             .iter()
             .any(|c| !c.is_empty() && self.class_isa(c, &gate.class, module_index))
     }
@@ -128,13 +128,13 @@ impl FileAnalysis {
             .filter(|l| l.receiver.as_ref().is_none_or(|r| self.receiver_isa(r, module_index)))
             .map(|l| SettledLoad {
                 name: l.name.clone(),
-                config: l.config_span.and_then(|at| self.expr_type_at_span(at, module_index)),
+                config: l.config_span.and_then(|at| self.expr_type_whole(at, module_index)),
             })
             .collect()
     }
 
     fn receiver_class_at(&self, span: Span, module_index: Option<&dyn CrossFileLookup>) -> Option<String> {
-        self.expr_type_at_span(span, module_index).and_then(|t| t.class_name_lenient().map(str::to_string))
+        self.expr_top(span, module_index).and_then(|t| t.class_name_lenient().map(str::to_string))
     }
 
     /// Both halves of a reader's copy under `module_index`: the gates, and
@@ -638,8 +638,8 @@ impl FileAnalysis {
     ) -> ReceiverClasses {
         if let Some(span) = gated.receiver() {
             return self
-                .expr_type_at_span(span, module_index)
-                .map(|t| self.dispatch_classes_of(&t, module_index))
+                .expr_top(span, module_index)
+                .map(|t| t.classes(&self.classes_in_reach(module_index)))
                 .unwrap_or_default();
         }
         let call_span = gated.call_span();
@@ -952,15 +952,15 @@ impl FileAnalysis {
                 }
             }
             let Some(prior) = self
-                .subject_value_at(&g.subject, crate::model::witnesses::ReadPoint::position(g.read_at), module_index)
-                .filter(InferredType::is_known)
+                .subject_value_top(&g.subject, crate::model::witnesses::ReadPoint::position(g.read_at), module_index)
+                .filter(Top::is_known)
             else {
                 continue;
             };
             // A method's own invocant is a guess until a caller says what
             // it passes: the sub may be called as a plain function
             // (`&$sorter($a, $b)`), and a subclass may answer any `isa`.
-            if prior.names_invocant() {
+            if prior.is_invocant() {
                 continue;
             }
             // (definitely satisfies the raw predicate, definitely contradicts it)
@@ -974,7 +974,7 @@ impl FileAnalysis {
                 // Rep `ref…eq` guards (HASH/ARRAY/CODE) name no class — residual.
                 GuardPredicate::IsType(BagType(tested), ClassTest::InstanceOf) => {
                     let Some(target) = tested.class_name() else { continue };
-                    let classes = self.dispatch_classes_of(&prior, module_index);
+                    let classes = prior.classes(&self.classes_in_reach(module_index));
                     if self.answers_isa_itself(&classes, module_index) {
                         continue;
                     }
@@ -1049,7 +1049,7 @@ impl FileAnalysis {
         // message names are read whole.
         let takes = match self.arms_taking(site, &site.receiver_ty) {
             top @ (UseVerdict::Dies(_) | UseVerdict::MayDie(_)) => {
-                self.subject_type_at(&site.subject, site.point, module_index).map_or(top, |whole| self.arms_taking(site, &whole))
+                self.place_type_whole(&site.subject, site.point, module_index).map_or(top, |whole| self.arms_taking(site, &whole))
             }
             v @ (UseVerdict::Takes | UseVerdict::NeverRuns) => v,
         };
@@ -1117,7 +1117,7 @@ impl FileAnalysis {
     fn rebuild_enrichment_indices(&mut self) {
         self.link_hash_key_defs();
 
-        self.refs.refresh_name_target_indices(&self.pack.names);
+        self.refs.rebuild_indices(&self.pack.names);
     }
 
 

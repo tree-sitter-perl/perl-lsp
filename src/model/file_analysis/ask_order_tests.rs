@@ -526,7 +526,7 @@ fn read_past_all_writes(classes: &str, n: usize, kinds: &[&str], closures: bool)
     let src = format!("{classes}{}", subs_sharing_a_variable(n, kinds, closures));
     let fa = analyze(&src);
     let read = fa.inferred_type_via_bag_ctx("$x", ReadPoint::position(at(&src, "$x;")), None).expect("a value");
-    let entries = |w: &&crate::model::witnesses::Witness| matches!(&w.attachment, WitnessAttachment::Join { role: JoinRole::Entry | JoinRole::Shared, .. });
+    let entries = |w: &&crate::model::witnesses::Witness| matches!(&w.attachment, WitnessAttachment::Join { role: JoinRole::Entry | JoinRole::Run, .. });
     (fa.render_type(&read), fa.witnesses.all().iter().filter(entries).count())
 }
 

@@ -758,6 +758,7 @@ fn query_memo_keeps_inherited_receiver_per_child_in_one_query() {
         file: None,
         scopes: &scopes,
         symbols: crate::model::file_analysis::SymbolTable::empty(),
+        pack: &Default::default(),
         index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &package_parents,
         app_surface_consumers: &consumers,
@@ -1141,6 +1142,7 @@ fn a_parent_class_aliased_position_answers_the_child_dispatch() {
         file: None,
         scopes: &scopes,
         symbols: crate::model::file_analysis::SymbolTable::empty(),
+        pack: &Default::default(),
         index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &packages,
         app_surface_consumers: &[],
@@ -1314,4 +1316,23 @@ fn a_redispatch_edge_asks_the_receivers_class_as_self() {
     assert_eq!(before, 1, "the edge's dispatch is filed once");
     assert_eq!(reg.query(&bag, &as_self), ReducedValue::Type(InferredType::FirstParam { package: "Foo".into() }));
     assert_eq!(fold_memo_entries(&member), before, "the edge asked the method under a key of its own");
+}
+
+/// Whether a write is already said where it lands is asked of that point,
+/// in a short list of facts and in one long enough to be kept in order, in
+/// whichever order they were pushed.
+#[test]
+fn a_fact_is_found_where_it_starts() {
+    let att = WitnessAttachment::Variable { name: "$x".into(), scope: ScopeId(0) };
+    let at = |row: usize| Span { start: Point::new(row, 0), end: Point::new(row, 0) };
+    for rows in [3usize, 40] {
+        let mut bag = WitnessBag::new();
+        for row in (0..rows).rev() {
+            let source = WitnessSource::Builder("reset".into());
+            bag.push(Witness { attachment: att.clone(), source, payload: WitnessPayload::Reset, span: at(row * 2) });
+        }
+        assert_eq!(bag.starting_at(&att, Point::new(2, 0)).count(), 1);
+        assert_eq!(bag.starting_at(&att, Point::new(3, 0)).count(), 0);
+        assert_eq!(bag.starting_at(&att, Point::new(rows * 2, 0)).count(), 0);
+    }
 }

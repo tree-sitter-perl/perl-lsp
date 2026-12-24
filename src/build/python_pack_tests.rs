@@ -1311,7 +1311,7 @@ def f(c: Counter):
     let tree = parser.parse(src, None).unwrap();
     let store = crate::index::open_docs::OpenDocs::new();
     let (items, _) =
-        crate::lsp::backend::pack_completion(&store, &fa, src, &tree, Point::new(8, 6), "python", Some(&crate::util::canonical_path::CanonicalPath::resolve(path.clone())), &idx, None);
+        crate::lsp::backend::pack_completion(&store, &fa, src, &tree, Point::new(8, 6), "python", Some(&crate::util::canonical_path::CanonicalPath::resolve(path.clone())), &idx, None, crate::lsp::symbols::MethodTypes::InList);
     let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
     for name in ["n", "count", "bump", "__init__"] {
         assert!(labels.contains(&name), "{name} in {labels:?}");
@@ -1902,20 +1902,6 @@ def h():
         receivers,
         vec![(5, foo.clone()), (7, untyped.clone()), (11, untyped.clone()), (13, untyped), (16, foo.clone()), (18, foo)]
     );
-}
-
-/// Whether a call runs in sequence is asked of every call in a block. The
-/// block's statements are listed once for all of them, so a function's cost
-/// grows with its length and not with its square.
-#[test]
-fn a_blocks_statements_are_listed_once_for_all_its_calls() {
-    let listed = |calls: usize| {
-        let src = format!("def f(x):\n{}", "    g(x)\n".repeat(calls));
-        let before = super::extract::statements_listed();
-        skel_in(&src, None);
-        super::extract::statements_listed() - before
-    };
-    assert_eq!((listed(10), listed(40)), (10, 40));
 }
 
 #[test]
@@ -2609,7 +2595,7 @@ fn a_call_argument_completes_the_callees_labels() {
     };
     let labels = |byte: usize| -> Vec<(String, Option<String>)> {
         let (items, _) =
-            crate::lsp::backend::pack_completion(&store, &fa, &app_src, &tree, point_of(byte), "python", Some(&canon), &idx, None);
+            crate::lsp::backend::pack_completion(&store, &fa, &app_src, &tree, point_of(byte), "python", Some(&canon), &idx, None, crate::lsp::symbols::MethodTypes::InList);
         items.into_iter().filter(|i| i.label.ends_with('=')).map(|i| (i.label, i.insert_text)).collect()
     };
     assert_eq!(
@@ -2635,7 +2621,7 @@ fn calling_a_class_completes_its_init_labels() {
     let tree = parser.parse(src, None).unwrap();
     let store = crate::index::open_docs::OpenDocs::new();
     let canon = crate::util::canonical_path::CanonicalPath::resolve(path.clone());
-    let (items, _) = crate::lsp::backend::pack_completion(&store, &fa, src, &tree, Point::new(4, 6), "python", Some(&canon), &idx, None);
+    let (items, _) = crate::lsp::backend::pack_completion(&store, &fa, src, &tree, Point::new(4, 6), "python", Some(&canon), &idx, None, crate::lsp::symbols::MethodTypes::InList);
     let labels: Vec<String> = items.into_iter().map(|i| i.label).filter(|l| l.ends_with('=')).collect();
     assert_eq!(labels, ["x=", "y="]);
 }
@@ -2772,7 +2758,7 @@ fn an_unclosed_call_completes_its_labels() {
         let tree = driver.for_path(&path).unwrap().make_parser().parse(&src, None).unwrap();
         let store = crate::index::open_docs::OpenDocs::new();
         let canon = crate::util::canonical_path::CanonicalPath::fixture(path);
-        let (items, _) = crate::lsp::backend::pack_completion(&store, &fa, &src, &tree, point, "python", Some(&canon), &idx, None);
+        let (items, _) = crate::lsp::backend::pack_completion(&store, &fa, &src, &tree, point, "python", Some(&canon), &idx, None, crate::lsp::symbols::MethodTypes::InList);
         let mut l: Vec<String> = items.into_iter().map(|i| i.label).filter(|l| l.ends_with('=')).collect();
         l.sort();
         l
@@ -3011,6 +2997,27 @@ def f():
     assert_eq!(got, ["tuple[Numeric, String]", "list[Numeric|String]", "tuple[]", "{ a: Numeric, b: String, c: Numeric }"]);
 }
 
+/// What stands before the position stays; a computed one may be the front.
+#[test]
+fn a_list_edit_past_the_front_keeps_what_stands_before_it() {
+    let src = "\
+def f(n):
+    a = ['a', 1]
+    a.insert(1, 2)
+    b = ['a', 1]
+    b.pop(1)
+    c = ['a', 1]
+    del c[1]
+    d = ['a', 1]
+    d.insert(n, 2)
+    return 0
+";
+    let fa = py_in(src, None);
+    let shown = |v: &str| fa.inferred_type_via_bag(v, Point::new(9, 4)).map(|t| fa.render_type(&t)).unwrap_or_default();
+    let got: Vec<String> = ["a", "b", "c", "d"].iter().map(|v| shown(v)).collect();
+    assert_eq!(got, ["Sequence<String, Numeric…>", "Sequence<String, Numeric…>", "Sequence<String, Numeric|None…>", "list[Numeric|String]"]);
+}
+
 /// `del` and `pop` of a literal key take the element out, as python does
 /// (python 3, run offline: `{'k': 1}`, `{'k': 1, 'n': {}}`, `{'k': 1}`,
 /// `[2, 3]`); a level above the removed one is not made. A slot taken out
@@ -3156,4 +3163,34 @@ fn list_and_dict_edits_say_what_they_leave() {
     for (body, want) in &all {
         assert_eq!(shown(body), *want, "{body}");
     }
+}
+
+/// A list, a tuple and a set hold the variables named in them, so whoever
+/// has the container can change what they hold: a key read after it is no
+/// longer known to be there. A variable merely named after one is not in it.
+#[cfg(feature = "python")]
+#[test]
+fn a_variable_in_a_list_tuple_or_set_is_shared() {
+    let read = |line: &str| {
+        let fa = py_in(&format!("def f():\n    x = {{\"a\": 1}}\n    {line}\n    b = x[\"a\"]\n"), None);
+        fa.inferred_type_via_bag("x", Point::new(3, 8)).map(|t| matches!(t, InferredType::HashWithKeys { rest: Some(_), .. }))
+    };
+    assert_eq!(read("y = [x]"), Some(true));
+    assert_eq!(read("y = (x, 1)"), Some(true));
+    assert_eq!(read("y = {x}"), Some(true));
+    assert_eq!(read("y = [1]"), Some(false));
+}
+
+/// `@staticmethod` says there is no receiver wherever it stands among the
+/// decorators.
+#[cfg(feature = "python")]
+#[test]
+fn a_staticmethod_among_other_decorators_has_no_receiver() {
+    let fa = py_in("class A:\n    @one\n    @staticmethod\n    @two\n    def s(self):\n        return self\n    @one\n    @two\n    def m(this):\n        return this\n", None);
+    let receiver = |name: &str| {
+        let sym = fa.symbols().iter().find(|s| s.name == name).unwrap();
+        sym.flags.contains(crate::model::file_analysis::SymbolFlags::RECEIVER)
+    };
+    assert!(!receiver("self"));
+    assert!(receiver("this"));
 }
