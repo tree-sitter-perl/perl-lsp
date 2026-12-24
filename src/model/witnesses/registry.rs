@@ -811,11 +811,16 @@ pub(super) struct Paid {
     /// that question asked afresh as a whole query under those budgets, and
     /// to nothing else.
     cut_under: Option<crate::util::query_budget::Budgets>,
+    /// The session whose spent budget refused some walk of this answer a
+    /// consult (`Paid::filed`). A spent budget stays spent, so walking the
+    /// question again while that session is open is refused at least as
+    /// much: the answer is served there, and to no asker after it.
+    short_in: Option<super::session::SessionId>,
 }
 
 impl Paid {
     pub(super) fn of(node: Option<std::sync::Arc<crate::util::query_budget::CostNode>>) -> Paid {
-        Paid { node, cut_under: None }
+        Paid { node, cut_under: None, short_in: None }
     }
 
     /// Take the answer if the asker may: charging what is unpaid in it
@@ -823,6 +828,9 @@ impl Paid {
     /// finished it too. One that would not is walked instead, and stops
     /// where a cold walk stops.
     pub(super) fn serve(&self) -> bool {
+        if self.short_in.is_some_and(|session| super::session::refusing() != Some(session)) {
+            return false;
+        }
         match self.cut_under {
             // Read by its stamp, never by what the asker has left: charged
             // its walk, past the limit, as walking it on its own lane is.
@@ -844,11 +852,34 @@ impl Paid {
     /// What a walk on a lane of its own is filed under: a cut one under
     /// the limits it ran out of.
     fn of_lane(node: Option<std::sync::Arc<crate::util::query_budget::CostNode>>, cut: bool) -> Paid {
-        Paid { node, cut_under: cut.then(crate::util::query_budget::limits) }
+        Paid { node, cut_under: cut.then(crate::util::query_budget::limits), short_in: None }
     }
 
     pub(super) fn node(&self) -> Option<std::sync::Arc<crate::util::query_budget::CostNode>> {
         self.node.clone()
+    }
+
+    /// What an answer that recorded `effect` is filed with in a memo that
+    /// outlives its query: as it is where every consult it asked for was
+    /// made, and otherwise for the refusing session alone. `None`: that
+    /// session has closed, so nobody may read it. A cut still owed names a
+    /// frame not closed yet, whose refusals are not known: past the budget
+    /// it may hold one, and is filed as if it did.
+    fn filed(self, effect: &std::sync::Arc<ChaseTrace>) -> Option<(std::sync::Arc<ChaseTrace>, Paid)> {
+        let refusing = super::session::refusing();
+        if !effect.refused && (effect.cuts.is_empty() || refusing.is_none()) {
+            return Some((std::sync::Arc::clone(effect), self));
+        }
+        let Some(session) = refusing else {
+            crate::util::ghost_stats::count("memo.refused_walk");
+            return None;
+        };
+        crate::util::ghost_stats::count("memo.short_in_session");
+        let effect = match effect.refused {
+            true => std::sync::Arc::clone(effect),
+            false => std::sync::Arc::new(ChaseTrace { refused: true, ..(**effect).clone() }),
+        };
+        Some((effect, Paid { short_in: Some(session), ..self }))
     }
 }
 
@@ -1551,19 +1582,11 @@ fn fold_memo_store(
     effect: &std::sync::Arc<ChaseTrace>,
     paid: Paid,
 ) {
-    // A walk out of consult budget answers from what it already had: the
-    // refusal marks every answer that read it. A cut still owed names a
-    // frame not closed yet, whose refusals are not known: past the
-    // session's budget it may hold one.
-    let spent = || q.context.and_then(|ctx| ctx.index.answering()).is_some_and(super::session::budget_spent);
-    if effect.refused || (!effect.cuts.is_empty() && spent()) {
-        crate::util::ghost_stats::count("fold_memo.refused_walk");
-        return;
-    }
     if effect.rungs.len() > FOLD_MEMO_MAX_RUNGS {
         crate::util::ghost_stats::count("fold_memo.long_ladder");
         return;
     }
+    let Some((effect, paid)) = paid.filed(effect) else { return };
     let FoldPending { stamp, fk, .. } = *fk;
     {
         // Charged to the memo's bytes, which the cap check in
@@ -1571,18 +1594,19 @@ fn fold_memo_store(
         // the memo, and clearing the memo clears it.
         FOLD_MEMO.with(|m| {
             if let Some(memo) = m.borrow_mut().as_mut().filter(|memo| stamp.matches(memo)) {
-                let grew = memo.by_reads.insert(&fk, result, effect, paid.clone());
+                let grew = memo.by_reads.insert(&fk, result, &effect, paid.clone());
                 memo.bytes = memo.bytes.saturating_add_signed(grew);
             }
         });
     }
-    fold_memo_insert(&stamp, MemoKey::Fold(fk), MemoAnswer::Reduced(std::sync::Arc::clone(result)), effect, paid);
+    fold_memo_insert(&stamp, MemoKey::Fold(fk), MemoAnswer::Reduced(std::sync::Arc::clone(result)), &effect, paid);
 }
 
 fn fold_memo_insert(stamp: &FoldMemoStamp, fk: MemoKey, answer: MemoAnswer, effect: &std::sync::Arc<ChaseTrace>, paid: Paid) {
+    let Some((effect, paid)) = paid.filed(effect) else { return };
     FOLD_MEMO.with(|m| {
         if let Some(memo) = m.borrow_mut().as_mut().filter(|memo| stamp.matches(memo)) {
-            memo.store(fk, (answer, std::sync::Arc::clone(effect), paid));
+            memo.store(fk, (answer, effect, paid));
         }
     });
 }
@@ -1811,7 +1835,9 @@ pub(crate) fn key_owners_remember(
     if slot.stamp.epoch != Some(idx.resolution_epoch()) || crate::util::query_budget::spent().is_some() {
         return;
     }
-    let no_effect = std::sync::Arc::new(ChaseTrace::default());
+    // The question records no effect to say whether a consult beneath it was
+    // refused, so past the session's budget it is filed as if one was.
+    let no_effect = std::sync::Arc::new(ChaseTrace { refused: super::session::refusing().is_some(), ..ChaseTrace::default() });
     let paid = Paid::of(slot.frame.close(cost_key(&slot.key), crate::util::query_budget::Walk::Whole));
     fold_memo_insert(&slot.stamp, slot.key, MemoAnswer::KeyOwners(std::sync::Arc::new(entry)), &no_effect, paid);
 }
@@ -9597,7 +9623,6 @@ mod stored {
     use super::super::solver::stored::StoredKey;
     use super::super::ConclusionKey;
     use super::ReducerQuery;
-    use super::QueryMap;
 
     pub(super) fn key_of(q: &ReducerQuery, ladder: &super::ClassLadder) -> Option<StoredKey> {
         let key = ConclusionKey::from_attachment(q.attachment)?;
@@ -9645,8 +9670,8 @@ mod stored {
         }
     }
 
-    type Answers = QueryMap<super::PathMemoKey, super::MemoEntry>;
-    type ByBag = QueryMap<crate::model::witnesses::BagId, (Answers, usize)>;
+    type Answers = crate::model::witnesses::QueryMap<super::PathMemoKey, super::MemoEntry>;
+    type ByBag = crate::model::witnesses::QueryMap<crate::model::witnesses::BagId, (Answers, usize)>;
 
     /// Bytes each half of `Kept` may hold, an estimate (`path_memo_entry_bytes`).
     /// Solving Math::BigFloat's rows with nothing kept takes twice the time.
