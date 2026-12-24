@@ -1,44 +1,78 @@
 //! What a type a source site states ([`StatedType`]) puts in the bag. The
 //! one place a stated type is opened: a producer hands it here whole.
 
+use serde::{Deserialize, Serialize};
+
 use super::{BoundType, OneValueKind, ParametricOp, ReturnExpr, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-use crate::model::file_analysis::{ClassTest, EngineKinds, GuardPredicate, LoaderConfigParam, ScopeId, Span, TypeConstraint};
+use crate::model::file_analysis::{ClassTest, EngineKinds, GuardPredicate, InferredType, LoaderConfigParam, ScopeId, Span, TypeConstraint};
 use crate::solver::value::questions::stated::{Stated, TemplateReader};
 
 /// The type a source site states, over the engine's kinds: what a pack's
 /// `annot_type` reads a spelling as and what the extractor mints.
 pub type StatedType = Stated<EngineKinds>;
 
+/// The bag keeper's right to open a [`StatedType`]: only the model can make
+/// one.
+pub struct Opener(pub(in crate::model) ());
+
+/// A type as the bag holds it, in a payload, a bound, a guard or a deferred
+/// return. The model reads and makes one; to anything else it is opaque, so
+/// a pack or a builder that turns what it states into a payload cannot match
+/// on the value there.
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct BagType(pub(in crate::model) InferredType);
+
+impl std::fmt::Debug for BagType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl From<StatedType> for BagType {
+    fn from(t: StatedType) -> BagType {
+        BagType(t.into_bag_value(Opener(())))
+    }
+}
+
+/// Tests compare what a site stated.
+#[cfg(test)]
+impl BagType {
+    pub fn raw(&self) -> &InferredType {
+        &self.0
+    }
+}
+
 /// A value the site itself is: a literal, an object of the class it names.
 impl From<StatedType> for WitnessPayload {
     fn from(t: StatedType) -> WitnessPayload {
-        WitnessPayload::InferredType(t.into_bag_value())
+        WitnessPayload::InferredType(t.into())
     }
 }
 
 /// A callable's return as its site states it.
 impl From<StatedType> for ReturnExpr {
     fn from(t: StatedType) -> ReturnExpr {
-        ReturnExpr::Concrete(t.into_bag_value())
+        ReturnExpr::Concrete(t.into())
     }
 }
 
 /// The bound a site states of its own knowledge, no spelling read.
 impl From<StatedType> for BoundType {
     fn from(t: StatedType) -> BoundType {
-        BoundType::Type(t.into_bag_value())
+        BoundType::Type(t.into())
     }
 }
 
 impl From<OneValueKind> for StatedType {
     fn from(kind: OneValueKind) -> StatedType {
-        StatedType::from_bag_value(kind.ty())
+        StatedType::from_bag_value(kind.ty(), Opener(()))
     }
 }
 
 impl GuardPredicate {
     pub fn is_type(t: StatedType, test: ClassTest) -> GuardPredicate {
-        GuardPredicate::IsType(t.into_bag_value(), test)
+        GuardPredicate::IsType(t.into(), test)
     }
 }
 
@@ -47,21 +81,21 @@ impl StatedType {
     // TODO(plugin-stated-types): the plugin API's payloads (`ConstraintParam`,
     // `CallContext::isa`, a declared return) hold a `StatedType` and this pair
     // goes; until then its callers are counted
-    // (`layering_tests::only_the_model_opens_a_stated_type`). Owner: plugin
+    // (`layering_tests::stated_types_cross_the_plugin_api_at_counted_sites`). Owner: plugin
     // API v2.
     pub fn from_plugin(declared: crate::solver::value::Value<EngineKinds>) -> StatedType {
-        StatedType::from_bag_value(declared)
+        StatedType::from_bag_value(declared, Opener(()))
     }
 
     /// The type as a plugin's callback is handed it.
     pub fn for_plugin(self) -> crate::solver::value::Value<EngineKinds> {
-        self.into_bag_value()
+        self.into_bag_value(Opener(()))
     }
 }
 
 impl TypeConstraint {
     pub fn stated(variable: String, scope: ScopeId, constraint_span: Span, t: StatedType) -> TypeConstraint {
-        TypeConstraint { variable, scope, constraint_span, inferred_type: t.into_bag_value() }
+        TypeConstraint { variable, scope, constraint_span, inferred_type: t.into() }
     }
 
     /// The witness that puts it in the bag: zero-width at the start of its
@@ -79,7 +113,7 @@ impl TypeConstraint {
 
 impl LoaderConfigParam {
     pub fn stated(variable: String, scope: ScopeId, in_role: String, fallback: StatedType) -> LoaderConfigParam {
-        LoaderConfigParam { variable, scope, in_role, fallback: fallback.into_bag_value() }
+        LoaderConfigParam { variable, scope, in_role, fallback: fallback.into() }
     }
 }
 
@@ -110,7 +144,7 @@ impl BoundType {
     /// type nothing can name (`auto`, `void`) states none.
     pub fn declared(t: Option<StatedType>) -> Option<BoundType> {
         let t = t.filter(StatedType::is_known)?;
-        Some(alias_edge(t).map_or_else(|t| BoundType::Type(t.into_bag_value()), BoundType::Edge))
+        Some(alias_edge(t).map_or_else(|t| BoundType::Type(t.into()), BoundType::Edge))
     }
 }
 
@@ -118,13 +152,13 @@ impl ReturnExpr {
     /// The receiver's class, or `fallback` where no call supplies one
     /// ([`ReturnExpr::ReceiverOr`]).
     pub fn receiver_or(fallback: StatedType) -> ReturnExpr {
-        ReturnExpr::ReceiverOr(fallback.into_bag_value())
+        ReturnExpr::ReceiverOr(fallback.into())
     }
 
     /// What a call passes from slot `from` on, under what the callable
     /// states of those slots itself ([`ReturnExpr::Passed`]).
     pub fn passed(from: Option<u32>, known: Vec<StatedType>) -> ReturnExpr {
-        ReturnExpr::Passed { from, known: known.into_iter().map(StatedType::into_bag_value).collect() }
+        ReturnExpr::Passed { from, known: known.into_iter().map(BagType::from).collect() }
     }
 
     /// `t` as the members of a class template read it: a mention of one of

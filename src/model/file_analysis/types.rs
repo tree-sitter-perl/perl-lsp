@@ -18,6 +18,7 @@ impl crate::solver::value::Kinds for EngineKinds {
     type Attachment = crate::model::witnesses::WitnessAttachment;
     type Lazy = crate::model::witnesses::LazyRhs;
     type Site = Span;
+    type Opener = crate::model::witnesses::Opener;
 
     fn solver_holds(name: u32) -> bool {
         crate::model::witnesses::solver::engine::solves(name)
@@ -54,7 +55,7 @@ pub struct TypeConstraint {
     pub variable: String,
     pub scope: ScopeId,
     pub constraint_span: Span,
-    pub inferred_type: InferredType,
+    pub inferred_type: crate::model::witnesses::BagType,
 }
 
 impl ParametricType {

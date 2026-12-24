@@ -2,7 +2,7 @@
 //! gated emissions, dispatch/guard resolution, enrichment indices.
 
 use super::*;
-use crate::model::witnesses::Reads;
+use crate::model::witnesses::{BagType, Reads};
 
 /// How many copies (`my $y = $x`) `hoped_read` follows back to the read.
 const MAX_HOPED_COPIES: usize = 8;
@@ -53,7 +53,7 @@ impl FileAnalysis {
             // rule's static type.
             let agreed = crate::model::file_analysis::join_all(&shapes, &self.type_order(module_index))
                 .filter(InferredType::is_settled)
-                .unwrap_or_else(|| m.fallback.clone());
+                .unwrap_or_else(|| m.fallback.0.clone());
             // Anchored at the parameter's binding token (a write marker at
             // its declaration retires what lies strictly before it), else
             // the scope's start.
@@ -66,7 +66,7 @@ impl FileAnalysis {
                 variable: m.variable.clone(),
                 scope: m.scope,
                 constraint_span: span,
-                inferred_type: agreed,
+                inferred_type: BagType(agreed),
             });
         }
     }
@@ -303,7 +303,7 @@ impl FileAnalysis {
                     mint.witnesses.push(Witness {
                         attachment: WitnessAttachment::Symbol(id),
                         source: WitnessSource::Plugin(em.plugin_id.clone()),
-                        payload: WitnessPayload::InferredType(rt.clone()),
+                        payload: WitnessPayload::InferredType(BagType(rt.clone())),
                         span: gs.span,
                     });
                     if matches!(gs.kind, SymKind::Method | SymKind::Sub) {
@@ -574,7 +574,7 @@ impl FileAnalysis {
                     variable: variable.to_string(),
                     scope: binding.scope,
                     constraint_span: binding.span,
-                    inferred_type: rt.clone(),
+                    inferred_type: BagType(rt.clone()),
                 });
             }
         }
@@ -913,7 +913,7 @@ impl FileAnalysis {
                     Undefness::MayBeUndef | Undefness::MayBeMissing | Undefness::Unsaid => continue,
                 },
                 // Rep `ref…eq` guards (HASH/ARRAY/CODE) name no class — residual.
-                GuardPredicate::IsType(tested, ClassTest::InstanceOf) => {
+                GuardPredicate::IsType(BagType(tested), ClassTest::InstanceOf) => {
                     let Some(target) = tested.class_name() else { continue };
                     let classes = self.dispatch_classes_of(&prior, module_index);
                     if self.answers_isa_itself(&classes, module_index) {
@@ -927,7 +927,7 @@ impl FileAnalysis {
                         IsA::Unsaid => continue,
                     }
                 }
-                GuardPredicate::IsType(tested, ClassTest::Exactly) => {
+                GuardPredicate::IsType(BagType(tested), ClassTest::Exactly) => {
                     let Some(target) = tested.class_name() else { continue };
                     if !prior.is_never_exactly(target, &ctx) {
                         continue;

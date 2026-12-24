@@ -359,13 +359,13 @@ impl FileAnalysis {
     /// tests that assert on raw seed state.
     #[cfg(test)]
     pub fn inferred_type(&self, var_name: &str, point: Point) -> Option<&InferredType> {
-        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
+        use crate::model::witnesses::{BagType, WitnessAttachment, WitnessPayload};
         let scope = self.scope_at(point)?;
         let place = Place::variable(self.variable_binding_of(var_name, point, scope).0);
         let mut best: Option<(&InferredType, Point)> = None;
         for w in self.witnesses.iter_attachment(&WitnessAttachment::Place(Box::new(place))) {
             if w.span.start > point { continue; }
-            let WitnessPayload::InferredType(t) = &w.payload else { continue };
+            let WitnessPayload::InferredType(BagType(t)) = &w.payload else { continue };
             if best.is_none() || w.span.start > best.unwrap().1 {
                 best = Some((t, w.span.start));
             }

@@ -26,6 +26,13 @@ impl From<&InferredType> for Shown {
     }
 }
 
+/// What the bag holds may be written, by a reader that may not open it.
+impl From<&crate::model::witnesses::BagType> for Shown {
+    fn from(held: &crate::model::witnesses::BagType) -> Shown {
+        Shown(held.0.clone())
+    }
+}
+
 impl From<&Shown> for Shown {
     fn from(shown: &Shown) -> Shown {
         shown.clone()
@@ -121,13 +128,13 @@ impl FileAnalysis {
     /// What the join of `sym`'s return arms widened, step by step: joined again
     /// from the arms, never read from storage.
     pub fn return_widening(&self, sym: SymbolId, module_index: Option<&dyn CrossFileLookup>) -> Vec<ShownWidening> {
-        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
+        use crate::model::witnesses::{BagType, WitnessAttachment, WitnessPayload};
         let arms: Vec<InferredType> = self
             .witnesses
             .for_attachment(&WitnessAttachment::SymbolReturnArm(sym))
             .iter()
             .filter_map(|w| match w.payload.written() {
-                WitnessPayload::InferredType(t) => Some(t.clone()),
+                WitnessPayload::InferredType(BagType(t)) => Some(t.clone()),
                 WitnessPayload::Edge(WitnessAttachment::Expr(span)) => self.expr_type_at_span(*span, module_index),
                 _ => None,
             })
