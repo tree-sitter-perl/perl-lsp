@@ -151,7 +151,7 @@ impl Spell<'_> {
     }
 
     /// `x` with every string in it that is such a name respelled.
-    fn names_in(&self, x: &mut serde_json::Value) {
+    pub(super) fn names_in(&self, x: &mut serde_json::Value) {
         use serde_json::Value;
         match x {
             Value::String(s) => s.clone_from(&self.name(s).unwrap_or_else(|| s.clone())),
@@ -162,10 +162,12 @@ impl Spell<'_> {
     }
 }
 
-/// What a file keeps for one key.
+/// What a file keeps for one key: its system as `S`, the equations written
+/// out for a reader elsewhere, or what one form of them is told by
+/// (`Equations`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum StoredRow {
-    System(StoredSystem),
+pub enum StoredRow<S = StoredSystem> {
+    System(S),
     /// The file answers nothing for the key, whatever is passed.
     Nothing,
     /// Read the file itself for the key.
@@ -173,118 +175,6 @@ pub enum StoredRow {
 }
 
 impl StoredRow {
-    /// How many equations the row writes out.
-    pub fn equations(&self) -> usize {
-        match self {
-            StoredRow::System(sys) => sys.eqs.len(),
-            StoredRow::Nothing | StoredRow::Decode(_) => 0,
-        }
-    }
-
-    /// A digest of what the row says, each type in it as `spell` spells it:
-    /// two rows with one digest answer every reader alike. The names of a
-    /// recursion's defs are presentation and take no part (`InferredType`'s
-    /// `Hash`). `None` for a row that is no system of its own: what the key
-    /// answers is then the file's to say.
-    ///
-    /// `waits` takes the calls the row's values wait on (`HoldsIf`) in the
-    /// order it meets them, and the digest says only which is which: what
-    /// each call is belongs to the asker, who digests it beside this.
-    pub fn digest(&self, spell: &Spell, waits: &mut Vec<u32>) -> Option<u64> {
-        use std::hash::{Hash, Hasher};
-        struct Digest<'s> {
-            h: std::collections::hash_map::DefaultHasher,
-            spell: &'s Spell<'s>,
-        }
-        impl std::io::Write for Digest<'_> {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                self.h.write(buf);
-                Ok(buf.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        impl Digest<'_> {
-            fn ty(&mut self, t: &InferredType) {
-                crate::solver::shared::hashed_whole(&self.spell.ty(t), &mut self.h);
-            }
-            fn opt(&mut self, t: &Option<InferredType>) {
-                t.is_some().hash(&mut self.h);
-                t.iter().for_each(|t| self.ty(t));
-            }
-            /// What names no type, by its wire form.
-            fn plain(&mut self, x: &impl Serialize) {
-                if self.spell.nameless.is_empty() {
-                    let _ = bincode::serialize_into(&mut *self, x);
-                } else if let Ok(mut x) = serde_json::to_value(x) {
-                    self.spell.names_in(&mut x);
-                    x.to_string().hash(&mut self.h);
-                }
-            }
-            fn args(&mut self, a: &StoredArgs) {
-                a.values.len().hash(&mut self.h);
-                a.values.iter().for_each(|t| self.ty(t));
-                self.plain(&a.gives);
-            }
-        }
-        let sys = match self {
-            StoredRow::Nothing => return Some(0),
-            StoredRow::Decode(_) => return None,
-            StoredRow::System(sys) => sys,
-        };
-        let mut d = Digest { h: Default::default(), spell };
-        d.ty(&sys.term);
-        for StoredEq { base, op } in &sys.eqs {
-            d.ty(base);
-            std::mem::discriminant(op).hash(&mut d.h);
-            match op {
-                StoredOp::Extend { hops, value, replaces } => {
-                    d.plain(&(hops, replaces));
-                    d.opt(value);
-                }
-                StoredOp::Relay { writes } => writes.iter().for_each(|(hops, v)| {
-                    d.plain(hops);
-                    d.opt(v);
-                }),
-                StoredOp::Opened { by } => d.plain(by),
-                StoredOp::Project(step) => d.plain(step),
-                StoredOp::Reference { hash } => d.plain(hash),
-                StoredOp::Ask { question, args, arity, demand, on_receiver, otherwise } => {
-                    match question {
-                        StoredQuestion::HoldsIf(on) | StoredQuestion::HoldsIfAny(on) => {
-                            let mut place = |w: &u32| {
-                                waits.iter().position(|x| x == w).unwrap_or_else(|| {
-                                    waits.push(*w);
-                                    waits.len() - 1
-                                }) as u32
-                            };
-                            let on: Vec<u32> = on.iter().map(&mut place).collect();
-                            let placed = match question {
-                                StoredQuestion::HoldsIfAny(_) => StoredQuestion::HoldsIfAny(on),
-                                _ => StoredQuestion::HoldsIf(on),
-                            };
-                            d.plain(&(placed, arity, demand, on_receiver));
-                        }
-                        question => d.plain(&(question, arity, demand, on_receiver)),
-                    }
-                    d.args(args);
-                    d.opt(otherwise);
-                }
-                StoredOp::Send { callee, args, exact, demand } => {
-                    d.plain(&(callee, exact, demand));
-                    d.args(args);
-                }
-                StoredOp::Frame => {}
-                StoredOp::When { class, value } => {
-                    d.plain(class);
-                    d.ty(value);
-                }
-            }
-        }
-        Some(d.h.finish())
-    }
-
     /// Whether the row says something about the file alone. A solve its
     /// budget cut says how far one query got, so it is kept for none.
     pub fn about_the_file(&self) -> bool {
@@ -365,6 +255,73 @@ fn demand_of(h: Handed) -> StoredDemand {
     StoredDemand { demand: h.demand, forwarded: h.forwarded }
 }
 
+/// `x` with each unknown in it named by `name`, less what no reader of a row
+/// can use.
+pub(super) fn portable(x: &InferredType, name: &dyn Fn(u32) -> Option<u32>) -> Result<InferredType, Unstorable> {
+    let x = without_operands(x);
+    match local_in(&x) {
+        Some(why) => Err(why),
+        None => Ok(rename(&x, name)),
+    }
+}
+
+/// The equation of the unknown `k` as it stands in this query, each type in
+/// it put through `to_local`.
+pub(super) fn equation(k: u32, to_local: &dyn Fn(&InferredType) -> Result<InferredType, Unstorable>) -> Result<StoredEq, Unstorable> {
+    let Some(Aux { base, op }) = engine::aux_of(k) else {
+        let Some(body) = engine::deferred_body(k) else { return Err(Unstorable::Deferred) };
+        return Ok(StoredEq { base: to_local(&body)?, op: StoredOp::Frame });
+    };
+    let args = |a: &PassedArgs| -> Result<StoredArgs, Unstorable> {
+        let values = a.iter().map(to_local).collect::<Result<Vec<_>, _>>()?;
+        Ok(StoredArgs { values, ..args_of(a) })
+    };
+    let op = match op {
+        AuxOp::Extend { hops, value, replaces } => {
+            StoredOp::Extend { hops, value: value.as_ref().map(to_local).transpose()?, replaces }
+        }
+        AuxOp::Relay { writes } => StoredOp::Relay {
+            writes: writes
+                .into_iter()
+                .map(|(hops, v)| Ok((hops, v.as_ref().map(to_local).transpose()?)))
+                .collect::<Result<Vec<_>, Unstorable>>()?,
+        },
+        AuxOp::Opened { by } => StoredOp::Opened { by },
+        AuxOp::Project(step) => StoredOp::Project(step),
+        AuxOp::Member(read) => StoredOp::Project(read.step),
+        AuxOp::Reference { hash } => StoredOp::Reference { hash },
+        AuxOp::When { class, value } => StoredOp::When { class, value: to_local(&value)? },
+        AuxOp::Send(call) => match call.home {
+            engine::SendHome::Index => StoredOp::Send { callee: call.callee, args: args(&call.args)?, exact: call.exact, demand: demand_of(call.demand) },
+            engine::SendHome::Bag(_) => return Err(Unstorable::Send),
+        },
+        AuxOp::Ask(ask) => {
+            if ask.answer.as_ref().is_some_and(|a| *a != engine::outside()) {
+                return Err(Unstorable::Filled);
+            }
+            let question = match ask.question {
+                Question::Call(c) if c.is_portable() => StoredQuestion::Call(c),
+                Question::Call(_) => return Err(Unstorable::LocalCallee),
+                Question::Read(att) if ConclusionKey::from_attachment(&att).is_some() => StoredQuestion::Read(att),
+                Question::Read(_) => return Err(Unstorable::LocalRead),
+                Question::Stated(re) if re.stands_alone() => StoredQuestion::Stated(re),
+                Question::Stated(_) => return Err(Unstorable::Stated),
+                Question::HoldsIf(waits) => StoredQuestion::HoldsIf(waits),
+                Question::HoldsIfAny(waits) => StoredQuestion::HoldsIfAny(waits),
+            };
+            StoredOp::Ask {
+                question,
+                args: args(&ask.args)?,
+                arity: ask.arity,
+                demand: demand_of(ask.demand),
+                on_receiver: ask.on_receiver,
+                otherwise: ask.otherwise.as_ref().map(to_local).transpose()?,
+            }
+        }
+    };
+    Ok(StoredEq { base: to_local(&base)?, op })
+}
+
 /// `t`'s system as it stands in this query, spelled to be stored.
 pub fn store(t: &InferredType) -> Result<StoredSystem, Unstorable> {
     if crate::util::query_budget::spent().is_some() {
@@ -383,71 +340,12 @@ pub fn store(t: &InferredType) -> Result<StoredSystem, Unstorable> {
             })
         })
     };
-    let to_local = |x: &InferredType| -> Result<InferredType, Unstorable> {
-        let x = without_operands(x);
-        if let Some(why) = local_in(&x) {
-            return Err(why);
-        }
-        Ok(rename(&x, &name_locally))
-    };
+    let to_local = |x: &InferredType| portable(x, &name_locally);
     let term = to_local(t)?;
     let mut eqs = Vec::new();
     loop {
         let Some(k) = local.borrow().1.get(eqs.len()).copied() else { break };
-        let k = &k;
-        let Some(Aux { base, op }) = engine::aux_of(*k) else {
-            let Some(body) = engine::deferred_body(*k) else { return Err(Unstorable::Deferred) };
-            eqs.push(StoredEq { base: to_local(&body)?, op: StoredOp::Frame });
-            continue;
-        };
-        let args = |a: &PassedArgs| -> Result<StoredArgs, Unstorable> {
-            let values = a.iter().map(&to_local).collect::<Result<Vec<_>, _>>()?;
-            Ok(StoredArgs { values, ..args_of(a) })
-        };
-        let op = match op {
-            AuxOp::Extend { hops, value, replaces } => {
-                StoredOp::Extend { hops, value: value.as_ref().map(&to_local).transpose()?, replaces }
-            }
-            AuxOp::Relay { writes } => StoredOp::Relay {
-                writes: writes
-                    .into_iter()
-                    .map(|(hops, v)| Ok((hops, v.as_ref().map(&to_local).transpose()?)))
-                    .collect::<Result<Vec<_>, Unstorable>>()?,
-            },
-            AuxOp::Opened { by } => StoredOp::Opened { by },
-            AuxOp::Project(step) => StoredOp::Project(step),
-            AuxOp::Member(read) => StoredOp::Project(read.step),
-            AuxOp::Reference { hash } => StoredOp::Reference { hash },
-            AuxOp::When { class, value } => StoredOp::When { class, value: to_local(&value)? },
-            AuxOp::Send(call) => match call.home {
-                engine::SendHome::Index => StoredOp::Send { callee: call.callee, args: args(&call.args)?, exact: call.exact, demand: demand_of(call.demand) },
-                engine::SendHome::Bag(_) => return Err(Unstorable::Send),
-            },
-            AuxOp::Ask(ask) => {
-                if ask.answer.as_ref().is_some_and(|a| *a != engine::outside()) {
-                    return Err(Unstorable::Filled);
-                }
-                let question = match ask.question {
-                    Question::Call(c) if c.is_portable() => StoredQuestion::Call(c),
-                    Question::Call(_) => return Err(Unstorable::LocalCallee),
-                    Question::Read(att) if ConclusionKey::from_attachment(&att).is_some() => StoredQuestion::Read(att),
-                    Question::Read(_) => return Err(Unstorable::LocalRead),
-                    Question::Stated(re) if re.stands_alone() => StoredQuestion::Stated(re),
-                    Question::Stated(_) => return Err(Unstorable::Stated),
-                    Question::HoldsIf(waits) => StoredQuestion::HoldsIf(waits),
-                    Question::HoldsIfAny(waits) => StoredQuestion::HoldsIfAny(waits),
-                };
-                StoredOp::Ask {
-                    question,
-                    args: args(&ask.args)?,
-                    arity: ask.arity,
-                    demand: demand_of(ask.demand),
-                    on_receiver: ask.on_receiver,
-                    otherwise: ask.otherwise.as_ref().map(&to_local).transpose()?,
-                }
-            }
-        };
-        eqs.push(StoredEq { base: to_local(&base)?, op });
+        eqs.push(equation(k, &to_local)?);
     }
     if crate::util::query_budget::spent().is_some() {
         return Err(Unstorable::Spent);

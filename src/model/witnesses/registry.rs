@@ -10233,7 +10233,7 @@ impl ReducerRegistry {
     fn residual_row(&self, full: &crate::model::file_analysis::FileAnalysis, q: &ReducerQuery, ladder: &ClassLadder) -> super::solver::stored::StoredRow {
         let bag = full.witnesses.id();
         let mut solved = EdgeMemo { answers: with_scope_held(|kept: &mut stored::Kept| kept.take(bag)), ..Default::default() };
-        let (row, _) = self.edge_row(full, super::IndexReads::residual(), &q.derive(q.attachment), |q| ladder.keep_arity(q), &mut solved);
+        let (row, _) = self.edge_row(full, super::IndexReads::residual(), &q.derive(q.attachment), |q| ladder.keep_arity(q), &mut solved, super::solver::stored::store);
         with_scope_held(|kept: &mut stored::Kept| kept.put(bag, solved.answers));
         row
     }
@@ -10243,15 +10243,17 @@ impl ReducerRegistry {
     /// where it stops. `solved` holds what
     /// other keys of the same bag answered, and takes what this one adds.
     /// With the row, what the answer read of how it was asked: an ask that
-    /// differs only in the rest has the same system.
-    pub(crate) fn edge_row(
+    /// differs only in the rest has the same system. `write` takes the system
+    /// down while the run's unknowns still stand.
+    pub(crate) fn edge_row<S>(
         &self,
         full: &crate::model::file_analysis::FileAnalysis,
         reads: super::IndexReads,
         ask: &ReducerQuery,
         shape: impl for<'q> Fn(ReducerQuery<'q>) -> ReducerQuery<'q>,
         solved: &mut EdgeMemo,
-    ) -> (super::solver::stored::StoredRow, super::Binders) {
+        write: impl FnOnce(&InferredType) -> Result<S, super::solver::stored::Unstorable>,
+    ) -> (super::solver::stored::StoredRow<S>, super::Binders) {
         use super::solver::engine as eng;
         let ctx = full.bag_context_reading(reads);
         let nargs = ask.args().iter().count() as u32;
@@ -10285,7 +10287,7 @@ impl ReducerRegistry {
                 crate::util::ghost_stats::count(why.tag());
                 super::solver::stored::StoredRow::Decode(why)
             }
-            ReducedValue::Type(t) => match super::solver::stored::store(t) {
+            ReducedValue::Type(t) => match write(t) {
                 Ok(sys) => super::solver::stored::StoredRow::System(sys),
                 Err(why) => {
                     crate::util::ghost_stats::count(why.tag());
@@ -11184,7 +11186,7 @@ pub(crate) struct EdgeMemo {
     by_reads: ReadKeyed,
     write_folds: RunFolds,
     /// What the answers name: the questions the runs left for other files.
-    exits: super::solver::engine::Exits,
+    pub(crate) exits: super::solver::engine::Exits,
 }
 
 /// The stored-system key of an ask, and the clean answers one residual run
