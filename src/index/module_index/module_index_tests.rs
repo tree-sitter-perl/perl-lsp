@@ -3985,3 +3985,42 @@ fn a_string_test_takes_in_the_ref_string_it_reads() {
     assert!(off.is_some(), "a value");
     assert_eq!(on, off, "rows on reads as rows off");
 }
+
+
+/// A class handed up through `ref($p) || $p` and `SUPER::new` is the caller's
+/// where parent and child share a file too: while that file's answer is
+/// stored the receiver is not known yet, which is not a receiver naming no
+/// class.
+// TODO(receiver-string-term) (owner: the solver/engine unification): a
+// receiver that is only `ref($p)`, `$p` not known yet, goes in as the string
+// and not as the class it will name, so the parent's own `ref($p)` reads a
+// string and the answer stays open. Rule: the solver reads a receiver through
+// a term for `into_invocant`, as the engine reads a known one.
+#[test]
+fn a_class_handed_up_within_one_file_is_the_callers() {
+    let parents = ["my $p = shift; my $class = ref($p) || $p; return bless {}, $class", "my $class = shift; return bless {}, $class"];
+    let children = ["my $p = shift; my $class = ref($p) || $p; return $class->SUPER::new(@_)", "my $p = shift; my $class = ref($p); return $class->SUPER::new", "my $class = shift; return $class->SUPER::new"];
+    for parent in parents {
+        for child in children {
+            let a = parse_source_to_cached(&format!("package Kid;\nour @ISA = ('Base');\nsub new {{ {child} }}\npackage Base;\nsub new {{ {parent} }}\n1;\n"), "Kid");
+            let mut parser = tree_sitter::Parser::new();
+            parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+            let src = "use Kid;\nmy $q = Kid->new;\n1;\n";
+            let fa = crate::build::builder::build(&parser.parse(src, None).unwrap(), src.as_bytes());
+            let mut answers = Vec::new();
+            for idx in [ModuleIndex::new_for_test(), index_keeping_rows_in_memory()] {
+                idx.register_workspace_module(a.path.to_path_buf(), Arc::clone(&a.analysis));
+                for _ in 0..2 {
+                    let t = fa.inferred_type_via_bag_ctx("$q", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0)), Some(&idx));
+                    answers.push(t);
+                }
+            }
+            let names_kid = |t: &Option<InferredType>| match t {
+                Some(InferredType::Open(known)) if child.contains("ref($p);") => known.class_name() == Some("Kid"),
+                Some(t) => *t == InferredType::ClassName("Kid".into()),
+                None => false,
+            };
+            assert!(answers.iter().all(names_kid), "{parent} / {child}: {answers:?}");
+        }
+    }
+}
