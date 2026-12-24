@@ -4,9 +4,14 @@
 use super::*;
 use crate::model::witnesses::{ReadPoint, Reads};
 
-/// The keys of the closed hash `read` gives, where it lacks `key`. Asked of
-/// that one key; the others' names are read once there is a typo to report.
+/// The keys of the closed hash `read` gives, where it lacks `key`. Whether it
+/// is closed comes first: every keyed read of one value asks that one
+/// question, where each asking after its own key walks the value's writes by
+/// itself. The other keys' names are read once there is a typo to report.
 fn keys_lacking(key: &str, read: impl Fn(Reads) -> Option<InferredType>) -> Option<Vec<String>> {
+    if !read(Reads::Top)?.is_closed_hash() {
+        return None;
+    }
     read(Reads::Under(&[WriteKey::Hash(key.to_string())]))?.closed_keys_lacking(key)?;
     read(Reads::Keys)?.closed_keys_lacking(key)
 }

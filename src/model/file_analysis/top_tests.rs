@@ -100,3 +100,29 @@ fn a_guard_on_the_invocant_says_nothing() {
     let fa = build("package P; use strict;\nsub m { my ($self) = @_; if (defined $self) { print 1 } }\n1;\n");
     assert!(fa.guard_redundancies(None).is_empty());
 }
+
+/// A key the table was made with and then lost is one it lacks.
+#[test]
+fn a_deleted_key_is_lacking() {
+    let fa = build(
+        "use strict; my $t = { a => 1, b => 2 };
+delete $t->{a};
+print $t->{a};
+",
+    );
+    let typos = fa.closed_shape_key_typos(None);
+    assert_eq!(typos.iter().map(|t| (t.key.as_str(), t.span.start.row)).collect::<Vec<_>>(), [("a", 2)]);
+}
+
+/// Reads of a value that N calls may have written ask one question between
+/// them: each call is stepped over once, not once for every key read after it.
+#[test]
+fn keyed_reads_of_a_handed_out_value_share_their_question() {
+    let steps: String = (0..40).map(|i| format!("Other::log($h, {i}); print $h->{{k{i}}};\n")).collect();
+    let fa = build(&format!("use strict; sub run {{ my ($h) = @_;\n{steps}}}\n"));
+    let _pass = fa.query_pass(None);
+    let before = crate::model::witnesses::query_rec_bodies();
+    assert!(fa.closed_shape_key_typos(None).is_empty());
+    let bodies = crate::model::witnesses::query_rec_bodies() - before;
+    assert!(bodies <= 400, "{bodies} attachments reduced");
+}

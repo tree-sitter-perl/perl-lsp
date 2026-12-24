@@ -242,7 +242,7 @@ marked otherwise; the drain re-derived each rationale against current code.
   filters light up unchanged. `docs/adr/narrowing-diagnostics.md` (C/C++
   applicability matrix).
 - **C/C++ `unresolved-method` (D8)** — the facts resolve (verified: a cpp
-  receiver types to its class via `expr_type_at_span`, classes mint
+  receiver types to its class via `expr_type_whole`, classes mint
   `SymKind::Class`, inheritance rides `package_parents`, and the
   `class_has_unresolved_ancestor` valve silences the unscanned-base case).
   Blocked on **macro member-injection**: a `#define … void run();` /
