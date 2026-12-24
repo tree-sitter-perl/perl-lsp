@@ -422,33 +422,26 @@ fn a_kind_guard_drops_a_guessed_invocant_only_on_its_own_side() {
         "my $t = ref $f; if ($t eq 'HASH') { GONE } KEPT;",
         "if (UNIVERSAL::isa($f, 'HASH')) { KEPT } KEPT;",
     ];
-    // How the sub takes its first argument, and what a call on it spells.
-    let heads = [("my ($f) = @_;", "$f"), ("my ($self) = @_;", "$self"), ("my $f = shift;", "$f"), ("", "$_[0]")];
+    // The other ways a sub takes its first argument, and what a call on it spells.
+    let heads = [("my ($self) = @_;", "$self", bodies[0]), ("my $f = shift;", "$f", bodies[0]), ("", "$_[0]", bodies[0])];
     let mut src = String::from("package R; use Scalar::Util qw(blessed reftype);\nsub new { my $c = shift; return bless {}, $c }\nsub tmpl { 1 }\n");
     let (mut kept, mut gone) = (Vec::new(), Vec::new());
-    for (head, var) in heads {
-        for (i, body) in bodies.iter().enumerate() {
-            // A closure has its own `@_`, and a tag held in a scalar is
-            // traced to a variable, never to an element.
-            if var == "$_[0]" && (body.contains("sub {") || body.starts_with("my $t = ref $f")) {
-                continue;
-            }
-            let row = src.matches('\n').count();
-            let mut line = format!("sub s{row}_{i} {{ {head} ");
-            let mut rest = body.replace("$f", var);
-            while let Some(at) = rest.find("KEPT").into_iter().chain(rest.find("GONE")).min() {
-                let sites = if rest[at..].starts_with("KEPT") { &mut kept } else { &mut gone };
-                line.push_str(&rest[..at]);
-                line.push_str(var);
-                line.push_str("->");
-                sites.push((row, line.len()));
-                line.push_str("tmpl");
-                rest = rest[at + 4..].to_string();
-            }
-            src.push_str(&line);
-            src.push_str(&rest);
-            src.push_str(" }\n");
+    for (i, (head, var, body)) in bodies.iter().map(|b| ("my ($f) = @_;", "$f", *b)).chain(heads).enumerate() {
+        let row = src.matches('\n').count();
+        let mut line = format!("sub s{i} {{ {head} ");
+        let mut rest = body.replace("$f", var);
+        while let Some(at) = rest.find("KEPT").into_iter().chain(rest.find("GONE")).min() {
+            let sites = if rest[at..].starts_with("KEPT") { &mut kept } else { &mut gone };
+            line.push_str(&rest[..at]);
+            line.push_str(var);
+            line.push_str("->");
+            sites.push((row, line.len()));
+            line.push_str("tmpl");
+            rest = rest[at + 4..].to_string();
         }
+        src.push_str(&line);
+        src.push_str(&rest);
+        src.push_str(" }\n");
     }
     src.push_str("1;\n");
 
