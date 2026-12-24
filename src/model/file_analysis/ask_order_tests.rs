@@ -205,6 +205,155 @@ fn a_part_stored_over_holds_the_value_stored() {
     }
 }
 
+/// `ref $x` where `$x` is an object, or a hash by what is read of it: the
+/// string names the object's class whichever of the two was known first.
+/// From Math::BigFloat.
+#[test]
+fn a_ref_of_an_object_that_may_be_a_hash_names_its_class() {
+    let src = r#"sub copy {
+    my ($x, $class);
+    if (ref($_[0])) {
+        $x = shift;
+        $class = ref($x);
+    }
+    my $copy = bless {}, $class;
+    $copy->{_m} = $LIB->_copy($x->{_m});
+    $x->{_m} = $LIB->_lsft($x->{_m}, $x->{_e}, 10);
+    sub bdec {
+        $x->{sign} = "+" if $LIB->_is_zero($x->{_m});
+    }
+}
+1;
+"#;
+    let fa = same_from_either_end(src);
+    let made = fa.inferred_type_via_bag_ctx("$copy", crate::model::witnesses::ReadPoint::position(at(src, "$copy->{_m}")), None);
+    assert!(made.as_ref().is_some_and(|t| t.receiver_arms().iter().any(|a| a.class_name() == Some("main"))), "{made:?}");
+}
+
+/// A call that answers nothing is a value nothing types where a loop joins
+/// it: closed as "no answer", the loop read the `undef` it was entered with.
+#[test]
+fn a_loop_over_a_call_nothing_types_is_untyped() {
+    same_from_either_end(r#"my $x;
+while ($c--) { $x = f1($x); }
+1;
+"#);
+}
+
+/// A sub that only calls itself gives nothing, at each call and as a whole:
+/// one call read as "no answer" beside the other read as nothing.
+#[test]
+fn two_calls_a_sub_makes_of_itself_are_one_value() {
+    same_from_either_end(r#"sub f2 { my ($self, $c) = @_;
+    return f2($g);
+    $self->f2($g);
+}
+1;
+"#);
+}
+
+/// `exit` and `die` past a call that comes back only through this sub: each
+/// way it ends is found once the one before it is.
+#[test]
+fn how_a_sub_ends_can_hang_on_how_it_ended() {
+    same_from_either_end(r#"sub f0 { my ($self, $c) = @_;
+    if ($self->f2($x)) { }
+}
+$h{k} = f0($y);
+sub f2 {
+    if ($c) { return { }; }
+    $x = A->f2($g);
+    f0($y);
+    die 'e';
+}
+1;
+"#);
+}
+
+/// Every write of `$g` is a call that never comes back: a join only its own
+/// arms enter holds nothing, not anything.
+#[test]
+fn a_write_of_a_call_that_exits_is_no_value() {
+    same_from_either_end(r#"package A;
+my ($g, @l, %h);
+sub f0 { $g = f1($g); $g ||= f1($g); }
+sub f1 { exit; }
+1;
+"#);
+}
+
+/// The same where the only arm is the join's own place.
+#[test]
+fn a_join_its_own_place_enters_holds_nothing() {
+    same_from_either_end(r#"my ($g, @l, %h);
+sub f1 {
+    return f3($x);
+}
+sub f2 { $g->{k} = [$x, f1($g)]; }
+sub f3 {
+    exit;
+}
+1;
+"#);
+}
+
+/// `||` past a key nothing wrote: a value that is only undef or missing has
+/// no defined part, marked missing or not.
+#[test]
+fn a_missing_key_is_not_defined() {
+    same_from_either_end(r#"my ($g, @l, %h);
+my ($x, $y);
+while ($c--) { $g ||= $x->{k}; }
+1;
+"#);
+}
+
+/// A reference taken to a list the solver still holds is solved with it,
+/// whatever stands beside the name.
+#[test]
+fn a_reference_to_a_list_still_being_solved_waits_for_it() {
+    same_from_either_end(r#"package A;
+my ($g, @l, %h);
+sub f0 { my ($self, $c) = @_; push @l, [$g, $self->f0($c)]; }
+sub f1 { push @l, 1; $g->{k} = \@l; return [$c, 1]; }
+sub f2 { @l = (\@l, @l); }
+1;
+"#);
+}
+
+/// The list, the hash in it and the reference back are one recursion from
+/// each of its members.
+#[test]
+fn a_list_holds_a_hash_that_holds_the_list() {
+    same_from_either_end(r#"my ($g, @l, %h);
+sub f1 {
+    push @l, \%h;
+    return \@l;
+}
+sub f2 {
+    $h{k} = \@l;
+}
+1;
+"#);
+}
+
+/// `$x = f0($c)` asks for one value of the list `f1` gives: how many it
+/// holds, never the list, though the call is on its own path.
+#[test]
+fn a_recursive_call_for_one_value_is_not_the_list() {
+    same_from_either_end(r#"package A;
+use strict;
+sub f0 {
+    f1($x);
+}
+sub f1 { my ($x, $y);
+    if ($c) { $x = f0($c); }
+    @l = ($x, @l);
+}
+1;
+"#);
+}
+
 /// `n` subs that each write and read one file variable, the writes of the
 /// kinds in `kinds` in turn, and with `closures` one made after every tenth.
 fn subs_sharing_a_variable(n: usize, kinds: &[&str], closures: bool) -> String {
