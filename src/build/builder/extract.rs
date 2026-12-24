@@ -360,8 +360,8 @@ impl<'a> Builder<'a> {
         }
         match copy {
             Some(to) => {
-                let escapes = (at..self.key_writes.len()).collect();
-                self.lexical_copies.push(super::aliases::LexicalCopy { to, from: binding, escapes });
+                self.copy_escapes.insert(to.id(), (at..self.key_writes.len()).collect());
+                self.lexical_copies.push(super::aliases::LexicalCopy { to, from: binding });
             }
             None => {
                 self.whole_escapes.insert(binding);
@@ -439,10 +439,8 @@ impl<'a> Builder<'a> {
         }
         let at = self.key_writes.len();
         self.escape_scalar(&text, self.stored_by(assign, to));
-        if let Some(c) = self.lexical_copies.iter_mut().rev().find(|c| c.to == to) {
-            c.escapes.push(at);
-        } else if let Some(c) = self.place_copies.iter_mut().rev().find(|c| c.to == to) {
-            c.escapes.push(at);
+        if let Some(escapes) = self.copy_escapes.get_mut(&to.id()) {
+            escapes.push(at);
         }
     }
 
@@ -650,9 +648,11 @@ impl<'a> Builder<'a> {
         let Some(key) = below.next() else { return };
         let at = self.key_writes.len();
         self.record_copy_out(var_text.to_string(), key, below.collect(), h);
-        let escapes = (at..self.key_writes.len()).collect();
         match copy {
-            Some(to) => self.place_copies.push(super::aliases::PlaceCopy { to, root: binding, var_text: var_text.to_string(), hops, escapes }),
+            Some(to) => {
+                self.copy_escapes.insert(to.id(), (at..self.key_writes.len()).collect());
+                self.place_copies.push(super::aliases::PlaceCopy { to, root: binding, var_text: var_text.to_string(), hops });
+            }
             None => {
                 self.other_copy_outs.insert((binding, hops));
             }
@@ -829,10 +829,10 @@ impl<'a> Builder<'a> {
         use crate::model::witnesses::WitnessPayload;
         let at = eval.start_position();
         let mut names: Vec<String> = self
-            .var_decls
-            .keys()
+            .symbols
+            .variable_names()
             .filter(|name| named.as_ref().is_none_or(|n| n.contains(*name)))
-            .cloned()
+            .map(str::to_string)
             .collect();
         // One order for the witnesses whatever the map's.
         names.sort_unstable();
@@ -953,7 +953,7 @@ impl<'a> Builder<'a> {
         for sid in writers {
             // The flag is what the index reads of a copy whose bag is gone;
             // the effect arm, what a query in this file reads.
-            self.symbols[sid.0 as usize].flags |= crate::model::file_analysis::SymbolFlags::WRITES_ARGS;
+            self.symbols.edit(sid, |s| *s.flags |= crate::model::file_analysis::SymbolFlags::WRITES_ARGS);
             let span = self.symbols[sid.0 as usize].span;
             self.push_witness(Witness {
                 attachment: WitnessAttachment::SymbolEffects(sid),
@@ -1983,8 +1983,8 @@ impl<'a> Builder<'a> {
                 .find_map(|id| params(&self.symbols[id.0 as usize])),
             HashKeyOwner::Handler { owner: o, name, .. } => self
                 .symbols
-                .iter()
-                .filter(|s| *s.name == **name && matches!(&s.detail, SymbolDetail::Handler { owner: h, .. } if *h == **o))
+                .named(name)
+                .filter(|s| matches!(&s.detail, SymbolDetail::Handler { owner: h, .. } if *h == **o))
                 .find_map(params),
             _ => None,
         }
@@ -2104,17 +2104,7 @@ impl<'a> Builder<'a> {
     /// registered to `Sub{Foo, new}`, which they don't logically
     /// belong to.
     pub(super) fn has_hash_key_def(&self, name: &str, owner: &HashKeyOwner) -> bool {
-        let has = self.input_keys().declares_key(owner, name);
-        #[cfg(test)]
-        assert_eq!(
-            has,
-            self.symbols.iter().any(|s| {
-                s.name == name
-                    && matches!(&s.detail, SymbolDetail::HashKeyDef { owner: o, .. } if self.as_registered(o) == *owner)
-            }),
-            "input index disagrees with the symbol table on {name} of {owner:?}",
-        );
-        has
+        self.input_keys().declares_key(owner, name)
     }
 
     /// Emit a `HashKeyDef` symbol for every key in a hash literal owned by

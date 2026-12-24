@@ -1386,10 +1386,7 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
     let mut matches: Vec<(String, Arc<file_analysis::CachedModule>)> = Vec::new();
     module_index.for_each_registered_file(&mut |cm| {
         let analysis = file_analysis::CrossFileLookup::whole_present(&module_index, cm);
-        let has_package = analysis.symbols().iter().any(|s| {
-            matches!(s.kind, SymKind::Package | SymKind::Class)
-                && s.name == package_name
-        });
+        let has_package = analysis.symbols().types_named(package_name).next().is_some();
         if has_package {
             matches.push((cm.path.display().to_string(), Arc::clone(cm)));
         }

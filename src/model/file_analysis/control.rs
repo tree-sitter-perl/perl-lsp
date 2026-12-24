@@ -1805,13 +1805,16 @@ pub enum UntracedAt {
 /// TODO(closure-call-writes): the write reaches the variable only where the
 /// body is called; that needs to know which calls can run it. Owner: the
 /// whole-program analysis epic.
-pub fn body_joins(
+pub fn body_joins<'r, R>(
     scopes: &[super::Scope],
-    symbols: &[super::Symbol],
+    symbols: &super::SymbolTable,
     bodies: &[CallableBody],
-    refs: &[super::Ref],
+    refs: &'r R,
     writes: &[BoundWrite],
-) -> Vec<crate::model::witnesses::Witness> {
+) -> Vec<crate::model::witnesses::Witness>
+where
+    &'r R: IntoIterator<Item = &'r super::Ref>,
+{
     use super::{Binding, Place, RefKind};
     use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment, WitnessPayload, WitnessSource, JOIN_SOURCE};
     if bodies.is_empty() || writes.is_empty() {
@@ -1845,7 +1848,7 @@ pub fn body_joins(
     // A write whose body reads the variable ahead of it may store what the
     // body found there, grown (`$x = [$x]`): the value waits on the entry.
     let mut read_at: HashMap<super::SymbolId, Vec<Point>> = HashMap::new();
-    for r in refs.iter().filter(|r| matches!(r.access, super::AccessKind::Read)) {
+    for r in refs.into_iter().filter(|r| matches!(r.access, super::AccessKind::Read)) {
         if let Some(sid) = r.resolved_symbol().filter(|sid| written.contains_key(sid)) {
             read_at.entry(sid).or_default().push(r.span.start);
         }
@@ -2084,7 +2087,7 @@ impl<'w> EntryWrites<'w> {
 /// `WitnessBag::confine_writes`.
 pub fn confined_writes(
     scopes: &[super::Scope],
-    symbols: &[super::Symbol],
+    symbols: &super::SymbolTable,
     bodies: &[CallableBody],
     writes: &[BoundWrite],
 ) -> HashMap<(crate::model::witnesses::WitnessAttachment, Point), Option<Point>> {
@@ -2740,8 +2743,8 @@ impl super::FileAnalysis {
             // A promoted parameter is the member, set as the call begins.
             let promoted = self
                 .symbols
-                .iter()
-                .filter(|s| s.kind == SymKind::Field && s.name == *name && s.package.as_deref() == Some(class))
+                .named_in(name, Some(class))
+                .filter(|s| s.kind == SymKind::Field)
                 .find_map(|s| {
                     self.declared_together(s)
                         .find(|t| t.scope == ctor_body && t.kind != SymKind::HashKeyDef)

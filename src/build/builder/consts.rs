@@ -109,33 +109,19 @@ impl<'a> Builder<'a> {
         Binding::Package(use_pkg.unwrap_or("main").to_string(), name.to_string())
     }
 
-    /// The innermost declaration of `name` visible at `at`: the scope
-    /// chain innermost-out, the latest declaration at or before `at`.
+    /// The declaration a use of `name` at `at` binds to, of those the walk
+    /// has reached, or the one whose statement `at` opens.
     fn visible_variable_decl(&self, name: &str, at: Point, scope: ScopeId, use_pkg: Option<&str>) -> Option<SymbolId> {
-        let by_scope = self.var_decls.get(name)?;
-        for sid in crate::model::file_analysis::lookup_chain(&self.scopes, scope).scopes() {
-            if let Some(decls) = by_scope.get(&sid) {
-                let hit = decls.iter().rev().find(|&&id| {
-                    let sym = &self.symbols[id.0 as usize];
-                    // A global minted from its uses declares nothing: its
-                    // uses bind by package, as `FileAnalysis::variable_use`
-                    // binds them.
-                    let minted = matches!(
-                        &sym.detail,
-                        crate::model::file_analysis::SymbolDetail::Variable {
-                            decl_kind: crate::model::file_analysis::DeclKind::Implicit | crate::model::file_analysis::DeclKind::Mention,
-                            ..
-                        }
-                    );
-                    !minted && sym.in_view().at(at)
-                        && super::fold::our_gate_admits(super::fold::our_gate(sym), use_pkg)
-                });
-                if let Some(&id) = hit {
-                    return Some(id);
-                }
-            }
+        use crate::model::file_analysis::{variable_use, FieldsSeen, VariableUse};
+        let chain = crate::model::file_analysis::lookup_chain(&self.scopes, scope);
+        let opened = |scope| self.symbols.variable_opened_at(name, scope, at, use_pkg.unwrap_or("main"));
+        if let Some(id) = chain.scopes().find_map(opened) {
+            return Some(id);
         }
-        None
+        match variable_use(name, at, chain, use_pkg, &PERL_SPELLINGS, &self.symbols, FieldsSeen::AsDeclared) {
+            VariableUse::Declared(id) => Some(id),
+            VariableUse::Global { .. } | VariableUse::GatedOur => None,
+        }
     }
 
     /// The write `read` sees: one reaching its site, which skips the

@@ -484,7 +484,7 @@ impl WitnessAttachment {
     /// nothing.
     pub fn recursion_name(
         &self,
-        symbols: &[crate::model::file_analysis::Symbol],
+        symbols: &crate::model::file_analysis::SymbolTable,
         file: Option<&std::path::Path>,
     ) -> Option<crate::model::file_analysis::DefName> {
         use crate::model::file_analysis::{Binding, DeclSite, DefName, RecName, SymKind, Symbol};
@@ -495,7 +495,7 @@ impl WitnessAttachment {
             WitnessAttachment::Variable { name, scope } => {
                 // The one variable of this name the scope declares; a
                 // redeclaration leaves the name without a site.
-                let mut decls = symbols.iter().filter(|s| s.kind == SymKind::Variable && s.scope == *scope && s.name == *name);
+                let mut decls = symbols.variables_named_in(name, *scope).filter(|s| s.kind == SymKind::Variable);
                 let site = match (decls.next(), decls.next()) {
                     (Some(s), None) => at(s),
                     _ => None,

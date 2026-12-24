@@ -411,7 +411,7 @@ fn collect_diagnostics_once(
         }
 
         // Skip locally defined subs
-        if !analysis.symbols_named(name).is_empty() {
+        if analysis.symbols().declares(name) {
             continue;
         }
 
@@ -557,9 +557,7 @@ fn collect_diagnostics_once(
         // neither local nor cached is external/uninstalled — stay silent, we
         // can't enumerate its methods. The complete-ancestry valve below is
         // the shared honest-silent guard for both.
-        let is_local_class = analysis.symbols().iter().any(|s| {
-            matches!(s.kind, FaSymKind::Class | FaSymKind::Package) && s.name == class_name
-        });
+        let is_local_class = analysis.symbols().types_named(class_name).next().is_some();
         let is_cached_class =
             options.unresolved_method_cross_file && module_index.get_cached(class_name, Acquire::Land).is_some();
         if !is_local_class && !is_cached_class {
@@ -821,11 +819,10 @@ fn collect_diagnostics_once(
             .or_else(|| {
                 analysis
                     .symbols()
-                    .iter()
+                    .named(&u.package)
                     .find(|s| {
                         matches!(s.kind, FaSymKind::Package | FaSymKind::Class)
-                            && s.name == u.package
-                    })
+})
                     .map(|s| s.selection_span)
             });
         let Some(span) = span else { continue };

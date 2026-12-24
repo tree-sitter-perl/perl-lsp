@@ -381,11 +381,7 @@ impl FileAnalysis {
                     }
                     let here = std::iter::once(self).chain(files.iter().map(|f| &**f));
                     let shadows = here.clone().any(|fa| {
-                        fa.symbols.iter().any(|s| {
-                            matches!(s.kind, SymKind::Sub | SymKind::Method)
-                                && s.name == verb
-                                && s.package.as_deref() == Some(class.as_str())
-                        })
+                        fa.symbols.callables_in(verb, Some(class.as_str())).next().is_some()
                     });
                     let is_column = !shadows
                         && here.clone().any(|fa| {
@@ -448,8 +444,8 @@ impl FileAnalysis {
     /// roles (input, returned), else the group itself.
     fn group_owners(&self, group: &HashKeyOwner) -> Vec<HashKeyOwner> {
         if let HashKeyOwner::Variable { name, def_scope } = group {
-            let roles = self.symbols.named(name).iter().map(|&id| self.symbol(id)).find_map(|s| match &s.detail {
-                SymbolDetail::Variable { keys_of: Some(k), .. } if s.scope == *def_scope => Some(k),
+            let roles = self.symbols.keyed_in(name, *def_scope).find_map(|s| match &s.detail {
+                SymbolDetail::Variable { keys_of: Some(k), .. } => Some(k),
                 _ => None,
             });
             if let Some(roles) = roles {
@@ -640,7 +636,7 @@ impl FileAnalysis {
             CalleeAt::There { module, span } => {
                 let Some(idx) = index else { return KeyOwners::none() };
                 let fa = idx.refs_present(&module);
-                let Some(sub) = fa.symbols().iter().find(|s| s.selection_span == span && matches!(s.detail, SymbolDetail::Sub { .. }))
+                let Some(sub) = fa.symbols().declared_at(span.start).find(|s| s.selection_span == span && matches!(s.detail, SymbolDetail::Sub { .. }))
                 else {
                     return KeyOwners::none();
                 };
@@ -780,9 +776,7 @@ impl FileAnalysis {
         let mut out = KeyOwners::none();
         let declared: Vec<Span> = self
             .symbols
-            .named(key)
-            .iter()
-            .map(|&id| self.symbol(id))
+            .keys_named(key)
             .filter_map(|s| match &s.detail {
                 SymbolDetail::HashKeyDef { owner: o, .. } if o.found_by(owner) => value_at(s.selection_span),
                 _ => None,

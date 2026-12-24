@@ -574,11 +574,9 @@ impl FileAnalysis {
                 }
             }
         };
-        for sym in &self.symbols {
-            if (sym.kind == SymKind::Sub || sym.kind == SymKind::Method) && sym.name == sub_name {
-                let owners = self.sub_returned_keys_owner(sym.id, module_index);
-                push_unique(self.complete_hash_keys_for_owners(&owners, module_index), &mut out, &mut seen);
-            }
+        for sym in self.symbols.callables_named(sub_name) {
+            let owners = self.sub_returned_keys_owner(sym.id, module_index);
+            push_unique(self.complete_hash_keys_for_owners(&owners, module_index), &mut out, &mut seen);
         }
         let imported_owner = HashKeyOwner::Sub { package: None, name: sub_name.to_string() };
         push_unique(self.complete_hash_keys_for_owner(&imported_owner, module_index), &mut out, &mut seen);
@@ -588,9 +586,7 @@ impl FileAnalysis {
         // key accesses in the body reveal the expected option names.
         // Mirror of `complete_keyval_args` but for the nested-hash-literal
         // call shape (`foo($x, { | })`) routed through HashKey context.
-        for sym in &self.symbols {
-            if sym.name != sub_name { continue; }
-            if !matches!(sym.kind, SymKind::Sub | SymKind::Method) { continue; }
+        for sym in self.symbols.callables_named(sub_name) {
             if !matches!(sym.detail, SymbolDetail::Sub { .. }) {
                 continue;
             }
@@ -1048,11 +1044,8 @@ impl FileAnalysis {
         }
 
         // Fallback: any local sub/method with that name
-        for &sid in self.symbols_named(name) {
-            let sym = self.symbol(sid);
-            if matches!(sym.kind, SymKind::Sub | SymKind::Method) {
-                return vec![ResolvedSub::Local(sym)];
-            }
+        if let Some(sym) = self.symbols.callables_named(name).next() {
+            return vec![ResolvedSub::Local(sym)];
         }
 
         // Fallback: imported function via ModuleIndex. Resolution routes

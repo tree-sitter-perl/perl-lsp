@@ -316,10 +316,8 @@ impl FileAnalysis {
                             let idx = module_index?;
                             idx.visible_def_candidates(class, Acquire::Land).into_iter().find_map(|cached| {
                                 let whole = idx.whole_present(&cached);
-                                let sym = whole.symbols().iter().find(|s| {
+                                let sym = whole.symbols().named_in(member, Some(class.as_str())).find(|s| {
                                     !matches!(s.kind, SymKind::Sub | SymKind::Method)
-                                        && s.name == member
-                                        && s.package.as_deref() == Some(class.as_str())
                                         && whole.symbol_is_class_content(s)
                                 })?;
                                 Some(whole.format_symbol_hover(sym, "", Some(idx)))
@@ -417,10 +415,8 @@ impl FileAnalysis {
                 // scan needs symbols too; take the whole view.
                 idx.visible_def_candidates(&class, Acquire::Land).iter().find_map(|cached| {
                     let full = idx.whole_present(cached);
-                    let sym = full.symbols.iter().find(|s| {
+                    let sym = full.symbols.named_in(field, Some(class.as_str())).find(|s| {
                         matches!(s.kind, SymKind::Variable | SymKind::Field)
-                            && s.name == field
-                            && s.package.as_deref() == Some(class.as_str())
                             && full.symbol_is_class_content(s)
                     })?;
                     Some(render(&full, sym))

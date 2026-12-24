@@ -1,7 +1,7 @@
 //! `ReducerRegistry`: registration order, the recursive edge-chasing
 //! query (`query_rec`), and its cycle-guard/memo state.
 
-use crate::model::file_analysis::Acquire;
+use crate::model::file_analysis::{Acquire, SymbolTable};
 use super::*;
 
 // ---- Reducer registry ----
@@ -82,24 +82,29 @@ pub(super) enum FreeAsk {
 }
 
 impl FreeAsk {
-    /// Does `sym`, of `fa`, declare `name` for this ask? The first of a
-    /// ladder's names only: a constructed class answers no fallback.
-    fn declares(
+    /// The first symbol `admits` lets through that declares `name` in `fa`
+    /// for this ask. A constructed class answers for the first of a
+    /// ladder's names only, and no fallback.
+    fn declared_in(
         &self,
         fa: &crate::model::file_analysis::FileAnalysis,
-        sym: &crate::model::file_analysis::Symbol,
         name: &str,
         first: bool,
-    ) -> bool {
+        admits: impl Fn(&crate::model::file_analysis::Symbol) -> bool,
+    ) -> Option<SymbolId> {
         use crate::model::file_analysis::SymKind;
         // filed under the name a reference spells it by (`linkage_identity`)
-        match self {
-            FreeAsk::Returns { constructs } => {
-                (matches!(sym.kind, SymKind::Sub | SymKind::Method) && fa.linkage_identity(sym) == name)
-                    || (first && sym.kind == SymKind::Class && constructs.as_deref() == Some(sym.name.as_str()))
-            }
-            FreeAsk::Holds(table) => table.holds(sym) && fa.linkage_identity(sym) == name,
-        }
+        let named = fa.filed_as(name).filter(|s| match self {
+            FreeAsk::Returns { .. } => matches!(s.kind, SymKind::Sub | SymKind::Method),
+            FreeAsk::Holds(table) => table.holds(s),
+        });
+        let constructed = self
+            .constructs()
+            .filter(|_| first)
+            .into_iter()
+            .flat_map(|class| fa.symbols().types_named(class))
+            .filter(|s| s.kind == SymKind::Class);
+        named.chain(constructed).filter(|s| admits(s)).map(|s| s.id).min()
     }
 
     /// The class a call constructs, whose own files are candidates too when
@@ -2156,7 +2161,7 @@ impl<'a> Closing<'a> {
 fn recursion_name(q: &ReducerQuery) -> Option<crate::model::file_analysis::DefName> {
     match q.context {
         Some(ctx) => q.attachment.recursion_name(ctx.symbols, ctx.file),
-        None => q.attachment.recursion_name(&[], None),
+        None => q.attachment.recursion_name(SymbolTable::empty(), None),
     }
 }
 
@@ -2173,7 +2178,7 @@ fn frame_name(bag: &WitnessBag, q: &ReducerQuery) -> Option<crate::model::file_a
                 let callee = WitnessAttachment::Symbol(*sid);
                 match q.context {
                     Some(ctx) => callee.recursion_name(ctx.symbols, ctx.file),
-                    None => callee.recursion_name(&[], None),
+                    None => callee.recursion_name(SymbolTable::empty(), None),
                 }
             }
             WitnessPayload::Invoke { callee: Callee::Function { name, local: None, .. } | Callee::Method { name, .. }, .. } => {
@@ -2189,7 +2194,7 @@ fn frame_name(bag: &WitnessBag, q: &ReducerQuery) -> Option<crate::model::file_a
 fn fan_out_name(key: &FanOutKey) -> Option<crate::model::file_analysis::DefName> {
     use crate::model::file_analysis::{DefName, RecName};
     match &key.0 {
-        FanOut::Class(attachment) => attachment.recursion_name(&[], None),
+        FanOut::Class(attachment) => attachment.recursion_name(SymbolTable::empty(), None),
         FanOut::Free { names, ask: FreeAsk::Returns { constructs: None } } => {
             names.first().map(|n| DefName::new(RecName::Returns(n.clone()), None))
         }
@@ -8427,10 +8432,7 @@ impl ReducerRegistry {
                         .and_then(|ctx| {
                             let mi = ctx.index.lookup()?;
                             let declared_here = |name: &str| {
-                                ctx.symbols.iter().any(|s| {
-                                    matches!(s.kind, crate::model::file_analysis::SymKind::Class | crate::model::file_analysis::SymKind::Package)
-                                        && s.name == name
-                                })
+                                ctx.symbols.types_named(name).next().is_some()
                             };
                             crate::model::file_analysis::dbic_row_class(
                                 moniker.clone(),
@@ -8736,7 +8738,6 @@ impl ReducerRegistry {
     ) -> Option<Option<InferredType>> {
         use crate::model::file_analysis::FileAnalysis;
         use std::sync::Arc;
-        let declares = |fa: &FileAnalysis, s: &crate::model::file_analysis::Symbol| free.declares(fa, s, name, first);
         let class = free.constructs().filter(|_| first);
         let mut declared = false;
         // The declaration's answer in its own file, under the caller's
@@ -8782,7 +8783,7 @@ impl ReducerRegistry {
                     return Some(None);
                 }
                 let full = idx.bag_present(&cached);
-                let Some(sym) = full.symbols().iter().find(|s| declares(&full, s)).map(|s| s.id) else {
+                let Some(sym) = free.declared_in(&full, name, first, |_| true) else {
                     continue;
                 };
                 declared = true;
@@ -8811,7 +8812,7 @@ impl ReducerRegistry {
             if enriched.witnesses.id() == full.witnesses.id() {
                 continue;
             }
-            let Some(sym) = enriched.symbols().iter().find(|s| declares(&enriched, s)).map(|s| s.id) else {
+            let Some(sym) = free.declared_in(&enriched, name, first, |_| true) else {
                 continue;
             };
             match state.noting_refusal(|state| ask(&enriched, sym, state)) {
@@ -8862,12 +8863,7 @@ impl ReducerRegistry {
                 return Some(None);
             }
             let full = idx.bag_present(&cached);
-            let Some(sym) = full
-                .symbols()
-                .iter()
-                .find(|s| declares(&full, s) && full.is_linkage_visible(s))
-                .map(|s| s.id)
-            else {
+            let Some(sym) = free.declared_in(&full, name, first, |s| full.is_linkage_visible(s)) else {
                 continue;
             };
             declared = true;
@@ -9128,13 +9124,11 @@ impl ReducerRegistry {
         if self.names_that_come_back(bag, q, ctx).is_some_and(|names| names.contains(name)) {
             return false;
         }
-        use crate::model::file_analysis::SymKind;
         let key = (FanOut::Ends { bag: bag.id(), name: name.to_string() }, None, None, None);
         let ends = state.fan_out_node(None, key, None, None, None, |state, _| {
             let stays = ctx
                 .symbols
-                .iter()
-                .filter(|s| s.name == name && matches!(s.kind, SymKind::Sub | SymKind::Method))
+                .callables_named(name)
                 .filter_map(|s| self.ask_ends(bag, q, state, WitnessAttachment::SymbolEffects(s.id)))
                 .find(|e| !e.completes());
             Some(ReducedValue::Effects(stays.unwrap_or(Ends::COMPLETES)))
@@ -9405,9 +9399,8 @@ fn stated_never_completes(bag: &WitnessBag, att: &WitnessAttachment) -> bool {
 /// defines callable `name`: each is a package the file declares, and none
 /// states anything of the member.
 fn file_shows_absent(bag: &WitnessBag, ctx: &BagContext, class: &str, name: &str) -> bool {
-    use crate::model::file_analysis::SymKind;
     let declared = |c: &str| {
-        ctx.symbols.iter().any(|s| matches!(s.kind, SymKind::Package | SymKind::Class) && s.name == c)
+        ctx.symbols.types_named(c).next().is_some()
     };
     let defines = |c: &str| {
         defines_member_here(bag, c, crate::model::file_analysis::NamespaceId::CALLABLES, name)
@@ -10158,7 +10151,7 @@ impl ReducerRegistry {
         let bare = BagContext {
             file: None,
             scopes: &[],
-            symbols: &[],
+            symbols: SymbolTable::empty(),
             package_framework: &no_packages,
             index: super::IndexReads::new(ctx.index.answering()),
             package_parents: &no_packages,
@@ -10955,7 +10948,7 @@ fn waits_on(bag: &WitnessBag, ctx: &BagContext, reads: &super::EdgeReads, call: 
 /// package, its name, and its place among those of both.
 fn sub_name(ctx: &BagContext, sid: SymbolId) -> String {
     let Some(sym) = ctx.symbols.get(sid.0 as usize) else { return String::new() };
-    let nth = ctx.symbols[..sid.0 as usize].iter().filter(|s| s.name == sym.name && s.package == sym.package && s.kind == sym.kind).count();
+    let nth = ctx.symbols.named_in(&sym.name, sym.package.as_deref()).take_while(|s| s.id != sid).filter(|s| s.kind == sym.kind).count();
     format!("{} {} {nth}", sym.package.as_deref().unwrap_or(""), sym.name)
 }
 

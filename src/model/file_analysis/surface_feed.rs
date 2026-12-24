@@ -17,7 +17,7 @@ use super::*;
 /// `symbol_is_class_content`, `gated_candidates`, `bridge_classes`) — never for direct field access, which would
 /// bypass the classification gate.
 pub struct SurfaceFeed<'a> {
-    pub symbols: &'a [Symbol],
+    pub symbols: &'a SymbolTable,
     pub packages: &'a HashMap<String, PackageFacts>,
     pub imports: &'a ImportTable,
     pub plugin_loads: &'a [PluginLoadFact],
@@ -146,7 +146,7 @@ impl FileAnalysis {
             export_lookup: _export_lookup,
         } = self;
         SurfaceFeed {
-            symbols: symbols.as_slice(),
+            symbols,
             packages,
             imports,
             plugin_loads,

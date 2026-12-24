@@ -11,7 +11,7 @@
 
 use super::types::{Callee, Effect, Ends};
 use super::{WitnessAttachment, WitnessBag, WitnessPayload};
-use crate::model::file_analysis::{SymKind, Symbol, SymbolId};
+use crate::model::file_analysis::{SymKind, SymbolId};
 use std::collections::{HashMap, HashSet};
 
 type Map<K, V> = HashMap<K, V, super::FixedState>;
@@ -37,7 +37,7 @@ struct Facts<'a> {
 /// The names each callable of which, in the file of `bag`, comes back,
 /// `never` telling a name some other file's callable does not come back from.
 /// `step` is told each witness looked at, and whether to go on.
-pub(super) fn names_that_come_back(bag: &WitnessBag, symbols: &[Symbol], never: &dyn Fn(&str) -> bool, step: &mut dyn FnMut() -> bool) -> Option<Names> {
+pub(super) fn names_that_come_back(bag: &WitnessBag, symbols: &crate::model::file_analysis::SymbolTable, never: &dyn Fn(&str) -> bool, step: &mut dyn FnMut() -> bool) -> Option<Names> {
     let mut f = Facts { bag, never, facts: Vec::new(), callables: Map::default(), names: Map::default(), calls: Map::default(), unread: Vec::new() };
     let mut of_name: Map<&str, Vec<SymbolId>> = Map::default();
     for s in symbols.iter().filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method)) {

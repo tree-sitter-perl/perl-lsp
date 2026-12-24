@@ -684,7 +684,7 @@ pub struct BagContext<'a> {
     pub scopes: &'a [Scope],
     /// The bag's file's symbols: a variable place's binding names its
     /// declaration. Empty for a copy whose symbols were evicted.
-    pub symbols: &'a [crate::model::file_analysis::Symbol],
+    pub symbols: &'a crate::model::file_analysis::SymbolTable,
     /// Each package's framework, by the package that owns it. No query
     /// carries its asker's, and no reducer reads one today: a fold that
     /// needs a package's framework reads it here.

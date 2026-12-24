@@ -172,8 +172,6 @@ impl FileAnalysis {
         }
         let body = self.scopes.iter().find(|s| s.owner == Some(sym.id))?;
         self.symbols.declared_directly_in(body.id)
-            .iter()
-            .map(|&id| self.symbol(id))
             .find(|s| s.flags.contains(SymbolFlags::RECEIVER))
             .map(|s| s.name.clone())
     }

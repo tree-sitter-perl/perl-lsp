@@ -3147,7 +3147,6 @@ fn lane_mutators_move_their_generation() {
         ("ref_table.rs", "adopt_text_refs", "on `FileAnalysis`: mutates through `RefTable::push`"),
         ("symbol_table.rs", "touched", "the bump itself"),
         ("symbol_table.rs", "adopt_path_symbols", "on `FileAnalysis`: mutates through `SymbolTable::push`"),
-        ("symbol_table.rs", "symbols_mut", "on `FileAnalysis`: hands out `SymbolTable::as_mut_slice`"),
     ];
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/model/file_analysis");
     let mut bad = Vec::new();

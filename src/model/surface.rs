@@ -504,7 +504,7 @@ impl Surface {
         // the file's says which it is, and an edit that moves it leaves
         // that alone.
         let mut nameless: Vec<&str> = anonymous.iter().copied().collect();
-        nameless.sort_by_cached_key(|n| feed.symbols.iter().position(|s| s.name == *n));
+        nameless.sort_by_cached_key(|n| feed.symbols.named(n).next().map(|s| s.id));
         let spell = crate::model::witnesses::solver::stored::Spell { nameless: &nameless };
         let edge = solved.then(|| fa.edge_answers(&spell)).flatten();
         let says_all = edge.as_ref().is_some_and(|e| e.whole);

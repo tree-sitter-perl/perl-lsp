@@ -200,8 +200,8 @@ pub fn ancestry_closed(
 /// Whether a class of this name is declared in the file `symbols` are of, or
 /// in one the index has. A `use Foo` (`SymKind::Module`) asks for the class
 /// and declares nothing: the module may not be installed.
-pub fn class_declared(name: &str, symbols: &[Symbol], module_index: Option<&dyn CrossFileLookup>) -> bool {
-    symbols.iter().any(|s| matches!(s.kind, SymKind::Class | SymKind::Package) && s.name == name)
+pub fn class_declared(name: &str, symbols: &SymbolTable, module_index: Option<&dyn CrossFileLookup>) -> bool {
+    symbols.types_named(name).next().is_some()
         || module_index.is_some_and(|idx| idx.holds_class(name, Acquire::Land))
 }
 
@@ -648,22 +648,21 @@ impl FileAnalysis {
         // Variable/Field must be the class's OWN content — a lexical local
         // inside an inline method carries the class as sticky `package` too
         // (`T* data = this->data();` in a member body is NOT member `data`).
-        let local: Vec<SymbolId> = match member {
-            MemberKey::Named(n) => self.symbols_named(n).to_vec(),
+        let local: Vec<&Symbol> = match member {
+            MemberKey::Named(n) => self.named_in_class(n, cls),
             MemberKey::Constructor => {
-                self.symbols().iter().filter(|s| member.admits(s)).map(|s| s.id).collect()
+                self.symbols.iter().filter(|s| member.admits(s) && self.symbol_in_class(s.id, cls)).collect()
             }
         };
-        for sid in local {
-            let sym = self.symbol(sid);
+        for sym in local {
             let member_kind = match sym.kind {
                 SymKind::Sub | SymKind::Method => true,
                 _ => self.symbol_is_class_content(sym),
             };
             // A re-export (`using Base::m;`) is API surface, not a def —
             // fall through so the walk reaches the origin ancestor.
-            if member_kind && want.admits_decl(sym.kind, sym.member_space, namespace) && !sym.is_reexport() && self.symbol_in_class(sid, cls) {
-                return Some(MethodResolution::Local { class: cls.to_string(), sym_id: sid });
+            if member_kind && want.admits_decl(sym.kind, sym.member_space, namespace) && !sym.is_reexport() {
+                return Some(MethodResolution::Local { class: cls.to_string(), sym_id: sym.id });
             }
         }
         // (b) Local plugin-namespace entities bridged to `cls`.
@@ -740,10 +739,16 @@ impl FileAnalysis {
                 } else {
                     declared.to_string()
                 };
-                let found = whole.symbols.iter().find(|s| {
-                    member.admits(s)
-                        && s.package.as_deref() == Some(cand_cls.as_str())
-                        && !s.is_reexport()
+                let mut held = match member {
+                    MemberKey::Named(n) => whole.symbols.named_in(n, Some(&cand_cls)).collect(),
+                    MemberKey::Constructor => {
+                        let constructs = |s: &&Symbol| member.admits(s) && s.package.as_deref() == Some(cand_cls.as_str());
+                        whole.symbols.iter().filter(constructs).collect::<Vec<_>>()
+                    }
+                }
+                .into_iter();
+                let found = held.find(|s| {
+                    !s.is_reexport()
                         && want.admits_decl(s.kind, s.member_space, namespace)
                         && (matches!(s.kind, SymKind::Sub | SymKind::Method)
                             // On the WHOLE view: the class-content test
@@ -954,10 +959,8 @@ impl FileAnalysis {
         name: &str,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Option<MethodResolution> {
-        for &sid in self.symbols_named(name) {
-            if self.slot_class_of(self.symbol(sid)) == Some(cls) {
-                return Some(MethodResolution::Local { class: cls.to_string(), sym_id: sid });
-            }
+        if let Some(slot) = self.slot_named(name, cls) {
+            return Some(MethodResolution::Local { class: cls.to_string(), sym_id: slot.id });
         }
         let idx = module_index?;
         for cached in idx.visible_def_candidates(cls, Acquire::Land) {
@@ -965,7 +968,7 @@ impl FileAnalysis {
                 continue;
             }
             let whole = idx.symbols_present(&cached);
-            if let Some(slot) = whole.symbols.iter().find(|s| s.name == name && whole.slot_class_of(s) == Some(cls)) {
+            if let Some(slot) = whole.slot_named(name, cls) {
                 return Some(MethodResolution::CrossFile { class: cls.to_string(), member: name.to_string(), def_module: None, widened: false, flags: slot.flags });
             }
         }

@@ -1,7 +1,7 @@
 //! The skeleton data model: symbol/ref rows and `SkeletonAnalysis`,
 //! including its projection into `FileAnalysis`.
 
-use crate::model::file_analysis::SymbolFlags;
+use crate::model::file_analysis::{SymbolFlags, SymbolTable};
 use super::*;
 
 /// The skeleton's symbol row. Its kind is the `@def.<kind>` that minted it.
@@ -891,6 +891,7 @@ impl SkeletonAnalysis {
         // minted no callable (a local class's member function) names no
         // class rather than the method around it. Scopes are pushed in id
         // order, so a parent's answer is in hand before its children's.
+        let mut symbols = SymbolTable::from(symbols);
         let method_class: Vec<Option<String>> = {
             let mut out: Vec<Option<String>> = Vec::with_capacity(self.scopes.len());
             for sc in &self.scopes {
@@ -915,9 +916,10 @@ impl SkeletonAnalysis {
         let mut receiver_witnesses: Vec<crate::model::witnesses::Witness> = Vec::new();
         {
             use crate::model::witnesses::{Witness, WitnessAttachment as WA, WitnessSource};
-            for &(_, span, _) in &self.receivers {
-                let Some(sym) = symbols.iter_mut().find(|s| s.selection_span == span) else { continue };
-                sym.flags |= crate::model::file_analysis::SymbolFlags::RECEIVER;
+            for id in symbols.declared_by(self.receivers.iter().map(|(_, span, _)| *span)) {
+                symbols.edit(id, |s| *s.flags |= crate::model::file_analysis::SymbolFlags::RECEIVER);
+                let sym = &symbols[id.0 as usize];
+                let span = sym.selection_span;
                 let Some(class) = method_class.get(sym.scope.0 as usize).cloned().flatten() else { continue };
                 receiver_witnesses.push(Witness {
                     attachment: WA::Variable { name: sym.name.clone(), scope: sym.scope },
@@ -1252,7 +1254,7 @@ impl SkeletonAnalysis {
                         .flatten()
                         .and_then(|class| self.relative_class(super::vocab::RelativeClass::Super, &class)),
                     super::vocab::ReceiverCap::Declared => symbols
-                        .iter()
+                        .declared_at(r.span.start)
                         .find(|s| s.kind == SymKind::Class && s.selection_span == r.span)
                         .map(|s| s.name.clone()),
                 };
@@ -1394,15 +1396,6 @@ impl SkeletonAnalysis {
         // twin); fields are members, reached through a receiver. A variable
         // a write declares is its callable's from the top of the body, so a
         // read above its first write (a loop's) reaches it.
-        let mut defs_by_name: std::collections::HashMap<
-            &str,
-            Vec<(crate::model::file_analysis::ScopeId, crate::model::file_analysis::VariableDecl<'_, SymbolId>)>,
-        > = std::collections::HashMap::new();
-        for s in &symbols {
-            if let Some(d) = s.variable_decl() {
-                defs_by_name.entry(s.name.as_str()).or_default().push((s.scope, d));
-            }
-        }
         let mut local_refs: Vec<crate::model::file_analysis::Ref> = Vec::new();
         // The place each name read denotes, by the read's value node (what a
         // member read names as its receiver), with the read's token: the
@@ -1424,9 +1417,7 @@ impl SkeletonAnalysis {
         // The binders' one rule (`variable_use`); a use it finds no
         // declaration for is unresolved.
         let resolve_var = |name: &String, chain: crate::model::file_analysis::LookupChain, span: &Span| {
-            let decls = defs_by_name.get(name.as_str())?;
-            let decls_in = |sc| decls.iter().filter(move |(s, _)| *s == sc).map(|(_, d)| *d);
-            match crate::model::file_analysis::variable_use(name, span.start, chain, None, &names, decls_in) {
+            match crate::model::file_analysis::variable_use(name, span.start, chain, None, &names, &symbols, crate::model::file_analysis::FieldsSeen::AsDeclared) {
                 crate::model::file_analysis::VariableUse::Declared(id) => Some(id),
                 crate::model::file_analysis::VariableUse::Global { .. } | crate::model::file_analysis::VariableUse::GatedOur => None,
             }
@@ -1525,10 +1516,9 @@ impl SkeletonAnalysis {
         // Variable on the lookup chain, NO declared-before constraint (a
         // forward goto is valid).
         for (name, ref_scope, ref_span) in &self.label_refs {
-            let Some(cands) = defs_by_name.get(name.as_str()) else { continue };
             let resolved: Option<SymbolId> = crate::model::file_analysis::lookup_chain(&self.scopes, *ref_scope)
                 .scopes()
-                .find_map(|sc| cands.iter().find(|(s, _)| *s == sc).map(|(_, d)| d.id));
+                .find_map(|sc| symbols.first_variable(name, sc));
             if let Some(did) = resolved {
                 local_refs.push(crate::model::file_analysis::Ref {
                     kind: crate::model::file_analysis::RefKind::Variable,
@@ -1609,7 +1599,7 @@ impl SkeletonAnalysis {
                     let (Binding::Receiver(m), [PathStep::Member(name)]) = (&place.root, place.path.as_slice()) else {
                         return None;
                     };
-                    let owner = symbols.get(m.0 as usize).filter(|s| s.id == *m).or_else(|| symbols.iter().find(|s| s.id == *m))?;
+                    let owner = symbols.get(m.0 as usize)?;
                     let class = owner.package.as_deref()?;
                     write_once.contains(&(class, name.as_str())).then(|| crate::model::file_analysis::MemberStore {
                         token: places.member_token(expr).unwrap_or(w),
@@ -2345,8 +2335,8 @@ fn declare_slots(
         let Some(class) = owner else { continue };
         let name = w.symbol.name.as_str();
         let declares = |c: &str| {
-            fa.symbols_named(name).iter().map(|&sid| fa.symbol(sid)).any(|m| {
-                m.package.as_deref() == Some(c) && matches!(m.kind, SymKind::Field | SymKind::Sub | SymKind::Method)
+            fa.symbols().named_in(name, Some(c)).any(|m| {
+                matches!(m.kind, SymKind::Field | SymKind::Sub | SymKind::Method)
             }) || accepted.contains(&(c.to_string(), name.to_string()))
                 || (c != class && written.contains(&(c, name)))
         };

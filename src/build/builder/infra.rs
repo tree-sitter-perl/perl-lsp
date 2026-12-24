@@ -120,22 +120,32 @@ impl<'a> Builder<'a> {
     // (`$o = Bar->new if do { 1 if $o->alive }`) is evaluated before both
     // statements; a `ReadPoint` skips one, so the outer one still reaches it.
     fn statement_run_before(&self, node: crate::cst::SyntaxNode<'_, 'a>) -> Option<Span> {
-        let mut below: Option<Node<'a>> = None;
+        let mut known = self.run_before.borrow_mut();
+        let mut climbed = Vec::new();
+        let mut answer = None;
+        let mut below: Option<crate::cst::SyntaxNode<'_, 'a>> = None;
         for n in self.syntax.climb_in_file(node) {
             let kind: Kind = n.kind_of();
             if crate::cst::is_callable_boundary(kind) {
-                return None;
+                break;
             }
             if crate::cst::MODIFIER_KINDS.contains(&kind) {
                 if let Some((stmt, head)) = crate::cst::modifier_runs_head_first(n.ts()) {
-                    if below == Some(head) {
-                        return Some(node_to_span(stmt));
+                    if below.is_some_and(|b| b.ts() == head) {
+                        answer = Some(node_to_span(stmt));
+                        break;
                     }
                 }
             }
-            below = Some(n.ts());
+            if let Some(&past) = known.get(&n.id()) {
+                answer = past;
+                break;
+            }
+            climbed.push(n.id());
+            below = Some(n);
         }
-        None
+        known.extend(climbed.into_iter().map(|id| (id, answer)));
+        answer
     }
 
     /// The statement a read of `node` is evaluated before, if any.
@@ -227,8 +237,8 @@ impl<'a> Builder<'a> {
     /// Record that `a` and `b` were minted from one declaration token
     /// (`Symbol::declared_with`), each way.
     pub(super) fn pair_co_declared(&mut self, a: SymbolId, b: SymbolId) {
-        self.symbols[a.0 as usize].declared_with = Some(b);
-        self.symbols[b.0 as usize].declared_with = Some(a);
+        self.symbols.edit(a, |s| *s.declared_with = Some(b));
+        self.symbols.edit(b, |s| *s.declared_with = Some(a));
     }
 
     pub(super) fn add_symbol_ns(
@@ -282,9 +292,6 @@ impl<'a> Builder<'a> {
     ) -> SymbolId {
         let id = SymbolId(self.next_symbol_id);
         self.next_symbol_id += 1;
-        if matches!(kind, SymKind::Variable | SymKind::Field) {
-            self.var_decls.entry(name.clone()).or_default().entry(scope).or_default().push(id);
-        }
         // Perl says "this constructs", "this is internal", "the runtime
         // calls this" and "this is called on the class" with names and
         // nothing else, so the conventions are read here, at the mint, and
@@ -317,16 +324,6 @@ impl<'a> Builder<'a> {
             in_force: None,
         });
         id
-    }
-
-    /// The just-minted symbol's presentation, for the synthesis sites
-    /// that stamp policy (hidden twins, plugin display/label). SymbolId
-    /// is the positional index, so this is O(1).
-    pub(super) fn presentation_mut(
-        &mut self,
-        id: SymbolId,
-    ) -> &mut crate::model::file_analysis::Presentation {
-        &mut self.symbols[id.0 as usize].presentation
     }
 
     // ---- Namespace-lane tracking ----

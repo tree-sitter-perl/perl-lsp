@@ -2317,11 +2317,11 @@ fn typeglob_fallback_still_answers_from_a_candidate_the_ancestor_walk_rejected()
     // `Widget` declares `paint` itself, but only as a RE-EXPORT — the
     // ancestor walk sees through it (`is_reexport`) and finds no member.
     let mut widget = build_fa("package Widget;\nsub paint { 1 }\n1;\n");
-    for sym in widget.symbols_mut() {
+    widget.edit_symbols(|sym| {
         if sym.name == "paint" && matches!(sym.kind, SymKind::Sub | SymKind::Method) {
             sym.flags.insert(crate::model::file_analysis::SymbolFlags::REEXPORT);
         }
-    }
+    });
     reg("Widget", widget);
     // A second provider of `Widget`, sorting FIRST, that installs a
     // different method — so the fallback's scan must run past it and reach
@@ -2374,11 +2374,11 @@ fn typeglob_fallback_keeps_its_provider_ordering_across_the_overlap() {
     };
 
     let mut widget = build_fa("package Widget;\nsub paint { 1 }\n1;\n");
-    for sym in widget.symbols_mut() {
+    widget.edit_symbols(|sym| {
         if sym.name == "paint" && matches!(sym.kind, SymKind::Sub | SymKind::Method) {
             sym.flags.insert(crate::model::file_analysis::SymbolFlags::REEXPORT);
         }
-    }
+    });
     reg("Widget", widget);
     // Sorts first AND matches — so both providers are answers and only the
     // order decides.

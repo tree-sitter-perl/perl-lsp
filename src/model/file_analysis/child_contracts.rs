@@ -249,13 +249,10 @@ impl FileAnalysis {
     fn where_given(&self, class: &str, provider: &str, u: &OwnUse, gives: &ContractGives, idx: Option<&dyn CrossFileLookup>) -> Vec<Span> {
         use crate::solver::value::questions::verdicts::Undefness;
         let named = |name: &str, callable: bool| {
-            self.symbols().iter().find(|s| {
-                s.name == name
-                    && match callable {
-                        true => matches!(s.kind, SymKind::Sub | SymKind::Method) && s.package.as_deref() == Some(class),
-                        false => matches!(s.kind, SymKind::Package | SymKind::Class),
-                    }
-            })
+            match callable {
+                true => self.symbols().callables_in(name, Some(class)).next(),
+                false => self.symbols().types_named(name).next(),
+            }
         };
         if provider != class {
             return named(class, false).map(|s| s.selection_span).into_iter().collect();

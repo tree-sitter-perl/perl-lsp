@@ -82,18 +82,14 @@ impl<'a> Builder<'a> {
         if sections.is_empty() {
             return;
         }
-        for sym in &mut self.symbols {
+        self.symbols.edit_each(|sym| {
             if !matches!(sym.kind, SymKind::Sub | SymKind::Method) {
-                continue;
+                return;
             }
-            if let SymbolDetail::Sub { ref mut doc, .. } = sym.detail {
-                if doc.is_some() {
-                    continue; // already has preceding doc
-                }
-                if let Some(md) = sections.get(&sym.name) {
-                    *doc = Some(md.clone());
-                }
+            // A sub with a doc of its own keeps it.
+            if let SymbolDetail::Sub { doc: doc @ None, .. } = sym.detail {
+                *doc = sections.get(sym.name).cloned();
             }
-        }
+        });
     }
 }

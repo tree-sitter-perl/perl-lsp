@@ -14,8 +14,8 @@ impl<'a> CandidateSet<'a> {
         if let Some(sym) = self
             .origin
             .symbols()
-            .iter()
-            .find(|s| s.name == type_name && wanted(&s.kind))
+            .named(type_name)
+            .find(|s| wanted(&s.kind))
         {
             return Some(self.origin_decl(sym.selection_span));
         }
@@ -25,8 +25,8 @@ impl<'a> CandidateSet<'a> {
             let whole = idx.whole_present(cached);
             let sym = whole
                 .symbols()
-                .iter()
-                .find(|s| s.name == type_name && wanted(&s.kind))?;
+                .named(type_name)
+                .find(|s| wanted(&s.kind))?;
             Some(RefLocation::at(FileKey::Path(cached.path.clone()), sym.selection_span, AccessKind::Declaration))
         })
     }
@@ -108,8 +108,6 @@ impl<'a> CandidateSet<'a> {
                             .clone();
                         let Some(sym) = whole
                             .symbols_named(&name)
-                            .iter()
-                            .map(|id| whole.symbol(*id))
                             .find(|s| whole.is_linkage_visible(s))
                         else {
                             continue;

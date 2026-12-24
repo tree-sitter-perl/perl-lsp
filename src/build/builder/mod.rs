@@ -295,14 +295,14 @@ struct Builder<'a> {
     syntax: &'a crate::cst::SyntaxForest<'a>,
 
     scopes: Vec<Scope>,
-    symbols: Vec<Symbol>,
+    symbols: SymbolTable,
     /// Callable symbol → the scope that is its body (`Scope::owner`'s
     /// inverse) and the node declaring it, recorded where the Sub/Method
     /// scope is pushed. The node, not the scope's span: a declaration and
     /// its body can share a span (`try_ok { … }`, whose `sub` the prototype
     /// reparse adds at zero width).
     owner_scope: std::collections::HashMap<SymbolId, (ScopeId, Node<'a>)>,
-    refs: Vec<Ref>,
+    refs: Table<Ref>,
     deferred_var_holds: Vec<DeferredVarHolds>,
     /// Plugin `callback_contracts()`, by the name of the callable each
     /// addresses, with the plugin stating it.
@@ -426,11 +426,6 @@ struct Builder<'a> {
     /// Every sub a glob installs, joined post-walk with the other subs of its
     /// name (`join_glob_installs`).
     glob_installs: Vec<SymbolId>,
-    /// Variable/field declarations by sigiled name, then scope, in walk
-    /// order — the walk-time half of variable visibility, for
-    /// `binding_key_in`. Name first so a lookup borrows the name it is
-    /// given instead of building a key per scope on the chain.
-    var_decls: std::collections::HashMap<String, std::collections::HashMap<ScopeId, Vec<SymbolId>>>,
     /// Names declared via `use constant` (NAME and block forms), per the
     /// enclosing package. A standalone bareword whose text is in this set is
     /// a usage of the constant sub, so it earns a `FunctionCall` ref back to
@@ -615,6 +610,10 @@ struct Builder<'a> {
     /// escapes at and below it (`place_rewritten`).
     escape_recorded:
         std::collections::HashMap<crate::model::file_analysis::Binding, std::collections::HashMap<Vec<crate::model::file_analysis::WriteKey>, Vec<crate::model::file_analysis::ScopeId>>>,
+    /// The answer of `statement_run_before` past each node a read climbed,
+    /// so a read under a deep `elsif` ladder climbs only what none before it
+    /// did. **Build-only**.
+    run_before: std::cell::RefCell<std::collections::HashMap<crate::cst::NodeId, Option<Span>>>,
     /// The control document's roles per construct node, read on first use
     /// (`control::ControlRoles`).
     control_roles: std::cell::OnceCell<control::ControlRoles<'a>>,
@@ -627,12 +626,15 @@ struct Builder<'a> {
     /// copy (`f($h)`, `$o->{k} = $h`, `\$h`, a string eval naming it):
     /// their alias group (`aliases.rs`) stays open.
     whole_escapes: std::collections::HashSet<crate::model::file_analysis::Binding>,
-    /// Each plain copy of a lexical into a lexical (`my $r = $h`), with the
-    /// escape it recorded, if it was the first.
+    /// Each plain copy of a lexical into a lexical (`my $r = $h`).
     lexical_copies: Vec<aliases::LexicalCopy<'a>>,
     /// Each plain copy of a value under a lexical into a lexical
-    /// (`my $o = $args{options}`), with the escape it recorded.
+    /// (`my $o = $args{options}`).
     place_copies: Vec<aliases::PlaceCopy<'a>>,
+    /// The escapes each copy recorded (`key_writes` indices), by the node of
+    /// the name written: of what it copies, where they were the first, and
+    /// of the name itself where the copy is an assignment's value.
+    copy_escapes: std::collections::HashMap<usize, Vec<usize>>,
     /// Places under a lexical whose value is copied out to anything but a
     /// lexical (`f($args{options})`), by the place copied.
     other_copy_outs: std::collections::HashSet<EscapedPlace>,
@@ -981,28 +983,20 @@ pub(crate) struct SlotWriteSite {
     pub(crate) receiver: Option<crate::model::witnesses::WitnessAttachment>,
 }
 
-/// The callables this file declares and the keys it declares per input
-/// owner, read off the symbol table as it grows. A scan of every symbol per
-/// call made a file's build quadratic in its calls.
+/// The keys this file declares per input owner, read off the symbol table
+/// as it grows.
 #[derive(Default)]
 pub(crate) struct InputIndex {
-    /// How many symbols each half has read. The callables are read as the
-    /// walk asks; the keys under the registration and alias counts their
-    /// owners were read with, and a later count re-reads every owner.
-    callables_seen: usize,
+    /// How many symbols it has read, under the registration and alias
+    /// counts their owners were read with: a later count re-reads every
+    /// owner.
     keys_seen: usize,
     adoptions: (usize, usize),
-    /// Each sub and method name's declarations, in symbol order.
-    callables: std::collections::HashMap<String, Vec<SymbolId>>,
     /// Each owner's declared key names, the owner as `as_registered` reads it.
     keys: std::collections::HashMap<HashKeyOwner, std::collections::HashSet<String>>,
 }
 
 impl InputIndex {
-    /// The subs and methods named `name`, in symbol order.
-    pub(crate) fn callables_named(&self, name: &str) -> &[SymbolId] {
-        self.callables.get(name).map_or(&[], Vec::as_slice)
-    }
     pub(crate) fn declares_keys_of(&self, owner: &HashKeyOwner) -> bool {
         self.keys.contains_key(owner)
     }

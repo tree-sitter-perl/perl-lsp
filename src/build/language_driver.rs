@@ -917,14 +917,11 @@ fn apply_attribute_macros(fa: &mut FileAnalysis, recovered: &[(String, String)])
     let signals = crate::build::plugin::default_plugin_registry().attribute_macro_signals();
     for (class_name, macro_token) in recovered {
         let Some(signal) = signals.get(macro_token) else { continue };
-        for sym in fa.symbols_mut() {
-            if matches!(sym.kind, SymKind::Class)
-                && &sym.name == class_name
-                && !sym.attributes.contains(signal)
-            {
+        fa.edit_symbols(|sym| {
+            if matches!(sym.kind, SymKind::Class) && sym.name == class_name && !sym.attributes.contains(signal) {
                 sym.attributes.push(signal.clone());
             }
-        }
+        });
     }
 }
 
@@ -1085,17 +1082,17 @@ fn stamp_access_regions(fa: &mut FileAnalysis, regions: &[crate::build::cpp_repa
         (o.start.row, o.start.column) <= (i.start.row, i.start.column)
             && (i.end.row, i.end.column) <= (o.end.row, o.end.column)
     };
-    for sym in fa.symbols_mut() {
+    fa.edit_symbols(|sym| {
         if sym.package.is_none() {
-            continue;
+            return;
         }
         let access = regions
             .iter()
-            .filter(|r| contains(&r.span, &sym.span))
+            .filter(|r| contains(&r.span, sym.span))
             .min_by_key(|r| crate::model::file_analysis::inner_first(&r.span))
             .map_or(crate::model::file_analysis::SymbolFlags::empty(), |r| r.access);
         sym.flags.insert(access);
-    }
+    });
 }
 
 /// Emit `TypeName(name) → …` witnesses for the type-alias `#define`s gathered

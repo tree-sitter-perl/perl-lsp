@@ -79,7 +79,7 @@ fn cpp_include_guard_define_is_hidden_from_outline_but_resolvable() {
     // A non-guard object-like macro stays visible.
     let src2 = "#define MAXLEN 100\nint real_thing;\n";
     let fa2 = cpp_driver().analyze(src2);
-    if let Some(m) = fa2.symbols().iter().find(|s| s.name == "MAXLEN") {
+    if let Some(m) = fa2.symbols().named("MAXLEN").next() {
         assert!(!m.hidden_in_outline(), "a plain object-like macro is NOT hidden");
     }
 }

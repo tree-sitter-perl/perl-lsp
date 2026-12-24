@@ -621,9 +621,8 @@ pub(super) fn matcher_view(
         TargetKind::Handler { name, qualifier, .. } => {
             !view.provisional_dispatches.is_empty()
                 || (qualifier.is_some()
-                    && view.symbols().iter().any(|s| {
-                        s.name == *name
-                            && matches!(&s.detail, crate::model::file_analysis::SymbolDetail::Handler { qualifier: Some(_), .. })
+                    && view.symbols().named(name).any(|s| {
+                        matches!(&s.detail, crate::model::file_analysis::SymbolDetail::Handler { qualifier: Some(_), .. })
                     }))
         }
         TargetKind::Sub { .. } | TargetKind::Method { .. } => target
@@ -984,8 +983,8 @@ pub fn implementations_of(
                 for cached in idx.def_candidates(pkg, Acquire::Land) {
                     // Declaration-site scan reads symbols only.
                     let whole = idx.symbols_present(&cached);
-                    for s in whole.symbols() {
-                        if &s.name == pkg && matches!(s.kind, SymKind::Class) {
+                    for s in whole.symbols().types_named(pkg) {
+                        if matches!(s.kind, SymKind::Class) {
                             out.push(RefLocation::at(FileKey::Path(cached.path.clone()), s.selection_span, AccessKind::Declaration).with_rewrite(SiteRewrite::Skip));
                         }
                     }
@@ -1059,9 +1058,7 @@ pub fn implementations_of(
         if homes.is_empty() {
             for m in idx.modules_with_symbol(pkg) {
                 for c in idx.visible_def_candidates(&m, Acquire::Land) {
-                    let declares = idx.symbols_present(&c).symbols().iter().any(|s| {
-                        matches!(s.kind, SymKind::Package | SymKind::Class) && &s.name == pkg
-                    });
+                    let declares = idx.symbols_present(&c).symbols().types_named(pkg).next().is_some();
                     if declares {
                         homes.push(c);
                     }
@@ -1080,13 +1077,8 @@ pub fn implementations_of(
             // Override-def scan reads symbols only (role markers read the
             // pinned `packages` lane on the resident copy above).
             let whole = idx.symbols_present(&cached);
-            for s in whole.symbols() {
-                if s.name == target.name
-                    && matches!(s.kind, SymKind::Sub | SymKind::Method)
-                    && s.package.as_deref() == Some(pkg.as_str())
-                {
-                    out.push(RefLocation::at(FileKey::Path(cached.path.clone()), s.selection_span, AccessKind::Declaration));
-                }
+            for s in whole.symbols().callables_in(&target.name, Some(pkg.as_str())) {
+                out.push(RefLocation::at(FileKey::Path(cached.path.clone()), s.selection_span, AccessKind::Declaration));
             }
         }
     }
@@ -1136,8 +1128,8 @@ pub(super) fn specialization_family(
         for cached in idx.def_candidates(spec, Acquire::Land) {
             // Spec-class def-site scan reads symbols only.
             let whole = idx.symbols_present(&cached);
-            for s in whole.symbols() {
-                if &s.name == spec && matches!(s.kind, SymKind::Class) {
+            for s in whole.symbols().types_named(spec) {
+                if matches!(s.kind, SymKind::Class) {
                     out.push(RefLocation::at(FileKey::Path(cached.path.clone()), s.selection_span, AccessKind::Declaration).with_rewrite(SiteRewrite::Skip));
                 }
             }

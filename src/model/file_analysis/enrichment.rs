@@ -256,6 +256,7 @@ impl FileAnalysis {
     fn mint_gated(&self, verdict: impl Fn(usize) -> GateVerdict) -> GatedMint {
         use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let mut mint = GatedMint::default();
+        let mut minted: HashSet<(&str, SymKind, Option<String>, &str)> = HashSet::new();
         for (i, em) in self.plugin.gated_emissions.iter().enumerate() {
             let verdict = verdict(i);
             if !verdict.fires() {
@@ -266,10 +267,8 @@ impl FileAnalysis {
             let ns = Namespace::framework(em.plugin_id.clone());
             for gs in symbols {
                 let pkg = gs.on_class.clone().or_else(|| Some(em.package.clone()));
-                let same = |s: &Symbol| {
-                    s.name == gs.name && s.kind == gs.kind && s.package == pkg && s.namespace == ns
-                };
-                if self.symbols.iter().any(same) || mint.symbols.iter().any(same) {
+                let held = self.symbols.named_in(&gs.name, pkg.as_deref()).any(|s| s.kind == gs.kind && s.namespace == ns);
+                if held || !minted.insert((&gs.name, gs.kind, pkg.clone(), &em.plugin_id)) {
                     continue;
                 }
                 let id = SymbolId((self.symbols.len() + mint.symbols.len()) as u32);
@@ -1106,7 +1105,7 @@ impl FileAnalysis {
     }
 
 
-    /// Rebuild the indices affected by enrichment (symbols, the ref
+    /// Rebuild the indices affected by enrichment (the ref
     /// name/target lookups, HashKeyAccess linkage).
     ///
     /// Enrichment re-owns HashKeyAccess refs (dropping their stale
@@ -1115,8 +1114,6 @@ impl FileAnalysis {
     /// `build_indices` uses, so the ref→target index stays accurate after a
     /// cross-file hash-key binding resolves.
     fn rebuild_enrichment_indices(&mut self) {
-        self.symbols.rebuild_indices();
-
         self.link_hash_key_defs();
 
         self.refs.refresh_name_target_indices(&self.pack.names);

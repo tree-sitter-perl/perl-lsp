@@ -279,8 +279,8 @@ impl FileAnalysis {
         let mut seen_names: HashSet<String> = HashSet::new();
 
         // Check for class definition → implicit new
-        for sym in &self.symbols {
-            if matches!(sym.kind, SymKind::Class) && sym.name == class_name {
+        for sym in self.symbols.types_named(class_name) {
+            if matches!(sym.kind, SymKind::Class) {
                 candidates.push(CompletionCandidate {
                     label: "new".to_string(),
                     kind: SymKind::Method,
@@ -584,11 +584,9 @@ impl FileAnalysis {
                 std::iter::once(want.legal()).chain(want.illegal_only()).find_map(|ask| {
                     candidates.iter().find_map(|cached| {
                         let full = idx.whole_present(cached);
-                        let sym = full.symbols.iter().find(|s| {
+                        let sym = full.symbols.named_in(field, Some(class.as_str())).find(|s| {
                             matches!(s.kind, SymKind::Variable | SymKind::Field)
                                 && ask.admits_decl(s.kind, s.member_space, full.member_spaces())
-                                && s.name == field
-                                && s.package.as_deref() == Some(class.as_str())
                                 && full.symbol_is_class_content(s)
                         })?;
                         full.subject_type_at(&full.declared_place(sym.id), crate::model::witnesses::ReadPoint::position(sym.span.end), None)
@@ -725,10 +723,8 @@ impl FileAnalysis {
                 // whichever candidate file holds the field.
                 idx.visible_def_candidates(&class, Acquire::Land).iter().find_map(|cached| {
                     let full = idx.whole_present(cached);
-                    let sym = full.symbols.iter().find(|s| {
+                    let sym = full.symbols.named_in(field, Some(class.as_str())).find(|s| {
                         matches!(s.kind, SymKind::Variable | SymKind::Field)
-                            && s.name == field
-                            && s.package.as_deref() == Some(class.as_str())
                     })?;
                     full.type_name_edge_of(sym.id)
                 })
@@ -755,10 +751,9 @@ impl FileAnalysis {
         }
         let packaged = |a: &FileAnalysis| {
             a.symbols
-                .iter()
+                .named(value)
                 .find(|s| {
-                    s.name == value
-                        && matches!(s.kind, SymKind::Variable | SymKind::Field | SymKind::Enumerator)
+                    matches!(s.kind, SymKind::Variable | SymKind::Field | SymKind::Enumerator)
                         && s.package.is_some()
                 })
                 .and_then(|s| s.package.clone())
@@ -1205,11 +1200,7 @@ impl FileAnalysis {
     /// free-name half of `find_type_decl` (`NameTable::holds`,
     /// `linkage_identity`).
     pub fn declared_free_name(&self, table: NameTable, identity: &str) -> Option<&Symbol> {
-        let leaf = name_match_key(identity, self.names());
-        self.symbols()
-            .iter()
-            .filter(|s| s.name == leaf)
-            .find(|s| table.holds(s) && self.linkage_identity(s) == identity)
+        self.filed_as(identity).find(|s| table.holds(s))
     }
 
     /// This file's own declaration the free-name reference `r` names: the
@@ -1263,11 +1254,7 @@ impl FileAnalysis {
     /// an exact lookup, never a leaf match: for a namespaced pack the
     /// symbol carries the FQN, for Perl the package name IS the identity.
     pub fn find_type_decl(&self, identity: &str) -> Option<Span> {
-        self.symbols_named(identity)
-            .iter()
-            .map(|&sid| self.symbol(sid))
-            .find(|s| matches!(s.kind, SymKind::Package | SymKind::Class) && s.name == identity)
-            .map(|s| s.selection_span)
+        self.symbols.types_named(identity).next().map(|s| s.selection_span)
     }
 
     /// This file's own class declaration whose leaf is `leaf`, under any
@@ -1364,7 +1351,7 @@ impl FileAnalysis {
     /// are identities as written (`ClassSpelling::Identity`): there is no
     /// map to resolve through.
     pub fn use_map_at(&self, site: Point) -> Option<UseMap<'_>> {
-        UseMap::at(&self.pack.use_rows, &self.namespace_ranges, &self.scopes, &self.pack.names, site, self)
+        UseMap::at(&self.pack.use_rows, &self.namespace_ranges, &self.scopes, &self.pack.names, site, &self.symbols)
     }
 
     /// The names this file's module gives what it imports, each with the
@@ -1384,7 +1371,7 @@ impl FileAnalysis {
     /// extraction minted (a header's code, a base class's, is the header
     /// scope's, outside the def's own).
     fn use_map_in(&self, site: Point, scope: ScopeId) -> Option<UseMap<'_>> {
-        UseMap::in_scope(&self.pack.use_rows, &self.namespace_ranges, &self.scopes, &self.pack.names, site, scope, self)
+        UseMap::in_scope(&self.pack.use_rows, &self.namespace_ranges, &self.scopes, &self.pack.names, site, scope, &self.symbols)
     }
 
     fn leaf_namespace_pins(&self) -> UseMapPins {
@@ -1476,15 +1463,6 @@ impl FileAnalysis {
             }
         }
         UseMapPins { pins, own_namespace: own_ns, spelled, visible, names: self.pack.names.clone() }
-    }
-}
-
-impl ScopeClasses for FileAnalysis {
-    fn declares_in(&self, scope: ScopeId, identity: &str) -> bool {
-        self.symbols.declared_directly_in(scope).iter().any(|sid| {
-            let s = &self.symbols[sid.0 as usize];
-            matches!(s.kind, SymKind::Package | SymKind::Class) && s.name == identity
-        })
     }
 }
 

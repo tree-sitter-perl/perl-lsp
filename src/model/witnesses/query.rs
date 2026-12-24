@@ -16,7 +16,7 @@ use super::*;
 /// module's bag). Callers don't branch on "is this local".
 pub fn query_sub_return_type(
     bag: &WitnessBag,
-    symbols: &[crate::model::file_analysis::Symbol],
+    symbols: &crate::model::file_analysis::SymbolTable,
     sub_name: &str,
     arity_hint: Option<u32>,
     receiver: Option<InferredType>,
@@ -25,13 +25,7 @@ pub fn query_sub_return_type(
     let reg = ReducerRegistry::with_defaults();
     // Local-symbol query first — `ReturnExprReducer` picks up any
     // arity-discriminated `UnionOnArgs` on the matching sym.
-    let local_sym = symbols.iter().find(|s| {
-        s.name == sub_name
-            && matches!(
-                s.kind,
-                crate::model::file_analysis::SymKind::Sub | crate::model::file_analysis::SymKind::Method
-            )
-    });
+    let local_sym = symbols.callables_named(sub_name).next();
     if let Some(sym) = local_sym {
         let att = WitnessAttachment::Symbol(sym.id);
         let q = ReducerQuery::new(&att, context)

@@ -50,8 +50,7 @@ impl FileAnalysis {
         // additional symbols with the same name.
         let mut syms = self
             .symbols
-            .iter()
-            .filter(|s| s.name == name && matches!(s.kind, SymKind::Sub | SymKind::Method));
+            .callables_named(name);
         let primary = syms.next()?;
         let overloads: Vec<&Symbol> = syms.collect();
 
@@ -81,11 +80,9 @@ impl FileAnalysis {
     /// symbols are keyed.
     pub fn package_var_def_line(&self, name: &str, package: &str) -> Option<u32> {
         self.symbols
-            .iter()
+            .named_in(name, Some(package))
             .find(|s| {
                 matches!(s.kind, SymKind::Variable | SymKind::Field)
-                    && s.name == name
-                    && s.package.as_deref() == Some(package)
             })
             .map(|s| s.span.start.row as u32)
     }
@@ -98,10 +95,7 @@ impl FileAnalysis {
     /// file's own module name (DateTime::PP), so a class-keyed method
     /// lookup must ask by package, not by module-name match.
     pub fn has_sub_in_package(&self, name: &str, package: &str) -> bool {
-        self.symbols_named(name).iter().any(|id| {
-            let s = self.symbol(*id);
-            matches!(s.kind, SymKind::Sub | SymKind::Method) && s.package.as_deref() == Some(package)
-        })
+        self.symbols.callables_in(name, Some(package)).next().is_some()
     }
 
     /// Every package this file attributes a sub/method to — exactly the
@@ -2152,8 +2146,8 @@ pub fn callee_declarations(
         .filter_map(|c| {
             declared_in(c, &|fa| {
                 fa.symbols()
-                    .iter()
-                    .filter(|s| s.name == leaf && table.widens_to(s))
+                    .named(&leaf)
+                    .filter(|s| table.widens_to(s))
                     .map(|s| (s.selection_span, fa.linkage_identity(s).into_owned()))
                     .find(|(_, identity)| !identities.contains(identity))
             })

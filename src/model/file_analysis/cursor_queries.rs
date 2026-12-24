@@ -170,8 +170,6 @@ impl FileAnalysis {
                     // package refs never take the fallback.
                     return self.find_type_decl(&self.spelled_identity(r)).or_else(|| {
                         self.symbols_named(&r.target_name)
-                            .iter()
-                            .map(|&sid| self.symbol(sid))
                             .find(|s| {
                                 self.symbol_is_class_content(s)
                                     || self.symbol_is_file_scope_value(s)
@@ -679,10 +677,8 @@ impl FileAnalysis {
     fn attr_pair_group(&self, bare: &str, class: &str) -> Option<FieldGroup> {
         // (1) Constructor-key pairing (Moo/Mojo `has`): the ctor-key HashKeyDef
         // is the anchor; the accessor (if any) is its declared twin.
-        if let Some(key_def) = self.symbols.iter().find(|s| {
-            matches!(s.kind, SymKind::HashKeyDef)
-                && s.name == bare
-                && matches!(
+        if let Some(key_def) = self.symbols.keys_named(bare).find(|s| {
+            matches!(
                     &s.detail,
                     SymbolDetail::HashKeyDef { owner, .. } if owner.constructor_class() == Some(class)
                 )
@@ -706,10 +702,8 @@ impl FileAnalysis {
         // constructor returns is an instance slot of the class, so it anchors
         // the slot's group — its `$self->{name}` reads — though no caller
         // passes it by that name.
-        if let Some(key_def) = self.symbols.iter().find(|s| {
-            matches!(s.kind, SymKind::HashKeyDef)
-                && s.name == bare
-                && matches!(
+        if let Some(key_def) = self.symbols.keys_named(bare).find(|s| {
+            matches!(
                     &s.detail,
                     SymbolDetail::HashKeyDef { owner: HashKeyOwner::Sub { package: Some(p), .. }, .. } if p == class
                 )
@@ -733,10 +727,8 @@ impl FileAnalysis {
         // accessor Method whose declared twin is a `Bridged`-owned
         // HashKeyDef. The key side is reached via the `has_class_key`
         // member; here we just confirm the pair exists and pin the decl span.
-        let accessor = self.symbols.iter().find(|s| {
+        let accessor = self.symbols.named_in(bare, Some(class)).find(|s| {
             matches!(s.kind, SymKind::Method)
-                && s.name == bare
-                && s.package.as_deref() == Some(class)
         })?;
         let paired = self.declared_together(accessor).any(|s| {
             matches!(s.kind, SymKind::HashKeyDef)
@@ -840,8 +832,7 @@ impl FileAnalysis {
     /// The parameter group `owner`'s callable declares for the key `bare`.
     fn input_group_named(&self, bare: &str, owner: &HashKeyOwner) -> Option<FieldGroup> {
         self.symbols
-            .iter()
-            .filter(|s| s.kind == SymKind::HashKeyDef && s.name == bare)
+            .keys_named(bare)
             .filter(|s| matches!(&s.detail, SymbolDetail::HashKeyDef { owner: o, .. } if o == owner))
             .find_map(|s| self.param_group_of(s).or_else(|| self.field_group_of(self.field_spelled_by(s)?)))
     }
@@ -931,14 +922,7 @@ impl FileAnalysis {
                 }
             }
         }
-        for s in &self.symbols {
-            if matches!(s.kind, SymKind::Sub | SymKind::Method)
-                && s.name == method
-                && s.package.as_deref() == Some(g.class.as_str())
-            {
-                spans.push(s.selection_span);
-            }
-        }
+        spans.extend(self.symbols.callables_in(method, Some(g.class.as_str())).map(|s| s.selection_span));
         spans
     }
 
@@ -1125,10 +1109,8 @@ impl FileAnalysis {
         // the `Column` owner; the group needs a `HashKeyOfClass` member for them.
         // NOT `$row->{attr}` derefs — a column isn't a hash slot (that's why it's
         // `Column`, not `Class`), so a deref never joins.
-        let has_class_key = g.attr && self.symbols.iter().any(|s| {
-            matches!(s.kind, SymKind::HashKeyDef)
-                && s.name == g.bare
-                && matches!(
+        let has_class_key = g.attr && self.symbols.keys_named(&g.bare).any(|s| {
+            matches!(
                     &s.detail,
                     SymbolDetail::HashKeyDef { owner: HashKeyOwner::Bridged { class: c }, .. } if *c == g.class
                 )
@@ -1392,10 +1374,7 @@ impl FileAnalysis {
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Vec<(Span, String)> {
         let mut edits = Vec::new();
-        for sym in &self.symbols {
-            if sym.name != old_name { continue; }
-            if !matches!(sym.kind, SymKind::Sub | SymKind::Method) { continue; }
-            if sym.package != *scope { continue; }
+        for sym in self.symbols.callables_in(old_name, scope.as_deref()) {
             edits.push((sym.selection_span, new_name.to_string()));
         }
         for r in self.refs() {
@@ -1451,8 +1430,8 @@ impl FileAnalysis {
     /// Find all occurrences of a package name (def + refs + use statements) for cross-file rename.
     pub fn rename_package(&self, old_name: &str, new_name: &str) -> Vec<(Span, String)> {
         let mut edits = Vec::new();
-        for sym in &self.symbols {
-            if sym.name == old_name && matches!(sym.kind, SymKind::Package | SymKind::Class | SymKind::Module) {
+        for sym in self.symbols.named(old_name) {
+            if matches!(sym.kind, SymKind::Package | SymKind::Class | SymKind::Module) {
                 edits.push((sym.selection_span, new_name.to_string()));
             }
         }

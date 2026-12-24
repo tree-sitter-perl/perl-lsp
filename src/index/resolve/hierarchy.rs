@@ -78,14 +78,14 @@ pub fn class_definitions(
     // A `Module` symbol is a `use` line: it names the class, never defines it.
     let wanted = |k: &SymKind| matches!(k, SymKind::Class | SymKind::Package);
     let mut out: Vec<RefLocation> = Vec::new();
-    for s in origin.symbols().iter().filter(|s| s.name == class && wanted(&s.kind)) {
+    for s in origin.symbols().named(class).filter(|s| wanted(&s.kind)) {
         out.push(RefLocation::at(origin_key.clone(), s.selection_span, AccessKind::Declaration));
     }
     if let Some(idx) = idx {
         for cached in idx.visible_def_candidates(class, Acquire::Land) {
             // A name scan over symbols: the symbols axis is all it reads.
             let present = idx.symbols_present(&cached);
-            for s in present.symbols().iter().filter(|s| s.name == class && wanted(&s.kind)) {
+            for s in present.symbols().named(class).filter(|s| wanted(&s.kind)) {
                 out.push(RefLocation::at(FileKey::Path(cached.path.clone()), s.selection_span, AccessKind::Declaration));
             }
         }
@@ -240,16 +240,16 @@ impl<'a> CandidateSet<'a> {
             k if file_key_eq(k, &self.origin_key) => self
                 .origin
                 .symbols()
-                .iter()
-                .find(|s| s.name == class && contains_point_of(s, location.span.start))
+                .named(class)
+                .find(|s| contains_point_of(s, location.span.start))
                 .map(|s| s.kind),
             FileKey::Path(p) => self.idx().and_then(|idx| {
                 let cm = idx.cached_by_path(p)?;
                 let whole = idx.whole_present(&cm);
                 whole
                     .symbols()
-                    .iter()
-                    .find(|s| s.name == class && contains_point_of(s, location.span.start))
+                    .named(class)
+                    .find(|s| contains_point_of(s, location.span.start))
                     .map(|s| s.kind)
             }),
             _ => None,

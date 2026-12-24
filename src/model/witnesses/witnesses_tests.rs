@@ -741,7 +741,7 @@ fn query_memo_keeps_inherited_receiver_per_child_in_one_query() {
     let ctx = BagContext {
         file: None,
         scopes: &scopes,
-        symbols: &[],
+        symbols: crate::model::file_analysis::SymbolTable::empty(),
         package_framework: &package_framework,
         index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &package_parents,
@@ -1125,7 +1125,7 @@ fn a_parent_class_aliased_position_answers_the_child_dispatch() {
     let ctx = BagContext {
         file: None,
         scopes: &scopes,
-        symbols: &[],
+        symbols: crate::model::file_analysis::SymbolTable::empty(),
         package_framework: &packages,
         index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &packages,

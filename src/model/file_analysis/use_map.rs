@@ -123,11 +123,9 @@ pub trait ScopeClasses {
     fn declares_in(&self, scope: ScopeId, identity: &str) -> bool;
 }
 
-impl ScopeClasses for Vec<super::Symbol> {
+impl ScopeClasses for super::SymbolTable {
     fn declares_in(&self, scope: ScopeId, identity: &str) -> bool {
-        self.iter().any(|s| {
-            s.scope == scope && matches!(s.kind, super::SymKind::Package | super::SymKind::Class) && s.name == identity
-        })
+        self.types_named(identity).any(|s| s.scope == scope)
     }
 }
 

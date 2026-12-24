@@ -178,7 +178,8 @@ fn test_resolve_sub_return_type() {
             declared_with: None,
             arity: None,
             in_force: None,
-        }],
+        }]
+        .into(),
         ..Default::default()
     });
     let zero_span = Span {

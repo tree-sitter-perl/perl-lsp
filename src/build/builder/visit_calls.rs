@@ -1013,11 +1013,7 @@ impl<'a> Builder<'a> {
     pub(super) fn emit_export_member_refs(&mut self) {
         let sites = std::mem::take(&mut self.export_member_sites);
         for (name, span, pkg) in sites {
-            let is_local_sub = self.symbols.iter().any(|s| {
-                s.name == name
-                    && matches!(s.kind, SymKind::Sub | SymKind::Method)
-                    && s.package == pkg
-            });
+            let is_local_sub = self.symbols.callables_in(&name, pkg.as_deref()).next().is_some();
             if !is_local_sub {
                 continue;
             }
@@ -1042,26 +1038,13 @@ impl<'a> Builder<'a> {
     /// Pin FunctionCall refs the walk left unresolved (`resolved_package:
     /// None`) to a local sub of the same name in the call's enclosing package.
     /// The walk-time `resolve_call_package` only sees subs declared *before*
-    /// the call (it scans `self.symbols` as-collected), so a forward reference
+    /// the call (it reads the symbols as collected), so a forward reference
     /// — a call above its `sub` — never pinned. That made goto-def /
     /// references / rename silently miss every forward call, while diagnostics
     /// (post-walk name lookup) did not — a resolution asymmetry. This
     /// post-walk pass closes it so forward and backward calls resolve
     /// identically; order-independent by construction (every sub + ref exists).
     pub(super) fn pin_unresolved_call_packages(&mut self) {
-        use std::collections::HashMap;
-        // Local sub/method name → the package(s) that define it.
-        let mut sub_pkgs: HashMap<&str, Vec<&str>> = HashMap::new();
-        for s in &self.symbols {
-            if matches!(s.kind, SymKind::Sub | SymKind::Method) {
-                if let Some(pkg) = s.package.as_deref() {
-                    sub_pkgs.entry(s.name.as_str()).or_default().push(pkg);
-                }
-            }
-        }
-        if sub_pkgs.is_empty() {
-            return;
-        }
         let mut pins: Vec<(usize, String)> = Vec::new();
         for (i, r) in self.refs.iter().enumerate() {
             if !matches!(r.kind, RefKind::FunctionCall | RefKind::Bareword) || r.binding.is_some() {
@@ -1070,7 +1053,6 @@ impl<'a> Builder<'a> {
             if crate::model::file_analysis::split_qualified(&r.target_name, &crate::model::conventions::PERL_SPELLINGS).0.is_some() {
                 continue; // qualified calls already pin at walk time (step 1)
             }
-            let Some(pkgs) = sub_pkgs.get(r.target_name.as_str()) else { continue };
             // Pin ONLY to a local sub in the call's OWN enclosing package
             // (`package_at_pos` is the canonical span-containment query — block-
             // scoped `{ package X; }` aware). A same-named sub in a DIFFERENT
@@ -1078,7 +1060,7 @@ impl<'a> Builder<'a> {
             // of that name, which cross-file resolution owns. (An earlier
             // unique-local fallback pinned to it and hijacked the import.)
             let Some(encl) = self.package_at_pos(r.span.start) else { continue };
-            if pkgs.iter().any(|p| *p == encl) {
+            if self.symbols.callables_in(&r.target_name, Some(encl)).next().is_some() {
                 pins.push((i, encl.to_string()));
             }
         }
@@ -1498,9 +1480,7 @@ impl<'a> Builder<'a> {
             .binding(ImportScope::in_package(&src_pkg).parsed_before(at), &src_local)
             .map(|(imp, sym)| (imp.module_name.clone(), sym.remote().to_string()));
         let declared = imported.is_none()
-            && self.symbols.iter().any(|s| {
-                s.kind == SymKind::Sub && s.name == src_local && s.package.as_deref() == Some(&*src_pkg)
-            });
+            && self.symbols.callables_in(&src_local, Some(&src_pkg)).any(|s| s.kind == SymKind::Sub);
         if imported.is_none() && !declared {
             return;
         }

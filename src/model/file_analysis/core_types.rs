@@ -1457,7 +1457,7 @@ pub fn still_proved(since: &[Span], disturbed: impl Fn(Span) -> Option<Point>) -
 
 /// The other symbols `sym`'s declaration token minted: the ring
 /// `Symbol::declared_with` links, `sym` left out.
-pub fn declared_together<'s>(symbols: &'s [Symbol], sym: &'s Symbol) -> impl Iterator<Item = &'s Symbol> + 's {
+pub fn declared_together<'s>(symbols: &'s SymbolTable, sym: &'s Symbol) -> impl Iterator<Item = &'s Symbol> + 's {
     let mut at = sym.declared_with;
     let mut left = symbols.len();
     std::iter::from_fn(move || {

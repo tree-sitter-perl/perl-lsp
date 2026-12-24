@@ -56,10 +56,7 @@ impl<'a> CandidateSet<'a> {
                 if self.pack {
                     if let Some(ResolvedTarget::Target(t)) = &mut r {
                         if matches!(t.kind, TargetKind::Sub { .. }) && t.def_paths.is_empty() {
-                            let origin_defines = self.origin.symbols().iter().any(|s| {
-                                s.name == t.name
-                                    && matches!(s.kind, SymKind::Sub | SymKind::Method)
-                            });
+                            let origin_defines = self.origin.symbols().callables_named(&t.name).next().is_some();
                             t.def_paths = pack_def_paths(&t.name, origin_defines, self.idx());
                         }
                     }

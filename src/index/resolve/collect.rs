@@ -307,7 +307,7 @@ pub(super) fn pack_symbol_def_location(
     // (bodied, local, path, row, col) — the bodied/local flags are inverted
     // in the sort below so `true` ranks first.
     let mut candidates: Vec<(bool, bool, PathBuf, usize, usize, RefLocation)> = Vec::new();
-    for sym in analysis.symbols().iter().filter(|s| s.name == name && wanted(&s.kind)) {
+    for sym in analysis.symbols().named(name).filter(|s| wanted(&s.kind)) {
         candidates.push((
             has_body(analysis, sym),
             true,
@@ -327,7 +327,7 @@ pub(super) fn pack_symbol_def_location(
             continue;
         }
         let whole = module_index.whole_present(&cached);
-        for sym in whole.symbols().iter().filter(|s| s.name == name && wanted(&s.kind)) {
+        for sym in whole.symbols().named(name).filter(|s| wanted(&s.kind)) {
             candidates.push((
                 has_body(&whole, sym),
                 false,
@@ -499,8 +499,8 @@ pub(super) fn pack_class_def_paths(
     let origin_declares = |c: &str| {
         origin
             .symbols()
-            .iter()
-            .any(|s| matches!(s.kind, SymKind::Class) && s.name == c)
+            .types_named(c)
+            .any(|s| matches!(s.kind, SymKind::Class))
     };
     let mut out: Vec<String> = Vec::new();
     for c in classes {
@@ -746,9 +746,7 @@ pub fn references_mask_for(
                 module_index,
                 &[crate::model::file_analysis::name_match_key(class, &target.names)],
                 &|fa: &FileAnalysis| {
-                    fa.symbols().iter().any(|s| {
-                        matches!(s.kind, SymKind::Package | SymKind::Class) && s.name == *class
-                    })
+                    fa.symbols().types_named(class).next().is_some()
                 },
             );
         }
@@ -790,11 +788,8 @@ pub(super) fn collect_package_var(
             && s.package.as_deref() == Some(package)
             && s.name == name
     };
-    for sym in analysis.symbols() {
-        if matches!(&sym.detail, SymbolDetail::Variable { decl_kind, .. } if decl_kind.is_package_global())
-            && sym.package.as_deref() == Some(package)
-            && sym.name == name
-        {
+    for sym in analysis.symbols().named_in(name, Some(package)) {
+        if matches!(&sym.detail, SymbolDetail::Variable { decl_kind, .. } if decl_kind.is_package_global()) {
             out.push(RefLocation::at(key.clone(), tail(sym.selection_span), AccessKind::Declaration));
         }
     }
@@ -996,8 +991,7 @@ pub(super) fn collect_from_analysis(
     // Include declaration spans when this file defines the target. Name
     // equality is `symbol_defines_target`'s first gate, so only the
     // same-named symbols can pass (in symbol order, as the vec would).
-    for &sid in analysis.symbols_named(&target.name) {
-        let sym = analysis.symbol(sid);
+    for sym in analysis.symbols_named(&target.name) {
         if symbol_defines_target(sym, target, analysis, module_index) {
             out.push(RefLocation::at(key.clone(), sym.selection_span, AccessKind::Declaration).with_rewrite(SiteRewrite::literal_if(rewritable_at(sym.selection_span))));
         }

@@ -16,6 +16,8 @@ mod use_map;
 pub use use_map::*;
 mod core_types;
 pub use core_types::*;
+mod rows;
+pub use rows::*;
 mod ref_table;
 pub use ref_table::*;
 mod symbol_table;
@@ -698,7 +700,7 @@ impl PackageFrameworks for HashMap<String, PackageFacts> {
 #[derive(Default)]
 pub struct FileAnalysisParts {
     pub scopes: Vec<Scope>,
-    pub symbols: Vec<Symbol>,
+    pub symbols: SymbolTable,
     pub refs: Vec<Ref>,
     /// The build's per-site macro delegation column over `refs`.
     pub ref_delegates: RefDelegates,

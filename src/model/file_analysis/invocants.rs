@@ -83,12 +83,8 @@ impl FileAnalysis {
                         // Cross-file, or no definer: match a local symbol
                         // only when its package equals the resolved class —
                         // no same-name cross-class latching.
-                        for &sid in self.symbols_named(method) {
-                            let sym = self.symbol(sid);
-                            if !matches!(sym.kind, SymKind::Sub | SymKind::Method) { continue; }
-                            if sym.package.as_deref() == Some(cn) {
-                                return Some((sid, true));
-                            }
+                        if let Some(sym) = self.symbols.callables_in(method, Some(cn)).next() {
+                            return Some((sym.id, true));
                         }
                     }
                     // Class known but not defined locally — no local symbol
@@ -102,10 +98,8 @@ impl FileAnalysis {
                     // last-resort name match. Only reaches here for
                     // refs the builder AND the runtime resolver both
                     // failed on (rare: ERROR-recovered invocants).
-                    for &sid in self.symbols_named(method) {
-                        if matches!(self.symbol(sid).kind, SymKind::Sub | SymKind::Method) {
-                            return Some((sid, true));
-                        }
+                    if let Some(sym) = self.symbols.callables_named(method).next() {
+                        return Some((sym.id, true));
                     }
                 }
                 RefKind::FieldAccess { .. } => {
@@ -120,10 +114,9 @@ impl FileAnalysis {
                     });
                 }
                 RefKind::PackageRef => {
-                    for &sid in self.symbols_named(&r.target_name) {
-                        if matches!(self.symbol(sid).kind, SymKind::Package | SymKind::Class | SymKind::Module) {
-                            return Some((sid, true));
-                        }
+                    let package = |s: &&Symbol| matches!(s.kind, SymKind::Package | SymKind::Class | SymKind::Module);
+                    if let Some(sym) = self.symbols_named(&r.target_name).find(package) {
+                        return Some((sym.id, true));
                     }
                 }
                 RefKind::HashKeyAccess { .. } => {
@@ -282,8 +275,8 @@ impl FileAnalysis {
     /// exact-spelling dispatch refinement.
     fn class_exists(&self, name: &str, module_index: Option<&dyn CrossFileLookup>) -> bool {
         self.symbols
-            .iter()
-            .any(|s| matches!(s.kind, SymKind::Class | SymKind::Package) && s.name == name)
+            .types_named(name)
+            .next().is_some()
             || module_index.is_some_and(|mi| mi.get_cached(name, Acquire::Land).is_some())
     }
 
@@ -1192,16 +1185,8 @@ impl FileAnalysis {
     /// `method_resolution_on_class` stays marker-inclusive on purpose
     /// (in-role `$self->name` dispatch lands on the contract).
     fn class_provides_method(&self, cls: &str, name: &str) -> bool {
-        for &sid in self.symbols_named(name) {
-            let sym = self.symbol(sid);
-            if matches!(sym.kind, SymKind::Sub | SymKind::Method)
-                && self.symbol_in_class(sid, cls)
-                && !sym.flags.contains(SymbolFlags::CONTRACT)
-            {
-                return true;
-            }
-        }
-        self.bridges_callable(cls, name)
+        self.callables_in_class(name, cls).iter().any(|s| !s.flags.contains(SymbolFlags::CONTRACT))
+            || self.bridges_callable(cls, name)
     }
 
     /// Any non-contract Sub/Method named `name` in this file,
@@ -1211,10 +1196,8 @@ impl FileAnalysis {
     /// pattern: a role that both requires AND defines a name must
     /// count as providing it.
     pub fn provides_method_anywhere(&self, name: &str) -> bool {
-        self.symbols.iter().any(|s| {
-            s.name == name
-                && matches!(s.kind, SymKind::Sub | SymKind::Method)
-                && !s.flags.contains(SymbolFlags::CONTRACT)
+        self.symbols.callables_named(name).any(|s| {
+            !s.flags.contains(SymbolFlags::CONTRACT)
         })
     }
 
@@ -1222,11 +1205,8 @@ impl FileAnalysis {
     /// `package` — the contract-excluded sibling of
     /// `has_sub_in_package`, for the typeglob-install provision arm.
     pub fn provides_method_in_package(&self, name: &str, package: &str) -> bool {
-        self.symbols.iter().any(|s| {
-            s.name == name
-                && matches!(s.kind, SymKind::Sub | SymKind::Method)
-                && s.package.as_deref() == Some(package)
-                && !s.flags.contains(SymbolFlags::CONTRACT)
+        self.symbols.callables_in(name, Some(package)).any(|s| {
+            !s.flags.contains(SymbolFlags::CONTRACT)
         })
     }
 
@@ -1389,13 +1369,9 @@ impl FileAnalysis {
         // scope walk below still excludes a sub-body local that merely carries
         // the enclosing namespace as sticky package.
         let Some(class_span) = self
-            .symbols_named(pkg)
-            .iter()
-            .map(|&sid| self.symbol(sid))
-            .filter(|c| {
-                matches!(c.kind, SymKind::Class | SymKind::Package)
-                    && contains(&c.span, &sym.span)
-            })
+            .symbols
+            .types_named(pkg)
+            .filter(|c| contains(&c.span, &sym.span))
             .map(|c| c.span)
             .next()
         else {
@@ -1456,9 +1432,8 @@ impl FileAnalysis {
             (o.start.row, o.start.column) <= (i.start.row, i.start.column)
                 && (i.end.row, i.end.column) <= (o.end.row, o.end.column)
         };
-        self.symbols_named(pkg)
-            .iter()
-            .map(|&sid| self.symbol(sid))
+        self.symbols
+            .types_named(pkg)
             .any(|c| {
                 matches!(c.kind, SymKind::Class)
                     && contains(&c.span, &sym.span)

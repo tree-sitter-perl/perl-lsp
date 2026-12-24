@@ -92,7 +92,7 @@ impl FileAnalysis {
             pack,
             plugin,
             scopes,
-            symbols: SymbolTable::from_vec(symbols),
+            symbols,
             refs: RefTable::from_parts(refs, ref_delegates),
             fold_ranges,
             unreadable,
@@ -475,6 +475,7 @@ impl FileAnalysis {
     /// Idempotent: safe to call on a freshly deserialized `FileAnalysis` whose
     /// index fields were zeroed by `#[serde(skip, default)]`.
     pub fn after_deserialize(&mut self) {
+        self.symbols.rebuild_indices();
         // Clear first in case this is called on a populated FileAnalysis.
         self.export_lookup.clear();
         self.build_indices();
@@ -482,8 +483,6 @@ impl FileAnalysis {
     }
 
     fn build_indices(&mut self) {
-        self.symbols.rebuild_indices();
-
         // Link HashKeyAccess refs to their HashKeyDef symbols whenever the
         // owner is already resolved, so `refs_to_symbol(def_id)` returns all
         // accesses in O(1) — what references, rename, and highlights consume.
@@ -579,9 +578,7 @@ impl FileAnalysis {
         // answers for its own `@ISA` and its own `import`, and FHEM's
         // `main` has hundreds of them.
         let declares_here = |cls: &str| {
-            self.symbols_named(IMPORT_SUB).iter().any(|&sid| {
-                matches!(self.symbol(sid).kind, SymKind::Sub | SymKind::Method) && self.symbol_in_class(sid, cls)
-            })
+            !self.callables_in_class(IMPORT_SUB, cls).is_empty()
         };
         let may_declare = |cls: &str| declares_here(cls) || module_index.module_has_symbol(IMPORT_SUB, cls);
         let declares = |cls: &str| {

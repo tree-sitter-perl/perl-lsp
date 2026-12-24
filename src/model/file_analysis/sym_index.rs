@@ -6,8 +6,36 @@ use super::*;
 
 impl FileAnalysis {
     /// Find all symbols with a given name.
-    pub fn symbols_named(&self, name: &str) -> &[SymbolId] {
+    pub fn symbols_named(&self, name: &str) -> FoundSymbols<'_> {
         self.symbols.named(name)
+    }
+
+    /// Everything class `cls` holds under `name` in this file.
+    pub fn named_in_class(&self, name: &str, cls: &str) -> Vec<&Symbol> {
+        self.with_unpackaged(self.symbols.named_in(name, Some(cls)), self.symbols.named_in(name, None), cls)
+    }
+
+    /// The subs and methods class `cls` holds as `name` in this file.
+    pub fn callables_in_class(&self, name: &str, cls: &str) -> Vec<&Symbol> {
+        self.with_unpackaged(self.symbols.callables_in(name, Some(cls)), self.symbols.callables_in(name, None), cls)
+    }
+
+    /// `own`, and those of `unpackaged` whose scope says they are `cls`'s
+    /// (`symbol_in_class`).
+    fn with_unpackaged<'a>(
+        &self,
+        own: impl Iterator<Item = &'a Symbol>,
+        unpackaged: impl Iterator<Item = &'a Symbol>,
+        cls: &str,
+    ) -> Vec<&'a Symbol> {
+        let mut found: Vec<&Symbol> = own.chain(unpackaged.filter(|s| self.symbol_in_class(s.id, cls))).collect();
+        found.sort_unstable_by_key(|s| s.id);
+        found
+    }
+
+    /// The instance slot `cls` holds as `name` (`slot_class_of`).
+    pub fn slot_named(&self, name: &str, cls: &str) -> Option<&Symbol> {
+        self.symbols.slots_of(name, cls).find(|s| self.slot_class_of(s).is_some())
     }
 
     /// The local callable a package-scoped `FunctionCall` targets: the
@@ -21,19 +49,8 @@ impl FileAnalysis {
     /// happens there), but a name with no member in that package leaves the
     /// `Sub` path untouched, so a free-function-only call still resolves free.
     pub(super) fn package_scoped_callable(&self, name: &str, resolved_package: Option<&str>) -> Option<SymbolId> {
-        let mut method_fallback = None;
-        for &sid in self.symbols_named(name) {
-            let sym = self.symbol(sid);
-            if sym.package.as_deref() != resolved_package {
-                continue;
-            }
-            match sym.kind {
-                SymKind::Sub => return Some(sid),
-                SymKind::Method if method_fallback.is_none() => method_fallback = Some(sid),
-                _ => {}
-            }
-        }
-        method_fallback
+        let here = || self.symbols.callables_in(name, resolved_package);
+        here().find(|s| s.kind == SymKind::Sub).or_else(|| here().next()).map(|s| s.id)
     }
 
     /// A variable whose value outlives one run of the code that reads it,
@@ -108,6 +125,16 @@ impl FileAnalysis {
             }
             _ => std::borrow::Cow::Borrowed(&sym.name),
         }
+    }
+
+    /// The symbols `linkage_identity` files under `identity`.
+    pub fn filed_as<'s, 'i>(&'s self, identity: &'i str) -> impl Iterator<Item = &'s Symbol> + use<'s, 'i> {
+        let leaf = name_match_key(identity, self.names());
+        let whole = (leaf != identity).then(|| self.symbols.named(identity));
+        self.symbols
+            .named(&leaf)
+            .chain(whole.into_iter().flatten())
+            .filter(move |s| self.linkage_identity(s) == identity)
     }
 
     /// Indexes (into `refs()`) of every ref whose `match_key` is `key`, in

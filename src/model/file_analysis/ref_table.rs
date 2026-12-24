@@ -152,21 +152,18 @@ impl RefTable {
         RefTable { refs, delegates, ..Default::default() }
     }
 
-    pub fn as_slice(&self) -> &[Ref] {
-        &self.refs
-    }
-
     pub fn as_mut_slice(&mut self) -> &mut [Ref] {
         self.touched();
         &mut self.refs
     }
 
-    pub fn iter(&self) -> std::slice::Iter<'_, Ref> {
-        self.refs.iter()
+    pub fn iter(&self) -> Rows<'_, Ref> {
+        Rows::of(&self.refs)
     }
 
     pub fn iter_mut(&mut self) -> std::slice::IterMut<'_, Ref> {
         self.touched();
+        count_read::<Ref>(self.refs.len());
         self.refs.iter_mut()
     }
 
@@ -495,10 +492,10 @@ impl std::ops::IndexMut<usize> for RefTable {
 
 impl<'a> IntoIterator for &'a RefTable {
     type Item = &'a Ref;
-    type IntoIter = std::slice::Iter<'a, Ref>;
+    type IntoIter = Rows<'a, Ref>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.refs.iter()
+        self.iter()
     }
 }
 
@@ -507,15 +504,15 @@ impl<'a> IntoIterator for &'a mut RefTable {
     type IntoIter = std::slice::IterMut<'a, Ref>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.refs.iter_mut()
+        self.iter_mut()
     }
 }
 
 impl FileAnalysis {
     /// Every ref this file records (rule #7: every meaningful token gets
     /// one). Empty on an evicted copy — see `refs_are_evicted`.
-    pub fn refs(&self) -> &[Ref] {
-        self.refs.as_slice()
+    pub fn refs(&self) -> &RefTable {
+        &self.refs
     }
 
     /// Mutable ref view for the post-build stamping passes. Bindings only —

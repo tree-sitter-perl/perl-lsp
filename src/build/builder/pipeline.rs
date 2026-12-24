@@ -412,9 +412,9 @@ fn build_pass(
         source,
         syntax: &syntax,
         scopes: Vec::new(),
-        symbols: Vec::new(),
+        symbols: Default::default(),
         owner_scope: std::collections::HashMap::new(),
-        refs: Vec::new(),
+        refs: Default::default(),
         deferred_var_holds: Vec::new(),
         callback_contracts: std::collections::HashMap::new(),
         runs_now: Vec::new(),
@@ -445,7 +445,6 @@ fn build_pass(
         consts: Default::default(),
         glob_aliases: Vec::new(),
         glob_installs: Vec::new(),
-        var_decls: std::collections::HashMap::new(),
         declared_constants: std::collections::HashMap::new(),
         export_member_sites: Vec::new(),
         exported_subs: Default::default(),
@@ -496,11 +495,13 @@ fn build_pass(
         method_call_invocant: std::collections::HashMap::new(),
         attr_projections: Vec::new(),
         escape_recorded: std::collections::HashMap::new(),
+        run_before: Default::default(),
         control_roles: std::cell::OnceCell::new(),
         flow_edge_sites: Vec::new(),
         whole_escapes: std::collections::HashSet::new(),
         lexical_copies: Vec::new(),
         place_copies: Vec::new(),
+        copy_escapes: std::collections::HashMap::new(),
         other_copy_outs: std::collections::HashSet::new(),
         alias_groups: std::collections::HashMap::new(),
         alias_writes: Vec::new(),
@@ -845,7 +846,7 @@ fn build_pass(
     let mut fa = FileAnalysis::new(crate::model::file_analysis::FileAnalysisParts {
         scopes: b.scopes,
         symbols: b.symbols,
-        refs: b.refs,
+        refs: b.refs.into_vec(),
         ref_delegates: Default::default(),
         fold_ranges: b.fold_ranges,
         unreadable: b.unreadable,
@@ -1074,12 +1075,7 @@ impl<'a> Builder<'a> {
         let aliases = std::mem::take(&mut self.glob_aliases);
         let installed: std::collections::HashSet<SymbolId> = aliases.iter().map(|(a, _, _)| *a).collect();
         for (alias, pkg, name) in &aliases {
-            let Some(source) = self.symbols.iter().find(|s| {
-                matches!(s.kind, SymKind::Sub | SymKind::Method)
-                    && !installed.contains(&s.id)
-                    && s.name == *name
-                    && s.package.as_deref() == Some(pkg.as_str())
-            }) else {
+            let Some(source) = self.symbols.callables_in(name, Some(pkg)).find(|s| !installed.contains(&s.id)) else {
                 continue;
             };
             let (source, span) = (source.id, self.symbols[alias.0 as usize].span);
