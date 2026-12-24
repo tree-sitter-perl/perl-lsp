@@ -51,8 +51,8 @@ impl<'a> Builder<'a> {
             .map(|&(n, ..)| n)
             .chain(seeds.iter().map(|g| g.construct))
             .filter(|&n| self.syntax.root_of(n) == Some(main))
-            .flat_map(|n| std::iter::once(n).chain(self.syntax.ancestors(n)))
-            .filter(|n| seen.insert(n.id()))
+            // Around a node met before, every node is.
+            .flat_map(|n| std::iter::once(n).chain(self.syntax.ancestors(n)).take_while(|n| seen.insert(n.id())).collect::<Vec<_>>())
             .collect();
         // A body that runs now: its scope is no callable's stop: what it writes is read on past
         // the call (`Scope::in_place`).

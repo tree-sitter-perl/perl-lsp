@@ -1724,8 +1724,15 @@ impl GuardTest<'_, '_> {
     /// or `None` where one that comes out proves nothing. The ways out of a construct one names join under
     /// that name (`named`).
     fn proved_arms(&self, arms: &[JoinArm], bound_from: Option<Point>, proves: &dyn Fn(&JoinArm) -> bool, named: &mut Vec<BranchJoin>) -> Option<Vec<JoinArm>> {
+        let bound = |a: &&JoinArm| bound_from.is_none_or(|b| b <= a.at);
+        // One path listed here that proves nothing decides it, whatever the
+        // named ones say: a chain of tests is not walked to learn that its
+        // last link proves nothing.
+        if arms.iter().filter(bound).any(|a| a.from.is_none() && a.gates.is_empty() && !proves(a)) {
+            return None;
+        }
         let mut out = Vec::new();
-        for a in arms.iter().filter(|a| bound_from.is_none_or(|b| b <= a.at)) {
+        for a in arms.iter().filter(bound) {
             let mut proved = proves(a);
             if let Some(k) = a.from {
                 // What proves the path the arm runs on holds on every way
