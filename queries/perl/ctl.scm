@@ -133,9 +133,10 @@
 
 ; ---- leaving ----
 ; `die` and `exit` are calls; how a call ends is the effect lane's
-; (`model/builtins.rs`). `redo` restarts the body without the test, a back
-; edge like `next`'s.
+; (`model/builtins.rs`). `redo` restarts the body, a bare block's too,
+; without the test.
 (return_expression) @ctl.leave.return
 (loopex_expression "last" (label)? @ctl.label) @ctl.leave.break
-(loopex_expression ["next" "redo"] (label)? @ctl.label) @ctl.leave.continue
+(loopex_expression "next" (label)? @ctl.label) @ctl.leave.continue
+(loopex_expression "redo" (label)? @ctl.label) @ctl.leave.redo
 (goto_expression) @ctl.leave.jump

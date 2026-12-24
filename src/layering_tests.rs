@@ -1894,7 +1894,7 @@ fn language_spellings_have_one_home() {
     let allow: &[(&str, usize, &str)] = &[
         ("index/module_cache/rows.rs", 1, "SQLite LIKE escaping — SQL syntax, not a language spelling"),
         ("index/module_cache/sql.rs", 1, "the LIKE statement's `ESCAPE` clause — SQL syntax, not a language spelling"),
-        ("model/conventions.rs", 10, "Perl's home: `PERL_SPELLINGS`, `Sigil::char` and the sigil sites, the escape in a pattern's text (`pattern_holds_code`), plus the test's php-shaped fixture spellings and its use-map assertion"),
+        ("model/conventions.rs", 11, "Perl's home: `PERL_SPELLINGS`, `Sigil::char` and the sigil sites, the reference mark in a prototype, the escape in a pattern's text (`pattern_holds_code`), plus the test's php-shaped fixture spellings and its use-map assertion"),
         ("model/file_analysis/class_queries.rs", 1, "Perl sigil trim on a Corinna field (legacy)"),
         ("model/file_analysis/completion.rs", 7, "Perl sigils re-derived outside conventions.rs — legacy, shrink-only"),
         ("model/file_analysis/cursor_queries.rs", 2, "Perl sigil sites (legacy)"),

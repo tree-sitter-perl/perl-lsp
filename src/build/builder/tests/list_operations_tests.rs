@@ -264,3 +264,50 @@ sub maybe { my ($o) = @_; my @q = (1, @$o); unshift @q, Q->new if rand > 1; retu
     assert_eq!(returns(src, "two"), "Sequence<Q, String, Numeric, unknown…>");
     assert_eq!(returns(src, "maybe"), "Sequence<Numeric|Q, (Numeric|…)…>");
 }
+
+/// A list a write the source does not spell as one may have filled is never
+/// proven empty: a slice hands its elements out, a `\@` prototype takes its
+/// argument by reference, an `s///e` replacement is code, and `redo` runs a
+/// body again.
+#[test]
+fn a_loop_over_a_list_something_else_may_fill_runs() {
+    let run = "my $r = 'x'; for my $x";
+    let src = format!("\
+sub fill(\\@@) {{ my $a = shift; push @$a, @_ }}
+sub slice_ref {{ my $s = {{ e => [], w => [] }}; my ($e, $w) = @$s{{qw(e w)}}; push @$e, Q->new; {run} (@{{$s->{{e}}}}) {{ $r = $x }} return $r }}
+sub slice_hash {{ my %s = (e => []); my ($e) = @s{{'e'}}; push @$e, Q->new; {run} (@{{$s{{e}}}}) {{ $r = $x }} return $r }}
+sub slice_array {{ my @s = ([], []); my ($e) = @s[0, 1]; push @$e, Q->new; {run} (@{{$s[0]}}) {{ $r = $x }} return $r }}
+sub slice_postfix {{ my $s = {{ e => [] }}; my ($e) = $s->@{{qw(e)}}; push @$e, Q->new; {run} (@{{$s->{{e}}}}) {{ $r = $x }} return $r }}
+sub slice_pairs {{ my $s = {{ e => [] }}; my %c = %$s{{e}}; push @{{$c{{e}}}}, Q->new; {run} (@{{$s->{{e}}}}) {{ $r = $x }} return $r }}
+sub slice_deep {{ my $s = {{ a => {{ e => [] }} }}; my ($e) = @{{$s->{{a}}}}{{qw(e)}}; push @$e, Q->new; {run} (@{{$s->{{a}}{{e}}}}) {{ $r = $x }} return $r }}
+sub by_reference {{ my @l; fill @l, Q->new; {run} (@l) {{ $r = $x }} return $r }}
+sub replacement {{ my @l; my $t = '<a>'; $t =~ s/<(\\w+)>/push @l, Q->new; ''/ge; {run} (@l) {{ $r = $x }} return $r }}
+sub again {{ my @l; my $r = 'x'; my $n = 0; for my $i (1) {{ for my $x (@l) {{ $r = $x }} push @l, Q->new; redo if $n++ < 1; }} return $r }}");
+    for sub in ["slice_ref", "slice_hash", "slice_array", "slice_postfix", "slice_pairs", "slice_deep", "by_reference", "replacement"] {
+        assert_eq!(returns(&src, sub), "String|\u{2026}", "{sub}");
+    }
+    assert_eq!(returns(&src, "again"), "String|Q");
+}
+
+/// `local $h{k}` holds what it assigns to the end of its block, and what it
+/// held before past it, however the block is left.
+#[test]
+fn a_localized_element_is_given_back_where_its_block_is_left() {
+    let src = "\
+sub closed { my $s = { l => 1 }; { local $s->{l} = Q->new; } return $s->{l} }
+sub hash { my %s = (l => 1); { local $s{l} = Q->new; } return $s{l} }
+sub deep { my $s = { a => { l => 1 } }; { local $s->{a}{l} = Q->new; } return $s->{a}{l} }
+sub later_write { my $s = { l => 1 }; { local $s->{l}; $s->{l} = Q->new; } return $s->{l} }
+sub jumped { my $s = { l => 1 }; for (1, 2) { local $s->{l} = Q->new; last; } return $s->{l} }
+sub maybe_jumped { my $s = { l => 1 }; for (1, 2) { local $s->{l} = Q->new; last if rand > 1; $s->{l} = 'x' } return $s->{l} }
+sub jumped_last { my $s = { l => 1 }; for (1, 2) { local $s->{l} = Q->new; last if rand > 1; } return $s->{l} }
+sub inside { my $s = { l => 1 }; { local $s->{l} = Q->new; return $s->{l} } }
+sub whole_sub { my $s = { l => 1 }; local $s->{l} = Q->new; return $s->{l} }
+sub filled { my $s = { l => [Q->new] }; { local $s->{l} = []; } my $r = 'x'; for my $x (@{$s->{l}}) { $r = $x } return $r }";
+    for sub in ["closed", "hash", "deep", "later_write", "jumped", "maybe_jumped", "jumped_last"] {
+        assert_eq!(returns(src, sub), "Numeric", "{sub}");
+    }
+    assert_eq!(returns(src, "inside"), "Q");
+    assert_eq!(returns(src, "whole_sub"), "Q");
+    assert_eq!(returns(src, "filled"), "String|Q");
+}
