@@ -6173,7 +6173,7 @@ impl ReducerRegistry {
                 .filter(|(at, _)| p.reaches(*at))
                 .max()
         });
-        let by: Vec<_> = bag
+        let by: super::solver::engine::Escapes = bag
             .escapes_of(q.attachment, &writes_at, q.part(), from.map(|(at, _)| at), q.point())
             .into_iter()
             .filter(|w| from.is_none_or(|(at, past)| w.span.start > at || !past))
@@ -6185,11 +6185,11 @@ impl ReducerRegistry {
         ReducedValue::Type(self.opened_by(bag, q, state, t, by))
     }
 
-    /// `t` past the escapes `by`, each of which may have run: what the place
-    /// held, or anything the holder wrote there (Lean: `n(v ⊔ open_e(v))`),
-    /// one after the other. The run is one question to the solver, so a read
-    /// past N of them builds the value once and not N times.
-    fn opened_by(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, t: InferredType, by: Vec<(Vec<crate::model::file_analysis::WriteKey>, bool)>) -> InferredType {
+    /// `t` past the escapes `by`, each of which may have run, any number of
+    /// times and in any order: what the place held, or anything the holder
+    /// wrote there. The run is one question to the solver, so a read past N
+    /// of them builds the value once and not N times.
+    fn opened_by(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, t: InferredType, by: super::solver::engine::Escapes) -> InferredType {
         use super::solver::engine as eng;
         if by.is_empty() {
             return t;
@@ -6203,15 +6203,21 @@ impl ReducerRegistry {
         }
         crate::util::ghost_stats::count("opened.one_by_one");
         let mut t = t;
-        for (hops, replaces) in by {
-            // A right side put off is typed where the escape goes through
-            // it, or it would stay closed.
-            let mut open = t.clone();
-            if super::mutation_extension::extend_in_place_typing(&mut open, &hops, None, replaces, order, Some(&mut |l| self.force_lazy(bag, q.context, state, l))) {
-                t = crate::model::file_analysis::join(&t, &open, order);
+        loop {
+            let before = t.clone();
+            for (hops, replaces) in by.ways() {
+                // A right side put off is typed where the escape goes through
+                // it, or it would stay closed.
+                let mut open = t.clone();
+                if super::mutation_extension::extend_in_place_typing(&mut open, hops, None, *replaces, order, Some(&mut |l| self.force_lazy(bag, q.context, state, l))) {
+                    t = crate::model::file_analysis::join(&t, &open, order);
+                }
+            }
+            // One way opens nothing more the second time.
+            if by.ways().len() == 1 || t == before || crate::util::query_budget::spent().is_some() {
+                return t;
             }
         }
-        t
     }
 
     /// The place's part writes in `raw` laid over its value, read at the

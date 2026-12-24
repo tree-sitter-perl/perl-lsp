@@ -1231,6 +1231,18 @@ impl Store {
         r
     }
 
+    /// The least cell `n` with `n = body(n)`, settled.
+    pub fn least(&mut self, body: impl FnOnce(&mut Core, N) -> N) -> N {
+        let start = self.core.ops.len() as N;
+        let hole = self.core.hole();
+        let to = body(&mut self.core, hole);
+        self.core.fill_hole(hole, to);
+        self.core.seal(start);
+        self.settle_closed(start);
+        self.settle();
+        self.core.resolve(hole)
+    }
+
     /// Settles the cells made from `start` on whose values do not depend on
     /// a cycle among them: they are final before the SCC's rounds begin, so
     /// whether another SCC made an equal cell already (a memo hit, or a join
@@ -6807,31 +6819,20 @@ impl std::ops::Index<&N> for Sites {
     }
 }
 
-/// The escapes `paths`, laid in turn, as fewer: those that go on alike under
-/// keys of their own are one (`Hop::Keys`), as neither lands in the other's
-/// part and their order says nothing. A run of N keys handed out is then one
-/// write of the map, and not N copies of it.
+/// The escapes `paths` as fewer: those that go on alike under keys of their
+/// own are one (`Hop::Keys`). A run of N keys handed out is then one write of
+/// the map, and not N copies of it.
 pub fn one_write_each(paths: Vec<Vec<Step>>) -> Vec<Vec<Step>> {
     let mut out: Vec<(Option<Vec<String>>, Vec<Step>)> = Vec::new();
-    'paths: for path in paths {
+    for path in paths {
         let Some((Step::W(Hop::Hash(k)), rest)) = path.split_first() else {
             out.push((None, path));
             continue;
         };
-        for (keys, on) in out.iter_mut().rev() {
-            let Some(keys) = keys else { break };
-            match (keys.contains(k), *on == rest) {
-                // the same escape again opens nothing more
-                (true, true) => continue 'paths,
-                (false, true) => {
-                    keys.push(k.clone());
-                    continue 'paths;
-                }
-                (true, false) => break,
-                (false, false) => {}
-            }
+        match out.iter_mut().find_map(|(keys, on)| keys.as_mut().filter(|_| *on == rest)) {
+            Some(keys) => keys.push(k.clone()),
+            None => out.push((Some(vec![k.clone()]), rest.to_vec())),
         }
-        out.push((Some(vec![k.clone()]), rest.to_vec()));
     }
     out.into_iter()
         .map(|(keys, rest)| match keys {
