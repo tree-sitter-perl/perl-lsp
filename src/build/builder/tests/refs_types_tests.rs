@@ -2480,14 +2480,7 @@ fn postfix_guard_narrows_the_statement_it_guards() {
 /// else: undef stays, and so does a class, whose value may be its name.
 #[test]
 fn a_failed_reference_test_drops_what_it_passes() {
-    // Four kinds at a time: a value of more is untyped.
-    let refs = "return [7] if $k == 1; return { a => 1 } if $k == 2; return sub { 1 } if $k == 3; return undef";
-    let mixed = "return [7] if $k == 1; return Obj->new if $k == 4; return 'text' if $k == 5; return undef";
-    let left = |any: &str, body: &str| {
-        let src = format!("package Obj;\nsub new {{ bless {{}}, shift }}\npackage P;\nuse Scalar::Util qw(blessed reftype);\nsub any {{ my ($k) = @_; {any} }}\nsub f {{ my $f = any(@_); my $g = $_[1];\n{}\n}}\n", body.replace("READ", "print $f"));
-        let fa = build_fa(&src);
-        let at = body.find("READ").expect("the body reads somewhere");
-        let t = fa.inferred_type_via_bag("$f", Point::new(6, at + 6)).expect(body);
+    let kinds = |t: InferredType, body: &str| {
         let known = match t.without_hope() {
             InferredType::Optional(inner) => inner,
             t => t,
@@ -2509,7 +2502,7 @@ fn a_failed_reference_test_drops_what_it_passes() {
         arms.sort();
         arms.join(" ")
     };
-    for (body, of_refs, of_mixed) in [
+    let rows = [
         ("READ;", "array code hash undef", "array object string undef"),
         ("if (ref $f eq 'ARRAY') { 1 } else { READ }", "code hash undef", "object string undef"),
         ("if (ref($f) ne 'ARRAY') { READ }", "code hash undef", "object string undef"),
@@ -2527,9 +2520,26 @@ fn a_failed_reference_test_drops_what_it_passes() {
         ("ref $f ? 1 : READ;", "undef", "object string undef"),
         ("blessed $f ? 1 : READ;", "array code hash undef", "array object string undef"),
         ("return unless !$f || ref $f ne 'ARRAY'; READ;", "code hash undef", "object string undef"),
-    ] {
-        assert_eq!(left(refs, body), of_refs, "{body}");
-        assert_eq!(left(mixed, body), of_mixed, "{body}");
+    ];
+    // Four kinds at a time: a value of more is untyped.
+    let mut src = String::from(
+        "package Obj;\nsub new { bless {}, shift }\npackage P;\nuse Scalar::Util qw(blessed reftype);\n\
+         sub refs { my ($k) = @_; return [7] if $k == 1; return { a => 1 } if $k == 2; return sub { 1 } if $k == 3; return undef }\n\
+         sub mixed { my ($k) = @_; return [7] if $k == 1; return Obj->new if $k == 4; return 'text' if $k == 5; return undef }\n",
+    );
+    let mut asked = Vec::new();
+    for (body, of_refs, of_mixed) in rows {
+        let at = body.find("READ").expect("the body reads somewhere");
+        for (value, expected) in [("refs", of_refs), ("mixed", of_mixed)] {
+            src += &format!("sub f{} {{ my $f = {value}(@_); my $g = $_[1];\n", asked.len());
+            asked.push((body, expected, Point::new(src.lines().count(), at + 6)));
+            src += &format!("{}\n}}\n", body.replace("READ", "print $f"));
+        }
+    }
+    let fa = build_fa(&src);
+    for (body, expected, at) in asked {
+        let t = fa.inferred_type_via_bag("$f", at).expect(body);
+        assert_eq!(kinds(t, body), expected, "{body}");
     }
 }
 
