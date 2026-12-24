@@ -371,13 +371,22 @@ fn rejoin_forced(n: &InferredType) -> Option<InferredType> {
     }
 }
 
+/// The class order of `ctx` (`class_order`), for a reader handed no query.
+fn order_in<'c>(ctx: Option<&'c BagContext>) -> &'c dyn crate::model::file_analysis::TypeOrder {
+    match ctx {
+        Some(ctx) => ctx,
+        None => &crate::model::file_analysis::Unordered,
+    }
+}
+
 /// `t` with every lazy right side typed by `force`; one that leaves a term
 /// standing reads the top.
-pub(super) fn force_each_with(t: InferredType, force: &mut dyn FnMut(&super::LazyRhs) -> InferredType) -> InferredType {
+pub(super) fn force_each_with(t: InferredType, order: &dyn crate::model::file_analysis::TypeOrder, force: &mut dyn FnMut(&super::LazyRhs) -> InferredType) -> InferredType {
     if !t.holds_lazy() {
         return t;
     }
     let forced = t.rewrite(
+        order,
         &mut |n| match n {
             InferredType::Lazy(l) => Some(force(l)),
             _ => None,
@@ -393,7 +402,7 @@ pub(super) fn force_each_with(t: InferredType, force: &mut dyn FnMut(&super::Laz
 /// `t` with the lazy right sides it IS typed by `force` (a read that
 /// opened a slot): those at its top, through the wrappers a slot read
 /// adds, and none held inside a container.
-pub(super) fn force_top_with(t: InferredType, force: &mut dyn FnMut(&super::LazyRhs) -> InferredType) -> InferredType {
+pub(super) fn force_top_with(t: InferredType, order: &dyn crate::model::file_analysis::TypeOrder, force: &mut dyn FnMut(&super::LazyRhs) -> InferredType) -> InferredType {
     fn at_top(t: &InferredType) -> bool {
         match t {
             InferredType::Lazy(_) => true,
@@ -406,6 +415,7 @@ pub(super) fn force_top_with(t: InferredType, force: &mut dyn FnMut(&super::Lazy
         return t;
     }
     let forced = t.rewrite(
+        order,
         &mut |n| match n {
             InferredType::Lazy(l) => Some(force(l)),
             InferredType::Union(_) | InferredType::Open(_) | InferredType::Optional(_) | InferredType::Hopefully(_) => None,
@@ -419,11 +429,12 @@ pub(super) fn force_top_with(t: InferredType, force: &mut dyn FnMut(&super::Lazy
 
 /// `t`, whose top holds no lazy right side, with those its containers'
 /// slots hold read as the top: what a `Reads::Top` reader is handed.
-pub(super) fn drop_slot_lazies(t: InferredType) -> InferredType {
+pub(super) fn drop_slot_lazies(t: InferredType, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
     if !t.holds_lazy() {
         return t;
     }
     t.rewrite(
+        order,
         &mut |n| match n {
             InferredType::Lazy(_) => Some(InferredType::Unknown),
             _ => None,
@@ -2605,7 +2616,7 @@ impl QueryState {
                             InferredType::Pending { pass, so_far: None, part } if part.is_empty() => by.get(pass).map(|v| v.clone().unwrap_or(InferredType::Never)),
                             _ => None,
                         };
-                        t.rewrite(&mut |_| None, &mut sub).unwrap_or_else(|| t.clone())
+                        t.rewrite(class_order(q), &mut |_| None, &mut sub).unwrap_or_else(|| t.clone())
                     };
                     // Solved, so no longer set aside: then closed, once.
                     self.solved(auxes, &closing);
@@ -2673,7 +2684,7 @@ impl QueryState {
         let spent = crate::util::query_budget::spent().is_some();
         let read_top = |t: InferredType| match spent {
             true => InferredType::Unknown,
-            false => t.rewrite(&mut |_| None, &mut |n| top(n)).unwrap_or(t),
+            false => t.rewrite(closing.order, &mut |_| None, &mut |n| top(n)).unwrap_or(t),
         };
         let values: Vec<(u32, Option<InferredType>)> = group
             .iter()
@@ -2753,7 +2764,7 @@ impl QueryState {
                                 InferredType::Pending { pass, .. } if *pass != name && !inside.contains(pass) => Some(InferredType::Unknown),
                                 _ => None,
                             };
-                            t.rewrite(&mut |_| None, &mut |n| foreign(n)).unwrap_or(t)
+                            t.rewrite(class_order(q), &mut |_| None, &mut |n| foreign(n)).unwrap_or(t)
                         });
                     cases[i].insert(key, ret);
                 }
@@ -3722,8 +3733,8 @@ fn self_receiver(recv: Option<InferredType>) -> Option<InferredType> {
 
 /// An answer solved under `self_receiver(receiver)`, the Self it names
 /// settled to the caller's own `receiver`.
-fn settle_self(t: InferredType, receiver: &Option<InferredType>) -> InferredType {
-    settle_invocant(t, receiver)
+fn settle_self(t: InferredType, receiver: &Option<InferredType>, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
+    settle_invocant(t, receiver, order)
 }
 
 /// Receiver to substitute when a chase reaches a *fresh* method dispatch
@@ -3740,11 +3751,11 @@ fn settle_self(t: InferredType, receiver: &Option<InferredType>) -> InferredType
 /// projection (rule #10), the chase never inspects the shape.
 /// `t` with each invocant it holds settled to the object `receiver` names
 /// for a method of that invocant's package.
-pub(super) fn settle_invocant(t: InferredType, receiver: &Option<InferredType>) -> InferredType {
+pub(super) fn settle_invocant(t: InferredType, receiver: &Option<InferredType>, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
     if !t.names_invocant() {
         return t;
     }
-    t.settle_invocant(&mut |package| {
+    t.settle_invocant(order, &mut |package| {
         fresh_dispatch_receiver(receiver, package).unwrap_or_else(|| InferredType::ClassName(package.to_string()))
     })
 }
@@ -4078,7 +4089,7 @@ impl ReducerRegistry {
         // An invocant is a value of the chase and of the stored systems.
         // A reader outside gets the object its query named, or the class.
         match self.query_value(bag, q, reads) {
-            ReducedValue::Type(t) => ReducedValue::Type(settle_invocant(t, q.receiver())),
+            ReducedValue::Type(t) => ReducedValue::Type(settle_invocant(t, q.receiver(), class_order(q))),
             v => v,
         }
     }
@@ -4093,7 +4104,7 @@ impl ReducerRegistry {
     pub fn query_with_exits(&self, bag: &WitnessBag, q: &ReducerQuery) -> (ReducedValue, Vec<super::Exit>) {
         let (out, _, effect) = self.query_traced(bag, q);
         let out = match out {
-            ReducedValue::Type(t) => ReducedValue::Type(settle_invocant(t, q.receiver())),
+            ReducedValue::Type(t) => ReducedValue::Type(settle_invocant(t, q.receiver(), class_order(q))),
             v => v,
         };
         (out, effect.sorted_exits())
@@ -4523,7 +4534,7 @@ impl ReducerRegistry {
         let Some(name) = state.frame_names.get(&pos).copied() else { return first };
         match state.solve_frame_system(self, bag, name, first, q, true, frame_name(bag, q)) {
             Ok(solved) => solved,
-            Err(body) => bailed(name, body),
+            Err(body) => bailed(name, body, class_order(q)),
         }
     }
 
@@ -4877,7 +4888,7 @@ impl ReducerRegistry {
                 let receiver = Some(receiver);
                 let sub_q = q.derive(&att).with_arity(None).with_demand(None).with_receiver(self_receiver(receiver.clone()));
                 state.in_opaque_frame(|state| match &*self.query_rec(bag, &sub_q, state) {
-                    ReducedValue::Type(t) if t.is_known() => Some(settle_self(t.clone(), &receiver)),
+                    ReducedValue::Type(t) if t.is_known() => Some(settle_self(t.clone(), &receiver, class_order(q))),
                     ReducedValue::Type(_) | ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
                 })
             })
@@ -6189,7 +6200,7 @@ impl ReducerRegistry {
     pub(super) fn force_leaving(&self, bag: &WitnessBag, ctx: Option<&BagContext>, state: &mut QueryState, t: InferredType, reads: Reads) -> InferredType {
         match reads {
             Reads::Whole => self.force_all(bag, ctx, state, t),
-            Reads::Top => drop_slot_lazies(self.force_top(bag, ctx, state, t)),
+            Reads::Top => drop_slot_lazies(self.force_top(bag, ctx, state, t), order_in(ctx)),
         }
     }
 
@@ -6206,7 +6217,7 @@ impl ReducerRegistry {
             return t;
         }
         crate::util::ghost_stats::count("handed.arg_cut");
-        t.rewrite(&mut |_| None, &mut |n| matches!(n, InferredType::Pending { .. }).then_some(InferredType::Unknown)).unwrap_or(t)
+        t.rewrite(order_in(ctx), &mut |_| None, &mut |n| matches!(n, InferredType::Pending { .. }).then_some(InferredType::Unknown)).unwrap_or(t)
     }
 
     /// `t` with every lazy right side in it typed. A spent budget leaves
@@ -6233,14 +6244,14 @@ impl ReducerRegistry {
     }
 
     fn force_each(&self, bag: &WitnessBag, ctx: Option<&BagContext>, state: &mut QueryState, t: InferredType) -> InferredType {
-        force_each_with(t, &mut |l| self.force_lazy(bag, ctx, state, l))
+        force_each_with(t, order_in(ctx), &mut |l| self.force_lazy(bag, ctx, state, l))
     }
 
     /// `t` with the lazy right sides it IS typed (a read that opened a
     /// slot): those at its top, through the wrappers a slot read adds, and
     /// none held inside a container.
     fn force_top(&self, bag: &WitnessBag, ctx: Option<&BagContext>, state: &mut QueryState, t: InferredType) -> InferredType {
-        force_top_with(t, &mut |l| self.force_lazy(bag, ctx, state, l))
+        force_top_with(t, order_in(ctx), &mut |l| self.force_lazy(bag, ctx, state, l))
     }
 
     /// Each grown shape as the witness standing at its delta, on the place
@@ -6519,7 +6530,7 @@ impl ReducerRegistry {
                 let chase = |state: &mut QueryState| {
                     match &*self.query_rec(bag, &sub_q, state) {
                         ReducedValue::Type(t) => Some(match &dispatched {
-                            Some(recv) => settle_self(t.clone(), recv),
+                            Some(recv) => settle_self(t.clone(), recv, class_order(q)),
                             None => t.clone(),
                         }),
                         ReducedValue::FactMap(_) | ReducedValue::Effects(_)
@@ -7125,7 +7136,7 @@ impl ReducerRegistry {
                                     InferredType::Union(_) => t
                                         .join_over_arms(order, |a| Some(reference(a, hash, rep, order)))
                                         .unwrap_or_else(|| rep.clone()),
-                                    _ => t.referenced(hash).unwrap_or_else(|| rep.clone()),
+                                    _ => t.referenced(hash, order).unwrap_or_else(|| rep.clone()),
                                 }
                             }
                             Some(part(of).map_or_else(|| rep.clone(), |t| reference(&t, *hash, &rep, class_order(q))))
@@ -7270,7 +7281,7 @@ impl ReducerRegistry {
                         Some(t) if matches!(t.without_hope(), InferredType::Pending { pass, .. } if eng::solves(*pass)) && t.without_hope().is_unsolved_name() => {
                             eng::mint_aux(t, eng::AuxOp::Project(ProjectionStep::RefTag { via: *via, site: *site, subject: subject.clone() }))
                         }
-                        Some(t) => match t.ref_tag(*via, *site, subject.clone()) {
+                        Some(t) => match t.ref_tag(*via, *site, subject.clone(), class_order(q)) {
                             InferredType::RefTagOf { names, .. } => InferredType::RefTagOf {
                                 subject: subject.clone(),
                                 site: *site,
@@ -7427,7 +7438,7 @@ impl ReducerRegistry {
             Ok(_) => (true, None),
             Err(body) => (
                 false,
-                match bailed(name, body) {
+                match bailed(name, body, class_order(q)) {
                     ReducedValue::Type(t) => Some(t),
                     ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
                 },
@@ -7536,7 +7547,7 @@ impl ReducerRegistry {
             true => None,
             false => recv.map(|t| match hands_on {
                 true => so_far_keeping_held(t, class_order(q)).into_invocant(),
-                false => t.into_so_far().into_invocant(),
+                false => t.into_so_far(class_order(q)).into_invocant(),
             }),
         };
         // Positional argument types up to the first spread; an operand that
@@ -7615,7 +7626,7 @@ impl ReducerRegistry {
                 .with_receiver(self_receiver(Some(InferredType::ClassName(class.clone()))))
                 .with_args(CallArgs::passed_args(arg_types.clone(), exact.then_some(arg_types.len() as u32)));
             let member = state.in_opaque_frame(|state| match &*self.query_rec(bag, &sub_q, state) {
-                ReducedValue::Type(t) => Some(settle_self(t.clone(), &Some(InferredType::ClassName(class.clone())))),
+                ReducedValue::Type(t) => Some(settle_self(t.clone(), &Some(InferredType::ClassName(class.clone())), class_order(q))),
                 ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
             });
             if member.is_some() {
@@ -7778,7 +7789,8 @@ impl ReducerRegistry {
                 && super::solver::engine::aux_of(*pass).is_some_and(|a| matches!(&a.op, super::solver::engine::AuxOp::Ask(ask) if matches!(&ask.question,
                     super::solver::engine::Question::Read(att) if looked_up.contains(att))));
             if exit {
-                super::solver::engine::forget_aux(&[*pass]);
+                // The member's exit stays: its remembered answer names it for
+                // the next call here, and the recording ends with its scope.
                 let question = super::solver::engine::Question::Call(callee.clone());
                 return Some(hold_exit(question, recv, arg_types, arity, demand, None));
             }
@@ -7790,7 +7802,7 @@ impl ReducerRegistry {
         let found = found.or_else(|| recv.as_ref()?.as_parametric()?.method_returns(&flavor_method?));
         let constructs = matches!(callee, Callee::Method { constructs: true, .. });
         // An invocant leaves its method as the object this call passed.
-        let found = found.map(|t| settle_invocant(t, &recv));
+        let found = found.map(|t| settle_invocant(t, &recv, class_order(q)));
         // A constructor no class here answers for still blesses into the
         // class it dispatched on. Through SUPER, the parent that would run is
         // one nothing here declares, and what it returns is its own to say:
@@ -8354,7 +8366,7 @@ impl ReducerRegistry {
             return None;
         }
         let mut out: Option<Ends> = None;
-        for arm in t.so_far().receiver_arms() {
+        for arm in t.so_far(class_order(q)).receiver_arms() {
             let class = arm.class_name()?;
             let family = class_family(ctx, class)?;
             for d in &family {
@@ -8780,14 +8792,14 @@ fn canonical(t: &InferredType, q: &ReducerQuery) -> InferredType {
 /// What a frame the solver can't take answers: its body with its own name
 /// read as the top. The least value lies below it (the body is monotone in
 /// the name), and it is the same whichever question reached the frame first.
-fn bailed(name: u32, body: ReducedValue) -> ReducedValue {
+fn bailed(name: u32, body: ReducedValue, order: &dyn crate::model::file_analysis::TypeOrder) -> ReducedValue {
     match body {
         ReducedValue::Type(t) => {
             let top = |n: &InferredType| match n {
                 InferredType::Pending { pass, .. } if *pass == name => Some(InferredType::Unknown),
                 _ => None,
             };
-            ReducedValue::Type(t.rewrite(&mut |_| None, &mut |n| top(n)).unwrap_or(t))
+            ReducedValue::Type(t.rewrite(order, &mut |_| None, &mut |n| top(n)).unwrap_or(t))
         }
         other @ (ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None) => other,
     }
@@ -8812,7 +8824,7 @@ fn holds_solver_name(t: &InferredType) -> bool {
 fn so_far_keeping_held(t: InferredType, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
     use crate::model::file_analysis::{join, join_all};
     if !holds_solver_name(&t) {
-        return t.into_so_far();
+        return t.into_so_far(order);
     }
     match t {
         InferredType::Union(arms) => {
@@ -9030,7 +9042,7 @@ impl ReducerRegistry {
         use super::solver::engine as eng;
         let receiver = q.keyed().receiver.clone();
         let args = q.args().passed_values();
-        let mut t = eng::instantiate(t, &|k| match k {
+        let mut t = eng::instantiate(t, class_order(q), &|k| match k {
             0 => receiver.clone(),
             n => args.get(n as usize - 1).cloned(),
         });
@@ -9131,7 +9143,7 @@ impl ReducerRegistry {
                                     ReducedValue::Type(t) => Some(t.clone()),
                                     ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
                                 });
-                                if returns { read.map(|t| settle_invocant(t, &recv)) } else { read }
+                                if returns { read.map(|t| settle_invocant(t, &recv, class_order(q))) } else { read }
                             }
                         };
                         // The index answering nothing leaves the file's own
@@ -9195,7 +9207,7 @@ impl ReducerRegistry {
                 }
                 closed = std::mem::take(&mut nothing).into_iter().map(|k| (k, InferredType::Unknown)).collect();
             }
-            t = eng::bind_names(&t, &|n| closed.iter().find(|(k, _)| *k == n).map(|(_, v)| v.clone()));
+            t = eng::bind_names(&t, class_order(q), &|n| closed.iter().find(|(k, _)| *k == n).map(|(_, v)| v.clone()));
             reading.holds(t.passes_named());
             // Closed as a solved system's unknowns are: an answer the
             // dispatch above remembered while one was live reads its value.
@@ -9217,7 +9229,7 @@ impl ReducerRegistry {
             };
             if open_above {
                 crate::util::ghost_stats::count("stored.answer_held_open");
-                return Ok(Some(settle_invocant(t, &receiver)));
+                return Ok(Some(settle_invocant(t, &receiver, class_order(q))));
             }
             let (_, auxes) = eng::solve_frame(inst, &t, eng::lang_rules(super::reducers::class_order(q)), &|_| None).map_err(|e| match e {
                 eng::Unspelled::Copy => "solve_copy",
@@ -9236,9 +9248,9 @@ impl ReducerRegistry {
                 InferredType::Pending { pass, so_far: None, part } if part.is_empty() => by.get(pass).map(|v| v.clone().unwrap_or(InferredType::Never)),
                 _ => None,
             };
-            t = t.rewrite(&mut |_| None, &mut sub).unwrap_or(t);
+            t = t.rewrite(class_order(q), &mut |_| None, &mut sub).unwrap_or(t);
         }
-        Ok(Some(settle_invocant(self.force_all(bag, q.context, state, t), &receiver)))
+        Ok(Some(settle_invocant(self.force_all(bag, q.context, state, t), &receiver, class_order(q))))
     }
 
     pub(super) fn read_step(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, base_raw: InferredType, step: &ProjectionStep) -> Option<InferredType> {
@@ -9270,7 +9282,7 @@ impl ReducerRegistry {
                             Some(n) => {
                                 let mut named = t.clone();
                                 if let InferredType::RefTagOf { names, via, site, subject, .. } = &mut named {
-                                    if let InferredType::RefTagOf { names: n_names, .. } = n.ref_tag(*via, *site, subject.clone()) {
+                                    if let InferredType::RefTagOf { names: n_names, .. } = n.ref_tag(*via, *site, subject.clone(), class_order(q)) {
                                         *names = n_names;
                                     }
                                 }
@@ -9356,7 +9368,7 @@ impl ReducerRegistry {
                         ProjectionStep::Admits(by) => Some(t.used(*by, class_order(q))),
                         ProjectionStep::ConstrainedInner => t.constrained_inner().cloned(),
                         ProjectionStep::Constructed => Some(t.clone().new_object().unwrap_or(InferredType::Unknown)),
-                        ProjectionStep::RefTag { via, site, subject } => Some(t.ref_tag(*via, *site, subject.clone())),
+                        ProjectionStep::RefTag { via, site, subject } => Some(t.ref_tag(*via, *site, subject.clone(), class_order(q))),
                         ProjectionStep::List(op) => t.list_step(*op, class_order(q)),
                         ProjectionStep::Element => t
                             .any_element(class_order(q))
@@ -9382,7 +9394,7 @@ impl ReducerRegistry {
                                     .with_receiver(self_receiver(Some(t.clone())));
                                 state.in_opaque_frame(|state| {
                                     match &*self.query_rec(bag, &sub_q, state) {
-                                        ReducedValue::Type(u) => Some(settle_self(u.clone(), &Some(t.clone()))),
+                                        ReducedValue::Type(u) => Some(settle_self(u.clone(), &Some(t.clone()), class_order(q))),
                                         ReducedValue::FactMap(_) | ReducedValue::Effects(_)
                                         | ReducedValue::None => None,
                                     }
@@ -9413,7 +9425,7 @@ impl ReducerRegistry {
                                     .with_receiver(self_receiver(Some(t.clone())));
                                 state.in_opaque_frame(|state| {
                                     match &*self.query_rec(bag, &sub_q, state) {
-                                        ReducedValue::Type(u) => Some(settle_self(u.clone(), &Some(t.clone()))),
+                                        ReducedValue::Type(u) => Some(settle_self(u.clone(), &Some(t.clone()), class_order(q))),
                                         ReducedValue::FactMap(_) | ReducedValue::Effects(_)
                                         | ReducedValue::None => None,
                                     }
@@ -9468,7 +9480,7 @@ impl ReducerRegistry {
                     // types may name any class, so builds the top.
                     // The string reads the whole value: it spells a
                     // class only where the value is one class.
-                    ProjectionStep::RefTag { via, site, subject } => Some(base_ty.ref_tag(*via, *site, subject.clone())),
+                    ProjectionStep::RefTag { via, site, subject } => Some(base_ty.ref_tag(*via, *site, subject.clone(), class_order(q))),
                     // A list op reads the whole value, as its literal
                     // does.
                     ProjectionStep::List(op) => base_ty.list_step(*op, class_order(q)),

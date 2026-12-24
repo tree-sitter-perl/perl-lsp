@@ -724,7 +724,7 @@ impl<K: Kinds> Value<K> {
     /// class name never reaches the bag unresolved whatever shape wraps it.
     pub fn map_class_names(self, f: &mut dyn FnMut(&str) -> String) -> Self {
         use crate::solver::value::Value::*;
-        let mapped = self.rewrite(&mut |_| None, &mut |t| match t {
+        let mapped = self.rewrite(&Unordered, &mut |_| None, &mut |t| match t {
             ClassName(c) => Some(ClassName(f(c))),
             FirstParam { package } => Some(FirstParam { package: f(package) }),
             Parametric(v::ParametricType::ResultSet { base, row }) => Some(Parametric(v::ParametricType::ResultSet {
@@ -1143,11 +1143,11 @@ impl<K: Kinds> Value<K> {
     /// arm that is no object spells a reftype token or nothing, so the
     /// string names no class; an open value names its known classes open,
     /// as the value is. An operand with no value makes none.
-    pub fn ref_tag(&self, via: RefTagFn, site: K::Site, subject: Option<String>) -> Value<K> {
+    pub fn ref_tag(&self, via: RefTagFn, site: K::Site, subject: Option<String>, order: &dyn TypeOrder) -> Value<K> {
         if matches!(self, Value::Never) {
             return self.clone();
         }
-        let value = self.so_far();
+        let value = self.so_far(order);
         let spelled: Option<Vec<Value<K>>> = value
             .receiver_arms()
             .iter()
@@ -1160,8 +1160,8 @@ impl<K: Kinds> Value<K> {
             .collect();
         // The arms come from one canonical value, so no class is beside an
         // ancestor of its own: the join only dedups two arms of one class.
-        let names = spelled.and_then(|arms| join_all(&arms, &Unordered)).map(|named| match value.receiver_is_open() {
-            true => join(&named, &Value::Unknown, &Unordered),
+        let names = spelled.and_then(|arms| join_all(&arms, order)).map(|named| match value.receiver_is_open() {
+            true => join(&named, &Value::Unknown, order),
             false => named,
         });
         Value::RefTagOf { subject, site, via, of: None, names: names.map(Box::new) }
@@ -1280,6 +1280,7 @@ impl<K: Kinds> Value<K> {
     /// variant that grows an attachment can't be skipped by a span rewrite.
     pub fn for_each_attachment_mut(&mut self, f: &mut dyn FnMut(&mut K::Attachment)) {
         let rewritten = self.rewrite(
+            &Unordered,
             &mut |t| match t {
                 Value::CodeRef { return_edge: Some(a) } => {
                     let mut a = a.clone();
@@ -1314,8 +1315,9 @@ impl<K: Kinds> Value<K> {
 
     /// The value with each invocant it holds replaced by what `f` says a
     /// method of that package was called on.
-    pub fn settle_invocant(self, f: &mut dyn FnMut(&str) -> Value<K>) -> Value<K> {
+    pub fn settle_invocant(self, order: &dyn TypeOrder, f: &mut dyn FnMut(&str) -> Value<K>) -> Value<K> {
         let settled = self.rewrite(
+            order,
             &mut |t| match t {
                 Value::FirstParam { package } => Some(f(package)),
                 _ => None,
@@ -2041,7 +2043,7 @@ impl<K: Kinds> Value<K> {
     fn widened(self, order: &dyn TypeOrder, trace: &mut dyn FnMut(&dyn Fn() -> Widening<K>)) -> Value<K> {
         use Value as T;
         let trace = std::cell::RefCell::new(trace);
-        let narrow = self.rewrite(&mut |_| None, &mut |t| match t {
+        let narrow = self.rewrite(order, &mut |_| None, &mut |t| match t {
             T::Union(arms) if over_cap(arms) => {
                 let capped = capped(arms.to_vec(), order, &mut **trace.borrow_mut());
                 // Within the cap as it stands (more lists than kinds, none
@@ -2526,6 +2528,7 @@ fn join_key_rests<K: Kinds>(
 /// many times the value holds it, and a part nothing changed keeps its
 /// allocation, so a rewrite is linear in the DAG and leaves it one.
 struct Rewrite<'f, K: Kinds> {
+    order: &'f dyn TypeOrder,
     pre: &'f mut dyn FnMut(&Value<K>) -> Option<Value<K>>,
     post: &'f mut dyn FnMut(&Value<K>) -> Option<Value<K>>,
     /// By the shared list a node holds: each node met holding it (a node is
@@ -2605,12 +2608,17 @@ impl<K: Kinds> v::Held<K> {
 impl<K: Kinds> Value<K> {
     /// This value rewritten by `pre` and `post` (`Rewrite`), or `None`
     /// where neither changed anything.
+    ///
+    /// Arms the rewrite made alike, or made one a kind of another, are
+    /// joined again under `order`: the order the value was made under, so
+    /// a part put in later folds as one there from the start would have.
     pub fn rewrite(
         &self,
+        order: &dyn TypeOrder,
         pre: &mut dyn FnMut(&Value<K>) -> Option<Value<K>>,
         post: &mut dyn FnMut(&Value<K>) -> Option<Value<K>>,
     ) -> Option<Value<K>> {
-        self.rewrite_in(&mut Rewrite { pre, post, done: Default::default(), recursions: Default::default(), in_defs: 0 })
+        self.rewrite_in(&mut Rewrite { order, pre, post, done: Default::default(), recursions: Default::default(), in_defs: 0 })
     }
 
     fn rewrite_in(&self, rw: &mut Rewrite<K>) -> Option<Value<K>> {
@@ -2672,18 +2680,18 @@ impl<K: Kinds> Value<K> {
             }
             // Two arms the rewrite made alike are one arm.
             T::Union(arms) => rewrite_all(arms, rw).map(|arms| match rw.in_defs {
-                0 => join_all(&arms, &Unordered).unwrap_or(Value::Unknown),
+                0 => join_all(&arms, rw.order).unwrap_or(Value::Unknown),
                 _ => gathered_arms(arms),
             }),
             // A wrapper over what the rewrite made a wrapped value is one
             // wrapper, spelled as the join spells it (`Open(Open(T))` is
             // `Open(T)`), as a union's alike arms are one arm.
             T::Optional(t) => t.rewrite_in(rw).map(|t| match rw.in_defs {
-                0 => join(&t, &T::Undef, &Unordered),
+                0 => join(&t, &T::Undef, rw.order),
                 _ => T::Optional(Box::new(t)),
             }),
             T::Open(t) => t.rewrite_in(rw).map(|t| match rw.in_defs {
-                0 => join(&t, &T::Unknown, &Unordered),
+                0 => join(&t, &T::Unknown, rw.order),
                 _ => T::Open(Box::new(t)),
             }),
             // Absence is a fact beside the value (`hoped`): a held value the
