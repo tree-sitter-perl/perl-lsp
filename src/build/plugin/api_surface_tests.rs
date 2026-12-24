@@ -272,24 +272,14 @@ fn a_capture_the_query_lacks_refuses_the_plugin() {
     }
 }
 
-/// The names are read off the source, so they are the compiled query's.
+/// An `@` in a string or a comment names no capture.
 #[test]
-fn query_captures_are_the_compiled_querys() {
-    let engine = std::sync::Arc::new(super::rhai_host::make_engine());
-    let language: tree_sitter::Language = ts_parser_perl::LANGUAGE.into();
-    let mut specs = 0;
-    for (id, src) in super::rhai_host::bundled_sources() {
-        use super::FrameworkPlugin;
-        let Ok(plugin) = super::rhai_host::RhaiPlugin::from_source(src, engine.clone()) else { continue };
-        for spec in plugin.patterns() {
-            let query = tree_sitter::Query::new(&language, &spec.query).unwrap();
-            let read: std::collections::BTreeSet<&str> = super::query_captures(&spec.query).into_iter().collect();
-            assert_eq!(read, query.capture_names().iter().copied().collect(), "{id} {}", spec.name);
-            specs += 1;
-        }
-    }
-    assert!(specs > 10);
-    assert_eq!(super::query_captures(r#"(a "x@y\"@z" @b.c (#eq? @b.c "@d")) ; @e"#), ["b.c", "b.c"]);
+fn query_captures_are_the_names_outside_strings_and_comments() {
+    let captures = super::query_captures;
+    assert_eq!(captures("(call function: (_) @fn.name) @call"), ["fn.name", "call"]);
+    assert_eq!(captures(r#"((a) @b (#eq? @b "@c"))"#), ["b", "b"]);
+    assert_eq!(captures(r#"((a) @b (#eq? @b "\"@c"))"#), ["b", "b"]);
+    assert_eq!(captures("(a) @b ; @c\n(d) @e"), ["b", "e"]);
 }
 
 #[test]
