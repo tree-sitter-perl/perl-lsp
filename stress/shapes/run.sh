@@ -34,6 +34,9 @@ export PERL5LIB=$here/deps${PERL5LIB:+:$PERL5LIB}
 mkdir -p "$work/gen"
 perl "$here/gen.pl" "$work/gen" || exit 2
 
+# Whether xfail.tsv says FAMILY grows too fast under VERB and COUNTER.
+grows_known() { awk -v f="$1" -v v="$2" -v c="$3" '!/^#/ && $1 == f && $2 == v && $3 == "growth" && $4 == c { print "growth"; exit }' "$here/xfail.tsv"; }
+
 # Column n (default 3) of the row for a key and verb, or nothing.
 row() { awk -v c="$2" -v v="$3" -v n="${4:-3}" '!/^#/ && $1 == c && $2 == v { print $n; exit }' "$1"; }
 
@@ -123,10 +126,11 @@ run_case() {
         done
         # --check exits 1 when it has diagnostics to report.
         local ok=ok
-        local gknown=$(row "$here/xfail.tsv" "$family" "$verb")
-        # 3: the binary stopped itself at its counter limit.
+        # 3: the binary stopped itself at the limit of the counter it names.
         if [ "$rc" = 3 ] && [ -n "${LIMIT[$name/$verb]:-}" ]; then
-            if [ "$gknown" = growth ]; then ok=XFAIL; else ok=GROWS; fi
+            local tripped=$(sed -n 's/^ghost limit: the counters under `\(.*\)` passed.*/\1/p' "$work/err" | head -1)
+            if [ "$(grows_known "$family" "$verb" "$tripped")" = growth ]; then ok=XFAIL; else ok=GROWS; fi
+            shown+=" stopped-by=$tripped"
         elif [ -n "$known" ]; then
             if [ "$rc" -ge 2 ]; then ok=XFAIL; else ok=XPASS; fi
         elif [ "$rc" -ge 2 ] || [ "$leaks" != 0 ]; then ok=FAIL
@@ -137,7 +141,7 @@ run_case() {
         case $ok in ok|XFAIL) ;; *) sed 's/^/    /' "$work/err" | tail -5; stop ;; esac
         # A known blowup stopped at its limit or the wall has shown what it
         # is: its other verbs would only blow up again, slowly.
-        [ "$ok" = XFAIL ] && { [ "$rc" = 3 ] || [ "$rc" = 124 ]; } && { STOPPED[$name]=1; break; }
+        [ "$ok" = XFAIL ] && { [ "$rc" = 3 ] || [ "$rc" = 124 ]; } && { STOPPED[$name]=1; STOPPED[$name/$verb]=1; break; }
     done
 }
 
@@ -147,8 +151,11 @@ check_growth() {
     local sl=$(size_of "$sf") bl=$(size_of "$bf")
     while read -r verb counter; do
         local ws=${WORK[$sn/$verb/$counter]:--} wb=${WORK[$bn/$verb/$counter]:--}
+        # A run stopped at a limit read every counter part way, and the
+        # verbs after it did not run.
+        [ -n "${STOPPED[$bn/$verb]:-}" ] && continue
         [ "$wb" = - ] && [ -n "${STOPPED[$bn]:-}" ] && continue
-        local known=$(row "$here/xfail.tsv" "$family" "$verb")
+        local known=$(grows_known "$family" "$verb" "$counter")
         local ok
         if [ "$ws" = - ] || [ "$wb" = - ]; then ok=FAIL
         # wb/max(ws,1) <= 1.5 * bl/sl, in integers.
