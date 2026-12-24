@@ -4863,7 +4863,7 @@ impl ReducerRegistry {
             let entered = state.enter_callable(q, &key, pos);
             let body = match q.attachment.asks_effects() {
                 true => self.ends_rounds(bag, q, &key, pos, state),
-                false => self.query_rec_body(bag, q, pos, state),
+                false => named_past_few(self.query_rec_body(bag, q, pos, state)),
             };
             let result = match self.apply_brand_overlays(bag, q, body, state) {
                 ReducedValue::None => no_answer(q),
@@ -10173,6 +10173,20 @@ fn meet_all(uses: &[Use], q: &ReducerQuery, v: ReducedValue) -> ReducedValue {
         t = None;
     }
     t.map_or(ReducedValue::None, ReducedValue::Type)
+}
+
+/// How many unknowns an answer lists before it is one itself.
+const UNKNOWNS_LISTED: usize = 4;
+
+/// An answer over many unknowns, held by a name of its own: whoever joins it
+/// or reads out of it then takes one name, not a list as long as all that ran
+/// before it.
+fn named_past_few(v: ReducedValue) -> ReducedValue {
+    use super::solver::engine::{mint_aux, AuxOp};
+    match v {
+        ReducedValue::Type(t) if t.passes_named().len() > UNKNOWNS_LISTED => ReducedValue::Type(mint_aux(t, AuxOp::Relay { writes: Vec::new() })),
+        v => v,
+    }
 }
 
 /// The list `op` makes of a value no unknown names, by the solver's one
