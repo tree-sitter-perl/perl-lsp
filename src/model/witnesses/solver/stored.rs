@@ -42,6 +42,12 @@ pub enum StoredOp {
     Project(ProjectionStep),
     Reference { hash: bool },
     Ask { question: StoredQuestion, args: StoredArgs, exact: bool, demand: StoredDemand, on_receiver: bool, otherwise: Option<InferredType> },
+    /// A call on a value the system holds, by a callee every index names
+    /// alike (`SendHome::Index`). Its cases are not kept: each is a lookup
+    /// through the index, which can answer from another file, and a row is
+    /// stamped by its own file alone (Residual.lean `closed_needed`). The
+    /// reader fills them with its own index.
+    Send { callee: Callee, args: StoredArgs, exact: bool, demand: StoredDemand },
     /// A frame whose system reads the receiver or an argument: its body
     /// (the equation's `base`), solved once they are bound.
     Frame,
@@ -86,9 +92,8 @@ pub enum Unstorable {
     Filled,
     /// The query's budget ran out, so its rewrites stopped short.
     Spent,
-    /// A call on a value the system holds: its cases are dispatched over
-    /// every receiver the system reaches, a solve the reader does not run
-    /// without the file's bag (`fill_sends`), so a read of it never answers.
+    /// A call on a value the system holds whose callee only the file's
+    /// bag names (`SendHome::Bag`: a code value, a sub of the file's own).
     Send,
     /// A contract the file states that reads more of the file than it says
     /// (an attachment, the call it is entered under, an unknown of the
@@ -217,7 +222,10 @@ pub fn store(t: &InferredType) -> Result<StoredSystem, Unstorable> {
             },
             AuxOp::Project(step) => StoredOp::Project(step),
             AuxOp::Reference { hash } => StoredOp::Reference { hash },
-            AuxOp::Send(_) => return Err(Unstorable::Send),
+            AuxOp::Send(call) => match call.home {
+                engine::SendHome::Index => StoredOp::Send { callee: call.callee, args: args(&call.args)?, exact: call.exact, demand: demand_of(call.demand) },
+                engine::SendHome::Bag(_) => return Err(Unstorable::Send),
+            },
             AuxOp::Ask(ask) => {
                 if ask.answer.is_some() {
                     return Err(Unstorable::Filled);
@@ -272,6 +280,16 @@ pub fn load(s: &StoredSystem) -> Option<InferredType> {
             StoredOp::Relay { writes } => AuxOp::Relay { writes: writes.iter().map(|(hops, v)| (hops.clone(), v.as_ref().map(read))).collect() },
             StoredOp::Project(step) => AuxOp::Project(step.clone()),
             StoredOp::Reference { hash } => AuxOp::Reference { hash: *hash },
+            // A loaded call was met at no site of the reader's.
+            StoredOp::Send { callee, args: a, exact, demand } => AuxOp::Send(Box::new(engine::SendCall {
+                site: tree_sitter::Point::new(0, 0),
+                callee: callee.clone(),
+                args: args(a),
+                exact: *exact,
+                demand: handed(*demand),
+                home: engine::SendHome::Index,
+                cases: Vec::new(),
+            })),
             StoredOp::Ask { question, args: a, exact, demand, on_receiver, otherwise } => AuxOp::Ask(Box::new(AskCall {
                 question: match question {
                     StoredQuestion::Call(c) => Question::Call(c.clone()),

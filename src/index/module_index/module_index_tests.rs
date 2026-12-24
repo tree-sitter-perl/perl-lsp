@@ -3463,6 +3463,98 @@ fn a_slot_written_from_a_parameter_reads_open_with_rows_on() {
     }
 }
 
+/// The answer of `$var` at `point` in `src`, read against `deps` through the
+/// rows their bodies are stored as, and the rows it left kept.
+fn read_through_rows(deps: &[&Arc<CachedModule>], src: &str, var: &str, point: tree_sitter::Point) -> (Option<InferredType>, RowsInMemory) {
+    let kept: Arc<std::sync::Mutex<RowsInMemory>> = Default::default();
+    let idx = index_keeping_rows_in(Arc::clone(&kept));
+    for m in deps {
+        idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
+    }
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+    let tree = parser.parse(src, None).unwrap();
+    let fa = crate::build::builder::build(&tree, src.as_bytes());
+    let t = fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(point), Some(&idx));
+    let rows = std::mem::take(&mut *kept.lock().unwrap());
+    (t, rows)
+}
+
+/// A call on the receiver inside a dependency's sub (`$c->box($v)`) is kept
+/// in the row as the call, and each reader dispatches it on the receiver it
+/// passes: a subclass in another file that overrides `box` answers through
+/// the parent's row with its own `box`.
+#[test]
+fn a_call_on_the_receiver_is_kept_in_the_row_and_dispatched_by_the_reader() {
+    use crate::model::witnesses::solver::stored::{StoredOp, StoredRow};
+    let lib = parse_source_to_cached(
+        "package Lib;\nsub mk { my ($c, $v) = @_; return $c->box($v) }\nsub box { my ($c, $v) = @_; return { v => $v } }\n1;\n",
+        "Lib",
+    );
+    let sub = parse_source_to_cached("package Sub;\nuse parent -norequire, 'Lib';\nsub box { my ($c, $v) = @_; return [$v] }\n1;\n", "Sub");
+
+    let (own, rows) = read_through_rows(&[&lib], "use Lib;\nmy $h = Lib->mk(1);\n1;\n", "$h", tree_sitter::Point::new(2, 0));
+    let sends = |r: &StoredRow| matches!(r, StoredRow::System(s) if s.eqs.iter().any(|e| matches!(&e.op, StoredOp::Send { .. })));
+    assert!(rows.iter().any(|((path, _), (_, r))| path.as_path() == &*lib.path && sends(r)), "Lib's `mk` row keeps the call on its receiver: {rows:?}");
+    let Some(InferredType::HashWithKeys { keys, .. }) = &own else { panic!("Lib->mk(1) is the hash Lib's box builds: {own:?}") };
+    let keys: Vec<_> = keys.iter().map(|(k, v)| (k.as_str(), v.as_deref().cloned())).collect();
+    assert_eq!(keys, [("v", Some(InferredType::Numeric))]);
+
+    let (over, _) = read_through_rows(&[&lib, &sub], "use Sub;\nmy $a = Sub->mk(1);\n1;\n", "$a", tree_sitter::Point::new(2, 0));
+    let Some(InferredType::Sequence(items)) = &over else { panic!("Sub->mk(1) is the array Sub's box builds: {over:?}") };
+    let items: Vec<InferredType> = items.slots().iter().map(|h| (**h).clone()).collect();
+    assert_eq!(items, [InferredType::Numeric]);
+}
+
+/// A list a loop rebuilds element by element, its first value an exit that
+/// answers nothing (`Ext->fetch`, a class no file declares): the exit is a
+/// value nothing names inside the loop's equation, so the elements the loop
+/// writes stay beside it.
+#[test]
+fn a_loop_over_an_exit_answering_nothing_reads_its_writes_with_rows_on() {
+    let obj = parse_source_to_cached(
+        "package Obj;\nsub new_from_hash { my ($class, $h) = @_; return bless $h, $class }\nsub _do_list_select { my ($class) = @_; my $objects = Ext->fetch(); foreach my $object (@$objects) { $object = $class->new_from_hash($object); } return $objects }\nsub get_all { my $class = shift; return @{$class->_do_list_select()} }\n1;\n",
+        "Obj",
+    );
+    let prod = parse_source_to_cached("package Prod;\nuse parent -norequire, 'Obj';\n1;\n", "Prod");
+    let src = "use Prod;\nmy @products = Prod->get_all;\nmy $b = $products[1];\n1;\n";
+    let (t, _) = read_through_rows(&[&obj, &prod], src, "$b", tree_sitter::Point::new(3, 0));
+    let prod_or_more = InferredType::Open(Box::new(InferredType::ClassName("Prod".into())));
+    assert_eq!(t, Some(InferredType::Hopefully(Box::new(prod_or_more))));
+}
+
+/// A write whose value is still held (`$public->{id} = $t->id`, the call
+/// filled later) steps to the unknown it was read from: the reader takes
+/// no step there, and the answer is the hash the file builds, never the
+/// least value.
+#[test]
+fn a_write_of_a_held_value_is_no_step_for_the_reader() {
+    let u = parse_source_to_cached(
+        "package U;\nsub fields { return { a => 1 } }\nsub make_two { my ($t) = @_; my $public = fields(); $public->{alias} = 'x'; my $private = { %$public }; $public->{id} = $t->id; $private->{id} = $t->id; return ($public, $private) }\n1;\n",
+        "U",
+    );
+    let src = "use U;\nmy ($pub, $priv) = U::make_two(T->new);\nmy $x = $pub;\n1;\n";
+    let (t, _) = read_through_rows(&[&u], src, "$x", tree_sitter::Point::new(3, 0));
+    let Some(InferredType::HashWithKeys { keys, .. }) = &t else { panic!("the hash `make_two` builds: {t:?}") };
+    let keys: Vec<&str> = keys.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(keys, ["a", "alias", "id"]);
+}
+
+/// A call on a value that names a class (`ref($self)->new`) is kept in the
+/// row under that value, and the reader fills it as the class it names:
+/// a subclass's copy is the subclass.
+#[test]
+fn a_call_on_a_ref_of_the_receiver_dispatches_on_the_class_it_names_with_rows_on() {
+    let base = parse_source_to_cached(
+        "package Base;\nsub new { my ($class, %args) = @_; return bless {%args}, $class }\nsub clone { my ($self) = @_; return ref($self)->new(%$self) }\n1;\n",
+        "Base",
+    );
+    let sub = parse_source_to_cached("package Kid;\nuse parent -norequire, 'Base';\n1;\n", "Kid");
+    let src = "use Kid;\nmy $twin = Kid->new(rate => 10)->clone;\n1;\n";
+    let (t, _) = read_through_rows(&[&base, &sub], src, "$twin", tree_sitter::Point::new(2, 0));
+    assert_eq!(t, Some(InferredType::ClassName("Kid".into())));
+}
+
 /// A plugin's contract over the receiver (dbic.rhai: `all` in list demand
 /// is `ListOf(RowOf(Receiver))`) is kept in the row as the contract, never
 /// applied to the free receiver, and the reader applies it to the receiver
