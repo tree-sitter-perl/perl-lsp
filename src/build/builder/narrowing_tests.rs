@@ -490,14 +490,21 @@ fn an_arm_starts_from_the_way_its_test_went() {
 /// the test's own reads never come from there, whatever it starts from.
 #[test]
 fn a_test_written_after_its_arm_never_reads_the_arm() {
-    for body in ["return $i->{m} if $i && $i->{m};", "$h->{g} = $i->{m} if $i && exists $i->{m};", "return '' unless $h ? $i->{w} : ($i->{w} //= 1); $i->go;"] {
-        let src = format!("package P;\nour %INFO;\nsub f {{\n    my ($h) = @_;\n    my $i = $INFO{{$h}};\n    {body}\n}}");
-        let fa = build_fa(&src);
-        for (n, line) in src.lines().enumerate() {
-            for (col, _) in line.match_indices("$i") {
-                assert_ne!(fa.inferred_type_via_bag("$i", Point::new(n, col)), Some(InferredType::Never), "{body} at {n}:{col}");
-            }
-        }
+    // Each body with the type `$i` reads at each of its spellings, in order.
+    for (body, want) in [
+        ("return $i->{m} if $i && $i->{m};", ["nothing"; 3]),
+        ("$h->{g} = $i->{m} if $i && exists $i->{m};", ["nothing"; 3]),
+        ("return '' unless $h ? $i->{w} : ($i->{w} //= 1); $i->go;", ["nothing", "nothing", "HashRef|…"]),
+    ] {
+        let fa = build_fa(&format!("package P;\nour %INFO;\nsub f {{\n    my ($h) = @_;\n    my $i = $INFO{{$h}};\n{body}\n}}"));
+        let reads: Vec<String> = body
+            .match_indices("$i")
+            .map(|(col, _)| {
+                fa.inferred_type_via_bag("$i", Point::new(5, col))
+                    .map_or("nothing".into(), |t| crate::model::file_analysis::format_inferred_type(&t))
+            })
+            .collect();
+        assert_eq!(reads, want, "{body}");
     }
 }
 
@@ -2113,9 +2120,13 @@ fn a_test_that_decides_still_says_so_past_a_write() {
     assert_eq!(reads_of_o("if (($o = P2->new) && $x) { 1 } else { $o->r1; f($o); }"), ["P2"]);
     // One made of the test's halves comes after every way out of them, as
     // does one a later operand makes.
-    for test in ["$o = ($x && f())", "($x && f()) == ($o = P2->new)", "g($x && f(), $o = P2->new)", "($o = P2->new) == ($x && f())"] {
-        let read = reads_of_o(&format!("$o = 'old';\nif ({test}) {{ 1 }} else {{ $o->r1; $o = 1; }}"));
-        assert!(!read[0].contains("String"), "{test}: {read:?}");
+    for (test, want) in [
+        ("$o = ($x && f())", "unknown"),
+        ("($x && f()) == ($o = P2->new)", "P2"),
+        ("g($x && f(), $o = P2->new)", "P2"),
+        ("($o = P2->new) == ($x && f())", "P2"),
+    ] {
+        assert_eq!(reads_of_o(&format!("$o = 'old';\nif ({test}) {{ 1 }} else {{ $o->r1; $o = 1; }}")), [want], "{test}");
     }
     // Where the test held, every half of it ran.
     assert_eq!(reads_of_o("return unless $x && ($o = P2->new);\n$o->r1;"), ["P2"]);
