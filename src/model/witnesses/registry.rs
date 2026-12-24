@@ -2230,10 +2230,19 @@ fn least() -> InferredType {
     InferredType::Never
 }
 
-/// The frame `name`, whose body is `t`, set aside for a later system: it
-/// answers its own name until that one is solved.
-fn set_aside(name: u32, t: &InferredType) -> ReducedValue {
-    super::solver::engine::defer_frame(name, t.clone());
+/// The frame `name`, whose body is `t`, set aside for a later system (that
+/// of the round call `under`, for one asked beneath it): it answers its own
+/// name until that one is solved. One that waits on nothing in the query has
+/// no such system, and is closed here once, so no read of it closes it again.
+fn set_aside(name: u32, t: &InferredType, under: Option<u32>) -> ReducedValue {
+    use super::solver::engine as eng;
+    eng::defer_frame(name, t.clone());
+    match under {
+        Some(frame) => eng::waits_for(name, frame),
+        None => {
+            eng::stand(name, t);
+        }
+    }
     ReducedValue::Type(InferredType::pending(name, None))
 }
 
@@ -2969,13 +2978,11 @@ impl QueryState {
         // systems, whatever else it is: set aside, solved with it (or given
         // up with it), never solved nor given up alone.
         // So is a round call's (`RoundCall::with`).
-        if let Some(with) = round {
-            let named = set_aside(name, t);
-            eng::waits_for(name, with);
-            return Ok(named);
+        if round.is_some() {
+            return Ok(set_aside(name, t, round));
         }
         if eng::holds_frame_open_above(name, t) {
-            return Ok(set_aside(name, t));
+            return Ok(set_aside(name, t, None));
         }
         let opaque = self.first_rounds.get(&name).map_or(Some("no_log"), |round| crate::model::file_analysis::round_opaque(name, *round));
         let gap = match opaque {
@@ -2986,7 +2993,7 @@ impl QueryState {
                 // that frame's, as a body holding it is; or for a free name,
                 // and is solved where a reader binds it.
                 Err(SendGap::Open) => {
-                    return Ok(set_aside(name, t));
+                    return Ok(set_aside(name, t, None));
                 }
                 Err(SendGap::Why(why)) => Some(why.to_string()),
             },
@@ -2996,7 +3003,7 @@ impl QueryState {
             // A loop over what another file answers is its reader's to
             // solve, who can ask: here the answer could only be anything.
             None if q.context.is_some_and(|c| c.index.holds_exits()) && eng::left_to_its_reader(name, t) => {
-                return Ok(set_aside(name, t));
+                return Ok(set_aside(name, t, None));
             }
             None => match eng::solve_frame(name, t, super::reducers::class_order(q), untyped, &|k| self.unknown_names.get(&k).cloned().flatten()) {
                 // Which right sides an earlier question typed is the order
@@ -3036,9 +3043,7 @@ impl QueryState {
                 // The body holds a frame still open above: its equation is
                 // one of that frame's system, solved with it.
                 Err(eng::Unspelled::Foreign(p)) if p != name && (eng::frame_open(p) || eng::is_deferred(p) || eng::is_free(p) || eng::is_standing(p)) => {
-                    let named = set_aside(name, t);
-                    eng::stand(name, t);
-                    return Ok(named);
+                    return Ok(set_aside(name, t, None));
                 }
                 Err(eng::Unspelled::Foreign(p)) => format!("foreign.{}", eng::foreign_kind(p)),
                 Err(eng::Unspelled::Copy) => "copy".into(),
