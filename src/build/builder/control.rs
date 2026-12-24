@@ -171,7 +171,6 @@ fn raises_in<'s>(node: Node<'_>, source: &'s [u8]) -> Vec<Vec<(CtlCap, usize, Sp
 fn captured<'t, 's>(caps: impl IntoIterator<Item = (CtlCap, Node<'t>)>, source: &'s [u8]) -> Vec<(CtlCap, usize, Span, &'s str, Point)> {
     caps.into_iter()
         .map(|(c, n)| {
-            use crate::cst::NodeExt;
             // A capture is a raw read: an arm spelled `(do { … })` is the
             // `do`, as `field` would hand it over.
             let n = crate::cst::ungrouped(n);

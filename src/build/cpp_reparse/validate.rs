@@ -586,7 +586,7 @@ fn conditional_directive_line_ranges(
 /// PHANTOM members (`a`, `b`) and corrupting hover on the real ones. Blanking
 /// only the `#if`/`#elif`/`#else`/`#endif` LINES (arm bodies kept, newlines
 /// preserved) lets the declaration parse. Config-variant navigation is
-/// untouched — `collect_macro_defs` reparses the ORIGINAL source, not this
+/// untouched — `collect_file_macros` reparses the ORIGINAL source, not this
 /// transform.
 ///
 /// Gated exactly like the sibling structural strips: a candidate region is

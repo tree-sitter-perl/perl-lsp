@@ -19,7 +19,6 @@ macro_rules! spelled {
             /// Every word, for a test that checks the whole vocabulary; an
             /// enum no such test reads leaves it unused.
             #[cfg(test)]
-            #[allow(dead_code)]
             pub const ALL: &'static [Self] = &[$($name::$var),*];
             pub fn spelling(self) -> &'static str {
                 match self { $($name::$var => $s),* }

@@ -1839,6 +1839,29 @@ fn allowlist_drift(what: &str, seen: &HashMap<String, usize>, allow: &[(&str, us
     out
 }
 
+/// Code nothing calls goes. An item kept for a reason says it in
+/// `#[expect(dead_code, reason = …)]`, which warns once something calls it;
+/// one a feature or the tests alone read names them (`#[cfg_attr(…)]`). A
+/// plain `allow` excuses an item for good and says nothing when it goes
+/// stale.
+#[test]
+fn dead_code_is_never_allowed_outright() {
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let all: Vec<(String, String)> = source_files()
+        .into_iter()
+        .map(|(path, _, _)| {
+            let rel = path.strip_prefix(&src).expect("under src/").to_string_lossy().to_string();
+            (rel, fs::read_to_string(&path).expect("read source"))
+        })
+        .collect();
+    let seen = count_lines(&all, &|l| l.contains("#[allow(dead_code)]"));
+    let allow: &[(&str, usize, &str)] = &[
+        ("util/settings.rs", 2, "generated per role; not every role reads both ways"),
+    ];
+    let drift = allowlist_drift("an outright `allow(dead_code)`", &seen, allow);
+    assert!(drift.is_empty(), "{}", drift.join("\n"));
+}
+
 /// What a Perl builtin does with its operand is a column of
 /// `model/builtins.rs`: the build and the CST view ask the table's question
 /// (`takes_list_end`, `asks_of_operand`), and a name spelled beside it is a

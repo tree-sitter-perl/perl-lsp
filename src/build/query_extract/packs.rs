@@ -76,7 +76,7 @@ pub struct LangPack {
     /// line"). Python: `pkg.mod` → pkg/mod.py | pkg/mod/__init__.py.
     /// The Index-layer consumer is future work; the cross-file spike tests
     /// (`resolve_imports_with_pack` in query_extract_tests.rs) drive it today.
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), expect(dead_code, reason = "the tests resolve through it; the index does not yet"))]
     pub module_paths: fn(module: &str) -> Vec<String>,
     /// What a subject declared `declared` holds where an `@narrow.is` test
     /// that names no type proves it engaged (`std::optional<T>` → `T`), or

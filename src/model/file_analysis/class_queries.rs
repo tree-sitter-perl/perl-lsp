@@ -849,7 +849,6 @@ impl FileAnalysis {
     /// onto the one subject (the Perl analog of the C domain-site routing).
     /// Parked: Perl domain typing isn't surfaced yet (go-live map "Deferred");
     /// the tests keep the routing proven until it is.
-    #[allow(dead_code)]
     pub fn field_subject_of_ref(
         &self,
         r: &Ref,

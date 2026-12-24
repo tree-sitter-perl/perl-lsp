@@ -523,7 +523,6 @@ impl FileAnalysis {
     // Its one caller is the pack lane's implicit-`this` pass, compiled behind
     // the pack language features; a Perl-only build has no mutator outside
     // `model/`.
-    #[allow(dead_code)]
     /// Adopt build-time refs minted after assembly (the driver's text
     /// rails): appended, indexed, and sealed into the enrichment baseline —
     /// they are facts of the build, not enrichment, so a re-enrichment
