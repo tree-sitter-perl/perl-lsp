@@ -533,11 +533,7 @@ impl<'a> Builder<'a> {
             Kind::AssignmentExpression => match crate::cst::assign_op(node)? {
                 crate::cst::AssignOp::Plain | crate::cst::AssignOp::AndThen => {
                     let left = node.field(Field::Left)?;
-                    if self.lhs_list_targets(left).is_some()
-                        || self
-                            .get_var_text_from_lhs(left)
-                            .is_some_and(|v| v.starts_with(['@', '%']))
-                    {
+                    if self.lhs_list_targets(left).is_some() || crate::cst::assigned_container(left).is_some() {
                         return None;
                     }
                     let rhs = node.field(Field::Right)?;

@@ -1525,6 +1525,11 @@ impl<'a> Builder<'a> {
                     for slot in slots {
                         let (vt, extraction) = match slot {
                             ListSlot::Var(vt, extraction) => (vt, extraction),
+                            ListSlot::Referent(target) => {
+                                let write = self.syntax.parent(src).unwrap_or(target);
+                                self.record_referent_write(write, target, super::visit_calls::Assigned::Unseen, at, self.scope_of(target));
+                                continue;
+                            }
                             ListSlot::Element(elem, n) => {
                                 let scope = self.scope_of(elem);
                                 match (n.filter(|_| plain), &elem_nodes) {
