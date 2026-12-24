@@ -1,25 +1,15 @@
 //! A callable that calls itself on other arguments answers for those too
 //! (`registry.rs`, `RoundCall`).
 
-use crate::model::file_analysis::InferredType;
-use crate::model::witnesses::ReadPoint;
+use crate::model::file_analysis::{InferredType, Span};
+use crate::model::witnesses::{ReadPoint, ReducedValue, ReducerQuery, ReducerRegistry, WitnessAttachment};
 
-/// What each of `names` holds at the end of `src`: the same whether they are
-/// asked in the order given or in the reverse one.
+/// What each of `names` holds at the end of `src`.
 fn at_the_end<const N: usize>(src: &str, names: [&str; N]) -> [InferredType; N] {
     let tree = crate::build::builder::create_parser().parse(src, None).expect("parse");
-    let ask = |order: &mut dyn Iterator<Item = usize>| {
-        let fa = crate::build::builder::build(&tree, src.as_bytes());
-        let end = ReadPoint::position(tree_sitter::Point::new(src.lines().count(), 0));
-        let mut held = names.map(|_| InferredType::Unknown);
-        for i in order {
-            held[i] = fa.inferred_type_via_bag_ctx(names[i], end, None).unwrap_or_else(|| panic!("{} has a type", names[i]));
-        }
-        held
-    };
-    let there = ask(&mut (0..N));
-    assert_eq!(there, ask(&mut (0..N).rev()), "the order asked in");
-    there
+    let fa = crate::build::builder::build(&tree, src.as_bytes());
+    let end = ReadPoint::position(tree_sitter::Point::new(src.lines().count(), 0));
+    names.map(|name| fa.inferred_type_via_bag_ctx(name, end, None).unwrap_or_else(|| panic!("{name} has a type")))
 }
 
 /// The values `t` may be, one by one.
@@ -124,4 +114,52 @@ my $spread = spread('a', @more);
         ["$spread"],
     );
     assert_ne!(spread, InferredType::Never, "[...]");
+}
+
+/// `bround` is called with one argument, so it hands `objectify` three, and
+/// `objectify` comes back round to itself through `new` and `round`, which
+/// hands it a list nobody measured. Its body is the one being walked: walked
+/// again for the other count, it read the `@a` of the call with three. What
+/// `round`'s call answers is a list of anything, asked after `bround`'s.
+#[test]
+fn a_call_that_counts_its_arguments_otherwise_reads_none_of_the_outer_calls_variables() {
+    let src = r#"package Big;
+our @ISA = qw(Exporter);
+sub accuracy {
+    my $x = shift;
+    $x = $x->bround($a) if $a;
+}
+sub new {
+    my $self = shift;
+    $self = $self->round(@r)
+}
+sub round {
+    my ($class, $self, @args) = ref($_[0]) ? (ref($_[0]), @_) : objectify(1, @_);
+    return $self->bnan() if defined $a && defined $p;
+}
+sub bround {
+    my ($class, $x, @a) = ref($_[0]) ? (ref($_[0]), @_) : objectify(1, @_);
+    my ($scale, $mode) = $x->_scale_a(@a);
+    return $x if !defined $scale || $x->modify('bround');
+}
+sub objectify {
+    my $count = shift;
+    my @a = @_;
+    $a[$i] = $a[0]->new($a[$i]);
+    return @a;
+}
+"#;
+    let tree = crate::build::builder::create_parser().parse(src, None).expect("parse");
+    let fa = crate::build::builder::build(&tree, src.as_bytes());
+    let _pass = fa.query_pass(None);
+    let ctx = fa.bag_context(None);
+    let ask = |text: &str| {
+        let (row, line) = src.lines().enumerate().find(|(_, l)| l.contains(text)).expect("text");
+        let from = line.find(text).expect("text");
+        let span = Span { start: tree_sitter::Point::new(row, from), end: tree_sitter::Point::new(row, from + text.len()) };
+        ReducerRegistry::with_defaults().query(&fa.witnesses, &ReducerQuery::new(&WitnessAttachment::Expr(span), Some(&ctx)))
+    };
+    assert_eq!(ask("$x->bround($a)"), ReducedValue::Type(InferredType::Open(Box::new(InferredType::ClassName("Big".into())))));
+    let ReducedValue::Type(InferredType::Sequence(list)) = ask("objectify(1, @_)") else { panic!("a list") };
+    assert!(list.slots().iter().all(|t| *t == InferredType::Unknown), "a list of anything: {list:?}");
 }

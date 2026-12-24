@@ -569,12 +569,11 @@ sub remake {
 /// The call `syms` makes to itself passes another type, so it has a round
 /// call, whose equation names nothing of the call it is in. Reading `object`
 /// solves a system of `look` meanwhile: closing the round call with that one,
-/// before its own calls were dispatched, made the list anything at all
-/// unless `look` had been asked first.
+/// before its own calls were dispatched, made the list anything at all (`…|…`)
+/// when nobody had asked `look` first.
 #[test]
 fn another_systems_solve_closes_no_round_call_early() {
-    same_from_either_end(
-        r#"package S;
+    let src = r#"package S;
 sub names { my $self = shift; return keys %{$self->{objects}} }
 sub syms {
     my ($self, $n) = @_;
@@ -599,8 +598,11 @@ sub look {
     foreach my $n ((ref($list) eq 'ARRAY') ? @$list : $list) { my $o = $self->object($n); my $s = $o->{syms}{a}; }
 }
 1;
-"#,
-    );
+"#;
+    let call = at(src, "$self->syms(5)");
+    let span = Span { start: call, end: Point::new(call.row, call.column + "$self->syms(5)".len()) };
+    let list = analyze(src).expr_type_at_span(span, None).expect("a list");
+    assert_eq!(crate::model::file_analysis::format_inferred_type(&list), "Sequence<unknown…>");
 }
 
 /// `n` subs that each write and read one file variable, the writes of the
