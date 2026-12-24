@@ -8,8 +8,12 @@ fn build(source: &str) -> crate::model::file_analysis::FileAnalysis {
     crate::build::builder::build(&tree, source.as_bytes())
 }
 
-fn surface(source: &str) -> Surface {
-    Surface::project(&build(source))
+fn surface(source: &str) -> Shown {
+    Shown::of(&build(source))
+}
+
+fn record(idx: &FreshnessIndex, path: &std::path::Path, shown: Shown) -> SurfaceVerdict {
+    idx.record(path, &shown.surface, shown.mark)
 }
 
 /// A return that depends on another file is no answer here, whichever file it
@@ -141,8 +145,8 @@ fn export_tag_regrouping_flips_the_verdict() {
 
     let idx = FreshnessIndex::default();
     let lib = PathBuf::from("/w/Tags.pm");
-    assert_eq!(idx.record(&lib, s0), SurfaceVerdict::FirstSeen);
-    assert_eq!(idx.record(&lib, s1), SurfaceVerdict::Changed);
+    assert_eq!(record(&idx, &lib, s0), SurfaceVerdict::FirstSeen);
+    assert_eq!(record(&idx, &lib, s1), SurfaceVerdict::Changed);
 
     // Tag RENAME with unchanged membership flips too — the selector is
     // what consumers spell.
@@ -166,8 +170,8 @@ fn dbic_source_name_edit_flips_the_verdict() {
 
     let idx = FreshnessIndex::default();
     let f = PathBuf::from("/w/Widget.pm");
-    assert_eq!(idx.record(&f, s0), SurfaceVerdict::FirstSeen);
-    assert_eq!(idx.record(&f, s1), SurfaceVerdict::Changed);
+    assert_eq!(record(&idx, &f, s0), SurfaceVerdict::FirstSeen);
+    assert_eq!(record(&idx, &f, s1), SurfaceVerdict::Changed);
 }
 
 /// Surfaces ride bincode (the cache blob) — the projection must round-trip.
@@ -176,9 +180,9 @@ fn surface_serde_roundtrip() {
     let s0 = surface(
         "package Acme::W;\nuse parent 'Acme::Base';\nsub area { my ($s,$w)=@_; return $w*2 }\n1;\n",
     );
-    let bin = bincode::serialize(&s0).unwrap();
+    let bin = bincode::serialize(&s0.surface).unwrap();
     let back: Surface = bincode::deserialize(&bin).unwrap();
-    assert_eq!(s0, back);
+    assert_eq!(s0.surface, back);
 }
 
 /// The freshness engine: verdicts, the reverse-dep walk, transitivity
@@ -196,19 +200,19 @@ fn freshness_dirty_closure_walks_imports_and_parent_chains() {
     let s_mid = surface("package Mid;\nuse parent 'Base';\nsub own { my ($s)=@_; return 1 }\n1;\n");
     let s_app = surface("package App;\nuse Mid;\nsub run { my ($s)=@_; return 2 }\n1;\n");
 
-    assert_eq!(idx.record(&base, s_base.clone()), SurfaceVerdict::FirstSeen);
-    assert_eq!(idx.record(&mid, s_mid), SurfaceVerdict::FirstSeen);
-    assert_eq!(idx.record(&app, s_app), SurfaceVerdict::FirstSeen);
+    assert_eq!(record(&idx, &base, s_base.clone()), SurfaceVerdict::FirstSeen);
+    assert_eq!(record(&idx, &mid, s_mid), SurfaceVerdict::FirstSeen);
+    assert_eq!(record(&idx, &app, s_app), SurfaceVerdict::FirstSeen);
 
     // Re-recording an identical surface is the firewall.
-    assert_eq!(idx.record(&base, s_base), SurfaceVerdict::Unchanged);
+    assert_eq!(record(&idx, &base, s_base), SurfaceVerdict::Unchanged);
 
     // A surface CHANGE to Base dirties Mid (extends Base) and App
     // (imports Mid, whose enrichment reads through to Base) — transitive.
     let s_base2 = surface(
         "package Base;\nsub greet { my ($s)=@_; return 'hi' }\nsub extra { my ($s)=@_; return 3 }\n1;\n",
     );
-    assert_eq!(idx.record(&base, s_base2), SurfaceVerdict::Changed);
+    assert_eq!(record(&idx, &base, s_base2), SurfaceVerdict::Changed);
     let dirty = idx.dirty_consumers(&base);
     assert!(dirty.contains(&mid), "direct extender is dirty");
     assert!(dirty.contains(&app), "transitive importer is dirty");
@@ -217,7 +221,7 @@ fn freshness_dirty_closure_walks_imports_and_parent_chains() {
     // Mid drops its parent edge — re-record maintains edges; Base's
     // closure loses the chain.
     let s_mid2 = surface("package Mid;\nsub own { my ($s)=@_; return 1 }\n1;\n");
-    assert_eq!(idx.record(&mid, s_mid2), SurfaceVerdict::Changed);
+    assert_eq!(record(&idx, &mid, s_mid2), SurfaceVerdict::Changed);
     let dirty = idx.dirty_consumers(&base);
     assert!(!dirty.contains(&mid), "edge removed with the parent");
     assert!(!dirty.contains(&app), "chain broken");
@@ -244,32 +248,32 @@ fn cpp_values_are_on_the_surface_and_bodies_are_not() {
         driver.analyze_with_path(src, None)
     };
     let base = "int counter = 0;\nenum Color { RED, GREEN };\nclass Box {\npublic:\n    int width;\n    int area() { return width * 2; }\n};\n";
-    let s0 = Surface::project(&build_cpp(base));
+    let s0 = Shown::of(&build_cpp(base));
 
     // Body edit inside a method: surface-equal.
     let body = base.replace("return width * 2;", "int w = width;\n        return w + w;");
-    assert_eq!(s0, Surface::project(&build_cpp(&body)), "cpp body edit must not change the surface");
+    assert_eq!(s0, Shown::of(&build_cpp(&body)), "cpp body edit must not change the surface");
 
     // New file-scope global: unequal.
     let global = base.replace("int counter = 0;", "int counter = 0;\nint other = 1;");
-    assert_ne!(s0, Surface::project(&build_cpp(&global)), "new global must change the surface");
+    assert_ne!(s0, Shown::of(&build_cpp(&global)), "new global must change the surface");
 
     // New enum constant: unequal.
     let variant = base.replace("RED, GREEN", "RED, GREEN, BLUE");
-    assert_ne!(s0, Surface::project(&build_cpp(&variant)), "new enum constant must change the surface");
+    assert_ne!(s0, Shown::of(&build_cpp(&variant)), "new enum constant must change the surface");
 
     // New class field: unequal.
     let field = base.replace("int width;", "int width;\n    int height;");
-    assert_ne!(s0, Surface::project(&build_cpp(&field)), "new field must change the surface");
+    assert_ne!(s0, Shown::of(&build_cpp(&field)), "new field must change the surface");
 
     // Macro BODY change (same name): unequal — textual inclusion makes
     // the body cross-file semantics.
     let with_macro = format!("#define LIMIT 10\n{base}");
-    let sm = Surface::project(&build_cpp(&with_macro));
+    let sm = Shown::of(&build_cpp(&with_macro));
     let macro_edit = with_macro.replace("#define LIMIT 10", "#define LIMIT 20");
     assert_ne!(
         sm,
-        Surface::project(&build_cpp(&macro_edit)),
+        Shown::of(&build_cpp(&macro_edit)),
         "macro body change must change the surface"
     );
 }
@@ -289,13 +293,13 @@ fn cpp_free_functions_are_on_the_surface() {
         driver.analyze_with_path(src, None)
     };
     let base = "int helper(int x) { return x + 1; }\nint get(void) { return 0; }\n";
-    let s0 = Surface::project(&build_cpp(base));
+    let s0 = Shown::of(&build_cpp(base));
 
     // Body edit: equal.
     let body = base.replace("return x + 1;", "int y = x;\n    return y + 1;");
     assert_eq!(
         s0,
-        Surface::project(&build_cpp(&body)),
+        Shown::of(&build_cpp(&body)),
         "free-function body edit must not change the surface"
     );
 
@@ -303,7 +307,7 @@ fn cpp_free_functions_are_on_the_surface() {
     let added = format!("{base}int helper2(int a, int b) {{ return a + b; }}\n");
     assert_ne!(
         s0,
-        Surface::project(&build_cpp(&added)),
+        Shown::of(&build_cpp(&added)),
         "new free function must change the surface"
     );
 
@@ -311,7 +315,7 @@ fn cpp_free_functions_are_on_the_surface() {
     let arity = base.replace("int helper(int x)", "int helper(int x, int y)");
     assert_ne!(
         s0,
-        Surface::project(&build_cpp(&arity)),
+        Shown::of(&build_cpp(&arity)),
         "free-function arity change must change the surface"
     );
 }
@@ -329,10 +333,10 @@ fn an_anonymous_class_is_off_the_surface() {
             .analyze_with_path(src, None)
     };
     let base = "<?php\nclass Base { public function m() {} }\nfunction f() {\n    return new class extends Base { public function hi() {} };\n}\n";
-    let s0 = Surface::project(&build_php(base));
+    let s0 = Shown::of(&build_php(base));
     assert!(s0.packages.iter().all(|p| !p.name.contains("anonymous")), "{:?}", s0.packages);
     let shifted = base.replace("function f() {\n", "function f() {\n    $x = 1;\n");
-    assert_eq!(s0, Surface::project(&build_php(&shifted)), "a line above the class keeps the surface");
+    assert_eq!(s0, Shown::of(&build_php(&shifted)), "a line above the class keeps the surface");
 }
 
 /// A RENAMED (or deleted) package's consumers are exactly the files its
@@ -347,12 +351,12 @@ fn freshness_dirty_walk_covers_renamed_away_providers() {
 
     let s_lib = surface("package Foo;\nsub make { my ($s)=@_; return 1 }\n1;\n");
     let s_user = surface("package User;\nuse Foo;\nsub go { my ($s)=@_; return 2 }\n1;\n");
-    idx.record(&lib, s_lib);
-    idx.record(&user, s_user);
+    record(&idx, &lib, s_lib);
+    record(&idx, &user, s_user);
 
     // Rename Foo -> Bar: User (consumer of the DEPARTED name) must dirty.
     let s_renamed = surface("package Bar;\nsub make { my ($s)=@_; return 1 }\n1;\n");
-    assert_eq!(idx.record(&lib, s_renamed), SurfaceVerdict::Changed);
+    assert_eq!(record(&idx, &lib, s_renamed), SurfaceVerdict::Changed);
     let dirty = idx.dirty_consumers(&lib);
     assert!(
         dirty.contains(&user),
@@ -365,7 +369,7 @@ fn freshness_dirty_walk_covers_renamed_away_providers() {
     // its edge keeps it dirty through the consumers map regardless.
     let s_renamed2 =
         surface("package Bar;\nsub make { my ($s)=@_; return 1 }\nsub extra { my ($s)=@_; return 2 }\n1;\n");
-    assert_eq!(idx.record(&lib, s_renamed2), SurfaceVerdict::Changed);
+    assert_eq!(record(&idx, &lib, s_renamed2), SurfaceVerdict::Changed);
     let dirty2 = idx.dirty_consumers(&lib);
     assert!(
         !dirty2.contains(&user),
@@ -400,10 +404,10 @@ fn an_effect_edit_dirties_its_consumers_and_no_other_edit_does() {
     let util = PathBuf::from("/w/Util.pm");
     let app = PathBuf::from("/w/App.pm");
     let provider = |body: &str| surface(&format!("package Util;\nuse Exporter 'import';\nour @EXPORT = ('fatal');\nsub fatal {{ {body} }}\n1;\n"));
-    idx.record(&util, provider("die 'a'"));
-    idx.record(&app, surface("package App;\nuse Util;\nsub run { fatal('x') }\n1;\n"));
-    assert_eq!(idx.record(&util, provider("my $m = 'b'; die $m")), SurfaceVerdict::Unchanged, "still dies");
-    assert_eq!(idx.record(&util, provider("warn 'a'")), SurfaceVerdict::Changed, "now comes back");
+    record(&idx, &util, provider("die 'a'"));
+    record(&idx, &app, surface("package App;\nuse Util;\nsub run { fatal('x') }\n1;\n"));
+    assert_eq!(record(&idx, &util, provider("my $m = 'b'; die $m")), SurfaceVerdict::Unchanged, "still dies");
+    assert_eq!(record(&idx, &util, provider("warn 'a'")), SurfaceVerdict::Changed, "now comes back");
     assert!(idx.dirty_consumers(&util).contains(&app));
 }
 
@@ -468,13 +472,13 @@ fn a_class_called_without_a_use_dirties_its_callers() {
     use std::path::PathBuf;
     let idx = FreshnessIndex::default();
     let [pg, a, r] = ["/w/Pg.pm", "/w/A.pm", "/w/R.pm"].map(PathBuf::from);
-    idx.record(&pg, surface("package Pg;\nsub new { bless {}, shift }\nsub m { return 1 }\n1;\n"));
-    idx.record(&a, surface("package A;\nsub db { return 1 }\n1;\n"));
-    idx.record(&r, surface("package R;\nuse A;\nsub r { return A->db->m }\n1;\n"));
+    record(&idx, &pg, surface("package Pg;\nsub new { bless {}, shift }\nsub m { return 1 }\n1;\n"));
+    record(&idx, &a, surface("package A;\nsub db { return 1 }\n1;\n"));
+    record(&idx, &r, surface("package R;\nuse A;\nsub r { return A->db->m }\n1;\n"));
     let noted = "package A;\nsub db { Pg->new; return 1 }\n1;\n";
-    assert_eq!(idx.record(&a, surface(noted)), SurfaceVerdict::Unchanged, "what A offers stands");
+    assert_eq!(record(&idx, &a, surface(noted)), SurfaceVerdict::Unchanged, "what A offers stands");
     assert!(idx.dirty_consumers(&pg).contains(&a), "and it reads Pg now");
-    idx.record(&a, surface("package A;\nsub db { return Pg->new }\n1;\n"));
+    record(&idx, &a, surface("package A;\nsub db { return Pg->new }\n1;\n"));
     assert_eq!(idx.dirty_consumers(&pg), [a, r].into_iter().collect());
 }
 
@@ -489,10 +493,10 @@ fn an_edit_to_what_a_slot_holds_changes_the_surface() {
 /// remembers where that variable is declared: presentation, no part of the
 /// type, so moving it is no change.
 #[test]
-fn moving_a_recursive_type_keeps_its_fingerprint() {
+fn moving_a_recursive_type_keeps_the_surface() {
     let a = "package Acme::List;\nsub list { my $n = {}; $n->{next} = $n; return $n }\n1;\n";
     let moved = format!("\n\n{a}");
-    assert_eq!(surface_fingerprint(&surface(a)), surface_fingerprint(&surface(&moved)));
+    assert_eq!(surface(a), surface(&moved));
 }
 
 /// An answer reads what a file declares, not only its equations: whether a
@@ -547,16 +551,16 @@ fn a_changed_subclass_dirties_the_classes_it_extends_and_their_readers() {
     let idx = FreshnessIndex::default();
     let [top, p, kid, r, other] = ["/w/Top.pm", "/w/P.pm", "/w/Kid.pm", "/w/R.pm", "/w/Other.pm"].map(PathBuf::from);
     let kid_src = "package Kid;\nuse parent 'P';\nsub f { return 1 }\n1;\n";
-    idx.record(&top, surface("package Top;\nsub t { my $s = shift; return $s->f }\n1;\n"));
-    idx.record(&p, surface("package P;\nuse parent 'Top';\nsub f { return 1 }\nsub g { my $s = shift; return $s->f }\n1;\n"));
-    idx.record(&r, surface("package R;\nsub r { return P->g }\n1;\n"));
-    idx.record(&other, surface("package Other;\nsub o { return 1 }\n1;\n"));
+    record(&idx, &top, surface("package Top;\nsub t { my $s = shift; return $s->f }\n1;\n"));
+    record(&idx, &p, surface("package P;\nuse parent 'Top';\nsub f { return 1 }\nsub g { my $s = shift; return $s->f }\n1;\n"));
+    record(&idx, &r, surface("package R;\nsub r { return P->g }\n1;\n"));
+    record(&idx, &other, surface("package Other;\nsub o { return 1 }\n1;\n"));
     let readers: std::collections::HashSet<PathBuf> = [top, p, r].into_iter().collect();
-    idx.record(&kid, surface(kid_src));
+    record(&idx, &kid, surface(kid_src));
     assert_eq!(idx.dirty_consumers(&kid), readers, "a new subclass");
-    assert_eq!(idx.record(&kid, surface(&kid_src.replace("return 1", "return []"))), SurfaceVerdict::Changed);
+    assert_eq!(record(&idx, &kid, surface(&kid_src.replace("return 1", "return []"))), SurfaceVerdict::Changed);
     assert_eq!(idx.dirty_consumers(&kid), readers, "a changed one");
-    idx.record(&kid, surface(&kid_src.replace("use parent 'P';", "")));
+    record(&idx, &kid, surface(&kid_src.replace("use parent 'P';", "")));
     assert_eq!(idx.dirty_consumers(&kid), readers, "one that extends it no more");
 }
 
@@ -569,8 +573,8 @@ fn files_that_use_one_module_do_not_read_each_other() {
     let [a, b] = ["/w/A.pm", "/w/B.pm"].map(PathBuf::from);
     let src = |n: &str, r: &str| surface(&format!("package {n};\nuse strict;\nuse Shared;\nsub f {{ return {r} }}\n1;\n"));
     assert_eq!(src("A", "1").packages.iter().map(|p| p.name.as_str()).filter(|n| *n != "main").collect::<Vec<_>>(), ["A"]);
-    idx.record(&a, src("A", "1"));
-    idx.record(&b, src("B", "1"));
-    assert_eq!(idx.record(&a, src("A", "[]")), SurfaceVerdict::Changed);
+    record(&idx, &a, src("A", "1"));
+    record(&idx, &b, src("B", "1"));
+    assert_eq!(record(&idx, &a, src("A", "[]")), SurfaceVerdict::Changed);
     assert!(idx.dirty_consumers(&a).is_empty());
 }
