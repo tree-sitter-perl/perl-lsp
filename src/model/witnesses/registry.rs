@@ -1588,18 +1588,35 @@ struct WriteFold {
     run: Option<HeldRun>,
 }
 
-/// Calls in a row that may each write one value to one part of a place
-/// (`$o->a($_[0])->b($_[0])`), over what stood before the first. The place
-/// then holds that value where any of them does, which is one arm naming the
-/// calls and not an arm for each: every read of a chain of N calls would
-/// otherwise join as many as came before it.
+/// Calls in a row that may each write parts of a place
+/// (`$o->a($_[0], $_[1])->b($_[0], $_[1])`), over what stood before the
+/// first. A part then holds the value where any of its calls writes, which
+/// is one arm naming the calls and not an arm for each: every read of a
+/// chain of N calls would otherwise join as many as came before it. Only
+/// writes whose order says nothing of what the place holds are in one run.
 #[derive(Clone)]
 struct HeldRun {
+    under: InferredType,
+    parts: Vec<HeldPart>,
+}
+
+/// One value the calls `on` may each write to one part of a place.
+#[derive(Clone)]
+struct HeldPart {
     hops: Vec<crate::model::file_analysis::WriteKey>,
     replaces: bool,
     value: Option<InferredType>,
     on: Vec<u32>,
-    under: InferredType,
+}
+
+impl HeldRun {
+    /// Whether a write of `value` at `hops` leaves the same whichever of the
+    /// run's calls it comes before: it shares no part with them, or all of
+    /// them write anything at all.
+    fn takes(&self, hops: &[crate::model::file_analysis::WriteKey], value: &Option<InferredType>) -> bool {
+        let anything = |v: &Option<InferredType>| matches!(v, None | Some(InferredType::Unknown));
+        self.parts.iter().all(|p| crate::model::file_analysis::WriteKey::apart(&p.hops, hops) || anything(&p.value) && anything(value))
+    }
 }
 
 /// A `WriteFold` a read takes up, its witnesses named by this read's indices.
@@ -6462,16 +6479,31 @@ impl ReducerRegistry {
             // point (`laid_value`).
             own_read |= matches!(&value, Some(InferredType::Lazy(l)) if !matches!(l.expr, WitnessAttachment::Expr(_)));
             if let (true, true, [call], Some(base)) = (temporal, x.weak, waits.as_slice(), current.as_mut()) {
-                match &mut run {
-                    Some(r) if r.hops == x.hops && r.replaces == x.replaces && r.value == value => r.on.push(*call),
-                    _ => run = Some(HeldRun { hops: x.hops.clone(), replaces: x.replaces, value, on: vec![*call], under: base.clone() }),
-                }
-                let r = run.as_ref().expect("just set");
-                let held = held_under(super::solver::engine::Question::HoldsIfAny(r.on.clone()), Default::default(), r.value.clone());
-                let mut next = r.under.clone();
-                if super::mutation_extension::extend_in_place_typing(&mut next, &x.hops, Some(&held), x.replaces, order, Some(&mut |l| self.force_lazy(bag, q.context, state, l))) {
-                    *base = crate::model::file_analysis::join(&r.under, &next, order);
-                    last_effective = Some(i);
+                let known = run.as_ref().and_then(|r| r.parts.iter().position(|p| p.hops == x.hops && p.replaces == x.replaces && p.value == value));
+                let laid = match (known, &mut run) {
+                    // One more call of a part: every part again, over what
+                    // stood before the first.
+                    (Some(k), Some(r)) => {
+                        r.parts[k].on.push(*call);
+                        *base = r.under.clone();
+                        &r.parts[..]
+                    }
+                    (_, r) => {
+                        if !r.as_ref().is_some_and(|r| r.takes(&x.hops, &value)) {
+                            *r = Some(HeldRun { under: base.clone(), parts: Vec::new() });
+                        }
+                        let parts = &mut r.as_mut().expect("just set").parts;
+                        parts.push(HeldPart { hops: x.hops.clone(), replaces: x.replaces, value, on: vec![*call] });
+                        &parts[parts.len() - 1..]
+                    }
+                };
+                for part in laid {
+                    let held = held_under(super::solver::engine::Question::HoldsIfAny(part.on.clone()), Default::default(), part.value.clone());
+                    let mut next = base.clone();
+                    if super::mutation_extension::extend_in_place_typing(&mut next, &part.hops, Some(&held), part.replaces, order, Some(&mut |l| self.force_lazy(bag, q.context, state, l))) {
+                        *base = crate::model::file_analysis::join(base, &next, order);
+                        last_effective = Some(i);
+                    }
                 }
                 continue;
             }

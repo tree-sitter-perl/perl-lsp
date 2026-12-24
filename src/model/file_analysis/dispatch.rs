@@ -1110,6 +1110,19 @@ pub enum WriteKey {
     Remove,
 }
 
+impl WriteKey {
+    /// Whether the places at `a` and `b` below one variable share nothing:
+    /// they part at a key or a slot both name.
+    pub fn apart(a: &[WriteKey], b: &[WriteKey]) -> bool {
+        a.iter().zip(b).find(|(x, y)| x != y).is_some_and(|parted| match parted {
+            (WriteKey::Hash(_), WriteKey::Hash(_)) => true,
+            // `-1` may be any slot.
+            (WriteKey::Index(x), WriteKey::Index(y)) => *x >= 0 && *y >= 0,
+            _ => false,
+        })
+    }
+}
+
 impl KeyWrite {
     /// The write hands the value on rather than writing a part of it.
     pub fn escapes(&self) -> bool {
