@@ -1628,6 +1628,12 @@ pub enum Lookup {
     Super { writer: String },
     /// A named class (`->Foo::m`, or a plugin-declared dispatch class).
     Named(String),
+    /// The class after `writer` in the object's own method order
+    /// (`->next::method`). Read through the writer's parents, as `SUPER` is:
+    /// an object of a class below may put a sibling in between, so how the
+    /// call ends is not stated (TODO(next-method-siblings)). Kept at the END
+    /// for bincode variant-index stability.
+    Next { writer: String },
 }
 
 /// One argument of an `Invoke`.

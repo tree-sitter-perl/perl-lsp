@@ -855,6 +855,36 @@ fn an_override_that_types_nothing_still_hides_the_parents() {
     }
 }
 
+/// `next::method` calls the method the enclosing sub is, on the class after
+/// it: an override that ends in one hands on what its parent returns.
+#[test]
+fn a_next_method_call_returns_what_the_next_class_does() {
+    let bodies = [
+        ("next::method", "sub find { my $s = shift; return $s->next::method(@_) }"),
+        ("maybe::next::method", "sub find { my $s = shift; return $s->maybe::next::method(@_) }"),
+        ("shift as the object", "sub find { return shift->next::method(@_) }"),
+        ("inside a closure", "sub find { my $s = shift; my $f = sub { $s->next::method(@_) }; return $f->() }"),
+        ("a sub named into the package", "package Other;\nsub Kid::find { my $s = shift; return $s->next::method(@_) }"),
+    ];
+    for (shape, body) in bodies {
+        let fa = build_fa(&format!(
+            "package Row;\nsub new {{ return bless {{}}, shift }}\npackage Par;\nsub find {{ return Row->new }}\nsub other {{ return 'x' }}\n\
+             package Kid;\nour @ISA = ('Par');\n{body}\n1;\n"
+        ));
+        let shown = fa.find_method_return_type("Kid", "find", None, None);
+        assert_eq!(shown, Some(InferredType::ClassName("Row".into())), "{shape}");
+    }
+    // A constructor that hands on builds the class it was called on.
+    let fa = build_fa(
+        "package Par;\nsub new { my $c = shift; return bless {}, $c }\npackage Kid;\nour @ISA = ('Par');\n\
+         sub new { my $c = shift; my $self = $c->next::method(@_); return $self }\npackage main;\nmy $k = Kid->new;\n$k;\n1;\n",
+    );
+    assert_eq!(fa.inferred_type_via_bag("$k", Point::new(7, 0)), Some(InferredType::ClassName("Kid".into())));
+    // No parent has one: nothing to say.
+    let fa = build_fa("package Kid;\nsub find { my $s = shift; return $s->next::method(@_) }\n1;\n");
+    assert_eq!(fa.find_method_return_type("Kid", "find", None, None).filter(|t| t.is_known()), None);
+}
+
 /// The class below a constructor that types nothing is still what the
 /// constructor builds.
 #[test]
