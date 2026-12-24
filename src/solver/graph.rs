@@ -933,9 +933,11 @@ pub struct Core {
     /// grows, and only before a join meets both classes, so no memo entry
     /// was made under a different answer.
     isa: HashSet<(Name, Name)>,
-    /// The classes below each class, off `isa`: what an object of it takes
-    /// in, for `rank`.
-    below_class: HashMap<Name, Vec<Name>>,
+    /// The classes below each class, for `rank`: `isa` closed over the
+    /// classes between. A join asks of the classes it meets, so a chain of
+    /// three can be known by its two links alone, and an object of the top
+    /// one must still weigh more than one of the middle one.
+    below_class: HashMap<Name, HashSet<Name>>,
     /// Every pair of classes the holder has answered, either way.
     isa_asked: HashMap<(Name, Name), bool>,
     /// What the join asks of each atom in `opaque`, answered once
@@ -3356,7 +3358,7 @@ impl Core {
                     None => {
                         self.isa_asked.insert(key.clone(), answer);
                         if answer {
-                            self.below_class.entry(key.1.clone()).or_default().push(key.0.clone());
+                            self.stand_below(&key.0, &key.1);
                             self.isa.insert(key);
                         }
                     }
@@ -3364,6 +3366,20 @@ impl Core {
             }
         }
         true
+    }
+
+    /// `child` and every class below it now stand below `ancestor` and every
+    /// class above it (`below_class`).
+    fn stand_below(&mut self, child: &Name, ancestor: &Name) {
+        if self.below_class.get(ancestor).is_some_and(|b| b.contains(child)) {
+            return;
+        }
+        let mut lower: Vec<Name> = self.below_class.get(child).into_iter().flatten().cloned().collect();
+        lower.push(child.clone());
+        self.below_class.entry(ancestor.clone()).or_default().extend(lower.iter().cloned());
+        for b in self.below_class.values_mut().filter(|b| b.contains(ancestor)) {
+            b.extend(lower.iter().cloned());
+        }
     }
 
     /// The one spelling of a container of anything, where `a` is the other:
@@ -6732,8 +6748,9 @@ mod sites_tests {
 
     #[test]
     fn the_counts_follow_what_hops_of_gives() {
-        for p in [path(0, false), path(1, true), path(4, false), vec![Step::Deref, Step::Elem]] {
-            assert_eq!(hop_count(&p), hops_of(&p).0.len());
+        for (p, hops) in [(path(0, false), 0), (path(1, true), 1), (path(4, false), 4), (vec![Step::Deref, Step::Elem], 2)] {
+            assert_eq!(hop_count(&p), hops);
+            assert_eq!(hops_of(&p).0.len(), hops);
         }
     }
 }
