@@ -197,11 +197,12 @@ fn cut<K: Kinds>(v: &Value<K>, asked: &Asked) -> Value<K> {
     with_map(v, Value::HashWithKeys { keys: SharedKeys::in_order(left), rest: rest.clone(), form: *form })
 }
 
-/// `answer`, given about what `cut` left of `whole`, with the keys left out
-/// put back. `None` where it says something of those keys.
-fn put_back<K: Kinds>(whole: &Value<K>, answer: &Value<K>, asked: &Asked) -> Option<Value<K>> {
-    let Asked::Keys(asked) = asked else { return Some(answer.clone()) };
-    let Some((had, map)) = map_in(whole) else { return Some(answer.clone()) };
+/// `answer`, given about what `cut` left of `values`, with the keys left
+/// out put back: those of the first that holds a map, as each that does
+/// holds the same. `None` where it says something of those keys.
+fn put_back<K: Kinds>(values: &[&Value<K>], answer: &Value<K>, asked: &Asked) -> Option<Value<K>> {
+    let maps: Vec<(&SharedKeys<K>, &Value<K>)> = values.iter().filter_map(|v| map_in(v)).collect();
+    let (Asked::Keys(asked), Some((had, map))) = (asked, maps.first()) else { return Some(answer.clone()) };
     let Value::HashWithKeys { form: was, .. } = map else { unreachable!("a map") };
     let (now, map) = map_in(answer)?;
     let Value::HashWithKeys { rest, form, .. } = map else { unreachable!("a map") };
@@ -209,14 +210,16 @@ fn put_back<K: Kinds>(whole: &Value<K>, answer: &Value<K>, asked: &Asked) -> Opt
     if form != was || !stands(THERE, false) || !stands(MAYBE, true) {
         return None;
     }
-    let mut keys = had.clone();
+    let mut keys = (*had).clone();
     for k in asked.keys().filter(|k| now.held(k).is_none()) {
         keys.remove(k);
     }
     for (k, slot) in now.iter().filter(|(k, _)| k != THERE && k != MAYBE) {
-        let below = asked.get(k)?;
-        let slot = match (slot, had.held(k)) {
-            (Some(slot), Some(Some(was))) if *below != Asked::Whole => Some(slot_with(slot, put_back(was.term(), slot.term(), below)?)),
+        let slot = match (slot, asked.get(k)?) {
+            (Some(slot), below @ Asked::Keys(_)) => {
+                let held: Vec<&Value<K>> = maps.iter().filter_map(|(m, _)| m.held(k)?.as_ref().map(Held::term)).collect();
+                Some(slot_with(slot, put_back(&held, slot.term(), below)?))
+            }
             (slot, _) => slot.clone(),
         };
         keys.set(k.clone(), slot);
@@ -232,8 +235,7 @@ fn asked_of<K: Kinds>(values: &[&Value<K>], mut asked: Asked, ask: &mut dyn FnMu
         let small: Vec<Value<K>> = values.iter().map(|v| cut(v, &asked)).collect();
         // No answer about the few keys is none about them all.
         let answer = ask(&small.iter().collect::<Vec<_>>())?;
-        let whole = values.iter().find(|v| map_in(v).is_some()).expect("a map to cut");
-        if let Some(all) = put_back(whole, &answer, &asked) {
+        if let Some(all) = put_back(values, &answer, &asked) {
             return Some(all);
         }
         crate::util::ghost_stats::count("focus.asked_again");
