@@ -10,6 +10,10 @@ impl<'a> Builder<'a> {
 
     pub(super) fn visit_node(&mut self, node: Node<'a>) {
         self.observe_deref(node);
+        // Every call form, `CORE::shift(@_)` and a bare `CORE::shift` too.
+        if self.is_shift_call(node) {
+            self.consume_arg_head(node);
+        }
         if super::eval_text::runs_text(&self.syntax, node, self.source, || self.patterns_run_text_at(node)) {
             self.text_runs.push(node);
             self.record_run_text_writes(node);
@@ -145,9 +149,8 @@ impl<'a> Builder<'a> {
             // Built-in calls: abs($x), length($s), time(), etc.
             Kind::Func1opCallExpression | Kind::Func0opCallExpression => {
                 self.push_builtin_ends(node);
-                self.record_shift_or_pop(node);
-                if self.is_shift_call(node) {
-                    self.consume_arg_head(node);
+                if let Some(edit) = crate::cst::callee_word(node, self.source).and_then(crate::model::builtins::list_end_edit) {
+                    self.visit_array_edit_call(node, edit);
                 }
                 self.visit_func1op(node);
             }
@@ -1172,13 +1175,6 @@ impl<'a> Builder<'a> {
     /// A `shift` of the argument array: bare, `shift()`, or `shift @_`.
     pub(super) fn is_shift_call(&self, node: Node<'a>) -> bool {
         crate::cst::shifts_arg_array(node, self.source)
-    }
-
-    /// `shift @q` / `pop @q` takes a slot off the array it names.
-    fn record_shift_or_pop(&mut self, node: Node<'a>) {
-        let Some(edit) = node.child(0).and_then(|k| k.utf8_text(self.source).ok()).and_then(crate::model::builtins::list_end_edit) else { return };
-        let Some(array) = crate::cst::nth_element(node, 0) else { return };
-        self.record_list_edit(node, array, edit, &[]);
     }
 
     /// Whether `node` reads or hands on the sub's argument array: `@_` or

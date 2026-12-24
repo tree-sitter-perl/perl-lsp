@@ -788,11 +788,7 @@ pub(crate) fn is_value_reset_target<'t>(syn: &SyntaxForest<'t>, node: Node<'t>, 
     }
     parent.is_some_and(|p| match p.kind_of() {
         Kind::UndefExpression | Kind::LocalizationExpression => true,
-        Kind::Func1opCallExpression => p
-            .child(0)
-            .and_then(|k| k.utf8_text(source).ok())
-            .is_some_and(crate::model::builtins::removes_its_element_argument),
-        _ => false,
+        _ => callee_word(p, source).is_some_and(crate::model::builtins::removes_its_element_argument),
     })
 }
 
@@ -1108,20 +1104,13 @@ pub(crate) fn is_positional_receiver(node: Node, src: &[u8]) -> bool {
     arg_slot_index(node, src).is_some_and(|i| i.utf8_text(src).ok() == Some("0"))
 }
 
-/// The keyword of a call the grammar reads as a one-operand builtin
-/// (`shift @q`, `defined $x`).
-pub(crate) fn func1op_name<'a>(node: Node, src: &'a [u8]) -> Option<&'a str> {
-    node.is(Kind::Func1opCallExpression).then(|| node.child(0)?.utf8_text(src).ok()).flatten()
-}
-
 /// The end of the argument array (`0` its first slot, `-1` its last) a
 /// `shift` or `pop` written with no argument takes off (`shift`,
-/// `shift()`): it defaults to that array.
+/// `shift()`, `CORE::shift`): it defaults to that array.
 pub(crate) fn bare_list_end_taken(node: Node, src: &[u8]) -> Option<i32> {
     let name = match node.kind_of() {
         Kind::Bareword => node.utf8_text(src).ok(),
-        Kind::Func1opCallExpression if nth_element(node, 0).is_none() => func1op_name(node, src),
-        Kind::AmbiguousFunctionCallExpression | Kind::FunctionCallExpression => node.field_text(Field::Function, src),
+        _ if argument_list(node).is_none() => callee_word(node, src),
         _ => None,
     };
     name.and_then(crate::model::builtins::takes_list_end)
@@ -1133,9 +1122,8 @@ pub(crate) fn shifts_arg_array(node: Node, src: &[u8]) -> bool {
     if bare_list_end_taken(node, src) == Some(0) {
         return true;
     }
-    func1op_name(node, src).and_then(crate::model::builtins::takes_list_end) == Some(0)
-        && nth_element(node, 1).is_none()
-        && nth_element(node, 0).is_some_and(|a| a.is(Kind::Array) && names_arg_array(a, src))
+    callee_word(node, src).and_then(crate::model::builtins::takes_list_end) == Some(0)
+        && matches!(call_args(node)[..], [a] if a.is(Kind::Array) && names_arg_array(a, src))
 }
 
 /// `no Module LIST`: a `use_statement` led by the `no` keyword (the grammar
@@ -1402,9 +1390,9 @@ pub(crate) fn vivify_context<'t>(syn: &SyntaxForest<'t>, node: Node<'t>, src: &[
     match parent.kind_of() {
         Kind::AssignmentExpression if is_left => VivifyContext::Is(VivifyAccess::Store),
         Kind::AssignmentExpression => VivifyContext::Is(VivifyAccess::Fetch),
-        Kind::Func1opCallExpression => {
+        Kind::Func1opCallExpression | Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => {
             use crate::model::builtins::{asks_of_operand, removes_its_element_argument, Asked};
-            match func1op_name(parent, src) {
+            match callee_word(parent, src) {
                 Some(op) if asks_of_operand(op) == Some(Asked::Exists) => VivifyContext::Is(VivifyAccess::Exists),
                 Some(op) if removes_its_element_argument(op) => VivifyContext::Is(VivifyAccess::Delete),
                 _ => VivifyContext::FetchOrStore,

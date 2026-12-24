@@ -1899,7 +1899,7 @@ fn language_spellings_have_one_home() {
     let allow: &[(&str, usize, &str)] = &[
         ("index/module_cache/rows.rs", 1, "SQLite LIKE escaping — SQL syntax, not a language spelling"),
         ("index/module_cache/sql.rs", 1, "the LIKE statement's `ESCAPE` clause — SQL syntax, not a language spelling"),
-        ("model/conventions.rs", 7, "Perl's home: `PERL_SPELLINGS`, `Sigil::char` and the sigil sites, plus the test's php-shaped fixture spellings and its use-map assertion"),
+        ("model/conventions.rs", 10, "Perl's home: `PERL_SPELLINGS`, `Sigil::char` and the sigil sites, the escape in a pattern's text (`pattern_holds_code`), plus the test's php-shaped fixture spellings and its use-map assertion"),
         ("model/file_analysis/class_queries.rs", 1, "Perl sigil trim on a Corinna field (legacy)"),
         ("model/file_analysis/completion.rs", 7, "Perl sigils re-derived outside conventions.rs — legacy, shrink-only"),
         ("model/file_analysis/cursor_queries.rs", 2, "Perl sigil sites (legacy)"),
@@ -2369,7 +2369,7 @@ fn positional_reads_skip_grammar_extras() {
         l.contains(".named_child(") || l.contains(".named_child_count(") || l.contains(".named_children(")
     });
     let allow: &[(&str, usize, &str)] = &[
-        ("build/builder/arity.rs", 9, "legacy: inside nodes that hold no extra, or kind-gated"),
+        ("build/builder/arity.rs", 7, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/emit.rs", 10, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/extract.rs", 6, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/frameworks.rs", 5, "legacy: inside nodes that hold no extra, or kind-gated"),

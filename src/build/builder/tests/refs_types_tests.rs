@@ -2252,6 +2252,78 @@ fn a_builtins_value_is_the_same_through_core() {
     }
 }
 
+/// What a builtin does with its operand it does through `CORE::` too, one
+/// row for each thing one does. Each want covers what perl leaves in `$v`;
+/// the file's own `shift` is what `CORE::` is written to bypass.
+#[test]
+fn a_builtin_called_through_core_does_what_its_row_says() {
+    use crate::model::file_analysis::format_type_shape;
+    for (body, want) in [
+        // Takes a value off an end, or adds one.
+        ("my @q = (Foo->new, 1); my $v = CORE::shift(@q);", "Foo"),
+        ("my @q = (Foo->new, 1); CORE::shift(@q); my $v = $q[0];", "Numeric"),
+        ("my $h = { l => [Foo->new, 1] }; CORE::shift(@{ $h->{l} }); my $v = $h->{l}[0];", "Numeric"),
+        ("my @q; CORE::push(@q, Foo->new); my $v = $q[0];", "Foo"),
+        // Handed nothing, it takes the object off the arguments.
+        ("my $self = CORE::shift; my $v = $self;", "Stack"),
+        ("my $self = CORE::shift(); my $v = $self;", "Stack"),
+        // Lists its operand, or reads it as one value.
+        ("my %h = (k => Foo->new); my ($v) = CORE::values(%h);", "Foo"),
+        ("my @q = (Foo->new); my $v = CORE::scalar(@q);", "Numeric"),
+        // Takes the element out of its container.
+        ("my %h = (k => Foo->new); CORE::delete($h{k}); my $v = $h{k};", "Undef"),
+        // Proves something of its operand.
+        ("my $u; $u = Foo->new if $_[1]; die unless CORE::defined($u); my $v = $u;", "Foo"),
+        ("my (undef, $v) = @_; CORE::length($v);", "String|…"),
+        // Writes its operand, whole or in part, or runs text that may.
+        ("my $v; CORE::open($v, '<', 'f');", "unknown"),
+        ("my $v; CORE::substr($v, 0, 0, 'x');", "Maybe<String>"),
+        ("my $v; CORE::eval($_[1]);", "unknown"),
+    ] {
+        let src = format!("package Foo; sub new {{ bless {{}}, shift }}\npackage Stack;\nsub shift {{ 1 }}\nsub f {{ {body}\nreturn; }}\n1;\n");
+        let got = build_fa(&src).inferred_type_via_bag("$v", Point::new(4, 0));
+        assert_eq!(got.as_ref().map(format_type_shape).as_deref(), Some(want), "{body}");
+    }
+}
+
+/// `CORE::shift(@list)` takes off the list, not off the arguments: what it
+/// gives is no object of the sub's own class.
+#[test]
+fn a_shift_of_a_list_through_core_is_not_the_receiver() {
+    let fa = build_fa("package Stack;\nsub first {\n my ($self) = @_;\n my $it = CORE::shift(@{ $self->{items} });\n return $it; }\n1;\n");
+    let it = fa.inferred_type_via_bag("$it", Point::new(4, 0));
+    assert!(it.as_ref().and_then(|t| t.class_name()).is_none(), "{it:?}");
+}
+
+/// A tied container hands back what its class fetches, whether the call
+/// declares it or finds it declared: no element of it is known missing.
+#[test]
+fn a_tied_container_is_open_where_the_call_declares_it() {
+    for body in ["tie my %h, 'T'; my $z = $h{a};", "my %h; tie %h, 'T'; my $z = $h{a};", "tie my @a, 'T'; my $z = $a[0];", "tie(my %h, 'T') or die; my $z = $h{k};"] {
+        let src = format!("sub f {{ {body}\nreturn $z; }}\n");
+        let z = build_fa(&src).inferred_type_via_bag("$z", Point::new(1, 0));
+        assert!(z.as_ref().is_none_or(|t| *t == InferredType::Unknown), "{body}: {z:?}");
+    }
+}
+
+/// A `format` runs at its `write`, not where it stands, and a pattern's
+/// escaped `(?{` is text: neither opens the variables in view.
+#[test]
+fn text_that_does_not_run_opens_nothing() {
+    for (between, open) in [
+        ("format STDOUT =\n@<<<\n$x\n.\n", false),
+        ("print 1 if /\\(?{/;", false),
+        ("print 1 if /[(?{]/;", false),
+        ("print 1 if /a(?{ $x = 2 })/;", true),
+        // Text run as code that holds a format says nothing of its lines.
+        ("eval \"format STDOUT =\\n@<<<\\n\\$x\\n.\\n\";", true),
+    ] {
+        let src = format!("my $x = 1;\n{between}\n$x;\n");
+        let x = build_fa(&src).inferred_type_via_bag("$x", Point::new(src.matches('\n').count() - 1, 0));
+        assert_eq!(x != Some(InferredType::Numeric), open, "{between}: {x:?}");
+    }
+}
+
 /// A file that declares no package is `main`, so the `main::` spelling of its
 /// own subs still binds.
 #[test]
