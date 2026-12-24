@@ -208,7 +208,7 @@ impl FileAnalysis {
     /// A member's VALUE on a receiver when the asker does not know the
     /// member's kind — the sentinel's receiver typing mid-keystroke, member
     /// hover before a ref exists. Dispatch runs the specificity ladder
-    /// (`dispatch_of`); a method's return threads the (rebound) receiver
+    /// ([`DispatchTarget`]); a method's return threads the (rebound) receiver
     /// into the `Member` query so `ReturnExpr::ParamOf` substitutes,
     /// and a data field answers only when no callable carries the name. A
     /// consumer holding the ref asks by kind instead: a `MethodCall`
@@ -234,6 +234,12 @@ impl FileAnalysis {
             }
             None
         })
+    }
+
+    /// What a constructor call on `receiver` makes when nothing declares the
+    /// constructor: an object of each class the receiver names.
+    pub fn constructed_by(&self, receiver: &InferredType, module_index: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
+        receiver.join_over_arms(&self.type_order(module_index), |arm| arm.class_name().map(object_of))
     }
 
     /// A VALUE member's type on a receiver — what a `FieldAccess` ref
@@ -781,10 +787,8 @@ impl FileAnalysis {
             return None;
         }
 
-        // Bareword invocant. Could be a zero-arg sub returning ClassName
-        // (`app->routes` where `app` is plugin-emitted); promote that.
-        // Otherwise the bareword text *is* the class (`Foo->method`) — but
-        // ONLY for a written name shaped like a class token. A receiver
+        // Bareword invocant: a call of the sub it names, else the class it
+        // spells — but ONLY for a written name shaped like a class token. A receiver
         // EXPRESSION (`Invocant::Expr`) is the bag's to type, however its
         // text reads (`self.x`): minting it as a ClassName poisons the
         // build-time freeze (the garbage edge then reads as a baked
@@ -793,11 +797,7 @@ impl FileAnalysis {
         if !spelled_class_possible || !crate::model::conventions::is_bareword_class_name(invocant, self.names()) {
             return None;
         }
-        let bare = split_qualified(invocant, self.names()).1;
-        if let Some(InferredType::ClassName(c)) = self.sub_return_type_at_arity_ctx(bare, Some(0), module_index) {
-            return Some(InferredType::ClassName(c));
-        }
-        Some(object_of(self.class_spelling_identity(invocant, point)))
+        Some(self.bareword_invocant(invocant, point, module_index))
     }
 
     /// Walk the scope chain to find the enclosing class or package.
@@ -866,7 +866,7 @@ impl FileAnalysis {
     /// A scalar asks the bag first; a receiver whose value names no class
     /// falls back to the enclosing class, other scalars do not (an untyped
     /// `$r->to(...)` must not pretend `to` is the enclosing package's). A
-    /// bareword naming a sub whose zero-argument call returns a class is
+    /// bareword naming a sub whose zero-argument call says a class is
     /// that call, as Perl reads it; any other bareword is a class spelling.
     pub fn invocant_text_type(&self, text: &str, point: Point, idx: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
         self.invocant_text_type_in(text, self.scope_at(point).unwrap_or(ScopeId(0)), point, idx)
@@ -885,14 +885,34 @@ impl FileAnalysis {
                 }
                 self.is_receiver_at(text, point).then(enclosing).flatten().or(bag)
             }
-            InvocantText::Bareword(b) => {
-                let bare = split_qualified(b, self.names()).1;
-                match self.sub_return_type_at_arity_ctx(bare, Some(0), idx) {
-                    Some(t @ InferredType::ClassName(_)) => Some(t),
-                    _ => Some(object_of(self.class_spelling_identity(b, point))),
-                }
-            }
+            InvocantText::Bareword(b) => Some(self.bareword_invocant(b, point, idx)),
         }
+    }
+
+    /// What the bareword invocant `word` calls (`app->routes`): the value of
+    /// the sub it names, when that value says a class to dispatch on. `None`
+    /// where the word is a class spelling. A qualified word names a sub of
+    /// that package and no other: `Foo::Bar->new` is no call of a `Bar`
+    /// declared here.
+    ///
+    /// TODO(qualified-call-invocant): a qualified word naming another file's
+    /// sub (`Foo::bar->x`) reads as the class it spells. Asking the index
+    /// would land a module for the qualifier of every class name written.
+    fn bareword_call(&self, word: &str, idx: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
+        let returned = match split_qualified(word, self.names()) {
+            (None, name) => self.sub_return_type_at_arity_ctx(name, Some(0), idx),
+            (Some(package), name) => self
+                .has_sub_in_package(name, package)
+                .then(|| self.find_method_return_type(package, name, idx, Some(0)))
+                .flatten(),
+        };
+        returned.filter(|t| !self.dispatch_classes_of(t, idx).is_empty())
+    }
+
+    /// The value of a bareword invocant: what it calls, else the class it
+    /// spells.
+    fn bareword_invocant(&self, word: &str, point: Point, idx: Option<&dyn CrossFileLookup>) -> InferredType {
+        self.bareword_call(word, idx).unwrap_or_else(|| object_of(self.class_spelling_identity(word, point)))
     }
 
     /// Whether the invocant written as `text` at `point` is a class itself,
@@ -908,10 +928,7 @@ impl FileAnalysis {
             InvocantText::PositionalReceiver => in_class_method(),
             InvocantText::Scalar(_) => self.is_receiver_at(text, point) && in_class_method(),
             InvocantText::NonScalar(_) => false,
-            InvocantText::Bareword(b) => !matches!(
-                self.sub_return_type_at_arity_ctx(split_qualified(b, self.names()).1, Some(0), idx),
-                Some(InferredType::ClassName(_)),
-            ),
+            InvocantText::Bareword(b) => self.bareword_call(b, idx).is_none(),
         }
     }
 

@@ -841,6 +841,22 @@ fn completion_labels_at(source: &str, line: u32, character: u32) -> Vec<String> 
         .collect()
 }
 
+/// `pet->` offers what the sub's value answers: with two classes, the
+/// methods both have.
+#[test]
+fn a_bareword_calls_methods_complete_from_the_value_it_returns() {
+    let head = "package Cat;\nsub new { bless {}, shift }\nsub feed { 1 }\nsub purr { 1 }\n\
+                package Dog;\nsub new { bless {}, shift }\nsub feed { 1 }\n\
+                package main;\nsub pet { return $ENV{CAT} ? Cat->new : Dog->new }\n\
+                sub maybe { return unless $ENV{CAT}; return Cat->new }\n";
+    let offered = |call: &str| completion_labels_at(&format!("{head}{call}->\n"), 10, call.len() as u32 + 2);
+    let pet = offered("pet");
+    assert!(pet.iter().any(|l| l == "feed"), "{pet:?}");
+    assert!(!pet.iter().any(|l| l == "purr"), "only one of the two has it: {pet:?}");
+    let maybe = offered("maybe");
+    assert!(maybe.iter().any(|l| l == "purr"), "{maybe:?}");
+}
+
 #[test]
 fn test_framework_keywords_complete_in_granting_package() {
     // `use Moose` installs `has`/`extends`/... into the package: they
