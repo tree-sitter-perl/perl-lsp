@@ -487,30 +487,38 @@ impl TypeOrder for Counted {
     }
 }
 
-/// A join over a part answers what the join over the part's own values does,
-/// whatever stands beside the part.
+/// A part is taken as its values are: a parent beside it takes in the
+/// children it holds before the cap counts them, a value in a part of the
+/// part is still a value, and a part past the cap is too many kinds only
+/// once nothing beside it brings them under.
 #[test]
-fn a_join_over_a_part_is_the_join_over_all_its_values() {
+fn a_join_over_a_part_joins_the_parts_values() {
     use super::types::{join_part, join_with_part};
-    let mut rng = Rng(7);
-    let mut wide = 0;
-    for round in 0..400 {
-        // A container with a part that never comes to be is no value, and the
-        // store and the value join spell what is left of one differently.
-        let of = |rng: &mut Rng, n: usize| {
-            std::iter::repeat_with(|| value(rng, 1 + round % 2, &[], &Classes)).filter(|t| !format!("{t:?}").contains("Never")).take(n).collect::<Vec<_>>()
+    use InferredType as T;
+    let class = |c: &str| T::ClassName(c.into());
+    let key = |k: &str, v: T, hoped: bool| (k.to_string(), Some(Held::new(v).hoped(hoped)));
+    let hash = |keys: Vec<(String, Option<Held>)>| T::HashWithKeys { keys: SharedKeys::in_order(keys), rest: None, form: ListForm::Ref };
+    let kinds = |t: Option<T>| {
+        let mut arms = match t.expect("a value") {
+            T::Union(arms) => arms.iter().map(|a| format!("{a:?}")).collect(),
+            t => vec![format!("{t:?}")],
         };
-        let n = 2 + round % 9;
-        let (a, b, beside) = (of(&mut rng, n), of(&mut rng, 6), of(&mut rng, round % 3));
-        let inner = join_part(&a, &Classes).expect("values");
-        // a part that holds a part, as a run of writes holds the next one
-        let outer = join_part(&[&b[..], &[inner]].concat(), &Classes).expect("values");
-        wide += matches!(&outer, InferredType::Union(arms) if arms.len() > UNION_WIDTH_CAP) as usize;
-        let over = join_with_part(&[&beside[..], &[outer]].concat(), &Classes);
-        let flat = join_all(&[&beside[..], &b, &a].concat(), &Classes);
-        assert_eq!(over, flat, "round {round}");
-    }
-    assert!(wide > 20, "{wide} parts past the cap");
+        arms.sort();
+        arms
+    };
+    let names = |ts: &[T]| ts.iter().map(|t| format!("{t:?}")).collect::<Vec<_>>();
+
+    // five kinds: two children of `A`, two classes under nothing, a number
+    let five = join_part(&[class("B"), class("C"), class("D"), class("E"), T::Numeric], &Classes).expect("values");
+    assert_eq!(kinds(join_with_part(&[class("A"), five.clone()], &Classes)), names(&[class("A"), class("D"), class("E"), T::Numeric]));
+    assert_eq!(kinds(join_with_part(&[T::Regexp, five.clone()], &Classes)), names(&[T::Unknown]));
+
+    let outer = join_part(&[class("D"), five], &Classes).expect("values");
+    assert_eq!(kinds(join_with_part(&[class("A"), outer], &Classes)), names(&[class("A"), class("D"), class("E"), T::Numeric]));
+
+    let part = join_part(&[hash(vec![key("a", T::Numeric, false)]), hash(vec![key("b", T::Regexp, false)])], &Classes).expect("values");
+    let both = hash(vec![key("a", T::Numeric, true), key("b", T::Regexp, true)]);
+    assert_eq!(kinds(join_with_part(&[T::Undef, part], &Classes)), names(&[T::Optional(Box::new(both))]));
 }
 
 /// A part's values are weighed against each other where it is joined, once:
