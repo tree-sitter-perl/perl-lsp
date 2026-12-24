@@ -3782,3 +3782,30 @@ fn an_argument_still_being_solved_crosses_the_file_edge_as_the_top() {
     assert_eq!(answers[0].2, answers[2].2, "rows on reads as rows off: {answers:?}");
     assert_eq!(answers[1].2, answers[3].2, "rows on reads as rows off: {answers:?}");
 }
+
+/// `ref $self` is a string that names the class, and a call on it in a loop
+/// answers a value that takes the string in: a plain `String`, or an object
+/// of the class. `--check` stopped on each with "rank did not rise".
+#[test]
+fn a_loop_that_calls_a_method_on_a_ref_string_has_a_value_with_rows_on() {
+    let leaf = parse_source_to_cached(
+        "package Leaf;\nsub new { my $c = shift; return bless {}, $c }\nsub name { return 'abc' }\nsub same { my ($self) = @_; return $self }\n\
+         sub by_name { my ($self, $c) = @_; my $x = ref($self); while ($c) { $x = $x->name; } return $x }\n\
+         sub by_new { my ($self, $c) = @_; my $x = ref($self); while ($c) { $x = $x->new; } return $x }\n\
+         sub by_same { my ($self, $c) = @_; my $x = ref($self); while ($c) { $x = $x->same; } return $x }\n\
+         sub by_object { my ($self, $c) = @_; my $l = Leaf->new; my $x = ref($l); while ($c) { $x = $l if $c > 2; $x = $x->same; } return $x }\n1;\n",
+        "Leaf",
+    );
+    let leaf_object = || InferredType::ClassName("Leaf".into());
+    for (sub, answer) in [
+        // `'abc'->name` may answer anything
+        ("by_name", InferredType::Open(Box::new(InferredType::String))),
+        ("by_new", leaf_object()),
+        ("by_same", leaf_object()),
+        ("by_object", leaf_object()),
+    ] {
+        let src = format!("use Leaf;\nmy $x = Leaf->new->{sub}(3);\n1;\n");
+        let x = answer_from_rows(&[&leaf], &src, "$x", tree_sitter::Point::new(2, 0));
+        assert_eq!(x, Some(answer), "{sub}");
+    }
+}
