@@ -422,10 +422,13 @@
 
 ; ---- variables ----
 ; A variable read is the whole `$x`'s value and a reference to the name
-; `x`. A static property's `Foo::$x` is a member, not a variable; a
-; called variable is its call's (below).
+; `x`. A static property's `Foo::$x` is a member, not a variable, but the
+; `$o` of `$o::$x` is read; a called variable is its call's (below).
 ((variable_name (name) @expr.read.var.name) @expr.read.var
  (#not-has-parent? @expr.read.var scoped_property_access_expression function_call_expression)
+ (#not-eq? @expr.read.var "$this"))
+((scoped_property_access_expression
+  scope: (variable_name (name) @expr.read.var.name) @expr.read.var)
  (#not-eq? @expr.read.var "$this"))
 ; `$this` is no local: it is the object the enclosing method runs on, an
 ; instance of the class the call is made on, and its name token refers to
@@ -932,8 +935,9 @@
 (nullsafe_member_access_expression name: (name) @space.property @space.static_property.illegal)
 ; `Foo::$x` reads a static property of the class `Foo` names (`self::`
 ; the class the code is written in, `static::` the class the call is made
-; on, `parent::` the one it extends, `$obj::` the object's class), named
-; without its `$`; finding an instance property there is PHP's error.
+; on, `parent::` the one it extends, any other expression the class of the
+; object it gives), named without its `$`; finding an instance property
+; there is PHP's error.
 (scoped_property_access_expression
   scope: [(name) (qualified_name)] @member.recv @receiver.class
   "::" @member.op
@@ -953,10 +957,11 @@
   "::" @member.op
   name: (variable_name (name) @ref.member.value)) @expr.member
  (#eq? @receiver.super "parent"))
-(scoped_property_access_expression
-  scope: (variable_name) @member.recv
+((scoped_property_access_expression
+  scope: (_) @member.recv
   "::" @member.op
   name: (variable_name (name) @ref.member.value)) @expr.member
+ (#not-is-kind? @member.recv name qualified_name relative_scope))
 (scoped_property_access_expression
   name: (variable_name (name) @space.static_property @space.property.illegal))
 ; `Foo::X` reads a class constant, through the same receivers.
@@ -984,9 +989,10 @@
  (#eq? @receiver.super "parent")
  (#not-eq? @ref.member.value "class"))
 ((class_constant_access_expression
-   . (variable_name) @member.recv
+   . (_) @member.recv
    "::" @member.op
    . (name) @ref.member.value @space.constant) @expr.member
+ (#not-is-kind? @member.recv name qualified_name relative_scope)
  (#not-eq? @ref.member.value "class"))
 ; `Foo::m()` calls the method of the class `Foo` names; `self::` names the
 ; class whose method the call is written in, `static::` the class the call
@@ -1017,12 +1023,14 @@
   name: (name) @ref.member.call
   arguments: (arguments ((_) @arity.arg ","?)*) @arity.args) @expr.call
  (#eq? @receiver.super "parent"))
-; `$cls::m()` calls the method of whatever class the variable holds.
-(scoped_call_expression
-  scope: (variable_name) @member.recv
+; `$cls::m()` and `f()::m()` call the method of the class the expression
+; gives.
+((scoped_call_expression
+  scope: (_) @member.recv
   "::" @member.op
   name: (name) @ref.member.call
   arguments: (arguments ((_) @arity.arg ","?)*) @arity.args) @expr.call
+ (#not-is-kind? @member.recv name qualified_name relative_scope))
 ; The class a static call names is a class reference.
 (scoped_call_expression scope: (name) @ref.type)
 (scoped_call_expression scope: (qualified_name (name) @ref.type) @ref.spelled)
@@ -1049,8 +1057,8 @@
 ; arguments, and its value is an instance of that class; with no argument
 ; list it passes none. The class token is a reference to the class. `self`
 ; names the class the method is written in, `static` the class the call
-; running it is made on, `parent` the class it extends, and `new $cls`
-; constructs whatever class the variable holds.
+; running it is made on, `parent` the class it extends, and any other
+; expression (`new $cls`, `new ($o->kind)`) the class it gives.
 ((object_creation_expression
    . (name) @member.recv @receiver.class @ref.type
    (arguments ((_) @arity.arg ","?)*)?) @expr.construct @arity.args
@@ -1070,9 +1078,10 @@
    . (name) @member.recv @receiver.super
    (arguments ((_) @arity.arg ","?)*)?) @expr.construct @arity.args
  (#eq? @receiver.super "parent"))
-(object_creation_expression
-  . (variable_name) @member.recv
-  (arguments ((_) @arity.arg ","?)*)?) @expr.construct @arity.args
+((object_creation_expression
+   . (_) @member.recv
+   (arguments ((_) @arity.arg ","?)*)?) @expr.construct @arity.args
+ (#not-is-kind? @member.recv name qualified_name anonymous_class comment))
 ; An attribute `#[Route(…)]` constructs its class on its arguments when
 ; it is read, so its arguments are a constructor call's.
 (attribute
