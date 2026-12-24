@@ -979,26 +979,6 @@ impl<K: Kinds> Value<K> {
         })
     }
 
-    /// This container with each part it needs that holds `Never` marked as
-    /// maybe missing instead; `None` when it holds no such part at its own
-    /// level. For a slot a lazy right side forced to `Never`: the write
-    /// never finished, so the slot may be missing, and the container (whose
-    /// kind a read of its top decided before any slot was forced) stands.
-    pub fn hope_never_slots(&self) -> Option<Value<K>> {
-        let never = |h: &v::Held<K>| !h.is_hoped() && h.term().is_never();
-        match self {
-            Value::HashWithKeys { keys, rest, form } if keys.iter().any(|(_, v)| v.as_ref().is_some_and(never)) => {
-                let keys = keys.iter().map(|(k, v)| (k.clone(), v.clone().map(|h| if never(&h) { h.hoped(true) } else { h }))).collect();
-                Some(Value::HashWithKeys { keys: v::SharedKeys::in_order(keys), rest: rest.clone(), form: *form })
-            }
-            Value::Sequence(s) if s.prefix().iter().chain(s.suffix()).any(never) => {
-                let slots = s.slots().iter().map(|h| if never(h) { h.clone().hoped(true) } else { h.clone() }).collect::<Vec<_>>();
-                Some(s.with_slots(v::SharedSeq::new(slots)))
-            }
-            _ => None,
-        }
-    }
-
     /// Whether the value is known to be possibly undef: an `Optional` or
     /// `Undef` itself. `Unknown` says nothing either way, and neither does an
     /// open union: an undef arm beside one nothing names says only that the
