@@ -671,23 +671,26 @@ struct Nest {
 impl Crossed {
     /// Runs `l`, aimed at `aim`, through the `finally` of each try of
     /// `finals` it leaves, and names the last; `None` where it leaves none.
-    /// A `return` hands its value over before any runs, and only a jump to
-    /// somewhere the view models is followed.
-    fn leave(&mut self, view: &ControlView, finals: &[(usize, Span)], l: &Leave, aim: Aim) -> Option<usize> {
+    /// A `return` runs those of its own callable, and lands nowhere the view
+    /// reads a place.
+    fn leave(&mut self, view: &ControlView, bodies: &Bodies, finals: &[(usize, Span)], l: &Leave, aim: Aim) -> Option<usize> {
         let stays = match aim {
-            Aim::Loop(k) | Aim::Block(k) => view.constructs[k].span,
-            Aim::Statement(i) => view.landings[i].span,
+            Aim::Loop(k) | Aim::Block(k) => Some(view.constructs[k].span),
+            Aim::Statement(i) => Some(view.landings[i].span),
+            Aim::Out if matches!(l.kind, LeaveKind::Return | LeaveKind::Jump) => None,
             Aim::Out | Aim::Label(_) | Aim::Through => return None,
         };
+        let own = bodies.holding(l.span);
         // One around where the jump lands is not left, and one whose
         // `finally` holds the jump has run its body already.
         let left = |&(k, span): &(usize, Span)| {
             contains(span, l.span)
-                && !contains(span, stays)
+                && stays.is_none_or(|stays| !contains(span, stays))
+                && bodies.holding(span) == own
                 && !view.constructs[k].arms.iter().any(|a| a.role == ArmRole::Finally && contains(a.span, l.span))
         };
         // The view lists an outer construct first.
-        let mut from = Entered::Jump(l.span.start);
+        let mut from = Entered::Jump(l.span.end);
         let mut last = None;
         for &(k, _) in finals.iter().rev().filter(|f| left(f)) {
             let into = self.into.entry(k).or_default();
@@ -696,7 +699,7 @@ impl Crossed {
             }
             (from, last) = (Entered::Past(k), Some(k));
         }
-        last
+        last.filter(|_| stays.is_some())
     }
 }
 
@@ -860,7 +863,7 @@ impl<'v> JoinPlan<'v> {
         let mut crossed = Crossed::default();
         let finals: Vec<(usize, Span)> = view.constructs.iter().enumerate().filter(|(_, c)| c.arms.iter().any(|a| a.role == ArmRole::Finally)).map(|(k, c)| (k, c.span)).collect();
         for (l, &aim) in view.leaves.iter().zip(&aims) {
-            let last = crossed.leave(view, &finals, l, aim);
+            let last = crossed.leave(view, &bodies, &finals, l, aim);
             let aim = match aim {
                 Aim::Statement(i) => Aim::Label(bodies.holding(view.landings[i].span)),
                 Aim::Out if computes(l) => Aim::Label(bodies.holding(l.span)),
@@ -2822,7 +2825,7 @@ pub fn kept_joins(
         let lands = past(at_point(bound));
         fact(&read, WitnessPayload::Reset, lands);
         fact(&read, WitnessPayload::Edge(join.clone()), lands);
-        let left = view.leaves.iter().map(|l| l.span).chain(view.returns.iter().copied()).filter(|l| contains(run, *l)).map(|l| l.start);
+        let left = view.leaves.iter().map(|l| l.span).chain(view.returns.iter().copied()).filter(|l| contains(run, *l)).map(|l| l.end);
         let ends: std::collections::BTreeSet<Point> = left.chain(replaced).chain([bound, run.end]).collect();
         for at in ends {
             fact(&join, WitnessPayload::Edge(read.clone()), at);
@@ -4131,9 +4134,9 @@ impl super::FileAnalysis {
             let place = Place::variable(Binding::Lexical(sid));
             let whole = WA::Place(Box::new(place.clone()));
             for at in untraced_points(named.map(|_| body), &own, &written) {
-                // One bound in the body starts each run where it is bound,
-                // not where the body does ([`kept_joins`]).
-                if at == UntracedAt::Entry && !ranged {
+                // A local that keeps its value starts each run where it is
+                // bound, not where the body does ([`kept_joins`]).
+                if at == UntracedAt::Entry && !ranged && sym.keeps_its_value() {
                     continue;
                 }
                 // The entry's join is named by an empty span where the body

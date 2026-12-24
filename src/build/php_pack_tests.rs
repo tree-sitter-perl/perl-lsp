@@ -6672,3 +6672,34 @@ fn a_php_static_local_held_by_reference_in_an_array_reads_open() {
     let body = "static $s = null; $x = $s; $a = [&$s]; $a[0] = 1; return $x;";
     assert_eq!(returned(body).as_deref(), Some("unknown"));
 }
+
+#[cfg(feature = "php")]
+#[test]
+fn a_finally_reads_what_was_written_before_a_return() {
+    let body = "$h = null; try { if ($n) { $h = new B; return 1; } } finally { return $h; }";
+    assert_eq!(returned(body).as_deref(), Some("int|float|B|null"));
+}
+
+#[cfg(feature = "php")]
+#[test]
+fn code_past_a_finally_reads_nothing_a_return_carried_off() {
+    let body = "$h = null; try { if ($n) { $h = new B; return 1; } } finally { $z = 1; } return $h;";
+    assert_eq!(returned(body).as_deref(), Some("int|float|null"));
+}
+
+/// The closure returns from itself, so its write is no path into `finally`.
+#[cfg(feature = "php")]
+#[test]
+fn a_return_in_a_closure_runs_no_finally_around_it() {
+    let body = "$h = null; try { $f = function () use (&$h) { return 1; }; $h = new B; $h = null; } finally { return $h; }";
+    assert_eq!(returned(body).as_deref(), Some("null"));
+}
+
+/// `global $g` in the first function that names it declares the file's `$g`,
+/// not a local of that function: another caller may have set it.
+#[cfg(feature = "php")]
+#[test]
+fn a_global_the_function_itself_first_names_reads_open_on_entry() {
+    let body = "global $g; $x = $g; $g = new B; return $x;";
+    assert_eq!(returned(body).as_deref(), Some("unknown"));
+}

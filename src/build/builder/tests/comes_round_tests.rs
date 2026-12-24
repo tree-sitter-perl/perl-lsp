@@ -135,3 +135,9 @@ fn a_label_reads_what_a_jump_to_another_label_carries() {
 fn a_state_hash_written_through_a_reference_reads_open() {
     assert_eq!(given("state %s; my $x = $s{k}; my $r = \\%s; $r->{k} = B->new; return $x").as_deref(), Some("unknown"));
 }
+
+/// The assignment runs before the sub it returns from is left.
+#[test]
+fn a_state_scalar_holds_what_the_last_return_assigned() {
+    assert_eq!(given("state $s; return defined($s = B->new) if $_[0]; return $s").as_deref(), Some("Maybe<Bool|B>"));
+}

@@ -234,7 +234,7 @@ the cycle; there is no other mechanism.
 | `redo` | the head of the loop or block | `@ctl.leave.redo` |
 | a callback run per element, a comprehension's element, an `s///e` | the head of a loop no jump leaves | `@ctl.loop.through` |
 | `goto` | the statement it names | `@ctl.landing` |
-| a jump out of a `try` with a `finally` | where the jump goes, as the `finally` left it | `@ctl.try.finally` |
+| a jump or `return` out of a `try` with a `finally` | in the `finally`, then where the jump goes, as the `finally` left it | `@ctl.try.finally` |
 | a local kept between runs (`state`, a function's `static`) | past its declaration | `SymbolFlags::STATIC` |
 | a variable bound outside a sub, a closure or a recursion that writes it | the body's `Entry` | `@ctl.body` |
 
@@ -255,7 +255,8 @@ end the arm or the body around both. A label the callable does not hold
 **A jump through a `finally`.** `break`, `continue`, `redo` and `goto` run the
 `finally` of every `try` they leave, innermost first (`Crossed`). The jump is a
 path into the first, each one's end is a path into the next, and the jump
-arrives as the last one left the place.
+arrives as the last one left the place. A `return` runs them too and arrives
+nowhere, so what it wrote is read in the `finally` and not past it.
 
 **Locals that keep their value.** The declaration's own write is made by the
 first run alone. Past it the local holds that value or what another run left
