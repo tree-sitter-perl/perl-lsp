@@ -810,18 +810,13 @@ pub fn close_pass<K: Kinds>(
     Closed { value, holders }
 }
 
-/// Close several passes at once, each over a value that names none of
-/// them: every holder is read once, on one graph, instead of once per pass
-/// it holds. The values are the solver's answers for its aux unknowns.
+/// Close several passes at once: every holder is read once, in one system,
+/// instead of once per pass it holds. The batch is a system, each pass
+/// equal to its body: a body may name another pass of the batch (a
+/// reader's value for one unknown holding another it closes in the same
+/// round), and both the store and the graph read such a name as that
+/// pass, whatever order the batch is written in.
 pub fn close_passes<K: Kinds>(passes: &[(u32, Option<Value<K>>)], holders: &[&Value<K>], names: &Naming<K>, order: &dyn TypeOrder) -> Vec<Option<Value<K>>> {
-    // Each body is a solution: closed, so no body waits on another pass of
-    // the batch, and the order the batch is written in says nothing.
-    if cfg!(any(test, debug_assertions)) {
-        assert!(
-            passes.iter().all(|(_, body)| body.as_ref().is_none_or(|b| b.passes_named().iter().all(|p| passes.iter().all(|(q, _)| q != p)))),
-            "a body of a batch names a pass of the batch"
-        );
-    }
     {
         let ps: Vec<(u32, Option<&Value<K>>)> = passes.iter().map(|(p, b)| (*p, b.as_ref())).collect();
         let mut names_all = vec![None; passes.len()];
