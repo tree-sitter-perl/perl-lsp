@@ -6441,6 +6441,8 @@ impl ReducerRegistry {
         state: &mut QueryState,
         mut raw: Vec<&Witness>,
     ) -> Vec<Witness> {
+        // `join_may_be` reads those that count at the point.
+        raw.retain(|w| !matches!(w.payload, WitnessPayload::MayBe(_)));
         // A variable's fact made in a nested block is a region that ends
         // with the block: past it, the fact is not there at all.
         if let Some(p) = q.point() {
