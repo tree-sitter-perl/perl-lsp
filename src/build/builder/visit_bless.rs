@@ -18,9 +18,9 @@ impl<'a> Builder<'a> {
     /// arrayref rep to `ClassName($class)` — after the bless the value IS
     /// an instance, so `$self->method` resolves. The new class lands on the
     /// first arg past the call, as any write does: the call's own arguments
-    /// (`bless $o, $o->class`) still read what `$o` was. Honest-miss when the class
-    /// isn't statically determinable (a computed `$class` that doesn't
-    /// resolve to a class name) — no TC, the value keeps its rep type.
+    /// (`bless $o, $o->class`) still read what `$o` was. A class nothing
+    /// determines leaves `$ref` an object of an unknown one: whatever class
+    /// it had, it no longer has.
     ///
     /// Class for the 2nd arg: the receiver idiom is deferred to the call
     /// site; `__PACKAGE__` or a string/bareword literal is its text; any
@@ -36,6 +36,14 @@ impl<'a> Builder<'a> {
             Some(n) => *n,
             None => return,
         };
+        // `bless $h->{k}, $class`: the call's own value is what `k` holds.
+        if matches!(obj.kind_of(), Kind::HashElementExpression | Kind::ArrayElementExpression) {
+            self.emit_expr_witness(node);
+            let made = crate::model::witnesses::WrittenValue::Of(crate::model::witnesses::WitnessAttachment::Expr(node_to_span(node)));
+            let edit = super::extract::ContainerEdit { key: None, write: node };
+            self.record_key_write_through(obj, Some(made), true, self.current_scope(), Some(edit));
+            return;
+        }
         let class = match args.get(1) {
             Some(class_node) => match self.bless_class_spelled(*class_node) {
                 Some(c) => c,
@@ -46,6 +54,8 @@ impl<'a> Builder<'a> {
                     if !obj.is(Kind::Scalar) {
                         return;
                     }
+                    let landing = super::extract::past_node(node);
+                    self.push_reset_marker(text.to_string(), self.current_scope(), landing.start);
                     let payload = self.bless_class_value(*class_node);
                     self.push_witness(crate::model::witnesses::Witness {
                         attachment: crate::model::witnesses::WitnessAttachment::Variable {
@@ -54,7 +64,7 @@ impl<'a> Builder<'a> {
                         },
                         source: crate::model::witnesses::WitnessSource::Builder("bless_class".into()),
                         payload,
-                        span: super::extract::past_node(node),
+                        span: landing,
                     });
                     return;
                 }

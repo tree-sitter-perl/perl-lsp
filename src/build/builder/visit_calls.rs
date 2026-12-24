@@ -1296,7 +1296,7 @@ impl<'a> Builder<'a> {
         let name = match crate::cst::container_reference(container) {
             Some(elem) if matches!(elem.kind_of(), Kind::HashElementExpression | Kind::ArrayElementExpression) => {
                 for (key, value) in edits {
-                    self.record_key_write_through(elem, value, false, scope, Some(super::extract::ContainerEdit { key, write }));
+                    self.record_key_write_through(elem, value, false, scope, Some(super::extract::ContainerEdit { key: Some(key), write }));
                 }
                 return;
             }

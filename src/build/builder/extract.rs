@@ -1072,7 +1072,7 @@ impl<'a> Builder<'a> {
             // way, which vivifies it.
             Some(ElementWrite::Reset) if self.deleted(elem) => {
                 self.record_read_vivify(elem);
-                self.record_key_write_through(elem, None, false, self.current_scope(), Some(ContainerEdit { key: crate::model::file_analysis::WriteKey::Remove, write: elem }));
+                self.record_key_write_through(elem, None, false, self.current_scope(), Some(ContainerEdit { key: Some(crate::model::file_analysis::WriteKey::Remove), write: elem }));
             }
             // Stores no value, as `$h{k} = undef` stores none a type names.
             Some(ElementWrite::Reset) => self.record_key_write(elem, None, true, self.current_scope()),
@@ -1244,20 +1244,21 @@ impl<'a> Builder<'a> {
         self.record_key_write_through(left, rhs, replaces, scope, None);
     }
 
-    /// [`Self::record_key_write`] with one more hop past the element (`push
-    /// @{$h->{k}}, v` appends below `k`), when it is not the element's own
-    /// assignment.
+    /// [`Self::record_key_write`] made by `edit`'s expression instead of the
+    /// element's own assignment, with the hop past the element it writes, if
+    /// any (`push @{$h->{k}}, v` appends below `k`; `bless $h->{k}, $c`
+    /// gives `k` itself a new object).
     pub(super) fn record_key_write_through(
         &mut self,
         left: Node<'a>,
         rhs: Option<crate::model::witnesses::WrittenValue>,
         replaces: bool,
         scope: crate::model::file_analysis::ScopeId,
-        below: Option<ContainerEdit<'a>>,
+        edit: Option<ContainerEdit<'a>>,
     ) {
         use crate::model::file_analysis::{KeyWrite, WriteKey};
-        let (tail, write) = match below {
-            Some(ContainerEdit { key, write }) => (Some(key), write),
+        let (tail, write) = match edit {
+            Some(ContainerEdit { key, write }) => (key, write),
             // The CFG joins past every construct holding the write: the
             // assignment that makes it, or the element expression itself.
             None => (None, crate::cst::assignment_targeting(self.syntax, left).unwrap_or(left)),
@@ -2287,10 +2288,10 @@ impl<'a> Builder<'a> {
     }
 }
 
-/// One edit of an array or hash: what it does and the expression that makes
-/// it.
+/// One edit of an element's value: what it does below the element (`None`:
+/// it gives the element itself a value) and the expression that makes it.
 pub(super) struct ContainerEdit<'a> {
-    pub(super) key: crate::model::file_analysis::WriteKey,
+    pub(super) key: Option<crate::model::file_analysis::WriteKey>,
     pub(super) write: Node<'a>,
 }
 

@@ -419,6 +419,27 @@ fn a_parenthesized_bless_class_reads_like_a_bare_one() {
     }
 }
 
+/// Past `bless $o, $c` the object is of the class `$c` names, known or not:
+/// the class it had before answers none of its calls.
+#[test]
+fn a_bless_into_an_unknown_class_ends_the_old_one() {
+    let fa = build_fa(
+        "package A;
+sub new { bless {}, shift }
+sub k { 'a' }
+sub unknown { my ($s, $c) = @_; my $o = A->new; bless $o => $c; return $o->k }
+sub element { my ($s, $c) = @_; my $h = { i => A->new }; bless $h->{i}, $c; return $h->{i}->k }
+sub named { my ($s, $c) = @_; my $h = { i => A->new }; bless $h->{i}, 'B'; return $h->{i}->k }
+package B;
+sub k { 5 }
+",
+    );
+    for (method, want) in [("unknown", None), ("element", None), ("named", Some(InferredType::Numeric))] {
+        let got = fa.find_method_return_type("A", method, None, Some(1)).filter(InferredType::is_known);
+        assert_eq!(got, want, "A->{method}");
+    }
+}
+
 #[test]
 fn test_non_bless_hashref_stays_hashref() {
     // Regression: a hashref that's never blessed keeps its HashRef type.
