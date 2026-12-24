@@ -1661,7 +1661,7 @@ impl ArrowDerefSite {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum GuardPredicate {
     /// `isa`/`DOES`/`ref…eq` proving a concrete type.
-    IsType(InferredType, ClassTest),
+    IsType(crate::model::witnesses::BagType, ClassTest),
     /// `defined`/`blessed` — asserts the subject is not undef.
     Defined,
 }

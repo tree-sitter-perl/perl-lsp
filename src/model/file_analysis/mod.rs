@@ -805,7 +805,7 @@ pub struct LoaderConfigParam {
     pub variable: String,
     pub scope: ScopeId,
     pub in_role: String,
-    pub fallback: InferredType,
+    pub fallback: crate::model::witnesses::BagType,
 }
 
 /// One projection of a field/attr decl — the entity that encodes group

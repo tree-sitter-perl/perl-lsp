@@ -64,8 +64,8 @@ fn an_expression_effect_never_answers_its_type() {
     let q = |attachment| ReducerQuery::new(attachment, None);
     assert_eq!(ReducerRegistry::with_defaults().query(&bag, &q(&may)), ReducedValue::None);
     assert_eq!(ReducerRegistry::with_defaults().query(&bag, &q(&cannot)), ReducedValue::Type(InferredType::Never));
-    push(&mut bag, may.clone(), builder(), WitnessPayload::InferredType(InferredType::String));
-    push(&mut bag, cannot.clone(), builder(), WitnessPayload::InferredType(InferredType::String));
+    push(&mut bag, may.clone(), builder(), WitnessPayload::InferredType(BagType(InferredType::String)));
+    push(&mut bag, cannot.clone(), builder(), WitnessPayload::InferredType(BagType(InferredType::String)));
     assert_eq!(ReducerRegistry::with_defaults().query(&bag, &q(&may)), ReducedValue::Type(InferredType::String));
     assert_eq!(ReducerRegistry::with_defaults().query(&bag, &q(&cannot)), ReducedValue::Type(InferredType::Never));
 }

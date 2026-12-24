@@ -625,7 +625,7 @@ impl WitnessPayload {
             | WitnessPayload::Bound { ty: BoundType::Edge(t), .. }
             | WitnessPayload::ScalarOf { of: t, .. }
             | WitnessPayload::MayBe(t) => f(t),
-            WitnessPayload::Bound { ty: BoundType::Type(t), .. } => t.for_each_attachment_mut(f),
+            WitnessPayload::Bound { ty: BoundType::Type(BagType(t)), .. } => t.for_each_attachment_mut(f),
             WitnessPayload::Used { .. } => {}
             WitnessPayload::Tuple(ts) => ts.iter_mut().for_each(|t| f(&mut t.value)),
             WitnessPayload::SlotWrite { receiver, value } => {
@@ -656,7 +656,7 @@ impl WitnessPayload {
                     f(t);
                 }
             }
-            WitnessPayload::InferredType(t) => t.for_each_attachment_mut(f),
+            WitnessPayload::InferredType(BagType(t)) => t.for_each_attachment_mut(f),
             WitnessPayload::ReturnExpr(r) => r.for_each_attachment_mut(f),
             WitnessPayload::Gated { gates, arm } => {
                 gates.iter_mut().for_each(|g| f(g));
@@ -705,7 +705,7 @@ impl WitnessPayload {
     /// routes to does.
     pub fn for_each_class_name(&self, f: &mut dyn FnMut(&str)) {
         match self {
-            WitnessPayload::InferredType(t) => t.for_each_class_name(f),
+            WitnessPayload::InferredType(BagType(t)) => t.for_each_class_name(f),
             WitnessPayload::ReturnExpr(re) => re.for_each_class_name(f),
             _ => {}
         }
@@ -786,7 +786,7 @@ impl ReturnExpr {
     /// The attachments inside the types this expression names.
     pub fn for_each_attachment_mut(&mut self, f: &mut dyn FnMut(&mut WitnessAttachment)) {
         match self {
-            ReturnExpr::Concrete(t) | ReturnExpr::ReceiverOr(t) => t.for_each_attachment_mut(f),
+            ReturnExpr::Concrete(BagType(t)) | ReturnExpr::ReceiverOr(BagType(t)) => t.for_each_attachment_mut(f),
             ReturnExpr::Operator(ParametricOp::RowOf(r) | ParametricOp::ParamOf { of: r, .. }) => {
                 r.for_each_attachment_mut(f)
             }
@@ -800,7 +800,7 @@ impl ReturnExpr {
             }
             ReturnExpr::Of(a) => f(a),
             ReturnExpr::New(inner) | ReturnExpr::StoredDefault(inner) | ReturnExpr::Constrained(inner) => inner.for_each_attachment_mut(f),
-            ReturnExpr::Passed { known, .. } => known.iter_mut().for_each(|t| t.for_each_attachment_mut(f)),
+            ReturnExpr::Passed { known, .. } => known.iter_mut().for_each(|BagType(t)| t.for_each_attachment_mut(f)),
             ReturnExpr::Called(inner) => inner.for_each_attachment_mut(f),
             ReturnExpr::Receiver | ReturnExpr::Arg(_) => {}
         }
@@ -812,7 +812,7 @@ impl ReturnExpr {
     /// classes its operators build.
     pub fn for_each_class_name(&self, f: &mut dyn FnMut(&str)) {
         match self {
-            ReturnExpr::Concrete(t) | ReturnExpr::ReceiverOr(t) => t.for_each_class_name(f),
+            ReturnExpr::Concrete(BagType(t)) | ReturnExpr::ReceiverOr(BagType(t)) => t.for_each_class_name(f),
             ReturnExpr::Operator(ParametricOp::RowOf(r) | ParametricOp::ParamOf { of: r, .. }) => r.for_each_class_name(f),
             ReturnExpr::Operator(ParametricOp::InstanceOf { base, args }) => {
                 f(base);
@@ -827,7 +827,7 @@ impl ReturnExpr {
             ReturnExpr::New(inner) | ReturnExpr::StoredDefault(inner) | ReturnExpr::Constrained(inner) | ReturnExpr::Called(inner) => {
                 inner.for_each_class_name(f)
             }
-            ReturnExpr::Passed { known, .. } => known.iter().for_each(|t| t.for_each_class_name(f)),
+            ReturnExpr::Passed { known, .. } => known.iter().for_each(|BagType(t)| t.for_each_class_name(f)),
             ReturnExpr::Receiver | ReturnExpr::Arg(_) | ReturnExpr::Of(_) => {}
         }
     }
@@ -872,7 +872,7 @@ impl WitnessSource {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum WitnessPayload {
     /// Final-form type belief — what legacy `TypeConstraint` carries.
-    InferredType(InferredType),
+    InferredType(BagType),
     /// Edge fact: "the value at my attachment is whatever resolves at
     /// `target`." The registry materializes these at query time — chase
     /// the target via recursive query, replace the edge with a synthetic
@@ -1357,7 +1357,7 @@ pub struct TagGuard {
 /// (`TypeName`) that the chase resolves like any other edge.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum BoundType {
-    Type(InferredType),
+    Type(BagType),
     Edge(WitnessAttachment),
 }
 
@@ -1987,7 +1987,7 @@ impl ProjectionStep {
 pub enum ReturnExpr {
     /// Concrete type — equivalent to a plain `InferredType` payload on a
     /// Symbol attachment.
-    Concrete(InferredType),
+    Concrete(BagType),
     /// Receiver placeholder. Evaluates to `q.receiver`; `None` when the
     /// query carries no receiver (build-time lookup, not a call site) —
     /// the reducer returns `None` rather than guessing.
@@ -1999,7 +1999,7 @@ pub enum ReturnExpr {
     /// (`Child->new` → `Child`), so it must substitute the receiver; the
     /// fallback (the enclosing class) keeps bare `sub_return_type` queries
     /// answering instead of going `None`. Composes through `SUPER::new`.
-    ReceiverOr(InferredType),
+    ReceiverOr(BagType),
     /// Apply a parametric operator with `ReturnExpr`-valued sub-positions.
     /// Substitution recurses, evaluates, and re-wraps as `ParametricType`
     /// so the value-side accessors (`class_name`, `column_row`, …)
@@ -2049,7 +2049,7 @@ pub enum ReturnExpr {
     /// answer as they do without one (`docs/adr/return-expr.md` §Parameters).
     ///
     /// Kept at the END for bincode variant-index stability.
-    Passed { from: Option<u32>, known: Vec<InferredType> },
+    Passed { from: Option<u32>, known: Vec<BagType> },
     /// The inner expression, read under the call the chase entered the
     /// callable around this witness with: what a value built from that
     /// callable's parameters is at a call site. Outside such a call it
@@ -2079,7 +2079,7 @@ impl ReturnExpr {
     pub fn map_of(&self, f: &mut impl FnMut(&WitnessAttachment) -> Option<InferredType>) -> ReturnExpr {
         match self {
             ReturnExpr::Of(att) => match f(att) {
-                Some(t) => ReturnExpr::Concrete(t),
+                Some(t) => ReturnExpr::Concrete(BagType(t)),
                 None => self.clone(),
             },
             ReturnExpr::UnionOnArgs { branches } => ReturnExpr::UnionOnArgs {
@@ -2122,7 +2122,7 @@ impl ReturnExpr {
     pub fn stands_alone(&self) -> bool {
         match self {
             ReturnExpr::Of(_) | ReturnExpr::Called(_) | ReturnExpr::Passed { .. } => false,
-            ReturnExpr::Concrete(t) | ReturnExpr::ReceiverOr(t) => t.passes_named().is_empty(),
+            ReturnExpr::Concrete(BagType(t)) | ReturnExpr::ReceiverOr(BagType(t)) => t.passes_named().is_empty(),
             ReturnExpr::Receiver | ReturnExpr::Arg(_) => true,
             ReturnExpr::UnionOnArgs { branches } => branches.iter().all(|(_, e)| e.stands_alone()),
             ReturnExpr::New(inner) | ReturnExpr::StoredDefault(inner) | ReturnExpr::Constrained(inner) => inner.stands_alone(),

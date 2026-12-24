@@ -620,7 +620,7 @@ impl WitnessBag {
 
     pub fn push(&mut self, w: Witness) -> usize {
         debug_assert!(
-            !matches!(&w.payload, WitnessPayload::InferredType(t) if t.is_never()),
+            !matches!(&w.payload, WitnessPayload::InferredType(BagType(t)) if t.is_never()),
             "`Never` is a projection of the effect lane and is never stored: {w:?}"
         );
         self.id = BagId::written();
