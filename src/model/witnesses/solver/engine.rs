@@ -1522,6 +1522,11 @@ pub fn close_live(passes: &[(u32, Option<InferredType>)], close: &dyn Fn(&[&Infe
 /// since the last call are looked at (`RETEST`), and what holds each: an unknown is held open by the names it
 /// reaches, so one nothing written is reached from is held open still.
 pub fn set_aside_closed() -> Option<(u32, Option<InferredType>, Vec<u32>)> {
+    // Asked as every frame closes, and most queries set nothing aside. What
+    // is set aside later is written then, and so looked at then.
+    if DEFERRED.with(|d| d.borrow().is_empty()) && REREAD.with(|r| r.borrow().is_empty()) {
+        return None;
+    }
     let ready = no_longer_held_open();
     // Frames set aside, and the aux a closing name was read into: an aux
     // still being built (no name of it closed yet) is its frame's to solve.
