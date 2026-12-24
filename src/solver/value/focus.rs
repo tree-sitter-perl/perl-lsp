@@ -306,10 +306,25 @@ impl<K: Kinds> Parts<K> {
             return;
         }
         match step {
-            Step::P(PStep::Deref(_) | PStep::Unblessed | PStep::Defined | PStep::Stored | PStep::Present) => self.along(vs, below, written),
+            // What a container holds as a list or hash of values is spelled of
+            // its keys and slots; a list of unlike ones is joined into one.
+            Step::P(PStep::Deref(_)) => {
+                for v in &found {
+                    self.ask_shape(v);
+                }
+                self.along(vs, below, written)
+            }
+            Step::P(PStep::Unblessed | PStep::Defined | PStep::Stored | PStep::Present) => self.along(vs, below, written),
             Step::W(Hop::Replaces) if below.is_empty() => self.along(vs, below, written),
             Step::W(Hop::Remove) if below.is_empty() => {}
-            Step::W(Hop::Hash(k) | Hop::Default(k)) | Step::P(PStep::HashKey(k)) => self.along_key(&found, k, below, written),
+            Step::W(Hop::Hash(k) | Hop::Default(k)) | Step::P(PStep::HashKey(k)) => {
+                if let Step::P(_) = step {
+                    let part = |v: &&Value<K>| if let Value::HashWithKeys { keys, rest: Some(_), .. } = v { Some(keys.held(k)?.as_ref()?.term().clone()) } else { None };
+                    let parts: Vec<Value<K>> = found.iter().filter_map(part).collect();
+                    self.read_out(&parts.iter().collect::<Vec<_>>());
+                }
+                self.along_key(&found, k, below, written)
+            }
             Step::W(Hop::Keys(ks)) => ks.iter().for_each(|k| self.along_key(&found, k, below, written)),
             Step::W(Hop::Index(_) | Hop::AnyIndex) | Step::P(PStep::ArrayIndex(_) | PStep::Element) if !self.maps => {
                 let mut held = Vec::new();
@@ -322,6 +337,9 @@ impl<K: Kinds> Parts<K> {
                         }
                         _ => {}
                     }
+                }
+                if let Step::P(_) = step {
+                    self.read_out(&held);
                 }
                 self.along(&held, below, written);
                 // An entry a list gains or repeats may stand beside any other.
@@ -370,6 +388,24 @@ impl<K: Kinds> Parts<K> {
             }
             _ => self.whole = true,
         }
+    }
+
+    /// The shape of `v` alone: its keys by the stand-in keys, or each slot.
+    fn ask_shape(&mut self, v: &Value<K>) {
+        match v {
+            Value::HashWithKeys { keys, .. } => drop(self.ask_key(keys, None)),
+            Value::Sequence(s) => {
+                self.show(v);
+                self.meet(&s.slots().iter().map(Held::term).collect::<Vec<_>>());
+            }
+            _ => {}
+        }
+    }
+
+    /// `parts` read out of a container code out of sight may write to: the
+    /// read opens what each holds, as an escape of it does.
+    fn read_out(&mut self, parts: &[&Value<K>]) {
+        self.along(parts, &[Step::W(Hop::Unknown)], &[]);
     }
 
     fn along_key(&mut self, found: &[&Value<K>], key: &str, below: &[Step], written: &[&Value<K>]) {
@@ -477,6 +513,7 @@ impl<K: Kinds> Parts<K> {
                     Some(told) => told.clone(),
                     None => {
                         let told = self.told_keys(keys, back)?;
+                        let told = one_of(&mut back.keys, told);
                         back.lists.keys.insert(keys.addr(), told.clone());
                         told
                     }
@@ -487,7 +524,8 @@ impl<K: Kinds> Parts<K> {
                 let at = seq.slots().addr();
                 if !back.lists.slots.contains_key(&at) {
                     let slots: Vec<Held<K>> = seq.slots().iter().map(|s| self.told_slot(s, back)).collect::<Option<_>>()?;
-                    back.lists.slots.insert(at, SharedSeq::new(slots));
+                    let slots = one_of(&mut back.slots, SharedSeq::new(slots));
+                    back.lists.slots.insert(at, slots);
                 }
                 seq.with_slots(back.lists.slots[&at].clone())
             }
@@ -573,6 +611,20 @@ impl<K: Kinds> Parts<K> {
 struct Told<K: Kinds> {
     named: HashSet<usize>,
     lists: Rebuilt<K>,
+    /// Every list made, so that equal ones are one list again.
+    keys: HashSet<SharedKeys<K>>,
+    slots: HashSet<SharedSeq<K>>,
+}
+
+/// `made`, or the one of `all` it equals.
+fn one_of<T: Clone + Eq + std::hash::Hash>(all: &mut HashSet<T>, made: T) -> T {
+    match all.get(&made) {
+        Some(had) => had.clone(),
+        None => {
+            all.insert(made.clone());
+            made
+        }
+    }
 }
 
 /// What a container joins with.
@@ -617,7 +669,7 @@ fn asked<K: Kinds>(values: &[&Value<K>], maps: bool, joins: bool, plan: impl FnO
         if !parts.named.is_empty() || !parts.groups.is_empty() {
             // No answer about the parts is none about the whole.
             let answer = ask(&small.iter().collect::<Vec<_>>())?;
-            let mut back = Told { named: HashSet::default(), lists: Rebuilt::default() };
+            let mut back = Told { named: HashSet::default(), lists: Rebuilt::default(), keys: HashSet::default(), slots: HashSet::default() };
             if let Some(all) = parts.told(&answer, &mut back) {
                 // A join that lost one took it for a kind of another value.
                 if !joins || back.named.len() == parts.named.len() {

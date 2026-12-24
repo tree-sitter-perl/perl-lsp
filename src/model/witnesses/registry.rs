@@ -6591,9 +6591,12 @@ impl ReducerRegistry {
             .then(|| write_fold_key(bag, q, &uses))
             .flatten();
         // The writes a later read lays too, in the same order: up to the
-        // first that stands where this one reads (`Made::stands_for`).
+        // first that stands where this one reads (`Made::stands_for`), an
+        // escape no write lands after among them (`skip`, below).
         let places = shared.as_ref().map_or_else(Vec::new, |_| bag.places_of(raw, made));
-        let laid: Vec<usize> = deltas.iter().map_while(|(j, _)| *places.get(*j)?).collect();
+        let moves = |d: &Witness| d.span.start != d.span.end && matches!(&d.payload, WitnessPayload::Extend(x) if super::escapes(&x.hops, x.value.as_ref()));
+        let stand = |d: &Witness| !moves(d) || delta_sites.last().is_some_and(|&last| d.span.start < last);
+        let laid: Vec<usize> = deltas.iter().map_while(|(j, d)| places.get(*j).copied().flatten().filter(|_| stand(d))).collect();
         let mut shared = shared.filter(|_| !laid.is_empty() && raw.iter().zip(&places).all(|(w, at)| at.is_some() || matches!(w.payload, WitnessPayload::Extend(_))));
         let (low_before, truncations_before) = (state.low_cut, query_rec_truncations());
         let mut cost_frame = shared.as_ref().map(|_| crate::util::query_budget::open_frame());
@@ -6674,8 +6677,7 @@ impl ReducerRegistry {
             // what stands there instead, read without it. Only where no other
             // write lands in between, whose order it would change.
             let mut skip = None;
-            own_read |= d.span.start != d.span.end && super::escapes(&x.hops, x.value.as_ref());
-            if let Some(p) = point.filter(|p| p.skips.is_none() && d.span.start != d.span.end && super::escapes(&x.hops, x.value.as_ref())) {
+            if let Some(p) = point.filter(|p| p.skips.is_none() && moves(d)) {
                 if others.last_closed(at, p.at).is_some() && !delta_sites.iter().any(|&s| at < s && s <= p.at) {
                     let e = p.at;
                     skip = Some(Span { start: at, end: at });
