@@ -5371,22 +5371,12 @@ impl ReducerRegistry {
             (true, _) => v,
             // A slot's writes are arms no single write decides, and a write
             // in another file, a subclass or an out-of-line method is not
-            // seen from here: their join, where it fits the declaration and
-            // says more than it, is what the slot holds at least (`X|…`). A
-            // join that says no more, or contradicts it, reads the
-            // declaration (`declared-bounds.md` §Slots).
+            // seen from here (`declared-bounds.md` §"The one rule", 2).
             (false, Extent::Slot) => {
                 let Some(b) = resolve(state) else { return v };
-                let order = class_order(q);
                 return ReducedValue::Type(match v {
-                    ReducedValue::Type(t)
-                        if t.is_known()
-                            && t != b
-                            && crate::model::file_analysis::fit(&t, &b, order) == crate::model::file_analysis::Fit::Yes =>
-                    {
-                        crate::model::file_analysis::join(&t, &InferredType::Unknown, order)
-                    }
-                    _ => b,
+                    ReducedValue::Type(t) => crate::model::file_analysis::written_under(&t, &b, class_order(q)),
+                    ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => b,
                 });
             }
             (false, Extent::Lifetime | Extent::Entry) => {
