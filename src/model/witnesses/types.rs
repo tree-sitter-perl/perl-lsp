@@ -523,6 +523,11 @@ impl WitnessAttachment {
         }
     }
 
+    /// Is this the argument array of a callable, or the writes of one?
+    pub fn names_arguments(&self) -> bool {
+        matches!(self, WitnessAttachment::Place(p) | WitnessAttachment::PlaceWrites(p) if p.is_variable() && matches!(p.root, crate::model::file_analysis::Binding::Arguments(_)))
+    }
+
     /// The binding whose whole value this attachment states facts about.
     pub fn variable_binding(&self) -> Option<&crate::model::file_analysis::Binding> {
         match self {
@@ -2064,17 +2069,16 @@ pub enum ReturnExpr {
     /// Kept at the END for bincode variant-index stability.
     New(Box<ReturnExpr>),
     /// An argument window (Perl's `@_`): the values the call passes — its
-    /// receiver first where it has one, then its arguments — from slot
-    /// `from` on, with the first `known.len()` of them as the callee states
-    /// them itself (its invocant head). `from: None` is a window whose
-    /// position no longer follows the call (a `shift` that may not have
-    /// run). The registry resolves it against the call the query entered
+    /// receiver first where it has one, then its arguments — with the first
+    /// `known.len()` of them as the callee states them itself (its invocant
+    /// head). It is what the array holds as the callable is entered; a
+    /// `shift` or any other write of the array is a write of it. The registry resolves it against the call the query entered
     /// the window's callable through (`CallArgs::binds`); one left here had
     /// no such call, and answers nothing, so the window's own witnesses
     /// answer as they do without one (`docs/adr/return-expr.md` §Parameters).
     ///
     /// Kept at the END for bincode variant-index stability.
-    Passed { from: Option<u32>, known: Vec<BagType> },
+    Passed { known: Vec<BagType> },
     /// The inner expression, read under the call the chase entered the
     /// callable around this witness with: what a value built from that
     /// callable's parameters is at a call site. Outside such a call it

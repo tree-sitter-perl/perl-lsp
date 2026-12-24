@@ -684,14 +684,53 @@ fn use_version(version: &str) -> Option<(u32, u32)> {
     Some((major, minor))
 }
 
-/// Whether a prototype makes its sub a named unary operator: one scalar
-/// slot, optional or not (`$`, `_`, `;$`, `;_`). A parenless call of such a
-/// sub takes one argument and stops at the first operator that binds
-/// looser (`f $x, 2` is `f($x), 2`; `f $x < 3` is `f($x) < 3`). `proto` is
-/// the text between the parentheses.
+/// What a prototype's slot takes of its argument.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PrototypeSlot {
+    /// Its value (`$`, `_`, `&`, `*`).
+    Value,
+    /// A reference to the variable it names (`\@`, `\[$@%]`): `f @l, 1`
+    /// of `sub f(\@@)` passes `\@l`.
+    Reference,
+    /// A reference to the array or hash it names, else its value (`+`).
+    ContainerReference,
+    /// Every argument from here on (`@`, `%`).
+    Rest,
+}
+
+/// The slots of a prototype, the text between its parentheses.
+pub fn prototype_slots(proto: &str) -> Vec<PrototypeSlot> {
+    let mut chars = proto.chars().filter(|c| !c.is_whitespace() && *c != ';');
+    let mut out = Vec::new();
+    while let Some(c) = chars.next() {
+        out.push(match c {
+            '\\' => {
+                if chars.next() == Some('[') {
+                    chars.by_ref().find(|c| *c == ']');
+                }
+                PrototypeSlot::Reference
+            }
+            '+' => PrototypeSlot::ContainerReference,
+            '@' | '%' => PrototypeSlot::Rest,
+            _ => PrototypeSlot::Value,
+        });
+    }
+    out
+}
+
+/// Whether a prototype passes one of its arguments by reference.
+pub fn takes_by_reference(proto: &str) -> bool {
+    prototype_slots(proto).iter().any(|s| matches!(s, PrototypeSlot::Reference | PrototypeSlot::ContainerReference))
+}
+
+/// Whether a prototype makes its sub a named unary operator: one slot for
+/// one argument, optional or not (`$`, `_`, `;$`, `\@`, `+`). A parenless
+/// call of such a sub takes one argument and stops at the first operator
+/// that binds looser (`f $x, 2` is `f($x), 2`; `f $x < 3` is `f($x) < 3`).
+/// `proto` is the text between the parentheses.
 pub fn prototype_is_unary(proto: &str) -> bool {
-    let slots: String = proto.chars().filter(|c| !c.is_whitespace()).collect();
-    matches!(slots.strip_prefix(';').unwrap_or(&slots), "$" | "_")
+    let block_or_glob = proto.contains(['&', '*']);
+    matches!(prototype_slots(proto)[..], [slot] if slot != PrototypeSlot::Rest) && !block_or_glob
 }
 
 /// Whether a prototype takes a block first (`&`, `&;$`, `&@`): a parenless

@@ -311,9 +311,6 @@ struct Builder<'a> {
     /// (`callback_contracts::RunsNow`).
     runs_now: Vec<callback_contracts::RunsNow<'a>>,
     method_or_helper_subs: Vec<MethodOrHelperSub>,
-    /// Each `shift` of `@_` the walk saw, in source order: `(sub scope,
-    /// point after it, the arms it lies in)`, replayed by `seed_arg_window`.
-    arg_head_consumes: Vec<(ScopeId, Point, Vec<control::ArmAround>)>,
     /// The argument windows the walk saw a head for (a declared invocant):
     /// `(sub scope, where the window opens, its values)`, laid with the
     /// rest by `seed_arg_windows`.
@@ -671,6 +668,10 @@ struct Builder<'a> {
     /// `assemble_joins` plans a join past every construct holding one, as
     /// for a rebind.
     part_writes: Vec<(Node<'a>, String)>,
+    /// What each `local` of an element gives back where its block is left:
+    /// the code in the block that leaves it, the variable written and where
+    /// that lands (`Builder::lay_restored_elements`).
+    given_back: Vec<(Node<'a>, String, Point)>,
     /// The vivifies laid so far, by place (`lay_vivify`).
     vivified: std::collections::HashMap<(String, crate::model::file_analysis::WriteKey, Vec<crate::model::file_analysis::WriteKey>), extract::VivifyMark>,
     /// The part writes that are escapes: they open what the variable holds

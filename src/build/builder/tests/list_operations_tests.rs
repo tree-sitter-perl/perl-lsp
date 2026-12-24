@@ -218,3 +218,189 @@ fn a_list_nothing_types_has_no_known_length() {
         assert_eq!(holds(body), want, "{body}");
     }
 }
+
+/// A write in a loop's test runs on every pass, so the next pass's test
+/// starts from what it left. Each want is perl's.
+#[test]
+fn a_loop_test_that_takes_from_a_list_takes_the_next_one_each_pass() {
+    let src = "\
+sub taken { my @q = (1, Q->new); my $r; while (my $k = shift @q) { $r = $k } return $r }
+sub popped { my @q = (Q->new, 1); my $r; while (my $k = pop @q) { $r = $k } return $r }
+sub behind { my $q = [1, Q->new]; my $r; while (my $k = shift @$q) { $r = $k } return $r }
+sub counted { my @q = (1, Q->new); my $r; for (; my $k = shift @q;) { $r = $k } return $r }
+sub scalar_too { my $h = 1; my $r; while (do { $r = $h; $h = Q->new; 1 }) { last if rand > 1 } return $r }";
+    assert_eq!(returns(src, "taken"), "Maybe<Numeric|Q>");
+    assert_eq!(returns(src, "popped"), "Maybe<Numeric|Q>");
+    assert_eq!(returns(src, "behind"), "Maybe<Numeric|Q>");
+    assert_eq!(returns(src, "counted"), "Maybe<Numeric|Q>");
+    assert_eq!(returns(src, "scalar_too"), "Numeric|Q");
+}
+
+/// A test written after what it guards runs first, so the statement reads
+/// what the test assigned, never what the variable held before it.
+#[test]
+fn a_statement_reads_what_the_test_written_after_it_assigned() {
+    let src = "\
+sub returned { my $v; return $v if $v = Q->new; return 2 }
+sub kept { my $v = 'x'; my $r = 1; $r = $v if $v = Q->new; return $r }
+sub refused { my $v = 'x'; my $r = 1; $r = $v unless $v = Q->new; return $r }
+sub listed { my $v = 'x'; my $r = 1; $r = $v if ($v) = Q->new; return $r }
+sub looped { my $v = 'x'; my $r = 1; $r = $v while $v = Q->new; return $r }
+sub taken { my @q = (Q->new, 2); my $r = 1; my $v = 'x'; $r = $v while $v = shift @q; return $r }";
+    for sub in ["returned", "kept", "refused", "listed", "looped", "taken"] {
+        assert_eq!(returns(src, sub), "Numeric|Q", "{sub}");
+    }
+}
+
+/// `unshift` moves the positions after what it adds and keeps each one's
+/// value, also on a list whose length is not known (a sub's arguments).
+#[test]
+fn an_unshift_keeps_the_positions_of_a_list_of_unknown_length() {
+    let src = "\
+sub open_list { my ($o) = @_; my @q = (1, @$o); unshift @q, Q->new; return @q }
+sub two { my ($o) = @_; my @q = (1, @$o); unshift @q, Q->new, 'a'; return @q }
+sub maybe { my ($o) = @_; my @q = (1, @$o); unshift @q, Q->new if rand > 1; return @q }";
+    assert_eq!(returns(src, "open_list"), "Sequence<Q, Numeric, unknown…>");
+    assert_eq!(returns(src, "two"), "Sequence<Q, String, Numeric, unknown…>");
+    assert_eq!(returns(src, "maybe"), "Sequence<Numeric|Q, (Numeric|…)…>");
+}
+
+/// A list a write the source does not spell as one may have filled is never
+/// proven empty: a slice hands its elements out, a `\@` prototype takes its
+/// argument by reference, an `s///e` replacement is code, and `redo` runs a
+/// body again.
+#[test]
+fn a_loop_over_a_list_something_else_may_fill_runs() {
+    let run = "my $r = 'x'; for my $x";
+    let src = format!("\
+sub fill(\\@@) {{ my $a = shift; push @$a, @_ }}
+sub slice_ref {{ my $s = {{ e => [], w => [] }}; my ($e, $w) = @$s{{qw(e w)}}; push @$e, Q->new; {run} (@{{$s->{{e}}}}) {{ $r = $x }} return $r }}
+sub slice_hash {{ my %s = (e => []); my ($e) = @s{{'e'}}; push @$e, Q->new; {run} (@{{$s{{e}}}}) {{ $r = $x }} return $r }}
+sub slice_array {{ my @s = ([], []); my ($e) = @s[0, 1]; push @$e, Q->new; {run} (@{{$s[0]}}) {{ $r = $x }} return $r }}
+sub slice_postfix {{ my $s = {{ e => [] }}; my ($e) = $s->@{{qw(e)}}; push @$e, Q->new; {run} (@{{$s->{{e}}}}) {{ $r = $x }} return $r }}
+sub slice_pairs {{ my $s = {{ e => [] }}; my %c = %$s{{e}}; push @{{$c{{e}}}}, Q->new; {run} (@{{$s->{{e}}}}) {{ $r = $x }} return $r }}
+sub slice_deep {{ my $s = {{ a => {{ e => [] }} }}; my ($e) = @{{$s->{{a}}}}{{qw(e)}}; push @$e, Q->new; {run} (@{{$s->{{a}}{{e}}}}) {{ $r = $x }} return $r }}
+sub by_reference {{ my @l; fill @l, Q->new; {run} (@l) {{ $r = $x }} return $r }}
+sub replacement {{ my @l; my $t = '<a>'; $t =~ s/<(\\w+)>/push @l, Q->new; ''/ge; {run} (@l) {{ $r = $x }} return $r }}
+sub again {{ my @l; my $r = 'x'; my $n = 0; for my $i (1) {{ for my $x (@l) {{ $r = $x }} push @l, Q->new; redo if $n++ < 1; }} return $r }}");
+    for sub in ["slice_ref", "slice_hash", "slice_array", "slice_postfix", "slice_pairs", "slice_deep", "by_reference", "replacement"] {
+        assert_eq!(returns(&src, sub), "String|\u{2026}", "{sub}");
+    }
+    assert_eq!(returns(&src, "again"), "String|Q");
+}
+
+/// A slice whose elements something else holds by name or by reference has
+/// each of them, whatever holds it writes there: a reference taken, a loop
+/// or a `map` over it, a call handed it.
+#[test]
+fn a_slice_handed_on_has_the_elements_it_names() {
+    let run = "my $r = 'x'; for my $x";
+    let hands = [
+        "$d->bind(\\@l[0, 1])",
+        "$d->bind(\\(@l[0 .. 2]))",
+        "$d->bind(\\(my $n, @l[0]))",
+        "$_ = Q->new for @l[0, 1]",
+        "$d->bind(map { \\$_ } @l[0, 1])",
+        "init(@l[0, 1])",
+        "filled { 1 } @l",
+    ];
+    for hand in hands {
+        let src = format!("\
+sub init {{ $_[0] = Q->new }}
+sub filled(&\\@) {{ my ($c, $l) = @_; push @$l, $c->() }}
+sub at {{ my $d = shift; my @l; {hand}; {run} (@l) {{ $r = $x }} return $r }}");
+        assert_ne!(returns(&src, "at"), "String", "{hand}");
+        if hand.starts_with("filled") {
+            continue;
+        }
+        let hash = hand.replace("@l[", "@{$h->{k}}{").replace(']', "}");
+        let src = format!("\
+sub init {{ $_[0] = Q->new }}
+sub at {{ my $d = shift; my $h = {{ k => {{}} }}; {hash}; {run} (values %{{$h->{{k}}}}) {{ $r = $x }} return $r }}");
+        assert_ne!(returns(&src, "at"), "String", "{hash}");
+    }
+}
+
+/// `local $h{k}` holds what it assigns to the end of its block, and what it
+/// held before past it, however the block is left.
+#[test]
+fn a_localized_element_is_given_back_where_its_block_is_left() {
+    let src = "\
+sub closed { my $s = { l => 1 }; { local $s->{l} = Q->new; } return $s->{l} }
+sub hash { my %s = (l => 1); { local $s{l} = Q->new; } return $s{l} }
+sub deep { my $s = { a => { l => 1 } }; { local $s->{a}{l} = Q->new; } return $s->{a}{l} }
+sub later_write { my $s = { l => 1 }; { local $s->{l}; $s->{l} = Q->new; } return $s->{l} }
+sub jumped { my $s = { l => 1 }; for (1, 2) { local $s->{l} = Q->new; last; } return $s->{l} }
+sub maybe_jumped { my $s = { l => 1 }; for (1, 2) { local $s->{l} = Q->new; last if rand > 1; $s->{l} = 'x' } return $s->{l} }
+sub jumped_last { my $s = { l => 1 }; for (1, 2) { local $s->{l} = Q->new; last if rand > 1; } return $s->{l} }
+sub inside { my $s = { l => 1 }; { local $s->{l} = Q->new; return $s->{l} } }
+sub whole_sub { my $s = { l => 1 }; local $s->{l} = Q->new; return $s->{l} }
+sub filled { my $s = { l => [Q->new] }; { local $s->{l} = []; } my $r = 'x'; for my $x (@{$s->{l}}) { $r = $x } return $r }";
+    for sub in ["closed", "hash", "deep", "later_write", "jumped", "maybe_jumped", "jumped_last"] {
+        assert_eq!(returns(src, sub), "Numeric", "{sub}");
+    }
+    assert_eq!(returns(src, "inside"), "Q");
+    assert_eq!(returns(src, "whole_sub"), "Q");
+    assert_eq!(returns(src, "filled"), "String|Q");
+}
+
+/// `each` gives no values where no entry is left, so what a list assignment
+/// takes from it may be undef unless an entry is proven; a loop whose test
+/// is that assignment runs its body only on an entry.
+#[test]
+fn each_gives_nothing_where_no_entry_is_proven() {
+    let src = "\
+sub key_of_none { my $h = {}; my ($k) = each %$h; return $k }
+sub value_of_none { my %h; my ($k, $v) = each %h; return $v }
+sub proven { my %h = (a => Q->new); my ($k, $v) = each %h; return $v }
+sub hoped { my $h = {}; $h->{$_[0]} = Q->new; my ($k, $v) = each %$h; return $v }
+sub looped { my $h = {}; $h->{$_[0]} = Q->new; my $r = 1; while (my ($k, $v) = each %$h) { $r = $v } return $r }
+sub looped_after { my $h = {}; $h->{$_[0]} = Q->new; my ($r, $k, $v) = (1); $r = $v while ($k, $v) = each %$h; return $r }";
+    assert_eq!(returns(src, "key_of_none"), "Undef");
+    assert_eq!(returns(src, "value_of_none"), "Undef");
+    assert_eq!(returns(src, "proven"), "Q");
+    assert_eq!(returns(src, "hoped"), "Hopefully<Q>");
+    assert_eq!(returns(src, "looped"), "Numeric|Q");
+    assert_eq!(returns(src, "looped_after"), "Numeric|Q");
+}
+
+/// A guard proves something of the value under it. One that tests a value
+/// nothing typed yet says nothing, and hides nothing the rest of the test
+/// found: `$c && $c->{p}` tests `$c` before `->{p}` uses it as a hash.
+#[test]
+fn a_guard_that_says_nothing_hides_nothing_the_test_found() {
+    for test in ["$c && $c->{p}", "defined $c && $c->{p}", "ref $c && $c->{p}", "$c and $c->{p} and $c->{q}", "$c->{p} && $c"] {
+        let src = format!("sub f {{ my ($s, $c) = @_; if ({test}) {{ my $y = $c; return $y }} die }}");
+        assert_eq!(returns(&src, "f"), "HashRef", "{test}");
+    }
+    assert_eq!(returns("sub f { my ($s, $c) = @_; if ($c && $c->[0]) { my $y = $c; return $y } die }", "f"), "ArrayRef");
+}
+
+/// Calls in a row handed parts of one hash: each part may be what a call
+/// that writes its arguments left, whichever of them it is and whatever
+/// parts the calls between are handed, and a part only readers are handed
+/// stays as it was.
+#[test]
+fn a_part_handed_to_calls_in_a_row_is_what_any_of_them_leaves() {
+    let at = |calls: &str, read: &str| {
+        let src = format!("\
+sub put {{ $_[0] = Q->new; return }}
+sub get {{ my ($x) = @_; return }}
+sub f {{ my $k = shift; my $h = {{ a => 1, b => 'x' }}; {calls}; return $h->{{{read}}} }}");
+        returns(&src, "f")
+    };
+    let (any_a, any_b) = ("Numeric|\u{2026}", "String|\u{2026}");
+    for (calls, a, b) in [
+        ("get($h->{a}, $h->{b}); get($h->{a}, $h->{b})", "Numeric", "String"),
+        ("put($h->{a}); get($h->{b}); get($h->{a})", any_a, "String"),
+        ("get($h->{a}); get($h->{b}); put($h->{a}); get($h->{b})", any_a, "String"),
+        ("put($h->{a}); put($h->{b}); put($h->{a})", any_a, any_b),
+        ("get($h->{a}); put($h->{$k}); get($h->{a})", any_a, any_b),
+        ("put($h->{$k}); get($h->{b}); get($h->{$k})", any_a, any_b),
+        ("get($h->{$k}); put($h->{b}); get($h->{$k}); get($h->{a})", "Numeric", any_b),
+        ("$k->go($h->{a}, $h->{b})->go($h->{b}, $h->{a})", any_a, any_b),
+        ("$k->go($h->{a})->go($h->{$k})->go($h->{a})", any_a, any_b),
+    ] {
+        assert_eq!((at(calls, "a"), at(calls, "b")), (a.to_string(), b.to_string()), "{calls}");
+    }
+}

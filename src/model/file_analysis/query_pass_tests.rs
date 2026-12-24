@@ -233,3 +233,24 @@ fn a_read_of_a_hash_lays_only_the_writes_since_the_last_one() {
     let (few, many) = (laid(8), laid(24));
     assert!(many <= few * 4, "8 pairs of writes laid {few}, 24 laid {many}");
 }
+
+/// A statement reads its hash at the right side's points and then at the
+/// place it stores to, which stands before them: that read too goes on from
+/// one before it.
+#[test]
+fn a_read_left_of_the_last_one_lays_no_write_again() {
+    let laid = |n: usize| {
+        let lines: String = (0..n).map(|i| format!("$h->{{r{i}}} = fmt($h->{{a{i}}}, $h->{{b{i}}});\n")).collect();
+        let fa = analyze(&format!("package Row;\nuse Fmt;\nsub row {{ my ($s, $h) = @_;\n{lines}return $h }}\n1;\n"));
+        let reads: Vec<_> = fa.refs().iter().filter(|r| r.target_name == "$h").map(|r| r.span.start).collect();
+        assert!(reads.len() >= 3 * n, "{} reads", reads.len());
+        let _scope = crate::model::witnesses::FoldMemoScope::enter();
+        let before = crate::model::witnesses::writes_laid();
+        for at in reads.chunks(3).flat_map(|line| line.iter().rev()) {
+            fa.inferred_type_via_bag_ctx("$h", crate::model::witnesses::ReadPoint::position(*at), None);
+        }
+        crate::model::witnesses::writes_laid() - before
+    };
+    let (few, many) = (laid(10), laid(40));
+    assert!(many <= few * 6, "10 lines laid {few} writes, 40 laid {many}");
+}

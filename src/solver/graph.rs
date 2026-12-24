@@ -468,6 +468,9 @@ impl Step {
     }
 }
 
+/// A list's slots, how many of them repeat, and how many stand after those.
+type Listed = (Vec<Slot>, usize, usize);
+
 /// How a value holds a cell (`Core::reaches_itself`): as the value itself or
 /// in a slot of a literal, or as the value itself alone, the lists spliced
 /// into it included.
@@ -522,7 +525,7 @@ impl EntryGives {
 }
 
 /// A list operator or view (`map`, `grep`, `sort`, `reverse`; `keys`,
-/// `values`, `each`), each over a list of values: what the engine's
+/// `values`, `each`), over a list of values: what the engine's
 /// `Composite::Transform` applies and `PStep::List` reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum ListOp {
@@ -532,9 +535,12 @@ pub enum ListOp {
     Reverse,
     Keys,
     Values,
+    /// One entry's key and value, or no values where none is left.
     Each,
     /// `(LIST) x N`, with `N` where it is written as a number.
     Repeat(Option<u32>),
+    /// `Each` where a loop's test takes it: the body runs only on an entry.
+    EachPair,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -657,6 +663,8 @@ pub enum NeedUndef {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Hop {
     Hash(String),
+    /// Each of these keys, a write of its own (`one_write_each`).
+    Keys(std::sync::Arc<[String]>),
     Index(i64),
     AnyKey,
     AnyIndex,
@@ -666,11 +674,20 @@ pub enum Hop {
     Shift,
     Pop,
     Insert,
+    /// The values of the list written added at the end (last on the path).
+    Extend,
     /// The keys of the value written land on the map: a named key over the
     /// one there, an unnamed one on any (last on the path).
     Merge,
     Clear,
-    /// a WriteKey the lab does not lay (counted): the write says nothing new
+    /// The same values in another order (last on the path).
+    Reorder,
+    /// A key a computed subscript names where nothing says which kind of
+    /// container it writes: `AnyKey` on a map, `AnyIndex` on a list.
+    AnyEntry,
+    /// A key given a value only where it has none (last on the path).
+    Default(String),
+    /// A step no engine write has (a test's): it may change anything below.
     Other(String),
     /// `WriteKey::Admits`: the place becomes what a use of it admits (last
     /// on the path)
@@ -2192,7 +2209,7 @@ impl Core {
             Op::Read(b, Step::Single | Step::P(PStep::Entries(..))) => vec![*b],
             // the values a list is given are its own, and a list operator's
             // are those of the list it reads
-            Op::Extend(b, path, x) if matches!(path[..], [Step::W(Hop::Append | Hop::Prepend | Hop::Insert)]) => vec![*b, *x],
+            Op::Extend(b, path, x) if matches!(path[..], [Step::W(Hop::Append | Hop::Prepend | Hop::Insert | Hop::Extend)]) => vec![*b, *x],
             Op::Read(b, Step::P(PStep::Values | PStep::List(_))) => vec![*b],
             Op::Extend(b, _, _) => vec![*b],
             Op::Below(site) => vec![self.sites[&site.e].0],
@@ -2562,7 +2579,8 @@ impl Core {
     pub fn note_step(&mut self, st: &Step) {
         let idx = |i: i64| i.unsigned_abs() as usize + 1;
         match st {
-            Step::Key(k) | Step::EKey(k) | Step::W(Hop::Hash(k)) | Step::P(PStep::HashKey(k)) => self.note_key(k),
+            Step::W(Hop::Keys(ks)) => ks.iter().for_each(|k| self.note_key(k)),
+            Step::Key(k) | Step::EKey(k) | Step::W(Hop::Hash(k) | Hop::Default(k)) | Step::P(PStep::HashKey(k)) => self.note_key(k),
             Step::Index(i) | Step::W(Hop::Index(i)) | Step::P(PStep::ArrayIndex(i)) => self.note_len(idx(*i)),
             Step::P(PStep::Slot(k) | PStep::Tail(k)) => self.note_len(*k as usize + 1),
             Step::ESlot(_, SlotAt::Prefix(i)) => self.note_len(*i as usize + 1),
@@ -4302,7 +4320,7 @@ impl Core {
         // reads the container itself
         let values;
         let v = match op {
-            L::Keys | L::Values | L::Each | L::Map => v,
+            L::Keys | L::Values | L::Each | L::EachPair | L::Map => v,
             L::Grep | L::Sort | L::Reverse | L::Repeat(_) => {
                 let n = self.read(base, &[Step::P(PStep::Values)]);
                 values = self.cur(vals, n);
@@ -4321,22 +4339,25 @@ impl Core {
         };
         let mut out = Val { open: false, abs: Abs::Proven, arms: Arms::default(), never: false, top: false };
         let nothing = v.abs.undef() || v.abs.absent();
-        if nothing && op != L::Each {
+        let each = matches!(op, L::Each | L::EachPair);
+        // something nothing here names is iterated
+        let unnamed = v.open || v.top || (arms.is_empty() && !nothing);
+        if (nothing && op != L::EachPair) || (unnamed && op == L::Each) {
             // nothing to iterate
             self.insert_arm(&mut out.arms, exact(vec![]));
         }
         // `each` is read as the pair of an entry, one nothing says where there is none
-        if v.open || (nothing && op == L::Each) || v.top || (arms.is_empty() && out.arms.is_empty()) {
+        if unnamed || (nothing && each) {
             let u = self.unknown;
             let any = match op {
-                L::Each => exact(vec![Slot { n: u }, Slot { n: u }]),
+                L::Each | L::EachPair => exact(vec![Slot { n: u }, Slot { n: u }]),
                 _ => any_list(u),
             };
             self.insert_arm(&mut out.arms, any);
         }
         for a in &arms {
             let made = match op {
-                L::Keys | L::Values | L::Each => {
+                L::Keys | L::Values | L::Each | L::EachPair => {
                     let (n, key, value) = match a {
                         Arm::Hash { keys, rest, .. } => {
                             let mut ks = vec![self.atom("String")];
@@ -4352,13 +4373,16 @@ impl Core {
                         }
                         _ => (None, self.unknown, self.unknown),
                     };
-                    // no entry, no pair
-                    if op == L::Each && n == Some(0) {
+                    // with no entry proven there may be none, and no pair
+                    if op == L::Each && n.is_none_or(|n| n == 0) {
+                        self.insert_arm(&mut out.arms, exact(vec![]));
+                    }
+                    if each && n == Some(0) {
                         continue;
                     }
                     let (key, value) = (known(self, key), known(self, value));
                     match (op, n) {
-                        (L::Each, _) => exact(vec![Slot { n: key }, Slot { n: value }]),
+                        (L::Each | L::EachPair, _) => exact(vec![Slot { n: key }, Slot { n: value }]),
                         (_, Some(n)) if n <= COMPUTED_SLOTS => exact(vec![Slot { n: if op == L::Keys { key } else { value } }; n]),
                         _ => any_list(if op == L::Keys { key } else { value }),
                     }
@@ -4883,7 +4907,7 @@ impl Core {
     /// slots below are `vivify` constants. `None`: the hops make nothing.
     fn vivify_val(&mut self, vals: &[Val], e: N, hops: &[Hop], vt: Option<N>, open: bool) -> Option<Val> {
         let one = |a: Arm| Some(Val { arms: Arms::one(a), ..Val::default() });
-        if escapes(hops, vt) || removes(hops) {
+        if escapes(hops, vt) || removes(hops) || edits(hops) {
             return None;
         }
         let Some((first, rest)) = hops.split_first() else {
@@ -4924,6 +4948,8 @@ impl Core {
             }
             // a list op on nothing makes the list it works on (`pop @{$h->{a}}`)
             Hop::Pop | Hop::Shift | Hop::Clear => one(Arm::seq(0, vec![], 0, 0)),
+            // a computed subscript makes a container, and says not which kind
+            Hop::AnyEntry => Some(Val { open: true, ..Val::default() }),
             // nothing there is what the use makes of undef
             Hop::Admits(n) if rest.is_empty() => {
                 let made = self.admitted(&Val { abs: Abs::MaybeUndef, ..Val::default() }, *n);
@@ -4991,6 +5017,9 @@ impl Core {
         }
         if let [Hop::Merge] = hops {
             return self.write_merged(vals, v, vt.unwrap_or(self.unknown));
+        }
+        if let [Hop::Extend] = hops {
+            return self.write_extended(vals, v, vt.unwrap_or(self.unknown));
         }
         self.write_one(vals, v, hops, vt, replaces, site)
     }
@@ -5122,7 +5151,7 @@ impl Core {
             }
             false => v,
         };
-        let mut lists: Vec<(Vec<Slot>, usize, usize)> = xv
+        let mut lists: Vec<Listed> = xv
             .arms
             .iter()
             .filter_map(|a| match a {
@@ -5158,21 +5187,60 @@ impl Core {
             let w = self.write_one(vals, v, &[h.clone()], Some(one), replaces, site);
             self.join_arms(&mut out, &w);
         }
-        for (ls, lr, lf) in lists {
-            let mut w = Val { open: v.open, abs: v.abs, arms: Arms::default(), never: v.never, top: false };
-            for a in &self.read_arms(v) {
-                for a2 in self.splice_arm(a, h, &ls, lr, lf) {
-                    self.insert_arm(&mut w.arms, a2);
-                }
-            }
+        for list in lists {
+            let mut w = self.spliced(v, h, &list);
             // what may not be a list yet becomes the list of these values
             if v.open || v.abs != Abs::Proven {
+                let (ls, lr, lf) = &list;
                 let empty = Arm::seq(0, vec![], 0, 0);
-                for a2 in self.splice_arm(&empty, h, &ls, lr, lf) {
+                for a2 in self.splice_arm(&empty, h, ls, *lr, *lf) {
                     self.insert_arm(&mut w.arms, a2);
                 }
                 w.abs = Abs::Proven;
             }
+            self.join_arms(&mut out, &w);
+        }
+        out
+    }
+
+    /// Each arm of `v` with `list` added by `h`.
+    fn spliced(&mut self, v: &Val, h: &Hop, (ls, lr, lf): &Listed) -> Val {
+        let mut w = Val { open: v.open, abs: v.abs, arms: Arms::default(), never: v.never, top: false };
+        for a in &self.read_arms(v) {
+            for a2 in self.splice_arm(a, h, ls, *lr, *lf) {
+                self.insert_arm(&mut w.arms, a2);
+            }
+        }
+        w
+    }
+
+    /// The values of `x` added at the end of each list `v` may be: a list's
+    /// own, and any number of anything from a value whose values nothing
+    /// names (an iterator, a map's keys). It makes no list where none was
+    /// (python's `None.extend(xs)` dies). A value that is nothing adds
+    /// nothing: the write is nothing.
+    fn write_extended(&mut self, vals: &[Val], v: &Val, x: N) -> Val {
+        let xv = self.cur(vals, x);
+        if xv.is_bottom() {
+            return xv.clone();
+        }
+        let mut lists: Vec<Listed> = Vec::new();
+        let mut untold = xv.top || xv.open || xv.never || xv.abs.undef();
+        for a in if xv.top { vec![] } else { self.read_arms(&xv) } {
+            match a {
+                Arm::Seq { slots, rest, suffix, .. } => lists.push((slots, rest as usize, suffix as usize)),
+                _ => untold = true,
+            }
+        }
+        if untold {
+            lists.push((vec![Slot { n: self.unknown }], 1, 0));
+        }
+        let mut out = Val { open: v.open, abs: v.abs, arms: Arms::default(), never: v.never, top: false };
+        if xv.abs.absent() {
+            self.join_arms(&mut out, v);
+        }
+        for list in &lists {
+            let w = self.spliced(v, &Hop::Append, list);
             self.join_arms(&mut out, &w);
         }
         out
@@ -5198,10 +5266,12 @@ impl Core {
                 s2.extend_from_slice(ls);
                 vec![seq(s2, lr, lf)]
             }
-            Hop::Prepend if exact && lr == 0 => {
+            // a list of known length only moves the positions after it, as a
+            // one-value unshift does
+            Hop::Prepend if lr == 0 => {
                 let mut s2 = ls.to_vec();
                 s2.extend_from_slice(slots);
-                vec![seq(s2, 0, 0)]
+                vec![seq(s2, r, sf)]
             }
             Hop::Prepend if exact => {
                 let mut s2 = ls.to_vec();
@@ -5218,10 +5288,12 @@ impl Core {
                 vec![seq(s2, 1, 0)]
             }
             Hop::Prepend => {
-                let mut all = all_of(ls);
+                let lp = ls.len() - lr - lf;
+                let mut all = all_of(&ls[lp..]);
                 all.extend(all_of(&slots[..p + r]));
                 let one = self.join(&all);
-                let mut s2 = vec![Self::lslot(one)];
+                let mut s2 = ls[..lp].to_vec();
+                s2.push(Self::lslot(one));
                 s2.extend_from_slice(&slots[p + r..]);
                 vec![seq(s2, 1, sf)]
             }
@@ -5251,6 +5323,7 @@ impl Core {
                 for a in nv.arms {
                     self.insert_arm(&mut out.arms, a);
                 }
+                out.open |= nv.open;
                 out.abs = Abs::Proven;
             }
         }
@@ -5359,6 +5432,15 @@ impl Core {
 
     fn write_arm(&mut self, vals: &[Val], a: &Arm, hops: &[Hop], vt: Option<N>, replaces: bool, site: &Site) -> Vec<Arm> {
         let Some((first, rest)) = hops.split_first() else { return vec![a.clone()] };
+        if let Hop::Keys(ks) = first {
+            let mut arms = vec![a.clone()];
+            let mut one = hops.to_vec();
+            for k in ks.iter() {
+                one[0] = Hop::Hash(k.clone());
+                arms = arms.iter().flat_map(|a| self.write_arm(vals, a, &one, vt, replaces, site)).collect();
+            }
+            return arms;
+        }
         // a hop the lab does not know (a splice, a merge) may change
         // anything below it: an escape, never "nothing new"
         if hops.iter().any(|h| matches!(h, Hop::Other(_))) {
@@ -5367,6 +5449,19 @@ impl Core {
             h2.push(Hop::Unknown);
             return self.write_arm(vals, a, &h2, None, replaces, site);
         }
+        // a computed subscript is the kind of the container it meets, and a
+        // default with hops below writes under the key it names
+        let met = match (first, a) {
+            (Hop::AnyEntry, Arm::Hash { .. }) => Some(Hop::AnyKey),
+            (Hop::AnyEntry, Arm::Seq { .. }) => Some(Hop::AnyIndex),
+            (Hop::Default(k), _) if !rest.is_empty() => Some(Hop::Hash(k.clone())),
+            _ => None,
+        };
+        if let Some(met) = met {
+            let mut h2 = hops.to_vec();
+            h2[0] = met;
+            return self.write_arm(vals, a, &h2, vt, replaces, site);
+        }
         let unk = self.unknown;
         match a {
             Arm::Hash { form, keys, rest: krest } => {
@@ -5374,10 +5469,12 @@ impl Core {
                 let mut keys = keys.clone();
                 let mut krest = *krest;
                 match first {
+                    Hop::Keys(_) => unreachable!("taken one by one above"),
                     Hop::Hash(k) => match keys.iter().position(|(x, _)| x == k) {
                         None if removes(rest) => return vec![a.clone()],
-                        // an escape the rest does not cover makes no key
-                        None if escapes(rest, vt) && krest.is_none() => return vec![a.clone()],
+                        // an escape the rest does not cover makes no key,
+                        // and neither does an edit of what is there
+                        None if (escapes(rest, vt) || edits(rest)) && krest.is_none() => return vec![a.clone()],
                         // and one whose rest already gives anything is told
                         // nothing by it
                         None if escapes(rest, vt) && rest.len() == 1 && krest.is_some_and(|(_, v)| v.n == unk) => return vec![a.clone()],
@@ -5442,6 +5539,33 @@ impl Core {
                         keys.clear();
                         krest = None;
                     }
+                    // what is there stays, and a key that may be missing
+                    // holds that or the default
+                    Hop::Default(k) => {
+                        let v = vt.unwrap_or(unk);
+                        let at = keys.iter().position(|(x, _)| x == k);
+                        let there = match (at, krest) {
+                            (Some(i), _) if !self.cur(vals, keys[i].1.n).abs.absent() => return vec![a.clone()],
+                            (Some(i), _) => Some(keys[i].1.n),
+                            (None, krest) => krest.map(|(_, held)| held.n),
+                        };
+                        let n = match there {
+                            Some(old) => {
+                                let old = self.read(old, &[Step::P(PStep::Present)]);
+                                self.join(&[old, v])
+                            }
+                            None => v,
+                        };
+                        match at {
+                            Some(i) => keys[i].1 = Slot { n },
+                            None => {
+                                keys.push((k.as_str().into(), Slot { n }));
+                                keys.sort_by(|a, b| a.0.cmp(&b.0));
+                            }
+                        }
+                    }
+                    // the order of a map's keys is no part of its shape
+                    Hop::Reorder => return vec![a.clone()],
                     Hop::Unknown => {
                         for (_, s) in keys.iter_mut() {
                             // an unknown operation may take the key away
@@ -5453,7 +5577,7 @@ impl Core {
                     // an escape through a computed key: each key it may be
                     // opens what it holds, and so does the rest, if there is
                     // one
-                    Hop::AnyKey if escapes(rest, vt) => {
+                    Hop::AnyKey if escapes(rest, vt) || edits(rest) => {
                         for (k, s) in keys.iter_mut() {
                             let m = self.written_in(vals, site, a, In::Key(k), s.n, rest, vt);
                             *s = Slot { n: self.join(&[s.n, m]) };
@@ -5487,13 +5611,13 @@ impl Core {
                     // a list write on a hash dies on this arm (`Not an ARRAY
                     // reference`): the arm goes on as it was, as a list arm
                     // does under a key write
-                    Hop::Index(_) | Hop::AnyIndex | Hop::Append | Hop::Prepend | Hop::Shift | Hop::Pop | Hop::Insert => return vec![a.clone()],
+                    Hop::Index(_) | Hop::AnyIndex | Hop::Append | Hop::Prepend | Hop::Shift | Hop::Pop | Hop::Insert | Hop::Extend => return vec![a.clone()],
                     // nothing names a place to take out
                     Hop::Remove => return vec![a.clone()],
                     // anything else (a clear with hops below, a hop the lab does
                     // not lay) may change every key
                     // `write_val` lays an `Admits` before it reaches an arm
-                    Hop::Clear | Hop::Replaces | Hop::Merge | Hop::Other(_) | Hop::Admits(_) => {
+                    Hop::Clear | Hop::Replaces | Hop::Merge | Hop::Other(_) | Hop::Admits(_) | Hop::AnyEntry => {
                         for (_, s) in keys.iter_mut() {
                             let h = self.hope;
                             *s = Slot { n: self.join(&[s.n, unk, h]) };
@@ -5512,6 +5636,10 @@ impl Core {
                 let seq = |slots: Vec<Slot>, r: usize, sf: usize| Arm::seq(form, slots, r as u32, sf as u32);
                 // where a list is a map, a key names one of its positions or
                 // makes it the map holding that key
+                if let (Hop::Default(_), true) = (first, self.cfg.rules.list_into_map) {
+                    let keyed = self.as_keyed(form, &slots, r, sf);
+                    return self.write_arm(vals, &keyed, hops, vt, replaces, site);
+                }
                 if let (Hop::Hash(k), true) = (first, self.cfg.rules.list_into_map) {
                     return match k.parse::<i64>() {
                         Ok(i) if i >= 0 => {
@@ -5535,6 +5663,7 @@ impl Core {
                 }
                 if !rest.is_empty() {
                     let i = match first {
+                        Hop::Keys(_) => unreachable!("taken one by one above"),
                         Hop::Index(i) => i,
                         // a position nothing names, with hops below: every slot
                         // may be the one written below (each at its own site),
@@ -5557,9 +5686,9 @@ impl Core {
                         }
                         // a key write on a list dies (`Not a HASH reference`): the
                         // arm goes on as it was, as a hash arm under a list write
-                        Hop::Hash(_) | Hop::AnyKey | Hop::Remove | Hop::Merge => return vec![a.clone()],
+                        Hop::Hash(_) | Hop::AnyKey | Hop::Remove | Hop::Merge | Hop::Default(_) => return vec![a.clone()],
                         // anything else with hops below may change any position
-                        Hop::Unknown | Hop::Other(_) | Hop::Admits(_) | Hop::Shift | Hop::Pop | Hop::Insert | Hop::Clear | Hop::Replaces => {
+                        Hop::Unknown | Hop::Other(_) | Hop::Admits(_) | Hop::Shift | Hop::Pop | Hop::Insert | Hop::Clear | Hop::Replaces | Hop::Extend | Hop::Reorder | Hop::AnyEntry => {
                             return vec![self.join_unknown_positions(slots, r, sf, unk, true, form)];
                         }
                     };
@@ -5571,7 +5700,7 @@ impl Core {
                         }
                         // past what the list surely holds, an escape finds
                         // nothing, or what the slots it may be hold
-                        Ok(_) if (escapes(rest, vt) || removes(rest)) && exact => vec![a.clone()],
+                        Ok(_) if (escapes(rest, vt) || removes(rest) || edits(rest)) && exact => vec![a.clone()],
                         Ok(i) if exact && i == p => {
                             let m = self.vivify(vals, site.e, rest, vt, false).unwrap_or(unk);
                             slots.push(Self::lslot(m));
@@ -5620,6 +5749,7 @@ impl Core {
                 }
                 let v = vt.unwrap_or(unk);
                 match first {
+                    Hop::Keys(_) => unreachable!("taken one by one above"),
                     Hop::Prepend => {
                         slots.insert(0, Self::lslot(v));
                         vec![seq(slots, r, sf)]
@@ -5645,6 +5775,12 @@ impl Core {
                         vec![seq(vec![Self::lslot(one)], 1, 0)]
                     }
                     Hop::Clear => vec![seq(vec![], 0, 0)],
+                    // as long as it was, any of its values in each slot
+                    Hop::Reorder => {
+                        let all: Vec<N> = slots.iter().map(|s| s.n).collect();
+                        let one = self.join(&all);
+                        vec![seq(vec![Self::lslot(one); n], r, sf)]
+                    }
                     // with no prefix, a shift takes the group's first slot, and
                     // what is left is the group rotated: (b c)* less its head is
                     // [c, (b c)*] (Lean BridgeOps.shift); when the group is empty
@@ -5734,9 +5870,9 @@ impl Core {
                     Hop::AnyIndex => vec![self.join_unknown_positions(slots, r, sf, v, true, form)],
                     // a write nothing names may change any position, or
                     // land past the end (as on a hash: every key may change)
-                    Hop::Unknown | Hop::Other(_) | Hop::Admits(_) | Hop::Replaces => vec![self.join_unknown_positions(slots, r, sf, unk, true, form)],
+                    Hop::Unknown | Hop::Other(_) | Hop::Admits(_) | Hop::Replaces | Hop::Extend | Hop::AnyEntry => vec![self.join_unknown_positions(slots, r, sf, unk, true, form)],
                     // a key write on a list dies: the arm goes on as it was
-                    Hop::Hash(_) | Hop::AnyKey | Hop::Remove | Hop::Merge => vec![a.clone()],
+                    Hop::Hash(_) | Hop::AnyKey | Hop::Remove | Hop::Merge | Hop::Default(_) => vec![a.clone()],
                 }
             }
             _ => vec![a.clone()],
@@ -6082,21 +6218,14 @@ impl Store {
             })
             .collect();
 
-        loop {
-            let mut m: HashMap<(usize, Vec<(usize, bool)>), usize> = HashMap::with_capacity_and_hasher(nodes.len(), Default::default());
-            let next: Vec<usize> = (0..nodes.len())
-                .map(|i| {
-                    let succ: Vec<(usize, bool)> = succs[i].iter().map(|&j| (class[j], absent[j])).collect();
-                    let l = m.len();
-                    *m.entry((class[i], succ)).or_insert(l)
-                })
-                .collect();
-            let stable = m.len() == class.iter().collect::<HashSet<_>>().len();
-            class = next;
-            if stable {
-                break;
-            }
+        let mut by_marks: HashMap<(usize, Vec<bool>), usize> = HashMap::default();
+        // the mark on an edge never moves: it is part of the first labels
+        for (c, s) in class.iter_mut().zip(&succs) {
+            let marks: Vec<bool> = s.iter().map(|&j| absent[j]).collect();
+            let l = by_marks.len();
+            *c = *by_marks.entry((*c, marks)).or_insert(l);
         }
+        let class = super::classes::coarsest(class, &succs);
         // a class is node `class`; its maybe-missing twin a node past them
         let ncls = class.iter().max().map_or(0, |m| m + 1);
         let mut twin: HashMap<usize, usize> = HashMap::default();
@@ -6678,6 +6807,46 @@ impl std::ops::Index<&N> for Sites {
     }
 }
 
+/// The escapes `paths`, laid in turn, as fewer: those that go on alike under
+/// keys of their own are one (`Hop::Keys`), as neither lands in the other's
+/// part and their order says nothing. A run of N keys handed out is then one
+/// write of the map, and not N copies of it.
+pub fn one_write_each(paths: Vec<Vec<Step>>) -> Vec<Vec<Step>> {
+    let mut out: Vec<(Option<Vec<String>>, Vec<Step>)> = Vec::new();
+    'paths: for path in paths {
+        let Some((Step::W(Hop::Hash(k)), rest)) = path.split_first() else {
+            out.push((None, path));
+            continue;
+        };
+        for (keys, on) in out.iter_mut().rev() {
+            let Some(keys) = keys else { break };
+            match (keys.contains(k), *on == rest) {
+                // the same escape again opens nothing more
+                (true, true) => continue 'paths,
+                (false, true) => {
+                    keys.push(k.clone());
+                    continue 'paths;
+                }
+                (true, false) => break,
+                (false, false) => {}
+            }
+        }
+        out.push((Some(vec![k.clone()]), rest.to_vec()));
+    }
+    out.into_iter()
+        .map(|(keys, rest)| match keys {
+            None => rest,
+            Some(mut keys) => {
+                let first = match keys.len() {
+                    1 => Hop::Hash(keys.remove(0)),
+                    _ => Hop::Keys(keys.into()),
+                };
+                std::iter::once(Step::W(first)).chain(rest).collect()
+            }
+        })
+        .collect()
+}
+
 /// How many hops `hops_of` gives for the path.
 fn hop_count(path: &[Step]) -> usize {
     path.iter().filter(|s| !matches!(s, Step::W(Hop::Replaces))).count()
@@ -6722,6 +6891,12 @@ fn is_map(a: &Arm) -> bool {
 /// The write takes its place out of its container, making no level.
 fn removes(hops: &[Hop]) -> bool {
     hops.last() == Some(&Hop::Remove)
+}
+
+/// The write edits the container it finds and makes none where there is
+/// none (python's `None.extend(xs)` dies).
+fn edits(hops: &[Hop]) -> bool {
+    matches!(hops.last(), Some(Hop::Extend | Hop::Reorder | Hop::Default(_)))
 }
 
 /// `x` in decimal, in the tail of `buf`.

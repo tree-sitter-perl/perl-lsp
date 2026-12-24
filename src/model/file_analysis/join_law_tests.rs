@@ -430,6 +430,56 @@ fn a_union_is_one_value_in_whatever_order_its_arms_were_given() {
     assert_eq!(of(arms.clone()), join_all(&arms, &Unordered).unwrap());
 }
 
+/// A run of escapes asked as one question answers what each in turn does.
+#[test]
+fn a_run_of_escapes_leaves_what_each_in_turn_leaves() {
+    use crate::model::witnesses::{extend_in_place, solver::engine::opened_closed};
+    use InferredType as T;
+    use WriteKey as K;
+    let k = |k: &str| K::Hash(k.into());
+    let runs: Vec<Vec<Vec<K>>> = vec![
+        vec![vec![k("a"), K::Unknown]],
+        vec![vec![k("a"), K::Unknown], vec![k("b"), K::Unknown], vec![k("z"), K::Unknown]],
+        vec![vec![k("a"), K::Unknown], vec![k("a"), K::Unknown], vec![k("a"), k("in"), K::Unknown], vec![k("a"), K::Unknown]],
+        vec![vec![k("a"), k("in"), K::Unknown], vec![k("b"), k("in"), K::Unknown], vec![k("a"), K::Unknown], vec![k("b"), K::Index(0), K::Unknown]],
+        vec![vec![K::Unknown], vec![k("a"), K::Unknown]],
+        vec![vec![k("a"), K::Unknown], vec![K::AnyKey, K::Unknown], vec![k("b"), K::Unknown]],
+        vec![vec![K::Index(0), K::Unknown], vec![K::AnyIndex, k("a"), K::Unknown], vec![K::Index(1), K::Unknown]],
+    ];
+    let c = |n: &str| T::ClassName(n.into());
+    let inner = || hash(vec![("in", c("A")), ("b", T::String)]);
+    let list = |slots: Vec<T>| T::Sequence(Seq::new(slots.into_iter().map(Held::new).collect(), vec![], vec![], ListForm::Ref));
+    let mut values = vec![
+        T::Unknown,
+        T::HashRef,
+        T::String,
+        c("A"),
+        T::Undef,
+        inner(),
+        hash(vec![("a", inner()), ("b", list(vec![inner(), T::String])), ("c", c("A"))]),
+        hash(vec![("a", list(vec![c("A")])), ("z", T::Undef)]),
+        list(vec![inner(), c("A")]),
+    ];
+    for i in 1..values.len() {
+        values.push(join(&values[i - 1], &values[i], &Unordered));
+        values.push(join(&T::Unknown, &values[i], &Unordered));
+    }
+    for t in &values {
+        for run in &runs {
+            let turn = run.iter().fold(t.clone(), |t, hops| {
+                let mut open = t.clone();
+                match extend_in_place(&mut open, hops, None, false, &Unordered) {
+                    true => join(&t, &open, &Unordered),
+                    false => t,
+                }
+            });
+            let by: Vec<_> = run.iter().map(|hops| (hops.clone(), false)).collect();
+            let one = opened_closed(t, &by, &Unordered).expect("a closed value has a spelling");
+            assert_eq!(one, turn, "{run:?} on {}:\n{}\n{}", show(t), show(&one), show(&turn));
+        }
+    }
+}
+
 /// A place's value with its part writes laid over it is monotone in the
 /// value: whatever gate decides whether a write is laid, a value that grew
 /// reads at least what the smaller one read with the write laid. A gate that
@@ -704,6 +754,22 @@ fn a_value_that_is_no_list_is_given_as_a_list_of_one() {
     let missing = T::hoped(T::Numeric);
     assert_eq!(read_closed(&missing, &P::Values { gives: crate::model::file_analysis::EntryGives::List }, order), Some(given(vec![T::Optional(Box::new(T::Numeric))])), "stored, so undef where it was missing");
     assert_eq!(read_closed(&missing, &P::Tail(1), order), Some(given(vec![])));
+}
+
+/// What a list that may be missing gives an `each`, it still may once
+/// anything else is possible beside it: a pair, or nothing.
+#[test]
+fn each_may_give_nothing_of_what_nothing_names() {
+    use crate::model::file_analysis::ListOp;
+    use crate::model::witnesses::solver::engine::{compare, read_closed, Compared};
+    use crate::model::witnesses::ProjectionStep as P;
+    use InferredType as T;
+    let order = &Unordered as &dyn TypeOrder;
+    let each = |t: &T| read_closed(t, &P::List(ListOp::Each), order).unwrap();
+    let maybe = T::Optional(Box::new(T::Sequence(Seq::tuple(SharedSeq::new(vec![Held::new(T::Numeric)]), ListForm::Ref))));
+    let wider = join(&maybe, &T::Unknown, order);
+    let (narrow, wide) = (each(&maybe), each(&wider));
+    assert!(matches!(compare(&narrow, &wide), Compared::Same | Compared::Narrower), "{} against {}", show(&narrow), show(&wide));
 }
 
 /// A part read off a wider value is wider: what the join adds to the whole

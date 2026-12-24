@@ -32,7 +32,7 @@ pub enum ControlKind {
 pub enum Catches {
     Nothing,
     Break,
-    /// A `break` and a `continue`.
+    /// A `break`, a `continue` and a `redo`.
     Both,
     Return,
 }
@@ -42,7 +42,7 @@ impl Catches {
         match self {
             Catches::Nothing => false,
             Catches::Break => kind == LeaveKind::Break,
-            Catches::Both => matches!(kind, LeaveKind::Break | LeaveKind::Continue),
+            Catches::Both => matches!(kind, LeaveKind::Break | LeaveKind::Continue | LeaveKind::Redo),
             Catches::Return => kind == LeaveKind::Return,
         }
     }
@@ -120,6 +120,9 @@ pub enum LeaveKind {
     Exit,
     Break,
     Continue,
+    /// The body runs again from its start, no test and no step between
+    /// (perl's `redo`). A block it runs again is a loop there.
+    Redo,
     Jump,
 }
 
@@ -256,7 +259,7 @@ fn aims(view: &ControlView) -> Vec<Aim> {
     let returned_to = view.constructs.iter().any(|c| c.kind == ControlKind::Block { catches: Catches::Return });
     let mut order: Vec<usize> = (0..view.leaves.len())
         .filter(|&i| match view.leaves[i].kind {
-            LeaveKind::Break | LeaveKind::Continue => true,
+            LeaveKind::Break | LeaveKind::Continue | LeaveKind::Redo => true,
             LeaveKind::Return => returned_to,
             LeaveKind::Throw | LeaveKind::Exit | LeaveKind::Jump => false,
         })
@@ -649,7 +652,9 @@ impl<'v> JoinPlan<'v> {
     /// test (`A && ($x = f())`), so the place stands past the test, and in
     /// each arm, as the way the test went left it; or any at all, where an
     /// arm or a loop's step is spelled between the test and what it sends
-    /// control to ([`runs_out_of_order`]). Innermost first.
+    /// control to ([`runs_out_of_order`]), or the test is a loop's:
+    /// the next pass's test starts from what this one's wrote (`while (my
+    /// $x = shift @q)`). Innermost first.
     pub fn deciding_tests(&self, written: Span) -> impl Iterator<Item = &'v Construct> + '_ {
         let cond = |i: usize| self.view.constructs[self.tests[i]].cond.expect("only constructs with a test are listed");
         let last = self.tests.partition_point(|&k| self.view.constructs[k].cond.is_some_and(|s| s.start <= written.start));
@@ -661,7 +666,7 @@ impl<'v> JoinPlan<'v> {
         std::iter::successors(last.checked_sub(1), move |&i| self.tests_around[i])
             .filter(move |&i| contains(cond(i), written))
             .map(|i| &self.view.constructs[self.tests[i]])
-            .filter(move |k| runs_out_of_order(k) || k.cond.is_some_and(arm_in))
+            .filter(move |k| matches!(k.kind, ControlKind::Loop { .. }) || runs_out_of_order(k) || k.cond.is_some_and(arm_in))
             .filter(|k| matches!(k.kind, ControlKind::Branch | ControlKind::Loop { .. }))
     }
 
@@ -1009,6 +1014,7 @@ impl<'v> JoinPlan<'v> {
                 head.extend(continues);
             }
         }
+        head.extend(self.aimed(ix, LeaveKind::Redo));
         // What the loop iterates runs once, ahead of the body it is written
         // after: it reads the value entering, never what a pass left.
         let late_list = c.iterates.filter(|l| l.start >= span(body).end).map(|l| (JoinRole::ArmStart, vec![l.start], vec![read(before(first))]));
@@ -1131,10 +1137,21 @@ impl<'v> JoinPlan<'v> {
     }
 
     /// The join past block `c`: what its body leaves, and what each jump
-    /// out of it carries.
+    /// out of it carries; and the one at its start, where a `redo` runs it
+    /// again.
     pub fn block_joins(&self, c: &'v Construct, bound_from: Option<Point>, writes: Writes<'_>) -> Vec<BranchJoin> {
-        let (after, _) = self.after_join(c, bound_from, writes);
-        if after.arms.is_empty() { Vec::new() } else { vec![after] }
+        use crate::model::witnesses::JoinRole;
+        let mut out = vec![self.after_join(c, bound_from, writes).0];
+        // A body run again starts from the value entering or from what each
+        // `redo` left.
+        let again: Vec<JoinArm> = self.aimed_at(Aim::Block(self.index[&(c as *const Construct)]), LeaveKind::Redo).collect();
+        if let (Some(body), false) = (c.arms.first().map(|a| a.span.start), again.is_empty()) {
+            let mut arms: Vec<JoinArm> = std::iter::once(read(before(body))).chain(again).collect();
+            arms.retain(|a| bound_from.is_none_or(|b| b <= a.at));
+            out.push(BranchJoin { role: JoinRole::Head, of: c.span, lands: vec![body], until: None, arms });
+        }
+        out.retain(|j| !j.arms.is_empty());
+        out
     }
 
     /// The join past `c` for a place bound from `bound_from`, and every

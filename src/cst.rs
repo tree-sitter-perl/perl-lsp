@@ -297,6 +297,12 @@ pub(crate) fn value_end(node: Node) -> tree_sitter::Point {
     }
 }
 
+/// Where the last statement of `block` ends, short of the `}`: where an arm
+/// it is ends, and what the block does as it is left lands.
+pub(crate) fn block_tail(block: Node) -> tree_sitter::Point {
+    block.elements().last().map_or(block.end_position(), value_end)
+}
+
 /// The places Perl gives a paren a meaning of its own, so it is no
 /// grouping: an assignment's target (`($x) = f()` assigns in list context),
 /// the list a list-context assignment stores (`@a = ('x')` and
@@ -846,6 +852,34 @@ pub(crate) fn localized_target(target: Node) -> Node {
     target
 }
 
+/// Whether a loop runs while assigning `node` to a list gives it values
+/// (`while (my ($k, $v) = each %h)`): the test counts them, so the body runs
+/// only where there were some.
+pub(crate) fn is_listed_by_a_loop_test<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -> bool {
+    let Some(assign) = syn.parent(node).filter(|p| p.is(Kind::AssignmentExpression) && p.field(Field::Right) == Some(node)) else { return false };
+    let to_list = assign.field_raw(Field::Left).is_some_and(|l| is_list_literal(l) || l.field(Field::Variables).is_some());
+    to_list
+        && syn.parent(assign).is_some_and(|p| {
+            matches!(p.kind_of(), Kind::LoopStatement | Kind::CstyleForStatement | Kind::PostfixLoopExpression) && p.field(Field::Condition) == Some(assign)
+        })
+}
+
+/// Whether a `local` saves the element `node` is or reaches: `$h{a}{b}`
+/// and `$h{a}` in `local $h{a}{b}`, alone or in a list.
+pub(crate) fn is_localized<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -> bool {
+    let mut below = node;
+    for p in syn.ancestors(node) {
+        match p.kind_of() {
+            Kind::LocalizationExpression => return true,
+            Kind::HashElementExpression | Kind::ArrayElementExpression if element_base(p) == Some(below) => {}
+            _ if is_list_literal(p) => {}
+            _ => return false,
+        }
+        below = p;
+    }
+    false
+}
+
 /// The assignment `node` is the target of, through a `local` around it.
 pub(crate) fn assignment_targeting<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -> Option<Node<'t>> {
     let mut target = node;
@@ -1149,11 +1183,41 @@ pub(crate) fn hash_slice_keys<'a>(node: Node<'a>, src: &[u8]) -> Option<(Node<'a
     }
     let base = node.field(Field::Hash).or_else(|| node.field(Field::Hashref))?;
     let keys = node.elements().find(|c| *c != base)?;
-    let mut out = Vec::new();
-    if keys.is(Kind::QuotedWordList) {
-        qw_word_spans(keys, src, &mut out);
-        return Some((base, out));
+    Some((base, listed_keys(keys, src).into_iter().flatten().collect()))
+}
+
+/// The keys a slice names, in order: `None` for one no constant spells,
+/// which may be any key or, in a list, any number of them.
+pub(crate) enum SliceSlots {
+    Hash(Vec<Option<String>>),
+    Array(Vec<Option<i32>>),
+}
+
+/// The slots an array or hash slice reads or writes.
+pub(crate) fn slice_slots(slice: Node, src: &[u8]) -> SliceSlots {
+    let base = access_base(slice).map(|(b, _)| b);
+    let named = [Field::Hash, Field::Hashref, Field::Array, Field::Arrayref].into_iter().find_map(|f| slice.field(f));
+    let keys = slice.elements().find(|c| Some(*c) != named && Some(*c) != base);
+    let hash = slice.field(Field::Hash).or_else(|| slice.field(Field::Hashref)).is_some();
+    match (hash, keys) {
+        (true, Some(keys)) => SliceSlots::Hash(listed_keys(keys, src).into_iter().map(|k| k.map(|(k, _)| k)).collect()),
+        (true, None) => SliceSlots::Hash(vec![None]),
+        (false, Some(keys)) => {
+            SliceSlots::Array(list_elements_or_self(keys).into_iter().map(|e| e.utf8_text(src).ok().and_then(|t| t.parse().ok())).collect())
+        }
+        (false, None) => SliceSlots::Array(vec![None]),
     }
+}
+
+/// The constant keys of a subscript's list, each with its span; `None` for
+/// one that is computed.
+fn listed_keys(keys: Node, src: &[u8]) -> Vec<Option<(String, Span)>> {
+    if keys.is(Kind::QuotedWordList) {
+        let mut words = Vec::new();
+        qw_word_spans(keys, src, &mut words);
+        return words.into_iter().map(Some).collect();
+    }
+    let mut out = Vec::new();
     for e in list_elements_or_self(keys) {
         let key = match e.kind_of() {
             Kind::AutoquotedBareword | Kind::Bareword => e.utf8_text(src).ok().map(|t| (t.to_string(), e.span())),
@@ -1163,9 +1227,9 @@ pub(crate) fn hash_slice_keys<'a>(node: Node<'a>, src: &[u8]) -> Option<(Node<'a
                 .map(|t| (t, string_content_span(e))),
             _ => None,
         };
-        out.extend(key);
+        out.push(key);
     }
-    Some((base, out))
+    out
 }
 
 /// `$_[N]`: the index of a read of one argument slot.

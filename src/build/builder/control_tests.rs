@@ -162,7 +162,7 @@ fn constructs_carry_their_roles_and_leaves_their_kinds() {
         vec![
             LeaveKind::Break,
             LeaveKind::Continue,
-            LeaveKind::Continue,
+            LeaveKind::Redo,
             LeaveKind::Continue,
             LeaveKind::Return,
             LeaveKind::Jump,

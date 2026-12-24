@@ -23,6 +23,9 @@ impl<'a> Builder<'a> {
         // arm's value is the place at its end, its deltas laid over what
         // came in.
         let parts = std::mem::take(&mut self.part_writes);
+        // What a `local` gives back lands where its block is left, not where
+        // the source writes it.
+        let given_back = std::mem::take(&mut self.given_back);
         // A call's write lands in the variable as a weak arm at the call
         // (`record_call_out_write`) and joins as any rebind does.
         let call_writes = std::mem::take(&mut self.call_writes);
@@ -30,14 +33,15 @@ impl<'a> Builder<'a> {
         let name_writes = std::mem::take(&mut self.name_writes);
         // Each with the binding it writes where the write names it itself
         // (a call handed `my $buf`, bound before its name is in scope).
-        let assignments: Vec<(Node<'a>, String, Option<Binding>, bool)> = self
+        let assignments: Vec<(Node<'a>, String, Option<Binding>, bool, Option<Point>)> = self
             .variable_write_sites()
             .into_iter()
-            .map(|(n, var)| (n, var, None, false))
-            .chain(parts.iter().map(|(n, var)| (*n, var.clone(), None, false)))
-            .chain(call_writes.iter().map(|(n, var, binding)| (*n, var.clone(), Some(binding.clone()), false)))
-            .chain(self.alias_part_writes.iter().map(|(n, var, binding)| (*n, var.clone(), Some(binding.clone()), false)))
-            .chain(name_writes.iter().map(|w| (w.site, w.var_text.clone(), Some(w.binding.clone()), w.opens)))
+            .map(|(n, var)| (n, var, None, false, None))
+            .chain(parts.iter().map(|(n, var)| (*n, var.clone(), None, false, None)))
+            .chain(call_writes.iter().map(|(n, var, binding)| (*n, var.clone(), Some(binding.clone()), false, None)))
+            .chain(self.alias_part_writes.iter().map(|(n, var, binding)| (*n, var.clone(), Some(binding.clone()), false, None)))
+            .chain(name_writes.iter().map(|w| (w.site, w.var_text.clone(), Some(w.binding.clone()), w.opens, None)))
+            .chain(given_back.iter().map(|(n, var, lands)| (*n, var.clone(), None, false, Some(*lands))))
             .collect();
         let seeds = std::mem::take(&mut self.guard_seeds);
         let main = self.syntax.main().root().ts();
@@ -135,8 +139,7 @@ impl<'a> Builder<'a> {
             })
             // A part write stores no whole value: past a later-running
             // body the variable may be what the write left.
-            .chain(parts.iter().filter_map(|&(node, ref var)| {
-                let at = crate::cst::assignment_write_point(node);
+            .chain(parts.iter().map(|(n, var)| (*n, var, crate::cst::assignment_write_point(*n))).chain(given_back.iter().map(|(n, var, lands)| (*n, var, *lands))).filter_map(|(node, var, at)| {
                 let scope = self.scope_of(node);
                 match self.binding_of(var, at, scope).0 {
                     Binding::Lexical(sym) => Some(BoundWrite { sym, at, scope, reassigns: false, value: None, part: true }),
@@ -190,9 +193,9 @@ impl<'a> Builder<'a> {
 
         let assignments: Vec<_> = assignments
             .into_iter()
-            .map(|(node, var, written, opens)| {
+            .map(|(node, var, written, opens, lands)| {
                 let span = node_to_span(node);
-                let at = crate::cst::assignment_write_point(node);
+                let at = lands.unwrap_or_else(|| crate::cst::assignment_write_point(node));
                 let sid = self.scope_of(node);
                 let (binding, home) = match written {
                     Some(b) => {

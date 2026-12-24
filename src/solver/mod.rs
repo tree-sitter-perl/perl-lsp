@@ -19,6 +19,7 @@
 //! and every solve is handed (`graph::SolveConfig::new`).
 
 pub mod arms;
+mod classes;
 pub mod graph;
 #[cfg(test)]
 pub mod ir;

@@ -163,3 +163,18 @@ for my $n (2, 3, 60) {
     emit('WideLiteral', "sub base { my \$b = {\n" . join('', map { "  k$_ => { a$_ => 1, b$_ => 's', c => [1, 's'] },\n" } 1 .. $k) . "};\n    return \$b;\n}\n"
         . join('', map { "sub u$_ { my (\$c) = \@_; my \$r = \$c ? base() : { y => 1 }; return \$r; }\n" } 1 .. $n));
 }
+
+# What a call or an escape hands out is opened at every later read, so each of
+# these grows with the square of N where a read opens or lays one at a time
+# what the reads before it did already. Two sizes of each, so its rows bound
+# the growth as well as the work.
+for my $n (40, 160) {
+    my $chain = sub { join '->', '$s', map { "a$_(" . $_[0]->($_) . ')' } 0 .. $n - 1 };
+    # A chain of N calls handed the same two parts, two parts in turn, and
+    # two keys of a hash that no other call is handed.
+    emit("ChainSame$n", "sub r { my \$s = shift; return " . $chain->(sub { '$_[0], $_[1]' }) . "; }\n");
+    emit("ChainTurn$n", "sub r { my \$s = shift; return " . $chain->(sub { '$_[' . $_[0] % 2 . ']' }) . "; }\n");
+    emit("ChainKeys$n", "sub r { my \$s = shift; my (\$h) = \@_; return " . $chain->(sub { "\$h->{k$_[0]}, \$h->{k@{[$_[0] * 7 % $n]}}" }) . "; }\n");
+    # N lines, each storing what an unknown sub makes of two keys of one hash.
+    emit("StoredCalls$n", "sub r { my \$s = shift; my (\$h) = \@_;\n" . join('', map { "    \$h->{r$_} = StoredCalls::Ext::fmt(\$h->{k$_}, \$h->{k@{[$_ * 7 % $n]}});\n" } 0 .. $n - 1) . "    return \$h; }\n");
+}

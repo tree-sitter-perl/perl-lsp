@@ -181,7 +181,7 @@ language up instead would be the per-language branch rule #10 forbids.
 | C++ | data member `T m;` / `T* m;`, member-block macro members | on the member's place | Slot | Converted / Checked |
 | Perl | `my $x` | none: Perl declares no type | — | — |
 | Perl | a sub's invocant (`my ($self) = @_`, the class convention, a modifier's or plugin's invocant position) | `FirstParam` of its package, on the parameter | Entry | Assumed |
-| Perl | `@_` at a sub's entry and after each `shift` | the window the sub states (the invocant, then anything), on `@_` | Entry | Assumed |
+| Perl | `@_` at a sub's entry | the window the sub states (the invocant, then anything), on `@_` | Entry | Assumed |
 
 A container spelling states its elements (`list[int]`, `dict[str, int]`,
 `tuple[int, str]`, `tuple[int, ...]`); PHP's `array` and `iterable` bound

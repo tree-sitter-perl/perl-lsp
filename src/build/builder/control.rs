@@ -183,8 +183,8 @@ fn captured<'t, 's>(caps: impl IntoIterator<Item = (CtlCap, Node<'t>)>, source: 
             // An arm ends with its last statement; a bare block is its own
             // arm, and as a construct it ends where it does.
             let tail = match n.kind_of() {
-                Kind::Block => n.elements().last().map_or(span.end, crate::cst::value_end),
-                Kind::BlockStatement if c.is_arm() => n.elements().last().map_or(span.end, crate::cst::value_end),
+                Kind::Block => crate::cst::block_tail(n),
+                Kind::BlockStatement if c.is_arm() => crate::cst::block_tail(n),
                 _ => crate::cst::value_end(n),
             };
             let text = match c {
@@ -592,44 +592,6 @@ pub(super) fn runs_after<'t>(syn: &crate::cst::SyntaxForest<'t>, roles: &Control
     None
 }
 
-/// An arm a node lies in, with the construct holding it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct ArmAround {
-    pub arm: Span,
-    pub construct: Span,
-    /// The construct runs exactly one of its arms (a branch's then and
-    /// else), so a point in another of its arms never sees this one run.
-    pub exclusive: bool,
-}
-
-/// Every arm around `node` up to its callable, innermost first.
-pub(super) fn arms_around<'t>(syn: &crate::cst::SyntaxForest<'t>, roles: &ControlRoles<'t>, node: Node<'t>) -> Vec<ArmAround> {
-    let Some(start) = syn.lift(node) else { return Vec::new() };
-    let mut path = vec![start.id()];
-    let mut out: Vec<ArmAround> = Vec::new();
-    for p in start.ancestors() {
-        let kind: Kind = p.kind_of();
-        if roles.bounds(p) || kind == Kind::SourceFile {
-            break;
-        }
-        for part in roles.parts(syn, p).iter() {
-            if !part.cap.is_arm() || !path.contains(&part.id) {
-                continue;
-            }
-            let found = ArmAround {
-                arm: crate::cst::node_to_span(part.node),
-                construct: crate::cst::node_to_span(p.ts()),
-                exclusive: matches!(part.cap, CtlCap::Then | CtlCap::Else | CtlCap::ElseUnset),
-            };
-            if !out.contains(&found) {
-                out.push(found);
-            }
-        }
-        path.push(p.id());
-    }
-    out
-}
-
 /// One arm of an `if`/`unless` chain.
 #[derive(Clone, Copy)]
 pub(super) struct CondArm<'a> {
@@ -695,6 +657,7 @@ fn leave_kind(c: CtlCap) -> Option<LeaveKind> {
         CtlCap::LeaveExit => LeaveKind::Exit,
         CtlCap::LeaveBreak => LeaveKind::Break,
         CtlCap::LeaveContinue => LeaveKind::Continue,
+        CtlCap::LeaveRedo => LeaveKind::Redo,
         CtlCap::LeaveJump => LeaveKind::Jump,
         _ => return None,
     })

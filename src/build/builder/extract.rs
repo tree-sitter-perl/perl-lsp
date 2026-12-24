@@ -274,7 +274,7 @@ impl<'a> Builder<'a> {
         h: Handed<'a>,
     ) {
         // `@_` holds the caller's arguments, which escaped at the call; its
-        // reads are the argument window's (`consume_arg_head`).
+        // reads are the argument window's (`push_arg_window`).
         if var_text == "@_" {
             return;
         }
@@ -477,24 +477,184 @@ impl<'a> Builder<'a> {
         self.hand_on_element(Handed::read(elem), tail);
     }
 
+    /// A slice reads each element it names, so each one's value is copied
+    /// out as a single element's is (`my ($e, $w) = @$s{qw(errors warnings)}`).
+    pub(super) fn record_slice_copy_out(&mut self, slice: Node<'a>) {
+        use crate::model::file_analysis::WriteKey;
+        if self.on_write_path(slice) || !self.copies_values_out(slice) {
+            return;
+        }
+        let Some((var_text, above)) = self.sliced_place(slice) else { return };
+        for key in self.slice_keys(slice) {
+            let hops = above.iter().cloned().chain([key]).collect();
+            self.hand_on_slot(&var_text, hops, Handed::read(slice), vec![WriteKey::Unknown], None);
+        }
+    }
+
+    /// The variable a slice is of, or goes through, and the hops from it to
+    /// the container sliced (`{a}` in `@{$h->{a}}{qw(b c)}`); `None` where a
+    /// hop is computed or no variable is reached.
+    pub(super) fn sliced_place(&self, slice: Node<'a>) -> Option<(String, Vec<crate::model::file_analysis::WriteKey>)> {
+        match crate::cst::container_reference(slice) {
+            None => {
+                let named = slice.field(Field::Hash).or_else(|| slice.field(Field::Array))?;
+                Some((crate::cst::canonical_container_name(self.syntax, named, self.source)?, Vec::new()))
+            }
+            Some(r) if crate::cst::is_plain_scalar(r) => Some((crate::cst::canonical_var_name(r, self.source)?, Vec::new())),
+            Some(r) if matches!(r.kind_of(), Kind::HashElementExpression | Kind::ArrayElementExpression) => match self.element_place(r) {
+                ElementPlace::Variable { var_text, key, path, typed: true } => Some((var_text, std::iter::once(key).chain(path).collect())),
+                _ => None,
+            },
+            Some(_) => None,
+        }
+    }
+
+    /// The hop each key of a slice is, one a computed key or list among them
+    /// leaves unnamed once.
+    pub(super) fn slice_keys(&self, slice: Node<'a>) -> Vec<crate::model::file_analysis::WriteKey> {
+        use crate::model::file_analysis::WriteKey;
+        let mut hops: Vec<WriteKey> = match crate::cst::slice_slots(slice, self.source) {
+            crate::cst::SliceSlots::Hash(keys) => keys.into_iter().map(|k| k.map_or(WriteKey::AnyKey, WriteKey::Hash)).collect(),
+            crate::cst::SliceSlots::Array(at) => at.into_iter().map(|n| n.map_or(WriteKey::AnyIndex, WriteKey::Index)).collect(),
+        };
+        let mut unnamed = false;
+        hops.retain(|h| h.is_static() || !std::mem::replace(&mut unnamed, true));
+        hops
+    }
+
+    /// `local $h{k}` gives the element back what it held where the block it
+    /// runs in is left: at the block's end, and at each jump out of it.
+    /// Nothing reads the element between a sub's end and its caller but a
+    /// holder of the container, whose reads take every write there is, so a
+    /// sub's own body needs none.
+    pub(super) fn lay_restored_elements(&mut self) {
+        use crate::model::file_analysis::KeyWrite;
+        use crate::model::witnesses::{WitnessAttachment, WrittenValue};
+        let localized: Vec<Node<'a>> = self.syntax.file_nodes_of_kind(&[Kind::LocalizationExpression]).into_iter().map(|n| n.ts()).collect();
+        if localized.is_empty() {
+            return;
+        }
+        let jumps: Vec<Node<'a>> = self.syntax.file_nodes_of_kind(&[Kind::LoopexExpression]).into_iter().map(|n| n.ts()).collect();
+        for local in localized {
+            let Some((block, always)) = self.block_localizing(local) else { continue };
+            let mut restored: Vec<(String, Vec<crate::model::file_analysis::WriteKey>, Option<WrittenValue>)> = Vec::new();
+            for target in local.elements().flat_map(crate::cst::list_elements_or_self) {
+                match target.kind_of() {
+                    Kind::HashElementExpression | Kind::ArrayElementExpression => {
+                        if let ElementPlace::Variable { var_text, key, path, typed } = self.element_place(target) {
+                            let held = (typed && always).then(|| {
+                                self.emit_expr_witness(target);
+                                WrittenValue::Of(WitnessAttachment::Expr(node_to_span(target)))
+                            });
+                            restored.push((var_text, std::iter::once(key).chain(path).collect(), held));
+                        }
+                    }
+                    Kind::SliceExpression => {
+                        let Some((var_text, above)) = self.sliced_place(target) else { continue };
+                        restored.extend(self.slice_keys(target).into_iter().map(|key| (var_text.clone(), above.iter().cloned().chain([key]).collect(), None)));
+                    }
+                    _ => {}
+                }
+            }
+            if restored.is_empty() {
+                continue;
+            }
+            let closed = crate::cst::block_tail(block);
+            let left: Vec<(Node<'a>, Point)> = jumps
+                .iter()
+                .filter(|j| local.end_byte() <= j.start_byte() && j.end_byte() <= block.end_byte() && self.jumps_out_of(**j, block))
+                .map(|j| (*j, j.start_position()))
+                .chain([(local, closed)])
+                .collect();
+            for (at, lands) in left {
+                for (var_text, hops, held) in &restored {
+                    let mut hops = hops.iter().cloned();
+                    let Some(key) = hops.next() else { continue };
+                    self.key_writes.push(KeyWrite {
+                        var_text: var_text.clone(),
+                        key,
+                        path: hops.collect(),
+                        scope: self.scope_of(at),
+                        span: Span { start: lands, end: lands },
+                        rhs: held.clone(),
+                        replaces: true,
+                        written_by: None,
+                    });
+                    self.given_back.push((at, var_text.clone(), lands));
+                }
+            }
+        }
+    }
+
+    /// The block a `local` lasts to the end of, and whether the block always
+    /// runs it; `None` for a callable's body or the file.
+    fn block_localizing(&self, local: Node<'a>) -> Option<(Node<'a>, bool)> {
+        let mut always = true;
+        for p in self.syntax.ancestors(local) {
+            match p.kind_of() {
+                Kind::Block | Kind::BlockStatement => {
+                    let body = self.syntax.parent(p).is_some_and(|up| crate::cst::is_callable_boundary(up.kind_of()));
+                    return (!body).then_some((p, always));
+                }
+                Kind::ExpressionStatement | Kind::AssignmentExpression => {}
+                Kind::SourceFile => return None,
+                k if crate::cst::is_callable_boundary(k) => return None,
+                _ => always = false,
+            }
+        }
+        None
+    }
+
+    /// Whether the `last`/`next`/`redo` at `jump` leaves `block`: it is in
+    /// no loop or callable inside it, or names a label.
+    fn jumps_out_of(&self, jump: Node<'a>, block: Node<'a>) -> bool {
+        let labelled = jump.elements().any(|c| c.is(Kind::Label));
+        for p in self.syntax.ancestors(jump) {
+            if p == block {
+                return true;
+            }
+            let turns = matches!(
+                p.kind_of(),
+                Kind::ForStatement | Kind::CstyleForStatement | Kind::LoopStatement | Kind::BlockStatement | Kind::PostfixForExpression
+            );
+            if crate::cst::is_callable_boundary(p.kind_of()) || turns && !labelled {
+                return false;
+            }
+        }
+        false
+    }
+
     /// The value of the element `h` names is handed on at the hops `tail`.
     fn hand_on_element(&mut self, h: Handed<'a>, tail: Vec<crate::model::file_analysis::WriteKey>) {
         use crate::model::file_analysis::WriteKey;
-        if let ElementPlace::Variable { var_text, key, mut path, typed: true } = self.element_place(h.place) {
-            let mut hops = vec![key.clone()];
-            hops.extend(path.iter().cloned());
+        if let ElementPlace::Variable { var_text, key, path, typed: true } = self.element_place(h.place) {
+            let hops: Vec<_> = std::iter::once(key).chain(path).collect();
             let plain = tail == [WriteKey::Unknown] && hops.iter().all(|h| matches!(h, WriteKey::Hash(_) | WriteKey::Index(_)));
             let copy = plain.then(|| self.lexical_copy_target(h.value)).flatten();
-            let binding = self.binding_key_here(&var_text, h.place.start_position());
-            path.extend(tail);
-            let at = self.key_writes.len();
-            self.record_copy_out(var_text.clone(), key, path, h);
-            let escapes = (at..self.key_writes.len()).collect();
-            match copy {
-                Some(to) => self.place_copies.push(super::aliases::PlaceCopy { to, root: binding, var_text, hops, escapes }),
-                None => {
-                    self.other_copy_outs.insert((binding, hops));
-                }
+            self.hand_on_slot(&var_text, hops, h, tail, copy);
+        }
+    }
+
+    /// The value at `hops` below the variable `var_text` names is handed on
+    /// at the hops `tail`, to the lexical `copy` where one takes it whole.
+    fn hand_on_slot(
+        &mut self,
+        var_text: &str,
+        hops: Vec<crate::model::file_analysis::WriteKey>,
+        h: Handed<'a>,
+        tail: Vec<crate::model::file_analysis::WriteKey>,
+        copy: Option<Node<'a>>,
+    ) {
+        let binding = self.binding_key_here(var_text, h.place.start_position());
+        let mut below = hops.iter().cloned().chain(tail);
+        let Some(key) = below.next() else { return };
+        let at = self.key_writes.len();
+        self.record_copy_out(var_text.to_string(), key, below.collect(), h);
+        let escapes = (at..self.key_writes.len()).collect();
+        match copy {
+            Some(to) => self.place_copies.push(super::aliases::PlaceCopy { to, root: binding, var_text: var_text.to_string(), hops, escapes }),
+            None => {
+                self.other_copy_outs.insert((binding, hops));
             }
         }
     }
@@ -639,14 +799,34 @@ impl<'a> Builder<'a> {
     /// Text that is all there reaches only the variables its own tree names
     /// (`super::eval_text`); anything else reaches every lexical in view.
     pub(super) fn record_run_text_writes(&mut self, eval: Node<'a>) {
-        use crate::model::witnesses::WitnessPayload;
         let operand = match eval.kind_of() {
             Kind::EvalExpression => eval.elements().next(),
             _ => crate::cst::call_args(eval).into_iter().next(),
         };
         let named = operand
             .and_then(|o| crate::cst::whole_string_value(o, self.source))
-            .and_then(|text| super::eval_text::variables_named(text, self.patterns_run_text_at(eval)));
+            .and_then(|text| super::eval_text::reach_of(text, self.patterns_run_text_at(eval)))
+            .map(|r| r.names);
+        self.text_runs.push(eval);
+        self.lay_run_text_writes(eval, named);
+    }
+
+    /// An `s///e`'s replacement is code the grammar reads as a string: it
+    /// writes what it names to write (`s/x/push @l, $1; ''/ge`), and what the
+    /// code it calls can reach.
+    pub(super) fn record_replacement_writes(&mut self, subst: Node<'a>) {
+        let Some(code) = crate::cst::eval_replacement(subst, self.source).and_then(|c| c.text(self.source)) else { return };
+        let reach = super::eval_text::reach_of(code.to_string(), self.patterns_run_text_at(subst));
+        if reach.as_ref().is_none_or(|r| r.calls) {
+            self.text_runs.push(subst);
+        }
+        self.lay_run_text_writes(subst, reach.map(|r| r.written_for_its_string));
+    }
+
+    /// `eval` runs text that may write any lexical in view, or any of
+    /// `named` where that is all it can reach.
+    fn lay_run_text_writes(&mut self, eval: Node<'a>, named: Option<std::collections::HashSet<String>>) {
+        use crate::model::witnesses::WitnessPayload;
         let at = eval.start_position();
         let mut names: Vec<String> = self
             .var_decls
@@ -721,7 +901,9 @@ impl<'a> Builder<'a> {
     /// elements (`for (@_)`, `map`/`grep` over it, a reference to it), or
     /// `@_` handed on to a call (`f(@_)`, `&f;`, `goto &f`), whose callee
     /// may write them, a slice of `@_` written (`@_[0, 1] = …`), a
-    /// reference to the element `shift`/`pop` takes off (`\shift`). A copy
+    /// reference to the element `shift`/`pop` takes off (`\shift`), or a
+    /// prototype that hands it a reference to what the call names
+    /// (`sub fill(\@@)`), which a call in another file does not show. A copy
     /// writes nothing back: `my (...) = @_`, `shift`, a count, an element
     /// read.
     pub(super) fn record_argument_aliases(&mut self) {
@@ -760,6 +942,12 @@ impl<'a> Builder<'a> {
             };
             if let Some(sid) = aliases.then(|| self.enclosing_callable(n.start_position())).flatten() {
                 writers.insert(sid);
+            }
+        }
+        for n in self.syntax.file_nodes_of_kind(&[Kind::SubroutineDeclarationStatement]) {
+            let n = n.ts();
+            if super::prototypes::declared_prototypes(n, self.source).iter().any(|(_, p)| crate::model::conventions::takes_by_reference(p)) {
+                writers.extend(n.field(Field::Body).and_then(|b| self.enclosing_callable(b.start_position())));
             }
         }
         for sid in writers {

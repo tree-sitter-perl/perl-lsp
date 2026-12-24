@@ -87,7 +87,7 @@ impl AuxOp {
         match self {
             AuxOp::Send(call) => Some(&call.cases),
             AuxOp::Member(read) => Some(&read.cases),
-            AuxOp::Extend { .. } | AuxOp::Project(_) | AuxOp::Reference { .. } | AuxOp::Ask(_) | AuxOp::Relay { .. } | AuxOp::When { .. } => None,
+            AuxOp::Extend { .. } | AuxOp::Project(_) | AuxOp::Reference { .. } | AuxOp::Ask(_) | AuxOp::Relay { .. } | AuxOp::Opened { .. } | AuxOp::When { .. } => None,
         }
     }
 
@@ -95,15 +95,20 @@ impl AuxOp {
         match self {
             AuxOp::Send(call) => Some(&mut call.cases),
             AuxOp::Member(read) => Some(&mut read.cases),
-            AuxOp::Extend { .. } | AuxOp::Project(_) | AuxOp::Reference { .. } | AuxOp::Ask(_) | AuxOp::Relay { .. } | AuxOp::When { .. } => None,
+            AuxOp::Extend { .. } | AuxOp::Project(_) | AuxOp::Reference { .. } | AuxOp::Ask(_) | AuxOp::Relay { .. } | AuxOp::Opened { .. } | AuxOp::When { .. } => None,
         }
     }
 
-    /// A write of nothing typed at a key nothing names: applying it twice is
-    /// applying it once.
-    fn is_opening(&self) -> bool {
+    /// Whether applying it twice is applying it once: a write of nothing
+    /// typed at a key nothing names, or what a use leaves of the value (a
+    /// meet with what the use needs).
+    fn once_is_enough(&self) -> bool {
         use crate::model::file_analysis::WriteKey;
-        matches!(self, AuxOp::Extend { hops, value: None, replaces: false } if hops.iter().all(|h| matches!(h, WriteKey::Unknown | WriteKey::AnyKey | WriteKey::AnyIndex)))
+        match self {
+            AuxOp::Extend { hops, value: None, replaces: false } => hops.iter().all(|h| matches!(h, WriteKey::Unknown | WriteKey::AnyKey | WriteKey::AnyIndex)),
+            AuxOp::Project(step) => matches!(step, crate::model::witnesses::ProjectionStep::Admits(_)),
+            AuxOp::Extend { .. } | AuxOp::Member(_) | AuxOp::Send(_) | AuxOp::Reference { .. } | AuxOp::Ask(_) | AuxOp::Relay { .. } | AuxOp::Opened { .. } | AuxOp::When { .. } => false,
+        }
     }
 }
 
@@ -134,6 +139,10 @@ pub enum AuxOp {
     /// `S = base ⊔ ⋃ extend(S, w)` (`lower_extensions_on_stack`'s re-lay,
     /// solved once over the name `S` where the base or a write holds one).
     Relay { writes: Vec<(Vec<crate::model::file_analysis::WriteKey>, Option<InferredType>)> },
+    /// Escapes of the base's parts, each of which may have run: the base
+    /// joined with what each leaves, in turn (`registry::opened_by`). Each
+    /// is its hops, and whether it replaces.
+    Opened { by: Vec<(Vec<crate::model::file_analysis::WriteKey>, bool)> },
     /// `value` where the base may be an object of `class`, nothing where it
     /// can't: a slot write whose object the solver holds by name, read as
     /// the slot of `class` (`registry::written_when`).
@@ -185,6 +194,9 @@ pub enum Question {
     /// do, and the one argument, or no value at all, where one does not.
     /// Only a run whose answer is compared, never read, holds one.
     HoldsIf(Vec<u32>),
+    /// As `HoldsIf`, where one of the calls is enough: a value any of them
+    /// writes.
+    HoldsIfAny(Vec<u32>),
 }
 
 /// What an operation answers on each receiver it was dispatched on.
@@ -258,6 +270,10 @@ struct AuxTable {
     by_shape: HashMap<u64, Vec<u32>>,
     /// The names this question gave a value (`forget_solved`).
     solved: HashSet<u32>,
+    /// What stands below this name came with the run (`Scope::with_exits`):
+    /// the runs after it read it too, so a system given up here lets go of
+    /// its value and not of it.
+    given: u32,
 }
 
 /// The frames set aside for a later system, each with the names its body
@@ -629,8 +645,9 @@ impl Scope {
     /// Forget what this scope minted, its aux and the frames it set aside: a
     /// run whose answer was copied out (a stored system) owns no name another
     /// query reads. All but the exits: each question another file answers
-    /// (`outside`), asked of nothing the run minted but such questions. No
-    /// close solves one, so it reads in the next run as in
+    /// (`outside`), and each step taken from nothing the run minted but such
+    /// questions and steps (what a call that may write its argument leaves
+    /// in it). No close solves one, so it reads in the next run as in
     /// this. `before` are those this run was given (`Scope::with_exits`).
     pub fn keep_exits(&self, before: Before) -> Exits {
         assert_eq!(OUTER.with(|o| o.borrow().len()), self.depth, "keep_exits on a scope that is not the innermost");
@@ -646,14 +663,24 @@ impl Scope {
         // In the order they were minted, so what one is asked of is settled
         // before it.
         for k in new {
-            let answered = aux.map.get(&k).is_some_and(|a| matches!(&a.op, AuxOp::Ask(ask) if ask.answer.as_ref() == Some(&outside())));
-            let settled = answered && aux.names.get(&k).is_none_or(|ns| ns.iter().all(|n| is_free(*n) || (*n < k && aux.map.contains_key(n))));
+            let answered = aux.map.get(&k).is_some_and(|a| match &a.op {
+                AuxOp::Ask(ask) => ask.answer.as_ref() == Some(&outside()),
+                // Its cases are filled where it is read, with what that run made.
+                AuxOp::Send(_) | AuxOp::Member(_) => false,
+                AuxOp::Extend { .. } | AuxOp::Project(_) | AuxOp::Reference { .. } | AuxOp::Relay { .. } | AuxOp::Opened { .. } | AuxOp::When { .. } => true,
+            });
+            // One that names nothing is no wait, and the next run may solve it.
+            let settled = answered && aux.names.get(&k).is_some_and(|ns| !ns.is_empty() && ns.iter().all(|n| is_free(*n) || (*n < k && aux.map.contains_key(n))));
             if !settled {
                 aux.remove(&k);
             }
         }
         RETEST.with(|r| r.borrow_mut().clear());
         READY.with(|r| r.borrow_mut().clear());
+        // Who holds a name is asked to take a system in with all that waits
+        // on it. None of these waits: left in, each run's systems took in
+        // what every run before had made of the same question.
+        aux.held_by.clear();
         Exits(aux)
     }
 
@@ -664,6 +691,7 @@ impl Scope {
             let mut a = a.borrow_mut();
             assert!(a.is_empty(), "exits come into a scope before it mints");
             *a = exits.0;
+            a.given = before.next;
         });
         before
     }
@@ -779,7 +807,7 @@ fn aux_terms(a: &Aux) -> Vec<&InferredType> {
         AuxOp::Ask(ask) => ts.extend(ask.args.iter().chain(&ask.answer).chain(&ask.otherwise)),
         AuxOp::Member(read) => ts.extend(read.cases.iter().filter_map(|(_, t)| t.as_ref())),
         AuxOp::Relay { writes } => ts.extend(writes.iter().filter_map(|(_, v)| v.as_ref())),
-        AuxOp::Extend { value: None, .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
+        AuxOp::Extend { value: None, .. } | AuxOp::Opened { .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
     }
     ts
 }
@@ -802,7 +830,7 @@ fn aux_terms_mut(a: &mut Aux) -> Vec<&mut InferredType> {
         }
         AuxOp::Member(read) => ts.extend(read.cases.iter_mut().filter_map(|(_, t)| t.as_mut())),
         AuxOp::Relay { writes } => ts.extend(writes.iter_mut().filter_map(|(_, v)| v.as_mut())),
-        AuxOp::Extend { value: None, .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
+        AuxOp::Extend { value: None, .. } | AuxOp::Opened { .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
     }
     ts
 }
@@ -882,11 +910,11 @@ pub fn next_aux() -> u32 {
 /// A fresh aux unknown for `op` on `base`, held by name.
 pub fn mint_aux(base: InferredType, op: AuxOp) -> InferredType {
     // One operation on one value is one unknown, however often the chase
-    // meets it; an opening (a write of nothing typed at an unknown key) on
-    // a value already so opened leaves it as it is.
+    // meets it, and one that adds nothing to its own answer
+    // (`once_is_enough`) leaves that answer as it is.
     let same = |a: &Aux| a.base == base && a.op == op;
     if let InferredType::Pending { pass, so_far: None, part } = &base {
-        if part.is_empty() && is_aux(*pass) && op.is_opening() && aux_of(*pass).is_some_and(|a| a.op == op) {
+        if part.is_empty() && is_aux(*pass) && op.once_is_enough() && aux_of(*pass).is_some_and(|a| a.op == op) {
             return base;
         }
     }
@@ -907,6 +935,7 @@ pub fn mint_aux(base: InferredType, op: AuxOp) -> InferredType {
         AuxOp::Reference { .. } => "solver.aux.reference",
         AuxOp::Ask(_) => "solver.aux.ask",
         AuxOp::Relay { .. } => "solver.aux.relay",
+        AuxOp::Opened { .. } => "solver.aux.opened",
         AuxOp::When { .. } => "solver.aux.when",
     });
     AUX.with(|a| a.borrow_mut().insert(name, Aux { base, op }));
@@ -1013,7 +1042,7 @@ fn rewrite_aux(k: u32, order: &dyn TypeOrder, at: At) -> Option<Aux> {
         }
         AuxOp::Member(m) => m.cases.iter_mut().filter_map(|(_, c)| c.as_mut()).for_each(&mut read),
         AuxOp::Relay { writes } => writes.iter_mut().filter_map(|(_, v)| v.as_mut()).for_each(&mut read),
-        AuxOp::Extend { value: None, .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
+        AuxOp::Extend { value: None, .. } | AuxOp::Opened { .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
     }
     if moved {
         AUX.with(|a| a.borrow_mut().edit(k, |held| *held = aux.clone()));
@@ -1240,6 +1269,7 @@ fn value_terms<'a>(a: &'a Aux, cases: Option<Vec<&'a InferredType>>, reach: Reac
     match &a.op {
         AuxOp::Extend { hops, value, .. } => alike(std::iter::once(&a.base).chain(written(hops, value)).collect()),
         AuxOp::Relay { writes } => alike(std::iter::once(&a.base).chain(writes.iter().filter_map(|(hops, v)| written(hops, v))).collect()),
+        AuxOp::Opened { .. } => alike(vec![&a.base]),
         AuxOp::Project(step) if !step.reads_a_part() => alike(vec![&a.base]),
         AuxOp::Project(_) | AuxOp::Reference { .. } => vec![(&a.base, Reach::Parts)],
         AuxOp::Send(call) => alike(filled(&call.cases)),
@@ -1746,7 +1776,9 @@ pub fn forget_aux(names: &[u32]) {
     AUX.with(|a| {
         let mut a = a.borrow_mut();
         for n in names {
-            a.remove(n);
+            if *n >= a.given {
+                a.remove(n);
+            }
         }
     });
     DEFERRED.with(|d| {
@@ -1798,23 +1830,17 @@ impl From<Unlowered> for Unspelled {
 /// An engine write's hops as the solver lays them (`replaces` closing the
 /// path, as `lay_closed` reads one).
 fn write_path(hops: &[crate::model::file_analysis::WriteKey], replaces: bool) -> Vec<crate::solver::graph::Step> {
-    write_path_spelled(hops, replaces).0
-}
-
-/// `write_path`, and whether every hop has a spelling of its own (one the
-/// solver has none for is laid as a write of anything).
-fn write_path_spelled(hops: &[crate::model::file_analysis::WriteKey], replaces: bool) -> (Vec<crate::solver::graph::Step>, bool) {
-    let mut spelled = true;
     let mut path = Vec::with_capacity(hops.len() + 1);
-    for h in hops {
-        let (hop, own) = crate::model::file_analysis::solver_write_hop(h);
-        spelled &= own;
-        path.push(crate::solver::graph::Step::W(hop));
-    }
+    path.extend(hops.iter().map(|h| crate::solver::graph::Step::W(crate::model::file_analysis::solver_write_hop(h))));
     if replaces {
         path.push(crate::solver::graph::Step::W(crate::solver::graph::Hop::Replaces));
     }
-    (path, spelled)
+    path
+}
+
+/// The escapes `by` (hops, whether it replaces) as the solver lays them.
+fn escape_paths(by: &[(Vec<crate::model::file_analysis::WriteKey>, bool)]) -> Vec<Vec<crate::solver::graph::Step>> {
+    crate::solver::graph::one_write_each(by.iter().map(|(hops, replaces)| write_path(hops, *replaces)).collect())
 }
 
 impl SysKey {
@@ -1856,6 +1882,15 @@ impl SysKey {
                                 arms.push(KTerm::Extend(Box::new(me.clone()), write_path(hops, false), Box::new(value)));
                             }
                             KTerm::Join(arms)
+                        }
+                        // One unknown per escape, so each reads the last.
+                        AuxOp::Opened { by } => {
+                            let mut held = k.named(base);
+                            for path in escape_paths(by) {
+                                let opened = KTerm::Extend(Box::new(held.clone()), path, Box::new(KTerm::Const(C::NoValue)));
+                                held = k.named(KTerm::Join(vec![held, opened]));
+                            }
+                            held
                         }
                         // The parts the shapes hold, and what each class
                         // answers for its own; a receiver answering nothing
@@ -2082,7 +2117,7 @@ pub fn list_term(
             let pass = pass.map_or(InferredType::Unknown, values);
             InferredType::Sequence(Seq::new(vec![Held::new(values(source))], vec![Held::new(pass)], vec![], ListForm::Ref))
         }
-        ListOp::Keys | ListOp::Values | ListOp::Each => source.0,
+        ListOp::Keys | ListOp::Values | ListOp::Each | ListOp::EachPair => source.0,
         ListOp::Grep | ListOp::Sort | ListOp::Reverse | ListOp::Repeat(_) => values(source),
     }
 }
@@ -2119,15 +2154,20 @@ pub fn lazy_named<'t>(x: &'t InferredType, names: &[String]) -> Option<&'t crate
     }
 }
 
+/// `base` after escapes through each of `writes` (hops, whether it replaces)
+/// that may have run: `base` joined with what each leaves, in one question to
+/// the solver. `None` where the solver cannot hold the value: an unknown
+/// named in it, or a right side put off that a write looks into.
+pub fn opened_closed(base: &InferredType, writes: &[(Vec<crate::model::file_analysis::WriteKey>, bool)], order: &dyn crate::model::file_analysis::TypeOrder) -> Option<InferredType> {
+    if !base.passes_named().is_empty() || base.expanded_nodes() > WRITE_SIZE_BOUND as u64 {
+        return None;
+    }
+    crate::solver::value::join::opened_in_store(base, &escape_paths(writes), order)
+}
+
 /// `write_closed`'s write, laid by the solver.
 fn lay_closed(base: &InferredType, value: Option<&InferredType>, hops: &[crate::model::file_analysis::WriteKey], replaces: bool, rules: LangRules) -> Closed {
-    let (path, spelled) = write_path_spelled(hops, replaces);
-    // The solver lays a write it has no hop for as a write of anything
-    // (`solver_write_hop`); the registry keeps its own rule there.
-    if !spelled {
-        crate::util::ghost_stats::count("extend.native_unspelled");
-        return Closed::Declined;
-    }
+    let path = write_path(hops, replaces);
     // The write widens nothing: the joins its answer meets do. A print the
     // budget cuts would lose what the registry holds whole, so that write
     // stays the registry's.

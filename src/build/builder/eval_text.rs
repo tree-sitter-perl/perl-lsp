@@ -6,7 +6,19 @@ use std::collections::HashSet;
 use super::{Kind, NodeExt};
 use crate::cst::{Field, SyntaxForest};
 
-/// The variables `text`, run as Perl, names (`$x`, `@x`, `%x`, as declared).
+/// What a text run as code can do to the variables around it.
+pub(super) struct TextReach {
+    /// The variables it names (`$x`, `@x`, `%x`, as declared).
+    pub(super) names: HashSet<String>,
+    /// Those of them it may write or hand on: named anywhere but where only
+    /// their value is read, by the text's own answer among other things.
+    /// What a replacement gives is a string, so it hands nothing on there.
+    pub(super) written_for_its_string: HashSet<String>,
+    /// It calls code of its own.
+    pub(super) calls: bool,
+}
+
+/// What `text`, run as Perl, can reach.
 /// `None` where it may reach a name it does not spell: it runs text of its
 /// own (`runs_text`), or holds text no tree says anything of.
 /// `patterns_run_text`: `LexicalHint::PatternsRunText` is on where it runs.
@@ -14,8 +26,8 @@ use crate::cst::{Field, SyntaxForest};
 /// A name in a nested scope counts, whether or not the text declares it. A
 /// symbolic reference (`${"x"}`) reaches package variables only, so it names
 /// no lexical.
-pub(super) fn variables_named(text: String, mut patterns_run_text: bool) -> Option<HashSet<String>> {
-    let mut names = HashSet::new();
+pub(super) fn reach_of(text: String, mut patterns_run_text: bool) -> Option<TextReach> {
+    let mut reach = TextReach { names: HashSet::new(), written_for_its_string: HashSet::new(), calls: false };
     let mut pending = vec![text];
     while let Some(mut text) = pending.pop() {
         // As perl does before it compiles the text: a token that ends the
@@ -34,7 +46,14 @@ pub(super) fn variables_named(text: String, mut patterns_run_text: bool) -> Opti
         super::pipeline::survey(root, |n| {
             // The lines a format fills in are code no tree says anything of.
             unseen |= n.is(Kind::FormatContent) || runs_text(&syntax, n, src, || patterns_run_text);
-            names.extend(crate::cst::variable_named(&syntax, n, src));
+            reach.calls |= crate::cst::ARGUMENT_TAKERS.iter().any(|k| n.is(*k))
+                && !crate::cst::callee_word(n, src).is_some_and(crate::model::builtins::is_builtin);
+            if let Some(name) = crate::cst::variable_named(&syntax, n, src) {
+                if !only_read(&syntax, n, src) {
+                    reach.written_for_its_string.insert(name.clone());
+                }
+                reach.names.insert(name);
+            }
             // An `s///e` replacement is code the grammar reads as a string.
             if let Some(code) = crate::cst::eval_replacement(n, src) {
                 pending.extend(code.text(src).map(str::to_string));
@@ -44,7 +63,41 @@ pub(super) fn variables_named(text: String, mut patterns_run_text: bool) -> Opti
             return None;
         }
     }
-    Some(names)
+    Some(reach)
+}
+
+/// Whether the variable at `n` is named only for a value the expression
+/// around it computes a plain value from (`$h{$1} || ''`, `lc $x`), or that
+/// is the text's own answer: nothing is stored through it or keeps it.
+fn only_read<'t>(syn: &SyntaxForest<'t>, n: tree_sitter::Node<'t>, src: &[u8]) -> bool {
+    let mut at = n;
+    while let Some(access) = crate::cst::subscript_of(syn, at) {
+        at = access;
+    }
+    if crate::cst::is_written_through(syn, at) {
+        return false;
+    }
+    while let Some(p) = syn.parent(at) {
+        match p.kind_of() {
+            Kind::ExpressionStatement | Kind::SourceFile => return true,
+            // One of its operands is its value.
+            Kind::BinaryExpression | Kind::LowprecLogicalExpression | Kind::ConditionalExpression | Kind::ParenthesizedExpression => at = p,
+            Kind::UnaryExpression | Kind::RelationalExpression | Kind::EqualityExpression | Kind::StringContent => return true,
+            // A subscript (the container's own access was climbed above).
+            Kind::HashElementExpression | Kind::ArrayElementExpression => return true,
+            Kind::Func1opCallExpression => {
+                return crate::cst::callee_word(p, src).is_some_and(|w| {
+                    crate::model::builtins::is_builtin(w)
+                        && !crate::model::builtins::assigns_argument(Some(w), 0)
+                        && !crate::model::builtins::takes_its_container(w, 0)
+                        && crate::model::builtins::list_end_edit(w).is_none()
+                        && crate::model::builtins::takes_list_end(w).is_none()
+                })
+            }
+            _ => return false,
+        }
+    }
+    true
 }
 
 /// Whether `n` runs text as code where it stands. A `format`'s lines run at

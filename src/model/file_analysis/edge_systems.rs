@@ -89,8 +89,25 @@ impl FileAnalysis {
                 }
             }
         }
-        // A key can be held with no equation of its own (a slot only written
-        // to), and answering one can hold another.
+        // A write files a slot under its name alone (`SlotWrites`) where the
+        // class of its object is the read's to say: another file can ask it
+        // of any class of this one, and no read here need name the slot.
+        let declared = self.symbols().iter().filter(|s| matches!(s.kind, SymKind::Package | SymKind::Class)).map(|s| &s.name);
+        let classes: std::collections::BTreeSet<&String> = declared.chain(self.packages.keys()).collect();
+        for att in self.witnesses.attachments() {
+            let WitnessAttachment::SlotWrites { space, name } = att else { continue };
+            for class in &classes {
+                let att = WitnessAttachment::holds_of(class.to_string(), *space, name.clone());
+                if let Some(key) = ConclusionKey::from_attachment(&att).filter(|_| asked.insert(att.clone())) {
+                    crate::util::ghost_stats::count("edge.slot_only_written");
+                    take(&att, key);
+                    if shapes.spent() {
+                        return None;
+                    }
+                }
+            }
+        }
+        // Answering one key can hold another.
         let mut next = 0;
         while let Some(att) = { let k = reads.keys.borrow().get(next).cloned(); k } {
             next += 1;
@@ -170,7 +187,9 @@ struct Shapes {
 
 impl Shapes {
     fn of(fa: &FileAnalysis, copies: usize) -> Shapes {
-        let (mut from, mut index) = (0u32, 0u32);
+        let mut index = 0u32;
+        // How many slots the reads of one argument array may stand past its first.
+        let mut shifts: crate::model::witnesses::QueryMap<&WitnessAttachment, u32> = Default::default();
         let mut arities = std::collections::BTreeSet::from([0u32]);
         for w in fa.witnesses.all() {
             match &w.payload {
@@ -179,7 +198,7 @@ impl Shapes {
                     ProjectionStep::ArrayIndex(n) => index = index.max(n.unsigned_abs() + 1),
                     _ => {}
                 },
-                WitnessPayload::ReturnExpr(ReturnExpr::Passed { from: Some(n), .. }) => from = from.max(*n),
+                WitnessPayload::Extend(x) if x.hops == [crate::model::file_analysis::WriteKey::Shift] && w.attachment.names_arguments() => *shifts.entry(&w.attachment).or_default() += 1,
                 WitnessPayload::ReturnExpr(ReturnExpr::Arg(n)) => index = index.max(*n + 1),
                 WitnessPayload::ReturnExpr(ReturnExpr::UnionOnArgs { branches }) => {
                     for (g, _) in branches {
@@ -193,6 +212,7 @@ impl Shapes {
                 _ => {}
             }
         }
+        let from = shifts.into_values().max().unwrap_or(0);
         let most = arities.last().copied().unwrap_or(0).max(from + index);
         let places = (most <= MOST_PLACES).then_some(from + index);
         Shapes { places, arities: arities.into_iter().collect(), written: Default::default(), most: copies * fa.witnesses.len() }
