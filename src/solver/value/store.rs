@@ -32,7 +32,9 @@ pub struct ValueStore<K: Kinds> {
     /// Each node whose read was cut, with the largest budget that cut it:
     /// a read under no more is cut again, without printing it again.
     cut: HashMap<N, usize>,
-    /// Bytes `read` and `cut` hold, an estimate: a value by the nodes it
+    /// Each value opened, by its base and the writes through it (`opened`).
+    opens: HashMap<(N, Vec<Vec<Step>>), N>,
+    /// Bytes `read`, `cut` and `opens` hold, an estimate: a value by the nodes it
     /// holds, so a list two reads share is counted at both.
     read_bytes: u64,
     /// What the store held once its first question was answered.
@@ -68,6 +70,7 @@ impl<K: Kinds> ValueStore<K> {
             cut: HashMap::default(),
             read_bytes: 0,
             opened_at: None,
+            opens: HashMap::default(),
         }
     }
 
@@ -184,9 +187,9 @@ impl<K: Kinds> ValueStore<K> {
 }
 
 impl<K: Kinds> ValueStore<K> {
-    /// `base` joined with what a write through each path in turn leaves on
-    /// it, no value written: one question for the run, so a run of N such
-    /// writes prints one value and not one per write. `None` where a write
+    /// `base` after writes through `paths`, no value written, each any
+    /// number of times and in any order: the least value that holds `base`
+    /// and what each write leaves on it. `None` where a write
     /// looks into a right side put off, which only the asker can type.
     pub fn opened(&mut self, base: &Value<K>, paths: &[Vec<Step>], order: &dyn crate::solver::order::TypeOrder, budget: usize) -> Option<Joined<K>> {
         if !self.orders(&[base], order) {
@@ -199,17 +202,26 @@ impl<K: Kinds> ValueStore<K> {
         if refused {
             return Some(Joined::Refused);
         }
-        let mut n = bn;
-        for path in paths {
-            let nothing = self.store.novalue;
-            let written = self.store.extend(n, path.clone(), nothing);
-            self.store.settle();
-            if !self.store.lazy_written(written).is_empty() {
-                return None;
+        let nothing = self.store.novalue;
+        let mut opened = Vec::with_capacity(paths.len());
+        let key = (bn, paths.to_vec());
+        let n = match self.opens.get(&key) {
+            Some(&n) => n,
+            None => {
+                let n = self.store.least(|store, n| {
+                    opened.extend(paths.iter().map(|path| store.extend(n, path.clone(), nothing)));
+                    let arms: Vec<_> = std::iter::once(bn).chain(opened.iter().copied()).collect();
+                    store.join(&arms)
+                });
+                if opened.iter().any(|w| !self.store.lazy_written(*w).is_empty()) {
+                    return None;
+                }
+                let steps: usize = paths.iter().map(Vec::len).sum();
+                self.read_bytes = self.read_bytes.saturating_add((std::mem::size_of_val(&key) + steps * std::mem::size_of::<Step>()) as u64);
+                self.opens.insert(key, n);
+                n
             }
-            n = self.store.join(&[n, written]);
-        }
-        self.store.settle();
+        };
         Some(match self.read(n, budget) {
             Some(Some(v)) => Joined::Value(v),
             Some(None) => Joined::Value(Value::Never),

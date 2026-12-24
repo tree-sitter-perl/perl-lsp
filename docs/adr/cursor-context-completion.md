@@ -188,7 +188,7 @@ has the receiver span it hands off to the language-agnostic half:
 
 ```
 sentinel receiver span
-  → expr_type_at_span(span)            // the bag, via the @expr.read.var witness
+  → expr_type_whole(span)            // the bag, via the @expr.read.var witness
   → InferredType::class_name()
   → complete_members_for_class(class)  // ancestor-walk methods + data fields
 ```

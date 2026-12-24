@@ -1310,7 +1310,7 @@ pub struct FlowEdge {
     #[serde(default)]
     pub target_token: Option<Span>,
     /// The source expression's span — resolved to a type at query time via
-    /// `expr_type_at_span`, and the value-provenance anchor.
+    /// `expr_type_whole`, and the value-provenance anchor.
     pub source: Span,
     pub extraction: Extraction,
     /// A plain assignment to a name the scope ALREADY binds (`$x = …`, never

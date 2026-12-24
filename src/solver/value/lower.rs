@@ -282,16 +282,6 @@ impl<'a, K: Kinds> Keyer<'a, K> {
         Ok(KTerm::X(x))
     }
 
-    /// `t` as an unknown of its own, for a term that is read more than once.
-    pub fn named(&mut self, t: KTerm<K>) -> KTerm<K> {
-        if let KTerm::X(_) = t {
-            return t;
-        }
-        self.shared.push(t);
-        self.next += 1;
-        KTerm::X(self.next - 1)
-    }
-
     /// A value as an equation term: closed, a constant; else the join and
     /// the wrappers operators, any other constructor holding a pass a
     /// template.

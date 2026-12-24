@@ -73,7 +73,7 @@ impl FileAnalysis {
             return None;
         }
         let at = crate::model::witnesses::ReadPoint::position(sym.span.start);
-        let ty = self.inferred_type_via_bag_ctx(&sym.name, at, module_index).and_then(Shown::known)?;
+        let ty = self.variable_type_whole(&sym.name, at, module_index).and_then(Shown::known)?;
         let spelled = match initializer {
             Some(Initializer::Literal) => true,
             Some(Initializer::NamedClassCall(class)) => ty.is_exactly(class),

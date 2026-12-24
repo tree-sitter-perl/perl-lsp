@@ -3636,20 +3636,20 @@ template <> struct codec<int, char> {
     };
     // exact beats partial beats primary
     assert_eq!(
-        fa.dispatch_class_of(&inst("codec<int, char>"), None).as_deref(),
+        inst("codec<int, char>").dispatch_class(&fa.classes_in_reach(None)).as_deref(),
         Some("codec<int, char>")
     );
     assert_eq!(
-        fa.dispatch_class_of(&inst("codec<Widget*, char>"), None).as_deref(),
+        inst("codec<Widget*, char>").dispatch_class(&fa.classes_in_reach(None)).as_deref(),
         Some("codec<T*, char>")
     );
     assert_eq!(
-        fa.dispatch_class_of(&inst("codec<vector<int>, char>"), None).as_deref(),
+        inst("codec<vector<int>, char>").dispatch_class(&fa.classes_in_reach(None)).as_deref(),
         Some("codec<vector<T>, char>"),
         "nested pattern (the formatter<vector<T>> shape)"
     );
     assert_eq!(
-        fa.dispatch_class_of(&inst("codec<double, double>"), None).as_deref(),
+        inst("codec<double, double>").dispatch_class(&fa.classes_in_reach(None)).as_deref(),
         Some("codec"),
         "no spec matches → primary"
     );
@@ -4439,7 +4439,7 @@ fn cpp_inline_methods_share_the_writes_of_a_member() {
     let fa = crate::build::language_driver::LanguageRegistry::compiled().for_path(std::path::Path::new("a.cpp")).unwrap().analyze(&src);
     let arms = fa.witnesses.all().iter().filter(|w| matches!(&w.attachment, WitnessAttachment::Join { role: JoinRole::Entry | JoinRole::Shared, .. })).count();
     // bodies that each listed every write they see would hold 703
-    assert_eq!(arms, 419);
+    assert_eq!(arms, 363);
     assert_eq!(fa.sub_return_type_at_arity("f36", Some(0)).map(|t| fa.render_type(&t)).as_deref(), Some("Numeric"));
 }
 
