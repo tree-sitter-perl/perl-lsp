@@ -37,21 +37,21 @@ fn anchor_name(pack: &LangPack, kind: DefCap, anchor: &Event) -> Option<String> 
 /// shapes they own; an unqualified one yields nothing here, because its own
 /// pattern owns it. The links reach any declarator depth and any number of
 /// qualifiers.
-pub(super) fn flatten_ool_def<'t>(
+pub(super) fn flatten_ool_def<'t, 's>(
     node: tree_sitter::Node<'t>,
     links: &super::links::Links<'t>,
-    source: &[u8],
+    source: &'s [u8],
     match_id: usize,
-    events: &mut Vec<Flattened<'t>>,
+    events: &mut Vec<Flattened<'t, 's>>,
 ) {
     let Some((owner, leaf)) = links.qualified_def(node, source) else {
         return;
     };
-    let leaf_text = leaf.utf8_text(source).unwrap_or("").to_string();
+    let leaf_text = text_of(leaf, source);
     // the def symbol spans the whole function_definition; name +
     // owner come from the qualified declarator's leaf + scope.
     let method = |part| Capture::Def { kind: DefCap::Method, part };
-    events.push(Event::at(node, method(DefPart::Node), leaf_text.clone(), match_id));
+    events.push(Event::at(node, method(DefPart::Node), leaf_text, match_id));
     events.push(Event::at(leaf, method(DefPart::Name), leaf_text, match_id));
     events.push(Event::at(node, Capture::Qualifier, owner, match_id));
 }
@@ -61,16 +61,16 @@ pub(super) fn flatten_ool_def<'t>(
 /// stack, then emit the leaf as if the query had captured it directly —
 /// downstream join/symbol/witness paths are unchanged, and arbitrary
 /// nesting works without enumerating it.
-pub(super) fn flatten_nested<'t>(
+pub(super) fn flatten_nested<'t, 's>(
     node: tree_sitter::Node<'t>,
     links: &super::links::Links<'t>,
-    source: &[u8],
+    source: &'s [u8],
     match_id: usize,
-    events: &mut Vec<Flattened<'t>>,
+    events: &mut Vec<Flattened<'t, 's>>,
 ) {
     if let Some(super::links::Peeled { leaf, stack, def }) = links.peel_declarator(node, source) {
-        let ltext = leaf.utf8_text(source).unwrap_or("").to_string();
-        events.push(Event::at(leaf, Capture::Flow(FlowCap::Target), ltext.clone(), match_id));
+        let ltext = text_of(leaf, source);
+        events.push(Event::at(leaf, Capture::Flow(FlowCap::Target), ltext, match_id));
         let def = Capture::Def { kind: def, part: DefPart::Node };
         events.push(with(Event::at(leaf, def, ltext, match_id), Payload::Deref(stack)));
     }
@@ -122,10 +122,10 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
     // A name the pattern sets is the def's own: `A.__init__` names it.
     let set_name = |a: usize| matches!(ad.events()[a].payload.as_deref(), Some(Payload::Named(_)));
     let (name, name_ix, defaulted) = match (name_ix, anchor, (pack.default_name)(kind, e.start)) {
-        (Some(n), ..) => (ad.events()[n].text.clone(), Some(n), false),
+        (Some(n), ..) => (ad.events()[n].text.to_string(), Some(n), false),
         (None, Some((named, a)), _) => (named, Some(a), !set_name(a)),
         (None, None, Some(default)) => (default, None, true),
-        (None, None, None) => (e.text.clone(), Some(ix), false),
+        (None, None, None) => (e.text.to_string(), Some(ix), false),
     };
     let name_tok = name_ix.map(|n| &ad.events()[n]);
     let (name_start, name_end) = name_tok.map_or((e.start, e.start), |n| (n.start, n.end));
@@ -133,7 +133,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
     // receiver's type, which the assembled analysis answers
     // (`skeleton::declare_slots`), and which decides whether the write
     // declares. Its name token stays the member reference it is.
-    let through = mine(Capture::Def { kind, part: DefPart::Receiver }).map(|r| r.text.clone());
+    let through = mine(Capture::Def { kind, part: DefPart::Receiver }).map(|r| r.text.to_string());
     if let (None, Some(n)) = (&through, name_ix) {
         st.minted[n].declares = true;
     }
@@ -143,7 +143,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
     // owning class, overriding the enclosing-namespace context; a def in a
     // class's own scope is that class's, by the identity the member
     // declarations in it are minted under (`flow::finish`).
-    let stated = qualifier.map(|q| q.text.clone()).or_else(|| st.scopes.class_of(scope).map(str::to_string));
+    let stated = qualifier.map(|q| q.text.to_string()).or_else(|| st.scopes.class_of(scope).map(str::to_string));
     let (pkg, owner_stated) = match (&through, stated) {
         (Some(_), _) => (None, false),
         (None, Some(owner)) => (Some(owner), true),
@@ -201,7 +201,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
         name_end,
         package: pkg,
         scope,
-        spelled: mine(Capture::Def { kind, part: DefPart::Spelled }).map(|t| t.text.clone()),
+        spelled: mine(Capture::Def { kind, part: DefPart::Spelled }).map(|t| t.text.to_string()),
         doc: on_name
             .iter()
             .filter(|t| t.cap == Capture::DocOf)
@@ -218,7 +218,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             .unwrap_or_default(),
         attributes: {
             let mut a: Vec<String> =
-                ad.of_match(e.match_id).filter(|t| t.cap == Capture::SymAttr).map(|t| t.text.clone()).collect();
+                ad.of_match(e.match_id).filter(|t| t.cap == Capture::SymAttr).map(|t| t.text.to_string()).collect();
             // a default-named symbol is structure, not an
             // addressable name — completion skips it.
             if defaulted {
@@ -366,7 +366,7 @@ pub(super) fn join_template_params(st: &mut ExtractState) {
         .filter(|e| e.cap == Capture::Tmpl(TmplCap::Param))
         .filter_map(|p| {
             let owner = ad.in_match(p.match_id, Capture::Tmpl(TmplCap::Owner))?;
-            Some(((st.pack.shape_name)(&owner.text), p.text.clone(), ad.start_byte(p)))
+            Some(((st.pack.shape_name)(&owner.text), p.text.to_string(), ad.start_byte(p)))
         })
         .collect();
     rows.sort_by_key(|&(_, _, pos)| pos);

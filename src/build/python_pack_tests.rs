@@ -3068,3 +3068,12 @@ fn a_module_global_opens_past_entry_and_each_call() {
     assert_eq!(fa.inferred_type_via_bag("k", Point { row: 3, column: 0 }), Some(InferredType::Undef), "module code keeps what it writes");
 }
 
+/// A list is tagged once per entry, so an event that copied its node's text
+/// held the whole of a big literal once per entry.
+#[test]
+fn an_entry_holds_no_copy_of_the_literal_around_it() {
+    for src in ["x = {'a': 'A', 'b': 'B', 'c': 'C'}\n", "x = [[1, 2], [3, 4], [5, 6]]\n", "f(1, 2, 3)\n"] {
+        skel_in(src, None);
+        assert_eq!(super::extract::COPIED.get(), 0, "{src}");
+    }
+}

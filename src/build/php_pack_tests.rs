@@ -6378,3 +6378,15 @@ function f($c, $i) {
         ]
     );
 }
+
+/// As python's `an_entry_holds_no_copy_of_the_literal_around_it`.
+#[test]
+fn a_php_entry_holds_no_copy_of_the_array_around_it() {
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&tree_sitter_php::LANGUAGE_PHP.into()).unwrap();
+    for src in ["<?php\n$x = ['a' => 'A', 'b' => 'B', 'c' => 'C'];\n", "<?php\n$x = [[1, 2], [3, 4], [5, 6]];\n"] {
+        let tree = parser.parse(src, None).unwrap();
+        extract_in(&tree, src.as_bytes(), &php_pack(), None).unwrap();
+        assert_eq!(super::extract::COPIED.get(), 0, "{src}");
+    }
+}
