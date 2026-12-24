@@ -1479,14 +1479,19 @@ fn a_list_reads_the_hash_as_it_stood() {
     assert_eq!(exported(body, None), ["a"]);
 }
 
-/// Each entry built from every other one before it: read through, it would
-/// double at each.
+/// Each entry is built from every one before it. `@EXPORT` reads the six
+/// entries of `%t`, and each of `k5` to `k1` the ones before it, once:
+/// 6 + 5 + 4 + 3 + 2 + 1. The list is read twice, as the array's own value and
+/// as what the module exports. Read afresh each time, an entry doubles the next.
 #[test]
-fn a_table_built_from_itself_ends() {
-    let mut body = String::from("my %t; $t{k0} = ['a'];\n");
-    for i in 1..400 {
-        body.push_str(&format!("$t{{k{i}}} = [map {{ @$_ }} values %t];\n"));
-    }
-    body.push_str("our @EXPORT = @{ $t{k399} };");
-    assert_eq!(exported(&body, None), ["a"]);
+fn a_table_built_from_itself_reads_each_entry_once() {
+    let body = "my %t; $t{k0} = ['a'];
+        $t{k1} = [map { @$_ } values %t];
+        $t{k2} = [map { @$_ } values %t];
+        $t{k3} = [map { @$_ } values %t];
+        $t{k4} = [map { @$_ } values %t];
+        $t{k5} = [map { @$_ } values %t];
+        our @EXPORT = @{ $t{k5} };";
+    let (names, read) = crate::util::ghost_stats::counted("names.table_entries_read", || exported(body, None));
+    assert_eq!((names, read), (vec!["a".to_string()], 2 * 21));
 }
