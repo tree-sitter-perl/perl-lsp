@@ -141,6 +141,10 @@ pub struct Surface {
     /// DEPENDENCY half of the freshness edge: this file's enrichment
     /// depends on the Surface of each import ∪ parent ∪ bridge.
     pub imports: Vec<String>,
+    /// Files this file runs by path, each with the package it runs in,
+    /// sorted. A load joins two files' packages, so adding or dropping one
+    /// changes what a bare name means in both.
+    pub file_loads: Vec<(crate::model::file_analysis::StringPattern, String)>,
     pub exports: Vec<String>,
     pub exports_ok: Vec<String>,
     /// Plugin loads that carry a config value: load-name → the value's shape,
@@ -433,6 +437,10 @@ impl Surface {
             .collect();
         imports.sort_unstable();
         imports.dedup();
+        let mut file_loads: Vec<(crate::model::file_analysis::StringPattern, String)> =
+            feed.file_loads.iter().map(|l| (l.path.clone(), l.package.clone())).collect();
+        file_loads.sort_unstable();
+        file_loads.dedup();
         // Resolved here rather than carried on the fact: `project` runs on the
         // WHOLE analysis before any eviction (`prepare_workspace_parts` /
         // `prepare_pack_parts` own that ordering), so the bag is present and
@@ -515,6 +523,7 @@ impl Surface {
             macros,
             includes,
             imports,
+            file_loads,
             exports: sorted(feed.export),
             exports_ok: sorted(feed.export_ok),
             loader_shapes,

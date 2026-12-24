@@ -108,7 +108,12 @@ impl<'a> Builder<'a> {
                 self.queue_children(node);
             }
             Kind::EvalExpression => {
-                self.record_string_eval_writes(node);
+                // `do FILE` runs a file, which sees none of this one's
+                // lexicals; `eval STRING` sees them all.
+                match crate::cst::do_file_path(node) {
+                    Some(path) => self.record_file_load(path),
+                    None => self.record_string_eval_writes(node),
+                }
                 self.queue_children(node);
             }
             Kind::ConditionalExpression => {

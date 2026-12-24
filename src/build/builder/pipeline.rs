@@ -506,6 +506,7 @@ fn build_pass(
         export_tags: std::collections::HashMap::new(),
         reexport_modules: Vec::new(),
         lib_roots: Vec::new(),
+        file_loads: Vec::new(),
         plugin_namespaces: Vec::new(),
         type_provenance: std::collections::HashMap::new(),
         bag: crate::model::witnesses::WitnessBag::new(),
@@ -910,6 +911,7 @@ fn build_pass(
         export_tags: b.export_tags,
         reexport_modules: b.reexport_modules,
         lib_roots: b.lib_roots,
+        file_loads: b.file_loads,
         plugin: crate::model::file_analysis::PluginFacts {
             namespaces: b.plugin_namespaces,
             loads: b.plugin_loads,

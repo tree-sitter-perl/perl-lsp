@@ -482,6 +482,17 @@ pub(crate) fn assign_op(node: Node) -> Option<AssignOp> {
     })
 }
 
+/// `LEFT . RIGHT`.
+pub(crate) fn is_concat(node: Node) -> bool {
+    node.is(Kind::BinaryExpression) && node.field(Field::Operator).is_some_and(|op| op.kind() == ".")
+}
+
+/// The path of a `do FILE`, which the grammar gives the kind of an `eval`.
+pub(crate) fn do_file_path(node: Node) -> Option<Node> {
+    let file = node.is(Kind::EvalExpression).then(|| node.named().find(|c| c.is(Kind::Filename)))??;
+    file.elements().next()
+}
+
 /// The shape of a literal, whatever grammar kind spells it. Readers match on
 /// the shape, so a spelling the grammar splits across kinds (a list with or
 /// without parens, a single- or double-quoted string) is one arm.

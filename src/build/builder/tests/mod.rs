@@ -45,6 +45,7 @@ mod plugins_queries_tests;
 mod plugins_more_tests;
 mod synthetic_isa_tests;
 mod exports_runtime_tests;
+mod file_loads_tests;
 mod globs_accessors_tests;
 mod slots_hashkeys_tests;
 mod assignment_ops_tests;
