@@ -1407,6 +1407,32 @@ fn the_first_edit_after_an_index_is_compared_with_the_stored_build() {
     assert_eq!(edited("return []", noted), (SurfaceVerdict::Changed, true));
 }
 
+/// Cost: an edit is compared with the build before it by working out both, so
+/// each sub more of the file costs the same however many it has, though each
+/// calls the one before it and writes a slot the next one reads. 78 questions
+/// a sub, 39 for each build.
+#[test]
+fn comparing_an_edit_costs_each_sub_the_same() {
+    let work = |subs: usize| {
+        let file = |first: &str| {
+            let chain: String = (1..subs)
+                .map(|i| format!("sub s{i} {{ my $s = shift; $s->{{k{i}}} = $s->{{k{p}}}; return $s->s{p}($_[0]) }}\n", p = i - 1))
+                .collect();
+            Arc::new(build_fa(&format!("package P;\nsub new {{ bless {{}}, shift }}\nsub s0 {{ my $s = shift; $s->{{k0}} = {first}; return 1 }}\n{chain}1;\n")))
+        };
+        let path = PathBuf::from("/fake/cost/P.pm");
+        let idx = ModuleIndex::new_for_test();
+        let _ = idx.register_workspace_resident(path.clone(), file("1"));
+        let edited = file("'a'");
+        let before = crate::model::witnesses::query_rec_bodies();
+        let verdict = idx.register_workspace_resident(path, edited).verdict;
+        assert_eq!(verdict, crate::model::surface::SurfaceVerdict::Changed);
+        crate::model::witnesses::query_rec_bodies() - before
+    };
+    let (few, some, many) = (work(4), work(8), work(16));
+    assert_eq!((some - few, many - some), (4 * 78, 8 * 78));
+}
+
 /// didClose reconcile: consumers flip back to the indexed disk copy, so
 /// `mark_doc_closed` re-records it (Changed when the buffer died with an
 /// unsaved contract change) and background writes own the record again.
