@@ -1322,6 +1322,29 @@ fn background_surface_write_yields_to_open_doc_record() {
     );
 }
 
+/// A save registers what the buffer already said, so the record does not
+/// move, but the copy other files read their types off does: its consumers
+/// are dirty then, once.
+#[test]
+fn a_save_dirties_the_files_that_read_the_registered_copy() {
+    use crate::index::module_index::SurfaceWrite;
+    use crate::model::surface::SurfaceVerdict;
+    let idx = ModuleIndex::new_for_test();
+    let (widget, reader) = (PathBuf::from("/fake/prov/Widget.pm"), PathBuf::from("/fake/prov/x.pl"));
+    let old = || build_fa("package Widget;\nsub new { bless {}, shift }\nsub base { 1 }\n1;\n");
+    let new = || build_fa("package Widget;\nsub new { bless {}, shift }\nsub base { 'a' }\n1;\n");
+    let _ = idx.register_workspace_resident(widget.clone(), Arc::new(old()));
+    let _ = idx.register_workspace_resident(reader.clone(), Arc::new(build_fa("use Widget;\nmy $r = Widget->new->base;\n")));
+
+    idx.mark_doc_open(&widget);
+    assert_eq!(idx.record_and_dirty(&widget, &old(), SurfaceWrite::OpenDoc).verdict, SurfaceVerdict::Unchanged);
+    assert_eq!(idx.record_and_dirty(&widget, &new(), SurfaceWrite::OpenDoc).verdict, SurfaceVerdict::Changed);
+    let saved = idx.register_workspace_resident(widget.clone(), Arc::new(new()));
+    assert_eq!(saved.verdict, SurfaceVerdict::Changed);
+    assert!(saved.dirty.contains(&reader), "{:?}", saved.dirty);
+    assert_eq!(idx.register_workspace_resident(widget.clone(), Arc::new(new())).verdict, SurfaceVerdict::Unchanged);
+}
+
 /// didClose reconcile: consumers flip back to the indexed disk copy, so
 /// `mark_doc_closed` re-records it (Changed when the buffer died with an
 /// unsaved contract change) and background writes own the record again.
@@ -2500,7 +2523,7 @@ fn a_background_write_lands_until_the_open_doc_lane_has_recorded() {
     );
 
     // The rule still applies once there IS a baseline to protect: an
-    // open-doc write claims the path, and Background yields to it again.
+    // open-doc write claims the path, and Background leaves the record be.
     idx.record_and_dirty_value(
         &consumer,
         Surface::project(&con.analysis),
@@ -2512,9 +2535,14 @@ fn a_background_write_lands_until_the_open_doc_lane_has_recorded() {
     );
     assert_eq!(
         idx.record_surface(&consumer, &moved.analysis),
+        SurfaceVerdict::Changed,
+        "the registered copy moved, and other files read their types off it"
+    );
+    assert_eq!(
+        idx.record_and_dirty_value(&consumer, Surface::project(&con.analysis), SurfaceWrite::OpenDoc).verdict,
         SurfaceVerdict::Unchanged,
-        "a Background write must yield once the open-doc lane owns the record \
-         — consumers read the buffer, and the disk state is not what they see"
+        "a Background write must leave the open-doc lane's record alone: the \
+         buffer said this before and says it still"
     );
 }
 

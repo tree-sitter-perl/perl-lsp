@@ -779,13 +779,12 @@ impl WorkspaceRegistrationParts {
     }
 }
 
-/// Who is recording a surface. While a doc is OPEN, cross-file consumers
-/// read its BUFFER analysis (query priority: open docs shadow the indexed
-/// disk copy), so the freshness baseline must track the buffer: a
-/// `Background` write (bulk indexer, watcher tick, save re-register) for an
-/// open path describes a disk state consumers cannot see and is SUPPRESSED
-/// — otherwise an edit reverting the buffer to the disk state reads
-/// Unchanged against the wrong baseline and skips the consumer refresh.
+/// Who is recording a surface. While a doc is OPEN, the freshness baseline
+/// tracks its BUFFER: a `Background` write (bulk indexer, watcher tick, save
+/// re-register) leaves the record alone — otherwise an edit reverting the
+/// buffer to the disk state reads Unchanged against the wrong baseline and
+/// skips the consumer refresh. It answers for the registered copy instead,
+/// which is what other files read their types off (`OpenDocRecord`).
 /// `did_close` reconciles: consumers flip back to the disk copy, so the
 /// close path re-records it (and refreshes whoever the flip dirtied).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
