@@ -4336,7 +4336,7 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
             candidate_may_declare, candidate_bag_may_answer, refs_present, ref_candidate_paths,
             ref_indexed_paths, cached_by_path, parents_cached, module_has_symbol,
             search_roots, file_role, workspace_root_path, module_path_cached, is_scoped,
-            visibility_scope, flat_scope, for_each_cached_file, for_each_class_name, for_each_workspace_file,
+            include_scope, flat_scope, for_each_cached_file, for_each_class_name, for_each_workspace_file,
             for_each_entity_bridged_to_named, for_each_handler_bridged_to,
             direct_specializations_of, includers_of, visible_defs_with_prefix,
         );

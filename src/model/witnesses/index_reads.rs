@@ -218,8 +218,8 @@ impl CrossFileLookup for IndexReads<'_> {
     fn is_scoped(&self) -> bool {
         self.inner().is_some_and(|i| i.is_scoped())
     }
-    fn visibility_scope(&self) -> Option<(&std::path::Path, &std::collections::HashSet<String>)> {
-        self.inner().and_then(|i| i.visibility_scope())
+    fn include_scope(&self) -> Option<(&std::path::Path, &std::collections::HashSet<String>)> {
+        self.inner().and_then(|i| i.include_scope())
     }
     fn flat_scope(&self) -> bool {
         self.inner().is_some_and(|i| i.flat_scope())
