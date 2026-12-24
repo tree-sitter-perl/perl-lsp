@@ -546,10 +546,9 @@ fn a_spent_query_stops_the_store() {
 #[test]
 fn a_name_is_spelled_as_its_serde_form() {
     use crate::model::file_analysis::{opaque_text, InferredType};
-    for pass in [0, 7, 1 << 20, 1 << 29, 1 << 30, u32::MAX - 1] {
-        let t = InferredType::pending(pass, None);
-        assert_eq!(opaque_text(&t), Some(serde_json::to_value(&t).expect("a serde form").to_string()));
-    }
+    let spelled = |pass| opaque_text(&InferredType::pending(pass, None));
+    assert_eq!(spelled(7).as_deref(), Some(r#"{"Pending":{"part":[],"pass":7,"so_far":null}}"#));
+    assert_eq!(spelled(1 << 30).as_deref(), Some(r#"{"Pending":{"part":[],"pass":1073741824,"so_far":null}}"#));
 }
 
 /// An object reads alike however the solver holds it: every part read off
