@@ -80,7 +80,8 @@ on any measurement you record, or re-measure before citing it.
 flag turns a memo, a cut, a pre-filter or a lane off, picks an older path, or
 runs two paths to compare them: an A/B compares a commit against the one
 below it. Budgets, cache caps, timing and trace output are knobs, not
-switches: they change how much work runs, never which code.
+switches: they change how much work runs, never which code. `layering_tests::env_reads_are_knobs_not_switches` pins every
+env read with its role, so a new one fails until it is given a row.
 
 **`e2e/run.sh` needs `nvim` 0.10+** (the harness calls `vim.lsp.get_clients`);
 Ubuntu ships 0.9.5, which fails. Do NOT fall back to "let CI cover it" — run
