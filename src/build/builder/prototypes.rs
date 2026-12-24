@@ -15,7 +15,7 @@ use tree_sitter::{InputEdit, Node, Parser, Point, Tree};
 use crate::build::plugin::PluginRegistry;
 use crate::cst::perl::{Field, Kind};
 use crate::cst::NodeExt;
-use crate::model::conventions::{prototype_is_unary, prototype_slots, prototype_takes_block, PrototypeSlot};
+use crate::model::conventions::{prototype_is_unary, prototype_slots, prototype_takes_block, takes_by_reference, PrototypeSlot};
 
 /// What the pre-walk pass collects for the plan: the prototypes the file
 /// declares, the modules it uses, and its parenless calls.
@@ -47,8 +47,26 @@ struct Declared<'t> {
 
 impl<'t> Declared<'t> {
     fn references(&mut self, slots: &'t str, at: usize) {
-        self.by_reference = prototype_slots(slots).iter().any(|s| matches!(s, PrototypeSlot::Reference | PrototypeSlot::ContainerReference)).then_some((slots, at));
+        self.by_reference = takes_by_reference(slots).then_some((slots, at));
     }
+}
+
+/// How a sub states its prototype.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Spelled {
+    /// `sub f(\@@) { … }`, where the grammar reads the parentheses as one.
+    Parens,
+    /// `sub f :prototype(\@@) { … }`.
+    Attribute,
+}
+
+/// The prototypes the sub declared at `sub_node` states, the text between
+/// the parentheses.
+pub(super) fn declared_prototypes<'t>(sub_node: Node<'t>, src: &'t [u8]) -> Vec<(Spelled, &'t str)> {
+    let parens = sub_node.elements().find(|c| c.is(Kind::Prototype)).and_then(|p| p.text(src));
+    let parens = parens.map(|text| (Spelled::Parens, text.trim().trim_start_matches('(').trim_end_matches(')')));
+    let attributes = sub_node.field(Field::Attributes).into_iter().flat_map(|l| l.elements()).filter(|a| a.field_text(Field::Name, src) == Some("prototype"));
+    parens.into_iter().chain(attributes.map(|a| (Spelled::Attribute, a.field_text(Field::Value, src).unwrap_or_default()))).collect()
 }
 
 /// What a prototype makes of a parenless call of its sub.
@@ -89,17 +107,13 @@ impl<'t> PrototypeSurvey<'t> {
             Kind::SubroutineDeclarationStatement => {
                 let Some(name) = n.field_text(Field::Name, src) else { return };
                 let d = self.declared.entry(name).or_default();
-                if let Some(text) = n.elements().find(|c| c.is(Kind::Prototype)).and_then(|p| p.text(src)) {
-                    let slots = text.trim().trim_start_matches('(').trim_end_matches(')');
-                    d.parens = Some(Shape::of(slots));
-                    d.references(slots, n.start_byte());
-                }
-                for attr in n.field(Field::Attributes).into_iter().flat_map(|l| l.elements()) {
-                    if attr.field_text(Field::Name, src) == Some("prototype") {
-                        let slots = attr.field_text(Field::Value, src);
-                        d.attribute = Some(slots.map_or(Shape::Other, Shape::of));
-                        d.references(slots.unwrap_or_default(), n.start_byte());
+                for (spelled, slots) in declared_prototypes(n, src) {
+                    let shape = Some(Shape::of(slots));
+                    match spelled {
+                        Spelled::Parens => d.parens = shape,
+                        Spelled::Attribute => d.attribute = shape,
                     }
+                    d.references(slots, n.start_byte());
                 }
             }
             Kind::UseStatement => {
@@ -144,7 +158,9 @@ impl<'t> PrototypeSurvey<'t> {
         for call in self.calls.iter().chain(&self.closed_calls) {
             let Some(d) = call.field_text(Field::Function, src).and_then(|name| self.declared.get(name)) else { continue };
             let Some((slots, _)) = d.by_reference.filter(|(_, at)| *at < call.start_byte()) else { continue };
-            for (arg, slot) in crate::cst::call_args(*call).into_iter().zip(prototype_slots(slots)) {
+            // A block written before the arguments fills the first slot.
+            let filled = call.elements().any(|c| c.is(Kind::IndirectObject)) as usize;
+            for (arg, slot) in crate::cst::call_args(*call).into_iter().zip(prototype_slots(slots).into_iter().skip(filled)) {
                 let referenced = match slot {
                     PrototypeSlot::Rest => break,
                     PrototypeSlot::Value => false,

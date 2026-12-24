@@ -289,6 +289,38 @@ sub again {{ my @l; my $r = 'x'; my $n = 0; for my $i (1) {{ for my $x (@l) {{ $
     assert_eq!(returns(&src, "again"), "String|Q");
 }
 
+/// A slice whose elements something else holds by name or by reference has
+/// each of them, whatever holds it writes there: a reference taken, a loop
+/// or a `map` over it, a call handed it.
+#[test]
+fn a_slice_handed_on_has_the_elements_it_names() {
+    let run = "my $r = 'x'; for my $x";
+    let hands = [
+        "$d->bind(\\@l[0, 1])",
+        "$d->bind(\\(@l[0 .. 2]))",
+        "$d->bind(\\(my $n, @l[0]))",
+        "$_ = Q->new for @l[0, 1]",
+        "$d->bind(map { \\$_ } @l[0, 1])",
+        "init(@l[0, 1])",
+        "filled { 1 } @l",
+    ];
+    for hand in hands {
+        let src = format!("\
+sub init {{ $_[0] = Q->new }}
+sub filled(&\\@) {{ my ($c, $l) = @_; push @$l, $c->() }}
+sub at {{ my $d = shift; my @l; {hand}; {run} (@l) {{ $r = $x }} return $r }}");
+        assert_ne!(returns(&src, "at"), "String", "{hand}");
+        if hand.starts_with("filled") {
+            continue;
+        }
+        let hash = hand.replace("@l[", "@{$h->{k}}{").replace(']', "}");
+        let src = format!("\
+sub init {{ $_[0] = Q->new }}
+sub at {{ my $d = shift; my $h = {{ k => {{}} }}; {hash}; {run} (values %{{$h->{{k}}}}) {{ $r = $x }} return $r }}");
+        assert_ne!(returns(&src, "at"), "String", "{hash}");
+    }
+}
+
 /// `local $h{k}` holds what it assigns to the end of its block, and what it
 /// held before past it, however the block is left.
 #[test]
