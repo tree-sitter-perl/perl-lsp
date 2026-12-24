@@ -1169,6 +1169,8 @@ fn remap_spans(
     let crate::build::query_extract::SkeletonAnalysis {
         // ids, not positions.
         exprs: _,
+        // the transformed text itself, which its byte ranges point into.
+        source: _,
         symbols,
         refs,
         imports: _,
@@ -1263,7 +1265,7 @@ fn remap_spans(
             start,
             end,
             scope: _,
-            invocant,
+            receiver,
             member_op,
             arg_count: _,
             constructs: _,
@@ -1280,8 +1282,8 @@ fn remap_spans(
         // The invocant span is consumed via `expr_type_at_span` (member
         // resolution); the member-op span rides the MethodCall ref. Both
         // die on the spliced line if left in transformed coords.
-        if let Some((sp, _text, _expr)) = invocant {
-            *sp = rspan(*sp);
+        if let Some(recv) = receiver {
+            recv.span = rspan(recv.span);
         }
         if let Some((_op, sp)) = member_op {
             *sp = rspan(*sp);

@@ -251,10 +251,10 @@ Every entry has the same bullets, in the same order.
 ### Edge index writes
 
 - **Decides:** the reverse maps (names, bridges, children, specs, includers).
-- **Owner:** `index/module_index/parts.rs::ModuleEdgeIndexes::feed` / `publish_spec` / `publish_child` (plus `publish_includer`, with #359).
+- **Owner:** `index/module_index/parts.rs::ModuleEdgeIndexes::feed` / `file_pack_class`, taken back by `retract` (plus `publish_includer` / `publish_member`, which nothing takes back).
 - **Tripwires:** none.
 - **Nets:** `cargo test` (`module_index_tests`), gold (cross-file fixtures).
-- **Second-copy signature:** a `.insert` into an `edges.*` map outside `parts.rs`.
+- **Second-copy signature:** a `.add` into an `edges.*` map outside `parts.rs`.
 - **Known debt:** `rebuild_reverse_index` clears and re-feeds only the name-keyed winners, which can drop pack `children` / `specs` edges on the CLI (found in #359).
 
 ### Name-keyed winner slot

@@ -842,7 +842,7 @@ fn test_dunder_package_method_invocant() {
     match &method_ref.kind {
         RefKind::MethodCall { invocant, .. } => {
             assert_eq!(
-                invocant.text(), "Foo",
+                invocant.as_name().unwrap(), "Foo",
                 "invocant should be resolved from __PACKAGE__"
             );
         }

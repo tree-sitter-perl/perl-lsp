@@ -30,7 +30,7 @@ pub(super) fn finish(st: &mut ExtractState) {
             start: cmd_span.start,
             end: cmd_span.end,
             scope: *scope,
-            invocant: None,
+            receiver: None,
             member_op: None,
             arg_count: Some(st.adorned.of_match(*mid).filter(|t| t.cap == Capture::Cmd(CmdCap::Arg)).count()),
             constructs: false,
