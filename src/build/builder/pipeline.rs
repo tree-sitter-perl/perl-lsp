@@ -831,7 +831,7 @@ fn build_pass(
             if let RefKind::MethodCall { invocant, .. } | RefKind::FieldAccess { invocant, .. } = &mut r.kind {
                 if let crate::model::conventions::Invocant::Place { name, place } = invocant {
                     if !valued.contains(&**place) {
-                        *invocant = crate::model::conventions::Invocant::Name(name.clone());
+                        *invocant = crate::model::conventions::Invocant::written(name, &crate::model::conventions::PERL_SPELLINGS);
                     }
                 }
             }

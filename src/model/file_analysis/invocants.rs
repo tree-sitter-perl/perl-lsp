@@ -383,10 +383,7 @@ impl FileAnalysis {
         // Perl ignores the invocant's class for the lookup, so the token
         // wins ahead of invocant resolution. (A plugin-bridged token is
         // never method-qualified; the ladder's bridged arm owns it.)
-        if matches!(
-            site.invocant,
-            crate::model::conventions::Invocant::Name(_) | crate::model::conventions::Invocant::Place { .. }
-        ) {
+        if !site.invocant.is_bridged() {
             use crate::model::conventions::MethodToken;
             match MethodToken::parse(&r.target_name) {
                 MethodToken::Super(name) => {
@@ -612,8 +609,20 @@ impl FileAnalysis {
         self.invocant_type_sourced(r, module_index, &mut ReceiverSource::Stated, crate::model::witnesses::Reads::Whole)
     }
 
-    /// The invocant as a plugin spelled it: its text, or for a marked
-    /// invocant the mark its route value carries at query time.
+    /// What a message calls the receiver of `r`: its name, or the call it is
+    /// the result of. The reference holds no text for an expression.
+    pub fn receiver_label(&self, r: &Ref) -> String {
+        let site = r.member_site();
+        if let Some(name) = site.and_then(|s| s.invocant.as_name()) {
+            return name.to_string();
+        }
+        let call = site.and_then(|s| s.invocant_span).and_then(|at| self.refs.call_spanning(at));
+        call.map_or_else(|| "the receiver".to_string(), |i| format!("the result of '{}'", self.refs[i].target_name))
+    }
+
+    /// The invocant's token: the name written or the one a plugin gave, or
+    /// for a marked invocant the mark its route value carries at query time.
+    /// An expression has none.
     pub fn invocant_token(
         &self,
         invocant: &crate::model::conventions::Invocant,
@@ -623,7 +632,8 @@ impl FileAnalysis {
             crate::model::conventions::Invocant::Marked(mark) => {
                 self.mark_at(mark.value, &mark.plugin, &mark.key, module_index)
             }
-            other => Some(other.text().to_string()),
+            crate::model::conventions::Invocant::Bridged { token, .. } => Some(token.clone()),
+            named => named.as_name().map(|n| n.to_string()),
         }
     }
 
@@ -664,18 +674,18 @@ impl FileAnalysis {
                     .resolve_bridged_class(&token, mark.match_mode, r.unqualified_target_name(self.names()), module_index)
                     .map(object_of);
             }
+            crate::model::conventions::Invocant::Expr => None,
             crate::model::conventions::Invocant::Name(n)
-            | crate::model::conventions::Invocant::Expr(n)
-            | crate::model::conventions::Invocant::Place { name: n, .. } => n,
+            | crate::model::conventions::Invocant::Place { name: n, .. } => Some(n),
         };
         let spelled_class_possible = matches!(site.invocant, crate::model::conventions::Invocant::Name(_));
-        if invocant.is_empty() {
+        if invocant.is_some_and(|n| n.is_empty()) {
             return None;
         }
 
         use crate::model::conventions::InvocantText;
-        let written = invocant.classify();
-        if matches!(written, InvocantText::CurrentPackage) {
+        let written = invocant.map(|n| n.classify());
+        if matches!(written, Some(InvocantText::CurrentPackage)) {
             return self.enclosing_class_for_scope(r.scope).map(object_of);
         }
 
@@ -734,9 +744,8 @@ impl FileAnalysis {
                     if let Some(t) = join_all(&answers, &self.type_order(module_index)) {
                         return Some(t);
                     }
-                    // A chain receiver's invocant text is the whole
-                    // receiver expression, never a variable or
-                    // bareword — the trailing rungs cannot answer it.
+                    // A chain receiver is no variable or bareword: the
+                    // trailing rungs cannot answer it.
                     return None;
                 }
             }
@@ -744,7 +753,7 @@ impl FileAnalysis {
 
         // `shift->m`, `$_[0]->m`: the first argument, spelled where the
         // sub reads it.
-        if matches!(written, InvocantText::PositionalReceiver) {
+        if matches!(written, Some(InvocantText::PositionalReceiver)) {
             let read = invocant_span.and_then(|s| self.expr_type_reading(s, module_index, reads));
             if read.as_ref().is_none_or(|t| t.leaves_class_unsaid(&self.classes_in_reach(module_index))) {
                 *source = ReceiverSource::EnclosingClass;
@@ -752,6 +761,9 @@ impl FileAnalysis {
             }
             return read;
         }
+
+        // An expression is the bag's to type, and it was asked above.
+        let invocant = invocant?;
 
         // Variable invocant. `expr_type_at_span` above only answers when
         // the builder pre-recorded an `Expr(span)` — which it can't for a
@@ -774,12 +786,10 @@ impl FileAnalysis {
         }
 
         // Bareword invocant: a call of the sub it names, else the class it
-        // spells — but ONLY for a written name shaped like a class token. A receiver
-        // EXPRESSION (`Invocant::Expr`) is the bag's to type, however its
-        // text reads (`self.x`): minting it as a ClassName poisons the
-        // build-time freeze (the garbage edge then reads as a baked
-        // verdict, so the references matcher never re-resolves with the
-        // index) — answer None and leave the site to the rungs above.
+        // spells — but ONLY for a written name shaped like a class token.
+        // Minting any other text as a ClassName poisons the build-time
+        // freeze (the garbage edge then reads as a baked verdict, so the
+        // references matcher never re-resolves with the index).
         if !spelled_class_possible || !crate::model::conventions::is_bareword_class_name(invocant, self.names()) {
             return None;
         }

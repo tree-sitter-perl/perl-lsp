@@ -597,13 +597,10 @@ fn collect_diagnostics_once(
     };
     let _g_meth = crate::util::ghost_stats::ScopedNs::start("diag.3_unresolved_method_loop");
     for r in analysis.refs().every() {
-        let (invocant, _invocant_span) = match &r.kind {
+        let invocant = match &r.kind {
             // A plugin-bridged token is plugin-resolved, not a receiver we
             // can flag as an unresolved method — skip it.
-            RefKind::MethodCall { invocant, invocant_span, .. } => match invocant.as_name() {
-                Some(n) => (n, invocant_span),
-                None => continue,
-            },
+            RefKind::MethodCall { invocant, .. } if !invocant.is_bridged() => invocant,
             _ => continue,
         };
         let method_name = &r.target_name;
@@ -620,16 +617,16 @@ fn collect_diagnostics_once(
         // to find a method literally named "SUPER::foo" in the MRO always
         // fails. Caller-side package dispatch (`Class::method`) is intentional
         // and not our job to validate here.
-        use crate::model::conventions::{InvocantText, MethodToken};
+        use crate::model::conventions::MethodToken;
         if !matches!(MethodToken::parse(method_name), MethodToken::Bare(_)) {
             continue;
         }
 
-        // A bareword or scalar receiver is one the code names, so its
-        // classes are checked; and only the classes its value states
-        // (`ReceiverPolicy::Stated`) — an enclosing-class guess would
-        // manufacture warnings on untyped invocants.
-        if !matches!(invocant.classify(), InvocantText::Bareword(_) | InvocantText::Scalar(_)) {
+        // A receiver the code writes has its classes checked, and only the
+        // classes its value states (`ReceiverPolicy::Stated`): an
+        // enclosing-class guess would manufacture warnings on untyped
+        // invocants.
+        if !invocant.is_stated_by_code() {
             continue;
         }
         let classes = analysis.receiver_classes(r, Some(module_index), ReceiverPolicy::Stated);
@@ -643,7 +640,7 @@ fn collect_diagnostics_once(
         }
         let in_classes = missing.join(" or ");
         let message = if classes.single().is_none() {
-            format!("'{}' is not defined in {}, which {} may be", method_name, in_classes, invocant)
+            format!("'{}' is not defined in {}, which {} may be", method_name, in_classes, analysis.receiver_label(r))
         } else {
             format!("'{}' is not defined in {}", method_name, in_classes)
         };
@@ -849,20 +846,17 @@ fn collect_diagnostics_once(
     // the "downloaded = intended" policy keeps resolution generous and
     // makes precision this lint's job. HINT severity.
     {
-        use crate::model::conventions::{InvocantText, MethodToken};
+        use crate::model::conventions::MethodToken;
         let mut seen: std::collections::HashSet<(String, String)> = Default::default();
         let _g_narrow = crate::util::ghost_stats::ScopedNs::start("diag.4_helper_not_loaded");
         for r in analysis.refs().every() {
             let RefKind::MethodCall { invocant, .. } = &r.kind else { continue };
-            // Plugin-bridged tokens are resolved by their owning plugin,
-            // not a missing-plugin hint candidate.
-            let Some(invocant) = invocant.as_name() else { continue };
             let method_name = &r.target_name;
             if !matches!(MethodToken::parse(method_name), MethodToken::Bare(_)) {
                 continue;
             }
             // The same receivers the unresolved-method lint checks.
-            if !matches!(invocant.classify(), InvocantText::Bareword(_) | InvocantText::Scalar(_)) {
+            if !invocant.is_stated_by_code() {
                 continue;
             }
             let classes = analysis.receiver_classes(r, Some(module_index), ReceiverPolicy::Stated);

@@ -121,3 +121,4 @@ ManyPyClasses	--heatmap	rows.
 ManyCppClasses	--heatmap	rows.
 FileTable	--check	memory.peak_kb
 FileTablePhp	--check	memory.peak_kb
+LongChainPhp	--check	memory.peak_kb

@@ -3791,7 +3791,7 @@ fn python_call_arg_count_skips_comments() {
     let mut parser = python_parser();
     let tree = parser.parse(src, None).unwrap();
     let skel = extract(&tree, src.as_bytes(), &python_pack()).unwrap();
-    let call = skel.refs.iter().find(|r| r.name == "f" && r.invocant.is_some()).expect("f member call ref");
+    let call = skel.refs.iter().find(|r| r.name == "f" && r.receiver.is_some()).expect("f member call ref");
     assert_eq!(call.arg_count, Some(2));
 }
 

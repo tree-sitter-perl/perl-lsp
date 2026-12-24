@@ -1414,7 +1414,7 @@ impl FileAnalysis {
                     spelled.insert(r.unqualified_target_name(self.names()).to_string());
                 }
                 RefKind::MethodCall { invocant, .. } | RefKind::FieldAccess { invocant, .. } => {
-                    let t = invocant.text();
+                    let Some(t) = invocant.as_name() else { continue };
                     if crate::model::conventions::is_bareword_class_name(t, self.names()) {
                         spelled.insert(name_match_key(t, self.names()));
                     }

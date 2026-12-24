@@ -231,28 +231,23 @@ impl<'a> Builder<'a> {
             _ => node.span(),
         };
         let invocant_node = call.invocant();
-        // Canonical sigiled name for variable invocants (`${sner}` records
-        // as `$sner`) so downstream bag lookups hit the variable's key; raw
-        // text for everything else.
-        let invocant_text = invocant_node.and_then(|n| {
-            crate::cst::canonical_var_name(n, self.source)
-                .or_else(|| n.text(self.source).map(|s| s.to_string()))
-        });
-        let receiver_place = invocant_node.and_then(|n| self.place_subject(n));
-        let token_class = invocant_node.and_then(|n| self.token_class(n));
-        let invocant = invocant_text.as_ref().map(|s| {
-            // THE canonical producer for ref invocants: varname spelling
-            // normalized above, a token naming a class resolved to it here.
-            if let Some(class) = token_class.clone() {
-                crate::model::conventions::Invocant::assume_canonical(class)
-            } else if let Some(place) = receiver_place.clone() {
-                crate::model::conventions::Invocant::Place {
-                    name: crate::model::conventions::InvocantName::assume_canonical(s),
-                    place: Box::new(place),
-                }
-            } else {
-                crate::model::conventions::Invocant::assume_canonical(s)
+        // THE canonical producer for ref invocants: a token naming a class is
+        // that class, and a variable's sigiled name is canonical (`${sner}`
+        // records as `$sner`) so downstream bag lookups hit its key.
+        let invocant = invocant_node.and_then(|n| {
+            use crate::model::conventions::{Invocant, InvocantName, PERL_SPELLINGS};
+            if let Some(class) = self.token_class(n) {
+                return Some(Invocant::assume_canonical(class));
             }
+            let text = n.text(self.source)?;
+            if let Some(place) = self.place_subject(n) {
+                let name = InvocantName::assume_canonical(text);
+                return Some(Invocant::Place { name, place: Box::new(place) });
+            }
+            Some(match crate::cst::canonical_var_name(n, self.source) {
+                Some(var) => Invocant::assume_canonical(var),
+                None => Invocant::written(text, &PERL_SPELLINGS),
+            })
         });
         // The receiver's span: the call's value reads the receiver's
         // `Expr` witness through it at query time.

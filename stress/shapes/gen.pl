@@ -182,3 +182,10 @@ for my $n (750, 3000) {
     emit("FileTable$n", 'our $table = {' . "\n" . $table->('{', '}') . "};\n");
     emit_as("FileTablePhp$n.php", "<?php\nreturn [\n" . $table->('[', ']') . "];\n");
 }
+
+# One chain of N calls. The receiver of each call is the whole chain before
+# it, so a call that keeps its receiver's text holds N times N.
+for my $n (1000, 4000) {
+    my $calls = join '', map { "\n    ->where('col$_', 'value$_')" } 1 .. $n;
+    emit_as("LongChainPhp$n.php", "<?php\nfunction build(\$q) {\n    return \$q$calls;\n}\n");
+}
