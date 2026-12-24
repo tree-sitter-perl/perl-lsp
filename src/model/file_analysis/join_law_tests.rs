@@ -706,6 +706,22 @@ fn a_value_that_is_no_list_is_given_as_a_list_of_one() {
     assert_eq!(read_closed(&missing, &P::Tail(1), order), Some(given(vec![])));
 }
 
+/// What a list that may be missing gives an `each`, it still may once
+/// anything else is possible beside it: a pair, or nothing.
+#[test]
+fn each_may_give_nothing_of_what_nothing_names() {
+    use crate::model::file_analysis::ListOp;
+    use crate::model::witnesses::solver::engine::{compare, read_closed, Compared};
+    use crate::model::witnesses::ProjectionStep as P;
+    use InferredType as T;
+    let order = &Unordered as &dyn TypeOrder;
+    let each = |t: &T| read_closed(t, &P::List(ListOp::Each), order).unwrap();
+    let maybe = T::Optional(Box::new(T::Sequence(Seq::tuple(SharedSeq::new(vec![Held::new(T::Numeric)]), ListForm::Ref))));
+    let wider = join(&maybe, &T::Unknown, order);
+    let (narrow, wide) = (each(&maybe), each(&wider));
+    assert!(matches!(compare(&narrow, &wide), Compared::Same | Compared::Narrower), "{} against {}", show(&narrow), show(&wide));
+}
+
 #[test]
 fn a_read_of_a_wider_value_is_wider() {
     reads_are_monotone(40, 0x2545_F491_4F6C_DD1D);
