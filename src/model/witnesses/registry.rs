@@ -6629,7 +6629,12 @@ impl ReducerRegistry {
         let mut prev: Option<Point> = None;
         // The segment grows the whole value a loop head holds so far.
         let mut on_head = false;
-        let mut slot_writes: Vec<(&super::KeyExtension, Option<InferredType>)> = Vec::new();
+        // A slot's writes, which `AuxOp::Relay` lays, and the containers they
+        // make where nothing stands.
+        let mut slot_writes: Vec<(Vec<crate::model::file_analysis::WriteKey>, Option<InferredType>)> = Vec::new();
+        let mut slot_seen: super::QuerySet<(Vec<crate::model::file_analysis::WriteKey>, Option<InferredType>)> = Default::default();
+        let mut vivified: Vec<InferredType> = Vec::new();
+        let mut last_slot_write = None;
         // A use that holds at the read holds of the container each write lays
         // on too, when no write of the whole place stands between: part
         // writes leave the same container. Met after the write alone, "used
@@ -6847,61 +6852,45 @@ impl ReducerRegistry {
                 // The slot's writes are a set (each may run any number of
                 // times), so a write already in it adds nothing: every copy
                 // out of a slot escapes it, which is one write per reader.
-                if slot_writes.iter().any(|(y, v)| y.hops == x.hops && *v == value) {
+                // They are laid together, once all are known (`Relay`).
+                let write = (x.hops.clone(), value);
+                if !slot_seen.insert(write.clone()) {
                     crate::util::ghost_stats::count("slot_writes.same");
                     continue;
                 }
-                slot_writes.push((x, value.clone()));
-            }
-            // A write below a slot makes the container it writes into, as Perl
-            // does where nothing is there: some object of the class may hold
-            // nothing yet, whatever other writes leave. Made only where no
-            // other write is known, the slot would shrink as another write's
-            // object settles (Lean: `Gate.alone_not_mono`).
-            if let (false, Some(base)) = (temporal, current.as_mut()) {
-                if let Some(made) = super::vivify(&x.hops, value.as_ref(), true) {
-                    *base = crate::model::file_analysis::join(&made, base, order);
-                    last_effective = Some(i);
+                // A write below a slot makes the container it writes into, as
+                // Perl does where nothing is there: some object of the class
+                // may hold nothing yet, whatever other writes leave. Made only
+                // where no other write is known, the slot would shrink as
+                // another write's object settles (Lean: `Gate.alone_not_mono`).
+                // Open, because other writes may fill it too. The solver makes
+                // the ones under a named key (`lay_writes`).
+                if !matches!(x.hops.first(), Some(crate::model::file_analysis::WriteKey::Hash(_))) {
+                    vivified.extend(super::vivify(&x.hops, write.1.as_ref(), true));
                 }
-            }
-            let Some(base) = current.as_mut() else {
-                // Nothing stands under the write, so it creates the container
-                // its first hop names (Perl autovivifies `$o->{s}{$k} = …`),
-                // open because other writes may fill it too.
-                current = super::vivify(&x.hops, value.as_ref(), true);
-                if current.is_some() {
-                    last_effective = Some(i);
-                }
+                slot_writes.push(write);
+                last_slot_write = Some(i);
                 continue;
-            };
-            let changed = if temporal {
-                // An append onto the head's own value is written down in its
-                // closed form at once, not one length per round.
-                // Only while the segment holds the head's value as it was
-                // read: past another edit it holds another list.
-                match x.weak {
-                    // What the write leaves, joined with what stood: a
-                    // write that replaces with a value nothing names leaves
-                    // the top beside the old value.
-                    true => {
-                        let mut next = base.clone();
-                        super::mutation_extension::extend_in_place_typing(&mut next, &x.hops, value.as_ref(), x.replaces, class_order(q), Some(&mut |l| self.force_lazy(bag, q.context, state, l))) && {
-                            *base = crate::model::file_analysis::join(base, &next, class_order(q));
-                            true
-                        }
-                    }
-                    false => {
-                        (std::mem::take(&mut on_head) && super::append_on_head(base, &x.hops, value.as_ref(), class_order(q)))
-                            || super::mutation_extension::extend_in_place_typing(base, &x.hops, value.as_ref(), x.replaces, class_order(q), Some(&mut |l| self.force_lazy(bag, q.context, state, l)))
+            }
+            let Some(base) = current.as_mut() else { continue };
+            // An append onto the head's own value is written down in its
+            // closed form at once, not one length per round.
+            // Only while the segment holds the head's value as it was
+            // read: past another edit it holds another list.
+            let changed = match x.weak {
+                // What the write leaves, joined with what stood: a
+                // write that replaces with a value nothing names leaves
+                // the top beside the old value.
+                true => {
+                    let mut next = base.clone();
+                    super::mutation_extension::extend_in_place_typing(&mut next, &x.hops, value.as_ref(), x.replaces, class_order(q), Some(&mut |l| self.force_lazy(bag, q.context, state, l))) && {
+                        *base = crate::model::file_analysis::join(base, &next, class_order(q));
+                        true
                     }
                 }
-            } else {
-                let mut next = base.clone();
-                // A slot's writes are arms of one value: an arm no type names says
-                // nothing about the others.
-                super::mutation_extension::extend_in_place_typing(&mut next, &x.hops, value.as_ref(), false, class_order(q), Some(&mut |l| self.force_lazy(bag, q.context, state, l))) && {
-                    *base = crate::model::file_analysis::join(base, &next, class_order(q));
-                    true
+                false => {
+                    (std::mem::take(&mut on_head) && super::append_on_head(base, &x.hops, value.as_ref(), class_order(q)))
+                        || super::mutation_extension::extend_in_place_typing(base, &x.hops, value.as_ref(), x.replaces, class_order(q), Some(&mut |l| self.force_lazy(bag, q.context, state, l)))
                 }
             };
             if changed {
@@ -6912,15 +6901,24 @@ impl ReducerRegistry {
         // loop's body does: the slot is one unknown over its own name, and
         // one that grows what another left (a push onto the slot's list)
         // settles where the unknown does.
-        if let (false, Some(base)) = (temporal, current.as_mut()) {
-            if !slot_writes.is_empty() {
-                let writes = slot_writes.iter().map(|(x, v)| (x.hops.clone(), v.clone())).collect();
-                *base = super::solver::engine::mint_aux(base.clone(), super::solver::engine::AuxOp::Relay { writes });
+        if !slot_writes.is_empty() {
+            let stood = current.take();
+            let made: Vec<InferredType> = stood.iter().cloned().chain(vivified).collect();
+            let made = crate::model::file_analysis::join_all(&made, order);
+            let named = slot_writes.iter().any(|(hops, v)| matches!(hops.first(), Some(crate::model::file_analysis::WriteKey::Hash(_))) && super::vivify(hops, v.as_ref(), true).is_some());
+            // With nothing there and nothing made, no write finds a place.
+            current = made.or_else(|| named.then_some(InferredType::Never)).map(|made| {
+                let laid = super::solver::engine::mint_aux(made, super::solver::engine::AuxOp::Relay { writes: slot_writes });
                 // Over values with no unknown in them the slot is a system
                 // of its own.
-                if !super::solver::engine::holds_frame_open_above(u32::MAX, base) {
-                    *base = state.solve_own(self, bag, base.clone(), q);
+                match super::solver::engine::holds_frame_open_above(u32::MAX, &laid) {
+                    true => laid,
+                    false => state.solve_own(self, bag, laid, q),
                 }
+            });
+            // Writes that leave what stood say nothing.
+            if current != stood {
+                last_effective = last_slot_write;
             }
         }
         let _ = keep!(laid.len());

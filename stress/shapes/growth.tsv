@@ -78,6 +78,8 @@ ring	--heatmap	work.steps
 ring	--heatmap	work.bytes
 shared-writes	--check	work.steps
 shared-writes	--check	work.bytes
+slot-push	--check	work.steps
+slot-push	--check	work.bytes
 slot-relay	--check	work.steps
 slot-relay	--check	work.bytes
 stages	--check	work.steps

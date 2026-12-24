@@ -2025,6 +2025,88 @@ fn escape_paths(by: &Escapes) -> Vec<Vec<crate::solver::graph::Step>> {
     crate::solver::graph::one_write_each(by.ways().iter().map(|(hops, replaces)| write_path(hops, *replaces)).collect())
 }
 
+/// A write of a slot: where it goes, and what it lays there.
+type SlotWrite<'w> = (&'w [crate::model::file_analysis::WriteKey], Option<KTerm>);
+
+/// The arms the writes add to the value `me` they are laid on, each any number
+/// of times and in any order.
+///
+/// A write under a named key says nothing of the other keys, so all of them
+/// are one hash: under each key what its own writes leave, an unknown of its
+/// own where one of them goes by what stands there. Laid on the whole value,
+/// each would be a copy of it.
+fn lay_writes(k: &mut Keyer, me: &KTerm, writes: Vec<SlotWrite>) -> Vec<KTerm> {
+    crate::util::stack::with_stack_headroom(|| lay_writes_here(k, me, writes))
+}
+
+fn lay_writes_here(k: &mut Keyer, me: &KTerm, writes: Vec<SlotWrite>) -> Vec<KTerm> {
+    use crate::model::file_analysis::{ListForm, SolverConst as C, WriteKey};
+    use crate::model::witnesses::mutation_extension::{named_keys, vivify};
+    use crate::solver::graph::Step;
+    let any = || KTerm::Const(C::Unknown);
+    let one = |mut ts: Vec<KTerm>| if ts.len() == 1 { ts.remove(0) } else { KTerm::Join(ts) };
+    // What a write makes where nothing stands, by its path alone.
+    let made = |hops: &[WriteKey], value: &Option<KTerm>| vivify(hops, value.as_ref().map(|_| &InferredType::Unknown), true);
+    let mut under: std::collections::BTreeMap<&str, Vec<SlotWrite>> = Default::default();
+    // The others, one for each place: what two leave in one is what either
+    // value would.
+    let mut placed: Vec<(Vec<Step>, Vec<KTerm>)> = Vec::new();
+    let mut at: HashMap<Vec<Step>, usize> = HashMap::default();
+    let mut edits = Vec::new();
+    for (hops, value) in writes {
+        match (hops.split_first(), value) {
+            (Some((WriteKey::Hash(key), below)), value) if made(hops, &value).is_some() => under.entry(key.as_str()).or_default().push((below, value)),
+            (_, None) => edits.push(write_path(hops, false)),
+            (_, Some(value)) => {
+                let path = write_path(hops, false);
+                let i = *at.entry(path.clone()).or_insert_with(|| {
+                    placed.push((path, Vec::new()));
+                    placed.len() - 1
+                });
+                placed[i].1.push(value);
+            }
+        }
+    }
+    let edits = crate::solver::graph::one_write_each(edits).into_iter().map(|path| (path, KTerm::Const(C::NoValue)));
+    let laid = placed.into_iter().map(|(path, values)| (path, one(values))).chain(edits);
+    let mut arms: Vec<KTerm> = laid.map(|(path, value)| KTerm::Extend(Box::new(me.clone()), path, Box::new(value))).collect();
+    if under.is_empty() {
+        return arms;
+    }
+    // A key only some of the writes make may be missing, or hold what the
+    // hash the others make does there, which other writes may fill too.
+    let some = under.len() > 1;
+    let mut keys = Vec::with_capacity(under.len());
+    for (key, writes) in under {
+        let (set, below): (Vec<SlotWrite>, Vec<SlotWrite>) = writes.into_iter().partition(|(hops, _)| hops.is_empty());
+        let mut held: Vec<KTerm> = set.into_iter().map(|(_, v)| v.unwrap_or_else(any)).collect();
+        if below.iter().all(|(hops, _)| named_keys(hops).is_some()) {
+            held.extend((!below.is_empty()).then(|| lay_writes(k, me, below)).into_iter().flatten());
+        } else {
+            for (hops, value) in below.iter().filter(|(hops, _)| !matches!(hops.first(), Some(WriteKey::Hash(_)))) {
+                held.extend(match made(hops, value) {
+                    // what it holds is the write's own value, on nothing
+                    Some(empty) => std::iter::once(KTerm::Extend(Box::new(KTerm::Const(C::Hope)), write_path(hops, false), Box::new(value.clone().unwrap_or(KTerm::Const(C::NoValue)))))
+                        .chain(matches!(empty, InferredType::HashWithKeys { .. }).then_some(KTerm::Value(empty)))
+                        .collect(),
+                    None => vec![any()],
+                });
+            }
+            let (here, slot) = k.own_unknown();
+            held.push(KTerm::Read(Box::new(me.clone()), vec![Step::UnderKey(key.to_string())]));
+            held.extend(lay_writes(k, &here, below));
+            k.is(slot, KTerm::Join(held));
+            held = vec![here];
+        }
+        if some {
+            held.extend([any(), KTerm::Const(C::Hope)]);
+        }
+        keys.push((key.to_string(), one(held)));
+    }
+    arms.push(KTerm::Hash { form: u8::from(ListForm::Ref), keys, rest: Some(Box::new((any(), any()))) });
+    arms
+}
+
 impl SysKey {
     /// The system of `eqs` (`lab/IR.md`: one SCC of every equation).
     pub fn of(eqs: &[Equation<'_>], rules: LangRules) -> Result<SysKey, Unspelled> {
@@ -2056,14 +2138,13 @@ impl SysKey {
                         }
                         AuxOp::Relay { writes } => {
                             let me = k.term(&itself)?;
-                            let mut arms = vec![base];
+                            let mut laid = Vec::with_capacity(writes.len());
                             for (hops, value) in writes {
-                                let value = match value {
-                                    Some(v) => stored(k.term(v)?),
-                                    None => KTerm::Const(C::NoValue),
-                                };
-                                arms.push(KTerm::Extend(Box::new(me.clone()), write_path(hops, false), Box::new(value)));
+                                let value = value.as_ref().map(|v| k.term(v).map(stored)).transpose()?;
+                                laid.push((&hops[..], value));
                             }
+                            let mut arms = vec![base];
+                            arms.extend(lay_writes(&mut k, &me, laid));
                             KTerm::Join(arms)
                         }
                         AuxOp::Opened { by } => {

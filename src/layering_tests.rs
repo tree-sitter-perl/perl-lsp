@@ -675,8 +675,8 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/witnesses/mutation_extension.rs", 99, "engine value rules: layer 3 (one join, write, part read) (the write; +1 typing the right sides a write looks into)"),
         ("model/witnesses/query.rs", 7, "engine value rules: layer 3 (one join, write, part read)"),
         ("model/witnesses/reducers.rs", 105, "engine value rules: layer 3 (one join, write, part read) (+1 a branch nothing types leaves a call of unknown count open)"),
-        ("model/witnesses/registry.rs", 410, "engine value rules: layer 3 (one join, write, part read); payload reads: layer 4 (+5 `HeldRun`: the values a run of calls may write, whether one is anything at all, and what stood under them; +2 `Filling`: the body a call's receivers are looked for in, and the case it is given; +14 `RoundCall`: arguments held as unknowns, what a call reads of it, and the top a further one takes; +1 `edge_row`: what takes a row's answer down; +7 `held_at`: what a write put under the keys asked for; +4 the read a later one continues from: what it is told, and whether writes are laid over it)"),
-        ("model/witnesses/solver/engine.rs", 107, "the typed bridge: deleted at layer 6 (+6 what an answer names: whether it names an open system, which names still settle, the one name many stand as; +2 `Closed::Lazy`: which right sides a write looks into; +1 `opened_closed`: the store read as a type)"),
+        ("model/witnesses/registry.rs", 414, "engine value rules: layer 3 (one join, write, part read); payload reads: layer 4 (+5 `HeldRun`: the values a run of calls may write, whether one is anything at all, and what stood under them; +2 `Filling`: the body a call's receivers are looked for in, and the case it is given; +14 `RoundCall`: arguments held as unknowns, what a call reads of it, and the top a further one takes; +1 `edge_row`: what takes a row's answer down; +7 `held_at`: what a write put under the keys asked for; +4 the read a later one continues from: what it is told, and whether writes are laid over it); +4 `slot_writes`: which writes of a slot a hash of named keys makes room for"),
+        ("model/witnesses/solver/engine.rs", 109, "the typed bridge: deleted at layer 6 (+6 what an answer names: whether it names an open system, which names still settle, the one name many stand as; +2 `Closed::Lazy`: which right sides a write looks into; +1 `opened_closed`: the store read as a type); +2 `lay_writes`: a write that gives no type, and what one makes where nothing stands"),
         ("model/witnesses/solver/mod.rs", 5, "the typed bridge: deleted at layer 6"),
         ("model/witnesses/solver/equations.rs", 5, "the stored form: layer 6 (what a digest hashes of each equation)"),
         ("model/witnesses/solver/stored.rs", 26, "the stored form: layer 6"),
@@ -783,7 +783,7 @@ fn stated_types_cross_the_plugin_api_at_counted_sites() {
 #[test]
 fn never_is_made_only_by_the_registry() {
     const SITES: &[(&str, usize, &str)] = &[
-        ("model/witnesses/registry.rs", 5, "an expression that states it leaves; a join's arm that no path comes out of; a call whose callee cannot come back; a read of a name a write unbound; the solver's least value an equation set aside reads for a name that answered nothing"),
+        ("model/witnesses/registry.rs", 6, "an expression that states it leaves; a join's arm that no path comes out of; a call whose callee cannot come back; a read of a name a write unbound; the solver's least value an equation set aside reads for a name that answered nothing; what a slot starts from where only its own writes fill it"),
         ("model/file_analysis/queries.rs", 1, "the call arms of `expr_type_whole`, which read a call's return beside the registry"),
     ];
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");

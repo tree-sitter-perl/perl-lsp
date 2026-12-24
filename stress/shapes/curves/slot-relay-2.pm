@@ -9,5 +9,5 @@ sub new { my ($c, @k) = @_; my $s = bless {}, $c; $s->{d} = $s->mk;
   return $s }
 sub mk { my $s = shift; return $s->{d} || {} }
 sub d { my $s = shift; return $s->{d} }
-sub use_it { my $o = Relay->new(1); return $o->d }
+sub use_it { my $o = Relay->new(1); return $o->d->{k1}->foo }
 1;

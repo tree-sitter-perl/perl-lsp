@@ -200,6 +200,26 @@ one does, loops included, and the rounds end (Lean: Solver/PartCells.lean,
 part's value may be as wide as its members is the cost that is left: N
 values of N different classes, never more than the leaves held.
 
+## The writes below a slot
+
+A slot (`$s->{d}` of any object of a class) is the least `S` that holds what
+stands and `extend(S, w)` for each write `w` below it, each run any number of
+times in any order. N writes laid on `S` are N copies of it, so `lay_writes`
+lays on it only what depends on it:
+
+- **Writes under named keys are one hash**, joined in once: a write to `a`
+  says nothing of `b`. A key only some of them make may be missing.
+- **A write that goes by what its key holds** (a push under `a`) makes that
+  key an unknown of its own, over what the slot's hashes hold there
+  (`Step::UnderKey`): nothing where the key is missing, and nothing of the
+  slot's other arms, which the write does not go into.
+- **Writes to one place that is no named key are one write** of either value.
+- **A write that makes nothing** (a `delete`, an escape) is laid on `S`,
+  those alike but for the key as one.
+
+The first three are proved the same least `S` (Lean: Relay.lean, on the laws
+of a hash's join it lists, which our code is tested for and not proved).
+
 ## Costs
 
 A store holds one cell per term node plus the cells its reads and writes
