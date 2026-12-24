@@ -159,8 +159,8 @@ impl FileAnalysis {
     }
 
     /// The declarations a value's dispatch reads, here and through `module_index`.
-    fn classes_in_reach<'a>(&'a self, module_index: Option<&'a dyn CrossFileLookup>) -> ClassesInReach<'a> {
-        ClassesInReach { file: self, index: module_index }
+    fn classes_in_reach<'a>(&'a self, module_index: Option<&'a dyn CrossFileLookup>) -> impl ClassTable + 'a {
+        self.bag_context(module_index)
     }
 
     /// The class a member access on one value dispatches to first
@@ -263,16 +263,6 @@ impl FileAnalysis {
     /// (`Value::named_by_dispatch`).
     pub fn named_by_dispatch(&self, t: InferredType, module_index: Option<&dyn CrossFileLookup>) -> InferredType {
         t.named_by_dispatch(&self.classes_in_reach(module_index))
-    }
-
-    /// Does a class by this exact name exist — locally (a Class/Package
-    /// symbol) or as a cached module? The existence gate behind the
-    /// exact-spelling dispatch refinement.
-    fn class_exists(&self, name: &str, module_index: Option<&dyn CrossFileLookup>) -> bool {
-        self.symbols
-            .types_named(name)
-            .next().is_some()
-            || module_index.is_some_and(|mi| mi.get_cached(name, Acquire::Land).is_some())
     }
 
     /// The classes a member access dispatches on under `policy` — one per
@@ -443,14 +433,14 @@ impl FileAnalysis {
     ///
     /// `cn` passes through unchanged unless it is a single-segment name
     /// that names no known class (the only moniker shape), so ordinary
-    /// receivers pay only a `class_exists` check.
+    /// receivers pay only a lookup of that name.
     pub(crate) fn resolve_dbic_source_moniker(
         &self,
         cn: String,
         schema_hint: Option<&str>,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Option<String> {
-        dbic_row_class(cn, schema_hint, self.names(), &|name| self.class_exists(name, None), module_index?)
+        self.classes_in_reach(module_index).source_class(&cn, schema_hint)
     }
 
     /// Is `class` a DBIC result class — transitively `isa DBIx::Class`
@@ -1449,11 +1439,8 @@ impl FileAnalysis {
 }
 
 /// The result class a DBIC source moniker names, when the file or the
-/// index holds it (`FileAnalysis::resolve_dbic_source_moniker`), for a
-/// reader holding only the file's spellings and what it declares: the
-/// dispatch ladder and the registry's receiver lookup ask the same
-/// question and get the same class.
-pub(crate) fn dbic_row_class(
+/// index holds it.
+fn dbic_row_class(
     cn: String,
     schema_hint: Option<&str>,
     names: &NameSpellings,
@@ -1581,15 +1568,12 @@ fn settle_params(params: &[ParamInfo]) -> std::borrow::Cow<'_, [ParamInfo]> {
 }
 
 /// The declarations a dispatch reads: this file's, and the index's where
-/// one is in hand.
-struct ClassesInReach<'a> {
-    file: &'a FileAnalysis,
-    index: Option<&'a dyn CrossFileLookup>,
-}
-
-impl ClassTable for ClassesInReach<'_> {
+/// one is in hand. The query context holds both, so a receiver a query
+/// types and one a navigation reads look in the same classes.
+impl ClassTable for crate::model::witnesses::BagContext<'_> {
     fn declares(&self, class: &str) -> bool {
-        self.file.class_exists(class, self.index)
+        self.symbols.types_named(class).next().is_some()
+            || self.index.lookup().is_some_and(|mi| mi.get_cached(class, Acquire::Land).is_some())
     }
 
     /// This file's `specializes` edges, then the index's spec map. A
@@ -1604,11 +1588,10 @@ impl ClassTable for ClassesInReach<'_> {
                 }
             }
         };
-        let pack = &self.file.pack;
-        for (spec, _) in pack.specializes.iter().filter(|(_, primary)| *primary == base) {
-            add(spec.clone(), pack.template_params.get(spec).cloned());
+        for (spec, _) in self.pack.specializes.iter().filter(|(_, primary)| *primary == base) {
+            add(spec.clone(), self.pack.template_params.get(spec).cloned());
         }
-        if let Some(idx) = self.index {
+        if let Some(idx) = self.index.lookup() {
             for (spec, module) in idx.direct_specializations_of(base) {
                 let params = indexed_template_params(idx, &module, &spec);
                 add(spec, params);
@@ -1618,12 +1601,13 @@ impl ClassTable for ClassesInReach<'_> {
     }
 
     fn template_params(&self, class: &str) -> Vec<String> {
-        let here = self.file.pack.template_params.get(class).cloned();
-        here.or_else(|| indexed_template_params(self.index?, class, class)).unwrap_or_default()
+        let here = self.pack.template_params.get(class).cloned();
+        here.or_else(|| indexed_template_params(self.index.lookup()?, class, class)).unwrap_or_default()
     }
 
     fn source_class(&self, moniker: &str, schema: Option<&str>) -> Option<String> {
-        self.file.resolve_dbic_source_moniker(moniker.to_string(), schema, self.index)
+        let declared_here = |name: &str| self.symbols.types_named(name).next().is_some();
+        dbic_row_class(moniker.to_string(), schema, &self.pack.names, &declared_here, self.index.lookup()?)
     }
 }
 

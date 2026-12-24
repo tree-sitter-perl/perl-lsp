@@ -401,6 +401,7 @@ impl FileAnalysis {
             file: self.origin(),
             scopes: &self.scopes,
             symbols: self.symbols(),
+            pack: &self.pack,
             index,
             package_parents: &self.packages,
             app_surface_consumers: &self.plugin.app_surface_consumers,

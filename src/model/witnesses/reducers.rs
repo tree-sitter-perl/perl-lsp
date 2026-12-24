@@ -774,6 +774,9 @@ pub struct BagContext<'a> {
     /// The bag's file's symbols: a variable place's binding names its
     /// declaration. Empty for a copy whose symbols were evicted.
     pub symbols: &'a crate::model::file_analysis::SymbolTable,
+    /// The bag's file's templates and spellings: where a member access on
+    /// an instance looks (`ClassTable`).
+    pub pack: &'a crate::model::file_analysis::PackFacts,
     /// The index, reachable only through a handle that records each
     /// question as an exit (`IndexReads`).
     pub index: super::IndexReads<'a>,
