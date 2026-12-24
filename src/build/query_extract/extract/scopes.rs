@@ -186,7 +186,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                     st.context_stack.pop();
                 }
                 let value = identity
-                    .unwrap_or_else(|| anchored.unwrap_or_else(|| e.text.clone()));
+                    .unwrap_or_else(|| anchored.unwrap_or_else(|| e.text.to_string()));
                 if kind == ContextKind::Namespace {
                     let end = st.out.scopes[st.cur_scope.0 as usize].span.end;
                     open_section(st, &value, Span { start: e.span().start, end }, SectionKind::Statement);

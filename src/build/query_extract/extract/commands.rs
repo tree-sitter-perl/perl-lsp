@@ -15,7 +15,7 @@ pub(super) struct State {
 pub(super) fn handle(st: &mut ExtractState, e: &Event) {
     // An argument is counted through its command's match.
     if e.cap == Capture::Cmd(CmdCap::Name) {
-        st.commands.cmd_names.insert(e.match_id, (e.text.clone(), e.span(), st.cur_scope));
+        st.commands.cmd_names.insert(e.match_id, (e.text.to_string(), e.span(), st.cur_scope));
     }
 }
 
