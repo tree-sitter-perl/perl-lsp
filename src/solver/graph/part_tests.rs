@@ -123,3 +123,30 @@ fn what_a_join_gains_is_cut_with_what_it_holds() {
     });
     assert_eq!(got, [TOP, BASE_AND_THREE]);
 }
+
+/// `$x = {a => 1} | {a => 's'} | {b => 1} | {c => 1} | $x read as stored`:
+/// the literals are settled before the loop is, and the join that holds them
+/// is the loop's. Valued with them it would name a cell for `a` that nothing
+/// remembers, and its own rounds would make another.
+#[test]
+fn a_held_join_waits_for_the_settle_it_is_in() {
+    let mut s = Store::with_config(SolveConfig::new(&NoRules));
+    let start = s.next_node();
+    let x = s.hole();
+    let mut of: Vec<N> = [("a", "Numeric"), ("a", "String"), ("b", "Numeric"), ("c", "Numeric")]
+        .map(|(key, kind)| {
+            let v = s.atom(kind);
+            let v = s.read(v, &[Step::P(PStep::Stored)]);
+            s.lit_hash(0, vec![(key.into(), Slot { n: v })], None)
+        })
+        .to_vec();
+    of.push(s.read(x, &[Step::P(PStep::Present)]));
+    let all = s.join(&of);
+    s.fill_hole(x, all);
+    s.seal(start);
+    s.settle_closed(start);
+    s.settle();
+    let maybe = |of: &str| format!(r#"{{"Hopefully":{of}}}"#);
+    let (a, one) = (maybe(r#"{"Union":["Numeric","String"]}"#), maybe(r#""Numeric""#));
+    assert_eq!(shown(&mut s, x), format!(r#"{{"HashWithKeys":{{"form":0,"keys":{{"Def":[["a",{a}],["b",{one}],["c",{one}]]}},"rest":null}}}}"#));
+}

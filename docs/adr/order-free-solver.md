@@ -188,6 +188,9 @@ members as one `Op::Part`, and a join that takes the join in takes its part.
   members, members first, before a round reads it
   (`Store::bring_parts_current`). Left to the rounds it would tell of them
   late, and a join that heard of others first may have been cut for good.
+- **A part is valued in the settle it belongs to** (`Readers::values`).
+  Brought up to date with a member that settles before it, it would name
+  joins that settle forgets.
 - **A step over a join goes to each member** (`part_by_member`): a stored
   read or an escape of a part is the part of that step of its members.
 
