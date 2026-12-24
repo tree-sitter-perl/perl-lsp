@@ -152,6 +152,12 @@ unavoidable but must be principled and stable (rule #10: not "is this path
 documents → workspace_index → module_index tier priority (duplicates *within* a
 tier are the gap).
 
+Between a project file and an installed one the question is settled, by path
+as `require` settles it: `lib/Class/DBI.pm` hides the installed `Class::DBI`,
+and a file elsewhere that says `package Class::DBI;` adds to it and hides
+nothing (`CachedModule::loads_as`, `docs/adr/file-store-and-resolve.md`). What
+is open is two project files.
+
 The principled shape ranks by a typed `FileRole` computed once at index time
 and carried on the entry: prefer the file whose path best matches the package
 name (`Bugzilla::Foo` → `lib/Bugzilla/Foo.pm`), then `lib/` over

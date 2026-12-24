@@ -770,20 +770,34 @@ impl CrossFileLookup for ModuleIndex {
     }
 
     fn def_candidates(&self, name: &str, acquire: Acquire) -> Vec<Arc<CachedModule>> {
+        let (mut alternatives, additions) = self.def_candidates_split(name, acquire);
+        alternatives.extend(additions);
+        alternatives
+    }
+
+    fn def_candidates_split(&self, name: &str, acquire: Acquire) -> crate::model::file_analysis::SplitCandidates {
+        if acquire == Acquire::Land && self.owes_landing(name) {
+            self.get_cached(name, acquire);
+        }
         // Copied out before the fallback: a guard held into `get_cached`
         // would block the landing it may wait for.
-        let held = self.core.all_defs.get(name).map(|cands| cands.to_vec());
+        let held = self.core.all_defs.get(name).map(|cands| (cands.to_vec(), cands.has_additions()));
         match held {
-            Some(mut cands) if !cands.is_empty() => {
+            Some((mut cands, has_additions)) if !cands.is_empty() => {
                 cands.retain(|c| self.core.placed_now(&c.path, name));
-                cands
+                // A project file a load finds hides the installed ones, and
+                // what the project declares beside it keeps its order.
+                if !has_additions || self.core.project_answers(name) {
+                    return (cands, Vec::new());
+                }
+                cands.into_iter().partition(|c| c.loads_as(name))
             }
             // No workspace candidates: fall back to the name-slot winner.
             // The @INC tier lands here — single-provider by CURRENT
             // construction (one resolve per name), not by Perl semantics:
             // @INC is per-entrypoint, so the honest shape there is the same
             // candidate relation scoped by the asker's @INC.
-            _ => self.get_cached(name, acquire).into_iter().collect(),
+            _ => (self.get_cached(name, acquire).into_iter().collect(), Vec::new()),
         }
     }
 

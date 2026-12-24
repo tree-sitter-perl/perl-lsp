@@ -11,31 +11,50 @@ use super::*;
 /// tree whose files all declare into `main`) the hottest thing in a run.
 /// One entry per path — a re-registered file replaces its own candidate.
 #[derive(Default, Clone)]
-pub struct DefCandidates(Vec<Arc<CachedModule>>);
+pub struct DefCandidates {
+    files: Vec<Arc<CachedModule>>,
+    /// How many of `files` a load of the name finds
+    /// (`CachedModule::loads_as`). Counted at the write, so a read of a name
+    /// hundreds of files declare and none loads as (`main`) compares no path.
+    loading: usize,
+}
 
 impl DefCandidates {
-    pub fn upsert(&mut self, cand: Arc<CachedModule>) {
-        match self.0.binary_search_by(|c| c.path.cmp(&cand.path)) {
-            Ok(i) => self.0[i] = cand,
-            Err(i) => self.0.insert(i, cand),
+    /// Add `cand`, which declares `name`, the name this set is filed under.
+    pub fn upsert(&mut self, name: &str, cand: Arc<CachedModule>) {
+        match self.files.binary_search_by(|c| c.path.cmp(&cand.path)) {
+            Ok(i) => {
+                self.loading -= usize::from(self.files[i].loads_as(name));
+                self.loading += usize::from(cand.loads_as(name));
+                self.files[i] = cand;
+            }
+            Err(i) => {
+                self.loading += usize::from(cand.loads_as(name));
+                self.files.insert(i, cand);
+            }
         }
     }
 
-    pub fn remove_path(&mut self, path: &std::path::Path) {
-        if let Ok(i) = self.0.binary_search_by(|c| c.path.as_path().cmp(path)) {
-            self.0.remove(i);
+    pub fn remove_path(&mut self, name: &str, path: &std::path::Path) {
+        if let Ok(i) = self.files.binary_search_by(|c| c.path.as_path().cmp(path)) {
+            self.loading -= usize::from(self.files.remove(i).loads_as(name));
         }
     }
 
     pub fn to_vec(&self) -> Vec<Arc<CachedModule>> {
-        self.0.clone()
+        self.files.clone()
+    }
+
+    /// Whether a load of the name finds some of these files and not others.
+    pub fn has_additions(&self) -> bool {
+        self.loading != 0 && self.loading != self.files.len()
     }
 }
 
 impl std::ops::Deref for DefCandidates {
     type Target = [Arc<CachedModule>];
     fn deref(&self) -> &Self::Target {
-        &self.0
+        &self.files
     }
 }
 

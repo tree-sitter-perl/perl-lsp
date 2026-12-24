@@ -863,7 +863,7 @@ fn enriched_present_default_is_the_raw_bag() {
             member_ends,
             get_cached_scoped,
             def_candidates,
-            leaf_def_candidates,
+            def_candidates_split, leaf_def_candidates,
             module_member_target,
             visible_def_candidates,
             visible_def_candidates_widening,
@@ -2671,17 +2671,17 @@ fn def_candidates_hold_path_order_under_any_insert_order() {
     let c = parse_source_to_cached("package C; 1;", "C");
     let mut bucket = DefCandidates::default();
     for m in [&b, &c, &a] {
-        bucket.upsert(m.clone());
+        bucket.upsert("main", m.clone());
     }
     let paths = |d: &DefCandidates| d.iter().map(|m| m.path.clone()).collect::<Vec<_>>();
     assert_eq!(paths(&bucket), vec![a.path.clone(), b.path.clone(), c.path.clone()]);
 
     let b2 = parse_source_to_cached("package B; sub f {} 1;", "B");
-    bucket.upsert(b2.clone());
+    bucket.upsert("main", b2.clone());
     assert_eq!(bucket.len(), 3);
     assert!(Arc::ptr_eq(&bucket[1], &b2));
 
-    bucket.remove_path(&a.path);
+    bucket.remove_path("main", &a.path);
     assert_eq!(paths(&bucket), vec![b.path.clone(), c.path.clone()]);
 }
 
@@ -3065,6 +3065,75 @@ fn a_name_the_project_holds_is_answered_without_the_tier() {
     idx.wait_idle();
     assert_eq!(idx.get_cached("Twin", Acquire::Land).map(|c| c.path.clone()), Some(installed.clone()), "the reopened ask lands the installed copy");
     assert_eq!(idx.file_role(&installed), Some(FileRole::Dependency));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Shadowing goes by the file a load would find. `lib/My/Extras.pm` and a
+/// thousand-package declarations file both say `package Installed::Thing;`,
+/// and neither sits at `Installed/Thing.pm`: the installed module still
+/// lands, takes the slot, and answers first, with what they add behind it.
+/// A patched copy at the module's own path still hides it.
+#[test]
+fn only_a_file_at_the_module_s_path_hides_an_installed_one() {
+    use crate::build::dependency_map::Ask;
+    use crate::model::file_analysis::{CrossFileLookup, FileRole, PackVisibility, ScopedLookup};
+    use crate::util::canonical_path::CanonicalPath;
+    let base = std::env::temp_dir().join(format!(
+        "path-shadowing-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    for d in ["inc/Installed", "inc/Extras", "proj/lib/My", "proj/patched/Installed"] {
+        std::fs::create_dir_all(base.join(d)).unwrap();
+    }
+    let base = CanonicalPath::resolve(base).into_path_buf();
+    std::fs::write(base.join("inc/Installed/Thing.pm"), "package Installed::Thing;\nsub theirs { 1 }\n1;\n").unwrap();
+    std::fs::write(base.join("inc/Extras/Base.pm"), "package Extras::Base;\nsub b { 1 }\n1;\n").unwrap();
+    let installed = CanonicalPath::resolve(base.join("inc/Installed/Thing.pm"));
+
+    let idx = ModuleIndex::new_for_test();
+    idx.set_search_roots_for_test(&[base.join("proj/lib"), base.join("inc")]);
+    idx.set_workspace_root(Some(&crate::util::canonical_path::WorkspaceRoot::resolve(base.join("proj"))));
+    idx.reads_wait_for_landings();
+    let mut parser = crate::index::module_resolver::create_parser();
+    let mut register = |rel: &str, src: &str| {
+        let path = base.join(rel);
+        std::fs::write(&path, src).unwrap();
+        let tree = parser.parse(src, None).unwrap();
+        idx.register_workspace_module(path.clone(), Arc::new(crate::build::builder::build(&tree, src.as_bytes())));
+        CanonicalPath::resolve(path)
+    };
+    let extras = register(
+        "proj/lib/My/Extras.pm",
+        "package Installed::Thing;\nour @ISA = ('Extras::Base');\nsub ours { 1 }\npackage My::Extras;\n1;\n",
+    );
+
+    // Nothing asked yet: a read of the name lands the installed file before
+    // it answers.
+    let paths = |c: Vec<Arc<CachedModule>>| c.iter().map(|m| m.path.clone()).collect::<Vec<_>>();
+    assert_eq!(paths(idx.def_candidates("Installed::Thing", Acquire::Land)), [installed.clone(), extras.clone()]);
+    assert_eq!(idx.get_cached("Installed::Thing", Acquire::Land).map(|c| c.path.clone()), Some(installed.clone()));
+    assert_eq!(idx.file_role(&installed), Some(FileRole::Dependency));
+
+    // An asker's own search path ranks `lib/` first, and still finds the
+    // installed file first; what the project adds is found too.
+    let asker = build_fa("package App;\n1;\n");
+    let scoped = ScopedLookup::for_origin(&idx, &asker, None, PackVisibility::Host);
+    assert_eq!(paths(scoped.visible_def_candidates("Installed::Thing", Acquire::Land)), [installed.clone(), extras.clone()]);
+    let holder = |sub: &str| scoped.candidate_defining_sub("Installed::Thing", sub).map(|c| c.path.clone());
+    assert_eq!(holder("theirs"), Some(installed.clone()));
+    assert_eq!(holder("ours"), Some(extras.clone()));
+
+    // The file that adds to the package is still descended from.
+    idx.wait_idle();
+    let parent = CanonicalPath::resolve(base.join("inc/Extras/Base.pm"));
+    assert_eq!(idx.file_role(&parent), Some(FileRole::Dependency), "the parent the project's file names lands");
+
+    // A patched copy sits where the module does, under a root we don't know.
+    let patched = register("proj/patched/Installed/Thing.pm", "package Installed::Thing;\nsub theirs { 2 }\n1;\n");
+    assert_eq!(idx.get_cached("Installed::Thing", Acquire::Land).map(|c| c.path.clone()), Some(patched.clone()));
+    idx.unregister_workspace_path(patched.as_path());
+    assert_eq!(idx.get_cached("Installed::Thing", Acquire::Land).map(|c| c.path.clone()), Some(installed));
     let _ = std::fs::remove_dir_all(&base);
 }
 
