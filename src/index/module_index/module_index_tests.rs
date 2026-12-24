@@ -943,7 +943,7 @@ fn enriched_present_default_is_the_raw_bag() {
             workspace_root_path,
             module_path_cached,
             is_scoped,
-            visibility_scope,
+            include_scope,
             flat_scope,
             for_each_cached_file, for_each_class_name,
             for_each_workspace_file,
