@@ -3525,6 +3525,31 @@ fn a_loop_over_an_exit_answering_nothing_reads_its_writes_with_rows_on() {
     assert_eq!(t, Some(InferredType::Hopefully(Box::new(prod_or_more))));
 }
 
+/// The same loop when the exit is itself another file's row, which asks on
+/// into a class no file declares (`Far->go`), or into a sub that calls
+/// itself: closing what that question set aside leaves the loop this row
+/// still holds to its own reader, so the elements it writes are read.
+#[test]
+fn a_question_asked_inside_a_row_closes_none_of_the_row_s_unknowns() {
+    let obj = parse_source_to_cached(
+        "package Obj;\nsub new_from_hash { my ($class, $h) = @_; return bless $h, $class }\nsub _do_list_select { my ($class) = @_; my $objects = Ext->fetch(); foreach my $object (@$objects) { $object = $class->new_from_hash($object); } return $objects }\nsub get_all { my $class = shift; return @{$class->_do_list_select()} }\n1;\n",
+        "Obj",
+    );
+    let prod = parse_source_to_cached("package Prod;\nuse parent -norequire, 'Obj';\n1;\n", "Prod");
+    let src = "use Prod;\nmy @products = Prod->get_all;\nmy $b = $products[1];\n1;\n";
+    let names_prod = |t: &Option<InferredType>| t.as_ref().is_some_and(|t| t.receiver_arms().iter().any(|a| matches!(a, InferredType::ClassName(c) if c == "Prod")));
+    for (fetch, far) in [
+        ("return Far->go($c)", "sub other { 1 }"),
+        ("return Far::go(1)", "sub go { stop(@_) }\nsub stop { print 1; return Far::go(2) }"),
+    ] {
+        let ext = parse_source_to_cached(&format!("package Ext;\nsub fetch {{ my $c = shift; {fetch} }}\n1;\n"), "Ext");
+        let far = parse_source_to_cached(&format!("package Far;\n{far}\n1;\n"), "Far");
+        let [off, on] = read_rows_off_and_on(&[&obj, &prod, &ext, &far], src, "$b", tree_sitter::Point::new(3, 0));
+        assert!(names_prod(&off), "{fetch}: decoding the files reads the elements the loop writes: {off:?}");
+        assert_eq!(on, off, "{fetch}: rows on reads as rows off");
+    }
+}
+
 /// A write whose value is still held (`$public->{id} = $t->id`, the call
 /// filled later) steps to the unknown it was read from: the reader takes
 /// no step there, and the answer is the hash the file builds, never the
