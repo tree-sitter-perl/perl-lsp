@@ -1127,6 +1127,27 @@ impl WriteKey {
         matches!(self, WriteKey::Hash(_) | WriteKey::Index(_))
     }
 
+    /// The step from a container to the part a write at this key reaches:
+    /// a key the write does not name reaches any of its kind's slots.
+    pub fn step(&self) -> super::PathStep {
+        use super::{PathStep, Slot, Slots};
+        match self {
+            WriteKey::Hash(k) | WriteKey::Default(k) => PathStep::Hash(Slots::One(Slot::Const(k.clone()))),
+            WriteKey::Index(i) => PathStep::Array(Slots::One(Slot::Const(i64::from(*i)))),
+            WriteKey::AnyKey | WriteKey::Merge => PathStep::Hash(Slots::All),
+            WriteKey::AnyIndex
+            | WriteKey::Append
+            | WriteKey::Shift
+            | WriteKey::Pop
+            | WriteKey::Prepend
+            | WriteKey::Extend
+            | WriteKey::Insert
+            | WriteKey::Reorder => PathStep::Array(Slots::All),
+            // Whatever the value refers to, its kind unsaid.
+            WriteKey::Unknown | WriteKey::AnyEntry | WriteKey::Clear | WriteKey::Admits(_) | WriteKey::Remove => PathStep::Deref,
+        }
+    }
+
     /// Whether a write through `hops` takes its place out of its container.
     pub fn removes(hops: &[WriteKey]) -> bool {
         hops.last() == Some(&WriteKey::Remove)

@@ -194,8 +194,8 @@ pub trait EngineRules: Sync {
     /// language takes a class's name for the class
     /// (`LangRules::class_name_is_class`).
     fn names_class(&self, v: &super::ty::OpaqueValue) -> Option<String>;
-    /// Whether the value stands for one still being solved (a pass's
-    /// value): it names a value to come, so it counts toward no width.
+    /// Whether the value stands for one still to come (a pass's value, a
+    /// right side nobody has typed): it counts toward no width.
     fn is_placeholder(&self, v: &super::ty::OpaqueValue) -> bool;
 }
 
@@ -845,7 +845,7 @@ pub struct Core {
     isa_asked: HashMap<(Name, Name), bool>,
     /// The class each opaque atom is an object of (`EngineRules::class_name`).
     opaque_class: HashMap<Name, Option<Name>>,
-    /// The atoms that stand for a value still being solved
+    /// The atoms that stand for a value still to come
     /// (`EngineRules::is_placeholder`): no width counts them.
     placeholders: HashSet<Name>,
     /// Every static write by its cell: what a `Below` of it lays.

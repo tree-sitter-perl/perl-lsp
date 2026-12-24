@@ -140,7 +140,7 @@ impl EngineRules for SolverRules {
     }
 
     fn is_placeholder(&self, v: &OpaqueValue) -> bool {
-        value_of(v).is_some_and(InferredType::is_pending)
+        value_of(v).is_some_and(InferredType::is_to_come)
     }
 
     fn names_class(&self, v: &OpaqueValue) -> Option<String> {
