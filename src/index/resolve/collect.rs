@@ -122,9 +122,8 @@ pub(super) fn pack_member_of(
             // whether the scope is a struct (`dynamic`) or a namespace
             // (`level`), without depending on how either tags package.
             matches!(s.kind, SymKind::Enumerator)
-                && fa.symbols().iter().any(|c| {
-                    owners.iter().any(|o| o == &c.name)
-                        && c.span != s.span
+                && owners.iter().flat_map(|o| fa.symbols().named(o)).any(|c| {
+                    c.span != s.span
                         && (c.span.start.row, c.span.start.column)
                             <= (s.span.start.row, s.span.start.column)
                         && (s.span.end.row, s.span.end.column)
@@ -143,21 +142,15 @@ pub(super) fn pack_member_of(
 /// qualifier).
 pub(super) fn pack_inline_owner_set(fa: &crate::model::file_analysis::FileAnalysis, owner: &str) -> Vec<String> {
     let mut owners = vec![owner.to_string()];
-    loop {
-        let mut grew = false;
-        for s in fa.symbols() {
-            if s.kind == SymKind::Package
-                && s.flags.contains(crate::model::file_analysis::SymbolFlags::INLINE)
-                && s.package.as_deref().is_some_and(|p| owners.iter().any(|o| o == p))
-                && !owners.contains(&s.name)
-            {
-                owners.push(s.name.clone());
-                grew = true;
+    let mut asked = 0;
+    while let Some(parent) = owners.get(asked) {
+        let inline: Vec<&str> = fa.symbols().inline_namespaces_in(parent).map(|s| s.name.as_str()).collect();
+        for name in inline {
+            if !owners.iter().any(|o| o == name) {
+                owners.push(name.to_string());
             }
         }
-        if !grew {
-            break;
-        }
+        asked += 1;
     }
     owners
 }
@@ -307,7 +300,7 @@ pub(super) fn pack_symbol_def_location(
     // (bodied, local, path, row, col) — the bodied/local flags are inverted
     // in the sort below so `true` ranks first.
     let mut candidates: Vec<(bool, bool, PathBuf, usize, usize, RefLocation)> = Vec::new();
-    for sym in analysis.symbols().iter().filter(|s| s.name == name && wanted(&s.kind)) {
+    for sym in analysis.symbols().named(name).filter(|s| wanted(&s.kind)) {
         candidates.push((
             has_body(analysis, sym),
             true,
@@ -327,7 +320,7 @@ pub(super) fn pack_symbol_def_location(
             continue;
         }
         let whole = module_index.whole_present(&cached);
-        for sym in whole.symbols().iter().filter(|s| s.name == name && wanted(&s.kind)) {
+        for sym in whole.symbols().named(name).filter(|s| wanted(&s.kind)) {
             candidates.push((
                 has_body(&whole, sym),
                 false,
@@ -499,8 +492,8 @@ pub(super) fn pack_class_def_paths(
     let origin_declares = |c: &str| {
         origin
             .symbols()
-            .iter()
-            .any(|s| matches!(s.kind, SymKind::Class) && s.name == c)
+            .types_named(c)
+            .any(|s| matches!(s.kind, SymKind::Class))
     };
     let mut out: Vec<String> = Vec::new();
     for c in classes {
@@ -532,7 +525,7 @@ pub(super) fn span_is_folded_name(
     include_calls: bool,
     literal_name: &str,
 ) -> bool {
-    analysis.refs().iter().any(|r| {
+    analysis.refs().starting_at(span.start).any(|r| {
         (matches!(r.kind, RefKind::Variable | RefKind::ContainerAccess)
             || (include_calls && matches!(r.kind, RefKind::FunctionCall | RefKind::ImportedName | RefKind::Bareword)))
             && r.span == span
@@ -540,12 +533,32 @@ pub(super) fn span_is_folded_name(
     })
 }
 
+/// The symbols of `analysis` that declare `target`, in symbol order. A
+/// method is looked up in the classes it may be declared in: every class of
+/// a file can declare the same name.
+pub(super) fn declarations_of<'a>(
+    target: &TargetRef,
+    analysis: &'a FileAnalysis,
+    module_index: Option<&dyn CrossFileLookup>,
+) -> Vec<&'a crate::model::file_analysis::Symbol> {
+    let table = analysis.symbols();
+    let mut named: Vec<_> = match &target.kind {
+        TargetKind::Method { class } => std::iter::once(class)
+            .chain(&target.method_classes)
+            .flat_map(|class| table.named_in(&target.name, Some(class)))
+            .collect(),
+        _ => table.named(&target.name).collect(),
+    };
+    named.sort_unstable_by_key(|s| s.id);
+    named.dedup_by_key(|s| s.id);
+    named.retain(|s| symbol_defines_target(s, target, analysis, module_index));
+    named
+}
+
 /// True when `sym` is a declaration of `target` (decl-span match).
-/// Shared by `collect_from_analysis` (to emit decl locations) and
-/// `mask_for_target` (to decide whether the def lives in editable space).
 /// `analysis` is the file the symbol lives in — the structural gates
 /// (class-content, macro spans) need its scopes/macro table.
-pub(super) fn symbol_defines_target(
+fn symbol_defines_target(
     sym: &crate::model::file_analysis::Symbol,
     target: &TargetRef,
     analysis: &FileAnalysis,
@@ -725,7 +738,7 @@ pub fn references_mask_for(
 ) -> RoleMask {
     let mut found_in_editable = false;
     files.for_each_open(|_url, doc| {
-        if doc.analysis.symbols().iter().any(|s| symbol_defines_target(s, target, &doc.analysis, module_index)) {
+        if !declarations_of(target, &doc.analysis, module_index).is_empty() {
             found_in_editable = true;
         }
     });
@@ -733,7 +746,7 @@ pub fn references_mask_for(
         found_in_editable = editable_copy_satisfies(
             module_index,
             &retrieval_keys(target),
-            &|fa: &FileAnalysis| fa.symbols().iter().any(|s| symbol_defines_target(s, target, fa, module_index)),
+            &|fa: &FileAnalysis| !declarations_of(target, fa, module_index).is_empty(),
         );
     }
     // A class-keyed Method target whose decl we can't see in editable
@@ -746,9 +759,7 @@ pub fn references_mask_for(
                 module_index,
                 &[crate::model::file_analysis::name_match_key(class, &target.names)],
                 &|fa: &FileAnalysis| {
-                    fa.symbols().iter().any(|s| {
-                        matches!(s.kind, SymKind::Package | SymKind::Class) && s.name == *class
-                    })
+                    fa.symbols().types_named(class).next().is_some()
                 },
             );
         }
@@ -790,15 +801,12 @@ pub(super) fn collect_package_var(
             && s.package.as_deref() == Some(package)
             && s.name == name
     };
-    for sym in analysis.symbols() {
-        if matches!(&sym.detail, SymbolDetail::Variable { decl_kind, .. } if decl_kind.is_package_global())
-            && sym.package.as_deref() == Some(package)
-            && sym.name == name
-        {
+    for sym in analysis.symbols().named_in(name, Some(package)) {
+        if matches!(&sym.detail, SymbolDetail::Variable { decl_kind, .. } if decl_kind.is_package_global()) {
             out.push(RefLocation::at(key.clone(), tail(sym.selection_span), AccessKind::Declaration));
         }
     }
-    for r in analysis.refs() {
+    for r in analysis.refs_named(name) {
         if !matches!(r.kind, RefKind::Variable | RefKind::ContainerAccess) {
             continue;
         }
@@ -844,20 +852,6 @@ pub(super) fn file_sees_target_ids(
         || target.def_paths.iter().zip(ids).any(|(d, id)| {
             d == file_str || id.is_some_and(|id| analysis.pack.include_closure.contains_id(id))
         })
-}
-
-/// The refs of `analysis` that can match `name` under any matcher arm — the
-/// in-file half of the relational narrowing (`RefTable::by_key`), in ref
-/// order. Callers iterate this instead of the whole ref vec.
-pub(super) fn refs_keyed<'a>(
-    analysis: &'a FileAnalysis,
-    name: &str,
-) -> impl Iterator<Item = &'a crate::model::file_analysis::Ref> + 'a {
-    let refs = analysis.refs();
-    analysis
-        .ref_indices_keyed(&crate::model::file_analysis::name_match_key(name, analysis.names()))
-        .iter()
-        .map(move |&i| &refs[i])
 }
 
 /// Per-walk scratch for facts that depend on the TARGET alone, not on the
@@ -993,14 +987,9 @@ pub(super) fn collect_from_analysis(
         !(foldable && span_is_folded_name(analysis, span, folds_through_calls, &target.name))
     };
 
-    // Include declaration spans when this file defines the target. Name
-    // equality is `symbol_defines_target`'s first gate, so only the
-    // same-named symbols can pass (in symbol order, as the vec would).
-    for &sid in analysis.symbols_named(&target.name) {
-        let sym = analysis.symbol(sid);
-        if symbol_defines_target(sym, target, analysis, module_index) {
-            out.push(RefLocation::at(key.clone(), sym.selection_span, AccessKind::Declaration).with_rewrite(SiteRewrite::literal_if(rewritable_at(sym.selection_span))));
-        }
+    // Include declaration spans when this file defines the target.
+    for sym in declarations_of(target, analysis, module_index) {
+        out.push(RefLocation::at(key.clone(), sym.selection_span, AccessKind::Declaration).with_rewrite(SiteRewrite::literal_if(rewritable_at(sym.selection_span))));
     }
 
     // Collect usage refs.
@@ -1026,8 +1015,7 @@ pub(super) fn collect_from_analysis(
         TargetKind::Sub { .. } | TargetKind::Method { .. } | TargetKind::FileScopeValue
     );
     let all_refs = analysis.refs();
-    for &ri in &keyed {
-        let r = &all_refs[ri];
+    for (&ri, r) in keyed.iter().zip(all_refs.found(&keyed)) {
         // Where calling a class constructs it (python's `Foo()`), a call
         // whose name is a class runs that class's constructor, as php's
         // `new Foo` does: the class it constructs, asked only for a

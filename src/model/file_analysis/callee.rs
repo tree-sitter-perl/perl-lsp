@@ -38,20 +38,6 @@ pub enum CalleeAt {
 }
 
 impl Callee {
-    /// The declaring symbol, read from the file that holds it.
-    pub fn symbol(&self, origin: &FileAnalysis, index: Option<&dyn CrossFileLookup>) -> Option<Symbol> {
-        match self.at.as_ref()? {
-            CalleeAt::Here(id) => Some(origin.symbol(*id).clone()),
-            CalleeAt::Installed { .. } => None,
-            CalleeAt::There { module, span } => index?
-                .symbols_present(module)
-                .symbols()
-                .iter()
-                .find(|s| s.selection_span == *span && matches!(s.detail, SymbolDetail::Sub { .. } | SymbolDetail::Handler { .. }))
-                .cloned(),
-        }
-    }
-
     /// The callee's parameters as its own file reads them
     /// (`FileAnalysis::params_of`): a call binds a guessed invocant past
     /// its written arguments, as it does a stated one.
@@ -64,7 +50,7 @@ impl Callee {
             CalleeAt::There { module, span } => {
                 let idx = index?;
                 let theirs = idx.symbols_present(module);
-                let callee = theirs.symbols().iter().find(|s| s.selection_span == *span && declared(s))?;
+                let callee = theirs.symbols().declared_at(span.start).find(|s| s.selection_span == *span && declared(s))?;
                 Some(theirs.params_of(callee).into_owned())
             }
         }
@@ -80,7 +66,7 @@ impl Callee {
             Some(CalleeAt::Here(id)) => Some(HashKeyOwner::input_of(origin.symbol(*id), &origin.namespace_ranges)),
             Some(CalleeAt::There { module, span }) => index.and_then(|idx| {
                 let fa = idx.symbols_present(module);
-                let sym = fa.symbols().iter().find(|s| s.selection_span == *span)?;
+                let sym = fa.symbols().declared_at(span.start).find(|s| s.selection_span == *span)?;
                 Some(HashKeyOwner::input_of(sym, &fa.namespace_ranges))
             }),
             Some(CalleeAt::Installed { .. }) | None => None,
@@ -248,12 +234,7 @@ impl FileAnalysis {
         if let (true, Some(package)) = (qualified, call.resolved_package()) {
             return Some(self.packaged_callee(package, name, index));
         }
-        if let Some(sym) = self
-            .symbols_named(name)
-            .iter()
-            .map(|&sid| self.symbol(sid))
-            .find(|s| matches!(s.kind, SymKind::Sub | SymKind::Method))
-        {
+        if let Some(sym) = self.symbols.callables_named(name).next() {
             return Some(self.callee_here(sym));
         }
         if let Some((module, remote)) = index.and_then(|idx| self.imported_callable(name, call.span.start, idx)) {
@@ -283,7 +264,7 @@ impl FileAnalysis {
             },
             _ => None,
         };
-        if let Some(sym) = self.symbols.iter().find(|s| self.handler_answers(s, key, index)) {
+        if let Some(sym) = self.handler_for(key, index) {
             if let Some((package, callable)) = runs(sym) {
                 return self.packaged_callee(&package, &callable, index);
             }
@@ -293,7 +274,7 @@ impl FileAnalysis {
             idx.modules_with_symbol(name).into_iter().find_map(|module| {
                 idx.visible_def_candidates(&module, Acquire::Land).into_iter().find_map(|cached| {
                     let there = idx.symbols_present(&cached);
-                    let found = there.symbols().iter().find(|s| handler_answers_in(idx, &cached, &there, s, key)).map(|s| (s.selection_span, runs(s)))?;
+                    let found = there.symbols().named(key.name).find(|s| handler_answers_in(idx, &cached, &there, s, key)).map(|s| (s.selection_span, runs(s)))?;
                     Some((cached, found))
                 })
             })
@@ -317,7 +298,7 @@ impl FileAnalysis {
     /// Every dispatch call that says where it writes its handler's
     /// arguments, with that region.
     pub fn handler_regions(&self) -> impl Iterator<Item = (&Ref, HandlerRegion)> + '_ {
-        self.refs.iter().filter_map(|r| match &r.kind {
+        self.refs.every().filter_map(|r| match &r.kind {
             RefKind::DispatchCall { args: Some(region), .. } => Some((r, *region)),
             _ => None,
         })
@@ -372,7 +353,7 @@ impl FileAnalysis {
     /// entry per call, at the first key it moves.
     pub fn misread_pairs(&self, index: Option<&dyn CrossFileLookup>) -> Vec<MisreadPairs> {
         let mut out: Vec<MisreadPairs> = Vec::new();
-        for key in self.refs.iter() {
+        for key in self.refs.every() {
             let Some(arg) = key.arg_key_arg() else { continue };
             if arg.as_one.is_empty() {
                 continue;
@@ -406,7 +387,7 @@ impl FileAnalysis {
     /// The callee of the call whose callee token starts at `at` — a
     /// cursor-time site that names its call by position.
     pub fn callee_at(&self, at: Point, index: Option<&dyn CrossFileLookup>) -> Option<Callee> {
-        let call = self.refs().iter().find(|r| match &r.kind {
+        let call = self.refs().every().find(|r| match &r.kind {
             RefKind::FunctionCall | RefKind::Variable => r.span.start == at,
             RefKind::MethodCall { method_name_span, .. } => method_name_span.start == at || r.span.start == at,
             _ => false,
@@ -421,19 +402,18 @@ impl FileAnalysis {
     /// `package`'s `name`: declared here, else in the candidate file the
     /// index says defines it.
     fn packaged_callee(&self, package: &str, name: &str, index: Option<&dyn CrossFileLookup>) -> Callee {
-        if let Some(sym) = self.symbols_named(name).iter().map(|&sid| self.symbol(sid)).find(|s| {
-            matches!(s.kind, SymKind::Sub | SymKind::Method) && s.package.as_deref() == Some(package)
-        }) {
+        if let Some(sym) = self.symbols.callables_in(name, Some(package)).next() {
             return self.callee_here(sym);
         }
         let there = index.and_then(|idx| {
             let module = idx.defining_module_cached(package, name).or_else(|| idx.candidate_defining_sub(package, name))?;
             let fa = idx.symbols_present(&module);
+            let is_sub = |s: &&Symbol| matches!(s.detail, SymbolDetail::Sub { .. });
             let sym = fa
                 .symbols()
-                .iter()
-                .filter(|s| s.name == name && matches!(s.detail, SymbolDetail::Sub { .. }))
-                .min_by_key(|s| s.package.as_deref() != Some(package))?;
+                .callables_in(name, Some(package))
+                .find(is_sub)
+                .or_else(|| fa.symbols().callables_named(name).find(is_sub))?;
             Some((sym.package.clone(), CalleeAt::There { module: module.clone(), span: sym.selection_span }))
         });
         match there {
@@ -467,11 +447,9 @@ impl FileAnalysis {
                 let span = idx
                     .symbols_present(&module)
                     .symbols()
-                    .iter()
+                    .named_in(&member, Some(class.as_str()))
                     .find(|s| {
-                        s.name == member
-                            && s.package.as_deref() == Some(class.as_str())
-                            && matches!(s.detail, SymbolDetail::Sub { .. })
+                        matches!(s.detail, SymbolDetail::Sub { .. })
                     })?
                     .selection_span;
                 Some(CalleeAt::There { module, span })
@@ -544,12 +522,7 @@ impl FileAnalysis {
     /// it is complete (`sub f { f }` does not see `f`); one only another
     /// file holds counts wherever it stands.
     fn declares_callable_before(&self, package: &str, name: &str, at: Point, index: Option<&dyn CrossFileLookup>) -> bool {
-        let mut here = self
-            .symbols_named(name)
-            .iter()
-            .map(|&sid| self.symbol(sid))
-            .filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method) && s.package.as_deref() == Some(package))
-            .peekable();
+        let mut here = self.symbols.callables_in(name, Some(package)).peekable();
         if here.peek().is_some() {
             return here.any(|s| s.span.end <= at);
         }
@@ -580,7 +553,7 @@ impl FileAnalysis {
 
 fn callee_there(index: &dyn CrossFileLookup, module: Arc<CachedModule>, span: Span) -> Callee {
     let fa = index.symbols_present(&module);
-    let sym = fa.symbols().iter().find(|s| s.selection_span == span);
+    let sym = fa.symbols().declared_at(span.start).find(|s| s.selection_span == span);
     let input = sym.map_or_else(|| HashKeyOwner::named_input(None, ""), |s| HashKeyOwner::input_of(s, &fa.namespace_ranges));
     Callee { input, at: Some(CalleeAt::There { module, span }), receiver: None }
 }

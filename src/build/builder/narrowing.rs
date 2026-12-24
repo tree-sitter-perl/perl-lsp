@@ -1384,7 +1384,7 @@ impl<'a> Builder<'a> {
         // A use's meet is idempotent: one inside a region a like use of the
         // same subject already holds adds nothing, and a run of uses would
         // otherwise chain each read through every use before it.
-        let mut uses: Vec<(Place, crate::model::witnesses::Use, Span)> = Vec::new();
+        let mut uses: crate::model::file_analysis::HeldRegions<(Place, crate::model::witnesses::Use)> = Default::default();
         for pn in pending {
             if let (NarrowSubject::TagOf(var), RegionFact::Guard { op: NarrowOp::TagEq(lit), since }) = (&pn.subject, &pn.fact) {
                 // A tag written again before the region is not the one tested.
@@ -1426,13 +1426,9 @@ impl<'a> Builder<'a> {
                 self.partition_guards.push((subject.clone(), region));
             }
             if let RegionFact::Use { needs, .. } = &pn.fact {
-                let held = |(p, n, r): &(Place, crate::model::witnesses::Use, Span)| {
-                    *p == subject && n == needs && r.start <= region.start && region.end <= r.end
-                };
-                if uses.iter().any(held) {
+                if !uses.hold((subject.clone(), *needs), region) {
                     continue;
                 }
-                uses.push((subject.clone(), *needs, region));
             }
             match pn.fact {
                 RegionFact::Guard { op, .. } => {

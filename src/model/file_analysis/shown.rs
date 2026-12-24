@@ -96,16 +96,6 @@ impl Shown {
             (_, None) => type_label_in(self, vocab, detail),
         }
     }
-
-    /// The word a declaration of this type is found by among a language's
-    /// native spellings: the class of a plain class, else the outermost
-    /// constructor ([`format_type_root`]).
-    pub(super) fn native_root(&self) -> NativeRoot {
-        match &self.0 {
-            InferredType::ClassName(class) => NativeRoot::Class(class.clone()),
-            t => NativeRoot::Engine(format_type_root(t)),
-        }
-    }
 }
 
 /// One step of a join that lost something ([`Widening`]), as
@@ -116,12 +106,6 @@ pub enum ShownWidening {
     Top { members: Vec<Shown> },
     /// The members read as `to`.
     Merged { members: Vec<Shown>, to: Shown },
-}
-
-/// What a type's native spelling is looked up by ([`Shown::native_root`]).
-pub(super) enum NativeRoot {
-    Class(String),
-    Engine(String),
 }
 
 impl FileAnalysis {
@@ -799,28 +783,6 @@ const SHAPES_NESTED: usize = 2;
 
 fn holds_list(t: &InferredType) -> bool {
     t.any_node(&mut |t| matches!(t, InferredType::HashWithKeys { .. } | InferredType::Sequence(_)))
-}
-
-/// The outermost constructor of a type's rendering — the class for a
-/// class, the base for a parametric, the engine tag for a container
-/// (`Sequence`, `Maybe`, …) — asked of the type, never peeled back out of
-/// its label. What `native_type_spellings` is keyed by.
-fn format_type_root(ty: &InferredType) -> String {
-    match ty {
-        InferredType::ClassName(name) => name.clone(),
-        InferredType::FirstParam { package } => package.clone(),
-        InferredType::Parametric(ParametricType::ResultSet { base, .. })
-        | InferredType::Parametric(ParametricType::Instance { base, .. }) => base.clone(),
-        InferredType::Parametric(ParametricType::Row { moniker, .. }) => moniker.clone(),
-        InferredType::Branded { base, .. } => format_type_root(base),
-        InferredType::Sequence(_) => "Sequence".to_string(),
-        InferredType::HashWithKeys { .. } => "HashRef".to_string(),
-        InferredType::Rec(r) => format_type_root(&r.defs()[r.root() as usize]),
-        InferredType::TypeConstraintOf(_) => "TypeConstraint".to_string(),
-        InferredType::Optional(_) => "Maybe".to_string(),
-        InferredType::Hopefully(_) => "Hopefully".to_string(),
-        other => format_inferred_type(other),
-    }
 }
 
 pub(super) fn format_parametric_type(p: &ParametricType) -> String {

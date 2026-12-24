@@ -72,7 +72,7 @@ impl<'a> Builder<'a> {
         let mut gates = walk.walk(around, source, &gate);
         let bodies: Vec<(SymbolId, Node<'a>)> = self
             .symbols
-            .iter()
+            .every()
             .filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method))
             .filter_map(|s| Some((s.id, self.callable_body(s.id)?)))
             .collect();
@@ -167,7 +167,7 @@ impl<'a> Builder<'a> {
             }))
             .collect();
         let body_facts: Vec<Witness> =
-            effect_arms.into_iter().chain(body_joins(&self.scopes, &self.symbols, &view.bodies, &self.refs, &writes)).collect();
+            effect_arms.into_iter().chain(body_joins(&self.scopes, &self.symbols, &view.bodies, self.refs.every(), &writes)).collect();
         if assignments.is_empty() && seeds.is_empty() {
             for w in body_facts {
                 self.push_witness(w);
@@ -417,7 +417,7 @@ impl<'a> Builder<'a> {
     /// The file's subs by name, for [`Self::local_callee`].
     fn local_callables(&self) -> HashMap<String, Vec<(SymbolId, Option<String>)>> {
         let mut out: HashMap<String, Vec<(SymbolId, Option<String>)>> = HashMap::new();
-        for s in self.symbols.iter().filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method)) {
+        for s in self.symbols.every().filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method)) {
             out.entry(s.name.clone()).or_default().push((s.id, s.package.clone()));
         }
         out

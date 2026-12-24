@@ -257,26 +257,15 @@ impl FileAnalysis {
         self.key_owner_in(r, module_index, &mut KeyChase::new())
     }
 
-    /// The owners of the keys of the hash `call` returns.
-    pub fn returned_keys_owner(&self, call: &Ref, module_index: Option<&dyn CrossFileLookup>) -> KeyOwners {
-        self.returned_key_owners(call, module_index, &mut KeyChase::new())
-    }
-
     /// The owners of the keys of what the sub `sid` returns.
     pub fn sub_returned_keys_owner(&self, sid: SymbolId, module_index: Option<&dyn CrossFileLookup>) -> KeyOwners {
         self.sub_returned_key_owners(sid, module_index, &mut KeyChase::new())
     }
 
-    /// The owners of the keys of the value `owner` holds under `key`
-    /// (`$n->{next}` holds a node, so its keys are a node's): the union over
-    /// the values written there. A value written through the key being
+    /// The owners of the keys of the value held under the key spelled at
+    /// `point` (`$n->{next}` holds a node, so its keys are a node's), over
+    /// each of that key's owners. A value written through the key being
     /// asked (`next => $n->{next}`) names none.
-    pub fn held_keys_owner(&self, owner: &HashKeyOwner, key: &str, module_index: Option<&dyn CrossFileLookup>) -> KeyOwners {
-        self.held_key_owners(owner, key, module_index, &mut KeyChase::new())
-    }
-
-    /// `held_keys_owner` of the key spelled at `point`, over each of its
-    /// owners: whose keys a subscript on that element reads.
     pub fn held_keys_owner_at(&self, point: Point, module_index: Option<&dyn CrossFileLookup>) -> KeyOwners {
         let Some(r) = self.ref_at(point).filter(|r| matches!(r.kind, RefKind::HashKeyAccess { .. })) else {
             return KeyOwners::none();
@@ -381,11 +370,7 @@ impl FileAnalysis {
                     }
                     let here = std::iter::once(self).chain(files.iter().map(|f| &**f));
                     let shadows = here.clone().any(|fa| {
-                        fa.symbols.iter().any(|s| {
-                            matches!(s.kind, SymKind::Sub | SymKind::Method)
-                                && s.name == verb
-                                && s.package.as_deref() == Some(class.as_str())
-                        })
+                        fa.symbols.callables_in(verb, Some(class.as_str())).next().is_some()
                     });
                     let is_column = !shadows
                         && here.clone().any(|fa| {
@@ -448,8 +433,8 @@ impl FileAnalysis {
     /// roles (input, returned), else the group itself.
     fn group_owners(&self, group: &HashKeyOwner) -> Vec<HashKeyOwner> {
         if let HashKeyOwner::Variable { name, def_scope } = group {
-            let roles = self.symbols.named(name).iter().map(|&id| self.symbol(id)).find_map(|s| match &s.detail {
-                SymbolDetail::Variable { keys_of: Some(k), .. } if s.scope == *def_scope => Some(k),
+            let roles = self.symbols.keyed_in(name, *def_scope).find_map(|s| match &s.detail {
+                SymbolDetail::Variable { keys_of: Some(k), .. } => Some(k),
                 _ => None,
             });
             if let Some(roles) = roles {
@@ -640,7 +625,7 @@ impl FileAnalysis {
             CalleeAt::There { module, span } => {
                 let Some(idx) = index else { return KeyOwners::none() };
                 let fa = idx.refs_present(&module);
-                let Some(sub) = fa.symbols().iter().find(|s| s.selection_span == span && matches!(s.detail, SymbolDetail::Sub { .. }))
+                let Some(sub) = fa.symbols().declared_at(span.start).find(|s| s.selection_span == span && matches!(s.detail, SymbolDetail::Sub { .. }))
                 else {
                     return KeyOwners::none();
                 };
@@ -780,9 +765,7 @@ impl FileAnalysis {
         let mut out = KeyOwners::none();
         let declared: Vec<Span> = self
             .symbols
-            .named(key)
-            .iter()
-            .map(|&id| self.symbol(id))
+            .keys_named(key)
             .filter_map(|s| match &s.detail {
                 SymbolDetail::HashKeyDef { owner: o, .. } if o.found_by(owner) => value_at(s.selection_span),
                 _ => None,

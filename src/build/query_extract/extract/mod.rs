@@ -386,7 +386,7 @@ impl ExtractState<'_, '_> {
     /// at or before the code it covers, and a statement form is cut short
     /// only where its successor starts.
     fn namespace_at(&self, at: Point) -> Option<&str> {
-        crate::model::file_analysis::namespace_range_at(&self.out.namespace_ranges, at)
+        self.out.namespace_ranges.at(at)
             .map(|r| r.namespace.as_str())
             .filter(|ns| !ns.is_empty())
     }

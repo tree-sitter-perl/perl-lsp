@@ -16,7 +16,7 @@ use super::*;
 /// module's bag). Callers don't branch on "is this local".
 pub fn query_sub_return_type(
     bag: &WitnessBag,
-    symbols: &[crate::model::file_analysis::Symbol],
+    symbols: &crate::model::file_analysis::SymbolTable,
     sub_name: &str,
     arity_hint: Option<u32>,
     receiver: Option<InferredType>,
@@ -25,13 +25,7 @@ pub fn query_sub_return_type(
     let reg = ReducerRegistry::with_defaults();
     // Local-symbol query first — `ReturnExprReducer` picks up any
     // arity-discriminated `UnionOnArgs` on the matching sym.
-    let local_sym = symbols.iter().find(|s| {
-        s.name == sub_name
-            && matches!(
-                s.kind,
-                crate::model::file_analysis::SymKind::Sub | crate::model::file_analysis::SymKind::Method
-            )
-    });
+    let local_sym = symbols.callables_named(sub_name).next();
     if let Some(sym) = local_sym {
         let att = WitnessAttachment::Symbol(sym.id);
         let q = ReducerQuery::new(&att, context)
@@ -40,7 +34,7 @@ pub fn query_sub_return_type(
             .with_args(crate::model::witnesses::CallArgs::passed(Vec::new(), arity_hint));
         match reg.query(bag, &q) {
             ReducedValue::Type(t) => return Some(t),
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => {}
+            ReducedValue::Effects(_) | ReducedValue::None => {}
         }
         // Cross-symbol dispatch within the sym's class (Mojo::Base
         // getter+writer share a name; at arity=1 the writer's answer is
@@ -70,7 +64,7 @@ pub fn query_sub_return_type(
                 .with_args(args);
             match reg.query(bag, &q) {
                 ReducedValue::Type(t) => return Some(t),
-                ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => {}
+                ReducedValue::Effects(_) | ReducedValue::None => {}
             }
         }
     }
@@ -91,7 +85,7 @@ pub fn query_ends(bag: &WitnessBag, attachment: &WitnessAttachment, context: Opt
     let q = ReducerQuery::new(attachment, context);
     match ReducerRegistry::with_defaults().query(bag, &q) {
         ReducedValue::Effects(e) => e,
-        ReducedValue::Type(_) | ReducedValue::FactMap(_) | ReducedValue::None => Ends::all(),
+        ReducedValue::Type(_) | ReducedValue::None => Ends::all(),
     }
 }
 
@@ -126,7 +120,7 @@ pub fn query_declared_bound(bag: &WitnessBag, ctx: &BagContext, att: &WitnessAtt
     let q = ReducerQuery::new(edge, Some(ctx));
     match ReducerRegistry::with_defaults().query(bag, &q) {
         ReducedValue::Type(t) => Some(t),
-        ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+        ReducedValue::Effects(_) | ReducedValue::None => None,
     }
 }
 
@@ -165,7 +159,7 @@ pub fn query_place_value(
         .at(Some(point));
     match ReducerRegistry::with_defaults().query_value(bag, &q, reads) {
         ReducedValue::Type(t) => Some(t),
-        ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+        ReducedValue::Effects(_) | ReducedValue::None => None,
     }
 }
 
