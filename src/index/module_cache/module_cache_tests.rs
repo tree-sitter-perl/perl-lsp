@@ -1272,8 +1272,8 @@ fn readonly_open_failure_recovers_through_read_write() {
         true,
     )
     .expect("RW fallback must recover the row a failed read-only open couldn't reach");
-    assert!(!recovered.bag_is_evicted());
-    assert_eq!(recovered.witnesses.len(), cached.analysis.witnesses.len());
+    assert!(!recovered.analysis.bag_is_evicted());
+    assert_eq!(recovered.analysis.witnesses.len(), cached.analysis.witnesses.len());
 
     // Read-only "open failed" AND no RW recovery conn → honest OpenerFailed,
     // NOT a fabricated presence: the strict tripwire must still fire on a

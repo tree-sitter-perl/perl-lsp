@@ -18,26 +18,39 @@
 //! to rehydrate the same path produce equal Arcs from the same blob; last
 //! insert wins, no correctness impact.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use dashmap::DashMap;
 
 use crate::model::file_analysis::FileAnalysis;
-use crate::index::module_cache::RehydrateMiss;
+use crate::index::module_cache::{PackedBag, RehydrateMiss, StoredAnalysis};
 
-type Loader = Box<dyn Fn(&Path, bool) -> Result<FileAnalysis, RehydrateMiss> + Send + Sync>;
+type Loader = Box<dyn Fn(&Path, bool) -> Result<StoredAnalysis, RehydrateMiss> + Send + Sync>;
 
-pub struct PackBagCache {
-    /// Rehydrated, bag-present analyses keyed by canonical path, each paired
-    /// with the byte size CHARGED for it. The size travels with the entry so
-    /// a removal always credits back exactly what its insert debited — a
+struct Entry {
+    analysis: Arc<FileAnalysis>,
+    /// The type facts of a copy retained without them, as stored.
+    packed_bag: Option<PackedBag>,
+    /// The byte size CHARGED for this entry. It travels with the entry so a
+    /// removal always credits back exactly what its insert debited — a
     /// re-measured `heap_estimate` (or a lost race) would otherwise leave the
     /// counter drifting upward, and this counter gates eviction.
-    entries: DashMap<PathBuf, (Arc<FileAnalysis>, usize)>,
+    charge: usize,
+}
+
+pub struct PackBagCache {
+    /// Rehydrated analyses keyed by canonical path.
+    entries: DashMap<PathBuf, Entry>,
     /// Last-touch stamp per retained path — the LRU recency source.
     recency: DashMap<PathBuf, u64>,
+    /// The entries of the last scan of `recency`, least recent first, not yet
+    /// evicted. One whose stamp has moved was touched since, so it is more
+    /// recent than everything left here: eviction stays exact while a scan
+    /// pays for as many evictions as it found entries.
+    victims: Mutex<VecDeque<(u64, PathBuf)>>,
     /// Monotone recency clock; every touch bumps it.
     clock: AtomicU64,
     /// Sum of retained analyses' charged payload. Kept exactly equal to the
@@ -69,25 +82,25 @@ pub struct PackBagCache {
 }
 
 impl PackBagCache {
-    /// Production sites use `new_labeled` so ghost-stats reports name their
-    /// tier; the unlabeled form serves tests.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// A cache over a loader that holds whole analyses, not stored rows.
+    #[cfg(test)]
     pub fn new(
         cap_bytes: usize,
         loader: impl Fn(&Path, bool) -> Result<FileAnalysis, RehydrateMiss> + Send + Sync + 'static,
     ) -> Self {
-        Self::new_labeled(cap_bytes, "pack-bag", loader)
+        Self::new_labeled(cap_bytes, "pack-bag", move |path, want_bag| loader(path, want_bag).map(Into::into))
     }
 
     /// `new` with a report label naming the owning language's store so the ghost-stats output attributes traffic correctly.
     pub fn new_labeled(
         cap_bytes: usize,
         label: &str,
-        loader: impl Fn(&Path, bool) -> Result<FileAnalysis, RehydrateMiss> + Send + Sync + 'static,
+        loader: impl Fn(&Path, bool) -> Result<StoredAnalysis, RehydrateMiss> + Send + Sync + 'static,
     ) -> Self {
         PackBagCache {
             entries: DashMap::new(),
             recency: DashMap::new(),
+            victims: Mutex::default(),
             clock: AtomicU64::new(0),
             bytes: AtomicUsize::new(0),
             resyncs: AtomicUsize::new(0),
@@ -163,12 +176,12 @@ impl PackBagCache {
 
     fn get_or_load(&self, path: &Path, want_bag: bool, retain: bool) -> Result<Arc<FileAnalysis>, RehydrateMiss> {
         if let Some(hit) = self.entries.get(path) {
-            let arc = hit.value().0.clone();
+            let arc = hit.value().analysis.clone();
             drop(hit);
             // A stripped entry (retained for a rows-axes reader) cannot serve
-            // a bag request — fall through to a whole re-decode that REPLACES
-            // it. Serving it would be absence-by-eviction: the type query
-            // reads an empty bag as "no type facts", silently.
+            // a bag request — fall through to a whole copy that REPLACES it.
+            // Serving it would be absence-by-eviction: the type query reads
+            // an empty bag as "no type facts", silently.
             if !want_bag || !arc.bag_is_evicted() {
                 self.recency.insert(path.to_path_buf(), self.tick());
                 if let Some(g) = &self.ghost {
@@ -201,14 +214,20 @@ impl PackBagCache {
             "decode.rows_only"
         });
         let gen_before = self.generation.get(path).map(|g| *g).unwrap_or(0);
+        if want_bag {
+            if let Some(whole) = self.unpack_resident(path) {
+                self.retain(path, whole.clone(), None, gen_before);
+                return Ok(whole);
+            }
+        }
         // The axis goes DOWN to the loader rather than being applied to what
         // it returns. Decoding the bag and then dropping it was 52.9% of the
         // bincode bytes on a path where 94.9% of decodes never wanted it.
-        let mut loaded = crate::util::ghost_stats::timed(
+        let StoredAnalysis { analysis: mut loaded, packed_bag } = crate::util::ghost_stats::timed(
             "bagcache.decode", || (self.loader)(path, want_bag))?;
         // The strip STAYS, even though the loader was asked for the narrow
-        // axis. It is not where the saving lives — that is in the bytes SQL
-        // never fetched and bincode never walked — and dropping it would make
+        // axis. It is not where the saving lives — that is in the bytes
+        // bincode never walked — and dropping it would make
         // "a rows-lane entry retains without the bag" depend on every loader
         // remembering to honour the flag. A loader that returns a superset is
         // within its contract; the cache still owes callers the marker, since
@@ -218,26 +237,44 @@ impl PackBagCache {
             loaded.evict_to(crate::model::file_analysis::Residency::RowsOnly);
         }
         let fa = Arc::new(loaded);
-        if !retain {
-            return Ok(fa);
+        if retain {
+            self.retain(path, fa.clone(), packed_bag, gen_before);
         }
+        Ok(fa)
+    }
+
+    /// The whole copy of a file retained without its type facts, made from
+    /// the packed bag beside it. Takes the entry out, so a copy nobody else
+    /// holds is completed in place.
+    fn unpack_resident(&self, path: &Path) -> Option<Arc<FileAnalysis>> {
+        let (_, entry) = self.entries.remove_if(path, |_, e| e.packed_bag.is_some())?;
+        self.recency.remove(path);
+        self.credit(entry.charge);
+        crate::util::ghost_stats::count("bagcache.unpacked");
+        let mut whole = Arc::unwrap_or_clone(entry.analysis);
+        entry.packed_bag?.unpack_into(&mut whole)?;
+        Some(Arc::new(whole))
+    }
+
+    fn retain(&self, path: &Path, fa: Arc<FileAnalysis>, packed_bag: Option<PackedBag>, gen_before: u64) {
         // Retain only if no invalidation landed during the decode — the
         // decoded copy may be the generation the invalidate was erasing.
         // The caller still gets it (best answer available right now); it
         // just must not be pinned.
         let gen_after = self.generation.get(path).map(|g| *g).unwrap_or(0);
         if gen_after != gen_before {
-            return Ok(fa);
+            return;
         }
-        let sz = fa.heap_estimate().total();
+        let sz = fa.heap_estimate().total() + packed_bag.as_ref().map_or(0, PackedBag::bytes);
         // Debit BEFORE the map write, credit the displaced entry after. Two
         // threads racing to rehydrate one path both insert but only one entry
         // survives, so the loser's charge must be refunded — and refunding it
         // before its own debit landed would refund nothing (the counter reads
         // zero) and strand the charge forever.
         self.bytes.fetch_add(sz, Ordering::Relaxed);
-        if let Some((_, old_sz)) = self.entries.insert(path.to_path_buf(), (fa.clone(), sz)) {
-            self.credit(old_sz);
+        let entry = Entry { analysis: fa, packed_bag, charge: sz };
+        if let Some(old) = self.entries.insert(path.to_path_buf(), entry) {
+            self.credit(old.charge);
         }
         self.recency.insert(path.to_path_buf(), self.tick());
         crate::util::ghost_stats::timed("bagcache.evict_to_cap", || self.evict_to_cap(path));
@@ -247,7 +284,6 @@ impl PackBagCache {
                 self.entries.len() as u64,
             );
         }
-        Ok(fa)
     }
 
     /// Refund a charge for an entry that has left the map. Saturating only as
@@ -261,15 +297,18 @@ impl PackBagCache {
     /// evicts `keep` (the just-inserted path) so a single oversized bag over
     /// the whole cap still resolves the query it was loaded for.
     fn evict_to_cap(&self, keep: &Path) {
+        if self.bytes.load(Ordering::Relaxed) <= self.cap_bytes() {
+            return;
+        }
+        let mut victims = self.victims.lock().unwrap_or_else(|e| e.into_inner());
         while self.bytes.load(Ordering::Relaxed) > self.cap_bytes() {
-            // Lowest recency stamp = least recently used.
-            let victim = self
-                .recency
-                .iter()
-                .filter(|e| e.key().as_path() != keep)
-                .min_by_key(|e| *e.value())
-                .map(|e| e.key().clone());
-            let Some(victim) = victim else {
+            if victims.is_empty() {
+                crate::util::ghost_stats::count("bagcache.recency_scan");
+                victims.extend(self.recency.iter().map(|e| (*e.value(), e.key().clone())));
+                victims.retain(|(_, path)| path != keep);
+                victims.make_contiguous().sort_unstable();
+            }
+            let Some((stamp, victim)) = victims.pop_front() else {
                 // Nothing left to evict but the counter still reads over cap:
                 // the charge total has drifted above what the map actually
                 // holds. Left alone this is a one-way ratchet — every later
@@ -279,9 +318,11 @@ impl PackBagCache {
                 self.resync_bytes();
                 return;
             };
-            self.recency.remove(&victim);
-            if let Some((_, (_, sz))) = self.entries.remove(&victim) {
-                self.credit(sz);
+            if victim == keep || self.recency.remove_if(&victim, |_, s| *s == stamp).is_none() {
+                continue;
+            }
+            if let Some((_, entry)) = self.entries.remove(&victim) {
+                self.credit(entry.charge);
                 if let Some(g) = &self.ghost {
                     g.on_evict(&victim.to_string_lossy());
                 }
@@ -300,7 +341,7 @@ impl PackBagCache {
     /// perfectly correct. Counting that would train the reader to ignore the
     /// one number that names the ratchet, so only an actual correction reports.
     fn resync_bytes(&self) {
-        let truth: usize = self.entries.iter().map(|e| e.value().1).sum();
+        let truth: usize = self.entries.iter().map(|e| e.value().charge).sum();
         if self.bytes.swap(truth, Ordering::Relaxed) != truth {
             crate::util::ghost_stats::count("pack_bag_cache.resync_bytes_fired");
             self.resyncs.fetch_add(1, Ordering::Relaxed);
@@ -315,8 +356,8 @@ impl PackBagCache {
         }
         *self.generation.entry(path.to_path_buf()).or_insert(0) += 1;
         self.recency.remove(path);
-        if let Some((_, (_, sz))) = self.entries.remove(path) {
-            self.credit(sz);
+        if let Some((_, entry)) = self.entries.remove(path) {
+            self.credit(entry.charge);
         }
     }
 }
@@ -409,7 +450,7 @@ mod tests {
         for p in &paths {
             cache.bag_for(p);
         }
-        let truth: usize = cache.entries.iter().map(|e| e.value().1).sum();
+        let truth: usize = cache.entries.iter().map(|e| e.value().charge).sum();
         assert_eq!(
             cache.bytes.load(Ordering::Relaxed),
             truth,
@@ -446,7 +487,7 @@ mod tests {
         for h in hands {
             h.join().unwrap();
         }
-        let truth: usize = cache.entries.iter().map(|e| e.value().1).sum();
+        let truth: usize = cache.entries.iter().map(|e| e.value().charge).sum();
         assert_eq!(cache.entries.len(), 1);
         assert_eq!(
             cache.bytes.load(Ordering::Relaxed),
@@ -485,6 +526,67 @@ mod tests {
         assert_eq!(calls.load(Ordering::Relaxed), 2);
     }
 
+    /// A copy retained without its type facts is completed from the bytes it
+    /// was stored with: the row is read once, and a row rewritten since does
+    /// not lend its bag to the older rows.
+    #[test]
+    fn a_stripped_copy_is_completed_without_a_second_read() {
+        use crate::index::module_cache::{init_schema, load_stored, save_to_db};
+        let whole = Arc::new(empty_fa());
+        let p = PathBuf::from("/x/a.pm");
+        let conn = Mutex::new(rusqlite::Connection::open_in_memory().unwrap());
+        {
+            let c = conn.lock().unwrap();
+            init_schema(&c).unwrap();
+            let cached = Arc::new(crate::model::file_analysis::CachedModule::new(crate::util::canonical_path::CanonicalPath::resolve(&p), whole.clone()));
+            save_to_db(&c, "/x/a.pm", &Some(cached), "workspace").unwrap();
+        }
+        let reads: Arc<Mutex<Vec<bool>>> = Arc::default();
+        let log = reads.clone();
+        let cache = PackBagCache::new_labeled(128 * 1024 * 1024, "t", move |path, want_bag| {
+            log.lock().unwrap().push(want_bag);
+            load_stored(&conn.lock().unwrap(), &path.to_string_lossy(), want_bag)
+        });
+        let held = cache.rows_for(&p).unwrap();
+        assert!(held.bag_is_evicted());
+        let got = cache.bag_for(&p).unwrap();
+        assert_eq!(*reads.lock().unwrap(), [false], "one read, which left the bag packed");
+        assert_eq!(got.witnesses.id(), whole.witnesses.id());
+        assert!(!got.bag_is_evicted());
+        assert!(held.bag_is_evicted(), "a reader's copy is not completed under it");
+        assert!(Arc::ptr_eq(&got, &cache.rows_for(&p).unwrap()));
+        let charged: usize = cache.entries.iter().map(|e| e.value().charge).sum();
+        assert_eq!(cache.bytes.load(Ordering::Relaxed), charged);
+    }
+
+    /// Eviction works down one scan of the entries, and an entry touched
+    /// since that scan is passed over.
+    #[test]
+    fn an_entry_touched_after_the_scan_outlives_the_ones_before_it() {
+        let one = empty_fa().heap_estimate().total();
+        let cache = PackBagCache::new(one * 4, move |_p, _want_bag: bool| Ok(empty_fa()));
+        let load = |name: &str| {
+            cache.bag_for(Path::new(name)).unwrap();
+        };
+        let held = || {
+            let mut names: Vec<_> = cache.entries.iter().map(|e| e.key().to_string_lossy().into_owned()).collect();
+            names.sort();
+            names.join(" ")
+        };
+        for name in ["a", "b", "c", "d", "e"] {
+            load(name);
+        }
+        assert_eq!(held(), "b c d e");
+        load("b");
+        load("f");
+        assert_eq!(held(), "b d e f");
+        load("g");
+        load("h");
+        assert_eq!(held(), "b f g h");
+        load("i");
+        assert_eq!(held(), "f g h i");
+    }
+
     /// `evict_to_cap` deliberately never evicts `keep`, so an entry larger
     /// than the whole cap leaves the loop unable to get back under it — a
     /// DESIGNED state ("a single oversized bag over the whole cap still
@@ -503,7 +605,7 @@ mod tests {
             cache.bytes.load(Ordering::Relaxed) > cache.cap_bytes(),
             "precondition: the entry alone exceeds the cap"
         );
-        let truth: usize = cache.entries.iter().map(|e| e.value().1).sum();
+        let truth: usize = cache.entries.iter().map(|e| e.value().charge).sum();
         assert_eq!(
             cache.bytes.load(Ordering::Relaxed),
             truth,

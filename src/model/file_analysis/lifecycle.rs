@@ -312,6 +312,7 @@ impl FileAnalysis {
     /// Put back the bag this analysis was stored with.
     pub(crate) fn restore_bag(&mut self, bag: crate::model::witnesses::WitnessBag) {
         self.witnesses = bag;
+        self.bag_evicted = false;
         self.settle_bag(false);
     }
 

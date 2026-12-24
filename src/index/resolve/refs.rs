@@ -662,6 +662,8 @@ pub(super) fn matcher_view(
             | TargetKind::InternalHashKey { .. } => "refs.upgrade_by.hashkey",
             _ => "refs.upgrade_by.other",
         });
+        // The whole copy is completed from this one when nobody else holds it.
+        drop(view);
         return idx.whole_present(cached);
     }
     crate::util::ghost_stats::count("refs.matcher_rows_view");
