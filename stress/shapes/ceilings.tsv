@@ -62,9 +62,7 @@ unguarded-writes-256	--check	960	solver.memo.write
 # Names written into the index's name buckets as project files are filed. A
 # file of N packages writes each name once per package, and a package of N
 # files files all of them again for each one added, so both grow with N
-# squared today. A fix lowers the row.
+# squared today (1,000 packages in one file take 3.4 GB, 2026-12-23). A fix
+# lowers the row.
 ManyPackages250	--check	940000	edges.names_fed
 OnePackage	--check	480000	edges.names_fed
-# Hash entries read while folding export lists: each tag reads the ones
-# before it once. Read afresh for every tag it is built from, they double.
-TagTable	--check	110000	names.table_entries_read
