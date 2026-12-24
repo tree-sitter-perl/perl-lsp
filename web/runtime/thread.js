@@ -6,7 +6,9 @@ let reply, memory, stdin;
 function rpc(name, args) {
   Atomics.store(reply, 0, 0);
   postMessage({ rpc: name, args });
-  Atomics.wait(reply, 0, 0);
+  // One wait is not enough: the wake for the call before this one can come
+  // after this one has started waiting, with no answer stored yet.
+  while (Atomics.load(reply, 0) === 0) Atomics.wait(reply, 0, 0);
   return Atomics.load(reply, 1);
 }
 
