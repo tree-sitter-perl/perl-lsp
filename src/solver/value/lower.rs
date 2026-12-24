@@ -198,6 +198,19 @@ impl<'a, K: Kinds> Keyer<'a, K> {
         self.shared
     }
 
+    /// An unknown of the system's own, and the place its equation goes
+    /// ([`Self::is`]).
+    pub fn own_unknown(&mut self) -> (KTerm<K>, usize) {
+        self.shared.push(KTerm::Const(Const::Unknown));
+        self.next += 1;
+        (KTerm::X(self.next - 1), self.shared.len() - 1)
+    }
+
+    /// The equation of an unknown `own_unknown` made.
+    pub fn is(&mut self, slot: usize, term: KTerm<K>) {
+        self.shared[slot] = term;
+    }
+
     /// Count the lists holding a pass that `values` hold, each list's
     /// parts once, as `tmpl` meets them.
     pub fn count_lists(&mut self, values: &[&Value<K>]) {
