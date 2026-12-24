@@ -45,7 +45,7 @@ fn lazy(id: usize) -> InferredType {
         expr: WitnessAttachment::Expr(Span { start: p, end: p }),
         slot: None,
         point: None,
-        arity: None,
+        arity: crate::model::witnesses::ArgCount::NoCall,
         demand: None,
         receiver: None,
         args: CallArgs::default(),

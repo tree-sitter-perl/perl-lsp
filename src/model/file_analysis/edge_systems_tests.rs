@@ -44,7 +44,7 @@ fn answers(fa: &FileAnalysis, idx: Option<&dyn CrossFileLookup>) -> std::collect
         for receiver in [None, Some(InferredType::ClassName("P".into()))] {
             for n in 0..=passed.len() {
                 for demand in [CallDemand::Scalar, CallDemand::List] {
-                    let arity = Some(n as u32);
+                    let arity = crate::model::witnesses::ArgCount::Exactly(n as u32);
                     let args = PassedArgs::from_places(passed[..n].to_vec(), &[]);
                     let q = ReducerQuery::new(&att, Some(&ctx))
                         .with_receiver(receiver.clone())

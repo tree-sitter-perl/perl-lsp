@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::model::witnesses::solver::stored::{Spell, StoredRow};
-use crate::model::witnesses::{ArgGuard, Binders, CallArgs, CallDemand, ConclusionKey, EdgeMemo, EdgeReads, IndexReads, MemberAspect, PassedArgs, ProjectionStep, ReadPoint, ReducerQuery, ReducerRegistry, ReturnExpr, WitnessAttachment, WitnessPayload};
+use crate::model::witnesses::{ArgCount, ArgGuard, Binders, CallArgs, CallDemand, ConclusionKey, EdgeMemo, EdgeReads, IndexReads, MemberAspect, PassedArgs, ProjectionStep, ReadPoint, ReducerQuery, ReducerRegistry, ReturnExpr, WitnessAttachment, WitnessPayload};
 
 /// The most argument places a question is asked with. A file that reads one
 /// past it says what it answers by its equations instead
@@ -245,23 +245,25 @@ impl Shapes {
         for &receiver in receivers {
             // Each row is taken with the shape it was asked at: the same
             // rows at other counts are another answer.
-            let mut take = |arity: Option<u32>, demand: Option<CallDemand>| -> Option<Binders> {
-                let shape = Shape { receiver, places: arity.unwrap_or(places), arity, demand };
+            let mut take = |arity: ArgCount, demand: Option<CallDemand>| -> Option<Binders> {
+                let shape = Shape { receiver, places: match arity { ArgCount::Exactly(n) => n, ArgCount::NoCall | ArgCount::AtLeast(_) => places }, arity, demand };
                 let (row, read) = ask(fa, att, site, shape, reads, solved);
                 shape.hash(&mut h);
                 self.written.set(self.written.get() + row.written());
                 row.digest(spell, &mut waits)?.hash(&mut h);
                 Some(read)
             };
-            let read = take(None, None)?;
+            let read = take(ArgCount::NoCall, None)?;
             let demands: &[Option<CallDemand>] = match read.contains(Binders::DEMAND) {
                 true => &[None, Some(CallDemand::List), Some(CallDemand::Scalar), Some(CallDemand::Void)],
                 false => &[None],
             };
-            let counted = self.arities.iter().filter(|_| read.contains(Binders::ARITY)).map(|n| Some(*n));
-            for arity in std::iter::once(None).chain(counted) {
+            // Any number of arguments, then each count a guard tells apart.
+            let counts = std::iter::once(ArgCount::AtLeast(0)).chain(self.arities.iter().map(|n| ArgCount::Exactly(*n)));
+            let counted = counts.filter(|_| read.contains(Binders::ARITY));
+            for arity in std::iter::once(ArgCount::NoCall).chain(counted) {
                 for demand in demands {
-                    if (arity, *demand) != (None, None) {
+                    if (arity, *demand) != (ArgCount::NoCall, None) {
                         take(arity, *demand)?;
                     }
                 }
@@ -276,7 +278,7 @@ impl Shapes {
 struct Shape {
     receiver: bool,
     places: u32,
-    arity: Option<u32>,
+    arity: ArgCount,
     demand: Option<CallDemand>,
 }
 

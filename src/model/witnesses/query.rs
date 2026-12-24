@@ -18,7 +18,7 @@ pub fn query_sub_return_type(
     bag: &WitnessBag,
     symbols: &[crate::model::file_analysis::Symbol],
     sub_name: &str,
-    arity_hint: Option<u32>,
+    arity_hint: ArgCount,
     receiver: Option<InferredType>,
     context: Option<&BagContext>,
 ) -> Option<InferredType> {

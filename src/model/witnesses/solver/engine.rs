@@ -156,8 +156,8 @@ pub struct AskCall {
     pub question: Question,
     pub args: crate::model::witnesses::reducers::PassedArgs,
     /// How many values the asker passes, where it knows (a spread nothing
-    /// measured, a question no call carried: unknown).
-    pub arity: Option<u32>,
+    /// measured gives the least, a question no call carried nothing).
+    pub arity: crate::model::witnesses::ArgCount,
     pub demand: crate::model::witnesses::reducers::Handed,
     /// Whether the question carries a receiver (the aux's base).
     pub on_receiver: bool,
@@ -219,7 +219,7 @@ pub struct SendCall {
     pub site: tree_sitter::Point,
     pub callee: crate::model::witnesses::Callee,
     pub args: crate::model::witnesses::reducers::PassedArgs,
-    pub exact: bool,
+    pub passes: crate::model::witnesses::ArgCount,
     pub demand: crate::model::witnesses::reducers::Handed,
     pub home: SendHome,
     pub cases: Cases,
@@ -237,6 +237,11 @@ pub enum SendHome {
 }
 
 impl SendCall {
+    /// Are `args` every value the call passes, each in its place?
+    pub fn whole(&self) -> bool {
+        self.passes == crate::model::witnesses::ArgCount::Exactly(self.args.len() as u32)
+    }
+
     /// The home of a call to `callee` met in `bag`.
     pub fn home_of(callee: &crate::model::witnesses::Callee, bag: &crate::model::witnesses::WitnessBag) -> SendHome {
         match callee.is_portable() {
@@ -2435,8 +2440,8 @@ mod tests {
         AuxOp::Send(Box::new(SendCall {
             site: tree_sitter::Point::default(),
             callee: crate::model::witnesses::Callee::Method { name: "m".into(), lookup: crate::model::witnesses::Lookup::Receiver, constructs: false },
+            passes: crate::model::witnesses::ArgCount::Exactly(args.len() as u32),
             args: crate::model::witnesses::reducers::PassedArgs::new(args),
-            exact: true,
             demand: crate::model::witnesses::reducers::Handed { demand: None, forwarded: false },
             home: SendHome::Index,
             cases,

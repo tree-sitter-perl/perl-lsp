@@ -4390,7 +4390,7 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
         receiver: true,
         nargs: 0,
         gives: Vec::new(),
-        arity: None,
+        arity: crate::model::witnesses::ArgCount::NoCall,
         demand: None,
     };
     assert!(scope.stored_row(other, 9, &key).is_some(), "another file's stored system");

@@ -816,7 +816,7 @@ fn closed_dep_return_type_resolves_through_enriched_overlay() {
     // retries through the enrichment overlay, and resolves Widget.
     let t = a
         .analysis
-        .sub_return_type_at_arity_ctx("make", None, Some(&idx))
+        .sub_return_type_at_arity_ctx("make", crate::model::witnesses::ArgCount::NoCall, Some(&idx))
         .expect("enriched overlay must fill the closed-dep chain");
     assert_eq!(
         t.class_name().as_deref(),
@@ -862,7 +862,7 @@ fn enrichment_cycle_terminates_and_declines_deterministically() {
     );
     let t = consumer
         .analysis
-        .sub_return_type_at_arity_ctx("bfn", None, Some(&idx))
+        .sub_return_type_at_arity_ctx("bfn", crate::model::witnesses::ArgCount::NoCall, Some(&idx))
         .expect("cycle must not block the resolvable leg");
     assert_eq!(t.class_name().as_deref(), Some("AObj"));
 }
@@ -1882,7 +1882,7 @@ fn a_remembered_candidate_answer_reads_what_its_consult_read() {
         let att = WitnessAttachment::returns_of("Prov".to_string(), "me".to_string());
         let q = ReducerQuery::new(&att, Some(&ctx))
             .with_receiver(Some(InferredType::ClassName("Kid".to_string())))
-            .with_args(CallArgs::passed(Vec::new(), None));
+            .with_args(CallArgs::passed(Vec::new(), crate::model::witnesses::ArgCount::NoCall));
         let (value, effect) = ReducerRegistry::with_defaults().query_traced(&fa.witnesses, &q);
         (format!("{value:?}"), effect.reads)
     };
@@ -3872,7 +3872,7 @@ fn a_contract_less_override_answers_from_its_body_with_rows_on() {
 /// A row's question reaches the reader's index as the file asked it: a plain
 /// sub is called with no receiver, so its first argument is what the caller
 /// passed and never the sub's own class; a call passing a list of unknown
-/// length says no count, so it picks no arm by one; and one call asked for a
+/// length may take any arm; and one call asked for a
 /// scalar and for a list is two questions. Each value is read by a file that
 /// never saw the call.
 #[test]
@@ -3905,8 +3905,8 @@ sub both { my $one = Utils::ways(7); my ($first) = Utils::ways(7); return { one 
         let at = |v| fa.inferred_type_via_bag_ctx(v, crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(3, 0)), Some(&idx)).map(format_type_shape);
         // `$record->new` on what the caller passed, not `Utils->new`.
         assert_eq!(at("$made").as_deref(), Some("unknown"));
-        // `@$global` has no count: neither `'none'` nor `[1]` is picked.
-        assert_eq!(at("$picked").as_deref(), Some("Sequence<Numeric|…, unknown…>|…"));
+        // `@$global` may be empty or not: `'none'` or `[1]`.
+        assert_eq!(at("$picked").as_deref(), Some("String|Sequence<Numeric|…, unknown…>|…"));
         assert_eq!(at("$one").as_deref(), Some("String"));
         assert_eq!(at("$first").as_deref(), Some("Numeric"));
     }
