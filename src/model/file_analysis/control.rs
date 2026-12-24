@@ -313,6 +313,9 @@ pub struct JoinPlan<'v> {
     around: Vec<Option<usize>>,
     /// Per arm in `arms`: control never comes out of its end.
     leaves: Vec<bool>,
+    /// Per arm in `arms`: a block's body that a jump out of the block ends,
+    /// so control comes out of the block, but never at the body's end.
+    jumps_off: Vec<bool>,
     /// Per construct: control never comes out of it.
     gone: Vec<bool>,
     /// Per arm in `arms`: the gates it holds with no arm between them.
@@ -337,9 +340,8 @@ enum Aim {
     Out,
     /// Out of loop `k`'s body: past it (`break`) or to its next test.
     Loop(usize),
-    /// Past block `k` (a bare block, a `switch`), which the view does not
-    /// join: what follows it runs, so nothing inside `k` leaves the arm
-    /// around it.
+    /// Past block `k` (a bare block, a `switch`): what follows it runs, so
+    /// nothing inside `k` leaves the arm around it.
     Block(usize),
     /// Past a name or a count that names no construct around it: modelled
     /// as falling through, so no arm around it is said to leave.
@@ -381,7 +383,7 @@ impl<'v> JoinPlan<'v> {
         }
         let aims = aims(view);
         let n = arms.len();
-        let mut plan = JoinPlan { view, leaves: vec![false; n], gone: vec![false; view.constructs.len()], gates: vec![Vec::new(); n], arms, around, index, at_span, ends, arm_spans, aims };
+        let mut plan = JoinPlan { view, leaves: vec![false; n], jumps_off: vec![false; n], gone: vec![false; view.constructs.len()], gates: vec![Vec::new(); n], arms, around, index, at_span, ends, arm_spans, aims };
         plan.mark_leaving();
         for &g in &view.gates {
             if let Some(i) = plan.holding_arm(g) {
@@ -408,15 +410,19 @@ impl<'v> JoinPlan<'v> {
     /// Marks every arm control never comes out of: one a leaving statement
     /// sits in with no arm between them, or one holding a branch that leaves
     /// on every path. Inner constructs are decided before the arms around
-    /// them.
+    /// them. A jump out of a block leaves the arms inside the block, and
+    /// comes out past it: neither the block's own arm nor one around it.
     fn mark_leaving(&mut self) {
         let view = self.view;
         for (i, l) in view.leaves.iter().enumerate() {
-            if matches!(self.aims[i], Aim::Through | Aim::Block(_)) {
+            let aim = self.aims[i];
+            if aim == Aim::Through {
                 continue;
             }
-            if let Some(i) = self.holding_arm(l.span).filter(|&i| !self.jumped_past(i, l.span)) {
-                self.mark_left(i);
+            let Some(i) = self.holding_arm(l.span).filter(|&i| !self.jumped_past(i, l.span)) else { continue };
+            match aim {
+                Aim::Block(k) if !self.arm_inside(k, i) => self.mark_jumped_off(k, i),
+                _ => self.mark_left(i),
             }
         }
         let mut order: Vec<usize> = (0..self.view.constructs.len()).collect();
@@ -448,10 +454,34 @@ impl<'v> JoinPlan<'v> {
                 .holding_ix(c.span.start)
                 .find(|&i| self.arms[i].0 != k && contains(self.arm_span(i), c.span))
                 .filter(|&i| !self.in_callable_within(self.arm_span(i), c.span));
-            if let Some(i) = holder.filter(|&i| !self.jumped_past(i, c.span)) {
-                self.mark_left(i);
+            let Some(i) = holder.filter(|&i| !self.jumped_past(i, c.span)) else { continue };
+            let lands = view.leaves.iter().zip(&self.aims).find_map(|(l, aim)| match *aim {
+                Aim::Block(k) if contains(c.span, l.span) && !contains(c.span, view.constructs[k].span) && !self.arm_inside(k, i) => Some(k),
+                _ => None,
+            });
+            match lands {
+                Some(k) => self.mark_jumped_off(k, i),
+                None => self.mark_left(i),
             }
         }
+    }
+
+    /// Control in arm `i` ends in a jump past block `k`: where the arm is
+    /// the block's body, the body's end is never reached.
+    fn mark_jumped_off(&mut self, k: usize, i: usize) {
+        let body = self.arm_span(i);
+        if let Some(a) = self.view.constructs[k].arms.iter().position(|a| a.span == body) {
+            let own = self.arm_ix(k, a);
+            self.jumps_off[own] = true;
+        }
+    }
+
+    /// Whether arm `i` belongs to a construct inside block `k`'s body. A
+    /// block with no arm of its own (a `switch`) joins nothing past it, so
+    /// none is said to be: what a jump out of it carries would be lost.
+    fn arm_inside(&self, k: usize, i: usize) -> bool {
+        let inner = self.arms[i].0;
+        inner != k && self.view.constructs[k].arms.iter().any(|a| contains(a.span, self.view.constructs[inner].span))
     }
 
     /// Whether code at `at` in arm `i` sits in a block inside the arm that a
@@ -1026,7 +1056,7 @@ impl<'v> JoinPlan<'v> {
                     && past(inner.span) < past(c.span)
                     && writes.kindless.is_some_and(|e| inner.arms.iter().any(|a| contains(a.span, e))) =>
             {
-                if !self.leaves[ix] {
+                if !self.leaves[ix] && !self.jumps_off[ix] {
                     out.push(JoinArm { at: past(inner.span), arm: Some(a.span), untaken: None, gates: Vec::new(), mute: false })
                 }
             }
@@ -1036,7 +1066,7 @@ impl<'v> JoinPlan<'v> {
             }
             // Its paths out are paths through `a`, so what holds over `a` holds there.
             Some(inner) => out.extend(self.exit_points(inner, writes).into_iter().map(|p| JoinArm { arm: Some(a.span), ..p })),
-            None if self.leaves[ix] => {}
+            None if self.leaves[ix] || self.jumps_off[ix] => {}
             None => out.push(JoinArm { at: a.tail, arm: Some(a.span), untaken: None, gates: Vec::new(), mute: false }),
         }
         // Every path out of the arm runs past the calls the arm itself makes.

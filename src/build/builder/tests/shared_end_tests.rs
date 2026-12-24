@@ -74,3 +74,28 @@ fn a_construct_ending_its_block_starts_no_arm_over() {
     let decided: Vec<_> = fa.guard_redundancies(None).into_iter().map(|g| g.span).collect();
     assert!(decided.is_empty(), "`$o` may be undef where the first test failed: {decided:?}");
 }
+
+/// A `last` leaves the arm it sits in, so what follows in the block starts
+/// from the paths that did not take it, and what follows the block from all.
+#[test]
+fn a_jump_out_of_a_block_leaves_the_arms_inside_it() {
+    let inside = |body: &str| {
+        let src = format!("package Bar; sub new {{ bless {{}}, shift }}\nsub probe {{ my ($f, $g) = @_; my $v; $v = Bar->new if $f; {{ {body}\n$v;\n}}\n$v;\n}}\n");
+        build_fa(&src)
+    };
+    let within = |body: &str| inside(body).inferred_type_via_bag("$v", Point::new(2, 0));
+    let past = |body: &str| inside(body).inferred_type_via_bag("$v", Point::new(4, 0));
+    let bodies = [
+        "last unless $v;",
+        "if (!$v) { last }",
+        "if (!$g) { last } elsif (!$v) { last }",
+        "if (!$v) { if ($g) { last } else { last } }",
+        "if (!$v) { $v = 3; last }",
+    ];
+    check(within, &bodies.map(|b| (b, "Bar")));
+    check(past, &[(bodies[0], "Maybe<Bar>"), (bodies[2], "Maybe<Bar>"), (bodies[4], "Numeric|Bar")]);
+    // Both ways leave the block, one of them past it: what follows runs.
+    check(past, &[("if ($g) { $v = 3; last } else { return }", "Numeric")]);
+    // A jump out of an inner block lands inside the outer one's body.
+    check(within, &[("{ last if $g; $v = 3; } ", "Maybe<Numeric|Bar>")]);
+}

@@ -40,7 +40,8 @@ the outer one is laid there (`Landings`): its paths hold the inner one's.
 An arm control never comes out of is no arm of the join: one holding a
 leaving statement with no arm between them, or a branch with both ways
 covered whose every arm leaves (`JoinPlan`, from the control view's
-leaves). A test changes nothing its subject holds, so a join a test
+leaves). A jump out of a block (`last` in a bare block) leaves the arms
+inside the block and comes out past it. A test changes nothing its subject holds, so a join a test
 makes, rather than a write, lands as a region from past the construct to
 the end of the scope around it instead of a `Reset`: where it answers
 nothing, the value coming in stands. It is minted only where some path is
