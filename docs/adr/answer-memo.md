@@ -403,7 +403,12 @@ asker's budget.
   refusal is the question's, not the asker's: it is kept for the memo's
   generation (`lanes_refused`), so the lane is walked once whoever asks.
   Only a scope's memo files a lane, so with no scope open a cut frame
-  answers its asker's walk.
+  answers its asker's walk. Nor is a frame beneath a recurrence still open
+  above it asked again (`QueryState::beneath_a_recurrence`): its answer is
+  that path's on any lane, and a lane for each frame round the cycle walked
+  the cycle once per frame (`Tree::parse` cut at a third of its work: 768
+  frames on 51 lanes against 138 uncut). The recurrence's own frame is
+  asked again, and its lane walks the cycle once.
 
   A filed lane is read wherever its question is asked, inside a recursion
   too, where walking it in place would have met the cycle closing above
