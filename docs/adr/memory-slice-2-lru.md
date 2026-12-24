@@ -159,6 +159,12 @@ cross-file):
    index) → `Arc::new` → insert, evicting the lowest-recency entries while over
    `maxCacheMb`.
 
+A reader of refs and symbols alone gets a copy without its bag, and the entry
+keeps the bag's stored bytes beside it. When a type query then needs that file,
+the bag is unpacked into the entry, so a file is read once however its readers
+come. Find references needs this: it reads a file's refs first, and types the
+receivers of those that match.
+
 Because bags average ~700 KB/file (613 MB / 877), a **128 MB default cap** holds
 ~180 files' bags — far more than any single interactive type query fans into.
 Resident floor becomes: bag-less index (~244 MB payload) + LRU cap (≤128 MB) ≈

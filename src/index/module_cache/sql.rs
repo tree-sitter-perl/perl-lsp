@@ -265,13 +265,8 @@ registry! {
     // ---- the modules table: blobs ----
     /// Every candidate row for a path, flagged workspace-or-not; the caller
     /// orders them.
-    MODULE_LOAD_WITH_BAG => NoScratch,
+    MODULE_LOAD => NoScratch,
         "SELECT analysis, mtime_secs, file_size, bag, source = 'workspace' FROM modules \
-         WHERE path = ?1 AND extract_version = ?2";
-    /// The bagless twin: `bag` is not named, so SQLite never reads its
-    /// overflow pages.
-    MODULE_LOAD_NO_BAG => NoScratch,
-        "SELECT analysis, mtime_secs, file_size, NULL, source = 'workspace' FROM modules \
          WHERE path = ?1 AND extract_version = ?2";
     /// Whether every row a path holds is a dependency's (a workspace row
     /// wins, as in `load_one_diag`).
