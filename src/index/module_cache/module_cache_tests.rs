@@ -349,35 +349,24 @@ fn test_workspace_cache_dir_uniqueness() {
     );
 }
 
+/// A stored dependency row lands with its refs, its package's parents, its
+/// exports and its subs' return shapes, as Perl reads the file.
 #[test]
-fn test_full_file_analysis_survives_roundtrip() {
-    // Verify that FileAnalysis fields lost in the old ModuleExports representation
-    // (refs, type_constraints, call_bindings, full package_parents) now survive.
+fn a_stored_row_lands_with_refs_parents_exports_and_returns() {
     let conn = test_db();
-    let dir = std::env::temp_dir();
-    let pm = dir.join("Fidelity_v9.pm");
-    std::fs::write(
-            &pm,
-            "package Fidelity;\nuse parent 'Base';\nour @EXPORT_OK = qw(make);\nsub make { return { host => 1, port => 2 } }\n1;\n",
-        )
-        .unwrap();
-
+    let pm = std::env::temp_dir().join("Fidelity_v9.pm");
+    std::fs::write(&pm, "package Fidelity;\nuse parent 'Base';\nour @EXPORT_OK = qw(make);\nsub make { return { host => 1, port => 2 } }\n1;\n").unwrap();
     let source = std::fs::read_to_string(&pm).unwrap();
     let cached = parse_source_to_cached(&source, &pm);
-    let original_refs_count = cached.analysis.refs().len();
-    let original_packages = cached.analysis.packages.clone();
     assert!(save_dep(&conn, &cached));
 
     let loaded = load_dependency_row(&conn, &cached.path).expect("a current row lands");
-    assert_eq!(
-        loaded.refs().len(),
-        original_refs_count,
-        "refs survive roundtrip"
-    );
-    assert_eq!(
-        loaded.packages, original_packages,
-        "per-package facts survive"
-    );
+    let refs: Vec<String> = loaded.refs().iter().map(|r| format!("{:?} {}", r.kind, r.target_name)).collect();
+    assert_eq!(refs, ["PackageRef parent", "PackageRef Base", "Variable @EXPORT_OK", "FunctionCall make"]);
+    assert_eq!(loaded.declared_parents("Fidelity"), ["Base"]);
+    assert_eq!(loaded.export_ok, ["make"]);
+    let make = loaded.sub_return_type_at_arity_ctx("make", Some(0), None).map(crate::model::file_analysis::format_type_shape);
+    assert_eq!(make.as_deref(), Some("{ host: Numeric, port: Numeric }"));
 
     let _ = std::fs::remove_file(&pm);
 }
@@ -2531,3 +2520,4 @@ fn a_copy_read_back_from_disk_is_the_same_bag() {
     let stripped = decode_analysis_parts(&enc.analysis, None, false).unwrap();
     assert_ne!(stripped.witnesses.id(), fa.witnesses.id(), "a stripped copy does not pass for the whole one");
 }
+

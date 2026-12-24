@@ -11,8 +11,8 @@
 # `curves/` (`<family>-<n>.pm`) and of the generated cases (`<Family><n>`)
 # runs at its smallest and largest size, and its work may grow at most 1.5
 # times as fast as its source in bytes (a curve's both over the floor's). Work is the
-# sum of the ghost counters under a prefix: `hop.` unless the row names
-# another. `ceilings.tsv` caps the few cases whose amount itself is the fact.
+# sum of the ghost counters under a prefix, one per row: a family may have
+# several rows for one verb, and each is held to the rule. `ceilings.tsv` caps the few cases whose amount itself is the fact.
 # A row for `--equiv-dump` in either table is what makes a case run that
 # verb. A case's extension says its language: `.pm` runs as Perl, `.py`,
 # `.php` and `.cpp` under `--lang`, and the binary must be built with that
@@ -33,6 +33,9 @@ export PERL5LIB=$here/deps${PERL5LIB:+:$PERL5LIB}
 
 mkdir -p "$work/gen"
 perl "$here/gen.pl" "$work/gen" || exit 2
+
+# Whether xfail.tsv says FAMILY grows too fast under VERB and COUNTER.
+grows_known() { awk -v f="$1" -v v="$2" -v c="$3" '!/^#/ && $1 == f && $2 == v && $3 == "growth" && $4 == c { print "growth"; exit }' "$here/xfail.tsv"; }
 
 # Column n (default 3) of the row for a key and verb, or nothing.
 row() { awk -v c="$2" -v v="$3" -v n="${4:-3}" '!/^#/ && $1 == c && $2 == v { print $n; exit }' "$1"; }
@@ -62,9 +65,21 @@ size_of() {
     echo "$n"
 }
 
+# Counters a case is read under for a verb: every growth row of its family,
+# its ceiling's, or `hop.` when it has neither.
+counters_of() {
+    local name=$1 family=$2 verb=$3
+    local -a cs
+    mapfile -t cs < <(awk -v f="$family" -v v="$verb" '!/^#/ && $1 == f && $2 == v { print $3 }' "$here/growth.tsv")
+    local c=$(row "$here/ceilings.tsv" "$name" "$verb" 4)
+    [ -n "$c" ] && cs+=("$c")
+    [ "${#cs[@]}" -gt 0 ] || cs=(hop.)
+    printf '%s\n' "${cs[@]}" | awk '!seen[$0]++'
+}
+
 # run_case NAME FAMILY FILE... : every verb the case is gated on, failing
-# fast. Sets WORK[NAME/VERB] to its work under the family's counter for that
-# verb, over the floor's for a curve.
+# fast. Sets WORK[NAME/VERB/COUNTER] to its work under each counter it is
+# read under for that verb, over the floor's for a curve.
 declare -A WORK LIMIT STOPPED
 run_case() {
     local name=$1 family=$2; shift 2
@@ -79,10 +94,10 @@ run_case() {
     cp "$@" "$root/lib/"
     for verb in --check --heatmap --equiv-dump; do
         local max=$(row "$here/ceilings.tsv" "$name" "$verb")
-        local counter=$(row "$here/ceilings.tsv" "$name" "$verb" 4)
+        local ceiling=$(row "$here/ceilings.tsv" "$name" "$verb" 4)
         local grows=$(row "$here/growth.tsv" "$family" "$verb" 2)
-        [ -n "$grows" ] && counter=$(row "$here/growth.tsv" "$family" "$verb")
-        counter=${counter:-hop.}
+        local -a counters
+        mapfile -t counters < <(counters_of "$name" "$family" "$verb")
         local known=$(row "$here/xfail.tsv" "$name" "$verb")
         local -a cmd=("$bin" "${lang[@]}" "$verb" "$root")
         if [ "$verb" = --equiv-dump ]; then
@@ -99,30 +114,34 @@ run_case() {
         local rc=$?
         local secs=$(echo "$(date +%s.%N) - $start" | bc)
         local leaks=$(grep -c 'lattice.pass_name_outlived_pass' "$work/err")
-        local hops=$(work_in "$work/ghost.json" "$counter")
         if [ "$name" = floor ]; then cp "$work/ghost.json" "$work/floor$verb.json" 2>/dev/null; fi
-        local base=0
-        case $1 in "$here"/curves/*) [ "$name" = floor ] || base=$(work_in "$work/floor$verb.json" "$counter") ;; esac
-        local net=-
-        [ -n "$hops" ] && net=$((hops - ${base:-0}))
-        WORK[$name/$verb]=$net
+        local net=- shown= counter
+        for counter in "${counters[@]}"; do
+            local hops=$(work_in "$work/ghost.json" "$counter") base=0 n=-
+            case $1 in "$here"/curves/*) [ "$name" = floor ] || base=$(work_in "$work/floor$verb.json" "$counter") ;; esac
+            [ -n "$hops" ] && n=$((hops - ${base:-0}))
+            WORK[$name/$verb/$counter]=$n
+            [ "$counter" = "${ceiling:-hop.}" ] && net=$n
+            shown+="${shown:+,}$counter=$n"
+        done
         # --check exits 1 when it has diagnostics to report.
         local ok=ok
-        local gknown=$(row "$here/xfail.tsv" "$family" "$verb")
-        # 3: the binary stopped itself at its counter limit.
+        # 3: the binary stopped itself at the limit of the counter it names.
         if [ "$rc" = 3 ] && [ -n "${LIMIT[$name/$verb]:-}" ]; then
-            if [ "$gknown" = growth ]; then ok=XFAIL; else ok=GROWS; fi
+            local tripped=$(sed -n 's/^ghost limit: the counters under `\(.*\)` passed.*/\1/p' "$work/err" | head -1)
+            if [ "$(grows_known "$family" "$verb" "$tripped")" = growth ]; then ok=XFAIL; else ok=GROWS; fi
+            shown+=" stopped-by=$tripped"
         elif [ -n "$known" ]; then
             if [ "$rc" -ge 2 ]; then ok=XFAIL; else ok=XPASS; fi
         elif [ "$rc" -ge 2 ] || [ "$leaks" != 0 ]; then ok=FAIL
         elif [ -n "$max" ] && { [ "$net" = - ] || [ "$net" -gt "$max" ]; }; then ok=OVER
         fi
         printf '%-18s %-12s %6.2fs rc=%s leaks=%s work=%s max=%s limit=%s %s\n' \
-            "$name" "$verb" "$secs" "$rc" "$leaks" "$net" "${max:--}" "${LIMIT[$name/$verb]:--}" "$ok"
+            "$name" "$verb" "$secs" "$rc" "$leaks" "$shown" "${max:--}" "${LIMIT[$name/$verb]:--}" "$ok"
         case $ok in ok|XFAIL) ;; *) sed 's/^/    /' "$work/err" | tail -5; stop ;; esac
-        # A known blowup stopped at its limit has shown what it is: its other
-        # verbs would only blow up again, slowly.
-        [ "$ok" = XFAIL ] && [ "$rc" = 3 ] && { STOPPED[$name]=1; break; }
+        # A known blowup stopped at its limit or the wall has shown what it
+        # is: its other verbs would only blow up again, slowly.
+        [ "$ok" = XFAIL ] && { [ "$rc" = 3 ] || [ "$rc" = 124 ]; } && { STOPPED[$name]=1; STOPPED[$name/$verb]=1; break; }
     done
 }
 
@@ -130,10 +149,13 @@ run_case() {
 check_growth() {
     local family=$1 sn=$2 sf=$3 bn=$4 bf=$5
     local sl=$(size_of "$sf") bl=$(size_of "$bf")
-    while read -r verb _; do
-        local ws=${WORK[$sn/$verb]:--} wb=${WORK[$bn/$verb]:--}
+    while read -r verb counter; do
+        local ws=${WORK[$sn/$verb/$counter]:--} wb=${WORK[$bn/$verb/$counter]:--}
+        # A run stopped at a limit read every counter part way, and the
+        # verbs after it did not run.
+        [ -n "${STOPPED[$bn/$verb]:-}" ] && continue
         [ "$wb" = - ] && [ -n "${STOPPED[$bn]:-}" ] && continue
-        local known=$(row "$here/xfail.tsv" "$family" "$verb")
+        local known=$(grows_known "$family" "$verb" "$counter")
         local ok
         if [ "$ws" = - ] || [ "$wb" = - ]; then ok=FAIL
         # wb/max(ws,1) <= 1.5 * bl/sl, in integers.
@@ -143,9 +165,9 @@ check_growth() {
         if [ "$known" = growth ]; then
             if [ "$ok" = GROWS ]; then ok=XFAIL; else ok=XPASS; fi
         fi
-        printf '%-18s %-12s growth: %s bytes %s work, %s bytes %s work %s\n' "$family" "$verb" "$sl" "$ws" "$bl" "$wb" "$ok"
+        printf '%-18s %-12s growth: %s bytes %s %s, %s bytes %s %s %s\n' "$family" "$verb" "$sl" "$ws" "$counter" "$bl" "$wb" "$counter" "$ok"
         case $ok in ok|XFAIL) ;; *) stop ;; esac
-    done < <(awk -v f="$family" '!/^#/ && $1 == f { print $2 }' "$here/growth.tsv")
+    done < <(awk -v f="$family" '!/^#/ && $1 == f { print $2, $3 }' "$here/growth.tsv")
 }
 
 # Members of each family, by size: "family size name file".
@@ -170,11 +192,12 @@ for family in $(awk '!/^#/ { print $1 }' "$here/growth.tsv" | sort -u); do
     # The large size may do what its growth allows over the small one's work:
     # the binary stops itself the moment its counters pass that.
     while read -r verb counter; do
-        ws=${WORK[$sn/$verb]:--}
+        ws=${WORK[$sn/$verb/$counter]:--}
         [ "$ws" = - ] && continue
         base=0
         case $bf in "$here"/curves/*) base=$(work_in "$work/floor$verb.json" "$counter") ;; esac
-        LIMIT[$bn/$verb]="$counter=$((3 * (ws > 1 ? ws : 1) * $(size_of "$bf") / (2 * $(size_of "$sf")) + ${base:-0}))"
+        cap="$counter=$((3 * (ws > 1 ? ws : 1) * $(size_of "$bf") / (2 * $(size_of "$sf")) + ${base:-0}))"
+        LIMIT[$bn/$verb]="${LIMIT[$bn/$verb]:+${LIMIT[$bn/$verb]},}$cap"
     done < <(awk -v f="$family" '!/^#/ && $1 == f { print $2, $3 }' "$here/growth.tsv")
     run_case "$bn" "$family" "$bf"
     RAN[$sn]=1; RAN[$bn]=1
