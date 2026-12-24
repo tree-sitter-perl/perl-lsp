@@ -151,8 +151,6 @@ fn resolve_imports_with_pack(
     Ok(())
 }
 
-
-
 fn python_parser() -> tree_sitter::Parser {
     let mut p = tree_sitter::Parser::new();
     p.set_language(&tree_sitter_python::LANGUAGE.into()).unwrap();
@@ -417,7 +415,6 @@ fn python_workspace_rename_for_free() {
     assert_eq!(texts[&pa], "def fetch_all(x):\n    return x\n");
     assert_eq!(texts[&pb], "from a import fetch_all\n\nz = fetch_all(1)\n");
 }
-
 
 #[test]
 fn dbg_r_cst() {
@@ -785,7 +782,6 @@ fn cpp_obstacle_course_damage_report() {
     let (errors, _, _) = count_damage(tree.root_node());
     assert_eq!(errors, 0, "clean baseline must parse error-free");
 }
-
 
 #[test]
 fn dbg_cpp_attr_probe() {
@@ -1315,9 +1311,6 @@ fn cmake_cross_file_function_rename_and_subdirectory_resolution() {
     assert!(files.contains(&"CMakeLists.txt".to_string()), "call: {files:?}");
     std::fs::remove_dir_all(&dir).ok();
 }
-
-
-
 
 #[test]
 fn python_union_annotations_are_unions() {
@@ -3528,8 +3521,6 @@ typedef union {
     assert!(!labels.contains(&"(union)"), "synthetic container leaked: {labels:?}");
 }
 
-
-
 // ---- Instantiation-aware typing (template arc slice (c)) ----
 
 #[test]
@@ -4250,7 +4241,6 @@ fn cpp_a_branch_joins_what_its_arms_leave() {
     assert_eq!(fa.inferred_type_via_bag("n", tree_sitter::Point { row: 3, column: 13 }), Some(crate::model::file_analysis::InferredType::Numeric));
 }
 
-
 /// A def or lambda runs later, so it reads a variable of the code around it
 /// as it may stand then: as narrowed where it was made, or as written after.
 #[cfg(feature = "python")]
@@ -4437,6 +4427,20 @@ fn a_recovery_pair_names_tokens_of_the_grammar_once() {
     assert!(read(r#"((ERROR) (#recover-pair! "(" "<<<"))"#).unwrap_err().contains("not a token"));
     assert!(read(r#"((ERROR) (#recover-pair! "(" ")") (#recover-pair! "(" "]"))"#).unwrap_err().contains("two closers"));
     assert!(read(r#"((ERROR) (#recover-pair! "("))"#).is_err());
+}
+
+/// As `a_sub_reads_every_value_that_many_subs_write`, for a member that 36
+/// inline methods each write and read.
+#[test]
+fn cpp_inline_methods_share_the_writes_of_a_member() {
+    use crate::model::witnesses::{JoinRole, WitnessAttachment};
+    let methods: String = (1..=36).map(|i| format!("    int f{i}() {{ x = {i}; return x; }}\n")).collect();
+    let src = format!("class A {{\n    int x;\npublic:\n{methods}}};\n");
+    let fa = crate::build::language_driver::LanguageRegistry::compiled().for_path(std::path::Path::new("a.cpp")).unwrap().analyze(&src);
+    let arms = fa.witnesses.all().iter().filter(|w| matches!(&w.attachment, WitnessAttachment::Join { role: JoinRole::Entry | JoinRole::Shared, .. })).count();
+    // bodies that each listed every write they see would hold 703
+    assert_eq!(arms, 419);
+    assert_eq!(fa.sub_return_type_at_arity("f36", Some(0)).map(|t| fa.render_type(&t)).as_deref(), Some("Numeric"));
 }
 
 /// An assignment stores once its value is made, so a write inside the value

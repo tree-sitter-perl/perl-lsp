@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use super::WitnessAttachment;
 use crate::model::file_analysis::{
-    CachedModule, CandidateVerdict, CrossFileLookup, FileAnalysis, FileRole, InferredType, MemberEnds, Symbol,
+    CachedModule, CandidateVerdict, CrossFileLookup, FileAnalysis, FileRole, InferredType, MemberEnds, SymKind, SymbolTable, Symbol, SymbolId,
 };
 use crate::util::canonical_path::CanonicalPath;
 
@@ -45,6 +45,9 @@ pub struct EdgeReads {
     /// Something stood or fell with a call and no term says which: only the
     /// file's equations say what it answers.
     pub unsaid: std::cell::Cell<bool>,
+    /// The subs an earlier one of their package and name hides, each with
+    /// how many do.
+    hidden: std::cell::OnceCell<HashMap<SymbolId, u32>>,
 }
 
 /// A call whose ends wait on another file, named by what an edit elsewhere in
@@ -58,6 +61,26 @@ pub struct Wait {
 }
 
 impl EdgeReads {
+    /// What tells `sub` apart where its package and name ask for another: the
+    /// first sub of a name takes it (`write_back_sub_return_types`), so all
+    /// but one of a package's unnamed subs are told by their place among them.
+    pub(crate) fn told_apart(&self, symbols: &SymbolTable, sub: &Symbol) -> Option<String> {
+        let hidden = self.hidden.get_or_init(|| {
+            let mut met: HashMap<(Option<&str>, &str), u32> = HashMap::new();
+            let mut hidden = HashMap::new();
+            for s in symbols.every().filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method)) {
+                let before = met.entry((s.package.as_deref(), &s.name)).or_default();
+                if *before > 0 {
+                    hidden.insert(s.id, *before);
+                }
+                *before += 1;
+            }
+            hidden
+        });
+        let nth = hidden.get(&sub.id)?;
+        Some(format!("{} {} {nth}", sub.package.as_deref().unwrap_or(""), sub.name))
+    }
+
     pub(super) fn wait(&self, wait: Wait) -> u32 {
         let (list, at) = &mut *self.waits.borrow_mut();
         *at.entry(wait).or_insert_with_key(|w| {

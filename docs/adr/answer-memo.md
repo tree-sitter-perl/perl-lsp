@@ -23,9 +23,7 @@ A memo exists only while a `FoldMemoScope` is open, one per thread:
 
 There is no switch that runs the binary with the scopes closed: the memo is
 the path production runs, and a run without it measures nothing anyone
-pays. The control arm of an equivalence net (`without_fold_memo`) is the one
-memo-less path, and it only ever checks answers. `--equiv-dump` asks its
-answers as one pass (`query_pass`), as the lints do.
+pays. `--equiv-dump` asks its answers as one pass (`query_pass`), as the lints do.
 
 ## Key and validity
 
@@ -604,13 +602,11 @@ asker's budget.
 | resolution-session receiver memo | cross-file, path-keyed, owns the consult budget |
 | sweep memos | cross-thread, hold rehydrated files |
 
-## Equivalence
+## Tests
 
-Named tests hold a shared answer to the unshared one on the inputs that
-once told them apart (`query_pass_tests.rs`, `held_key_nav_tests.rs`):
-`without_fold_memo`, test-only, runs the control with the memo off and an
-enclosing scope's memo set aside, or the control would read the answers it
-checks. Nothing outside `cargo test` turns the memo off.
+Named tests state a shared answer on the inputs that once told it from the
+unshared one (`query_pass_tests.rs`, `held_key_nav_tests.rs`). Nothing turns
+the memo off.
 
 ## Cost
 

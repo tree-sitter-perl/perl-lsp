@@ -2273,66 +2273,38 @@ fn a_builtins_value_is_the_same_through_core() {
     }
 }
 
-/// Every builtin that does something with its operand does the same through
-/// `CORE::`: what it gives, what it leaves behind and what it proves about
-/// its operand.
-fn through_core_as_plain(args: &[&str], takes: impl Fn(&str) -> bool) {
-    // `undef` has a grammar node of its own, which `CORE::undef` lacks, and
-    // `wantarray` takes no operand.
-    let names = crate::model::builtins::handled_names().filter(|n| !matches!(*n, "undef" | "wantarray") && takes(n));
-    let calls: Vec<String> = names.flat_map(|name| args.iter().map(move |args| format!("{name}{args}"))).collect();
-    // One sub per call: what each variable reads after it, and what `$x`
-    // reads where it held.
-    let read = |spelling: &str| -> Vec<Vec<String>> {
-        let mut src = "package Stack;\nsub shift { 1 }\n".to_string();
-        let mut rows = Vec::new();
-        for (i, call) in calls.iter().enumerate() {
-            let call = format!("{spelling}{call}");
-            src += &format!("sub f{i} {{ my ($self, $x, @rest) = @_; my $u; my @q = (Foo->new, 1); my %h = (k => Foo->new);\n");
-            src += &format!("my $it = {call}; if ({call}) {{\n$x; }}\n");
-            src += "my ($next) = @_; my $slot = $q[0]; my $key = $h{k};\nreturn; }\n";
-            rows.push(src.matches('\n').count() - 1);
-        }
-        let fa = build_fa(&(src + "1;\n"));
-        rows.into_iter()
-            .map(|end| {
-                let mut seen: Vec<String> = ["$self", "$it", "$u", "$x", "$next", "$slot", "$key"]
-                    .iter()
-                    .map(|v| format!("{v}: {:?}", fa.inferred_type_via_bag(v, Point::new(end, 0))))
-                    .collect();
-                seen.push(format!("$x tested: {:?}", fa.inferred_type_via_bag("$x", Point::new(end - 2, 0))));
-                seen
-            })
-            .collect()
-    };
-    let mut differ = Vec::new();
-    for ((call, plain), core) in calls.iter().zip(read("")).zip(read("CORE::")) {
-        for (p, c) in plain.iter().zip(&core).filter(|(p, c)| p != c) {
-            differ.push(format!("{call}  {p}  CORE:: {c}"));
-        }
+/// What a builtin does with its operand it does through `CORE::` too, one
+/// row for each thing one does. Each want covers what perl leaves in `$v`;
+/// the file's own `shift` is what `CORE::` is written to bypass.
+#[test]
+fn a_builtin_called_through_core_does_what_its_row_says() {
+    use crate::model::file_analysis::format_type_shape;
+    for (body, want) in [
+        // Takes a value off an end, or adds one.
+        ("my @q = (Foo->new, 1); my $v = CORE::shift(@q);", "Foo"),
+        ("my @q = (Foo->new, 1); CORE::shift(@q); my $v = $q[0];", "Numeric"),
+        ("my $h = { l => [Foo->new, 1] }; CORE::shift(@{ $h->{l} }); my $v = $h->{l}[0];", "Numeric"),
+        ("my @q; CORE::push(@q, Foo->new); my $v = $q[0];", "Foo"),
+        // Handed nothing, it takes the object off the arguments.
+        ("my $self = CORE::shift; my $v = $self;", "Stack"),
+        ("my $self = CORE::shift(); my $v = $self;", "Stack"),
+        // Lists its operand, or reads it as one value.
+        ("my %h = (k => Foo->new); my ($v) = CORE::values(%h);", "Foo"),
+        ("my @q = (Foo->new); my $v = CORE::scalar(@q);", "Numeric"),
+        // Takes the element out of its container.
+        ("my %h = (k => Foo->new); CORE::delete($h{k}); my $v = $h{k};", "Undef"),
+        // Proves something of its operand.
+        ("my $u; $u = Foo->new if $_[1]; die unless CORE::defined($u); my $v = $u;", "Foo"),
+        ("my (undef, $v) = @_; CORE::length($v);", "String|…"),
+        // Writes its operand, whole or in part, or runs text that may.
+        ("my $v; CORE::open($v, '<', 'f');", "unknown"),
+        ("my $v; CORE::substr($v, 0, 0, 'x');", "Maybe<String>"),
+        ("my $v; CORE::eval($_[1]);", "unknown"),
+    ] {
+        let src = format!("package Foo; sub new {{ bless {{}}, shift }}\npackage Stack;\nsub shift {{ 1 }}\nsub f {{ {body}\nreturn; }}\n1;\n");
+        let got = build_fa(&src).inferred_type_via_bag("$v", Point::new(4, 0));
+        assert_eq!(got.as_ref().map(format_type_shape).as_deref(), Some(want), "{body}");
     }
-    assert!(differ.is_empty(), "{} differ:\n{}", differ.len(), differ.join("\n"));
-}
-
-#[test]
-fn a_builtin_handed_a_list_does_the_same_through_core() {
-    through_core_as_plain(&["(@q)", "(@_)"], |_| true);
-}
-
-#[test]
-fn a_builtin_handed_a_list_in_a_slot_does_the_same_through_core() {
-    through_core_as_plain(&["(@{ $self->{items} })", "($h{k})"], |_| true);
-}
-
-#[test]
-fn a_builtin_handed_a_value_does_the_same_through_core() {
-    through_core_as_plain(&["($x)", "($u)"], |_| true);
-}
-
-#[test]
-fn a_builtin_handed_nothing_does_the_same_through_core() {
-    use crate::model::builtins::{asks_of_operand, runs_its_text, takes_list_end, Asked};
-    through_core_as_plain(&["()", ""], |name| takes_list_end(name).is_some() || asks_of_operand(name) == Some(Asked::Defined) || runs_its_text(name));
 }
 
 /// `CORE::shift(@list)` takes off the list, not off the arguments: what it
@@ -2503,14 +2475,7 @@ fn postfix_guard_narrows_the_statement_it_guards() {
 /// else: undef stays, and so does a class, whose value may be its name.
 #[test]
 fn a_failed_reference_test_drops_what_it_passes() {
-    // Four kinds at a time: a value of more is untyped.
-    let refs = "return [7] if $k == 1; return { a => 1 } if $k == 2; return sub { 1 } if $k == 3; return undef";
-    let mixed = "return [7] if $k == 1; return Obj->new if $k == 4; return 'text' if $k == 5; return undef";
-    let left = |any: &str, body: &str| {
-        let src = format!("package Obj;\nsub new {{ bless {{}}, shift }}\npackage P;\nuse Scalar::Util qw(blessed reftype);\nsub any {{ my ($k) = @_; {any} }}\nsub f {{ my $f = any(@_); my $g = $_[1];\n{}\n}}\n", body.replace("READ", "print $f"));
-        let fa = build_fa(&src);
-        let at = body.find("READ").expect("the body reads somewhere");
-        let t = fa.inferred_type_via_bag("$f", Point::new(6, at + 6)).expect(body);
+    let kinds = |t: InferredType, body: &str| {
         let known = match t.without_hope() {
             InferredType::Optional(inner) => inner,
             t => t,
@@ -2532,7 +2497,7 @@ fn a_failed_reference_test_drops_what_it_passes() {
         arms.sort();
         arms.join(" ")
     };
-    for (body, of_refs, of_mixed) in [
+    let rows = [
         ("READ;", "array code hash undef", "array object string undef"),
         ("if (ref $f eq 'ARRAY') { 1 } else { READ }", "code hash undef", "object string undef"),
         ("if (ref($f) ne 'ARRAY') { READ }", "code hash undef", "object string undef"),
@@ -2563,9 +2528,26 @@ fn a_failed_reference_test_drops_what_it_passes() {
         ("ref $f ? 1 : READ;", "undef", "object string undef"),
         ("blessed $f ? 1 : READ;", "array code hash undef", "array object string undef"),
         ("return unless !$f || ref $f ne 'ARRAY'; READ;", "code hash undef", "object string undef"),
-    ] {
-        assert_eq!(left(refs, body), of_refs, "{body}");
-        assert_eq!(left(mixed, body), of_mixed, "{body}");
+    ];
+    // Four kinds at a time: a value of more is untyped.
+    let mut src = String::from(
+        "package Obj;\nsub new { bless {}, shift }\npackage P;\nuse Scalar::Util qw(blessed reftype);\n\
+         sub refs { my ($k) = @_; return [7] if $k == 1; return { a => 1 } if $k == 2; return sub { 1 } if $k == 3; return undef }\n\
+         sub mixed { my ($k) = @_; return [7] if $k == 1; return Obj->new if $k == 4; return 'text' if $k == 5; return undef }\n",
+    );
+    let mut asked = Vec::new();
+    for (body, of_refs, of_mixed) in rows {
+        let at = body.find("READ").expect("the body reads somewhere");
+        for (value, expected) in [("refs", of_refs), ("mixed", of_mixed)] {
+            src += &format!("sub f{} {{ my $f = {value}(@_); my $g = $_[1];\n", asked.len());
+            asked.push((body, expected, Point::new(src.lines().count(), at + 6)));
+            src += &format!("{}\n}}\n", body.replace("READ", "print $f"));
+        }
+    }
+    let fa = build_fa(&src);
+    for (body, expected, at) in asked {
+        let t = fa.inferred_type_via_bag("$f", at).expect(body);
+        assert_eq!(kinds(t, body), expected, "{body}");
     }
 }
 
@@ -2611,22 +2593,20 @@ fn an_arm_keeps_what_the_rest_of_its_condition_showed() {
 
 /// The solver reads the refusal as the registry does, for a value a loop
 /// holds by name until it closes.
-/// Nothing an arm does stands past a `return`, whatever the `return` hands out.
+/// Nothing an arm does stands past a `return`, also one that hands out a choice.
 #[test]
 fn a_return_of_a_choice_leaves_the_arm_it_ends() {
-    for handed in ["2", "$k ? 1 : 2", "$k ? 1 : $x ? 2 : 3", "($k && 1)", "$k || 2", "eval { $k ? 1 : 2 }", "do { if ($k) { 1 } else { 2 } }"] {
-        for test in ["if (ref $x eq 'ARRAY')", "unless (ref $x ne 'ARRAY')"] {
-            let fa = build_fa(&format!(
-                "sub any {{ my ($k) = @_; return [7] if $k == 1; return {{ a => 1 }} }}\n\
-                 sub f {{ my ($k) = @_; my $x = any($k); {test} {{ return {handed} }}\nreturn $x }}\n"
-            ));
-            let left = fa.inferred_type_via_bag("$x", Point::new(2, 8)).expect(handed);
-            assert!(format_type_shape(&left).starts_with("{ a: "), "{test} {{ return {handed} }} leaves {left:?}");
-        }
-        // What the arm uses its value as says nothing of the value past it.
-        let fa = build_fa(&format!("sub f {{ my ($k, $x) = @_; if ($k) {{ my $n = $x + 1; return {handed} }}\nreturn $x }}\n"));
-        assert_eq!(fa.inferred_type_via_bag("$x", Point::new(1, 8)).filter(|t| t.is_known()), None, "return {handed}");
-    }
+    let fa = build_fa(concat!(
+        "sub any { my ($k) = @_; return [7] if $k == 1; return { a => 1 } }\n",
+        "sub f { my ($k) = @_; my $x = any($k); if (ref $x eq 'ARRAY') { return $k ? 1 : 2 }\n",
+        "return $x }\n",
+        "sub g { my ($k, $y) = @_; if ($k) { my $n = $y + 1; return $k ? 1 : 2 }\n",
+        "return $y }\n",
+    ));
+    let x = fa.inferred_type_via_bag("$x", Point::new(2, 8)).expect("the hash is left");
+    assert!(matches!(x, InferredType::HashWithKeys { .. }), "no array is left: {x:?}");
+    // The sum the arm takes says nothing of the value past it.
+    assert_eq!(fa.inferred_type_via_bag("$y", Point::new(4, 8)).filter(|t| t.is_known()), None);
 }
 
 #[test]

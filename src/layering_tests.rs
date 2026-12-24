@@ -3235,6 +3235,7 @@ fn whole_table_reads_are_listed() {
             ("model/file_analysis/type_hints.rs", 1, "once per listing"),
             ("model/surface.rs", 4, "once per projection"),
             ("model/witnesses/comes_back.rs", 1, "once per solve of a file's ends"),
+            ("model/witnesses/index_reads.rs", 1, "once per file, as its keys are held as equations"),
         ],
     );
     assert!(bad.is_empty(), "{}", bad.join("\n"));

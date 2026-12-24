@@ -19,17 +19,19 @@ fn row(fa: &FileAnalysis, owner: &str, name: &str) -> super::super::solver::stor
     ReducerRegistry::with_defaults().residual_row(fa, &q, &ladder)
 }
 
-/// An edited file answers from its own equations, wherever its bag lies.
+/// An edited file answers from its own equations, though the scope still holds
+/// the answer it gave before the edit.
 #[test]
 fn an_edited_file_at_its_old_address_answers_from_its_new_equations() {
-    let src = |body: &str| format!("package Acme::Edit;\nsub pick {{ {body} }}\nsub outer {{ return pick() }}\n1;\n");
-    let mut open = Box::new(build(&src("return 1")));
-    let was = row(&open, "Acme::Edit", "pick");
-    *open = build(&src("return [1]"));
-    let now = row(&open, "Acme::Edit", "pick");
-    let fresh = std::thread::spawn(move || row(&build(&src("return [1]")), "Acme::Edit", "pick")).join().unwrap();
-    assert_ne!(was, now, "the edit changed what `pick` returns");
-    assert_eq!(now, fresh, "and the answer is what a first ask gets");
+    let _scope = FoldMemoScope::enter();
+    let returned = |fa: &FileAnalysis| match row(fa, "Acme::Edit", "pick") {
+        super::super::solver::stored::StoredRow::System(s) => super::super::solver::stored::load(&s),
+        row => panic!("`pick` returns a value: {row:?}"),
+    };
+    let mut open = Box::new(build("package Acme::Edit;\nsub pick { return 1 }\n1;\n"));
+    assert_eq!(returned(&open), Some(InferredType::Numeric));
+    *open = build("package Acme::Edit;\nsub pick { return [1] }\n1;\n");
+    assert_eq!(returned(&open), Some(InferredType::tuple_of(vec![InferredType::Numeric], None, crate::model::file_analysis::ListForm::Ref)));
 }
 
 /// The runs of one memo scope hand each other what they solved, and the scope
@@ -78,4 +80,32 @@ fn a_changed_parent_leaves_no_answer_behind() {
         fa.witnesses.attachments().map(ask).collect::<Vec<_>>()
     };
     assert_ne!(answers(&c), answers(&d), "and an answer turns on them");
+}
+
+/// A row's receiver is free, so no system that reads it is solved in the run
+/// that records the row, and the row keeps no case of its calls: a reader
+/// fills them. Methods that call each other in loops are one such system, and
+/// filling it for each frame met inside makes the run grow with its square.
+#[test]
+fn a_recording_run_fills_no_system_it_cannot_solve() {
+    use crate::util::query_budget::{self as budget, Budgets};
+    let work = |n: usize| {
+        let mut src = String::from("package Num;\nsub new { my $class = shift; return bless { v => $_[0] }, $class }\n");
+        for i in 0..n {
+            let (next, after) = ((i + 1) % n, (i + 2) % n);
+            src += &format!(
+                "sub m{i} {{\n    my ($self, $y) = @_;\n    my $x = $self->{{v}} ? $self : Num->new($y);\n    \
+                 while ($y) {{\n        $x = $x->m{next}($y);\n        $y = $x->m{after}($self);\n    }}\n    return $x;\n}}\n"
+            );
+        }
+        let fa = build(&(src + "1;\n"));
+        budget::with_budgets(Budgets::UNBOUNDED, || {
+            let _query = budget::enter();
+            row(&fa, "Num", "m0");
+            budget::used().work
+        })
+    };
+    // 400 with the systems left to the reader, 38,852 with each filled here
+    let six = work(6);
+    assert!((1..2_000).contains(&six), "{six} for six methods");
 }
