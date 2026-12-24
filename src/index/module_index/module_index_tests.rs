@@ -3522,6 +3522,20 @@ fn answer_from_rows(deps: &[&Arc<CachedModule>], src: &str, var: &str, point: tr
     fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(point), Some(&idx))
 }
 
+/// The answer of `$var` at `point` in `src`, read against the stored rows
+/// of `deps`.
+fn answer_from_rows(deps: &[&Arc<CachedModule>], src: &str, var: &str, point: tree_sitter::Point) -> Option<InferredType> {
+    let idx = index_keeping_rows_in(Default::default());
+    for m in deps {
+        idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
+    }
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+    let tree = parser.parse(src, None).unwrap();
+    let fa = crate::build::builder::build(&tree, src.as_bytes());
+    fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(point), Some(&idx))
+}
+
 /// A list a loop rebuilds element by element, its first value an exit that
 /// answers nothing (`Ext->fetch`, a class no file declares): the exit is a
 /// value nothing names inside the loop's equation, so the elements the loop
@@ -3756,4 +3770,31 @@ fn an_argument_still_being_solved_crosses_the_file_edge_as_the_top() {
     assert!(answers.iter().all(|(_, _, t)| cut(t)), "the handed argument is the top: {answers:?}");
     assert_eq!(answers[0].2, answers[2].2, "rows on reads as rows off: {answers:?}");
     assert_eq!(answers[1].2, answers[3].2, "rows on reads as rows off: {answers:?}");
+}
+
+/// `ref $self` is a string that names the class, and a call on it in a loop
+/// answers a value that takes the string in: a plain `String`, or an object
+/// of the class. `--check` stopped on each with "rank did not rise".
+#[test]
+fn a_loop_that_calls_a_method_on_a_ref_string_has_a_value_with_rows_on() {
+    let leaf = parse_source_to_cached(
+        "package Leaf;\nsub new { my $c = shift; return bless {}, $c }\nsub name { return 'abc' }\nsub same { my ($self) = @_; return $self }\n\
+         sub by_name { my ($self, $c) = @_; my $x = ref($self); while ($c) { $x = $x->name; } return $x }\n\
+         sub by_new { my ($self, $c) = @_; my $x = ref($self); while ($c) { $x = $x->new; } return $x }\n\
+         sub by_same { my ($self, $c) = @_; my $x = ref($self); while ($c) { $x = $x->same; } return $x }\n\
+         sub by_object { my ($self, $c) = @_; my $l = Leaf->new; my $x = ref($l); while ($c) { $x = $l if $c > 2; $x = $x->same; } return $x }\n1;\n",
+        "Leaf",
+    );
+    let leaf_object = || InferredType::ClassName("Leaf".into());
+    for (sub, answer) in [
+        // `'abc'->name` may answer anything
+        ("by_name", InferredType::Open(Box::new(InferredType::String))),
+        ("by_new", leaf_object()),
+        ("by_same", leaf_object()),
+        ("by_object", leaf_object()),
+    ] {
+        let src = format!("use Leaf;\nmy $x = Leaf->new->{sub}(3);\n1;\n");
+        let x = answer_from_rows(&[&leaf], &src, "$x", tree_sitter::Point::new(2, 0));
+        assert_eq!(x, Some(answer), "{sub}");
+    }
 }
