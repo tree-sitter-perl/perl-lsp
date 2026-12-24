@@ -805,8 +805,7 @@ pub struct HeapJson {
 
 impl HeapJson {
     pub fn new() -> Self {
-        let requested = std::env::var_os("PERL_LSP_HEAP_JSON").is_some()
-            || std::env::var_os("PERL_LSP_HEAP_JSON_DIR").is_some();
+        let requested = crate::util::json_sink::Sink::Heap.requested();
         HeapJson {
             out: requested.then(|| String::from("{\n  \"files\": [")),
             agg: HeapBreakdown::default(),
@@ -845,12 +844,7 @@ impl HeapJson {
             out,
             "}},\n  \"path_intern\": {{\"paths\": {paths}, \"bytes\": {bytes}}}\n}}\n"
         );
-        crate::util::json_sink::write_if_requested_any(
-            "PERL_LSP_HEAP_JSON",
-            "PERL_LSP_HEAP_JSON_DIR",
-            "heap",
-            &out,
-        );
+        crate::util::json_sink::write_if_requested(crate::util::json_sink::Sink::Heap, &out);
     }
 }
 
