@@ -849,7 +849,8 @@ enum MemoKey {
     KeyOwners(crate::model::file_analysis::KeyOwnersQuestion),
     /// A place's write fold as far as its last read took it: the query's
     /// own key with no read point.
-    WriteFold((FoldMemoKey, Vec<Use>)),
+    /// One of the folds a place keeps (`WRITE_FOLDS_KEPT`).
+    WriteFold((FoldMemoKey, Vec<Use>), usize),
     /// The names of a bag's file every callable comes back from
     /// (`names_that_come_back`).
     ComesBack(super::BagId),
@@ -1134,7 +1135,7 @@ fn fold_memo_entry_bytes(key: &MemoKey, answer: &MemoAnswer, effect: &ChaseTrace
     };
     fn args(key: &MemoKey) -> usize {
         match key {
-            MemoKey::Fold(fk) | MemoKey::WriteFold((fk, _)) => fk.1.as_ref().map_or(0, super::reducers::CallArgsKey::heap_bytes),
+            MemoKey::Fold(fk) | MemoKey::WriteFold((fk, _), _) => fk.1.as_ref().map_or(0, super::reducers::CallArgsKey::heap_bytes),
             MemoKey::KeyOwners(_) | MemoKey::ComesBack(_) => 0,
         }
     }
@@ -1648,12 +1649,29 @@ fn write_fold_key(bag: &WitnessBag, q: &ReducerQuery, uses: &[Use]) -> Option<(F
     Some((stamp, (fold_memo_key(key, q), uses.to_vec())))
 }
 
-fn write_fold_lookup(stamp: &FoldMemoStamp, fk: &(FoldMemoKey, Vec<Use>)) -> Option<(std::sync::Arc<WriteFold>, std::sync::Arc<ChaseTrace>, Paid)> {
-    with_current_memo(stamp, |memo| match memo.get(&MemoKey::WriteFold(fk.clone())) {
-        Some((MemoAnswer::WriteFold(fold), effect, paid)) => Some((std::sync::Arc::clone(fold), std::sync::Arc::clone(effect), paid.clone())),
-        _ => None,
+/// The write folds a place keeps, each filed by how many writes it laid. A
+/// statement reads the place at several points and not from the left (a right
+/// side before the place it is stored in), so the longest fold alone is past
+/// the next read and that read would lay every write again.
+const WRITE_FOLDS_KEPT: usize = 8;
+
+/// A kept write fold, with what laying it recorded and cost.
+type KeptWriteFold = (std::sync::Arc<WriteFold>, std::sync::Arc<ChaseTrace>, Paid);
+
+/// The folds kept under `fk` that laid the first writes of `laid`, the
+/// longest first.
+fn write_folds_of(stamp: &FoldMemoStamp, fk: &(FoldMemoKey, Vec<Use>), laid: &[usize]) -> Vec<KeptWriteFold> {
+    let mut kept = with_current_memo(stamp, |memo| {
+        (0..WRITE_FOLDS_KEPT)
+            .filter_map(|slot| match memo.get(&MemoKey::WriteFold(fk.clone(), slot)) {
+                Some((MemoAnswer::WriteFold(fold), effect, paid)) if laid.starts_with(&fold.laid) => Some((std::sync::Arc::clone(fold), std::sync::Arc::clone(effect), paid.clone())),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
     })
-    .flatten()
+    .unwrap_or_default();
+    kept.sort_by_key(|(fold, ..)| std::cmp::Reverse(fold.laid.len()));
+    kept
 }
 
 /// Whether `v` says a stored member holds nothing any write left there: no
@@ -6424,7 +6442,7 @@ impl ReducerRegistry {
         let mut run: Option<HeldRun> = None;
         let mut start = 0;
         if let Some((stamp, fk)) = &shared {
-            if let Some(prior) = write_fold_lookup(stamp, fk).and_then(|(fold, effect, paid)| self.resume_write_fold(raw, &places, &laid, &delta_sites, fold, effect, paid)) {
+            if let Some(prior) = write_folds_of(stamp, fk, &laid).into_iter().find_map(|kept| self.resume_write_fold(raw, &places, &delta_sites, kept)) {
                 crate::util::ghost_stats::count("write_fold.resumed");
                 state.replay_hit(Some(q), &prior.effect, Taint::CLEAN);
                 start = prior.fold.laid.len();
@@ -6631,7 +6649,7 @@ impl ReducerRegistry {
                 && effect.cuts.is_empty()
                 && laid.len() > start;
             let walk = if settled { crate::util::query_budget::Walk::Whole } else { crate::util::query_budget::Walk::Assumed };
-            let node = cost_frame.and_then(|f| f.close(cost_key(&MemoKey::WriteFold(fk.clone())), walk));
+            let node = cost_frame.and_then(|f| f.close(cost_key(&MemoKey::WriteFold(fk.clone(), 0)), walk));
             if let (true, Some(&last)) = (settled, delta_sites.last()) {
                 let fold = WriteFold {
                     seen: write_fold_seen(raw, &places, last),
@@ -6643,7 +6661,8 @@ impl ReducerRegistry {
                     run,
                 };
                 crate::util::ghost_stats::count("write_fold.stored");
-                fold_memo_insert(&stamp, MemoKey::WriteFold(fk), MemoAnswer::WriteFold(std::sync::Arc::new(fold)), &effect, Paid::of(node));
+                let slot = fold.laid.len() % WRITE_FOLDS_KEPT;
+                fold_memo_insert(&stamp, MemoKey::WriteFold(fk, slot), MemoAnswer::WriteFold(std::sync::Arc::new(fold)), &effect, Paid::of(node));
             }
         }
         if let (Some(t), Some(j)) = (current, last_effective) {
@@ -6652,23 +6671,20 @@ impl ReducerRegistry {
         grown
     }
 
-    /// `fold` taken up by a read whose deltas are `laid` over `raw`: when
-    /// its deltas begin with the fold's, over the same witnesses up to the
-    /// last of them, and the asker's budget affords what laying them cost.
+    /// A kept fold taken up by a read over `raw` whose deltas begin with the
+    /// fold's: when it was laid over the same witnesses up to the last of
+    /// them, and the asker's budget affords what laying them cost.
     /// The grown shapes and the last effective write come back as indices
     /// into this read's `raw`.
     fn resume_write_fold(
         &self,
         raw: &[&Witness],
         places: &[usize],
-        laid: &[usize],
         sites: &[Point],
-        fold: std::sync::Arc<WriteFold>,
-        effect: std::sync::Arc<ChaseTrace>,
-        paid: Paid,
+        (fold, effect, paid): KeptWriteFold,
     ) -> Option<ResumedWriteFold> {
         let n = fold.laid.len();
-        if n == 0 || n > laid.len() || fold.laid[..] != laid[..n] || write_fold_seen(raw, places, sites[n - 1]) != fold.seen {
+        if n == 0 || write_fold_seen(raw, places, sites[n - 1]) != fold.seen {
             return None;
         }
         let index: super::QueryMap<usize, usize> = places.iter().enumerate().map(|(i, at)| (*at, i)).collect();
