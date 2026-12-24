@@ -2,6 +2,7 @@
 //! query (`query_rec`), and its cycle-guard/memo state.
 
 use crate::model::file_analysis::{Acquire, SymbolTable};
+use super::solver::listed::{Calls, Listed};
 use super::*;
 
 // ---- Reducer registry ----
@@ -1268,7 +1269,7 @@ fn fold_memo_entry_bytes(key: &MemoKey, answer: &MemoAnswer, effect: &ChaseTrace
         MemoAnswer::SlotOwners(index) => index.by_class.values().map(|ws| VALUE * (ws.len() + 1)).sum(),
         MemoAnswer::KeyOwners(entry) => VALUE * (entry.weight() + 1),
         MemoAnswer::ComesBack(names) => names.iter().map(|n| n.len() + std::mem::size_of::<String>()).sum(),
-        MemoAnswer::WriteFold(fold) => VALUE * (fold.laid.len() + fold.grown.len() + 1) + std::mem::size_of::<usize>() * fold.seen.len(),
+        MemoAnswer::WriteFold(fold) => VALUE * (fold.grown.len() + 1),
     };
     fn args(key: &MemoKey) -> usize {
         match key {
@@ -1680,10 +1681,10 @@ fn fold_memo_insert(stamp: &FoldMemoStamp, fk: MemoKey, answer: MemoAnswer, effe
 /// site, continues from here: what laying a delta reads stands at and
 /// before its own site, so the reads that follow lay only their own.
 struct WriteFold {
-    laid: Vec<usize>,
+    laid: Listed,
     /// Every witness reaching some site up to the last laid delta's: the
     /// zero-width ones and those starting no later than it.
-    seen: Vec<usize>,
+    seen: Listed,
     /// The shapes grown so far, by the delta each stands at.
     grown: Vec<(usize, InferredType)>,
     current: Option<InferredType>,
@@ -1713,7 +1714,7 @@ struct HeldPart {
     hops: Vec<crate::model::file_analysis::WriteKey>,
     replaces: bool,
     value: Option<InferredType>,
-    on: Vec<u32>,
+    on: Calls,
 }
 
 impl HeldRun {
@@ -1746,7 +1747,7 @@ struct ResumedWriteFold {
 /// places in the bag. A write is none of them: laying reads it only as a
 /// delta (`splice_grown` drops it from every base), and those are compared
 /// as `laid`.
-fn write_fold_seen(raw: &[&Witness], places: &[Option<usize>], last: Point) -> Vec<usize> {
+fn write_fold_seen(raw: &[&Witness], places: &[Option<usize>], last: Point) -> Listed {
     raw.iter()
         .zip(places)
         .filter(|(w, _)| !matches!(w.payload, WitnessPayload::Extend(_)) && (w.span.start == w.span.end || w.span.start <= last))
@@ -1821,8 +1822,14 @@ type RunFolds = super::QueryMap<(WriteFoldKey, usize), KeptWriteFold>;
 /// The folds `kept` finds by slot that laid the first writes of `laid`, the
 /// longest first.
 fn longest_first(laid: &[usize], kept: impl FnMut(usize) -> Option<KeptWriteFold>) -> Vec<KeptWriteFold> {
-    let mut kept: Vec<_> = write_fold_slots(laid.len()).filter_map(kept).filter(|(fold, ..)| laid.starts_with(&fold.laid)).collect();
-    kept.sort_by_key(|(fold, ..)| std::cmp::Reverse(fold.laid.len()));
+    let mut kept: Vec<_> = write_fold_slots(laid.len()).filter_map(kept).filter(|(fold, ..)| fold.laid.len <= laid.len()).collect();
+    kept.sort_by_key(|(fold, ..)| fold.laid.len);
+    let mut on = Listed::default();
+    kept.retain(|(fold, ..)| {
+        laid[on.len..fold.laid.len].iter().for_each(|&at| on.push(at));
+        on == fold.laid
+    });
+    kept.reverse();
     kept
 }
 
@@ -2402,7 +2409,7 @@ impl QueryState {
 
     fn keep_write_fold(&mut self, home: &FoldHome, fk: WriteFoldKey, fold: WriteFold, effect: &std::sync::Arc<ChaseTrace>, paid: Paid) {
         crate::util::ghost_stats::count("write_fold.stored");
-        let slot = write_fold_slot(fold.laid.len());
+        let slot = write_fold_slot(fold.laid.len);
         let fold = std::sync::Arc::new(fold);
         match home {
             FoldHome::Memo(stamp) => fold_memo_insert(stamp, MemoKey::WriteFold(fk, slot), MemoAnswer::WriteFold(fold), effect, paid),
@@ -6669,7 +6676,7 @@ impl ReducerRegistry {
             if let Some(prior) = state.write_folds_of(home, fk, &laid).into_iter().find_map(|kept| self.resume_write_fold(raw, &places, &delta_sites, bare, kept)) {
                 crate::util::ghost_stats::count("write_fold.resumed");
                 state.replay_hit(Some(q), &prior.effect, Taint::CLEAN);
-                start = prior.fold.laid.len();
+                start = prior.fold.laid.len;
                 grown = prior.grown;
                 current = prior.fold.current.clone();
                 last_effective = prior.last_effective;
@@ -6704,7 +6711,7 @@ impl ReducerRegistry {
                             current: current.clone(),
                             last_effective: last_effective.map(place),
                             prev,
-                            laid: laid[..$n].to_vec(),
+                            laid: laid[..$n].iter().copied().collect(),
                             run: run.clone(),
                             bare: bare.min($n),
                         };
@@ -6820,7 +6827,7 @@ impl ReducerRegistry {
                             *r = Some(HeldRun { under: base.clone(), parts: Vec::new() });
                         }
                         let parts = &mut r.as_mut().expect("just set").parts;
-                        parts.push(HeldPart { hops: x.hops.clone(), replaces: x.replaces, value, on: vec![*call] });
+                        parts.push(HeldPart { hops: x.hops.clone(), replaces: x.replaces, value, on: Calls::from_iter([*call]) });
                         &parts[parts.len() - 1..]
                     }
                 };
@@ -6936,7 +6943,7 @@ impl ReducerRegistry {
         bare: usize,
         (fold, effect, paid): KeptWriteFold,
     ) -> Option<ResumedWriteFold> {
-        let n = fold.laid.len();
+        let n = fold.laid.len;
         if n == 0 || fold.bare != bare.min(n) || write_fold_seen(raw, places, sites[n - 1]) != fold.seen {
             return None;
         }
@@ -11321,7 +11328,7 @@ fn held_if(on: Vec<u32>, back: super::reducers::PassedArgs, value: Option<Inferr
     if on.is_empty() {
         return value;
     }
-    Some(held_under(super::solver::engine::Question::HoldsIf(on), back, value))
+    Some(held_under(super::solver::engine::Question::HoldsIf(on.into_iter().collect()), back, value))
 }
 
 /// `value` where the calls `under` names are as it says, else `back`.

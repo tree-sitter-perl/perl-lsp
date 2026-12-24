@@ -4,7 +4,6 @@
 use strict;
 use warnings;
 my $lib = shift // 'lib';
-sub emit_as { my ($file, $text) = @_; open my $fh, ">", "$lib/$file" or die $!; print $fh $text; close $fh }
 sub emit { my ($name, $body) = @_; open my $fh, '>', "$lib/$name.pm" or die $!; print $fh "package $name;\nsub new { bless {}, shift }\n$body\n1;\n"; close $fh }
 sub emit_as { my ($file, $text) = @_; open my $fh, '>', "$lib/$file" or die $!; print $fh $text; close $fh }
 

@@ -228,10 +228,10 @@ pub enum Question {
     /// (`EdgeReads::nth_wait`): the value is `AskCall::otherwise` where they
     /// do, and the one argument, or no value at all, where one does not.
     /// Only a run whose answer is compared, never read, holds one.
-    HoldsIf(Vec<u32>),
+    HoldsIf(super::listed::Calls),
     /// As `HoldsIf`, where one of the calls is enough: a value any of them
     /// writes.
-    HoldsIfAny(Vec<u32>),
+    HoldsIfAny(super::listed::Calls),
 }
 
 /// What an operation answers on each receiver it was dispatched on.
@@ -2559,7 +2559,7 @@ mod tests {
         use crate::model::file_analysis::{ListForm, Seq};
         let ask = |n: u32| {
             let handed = crate::model::witnesses::reducers::Handed { demand: None, forwarded: false };
-            let ask = AskCall { question: Question::HoldsIf(vec![n]), args: Default::default(), arity: None, demand: handed, on_receiver: false, answer: None, otherwise: None };
+            let ask = AskCall { question: Question::HoldsIf(vec![n].into()), args: Default::default(), arity: None, demand: handed, on_receiver: false, answer: None, otherwise: None };
             mint_aux(InferredType::String, AuxOp::Ask(Box::new(ask)))
         };
         let close = |asks: usize| {
