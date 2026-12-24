@@ -17,8 +17,12 @@ fn branch(span: Span, cond: Span, arms: &[(Span, bool)]) -> Construct {
     }
 }
 
-fn after(plan: &JoinPlan<'_>, c: &Construct) -> Vec<JoinArm> {
-    let joins = plan.branch_joins(c, None, sp((0, 0), (99, 0)), c.span, Writes::NONE);
+fn place() -> crate::model::file_analysis::Place {
+    crate::model::file_analysis::Place::variable(crate::model::file_analysis::Binding::Lexical(crate::model::file_analysis::SymbolId(0)))
+}
+
+fn after<'v>(plan: &JoinPlan<'v>, c: &'v Construct) -> Vec<JoinArm> {
+    let joins = plan.branch_joins(c, &place(), &mut PathsOut::default(), None, sp((0, 0), (99, 0)), c.span, Writes::NONE);
     joins.into_iter().find(|j| j.role == JoinRole::After).expect("a join past it").arms
 }
 
@@ -168,4 +172,19 @@ fn a_write_past_the_branch_that_ends_a_body_ends_the_pass() {
     let assign = sp((0, 20), (0, 38));
     let around = view(branch(sp((0, 12), (0, 38)), sp((0, 12), (0, 14)), &[(assign, false)]), Vec::new());
     assert_eq!(head(&around, assign), vec![entry, Point::new(0, 14), end], "the test holding skips the write");
+}
+
+/// Every write a branch holds joins past it by the same paths, so they are
+/// found once: a chain of N clauses that each write the place asks N times.
+#[test]
+fn a_places_paths_out_of_a_branch_are_found_once() {
+    let c = branch(sp((0, 0), (4, 1)), sp((0, 4), (0, 8)), &[(sp((0, 10), (2, 1)), true), (sp((2, 7), (4, 1)), false)]);
+    let view = ControlView { constructs: vec![c], ..ControlView::default() };
+    let plan = JoinPlan::new(&view);
+    let c = &view.constructs[0];
+    let mut paths = PathsOut::default();
+    let first = paths.of(&plan, c, &place(), None, Writes::NONE);
+    assert_eq!(first.0.arms.iter().map(|a| a.at).collect::<Vec<_>>(), [Point::new(2, 1), Point::new(4, 1)]);
+    let second = paths.of(&plan, c, &place(), None, Writes::NONE);
+    assert!(std::rc::Rc::ptr_eq(&first, &second), "the second write asks for paths already found");
 }

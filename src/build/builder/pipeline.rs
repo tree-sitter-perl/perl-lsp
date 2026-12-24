@@ -993,6 +993,13 @@ impl<'a> Builder<'a> {
         self.bag.push(w)
     }
 
+    /// [`Self::push_witness`] for many at once (`WitnessBag::extend`).
+    pub(crate) fn push_witnesses(&mut self, ws: impl IntoIterator<Item = crate::model::witnesses::Witness>) {
+        let mut bag = std::mem::take(&mut self.bag);
+        bag.extend(ws.into_iter().map(|w| self.bound_witness(w)));
+        self.bag = bag;
+    }
+
     /// The walk keys a variable's facts by the scope they are made in: a
     /// fact can precede the declaration it is about (a sub's invocant is
     /// typed before its `my ($self) = @_` is visited). Once the walk is

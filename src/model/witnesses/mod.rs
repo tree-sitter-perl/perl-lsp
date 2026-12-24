@@ -554,6 +554,50 @@ impl WitnessBag {
     }
 
     pub fn push(&mut self, w: Witness) -> usize {
+        let idx = self.append(w);
+        self.file_in_order(idx);
+        idx
+    }
+
+    /// Push every one of `ws`, in order: the bag ends as pushing each one
+    /// leaves it. A witness laid ahead of ones already held shifts all of
+    /// them in its attachment's span order, so a pass that lays many (the
+    /// joins of a file) orders each attachment once, at the end.
+    pub fn extend(&mut self, ws: impl IntoIterator<Item = Witness>) {
+        let mut touched: std::collections::HashSet<WitnessAttachment> = Default::default();
+        for w in ws {
+            if w.attachment.is_ordered() && !touched.contains(&w.attachment) {
+                self.spans.remove(&w.attachment);
+                touched.insert(w.attachment.clone());
+            }
+            self.append(w);
+        }
+        for att in touched {
+            let held = &self.index[&att];
+            if held.len() >= SPAN_ORDER_MIN {
+                let order = SpanOrder::of(&self.witnesses, held);
+                self.spans.insert(att, order);
+            }
+        }
+    }
+
+    /// The span order's share of a push: witness `idx`, already appended.
+    fn file_in_order(&mut self, idx: usize) {
+        let att = &self.witnesses[idx].attachment;
+        if !att.is_ordered() || self.index[att].len() < SPAN_ORDER_MIN {
+            return;
+        }
+        match self.spans.get_mut(att) {
+            Some(order) => order.file(&self.witnesses, idx),
+            None => {
+                let order = SpanOrder::of(&self.witnesses, &self.index[att]);
+                self.spans.insert(att.clone(), order);
+            }
+        }
+    }
+
+    /// Everything a push does but the span order.
+    fn append(&mut self, w: Witness) -> usize {
         debug_assert!(
             !matches!(&w.payload, WitnessPayload::InferredType(t) if t.is_never()),
             "`Never` is a projection of the effect lane and is never stored: {w:?}"
@@ -567,7 +611,6 @@ impl WitnessBag {
             }
         }
         slot.push(idx);
-        let ordered = (w.attachment.is_ordered() && slot.len() >= SPAN_ORDER_MIN).then(|| w.attachment.clone());
         if let Some(lane) = Lane::of(&w.payload) {
             self.lanes[lane as usize].entry(w.attachment.clone()).or_default().push(idx);
         }
@@ -576,15 +619,6 @@ impl WitnessBag {
             *c = c.wrapping_add(witness_hash(&w));
         }
         self.witnesses.push(w);
-        if let Some(att) = ordered {
-            match self.spans.get_mut(&att) {
-                Some(order) => order.file(&self.witnesses, idx),
-                None => {
-                    let order = SpanOrder::of(&self.witnesses, &self.index[&att]);
-                    self.spans.insert(att, order);
-                }
-            }
-        }
         idx
     }
 

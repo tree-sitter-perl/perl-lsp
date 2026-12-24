@@ -303,3 +303,25 @@ fn a_value_fits_by_its_arms() {
     assert_eq!(fit(&nullable(&class("Bar")), &nullable(&foo), &Unordered), Fit::Undecided);
     assert_eq!(fit(&nullable(&foo), &nullable(&foo), &Unordered), Fit::Yes);
 }
+
+/// `extend` files what it adds into the span order of what the bag held: ties
+/// in bag order, a marker among the markers, and no order for an attachment
+/// with few witnesses.
+#[test]
+fn extending_a_bag_files_the_new_witnesses_in_source_order() {
+    let fact = |att: &WitnessAttachment, row: usize| witness(att.clone(), WitnessPayload::InferredType(InferredType::String), at(row, 0), at(row, 0));
+    let few = WitnessAttachment::Variable { name: "$y".into(), scope: ScopeId(0) };
+    let mut bag = WitnessBag::new();
+    for row in 10..26 {
+        bag.push(fact(&var(), row));
+    }
+    let reset = witness(var(), WitnessPayload::Reset, at(5, 0), at(5, 0));
+    bag.extend([reset, fact(&var(), 30), fact(&few, 7), fact(&var(), 12)]);
+
+    let order = &bag.spans[&var()];
+    // rows 5, 10, 11, 12, 12, 13 .. 25, 30
+    assert_eq!(order.by_start, [16, 0, 1, 2, 19, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17]);
+    assert_eq!(order.markers, [16]);
+    assert_eq!(bag.index[&few], [18]);
+    assert!(!bag.spans.contains_key(&few), "one witness needs no order");
+}
