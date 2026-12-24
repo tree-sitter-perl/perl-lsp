@@ -355,7 +355,11 @@ impl Backend {
             if !latest.still() {
                 return;
             }
-            let recorded = ctx.record_surface(&uri);
+            // The record projects what the edit's build shows (`BuiltSurface`).
+            let recorded = {
+                let (ctx, uri) = (ctx.clone(), uri.clone());
+                tokio::task::spawn_blocking(move || ctx.record_surface(&uri)).await.ok().flatten()
+            };
             ctx.publish(&uri).await;
             // Surface-gated consumer refresh: a body edit stops here
             // (Unchanged → empty dirty set); a contract change republishes
@@ -408,7 +412,7 @@ impl DiagCtx {
         &self,
         uri: &Url,
     ) -> Option<crate::index::module_index::SurfaceDirty> {
-        let surface = {
+        let built = {
             let doc = self.open_docs.get_open(uri)?;
             if !crate::build::language_driver::LanguageRegistry::caps(doc.language)
                 .hub_enrichment
@@ -420,7 +424,7 @@ impl DiagCtx {
         let canon = self.open_docs.file_path_of(uri)?;
         Some(self.module_index.record_and_dirty_value(
             &canon,
-            surface,
+            built.read(),
             crate::index::module_index::SurfaceWrite::OpenDoc,
         ))
     }
