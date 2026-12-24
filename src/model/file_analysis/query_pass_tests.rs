@@ -186,9 +186,14 @@ fn an_answer_read_at_a_point_is_not_served_at_another() {
     parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
     let tree = parser.parse(src, None).unwrap();
     let fa = crate::build::builder::build(&tree, src.as_bytes());
-    let shared = fa.equivalence_dump();
-    let control = crate::model::witnesses::without_fold_memo(|| fa.equivalence_dump());
-    assert_eq!(shared["answers"], control["answers"]);
+    use crate::model::witnesses::{FoldMemoScope, JoinRole, ReducedValue, ReducerQuery, ReducerRegistry, WitnessAttachment};
+    let _scope = FoldMemoScope::enter();
+    assert_eq!(fa.inferred_type_via_bag("$val", tree_sitter::Point::new(6, 0)), Some(InferredType::Never), "asked past `$val or die(...)`");
+    let past = |a: &&WitnessAttachment| matches!(a, WitnessAttachment::Join { role: JoinRole::After, of, .. } if of.start.row == 4);
+    let past = fa.witnesses.attachments().find(past).expect("the value past `$val or die(...)`");
+    let ctx = fa.bag_context(None);
+    let nowhere = ReducerRegistry::with_defaults().query(&fa.witnesses, &ReducerQuery::new(past, Some(&ctx)));
+    assert_eq!(nowhere, ReducedValue::None, "asked at no point, it is not that point's answer");
 }
 
 /// The test that ends a `foreach` runs past its list, so the value past the
