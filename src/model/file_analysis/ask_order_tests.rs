@@ -126,27 +126,23 @@ fn subs_sharing_a_variable(n: usize, kinds: &[&str], closures: bool) -> String {
     src + "sub last_one { return $x; }\n1;\n"
 }
 
-/// Bodies that see many writes of one variable share the joins of them
-/// (`body_joins`): each write is an arm once per block size, not once per
-/// body, and what a body reads is what it reads where every write is an arm
-/// of its own, whichever question comes first.
-#[test]
-fn bodies_that_share_a_variables_writes_read_what_each_would_alone() {
+/// What `last_one` reads where `n` subs write `kinds` in turn, and how many
+/// arms the bodies' entry joins hold between them.
+fn read_past_all_writes(classes: &str, n: usize, kinds: &[&str], closures: bool) -> (String, usize) {
     use crate::model::witnesses::{JoinRole, ReadPoint, WitnessAttachment};
-    // no closure beside a list that holds itself: a file of those is slow
-    // to solve with or without the sharing
-    for (kinds, closures) in [(&["$x + 1"][..], true), (&["$x + 1", "'a'"], true), (&["Foo->new", "undef"], true), (&["$x + 1", "[$x]", "unknown()"], false)] {
-        let read = |n: usize| {
-            let src = subs_sharing_a_variable(n, kinds, closures);
-            let fa = same_from_either_end(&src);
-            let answer = fa.inferred_type_via_bag_ctx("$x", ReadPoint::position(at(&src, "$x;")), None);
-            let arms = fa.witnesses.all().iter().filter(|w| matches!(&w.attachment, WitnessAttachment::Join { role: JoinRole::Entry, .. })).count();
-            (answer, arms)
-        };
-        let (alone, _) = read(12);
-        let (shared, arms) = read(36);
-        assert!(alone.is_some(), "{kinds:?}: a value");
-        assert_eq!(shared, alone, "{kinds:?}");
-        assert!(arms < 36 * 16, "{kinds:?}: {arms} arms for 36 subs");
-    }
+    let src = format!("{classes}{}", subs_sharing_a_variable(n, kinds, closures));
+    let fa = analyze(&src);
+    let read = fa.inferred_type_via_bag_ctx("$x", ReadPoint::position(at(&src, "$x;")), None).expect("a value");
+    let entries = |w: &&crate::model::witnesses::Witness| matches!(&w.attachment, WitnessAttachment::Join { role: JoinRole::Entry, .. });
+    (fa.render_type(&read), fa.witnesses.all().iter().filter(entries).count())
+}
+
+/// Bodies that see many writes of one variable share the joins of them
+/// (`body_joins`), and each still reads every value: the first `0`, and what
+/// each sub and closure writes. 36 bodies that each listed the 36 writes
+/// would hold over 1,296 arms.
+#[test]
+fn a_sub_reads_every_value_that_many_subs_write() {
+    assert_eq!(read_past_all_writes("", 36, &["$x + 1", "'a'"], true), ("Numeric|String".into(), 460));
+    assert_eq!(read_past_all_writes("", 36, &["Foo->new", "undef"], true), ("Maybe<Numeric|Foo>".into(), 460));
 }

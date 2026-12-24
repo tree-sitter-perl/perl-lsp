@@ -15,7 +15,7 @@
 # #-lines there say how a ceiling is set); a case with no row there is not
 # gated on work. A row for
 # `--equiv-dump` in either table is what makes a case run that verb.
-# A case's extension says its language: `.pm` runs as Perl, `.py`, `.php` and `.cpp`
+# A case's extension says its language: `.pm` runs as Perl, `.py` and `.php`
 # under `--lang`, and the binary must be built with that language in.
 # `xfail.tsv` names the runs known to die at a bound, each with a wall of
 # its own: dying is XFAIL, finishing is XPASS and fails the suite until the
@@ -57,7 +57,6 @@ run_case() {
     case $1 in
         *.py) lang=(--lang python) ;;
         *.php) lang=(--lang php) ;;
-        *.cpp) lang=(--lang cpp) ;;
     esac
     local root=$work/roots/$name
     mkdir -p "$root/lib"
