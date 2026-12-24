@@ -17,6 +17,90 @@ pub enum Question {
     Isa { class: String, ancestor: String },
     /// `meth Class(ARGS)` reads as `Class->meth(ARGS)`.
     IndirectCall(Box<IndirectSite>),
+    /// A sub nothing declares a method reads as one: its first argument is
+    /// the invocant. Only where no caller is in hand (a call fills `@_`
+    /// itself); decided from the sub's own body.
+    ReadsAsMethod(Box<InvocantGuess>),
+}
+
+/// A sub's first argument guessed to be an object of `package`, and the
+/// places that hold that argument on entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvocantGuess {
+    pub package: String,
+    pub holders: Vec<EntryHolder>,
+    pub said: InvocantSaid,
+}
+
+/// What the source says of how a sub is called, beside its body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InvocantSaid {
+    /// The parameter's name says invocant (`$self`, `$class`).
+    Name,
+    /// The file calls the sub as a function and never by its name as a
+    /// method, or its package exports it.
+    Function,
+    /// Nothing: the sub is a method only in a class, as this file shows
+    /// the package (`PackageFacts::is_class`). Another file declaring it
+    /// does not count: one blessing `package main` would make every
+    /// script's helpers methods.
+    Unsaid { local_class: bool },
+}
+
+/// A place holding a sub's first argument from `from` until `until` (a
+/// `shift` moves `$_[0]` on) or a write to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntryHolder {
+    pub place: Place,
+    #[serde(with = "PointDef")]
+    pub from: Point,
+    #[serde(with = "point_opt_serde")]
+    pub until: Option<Point>,
+}
+
+impl InvocantGuess {
+    /// Whether the body lets its first argument be the invocant: no guard
+    /// or use of what a holder holds from entry can pass for an object of
+    /// `package` (`ref $e eq 'ARRAY'`, `@$e`). The first one that cannot
+    /// decides; a holder written first holds something else.
+    fn decide(&self, bag: &crate::model::witnesses::WitnessBag) -> Verdict {
+        match self.said {
+            InvocantSaid::Name => {}
+            InvocantSaid::Function => return Verdict::No,
+            InvocantSaid::Unsaid { local_class } => {
+                if !local_class {
+                    crate::util::ghost_stats::count("invocant_guess.no_class");
+                    return Verdict::No;
+                }
+            }
+        }
+        use crate::model::witnesses::{ProjectionStep, WitnessAttachment, WitnessPayload};
+        let refuses = |by: crate::model::witnesses::Use| !by.passes_objects();
+        for holder in &self.holders {
+            let at = WitnessAttachment::Place(Box::new(holder.place.clone()));
+            let from_entry = |site: Point| {
+                site >= holder.from
+                    && holder.until.is_none_or(|u| site < u)
+                    && bag.latest_reset(&at, Some(crate::model::witnesses::ReadPoint::position(site))).is_none_or(|r| r <= holder.from)
+            };
+            let guarded = bag.iter_attachment(&at).any(|w| {
+                matches!(&w.payload, WitnessPayload::Projected { step: ProjectionStep::Admits(by), .. } if refuses(*by))
+                    && from_entry(w.span.start)
+            });
+            let uses = WitnessAttachment::Uses(Box::new(at.clone()));
+            let used = || {
+                bag.iter_attachment(&uses).any(|w| {
+                    matches!(&w.payload, WitnessPayload::Used { needs, .. } if refuses(*needs)) && from_entry(w.span.start)
+                })
+            };
+            if guarded || used() {
+                crate::util::ghost_stats::count("invocant_guess.plain");
+                return Verdict::No;
+            }
+        }
+        crate::util::ghost_stats::count("invocant_guess.self");
+        Verdict::Yes
+    }
 }
 
 /// An indirect-object site (`new Foo(1)`) the file alone cannot decide.
@@ -107,6 +191,18 @@ impl Question {
                 if class_isa(class, ancestor, facts.parents(), facts.index()) { Verdict::Yes } else { Verdict::No }
             }
             Question::IndirectCall(site) => site.decide(facts.index()),
+            // Only the body answers it ([`Question::decide_in`]).
+            Question::ReadsAsMethod(_) => self.undecided(),
+        }
+    }
+
+    /// The verdict of a question the file of `bag` answers alone, whoever
+    /// asks and with whatever index: the reader decides it with the bag
+    /// before it asks the facts.
+    pub fn decide_in(&self, bag: &crate::model::witnesses::WitnessBag) -> Option<Verdict> {
+        match self {
+            Question::ReadsAsMethod(guess) => Some(guess.decide(bag)),
+            Question::ClassIsaPrefix { .. } | Question::Isa { .. } | Question::IndirectCall(_) => None,
         }
     }
 
@@ -117,6 +213,8 @@ impl Question {
         match self {
             Question::ClassIsaPrefix { .. } | Question::Isa { .. } => Verdict::No,
             Question::IndirectCall(site) => site.undecided(),
+            // With no body to read, the guess stands as it is made.
+            Question::ReadsAsMethod(_) => Verdict::Yes,
         }
     }
 }

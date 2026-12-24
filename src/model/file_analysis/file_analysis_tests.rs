@@ -4710,3 +4710,37 @@ fn delete_takes_the_element_out() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+#[test]
+fn a_guessed_invocant_holds_only_where_the_body_takes_an_object() {
+    // No caller is in hand in a sub's body, so its first argument is
+    // guessed to be the invocant, and the body decides: `ref $e eq
+    // 'ARRAY'` refuses an object, `$s->{x}` reaches through one.
+    let fa = build_fa_from_source(
+        "package T;\nsub new { bless {}, shift }\n\
+         sub meth { my ($s) = @_; return $s->{x} }\n\
+         sub plain { my ($e) = @_; return 1 if ref $e eq 'ARRAY'; $e }\n1;\n",
+    );
+    let at = |var: &str, row| fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(Point { row, column: 26 }), None);
+    assert_eq!(at("$s", 2), Some(InferredType::ClassName("T".into())));
+    assert_ne!(at("$e", 3), Some(InferredType::ClassName("T".into())));
+}
+
+#[test]
+fn a_package_is_a_class_only_as_the_file_shows_it() {
+    // `package T` blesses in one file; another adds `helper` to it. The
+    // guess reads only what the sub's own file says of T, so no other
+    // file's `bless` (one in a shared `package main`) turns its helpers
+    // into methods.
+    use std::sync::Arc;
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let class_src = "package T;\nsub new { bless {}, shift }\n1;\n";
+    let mut parser = crate::build::builder::create_parser();
+    let tree = parser.parse(class_src, None).unwrap();
+    let class_fa = crate::build::builder::build(&tree, class_src.as_bytes());
+    idx.register_workspace_module(std::path::PathBuf::from("/fake/guess/T.pm"), Arc::new(class_fa));
+    let fa = build_fa_from_source("package T;\nsub helper { my ($s) = @_; return $s->{x} }\n1;\n");
+    let at = |index| fa.inferred_type_via_bag_ctx("$s", crate::model::witnesses::ReadPoint::position(Point { row: 1, column: 28 }), index);
+    assert_eq!(at(None), Some(InferredType::Unknown));
+    assert_eq!(at(Some(&idx)), Some(InferredType::Unknown), "another file's `bless` does not count");
+}
