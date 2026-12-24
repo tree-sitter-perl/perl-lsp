@@ -959,13 +959,19 @@ impl WitnessBag {
         let ws = &self.witnesses;
         let mut handed: Vec<&Witness> = match (self.spans.get(writes_at), point) {
             (Some(order), Some(p)) => {
-                let mut on: Vec<usize> = SpanOrder::made(ws, &order.parts.escapes, from, p).collect();
+                let lists = match part {
+                    // Those that touch the part. A key no write names is
+                    // touched by none that goes down another.
+                    reducers::Part::Under(keys) => order.parts.touching(keys),
+                    reducers::Part::Whole | reducers::Part::Identity => vec![&order.parts.escapes],
+                };
+                let mut on: Vec<usize> = lists.into_iter().flat_map(|list| SpanOrder::made(ws, list, from, p)).collect();
                 on.sort_unstable();
                 on.into_iter().map(|i| &ws[i]).collect()
             }
-            _ => self.made_from(writes_at, from, point),
+            _ => self.made_from(writes_at, from, point).into_iter().filter(|w| !matches!(&w.payload, WitnessPayload::Extend(x) if part.untouched_by(&x.hops))).collect(),
         };
-        handed.retain(|w| registry::is_escape(w) && !matches!(&w.payload, WitnessPayload::Extend(x) if part.untouched_by(&x.hops)));
+        handed.retain(|w| registry::is_escape(w));
         self.met_in(place, handed, point)
     }
 

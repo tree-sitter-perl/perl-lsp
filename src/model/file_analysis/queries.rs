@@ -12,7 +12,8 @@ fn keys_lacking(key: &str, read: impl Fn(Reads) -> Option<InferredType>) -> Opti
     if !read(Reads::Top)?.is_closed_hash() {
         return None;
     }
-    read(Reads::Under(&[WriteKey::Hash(key.to_string())]))?.closed_keys_lacking(key)?;
+    // Whether the key is there, and nothing of what it holds.
+    read(Reads::Under(&[WriteKey::Hash(key.to_string()), WriteKey::AnyKey]))?.closed_keys_lacking(key)?;
     read(Reads::Keys)?.closed_keys_lacking(key)
 }
 

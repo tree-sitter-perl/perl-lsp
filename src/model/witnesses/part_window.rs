@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use tree_sitter::Point;
 
 use super::reducers::{Part, ReadPoint};
-use super::types::{JoinRole, Witness, WitnessAttachment, WitnessPayload};
+use super::types::{JoinRole, ProjectionStep, Witness, WitnessAttachment, WitnessPayload};
 use super::{reaches, SpanOrder, WitnessBag};
 use crate::model::file_analysis::{Span, WriteKey};
 
@@ -91,7 +91,7 @@ impl PartOrder {
     }
 
     /// The writes that touch what lies down `keys`.
-    fn touching(&self, keys: &[WriteKey]) -> Vec<&Vec<usize>> {
+    pub(super) fn touching(&self, keys: &[WriteKey]) -> Vec<&Vec<usize>> {
         let (nodes, whole) = self.down(keys);
         let last = nodes.len();
         nodes.iter().enumerate().map(|(d, &n)| if whole && d + 1 == last { &self.nodes[n].through } else { &self.nodes[n].at }).collect()
@@ -451,17 +451,31 @@ impl WitnessBag {
     /// value or the place's writes are too few to be worth telling apart.
     pub(super) fn part_named(&self, att: &WitnessAttachment, part: &Part) -> Part {
         let Part::Under(keys) = part else { return part.clone() };
-        let place = match att {
-            WitnessAttachment::Place(_) => Some(att),
-            _ => self.iter_attachment(att).find_map(|w| match &w.payload {
+        let Some((place, mut down)) = self.part_of_place(att) else { return Part::Whole };
+        let Some(writes) = self.part_order(place) else { return Part::Whole };
+        let above = down.len();
+        down.extend(keys.iter().cloned());
+        let named = writes.parts.named(&down);
+        // Under a key no write names, every key reads alike.
+        Part::Under(if named.len() > above { named[above..].into() } else { vec![WriteKey::AnyKey].into() })
+    }
+
+    /// The place whose value `att` holds, or holds a part of, and the keys
+    /// down to it.
+    fn part_of_place<'b>(&'b self, att: &'b WitnessAttachment) -> Option<(&'b WitnessAttachment, Vec<WriteKey>)> {
+        let (mut at, mut keys) = (att, Vec::new());
+        while !matches!(at, WitnessAttachment::Place(_)) {
+            at = self.iter_attachment(at).find_map(|w| match &w.payload {
                 WitnessPayload::Edge(p @ WitnessAttachment::Place(_)) => Some(p),
+                WitnessPayload::Projected { base, step: ProjectionStep::HashKey(k) } => {
+                    keys.push(WriteKey::Hash(k.clone()));
+                    Some(base)
+                }
                 _ => None,
-            }),
-        };
-        match place.and_then(|p| self.part_order(p)) {
-            Some(writes) => Part::Under(writes.parts.named(keys).into()),
-            None => Part::Whole,
+            })?;
         }
+        keys.reverse();
+        Some((at, keys))
     }
 
     pub(super) fn part_order(&self, place: &WitnessAttachment) -> Option<&SpanOrder> {
