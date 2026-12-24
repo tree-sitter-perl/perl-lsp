@@ -104,6 +104,8 @@ thread_local! {
     /// How far the bounds charged so far, once settled, overcharged: `USED`
     /// less this is the query's exact spend once nothing is pending.
     static EXCESS: Cell<Cost> = const { Cell::new(Cost { work: 0, bytes: 0 }) };
+    /// The part of `USED` that is hits: the rest is the query's own frames'.
+    static HITS: Cell<Cost> = const { Cell::new(Cost { work: 0, bytes: 0 }) };
     static SPENT: Cell<Option<Lane>> = const { Cell::new(None) };
     /// Every time a meter on this thread ran out. Monotone, so a frame
     /// compares it before and after to learn whether it was stopped.
@@ -195,6 +197,7 @@ pub fn enter() -> QueryGuard {
             LIMIT.with(|l| l.set(configured()));
             USED.with(|u| u.set(Cost::default()));
             EXCESS.with(|u| u.set(Cost::default()));
+            HITS.with(|u| u.set(Cost::default()));
             SPENT.with(|s| s.set(None));
             FRAMES.with(|f| f.borrow_mut().clear());
             LEDGER.with(|l| l.borrow_mut().clear());
@@ -254,6 +257,24 @@ fn upper() -> Cost {
     Cost { work: used.work.saturating_sub(excess.work), bytes: used.bytes.saturating_sub(excess.bytes) }
 }
 
+/// At least what the query spent, whatever is pending: its own frames, and
+/// every node its hits reach counted once. The exact charge counts a subset
+/// of those nodes (`Paid`'s key rule skips some), so this is never less, and
+/// it is read off the nodes' runs without walking them. With `hit`, what it
+/// would be with that answer taken too.
+fn ceiling(hit: Option<&CostNode>) -> Cost {
+    let (used, hits) = (charged(), HITS.with(|h| h.get()));
+    let own = Cost { work: used.work.saturating_sub(hits.work), bytes: used.bytes.saturating_sub(hits.bytes) };
+    let reached = LEDGER.with(|l| {
+        let cover = &mut l.borrow_mut().cover;
+        match hit {
+            Some(n) => cover.total_with(n),
+            None => cover.total(),
+        }
+    });
+    add(own, reached)
+}
+
 /// `spent + c` stays within `limit` in both lanes.
 fn within(spent: Cost, c: Cost, limit: Budgets) -> bool {
     spent.work.saturating_add(c.work) <= limit.work && spent.bytes.saturating_add(c.bytes) <= limit.bytes
@@ -302,8 +323,11 @@ pub fn charge(c: Cost) {
     if within(upper(), Cost::default(), limit) {
         return;
     }
-    // The meter is past the limit counting hits at their bounds: settle
-    // them, and decide on what the query exactly spent.
+    if within(ceiling(None), Cost::default(), limit) {
+        return;
+    }
+    // Past the limit on both upper counts: settle the hits, and decide on
+    // what the query exactly spent.
     settle();
     let now = upper();
     let lane = if now.work > limit.work {
@@ -331,7 +355,7 @@ pub fn affords(c: Cost) -> bool {
     if !metering() {
         return true;
     }
-    spent().is_none() && (within(upper(), c, limits()) || within(used(), c, limits()))
+    spent().is_none() && (within(upper(), c, limits()) || within(ceiling(None), c, limits()) || within(used(), c, limits()))
 }
 
 /// `f`'s result and what it charged the meter. `f` takes no shared answer
@@ -388,6 +412,7 @@ pub fn own_lane<R>(key: u64, f: impl FnOnce() -> R) -> OwnLane<R> {
         cut_at: Option<std::time::Duration>,
         used: Cost,
         excess: Cost,
+        hits: Cost,
         spent: Option<Lane>,
         log: Option<Arc<OriginLog>>,
         tick: u64,
@@ -402,6 +427,7 @@ pub fn own_lane<R>(key: u64, f: impl FnOnce() -> R) -> OwnLane<R> {
             CUT_AT.with(|c| c.set(self.cut_at));
             USED.with(|u| u.set(self.used));
             EXCESS.with(|e| e.set(self.excess));
+            HITS.with(|e| e.set(self.hits));
             SPENT.with(|s| s.set(self.spent));
             LOG.with(|l| *l.borrow_mut() = self.log.take());
             TICK.with(|t| t.set(self.tick));
@@ -418,6 +444,7 @@ pub fn own_lane<R>(key: u64, f: impl FnOnce() -> R) -> OwnLane<R> {
             cut_at: CUT_AT.with(|c| c.get()),
             used: USED.with(|u| u.get()),
             excess: EXCESS.with(|e| e.get()),
+            hits: HITS.with(|e| e.get()),
             spent: SPENT.with(|s| s.get()),
             log: LOG.with(|l| l.borrow_mut().take()),
             tick: TICK.with(|t| t.get()),
@@ -810,6 +837,60 @@ impl Paid {
     }
 }
 
+/// Every node the query's hits reach, as runs of the ticks they closed at:
+/// what they cost with each node counted once. A hit waits here until an
+/// upper count near the limit is asked for, so a query far from it works
+/// out no runs.
+#[derive(Default)]
+struct Cover {
+    waiting: Vec<Arc<CostNode>>,
+    /// Per query, disjoint runs: start to end.
+    runs: std::collections::HashMap<u64, std::collections::BTreeMap<u64, u64>, Fixed>,
+    sum: Cost,
+}
+
+impl Cover {
+    fn total(&mut self) -> Cost {
+        for n in std::mem::take(&mut self.waiting) {
+            for s in n.runs().iter() {
+                self.sum = add(self.sum, self.uncovered(s));
+                self.lay(s);
+            }
+        }
+        self.sum
+    }
+
+    /// What `s` holds outside the runs already laid.
+    fn uncovered(&self, s: &Span) -> Cost {
+        // The open query's own frames were charged as they ran.
+        if LOG.with(|l| l.borrow().as_ref().is_some_and(|l| l.id == s.log.id)) {
+            return Cost::default();
+        }
+        let whole = s.log.sum(s.lo, s.hi);
+        let Some(runs) = self.runs.get(&s.log.id) else { return whole };
+        runs.range(..=s.hi).rev().take_while(|&(_, &hi)| hi >= s.lo).fold(whole, |c, (&lo, &hi)| {
+            let held = s.log.sum(lo.max(s.lo), hi.min(s.hi));
+            Cost { work: c.work - held.work, bytes: c.bytes - held.bytes }
+        })
+    }
+
+    fn lay(&mut self, s: &Span) {
+        let runs = self.runs.entry(s.log.id).or_default();
+        let (mut lo, mut hi) = (s.lo, s.hi);
+        while let Some((&l, &h)) = runs.range(..=hi).next_back().filter(|&(_, &h)| h >= lo) {
+            runs.remove(&l);
+            (lo, hi) = (lo.min(l), hi.max(h));
+        }
+        runs.insert(lo, hi);
+    }
+
+    /// `total`, were `node` hit too, not taking it.
+    fn total_with(&mut self, node: &CostNode) -> Cost {
+        let total = self.total();
+        node.runs().iter().fold(total, |c, s| add(c, self.uncovered(s)))
+    }
+}
+
 /// The query's charging, kept in the order it happened so the exact charge
 /// of a hit taken by bound can be worked out later and come out as it
 /// would have then.
@@ -822,6 +903,7 @@ struct Ledger {
     /// Every node closed or taken in the query: one taken again costs
     /// nothing more, settled or not, since a paid node stays paid.
     taken: HashSet<usize, Fixed>,
+    cover: Cover,
 }
 
 enum Pending {
@@ -839,6 +921,9 @@ impl Ledger {
     fn log(&mut self, p: Pending) {
         let (Pending::Closed(n) | Pending::Bounded(n, _)) = &p;
         self.taken.insert(Arc::as_ptr(n) as usize);
+        if let Pending::Bounded(n, _) = &p {
+            self.cover.waiting.push(Arc::clone(n));
+        }
         self.pending.push(p);
     }
 
@@ -904,23 +989,25 @@ fn take(node: Option<&Arc<CostNode>>, forced: bool) -> bool {
 /// bound, its exact charge left to `settle` (the decision is the exact
 /// one's either way, since the exact charge is at most the bound). The
 /// bound is `tight`, then the node's `whole` walk, worked out once for the
-/// node's lifetime. `None`: neither settles it, so walk.
+/// node's lifetime, then what it adds to everything the query's hits reach
+/// (`ceiling`), which counts what two hits share once. `None`: none of them
+/// settles it, so walk.
 fn take_bounded(node: &Arc<CostNode>, forced: bool) -> Option<bool> {
+    // Nothing fits a spent budget.
+    if !forced && spent().is_some() {
+        return Some(false);
+    }
     let ptr = Arc::as_ptr(node) as usize;
     let repeat = LEDGER.with(|l| l.borrow().taken.contains(&ptr));
     let cost = if repeat {
-        if !forced && spent().is_some() {
-            return Some(false);
-        }
         Cost::default()
     } else {
-        if !(forced || spent().is_none()) {
-            return None;
-        }
         let (spent, limit) = (upper(), limits());
-        let bound = Some(node.tight()).filter(|&b| within(spent, b, limit)).or_else(|| Some(node.whole()).filter(|&w| within(spent, w, limit)))?;
+        let bound = Some(node.tight()).filter(|&b| within(spent, b, limit)).or_else(|| Some(node.whole()).filter(|&w| within(spent, w, limit)))
+            .or_else(|| Some(node.whole()).filter(|_| within(ceiling(Some(node)), Cost::default(), limit)))?;
         LEDGER.with(|l| l.borrow_mut().log(Pending::Bounded(Arc::clone(node), bound)));
         USED.with(|u| u.set(add(u.get(), bound)));
+        HITS.with(|h| h.set(add(h.get(), bound)));
         bound
     };
     hand_over(node, cost);
@@ -944,7 +1031,9 @@ fn take_exact(node: Option<&Arc<CostNode>>, forced: bool) -> bool {
         }
         l.paid.mark(node);
         l.taken.insert(Arc::as_ptr(node) as usize);
+        l.cover.waiting.push(Arc::clone(node));
     });
+    HITS.with(|h| h.set(add(h.get(), cost)));
     charge(cost);
     hand_over(node, cost);
     true
@@ -1152,6 +1241,62 @@ mod tests {
         };
         assert_eq!(top.whole().work, 16, "3 + 1 + 10 + 2: the shared answer once");
         assert_eq!(top.runs().len(), 2, "the other query's frames are one run, this query's frame another");
+    }
+
+    /// Two hits sharing an answer are decided on what they reach together:
+    /// their own bounds sum past the limit, and neither is walked.
+    #[test]
+    fn hits_that_overlap_are_decided_without_a_walk() {
+        let (a, b) = {
+            let _q = enter();
+            let shared = open_frame();
+            charge_work(10);
+            let shared = shared.close(1, Walk::Whole).expect("metered");
+            let arm = |key, own| {
+                let f = open_frame();
+                reuse(Some(&shared));
+                charge_work(own);
+                f.close(key, Walk::Whole).expect("metered")
+            };
+            (arm(2, 1), arm(3, 2))
+        };
+        with_budgets(Budgets { work: 15, bytes: UNBOUNDED }, || {
+            let _q = enter();
+            assert!(hit(Some(&a)));
+            assert!(hit(Some(&b)), "11 and 12 apart, 13 together");
+            charge_work(2);
+            assert_eq!(LEDGER.with(|l| l.borrow().pending.len()), 2, "neither hit was settled");
+            assert!(spent().is_none());
+            assert_eq!(used().work, 15);
+            assert!(!affords(Cost { work: 1, bytes: 0 }));
+        });
+    }
+
+    /// An answer beneath a question another query's walk already paid is
+    /// reached but not paid, so a later hit on it still pays: what the hits
+    /// reach is an upper count of the whole query, never of one hit.
+    #[test]
+    fn an_answer_beneath_a_paid_question_is_still_owed() {
+        let answered = |own: u64, dep: Option<&Arc<CostNode>>, key| {
+            let _q = enter();
+            let f = open_frame();
+            reuse(dep);
+            charge_work(own);
+            f.close(key, Walk::Whole).expect("metered")
+        };
+        let once = answered(5, None, 1);
+        let beneath = answered(20, None, 4);
+        let again = answered(5, Some(&beneath), 1);
+        let holder = answered(3, Some(&again), 2);
+        for (limit, fits) in [(28, true), (27, false)] {
+            with_budgets(Budgets { work: limit, bytes: UNBOUNDED }, || {
+                let _q = enter();
+                assert!(hit(Some(&once)));
+                assert!(hit(Some(&holder)));
+                assert_eq!(used().work, 8, "question 1 is paid, so its second answer is skipped with what lies beneath");
+                assert_eq!(hit(Some(&beneath)), fits, "5 + 3 + 20 within {limit}");
+            });
+        }
     }
 
     /// A holder counts the whole graph an answer keeps alive, and a node two
