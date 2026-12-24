@@ -129,7 +129,7 @@ impl<'a> Builder<'a> {
             {
                 let mut hops = tail.into_iter();
                 if let Some(key) = hops.next() {
-                    self.record_copy_out(text.to_string(), key, hops.collect(), node);
+                    self.record_copy_out(text.to_string(), key, hops.collect(), super::extract::Handed::read(node));
                 }
             }
             // A returned owned lexical is moved, not shared (`moves_out`).
@@ -138,21 +138,7 @@ impl<'a> Builder<'a> {
                 && !crate::cst::is_element_access_base(self.syntax, node)
                 && !derefs_in_place
             {
-                let binding = self.binding_key_here(text, node.start_position());
-                if !self.moves_out(&binding, node) {
-                    let copy = self.lexical_copy_target(node);
-                    let at = self.key_writes.len();
-                    let recorded = self.first_escape_of(binding.clone(), node);
-                    if recorded {
-                        self.record_escape_write(text.to_string(), node);
-                    }
-                    match copy {
-                        Some(to) => self.lexical_copies.push(super::aliases::LexicalCopy { to, from: binding, escape: recorded.then_some(at) }),
-                        None => {
-                            self.whole_escapes.insert(binding);
-                        }
-                    }
-                }
+                self.hand_on_scalar(text, super::extract::Handed::read(node));
             }
             // Write with the variable itself as assignment target =
             // reassignment. An element write (`$v->{k} = …`, where this
@@ -178,7 +164,7 @@ impl<'a> Builder<'a> {
                     true => crate::model::file_analysis::WriteKey::AnyIndex,
                     false => crate::model::file_analysis::WriteKey::AnyKey,
                 };
-                self.record_copy_out(text.to_string(), each, vec![crate::model::file_analysis::WriteKey::Unknown], node);
+                self.record_copy_out(text.to_string(), each, vec![crate::model::file_analysis::WriteKey::Unknown], super::extract::Handed::read(node));
             }
             if (text.starts_with('%') || text.starts_with('@'))
                 && self.syntax.parent(node).is_some_and(|p| p.is(Kind::RefgenExpression))
@@ -200,7 +186,7 @@ impl<'a> Builder<'a> {
                     self.add_qualifier_ref(node, raw);
                 }
             }
-            self.record_call_out_write(text, node, |b| b.binding_key_here(text, node.start_position()));
+            self.record_call_out_write(text, super::extract::Handed::read(node), |b| b.binding_key_here(text, node.start_position()));
             if reassigns {
                 self.reassigning_refs.push(self.refs.len());
             }
