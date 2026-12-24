@@ -1872,7 +1872,8 @@ pub(super) struct QueryState {
     /// the budget stopped it.
     meter_root: bool,
     /// Its first frame is the whole question (`for_query`), so that frame's
-    /// answer, cut by the query's own budget, is the query's answer.
+    /// answer, cut by the query's own budget, is the query's answer. Off once
+    /// it is answered: what is forced after it is no whole question.
     whole_query: bool,
     visited: VisitedSet,
     /// The cross-file fan-outs on the current path, and the answers of those
@@ -2419,15 +2420,6 @@ impl QueryState {
         if let Some(open) = self.beneath.last_mut() {
             open.push(std::sync::Arc::clone(v));
         }
-    }
-
-    /// Whether a frame above `pos` has met itself: the frame at `pos` is on
-    /// that recurrence's path, and what it answers turns on the path, so
-    /// asking it again on a lane of its own answers another question. The
-    /// recurrence's own frame is asked again instead, and its lane walks
-    /// the whole cycle once.
-    fn beneath_a_recurrence(&self, pos: u32) -> bool {
-        self.frame_names.keys().any(|&at| at < pos)
     }
 
     /// The name of the frame at `pos` (`frame_names`), given one on first
@@ -4175,7 +4167,12 @@ impl ReducerRegistry {
         }
         // Sole boundary where an owned `ReducedValue` is required; the
         // internal recursion threads `Arc` to avoid deep clones per hop.
-        let out = match (*self.query_rec(bag, q, &mut state)).clone() {
+        let answered = self.query_rec(bag, q, &mut state);
+        // The right sides forced below are other questions, asked in what
+        // this one left of the budget: one cut there is asked again on a
+        // lane of its own, never filed as if it had had the whole budget.
+        state.whole_query = false;
+        let out = match (*answered).clone() {
             ReducedValue::Type(t) => {
                 let t = self.force_leaving(bag, q.context, &mut state, t, reads);
                 ReducedValue::Type(state.leaving(t))
@@ -4445,16 +4442,14 @@ impl ReducerRegistry {
         // frame meets this on its way out, and that lane files it under the
         // limits (`on_own_lane`). The frames above are spent by its charge
         // and are cut, and asked again, in turn, each lane finding the ones
-        // beneath it filed. A frame beneath a recurrence that is still open
-        // is not: its answer turns on that path whatever lane asks it, and
-        // a lane per frame of the cycle walks the cycle once per frame. The
-        // recurrence's own frame is asked again, and its lane is the cycle's
-        // one walk (`beneath_a_recurrence`).
+        // beneath it filed. Whether a frame is asked again is never read off
+        // its asker's walk (what it named, what closed above it): that turns
+        // on the path, and so would the answers.
         let lane_owner = state.whole_query && state.meter_root && state.path_len == 1;
         let cut_here = crate::util::query_budget::cuts() != cuts_before;
         let mut re_asked = false;
         let (result, effect) = match fold_key.as_ref() {
-            Some(pending) if cut_here && !lane_owner && !state.beneath_a_recurrence(state.path_len) => match self.answer_on_own_lane(bag, q, &pending.stamp, cost_key(&("own_lane", &memo_key))) {
+            Some(pending) if cut_here && !lane_owner => match self.answer_on_own_lane(bag, q, &pending.stamp, cost_key(&("own_lane", &memo_key))) {
                 Some((fresh, fresh_effect)) => {
                     state.replay(Some(q), &fresh_effect);
                     re_asked = true;

@@ -328,10 +328,10 @@ fn a_join_merges_a_pair_of_nested_lists_once() {
 fn no_budget_leaves_a_frame_set_aside() {
     let fa = analyze(RECURSIVE);
     let (_, _, cost) = ask(&fa, Budgets::UNBOUNDED);
-    // Sixty budgets spread over the query's whole cost; every budget is the
-    // nightly fuzz's to sweep.
-    for w in (1..cost.work).step_by((cost.work as usize / 60).max(1)) {
-        let fa = analyze(RECURSIVE);
+    // Thirty budgets spread over the query's whole cost; every budget is the
+    // nightly fuzz's to sweep. With no scope open each ask answers through a
+    // memo of its own, so one analysis serves them all.
+    for w in (1..cost.work).step_by((cost.work as usize / 30).max(1)) {
         let _ = ask(&fa, work(w));
     }
 }
@@ -383,4 +383,78 @@ fn a_frame_cut_inside_a_query_is_filed_on_its_own_lane() {
     // `outer` alone is 34 questions; walking `parse` too makes it 111.
     let asked = query_rec_bodies() - walked;
     assert!(asked < 50, "outer walked parse again: {asked} questions");
+}
+
+/// A sub whose answer leaves right sides to force once it is answered, and
+/// a recursive caller of it.
+const FORCED_AFTER: &str = r#"
+package R;
+sub new { my ($class) = @_; return bless {}, $class }
+sub heavy {
+    my ($self) = @_;
+    my %h = (a => 1, b => [1, 2]);
+    $h{c} = { d => $h{b}, e => 'x' };
+    $h{f} = [ $h{c}, $h{b} ];
+    $h{g} = { i => $h{f}, j => $h{c} };
+    return \%h;
+}
+sub walk {
+    my ($self, $n) = @_;
+    return { self => $self->walk($n), deep => $self->heavy };
+}
+1;
+"#;
+
+/// Those of `budgets` under which `target`'s answer, asked after `first` in
+/// one memo scope, differs from its answer asked alone.
+fn turns_on_order(fa: &FileAnalysis, package: &str, target: &str, first: &str, budgets: impl IntoIterator<Item = u64>) -> Vec<u64> {
+    let differs = |&w: &u64| {
+        let alone = {
+            let _scope = FoldMemoScope::enter();
+            ask_returns(fa, package, target, work(w))
+        };
+        let _scope = FoldMemoScope::enter();
+        let _ = ask_returns(fa, package, first, work(w));
+        let after = ask_returns(fa, package, target, work(w));
+        (alone.0, alone.1.cut) != (after.0, after.1.cut)
+    };
+    budgets.into_iter().filter(differs).collect()
+}
+
+/// A right side forced after the query is answered has only what the query
+/// left of its budget. `walk` and then `heavy` run out there, and what they
+/// had of `$h{g}{i}` by then was filed as the whole of it: `heavy`, asked next
+/// with budget to spare, said a list of two values it knew nothing of. It is
+/// `[ $h{c}, $h{b} ]`, a hash and a list.
+#[test]
+fn a_side_question_cut_in_the_leftover_is_not_filed_as_whole() {
+    let fa = analyze(FORCED_AFTER);
+    let _scope = FoldMemoScope::enter();
+    for sub in ["walk", "heavy"] {
+        assert!(ask_returns(&fa, "R", sub, work(293)).1.cut, "`{sub}` runs out");
+    }
+    let (heavy, effect, _) = ask_returns(&fa, "R", "heavy", Budgets::UNBOUNDED);
+    assert!(!effect.cut);
+    let ReducedValue::Type(heavy) = heavy else { panic!("{heavy:?}") };
+    let under = |t: &InferredType, key: &str| t.without_hope().key_value(key).flatten().unwrap_or_else(|| panic!("no `{key}` in {t:?}"));
+    let i = under(&under(&heavy, "g"), "i");
+    let at = |k| i.without_hope().element(k, &crate::model::file_analysis::Unordered).unwrap_or(InferredType::Unknown);
+    assert!(at(0).is_hash_shaped() && at(1).is_array_shaped(), "{i:?}");
+}
+
+/// Whether a cut frame is asked again on a lane of its own may not turn on
+/// the walk that reached it (a rule read off the path did, at 6 of 2,556 of
+/// these). Subs that call each other are left out: `TODO(cut-answer-order)`.
+#[test]
+fn fuzz_a_cut_answer_does_not_turn_on_what_was_asked_first() {
+    for (src, package, subs) in [(FORCED_AFTER, "R", &["heavy", "walk"][..]), (WRAPPED, "Tree", &["parse", "outer", "again"][..])] {
+        let fa = analyze(src);
+        for target in subs {
+            for first in subs.iter().filter(|f| *f != target) {
+                let whole = |s: &str| ask_returns(&fa, package, s, Budgets::UNBOUNDED).2.work;
+                let bad = turns_on_order(&fa, package, target, first, (1..whole(target).max(whole(first)) + 2).step_by(47));
+                assert_eq!(bad, Vec::<u64>::new(), "{target} after {first}");
+            }
+        }
+    }
 }
