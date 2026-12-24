@@ -814,8 +814,8 @@ pub struct Core {
     join2_memo: HashMap<(N, N), N>,
     read_memo: HashMap<(N, Step), N>,
     /// Per write cell and value: whether the value is the write's own
-    /// result (`names_its_write`).
-    self_written: HashMap<(N, N), bool>,
+    /// result (`holds_itself_at`).
+    holds_itself: HashMap<(N, N), bool>,
     ext_memo: HashMap<(N, Vec<Step>, N), N>,
     when_memo: HashMap<(N, Guard, N), N>,
     atom_memo: HashMap<String, N>,
@@ -835,10 +835,6 @@ pub struct Core {
     /// grows, and only before a join meets both classes, so no memo entry
     /// was made under a different answer.
     isa: HashSet<(Name, Name)>,
-    /// The cells a closed recursion was laid into (`fill_value_hole`): a
-    /// closed value's cycle is a heap cycle, inhabited (`$n = { kids => [$n] }`),
-    /// where an equation's cycle is a least solution.
-    heap: HashSet<N>,
     /// Every pair of classes the holder has answered, either way.
     isa_asked: HashMap<(Name, Name), bool>,
     /// The class each opaque atom is an object of (`EngineRules::class_name`).
@@ -1686,7 +1682,7 @@ impl Core {
             join_memo: HashMap::default(),
             join2_memo: HashMap::default(),
             read_memo: HashMap::default(),
-            self_written: HashMap::default(),
+            holds_itself: HashMap::default(),
             ext_memo: HashMap::default(),
             when_memo: HashMap::default(),
             atom_memo: HashMap::default(),
@@ -1696,7 +1692,6 @@ impl Core {
             rec_memo: HashMap::default(),
             class_memo: HashMap::default(),
             isa: HashSet::default(),
-            heap: HashSet::default(),
             isa_asked: HashMap::default(),
             opaque_class: HashMap::default(),
             placeholders: HashSet::default(),
@@ -1847,36 +1842,6 @@ impl Core {
         self.frozen[hole as usize] = true;
     }
 
-    /// `fill_hole` for a closed value's recursion: its cells are a heap
-    /// cycle, inhabited however its slots read (`minimised`'s emptiness).
-    pub fn fill_value_hole(&mut self, hole: N, to: N) {
-        self.fill_hole(hole, to);
-        let to = self.resolve(hole);
-        if to != self.bottom {
-            self.heap.insert(to);
-        }
-    }
-
-    fn has_heap(&self) -> bool {
-        !self.heap.is_empty()
-    }
-
-    /// Whether `n` holds a closed recursion's cells: one of them, or a join
-    /// with one among its members (a join holds every member's values).
-    fn holds_heap_cycle(&self, n: N, seen: &mut HashSet<N>) -> bool {
-        let n = self.resolve(n);
-        if self.heap.contains(&n) {
-            return true;
-        }
-        if !seen.insert(n) {
-            return false;
-        }
-        match &self.ops[n as usize] {
-            Op::Join(ns) => ns.clone().into_iter().any(|m| self.holds_heap_cycle(m, seen)),
-            _ => false,
-        }
-    }
-
     /// After the holes made from `start` on are filled: every equation
     /// names cells, not holes, and every join's set is its leaves (the
     /// members that are not joins, through joins and aliases; a join met
@@ -1884,10 +1849,6 @@ impl Core {
     /// then never stand for one set, which the rounds' `==` relies on.
     pub fn seal(&mut self, start: N) {
         self.seal_cells(start);
-        // a closed recursion's cells as sealing left them
-        if !self.heap.is_empty() {
-            self.heap = std::mem::take(&mut self.heap).into_iter().map(|h| self.resolve(h)).collect();
-        }
     }
 
     fn seal_cells(&mut self, start: N) {
@@ -1953,18 +1914,18 @@ impl Core {
         self.charge(walked, 0);
     }
 
-    /// Whether the value `v` in the write cell `w` is `w`'s own result (that
-    /// name, through aliases, joins and later writes onto the same
-    /// container), by the equations
-    /// (never by values, so it is a constant of the system). `$n->{tail} =
-    /// $n` stores the container that already exists: the write is laid at
-    /// once and the slot is the container (μ).
-    /// A WIDENING, not the least solution: a list built as a push of a call
-    /// that never returns (`sub tree { [1, tree()] }`) gets the μ too,
-    /// where the least solution has no value.
-    fn names_its_write(&mut self, w: N, v: N) -> bool {
+    /// Whether the value `v`, in a slot or the write of cell `w`, holds `w`
+    /// itself: it is `w` (through aliases, joins, narrowings and later
+    /// writes onto the same container) or a literal with `w` in a slot. By
+    /// the equations, never by values, so a constant of the system.
+    /// One rule for every cycle (Veesh 2026-12-21): a value that holds
+    /// itself is the μ, whether a write (`$n->{tail} = $n`), a literal
+    /// (`{ next => $n }`) or a sub (`sub tree { [1, tree()] }`) made it,
+    /// and it needs no base case. A widening of the least solution, which
+    /// has no value for such a cycle.
+    fn holds_itself_at(&mut self, w: N, v: N) -> bool {
         let w = self.resolve(w);
-        if let Some(&b) = self.self_written.get(&(w, v)) {
+        if let Some(&b) = self.holds_itself.get(&(w, v)) {
             return b;
         }
         let mut seen: HashSet<N> = HashSet::default();
@@ -1977,12 +1938,14 @@ impl Core {
                 found = true;
                 break;
             }
-            // the value IS the container (the name, a join that holds it,
-            // a narrowing of it, or a later write onto it, which leaves the
-            // same container), not a part read off it or a value built from it
+            // the value holds the container: it is the container (the
+            // name, a join that holds it, a narrowing of it, a later write
+            // onto it, which leaves the same container) or a literal with
+            // it in a slot; a part read off it is another value
             if seen.insert(n) {
                 match &self.ops[n as usize] {
                     Op::Join(set) => stack.extend(set.iter().copied()),
+                    Op::Ctor(a) => stack.extend(a.slots().iter().map(|s| s.n)),
                     Op::Read(b, Step::P(PStep::Admits(_) | PStep::Scalar(_) | PStep::Defined)) => stack.push(*b),
                     Op::Extend(b, _, _) => stack.push(*b),
                     Op::Below(site) => stack.push(self.sites[&site.e].0),
@@ -1993,7 +1956,7 @@ impl Core {
         }
         // a name whose equation is not built yet answers later, as built
         if found || !unbuilt {
-            self.self_written.insert((w, v), found);
+            self.holds_itself.insert((w, v), found);
         }
         found
     }
@@ -2383,14 +2346,10 @@ impl Core {
     /// The literal's value this round: bottom while a slot it needs is
     /// bottom; a maybe key or a repeated part whose value is bottom is not
     /// there (a repeated part then repeats zero times). Bottom never sits
-    /// in a slot.
-    // TODO(self-literal-slot): a literal slot that is the literal's own
-    // result (`sub f { { next => f() } }`) stays strict, so it reads no
-    // value where the same shape written (`[1, f()]` as a push) reads μ by
-    // `names_its_write`. Laying it at once broke the join law over
-    // recursions (join_law_tests, one in 4000). Owner: the term-algebra
-    // thread, with Lean.
-    fn ctor_val(&mut self, vals: &[Val], arm: Arm) -> Val {
+    /// in a slot, but for one that holds the literal itself (`holds_itself_at`
+    /// of the literal's own cell): a value that holds itself is a value,
+    /// the μ, whether it was written or spelled.
+    fn ctor_val(&mut self, vals: &[Val], c: N, arm: Arm) -> Val {
         let arm = match arm {
             Arm::Hash { form, keys, rest } => {
                 let rest = match rest {
@@ -2400,7 +2359,7 @@ impl Core {
                 let mut kept = Vec::with_capacity(keys.len());
                 for (k, s) in keys {
                     let v = self.cur(vals, s.n);
-                    if v.is_bottom() {
+                    if v.is_bottom() && !self.holds_itself_at(c, s.n) {
                         return Val::default();
                     }
                     // a key that can only be missing says nothing a hash
@@ -2418,7 +2377,7 @@ impl Core {
                 let pfx = if r == 0 { n } else { n - r - x };
                 let mut group_ok = true;
                 for (i, s) in slots.iter().enumerate() {
-                    if !self.cur(vals, s.n).is_bottom() {
+                    if !self.cur(vals, s.n).is_bottom() || self.holds_itself_at(c, s.n) {
                         continue;
                     }
                     if i >= pfx && i < pfx + r {
@@ -2467,7 +2426,7 @@ impl Core {
         let op = self.ops[c as usize].clone();
         let v = match op {
             Op::Const | Op::Hole | Op::Alias(_) => return self.val(vals, c),
-            Op::Ctor(arm) => self.ctor_val(vals, arm),
+            Op::Ctor(arm) => self.ctor_val(vals, c, arm),
             Op::Join(set) => {
                 let mut acc = Val::default();
                 for b in set {
@@ -2508,11 +2467,11 @@ impl Core {
                 // the write's own result is the container, which exists as
                 // the base does (read before the write lands): laid at once,
                 // and never without its base
-                if v != self.novalue && self.cur(vals, v).is_bottom() && !self.names_its_write(c, v) {
+                if v != self.novalue && self.cur(vals, v).is_bottom() && !self.holds_itself_at(c, v) {
                     return Val::default();
                 }
                 let bv = self.cur(vals, b);
-                if bv.is_bottom() && v != self.novalue && self.names_its_write(c, v) {
+                if bv.is_bottom() && v != self.novalue && self.holds_itself_at(c, v) {
                     return Val::default();
                 }
                 let bv = self.opened(vals, bv);
@@ -2520,7 +2479,7 @@ impl Core {
             }
             Op::Below(site) => {
                 let (b, path, v) = self.sites[&site.e].clone();
-                if v != self.novalue && self.cur(vals, v).is_bottom() && !self.names_its_write(site.e, v) {
+                if v != self.novalue && self.cur(vals, v).is_bottom() && !self.holds_itself_at(site.e, v) {
                     return Val::default();
                 }
                 let bv = self.at(vals, b, &site.pi);
@@ -4669,7 +4628,7 @@ impl Core {
                         let holes: Vec<N> = defs.iter().map(|_| self.hole()).collect();
                         for (i, d) in defs.iter().enumerate() {
                             let n = self.from_ty_in(d, &holes);
-                            self.fill_value_hole(holes[i], n);
+                            self.fill_hole(holes[i], n);
                         }
                         self.seal(start);
                         self.rec_memo.insert(key, holes.clone());
@@ -4763,7 +4722,7 @@ impl Core {
                 let holes: Vec<N> = items.iter().map(|_| self.hole()).collect();
                 for (i, (d, dd)) in items.iter().enumerate() {
                     let n = self.wire_ty(d, &holes, w, *dd);
-                    self.fill_value_hole(holes[i], n);
+                    self.fill_hole(holes[i], n);
                 }
                 self.seal(start);
                 holes.get(x["root"].as_u64().unwrap_or(0) as usize).map(|&h| self.resolve(h)).unwrap_or(self.bottom)
@@ -5059,51 +5018,31 @@ impl Store {
         let never_roots: Vec<bool> = roots.iter().map(|&r| vals.get(&self.resolve(r)).is_some_and(|v| v.is_bottom() && v.never)).collect();
         let res = |s: &Store, n: N| s.resolve(n);
         let t1 = std::time::Instant::now();
-        // 2. emptiness: a node is inhabited if it is open, may be absent or
-        // undef, or has an arm whose strict slots are all inhabited. Least solution by
-        // counting (Horn propagation over the finite graph).
+        // 2. emptiness: a value that holds itself is a value (a μ), so a
+        // node is empty only where every way down it reaches a value that is
+        // empty on its own: no arm, not open, never absent or undef. The
+        // greatest solution of "inhabited if open, may be absent or undef, or
+        // has an arm whose strict slots are all inhabited", by counting
+        // (Horn propagation of emptiness over the finite graph).
         let ids: HashMap<N, usize> = order.iter().enumerate().map(|(i, n)| (*n, i)).collect();
-        let mut inhabited = vec![false; order.len()];
-        // per arm: count of proven slots not yet known inhabited
+        let mut inhabited = vec![true; order.len()];
+        // per arm: count of its strict slots known empty
         let mut waiting: Vec<(usize, usize, usize)> = Vec::new(); // (node, arm, count)
         let mut watchers: Vec<Vec<usize>> = vec![vec![]; order.len()];
+        // per node: its arms with no slot known empty
+        let mut live: Vec<usize> = Vec::with_capacity(order.len());
         let mut queue: Vec<usize> = Vec::new();
         // node i's arms are waiting[arm_base[i]..]
         let mut arm_base: Vec<usize> = Vec::with_capacity(order.len());
-        // the writes laid with a slot that is themselves, by their equations
-        let own: Vec<bool> = order
-            .iter()
-            .map(|&n| match self.core.ops[n as usize].clone() {
-                Op::Extend(_, _, v) => self.core.names_its_write(n, v),
-                Op::Below(site) => {
-                    let v = self.core.sites[&site.e].2;
-                    self.core.names_its_write(site.e, v)
-                }
-                _ => false,
-            })
-            .collect();
+        let mut holds_itself = vec![false; order.len()];
         for (i, n) in order.iter().enumerate() {
             let v = &vals[n];
-            let own = own[i];
-            if v.open || v.abs != Abs::Proven || (self.core.has_heap() && self.core.holds_heap_cycle(*n, &mut HashSet::default())) {
-                if !inhabited[i] {
-                    inhabited[i] = true;
-                    queue.push(i);
-                }
-            }
+            holds_itself[i] = v.open || v.abs != Abs::Proven;
             arm_base.push(waiting.len());
+            live.push(v.arms.len());
             for (ai, a) in v.arms.iter().enumerate() {
                 let w = waiting.len();
-                let mut count = 0usize;
-                // A slot a write laid with its own container exists as the
-                // value does: heap cycles are values (Methods.lean site
-                // atoms), so only the other slots decide.
-                let mut watch = |d: usize| {
-                    if !(own && d == i) {
-                        watchers[d].push(w);
-                        count += 1;
-                    }
-                };
+                let mut watch = |d: usize| watchers[d].push(w);
                 match a {
                     Arm::Hash { keys, .. } => keys.iter().for_each(|(_, s)| watch(ids[&res(self, s.n)])),
                     // a rest group may hold no elements: only the prefix and
@@ -5115,20 +5054,21 @@ impl Store {
                     }
                     _ => {}
                 }
-                waiting.push((i, ai, count));
-                if count == 0 && !inhabited[i] {
-                    inhabited[i] = true;
-                    queue.push(i);
-                }
+                waiting.push((i, ai, 0));
+            }
+            if !holds_itself[i] && v.arms.is_empty() {
+                inhabited[i] = false;
+                queue.push(i);
             }
         }
         while let Some(d) = queue.pop() {
             for w in std::mem::take(&mut watchers[d]) {
-                waiting[w].2 -= 1;
-                if waiting[w].2 == 0 {
+                waiting[w].2 += 1;
+                if waiting[w].2 == 1 {
                     let i = waiting[w].0;
-                    if !inhabited[i] {
-                        inhabited[i] = true;
+                    live[i] -= 1;
+                    if live[i] == 0 && !holds_itself[i] && inhabited[i] {
+                        inhabited[i] = false;
                         queue.push(i);
                     }
                 }
@@ -5419,8 +5359,53 @@ impl<'a> Writer<'a> {
                 }
             }
         }
-        let _ = &self.members;
         seen
+    }
+
+    /// The member of `w`'s recursion its defs are read from: the one whose
+    /// reading (the recursion rooted there, defs in `defs_from` order) is
+    /// least. A minimised graph's members are unlike trees, so no two
+    /// readings tie, and the def order depends on the recursion alone,
+    /// never on the slot a read entered it by: every slot into it holds
+    /// the same defs, and unfolding one gives the one another reads.
+    fn least_entry(&self, w: usize) -> usize {
+        let comp = self.scc[w];
+        let mut members: Vec<usize> = self.members[comp].iter().map(|&m| self.base[m]).filter(|&m| self.scc[m] == comp).collect();
+        members.sort_unstable();
+        members.dedup();
+        if members.len() < 2 {
+            return w;
+        }
+        // readings are keys, not output: each reads on a budget of its own
+        // (what is past it reads alike from every member), and charges
+        // none of the print's
+        let (left, cut) = (self.left.get(), self.cut.get());
+        // Only a member whose own head reads least (its slots into the
+        // recursion read alike) can start the least reading: a long cycle
+        // of unlike shapes has one, and its reading is the only one taken.
+        let local: Vec<(Ty, usize)> = members
+            .iter()
+            .map(|&m| {
+                self.left.set(self.budget);
+                (erase_backs(self.head(m, Some(&members))), m)
+            })
+            .collect();
+        let least_local = local.iter().map(|(k, _)| k).min().cloned().expect("a recursion has members");
+        let starts: Vec<usize> = local.into_iter().filter(|(k, _)| *k == least_local).map(|(_, m)| m).collect();
+        let least = starts
+            .iter()
+            .map(|&m| {
+                self.left.set(self.budget);
+                let defs = self.defs_from(m);
+                let key: Vec<Ty> = defs.iter().map(|&d| self.head(d, Some(&defs))).collect();
+                (key, m)
+            })
+            .min()
+            .map(|(_, m)| m)
+            .expect("a recursion has members");
+        self.left.set(left);
+        self.cut.set(cut);
+        least
     }
 
     pub(crate) fn slot(&self, s: Slot, ctx: Option<&Vec<usize>>) -> Ty {
@@ -5443,9 +5428,10 @@ impl<'a> Writer<'a> {
                     (defs, root)
                 }
                 None => {
-                    let defs = self.defs_from(w);
+                    let defs = self.defs_from(self.least_entry(w));
                     self.entered.borrow_mut().insert(self.scc[w], defs.clone());
-                    (defs, 0)
+                    let root = defs.iter().position(|&d| d == w).expect("a member of its recursion") as u32;
+                    (defs, root)
                 }
             };
             if defs.len() > self.left.get() {
@@ -5514,6 +5500,26 @@ impl<'a> Writer<'a> {
             // `minimised_now` opens every location to its cell's arms
             Arm::Loc { hash, .. } => Ty::Unit(if *hash { "HashRef" } else { "ArrayRef" }.into()),
         }
+    }
+}
+
+/// `t` with every back-reference one: a head's own shape, whichever
+/// member of its recursion a slot leads to.
+fn erase_backs(t: Ty) -> Ty {
+    let b = |t: Box<Ty>| Box::new(erase_backs(*t));
+    match t {
+        Ty::Back(_) => Ty::Back(0),
+        Ty::Hash { form, keys, rest } => Ty::Hash {
+            form,
+            keys: keys.into_iter().map(|(k, v)| (k, v.map(erase_backs))).collect(),
+            rest: rest.map(|(k, v)| (b(k), b(v))),
+        },
+        Ty::Seq { form, slots, layout } => Ty::Seq { form, slots: slots.into_iter().map(erase_backs).collect(), layout },
+        Ty::Optional(x) => Ty::Optional(b(x)),
+        Ty::Hopefully(x) => Ty::Hopefully(b(x)),
+        Ty::Open(x) => Ty::Open(b(x)),
+        Ty::Union(arms) => Ty::Union(arms.into_iter().map(erase_backs).collect()),
+        t => t,
     }
 }
 
