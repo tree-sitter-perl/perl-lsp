@@ -1,0 +1,321 @@
+//! A value store is a memo: what it answered before never changes what it
+//! answers now, so it may be emptied between any two questions
+//! (Lean: `Solver/Afresh.lean`, the condition `afresh`).
+
+use super::{EngineKinds, Held, InferredType as T, RefTagFn, Span};
+use crate::solver::graph::{Hop, SolveConfig, Step};
+use crate::solver::order::{Subsumption, TypeOrder};
+use crate::solver::solve::Rng;
+use crate::solver::value::store::{ValueStores, Written};
+use crate::solver::value::{lower::printed_size, DefName, Kinds, RecName};
+use tree_sitter::Point;
+
+/// `Kid1 .. Kid5` and `Leaf` under `Base`, `Twig` under `Leaf`, and `Ring1`
+/// and `Ring2` each under the other.
+struct Order {
+    merges_lists: bool,
+}
+
+impl TypeOrder for Order {
+    fn isa(&self, class: &str, ancestor: &str) -> bool {
+        class == ancestor
+            || (ancestor == "Base" && (class.starts_with("Kid") || class == "Leaf" || class == "Twig"))
+            || (ancestor == "Leaf" && class == "Twig")
+            || matches!((class, ancestor), ("Ring1", "Ring2") | ("Ring2", "Ring1"))
+    }
+    fn common_class(&self, _: &[&str]) -> Option<String> {
+        None
+    }
+    fn holds(&self, r: Subsumption) -> bool {
+        matches!(r, Subsumption::BoolIntoNumeric | Subsumption::ClassNameIsClass)
+    }
+    fn merges_lists(&self) -> bool {
+        self.merges_lists
+    }
+}
+
+enum Question {
+    Join { values: Vec<T>, merges_lists: bool, budget: usize },
+    Write { base: T, path: Vec<Step>, value: T, budget: usize },
+    Close { body: T, holder: T, names: Vec<Option<DefName<EngineKinds>>>, budget: usize },
+}
+
+const WIDE: usize = 1 << 20;
+
+fn join(values: Vec<T>) -> Question {
+    Question::Join { values, merges_lists: false, budget: WIDE }
+}
+
+/// The answer as the wire writes it, names included; `None` for no answer.
+fn ask(stores: &mut ValueStores<EngineKinds>, q: &Question) -> Option<String> {
+    let flat = Order { merges_lists: false };
+    let answer: Vec<Option<T>> = match q {
+        Question::Join { values, merges_lists, budget } => {
+            vec![Some(stores.join(&values.iter().collect::<Vec<_>>(), &Order { merges_lists: *merges_lists }, *budget)?)]
+        }
+        Question::Write { base, path, value, budget } => {
+            let rules = crate::solver::graph::LangRules::of(&flat);
+            let cfg = SolveConfig { width_cap: usize::MAX, rules, ..SolveConfig::new(EngineKinds::engine()) };
+            match stores.with(cfg, |s| s.write(base, path.clone(), Some(value), *budget)) {
+                Written::Value(v) => vec![v],
+                Written::Refused | Written::Cut | Written::Lazy(_) => return None,
+            }
+        }
+        Question::Close { body, holder, names, budget } => {
+            let (passes, holders) = stores.close(&[(PASS, Some(body))], &[holder], names, &flat, *budget)?;
+            passes.into_iter().chain(holders).collect()
+        }
+    };
+    Some(serde_json::to_string(&answer).expect("a value has a wire"))
+}
+
+fn afresh(q: &Question) -> Option<String> {
+    ask(&mut ValueStores::default(), q)
+}
+
+/// Asks `q` of a store that answered `before` first, and of an empty one.
+#[track_caller]
+fn same_after(before: &[Question], q: Question) {
+    let mut used = ValueStores::default();
+    for b in before {
+        ask(&mut used, b);
+    }
+    assert_eq!(ask(&mut used, &q), afresh(&q));
+}
+
+/// The join of `values` is one answer in every order they come in.
+#[track_caller]
+fn one_answer_in_every_order(values: &[T]) -> String {
+    fn orders(left: Vec<T>, done: Vec<T>, out: &mut Vec<Vec<T>>) {
+        if left.is_empty() {
+            return out.push(done);
+        }
+        for i in 0..left.len() {
+            let (mut l, mut d) = (left.clone(), done.clone());
+            d.push(l.remove(i));
+            orders(l, d, out);
+        }
+    }
+    let mut all = Vec::new();
+    orders(values.to_vec(), Vec::new(), &mut all);
+    let first = afresh(&join(all[0].clone())).expect("an answer");
+    for vs in &all {
+        assert_eq!(afresh(&join(vs.clone())).as_ref(), Some(&first), "{vs:?}");
+    }
+    first
+}
+
+/// The unknown every `close` asked here solves.
+const PASS: u32 = 7;
+
+fn class(c: &str) -> T {
+    T::ClassName(c.into())
+}
+
+fn hash(keys: Vec<(String, T)>) -> T {
+    T::HashWithKeys { keys: keys.into_iter().map(|(k, v)| (k, Some(Held::new(v)))).collect(), rest: None, form: Default::default() }
+}
+
+fn list(slots: Vec<T>, repeats: bool) -> T {
+    let mut slots = slots;
+    let rest = if repeats { slots.pop() } else { None };
+    T::tuple_of(slots, rest, Default::default())
+}
+
+/// What `ref $x` gives at a site of its own, naming a class where it knows one.
+fn ref_string(row: usize, names: Option<&str>) -> T {
+    let p = Point { row, column: 0 };
+    T::RefTagOf { subject: None, site: Span { start: p, end: p }, via: RefTagFn::Ref, of: None, names: names.map(|c| Box::new(class(c))) }
+}
+
+fn variable(name: &str) -> Option<DefName<EngineKinds>> {
+    Some(DefName::new(RecName::Variable(name.into()), None))
+}
+
+/// `{ next: itself, v: Numeric }`, the value of the variable `name`.
+fn linked_list(name: &str) -> T {
+    let body = hash(vec![("next".into(), T::pending(PASS, None)), ("v".into(), T::Numeric)]);
+    let holder = T::pending(PASS, None);
+    let order = Order { merges_lists: false };
+    let (passes, _) = ValueStores::default().close(&[(PASS, Some(&body))], &[&holder], &[variable(name), None], &order, WIDE).expect("closed");
+    passes[0].clone().expect("a value")
+}
+
+#[test]
+fn a_kept_read_is_served_only_under_a_budget_it_was_read_whole_by() {
+    let keys = |n: usize| hash((0..n).map(|i| (format!("k{i:03}"), T::Numeric)).collect());
+    for n in [100, 140, 300] {
+        let at = |values: Vec<T>| {
+            let budget = values.iter().map(printed_size).sum::<usize>() + 128;
+            Question::Join { values, merges_lists: false, budget }
+        };
+        let either = ValueStores::default().join(&[&keys(n), &T::String], &Order { merges_lists: false }, WIDE).expect("joined");
+        same_after(&[at(vec![keys(n), either])], at(vec![keys(n), T::String]));
+    }
+}
+
+#[test]
+fn an_answer_names_a_recursion_by_its_own_questions_names() {
+    let (a, b) = (linked_list("$a"), linked_list("$b"));
+    let met_b = || join(vec![b.clone(), T::Numeric]);
+    same_after(&[met_b()], join(vec![a.clone(), T::String]));
+    let both = hash(vec![("p".into(), a.clone()), ("q".into(), b.clone())]);
+    same_after(&[met_b()], join(vec![both.clone(), T::String]));
+    same_after(&[met_b()], Question::Write { base: both.clone(), path: vec![Step::W(Hop::Hash("z".into()))], value: T::Numeric, budget: WIDE });
+    // a list lowered before brings the names under it
+    let held = list(vec![a.clone()], false);
+    same_after(&[join(vec![held.clone(), T::Numeric]), met_b()], join(vec![held, T::String]));
+}
+
+#[test]
+fn a_join_is_cut_to_its_width_once_every_member_is_in() {
+    let vs = [class("Kid1"), class("Kid2"), T::Numeric, hash(vec![("k".into(), T::String)]), list(vec![T::String], false), class("Base")];
+    assert!(one_answer_in_every_order(&vs).contains("Base"));
+}
+
+#[test]
+fn strings_that_name_different_subjects_stay_apart() {
+    let (named, other) = (ref_string(1, Some("Leaf")), ref_string(2, None));
+    let class_and_other = one_answer_in_every_order(&[class("Leaf"), other.clone()]);
+    // the class takes in the string that names it, whoever met first
+    assert_eq!(one_answer_in_every_order(&[named.clone(), other.clone(), class("Leaf")]), class_and_other);
+    // and an ancestor of the class does
+    one_answer_in_every_order(&[named.clone(), class("Leaf"), class("Base")]);
+    assert_eq!(one_answer_in_every_order(&[named.clone(), class("Base")]), afresh(&join(vec![class("Base")])).unwrap());
+    // joined two at a time it is the same join
+    let mut stores = ValueStores::default();
+    let order = Order { merges_lists: false };
+    let two = stores.join(&[&named, &other], &order, WIDE).expect("joined");
+    assert_eq!(afresh(&join(vec![two, class("Leaf")])), Some(class_and_other));
+    // `String` takes in every one
+    assert_eq!(one_answer_in_every_order(&[named, other, T::String]), afresh(&join(vec![T::String])).unwrap());
+}
+
+#[test]
+fn two_classes_that_inherit_from_each_other_stay_two() {
+    let (a, b) = (class("Ring1"), class("Ring2"));
+    let both = one_answer_in_every_order(&[a.clone(), b.clone(), T::Numeric]);
+    assert!(both.contains("Ring1") && both.contains("Ring2"));
+    same_after(&[join(vec![b.clone(), T::Numeric])], join(vec![a, b]));
+}
+
+#[test]
+fn strings_past_the_width_cap_are_a_string() {
+    let some = |n: usize| (0..n).map(|i| ref_string(i, None)).collect::<Vec<_>>();
+    assert!(!one_answer_in_every_order(&some(4)).contains("String"));
+    assert_eq!(one_answer_in_every_order(&some(5)), afresh(&join(vec![T::String])).unwrap());
+    // they count as one kind beside the others
+    let mut vs = some(3);
+    vs.extend([T::Numeric, T::Regexp]);
+    assert!(one_answer_in_every_order(&vs).contains("Regexp"));
+}
+
+fn below(rng: &mut Rng, n: u64) -> u64 {
+    rng.next() % n
+}
+
+/// A value of depth at most `depth`, sometimes one an earlier answer gave.
+fn value(rng: &mut Rng, pool: &[T], depth: u32, holds_pass: bool) -> T {
+    if holds_pass && below(rng, 5) == 0 {
+        return T::pending(PASS, None);
+    }
+    if !pool.is_empty() && below(rng, 3) == 0 {
+        return pool[below(rng, pool.len() as u64) as usize].clone();
+    }
+    match below(rng, if depth == 0 { 11 } else { 17 }) {
+        0 => T::Numeric,
+        1 => T::String,
+        2 => class("Leaf"),
+        3 => class("Base"),
+        4 => class("Twig"),
+        5 => T::HashRef,
+        6 => T::Undef,
+        7 => T::FirstParam { package: "Leaf".into() },
+        8 => class(["Kid1", "Ring1", "Ring2"][below(rng, 3) as usize]),
+        9 => ref_string(below(rng, 4) as usize, None),
+        10 => ref_string(4 + below(rng, 2) as usize, Some(["Leaf", "Twig"][below(rng, 2) as usize])),
+        11..=13 => {
+            let mut keys = Vec::new();
+            for k in ["a", "b", "c", "d", "e"] {
+                if below(rng, 2) == 0 {
+                    keys.push((k.to_string(), value(rng, pool, depth - 1, holds_pass)));
+                }
+            }
+            hash(keys)
+        }
+        14 | 15 => {
+            let len = if below(rng, 4) == 0 { 8 + below(rng, 5) } else { below(rng, 4) };
+            let slots = (0..len).map(|_| value(rng, pool, depth - 1, holds_pass)).collect();
+            list(slots, below(rng, 2) == 0)
+        }
+        _ => {
+            let (a, b) = (value(rng, pool, depth - 1, holds_pass), value(rng, pool, depth - 1, holds_pass));
+            ValueStores::default().join(&[&a, &b], &Order { merges_lists: false }, WIDE).unwrap_or(a)
+        }
+    }
+}
+
+fn question(rng: &mut Rng, pool: &[T]) -> Question {
+    let size = printed_size::<EngineKinds>;
+    match below(rng, 5) {
+        0 | 1 => {
+            let n = 2 + below(rng, 3);
+            let values: Vec<T> = (0..n).map(|_| value(rng, pool, 3, false)).collect();
+            let budget = values.iter().map(size).sum::<usize>() + 128;
+            Question::Join { values, merges_lists: below(rng, 4) == 0, budget }
+        }
+        2 | 3 => {
+            let base = value(rng, pool, 3, false);
+            let path: Vec<Step> = (0..1 + below(rng, 3))
+                .map(|_| {
+                    Step::W(match below(rng, 6) {
+                        0 | 1 => Hop::Hash("a".into()),
+                        2 => Hop::Hash("b".into()),
+                        3 => Hop::Index(0),
+                        4 => Hop::AnyKey,
+                        _ => Hop::Index(1),
+                    })
+                })
+                .collect();
+            let value = value(rng, pool, 2, false);
+            let budget = size(&base) + size(&value) + path.len() + 128;
+            Question::Write { base, path, value, budget }
+        }
+        _ => {
+            let (body, holder) = (value(rng, pool, 3, true), value(rng, pool, 2, true));
+            let names = (0..2).map(|_| variable(["$x", "$y", "$z"][below(rng, 3) as usize])).collect();
+            let budget = size(&body) + size(&holder) + 128;
+            Question::Close { body, holder, names, budget }
+        }
+    }
+}
+
+/// `seeds` stores, each asked 40 questions beside an empty store.
+fn asks_beside_an_empty_store(seeds: std::ops::Range<u64>) {
+    for seed in seeds {
+        let mut rng = Rng(seed.wrapping_mul(0x9E3779B97F4A7C15) | 1);
+        let mut stores = ValueStores::default();
+        let mut pool: Vec<T> = Vec::new();
+        for _ in 0..3 {
+            let n = 60 + below(&mut rng, 120);
+            pool.push(hash((0..n).map(|i| (format!("k{i}"), value(&mut rng, &[], 0, false))).collect()));
+        }
+        for step in 0..40 {
+            let q = question(&mut rng, &pool);
+            let fresh = afresh(&q);
+            assert_eq!(ask(&mut stores, &q), fresh, "seed {seed} step {step}");
+            let answers: Vec<Option<T>> = fresh.map(|a| serde_json::from_str(&a).expect("a wire reads back")).unwrap_or_default();
+            pool.extend(answers.into_iter().flatten().filter(|t| printed_size(t) < 600));
+        }
+    }
+}
+
+#[test]
+fn a_used_store_answers_as_an_empty_one() {
+    asks_beside_an_empty_store(0..12);
+}
+
+#[test]
+fn fuzz_a_used_store_answers_as_an_empty_one() {
+    asks_beside_an_empty_store(100..500);
+}

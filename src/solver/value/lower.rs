@@ -367,22 +367,83 @@ impl<'a, K: Kinds> Keyer<'a, K> {
     }
 }
 
+/// The cells named recursions' defs were laid into, with their names: a
+/// set, in one order. Values share their parts, so the same names are met
+/// down every path to them: a set two holders agree on is one allocation.
+pub(super) struct CellNames<K: Kinds>(Option<Arc<Vec<(N, super::DefName<K>)>>>);
+
+impl<K: Kinds> Clone for CellNames<K> {
+    fn clone(&self) -> Self {
+        CellNames(self.0.clone())
+    }
+}
+
+impl<K: Kinds> Default for CellNames<K> {
+    fn default() -> Self {
+        CellNames(None)
+    }
+}
+
+impl<K: Kinds> PartialEq for CellNames<K> {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+            (a, b) => a.is_none() && b.is_none(),
+        }
+    }
+}
+
+impl<K: Kinds> std::ops::Deref for CellNames<K> {
+    type Target = [(N, super::DefName<K>)];
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref().map_or(&[], |v| &v[..])
+    }
+}
+
+impl<K: Kinds> CellNames<K> {
+    fn of(mut names: Vec<(N, super::DefName<K>)>) -> Self {
+        names.sort();
+        names.dedup();
+        CellNames((!names.is_empty()).then(|| Arc::new(names)))
+    }
+
+    fn add(&mut self, more: &CellNames<K>) {
+        if more.is_empty() || self == more {
+            return;
+        }
+        if self.is_empty() {
+            *self = more.clone();
+            return;
+        }
+        if more.iter().all(|x| self.binary_search(x).is_ok()) {
+            return;
+        }
+        if self.iter().all(|x| more.binary_search(x).is_ok()) {
+            *self = more.clone();
+            return;
+        }
+        *self = CellNames::of(self.iter().chain(more.iter()).cloned().collect());
+    }
+}
+
 /// The shared lists a store holds lowered: each once per recursion
 /// environment, so a list held in many places (an unrolled iterate) is one
 /// list there too. An entry holds its list, so the address it is keyed by
 /// names that list for as long as the entry stands.
 pub struct LowerMemo<K: Kinds> {
-    slots: HashMap<(usize, Vec<N>), (SharedSeq<K>, Vec<Slot>)>,
-    keys: HashMap<(usize, Vec<N>), (SharedKeys<K>, Vec<(String, Slot)>)>,
-    /// The cells a named recursion's defs were laid into, with their names
-    /// (a value read back names its recursions by them).
-    names: Vec<(N, super::DefName<K>)>,
+    slots: HashMap<(usize, Vec<N>), (SharedSeq<K>, Vec<Slot>, CellNames<K>)>,
+    keys: HashMap<(usize, Vec<N>), (SharedKeys<K>, Vec<(String, Slot)>, CellNames<K>)>,
+    /// The names of the recursions the question being lowered holds: what
+    /// its answer names its own by. One question's alone (`Lower::with_memo`
+    /// clears them), so no answer shows a name an earlier question brought.
+    names: CellNames<K>,
     /// Each recursion lowered, by its defs' allocation: the cells its defs
     /// were laid into. A recursion's lowering reads only its own defs (a
     /// back-reference names its own recursion), so it is the same cells
     /// wherever it is met; the entry holds the defs, so the address names
-    /// them for as long as it stands.
-    recs: HashMap<usize, (Shared<Value<K>>, Vec<N>)>,
+    /// them for as long as it stands. The names are of the recursions its
+    /// defs hold: two that share their defs may go by names of their own.
+    recs: HashMap<usize, (Shared<Value<K>>, Vec<N>, CellNames<K>)>,
     /// Bytes the entries hold, an estimate (`LowerMemo::bytes`).
     bytes: u64,
 }
@@ -396,7 +457,7 @@ impl<K: Kinds> LowerMemo<K> {
         self.bytes
     }
 
-    pub(super) fn names(&self) -> &[(N, super::DefName<K>)] {
+    pub(super) fn names(&self) -> &CellNames<K> {
         &self.names
     }
 
@@ -404,34 +465,42 @@ impl<K: Kinds> LowerMemo<K> {
         self.bytes = self.bytes.saturating_add(held as u64);
     }
 
-    fn keep_slots(&mut self, key: (usize, Vec<N>), list: &SharedSeq<K>, s: &[Slot]) {
+    fn keep_slots(&mut self, key: (usize, Vec<N>), list: &SharedSeq<K>, s: &[Slot], names: CellNames<K>) {
         use std::mem::size_of;
-        self.keep(size_of::<N>() * key.1.len() + list.len() * (size_of::<Held<K>>() + size_of::<Slot>()));
-        self.slots.insert(key, (list.clone(), s.to_vec()));
+        self.keep(size_of::<N>() * key.1.len() + list.len() * (size_of::<Held<K>>() + size_of::<Slot>()) + size_of_val(&names[..]));
+        self.slots.insert(key, (list.clone(), s.to_vec(), names));
     }
 
-    fn keep_keys(&mut self, key: (usize, Vec<N>), list: &SharedKeys<K>, s: &[(String, Slot)]) {
+    fn keep_keys(&mut self, key: (usize, Vec<N>), list: &SharedKeys<K>, s: &[(String, Slot)], names: CellNames<K>) {
         use std::mem::size_of;
-        let names: usize = list.iter().map(|(k, _)| k.len()).sum();
-        self.keep(size_of::<N>() * key.1.len() + 2 * names + list.len() * (size_of::<(String, Option<Held<K>>)>() + size_of::<(String, Slot)>()));
-        self.keys.insert(key, (list.clone(), s.to_vec()));
+        let spelled: usize = list.iter().map(|(k, _)| k.len()).sum();
+        self.keep(size_of::<N>() * key.1.len() + 2 * spelled + list.len() * (size_of::<(String, Option<Held<K>>)>() + size_of::<(String, Slot)>()) + size_of_val(&names[..]));
+        self.keys.insert(key, (list.clone(), s.to_vec(), names));
     }
 
-    fn keep_rec(&mut self, defs: &Shared<Value<K>>, holes: &[N]) {
+    fn keep_rec(&mut self, defs: &Shared<Value<K>>, holes: &[N], names: CellNames<K>) {
         use std::mem::size_of;
-        self.keep(defs.len() * (size_of::<Value<K>>() + size_of::<N>()));
-        self.recs.insert(defs.addr(), (defs.clone(), holes.to_vec()));
+        self.keep(defs.len() * (size_of::<Value<K>>() + size_of::<N>()) + size_of_val(&names[..]));
+        self.recs.insert(defs.addr(), (defs.clone(), holes.to_vec(), names));
     }
 
-    fn name(&mut self, cell: N, name: super::DefName<K>) {
-        self.keep(std::mem::size_of::<(N, super::DefName<K>)>());
-        self.names.push((cell, name));
+    /// Starts an entry: the names met from here on are its own. Hands back
+    /// the ones met before it, for `entry_names`.
+    fn enter(&mut self) -> CellNames<K> {
+        std::mem::take(&mut self.names)
+    }
+
+    /// The names of the entry `enter` started, joined to those before it.
+    fn entry_names(&mut self, before: CellNames<K>) -> CellNames<K> {
+        let own = std::mem::replace(&mut self.names, before);
+        self.names.add(&own);
+        own
     }
 }
 
 impl<K: Kinds> Default for LowerMemo<K> {
     fn default() -> Self {
-        LowerMemo { slots: HashMap::default(), keys: HashMap::default(), names: Vec::new(), recs: HashMap::default(), bytes: 0 }
+        LowerMemo { slots: HashMap::default(), keys: HashMap::default(), names: CellNames::default(), recs: HashMap::default(), bytes: 0 }
     }
 }
 
@@ -453,6 +522,8 @@ impl<'s, K: Kinds> Lower<'s, K> {
     /// A lowering into `store` that serves the lists `memo` already holds
     /// lowered there.
     pub fn with_memo(store: &'s mut Store, memo: LowerMemo<K>) -> Lower<'s, K> {
+        let mut memo = memo;
+        memo.names = CellNames::default();
         Lower { store, memo, refused: false }
     }
 
@@ -545,12 +616,12 @@ impl<'s, K: Kinds> Lower<'s, K> {
             }
             I::Rec(r) => {
                 let defs = r.defs();
-                if let Some((_, holes)) = self.memo.recs.get(&defs.addr()) {
-                    return match holes.get(r.root() as usize) {
-                        Some(&h) => self.store.resolve(h),
-                        None => self.store.bottom,
-                    };
+                if let Some((_, holes, names)) = self.memo.recs.get(&defs.addr()) {
+                    let holes = holes.clone();
+                    self.memo.names.add(names);
+                    return self.named(r, &holes);
                 }
+                let before = self.memo.enter();
                 let start = self.store.next_node();
                 let holes: Vec<N> = defs.iter().map(|_| self.store.hole()).collect();
                 for (i, d) in defs.iter().enumerate() {
@@ -558,17 +629,9 @@ impl<'s, K: Kinds> Lower<'s, K> {
                     self.store.fill_hole(holes[i], n);
                 }
                 self.store.seal(start);
-                for (i, &h) in holes.iter().enumerate() {
-                    if let Some(name) = r.name_of(i as u32) {
-                        let cell = self.store.resolve(h);
-                        self.memo.name(cell, name.clone());
-                    }
-                }
-                self.memo.keep_rec(defs, &holes);
-                match holes.get(r.root() as usize) {
-                    Some(&h) => self.store.resolve(h),
-                    None => self.store.bottom,
-                }
+                let names = self.memo.entry_names(before);
+                self.memo.keep_rec(defs, &holes, names);
+                self.named(r, &holes)
             }
             // a def's back-reference read outside its recursion names nothing
             // the store holds: the value is not closed
@@ -592,6 +655,18 @@ impl<'s, K: Kinds> Lower<'s, K> {
         }
     }
 
+    /// The cell of `r`, its defs laid into `holes`, each noted by the name
+    /// `r` gives it.
+    fn named(&mut self, r: &super::Recursion<K>, holes: &[N]) -> N {
+        let named = holes.iter().enumerate().filter_map(|(i, &h)| Some((self.store.resolve(h), r.name_of(i as u32)?.clone())));
+        let named = CellNames::of(named.collect());
+        self.memo.names.add(&named);
+        match holes.get(r.root() as usize) {
+            Some(&h) => self.store.resolve(h),
+            None => self.store.bottom,
+        }
+    }
+
     fn slot(&mut self, h: &Held<K>, env: &[N]) -> Slot {
         let (hoped, t) = held_parts(h);
         let n = self.closed_in(t, env);
@@ -600,15 +675,19 @@ impl<'s, K: Kinds> Lower<'s, K> {
 
     fn seq_slots(&mut self, list: &SharedSeq<K>, env: &[N]) -> Vec<Slot> {
         let key = (list.addr(), env.to_vec());
-        if let Some((_, s)) = self.memo.slots.get(&key) {
-            return s.clone();
+        if let Some((_, s, names)) = self.memo.slots.get(&key) {
+            let s = s.clone();
+            self.memo.names.add(names);
+            return s;
         }
+        let before = self.memo.enter();
         let refused = std::mem::replace(&mut self.refused, false);
         let s: Vec<Slot> = list.iter().map(|h| self.slot(h, env)).collect();
         // a list that named something the store does not hold is no
         // lowering a later join may take whole
+        let names = self.memo.entry_names(before);
         if !self.refused {
-            self.memo.keep_slots(key, list, &s);
+            self.memo.keep_slots(key, list, &s, names);
         }
         self.refused |= refused;
         s
@@ -616,9 +695,12 @@ impl<'s, K: Kinds> Lower<'s, K> {
 
     fn key_slots(&mut self, list: &SharedKeys<K>, env: &[N]) -> Vec<(String, Slot)> {
         let key = (list.addr(), env.to_vec());
-        if let Some((_, s)) = self.memo.keys.get(&key) {
-            return s.clone();
+        if let Some((_, s, names)) = self.memo.keys.get(&key) {
+            let s = s.clone();
+            self.memo.names.add(names);
+            return s;
         }
+        let before = self.memo.enter();
         let refused = std::mem::replace(&mut self.refused, false);
         let s: Vec<(String, Slot)> = list
             .iter()
@@ -630,8 +712,9 @@ impl<'s, K: Kinds> Lower<'s, K> {
                 (k.clone(), s)
             })
             .collect();
+        let names = self.memo.entry_names(before);
         if !self.refused {
-            self.memo.keep_keys(key, list, &s);
+            self.memo.keep_keys(key, list, &s, names);
         }
         self.refused |= refused;
         s

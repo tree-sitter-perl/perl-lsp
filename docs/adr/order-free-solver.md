@@ -118,6 +118,30 @@ None. `SolveConfig::default()` is the production solve. Its other fields
 so tests can compare a solve with a variant of itself. They are never read
 from the environment.
 
+## A store that outlives a question
+
+A `ValueStore` (`src/solver/value/store.rs`) keeps the closed values one
+memo scope lowers, writes and joins, and starts afresh past
+`VALUE_STORE_BYTES`. It is a memo: what it answered before never changes
+what it answers now. Lean states the condition (`Solver/Afresh.lean`:
+`afresh`), and it holds because
+
+- a kept read is served only under a budget its own walk needed, not one
+  its printed size fits;
+- a recursion's display name is the question's own. The lowering memo keeps
+  the names each entry laid, and a read is served only to a question that
+  gives those cells those names;
+- a join folds its members exactly and is widened once, at its end
+  (`Widening` in `union-types.md`), so the order cells were made in, which
+  is what a used store changes, reaches no answer;
+- the class order holds every class the values name, one a `ref` string
+  names included, before the join starts.
+
+What a reset does change is which equal lists one answer shares, so two
+answers may be equal and serialise differently.
+`store_afresh_tests.rs` asks a used store and an empty one the same random
+questions and compares the wires.
+
 ## Costs
 
 A store holds one cell per term node plus the cells its reads and writes
