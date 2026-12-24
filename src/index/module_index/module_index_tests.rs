@@ -3290,33 +3290,23 @@ fn a_returned_class_lands_when_a_read_reaches_it() {
 /// its memos are kept under wherever the reader happened to be.
 #[test]
 fn a_one_shot_read_waits_for_what_its_landing_asks_for() {
-    use crate::util::canonical_path::CanonicalPath;
-    let base = std::env::temp_dir().join(format!("pl-demand-settled-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
-    std::fs::create_dir_all(base.join("lib")).unwrap();
-    std::fs::create_dir_all(base.join("proj")).unwrap();
-    let base = CanonicalPath::resolve(base).into_path_buf();
-    for i in 0..30 {
-        std::fs::write(
-            base.join("lib").join(format!("Link{i}.pm")),
-            format!("package Link{i};\nuse parent 'Link{}';\nsub m{i} {{ 1 }}\n1;\n", i + 1),
-        )
-        .unwrap();
-    }
-    std::fs::write(base.join("lib").join("Link30.pm"), "package Link30;\nsub new { bless {}, shift }\n1;\n").unwrap();
-
+    use crate::build::dependency_map::Ask;
+    use std::sync::atomic::Ordering::Release;
     let idx = ModuleIndex::new_for_test();
-    idx.set_search_roots_for_test(&[base.join("lib")]);
-    idx.set_workspace_root(Some(&crate::util::canonical_path::WorkspaceRoot::resolve(base.join("proj"))));
+    idx.set_search_roots_for_test(&[]);
+    idx.set_workspace_root(None);
     idx.wait_idle();
-    idx.reads_wait_for_landings();
+    let kid = Ask::Name("Kid".to_string());
+    let landing = |busy: bool| idx.core.queue.busy.store(busy, Release);
 
-    assert!(idx.get_cached("Link0", Acquire::Land).is_some());
-    let epoch = idx.resolution_epoch();
-    idx.wait_idle();
-    assert_eq!(idx.resolution_epoch(), epoch, "a parent landed after the read that asked for its child had resumed");
-
-    let _ = std::fs::remove_dir_all(&base);
+    landing(true);
+    assert!(!idx.read_may_resume(&kid, true) && !idx.read_may_resume(&kid, false), "`Kid` is not answered yet");
+    // `Kid` has landed, and the resolver is landing the parent it named.
+    idx.core.asked.insert(kid.clone(), (idx.core.map_generation(), Outcome::Landed));
+    assert!(!idx.read_may_resume(&kid, true), "a one-shot run waits for the parent");
+    assert!(idx.read_may_resume(&kid, false), "a server's read has its answer");
+    landing(false);
+    assert!(idx.read_may_resume(&kid, true), "nothing is left to land");
 }
 
 /// An index whose stored rows live in memory, as the cache keeps them on disk.
