@@ -1,5 +1,2 @@
 # Runs known to die at a bound, each under a wall (seconds) of its own.
 # case	verb	wall_seconds
-# 49_SSCam.pm's shape: every read re-solves the K-sub system and a cut
-# answer is walked again by the next read. Waits on the solver unification.
-SharedLexicalArms	--check	30
