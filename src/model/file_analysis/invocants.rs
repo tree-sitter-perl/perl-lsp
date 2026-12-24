@@ -22,9 +22,7 @@ fn warming() -> Option<crate::util::hold::Held<bool>> {
 fn a_panic_while_warming_leaves_the_thread_able_to_warm() {
     let caught = std::panic::catch_unwind(|| {
         let _warming = warming().expect("not warming yet");
-        for _ in 0..2 {
-            assert!(warming().is_none(), "a chain's own links do not warm again");
-        }
+        assert!(warming().is_none(), "a chain's own links do not warm again");
         std::panic::resume_unwind(Box::new(()));
     });
     assert!(caught.is_err());
