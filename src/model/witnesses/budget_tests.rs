@@ -327,7 +327,7 @@ sub _recurse_parse {
 #[test]
 fn a_join_merges_a_pair_of_nested_lists_once() {
     let fa = analyze(NESTED_LISTS);
-    let (value, effect, cost) = ask_returns(&fa, "T", "_recurse_parse", work(1_200_000));
+    let (value, effect, cost) = ask_returns(&fa, "T", "_recurse_parse", work(700_000));
     assert!(!effect.cut, "answered inside the budget: {cost:?}");
     assert!(matches!(value, ReducedValue::Type(_)), "{value:?}");
 }
@@ -433,7 +433,7 @@ fn a_lane_to_be_thrown_away_starts_no_other() {
     let (_, effect, _) = ask_returns(&fa, "Web", "f1", work(whole / 8));
     assert!(effect.cut, "f1 is cut in the cycle");
     let cuts = budget::cuts() - before;
-    assert_eq!(cuts, 9, "walks run to the budget");
+    assert_eq!(cuts, 8, "walks run to the budget");
 }
 
 /// A sub whose answer leaves right sides to force once it is answered, and

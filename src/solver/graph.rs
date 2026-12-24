@@ -1393,12 +1393,9 @@ impl Store {
         // Lean's Solver/Incremental.lean proves, and the I1 check at the
         // end evaluates every cell whole against the settled store.
         let incremental = !check_mono;
-        let mut joined_at: HashMap<N, (u64, Vec<N>)> = HashMap::default();
-        let mut moved_at: HashMap<N, u64> = HashMap::default();
+        let mut joins = JoinsTold::default();
         let mut rounds = 0u64;
-        for (c, _) in self.bring_parts_current(&[], &cells.clone(), &mut rd, &mut cells) {
-            moved_at.insert(c, rounds);
-        }
+        self.bring_parts_current(&[], &cells.clone(), &mut rd, &mut cells);
         (pos.len()..cells.len()).for_each(|i| {
             pos.insert(cells[i], i);
             dirty.extend((!self.core.is_part(cells[i])).then_some(i));
@@ -1426,27 +1423,30 @@ impl Store {
                 if !self.live(c) || self.core.is_part(c) {
                     continue;
                 }
-                let (op, read, keyed) = match (&self.core.ops[c as usize], incremental) {
-                    (Op::Join(set), true) => {
-                        let members: Vec<N> = set.iter().map(|&b| self.core.resolve(b)).collect();
-                        let op = match joined_at.get(&c) {
-                            Some((at, before)) => self.core.join_members(&self.vals, c, members.iter().copied().filter(|m| {
-                                !before.contains(m) || moved_at.get(m).is_some_and(|k| k >= at)
-                            })),
-                            None => self.core.join_members(&self.vals, c, members.iter().copied()),
-                        };
-                        let mut read = members.clone();
-                        read.sort_unstable();
-                        read.dedup();
-                        joined_at.insert(c, (rounds, members));
-                        (op, read, vec![])
+                let (op, work) = match (&self.core.ops[c as usize], incremental) {
+                    (Op::Join(_), true) if joins.met(c) => {
+                        let moved = joins.take(c);
+                        (self.core.join_members(&self.vals, c, &moved), 1 + moved.len() as u64)
                     }
-                    _ => self.eval_logged(c),
+                    (Op::Join(set), true) => {
+                        let mut members: Vec<N> = set.iter().map(|&b| self.core.resolve(b)).collect();
+                        let op = self.core.join_members(&self.vals, c, &members);
+                        members.sort_unstable();
+                        members.dedup();
+                        let work = eval_work(&members, &[]);
+                        rd.note(&self.core.frozen, c, members, vec![]);
+                        joins.meet(c);
+                        (op, work)
+                    }
+                    _ => {
+                        let (op, read, keyed) = self.eval_logged(c);
+                        let work = eval_work(&read, &keyed);
+                        rd.note(&self.core.frozen, c, read, keyed);
+                        (op, work)
+                    }
                 };
-                let work = eval_work(&read, &keyed);
                 worked += work;
                 self.core.charge(work, 0);
-                rd.note(&self.core.frozen, c, read, keyed);
                 if check_mono {
                     if let Some(p) = last_op.get(&c) {
                         let mut j = op.clone();
@@ -1471,7 +1471,6 @@ impl Store {
             }
             // a cell made this round is evaluated in it, and is the SCC's from now on
             for m in made..self.core.ops.len() {
-                moved_at.insert(m as N, rounds);
                 if self.live(m as N) {
                     pos.insert(m as N, cells.len());
                     cells.push(m as N);
@@ -1487,15 +1486,14 @@ impl Store {
             }
             let mut woken: Vec<(N, Vec<N>)> = Vec::with_capacity(pending.len());
             for (c, v) in &pending {
-                moved_at.insert(*c, rounds);
                 woken.push((*c, rd.woken(*c, changed_keys(&self.vals[*c as usize], v, self.core.cfg.rules.list_into_map).as_deref())));
                 self.commit(*c, v.clone());
             }
             let moved: Vec<N> = pending.iter().map(|(c, _)| *c).collect();
             let more = cells.len();
-            for (c, readers) in self.bring_parts_current(&moved, &made, &mut rd, &mut cells) {
-                moved_at.insert(c, rounds);
-                woken.push((c, readers));
+            woken.extend(self.bring_parts_current(&moved, &made, &mut rd, &mut cells));
+            for (c, readers) in &woken {
+                joins.tell(*c, readers);
             }
             (more..cells.len()).for_each(|i| {
                 pos.insert(cells[i], i);
@@ -1874,6 +1872,42 @@ fn is_reference(a: &Arm) -> bool {
 /// An evaluation's work: itself and each cell it read, whole or by key.
 fn eval_work(read: &[N], keyed: &[(N, String)]) -> u64 {
     1 + read.len() as u64 + keyed.len() as u64
+}
+
+/// The joins a settle has evaluated, and the members of each that moved
+/// since: a join is told of a move, and never goes over its members to find
+/// one. Its members stay the same through a settle.
+#[derive(Default)]
+struct JoinsTold {
+    moved: HashMap<N, Vec<N>>,
+}
+
+impl JoinsTold {
+    /// `join` has taken in every member.
+    fn meet(&mut self, join: N) {
+        self.moved.insert(join, vec![]);
+    }
+
+    fn met(&self, join: N) -> bool {
+        self.moved.contains_key(&join)
+    }
+
+    /// `member` moved, and `readers` had read it whole or in part.
+    fn tell(&mut self, member: N, readers: &[N]) {
+        for r in readers {
+            if let Some(moved) = self.moved.get_mut(r) {
+                moved.push(member);
+            }
+        }
+    }
+
+    /// The members of `join` that moved since it last took them, each once.
+    fn take(&mut self, join: N) -> Vec<N> {
+        let mut moved = self.moved.get_mut(&join).map(std::mem::take).unwrap_or_default();
+        moved.sort_unstable();
+        moved.dedup();
+        moved
+    }
 }
 
 /// Who read what in a settle's rounds.
@@ -3043,10 +3077,10 @@ impl Core {
     /// `Op::Join` at `c` over just `members` (resolved), as `eval` would
     /// fold them; the reads go unlogged, the caller names the whole set. Not
     /// cut: a member that did not move may take in arms of those that did.
-    fn join_members(&mut self, vals: &[Val], c: N, members: impl Iterator<Item = N>) -> Val {
+    fn join_members(&mut self, vals: &[Val], c: N, members: &[N]) -> Val {
         self.stats.evals += 1;
         self.cell_evals[c as usize] += 1;
-        let held: Vec<Val> = members.map(|b| self.cur_unlogged(vals, b)).collect();
+        let held: Vec<Val> = members.iter().map(|&b| self.cur_unlogged(vals, b)).collect();
         let v = self.join_all(Val::default(), &held);
         self.form(v)
     }
