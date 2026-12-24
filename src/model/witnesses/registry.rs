@@ -733,8 +733,10 @@ enum CutEntry {
 /// What the fold memo may hold: entries die with their generation, but
 /// within one a file can store an answer per attachment, and every worker
 /// thread holds its own memo. Half of it is the entries stored since the
-/// memo last aged, half the ones before (`FoldMemo::age`).
-const FOLD_MEMO_BYTES_CAP: usize = 32 << 20;
+/// memo last aged, half the ones before (`FoldMemo::age`). A file whose
+/// answers outgrow it walks again what it dropped, so a cap below one large
+/// file's working set (Math::BigFloat's) costs more than it saves.
+const FOLD_MEMO_BYTES_CAP: usize = 64 << 20;
 
 /// A shared entry with more rungs than this is not stored: a ladder that long
 /// is a fan-out, cheaper to walk again than to hold.
