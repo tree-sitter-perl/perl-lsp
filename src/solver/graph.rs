@@ -743,7 +743,7 @@ pub struct Stats {
     pub i1_violations: u64,
     pub widened_top: u64,
     pub guard_unknown: u64,
-    /// The store's meter ran out (`Store::spent`).
+    /// The asker's query budget ran out (`Store::spent`).
     pub spent: bool,
     /// Rounds over every settle, each settle's stable round included.
     pub rounds: u64,
@@ -773,8 +773,8 @@ pub struct Stats {
 /// values as `&[Val]`, so it cannot write them or see the round's own.
 pub struct Core {
     ops: Vec<Op>,
-    meter: Option<CellMeter>,
-    /// The meter refused a cell: nothing settled since is a fixed point.
+    /// The asker's query budget ran out (`Core::charge`): nothing settled
+    /// since is a fixed point.
     spent: bool,
     /// Values of the cells made since the store last committed: a constant's
     /// own, bottom for every other (its value in the round that made it).
@@ -867,12 +867,6 @@ impl std::ops::DerefMut for Store {
 }
 
 pub const UNION_WIDTH_CAP: usize = 4;
-
-/// What each cell a store makes costs its asker, in bytes: answers `false`
-/// once the asker's budget is spent. The solver names no budget; whoever
-/// builds the store hands it one (`Store::metered`). A spent store stops
-/// settling, and its answers are no answers (`Store::spent`).
-pub type CellMeter = Box<dyn FnMut(u64) -> bool>;
 
 /// How a solve runs. `Default` is the production solve; every other setting
 /// exists for tests and checks that compare a solve with a variant of itself
@@ -996,14 +990,8 @@ impl Store {
         Store::with_config(SolveConfig::new(engine))
     }
 
-    /// This store with each cell it makes charged to `meter`.
-    pub fn metered(mut self, meter: CellMeter) -> Store {
-        self.core.meter = Some(meter);
-        self
-    }
-
-    /// Whether the meter ran out: the rounds stopped short of the fixed
-    /// point, so no value in the store is an answer.
+    /// Whether the asker's query budget ran out: the rounds stopped short
+    /// of the fixed point, so no value in the store is an answer.
     pub fn spent(&self) -> bool {
         self.core.spent
     }
@@ -1043,12 +1031,14 @@ impl Store {
         // 0 unknown, 1 on the walk, 2 closed, 3 not
         let mut state = vec![0u8; n.saturating_sub(start)];
         let mut cells = vec![];
+        let mut walked = 0u64;
         for root in start..n {
             if state[root - start] != 0 || !self.live(root as N) {
                 continue;
             }
             let mut walk: Vec<(usize, Vec<N>, bool)> = vec![(root, self.core.ops[root].operands(&self.core.sites), true)];
             state[root - start] = 1;
+            walked += 1;
             while let Some((c, ops, ok)) = walk.last_mut() {
                 let (c, ok_now) = (*c, *ok);
                 match ops.pop() {
@@ -1060,6 +1050,7 @@ impl Store {
                         match state[m - start] {
                             0 if self.live(m as N) => {
                                 state[m - start] = 1;
+                                walked += 1;
                                 let next = self.core.ops[m].operands(&self.core.sites);
                                 walk.push((m, next, true));
                             }
@@ -1080,6 +1071,7 @@ impl Store {
                 }
             }
         }
+        self.core.charge(walked, 0);
         self.rounds(cells)
     }
 
@@ -1183,6 +1175,7 @@ impl Store {
                     }
                     _ => self.eval_logged(c),
                 };
+                self.core.charge(eval_work(&read, &keyed), 0);
                 rd.note(&self.core.frozen, c, read, keyed);
                 if check_mono {
                     if let Some(p) = last_op.get(&c) {
@@ -1310,7 +1303,9 @@ impl Store {
                 self.seen.1 = self.seen.1.max(slots.len() as u64);
             }
         }
+        let grew = v.arms.capacity().saturating_sub(old.arms.capacity()) * std::mem::size_of::<Arm>();
         self.vals[c as usize] = v;
+        self.core.charge(0, grew as u64);
         if cfg!(debug_assertions) || self.core.cfg.check_mono {
             let v = &self.vals[c as usize];
             for a in &v.arms {
@@ -1384,6 +1379,7 @@ impl Store {
                 }
                 let made = self.core.ops.len();
                 let (op, read, keyed) = self.eval_logged(c);
+                self.core.charge(eval_work(&read, &keyed), 0);
                 rd.note(&self.core.frozen, c, read, keyed);
                 let mut batch = vec![(c, op)];
                 // a cell made here (by the evaluation or by the join that
@@ -1395,6 +1391,7 @@ impl Store {
                     while m < self.core.ops.len() {
                         if self.live(m as N) {
                             let (op, read, keyed) = self.eval_logged(m as N);
+                            self.core.charge(eval_work(&read, &keyed), 0);
                             rd.note(&self.core.frozen, m as N, read, keyed);
                             batch.push((m as N, op));
                             cells.push(m as N);
@@ -1438,10 +1435,12 @@ impl Store {
 
     /// The cells `roots` reach through their equations and the slots of
     /// their values (settled cells name only settled cells).
-    fn reached(&self, roots: &[N], deps: &HashMap<N, Vec<N>>) -> Vec<bool> {
+    fn reached(&mut self, roots: &[N], deps: &HashMap<N, Vec<N>>) -> Vec<bool> {
         let mut seen = vec![false; self.core.ops.len()];
         let mut todo: Vec<N> = roots.to_vec();
+        let mut walked = 0u64;
         while let Some(c) = todo.pop() {
+            walked += 1;
             let c = self.core.resolve(c);
             // a constant made in these rounds (a vivified container) names their cells
             if seen[c as usize] || (self.core.frozen[c as usize] && !matches!(self.core.ops[c as usize], Op::Const)) {
@@ -1456,6 +1455,7 @@ impl Store {
                 todo.extend(a.slots().iter().map(|s| s.n));
             }
         }
+        self.core.charge(walked, 0);
         seen
     }
 
@@ -1507,6 +1507,11 @@ fn rank_bound(b: u64, k: u64, lmax: u64) -> u64 {
     let hash = 4 + (k + 1) * (2 + b) + 2 * b;
     let list = 1 + (lmax + 1) * (1 + b);
     4 + 14 * hash.max(list).max(2)
+}
+
+/// An evaluation's work: itself and each cell it read, whole or by key.
+fn eval_work(read: &[N], keyed: &[(N, String)]) -> u64 {
+    1 + read.len() as u64 + keyed.len() as u64
 }
 
 /// Who read what in a settle's rounds.
@@ -1591,7 +1596,6 @@ impl Core {
     fn new(cfg: SolveConfig) -> Core {
         let mut s = Core {
             ops: vec![],
-            meter: None,
             spent: false,
             fresh: vec![],
             read_log: None,
@@ -1662,16 +1666,27 @@ impl Core {
         n
     }
 
-    fn push(&mut self, op: Op, v: Val, frozen: bool) -> N {
-        if !self.spent {
-            if let Some(meter) = self.meter.as_mut() {
-                let bytes = std::mem::size_of::<Op>() + std::mem::size_of::<Val>() + v.arms.capacity() * std::mem::size_of::<Arm>() + 5;
-                if !meter(bytes as u64) {
-                    self.spent = true;
-                    self.stats.spent = true;
-                }
-            }
+    /// Charge the asker's query (`util::query_budget`) for work this store
+    /// did and bytes it holds. Every store is charged, so none can forget
+    /// to be; outside a query nothing is charged and nothing stops. Once
+    /// the query is spent the store is, and its rounds stop where they are.
+    /// What a unit of work is: a cell made, an evaluation and each cell it
+    /// read, each cell a walk over the cells visits. All are counted, never
+    /// timed, so a query is cut at the same place on every box.
+    pub fn charge(&mut self, work: u64, bytes: u64) {
+        if self.spent || (work == 0 && bytes == 0) {
+            return;
         }
+        crate::util::query_budget::charge(crate::util::query_budget::Cost { work, bytes });
+        if crate::util::query_budget::spent().is_some() {
+            self.spent = true;
+            self.stats.spent = true;
+        }
+    }
+
+    fn push(&mut self, op: Op, v: Val, frozen: bool) -> N {
+        let bytes = std::mem::size_of::<Op>() + std::mem::size_of::<Val>() + v.arms.capacity() * std::mem::size_of::<Arm>() + 5;
+        self.charge(1, bytes as u64);
         self.ops.push(op);
         self.cell_evals.push(0);
         self.fresh.push(v);
@@ -1752,6 +1767,7 @@ impl Core {
     pub fn seal(&mut self, start: N) {
         let n = self.ops.len();
         let first_fresh = n - self.fresh.len();
+        let mut walked = (n - start as usize) as u64;
         for c in start as usize..n {
             if self.frozen[c] {
                 continue;
@@ -1762,6 +1778,7 @@ impl Core {
             seen.insert(c as N);
             let mut out = vec![];
             while let Some(m) = stack.pop() {
+                walked += 1;
                 let m = self.resolve(m);
                 if !seen.insert(m) {
                     continue;
@@ -1807,6 +1824,7 @@ impl Core {
                 _ => {}
             }
         }
+        self.charge(walked, 0);
     }
 
     /// Whether the value `v` in the write cell `w` is `w`'s own result (that

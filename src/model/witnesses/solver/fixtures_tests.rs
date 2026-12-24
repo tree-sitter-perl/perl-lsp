@@ -4,6 +4,7 @@
 use serde_json::Value;
 use crate::solver::{graph, ir, ty};
 use crate::model::file_analysis::SOLVER_RULES;
+use crate::util::query_budget::{self as budget, Budgets, Cost, UNBOUNDED};
 
 const FX: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/model/witnesses/solver/fixtures");
 
@@ -505,35 +506,32 @@ fn an_escape_over_a_recursive_hash_settles() {
     check("escape-over-mu", 0)
 }
 
-/// A store whose meter runs out stops settling and answers nothing, at any
-/// cell it runs out on; one whose meter never refuses answers as unmetered.
+/// `acc`'s cycle solved as one query's work under `budgets`: the outcome, and
+/// what the query was charged.
+fn solve_in_a_query(budgets: Budgets) -> (Result<ir::Outcome, ir::Refusal>, Cost) {
+    budget::with_budgets(budgets, || {
+        let _q = budget::enter();
+        let out = ir::run(&load("acc"), None, &SOLVER_RULES);
+        (out, budget::used())
+    })
+}
+
 #[test]
-fn a_spent_meter_stops_the_store() {
-    let doc = load("clique4");
-    let whole = ir::every_json(&ir::run(&doc, None, &SOLVER_RULES).unwrap());
-    let count = std::rc::Rc::new(std::cell::Cell::new(0u64));
-    let c = count.clone();
-    let open = ir::run_metered(
-        &doc,
-        Box::new(move |_| {
-            c.set(c.get() + 1);
-            true
-        }),
-        &SOLVER_RULES,
-    )
-    .unwrap();
-    assert_eq!(ir::every_json(&open), whole);
-    let made = count.get();
-    assert!(made > 1);
-    for allowed in [0, 1, made / 2, made - 1] {
-        let mut left = allowed;
-        let meter: graph::CellMeter = Box::new(move |_| match left {
-            0 => false,
-            _ => {
-                left -= 1;
-                true
-            }
-        });
-        assert!(matches!(ir::run_metered(&doc, meter, &SOLVER_RULES), Err(ir::Refusal::Spent)), "meter allowing {allowed} of {made} cells");
-    }
+fn a_solve_charges_its_query_work_and_bytes() {
+    let (out, used) = solve_in_a_query(Budgets::UNBOUNDED);
+    assert!(out.is_ok());
+    assert!(used.work > 0 && used.bytes > 0, "{used:?}");
+}
+
+/// A store its query cannot pay for refuses: no answer, not a partial one.
+#[test]
+fn a_solve_out_of_work_answers_nothing() {
+    let (out, _) = solve_in_a_query(Budgets { work: 1, bytes: UNBOUNDED });
+    assert!(matches!(out, Err(ir::Refusal::Spent)));
+}
+
+#[test]
+fn a_solve_out_of_bytes_answers_nothing() {
+    let (out, _) = solve_in_a_query(Budgets { work: UNBOUNDED, bytes: 1 });
+    assert!(matches!(out, Err(ir::Refusal::Spent)));
 }
