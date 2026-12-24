@@ -1894,6 +1894,7 @@ impl SysKey {
                 EqTerm::Body(t) => (k.term(t)?, false),
                 EqTerm::Aux(a) => {
                     let base = k.term(&a.base)?;
+                    let itself = InferredType::pending(e.name, None);
                     let term = match &a.op {
                         AuxOp::Extend { hops, value, replaces } => {
                             let path = write_path(hops, *replaces);
@@ -1907,7 +1908,7 @@ impl SysKey {
                             KTerm::Read(Box::new(base), vec![Step::P(crate::model::file_analysis::projection_step(step))])
                         }
                         AuxOp::Relay { writes } => {
-                            let me = k.term(&InferredType::pending(e.name, None))?;
+                            let me = k.term(&itself)?;
                             let mut arms = vec![base];
                             for (hops, value) in writes {
                                 let value = match value {
@@ -1919,7 +1920,7 @@ impl SysKey {
                             KTerm::Join(arms)
                         }
                         AuxOp::Opened { by } => {
-                            let me = k.term(&InferredType::pending(e.name, None))?;
+                            let me = k.term(&itself)?;
                             let opened = escape_paths(by).into_iter().map(|path| KTerm::Extend(Box::new(me.clone()), path, Box::new(KTerm::Const(C::NoValue))));
                             KTerm::Join(std::iter::once(base).chain(opened).collect())
                         }
