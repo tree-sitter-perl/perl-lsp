@@ -65,6 +65,14 @@ the set beside it among them: on Math::BigFloat (2026-12-22, cloud box) those
 are a fifth to half of what the cap counts. An exit itself is
 shared by every list naming it and is not charged to any.
 
+A dependency's stored rows are solved one ask at a time, each in a memo of
+its own, and hand each other their clean answers (`stored::Kept`). Those are
+the open scope's too: they go when it closes, and age past 64 MiB as this memo
+does. They were once the thread's, for the process: 100,483 of them by the end
+of one `--check` of Perl's library. Keeping none is no choice either:
+Math::BigFloat then takes 376 s of CPU, against 155 to 190 s kept either way
+(2026-12-23, cloud box, one worker).
+
 A recursion is the exception, once solved (`promote_solved`). An answer cut
 at a frame above it is stored when that frame closes clean: the pass that
 reached the frame's fixed point is the one whose answers the frame keeps

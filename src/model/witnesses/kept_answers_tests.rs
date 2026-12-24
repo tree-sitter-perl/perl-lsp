@@ -1,4 +1,4 @@
-//! What one residual run of a file hands the next (`stored::BagState`), and
+//! What one residual run of a file hands the next (`stored::Kept`), and
 //! the stamp a stored row carries.
 
 use super::*;
@@ -19,18 +19,42 @@ fn row(fa: &FileAnalysis, owner: &str, name: &str) -> super::super::solver::stor
     ReducerRegistry::with_defaults().residual_row(fa, &q, &ladder)
 }
 
-/// The edited file answers from its own equations, though the run before it
-/// was the same file's at the same address.
+/// An edited file answers from its own equations, though the scope still holds
+/// the answer it gave before the edit.
 #[test]
 fn an_edited_file_at_its_old_address_answers_from_its_new_equations() {
-    let src = |body: &str| format!("package Acme::Edit;\nsub pick {{ {body} }}\nsub outer {{ return pick() }}\n1;\n");
-    let mut open = Box::new(build(&src("return 1")));
-    let was = row(&open, "Acme::Edit", "pick");
-    *open = build(&src("return [1]"));
-    let now = row(&open, "Acme::Edit", "pick");
-    let fresh = std::thread::spawn(move || row(&build(&src("return [1]")), "Acme::Edit", "pick")).join().unwrap();
-    assert_ne!(was, now, "the edit changed what `pick` returns");
-    assert_eq!(now, fresh, "and the answer is what a first ask gets");
+    let _scope = FoldMemoScope::enter();
+    let returned = |fa: &FileAnalysis| match row(fa, "Acme::Edit", "pick") {
+        super::super::solver::stored::StoredRow::System(s) => super::super::solver::stored::load(&s),
+        row => panic!("`pick` returns a value: {row:?}"),
+    };
+    let mut open = Box::new(build("package Acme::Edit;\nsub pick { return 1 }\n1;\n"));
+    assert_eq!(returned(&open), Some(InferredType::Numeric));
+    *open = build("package Acme::Edit;\nsub pick { return [1] }\n1;\n");
+    assert_eq!(returned(&open), Some(InferredType::tuple_of(vec![InferredType::Numeric], None, crate::model::file_analysis::ListForm::Ref)));
+}
+
+/// The runs of one memo scope hand each other what they solved, and the scope
+/// takes it along when it closes.
+#[test]
+fn kept_answers_live_as_long_as_their_scope() {
+    let fa = build("package Acme::Keep;\nsub pick { return 1 }\n1;\n");
+    let kept = || {
+        let bag = fa.witnesses.id();
+        with_scope_held(|kept: &mut stored::Kept| {
+            let answers = kept.take(bag);
+            let n = answers.len();
+            kept.put(bag, answers);
+            n
+        })
+    };
+    {
+        let _scope = FoldMemoScope::enter();
+        row(&fa, "Acme::Keep", "pick");
+        assert!(kept() > 0, "the next run in the scope starts from these");
+    }
+    let _scope = FoldMemoScope::enter();
+    assert_eq!(kept(), 0);
 }
 
 /// An answer reads what a file declares, not only its witnesses: with `B`
