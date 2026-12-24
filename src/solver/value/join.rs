@@ -2025,6 +2025,25 @@ fn from_arms<K: Kinds>(
     }
 }
 
+/// Tells `order` where [`capped`] cuts `arms` before every class they name is
+/// ordered (`TypeOrder::note_early_cut`): a class takes in the classes below
+/// it and, where the language says so, the strings that name it.
+fn note_early_cut<K: Kinds>(arms: &[Value<K>], order: &dyn TypeOrder) {
+    if !order.withholds() {
+        return;
+    }
+    let classes = arms.iter().filter(|t| t.class_name().is_some()).count();
+    let tags = arms.iter().filter(|t| matches!(t, Value::RefTagOf { .. })).count();
+    let named = match classes > 0 && order.holds(Subsumption::ClassNameIsClass) {
+        true => arms.iter().filter(|t| matches!(t, Value::RefTagOf { names: Some(_), .. })).count(),
+        false => 0,
+    };
+    let tags_go = named > 0 && named == tags;
+    if crate::solver::order::cut_early(width(arms), classes + tags_go as usize, UNION_WIDTH_CAP) || (tags > UNION_WIDTH_CAP && tags - named <= UNION_WIDTH_CAP) {
+        order.note_early_cut();
+    }
+}
+
 /// Arms past [`UNION_WIDTH_CAP`], widened: the lists of a form merged once there are more than the
 /// cap of them, and only those; `Unknown` once the kinds (each list form
 /// counting once, [`width`]) pass the cap. Exact lists of two lengths sit
@@ -2037,6 +2056,7 @@ fn capped<K: Kinds>(
     order: &dyn TypeOrder,
     trace: &mut dyn FnMut(&dyn Fn() -> Widening<K>),
 ) -> Value<K> {
+    note_early_cut(&out, order);
     if width(&out) > UNION_WIDTH_CAP {
         out.sort();
         trace(&|| Widening::Top { members: out.clone() });

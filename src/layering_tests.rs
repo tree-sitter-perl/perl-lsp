@@ -306,7 +306,7 @@ fn grammar_stays_in_the_builder_layer() {
 /// that pins an unstripped `FileAnalysis` resident must appear here with a
 /// reason its residency is bounded. The stripped alternatives
 /// (`register_symbols_stripping` / `register_workspace_stripping` /
-/// `prepare_pack_parts` / `prepare_workspace_parts` + the deferred writer
+/// `prepare_pack_parts` / `workspace_parts` + the deferred writer
 /// halves) are the DEFAULT for anything bulk — a new call site of the APIs
 /// below compiles and passes every functional test while silently
 /// re-pinning the gigabytes the eviction axes strip (the chromium 20 GB
@@ -611,7 +611,7 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("lsp/symbols/diagnostics.rs", 1, "a warning names the arms the model decided on: presentation, inline"),
         ("lsp/symbols/hover.rs", 1, "(a) receivers and dispatch: hover picks the receiver's arm and substitutes a template"),
         ("lsp/symbols/mod.rs", 1, "a re-export"),
-        ("model/file_analysis/class_queries.rs", 11, "(a) receivers and dispatch; misplaced writes and field domains are (b) key owners, narrowing and the lints they decide"),
+        ("model/file_analysis/class_queries.rs", 8, "(a) receivers and dispatch; misplaced writes and field domains are (b) key owners, narrowing and the lints they decide"),
         ("model/file_analysis/completion.rs", 5, "(d) completion by expected type: signature param types and what a parameter takes"),
         ("model/file_analysis/cross_file.rs", 5, "(a) receivers and dispatch: a cross-file sub's return; loader shapes are (c) packs and the plugin API's declarations"),
         ("model/file_analysis/dispatch.rs", 5, "(b) key owners, narrowing and the lints they decide: deref verdicts and guard predicates; receiver owners are (a) receivers and dispatch"),
@@ -622,17 +622,18 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/file_analysis/queries.rs", 23, "(a) receivers and dispatch: the query front doors shape their answers"),
         ("model/file_analysis/recursion.rs", 5, "the engine's aliases for the solver's recursion types: go with the alias at layer 6"),
         ("model/file_analysis/solver_rules.rs", 23, "the typed bridge: deleted at layer 6 (the engine-kind rules)"),
-        ("model/surface.rs", 10, "the stored form: layer 6"),
+        ("model/surface.rs", 9, "the stored form: layer 6"),
+        ("model/file_analysis/edge_systems.rs", 2, "the stored form: layer 6 (a place is passed: which type is no matter)"),
         ("model/witnesses/index_reads.rs", 2, "(c) packs and the plugin API's declarations: loader shapes"),
         ("model/witnesses/lazy.rs", 3, "minted payloads and literal types: layer 4 (the bag speaks it)"),
         ("model/witnesses/mod.rs", 2, "minted payloads and literal types: layer 4 (the bag speaks it)"),
         ("model/witnesses/mutation_extension.rs", 101, "engine value rules: layer 3 (one join, write, part read) (the write; +1 typing the right sides a write looks into)"),
         ("model/witnesses/query.rs", 7, "engine value rules: layer 3 (one join, write, part read)"),
         ("model/witnesses/reducers.rs", 103, "engine value rules: layer 3 (one join, write, part read)"),
-        ("model/witnesses/registry.rs", 367, "engine value rules: layer 3 (one join, write, part read); payload reads: layer 4"),
-        ("model/witnesses/solver/engine.rs", 101, "the typed bridge: deleted at layer 6 (+2 `Closed::Lazy`: which right sides a write looks into)"),
+        ("model/witnesses/registry.rs", 378, "engine value rules: layer 3 (one join, write, part read); payload reads: layer 4"),
+        ("model/witnesses/solver/engine.rs", 103, "the typed bridge: deleted at layer 6 (+2 `Closed::Lazy`: which right sides a write looks into)"),
         ("model/witnesses/solver/mod.rs", 5, "the typed bridge: deleted at layer 6"),
-        ("model/witnesses/solver/stored.rs", 22, "the stored form: layer 6"),
+        ("model/witnesses/solver/stored.rs", 26, "the stored form: layer 6"),
         ("model/witnesses/stated.rs", 8, "the one exit (and, by name, the one way in) of a type a source site states (`only_the_model_opens_a_stated_type`): layer 6"),
         ("model/witnesses/types.rs", 32, "minted payloads and literal types: layer 4 (the bag speaks it) (the payload enum)"),
     ];

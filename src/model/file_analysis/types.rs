@@ -191,6 +191,12 @@ impl TypeOrder for LatticeRules {
     fn holds(&self, rule: Subsumption) -> bool {
         LatticeRules::holds(self, rule)
     }
+
+    fn withholds(&self) -> bool {
+        false
+    }
+
+    fn note_early_cut(&self) {}
 }
 
 

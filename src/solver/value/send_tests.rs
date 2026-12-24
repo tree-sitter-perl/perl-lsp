@@ -21,6 +21,12 @@ impl TypeOrder for Order {
     fn holds(&self, r: Subsumption) -> bool {
         matches!(r, Subsumption::BoolIntoNumeric | Subsumption::ClassNameIsClass)
     }
+
+    fn withholds(&self) -> bool {
+        false
+    }
+
+    fn note_early_cut(&self) {}
 }
 
 fn class(c: &str) -> T {
