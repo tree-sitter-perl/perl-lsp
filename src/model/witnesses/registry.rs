@@ -7625,6 +7625,12 @@ impl ReducerRegistry {
                     // nothing types makes the place untyped rather than
                     // leaving the other arms to speak for it.
                     let answered = answered.or_else(|| (q.attachment.folds_every_arm() && !sole_witness).then_some(InferredType::Unknown));
+                    // A guard proves something of the value standing under it.
+                    // Where it tested one nothing typed it says nothing, and
+                    // what stands there may be typed since: `$c && $c->{p}`
+                    // tests `$c` before `->{p}` uses it as a hash.
+                    let proof = |p: &&Witness| p.span == w.span && matches!(p.payload, WitnessPayload::Proof);
+                    let answered = answered.filter(|t| t.is_known() || w.span.start == w.span.end || !raw.iter().any(|p| proof(&p)));
                     if let Some(t) = answered {
                         out.push(Witness {
                             attachment: w.attachment.clone(),
