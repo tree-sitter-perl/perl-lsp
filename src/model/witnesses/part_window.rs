@@ -234,6 +234,21 @@ impl PartOrder {
         (named, false)
     }
 
+    /// `keys` down to the first whose earliest write is none `met` takes, that
+    /// one named as one no write goes down; `None` where it takes each.
+    fn named_by(&self, keys: &[WriteKey], met: &dyn Fn(usize) -> bool) -> Option<Part> {
+        let mut n = 0;
+        for (at, key) in keys.iter().enumerate() {
+            let Named::Node(below) = self.name(n, key, false) else { return None };
+            if !self.nodes[below].through.first().is_some_and(|&first| met(first)) {
+                let unnamed = if matches!(key, WriteKey::Index(_)) { WriteKey::AnyIndex } else { WriteKey::AnyKey };
+                return Some(Part::Under(keys[..at].iter().cloned().chain([unnamed]).collect()));
+            }
+            n = below;
+        }
+        None
+    }
+
     pub(super) fn heap_bytes(&self) -> usize {
         let held: usize = self.nodes.iter().map(|n| n.at.capacity() + n.through.capacity()).sum();
         (held + self.escapes.capacity()) * std::mem::size_of::<usize>()
@@ -553,6 +568,31 @@ impl WitnessBag {
     /// a read of it lays leave, whichever escapes it opens after.
     pub(super) fn part_laid(&self, att: &WitnessAttachment, part: &Part) -> Part {
         self.part_by(att, part, true)
+    }
+
+    /// `part` of the place `at` reads, a join or the place itself at `point`,
+    /// as the writes a read there can meet name it. One later writes name is
+    /// none to it, so the reads of N parts that go back past the first write
+    /// to each are one question from there on, and not N.
+    pub(super) fn part_met(&self, at: &WitnessAttachment, part: &Part, point: Option<ReadPoint>) -> Part {
+        let met = || {
+            let Part::Under(keys) = part else { return None };
+            let (place, end) = match at {
+                WitnessAttachment::Join { place, .. } => (WitnessAttachment::Place(place.clone()), self.join_over(at)??.end),
+                WitnessAttachment::Place(_) => (at.clone(), point?.at),
+                _ => return None,
+            };
+            // A body that runs later may be written anywhere.
+            if self.may_be(&place).next().is_some() {
+                return None;
+            }
+            let (order, writes) = (self.temporal_order(&place)?, self.part_order(&place)?);
+            let landed = order.landed.get_or_init(|| Landed::of(self, order, writes));
+            // A loop hands on what is written after the read in it.
+            let until = landed.over_until(&self.witnesses, None, end);
+            writes.parts.named_by(keys, &|first| self.witnesses[first].span.start <= until)
+        };
+        met().unwrap_or_else(|| part.clone())
     }
 
     fn part_by(&self, att: &WitnessAttachment, part: &Part, laid: bool) -> Part {

@@ -7469,6 +7469,8 @@ impl ReducerRegistry {
                     _ => None,
                 };
                 let sub_q = q.derive(target).whole_as(q);
+                let part = bag.part_met(target, sub_q.part(), None);
+                let sub_q = sub_q.for_part(part);
                 let sub_q = match &dispatched {
                     Some(recv) => sub_q.with_receiver(self_receiver(recv.clone())),
                     None => sub_q,
@@ -9653,7 +9655,7 @@ impl ReducerRegistry {
             asked_from(from, &att, ctx).at(point)
         };
         let asked = if from.is_some() { q.part().clone() } else { reads.part() };
-        let part = bag.part_named(&att, &asked);
+        let part = bag.part_met(&att, &bag.part_named(&att, &asked), point);
         let q = q.for_part(part);
         match &*self.query_rec(bag, &q, state) {
             ReducedValue::Type(t) => Some(t.clone()),
