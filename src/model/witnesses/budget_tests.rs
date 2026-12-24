@@ -419,13 +419,24 @@ fn turns_on_order(fa: &FileAnalysis, package: &str, target: &str, first: &str, b
 }
 
 /// A right side forced after the query is answered has only what the query
-/// left of its budget: cut there, its truncated answer was filed as the
-/// whole budget's, and the next query read it as whole. The two budgets are
-/// the ones that met it in a sweep of all 502.
+/// left of its budget. `walk` and then `heavy` run out there, and what they
+/// had of `$h{g}{i}` by then was filed as the whole of it: `heavy`, asked next
+/// with budget to spare, said a list of two values it knew nothing of. It is
+/// `[ $h{c}, $h{b} ]`, a hash and a list.
 #[test]
 fn a_side_question_cut_in_the_leftover_is_not_filed_as_whole() {
     let fa = analyze(FORCED_AFTER);
-    assert_eq!(turns_on_order(&fa, "R", "heavy", "walk", [293, 442]), Vec::<u64>::new());
+    let _scope = FoldMemoScope::enter();
+    for sub in ["walk", "heavy"] {
+        assert!(ask_returns(&fa, "R", sub, work(293)).1.cut, "`{sub}` runs out");
+    }
+    let (heavy, effect, _) = ask_returns(&fa, "R", "heavy", Budgets::UNBOUNDED);
+    assert!(!effect.cut);
+    let ReducedValue::Type(heavy) = heavy else { panic!("{heavy:?}") };
+    let under = |t: &InferredType, key: &str| t.without_hope().key_value(key).flatten().unwrap_or_else(|| panic!("no `{key}` in {t:?}"));
+    let i = under(&under(&heavy, "g"), "i");
+    let at = |k| i.without_hope().element(k, &crate::model::file_analysis::Unordered).unwrap_or(InferredType::Unknown);
+    assert!(at(0).is_hash_shaped() && at(1).is_array_shaped(), "{i:?}");
 }
 
 /// Whether a cut frame is asked again on a lane of its own may not turn on
