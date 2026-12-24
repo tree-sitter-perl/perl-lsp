@@ -8,7 +8,7 @@
 //! its count per seed is pinned (`PRECISION`), so a change that makes the
 //! lattice lossier or slower to settle fails until the pin moves with it.
 
-use super::graph::{Hop, PStep, Slot, Step, Store, N, UNION_WIDTH_CAP};
+use super::graph::{Hop, LangRules, PStep, SolveConfig, Slot, Step, Store, N, UNION_WIDTH_CAP};
 use super::solve::Rng;
 use super::ty::Ty;
 use std::collections::BTreeMap;
@@ -652,6 +652,33 @@ fn fuzz_lattice_laws_hold() {
     let pinned: Vec<(u64, String, u64)> = PRECISION.iter().map(|&(s, l, n)| (s, l.to_string(), n)).collect();
     let rows: Vec<String> = got.iter().map(|(s, l, n)| format!("    ({s:#x}, {l:?}, {n}),")).collect();
     assert_eq!(got, pinned, "precision counts moved; the counts now:\n{}", rows.join("\n"));
+}
+
+/// Where a list is a map keyed by position, a list a loop writes a key on
+/// becomes a map, and the map must rank above the list it came from: a
+/// solve's rounds end by the rank rising, and `Store::commit` panics where it
+/// does not. An open list outranked every map while the layout came first.
+#[test]
+fn a_list_that_becomes_a_map_ranks_higher() {
+    let mut s = Store::with_config(SolveConfig { rules: LangRules { list_into_map: true, ..LangRules::PERL }, ..SolveConfig::new(&super::graph::NoRules) });
+    let num = s.atom("Numeric");
+    let of = |n: usize| vec![Slot { n: num }; n];
+    let (empty, pair, open) = (s.seq(0, vec![], 0, 0), s.seq(0, of(2), 0, 0), s.seq(0, of(1), 1, 0));
+    let (no_keys, a) = (s.hash(0, vec![], None), s.hash(0, vec![("a".into(), Slot { n: num })], None));
+    let maybe = r#"{"Hopefully":"Numeric"}"#;
+    let map = |keys: &str, rest: &str| format!(r#"{{"HashWithKeys":{{"form":0,"keys":{{"Def":[{keys}]}},"rest":{rest}}}}}"#);
+    let any_number = r#"{"key":"Numeric","value":"Numeric"}"#;
+    for (list, with, becomes) in [
+        (empty, a, map(&format!(r#"["a",{maybe}]"#), "null")),
+        (pair, no_keys, map(&format!(r#"["0",{maybe}],["1",{maybe}]"#), "null")),
+        (open, no_keys, map("", any_number)),
+        (open, a, map(&format!(r#"["a",{maybe}]"#), any_number)),
+    ] {
+        let both = s.join(&[list, with]);
+        assert_eq!(shown(&mut s, both), becomes);
+        let (was, is) = (s.force(list), s.force(both));
+        assert!(s.rank(&is) > s.rank(&was), "{was:?} -> {is:?}");
+    }
 }
 
 /// G5: strict literals, bottom and top as operands, and the L3 width
