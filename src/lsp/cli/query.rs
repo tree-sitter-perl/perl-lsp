@@ -1748,3 +1748,60 @@ mod declaring_file_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod override_scope_tests {
+    use super::*;
+    use crate::index::resolve::OverrideScope;
+
+    fn take(args: &[&str]) -> Result<(OverrideScope, Vec<String>), String> {
+        let mut args = args.iter().map(|a| a.to_string()).collect();
+        take_override_scope(&mut args).map(|scope| (scope, args))
+    }
+
+    /// The option is taken from either position and spelling, and leaves the
+    /// arguments the verb reads.
+    #[test]
+    fn the_option_is_taken_out_of_the_arguments() {
+        let rest = vec!["root".to_string(), "go".to_string()];
+        assert_eq!(take(&["root", "go"]), Ok((OverrideScope::Hierarchy, rest.clone())));
+        assert_eq!(take(&["--override-scope", "hierarchy", "root", "go"]), Ok((OverrideScope::Hierarchy, rest.clone())));
+        assert_eq!(take(&["--override-scope", "dispatch", "root", "go"]), Ok((OverrideScope::Dispatch, rest.clone())));
+        assert_eq!(take(&["root", "go", "--override-scope=dispatch"]), Ok((OverrideScope::Dispatch, rest)));
+    }
+
+    #[test]
+    fn a_scope_that_is_neither_word_is_refused() {
+        let wide = take(&["root", "go", "--override-scope", "wide"]).unwrap_err();
+        assert!(wide.contains("`wide`"), "{wide}");
+        assert_eq!(take(&["root", "go", "--override-scope"]).unwrap_err(), "`--override-scope` needs `hierarchy` or `dispatch`");
+    }
+
+    /// Each `--batch` request carries its own scope: the whole override family
+    /// by default, and with `dispatch` the definition asked about and its call.
+    #[test]
+    fn a_batch_rename_follows_the_scope_its_request_names() {
+        let file = std::env::temp_dir().join(format!("perl-lsp-batch-scope-{}.pl", std::process::id()));
+        std::fs::write(
+            &file,
+            "package Base;\nsub run { 1 }\npackage Kid;\nour @ISA = ('Base');\nsub run { 2 }\npackage main;\nBase->run;\nKid->run;\n",
+        )
+        .unwrap();
+        let (ws, idx) = (open_docs::OpenDocs::new(), module_index::ModuleIndex::new_for_test());
+        let renamed = |scope: serde_json::Value| -> Vec<u64> {
+            let mut ask = serde_json::json!({
+                "id": "1", "q": "rename", "file": file.to_str().unwrap(), "line": 1, "col": 4, "newname": "go",
+            });
+            ask.as_object_mut().unwrap().extend(scope.as_object().unwrap().clone());
+            let req: BatchReq = serde_json::from_value(ask).unwrap();
+            let edits: serde_json::Value = serde_json::from_str(&run_one(&ws, &idx, &req, CoordFmt::ZeroBasedByte).unwrap()).unwrap();
+            let mut rows: Vec<u64> =
+                edits.as_object().unwrap().values().flat_map(|f| f.as_array().unwrap()).map(|e| e["line"].as_u64().unwrap()).collect();
+            rows.sort();
+            rows
+        };
+        assert_eq!(renamed(serde_json::json!({})), [1, 4, 6, 7], "both definitions and both calls");
+        assert_eq!(renamed(serde_json::json!({"overrideScope": "dispatch"})), [1, 6], "Base's definition and its call");
+        let _ = std::fs::remove_file(&file);
+    }
+}
