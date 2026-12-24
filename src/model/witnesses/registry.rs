@@ -2969,7 +2969,7 @@ impl QueryState {
                             None => reg.dispatch_invoke(bag, q, self, call.site, &call.callee, Some(receiver), call.args.clone(), call.exact, call.demand),
                         },
                         (None, eng::AuxOp::Member(read)) => reg.read_step(bag, q, self, receiver, &read.step),
-                        (None, eng::AuxOp::Extend { .. } | eng::AuxOp::Project(_) | eng::AuxOp::Reference { .. } | eng::AuxOp::Ask(_) | eng::AuxOp::Relay { .. } | eng::AuxOp::When { .. }) => None,
+                        (None, eng::AuxOp::Extend { .. } | eng::AuxOp::Project(_) | eng::AuxOp::Reference { .. } | eng::AuxOp::Ask(_) | eng::AuxOp::Relay { .. } | eng::AuxOp::Opened { .. } | eng::AuxOp::When { .. }) => None,
                     };
                     self.dispatches.leave(made);
                     filling.moved = true;
@@ -6040,19 +6040,44 @@ impl ReducerRegistry {
                 }
             }
         };
+        let by: Vec<_> = reaching
+            .into_iter()
+            .filter(|w| is_escape(w))
+            .filter_map(|w| match &w.payload {
+                WitnessPayload::Extend(x) => Some((x.hops.clone(), x.replaces)),
+                _ => None,
+            })
+            .collect();
+        ReducedValue::Type(self.opened_by(bag, q, state, t, by))
+    }
+
+    /// `t` past the escapes `by`, each of which may have run: what the place
+    /// held, or anything the holder wrote there (Lean: `n(v ⊔ open_e(v))`),
+    /// one after the other. The run is one question to the solver, so a read
+    /// past N of them builds the value once and not N times.
+    fn opened_by(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, t: InferredType, by: Vec<(Vec<crate::model::file_analysis::WriteKey>, bool)>) -> InferredType {
+        use super::solver::engine as eng;
+        if by.is_empty() {
+            return t;
+        }
         let order = class_order(q);
+        if super::mutation_extension::names_only_held(&t) {
+            return eng::mint_aux(t, eng::AuxOp::Opened { by });
+        }
+        if let Some(opened) = eng::opened_closed(&t, &by, order) {
+            return opened;
+        }
+        crate::util::ghost_stats::count("opened.one_by_one");
         let mut t = t;
-        for w in reaching.into_iter().filter(|w| is_escape(w)) {
-            let WitnessPayload::Extend(x) = &w.payload else { continue };
-            // What the place held, or anything the holder wrote there
-            // (Lean: `n(v ⊔ open_e(v))`). A right side put off is typed
-            // where the escape goes through it, or it would stay closed.
+        for (hops, replaces) in by {
+            // A right side put off is typed where the escape goes through
+            // it, or it would stay closed.
             let mut open = t.clone();
-            if super::mutation_extension::extend_in_place_typing(&mut open, &x.hops, None, x.replaces, order, Some(&mut |l| self.force_lazy(bag, q.context, state, l))) {
+            if super::mutation_extension::extend_in_place_typing(&mut open, &hops, None, replaces, order, Some(&mut |l| self.force_lazy(bag, q.context, state, l))) {
                 t = crate::model::file_analysis::join(&t, &open, order);
             }
         }
-        ReducedValue::Type(t)
+        t
     }
 
     /// The place's part writes in `raw` laid over its value, read at the
@@ -10236,6 +10261,7 @@ impl ReducerRegistry {
                         }
                         shape
                     }
+                    eng::AuxOp::Opened { by } => self.opened_by(bag, q, state, a.base.clone(), by.clone()),
                     // Its cases are the registry's dispatch per class, joined
                     // by the solver's send rule.
                     eng::AuxOp::Send(call) if call.fills_in(bag) && call.args.iter().all(|a| a.passes_named().is_empty()) => {

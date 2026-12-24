@@ -184,6 +184,39 @@ impl<K: Kinds> ValueStore<K> {
 }
 
 impl<K: Kinds> ValueStore<K> {
+    /// `base` joined with what a write through each path in turn leaves on
+    /// it, no value written: one question for the run, so a run of N such
+    /// writes prints one value and not one per write. `None` where a write
+    /// looks into a right side put off, which only the asker can type.
+    pub fn opened(&mut self, base: &Value<K>, paths: &[Vec<Step>], order: &dyn crate::solver::order::TypeOrder, budget: usize) -> Option<Joined<K>> {
+        if !self.orders(&[base], order) {
+            return Some(Joined::Reordered);
+        }
+        let mut lower = Lower::with_memo(&mut self.store, std::mem::take(&mut self.memo));
+        let bn = lower.closed(base);
+        let refused = lower.refused;
+        self.memo = lower.into_memo();
+        if refused {
+            return Some(Joined::Refused);
+        }
+        let mut n = bn;
+        for path in paths {
+            let nothing = self.store.novalue;
+            let written = self.store.extend(n, path.clone(), nothing);
+            self.store.settle();
+            if !self.store.lazy_written(written).is_empty() {
+                return None;
+            }
+            n = self.store.join(&[n, written]);
+        }
+        self.store.settle();
+        Some(match self.read(n, budget) {
+            Some(Some(v)) => Joined::Value(v),
+            Some(None) => Joined::Value(Value::Never),
+            None => Joined::Cut,
+        })
+    }
+
     /// What `path` reads off `base`, read back within `budget` printed
     /// nodes. Joins under `order`, as `join` does.
     pub fn part(&mut self, base: &Value<K>, path: &[Step], order: &dyn crate::solver::order::TypeOrder, budget: usize) -> Joined<K> {
@@ -409,6 +442,12 @@ impl<K: Kinds> ValueStores<K> {
     /// `ValueStore::part`, as `join`.
     pub fn part(&mut self, base: &Value<K>, path: &[Step], order: &dyn crate::solver::order::TypeOrder, budget: usize) -> Option<Value<K>> {
         self.joined(order, crate::solver::graph::UNION_WIDTH_CAP, &mut |store| store.part(base, path, order, budget))
+    }
+
+    /// `ValueStore::opened`, as `join`; `None` also where a write looks into
+    /// a right side put off.
+    pub fn opened(&mut self, base: &Value<K>, paths: &[Vec<Step>], order: &dyn crate::solver::order::TypeOrder, budget: usize) -> Option<Value<K>> {
+        self.joined(order, crate::solver::graph::UNION_WIDTH_CAP, &mut |store| store.opened(base, paths, order, budget).unwrap_or(Joined::Refused))
     }
 
     fn joined(&mut self, order: &dyn crate::solver::order::TypeOrder, width_cap: usize, ask: &mut dyn FnMut(&mut ValueStore<K>) -> Joined<K>) -> Option<Value<K>> {

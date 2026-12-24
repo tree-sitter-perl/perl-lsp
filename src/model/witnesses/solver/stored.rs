@@ -39,6 +39,8 @@ pub enum StoredOp {
     Extend { hops: Vec<WriteKey>, value: Option<InferredType>, replaces: bool },
     /// A slot's writes laid over its base until they add nothing.
     Relay { writes: Vec<(Vec<WriteKey>, Option<InferredType>)> },
+    /// `AuxOp::Opened`.
+    Opened { by: Vec<(Vec<WriteKey>, bool)> },
     Project(ProjectionStep),
     Reference { hash: bool },
     Ask { question: StoredQuestion, args: StoredArgs, arity: Option<u32>, demand: StoredDemand, on_receiver: bool, otherwise: Option<InferredType> },
@@ -245,6 +247,7 @@ impl StoredRow {
                     d.plain(hops);
                     d.opt(v);
                 }),
+                StoredOp::Opened { by } => d.plain(by),
                 StoredOp::Project(step) => d.plain(step),
                 StoredOp::Reference { hash } => d.plain(hash),
                 StoredOp::Ask { question, args, arity, demand, on_receiver, otherwise } => {
@@ -411,6 +414,7 @@ pub fn store(t: &InferredType) -> Result<StoredSystem, Unstorable> {
                     .map(|(hops, v)| Ok((hops, v.as_ref().map(&to_local).transpose()?)))
                     .collect::<Result<Vec<_>, Unstorable>>()?,
             },
+            AuxOp::Opened { by } => StoredOp::Opened { by },
             AuxOp::Project(step) => StoredOp::Project(step),
             AuxOp::Member(read) => StoredOp::Project(read.step),
             AuxOp::Reference { hash } => StoredOp::Reference { hash },
@@ -472,6 +476,7 @@ pub fn load(s: &StoredSystem) -> Option<InferredType> {
                 AuxOp::Extend { hops: hops.clone(), value: value.as_ref().map(read), replaces: *replaces }
             }
             StoredOp::Relay { writes } => AuxOp::Relay { writes: writes.iter().map(|(hops, v)| (hops.clone(), v.as_ref().map(read))).collect() },
+            StoredOp::Opened { by } => AuxOp::Opened { by: by.clone() },
             StoredOp::Project(step) => AuxOp::read(step.clone()),
             StoredOp::Reference { hash } => AuxOp::Reference { hash: *hash },
             StoredOp::When { class, value } => AuxOp::When { class: class.clone(), value: read(value) },
