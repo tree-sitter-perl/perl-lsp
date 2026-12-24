@@ -18,6 +18,7 @@ gold-corpus/run.pl                      # gold harness (needs release build + in
                                         # not failures. Check `lang-skip 0` in the summary.
 perl-lsp --dump-package <root> <pkg>    # debug type inference for a package
 scripts/equiv/run.sh [<base>]           # whole-analysis equivalence vs base (refactor PRs)
+scripts/ci-times/slower.py              # tests and demo scenes CI shows getting slower (reads CI logs)
 stress/shapes/run.sh                    # shapes that grow, share and recur, through --check and
                                         # --heatmap under a wall and a memory bound (needs release build).
                                         # `curves/` are growth series gated on work: `ceilings.tsv`
@@ -32,6 +33,25 @@ so it cannot catch a missing gate. **If a test you run fails because it lacks
 a feature gate, add the gate in the PR you are working on, even when that test
 is outside its scope.** (Tests that build a grammar's parser directly need no
 gate: the grammars are dev-dependencies.)
+
+**A test states its answer. No fuzz sweeps and no equivalence tests in CI.**
+Veesh's words: "Make no mistake, there is zero value to an equivalence test. In
+CI. There is zero value to a fuzz sweep, because if you know, because you need to
+figure out what is the thing that you're testing and test the damn thing
+directly."
+
+A test in the default run builds one small case and asserts a value written in
+the test. Banned at any size: values from a random generator, even with a fixed
+seed; loops over a corpus, a grid or ask orders, hoping one breaks; two runs of
+our own code compared with each other (memo on or off, forward or reverse, cold
+or warm, a dump and its round trip) in place of a written answer; sleeping,
+polling or waiting on a deadline for something to settle; asserting elapsed time
+(assert a work count). Fewer rounds, a smaller grid, a split, or a `fuzz_` twin
+kept beside it does not make a sweep a test. A case a nightly `fuzz_*` run finds
+becomes a test with its answer written out.
+
+**Run the `test-review` skill before you finish any work in this repo, and put its
+result line in the PR body.** Work without that line is not finished.
 
 The gold harness (`gold-corpus/README.md`) is an exact-assertion regression
 net over real CPAN modules from a snapshot-pinned substrate
