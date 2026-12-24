@@ -96,6 +96,7 @@ impl RefDelegates {
     /// Stamp each ref `key_of` names a macro for with that macro's chain,
     /// asking `chain_for` once per distinct key (one entry per macro, not
     /// per site).
+    #[cfg(feature = "pack-langs")]
     pub fn stamp<'a>(
         refs: &'a [Ref],
         mut key_of: impl FnMut(&'a Ref) -> Option<&'a str>,
@@ -147,20 +148,9 @@ impl RefTable {
         self.generation
     }
 
-    /// Adopt a builder's walk-time ref vec. Indices are built by
-    /// `rebuild_indices`, which the owning `FileAnalysis` runs.
-    pub fn from_vec(refs: Vec<Ref>) -> Self {
-        RefTable { refs, ..Default::default() }
-    }
-
     /// `from_vec` plus the build's per-site macro delegation column.
     pub fn from_parts(refs: Vec<Ref>, delegates: RefDelegates) -> Self {
         RefTable { refs, delegates, ..Default::default() }
-    }
-
-    pub fn as_mut_slice(&mut self) -> &mut [Ref] {
-        self.touched();
-        &mut self.refs
     }
 
     /// Every ref in order: for a pass that reads the file once.
@@ -178,10 +168,6 @@ impl RefTable {
         self.refs.len()
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.refs.is_empty()
-    }
-
     pub fn get(&self, i: usize) -> Option<&Ref> {
         self.refs.get(i)
     }
@@ -192,29 +178,6 @@ impl RefTable {
         self.touched();
         self.placed = OnceLock::new();
         self.refs.push(r);
-    }
-
-    /// Re-key ref `i` to `target_name`, moving it between `by_key` buckets
-    /// so the lookups stay what a rebuild would make them.
-    pub fn rekey(&mut self, i: usize, target_name: String, names: &NameSpellings) {
-        self.touched();
-        let old = self.refs[i].match_key(names);
-        self.refs[i].target_name = target_name;
-        let new = self.refs[i].match_key(names);
-        if old == new {
-            return;
-        }
-        if let Some(bucket) = self.by_key.get_mut(&old) {
-            bucket.retain(|&j| j != i);
-            if bucket.is_empty() {
-                self.by_key.remove(&old);
-            }
-        }
-        // A delegate key already buckets the ref there.
-        let bucket = self.by_key.entry(new).or_default();
-        if let Err(at) = bucket.binary_search(&i) {
-            bucket.insert(at, i);
-        }
     }
 
     /// Link key ref `i` to the def it names, indexing it under that def
@@ -561,26 +524,6 @@ impl FileAnalysis {
     /// one). Empty on an evicted copy — see `refs_are_evicted`.
     pub fn refs(&self) -> &RefTable {
         &self.refs
-    }
-
-    /// Mutable ref view for the post-build stamping passes. Bindings only —
-    /// the vec's shape is fixed here, so the indices stay valid.
-    // Its one caller is the pack lane's implicit-`this` pass, compiled behind
-    // the pack language features; a Perl-only build has no mutator outside
-    // `model/`.
-    /// Adopt build-time refs minted after assembly (the driver's text
-    /// rails): appended, indexed, and sealed into the enrichment baseline —
-    /// they are facts of the build, not enrichment, so a re-enrichment
-    /// truncating to the baseline keeps them.
-    pub fn adopt_text_refs(&mut self, refs: Vec<Ref>) {
-        if refs.is_empty() {
-            return;
-        }
-        for r in refs {
-            self.refs.push(r);
-        }
-        self.refs.rebuild_indices(&self.pack.names);
-        self.refs.seal_baseline();
     }
 
     /// All refs that resolve to this symbol — O(1) lookup via the index.

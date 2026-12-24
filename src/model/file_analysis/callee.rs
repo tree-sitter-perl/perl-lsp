@@ -38,20 +38,6 @@ pub enum CalleeAt {
 }
 
 impl Callee {
-    /// The declaring symbol, read from the file that holds it.
-    pub fn symbol(&self, origin: &FileAnalysis, index: Option<&dyn CrossFileLookup>) -> Option<Symbol> {
-        match self.at.as_ref()? {
-            CalleeAt::Here(id) => Some(origin.symbol(*id).clone()),
-            CalleeAt::Installed { .. } => None,
-            CalleeAt::There { module, span } => index?
-                .symbols_present(module)
-                .symbols()
-                .declared_at(span.start)
-                .find(|s| s.selection_span == *span && matches!(s.detail, SymbolDetail::Sub { .. } | SymbolDetail::Handler { .. }))
-                .cloned(),
-        }
-    }
-
     /// The callee's parameters as its own file reads them
     /// (`FileAnalysis::params_of`): a call binds a guessed invocant past
     /// its written arguments, as it does a stated one.

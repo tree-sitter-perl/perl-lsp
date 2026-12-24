@@ -401,7 +401,6 @@ impl FileAnalysis {
             file: self.origin(),
             scopes: &self.scopes,
             symbols: self.symbols(),
-            package_framework: &self.packages,
             index,
             package_parents: &self.packages,
             app_surface_consumers: &self.plugin.app_surface_consumers,
@@ -588,7 +587,7 @@ impl FileAnalysis {
                 .with_receiver(receiver);
             match ReducerRegistry::with_defaults().query_reading(&self.witnesses, &mq, reads) {
                 ReducedValue::Type(t) => Some(t),
-                ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+                ReducedValue::Effects(_) | ReducedValue::None => None,
             }
         })
     }
@@ -614,7 +613,7 @@ impl FileAnalysis {
         let q = ReducerQuery::new(&att, Some(&ctx));
         match reg.query_reading(&self.witnesses, &q, reads) {
             ReducedValue::Type(t) => Some(t),
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+            ReducedValue::Effects(_) | ReducedValue::None => None,
         }
     }
 
@@ -880,6 +879,7 @@ impl FileAnalysis {
     /// Powers dynamic-key completion: `$self->{` completes
     /// with both `has`-declared keys and keys observed as write
     /// targets across the class's methods.
+    #[cfg(test)]
     pub fn mutated_keys_on_class(&self, class: &str, module_index: Option<&dyn CrossFileLookup>) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for r in self.refs.every().filter(|r| r.access.is_write() && matches!(r.kind, RefKind::HashKeyAccess { .. })) {

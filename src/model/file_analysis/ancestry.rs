@@ -997,14 +997,6 @@ impl FileAnalysis {
         }
     }
 
-    /// Does THIS file declare `class` as an interface? php's interfaces are
-    /// `SymKind::Class` symbols carrying the "interface" flavor attribute
-    /// (stamped from the `@classattr.interface` capture); Perl never marks
-    /// one. The one speller every interface-deferral walk asks.
-    pub fn declares_interface(&self, class: &str) -> bool {
-        self.declares_class_with(class, SymbolFlags::INTERFACE)
-    }
-
     /// Does THIS file declare `class` with the flavor `flag` (an interface,
     /// a trait)? Answers on a stripped copy too.
     pub fn declares_class_with(&self, class: &str, flag: SymbolFlags) -> bool {

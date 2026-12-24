@@ -752,14 +752,12 @@ fn query_memo_keeps_inherited_receiver_per_child_in_one_query() {
     let mut package_parents: HashMap<String, Vec<String>> = HashMap::new();
     package_parents.insert("Foo".into(), vec!["Parent".into()]);
     package_parents.insert("Bar".into(), vec!["Parent".into()]);
-    let package_framework: HashMap<String, FrameworkFact> = HashMap::new();
     let scopes = Default::default();
     let consumers: Vec<String> = Vec::new();
     let ctx = BagContext {
         file: None,
         scopes: &scopes,
         symbols: crate::model::file_analysis::SymbolTable::empty(),
-        package_framework: &package_framework,
         index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &package_parents,
         app_surface_consumers: &consumers,
@@ -1143,7 +1141,6 @@ fn a_parent_class_aliased_position_answers_the_child_dispatch() {
         file: None,
         scopes: &scopes,
         symbols: crate::model::file_analysis::SymbolTable::empty(),
-        package_framework: &packages,
         index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &packages,
         app_surface_consumers: &[],

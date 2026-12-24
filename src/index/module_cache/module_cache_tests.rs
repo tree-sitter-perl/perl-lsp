@@ -1020,15 +1020,8 @@ fn hard_clear_wipes_derived_rows() {
     let seeds = vec![crate::model::file_analysis::RefRowSeed {
         key: "k".into(),
         kind: 1,
-        span: crate::model::file_analysis::Span {
-            start: tree_sitter::Point { row: 0, column: 0 },
-            end: tree_sitter::Point { row: 0, column: 1 },
-        },
-        access: 0,
-        flags: 0,
         qual_kind: 0,
         qual: None,
-        arg_count: None,
     }];
     shred_rows(&conn, "/some/file.pm", "workspace", &seeds, &[]).unwrap();
     assert!(has_ref_rows(&conn, "/some/file.pm"));

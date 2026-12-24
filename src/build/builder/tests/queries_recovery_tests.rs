@@ -868,7 +868,6 @@ fn test_shift_params() {
         .signatures_for_call("process", false, None, Point::new(0, 0), None)
         .pop()
         .unwrap();
-    assert!(sig.is_method, "should detect method from $self first param");
     assert_eq!(sig.params.len(), 2);
     assert_eq!(sig.params[0].name, "$file");
     assert_eq!(sig.params[1].name, "$opts");
@@ -901,7 +900,6 @@ fn test_shift_then_list_assign() {
         .signatures_for_call("process", false, None, Point::new(0, 0), None)
         .pop()
         .unwrap();
-    assert!(sig.is_method);
     assert_eq!(
         sig.params.len(),
         2,

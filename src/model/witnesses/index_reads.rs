@@ -224,11 +224,6 @@ impl CrossFileLookup for IndexReads<'_> {
     fn flat_scope(&self) -> bool {
         self.inner().is_some_and(|i| i.flat_scope())
     }
-    fn prefetch_refs(&self, paths: &[CanonicalPath]) {
-        if let Some(i) = self.inner() {
-            i.prefetch_refs(paths)
-        }
-    }
     fn remember_sweep_consult(
         &self,
         path: &std::path::Path,
@@ -481,9 +476,5 @@ impl CrossFileLookup for IndexReads<'_> {
     ) -> Vec<(String, Arc<CachedModule>)> {
         self.asked("visible_defs_with_prefix", &[prefix]);
         self.inner().map_or_else(Vec::new, |i| i.visible_defs_with_prefix(prefix, visible))
-    }
-    fn defs_with_prefix(&self, prefix: &str) -> Vec<(String, Vec<Arc<CachedModule>>)> {
-        self.asked("defs_with_prefix", &[prefix]);
-        self.inner().map_or_else(Vec::new, |i| i.defs_with_prefix(prefix))
     }
 }

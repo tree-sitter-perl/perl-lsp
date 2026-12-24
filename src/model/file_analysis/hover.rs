@@ -2,7 +2,7 @@
 //! member hover, handler hover, and the symbol-hover primitives —
 //! over the resolution and type queries.
 
-use super::shown::{NativeRoot, TypeDetail, TypeLabel, TypeWords};
+use super::shown::{TypeDetail, TypeLabel, TypeWords};
 use super::*;
 
 /// A type or name as Markdown prose. Outside a code span a client reads
@@ -128,28 +128,6 @@ impl FileAnalysis {
     /// vocabulary.
     pub fn display_type_of(&self, sym: &Symbol, ty: impl Into<Shown>) -> String {
         sym.display_type_with(ty, &self.type_vocab())
-    }
-
-    /// The NATIVE spelling a declaration would be written with for an
-    /// inferred type — `None` when the pack has no native spelling for it
-    /// (an ambiguous engine type, a class not visible by its leaf here, a
-    /// composite). What a quick-fix may write into the source at `site`;
-    /// display vocabulary (`LanguageConventions::type_label`) is a different
-    /// question.
-    pub fn native_type_spelling(&self, ty: impl Into<Shown>, site: Point) -> Option<String> {
-        match ty.into().native_root() {
-            NativeRoot::Class(n) => {
-                let (ns, leaf) = split_qualified(&n, self.names());
-                // the leaf must mean THIS class where it would be written
-                let seen = self
-                    .leaf_namespace(leaf)
-                    .or_else(|| self.use_map_at(site).and_then(|m| m.own_namespace).map(str::to_string));
-                (ns.is_none() || seen.is_none() || ns.map(str::to_string) == seen).then(|| leaf.to_string())
-            }
-            NativeRoot::Engine(root) => {
-                self.pack.native_type_spellings.iter().find(|(k, _)| *k == root).map(|(_, v)| v.clone())
-            }
-        }
     }
 
     /// Hover for `mname` dispatched on `cn`; `via` names the dynamic method

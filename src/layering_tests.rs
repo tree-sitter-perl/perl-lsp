@@ -614,7 +614,7 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/file_analysis/child_contracts.rs", 5, "(b) key owners, narrowing and the lints they decide: the arms a child hands its parent's code"),
         ("model/file_analysis/class_queries.rs", 8, "(a) receivers and dispatch; misplaced writes and field domains are (b) key owners, narrowing and the lints they decide"),
         ("model/file_analysis/completion.rs", 5, "(d) completion by expected type: signature param types and what a parameter takes"),
-        ("model/file_analysis/cross_file.rs", 5, "(a) receivers and dispatch: a cross-file sub's return; loader shapes are (c) packs and the plugin API's declarations"),
+        ("model/file_analysis/cross_file.rs", 4, "(a) receivers and dispatch: a cross-file sub's return; loader shapes are (c) packs and the plugin API's declarations"),
         ("model/file_analysis/dispatch.rs", 4, "(b) key owners, narrowing and the lints they decide: deref verdicts and guard predicates; receiver owners are (a) receivers and dispatch"),
         ("model/file_analysis/enrichment.rs", 6, "(b) key owners, narrowing and the lints they decide: guard redundancy, deref verdicts; loader config params are (c) packs and the plugin API's declarations"),
         ("model/file_analysis/hover.rs", 1, "hover applies the use to the read (`used`): (b) key owners, narrowing and the lints they decide"),
@@ -3141,8 +3141,7 @@ fn recursive_bag_walks_grow_their_own_stack() {
 fn lane_mutators_move_their_generation() {
     let allow: &[(&str, &str, &str)] = &[
         ("ref_table.rs", "touched", "the bump itself"),
-        ("ref_table.rs", "index_keys", "private, reached only from `push` / `rekey`, which bump"),
-        ("ref_table.rs", "adopt_text_refs", "on `FileAnalysis`: mutates through `RefTable::push`"),
+        ("ref_table.rs", "index_keys", "private, reached only from `push`, which bumps"),
         ("symbol_table.rs", "touched", "the bump itself"),
         ("symbol_table.rs", "adopt_path_symbols", "on `FileAnalysis`: mutates through `SymbolTable::push`"),
         ("symbol_table.rs", "edit_symbols", "on `FileAnalysis`: mutates through `SymbolTable::edit_each`"),
@@ -3217,7 +3216,7 @@ fn whole_table_reads_are_listed() {
             ("lsp/symbols/signature.rs", 2, "once per request or per listing"),
             ("model/file_analysis/ancestry.rs", 2, "once per file, for a pass or a listing"),
             ("model/file_analysis/callee.rs", 3, "once per file, for a pass or a listing"),
-            ("model/file_analysis/class_queries.rs", 10, "once per file, for a pass or a listing"),
+            ("model/file_analysis/class_queries.rs", 9, "once per file, for a pass or a listing"),
             ("model/file_analysis/completion.rs", 8, "once per completion"),
             ("model/file_analysis/control.rs", 3, "once per file, for a pass or a listing"),
             ("model/file_analysis/cross_file.rs", 1, "once per file, for a pass or a listing"),

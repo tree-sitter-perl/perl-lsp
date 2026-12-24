@@ -959,7 +959,7 @@ fn inner_head_alone_and_after_outer(src: &str, var: &str) -> (Option<InferredTyp
         }
         let answer = match reg.query(&fa.witnesses, &ReducerQuery::new(inner, Some(&ctx))) {
             ReducedValue::Type(t) => Some(t),
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+            ReducedValue::Effects(_) | ReducedValue::None => None,
         };
         answer
     };
@@ -1006,7 +1006,7 @@ fn a_loop_head_with_an_untyped_entry_solves() {
         .expect("a head");
     let t = match reg.query(&fa.witnesses, &ReducerQuery::new(&head, Some(&ctx))) {
         ReducedValue::Type(t) => Some(t),
-        ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+        ReducedValue::Effects(_) | ReducedValue::None => None,
     };
     assert!(matches!(&t, Some(InferredType::Open(_))), "a list beside the top: {t:?}");
 }

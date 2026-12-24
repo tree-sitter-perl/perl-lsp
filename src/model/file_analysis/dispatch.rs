@@ -524,11 +524,6 @@ impl LookupChain {
         self.0.iter().copied()
     }
 
-    /// Whether a declaration made in `scope` is in view.
-    pub fn contains(&self, scope: ScopeId) -> bool {
-        self.0.contains(&scope)
-    }
-
     /// Every symbol a scope on the chain binds, innermost scope first and
     /// in declaration order within one. A key — of a hash, or an
     /// instance's slot (`self.x = …`) — is reached through its container

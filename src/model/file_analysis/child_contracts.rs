@@ -241,7 +241,7 @@ impl FileAnalysis {
             .with_receiver(Some(InferredType::ClassName(class.to_string())));
         match ReducerRegistry::with_defaults().query_reading(&self.witnesses, &q, Reads::Whole) {
             ReducedValue::Type(t) => Some(t),
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+            ReducedValue::Effects(_) | ReducedValue::None => None,
         }
     }
 
@@ -351,7 +351,7 @@ impl FileAnalysis {
         let q = ReducerQuery::new(&att, Some(&ctx)).at(Some(ReadPoint::position(span.start)));
         match ReducerRegistry::with_defaults().query_value(&self.witnesses, &q, Reads::Top) {
             ReducedValue::Type(t) if t.names_invocant() => self.symbols().get(sid.0 as usize).map(|s| s.name.as_str()),
-            ReducedValue::Type(_) | ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+            ReducedValue::Type(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
         }
     }
 

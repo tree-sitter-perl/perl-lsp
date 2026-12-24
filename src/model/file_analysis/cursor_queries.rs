@@ -1334,6 +1334,7 @@ impl FileAnalysis {
     /// inheritance fan-out. Cross-file callers go through `refs_to`
     /// (which calls `member_rename_chain` for MethodCall fan-out) and
     /// convert `RefLocation`s to edits directly.
+    #[cfg(test)]
     fn rename_callable_in_scope(
         &self,
         old_name: &str,
@@ -1372,6 +1373,7 @@ impl FileAnalysis {
     /// Package-scoped sub rename. Single-file; callers that need
     /// cross-file fan-out (including inheritance) go through `refs_to`
     /// with `RoleMask::EDITABLE`. Tested by single-file rename pins.
+    #[cfg(test)]
     pub fn rename_sub_in_package(
         &self,
         old_name: &str,
@@ -1385,6 +1387,7 @@ impl FileAnalysis {
     /// Class-scoped method rename. Single-file; callers that need
     /// cross-file fan-out (including inheritance) go through `refs_to`
     /// with `RoleMask::EDITABLE`. Tested by single-file rename pins.
+    #[cfg(test)]
     pub fn rename_method_in_class(
         &self,
         old_name: &str,
@@ -1396,6 +1399,7 @@ impl FileAnalysis {
     }
 
     /// Find all occurrences of a package name (def + refs + use statements) for cross-file rename.
+    #[cfg(test)]
     pub fn rename_package(&self, old_name: &str, new_name: &str) -> Vec<(Span, String)> {
         let mut edits = Vec::new();
         for sym in self.symbols.named(old_name) {

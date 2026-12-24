@@ -282,7 +282,6 @@ impl FileAnalysis {
             file: _, // names a recursion's declarations: presentation
             scopes,
             symbols,
-            package_framework: _, // `packages`, below
             index: _,             // other files' answers, never the row's
             package_parents: _,   // `packages`, below
             app_surface_consumers,

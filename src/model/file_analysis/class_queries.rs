@@ -17,34 +17,6 @@ impl FileAnalysis {
         self.symbol_return_type_via_bag_ctx(sym_id, arg_count, None)
     }
 
-    /// The edit that imports `fq` for a use at `row`: the pack's
-    /// `import_template` inserted after the last import row above the site,
-    /// else after the package/namespace line, else after the preamble —
-    /// `(insertion point, text)`. `None` when the pack has no import form.
-    pub fn import_edit_for(&self, fq: &str, row: usize) -> Option<(Point, String)> {
-        let template = self.pack.import_template.as_str();
-        if template.is_empty() {
-            return None;
-        }
-        let (line, lead) = match self.pack.import_insertion_line(row) {
-            Some(l) => (l, ""),
-            None => {
-                let after_package = self
-                    .symbols()
-                    .every()
-                    .filter(|s| matches!(s.kind, SymKind::Package) && s.selection_span.start.row < row)
-                    .map(|s| s.selection_span.end.row + 1)
-                    .max();
-                match after_package {
-                    Some(l) => (l, "\n"),
-                    None => (self.pack.preamble_end.map_or(1, |r| r + 1), "\n"),
-                }
-            }
-        };
-        let stmt = template.replace("{}", fq);
-        Some((Point { row: line, column: 0 }, format!("{lead}{stmt}")))
-    }
-
     /// As `symbol_return_type_stated`, but with a `ModuleIndex` so the
     /// reducer chase can cross module boundaries — the sub's body may return
     /// a value typed by a cross-file method chain (`my $m = Foo->new->bar; …;
@@ -104,7 +76,7 @@ impl FileAnalysis {
             .with_receiver(receiver);
         match reg.query(&self.witnesses, &q) {
             ReducedValue::Type(t) => Some(t),
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+            ReducedValue::Effects(_) | ReducedValue::None => None,
         }
     }
 
@@ -161,7 +133,7 @@ impl FileAnalysis {
         let reg = ReducerRegistry::with_defaults();
         match reg.query(&self.witnesses, &q) {
             ReducedValue::Type(t) => Some(t),
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+            ReducedValue::Effects(_) | ReducedValue::None => None,
         }
     }
 
@@ -794,6 +766,7 @@ impl FileAnalysis {
     /// onto the one subject (the Perl analog of the C domain-site routing).
     /// Parked: Perl domain typing isn't surfaced yet (go-live map "Deferred");
     /// the tests keep the routing proven until it is.
+    #[cfg(test)]
     pub fn field_subject_of_ref(
         &self,
         r: &Ref,
@@ -898,7 +871,7 @@ impl FileAnalysis {
         let q = ReducerQuery::new(&att, None);
         let domain = match reg.query(&bag, &q) {
             ReducedValue::Type(t) => t.class_name()?.to_string(),
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => return None,
+            ReducedValue::Effects(_) | ReducedValue::None => return None,
         };
         // Confidence = dominant share, recomputed from the same witnesses the
         // reducer folded (the coherence helper reports it deterministically).
@@ -1023,7 +996,7 @@ impl FileAnalysis {
         let reg = ReducerRegistry::with_defaults();
         match reg.query(&self.witnesses, &q) {
             ReducedValue::Type(t) => Some(t),
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+            ReducedValue::Effects(_) | ReducedValue::None => None,
         }
     }
 
@@ -1302,6 +1275,7 @@ impl FileAnalysis {
     /// its `use` rows with aliases honored, its qualified spellings, and its
     /// own namespace for a leaf it spells bare). `None` = the file makes no
     /// claim, and every consumer of the pin stands down.
+    #[cfg(test)]
     pub fn leaf_namespace(&self, leaf: &str) -> Option<String> {
         self.use_map_pins().namespace_of(leaf).map(str::to_string)
     }

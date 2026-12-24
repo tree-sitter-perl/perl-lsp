@@ -919,7 +919,7 @@ impl<'a> Builder<'a> {
     ///
     /// A sub whose every returned value is a hash literal, or a lexical only
     /// hash literals write, is marked `returns_own_keys`: the answer the key
-    /// chase would walk its bag for (`FileAnalysis::returned_keys_owner`).
+    /// chase would walk its bag for (`FileAnalysis::sub_returned_keys_owner`).
     pub(super) fn bind_returned_keys(&mut self) {
         use crate::model::witnesses::{Composite, WitnessAttachment, WitnessPayload};
         let mut returned: std::collections::HashMap<HashKeyOwner, HashKeyOwner> = std::collections::HashMap::new();

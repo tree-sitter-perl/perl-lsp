@@ -257,26 +257,15 @@ impl FileAnalysis {
         self.key_owner_in(r, module_index, &mut KeyChase::new())
     }
 
-    /// The owners of the keys of the hash `call` returns.
-    pub fn returned_keys_owner(&self, call: &Ref, module_index: Option<&dyn CrossFileLookup>) -> KeyOwners {
-        self.returned_key_owners(call, module_index, &mut KeyChase::new())
-    }
-
     /// The owners of the keys of what the sub `sid` returns.
     pub fn sub_returned_keys_owner(&self, sid: SymbolId, module_index: Option<&dyn CrossFileLookup>) -> KeyOwners {
         self.sub_returned_key_owners(sid, module_index, &mut KeyChase::new())
     }
 
-    /// The owners of the keys of the value `owner` holds under `key`
-    /// (`$n->{next}` holds a node, so its keys are a node's): the union over
-    /// the values written there. A value written through the key being
+    /// The owners of the keys of the value held under the key spelled at
+    /// `point` (`$n->{next}` holds a node, so its keys are a node's), over
+    /// each of that key's owners. A value written through the key being
     /// asked (`next => $n->{next}`) names none.
-    pub fn held_keys_owner(&self, owner: &HashKeyOwner, key: &str, module_index: Option<&dyn CrossFileLookup>) -> KeyOwners {
-        self.held_key_owners(owner, key, module_index, &mut KeyChase::new())
-    }
-
-    /// `held_keys_owner` of the key spelled at `point`, over each of its
-    /// owners: whose keys a subscript on that element reads.
     pub fn held_keys_owner_at(&self, point: Point, module_index: Option<&dyn CrossFileLookup>) -> KeyOwners {
         let Some(r) = self.ref_at(point).filter(|r| matches!(r.kind, RefKind::HashKeyAccess { .. })) else {
             return KeyOwners::none();

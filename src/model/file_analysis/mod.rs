@@ -673,24 +673,6 @@ impl LocalParents for PackageParents {
     }
 }
 
-/// The framework twin of [`LocalParents`]: read a package's detected
-/// framework from either side's store.
-pub trait PackageFrameworks {
-    fn framework_of(&self, package: &str) -> Option<crate::model::witnesses::FrameworkFact>;
-}
-
-impl PackageFrameworks for HashMap<String, crate::model::witnesses::FrameworkFact> {
-    fn framework_of(&self, package: &str) -> Option<crate::model::witnesses::FrameworkFact> {
-        self.get(package).copied()
-    }
-}
-
-impl PackageFrameworks for HashMap<String, PackageFacts> {
-    fn framework_of(&self, package: &str) -> Option<crate::model::witnesses::FrameworkFact> {
-        self.get(package).and_then(|f| f.framework)
-    }
-}
-
 /// Everything the builder hands over to construct a `FileAnalysis`.
 /// Field-named so a swapped pair of same-typed tables can't compile
 /// silently the way positional args could, and hand-crafted test FAs

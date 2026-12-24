@@ -1628,7 +1628,7 @@ impl<'a> Builder<'a> {
         // as a fallback that doesn't override the eager TC above.
         // Always record the call a value comes from (whether or not the
         // bag typed it): a key read off the variable is owned by what the
-        // call's callee returns (`FileAnalysis::returned_keys_owner`).
+        // call's callee returns (`FileAnalysis::sub_returned_keys_owner`).
         let carries_rhs = op.is_some_and(crate::cst::AssignOp::carries_rhs);
         // `.=`/`+=`/…: the target holds the operator's result, so the RHS's
         // call or ternary says nothing about it.

@@ -2009,7 +2009,7 @@ pub enum SymbolDetail {
         /// only hash literals write: the keys of what it returns are its
         /// own (`[Sub S]`), stated so a caller in another file answers
         /// without the sub's bag. A cache of the walk's answer, never a
-        /// different one (`FileAnalysis::returned_keys_owner`).
+        /// different one (`FileAnalysis::sub_returned_keys_owner`).
         #[serde(default)]
         returns_own_keys: bool,
     },
@@ -2486,6 +2486,7 @@ impl Ref {
     /// Whether this ref's token can be a macro use: a call left unexpanded,
     /// a bare read (an erased expansion re-mints as one), or a type-position
     /// name. The macro delegation lane applies only to these.
+    #[cfg(feature = "pack-langs")]
     pub fn can_spell_macro_use(&self) -> bool {
         matches!(self.kind, RefKind::FunctionCall { .. } | RefKind::Variable | RefKind::PackageRef)
     }
@@ -2700,10 +2701,6 @@ impl Ref {
         self.binding = Some(RefBinding::Symbol(sym));
     }
 
-    pub fn bind_receiver(&mut self, receiver: FrozenReceiver) {
-        self.binding = Some(RefBinding::Method(receiver));
-    }
-
     pub fn bind_function_package(&mut self, package: String) {
         self.binding = Some(RefBinding::Function { package });
     }
@@ -2737,12 +2734,8 @@ pub struct RefRowSeed {
     /// Retrieval key — `Ref::match_key()`.
     pub key: String,
     pub kind: u8,
-    pub span: Span,
-    pub access: u8,
-    pub flags: u8,
     pub qual_kind: u8,
     pub qual: Option<String>,
-    pub arg_count: Option<i64>,
 }
 
 impl Ref {
@@ -2777,21 +2770,11 @@ impl Ref {
             },
             _ => (0, None),
         };
-        let flags = u8::from(self.folded_from.is_some())
-            | (u8::from(self.resolved_symbol().is_some()) << 1);
         RefRowSeed {
             key: self.match_key(names),
             kind,
-            span: self.span,
-            access: match self.access {
-                AccessKind::Read | AccessKind::Test => 0,
-                AccessKind::Write | AccessKind::WriteIfUnset => 1,
-                AccessKind::Declaration => 2,
-            },
-            flags,
             qual_kind,
             qual,
-            arg_count: self.arg_count.map(|c| c as i64),
         }
     }
 }

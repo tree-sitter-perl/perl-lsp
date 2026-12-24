@@ -52,7 +52,6 @@ impl CrossFileLookup for RowsSay {
         refs_present,
         ref_candidate_paths,
         ref_indexed_paths,
-        prefetch_refs,
         cached_by_path,
         parents_cached,
         module_has_symbol,
@@ -71,7 +70,6 @@ impl CrossFileLookup for RowsSay {
         includers_of,
         complete_module_names,
         visible_defs_with_prefix,
-        defs_with_prefix,
     );
     fn get_cached(&self, _m: &str, _acquire: Acquire) -> Option<Arc<CachedModule>> {
         None

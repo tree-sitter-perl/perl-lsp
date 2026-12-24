@@ -92,7 +92,6 @@ pub enum ResolvedSub<'a> {
         params: Vec<ParamInfo>,
         /// Inferred type per param (parallel to `params`); `None` if unknown.
         param_types: Vec<Option<InferredType>>,
-        is_method: bool,
         /// The names the callable takes as named arguments.
         input_keys: Vec<String>,
     },
@@ -246,7 +245,6 @@ pub struct CompletionCandidate {
 pub struct SignatureInfo {
     pub name: String,
     pub params: Vec<ParamInfo>,
-    pub is_method: bool,
     /// End of the sub body — used to query inferred types for params.
     pub body_end: Point,
     /// Pre-resolved param types (for cross-file subs where body_end is meaningless).
@@ -908,7 +906,7 @@ impl FileAnalysis {
     ) -> Vec<SignatureInfo> {
         self.find_subs_for_call(name, is_method, invocant, point, module_index)
             .into_iter()
-            .filter_map(|resolved| self.signature_of(name, is_method, resolved))
+            .filter_map(|resolved| self.signature_of(name, resolved))
             .collect()
     }
 
@@ -927,19 +925,14 @@ impl FileAnalysis {
         }
     }
 
-    fn signature_of(&self, name: &str, is_method: bool, resolved: ResolvedSub<'_>) -> Option<SignatureInfo> {
+    fn signature_of(&self, name: &str, resolved: ResolvedSub<'_>) -> Option<SignatureInfo> {
         match resolved {
             ResolvedSub::Local(sub_sym) => {
-                let sym_is_method = match &sub_sym.detail {
-                    SymbolDetail::Sub { is_method, .. } => *is_method,
-                    _ => return None,
-                };
+                if !matches!(sub_sym.detail, SymbolDetail::Sub { .. }) {
+                    return None;
+                }
 
                 let mut params = self.params_of(sub_sym).into_owned();
-                let is_method = is_method
-                    || sym_is_method
-                    || params.first().is_some_and(ParamInfo::is_invocant);
-
                 // Strip the implicit invocant from the display list: a
                 // `method`'s, a plugin-marked framework invocant (`$c` for
                 // helpers), or a guessed head.
@@ -950,7 +943,6 @@ impl FileAnalysis {
                 Some(SignatureInfo {
                     name: name.to_string(),
                     params,
-                    is_method,
                     body_end: sub_sym.span.end,
                     param_types: None, // local — use inferred_type() with body_end
                 })
@@ -958,15 +950,10 @@ impl FileAnalysis {
             ResolvedSub::CrossFile {
                 params: cross_params,
                 param_types: cross_param_types,
-                is_method: cf_is_method,
                 ..
             } => {
                 let mut params: Vec<ParamInfo> = cross_params;
                 let mut param_types: Vec<Option<InferredType>> = cross_param_types;
-
-                let is_method = is_method
-                    || cf_is_method
-                    || params.first().is_some_and(ParamInfo::is_invocant);
 
                 // Same invocant-strip as the local branch, settled by the
                 // callee's own file (`SubInfo::params`).
@@ -980,7 +967,6 @@ impl FileAnalysis {
                 Some(SignatureInfo {
                     name: name.to_string(),
                     params,
-                    is_method,
                     body_end: Point::new(0, 0),
                     param_types: Some(param_types),
                 })
@@ -1355,7 +1341,6 @@ fn cross_file_resolved(sub_info: &SubInfo<'_>, idx: Option<&dyn CrossFileLookup>
     ResolvedSub::CrossFile {
         params,
         param_types,
-        is_method: sub_info.is_method(),
         input_keys: sub_info.input_keys().to_vec(),
     }
 }

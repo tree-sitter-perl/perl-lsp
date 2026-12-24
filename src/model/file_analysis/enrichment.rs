@@ -139,6 +139,7 @@ impl FileAnalysis {
 
     /// Both halves of a reader's copy under `module_index`: the gates, and
     /// the receiver owners settled.
+    #[cfg(test)]
     pub fn view_verdicts(&self, module_index: Option<&dyn CrossFileLookup>) -> ViewVerdicts {
         ViewVerdicts { gates: self.gate_verdicts(module_index), receivers: Some(self.receiver_owner_classes(module_index)) }
     }

@@ -37,40 +37,22 @@ impl CachedModule {
 }
 
 /// A view into a module's metadata for a named sub/method.
-///
-/// Composed of a primary symbol plus any additional symbols with the same
-/// name (for rw accessor setter overloads).
 impl FileAnalysis {
     /// The `SubInfo` view over THIS analysis — mint it from a bag-present
     /// copy (`idx.bag_present(&cached)`) when the bag-backed accessors will
     /// be read; an evicted index copy answers those with `None`.
     pub fn sub_info_view(&self, name: &str) -> Option<SubInfo<'_>> {
         // Prefer the first matching Sub/Method symbol. Builder may emit several
-        // when rw accessors exist (getter + setter); overloads are collected as
-        // additional symbols with the same name.
-        let mut syms = self
-            .symbols
-            .callables_named(name);
-        let primary = syms.next()?;
-        let overloads: Vec<&Symbol> = syms.collect();
+        // when rw accessors exist (getter + setter).
+        let primary = self.symbols.callables_named(name).next()?;
 
-        // Keys are owned by `Sub { package: primary.package, name }` — the
-        // sub's hash keys live under the same package as the sub itself.
-        let hash_keys: Vec<String> = self
-            .hash_key_defs_for_owner(&HashKeyOwner::Sub {
-                package: primary.package.clone(),
-                name: name.to_string(),
-            })
-            .iter()
-            .map(|s| s.name.clone())
-            .collect();
         let input_keys: Vec<String> = self
             .hash_key_defs_for_owner(&HashKeyOwner::input_of(primary, &self.namespace_ranges))
             .iter()
             .map(|s| s.name.clone())
             .collect();
 
-        Some(SubInfo { analysis: self, primary, overloads, hash_keys, input_keys })
+        Some(SubInfo { analysis: self, primary, input_keys })
     }
 
     /// Locate a package-global variable declaration (`our $x` / `our @arr`
@@ -179,8 +161,6 @@ impl FileAnalysis {
 pub struct SubInfo<'a> {
     analysis: &'a FileAnalysis,
     primary: &'a Symbol,
-    overloads: Vec<&'a Symbol>,
-    hash_keys: Vec<String>,
     input_keys: Vec<String>,
 }
 
@@ -193,16 +173,6 @@ impl<'a> SubInfo<'a> {
     /// (`FileAnalysis::params_of`).
     pub fn params(&self) -> std::borrow::Cow<'a, [ParamInfo]> {
         self.analysis.params_of(self.primary)
-    }
-
-    pub fn is_method(&self) -> bool {
-        if self.primary.kind == SymKind::Method {
-            return true;
-        }
-        matches!(
-            self.primary.detail,
-            SymbolDetail::Sub { is_method: true, .. }
-        )
     }
 
     /// Pass `module_index` so a return type produced by a cross-file method
@@ -225,55 +195,9 @@ impl<'a> SubInfo<'a> {
         }
     }
 
-    /// The keys of what the callable returns.
-    pub fn hash_keys(&self) -> &[String] {
-        &self.hash_keys
-    }
-
     /// The names the callable takes as named arguments.
     pub fn input_keys(&self) -> &[String] {
         &self.input_keys
-    }
-
-    /// Arity list covering the primary and overloads, in declaration order.
-    pub fn param_counts(&self) -> Vec<usize> {
-        std::iter::once(self.primary)
-            .chain(self.overloads.iter().copied())
-            .map(|s| match &s.detail {
-                SymbolDetail::Sub { params, .. } => params.len(),
-                _ => 0,
-            })
-            .collect()
-    }
-
-    /// Return type for an overload with the given arity, if any matches.
-    pub fn return_type_for_arity(&self, arity: usize, module_index: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
-        for sym in std::iter::once(self.primary).chain(self.overloads.iter().copied()) {
-            if let SymbolDetail::Sub { params, .. } = &sym.detail {
-                if params.len() == arity {
-                    return self.analysis.symbol_return_type_via_bag_ctx(sym.id, Some(arity), module_index);
-                }
-            }
-        }
-        None
-    }
-
-    /// SymbolId of the primary (first matching) sym.
-    pub fn primary_id(&self) -> SymbolId {
-        self.primary.id
-    }
-
-    /// SymbolId of the overload whose param count matches `arity`,
-    /// if any.
-    pub fn id_for_arity(&self, arity: usize) -> Option<SymbolId> {
-        for sym in std::iter::once(self.primary).chain(self.overloads.iter().copied()) {
-            if let SymbolDetail::Sub { params, .. } = &sym.detail {
-                if params.len() == arity {
-                    return Some(sym.id);
-                }
-            }
-        }
-        None
     }
 
     /// The type a param takes, by name: its declared type when a
@@ -781,12 +705,6 @@ pub trait CrossFileLookup {
     /// sweep whole-views every gate-passing file as before. `docs/adr/
     /// relational-ref-index.md`.
     fn ref_indexed_paths(&self) -> std::collections::HashSet<crate::util::canonical_path::CanonicalPath>;
-    /// Warm the rows views of `paths` before a walk reads them one by one:
-    /// decode is CPU-bound and the walk is sequential, so an index that
-    /// can decode in parallel does it here and the walk hits its LRU.
-    /// Default: nothing (a lookup without a decode cache has nothing to
-    /// warm).
-    fn prefetch_refs(&self, _paths: &[crate::util::canonical_path::CanonicalPath]);
     /// Path-keyed cached-module lookup — the retrieval above hands back
     /// paths; this maps them onto the resident registration (for the
     /// visibility gate + whole-copy rehydration). Default `None`.
@@ -947,9 +865,6 @@ pub trait CrossFileLookup {
         _prefix: &str,
         _visible: &std::collections::HashSet<String>,
     ) -> Vec<(String, std::sync::Arc<CachedModule>)>;
-    /// Every provider of every registered name under `prefix` — the
-    /// name-keyed pack's completion universe. Defaults empty.
-    fn defs_with_prefix(&self, _prefix: &str) -> Vec<(String, Vec<std::sync::Arc<CachedModule>>)>;
 }
 
 /// The answers a `CrossFileLookup` gives when it has nothing of its own to
@@ -1172,9 +1087,6 @@ macro_rules! lookup_defaults {
             std::collections::HashSet::new()
         }
     };
-    (@one prefetch_refs) => {
-        fn prefetch_refs(&self, _paths: &[$crate::util::canonical_path::CanonicalPath]) {}
-    };
     (@one cached_by_path) => {
         fn cached_by_path(
             &self,
@@ -1307,11 +1219,6 @@ macro_rules! lookup_defaults {
             _prefix: &str,
             _visible: &std::collections::HashSet<String>,
         ) -> Vec<(String, std::sync::Arc<$crate::model::file_analysis::CachedModule>)> {
-            Vec::new()
-        }
-    };
-    (@one defs_with_prefix) => {
-        fn defs_with_prefix(&self, _prefix: &str) -> Vec<(String, Vec<std::sync::Arc<$crate::model::file_analysis::CachedModule>>)> {
             Vec::new()
         }
     };
@@ -1930,9 +1837,6 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
         // Same delegation rule as `symbols_present`.
         self.inner.refs_present(cached)
     }
-    fn prefetch_refs(&self, paths: &[crate::util::canonical_path::CanonicalPath]) {
-        self.inner.prefetch_refs(paths)
-    }
     fn candidate_may_declare(
         &self,
         cached: &std::sync::Arc<CachedModule>,
@@ -2087,9 +1991,6 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
         visible: &std::collections::HashSet<String>,
     ) -> Vec<(String, std::sync::Arc<CachedModule>)> {
         self.inner.visible_defs_with_prefix(prefix, visible)
-    }
-    fn defs_with_prefix(&self, prefix: &str) -> Vec<(String, Vec<std::sync::Arc<CachedModule>>)> {
-        self.inner.defs_with_prefix(prefix)
     }
 }
 

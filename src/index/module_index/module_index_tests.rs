@@ -165,7 +165,7 @@ fn refs_present_answers_resident_when_only_bag_evicted() {
     let cached = Arc::new(CachedModule::new(full.path.clone(), Arc::new(bag_only)));
     let got = idx.refs_present(&cached);
     assert!(Arc::ptr_eq(&got, &cached.analysis), "rows-resident copy answers resident");
-    assert!(!got.refs().is_empty(), "refs axis is populated on the fast path");
+    assert!(got.refs().len() > 0, "refs axis is populated on the fast path");
 }
 
 /// The absence-as-answer tripwire for the refs axis: a WORKSPACE-strip copy
@@ -900,7 +900,6 @@ fn enriched_present_default_is_the_raw_bag() {
             refs_present,
             ref_candidate_paths,
             ref_indexed_paths,
-            prefetch_refs,
             cached_by_path,
             module_has_symbol,
             search_roots,
@@ -918,7 +917,6 @@ fn enriched_present_default_is_the_raw_bag() {
             includers_of,
             complete_module_names,
             visible_defs_with_prefix,
-            defs_with_prefix,
         );
         fn get_cached(&self, _m: &str, _acquire: Acquire) -> Option<Arc<CachedModule>> {
             Some(Arc::clone(&self.0))

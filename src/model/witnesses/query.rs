@@ -34,7 +34,7 @@ pub fn query_sub_return_type(
             .with_args(crate::model::witnesses::CallArgs::passed(Vec::new(), arity_hint));
         match reg.query(bag, &q) {
             ReducedValue::Type(t) => return Some(t),
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => {}
+            ReducedValue::Effects(_) | ReducedValue::None => {}
         }
         // Cross-symbol dispatch within the sym's class (Mojo::Base
         // getter+writer share a name; at arity=1 the writer's answer is
@@ -64,7 +64,7 @@ pub fn query_sub_return_type(
                 .with_args(args);
             match reg.query(bag, &q) {
                 ReducedValue::Type(t) => return Some(t),
-                ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => {}
+                ReducedValue::Effects(_) | ReducedValue::None => {}
             }
         }
     }
@@ -85,7 +85,7 @@ pub fn query_ends(bag: &WitnessBag, attachment: &WitnessAttachment, context: Opt
     let q = ReducerQuery::new(attachment, context);
     match ReducerRegistry::with_defaults().query(bag, &q) {
         ReducedValue::Effects(e) => e,
-        ReducedValue::Type(_) | ReducedValue::FactMap(_) | ReducedValue::None => Ends::all(),
+        ReducedValue::Type(_) | ReducedValue::None => Ends::all(),
     }
 }
 
@@ -120,7 +120,7 @@ pub fn query_declared_bound(bag: &WitnessBag, ctx: &BagContext, att: &WitnessAtt
     let q = ReducerQuery::new(edge, Some(ctx));
     match ReducerRegistry::with_defaults().query(bag, &q) {
         ReducedValue::Type(t) => Some(t),
-        ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+        ReducedValue::Effects(_) | ReducedValue::None => None,
     }
 }
 
@@ -159,7 +159,7 @@ pub fn query_place_value(
         .at(Some(point));
     match ReducerRegistry::with_defaults().query_value(bag, &q, reads) {
         ReducedValue::Type(t) => Some(t),
-        ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+        ReducedValue::Effects(_) | ReducedValue::None => None,
     }
 }
 
