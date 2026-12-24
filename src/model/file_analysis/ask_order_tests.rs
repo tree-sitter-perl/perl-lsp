@@ -626,7 +626,7 @@ fn sharing_the_writes_changes_no_read(kinds: &[&str], closures: bool) {
         let src = subs_sharing_a_variable(n, kinds, closures);
         let fa = same_from_either_end(&src);
         let answer = fa.inferred_type_via_bag_ctx("$x", ReadPoint::position(at(&src, "$x;")), None);
-        let arms = fa.witnesses.all().iter().filter(|w| matches!(&w.attachment, WitnessAttachment::Join { role: JoinRole::Entry | JoinRole::Shared, .. })).count();
+        let arms = fa.witnesses.all().iter().filter(|w| matches!(&w.attachment, WitnessAttachment::Join { role: JoinRole::Entry | JoinRole::Run, .. })).count();
         (answer, arms)
     };
     let (alone, _) = read(12);

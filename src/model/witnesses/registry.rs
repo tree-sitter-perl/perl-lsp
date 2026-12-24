@@ -6062,6 +6062,9 @@ impl ReducerRegistry {
     /// the writes that touch the part, the joins of constructs that hold
     /// one, and whether the others made the container (`part_window`).
     fn materialize_part(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState) -> Option<Vec<Witness>> {
+        if let Some(arms) = bag.part_arms(q.attachment, q.part()) {
+            return Some(self.materialize_reaching(bag, q, state, arms));
+        }
         let facts = bag.part_window(q.attachment, q.part(), q.point()?)?;
         let plain = self.materialize_reaching(bag, q, state, facts.standing.clone());
         let adds = || !facts.makes.is_empty() || facts.writes.iter().any(|w| !is_escape(w));
@@ -6070,7 +6073,8 @@ impl ReducerRegistry {
             return Some(plain);
         }
         let raw: Vec<&Witness> = facts.standing.into_iter().chain(&facts.makes).chain(facts.writes).collect();
-        Some(self.lower_and_reach(bag, q, state, &raw))
+        let out = self.lower_and_reach(bag, q, state, &raw);
+        Some(out)
     }
 
     /// A place's value read at a point, opened by every escape that may

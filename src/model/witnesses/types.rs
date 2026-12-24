@@ -263,16 +263,29 @@ pub enum JoinRole {
     /// definedness (formalisms `Solver/Partition.lean`). Kept at the END
     /// for bincode variant-index stability.
     HeadDefined,
-    /// A run of writes several `Entry` joins have as arms: part of their
-    /// joins, not a value anything reads. It answers uncapped
-    /// (`join_part`), so what a body reads does not depend on which of its
-    /// arms it shares. Kept at the END for bincode variant-index stability.
+    /// The ways out of a construct that sits in another: part of the joins
+    /// that name it, not a value anything reads. It answers uncapped
+    /// (`join_part`), so what a read past them finds does not depend on how
+    /// the constructs nest, and `Never` where no path comes out of it. Kept
+    /// at the END for bincode variant-index stability.
     Shared,
     /// Where an arm starts whose construct's test writes the place: the
     /// ways out of the test that send control there. Its own role, since an
     /// arm that is wholly a branch has that branch's `ArmStart` on the same
     /// span. Kept at the END for bincode variant-index stability.
     Tested,
+    /// A run of writes several `Entry` joins have as arms: part of their
+    /// joins, uncapped as `Shared` is. Kept at the END for bincode
+    /// variant-index stability.
+    Run,
+}
+
+impl JoinRole {
+    /// Whether its arms say what the place holds after each write some body
+    /// makes, whichever runs last.
+    pub fn joins_writes(self) -> bool {
+        matches!(self, JoinRole::Entry | JoinRole::EntryOpen | JoinRole::Writes | JoinRole::WritesOpen | JoinRole::Run)
+    }
 }
 
 /// The question a `Member` attachment asks of its member.

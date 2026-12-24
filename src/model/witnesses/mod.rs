@@ -82,6 +82,10 @@ pub struct WitnessBag {
     /// the kinds whose region holds it without walking every use.
     #[serde(skip)]
     uses: BagMap<WitnessAttachment, Vec<UseKind>>,
+    /// The arms of the joins over writes, by the parts the writes touch,
+    /// made when a read of one part first crosses such a join.
+    #[serde(skip)]
+    write_arms: std::sync::OnceLock<BagMap<WitnessAttachment, part_window::WriteArms>>,
     /// Names this bag's content (`BagId`): every mutation draws a fresh one.
     #[serde(skip)]
     id: BagId,
@@ -550,6 +554,7 @@ impl<'de> Deserialize<'de> for WitnessBag {
             index: Default::default(),
             var_scopes: Default::default(),
             spans: Default::default(),
+            write_arms: Default::default(),
             lanes: Default::default(),
             uses: Default::default(),
             id: BagId::default(),
@@ -582,6 +587,9 @@ impl WitnessBag {
         idx_bytes += self.spans.capacity() * span_entry;
         for o in self.spans.values() {
             idx_bytes += o.heap_bytes();
+        }
+        for arms in self.write_arms.get().into_iter().flat_map(|m| m.values()) {
+            idx_bytes += std::mem::size_of::<(WitnessAttachment, part_window::WriteArms)>() + arms.heap_bytes();
         }
         idx_bytes += self.uses.capacity() * std::mem::size_of::<(WitnessAttachment, Vec<UseKind>)>();
         for kinds in self.uses.values() {
@@ -676,6 +684,7 @@ impl WitnessBag {
             "`Never` is a projection of the effect lane and is never stored: {w:?}"
         );
         self.id = BagId::written();
+        self.write_arms = Default::default();
         let idx = self.witnesses.len();
         let slot = self.index.entry(w.attachment.clone()).or_default();
         if slot.is_empty() {
@@ -838,6 +847,7 @@ impl WitnessBag {
         self.index.clear();
         self.var_scopes.clear();
         self.spans.clear();
+        self.write_arms = Default::default();
         self.lanes.iter_mut().for_each(BagMap::clear);
         self.uses.clear();
         for (i, w) in self.witnesses.iter().enumerate() {

@@ -1972,7 +1972,7 @@ pub fn body_joins(
                         EntryArm::Shared(run) => run,
                     };
                     let of = entry.span(run);
-                    let part = WitnessAttachment::Join { place: Box::new(Place::variable(Binding::Lexical(sid))), of, role: JoinRole::Shared };
+                    let part = WitnessAttachment::Join { place: Box::new(Place::variable(Binding::Lexical(sid))), of, role: JoinRole::Run };
                     out.push(Witness { attachment: join.clone(), source: source(), payload: WitnessPayload::Edge(part.clone()), span: Span { start: at, end: at } });
                     if minted.insert((sid, run)) {
                         joins.push((part, of.start, entry.arms_of(run)));

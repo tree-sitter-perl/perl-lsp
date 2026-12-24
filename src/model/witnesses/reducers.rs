@@ -1353,7 +1353,7 @@ impl WitnessReducer for JoinFold {
 
 /// The arms of a join folded by the lattice join, opened where the join
 /// says its writes are not all in sight. An arm that is a shared
-/// part of this join (`JoinRole::Shared`) joins as the arms it holds, so the
+/// part of this join (`JoinRole::Shared`, `JoinRole::Run`) joins as the arms it holds, so the
 /// width cap counts them all once, here.
 pub(super) fn join_arms_at(att: &WitnessAttachment, arms: &[InferredType], order: &dyn crate::model::file_analysis::TypeOrder) -> Option<InferredType> {
     match att {
@@ -1363,7 +1363,7 @@ pub(super) fn join_arms_at(att: &WitnessAttachment, arms: &[InferredType], order
         WitnessAttachment::Join { role: super::JoinRole::Entry, .. } => {
             return crate::model::file_analysis::join_with_part(arms, order);
         }
-        WitnessAttachment::Join { role: super::JoinRole::Shared, .. } => {
+        WitnessAttachment::Join { role: super::JoinRole::Shared | super::JoinRole::Run, .. } => {
             return crate::model::file_analysis::join_part(arms, order);
         }
         _ => {}
