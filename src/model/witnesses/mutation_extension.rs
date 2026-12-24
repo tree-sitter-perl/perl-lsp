@@ -8,6 +8,7 @@
 //! shape per write, which is N² keys for N writes to one hash.
 
 use super::*;
+use crate::solver::shared::NodeMark;
 use crate::model::file_analysis::{Held, KeyRest, KeyWrite, ListForm, Seq, WriteKey};
 
 /// Push one `Extend` delta per `KeyWrite`, on the writes beside the place
@@ -280,16 +281,7 @@ pub(crate) fn weakly_extended(old: &InferredType, hops: &[WriteKey], vtype: Opti
 /// Whether `t` names a pass, and every pass it names is an unknown the
 /// solver holds bare (`InferredType::holds_solver_name`, at any depth).
 pub(super) fn names_only_held(t: &InferredType) -> bool {
-    let mut named = false;
-    let other = t.any_node(&mut |n| match n {
-        InferredType::Pending { pass, so_far: None, part } if part.is_empty() && super::solver::engine::solves(*pass) => {
-            named = true;
-            false
-        }
-        InferredType::Pending { .. } => true,
-        _ => false,
-    });
-    named && !other
+    t.names_a_pass() && !t.holds_mark(NodeMark::PassPart) && t.passes_named().into_iter().all(super::solver::engine::solves)
 }
 
 fn extend_on_stack(
@@ -333,8 +325,8 @@ fn extend_on_stack(
                     break;
                 };
                 let mut typed = |x: &InferredType| super::solver::engine::lazy_named(x, &names).map(&mut **type_lazy);
-                let b = base.rewrite(order, &mut typed, &mut |_| None);
-                let v = value.as_ref().and_then(|v| v.rewrite(order, &mut typed, &mut |_| None));
+                let b = base.rewrite_marked(NodeMark::Lazy, order, &mut typed, &mut |_| None);
+                let v = value.as_ref().and_then(|v| v.rewrite_marked(NodeMark::Lazy, order, &mut typed, &mut |_| None));
                 if b.is_none() && v.is_none() {
                     break;
                 }

@@ -1367,6 +1367,7 @@ impl<'a> Builder<'a> {
         use crate::model::file_analysis::KeyWrite;
         let lands = super::extract::past_node(self.syntax, write);
         let in_place = edits.iter().any(|(key, _)| *key == crate::model::file_analysis::WriteKey::Clear);
+        let since = self.key_writes.len();
         for (key, rhs) in edits {
             self.key_writes.push(KeyWrite {
                 var_text: var_text.clone(),
@@ -1380,7 +1381,7 @@ impl<'a> Builder<'a> {
             });
         }
         self.place_rewritten(&var_text, &[], in_place, write, lands.start);
-        self.part_writes.push((write, var_text));
+        self.note_part_write(write, var_text, since);
     }
 
     /// What a whole array or hash behind a reference holds once `write`

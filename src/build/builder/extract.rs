@@ -248,14 +248,14 @@ impl<'a> Builder<'a> {
     /// An escape in a block nested in the variable's own, in the same
     /// callable, holds to the block's end: the joins past every construct
     /// holding it carry it out. Anywhere else it stands from its site on
-    /// (`emit_mutation_extension_witnesses`).
+    /// (`emit_mutation_extension_witnesses`). Its write is the last recorded.
     fn escape_joins(&mut self, node: Node<'a>, var_text: String) {
         let scope = self.escape_scope(node);
         let (_, home) = self.binding_of(&var_text, node.start_position(), scope);
         let owner = |s| crate::model::file_analysis::owning_callable(&self.scopes, Some(s));
         if scope != home && owner(scope) == owner(home) {
             self.escape_writes.insert(node.id());
-            self.part_writes.push((node, var_text));
+            self.note_part_write(node, var_text, self.key_writes.len() - 1);
         }
     }
 
@@ -1173,7 +1173,7 @@ impl<'a> Builder<'a> {
             written_by: None,
         });
         self.vivified.insert(mark_key, VivifyMark { writes_at: self.key_writes.len(), arm, sub });
-        self.part_writes.push((level, var_text));
+        self.note_part_write(level, var_text, self.key_writes.len() - 1);
     }
 
     /// Whether a whole deref (`@{$h{n}}`, `$h{n}->%*`) makes the reference
@@ -1300,7 +1300,13 @@ impl<'a> Builder<'a> {
         });
         let var = self.key_writes.last().expect("pushed above").var_text.clone();
         self.place_rewritten(&var, &place, in_place, write, lands.start);
-        self.part_writes.push((write, var));
+        self.note_part_write(write, var, self.key_writes.len() - 1);
+    }
+
+    /// `node` writes parts of the variable `var_text`: every key write
+    /// recorded from `since` on.
+    pub(super) fn note_part_write(&mut self, node: Node<'a>, var_text: String, since: usize) {
+        self.part_writes.push(super::PartSite { node, var_text, writes: since..self.key_writes.len() });
     }
 
     /// The place an element expression names: the variable it goes through,
@@ -2196,7 +2202,7 @@ impl<'a> Builder<'a> {
             return false;
         }
         // Check this is the block's last statement
-        crate::cst::last_element(parent).is_some_and(|last| last.id() == node.id())
+        self.syntax.is_last_element(parent, node)
     }
 }
 

@@ -300,12 +300,12 @@ impl<'a> Builder<'a> {
         }
         self.alias_writes.extend(laid);
         let mut parts = Vec::new();
-        for (n, var) in &self.part_writes {
-            let at = n.start_position();
-            let Binding::Lexical(sid) = self.binding_key_in(var, at, self.scope_at_point(at)) else { continue };
+        for p in &self.part_writes {
+            let at = p.node.start_position();
+            let Binding::Lexical(sid) = self.binding_key_in(&p.var_text, at, self.scope_at_point(at)) else { continue };
             let Some(g) = closed.get(&sid) else { continue };
             for &m in g.iter().filter(|&&m| m != sid && declared(self, m) <= at) {
-                parts.push((*n, self.symbols[m.0 as usize].name.clone(), Binding::Lexical(m)));
+                parts.push((p.node, self.symbols[m.0 as usize].name.clone(), Binding::Lexical(m)));
             }
         }
         self.alias_part_writes.extend(parts);
@@ -411,8 +411,14 @@ impl<'a> Builder<'a> {
             copied.entry(root).or_default().file(place, i);
             holds.extend(members.iter().map(|(m, _)| (*m, i)));
         }
-        let mut laid = Vec::new();
-        for w in self.key_writes.iter().enumerate().filter(|(i, _)| !dropped.contains(i)).map(|(_, w)| w) {
+        let mut laid: Vec<(KeyWrite, Binding)> = Vec::new();
+        // Where in `laid` what each write lays starts.
+        let mut laid_by = Vec::with_capacity(self.key_writes.len() + 1);
+        for (i, w) in self.key_writes.iter().enumerate() {
+            laid_by.push(laid.len());
+            if dropped.contains(&i) {
+                continue;
+            }
             let written = self.binding_of(&w.var_text, w.span.start, w.scope).0;
             let mut hops = vec![w.key.clone()];
             hops.extend(w.path.iter().cloned());
@@ -434,19 +440,15 @@ impl<'a> Builder<'a> {
                 }
             }
         }
+        laid_by.push(laid.len());
+        // A write joins on each name it was laid on, and on no other: most
+        // of a hash's writes reach none of the places copied out of it.
         let mut parts = Vec::new();
-        for (n, var) in &self.part_writes {
-            let at = n.start_position();
-            let written = self.binding_key_in(var, at, self.scope_at_point(at));
-            if let Some((root, root_text, _, members)) = written.lexical().and_then(|from| holds.get(&from)).map(|&i| &closed[i]) {
-                parts.push((*n, root_text.clone(), root.clone()));
-                for m in members.iter().map(|(m, _)| *m).filter(|&m| Some(m) != written.lexical() && declared(self, m) <= at) {
-                    parts.push((*n, name(self, m), Binding::Lexical(m)));
-                }
-            }
-            for i in copied.get(&written).map_or(Vec::new(), CopiedPlaces::all) {
-                for m in closed[i].3.iter().map(|(m, _)| *m).filter(|&m| declared(self, m) <= at) {
-                    parts.push((*n, name(self, m), Binding::Lexical(m)));
+        for p in &self.part_writes {
+            let mut on: std::collections::HashSet<&Binding> = std::collections::HashSet::new();
+            for (w, binding) in p.writes.clone().flat_map(|i| &laid[laid_by[i]..laid_by[i + 1]]) {
+                if on.insert(binding) {
+                    parts.push((p.node, w.var_text.clone(), binding.clone()));
                 }
             }
         }
