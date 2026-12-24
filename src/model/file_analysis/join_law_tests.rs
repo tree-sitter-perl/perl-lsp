@@ -530,7 +530,8 @@ fn writes_laid_are_monotone(name: &str, order: &dyn TypeOrder) {
         K::Append,
         K::Prepend,
         K::Extend,
-        K::Insert,
+        K::Insert(0),
+        K::Insert(1),
         K::Shift,
         K::Pop,
         K::Clear,
@@ -777,6 +778,18 @@ fn a_reversed_list_of_pairs_is_pairs() {
     let turned = held([either(T::Regexp, T::Numeric), either(T::Bool, T::String)]);
     assert_eq!(back, list(vec![], turned.clone(), vec![]));
     assert_eq!(list(vec![], held([T::Regexp, T::Bool]), held([T::Numeric, T::String])), back, "spelled with the suffix");
+}
+
+/// A loop over a hash binds what each key holds, however many there are.
+#[test]
+fn any_element_of_a_wide_hash_is_any_of_its_values() {
+    use crate::model::witnesses::solver::engine::read_closed;
+    use crate::model::witnesses::ProjectionStep;
+    use InferredType as T;
+    let holds = |i: usize| if i == 17 { T::Regexp } else { T::Numeric };
+    let keys = (0..20).map(|i| (format!("k{i:02}"), Some(Held::new(holds(i))))).collect();
+    let wide = T::HashWithKeys { keys, rest: None, form: ListForm::Ref };
+    assert_eq!(read_closed(&wide, &ProjectionStep::Element, &Unordered), Some(join(&T::Numeric, &T::Regexp, &Unordered)));
 }
 
 /// A list assignment takes every value as the list it gives: anything that is

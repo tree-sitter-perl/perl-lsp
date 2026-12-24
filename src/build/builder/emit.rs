@@ -547,8 +547,7 @@ impl<'a> Builder<'a> {
 
             // `$arr[N]` projects off `@arr` at the read's own point, so
             // `$_[N]` reads `@_`'s argument window as the shifts before it
-            // left it. `$_[0]`'s call-site receiver rides a second witness
-            // (`emit_expr_witness_inner`).
+            // left it.
             Kind::ArrayElementExpression => {
                 let container = node.field(Field::Array)?;
                 let idx: i32 =
@@ -1259,20 +1258,6 @@ impl<'a> Builder<'a> {
                     attachment: WitnessAttachment::Expr(span),
                     source: WitnessSource::Builder("evaluation_order".into()),
                     payload: WitnessPayload::EvaluatedAfter(store),
-                    span,
-                });
-            }
-            // `$_[0]` is the call's receiver wherever a call site supplies
-            // one (`sub me { $_[0] }` types `$o->me->me` to `$o`'s class);
-            // `ReturnExprReducer` claims it ahead of the window projection
-            // above, which answers when no receiver is in hand.
-            if crate::cst::is_positional_receiver(node, self.source) {
-                self.push_witness(Witness {
-                    attachment: WitnessAttachment::Expr(span),
-                    source: WitnessSource::Builder("expression".into()),
-                    payload: WitnessPayload::ReturnExpr(
-                        crate::model::witnesses::ReturnExpr::Receiver,
-                    ),
                     span,
                 });
             }

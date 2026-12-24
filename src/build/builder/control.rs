@@ -411,7 +411,7 @@ pub(super) struct KeptClimbs<'t> {
     /// The demand on each node asked about ([`super::Builder::call_demand`]).
     pub(super) demands: crate::cst::Climbed<Option<crate::model::witnesses::SiteDemand>>,
     /// The statement of its callable's body each node asked about is in, with
-    /// the body ([`super::Builder::args_pulled_before`]).
+    /// the body ([`super::Builder::args_taken_before`]).
     pub(super) body_statements: crate::cst::Climbed<Option<(Node<'t>, Node<'t>)>>,
     /// Whether a node's value goes to the caller ([`super::Builder::is_returned_value`]).
     pub(super) returned: crate::cst::Climbed<bool>,

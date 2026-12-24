@@ -6,6 +6,7 @@
 //! control structure (`queries/perl/ctl.scm`) has in force at it.
 
 use super::control::ReturnsFrom;
+use super::visit_calls::ArgsTaken;
 use super::*;
 use crate::model::witnesses::tags::UndefArm;
 use crate::model::witnesses::{CallDemand, DemandSet, ScalarReads, SiteDemand};
@@ -393,8 +394,9 @@ impl<'a> Builder<'a> {
     /// force that tests the argument count, else none (`Default`).
     ///
     /// A guard tests what is left of `@_`; a branch counts the arguments
-    /// past the invocant. So each pull off `@_` ahead of the guard beyond
-    /// the first (the invocant's) moves the branch up by one:
+    /// past the invocant. So each value taken off `@_` ahead of the guard,
+    /// but for the first off its front (the invocant), moves the branch up
+    /// by one, and each value added moves it down:
     /// `my ($self, $name) = (shift, shift); return … unless @_` is the
     /// one-argument arm.
     ///
@@ -416,25 +418,35 @@ impl<'a> Builder<'a> {
         // offset by every shift, less one only where the window is headed
         // by the invocant (`seed_arg_windows`' method judgement), which needs
         // the band read after the walk.
-        let pulled = self.args_pulled_before(guard).saturating_sub(1);
-        let branch = match (branch, pulled) {
-            (b, 0) => b,
-            (ArityBranch::Zero, k) => ArityBranch::Exact(k),
-            (ArityBranch::Exact(n), k) => ArityBranch::Exact(n + k),
-            (ArityBranch::AtMost(n), k) => ArityBranch::AtMost(n + k),
-            (ArityBranch::AtLeast(n), k) => ArityBranch::AtLeast(n + k),
-            (ArityBranch::Default, _) => ArityBranch::Default,
+        let Some(taken) = self.args_taken_before(guard) else {
+            return (ArityBranch::Default, false);
+        };
+        let ahead = taken.back + if taken.front > 0 { taken.front - 1 } else { taken.front };
+        let passed = |n: u32| u32::try_from(i64::from(n) + ahead).ok();
+        let shifted = match branch {
+            b if ahead == 0 => Some(b),
+            ArityBranch::Zero => passed(0).map(ArityBranch::Exact),
+            ArityBranch::Exact(n) => passed(n).map(ArityBranch::Exact),
+            ArityBranch::AtMost(n) => passed(n).map(ArityBranch::AtMost),
+            // Below zero, every call passes the test.
+            ArityBranch::AtLeast(n) => Some(ArityBranch::AtLeast(passed(n).unwrap_or(0))),
+            ArityBranch::Default => None,
+        };
+        let Some(branch) = shifted else {
+            return (ArityBranch::Default, false);
         };
         let conjunction = guard.is(Kind::BinaryExpression);
         (branch, (tested_inside && in_arm) || conjunction)
     }
 
-    /// The `shift`s of `@_` that run on every path before the statement of
-    /// its callable's body holding `node`: none under a branch, a loop, a
-    /// statement modifier, an arm of a choice or short-circuit or a nested
-    /// callable, which may not run.
-    fn args_pulled_before(&self, node: Node<'a>) -> u32 {
-        let Some(at) = self.syntax.lift(node) else { return 0 };
+    /// How many arguments the edits of `@_` that run on every path before
+    /// the statement of its callable's body holding `node` leave it short by,
+    /// `None` past one whose count is not written. One under a branch, a
+    /// loop, a statement modifier, an arm of a choice or short-circuit or a
+    /// nested callable may not run, and is not counted.
+    fn args_taken_before(&self, node: Node<'a>) -> Option<ArgsTaken> {
+        let none = Some(ArgsTaken::default());
+        let Some(at) = self.syntax.lift(node) else { return none };
         let found = self.control_roles().kept.body_statements.from(
             at,
             |p| crate::cst::is_callable_boundary(p.kind_of()),
@@ -444,30 +456,36 @@ impl<'a> Builder<'a> {
                 if is_body { Some((n.ts(), p.ts())) } else { above.flatten() }
             },
         );
-        let Some((stmt, body)) = found else { return 0 };
-        let Some(id) = self.syntax.lift(body).map(|b| b.id()) else { return 0 };
-        if !self.pulled_before.borrow().contains_key(&id) {
-            let mut pulled = 0;
+        let Some((stmt, body)) = found else { return none };
+        let Some(id) = self.syntax.lift(body).map(|b| b.id()) else { return none };
+        if !self.taken_before.borrow().contains_key(&id) {
+            let mut taken = none;
             let mut before = std::collections::HashMap::new();
             for stmt in crate::cst::NodeExt::elements(&body) {
-                before.insert(stmt.id(), pulled);
-                pulled += self.args_pulled_by(stmt);
+                before.insert(stmt.id(), taken);
+                taken = taken.and_then(|t| {
+                    let here = self.args_taken_by(stmt)?;
+                    Some(ArgsTaken { front: t.front + here.front, back: t.back + here.back })
+                });
             }
-            self.pulled_before.borrow_mut().insert(id, before);
+            self.taken_before.borrow_mut().insert(id, before);
         }
-        self.pulled_before.borrow()[&id].get(&stmt.id()).copied().unwrap_or(0)
+        self.taken_before.borrow()[&id].get(&stmt.id()).copied().unwrap_or(none)
     }
 
-    /// The `shift`s of `@_` that run on every path through `stmt`.
-    fn args_pulled_by(&self, stmt: Node<'a>) -> u32 {
+    /// What the edits of `@_` that run on every path through `stmt` take,
+    /// `None` when one's count is not written.
+    fn args_taken_by(&self, stmt: Node<'a>) -> Option<ArgsTaken> {
+        let mut taken = ArgsTaken::default();
         if !stmt.is(Kind::ExpressionStatement) {
-            return 0;
+            return Some(taken);
         }
-        let mut pulled = 0;
         let mut stack = vec![stmt];
         while let Some(n) = stack.pop() {
-            if crate::cst::shifts_arg_array(n, self.source) {
-                pulled += 1;
+            if let Some(count) = self.args_taken(n) {
+                let count = count?;
+                taken.front += count.front;
+                taken.back += count.back;
                 continue;
             }
             let kind: Kind = n.kind_of();
@@ -481,7 +499,7 @@ impl<'a> Builder<'a> {
             }
             stack.extend(crate::cst::NodeExt::elements(&n));
         }
-        pulled
+        Some(taken)
     }
 
     /// The condition that holds below `stmt` because `stmt` leaves on its

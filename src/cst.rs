@@ -1240,11 +1240,6 @@ pub(crate) fn arg_slot_index<'a>(node: Node<'a>, src: &[u8]) -> Option<Node<'a>>
         .flatten()
 }
 
-/// `$_[0]`: the positional receiver of a method body.
-pub(crate) fn is_positional_receiver(node: Node, src: &[u8]) -> bool {
-    arg_slot_index(node, src).is_some_and(|i| i.utf8_text(src).ok() == Some("0"))
-}
-
 /// The end of the argument array (`0` its first slot, `-1` its last) a
 /// `shift` or `pop` written with no argument takes off (`shift`,
 /// `shift()`, `CORE::shift`): it defaults to that array.

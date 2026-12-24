@@ -138,45 +138,51 @@ impl FileAnalysis {
         }
     }
 
-    /// Format a method completion detail string, appending return type if known.
-    pub(super) fn method_detail(
+    /// How a member list names the method `method_name` of `class_name`,
+    /// declared by `defining_class` when that is another class.
+    ///
+    /// `opaque_return` lets the declaring plugin say "this chain link is
+    /// internal plumbing", so neither the class nor the return type shows.
+    /// The plugin declares it where the method LIVES, which during an
+    /// ancestor walk is the defining class (Users inheriting the helper from
+    /// Mojolicious::Controller), so both classes are asked.
+    pub(super) fn method_row(
         &self,
         class_name: &str,
         method_name: &str,
         defining_class: Option<&str>,
         module_index: Option<&dyn CrossFileLookup>,
-    ) -> String {
-        let base = if let Some(dc) = defining_class {
-            if dc != class_name {
-                format!("{} (from {})", class_name, dc)
-            } else {
-                class_name.to_string()
-            }
-        } else {
-            class_name.to_string()
-        };
-        if let Some(ref rt) = self.find_method_return_type(class_name, method_name, module_index, None).filter(|t| t.is_known()) {
-            // `opaque_return` lets the declaring plugin say "this chain
-            // link is internal plumbing — don't render the class name OR
-            // the return type". The chain still resolves; the user just
-            // doesn't see the proxy-class path at every completion detail.
-            //
-            // Check both the context class AND the defining class: the
-            // plugin declares opacity on the symbol where the method
-            // LIVES, which is the defining class during a cross-class
-            // walk (e.g. Users inheriting the helper from
-            // Mojolicious::Controller).
-            let opaque = self.method_opaque_return_cross_file(class_name, method_name, module_index)
-                || defining_class.is_some_and(|dc| {
-                    self.method_opaque_return_cross_file(dc, method_name, module_index)
-                });
-            if opaque {
-                return String::new();
-            }
-            format!("{} → {}", base, self.render_type(rt))
-        } else {
-            base
+    ) -> CandidateDetail {
+        let from = defining_class.filter(|dc| *dc != class_name);
+        let opaque = std::iter::once(class_name)
+            .chain(from)
+            .any(|c| self.method_opaque_return_cross_file(c, method_name, module_index));
+        if opaque {
+            return CandidateDetail::Text(String::new());
         }
+        CandidateDetail::Method(MethodRow {
+            class: class_name.to_string(),
+            method: method_name.to_string(),
+            from: from.map(str::to_string),
+        })
+    }
+
+    /// The rows' texts, each with its method's return type where one is
+    /// known. One pass types them all: the methods of a class call each
+    /// other, so an answer one needed serves the rest.
+    pub fn typed_rows(&self, rows: &[MethodRow], module_index: Option<&dyn CrossFileLookup>) -> Vec<String> {
+        let _pass = self.sweep_pass(module_index);
+        rows.iter()
+            .map(|row| {
+                let returns = self
+                    .find_method_return_type(&row.class, &row.method, module_index, None)
+                    .filter(|t| t.is_known());
+                match returns {
+                    Some(t) => format!("{} → {}", row.place(), self.render_type(&t)),
+                    None => row.place(),
+                }
+            })
+            .collect()
     }
 
     /// Does the Method/Sub `method_name` on `class_name` opt out of
@@ -191,7 +197,7 @@ impl FileAnalysis {
             .any(|sym| matches!(sym.detail, SymbolDetail::Sub { opaque_return: true, .. }))
     }
 
-    /// Cross-file-aware variant: used by `method_detail` during
+    /// Cross-file-aware variant: used by `method_row` during
     /// completion to decide whether to suppress the proxy chain in
     /// the detail string, even when the declaring plugin emitted the
     /// method from another file. Same contract as
@@ -235,19 +241,12 @@ impl FileAnalysis {
         shared_candidates(classes.iter().map(members_of))
     }
 
-    /// One pass over a class's member list: it types every member, and they
-    /// call each other, so an answer one needed serves the rest.
-    fn member_list_pass<'a>(&'a self, module_index: Option<&'a dyn CrossFileLookup>) -> (crate::model::witnesses::ResolutionSession, crate::model::witnesses::FoldMemoScope<'a>) {
-        (crate::model::witnesses::ResolutionSession::enter(module_index), self.query_pass(module_index))
-    }
-
     /// Complete methods for a known class name, walking the inheritance chain.
     pub fn complete_methods_for_class(
         &self,
         class_name: &str,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Vec<CompletionCandidate> {
-        let _pass = self.member_list_pass(module_index);
         let mut candidates = Vec::new();
         let mut seen_names: HashSet<String> = HashSet::new();
 
@@ -258,7 +257,7 @@ impl FileAnalysis {
                     label: "new".to_string(),
                     kind: SymKind::Method,
                     is_static: false,
-                    detail: Some(self.method_detail(class_name, "new", None, module_index)),
+                    detail: Some(self.method_row(class_name, "new", None, module_index)),
                     insert_text: None,
                     sort_priority: PRIORITY_LOCAL,
                     additional_edits: vec![],
@@ -440,7 +439,6 @@ impl FileAnalysis {
         on_receiver: bool,
         offers: Option<MemberReach>,
     ) -> Vec<CompletionCandidate> {
-        let _pass = self.member_list_pass(module_index);
         let mut candidates = Vec::new();
         let site = NamingSite::in_class(self, requesting_class, module_index);
         let reaches_instance = on_receiver && site.in_lineage(class_name);
@@ -467,7 +465,7 @@ impl FileAnalysis {
                     // live across the set (`seen` dedups).
                     for cached in mi.visible_def_candidates(cls, Acquire::Land) {
                         let there = MemberPlace::in_file(module_index, &cached.path, depth);
-                        mi.whole_present(&cached).collect_class_fields(
+                        mi.symbols_present(&cached).collect_class_fields(
                             cls, &mut candidates, &mut seen, &site, space, spelled, there,
                         );
                     }

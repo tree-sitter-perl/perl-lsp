@@ -515,15 +515,15 @@
  (#eq? @_f "array_unshift"))
 ((function_call_expression
    function: (name) @_f
-   arguments: (arguments . (argument (_) @edit.list) . (argument) . (argument) . (argument (_) @edit.value))) @edit.insert
+   arguments: (arguments . (argument (_) @edit.list) . (argument (_) @edit.at) . (argument) . (argument (_) @edit.value))) @edit.insert
  (#eq? @_f "array_splice"))
 ((function_call_expression
    function: (name) @_f
-   arguments: (arguments . (argument (_) @edit.list) . (argument) .)) @edit.insert
+   arguments: (arguments . (argument (_) @edit.list) . (argument (_) @edit.at) .)) @edit.insert
  (#eq? @_f "array_splice"))
 ((function_call_expression
    function: (name) @_f
-   arguments: (arguments . (argument (_) @edit.list) . (argument) . (argument) .)) @edit.insert
+   arguments: (arguments . (argument (_) @edit.list) . (argument (_) @edit.at) . (argument) .)) @edit.insert
  (#eq? @_f "array_splice"))
 ((function_call_expression
    function: (name) @_f

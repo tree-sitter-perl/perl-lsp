@@ -147,6 +147,42 @@ fn symbols_present_rehydrates_evicted_symbols_never_absence_by_eviction() {
     );
 }
 
+/// A member list reads a class's fields out of every file declaring it, and a
+/// field is a symbol: a whole copy would fill the cache with type facts nobody
+/// reads and push out the copies the next file needs.
+#[test]
+fn listing_a_classs_fields_loads_no_type_facts() {
+    use crate::index::pack_bag_cache::PackBagCache;
+    use crate::model::file_analysis::{Acquire, CrossFileLookup, Residency};
+    use std::sync::Mutex;
+    let full = parse_source_to_cached("use v5.38; use feature 'class';\nclass Widget {\n    field $size;\n    method grow { return 1 }\n}\n1;\n", "Widget");
+    let asked: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let (log, stored) = (asked.clone(), full.analysis.clone());
+    let cache = Arc::new(PackBagCache::new(8 * 1024 * 1024, move |_p: &std::path::Path, want_bag: bool| {
+        log.lock().unwrap().push(want_bag);
+        let mut copy = (*stored).clone();
+        if !want_bag {
+            copy.evict_to(Residency::RowsOnly);
+        }
+        Ok(copy)
+    }));
+    let idx = ModuleIndex::new_for_cli().with_bag_cache(cache);
+    let mut stripped = (*full.analysis).clone();
+    stripped.evict_to(Residency::Skeleton);
+    idx.insert_cache("Widget", Some(Arc::new(CachedModule::new(full.path.clone(), Arc::new(stripped)))));
+    assert!(!idx.visible_def_candidates("Widget", Acquire::Held).is_empty(), "the class's file is a candidate");
+
+    let asker = parse_source_to_cached("1;\n", "Asker").analysis.clone();
+    let fields: Vec<String> = asker
+        .complete_members_for_class("Widget", Some(&idx), None, true, None)
+        .into_iter()
+        .map(|c| c.label)
+        .filter(|l| l.contains("size"))
+        .collect();
+    assert_eq!(fields, ["$size"]);
+    assert!(!asked.lock().unwrap().contains(&true), "loads that wanted type facts: {:?}", asked.lock().unwrap());
+}
+
 /// The refs-axis reader's resident fast path: a bag-only-evicted copy (the
 /// @INC strip leaves refs AND symbols resident) answers with the resident
 /// arc — no decode. The panicking loader is the proof.

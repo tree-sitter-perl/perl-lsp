@@ -284,6 +284,9 @@ them as one arm, a join of their own.
 - `JoinRole::Shared`: the ways past a construct that sits in another.
 - `JoinRole::Unrun`: the ways on which none of a construct's arms run. The
   chain that fails at `C` names how `A && B` fails.
+- An `elsif` is a construct in the `else` of the one before it, and its ways
+  out are named to that one the same way (`Ways::Past`): a ladder of N rungs
+  is N joins of a few arms, not one of N at each rung.
 
 Such a join (`JoinRole::names_ways`) is part of the joins that name it and is
 read by nothing else. It answers uncapped, so nesting never changes where a

@@ -475,13 +475,13 @@
  (#eq? @_m "extend"))
 ((call
    function: (attribute object: (_) @edit.list attribute: (identifier) @_m)
-   arguments: (argument_list . (_) . (_) @edit.value .)) @edit.insert
+   arguments: (argument_list . (_) @edit.at . (_) @edit.value .)) @edit.insert
  (#eq? @_m "insert"))
 ((call
    function: (attribute object: (_) @edit.list attribute: (identifier) @_m)
-   arguments: (argument_list . (integer) @_i .)) @edit.insert
+   arguments: (argument_list . (integer) @edit.at .)) @edit.insert
  (#eq? @_m "pop")
- (#not-eq? @_i "0"))
+ (#not-eq? @edit.at "0"))
 ((call
    function: (attribute object: (_) @edit.list attribute: (identifier) @_m)
    arguments: (argument_list) @_args) @edit.clear

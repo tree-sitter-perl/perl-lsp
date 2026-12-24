@@ -632,8 +632,8 @@ struct Builder<'a> {
     /// What each block's early exits leave holding below them, at each of its
     /// statements.
     past_exits: std::cell::RefCell<std::collections::HashMap<crate::cst::NodeId, demand::Exits<'a>>>,
-    /// The `shift`s that have run before each statement of a callable's body.
-    pulled_before: std::cell::RefCell<std::collections::HashMap<crate::cst::NodeId, std::collections::HashMap<usize, u32>>>,
+    /// What the edits of `@_` run before each statement of a callable's body took.
+    taken_before: std::cell::RefCell<std::collections::HashMap<crate::cst::NodeId, std::collections::HashMap<usize, Option<visit_calls::ArgsTaken>>>>,
     /// The node each of `flow_edges` writes through, in step with it
     /// (`push_flow_edge` is the one writer): where a rebind cuts is where
     /// control goes on past that node.

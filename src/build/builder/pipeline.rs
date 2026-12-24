@@ -501,7 +501,7 @@ fn build_pass(
         run_before: Default::default(),
         control_roles: std::cell::OnceCell::new(),
         past_exits: Default::default(),
-        pulled_before: Default::default(),
+        taken_before: Default::default(),
         flow_edge_sites: Vec::new(),
         whole_escapes: std::collections::HashSet::new(),
         lexical_copies: Vec::new(),

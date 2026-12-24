@@ -311,26 +311,39 @@ impl<K: Kinds> v::SharedKeys<K> {
         v::SharedKeys::new(keys)
     }
 
-    /// Where `key` is, or where it goes.
-    pub fn place(&self, key: &str) -> Result<usize, usize> {
-        self.binary_search_by(|(k, _)| key_order(k, key))
+    /// What `key` holds, where the shape names it.
+    pub fn held(&self, key: &str) -> Option<&Option<v::Held<K>>> {
+        self.get(key).map(|(_, v)| v)
+    }
+
+    /// Each key holding what `f` says of it; whether any changed.
+    pub fn each(&mut self, mut f: impl FnMut(&Option<v::Held<K>>) -> Option<v::Held<K>>) -> bool {
+        self.each_named(|_, v| f(v))
+    }
+
+    pub fn each_named(&mut self, mut f: impl FnMut(&str, &Option<v::Held<K>>) -> Option<v::Held<K>>) -> bool {
+        let new = self.mapped(&mut |(k, v)| {
+            let new = f(k, v).filter(|v| !untyped(v));
+            (new != *v).then(|| (k.clone(), new))
+        });
+        let changed = new.is_some();
+        *self = new.unwrap_or_else(|| self.clone());
+        changed
+    }
+
+    /// Every key maybe missing.
+    pub(super) fn hoped_all(&self) -> v::SharedKeys<K> {
+        self.mapped_marked(NodeMark::Sure, &mut |(k, v)| {
+            let held = v.clone().unwrap_or_else(|| v::Held::raw(Value::Unknown));
+            (k.clone(), Some(held.hoped(true)))
+        })
     }
 
     /// `key` holding `value`, in place of what it held.
-    pub fn put(&mut self, key: String, value: Option<v::Held<K>>) {
-        let value = value.filter(|v| !untyped(v));
-        match self.place(&key) {
-            Ok(i) => self.to_mut()[i].1 = value,
-            Err(i) => self.to_mut().insert(i, (key, value)),
-        }
-    }
-
-    fn is_in_order(&self) -> bool {
-        self.windows(2).all(|w| key_order(&w[0].0, &w[1].0).is_lt())
+    pub fn set(&mut self, key: String, value: Option<v::Held<K>>) {
+        self.put((key, value.filter(|v| !untyped(v))));
     }
 }
-
-
 
 impl<K: Kinds> HoldsMark for Value<K> {
     fn holds_mark_below(&self, m: NodeMark) -> bool {
@@ -346,7 +359,11 @@ impl<K: Kinds> HoldsMark for v::Held<K> {
 
 impl<K: Kinds> HoldsMark for (String, Option<v::Held<K>>) {
     fn holds_mark_below(&self, m: NodeMark) -> bool {
-        self.1.as_ref().is_some_and(|h| h.holds_mark(m))
+        match m {
+            NodeMark::Sure => self.1.as_ref().is_none_or(|h| !h.is_hoped()),
+            NodeMark::Loops => self.1.as_ref().is_some_and(|h| super::focus::holds_itself(h.term())),
+            m => self.1.as_ref().is_some_and(|h| h.holds_mark(m)),
+        }
     }
 }
 
@@ -1698,13 +1715,19 @@ pub(super) fn in_value_stores<K: Kinds, R>(f: impl FnOnce(&mut super::store::Val
     K::with_value_stores(f)
 }
 
+fn lists_are_maps(order: &dyn TypeOrder) -> bool {
+    crate::solver::graph::LangRules::of(order).list_into_map
+}
+
 /// What `path` reads off `base`, a value no unknown names, by the solver's
 /// read; `None` where the store cannot hold or print it.
 pub(crate) fn part_in_store<K: Kinds>(base: &Value<K>, path: &[crate::solver::graph::Step], order: &dyn TypeOrder) -> Option<Value<K>> {
-    let budget = crate::solver::graph::print_room(super::lower::printed_size(base), crate::solver::graph::runs_list_op(path));
-    let v = in_value_stores(|stores| stores.part(base, path, order, budget));
-    super::store::charge(&[base], v.as_ref());
-    v
+    super::focus::read(base, path, lists_are_maps(order), &mut |base| {
+        let budget = crate::solver::graph::print_room(super::lower::printed_size(base), crate::solver::graph::runs_list_op(path));
+        let v = in_value_stores(|stores| stores.part(base, path, order, budget));
+        super::store::charge(&[base], v.as_ref());
+        v
+    })
 }
 
 /// `base`, a value no unknown names, opened by the writes through `paths` in
@@ -1712,10 +1735,12 @@ pub(crate) fn part_in_store<K: Kinds>(base: &Value<K>, path: &[crate::solver::gr
 /// it, or a write looks into a right side put off.
 pub(crate) fn opened_in_store<K: Kinds>(base: &Value<K>, paths: &[Vec<crate::solver::graph::Step>], order: &dyn TypeOrder) -> Option<Value<K>> {
     let room: usize = paths.iter().map(Vec::len).sum();
-    let budget = super::lower::printed_size(base) + room + crate::solver::graph::PRINT_BUDGET;
-    let v = in_value_stores(|stores| stores.opened(base, paths, order, budget));
-    super::store::charge(&[base], v.as_ref());
-    v
+    super::focus::opened(base, paths, lists_are_maps(order), &mut |base| {
+        let budget = super::lower::printed_size(base) + room + crate::solver::graph::PRINT_BUDGET;
+        let v = in_value_stores(|stores| stores.opened(base, paths, order, budget));
+        super::store::charge(&[base], v.as_ref());
+        v
+    })
 }
 
 /// TMP(one-join): the join in the asker's value store, or `None` where
@@ -1743,7 +1768,6 @@ fn in_store<K: Kinds>(values: &[&Value<K>], order: &dyn TypeOrder) -> Option<Val
         }
     }
     let _out = Out;
-    let budget = values.iter().map(|v| super::lower::printed_size(*v)).fold(crate::solver::graph::PRINT_BUDGET, usize::saturating_add);
     // A step of a join under way is exact, like every other of its steps:
     // what it answers is widened once, with the whole (`as_one_join`).
     let step = ONE_JOIN.with(|(depth, wide)| {
@@ -1752,9 +1776,13 @@ fn in_store<K: Kinds>(values: &[&Value<K>], order: &dyn TypeOrder) -> Option<Val
         step
     });
     let width_cap = if step { usize::MAX } else { UNION_WIDTH_CAP };
-    let v = K::with_value_stores(|stores| stores.join_within(values, order, budget, width_cap));
-    // charged as the question it is, whatever the store held already
-    super::store::charge(values, v.as_ref());
+    let v = super::focus::joined(values, lists_are_maps(order), &mut |values| {
+        let budget = values.iter().map(|v| super::lower::printed_size(*v)).fold(crate::solver::graph::PRINT_BUDGET, usize::saturating_add);
+        let v = K::with_value_stores(|stores| stores.join_within(values, order, budget, width_cap));
+        // charged as the question it is, whatever the store held already
+        super::store::charge(values, v.as_ref());
+        v
+    });
     if v.is_none() {
         crate::util::ghost_stats::count("join.store_declined");
     }
@@ -2400,7 +2428,6 @@ fn join_precise<K: Kinds>(
                 keys: kb, rest: rb, ..
             },
         ) => {
-            debug_assert!(ka.is_in_order() && kb.is_in_order(), "a shape's keys are made in order (`v::SharedKeys::in_order`)");
             let rest = join_key_rests(ra.as_ref(), rb.as_ref(), order, trace);
             // Two shapes that each share their parts meet the same pair of
             // lists once per path to it: joined once, remembered for the
@@ -2543,36 +2570,17 @@ fn join_keys<K: Kinds>(
         }
         .hoped(true)
     };
-    // Both sides hold their keys in `key_order`: one walk over the two
-    // gives every key once, already in order.
-    let mut keys: Vec<(String, Option<v::Held<K>>)> = Vec::with_capacity(ka.len().max(kb.len()));
-    let (mut i, mut j) = (0, 0);
-    while i < ka.len() || j < kb.len() {
-        let side = match (ka.get(i), kb.get(j)) {
-            (Some((x, _)), Some((y, _))) => key_order(x, y),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, _) => std::cmp::Ordering::Greater,
-        };
-        match side {
-            std::cmp::Ordering::Equal => {
-                let ((k, va), (_, vb)) = (&ka[i], &kb[j]);
-                keys.push((k.clone(), Some(super::recursion::join_slots(slot_or(va, &unknown), slot_or(vb, &unknown), order, trace))));
-                i += 1;
-                j += 1;
-            }
-            std::cmp::Ordering::Less => {
-                let (k, va) = &ka[i];
-                keys.push((k.clone(), Some(one_sided(va, rb, trace))));
-                i += 1;
-            }
-            std::cmp::Ordering::Greater => {
-                let (k, vb) = &kb[j];
-                keys.push((k.clone(), Some(one_sided(vb, ra, trace))));
-                j += 1;
-            }
-        }
-    }
-    v::SharedKeys::in_order(keys)
+    // A key that is the same on both sides joins to itself.
+    let joined = ka.apart(kb).into_iter().map(|(a, b)| match (a, b) {
+        (Some((k, va)), Some((_, vb))) => (k.clone(), Some(super::recursion::join_slots(slot_or(va, &unknown), slot_or(vb, &unknown), order, trace))),
+        (Some((k, va)), None) => (k.clone(), Some(one_sided(va, rb, trace))),
+        (None, Some((k, vb))) => (k.clone(), Some(one_sided(vb, ra, trace))),
+        (None, None) => unreachable!("a key one of them has"),
+    });
+    let joined = joined.map(|(k, v)| (k, v.filter(|v| !untyped(v)))).collect();
+    let mut keys = ka.clone();
+    keys.put_all(joined);
+    keys
 }
 
 /// A slot proven present that holds a value nothing names: what a key
@@ -2984,6 +2992,8 @@ impl<K: Kinds> Value<K> {
             NodeMark::Lazy => matches!(self, Value::Lazy(_)),
             NodeMark::Never => self.is_never(),
             NodeMark::Back => matches!(self, Value::RecVar(_)),
+            NodeMark::Wide => super::focus::is_wide(self),
+            NodeMark::Sure | NodeMark::Loops => unreachable!("asked of a hash's keys alone"),
         }
     }
 
@@ -3007,8 +3017,7 @@ impl<K: Kinds> Value<K> {
             T::HashWithKeys { keys, rest, .. } => {
                 rest.as_ref().is_some_and(|r| r.key.any_node_marked_in(m, f, seen) || r.value.any_node_marked_in(m, f, seen))
                     || keys.holds_mark(m)
-                        && (!keys.nests() || seen.insert(keys.addr()))
-                        && keys.iter().filter_map(|(_, v)| v.as_ref()).any(|s| s.any_node_marked_in(m, f, seen))
+                        && keys.any_unseen(seen, &mut |(_, v), seen| v.as_ref().is_some_and(|s| s.any_node_marked_in(m, f, seen)))
             }
             T::Sequence(seq) => {
                 let elems = seq.slots();
@@ -3044,72 +3053,6 @@ impl<K: Kinds> Value<K> {
         super::lower::held_size(self)
     }
 
-    /// Nodes this value has written out as a tree, a shared list counted
-    /// at every place it stands (as the wire's `Ref`s expand); saturates.
-    /// Linear in the value as held: a shared list is sized once.
-    pub fn expanded_nodes(&self) -> u64 {
-        type Sizes = crate::solver::HashMap<usize, u64>;
-        fn held<K: Kinds>(h: &v::Held<K>, sizes: &mut Sizes) -> u64 {
-            match h.term() {
-                Value::Rec(r) => {
-                    let defs = r.defs();
-                    if let Some(n) = sizes.get(&defs.addr()) {
-                        return *n;
-                    }
-                    sizes.insert(defs.addr(), 1);
-                    let n = defs.iter().fold(1u64, |n, d| n.saturating_add(go(d, sizes)));
-                    sizes.insert(defs.addr(), n);
-                    n
-                }
-                t => go(t, sizes),
-            }
-        }
-        fn go<K: Kinds>(t: &Value<K>, sizes: &mut Sizes) -> u64 {
-            use Value as T;
-            1u64.saturating_add(with_stack_headroom(|| match t {
-                T::HashWithKeys { keys, rest, .. } => {
-                    let r = rest.as_ref().map_or(0, |r| held(&r.key, sizes).saturating_add(held(&r.value, sizes)));
-                    let k = match keys.nests().then(|| sizes.get(&keys.addr()).copied()).flatten() {
-                        Some(n) => n,
-                        None => {
-                            let n = keys.iter().filter_map(|(_, v)| v.as_ref()).fold(0u64, |n, s| n.saturating_add(1).saturating_add(held(s, sizes)));
-                            if keys.nests() {
-                                sizes.insert(keys.addr(), n);
-                            }
-                            n
-                        }
-                    };
-                    r.saturating_add(k)
-                }
-                T::Sequence(seq) => {
-                    let elems = seq.slots();
-                    match elems.nests().then(|| sizes.get(&elems.addr()).copied()).flatten() {
-                        Some(n) => n,
-                        None => {
-                            let n = elems.iter().fold(0u64, |n, s| n.saturating_add(held(s, sizes)));
-                            if elems.nests() {
-                                sizes.insert(elems.addr(), n);
-                            }
-                            n
-                        }
-                    }
-                }
-                T::Parametric(v::ParametricType::Instance { args, .. }) => args.iter().fold(0u64, |n, t| n.saturating_add(go(t, sizes))),
-                T::Union(arms) => arms.iter().fold(0u64, |n, t| n.saturating_add(go(t, sizes))),
-                T::Optional(t)
-                | T::Open(t)
-                | T::Hopefully(t)
-                | T::TypeConstraintOf(Some(t))
-                | T::Pending {
-                    so_far: Some(t), ..
-                } => go(t, sizes),
-                T::Branded { base, .. } => go(base, sizes),
-                _ => 0,
-            }))
-        }
-        go(self, &mut Sizes::default())
-    }
-
     fn any_node_in(
         &self,
         f: &mut dyn FnMut(&Value<K>) -> bool,
@@ -3122,8 +3065,7 @@ impl<K: Kinds> Value<K> {
         with_stack_headroom(|| match self {
             T::HashWithKeys { keys, rest, .. } => {
                 rest.as_ref().is_some_and(|r| r.key.any_node_in(f, seen) || r.value.any_node_in(f, seen))
-                    || (!keys.nests() || seen.insert(keys.addr()))
-                        && keys.iter().filter_map(|(_, v)| v.as_ref()).any(|s| s.any_node_in(f, seen))
+                    || keys.any_unseen(seen, &mut |(_, v), seen| v.as_ref().is_some_and(|s| s.any_node_in(f, seen)))
             }
             T::Sequence(seq) => {
                 let elems = seq.slots();

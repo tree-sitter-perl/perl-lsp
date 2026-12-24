@@ -35,6 +35,8 @@ pub type CalleeCtx = cursor_context::CallContext;
 pub struct ReceiverCtx {
     pub receiver_type: Option<InferredType>,
     pub receiver_text: Option<String>,
+    /// Where that text starts: where a receiver known by it alone is read.
+    pub receiver_start: Option<tree_sitter::Point>,
     pub op_fix: Option<(Span, String)>,
     /// What the operator reaches (`None`: every namespace), and the words
     /// it may be followed by that name no member (php's `Foo::class`).
@@ -186,7 +188,7 @@ impl Slot {
         // What the slot takes whichever sub the call dispatches to: the join of
         // each one's param type.
         let types: Vec<_> = analysis
-            .signatures_for_call(&c.name, c.is_method, c.invocant.as_deref(), point, module_index)
+            .signatures_for_call(&c.name, c.is_method, c.invocant.as_deref(), c.invocant_point(point), module_index)
             .iter()
             .filter(|sig| sig.params.get(*index).is_some_and(|p| !p.is_invocant()))
             .filter_map(|sig| analysis.taken_type(sig, *index, module_index))
@@ -254,6 +256,7 @@ pub fn detect_slot(
                 receiver: ReceiverCtx {
                     receiver_type: ctx.receiver_type,
                     receiver_text: None,
+                    receiver_start: None,
                     op_fix: ctx.op_fix,
                     offers: ctx.offers,
                     words: ctx.words,
@@ -335,11 +338,12 @@ fn slot_from_cursor_context(ctx: CursorContext, typed: &str) -> DetectedSlot {
         CursorContext::Variable { sigil, prefix, declaring } => {
             (Slot::Variable { sigil, prefix, declaring }, DetectorArm::Variable)
         }
-        CursorContext::Method { invocant_type, invocant_text } => (
+        CursorContext::Method { invocant_type, invocant_text, invocant_start } => (
             Slot::Member {
                 receiver: ReceiverCtx {
                     receiver_type: invocant_type,
                     receiver_text: Some(invocant_text),
+                    receiver_start: Some(invocant_start),
                     op_fix: None,
                     offers: None,
                     words: Vec::new(),

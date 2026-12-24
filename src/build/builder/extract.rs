@@ -1587,26 +1587,32 @@ impl<'a> Builder<'a> {
         (!out.is_empty()).then_some(out)
     }
 
-    /// Every target slot of a list-assignment LHS, in order: variables and
-    /// written elements (`($x, $h->{k}) = …`). An element after a slurpy
-    /// target has no slot (`None`) — the slurpy took the rest. `undef` and
-    /// other placeholders take a position and yield nothing.
-    pub(super) fn lhs_list_slots(&self, lhs: Node<'a>) -> Option<Vec<ListSlot<'a>>> {
-        use crate::model::file_analysis::Extraction;
+    /// The targets a list-assignment LHS writes, one node per place;
+    /// `None` for a single `my $x`.
+    pub(super) fn lhs_list_elements(&self, lhs: Node<'a>) -> Option<Vec<Node<'a>>> {
         // `my ($a, $b)` (variable_declaration) OR a bare `($a, $b) = …`
         // reassignment (a grouping container LHS — no `my`).
-        let elems: Vec<Node<'a>> = match (crate::cst::literal_shape(lhs), lhs.kind_of()) {
+        match (crate::cst::literal_shape(lhs), lhs.kind_of()) {
             // A single `my $x` uses the `variable` field; a list `my ($a, $b)`
             // uses the (repeated) `variables` field. The former is not a list.
             (None, Kind::VariableDeclaration) => {
                 if lhs.field(Field::Variable).is_some() {
                     return None;
                 }
-                lhs.fields(Field::Variables)
+                Some(lhs.fields(Field::Variables))
             }
-            (Some(LiteralShape::List), _) => crate::cst::list_elements(lhs),
-            _ => return None,
-        };
+            (Some(LiteralShape::List), _) => Some(crate::cst::list_elements(lhs)),
+            _ => None,
+        }
+    }
+
+    /// Every target slot of a list-assignment LHS, in order: variables and
+    /// written elements (`($x, $h->{k}) = …`). An element after a slurpy
+    /// target has no slot (`None`) — the slurpy took the rest. `undef` and
+    /// other placeholders take a position and yield nothing.
+    pub(super) fn lhs_list_slots(&self, lhs: Node<'a>) -> Option<Vec<ListSlot<'a>>> {
+        use crate::model::file_analysis::Extraction;
+        let elems = self.lhs_list_elements(lhs)?;
         let mut out = Vec::new();
         let mut slurped = false;
         for (pos, child) in elems.into_iter().enumerate() {

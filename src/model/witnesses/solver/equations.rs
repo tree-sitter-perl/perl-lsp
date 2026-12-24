@@ -2,6 +2,7 @@
 //! answers of one file name, each read once however many answers reach it.
 
 use super::engine;
+use super::listed::Calls;
 use super::stored::{equation, portable, Spell, StoredArgs, StoredEq, StoredOp, StoredQuestion, Unstorable};
 use crate::model::file_analysis::InferredType;
 use serde::Serialize;
@@ -20,8 +21,8 @@ type ToLocal<'t> = dyn Fn(&InferredType) -> Result<InferredType, Unstorable> + '
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Held {
     Said(Said),
-    /// A call waited on (`EdgeReads`), by its index there.
-    Wait(u32),
+    /// Calls waited on, by their place in `Equations::lists`.
+    Calls(usize),
 }
 
 struct Node {
@@ -42,6 +43,11 @@ pub struct Equations {
     kept: HashMap<u32, Said>,
     /// Those of the run being read.
     fresh: HashMap<u32, Said>,
+    /// Each list of calls waited on (`EdgeReads`): the one it follows, and
+    /// the call it adds, by its index there. Said once for all the lists it
+    /// begins, however many answers wait on them.
+    lists: Vec<(Option<usize>, u32)>,
+    listed: HashMap<Calls, usize>,
     written: usize,
 }
 
@@ -85,7 +91,7 @@ impl Equations {
         let node = match read(&|x| portable(x, &|n| names.of(n)), &mut says, &names) {
             Ok(()) => {
                 let holds = names.0.into_inner().1.into_iter().map(|name| match name {
-                    Name::Wait(w) => Held::Wait(w),
+                    Name::Calls(on) => Held::Calls(list_of(&mut self.lists, &mut self.listed, &on)),
                     Name::Unknown(n) => Held::Said(*self.kept.get(&n).unwrap_or_else(|| {
                         self.fresh.entry(n).or_insert_with(|| {
                             todo.push(n);
@@ -129,12 +135,18 @@ impl Equations {
     /// it, and more is redone than needed, never less.
     pub fn digests(&self, waits: &[Said], roots: impl IntoIterator<Item = Said>) -> Digests {
         const UNSEEN: usize = usize::MAX;
-        let held = |v: usize| self.nodes[v].holds.iter().map(|h| match h {
-            Held::Said(s) => s.0,
-            Held::Wait(w) => waits[*w as usize].0,
+        // The lists of calls stand after the equations.
+        let list = |i: usize| self.nodes.len() + i;
+        let of_nodes = self.nodes.iter().map(|n| {
+            let held = n.holds.iter().map(|h| match h {
+                Held::Said(s) => s.0,
+                Held::Calls(i) => list(*i),
+            });
+            held.collect()
         });
-        let holds: Vec<Vec<usize>> = (0..self.nodes.len()).map(|v| held(v).collect()).collect();
-        let mut out: Vec<Option<u64>> = vec![None; self.nodes.len()];
+        let of_lists = self.lists.iter().map(|(before, w)| before.map(list).into_iter().chain([waits[*w as usize].0]).collect());
+        let holds: Vec<Vec<usize>> = of_nodes.chain(of_lists).collect();
+        let mut out: Vec<Option<u64>> = vec![None; holds.len()];
         // Tarjan's walk, kept on a stack of its own: chains are as long as
         // the file. `met`: when each was first met; `low`: the earliest it
         // reaches among those not yet told.
@@ -182,7 +194,11 @@ impl Equations {
         let whole = || {
             let mut h = std::collections::hash_map::DefaultHasher::new();
             for &v in circle {
-                self.nodes[v].says?.hash(&mut h);
+                match self.nodes.get(v) {
+                    Some(node) => node.says?.hash(&mut h),
+                    // A list says how many things it holds and what they are.
+                    None => holds[v].len().hash(&mut h),
+                }
                 for w in &holds[v] {
                     match place.get(w) {
                         Some(i) => (0u8, *i as u64).hash(&mut h),
@@ -210,10 +226,31 @@ impl Digests {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// The place in `lists` of the list `on`, and of every list it follows.
+fn list_of(lists: &mut Vec<(Option<usize>, u32)>, listed: &mut HashMap<Calls, usize>, on: &Calls) -> usize {
+    let mut new = Vec::new();
+    let mut at = on;
+    let mut before = None;
+    while let Some((rest, call)) = at.last() {
+        if let Some(&i) = listed.get(at) {
+            before = Some(i);
+            break;
+        }
+        new.push((at, call));
+        at = rest;
+    }
+    for (on, call) in new.into_iter().rev() {
+        lists.push((before, call));
+        before = Some(lists.len() - 1);
+        listed.insert(on.clone(), lists.len() - 1);
+    }
+    before.expect("a value is held under some call")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Name {
     Unknown(u32),
-    Wait(u32),
+    Calls(Calls),
 }
 
 /// The names one equation holds, each by its place there.
@@ -223,7 +260,7 @@ struct Names(std::cell::RefCell<(HashMap<Name, u32>, Vec<Name>)>);
 impl Names {
     fn place(&self, n: Name) -> u32 {
         let (at, met) = &mut *self.0.borrow_mut();
-        *at.entry(n).or_insert_with(|| {
+        *at.entry(n.clone()).or_insert_with(|| {
             met.push(n);
             met.len() as u32 - 1
         })
@@ -257,7 +294,7 @@ impl Says<'_> {
     /// recursion's defs are presentation and take no part (`InferredType`'s `Hash`).
     fn ty(&mut self, t: &InferredType) {
         self.written += t.held_nodes();
-        crate::solver::shared::hashed_whole(&self.spell.ty(t), &mut self.h);
+        self.spell.ty(t).hash(&mut self.h);
     }
 
     fn opt(&mut self, t: &Option<InferredType>) {
@@ -297,8 +334,8 @@ impl Says<'_> {
             StoredOp::Project(step) => self.plain(step),
             StoredOp::Reference { hash } => self.plain(hash),
             StoredOp::Ask { question, args, arity, demand, on_receiver, otherwise } => {
-                // Which call it waits on is told by what that call is.
-                let placed = |on: &Vec<u32>| on.iter().map(|w| names.place(Name::Wait(*w))).collect();
+                // Which calls it waits on is told by what those calls are.
+                let placed = |on: &Calls| Calls::from_iter([names.place(Name::Calls(on.clone()))]);
                 let question = match question {
                     StoredQuestion::HoldsIf(on) => &StoredQuestion::HoldsIf(placed(on)),
                     StoredQuestion::HoldsIfAny(on) => &StoredQuestion::HoldsIfAny(placed(on)),
