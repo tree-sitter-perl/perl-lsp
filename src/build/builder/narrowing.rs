@@ -130,9 +130,11 @@ pub(super) enum NarrowOp {
     /// its own truth (`if ($x)`, `die unless $x`; `undef` is false whatever
     /// an overload says) or `blessed($x)`. Where it holds the subject is
     /// defined, stated as `Defined`'s strip. Where it fails the subject may
-    /// still be defined (`0`, `''`, an unblessed ref), so it has no
-    /// complement, and it says nothing about definedness to D3/D4.
-    ImpliesDefined { read: Span },
+    /// still be defined (`0`, `''`), so its complement says nothing of
+    /// definedness, and neither does it to D3/D4. `test` is the references
+    /// it passes: a false `$x` is none, which says something only beside
+    /// another failed test (`refusals`).
+    ImpliesDefined { read: Span, test: crate::model::witnesses::RefTest },
     /// The tag a [`NarrowSubject::TagOf`] holds equals this literal.
     TagEq(String),
     /// The type-constraint value `constraint` holds admitted the subject:
@@ -146,6 +148,12 @@ pub(super) enum NarrowOp {
     /// `read` admits (`ProjectionStep::Admits`), since every other arm
     /// died there.
     Admits { read: Span, needs: crate::model::witnesses::UseNeeds },
+    /// `ref $x` held: the subject is a reference, of its value at `read`
+    /// only those arms stand.
+    Refers { read: Span },
+    /// The test failed on the subject: its value at `read` keeps every arm
+    /// but the ones that always pass.
+    Refuses { read: Span, test: crate::model::witnesses::RefTest },
 }
 
 impl NarrowOp {
@@ -156,21 +164,28 @@ impl NarrowOp {
     /// wins). See `docs/adr/flow-narrowing.md` negative-polarity rows.
     fn negated(&self) -> Option<NarrowOp> {
         match self {
-            NarrowOp::To(_) | NarrowOp::Exactly(_) | NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } | NarrowOp::ImpliesDefined { .. } | NarrowOp::Admits { .. } => None,
+            NarrowOp::To(_) | NarrowOp::Exactly(_) | NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } | NarrowOp::ImpliesDefined { .. } | NarrowOp::Refuses { .. } => None,
             NarrowOp::Defined { .. } => Some(NarrowOp::To(StatedType::null())),
+            NarrowOp::Admits { read, needs } => Some(NarrowOp::Refuses { read: *read, test: crate::model::witnesses::RefTest::kind(needs.rep) }),
+            NarrowOp::Refers { read } => Some(NarrowOp::Refuses { read: *read, test: crate::model::witnesses::RefTest::ANY }),
         }
     }
 
-    /// The region holds the guard's read without its `undef`, so the read
-    /// carries a witness.
-    fn strips_undef(&self) -> bool {
-        matches!(self, NarrowOp::Defined { .. } | NarrowOp::ImpliesDefined { .. })
+    /// How much the op says of a subject it rules `undef` out for.
+    fn says(&self) -> Option<Says> {
+        match self {
+            NarrowOp::Defined { .. } | NarrowOp::ImpliesDefined { .. } => Some(Says::Defined),
+            NarrowOp::Refers { .. } => Some(Says::Reference),
+            NarrowOp::To(t) | NarrowOp::Exactly(t) => (!t.may_be_undef()).then_some(Says::Type),
+            NarrowOp::Admits { needs, .. } => (needs.undef != crate::model::witnesses::UndefAtUse::Stays).then_some(Says::Type),
+            NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } | NarrowOp::Refuses { .. } => None,
+        }
     }
 
     /// The region holds a projection of the guard's read, so the read
     /// carries a witness.
     fn reads_its_subject(&self) -> bool {
-        matches!(self, NarrowOp::Defined { .. } | NarrowOp::ImpliesDefined { .. } | NarrowOp::Admits { .. })
+        matches!(self, NarrowOp::Defined { .. } | NarrowOp::ImpliesDefined { .. } | NarrowOp::Admits { .. } | NarrowOp::Refers { .. } | NarrowOp::Refuses { .. })
     }
 
     /// The region's value as a witness payload, for an op that states one
@@ -179,7 +194,7 @@ impl NarrowOp {
         use crate::model::witnesses::{ProjectionStep, WitnessAttachment, WitnessPayload};
         match self {
             NarrowOp::To(ty) | NarrowOp::Exactly(ty) => Some(ty.into()),
-            NarrowOp::Defined { read } | NarrowOp::ImpliesDefined { read } => Some(WitnessPayload::Projected {
+            NarrowOp::Defined { read } | NarrowOp::ImpliesDefined { read, .. } => Some(WitnessPayload::Projected {
                 base: WitnessAttachment::Expr(read),
                 step: ProjectionStep::Defined,
             }),
@@ -190,6 +205,14 @@ impl NarrowOp {
             NarrowOp::Admits { read, needs } => Some(WitnessPayload::Projected {
                 base: WitnessAttachment::Expr(read),
                 step: ProjectionStep::Admits(crate::model::witnesses::Use::Ref(needs)),
+            }),
+            NarrowOp::Refers { read } => Some(WitnessPayload::Projected {
+                base: WitnessAttachment::Expr(read),
+                step: ProjectionStep::Admits(crate::model::witnesses::Use::Reference),
+            }),
+            NarrowOp::Refuses { read, test } => Some(WitnessPayload::Projected {
+                base: WitnessAttachment::Expr(read),
+                step: ProjectionStep::Admits(crate::model::witnesses::Use::Failed(test)),
             }),
             NarrowOp::TagEq(_) => None,
         }
@@ -393,7 +416,8 @@ fn logical_shape<'a>(cond: Node<'a>, source: &[u8]) -> Option<Logical<'a>> {
 /// The narrowing facts `cond` proves over a region where it evaluates to
 /// `holds`. A connective proves its sides only where every side is known:
 /// `A && B` true proves A and B, `A || B` false proves not-A and not-B,
-/// and the other two outcomes say nothing about either side alone.
+/// and the other two outcomes prove only what both sides would
+/// (`refused_either_way`).
 /// `builder` is threaded so recognizers can consult constant-fold state (a
 /// folded class name in `$x->isa($CLASS)`).
 fn facts_for_region<'a>(builder: &Builder<'a>, cond: Node<'a>, holds: bool) -> Vec<Proven<'a>> {
@@ -421,38 +445,111 @@ fn collect_facts<'a>(builder: &Builder<'a>, cond: Node<'a>, holds: bool, out: &m
             collect_facts(builder, l, false, out);
             collect_facts(builder, r, false, out);
         }
-        Some(Logical::And(..) | Logical::Or(..)) => {}
+        Some(Logical::And(..) | Logical::Or(..)) => out.extend(refusals(builder, cond, holds).into_iter().map(|(subject, test, read)| {
+            Proven { subject, op: NarrowOp::Refuses { read: node_to_span(read), test }, read, since: Vec::new() }
+        })),
         None => out.extend(recognize_atom(builder, cond).and_then(|f| {
             f.op_for_region(holds).map(|op| Proven { subject: f.subject, op, read: f.read, since: Vec::new() })
         })),
     }
 }
 
-/// Facts that hold together, in the order their tests run. A type a later
-/// conjunct proves is already defined, so it subsumes a `defined` of the
-/// same subject (`blessed($x) && $x->isa('Foo')` holds `Foo`): two regions on
-/// one span would otherwise tie, and the reducer keeps whichever came first.
-/// A `defined` that comes after stays: the subject may have been written
-/// since its type was proved.
+/// Facts that hold together, in the order their tests run. One that says
+/// more subsumes an earlier one of the same subject that says less
+/// (`blessed($x) && $x->isa('Foo')` holds `Foo`): two regions on one span
+/// would otherwise tie, and the reducer keeps whichever came first. One that
+/// says less and comes after stays: the subject may have been written since.
 fn conjoin(facts: Vec<Proven<'_>>) -> Vec<Proven<'_>> {
-    let mut typed: Vec<Place> = Vec::new();
+    let facts = facts.into_iter().fold(Vec::new(), |mut out, fact| {
+        if !join_refusals(&mut out, &fact) {
+            out.push(fact);
+        }
+        out
+    });
+    let mut said: Vec<(Place, Says)> = Vec::new();
     let mut kept: Vec<Proven<'_>> = Vec::new();
     for f in facts.into_iter().rev() {
-        if f.op.strips_undef() && typed.contains(f.subject.subject()) {
-            continue;
-        }
-        let types = match &f.op {
-            NarrowOp::To(t) | NarrowOp::Exactly(t) => !t.may_be_undef(),
-            NarrowOp::Admits { needs, .. } => needs.undef != crate::model::witnesses::UndefAtUse::Stays,
-            _ => false,
-        };
-        if types {
-            typed.push(f.subject.subject().clone());
+        if let Some(says) = f.op.says() {
+            if said.iter().any(|(of, more)| of == f.subject.subject() && *more > says) {
+                continue;
+            }
+            said.push((f.subject.subject().clone(), says));
         }
         kept.push(f);
     }
     kept.reverse();
     kept
+}
+
+/// What a condition refuses of one subject, with the subject's read.
+type Refusal<'a> = (NarrowSubject, crate::model::witnesses::RefTest, Node<'a>);
+
+/// What `cond` refuses of each subject where it evaluates to `holds`: a
+/// failed test of the reference the kinds it passes, a failed `defined`
+/// (undef is no reference) and a false `$x` all of them.
+fn refusals<'a>(builder: &Builder<'a>, cond: Node<'a>, holds: bool) -> Vec<Refusal<'a>> {
+    use crate::model::witnesses::RefTest;
+    let cond = crate::cst::peel_groups(cond);
+    match logical_shape(cond, builder.source) {
+        Some(Logical::Not(x)) => refusals(builder, x, !holds),
+        Some(Logical::And(l, r)) if holds => [refusals(builder, l, true), refusals(builder, r, true)].concat(),
+        Some(Logical::Or(l, r)) if !holds => [refusals(builder, l, false), refusals(builder, r, false)].concat(),
+        Some(Logical::And(l, r) | Logical::Or(l, r)) => refused_either_way(refusals(builder, l, holds), refusals(builder, r, holds)),
+        None => recognize_atom(builder, cond)
+            .filter(|f| f.asserts_when_true != holds)
+            .and_then(|f| {
+                let test = match f.op {
+                    NarrowOp::Admits { needs, .. } => RefTest::kind(needs.rep),
+                    NarrowOp::ImpliesDefined { test, .. } => test,
+                    NarrowOp::Defined { .. } | NarrowOp::Refers { .. } => RefTest::ANY,
+                    NarrowOp::To(_) | NarrowOp::Exactly(_) | NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } | NarrowOp::Refuses { .. } => return None,
+                };
+                Some((f.subject, test, f.read))
+            })
+            .into_iter()
+            .collect(),
+    }
+}
+
+/// What one of two failed tests refuses, whichever it was: of a subject
+/// both name, what each turns away (`ref $x && ref $x eq 'HASH'` failed on
+/// no hash).
+fn refused_either_way<'a>(left: Vec<Refusal<'a>>, right: Vec<Refusal<'a>>) -> Vec<Refusal<'a>> {
+    use crate::model::witnesses::RefTest;
+    let of = |side: &[Refusal<'a>], subject: &NarrowSubject| {
+        side.iter().filter(|(s, ..)| s.subject() == subject.subject()).fold(RefTest::NONE, |t, (_, more, _)| t.or(*more))
+    };
+    let mut out: Vec<Refusal<'a>> = Vec::new();
+    for (subject, _, read) in &left {
+        let test = of(&left, subject).and(of(&right, subject));
+        if test != RefTest::NONE && !out.iter().any(|(s, ..)| s.subject() == subject.subject()) {
+            out.push((subject.clone(), test, *read));
+        }
+    }
+    out
+}
+
+/// Tests that failed on one subject over one region are one refusal of all
+/// they pass. Whether `fact` was joined into one of `facts`.
+fn join_refusals(facts: &mut [Proven<'_>], fact: &Proven<'_>) -> bool {
+    let NarrowOp::Refuses { test: more, .. } = fact.op else { return false };
+    for f in facts {
+        if let (true, NarrowOp::Refuses { test, .. }) = (f.subject.subject() == fact.subject.subject(), &mut f.op) {
+            *test = test.or(more);
+            return true;
+        }
+    }
+    false
+}
+
+/// How much a fact that rules `undef` out says of its subject; each step
+/// proves the ones below it (`blessed($x) && $x->isa('Foo')` holds `Foo`,
+/// `ref $x && ref $x eq 'HASH'` a hash).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Says {
+    Defined,
+    Reference,
+    Type,
 }
 
 /// Every guard literal in `cond` — an atom plus the negations applied
@@ -497,12 +594,12 @@ fn recognize_atom<'a>(builder: &Builder<'a>, cond: Node<'a>) -> Option<GuardFact
         Kind::EqualityExpression => recognize_ref_eq_guard(builder, cond, source),
         Kind::Func1opCallExpression | Kind::AmbiguousFunctionCallExpression | Kind::FunctionCallExpression => {
             recognize_defined_guard(builder, cond, source)
-                .or_else(|| recognize_blessed_guard(builder, cond))
+                .or_else(|| recognize_ref_guard(builder, cond))
                 .or_else(|| recognize_type_check(builder, cond).map(|(f, _)| f))
         }
         kind if is_subject_node_kind(kind) => Some(GuardFact {
             subject: builder.narrow_subject_of(cond)?,
-            op: NarrowOp::ImpliesDefined { read: node_to_span(cond) },
+            op: NarrowOp::ImpliesDefined { read: node_to_span(cond), test: crate::model::witnesses::RefTest::ANY },
             asserts_when_true: true,
             read: cond,
         }),
@@ -510,7 +607,7 @@ fn recognize_atom<'a>(builder: &Builder<'a>, cond: Node<'a>) -> Option<GuardFact
         // assignment stored, so it is a truth test of the scalar it wrote.
         Kind::AssignmentExpression => Some(GuardFact {
             subject: builder.narrow_subject_of(crate::cst::scalar_assign_target(cond)?)?,
-            op: NarrowOp::ImpliesDefined { read: node_to_span(cond) },
+            op: NarrowOp::ImpliesDefined { read: node_to_span(cond), test: crate::model::witnesses::RefTest::ANY },
             asserts_when_true: true,
             read: cond,
         }),
@@ -573,17 +670,23 @@ fn recognize_defined_guard<'a>(builder: &Builder<'a>, call: Node<'a>, source: &[
     })
 }
 
-/// `blessed $x` / `blessed($x)` → strip `Optional` off the subject where
-/// it holds (the extra "is an object" precision has no lattice target
-/// yet); where it fails the subject may be any unblessed value.
-fn recognize_blessed_guard<'a>(builder: &Builder<'a>, call: Node<'a>) -> Option<GuardFact<'a>> {
+/// The truth of `ref $x` / `reftype $x` / `blessed $x`. A reference's tag
+/// is true and any other value's false, so `ref` keeps the references where
+/// it holds and drops them where it fails. `blessed` strips `Optional` where
+/// it holds (the extra "is an object" precision has no lattice target yet)
+/// and proves nothing where it fails, since a class type is also the type of
+/// the class's name.
+fn recognize_ref_guard<'a>(builder: &Builder<'a>, call: Node<'a>) -> Option<GuardFact<'a>> {
+    use crate::model::file_analysis::RefTagFn;
     let (via, arg) = builder.ref_tag_call(call)?;
-    if via != crate::model::file_analysis::RefTagFn::Blessed {
-        return None;
-    }
+    let read = node_to_span(arg);
+    let op = match via {
+        RefTagFn::Ref | RefTagFn::RefType => NarrowOp::Refers { read },
+        RefTagFn::Blessed => NarrowOp::ImpliesDefined { read, test: crate::model::witnesses::RefTest::NONE },
+    };
     Some(GuardFact {
         subject: builder.narrow_subject_of(arg)?,
-        op: NarrowOp::ImpliesDefined { read: node_to_span(arg) },
+        op,
         asserts_when_true: true,
         read: arg,
     })
@@ -608,7 +711,7 @@ fn recognize_isa_guard<'a>(builder: &Builder<'a>, call: Node<'a>, source: &[u8])
     Some(GuardFact {
         subject,
         op: match crate::model::conventions::is_universal_class(&class) {
-            true => NarrowOp::ImpliesDefined { read: node_to_span(read) },
+            true => NarrowOp::ImpliesDefined { read: node_to_span(read), test: crate::model::witnesses::RefTest::NONE },
             false => NarrowOp::To(StatedType::class(class)),
         },
         asserts_when_true: true,
@@ -621,13 +724,12 @@ fn recognize_isa_guard<'a>(builder: &Builder<'a>, call: Node<'a>, source: &[u8])
 /// `__PACKAGE__` proves the enclosing class. A scalar compared to a
 /// literal (`$ref eq 'ARRAY'`) is a guard on whatever tag it holds —
 /// resolved once its value folds (`emit_tag_narrowing_witnesses`).
-// TODO(ne-kind-guards): `ref $x ne 'HASH'` states what `eq` does with the
-// sides swapped, and narrows neither side today. Rule: read `ne` here with
-// `asserts_when_true: false`.
 fn recognize_ref_eq_guard<'a>(builder: &Builder<'a>, eq: Node<'a>, source: &[u8]) -> Option<GuardFact<'a>> {
-    if raw_mid_op(eq, source) != "eq" {
-        return None;
-    }
+    let asserts_when_true = match raw_mid_op(eq, source).as_str() {
+        "eq" => true,
+        "ne" => false,
+        _ => return None,
+    };
     let left = eq.field(Field::Left)?;
     let right = eq.field(Field::Right)?;
     let call = |n: Node<'a>| builder.ref_tag_call(crate::cst::peel_groups(n));
@@ -639,7 +741,7 @@ fn recognize_ref_eq_guard<'a>(builder: &Builder<'a>, eq: Node<'a>, source: &[u8]
         return Some(GuardFact {
             subject: builder.narrow_subject_of(operand)?,
             op,
-            asserts_when_true: true,
+            asserts_when_true,
             read: operand,
         });
     }
@@ -653,7 +755,7 @@ fn recognize_ref_eq_guard<'a>(builder: &Builder<'a>, eq: Node<'a>, source: &[u8]
         Some((place, crate::cst::plain_string_literal_text(lit, source)?, var))
     };
     let (var, lit, read) = tagged(left, right).or_else(|| tagged(right, left))?;
-    Some(GuardFact { subject: NarrowSubject::TagOf(var), op: NarrowOp::TagEq(lit), asserts_when_true: true, read })
+    Some(GuardFact { subject: NarrowSubject::TagOf(var), op: NarrowOp::TagEq(lit), asserts_when_true, read })
 }
 
 impl<'a> Builder<'a> {
@@ -706,9 +808,9 @@ impl<'a> Builder<'a> {
 
     /// Narrow an `if` / `elsif`* / `else` chain. Each arm runs only when its
     /// own condition holds (positive narrowing) AND every preceding
-    /// condition fell through (cumulative negation). Only representable
-    /// negations survive — `defined` complements to `Undef`, while
-    /// `isa`/`ref-eq` have no positive complement (stay wide). The `else`
+    /// condition fell through (cumulative negation). `defined` complements
+    /// to `Undef` and a `ref` test to a refusal of what it passes; an `isa`
+    /// has no complement (stays wide). The `else`
     /// arm is pure cumulative negation; an `elsif` arm combines its own
     /// guard with the priors' negation. A chain with no `else` has an
     /// implicit one, which runs no arm: what it proves goes to the chain's
@@ -727,6 +829,10 @@ impl<'a> Builder<'a> {
             // for cumulative negation) — D3/D4 want each condition once.
             if let Some(c) = own_cond {
                 self.record_guard_sites(c, None);
+                // An `elsif` tests what every arm before it let through.
+                for proven in self.chain_arm_facts(None, &arms[..k]) {
+                    self.emit_narrowing_fact(proven, node_to_span(c));
+                }
             }
             let region = node_to_span(blk);
             for proven in self.chain_arm_facts(own_cond.map(|c| (c, enter)), &arms[..k]) {
@@ -755,7 +861,8 @@ impl<'a> Builder<'a> {
         priors: &[(Option<Node<'a>>, Node<'a>, bool)],
     ) -> Vec<Proven<'a>> {
         // The arm's own guard is the more direct statement about a
-        // subject; a prior arm's negation must not override it.
+        // subject, and what it reads is what the prior arms' negations left
+        // (`narrow_block_guard`); one must not override it.
         let mut out = Vec::new();
         let mut covered: Vec<Place> = Vec::new();
         if let Some((c, enter)) = own {
@@ -772,6 +879,9 @@ impl<'a> Builder<'a> {
             for mut fact in facts_for_region(self, prior_cond, !prior_enter) {
                 let key = fact.subject.subject().clone();
                 if covered.contains(&key) {
+                    if own.is_none() {
+                        join_refusals(&mut out, &fact);
+                    }
                     continue;
                 }
                 covered.push(key);
@@ -836,7 +946,7 @@ impl<'a> Builder<'a> {
                 NarrowOp::TagEq(_) | NarrowOp::Constrained { .. } => continue,
                 // A truth or `blessed` test is no definedness test: `if
                 // ($n)` on a number always defined still decides something.
-                NarrowOp::ImpliesDefined { .. } => continue,
+                NarrowOp::ImpliesDefined { .. } | NarrowOp::Refers { .. } | NarrowOp::Refuses { .. } => continue,
                 // A container token's guard: the reftype it tests.
                 NarrowOp::Admits { needs, .. } => {
                     let container = match needs.rep {

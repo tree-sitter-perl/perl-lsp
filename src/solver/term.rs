@@ -719,15 +719,27 @@ pub(super) fn write_hop(h: &Value, other: &mut BTreeMap<String, u64>) -> Hop {
     }
 }
 
-/// `types.rs::UseNeeds`, serde JSON.
-fn needs(a: &Value) -> Option<super::graph::Needs> {
-    use super::graph::{NeedRep, NeedUndef, Needs};
-    let rep = match a["rep"].as_str()? {
+/// `types.rs::RefRep`, serde JSON.
+fn need_rep(a: &Value) -> Option<super::graph::NeedRep> {
+    use super::graph::NeedRep;
+    Some(match a.as_str()? {
         "Hash" => NeedRep::Hash,
         "Array" => NeedRep::Array,
         "Code" => NeedRep::Code,
         _ => return None,
-    };
+    })
+}
+
+/// `types.rs::RefTest`, serde JSON.
+fn need_test(a: &Value) -> Option<super::graph::NeedTest> {
+    let flag = |k: &str| a[k].as_bool();
+    Some(super::graph::NeedTest { hash: flag("hash")?, array: flag("array")?, code: flag("code")? })
+}
+
+/// `types.rs::UseNeeds`, serde JSON.
+fn needs(a: &Value) -> Option<super::graph::Needs> {
+    use super::graph::{NeedUndef, Needs};
+    let rep = need_rep(&a["rep"])?;
     let undef = match a["undef"].as_str()? {
         "Vivifies" => NeedUndef::Vivifies,
         "Stays" => NeedUndef::Stays,
@@ -755,6 +767,12 @@ fn proj_step(v: &Value) -> PStep {
     if let Some(a) = v.get("Admits") {
         if let Some(s) = a.get("Scalar").and_then(|s| s.as_str()) {
             return PStep::Scalar(s.into());
+        }
+        if let Some(test) = a.get("Failed").and_then(need_test) {
+            return PStep::Refuses(test);
+        }
+        if a.as_str() == Some("Reference") {
+            return PStep::Referring;
         }
         return match a.get("Ref").and_then(needs) {
             Some(n) => PStep::Admits(n),

@@ -1779,6 +1779,11 @@ pub enum ProjectionStep {
 pub enum Use {
     /// As a reference: the value holds only the arms the use takes.
     Ref(UseNeeds),
+    /// A test of what it refers to that failed (`ref $x eq 'ARRAY'` in the
+    /// `else`): every arm stands but those the test always passes.
+    Failed(RefTest),
+    /// `ref $x` held: only references stand, whatever they refer to.
+    Reference,
     /// In a scalar context: every arm stands, and the part of the value
     /// nothing types is what the context makes of it, left open.
     Scalar(ScalarUse),
@@ -1825,6 +1830,37 @@ pub enum RefRep {
     Hash,
     Array,
     Code,
+}
+
+/// The kinds of unblessed reference a test always passes; tests that failed
+/// one after another join (`Self::or`), since the value is none of them. A
+/// class is never among them: the value of a class type may be the class's
+/// name (`my $class = ref($self) || $self`), a string no reference test passes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RefTest {
+    pub hash: bool,
+    pub array: bool,
+    pub code: bool,
+}
+
+impl RefTest {
+    /// `ref $x`, and `$x` itself: a reference is true.
+    pub const ANY: RefTest = RefTest { hash: true, array: true, code: true };
+    /// Passes none for certain (`blessed $x`).
+    pub const NONE: RefTest = RefTest { hash: false, array: false, code: false };
+
+    /// `ref $x eq 'HASH'`, `reftype $x eq 'HASH'`.
+    pub fn kind(rep: RefRep) -> RefTest {
+        RefTest { hash: rep == RefRep::Hash, array: rep == RefRep::Array, code: rep == RefRep::Code }
+    }
+
+    pub fn and(self, other: RefTest) -> RefTest {
+        RefTest { hash: self.hash && other.hash, array: self.array && other.array, code: self.code && other.code }
+    }
+
+    pub fn or(self, other: RefTest) -> RefTest {
+        RefTest { hash: self.hash || other.hash, array: self.array || other.array, code: self.code || other.code }
+    }
 }
 
 /// What an undef (or absent) value becomes at a use.

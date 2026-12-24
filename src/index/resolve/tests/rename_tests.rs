@@ -392,8 +392,7 @@ fn a_kind_guard_drops_a_guessed_invocant_only_on_its_own_side() {
     let bodies = [
         "if (ref $f eq 'HASH') { GONE } else { KEPT }",
         "if (ref $f eq 'HASH') { GONE } KEPT;",
-        // `ne` is no guard yet (TODO(ne-kind-guards)), so its `else` is not asked.
-        "if (ref $f ne 'HASH') { KEPT } else { 1 }",
+        "if (ref $f ne 'HASH') { KEPT } else { GONE }",
         "if (ref $f eq 'HASH') { return 1 } KEPT;",
         "if (ref $f eq 'HASH') { GONE } elsif (ref $f eq 'ARRAY') { GONE } else { KEPT }",
         "die 'bad' if ref $f eq 'ARRAY'; KEPT;",
