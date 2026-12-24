@@ -1860,7 +1860,7 @@ mod tests {
     /// operations are minted, names close, and stored rows are read, step
     /// and are done in.
     #[test]
-    fn a_look_at_what_was_written_finds_what_a_look_at_everything_does() {
+    fn fuzz_a_look_at_what_was_written_finds_what_a_look_at_everything_does() {
         let found: usize = (1..400).map(|seed| a_random_run(seed).0).sum();
         assert!(found > 400, "{found}");
     }
@@ -1868,9 +1868,20 @@ mod tests {
     /// What the looks charge is the same every time: a question near its
     /// limit is cut in every run or in none.
     #[test]
-    fn the_looks_of_one_run_charge_the_same_every_time() {
+    fn fuzz_the_looks_of_one_run_charge_the_same_every_time() {
         for seed in 1..200 {
             assert_eq!(a_random_run(seed).1, a_random_run(seed).1, "seed {seed}");
+        }
+    }
+
+    /// Four fixed runs of the two sweeps above, so a change that breaks
+    /// either rule fails here and not only in the nightly's.
+    #[test]
+    fn four_runs_look_only_at_what_was_written_and_charge_alike() {
+        for seed in 1..=4 {
+            let (found, work) = a_random_run(seed);
+            assert!(found > 0, "seed {seed} sets no system aside");
+            assert_eq!(a_random_run(seed), (found, work), "seed {seed}");
         }
     }
 
