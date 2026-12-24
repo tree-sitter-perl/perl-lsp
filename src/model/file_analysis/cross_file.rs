@@ -124,7 +124,7 @@ impl FileAnalysis {
                     label: name.clone(),
                     kind: SymKind::Sub,
                     is_static: false,
-                    detail,
+                    detail: detail.map(Into::into),
                     insert_text: None,
                     sort_priority: 10,
                     additional_edits: vec![],
@@ -144,7 +144,7 @@ impl FileAnalysis {
                     label: name.clone(),
                     kind: SymKind::Sub,
                     is_static: false,
-                    detail,
+                    detail: detail.map(Into::into),
                     insert_text: None,
                     sort_priority: 20,
                     additional_edits: vec![],
@@ -212,7 +212,7 @@ impl<'a> SubInfo<'a> {
                 .and_then(|p| self.analysis.param_declared_type(p, idx)),
             _ => None,
         };
-        declared.or_else(|| self.analysis.inferred_type_via_bag_ctx(param_name, crate::model::witnesses::ReadPoint::position(self.primary.span.end), idx))
+        declared.or_else(|| self.analysis.variable_type_whole(param_name, crate::model::witnesses::ReadPoint::position(self.primary.span.end), idx))
     }
 }
 

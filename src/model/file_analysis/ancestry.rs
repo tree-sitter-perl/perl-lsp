@@ -1134,7 +1134,7 @@ impl FileAnalysis {
                         label: sym.offered_as(spelled),
                         kind: sym.kind,
                         is_static: sym.flags.contains(SymbolFlags::STATIC),
-                        detail: Some(self.method_detail(original_class, &sym.name, defining, module_index)),
+                        detail: Some(self.method_row(original_class, &sym.name, defining, module_index)),
                         insert_text: None,
                         sort_priority: PRIORITY_LOCAL,
                         additional_edits: vec![],
@@ -1164,7 +1164,7 @@ impl FileAnalysis {
                 label: sym.offered_as(spelled),
                 kind: sym.kind,
                 is_static: sym.flags.contains(SymbolFlags::STATIC),
-                detail: Some(self.method_detail(original_class, &sym.name, defining, module_index)),
+                detail: Some(self.method_row(original_class, &sym.name, defining, module_index)),
                 insert_text: None,
                 sort_priority: PRIORITY_LOCAL,
                 additional_edits: vec![],
@@ -1217,12 +1217,12 @@ impl FileAnalysis {
                     || matches!(detail, Some(SymbolDetail::Sub { is_method: true, .. }));
                 let kind = if is_method { SymKind::Method } else { SymKind::Sub };
                 let defining = if class_name != original_class { Some(class_name) } else { None };
-                let method_detail_str = self.method_detail(original_class, &name, defining, module_index);
+                let row = self.method_row(original_class, &name, defining, module_index);
                 candidates.push(CompletionCandidate {
                     label,
                     kind,
                     is_static,
-                    detail: Some(method_detail_str),
+                    detail: Some(row),
                     insert_text: None,
                     sort_priority: PRIORITY_LOCAL,
                     additional_edits: vec![],
@@ -1246,7 +1246,7 @@ impl FileAnalysis {
                         || matches!(sym.detail, SymbolDetail::Sub { is_method: true, .. });
                     let kind = if is_method { SymKind::Method } else { SymKind::Sub };
                     let defining = if class_name != original_class { Some(class_name) } else { None };
-                    let detail = self.method_detail(original_class, &sym.name, defining, module_index);
+                    let detail = self.method_row(original_class, &sym.name, defining, module_index);
                     let display_override = sym.presentation.display;
                     candidates.push(CompletionCandidate {
                         label: sym.offered_as(spelled),

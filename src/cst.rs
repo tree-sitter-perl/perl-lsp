@@ -30,7 +30,7 @@ pub(crate) mod perl;
 pub(crate) mod pod;
 mod syntax;
 pub(crate) use perl::{Field, Kind};
-pub(crate) use syntax::{Injection, NodeFacts, NodeId, Structure, SyntaxForest, SyntaxNode};
+pub(crate) use syntax::{Climbed, Injection, NodeFacts, NodeId, Structure, SyntaxForest, SyntaxNode};
 
 /// Ergonomic accessors every tree consumer wants; `use crate::cst::NodeExt`
 /// instead of re-spelling `utf8_text(..).ok()` chains.
@@ -218,6 +218,12 @@ impl<'a> Iterator for NamedChildren<'a> {
     }
 }
 
+impl Drop for NamedChildren<'_> {
+    fn drop(&mut self) {
+        crate::util::ghost_stats::count_by("tree.listed", self.idx as u64);
+    }
+}
+
 /// [`NodeExt::elements`].
 pub(crate) struct Elements<'a>(NamedChildren<'a>);
 
@@ -278,29 +284,16 @@ fn sole_value(paren: Node) -> Option<Node> {
     }
 }
 
-/// Where the value `node` spells ends: its own end, short of the closer of
-/// every redundant paren that ends it. `$x = ($a || $b)` ends where `$b`
-/// does, so a construct in the value and one around it agree on the point
-/// whichever way the value is grouped.
-pub(crate) fn value_end(node: Node) -> tree_sitter::Point {
-    let mut node = node;
-    loop {
-        let inner = (is_perl(node)).then(|| sole_value(node)).flatten();
-        let last = node.child(node.child_count().saturating_sub(1));
-        node = match (inner, last) {
-            (Some(inner), _) => inner,
-            // A node that ends with its last child ends where that child's
-            // value does.
-            (None, Some(last)) if last.is_named() && !is_trivia(last) && last.end_byte() == node.end_byte() => last,
-            _ => return node.end_position(),
-        };
+/// The part of `node` its value ends with, short of the closer of every
+/// redundant paren that ends it: what a paren holds, or a last child that
+/// ends where `node` does. `None`: it ends with its own token.
+/// [`SyntaxForest::value_end`] follows it all the way down.
+fn ends_with(node: Node) -> Option<Node> {
+    if let Some(inner) = is_perl(node).then(|| sole_value(node)).flatten() {
+        return Some(inner);
     }
-}
-
-/// Where the last statement of `block` ends, short of the `}`: where an arm
-/// it is ends, and what the block does as it is left lands.
-pub(crate) fn block_tail(block: Node) -> tree_sitter::Point {
-    block.elements().last().map_or(block.end_position(), value_end)
+    let last = node.child(node.child_count().saturating_sub(1))?;
+    (last.is_named() && !is_trivia(last) && last.end_byte() == node.end_byte()).then_some(last)
 }
 
 /// The places Perl gives a paren a meaning of its own, so it is no
@@ -421,10 +414,10 @@ impl AssignOp {
 /// exception: its RHS can't name the variable it declares, and the facts a
 /// declaration must not kill (a parameter assertion) sit on its binding
 /// token, so it writes there.
-pub(crate) fn assignment_write_point(assign: Node) -> tree_sitter::Point {
+pub(crate) fn assignment_write_point<'t>(syntax: &SyntaxForest<'t>, assign: Node<'t>) -> tree_sitter::Point {
     match assign.field(Field::Left) {
         Some(left) if left.is(Kind::VariableDeclaration) => left.start_position(),
-        _ => value_end(assign),
+        _ => syntax.value_end(assign),
     }
 }
 
@@ -679,6 +672,15 @@ pub(crate) fn call_args<'a>(call_node: Node<'a>) -> Vec<Node<'a>> {
     }
 }
 
+/// The `n`-th of [`call_args`], reading no argument past it.
+pub(crate) fn call_arg(call_node: Node<'_>, n: usize) -> Option<Node<'_>> {
+    let args = argument_list(call_node)?;
+    match is_list_literal(args) {
+        true => nth_element(args, n),
+        false => (n == 0).then_some(args),
+    }
+}
+
 /// Flatten a pair-list container's children into one token stream, splicing
 /// EVERY nested `list_expression` / `parenthesized_expression` inline. A plain
 /// comma list is already flat, but explicit parens (`a => (b => c)`) nest a
@@ -867,17 +869,12 @@ pub(crate) fn is_listed_by_a_loop_test<'t>(syn: &SyntaxForest<'t>, node: Node<'t
 /// Whether a `local` saves the element `node` is or reaches: `$h{a}{b}`
 /// and `$h{a}` in `local $h{a}{b}`, alone or in a list.
 pub(crate) fn is_localized<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -> bool {
-    let mut below = node;
-    for p in syn.ancestors(node) {
-        match p.kind_of() {
-            Kind::LocalizationExpression => return true,
-            Kind::HashElementExpression | Kind::ArrayElementExpression if element_base(p) == Some(below) => {}
-            _ if is_list_literal(p) => {}
-            _ => return false,
-        }
-        below = p;
-    }
-    false
+    let Some(at) = syn.lift(node) else { return false };
+    let holds = |p: Node<'t>| is_list_literal(p) || matches!(p.kind_of(), Kind::HashElementExpression | Kind::ArrayElementExpression);
+    syn.localized.from(at, |p| !holds(p.ts()), |n, above| {
+        let Some(p) = n.up().map(|p| p.ts()) else { return false };
+        p.is(Kind::LocalizationExpression) || above.unwrap_or(false) && (is_list_literal(p) || element_base(p) == Some(n.ts()))
+    })
 }
 
 /// The assignment `node` is the target of, through a `local` around it.
@@ -1241,11 +1238,6 @@ pub(crate) fn arg_slot_index<'a>(node: Node<'a>, src: &[u8]) -> Option<Node<'a>>
     (array.is(Kind::ContainerVariable) && names_arg_array(array, src))
         .then(|| node.field(Field::Index))
         .flatten()
-}
-
-/// `$_[0]`: the positional receiver of a method body.
-pub(crate) fn is_positional_receiver(node: Node, src: &[u8]) -> bool {
-    arg_slot_index(node, src).is_some_and(|i| i.utf8_text(src).ok() == Some("0"))
 }
 
 /// The end of the argument array (`0` its first slot, `-1` its last) a
@@ -2135,26 +2127,17 @@ pub(crate) fn string_list_with_residue<'t>(
 /// outer `$x`); one declared in a control header (`if (my $x = …)`,
 /// `while (my $l = <$fh>)`) is in force from the header's block on.
 pub(crate) fn declaration_in_force_from<'t>(syn: &SyntaxForest<'t>, decl: Node<'t>) -> tree_sitter::Point {
-    let mut from = decl;
-    for p in syn.ancestors(decl) {
-        if p.is(Kind::ExpressionStatement) {
-            return p.end_position();
-        }
-        if let Some(block) = p.field(Field::Block).filter(|b| b.id() != from.id()) {
-            return block.start_position();
-        }
-        if matches!(p.kind_of(), Kind::Block | Kind::SourceFile) {
-            break;
-        }
-        from = p;
-    }
-    decl.end_position()
-}
-
-/// The block (or file) `node` runs in: the extent a fact observed at
-/// `node` can hold over when no conditional arm bounds it.
-pub(crate) fn enclosing_block<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -> Option<Node<'t>> {
-    syn.ancestors(node).find(|p| matches!(p.kind_of(), Kind::Block | Kind::SourceFile))
+    let from = syn.lift(decl).and_then(|at| {
+        syn.in_force_from.from(at, |p| matches!(p.kind_of(), Kind::ExpressionStatement | Kind::Block | Kind::SourceFile), |n, above| {
+            let p = n.up()?.ts();
+            if p.is(Kind::ExpressionStatement) {
+                return Some(p.end_position());
+            }
+            let header_of = p.field(Field::Block).filter(|b| b.id() != n.ts().id());
+            header_of.map(|block| block.start_position()).or(above.flatten())
+        })
+    });
+    from.unwrap_or_else(|| decl.end_position())
 }
 
 /// A call on a variable or place whose callee `tag_of` names as reporting

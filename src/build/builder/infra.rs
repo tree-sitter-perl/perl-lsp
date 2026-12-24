@@ -13,6 +13,7 @@ impl<'a> Builder<'a> {
         let id = ScopeId(self.next_scope_id);
         if let Some(n) = self.syntax.lift(node) {
             self.scope_opened[n.id().index()] = id.0;
+            self.scopes_around.forget_inside(n);
         }
         self.next_scope_id += 1;
         let parent = self.scope_stack.last().copied();
@@ -48,9 +49,7 @@ impl<'a> Builder<'a> {
     /// Switch `hint` from the end of `span` on, in the scope `span` sits in.
     pub(super) fn switch_hint(&mut self, span: Span, hint: crate::model::file_analysis::LexicalHint, on: bool) {
         let scope = self.scope_at_point(span.start);
-        self.scopes[scope.0 as usize]
-            .hints
-            .push(crate::model::file_analysis::HintSwitch { at: span.end, hint, on });
+        self.scopes.edit(scope.0 as usize, |s| s.hints.push(crate::model::file_analysis::HintSwitch { at: span.end, hint, on }));
     }
 
     /// Whether a pattern at `node` runs the code its variables hold.
@@ -197,10 +196,13 @@ impl<'a> Builder<'a> {
     }
 
     fn scope_up_from(&self, node: crate::cst::SyntaxNode<'_, 'a>) -> ScopeId {
-        self.syntax
-            .climb_in_file(node)
-            .find_map(|n| Some(self.scope_opened[n.id().index()]).filter(|&s| s != u32::MAX))
-            .map_or(ScopeId(0), ScopeId)
+        self.scopes_around.from(node, |_| false, |n, above| {
+            let opened = Some(self.scope_opened[n.id().index()]).filter(|&s| s != u32::MAX).map(ScopeId);
+            // An injected parse's root sits in the scope of the node it
+            // stands in for.
+            let hosted = || self.syntax.climb_in_file(n).nth(1).map(|host| self.scope_up_from(host));
+            opened.or(above).or_else(hosted).unwrap_or(ScopeId(0))
+        })
     }
 
     // ---- Symbol/Ref creation ----
@@ -229,7 +231,7 @@ impl<'a> Builder<'a> {
     /// ways (`Scope::owner`, `owner_scope`).
     pub(super) fn push_callable_scope(&mut self, kind: ScopeKind, decl: Node<'a>, owner: SymbolId) -> ScopeId {
         let id = self.push_scope(kind, decl, None);
-        self.scopes[id.0 as usize].owner = Some(owner);
+        self.scopes.edit(id.0 as usize, |s| s.owner = Some(owner));
         self.owner_scope.insert(owner, (id, decl));
         id
     }

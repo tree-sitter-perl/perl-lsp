@@ -207,3 +207,15 @@ fn a_space_mark_sits_on_what_it_is_said_of() {
         assert!(load(Box::leak(misplaced.into_boxed_str())).is_err(), ".{mark} misplaced");
     }
 }
+
+/// A tag question names a tag the document states, of one capture, in a
+/// pattern whose captures wait until every tag is in.
+#[test]
+fn a_tag_question_nobody_answers_fails_the_load() {
+    let err = load_err("((subroutine_declaration_statement) @_s (#tagged? @_s \"dataclass\"))");
+    assert!(err.contains("#tagged?: the document states no @tag.dataclass"), "{err}");
+    let err = load_err("(subroutine_declaration_statement) @tag.dataclass\n((subroutine_declaration_statement) @_s (#not-tagged? @_s))");
+    assert!(err.contains("#not-tagged? takes one capture and one tag"), "{err}");
+    let err = load_err("(subroutine_declaration_statement) @tag.dataclass\n((block) @tag.no_receiver (#tagged? @tag.no_receiver \"dataclass\"))");
+    assert!(err.contains("a pattern that asks for a tag captures @tag.no_receiver"), "{err}");
+}

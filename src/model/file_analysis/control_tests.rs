@@ -20,7 +20,7 @@ fn branch(span: Span, cond: Span, arms: &[(Span, bool)]) -> Construct {
 }
 
 fn after(plan: &JoinPlan<'_>, c: &Construct) -> Vec<JoinArm> {
-    let joins = plan.branch_joins(c, None, &WriteScopes { write: sp((0, 0), (99, 0)), carried: Vec::new() }, c.span, Writes::NONE, false);
+    let joins = plan.branch_joins(c, None, sp((0, 0), (99, 0)), c.span, Writes::NONE, false);
     joins.into_iter().find(|j| j.role == JoinRole::After).expect("a join past it").arms
 }
 
@@ -41,7 +41,7 @@ fn an_arm_holding_a_leave_is_no_arm_of_the_join() {
     };
     let plan = JoinPlan::new(&view);
     assert!(plan.drops_a_path(&view.constructs[0]));
-    assert_eq!(after(&plan, &view.constructs[0]), vec![JoinArm { at: els.end, arm: Some(els), untaken: None, gates: Vec::new(), mute: false }]);
+    assert_eq!(after(&plan, &view.constructs[0]), vec![JoinArm { at: els.end, arm: Some(els), untaken: None, from: None, gates: Vec::new(), mute: false }]);
 }
 
 /// A leave under a nested branch's arm leaves that arm, not the outer one,
@@ -153,9 +153,12 @@ fn a_write_past_the_branch_that_ends_a_body_ends_the_pass() {
     };
     let head = |v: &ControlView, tokens: Span| {
         let plan = JoinPlan::new(v);
-        let joins = plan.loop_joins(&v.constructs[0], None, Writes::of(&[Written { at: end, tokens, opens: false }]), false);
+        let joins = plan.loop_joins(&v.constructs[0], None, Writes::of(&WrittenAt::from(vec![Written { at: end, tokens, opens: false }])), false);
         let arms = joins.into_iter().find(|j| j.role == JoinRole::Head).expect("a head").arms;
-        arms.into_iter().map(|a| a.at).collect::<Vec<_>>()
+        let arms = plan.spelled_out(arms, Writes::of(&WrittenAt::from(vec![Written { at: end, tokens, opens: false }])));
+        let mut at: Vec<Point> = arms.into_iter().map(|a| a.at).collect();
+        at.sort();
+        at
     };
     let entry = Point::new(0, 9);
 
@@ -170,4 +173,43 @@ fn a_write_past_the_branch_that_ends_a_body_ends_the_pass() {
     let assign = sp((0, 20), (0, 38));
     let around = view(branch(sp((0, 12), (0, 38)), sp((0, 12), (0, 14)), &[(assign, false)]), Vec::new());
     assert_eq!(head(&around, assign), vec![entry, Point::new(0, 14), end], "the test holding skips the write");
+}
+
+/// `a && b && c && …`: past the whole, control came by its last term, or by a
+/// way out of the test before it that never reached the term, which the join
+/// names. However long the test, no join spells the ways of the links inside.
+#[test]
+fn a_join_names_the_ways_of_the_test_before_it() {
+    let term = |i: usize| sp((0, 10 * i), (0, 10 * i + 5));
+    let upto = |i: usize| sp((0, 0), (0, 10 * i + 5));
+    let paths = |terms: usize| {
+        let view = ControlView {
+            constructs: (1..terms).map(|i| branch(upto(i), upto(i - 1), &[(term(i), true)])).collect(),
+            labels: Vec::new(),
+            leaves: Vec::new(),
+            gates: Vec::new(),
+            bodies: Vec::new(),
+            returns: Vec::new(),
+            raises: Vec::new(),
+        };
+        let plan = JoinPlan::new(&view);
+        let whole = view.constructs.last().expect("two terms or more");
+        after(&plan, whole).iter().map(|p| (p.at, p.from.is_some())).collect::<Vec<_>>()
+    };
+    assert_eq!(paths(4), vec![(term(2).end, true), (term(3).end, false)]);
+}
+
+/// A write is found by where it lands and by the code its tokens are in,
+/// whichever order the writes were met in.
+#[test]
+fn a_places_writes_are_found_by_where_they_are() {
+    let write = |at: usize, from: usize, to: usize| Written { at: Point::new(0, at), tokens: sp((0, from), (0, to)), opens: false };
+    let writes = WrittenAt::from(vec![write(90, 5, 80), write(20, 10, 12), write(50, 40, 42)]);
+    let landing = |from: usize, to: usize| writes.landing_in(sp((0, from), (0, to))).iter().map(|w| w.at.column).collect::<Vec<_>>();
+    assert_eq!(landing(20, 50), [20, 50], "both ends count");
+    assert!(landing(21, 49).is_empty());
+    assert!(landing(60, 10).is_empty(), "a region that ends before it starts");
+    assert!(writes.made_in(sp((0, 8), (0, 15))));
+    assert!(writes.made_in(sp((0, 4), (0, 15))), "the first write to start is not the one inside");
+    assert!(!writes.made_in(sp((0, 13), (0, 41))), "the second write runs past it");
 }

@@ -3158,6 +3158,42 @@ template <typename T> struct formatter<T*, char> { int fmt_partial(); };
     );
 }
 
+/// What a member of a template instance gives is read off the
+/// specialization the instance picks, used directly or stored first: a
+/// method's return and a field, on a partial one and a full one.
+#[test]
+fn a_stored_member_of_a_specialization_dispatches_as_a_direct_one() {
+    let fa = cpp_fa(
+        "struct Widget { void spin(); };
+template <typename T, typename C> struct codec { int parse(); };
+template <typename T> struct codec<T*, char> { T deref(); T held; };
+template <> struct codec<int, char> { Widget whole(); };
+void use_them() {
+    codec<Widget*, char> cp;
+    cp.deref().spin();
+    auto a = cp.deref();
+    a.spin();
+    cp.held.spin();
+    auto b = cp.held;
+    b.spin();
+    codec<int, char> ce;
+    ce.whole().spin();
+    auto c = ce.whole();
+    c.spin();
+}
+",
+    );
+    let policy = crate::model::file_analysis::ReceiverPolicy::Navigate;
+    let on: Vec<(usize, Option<String>)> = fa
+        .refs()
+        .iter()
+        .filter(|r| r.target_name == "spin")
+        .map(|r| (r.span.start.row, fa.receiver_classes(r, None, policy).single().map(str::to_string)))
+        .collect();
+    let widget = || Some("Widget".to_string());
+    assert_eq!(on, vec![(6, widget()), (8, widget()), (9, widget()), (11, widget()), (13, widget()), (15, widget())]);
+}
+
 #[test]
 fn cpp_out_of_line_template_member_joins_base_class() {
     let fa = cpp_fa(
@@ -3636,20 +3672,20 @@ template <> struct codec<int, char> {
     };
     // exact beats partial beats primary
     assert_eq!(
-        fa.dispatch_class_of(&inst("codec<int, char>"), None).as_deref(),
+        inst("codec<int, char>").dispatch_class(&fa.classes_in_reach(None)).as_deref(),
         Some("codec<int, char>")
     );
     assert_eq!(
-        fa.dispatch_class_of(&inst("codec<Widget*, char>"), None).as_deref(),
+        inst("codec<Widget*, char>").dispatch_class(&fa.classes_in_reach(None)).as_deref(),
         Some("codec<T*, char>")
     );
     assert_eq!(
-        fa.dispatch_class_of(&inst("codec<vector<int>, char>"), None).as_deref(),
+        inst("codec<vector<int>, char>").dispatch_class(&fa.classes_in_reach(None)).as_deref(),
         Some("codec<vector<T>, char>"),
         "nested pattern (the formatter<vector<T>> shape)"
     );
     assert_eq!(
-        fa.dispatch_class_of(&inst("codec<double, double>"), None).as_deref(),
+        inst("codec<double, double>").dispatch_class(&fa.classes_in_reach(None)).as_deref(),
         Some("codec"),
         "no spec matches → primary"
     );
@@ -4439,7 +4475,7 @@ fn cpp_inline_methods_share_the_writes_of_a_member() {
     let fa = crate::build::language_driver::LanguageRegistry::compiled().for_path(std::path::Path::new("a.cpp")).unwrap().analyze(&src);
     let arms = fa.witnesses.all().iter().filter(|w| matches!(&w.attachment, WitnessAttachment::Join { role: JoinRole::Entry | JoinRole::Shared, .. })).count();
     // bodies that each listed every write they see would hold 703
-    assert_eq!(arms, 419);
+    assert_eq!(arms, 363);
     assert_eq!(fa.sub_return_type_at_arity("f36", Some(0)).map(|t| fa.render_type(&t)).as_deref(), Some("Numeric"));
 }
 

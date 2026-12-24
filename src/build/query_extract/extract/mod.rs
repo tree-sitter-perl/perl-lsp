@@ -18,8 +18,6 @@ mod members;
 mod narrowing;
 mod refs;
 mod scopes;
-#[cfg(test)]
-pub(super) use narrowing::statements_listed;
 
 /// One capture, as a fact on the node it tags: the node's site, its span,
 /// and what the match said there.
@@ -326,6 +324,7 @@ fn family(cap: Capture) -> Family {
         | C::MacroAlias(_)
         | C::Tmpl(_)
         | C::Mark(_)
+        | C::Tag(_)
         | C::Space { .. } => Family::Defs,
         C::Ref(_) | C::RefSpelled => Family::Refs,
         C::Member(_) | C::MemberOp(_) | C::Arity(_) => Family::Members,
@@ -503,15 +502,15 @@ fn record_matches<'t>(
 ) -> (links::Links<'t>, Vec<(tree_sitter::Node<'t>, Capture, usize, usize)>) {
     let mut links = links::Links::default();
     let mut captured = Vec::new();
-    let mut cursor = QueryCursor::new();
-    let mut matches = cursor.matches(&compiled.query, root, source);
+    let mut tags = super::vocab::Tags::default();
     let mut match_counter = 0usize;
     let cap_of = |c: &tree_sitter::QueryCapture| compiled.captures[c.index as usize];
-    while let Some(m) = matches.next() {
+    crate::build::query_run::each_match(&compiled.query, root, source, crate::build::query_run::From::Tree, |m| {
         if !crate::build::query_predicates::admits(&compiled.query, m, || syntax) {
-            continue;
+            return;
         }
         match_counter += 1;
+        tags.ask(match_counter, m, &compiled.tag_asks[m.pattern_index]);
         let from = m.captures.iter().find_map(|c| match cap_of(c) {
             Some(Capture::LinkFrom(walk)) => Some((walk, c.node)),
             _ => None,
@@ -524,6 +523,7 @@ fn record_matches<'t>(
                         links.record(walk, from, rel, c.node);
                     }
                 }
+                Some(Capture::Tag(tag)) => tags.say(c.node, tag),
                 Some(Capture::Deref(level)) => links.mark_level(c.node, level),
                 Some(Capture::DerefLeaf(def)) => links.mark_leaf(c.node, def),
                 // A wildcard also matches the grammar's extras (a comment),
@@ -533,7 +533,9 @@ fn record_matches<'t>(
                 Some(cap) => captured.push((c.node, cap, match_counter, m.pattern_index)),
             }
         }
-    }
+    });
+    let refused = tags.refused();
+    captured.retain(|(_, _, match_id, _)| !refused.contains(match_id));
     (links, captured)
 }
 

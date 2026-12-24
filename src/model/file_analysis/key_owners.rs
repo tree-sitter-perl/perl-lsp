@@ -343,9 +343,9 @@ impl FileAnalysis {
         if let Some(enclosing) = enclosing_call.filter(|c| column_place && matches!(c.kind, RefKind::MethodCall { .. })) {
             let verb = enclosing.unqualified_target_name(self.names());
             if let Some(owner) = self
-                .method_call_invocant_type(enclosing, module_index)
+                .method_call_invocant_top(enclosing, module_index)
                 .filter(|t| self.is_column_keyed_verb(verb) && t.keys_by_columns())
-                .and_then(|t| self.key_class_of(&t, module_index))
+                .and_then(|t| t.key_class(&self.classes_in_reach(module_index)))
                 .map(|class| HashKeyOwner::Bridged { class })
             {
                 return KeyOwners::of(owner);
@@ -394,8 +394,8 @@ impl FileAnalysis {
         // callee returns.
         if let Some(call) = key_ref.value_key_call() {
             let class = self
-                .method_call_return_type_via_bag(call.0 as usize, module_index)
-                .and_then(|t| self.key_class_of(&t, module_index));
+                .call_top(call.0 as usize, module_index)
+                .and_then(|t| t.key_class(&self.classes_in_reach(module_index)));
             return match class {
                 Some(class) => KeyOwners::of(HashKeyOwner::Class(class)),
                 None => match self.refs.get(call.0 as usize) {
@@ -460,7 +460,7 @@ impl FileAnalysis {
         chase: &mut KeyChase,
     ) -> KeyOwners {
         if let Some(place) = &place {
-            if let Some(class) = self.subject_type_at(place, read, module_index).and_then(|t| self.key_class_of(&t, module_index)) {
+            if let Some(class) = self.place_top(place, read, module_index).and_then(|t| t.key_class(&self.classes_in_reach(module_index))) {
                 return KeyOwners::of(HashKeyOwner::Class(class));
             }
         }
@@ -516,7 +516,7 @@ impl FileAnalysis {
         if stated.iter().any(|p| matches!(p, WitnessPayload::Composite(c) if matches!(**c, Composite::Hash { .. }))) {
             return KeyOwners::literal(holder);
         }
-        if let Some(class) = self.expr_type_at_span(value, module_index).and_then(|t| self.key_class_of(&t, module_index)) {
+        if let Some(class) = self.expr_top(value, module_index).and_then(|t| t.key_class(&self.classes_in_reach(module_index))) {
             return KeyOwners::of(HashKeyOwner::Class(class));
         }
         chase.through.push(at);

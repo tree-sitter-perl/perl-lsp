@@ -578,12 +578,12 @@ fn run_one(
             let (_s, _t, analysis) = parse_file(file)?;
             resolve_imports_blocking(idx, &analysis);
             if let Some(r) = analysis.ref_at(point) {
-                if let Some(ty) = analysis.inferred_type_via_bag_ctx(&r.target_name, r.read_point(), Some(idx)) {
+                if let Some(ty) = analysis.variable_type_whole(&r.target_name, r.read_point(), Some(idx)) {
                     return Ok(file_analysis::format_inferred_type(&ty));
                 }
             }
             if let Some(sym) = analysis.symbol_at(point) {
-                if let Some(ty) = analysis.inferred_type_via_bag_ctx(&sym.name, crate::model::witnesses::ReadPoint::position(point), Some(idx)) {
+                if let Some(ty) = analysis.variable_type_whole(&sym.name, crate::model::witnesses::ReadPoint::position(point), Some(idx)) {
                     return Ok(file_analysis::format_inferred_type(&ty));
                 }
             }
@@ -598,12 +598,14 @@ fn run_one(
                 let canon = doc.path.as_ref().map(CanonicalPath::resolve);
                 tphase!("completion_items", backend::pack_completion(
                     ws, &doc.analysis, &doc.text, &doc.tree, point, doc.language,
-                    canon.as_ref(), idx, Some(&doc.held_callee)))
+                    canon.as_ref(), idx, Some(&doc.held_callee),
+                    symbols::MethodTypes::InList))
             } else {
                 tphase!("completion_items", symbols::completion_items(
                     ws, &open_docs::FileKey::Path(CanonicalPath::resolve(file)),
                     &doc.analysis, &doc.tree, &doc.text, pos, idx,
-                    Some(doc.stable_outline.package_lines())))
+                    Some(doc.stable_outline.package_lines()),
+                    symbols::MethodTypes::InList))
             };
             let mut out = String::new();
             for it in &items {
@@ -1490,7 +1492,7 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
             .iter()
             .map(|p| {
                 let inferred = analysis
-                    .inferred_type_via_bag_ctx(&p.name, crate::model::witnesses::ReadPoint::position(probe), Some(&module_index))
+                    .variable_type_whole(&p.name, crate::model::witnesses::ReadPoint::position(probe), Some(&module_index))
                     .as_ref()
                     .map(file_analysis::format_inferred_type);
                 serde_json::json!({
@@ -1585,7 +1587,7 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
                 ) {
                     continue;
                 }
-                let Some(t) = analysis.inferred_type_via_bag_ctx(name, crate::model::witnesses::ReadPoint::position(w.span.start), Some(&module_index)) else { continue };
+                let Some(t) = analysis.variable_type_whole(name, crate::model::witnesses::ReadPoint::position(w.span.start), Some(&module_index)) else { continue };
                 vars_in_scope.push(serde_json::json!({
                     "var": name,
                     "type": file_analysis::format_inferred_type(&t),

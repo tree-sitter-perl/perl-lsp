@@ -366,7 +366,7 @@ impl FileAnalysis {
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Option<String> {
         let render = |analysis: &FileAnalysis, sym: &Symbol| {
-            let base = match analysis.inferred_type_via_bag_ctx(field, crate::model::witnesses::ReadPoint::position(sym.span.end), module_index)
+            let base = match analysis.variable_type_whole(field, crate::model::witnesses::ReadPoint::position(sym.span.end), module_index)
             {
                 Some(ty) => format!("{}: {}", field, self.display_type_of(sym, &ty)),
                 None => field.to_string(),
@@ -564,7 +564,7 @@ impl FileAnalysis {
         // a role-contract param type (`$c` in a Catalyst action) resolve
         // through cross-file ancestry via the `ReceiverGated` gate.
         if matches!(sym.kind, SymKind::Variable | SymKind::Field) {
-            let read = self.inferred_type_via_bag_ctx(&sym.name, at, module_index);
+            let read = self.variable_type_whole(&sym.name, at, module_index);
             let read = match demanded {
                 Some(by) => Some(read.unwrap_or(InferredType::Unknown).used(by, &super::Unordered)),
                 None => read,

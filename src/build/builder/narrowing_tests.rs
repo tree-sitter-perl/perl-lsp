@@ -563,9 +563,9 @@ fn a_test_after_a_write_holds_where_the_one_before_it_ended() {
 fn a_test_written_after_its_arm_never_reads_the_arm() {
     // Each body with the type `$i` reads at each of its spellings, in order.
     for (body, want) in [
-        ("return $i->{m} if $i && $i->{m};", ["nothing"; 3]),
-        ("$h->{g} = $i->{m} if $i && exists $i->{m};", ["nothing"; 3]),
-        ("return '' unless $h ? $i->{w} : ($i->{w} //= 1); $i->go;", ["nothing", "nothing", "HashRef|…"]),
+        ("return $i->{m} if $i && $i->{m};", ["HashRef", "unknown", "unknown"]),
+        ("$h->{g} = $i->{m} if $i && exists $i->{m};", ["HashRef", "unknown", "unknown"]),
+        ("return '' unless $h ? $i->{w} : ($i->{w} //= 1); $i->go;", ["nothing", "unknown", "{ w: Hopefully<Numeric|…>, … }|…"]),
     ] {
         let fa = build_fa(&format!("package P;\nour %INFO;\nsub f {{\n    my ($h) = @_;\n    my $i = $INFO{{$h}};\n{body}\n}}"));
         let reads: Vec<String> = body
@@ -910,6 +910,17 @@ fn narrow_elsif_else_defined_is_undef() {
         Some(InferredType::Undef),
         "then-block is not Undef (defined holds)",
     );
+}
+
+/// A write in one arm ends what the test said of the variable there and
+/// nowhere else: the next arm runs only when the first did not.
+#[test]
+fn a_rebind_in_one_arm_leaves_the_later_arms_their_fact() {
+    let fa = build_fa(
+        "package P;\nsub f {\n    my ($x, $c) = @_;\n    if (defined $x) {\n        $x = 1;\n    } elsif ($c) {\n        $x = 'a';\n        my $b = $x;\n    } else {\n        my $z = $x;\n    }\n}",
+    );
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(7, 16)), Some(InferredType::String), "rebound in this arm");
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(9, 16)), Some(InferredType::Undef), "neither write ran");
 }
 
 #[test]

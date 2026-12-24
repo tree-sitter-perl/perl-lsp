@@ -275,24 +275,50 @@ fn keys_that_share_one_system_are_cut_by_what_they_write() {
         let subs: String = (0..subs).map(|i| format!("sub p{i} {{\n{}}}\n", reads(i))).collect();
         analyze(&format!("package P;\nmy %own;\nsub load {{ $own{{T}} = decode($_[0]); }}\n{subs}1;\n"))
     };
-    let needed = |fa: &FileAnalysis| (1..).find(|&copies| fa.edge_answers_within(&Spell { nameless: &[] }, copies).is_some());
-    let (few, many) = (needed(&file(1)), needed(&file(3)));
-    assert!(few < many && few <= Some(MOST_COPIES), "{few:?} copies, then {many:?}");
+    let within = |subs: usize| file(subs).edge_answers_said(&Spell { nameless: &[] }, 2, &mut Equations::default()).is_some();
+    assert_eq!([1, 6].map(within), [true, false]);
 }
 
-/// Each call that may end the sub leaves one more arm of `$o`, and its
-/// equation names every arm before it. The keys of `$o` share those equations,
-/// so in a long sub what they write is many times the file, though the
-/// equations are few: such a file is cut, and a short one says every answer.
+/// Each line asks what the one before it left in the variable, a call another
+/// file decides. The answers name each other, so each line is worked out once
+/// and its equations are read once, however many lines come after it.
 #[test]
-fn equations_that_each_name_every_arm_before_them_are_cut_by_their_size() {
-    let answered = |lines: usize| {
-        let calls: String = (0..lines).map(|i| format!("h($o->{{b{i}}}) if $o->{{a{i}}};\n")).collect();
-        let fa = analyze(&format!("package S;\nsub f {{\nmy ($o) = @_;\n{calls}return 1;\n}}\n1;\n"));
-        fa.edge_answers(&Spell { nameless: &[] }).is_some()
+fn a_run_of_calls_another_file_decides_is_read_once_a_line() {
+    let cost = |line: &str, lines: usize| {
+        let fa = analyze(&format!("package P;\nsub f {{\nmy ($x, $y) = @_;\n{}return $x;\n}}\n1;\n", line.repeat(lines)));
+        let before = crate::model::witnesses::query_rec_bodies();
+        let mut said = Equations::default();
+        let whole = fa.edge_answers_said(&Spell { nameless: &[] }, MOST_COPIES, &mut said).is_some_and(|e| e.whole);
+        assert!(whole, "{line}");
+        (crate::model::witnesses::query_rec_bodies() as i64 - before as i64, said.read() as i64)
     };
-    assert!(answered(2), "a short sub is no more than its file");
-    assert!(!answered(20), "20 calls write 44 equations of up to 20 arms for each of 40 keys");
+    // The most answers worked out and equations read for each line past the fourth.
+    let most = [
+        ("$x = $x->leaf if $y->ok;\n", (22, 13)),
+        ("$x = $x->leaf($y) if $y->ok;\n", (58, 23)),
+        ("$x = $x->{leaf} if $y->ok;\n", (29, 5)),
+        ("$x = R->new if $y->ok; $x = $x->leaf;\n", (17, 8)),
+    ];
+    for (line, (answers, equations)) in most {
+        let (few, many) = (cost(line, 4), cost(line, 24));
+        let each = ((many.0 - few.0) as f64 / 20.0, (many.1 - few.1) as f64 / 20.0);
+        assert!(each.0 <= answers as f64 && each.1 <= equations as f64, "each line of {line} works out {} answers and reads {} equations", each.0, each.1);
+    }
+}
+
+/// An equation counts for every type it holds, not for one: a file whose few
+/// equations each hold many is cut by what they write, not by how many they
+/// are.
+#[test]
+fn an_answer_is_counted_by_every_type_it_holds() {
+    let written = |classes: u32| {
+        let slots: Vec<_> = (0..classes).map(|i| InferredType::ClassName(format!("A{i}"))).collect();
+        let list = InferredType::Sequence(Seq::tuple(slots.into(), ListForm::Values));
+        let mut said = Equations::default();
+        said.answer(&list, &Spell { nameless: &[] }).expect("nothing is spent");
+        (said.read(), said.written())
+    };
+    assert_eq!([written(1), written(40)], [(1, 2), (1, 41)]);
 }
 
 /// A slot the file only writes to is asked by the files that read it, and so
@@ -315,6 +341,29 @@ fn what_an_edit_puts_in_a_slot_no_read_here_names_shows_in_the_surface() {
         }
         assert_eq!(with("Aa->new"), with("Aa->new"), "{shape}");
     }
+}
+
+/// Cost: 58 questions a call, past any number of calls. Whether each call in
+/// a loop comes back is another file's to say, so the loop never has a value
+/// here; it is worked out once all the same, and every question after reads
+/// it by name.
+#[test]
+fn a_loop_other_files_decide_is_worked_out_once() {
+    let cost = |arms: usize| {
+        let mut src = String::from("package Tree;\nsub parse {\n  my ($self, $tokens) = @_;\n  my @left;\n  while (@$tokens) {\n    my $token = shift @$tokens;\n");
+        for i in 0..arms {
+            let word = if i == 0 { "if" } else { "elsif" };
+            src.push_str(&format!("    {word} ($token eq 'AND{i}') {{\n      my @right = $self->parse($tokens);\n      @left = [ $token => [ @left, @right ] ];\n    }}\n"));
+        }
+        src.push_str("  }\n  return @left;\n}\n1;\n");
+        let fa = analyze(&src);
+        let before = crate::model::witnesses::query_rec_bodies();
+        let answers = fa.edge_answers(&Spell { nameless: &[] }).expect("within the copies a file may write");
+        assert!(answers.whole);
+        crate::model::witnesses::query_rec_bodies() - before
+    };
+    let (few, some, many) = (cost(8), cost(16), cost(32));
+    assert_eq!((some - few, many - some), (8 * 58, 16 * 58));
 }
 
 /// Subs that share a name (every unnamed one of a package does) are told

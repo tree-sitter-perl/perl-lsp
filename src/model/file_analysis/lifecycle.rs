@@ -282,6 +282,7 @@ impl FileAnalysis {
             file: _, // names a recursion's declarations: presentation
             scopes,
             symbols,
+            pack, // only what a dispatch reads of it, below
             index: _,             // other files' answers, never the row's
             package_parents: _,   // `packages`, below
             app_surface_consumers,
@@ -290,9 +291,11 @@ impl FileAnalysis {
             member_spaces: _,
             iteration: _,
         } = self.bag_context(None);
-        // Order-free: the table is a map.
+        // Order-free: each table is a map.
         let packages = self.packages.iter().fold(0u64, |acc, p| acc.wrapping_add(wire_hash(&p)));
-        wire_hash(&(self.witnesses.sealed_fingerprint(), scopes, symbols, packages, app_surface_consumers, &self.language))
+        let specializes = pack.specializes.iter().fold(0u64, |acc, s| acc.wrapping_add(wire_hash(&s)));
+        let templates = pack.template_params.iter().fold(specializes, |acc, t| acc.wrapping_add(wire_hash(&t)));
+        wire_hash(&(self.witnesses.sealed_fingerprint(), scopes, symbols, packages, templates, app_surface_consumers, &self.language))
     }
 
     /// Name the bag this copy holds (`BagId`): run by whatever last wrote
@@ -398,7 +401,6 @@ impl FileAnalysis {
     /// pays, and what a sweep pays once per file it reads a receiver in
     /// (`SweepReceivers::file_pass`). The cost pins measure it.
     pub(crate) fn resolve_every_receiver(&self, module_index: Option<&dyn CrossFileLookup>) {
-        let _pass = super::ResolvePass::open(self, module_index);
         let _answers = self.query_pass(module_index);
         let mut order: Vec<&Ref> = self.refs.every().filter(|r| r.member_site().is_some()).collect();
         order.sort_by_key(|r| (r.span.start, r.span.end));
@@ -515,7 +517,7 @@ impl FileAnalysis {
             }
         }
         for (idx, sid) in handler_resolutions {
-            self.refs[idx].link_owned_symbol(sid);
+            self.refs.link_owned_symbol(idx, sid);
         }
 
         self.refs.rebuild_indices(&self.pack.names);

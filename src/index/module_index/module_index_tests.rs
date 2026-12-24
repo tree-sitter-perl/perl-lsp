@@ -147,6 +147,42 @@ fn symbols_present_rehydrates_evicted_symbols_never_absence_by_eviction() {
     );
 }
 
+/// A member list reads a class's fields out of every file declaring it, and a
+/// field is a symbol: a whole copy would fill the cache with type facts nobody
+/// reads and push out the copies the next file needs.
+#[test]
+fn listing_a_classs_fields_loads_no_type_facts() {
+    use crate::index::pack_bag_cache::PackBagCache;
+    use crate::model::file_analysis::{Acquire, CrossFileLookup, Residency};
+    use std::sync::Mutex;
+    let full = parse_source_to_cached("use v5.38; use feature 'class';\nclass Widget {\n    field $size;\n    method grow { return 1 }\n}\n1;\n", "Widget");
+    let asked: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let (log, stored) = (asked.clone(), full.analysis.clone());
+    let cache = Arc::new(PackBagCache::new(8 * 1024 * 1024, move |_p: &std::path::Path, want_bag: bool| {
+        log.lock().unwrap().push(want_bag);
+        let mut copy = (*stored).clone();
+        if !want_bag {
+            copy.evict_to(Residency::RowsOnly);
+        }
+        Ok(copy)
+    }));
+    let idx = ModuleIndex::new_for_cli().with_bag_cache(cache);
+    let mut stripped = (*full.analysis).clone();
+    stripped.evict_to(Residency::Skeleton);
+    idx.insert_cache("Widget", Some(Arc::new(CachedModule::new(full.path.clone(), Arc::new(stripped)))));
+    assert!(!idx.visible_def_candidates("Widget", Acquire::Held).is_empty(), "the class's file is a candidate");
+
+    let asker = parse_source_to_cached("1;\n", "Asker").analysis.clone();
+    let fields: Vec<String> = asker
+        .complete_members_for_class("Widget", Some(&idx), None, true, None)
+        .into_iter()
+        .map(|c| c.label)
+        .filter(|l| l.contains("size"))
+        .collect();
+    assert_eq!(fields, ["$size"]);
+    assert!(!asked.lock().unwrap().contains(&true), "loads that wanted type facts: {:?}", asked.lock().unwrap());
+}
+
 /// The refs-axis reader's resident fast path: a bag-only-evicted copy (the
 /// @INC strip leaves refs AND symbols resident) answers with the resident
 /// arc — no decode. The panicking loader is the proof.
@@ -4418,4 +4454,48 @@ fn a_scope_is_named_by_the_file_it_serves() {
     let (first, again, other) = (scope(&one), scope(&one), scope(&two));
     assert_eq!(first.identity(), again.identity());
     assert_ne!(first.identity(), other.identity());
+}
+
+/// `Base`'s methods as `Kid` inherits them, and `Kid`'s file as an editor
+/// holds it, under an index that keeps stored rows: `Kid`'s for `str` says no
+/// more than "the method of `Kid`", which is the question being asked.
+fn kid_of_base() -> (&'static str, Arc<FileAnalysis>, ModuleIndex) {
+    let base = "package Base;\nsub str { return 'x' }\nsub me { my $self = shift; return $self }\n1;\n";
+    let kid = "package Kid;\nuse parent 'Base';\nsub own { my $self = shift; $self->str; $self->me }\n1;\n";
+    let idx = index_keeping_rows_in_memory();
+    for (name, src) in [("Base", base), ("Kid", kid)] {
+        idx.register_workspace_module(format!("/w/{name}.pm").into(), parse_source_to_cached(src, name).analysis.clone());
+    }
+    (kid, parse_source_to_cached(kid, "Kid").analysis.clone(), idx)
+}
+
+#[test]
+fn a_member_list_shows_what_an_inherited_method_returns() {
+    let (_, open, idx) = kid_of_base();
+    let row = |method: &str| crate::model::file_analysis::MethodRow { class: "Kid".into(), method: method.into(), from: Some("Base".into()) };
+    assert_eq!(open.typed_rows(&[row("str"), row("me")], Some(&idx)), ["Kid (from Base) → String", "Kid (from Base) → Kid"]);
+}
+
+/// `me` gives back the object it is called on, a `Kid`. The declaration alone
+/// says `Base`, which is what a hover falls back to.
+#[test]
+fn hover_shows_what_an_inherited_method_returns() {
+    let (src, open, idx) = kid_of_base();
+    let line = src.lines().nth(2).unwrap();
+    for (call, returns) in [("->str", "*returns: String*"), ("->me", "*returns: Kid, its receiver")] {
+        let at = tree_sitter::Point::new(2, line.find(call).unwrap() + 2);
+        let hover = open.hover_info(at, src, Some(&idx)).unwrap();
+        assert!(hover.contains(returns), "{call}: {hover}");
+    }
+}
+
+/// Another file may add methods to a class (`package Kid;` reopened). The
+/// class's own file knows nothing of them, and is asked first.
+#[test]
+fn a_member_list_shows_what_a_method_added_by_another_file_returns() {
+    let (_, open, idx) = kid_of_base();
+    let added = "package Kid;\nsub lit { return 'x' }\nsub also { my $self = shift; return $self }\n1;\n";
+    idx.register_workspace_module("/w/kid/Added.pm".into(), parse_source_to_cached(added, "Added").analysis.clone());
+    let row = |method: &str| crate::model::file_analysis::MethodRow { class: "Kid".into(), method: method.into(), from: None };
+    assert_eq!(open.typed_rows(&[row("lit"), row("also")], Some(&idx)), ["Kid → String", "Kid → Kid"]);
 }

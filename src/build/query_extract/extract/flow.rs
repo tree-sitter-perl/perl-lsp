@@ -314,7 +314,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             let end = ad
                 .around(e)
                 .map(|a| &ad.events()[a])
-                .filter(|a| matches!(a.cap, Capture::Ctl(c) if c.is_arm()))
+                .filter(|a| matches!(a.cap, Capture::Ctl(c) if c.is_arm() || c == CtlCap::BranchLater))
                 .min_by_key(|a| ad.width(a))
                 .filter(|a| !before(a.start, scope.start))
                 .map_or(scope.end, |a| a.end);
@@ -939,13 +939,15 @@ pub(super) fn finish(st: &mut ExtractState) {
     // the slot taken off.
     for list in ad.by_match().filter(|e| e.cap == Capture::Edit(EditCap::List)) {
         let mid = list.match_id;
+        // A computed or negative position may be the front.
+        let at = ad.in_match(mid, Capture::Edit(EditCap::At)).and_then(|c| c.text.trim().parse().ok()).unwrap_or(0);
         let edits = [
             (EditCap::Append, WriteKey::Append),
             (EditCap::Prepend, WriteKey::Prepend),
             (EditCap::Shift, WriteKey::Shift),
             (EditCap::Pop, WriteKey::Pop),
             (EditCap::Extend, WriteKey::Extend),
-            (EditCap::Insert, WriteKey::Insert),
+            (EditCap::Insert, WriteKey::Insert(at)),
             (EditCap::Clear, WriteKey::Clear),
             (EditCap::Merge, WriteKey::Merge),
             (EditCap::Reorder, WriteKey::Reorder),

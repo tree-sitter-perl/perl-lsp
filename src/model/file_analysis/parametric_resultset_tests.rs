@@ -109,7 +109,7 @@ $schema->resultset('Schema::Result::Users');
         .expect("resultset MethodCall ref");
 
     let ty = fa
-        .method_call_return_type_via_bag(rs_idx, None)
+        .call_value_type(rs_idx, None)
         .expect("resultset's return type is bag-resolvable");
 
     match ty {
