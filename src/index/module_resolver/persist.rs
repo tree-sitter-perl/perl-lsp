@@ -106,8 +106,7 @@ const DEFAULT_WRITE_QUEUE_DEPTH: usize = 2048;
 /// than a transaction would serialize the walk against every commit.
 pub(crate) fn write_queue_depth() -> usize {
     crate::util::settings::Cap::WriteQueue
-        .number()
-        .unwrap_or(DEFAULT_WRITE_QUEUE_DEPTH)
+        .or_stock(DEFAULT_WRITE_QUEUE_DEPTH)
         .max(PERSIST_CHUNK)
 }
 

@@ -98,10 +98,7 @@ impl ModuleIndex {
         };
         // Measurement-only override for ghost-stats cap experiments
         // (`PERL_LSP_BAG_CACHE_MB`); unset ⇒ the stock 128 MiB.
-        let cap_bytes = crate::util::settings::Cap::BagCache
-            .number()
-            .map(|mb| mb * 1024 * 1024)
-            .unwrap_or(128 * 1024 * 1024);
+        let cap_bytes = crate::util::settings::Cap::BagCache.bytes_or_stock(128);
         self.set_bag_cache(Arc::new(crate::index::pack_bag_cache::PackBagCache::new_labeled(
             cap_bytes,
             "perl-hub",

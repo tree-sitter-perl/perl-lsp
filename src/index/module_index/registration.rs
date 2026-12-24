@@ -228,18 +228,14 @@ pub(super) fn sweep_probes_for(core: u64, stamp: u64) -> Option<(Arc<CoreProbes>
 
 /// Opens the sweep-wide row-probe store; drops it on drop.
 /// `PERL_LSP_SWEEP_PROBE_MEMO_ENTRIES` caps admitted entries per index
-/// (default 1M, ~200 B each; 0 leaves it closed — the A/B control).
+/// (default 1M, ~200 B each).
 pub struct SweepProbeGuard(());
 
 impl SweepProbeGuard {
     pub fn open() -> Self {
-        let cap = crate::util::settings::Cap::SweepProbes
-            .number()
-            .unwrap_or(1_000_000);
-        if cap != 0 {
-            if let Ok(mut slot) = SWEEP_PROBES.write() {
-                *slot = Some(SweepProbes { cap, cores: DashMap::new() });
-            }
+        let cap = crate::util::settings::Cap::SweepProbes.or_stock(1_000_000);
+        if let Ok(mut slot) = SWEEP_PROBES.write() {
+            *slot = Some(SweepProbes { cap, cores: DashMap::new() });
         }
         SweepProbeGuard(())
     }
@@ -282,22 +278,19 @@ static SWEEP_PROVIDERS: std::sync::RwLock<Option<SweepProviders>> =
     std::sync::RwLock::new(None);
 
 /// Opens the shared provider cache for one batch sweep; drops it on drop.
-/// `PERL_LSP_SWEEP_PROVIDER_CACHE_MB` sizes it (default 1024; 0 disables,
-/// which leaves the per-file memo path in sole effect — the A/B control).
+/// `PERL_LSP_SWEEP_PROVIDER_CACHE_MB` sizes it (default 1024).
 pub struct SweepProviderGuard(());
 
 impl SweepProviderGuard {
     pub fn open() -> Self {
-        let mb = crate::util::settings::Cap::SweepProviders.number().unwrap_or(1024) as u64;
-        if mb != 0 {
-            if let Ok(mut slot) = SWEEP_PROVIDERS.write() {
-                *slot = Some(SweepProviders {
-                    stamp: std::sync::atomic::AtomicU64::new(u64::MAX),
-                    map: DashMap::new(),
-                    bytes: std::sync::atomic::AtomicU64::new(0),
-                    budget: mb * 1024 * 1024,
-                });
-            }
+        let budget = crate::util::settings::Cap::SweepProviders.bytes_or_stock(1024) as u64;
+        if let Ok(mut slot) = SWEEP_PROVIDERS.write() {
+            *slot = Some(SweepProviders {
+                stamp: std::sync::atomic::AtomicU64::new(u64::MAX),
+                map: DashMap::new(),
+                bytes: std::sync::atomic::AtomicU64::new(0),
+                budget,
+            });
         }
         SweepProviderGuard(())
     }
@@ -795,12 +788,8 @@ impl ModuleIndex {
         // only overrides for cap-sweep experiments; unset ⇒ the stock bounds.
         static CAPS: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
         let &(enriched_cap, enriched_byte_cap) = CAPS.get_or_init(|| {
-            let entries = crate::util::settings::Cap::EnrichedEntries.number().unwrap_or(64);
-            let bytes = crate::util::settings::Cap::EnrichedBytes
-                .number()
-                .map(|mb| mb * 1024 * 1024)
-                .unwrap_or(128 * 1024 * 1024);
-            (entries, bytes)
+            use crate::util::settings::Cap;
+            (Cap::EnrichedEntries.or_stock(64), Cap::EnrichedBytes.bytes_or_stock(128))
         });
         let path = &cached.path;
         let key = self.enrichment_key_memoized(cached);
@@ -1312,7 +1301,7 @@ impl ModuleIndex {
     /// bytes, when a cache is installed. Opened only by `CorpusSweep`.
     pub(in crate::index) fn size_bag_cache_for_sweep(&self) -> Option<usize> {
         let cache = self.bag_cache_ref()?;
-        if crate::util::settings::Cap::BagCache.number().is_some() {
+        if crate::util::settings::Cap::BagCache.is_pinned() {
             return Some(cache.cap_bytes());
         }
         let source_bytes = self
