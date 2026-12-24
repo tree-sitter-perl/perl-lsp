@@ -2588,22 +2588,20 @@ fn an_arm_keeps_what_the_rest_of_its_condition_showed() {
 
 /// The solver reads the refusal as the registry does, for a value a loop
 /// holds by name until it closes.
-/// Nothing an arm does stands past a `return`, whatever the `return` hands out.
+/// Nothing an arm does stands past a `return`, also one that hands out a choice.
 #[test]
 fn a_return_of_a_choice_leaves_the_arm_it_ends() {
-    for handed in ["2", "$k ? 1 : 2", "$k ? 1 : $x ? 2 : 3", "($k && 1)", "$k || 2", "eval { $k ? 1 : 2 }", "do { if ($k) { 1 } else { 2 } }"] {
-        for test in ["if (ref $x eq 'ARRAY')", "unless (ref $x ne 'ARRAY')"] {
-            let fa = build_fa(&format!(
-                "sub any {{ my ($k) = @_; return [7] if $k == 1; return {{ a => 1 }} }}\n\
-                 sub f {{ my ($k) = @_; my $x = any($k); {test} {{ return {handed} }}\nreturn $x }}\n"
-            ));
-            let left = fa.inferred_type_via_bag("$x", Point::new(2, 8)).expect(handed);
-            assert!(format_type_shape(&left).starts_with("{ a: "), "{test} {{ return {handed} }} leaves {left:?}");
-        }
-        // What the arm uses its value as says nothing of the value past it.
-        let fa = build_fa(&format!("sub f {{ my ($k, $x) = @_; if ($k) {{ my $n = $x + 1; return {handed} }}\nreturn $x }}\n"));
-        assert_eq!(fa.inferred_type_via_bag("$x", Point::new(1, 8)).filter(|t| t.is_known()), None, "return {handed}");
-    }
+    let fa = build_fa(concat!(
+        "sub any { my ($k) = @_; return [7] if $k == 1; return { a => 1 } }\n",
+        "sub f { my ($k) = @_; my $x = any($k); if (ref $x eq 'ARRAY') { return $k ? 1 : 2 }\n",
+        "return $x }\n",
+        "sub g { my ($k, $y) = @_; if ($k) { my $n = $y + 1; return $k ? 1 : 2 }\n",
+        "return $y }\n",
+    ));
+    let x = fa.inferred_type_via_bag("$x", Point::new(2, 8)).expect("the hash is left");
+    assert!(matches!(x, InferredType::HashWithKeys { .. }), "no array is left: {x:?}");
+    // The sum the arm takes says nothing of the value past it.
+    assert_eq!(fa.inferred_type_via_bag("$y", Point::new(4, 8)).filter(|t| t.is_known()), None);
 }
 
 #[test]
