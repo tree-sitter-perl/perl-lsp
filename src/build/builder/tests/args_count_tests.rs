@@ -99,14 +99,18 @@ fn a_bareword_call_of_a_qualified_sub_passes_nothing() {
     assert_eq!(fa.sub_return_type_at_arity("t", None).map(|t| fa.render_type(&t)).as_deref(), STRING);
 }
 
-/// What hover says of a sub is what its own parameters pass it.
+/// Hover asks with no call: the arm every other call takes answers, though
+/// the sub names no parameter but its object.
 #[test]
-fn a_sub_asked_about_with_no_call_is_passed_its_own_parameters() {
-    let fa = build_fa("package R;\nsub m { my ($self, $v) = @_; return 's' if @_ == 2; return {} }\nsub g { my ($x) = @_; return 's' if @_ == 1; return {} }\n1;\n");
-    let of = |name: &str| {
-        let id = fa.symbols().iter().find(|s| s.name == name).expect("the sub").id;
-        fa.symbol_return_type_stated(id, None).map(|t| fa.render_type(&t))
-    };
-    assert_eq!(of("m").as_deref(), STRING);
-    assert_eq!(of("g").as_deref(), STRING);
+fn a_sub_asked_about_with_no_call_answers_its_catch_all_arm() {
+    let fa = build_fa("package R;\nsub path { my $self = shift; return 's' unless @_; $self->{p} = $_[0]; return $self }\n1;\n");
+    let id = fa.symbols().iter().find(|s| s.name == "path").expect("the sub").id;
+    assert_eq!(fa.symbol_return_type_stated(id, None).map(|t| fa.render_type(&t)).as_deref(), Some("R"));
+}
+
+#[test]
+fn a_synthesized_writer_asked_about_with_no_call_answers_its_one_arm() {
+    let fa = build_fa("package R;\nuse Mojo::Base -base;\nhas level => 'info';\n1;\n");
+    let writer = fa.symbols().iter().filter(|s| s.name == "level" && matches!(&s.detail, SymbolDetail::Sub { params, .. } if params.len() == 1)).next().expect("the writer").id;
+    assert_eq!(fa.symbol_return_type_stated(writer, None).map(|t| fa.render_type(&t)).as_deref(), Some("R"));
 }

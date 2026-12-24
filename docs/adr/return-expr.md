@@ -124,12 +124,9 @@ lookup with no specific call site). The union resolves it by preferring
 `Any` (the catch-all default), falling back to the arm of the call that
 passes nothing or its object alone (`ArgGuard::takes_a_bare_call`, the
 conventional primary for getter + writer pairs), so introspection keeps an
-answer.
-
-`symbol_return_type_stated` further defaults the count from the sub's own
-parameters when the caller doesn't pin one, so a writer finds its own arm.
-The receiver fills the first parameter, except in a synthesized method,
-whose parameters leave it out.
+answer. A union of one arm (a synthesized writer's own symbol) answers it. A
+sub's parameters say nothing of the count: `my $self = shift; return
+$self->{path} unless @_; …; return $self` lists one and takes two.
 
 ### `Operator(RowOf(_))` evaluates to the value-side parametric
 

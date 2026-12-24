@@ -57,24 +57,8 @@ impl FileAnalysis {
         let att = WitnessAttachment::Symbol(sym_id);
         let reg = ReducerRegistry::with_defaults();
         let ctx = self.bag_context(module_index);
-        // A caller that states no count asks for the call the sym's own
-        // params describe: a Mojo writer (one param) answers its `WRITER`
-        // arm, which no call-less question picks. A receiver is the first
-        // value the call passes, so it fills the first param, except in a
-        // synthesized method, whose params leave it out.
-        let resolved_arity = arg_count.or_else(|| {
-            self.symbols
-                .get(sym_id.0 as usize)
-                .and_then(|s| match &s.detail {
-                    SymbolDetail::Sub { params, is_method, .. } => {
-                        let listed = !*is_method || params.iter().any(ParamInfo::is_invocant);
-                        Some(params.len().saturating_sub(usize::from(listed && receiver.is_some())))
-                    }
-                    _ => None,
-                })
-        });
         let q = ReducerQuery::new(&att, Some(&ctx))
-            .with_arity(ArgCount::stated(resolved_arity))
+            .with_arity(ArgCount::stated(arg_count))
             .with_receiver(receiver);
         match reg.query(&self.witnesses, &q) {
             ReducedValue::Type(t) => Some(t),

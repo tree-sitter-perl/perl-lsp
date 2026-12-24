@@ -2133,6 +2133,10 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
                     return eval_return_expr(sub, q);
                 }
             }
+            // A sub with one arm is asked for that arm (a Mojo writer).
+            if let [(_, only)] = &branches[..] {
+                return eval_return_expr(only, q);
+            }
             for (guard, sub) in branches {
                 if guard.takes_a_bare_call() {
                     return eval_return_expr(sub, q);
