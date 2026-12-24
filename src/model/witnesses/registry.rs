@@ -359,6 +359,26 @@ fn visited_key(bag: &WitnessBag, q: &ReducerQuery) -> VisitedKey {
     )
 }
 
+/// `key` of a callable, whatever it was asked for: the arity a call has and
+/// what it wants of the answer pick arms, and what the body reads is walked
+/// the same for all (its questions are keyed by neither). So two calls that
+/// differ in nothing else share the body's frames.
+fn body_key(key: &VisitedKey) -> VisitedKey {
+    let mut body = key.clone();
+    body.3 = None;
+    body.6 = (None, None);
+    body
+}
+
+/// `key` of a callable, whatever its arguments: a round call is asked for
+/// many, and holds how they are counted itself.
+fn round_key(key: &VisitedKey) -> VisitedKey {
+    let mut round = key.clone();
+    round.3 = None;
+    round.6 .1 = None;
+    round
+}
+
 /// `key` holding the point `q` is asked at, for a question whose key holds
 /// none (a non-temporal attachment's) asked at a point. An answer that read
 /// the point is that point's, so it is filed here and found here, never
@@ -368,6 +388,35 @@ fn at_its_point(key: &VisitedKey, q: &ReducerQuery) -> Option<VisitedKey> {
     let mut k = key.clone();
     k.4 = Some(point);
     Some(k)
+}
+
+/// Counts what a frame on `q` reads by payload (`hop.*`), and again for an
+/// `Expr` (`expr_hop.*`), whose recurring shapes are candidates for a
+/// parameterised conclusion.
+fn count_hops(bag: &WitnessBag, q: &ReducerQuery) {
+    let live = frame_window(bag, q);
+    let read: Box<dyn Iterator<Item = &Witness>> = match &live {
+        Some(live) => Box::new(live.iter().copied()),
+        None => Box::new(bag.iter_attachment(&q.attachment)),
+    };
+    let expr = matches!(q.attachment, WitnessAttachment::Expr(_));
+    for w in read {
+        let (hop, expr_hop) = match &w.payload {
+            WitnessPayload::InferredType(_) => ("hop.inferred_type", "expr_hop.inferred_type"),
+            WitnessPayload::Edge(_) => ("hop.edge", "expr_hop.edge"),
+            WitnessPayload::Invoke { .. } => ("hop.invoke", "expr_hop.invoke"),
+            WitnessPayload::ReturnExpr(_) => ("hop.return_expr", "expr_hop.return_expr"),
+            WitnessPayload::Fact { .. } => ("hop.fact", "expr_hop.fact"),
+            WitnessPayload::Derivation => ("hop.derivation", "expr_hop.derivation"),
+            WitnessPayload::Custom { .. } => ("hop.custom", "expr_hop.custom"),
+            WitnessPayload::Projected { .. } => ("hop.projected", "expr_hop.projected"),
+            _ => ("hop.other", "expr_hop.other"),
+        };
+        crate::util::ghost_stats::count(hop);
+        if expr {
+            crate::util::ghost_stats::count(expr_hop);
+        }
+    }
 }
 
 /// How much of an answer its reader reads. A value leaving its bag leaves
@@ -1225,7 +1274,7 @@ impl FoldMemoScope<'static> {
     /// can keep such answers.
     pub(crate) fn enter_unless_open() -> Option<Self> {
         let open = FOLD_MEMO.with(|m| m.borrow().as_ref().is_some_and(|memo| !memo.pins_no_bag()));
-        (!open && !build_memos_disabled()).then(Self::enter)
+        (!open).then(Self::enter)
     }
 }
 
@@ -1254,7 +1303,7 @@ impl<'a> FoldMemoScope<'a> {
     }
 
     fn open(owner: Option<PassOwner>) -> Self {
-        let fresh = (!build_memos_disabled()).then(|| FoldMemo { owner, ..FoldMemo::default() });
+        let fresh = Some(FoldMemo { owner, ..FoldMemo::default() });
         let outer = FOLD_MEMO.with(|m| std::mem::replace(&mut *m.borrow_mut(), fresh));
         // The value stores the scope holds keep atoms that name lazy right
         // sides, so a term keeps one number for as long as they live.
@@ -1308,40 +1357,6 @@ pub(crate) fn with_scope_held<T: Default + 'static, R>(f: impl FnOnce(&mut T) ->
     let r = f(&mut kept);
     held(|h| h.map(|h| h.insert(id, kept)));
     r
-}
-
-/// True only inside `without_fold_memo`, the control arm of a named
-/// shared-versus-unshared test. Nothing outside `cargo test` can turn the
-/// memos off: a measurement taken off the path production runs measures
-/// nothing.
-pub(crate) fn build_memos_disabled() -> bool {
-    #[cfg(test)]
-    return FOLD_MEMO_FORCED_OFF.with(|c| c.get());
-    #[cfg(not(test))]
-    false
-}
-
-#[cfg(test)]
-thread_local! {
-    static FOLD_MEMO_FORCED_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Run `f` with the fold memo off — the control arm of a named
-/// shared-versus-unshared test. An enclosing scope's memo is set aside too,
-/// or the control would read the answers it exists to check.
-#[cfg(test)]
-pub(crate) fn without_fold_memo<R>(f: impl FnOnce() -> R) -> R {
-    struct Restore {
-        memo: Option<FoldMemo>,
-    }
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            FOLD_MEMO.with(|m| *m.borrow_mut() = self.memo.take());
-        }
-    }
-    let _off = crate::util::hold::hold(&FOLD_MEMO_FORCED_OFF, true);
-    let _restore = Restore { memo: FOLD_MEMO.with(|m| m.borrow_mut().take()) };
-    f()
 }
 
 /// The witnesses a frame of `q` reads of its own attachment when that is
@@ -1977,6 +1992,9 @@ pub(super) struct QueryState {
     /// whose frame is open, by the question: its name and round call.
     round_named: super::QueryMap<u32, usize>,
     rounds_open: super::QueryMap<VisitedKey, Vec<(u32, usize)>>,
+    /// The frames of each callable's body on the path (`body_key`), outermost
+    /// first, a round call's left out.
+    bodies_open: super::QueryMap<VisitedKey, Vec<u32>>,
     /// The round calls each question on the path has had, by the names of
     /// their answers.
     rounds_met: super::QueryMap<VisitedKey, Vec<(u32, usize)>>,
@@ -2570,29 +2588,48 @@ impl QueryState {
     /// that come back round to it are to find.
     fn enter_callable(&mut self, q: &ReducerQuery, key: &VisitedKey, pos: u32) -> Option<CallableEntered> {
         let args = q.keyed().args;
-        if (args.is_empty() && args.round().is_none()) || !q.attachment.answers_a_return() {
+        if !q.attachment.answers_a_return() {
             return None;
         }
         Some(match args.round().and_then(|n| self.round_named.get(&n).copied()) {
             Some(round) => {
                 let name = self.frame_name(pos);
-                let mut asked = key.clone();
-                asked.6 .1 = None;
+                let asked = round_key(key);
                 self.rounds.0[round].at = pos;
                 self.rounds_open.entry(asked.clone()).or_default().push((name, round));
                 CallableEntered::Round(asked)
             }
             None => {
-                self.entered_with.insert(pos, (args.passed_values(), args.whole()));
-                CallableEntered::Call(pos)
+                if !args.is_empty() {
+                    self.entered_with.insert(pos, (args.passed_values(), args.whole()));
+                }
+                let body = body_key(key);
+                self.bodies_open.entry(body.clone()).or_default().push(pos);
+                CallableEntered::Call(pos, body)
             }
         })
+    }
+
+    /// The body of the callable `q` asks is walked from here: what it calls
+    /// is met under it (`Dispatches`).
+    fn walks_callable(&mut self, q: &ReducerQuery) -> Option<usize> {
+        if !q.attachment.answers_a_return() {
+            return None;
+        }
+        let keyed = q.keyed();
+        let args = keyed.args;
+        let round = args.round().and_then(|n| self.round_named.get(&n).copied());
+        let walked = Walked { att: q.attachment.clone(), on: receiver_key(keyed.receiver), demand: keyed.demand, args: (!args.is_empty()).then(|| (args.passed_values(), args.whole())), round, name: None };
+        Some(self.dispatches.enter(MetUnder::Frame(walked)))
     }
 
     fn leave_callable(&mut self, entered: Option<CallableEntered>) {
         match entered {
             None => {}
-            Some(CallableEntered::Call(pos)) => drop(self.entered_with.remove(&pos)),
+            Some(CallableEntered::Call(pos, body)) => {
+                self.entered_with.remove(&pos);
+                self.bodies_open.get_mut(&body).and_then(Vec::pop);
+            }
             Some(CallableEntered::Round(key)) => drop(self.rounds_open.get_mut(&key).and_then(Vec::pop)),
         }
     }
@@ -2824,9 +2861,9 @@ impl QueryState {
             Some(why) => Some(why.to_string()),
             None => match self.fill_sends(reg, bag, name, t, q) {
                 Ok(()) => None,
-                // A call the body reads answers through a frame open above
-                // this system: the system is one of that frame's, as a body
-                // holding it is.
+                // The system waits for a frame open above it, and is one of
+                // that frame's, as a body holding it is; or for a free name,
+                // and is solved where a reader binds it.
                 Err(SendGap::Open) => {
                     return Ok(set_aside(name, t));
                 }
@@ -2953,11 +2990,16 @@ impl QueryState {
     fn fill_sends_of(&mut self, reg: &ReducerRegistry, bag: &WitnessBag, name: u32, body: &mut InferredType, q: &ReducerQuery) -> Result<(), SendGap> {
         use super::solver::engine as eng;
         const CLASS_CAP: usize = 64;
-        // An earlier fill met a case that answers through a frame open above,
-        // and filed it: that frame's system takes these calls, and fills them
-        // as it stands then. Filling them now, once for each reader that
-        // asks, changes nothing.
-        if eng::holds_frame_open_above(name, body) {
+        let waited_for = eng::waited_for_by(name);
+        let waits = |t: &_| eng::reached_until(t, &Default::default(), &waited_for).is_none();
+        // A system that waits for another's name is not solved here. Where
+        // the name is a frame's open above (an earlier fill met a case that
+        // answers through it, and filed it), that frame's system takes these
+        // calls, and fills them as it stands then. Where it is free, a reader
+        // of the stored system fills them with its own index, and no case
+        // found here is kept (`StoredOp::Send`). Filling them now, once for
+        // each frame that asks, changes nothing.
+        if waits(body) {
             return Err(SendGap::Open);
         }
         let mut filling = Filling::default();
@@ -2987,8 +3029,12 @@ impl QueryState {
                 for (key, receiver) in todo {
                     grew = true;
                     let send = &mut filling.sends[i];
-                    let round = self.dispatches.round_of(send.name, &send.op, &key);
-                    let made = self.dispatches.enter(send.name, key.clone());
+                    let asked = match &send.op {
+                        eng::AuxOp::Send(call) => call.callee.asked_on(receiver.class_name()).map(|att| (att, receiver_key(&self_receiver(Some(receiver.clone()))))),
+                        _ => None,
+                    };
+                    let round = self.dispatches.round_of(send.name, &send.op, &key, asked.as_ref());
+                    let made = self.dispatches.enter(MetUnder::Call { call: send.name, on: key.clone() });
                     let ret = match (send.filed.remove(&key), &send.op) {
                         (Some(ret), _) => self.settled_case(ret, q),
                         (None, eng::AuxOp::Send(call)) => match round {
@@ -3001,17 +3047,17 @@ impl QueryState {
                     self.dispatches.leave(made);
                     filling.moved = true;
                     // The unknowns set aside for a case are of this system.
-                    // Those already in it hold no frame open above it.
-                    let Some(reached) = ret.as_ref().map_or(Some(Vec::new()), |t| eng::reached_past(name, t, &filling.inside)) else {
+                    // Those already in it wait for no other's name.
+                    let Some(reached) = ret.as_ref().map_or(Some(Vec::new()), |t| eng::reached_until(t, &filling.inside, &waited_for)) else {
                         // The case is one of the call's terms as it stands:
-                        // its equation then names the frame open above, and
-                        // that frame's system takes the call (and all that
-                        // reads it) in with it. Dropped, nothing would tie
-                        // them to any system still to be solved.
+                        // its equation then holds the name waited for, and
+                        // the call (and all that reads it) goes with that
+                        // name's system. Dropped, nothing would tie them to
+                        // any system still to be solved.
                         send.cases.insert(key, ret);
                         send.unfiled = true;
                         self.file_cases(&mut filling, true, q);
-                        if eng::holds_frame_open_above(name, body) {
+                        if waits(body) {
                             return Err(SendGap::Open);
                         }
                         // The body doesn't read the call, so its value turns
@@ -3047,20 +3093,37 @@ impl QueryState {
     /// solve of the frame `name` dispatches. One round call serves every such call of a callee
     /// on a receiver while the system it is of is unsolved.
     #[allow(clippy::too_many_arguments)]
-    fn dispatch_round(&mut self, reg: &ReducerRegistry, bag: &WitnessBag, q: &ReducerQuery, name: u32, outer: u32, send: u32, key: &super::solver::engine::Receiver, receiver: InferredType, call: &super::solver::engine::SendCall) -> Option<InferredType> {
+    fn dispatch_round(&mut self, reg: &ReducerRegistry, bag: &WitnessBag, q: &ReducerQuery, name: u32, outer: RoundTo, send: u32, key: &super::solver::engine::Receiver, receiver: InferredType, call: &super::solver::engine::SendCall) -> Option<InferredType> {
         use super::solver::engine as eng;
         let order = class_order(q);
-        let covered = matches!(eng::aux_of(outer).map(|a| a.op), Some(eng::AuxOp::Send(o)) if takes_in(&o.args, o.exact, &call.args, call.exact, order));
-        if covered {
-            return Some(InferredType::pending(outer, None));
+        let mut of_frame = None;
+        let covered = match outer {
+            RoundTo::Call(outer) => matches!(eng::aux_of(outer).map(|a| a.op), Some(eng::AuxOp::Send(o)) if takes_in(&o.args, o.exact, &call.args, call.exact, order)).then_some(outer),
+            RoundTo::Frame(Walked { name: Some(name), round: Some(round), .. }) => {
+                of_frame = Some((name, round));
+                None
+            }
+            RoundTo::Frame(Walked { name, args, .. }) => {
+                let (with, whole) = args.unwrap_or_else(|| (call.args.clone(), call.exact));
+                match (takes_in(&with, whole, &call.args, call.exact, order), name) {
+                    // A frame that met no name of its own is a value whose
+                    // calls are the unknowns: asked again, the memo holds it.
+                    (true, None) => return reg.dispatch_invoke(bag, q, self, call.site, &call.callee, Some(receiver), with, whole, call.demand),
+                    (true, name) => name,
+                    (false, _) => None,
+                }
+            }
+        };
+        if let Some(name) = covered {
+            return self.settled_case(Some(InferredType::pending(name, None)), q);
         }
         let of = (call.callee.clone(), key.clone(), call.demand);
-        let asked = self.rounds_sent.get(&of).map_or(&[][..], |asked| asked);
-        if let Some((_, name)) = self.rounds.read(asked, &call.args, call.exact, order) {
+        let asked: Vec<(u32, usize)> = of_frame.into_iter().chain(self.rounds_sent.get(&of).into_iter().flatten().copied()).collect();
+        if let Some((_, name)) = self.rounds.read(&asked, &call.args, call.exact, order) {
             return self.settled_case(Some(name), q);
         }
         crate::util::ghost_stats::count("args.round_call.sent");
-        let passed = self.rounds.widened(asked, call.args.clone(), call.exact, order);
+        let passed = self.rounds.widened(&asked, call.args.clone(), call.exact, order);
         let held = self.round_call(&passed, call.exact, name);
         self.rounds_sent.entry(of).or_default().push((send, self.rounds.0.len() - 1));
         reg.dispatch_invoke(bag, q, self, call.site, &call.callee, Some(receiver), held, call.exact, call.demand)
@@ -3632,6 +3695,7 @@ impl QueryState {
             rounds: Rounds::default(),
             round_named: Default::default(),
             rounds_open: Default::default(),
+            bodies_open: Default::default(),
             rounds_met: Default::default(),
             rounds_sent: Default::default(),
             beneath: Vec::new(),
@@ -4641,53 +4705,8 @@ impl ReducerRegistry {
         q: &ReducerQuery,
         state: &mut QueryState,
     ) -> std::sync::Arc<ReducedValue> {
-        // The chase has landed on a raw-derivation attachment: what does it
-        // read at EVERY attachment it enters, not just the `Expr` ones? An
-        // `Edge` is only expressible as a conclusion if what it points at is
-        // too, transitively.
-        if crate::util::ghost_stats::enabled() {
-            let live = frame_window(bag, q);
-            let read: Box<dyn Iterator<Item = &Witness>> = match &live {
-                Some(live) => Box::new(live.iter().copied()),
-                None => Box::new(bag.iter_attachment(&q.attachment)),
-            };
-            for w in read {
-                crate::util::ghost_stats::count(match &w.payload {
-                    WitnessPayload::InferredType(_) => "hop.inferred_type",
-                    WitnessPayload::Edge(_) => "hop.edge",
-                    WitnessPayload::Invoke { .. } => "hop.invoke",
-                    WitnessPayload::ReturnExpr(_) => "hop.return_expr",
-                    WitnessPayload::Fact { .. } => "hop.fact",
-                    WitnessPayload::Derivation => "hop.derivation",
-                    WitnessPayload::Custom { .. } => "hop.custom",
-                    WitnessPayload::Projected { .. } => "hop.projected",
-                    _ => "hop.other",
-                });
-            }
-        }
         if matches!(q.attachment, WitnessAttachment::Expr(_)) {
             TOUCHED_EXPR.with(|c| c.set(true));
-            // WHY the chase needs the raw derivation here. If these land in a
-            // few recurring payload shapes, each is a candidate for a
-            // PARAMETERISED conclusion (`ReturnExpr::Receiver` already is
-            // one — "returns its invocant", a function of the query rather
-            // than a value). If they are spread across everything, the
-            // derivation is genuinely open and no conclusion layer closes it.
-            if crate::util::ghost_stats::enabled() {
-                for w in bag.iter_attachment(&q.attachment) {
-                    crate::util::ghost_stats::count(match &w.payload {
-                        WitnessPayload::InferredType(_) => "expr_hop.inferred_type",
-                        WitnessPayload::Edge(_) => "expr_hop.edge",
-                        WitnessPayload::Invoke { .. } => "expr_hop.invoke",
-                        WitnessPayload::ReturnExpr(_) => "expr_hop.return_expr",
-                        WitnessPayload::Fact { .. } => "expr_hop.fact",
-                        WitnessPayload::Derivation => "expr_hop.derivation",
-                        WitnessPayload::Custom { .. } => "expr_hop.custom",
-                        WitnessPayload::Projected { .. } => "expr_hop.projected",
-                        _ => "expr_hop.other",
-                    });
-                }
-            }
         }
         // The query's budget ran out: every frame still open answers what
         // it has, and no frame opens. Marked as the depth cap marks, so no
@@ -4737,7 +4756,6 @@ impl ReducerRegistry {
         }
         let cost_frame = crate::util::query_budget::open_frame();
         let cuts_before = crate::util::query_budget::cuts();
-        crate::util::query_budget::charge_work(frame_window(bag, q).map_or_else(|| bag.witness_count(&q.attachment), |live| live.len()) as u64);
         // A cut closing at an open join is a loop's recurrence on itself
         // (`docs/adr/cfg-tier.md` §Loops).
         let joined = matches!(q.attachment, WitnessAttachment::Join { .. });
@@ -4749,11 +4767,18 @@ impl ReducerRegistry {
             if joined {
                 state.open_joins.push(pos);
             }
+            // Only a frame that opens reads its witnesses: a memo hit, or a
+            // question that closes on a frame already open, reads none.
+            if crate::util::ghost_stats::enabled() {
+                count_hops(bag, q);
+            }
+            crate::util::query_budget::charge_work(frame_window(bag, q).map_or_else(|| bag.witness_count(&q.attachment), |live| live.len()) as u64);
             #[cfg(test)]
             QUERY_REC_BODIES.with(|c| c.set(c.get() + 1));
             // Until the frame's system is solved: the calls that solve
             // dispatches come back round to it as its body's do.
             let entered = state.enter_callable(q, &key, pos);
+            let walked = state.walks_callable(q);
             let body = match q.attachment.asks_effects() {
                 true => self.ends_rounds(bag, q, &key, pos, state),
                 false => self.query_rec_body(bag, q, pos, state),
@@ -4800,6 +4825,9 @@ impl ReducerRegistry {
             });
             let result = match name {
                 Some(name) => {
+                    if let Some(made) = walked {
+                        state.dispatches.name(made, name);
+                    }
                     let result = state.solve_frame_system(self, bag, name, result, q, false, frame_name(bag, q)).unwrap_or_else(|v| v);
                     state.frame_names.remove(&pos);
                     super::solver::engine::frame_closes(name);
@@ -4836,6 +4864,9 @@ impl ReducerRegistry {
             }
             state.solved_marks.remove(&pos);
             state.leave_callable(entered);
+            if let Some(made) = walked {
+                state.dispatches.leave(made);
+            }
             std::sync::Arc::new(result)
         });
         let Framed { value: result, effect, taint, cut, short } = match framed {
@@ -5001,10 +5032,13 @@ impl ReducerRegistry {
     /// same callable: the frame open above answers it only where the body was
     /// walked there for arguments that take in these (`Solver/OtherArgs.lean`,
     /// `round_sound`), and a call that counts none (`f(@y)`) passes anything.
-    /// For others it reads the callee's *round call*, asked
-    /// once and read by every such call beneath it, whose arguments are
-    /// unknowns: what each of those calls passes (`joined_sound`). `None`:
-    /// `q` is no such call, or the frame above answers it.
+    /// For others it reads the callee's *round call*, asked once and read by
+    /// every such call beneath it, whose arguments are unknowns: what each of
+    /// those calls passes (`joined_sound`). A call that counts its arguments
+    /// otherwise, or wants another thing of the answer, is one of them: its
+    /// body is the one being walked, and walked again it would read that
+    /// call's variables (`body_key`). `None`: `q` is no such call, or the
+    /// frame above answers it.
     fn answer_round(&self, bag: &WitnessBag, q: &ReducerQuery, key: &VisitedKey, state: &mut QueryState) -> Option<std::sync::Arc<ReducedValue>> {
         let args = q.keyed().args;
         if args.round().is_some() || !q.attachment.answers_a_return() {
@@ -5012,7 +5046,8 @@ impl ReducerRegistry {
         }
         let order = class_order(q);
         let passed = args.passed_values();
-        let open = state.rounds_open.get(key).map_or(&[][..], |open| open);
+        let round_key = round_key(key);
+        let open = state.rounds_open.get(&round_key).map_or(&[][..], |open| open);
         let read = state.rounds.read(open, &passed, args.whole(), order).or_else(|| {
             // A question asked in the round call's body read its arguments
             // and closed them. Another round call would meet the same.
@@ -5026,15 +5061,17 @@ impl ReducerRegistry {
             state.owe_cut_at(at, Some(q));
             return Some(std::sync::Arc::new(ReducedValue::Type(v)));
         }
-        let at = *state.visited.get(key)?;
-        if state.entered_with.get(&at).is_none_or(|(with, whole)| takes_in(with, *whole, &passed, args.whole(), order)) {
+        let bodies = state.bodies_open.get(&body_key(key))?;
+        let answers = |at: &u32| state.entered_with.get(at).is_none_or(|(with, whole)| takes_in(with, *whole, &passed, args.whole(), order));
+        if bodies.iter().any(answers) {
             return None;
         }
+        let at = *bodies.first()?;
         q.read(super::Binders::ARGS);
         let with = state.frame_name(at);
         state.close_cut_at(at);
         state.owe_cut_at(at, Some(q));
-        let met = state.rounds_met.get(key).map_or(&[][..], |met| met);
+        let met = state.rounds_met.get(&round_key).map_or(&[][..], |met| met);
         if let Some((_, name)) = state.rounds.read(met, &passed, args.whole(), order) {
             return Some(std::sync::Arc::new(state.read_settled(ReducedValue::Type(name), q)));
         }
@@ -5047,7 +5084,7 @@ impl ReducerRegistry {
         let v = self.query_rec(bag, &asked, state);
         state.pop_effect(Some(q));
         match &*v {
-            ReducedValue::Type(InferredType::Pending { pass, .. }) => state.rounds_met.entry(key.clone()).or_default().push((*pass, round)),
+            ReducedValue::Type(InferredType::Pending { pass, .. }) => state.rounds_met.entry(round_key).or_default().push((*pass, round)),
             ReducedValue::Type(_) | ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => {}
         }
         Some(v)
@@ -9636,7 +9673,7 @@ type RoundSent = (super::Callee, super::solver::engine::Receiver, super::reducer
 
 /// What `QueryState::leave_callable` puts back.
 enum CallableEntered {
-    Call(u32),
+    Call(u32, VisitedKey),
     Round(VisitedKey),
 }
 
@@ -9751,24 +9788,52 @@ fn is_no_wider(t: &InferredType, wide: &InferredType, order: &dyn crate::model::
 /// each unknown was minted under. A dispatch may fill a system of its own,
 /// so they nest, and the record is the query's: a call met in an outer fill
 /// was minted under every call dispatched down to it.
+///
+/// The frames of the callables a walk goes through are kept with them: the
+/// calls such a body makes are filled after its frame has closed, and come
+/// back round to it all the same.
 #[derive(Default)]
 struct Dispatches {
-    all: Vec<Dispatch>,
-    /// The dispatch running from each name on, in the order of the names.
+    all: Vec<Under>,
+    /// The one running from each name on, in the order of the names.
     from: Vec<(u32, Option<usize>)>,
     running: Option<usize>,
 }
 
-struct Dispatch {
-    call: u32,
-    on: super::solver::engine::Receiver,
+struct Under {
+    what: MetUnder,
     under: Option<usize>,
 }
 
+enum MetUnder {
+    Call { call: u32, on: super::solver::engine::Receiver },
+    Frame(Walked),
+}
+
+/// A callable's frame: what it was asked, and the name it answers by once
+/// it has one.
+#[derive(Clone)]
+struct Walked {
+    att: WitnessAttachment,
+    on: Option<String>,
+    demand: Option<super::CallDemand>,
+    /// `None`: asked for no call's arguments, so for any.
+    args: Option<(super::reducers::PassedArgs, bool)>,
+    round: Option<usize>,
+    name: Option<u32>,
+}
+
+/// What a dispatched call comes back round to: a call dispatched before it,
+/// or a frame its walk went through.
+enum RoundTo {
+    Call(u32),
+    Frame(Walked),
+}
+
 impl Dispatches {
-    fn enter(&mut self, call: u32, on: super::solver::engine::Receiver) -> usize {
+    fn enter(&mut self, what: MetUnder) -> usize {
         let made = self.all.len();
-        self.all.push(Dispatch { call, on, under: self.running });
+        self.all.push(Under { what, under: self.running });
         self.run(Some(made));
         made
     }
@@ -9782,30 +9847,44 @@ impl Dispatches {
         self.from.push((super::solver::engine::next_aux(), now));
     }
 
-    /// The dispatch the unknown `name` was minted under.
-    fn minted_under(&self, name: u32) -> Option<&Dispatch> {
-        let i = self.from.partition_point(|(from, _)| *from <= name).checked_sub(1)?;
-        self.from[i].1.map(|d| &self.all[d])
+    /// The frame `made` answers by `name` from here on.
+    fn name(&mut self, made: usize, name: u32) {
+        if let MetUnder::Frame(walked) = &mut self.all[made].what {
+            walked.name = Some(name);
+        }
     }
 
-    /// The call that `send`, on the receiver `on`, comes back round to: one
-    /// of the same callee on the same receiver that `send` was met under.
-    /// The frame of such a call met on the way down is on the path, where
-    /// `ReducerRegistry::answer_round` answers it; this one is answered by
-    /// `QueryState::dispatch_round`, by the same rule. A call dispatched here
-    /// has left the path it was met on, so the calls it came from are read
-    /// off the names each dispatch set aside. Without it
-    /// a recursion that wraps its arguments (`$self->m({@_})`) meets a new
-    /// call each round, for ever.
-    fn round_of(&self, send: u32, op: &super::solver::engine::AuxOp, on: &super::solver::engine::Receiver) -> Option<u32> {
+    /// The call or frame the unknown `name` was minted under.
+    fn minted_under(&self, name: u32) -> Option<usize> {
+        let i = self.from.partition_point(|(from, _)| *from <= name).checked_sub(1)?;
+        self.from[i].1
+    }
+
+    /// What `send`, on the receiver `on`, comes back round to: the same
+    /// callee on the same receiver, that `send` was met under. While the
+    /// callee's frame is on the path, `ReducerRegistry::answer_round` answers
+    /// such a call; this one is answered by `QueryState::dispatch_round`, by
+    /// the same rule. A call dispatched here has left the path it was met on,
+    /// so what it came from is read off the names each dispatch and frame set
+    /// aside. Without it a recursion that wraps its arguments
+    /// (`$self->m({@_})`) meets a new call each round, for ever.
+    fn round_of(&self, send: u32, op: &super::solver::engine::AuxOp, on: &super::solver::engine::Receiver, asked: Option<&(WitnessAttachment, Option<String>)>) -> Option<RoundTo> {
         use super::solver::engine::{aux_of, AuxOp};
         let AuxOp::Send(call) = op else { return None };
-        let mut under = send;
+        let mut at = self.minted_under(send);
         loop {
-            let made = self.minted_under(under)?;
-            match aux_of(made.call).map(|a| a.op) {
-                Some(AuxOp::Send(outer)) if made.on == *on && outer.callee == call.callee && outer.demand == call.demand => return Some(made.call),
-                _ => under = made.call,
+            let made = &self.all[at?];
+            match &made.what {
+                MetUnder::Call { call: outer, on: outer_on } => match aux_of(*outer).map(|a| a.op) {
+                    Some(AuxOp::Send(o)) if outer_on == on && o.callee == call.callee && o.demand == call.demand => return Some(RoundTo::Call(*outer)),
+                    _ => at = self.minted_under(*outer),
+                },
+                MetUnder::Frame(walked) => {
+                    if asked.is_some_and(|(att, on)| *att == walked.att && *on == walked.on) && walked.demand == call.demand.demand {
+                        return Some(RoundTo::Frame(walked.clone()));
+                    }
+                    at = made.under;
+                }
             }
         }
     }
@@ -9915,7 +9994,7 @@ impl Filling {
 
 /// Why the calls of a system have no cases.
 enum SendGap {
-    /// A call answers through a frame open above the system.
+    /// The system waits for a name of another's (`engine::waited_for_by`).
     Open,
     Why(&'static str),
 }
@@ -10866,16 +10945,17 @@ fn another_key(q: &ReducerQuery, state: &QueryState) -> Option<super::solver::en
             if matches!(sym.detail, crate::model::file_analysis::SymbolDetail::Sub { lexical: true, .. }) {
                 return None;
             }
+            let apart = ctx.index.left_open().and_then(|reads| reads.told_apart(ctx.symbols, sym));
             let (att, question) = match &sym.package {
-                Some(package) => {
+                Some(package) if apart.is_none() => {
                     let att = super::ConclusionKey::returns_of(package.clone(), sym.name.clone()).to_attachment()?;
                     let question = question_of(&att, q);
                     (att, question)
                 }
-                None => (
+                _ => (
                     q.attachment.clone(),
                     super::solver::engine::Question::Call(super::Callee::Function {
-                        name: sym.name.clone(), local: None, member_of: None, constructs: None, fallback: None,
+                        name: apart.unwrap_or_else(|| sym.name.clone()), local: None, member_of: None, constructs: None, fallback: None,
                     }),
                 ),
             };
