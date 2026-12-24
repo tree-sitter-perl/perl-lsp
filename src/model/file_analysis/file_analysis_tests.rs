@@ -4596,6 +4596,9 @@ fn a_read_through_a_level_vivifies_it() {
         ("if ($h{n}{m}) {}", "{ k: Numeric, n: {  } }", "{k=>1,n=>{}}"),
         ("my $t = defined $h{n}{m}", "{ k: Numeric, n: {  } }", "{k=>1,n=>{}}"),
         ("my $x = $h{n}{a}{b}", "{ k: Numeric, n: { a: {  } } }", "{k=>1,n=>{a=>{}}}"),
+        ("f($h{n}{m})", "{ k: Numeric, n: {  } }", "{k=>1,n=>{}}"),
+        ("f($h{n}{a}{b})", "{ k: Numeric, n: { a: {  } } }", "{k=>1,n=>{a=>{}}}"),
+        ("f($h{n}->[0])", "{ k: Numeric, n: Sequence<> }", "{k=>1,n=>[]}"),
         ("my $r = $h{n}->[0]", "{ k: Numeric, n: Sequence<> }", "{k=>1,n=>[]}"),
         ("my $e = exists $h{n}->[0]", "{ k: Numeric, n: Sequence<> }", "{k=>1,n=>[]}"),
         ("for (@{$h{n}}) {}", "{ k: Numeric, n: Sequence<> }", "{k=>1,n=>[]}"),
@@ -4618,6 +4621,27 @@ fn a_read_through_a_level_vivifies_it() {
         let src = format!("sub f {{}}\nsub t {{\n    my %h = (k => 1);\n    {line};\n    my $p = %h;\n}}\n");
         let fa = build_fa_from_source(&src);
         let t = fa.inferred_type_via_bag_ctx("%h", crate::model::witnesses::ReadPoint::position(Point { row: 4, column: 13 }), None);
+        let got = t.as_ref().map(format_type_shape).unwrap_or_default();
+        if got != *want {
+            wrong.push(format!("{line}: {got}, want {want}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A key that may be missing is there once an escape goes through it: Perl
+/// made it on the way down. Only the place handed over (`m` in
+/// `f($h{n}{m})`) stays unmade.
+#[test]
+fn an_escape_through_a_maybe_missing_key_makes_it() {
+    let rows: &[(&str, &str, &str)] = &[
+        ("f($h{n}{m})", "{ k: Numeric, n: { c: Hopefully<Numeric> } }", "{k=>1,n=>{}} or {k=>1,n=>{c=>1}}"),
+    ];
+    let mut wrong = Vec::new();
+    for (line, want, _perl) in rows {
+        let src = format!("sub f {{}}\nsub t {{\n    my %h = (k => 1);\n    $h{{n}} = {{ c => 1 }} if $_[0];\n    {line};\n    my $p = %h;\n}}\n");
+        let fa = build_fa_from_source(&src);
+        let t = fa.inferred_type_via_bag_ctx("%h", crate::model::witnesses::ReadPoint::position(Point { row: 5, column: 13 }), None);
         let got = t.as_ref().map(format_type_shape).unwrap_or_default();
         if got != *want {
             wrong.push(format!("{line}: {got}, want {want}"));
