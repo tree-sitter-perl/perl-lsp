@@ -2970,7 +2970,6 @@ impl Core {
         n
     }
 
-    /// Joins of cells made from `from` on are found by no later join.
     /// Takes `c` out of the memo its equation is found by.
     fn forget(&mut self, c: N) {
         fn drop_from<Q: std::hash::Hash + Eq>(memo: &mut HashMap<Q, N>, key: &Q, c: N) -> bool {
@@ -3006,6 +3005,7 @@ impl Core {
         }
     }
 
+    /// Joins of cells made from `from` on are found by no later join.
     fn forget_joins_from(&mut self, from: N) {
         if (from as usize) == self.ops.len() {
             return;
