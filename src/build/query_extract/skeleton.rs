@@ -2327,6 +2327,7 @@ fn declare_slots(
     }
     writes.sort_by_key(|w| (w.symbol.name_start.row, w.symbol.name_start.column));
     // Each write's owner, by the receiver's type at the write.
+    let _answer_memo = crate::model::witnesses::FoldMemoScope::enter();
     let owners: Vec<Option<String>> = writes
         .iter()
         .map(|w| {
@@ -2432,6 +2433,9 @@ fn settle_rounds(
     for _ in 0..=writes.len() {
         rounds += 1;
         let mut values = Vec::new();
+        // A round reads one bag: receivers share what their types are made
+        // of, and `$this` at each write is asked on the writes before it.
+        let _answer_memo = crate::model::witnesses::FoldMemoScope::enter();
         for w in writes {
             let Some(class) =
                 fa.expr_type_at_span(w.receiver, None).and_then(|t| t.class_name().map(str::to_string))
