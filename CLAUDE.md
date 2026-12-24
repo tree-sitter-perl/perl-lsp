@@ -318,7 +318,7 @@ When a comment grows past a few lines, that's a smell: either the code wants a c
 - `sub_return_type_at_arity_ctx(name, arity, index)` — sub return type (locals + imports).
 
 Every entry takes the asker's index: a chain through another file answers only with it, so `None` is an in-file guess. The index-less `inferred_type_via_bag` / `sub_return_type_at_arity` are `#[cfg(test)]`; `symbol_return_type_stated` is the one production file-local read (what the file states: Surface, descent, the cross-file chase), and `layering_tests::type_queries_take_the_askers_index` pins every production `None`.
-- `method_call_return_top(ref_idx)` — Expression-attached return type (lets `$r->get('/x')->to('Y#z')` resolve `->to`'s receiver without an intermediate variable).
+- `expr_type_whole(span, index)` — the value of the expression at `span`, the same question a variable it was stored in asks (`f($x)->m` and `my $y = f($x); $y->m` cannot differ). `call_top(ref_idx, index)` is it at a call's own span.
 - `find_method_return_type(class, method, module_index, arity)` — class-keyed method return type. Thin wrapper that builds a `Member{owner, name}` `ReducerQuery`; the registry handles inheritance walks and cross-file bridges.
 - `mutated_keys_on_class(class, index)` — the keys written on instances of `class`, each write's owner read by `key_owner`. **No production caller** (tests + the layering allowlist only), and every `HashKeyDef` minting site passes `is_dynamic: false`. The dynamic-key lane is dormant, not wired: observed writes feed structural SHAPES, not completion. Delete it or revive it deliberately; do not cite it as a live feature.
 

@@ -534,11 +534,11 @@ fn a_whole_read_says_why() {
         ("model/file_analysis/enrichment.rs", 2, "a load's config; the arms a message names, once there is one"),
         ("model/file_analysis/hover.rs", 2, "the type, shown"),
         ("model/file_analysis/invocants.rs", 2, "a test-only entry, and an invocant's value, whose member is read on"),
-        ("model/file_analysis/queries.rs", 10, "the whole entries and their test-only spellings"),
+        ("model/file_analysis/queries.rs", 9, "the whole entries and their test-only spellings"),
         ("model/file_analysis/shown.rs", 1, "the return's arms, shown"),
         ("model/file_analysis/type_hints.rs", 1, "the type, shown"),
         ("model/surface.rs", 1, "a load's config, kept in the surface"),
-        ("model/witnesses/registry.rs", 6, "the registry's own: the default entries, and what `Whole` does"),
+        ("model/witnesses/registry.rs", 5, "the registry's own: the default entries, and what `Whole` does"),
     ];
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
     let files: Vec<(String, String)> = source_files()
@@ -577,7 +577,7 @@ fn the_build_reads_no_type() {
         "symbol_return_type_via_bag_ctx",
         "expr_type_whole",
         "expr_top",
-        "method_call_return_top",
+        "call_top",
         "find_method_return_type",
     ];
     const SITES: &[(&str, usize, &str)] = &[
@@ -662,8 +662,8 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/file_analysis/enrichment.rs", 5, "(b) key owners, narrowing and the lints they decide: guard redundancy, deref verdicts; loader config params are (c) packs and the plugin API's declarations"),
         ("model/file_analysis/hover.rs", 1, "hover applies the use to the read (`used`): (b) key owners, narrowing and the lints they decide"),
         ("model/file_analysis/invocants.rs", 21, "(a) receivers and dispatch: the invocant ladder and dispatch projections (+1 the object `shift` and `$_[0]` read while it is still first)"),
-        ("model/file_analysis/mod.rs", 8, "the `DefNameOf`, `KTerm`, `Keyer` and `Lower` aliases, the resolve memo ((a) receivers and dispatch) and plugin loader config ((c) packs and the plugin API's declarations)"),
-        ("model/file_analysis/queries.rs", 26, "(a) receivers and dispatch: the query front doors shape their answers"),
+        ("model/file_analysis/mod.rs", 5, "the `DefNameOf`, `KTerm`, `Keyer` and `Lower` aliases and plugin loader config ((c) packs and the plugin API's declarations)"),
+        ("model/file_analysis/queries.rs", 20, "(a) receivers and dispatch: the query front doors shape their answers"),
         ("model/file_analysis/top.rs", 4, "(a) receivers and dispatch: `Top` holds an answer and passes its questions on"),
         ("model/file_analysis/recursion.rs", 5, "the engine's aliases for the solver's recursion types: go with the alias at layer 6"),
         ("model/file_analysis/solver_rules.rs", 23, "the typed bridge: deleted at layer 6 (the engine-kind rules)"),
@@ -675,7 +675,7 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/witnesses/mutation_extension.rs", 99, "engine value rules: layer 3 (one join, write, part read) (the write; +1 typing the right sides a write looks into)"),
         ("model/witnesses/query.rs", 9, "engine value rules: layer 3 (one join, write, part read) (+2 the object a sub is asked to be called on, and what is first in its `@_` then)"),
         ("model/witnesses/reducers.rs", 105, "engine value rules: layer 3 (one join, write, part read) (+1 a branch nothing types leaves a call of unknown count open)"),
-        ("model/witnesses/registry.rs", 411, "engine value rules: layer 3 (one join, write, part read); payload reads: layer 4 (+5 `HeldRun`: the values a run of calls may write, whether one is anything at all, and what stood under them; +2 `Filling`: the body a call's receivers are looked for in, and the case it is given; +14 `RoundCall`: arguments held as unknowns, what a call reads of it, and the top a further one takes; +1 `edge_row`: what takes a row's answer down; +7 `held_at`: what a write put under the keys asked for; +4 the read a later one continues from: what it is told, and whether writes are laid over it; +1 `receiver_under`: the object a method asked again is asked on)"),
+        ("model/witnesses/registry.rs", 411, "engine value rules: layer 3 (one join, write, part read); payload reads: layer 4 (+5 `HeldRun`: the values a run of calls may write, whether one is anything at all, and what stood under them; +2 `Filling`: the body a call's receivers are looked for in, and the case it is given; +14 `RoundCall`: arguments held as unknowns, what a call reads of it, and the top a further one takes; +1 `edge_row`: what takes a row's answer down; +7 `held_at`: what a write put under the keys asked for; +4 the read a later one continues from: what it is told, and whether writes are laid over it; +1 `asks_itself`: a stored system that says nothing but its own question)"),
         ("model/witnesses/solver/engine.rs", 107, "the typed bridge: deleted at layer 6 (+6 what an answer names: whether it names an open system, which names still settle, the one name many stand as; +2 `Closed::Lazy`: which right sides a write looks into; +1 `opened_closed`: the store read as a type)"),
         ("model/witnesses/solver/mod.rs", 5, "the typed bridge: deleted at layer 6"),
         ("model/witnesses/solver/equations.rs", 5, "the stored form: layer 6 (what a digest hashes of each equation)"),
@@ -784,7 +784,6 @@ fn stated_types_cross_the_plugin_api_at_counted_sites() {
 fn never_is_made_only_by_the_registry() {
     const SITES: &[(&str, usize, &str)] = &[
         ("model/witnesses/registry.rs", 5, "an expression that states it leaves; a join's arm that no path comes out of; a call whose callee cannot come back; a read of a name a write unbound; the solver's least value an equation set aside reads for a name that answered nothing"),
-        ("model/file_analysis/queries.rs", 1, "the call arms of `expr_type_whole`, which read a call's return beside the registry"),
     ];
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut found: Vec<(String, usize)> = Vec::new();
@@ -860,7 +859,7 @@ fn a_narrow_axis_view_is_never_asked_a_bag_question() {
         "variable_top",
         "sub_return_type_at_arity",
         "find_method_return_type",
-        "method_call_return_top",
+        "call_top",
         "expr_type_whole",
         "expr_top",
         "mutated_keys_on_class",

@@ -21,6 +21,7 @@ fn raw_effects(fa: &FileAnalysis, att: &WitnessAttachment) -> ReducedValue {
         file: None,
         scopes: &fa.scopes,
         symbols: fa.symbols(),
+        pack: &Default::default(),
         index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &fa.packages,
         app_surface_consumers: &fa.plugin.app_surface_consumers,

@@ -414,6 +414,7 @@ impl FileAnalysis {
             file: self.origin(),
             scopes: &self.scopes,
             symbols: self.symbols(),
+            pack: &self.pack,
             index,
             package_parents: &self.packages,
             app_surface_consumers: &self.plugin.app_surface_consumers,
@@ -522,123 +523,16 @@ impl FileAnalysis {
         crate::model::witnesses::query_place_value(&self.witnesses, &self.bag_context(module_index), subject, point, Reads::Top).map(Top::of)
     }
 
-    /// Resolve the inferred return type of a method call by its ref index
-    /// (into `refs`). Reads the `Expression(refidx)` witnesses seeded by
-    /// the builder; `module_index` lets cross-file `Member` edges
-    /// (e.g. `$r->get(...)` where `get` lives in `Mojolicious::Routes`)
-    /// chase through the registry's recursive walker.
-    ///
-    /// This is the piece that makes `$r->get('/x')->to(...)` fold across
-    /// chain hops without needing an intermediate variable.
-    pub fn method_call_return_top(&self, ref_idx: usize, module_index: Option<&dyn CrossFileLookup>) -> Option<Top> {
-        self.method_call_return_reading(ref_idx, module_index, Reads::Top).map(Top::of)
+    /// The top of the value of the call at `ref_idx`: what `expr_top` answers
+    /// at the call's own span.
+    pub fn call_top(&self, ref_idx: usize, module_index: Option<&dyn CrossFileLookup>) -> Option<Top> {
+        self.expr_top(self.refs.get(ref_idx)?.span, module_index)
     }
 
-    /// Test-only: `method_call_return_top` with every slot typed.
+    /// Test-only: `call_top` with every slot typed.
     #[cfg(test)]
-    pub fn method_call_return_type_via_bag(&self, ref_idx: usize, module_index: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
-        self.method_call_return_reading(ref_idx, module_index, Reads::Whole)
-    }
-
-    /// `method_call_return_top` for a reader that reads `reads`
-    /// of it. The receiver it threads is a value the call reads whole.
-    fn method_call_return_reading(
-        &self,
-        ref_idx: usize,
-        module_index: Option<&dyn CrossFileLookup>,
-        reads: Reads,
-    ) -> Option<InferredType> {
-        // Occurs check + stack-scoped memo for the mutual recursion with
-        // `expr_type_whole` (the receiver chase re-enters it). A call
-        // ref already on the stack is a cross-file return-type cycle →
-        // answer None; one resolved earlier in this outermost query is
-        // reused (see `expr_type_whole` for the exponential rationale).
-        let node = ResolveNode::MethodCall(self.witnesses.id(), ref_idx, reads.unkeyed());
-        if let Some(hit) = ResolveGuard::memo_get(&node).filter(|_| !matches!(reads, Reads::Under(_))) {
-            return hit;
-        }
-        let Some(guard) = ResolveGuard::enter(node) else {
-            return None;
-        };
-        let result = crate::util::stack::with_stack_headroom(|| {
-            self.method_call_return_type_via_bag_uncached(ref_idx, module_index, reads)
-        });
-        guard.store(result.clone());
-        result
-    }
-
-    fn method_call_return_type_via_bag_uncached(
-        &self,
-        ref_idx: usize,
-        module_index: Option<&dyn CrossFileLookup>,
-        reads: Reads,
-    ) -> Option<InferredType> {
-        // The call's value enters at its `Expr`, where brand overlays sit. The
-        // `Invoke` there names its own receiver and arguments: a receiver on
-        // this question would be what the ENCLOSING sub was called on, and a
-        // chain that starts at `$self` would be walked again from its end.
-        // The registry is the only one that goes from a call to its receiver:
-        // it does so through its memo, once per call of a chain.
-        self.bag_query_expr_span(self.refs[ref_idx].span, module_index, reads)
-    }
-
-    /// How many values the call at `ref_idx` passes, as it is written: what
-    /// its ref counts, else what its `Invoke` names. A call neither counts
-    /// passes any number.
-    pub(super) fn passed_by(&self, ref_idx: usize) -> ArgCount {
-        use crate::model::witnesses::{CallArg, RefIdx, WitnessAttachment, WitnessPayload};
-        let r = &self.refs[ref_idx];
-        if let Some(n) = r.arg_count {
-            return ArgCount::Exactly(n as u32);
-        }
-        let at = [WitnessAttachment::Expression(RefIdx(ref_idx as u32)), WitnessAttachment::Expr(r.span)];
-        let args = at.iter().flat_map(|a| self.witnesses.for_attachment(a)).find_map(|w| match &w.payload {
-            WitnessPayload::Invoke { args, .. } => args.as_ref(),
-            _ => None,
-        });
-        let Some(args) = args else { return ArgCount::AtLeast(0) };
-        let whole = args.iter().all(|a| matches!(a, CallArg::Named { .. }) || a.least_passed() == 1);
-        ArgCount::of_call(args.iter().map(CallArg::least_passed).sum(), whole)
-    }
-
-    /// What the function call `ref_idx`, written at `span`, returns. A call
-    /// whose ref counts no arguments is read off its own witness, which
-    /// names each one it passes.
-    fn function_call_return(
-        &self,
-        ref_idx: usize,
-        span: Span,
-        module_index: Option<&dyn CrossFileLookup>,
-        reads: Reads,
-    ) -> Option<InferredType> {
-        let r = &self.refs[ref_idx];
-        let own = r.arg_count.is_none().then(|| self.bag_query_expr_span(span, module_index, reads)).flatten();
-        own.or_else(|| self.sub_return_type_at_arity_ctx(&r.target_name, self.passed_by(ref_idx), module_index))
-    }
-
-    /// Registry query against `Expr(span)` — the bag attachment the
-    /// builder seeds at every meaningful expression node (literals,
-    /// variable reads, method-call invocants, ternaries). `module_index` lets a
-    /// recorded `Edge` (e.g. a method-call invocant pointing at an
-    /// `Expression(refidx)`) chase cross-file.
-    fn bag_query_expr_span(
-        &self,
-        span: Span,
-        module_index: Option<&dyn CrossFileLookup>,
-        reads: Reads,
-    ) -> Option<InferredType> {
-        use crate::model::witnesses::{
-            ReducedValue, ReducerQuery, ReducerRegistry,
-            WitnessAttachment,
-        };
-        let att = WitnessAttachment::Expr(span);
-        let reg = ReducerRegistry::with_defaults();
-        let ctx = self.bag_context(module_index);
-        let q = ReducerQuery::new(&att, Some(&ctx));
-        match reg.query_reading(&self.witnesses, &q, reads) {
-            ReducedValue::Type(t) => Some(t),
-            ReducedValue::Effects(_) | ReducedValue::None => None,
-        }
+    pub fn call_value_type(&self, ref_idx: usize, module_index: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
+        self.expr_type_whole(self.refs.get(ref_idx)?.span, module_index)
     }
 
     /// The value of plugin `ns`'s `key` mark on the value at `span`: the
@@ -658,22 +552,13 @@ impl FileAnalysis {
             .map(|m| m.value.clone())
     }
 
-    /// The type of the expression occupying `span`, resolved tree-free
-    /// from the bag. This is the single query-time entry that
-    /// `resolve_receiver` and `resolve_expression_type` both
-    /// route through: structure was discovered once in the builder
-    /// (recorded as `Expr(span)` witnesses + the `Expression(refidx)`
-    /// call axis), and every consumer reads it back by span.
-    ///
-    /// Resolution order:
-    /// 1. A call ref starting at and contained in `span` (chain /
-    ///    function-call receiver) — its bag-resolved return type. This
-    ///    arm re-derives at enrichment, so cross-file chain receivers
-    ///    whose class only becomes known once other modules load still
-    ///    resolve here.
-    /// 2. The `Expr(span)` witness the builder recorded for the
-    ///    expression (variable reads via `Edge(Variable)`, `$arr[N]`
-    ///    projections, ternaries, literals).
+    /// The type of the expression occupying `span`, read tree-free: the
+    /// `Expr(span)` attachment, which the build publishes for every
+    /// expression and which a variable the expression is stored in edges
+    /// to. So an expression used directly (`f($x)->m`) and the same one
+    /// stored first (`my $y = f($x); $y->m`) are one question. Nothing here
+    /// may answer from the shape at `span` instead: a call looked up by its
+    /// name has lost its arguments.
     ///
     /// Types every slot the value holds; `expr_top` is for a reader that
     /// goes into none.
@@ -703,166 +588,14 @@ impl FileAnalysis {
         module_index: Option<&dyn CrossFileLookup>,
         reads: Reads,
     ) -> Option<InferredType> {
-        // Occurs check + stack-scoped memo for the `expr_type_whole` ⇄
-        // `method_call_return_type_via_bag` mutual recursion. A span
-        // already on the stack is a return-type cycle (A::foo's return
-        // depends on B->bar whose return depends on A->foo) → answer
-        // None; a span resolved earlier in this same outermost query is
-        // reused rather than recomputed (the graph is a dense DAG in mojo,
-        // so recomputation is exponential without the memo).
-        // The node leaves out which keys an `Under` read goes down, so one
-        // never takes another's answer.
-        let node = ResolveNode::Expr(self.witnesses.id(), span, reads.unkeyed());
-        if let Some(hit) = ResolveGuard::memo_get(&node).filter(|_| !matches!(reads, Reads::Under(_))) {
-            return hit;
+        use crate::model::witnesses::{ReducedValue, ReducerQuery, ReducerRegistry, WitnessAttachment};
+        let att = WitnessAttachment::Expr(span);
+        let ctx = self.bag_context(module_index);
+        let q = ReducerQuery::new(&att, Some(&ctx));
+        match ReducerRegistry::with_defaults().query_reading(&self.witnesses, &q, reads) {
+            ReducedValue::Type(t) => Some(t),
+            ReducedValue::Effects(_) | ReducedValue::None => None,
         }
-        let Some(guard) = ResolveGuard::enter(node) else {
-            return None;
-        };
-        let result = crate::util::stack::with_stack_headroom(|| {
-            self.expr_type_at_span_uncached(span, module_index, reads)
-        });
-        guard.store(result.clone());
-        result
-    }
-
-    fn expr_type_at_span_uncached(
-        &self,
-        span: Span,
-        module_index: Option<&dyn CrossFileLookup>,
-        reads: Reads,
-    ) -> Option<InferredType> {
-        // A value declared ON the expression by a plugin (`app(Foo::class)`
-        // IS a Foo) outranks the callee-return derivation below — the
-        // witness priority axis, never a source-name branch.
-        if self
-            .witnesses
-            .for_attachment(&crate::model::witnesses::WitnessAttachment::Expr(span))
-            .iter()
-            .any(|w| w.source.is_override())
-        {
-            if let Some(t) = self.bag_query_expr_span(span, module_index, reads) {
-                return Some(t);
-            }
-        }
-        // A call whose span IS this expression — its return type. The
-        // exact-span match is what distinguishes "the value of
-        // `$f->get_bar()->get_name()`" (the outer call's return) from
-        // "the inner receiver `$f->get_bar()`" (which has its own,
-        // narrower span).
-        // A call that cannot come back has no return to look up, whichever
-        // call arm below would read one.
-        if !self.refs.calls_starting_at(span.start).is_empty() {
-            let ctx = self.bag_context(module_index);
-            let ends = crate::model::witnesses::query_expr_ends(
-                &self.witnesses,
-                &crate::model::witnesses::WitnessAttachment::Expr(span),
-                Some(&ctx),
-            );
-            if !ends.completes() {
-                return Some(InferredType::Never);
-            }
-        }
-        if let Some((recv_idx, kind)) =
-            self.refs.call_spanning(span).map(|i| (i, self.resolved_kind(&self.refs[i], module_index)))
-        {
-            match kind {
-                RefKind::MethodCall { .. } => {
-                    if let Some(t) =
-                        self.method_call_return_reading(recv_idx, module_index, reads)
-                    {
-                        return Some(t);
-                    }
-                }
-                RefKind::FunctionCall { .. } => {
-                    if let Some(t) = self.function_call_return(recv_idx, span, module_index, reads) {
-                        return Some(t);
-                    }
-                }
-                _ => {}
-            }
-        }
-        // Pack member-access chain: the queried span is `recv.member` /
-        // `recv.member(...)` — a receiver expression whose value is the
-        // member's. A pack member ref spans ONLY the member token
-        // (`r.span == method_name_span`, the structural discriminator —
-        // a Perl MethodCall ref spans the whole call and never matches),
-        // so the exact-span arm above can't see it. Pick the RIGHTMOST
-        // member ref whose invocant opens this span and whose token ends
-        // inside it (the chain's last hop), type the receiver recursively
-        // (strictly narrower span, bounded), and resolve the member's
-        // value on it — methods through `Member` with the receiver
-        // threaded (`ParamOf` substitutes), fields through the declared
-        // type with params substituted.
-        if let Some((inv, i)) = self
-            .refs
-            .member_hops_at(span.start)
-            .iter()
-            .filter_map(|&i| {
-                let site = self.refs[i].member_site()?;
-                let inv = site.invocant_span?;
-                let name_span = site.name_span;
-                // The index holds member-token refs opening at `span.start`.
-                if name_span.end > span.end || inv.end >= name_span.start {
-                    return None;
-                }
-                Some((inv, i, name_span.start))
-            })
-            .max_by_key(|(_, _, mstart)| (mstart.row, mstart.column))
-            .map(|(inv, i, _)| (inv, i))
-        {
-            let r = &self.refs[i];
-            if let Some(recv_ty) = self.expr_type_whole(inv, module_index) {
-                let member = r.unqualified_target_name(self.names());
-                // The ref's kind picks the rung: a value read never means
-                // the method, a call never the field.
-                let t = match &r.kind {
-                    RefKind::FieldAccess { .. } => {
-                        self.field_value_type(&recv_ty, member, module_index, MemberKind::of_ref(&r.kind)?)
-                    }
-                    _ => self.member_value_type(&recv_ty, member, module_index, self.passed_by(i)),
-                };
-                if let Some(t) = t {
-                    return Some(t);
-                }
-            }
-        }
-        // Call-expression chain root (`make_widget().next()`, and a ctor call
-        // on a temporary `Box().getInner()` falls out the same way — both are
-        // plain `call_expression`s, not member accesses, so the pack
-        // member-chain arm above never sees them as a receiver). The queried
-        // span here is the INVOCANT'S full extent (callee + parens/args,
-        // handed in by the member-chain arm's own recursion); the call's ref
-        // only spans the callee token — same start, narrower end. Feeds the
-        // call's own return into the chain exactly like a variable's type
-        // does.
-        if let Some((recv_idx, kind)) = self
-            .refs
-            .calls_starting_at(span.start)
-            .iter()
-            .copied()
-            .filter(|&i| self.refs[i].span.end <= span.end)
-            // The lowest index: the first such call in ref order.
-            .min()
-            .map(|i| (i, self.resolved_kind(&self.refs[i], module_index)))
-        {
-            match kind {
-                RefKind::MethodCall { .. } => {
-                    if let Some(t) =
-                        self.method_call_return_reading(recv_idx, module_index, reads)
-                    {
-                        return Some(t);
-                    }
-                }
-                RefKind::FunctionCall { .. } => {
-                    if let Some(t) = self.function_call_return(recv_idx, span, module_index, reads) {
-                        return Some(t);
-                    }
-                }
-                _ => {}
-            }
-        }
-        self.bag_query_expr_span(span, module_index, reads)
     }
 
     /// Resolve a sub's return type at a call site given the caller's arg

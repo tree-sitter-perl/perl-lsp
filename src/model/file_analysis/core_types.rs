@@ -3180,8 +3180,7 @@ pub enum RefKind {
     MethodCall {
         invocant: crate::model::conventions::Invocant,
         /// Span of the invocant node. `resolve_receiver` reads the
-        /// receiver's value at it, and the call spanning it exactly
-        /// (`RefTable::call_spanning`, chain dispatch).
+        /// receiver's value at it.
         invocant_span: Option<Span>,
         /// Span of just the method name (for rename — r.span covers the whole expression).
         method_name_span: Span,
