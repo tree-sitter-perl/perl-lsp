@@ -1149,6 +1149,14 @@ fn fold_memo_entry_bytes(key: &MemoKey, answer: &MemoAnswer, effect: &ChaseTrace
     SLOT + value + args + effect.heap_bytes() + paid.node.as_deref().map_or(0, crate::util::query_budget::CostNode::heap_bytes)
 }
 
+/// `fold_memo_entry_bytes`, for an entry of one query's own memo.
+fn path_memo_entry_bytes(key: &PathMemoKey, (_, effect, _, node): &MemoEntry) -> usize {
+    const SLOT: usize = std::mem::size_of::<PathMemoKey>() + std::mem::size_of::<MemoEntry>() + 2 * std::mem::size_of::<usize>();
+    const VALUE: usize = 128;
+    let args = key.1.as_ref().map_or(0, super::reducers::CallArgsKey::heap_bytes);
+    SLOT + VALUE + args + effect.heap_bytes() + node.as_deref().map_or(0, crate::util::query_budget::CostNode::heap_bytes)
+}
+
 /// What a pass-scoped memo may answer for: the bag the pass is over, by
 /// name, so a chase that comes back to its file through another copy shares
 /// what the pass has settled. The index is one per process, by address: the
@@ -8955,12 +8963,13 @@ impl ReducerRegistry {
             .with_context(Some(&ctx));
         // The answers one residual run computed that a fresh run computes
         // the same (clean, naming no unknown but the free ones) seed the
-        // next run of the same file.
+        // next run over the same bag.
         let mut own = QueryState::new();
-        let of = stored::BagState::of(full);
-        own.seed_memo(stored::clean_entries(&of));
+        let bag = full.witnesses.id();
+        own.seed_memo(with_scope_held(|kept: &mut stored::Kept| kept.take(bag)));
         let raw = (*self.query_rec(&full.witnesses, &free_q, &mut own)).clone();
-        stored::keep_clean(of, own.take_clean_memo());
+        let solved = own.take_clean_memo();
+        with_scope_held(|kept: &mut stored::Kept| kept.put(bag, solved));
         let row = match &raw {
             ReducedValue::Type(t) => match super::solver::stored::store(t) {
                 Ok(sys) => super::solver::stored::StoredRow::System(sys),
@@ -9597,48 +9606,99 @@ mod stored {
         }
     }
 
-    /// Whose answers a kept memo holds: a file, at one state of what it
-    /// answers from. The entries name their bag by content (`BagId`), so an
-    /// earlier state's are never served; they are dropped here, or every
-    /// edit of an open file would leave a map behind.
-    #[derive(Clone, PartialEq, Eq)]
-    pub(super) struct BagState {
-        file: Option<std::path::PathBuf>,
-        stamp: Option<u64>,
+    type Answers = QueryMap<super::PathMemoKey, super::MemoEntry>;
+    type ByBag = QueryMap<crate::model::witnesses::BagId, (Answers, usize)>;
+
+    /// Bytes each half of `Kept` may hold, an estimate (`path_memo_entry_bytes`).
+    /// Solving Math::BigFloat's rows with nothing kept takes twice the time.
+    const KEPT_BYTES: usize = 64 << 20;
+
+    /// The clean answers the residual runs of one memo scope hand each other,
+    /// by the bag they are over, whose name covers all they read of the file.
+    /// Full, it ages as the fold memo does; an edited file's earlier answers
+    /// go with the scope.
+    #[derive(Default)]
+    pub(super) struct Kept {
+        young: ByBag,
+        /// What `young` held when it last filled.
+        older: ByBag,
+        young_bytes: usize,
     }
 
-    impl BagState {
-        pub(super) fn of(full: &crate::model::file_analysis::FileAnalysis) -> BagState {
-            BagState { file: full.origin().map(|p| p.to_path_buf()), stamp: full.equations_stamp() }
+    impl Kept {
+        /// Taken, not copied: a nested run over the same bag starts empty.
+        pub(super) fn take(&mut self, bag: crate::model::witnesses::BagId) -> Answers {
+            if let Some((answers, bytes)) = self.young.remove(&bag) {
+                self.young_bytes -= bytes;
+                return answers;
+            }
+            self.older.remove(&bag).map(|(answers, _)| answers).unwrap_or_default()
+        }
+
+        /// Back after the run; what a nested run kept meanwhile is merged in.
+        pub(super) fn put(&mut self, bag: crate::model::witnesses::BagId, answers: Answers) {
+            self.put_within(bag, answers, KEPT_BYTES);
+        }
+
+        fn put_within(&mut self, bag: crate::model::witnesses::BagId, mut answers: Answers, cap: usize) {
+            for (key, entry) in self.take(bag) {
+                answers.entry(key).or_insert(entry);
+            }
+            let bytes = answers.iter().map(|(k, e)| super::path_memo_entry_bytes(k, e)).sum();
+            if bytes > cap {
+                crate::util::ghost_stats::count("stored.kept_too_big");
+                return;
+            }
+            if self.young_bytes + bytes > cap {
+                crate::util::ghost_stats::count("stored.kept_aged");
+                self.older = std::mem::take(&mut self.young);
+                self.young_bytes = 0;
+            }
+            self.young_bytes += bytes;
+            self.young.insert(bag, (answers, bytes));
         }
     }
 
-    /// One state per file, its latest.
-    type Clean = crate::model::witnesses::QueryMap<Option<std::path::PathBuf>, (Option<u64>, crate::model::witnesses::QueryMap<super::PathMemoKey, super::MemoEntry>)>;
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::model::witnesses::{BagId, WitnessAttachment};
 
-    thread_local! {
-        // Never dropped: an entry's drop may read thread-locals already
-        // gone when the thread ends.
-        static CLEAN: std::cell::RefCell<std::mem::ManuallyDrop<Clean>> = Default::default();
-    }
+        fn one_answer(name: &str) -> Answers {
+            let att = WitnessAttachment::TypeName(name.into());
+            let q = super::super::ReducerQuery::new(&att, None);
+            let key = (super::super::visited_key(&Default::default(), &q), None);
+            [(key, (std::sync::Arc::new(super::super::ReducedValue::None), Default::default(), super::super::Taint::CLEAN, None))].into_iter().collect()
+        }
 
-    /// Taken, not copied: a nested run of the same file starts empty.
-    pub(super) fn clean_entries(of: &BagState) -> crate::model::witnesses::QueryMap<super::PathMemoKey, super::MemoEntry> {
-        let kept = CLEAN.with(|c| c.borrow_mut().remove(&of.file));
-        kept.filter(|(stamp, _)| *stamp == of.stamp).map(|(_, entries)| entries).unwrap_or_default()
-    }
-
-    /// Back after the run; a nested run's map kept meanwhile is merged in.
-    pub(super) fn keep_clean(of: BagState, mut entries: crate::model::witnesses::QueryMap<super::PathMemoKey, super::MemoEntry>) {
-        CLEAN.with(|c| {
-            let mut c = c.borrow_mut();
-            if let Some((_, nested)) = c.remove(&of.file).filter(|(stamp, _)| *stamp == of.stamp) {
-                for (k, e) in nested {
-                    entries.entry(k).or_insert(e);
-                }
+        /// A sweep reads rows off thousands of files: the oldest go, and a
+        /// file read again since stays.
+        #[test]
+        fn what_is_kept_stays_under_its_cap() {
+            let bags: Vec<BagId> = (0..50).map(|_| BagId::written()).collect();
+            let each: usize = one_answer("f").iter().map(|(k, e)| super::super::path_memo_entry_bytes(k, e)).sum();
+            let cap = 4 * each;
+            let mut kept = Kept::default();
+            for &bag in &bags {
+                kept.put_within(bag, one_answer("f"), cap);
+                let hot = kept.take(bags[0]);
+                assert_eq!(hot.len(), 1, "read at every step, so never the oldest");
+                kept.put_within(bags[0], hot, cap);
+                assert!(kept.young_bytes <= cap);
+                assert!(kept.young.len() + kept.older.len() <= 8);
             }
-            c.insert(of.file, (of.stamp, entries));
-        });
+            assert!(kept.take(bags[1]).is_empty());
+        }
+
+        /// What a nested run over the same bag kept is not lost to its asker's.
+        #[test]
+        fn a_nested_runs_answers_are_merged() {
+            let bag = BagId::written();
+            let mut kept = Kept::default();
+            kept.put(bag, one_answer("inner"));
+            kept.put(bag, one_answer("outer"));
+            assert_eq!(kept.take(bag).len(), 2);
+        }
     }
 }
 
