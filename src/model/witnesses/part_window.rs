@@ -832,6 +832,11 @@ impl WitnessBag {
         if hops.get(depth) == Some(&keys[depth]) {
             hops[depth] = WriteKey::Admits(UseNeeds::KEYED);
         }
+        // A read of a key no write names looks at no slot of a list: which
+        // index was written tells it nothing, and says it anew at every write.
+        if matches!(hops.get(depth), Some(WriteKey::Index(_) | WriteKey::AnyIndex)) {
+            hops[depth] = WriteKey::Admits(UseNeeds::LISTED);
+        }
         // A use that makes the container writes no key of it.
         let replaces = !matches!(hops.last(), Some(WriteKey::Admits(_)));
         let witness = Witness {

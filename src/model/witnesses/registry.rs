@@ -1773,8 +1773,11 @@ fn write_fold_key(bag: &WitnessBag, q: &ReducerQuery, uses: &[Use], raw: &[&Witn
     let alike = laid != *q.part()
         && bag.may_be(q.attachment).next().is_none()
         && raw.iter().all(|w| match &w.payload {
-            WitnessPayload::Edge(on) => bag.part_named(on, q.part()) == bag.part_named(on, &laid),
-            WitnessPayload::Projected { step, .. } => super::reducers::Part::key(step).is_none(),
+            WitnessPayload::Edge(on) => {
+                let asked = |part: &Part| bag.part_met(on, &bag.part_named(on, part), None);
+                asked(q.part()) == asked(&laid)
+            }
+            WitnessPayload::Projected { step, .. } => Part::key(step).is_none(),
             _ => true,
         });
     let filed = q.derive(q.attachment).for_part(if alike { laid } else { q.part().clone() });

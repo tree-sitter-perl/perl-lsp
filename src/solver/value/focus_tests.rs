@@ -50,3 +50,60 @@ fn an_answer_that_moves_what_was_left_out_is_asked_whole() {
     assert_eq!(sizes, [3, 20]);
     assert_eq!(told, Some(class(0)));
 }
+
+/// What may be no list has no place a shorter list could name: undef written
+/// at 10 is a new list that long, so each place up to it is asked for, and a
+/// list read beside the empty one undef is may give any of its slots.
+#[test]
+fn a_list_that_may_be_undef_is_asked_place_by_place() {
+    let base = InferredType::Optional(Box::new(list((0..20).map(class))));
+    let slots_of = |v: &InferredType| {
+        let InferredType::Optional(v) = v else { panic!("a list or undef: {v:?}") };
+        slots(v).len()
+    };
+    let write = vec![Step::W(Hop::Index(10)), Step::W(Hop::Replaces)];
+    written(&base, write.clone(), Some(&InferredType::String), false, &mut |v, path, _| {
+        // 0 to 10, and a name for the rest.
+        assert_eq!((slots_of(v), path), (12, write.as_slice()));
+        Some(InferredType::String)
+    });
+    let path = [Step::P(PStep::Deref(false)), Step::P(PStep::ArrayIndex(10))];
+    read(&base, &path, false, &mut |v, asked| {
+        assert_eq!((slots_of(v), asked), (20, path.as_slice()));
+        Some(InferredType::String)
+    });
+}
+
+/// Two lists of different lengths are asked as two of different lengths, with
+/// one name for the places both have and one for those only the longer has,
+/// and each is told back at its own length.
+#[test]
+fn lists_of_two_lengths_stay_two_lengths() {
+    let of = |n: usize| list((0..n).map(class));
+    let base = InferredType::Union(UnionArms::of(vec![of(0), of(20), of(40)]));
+    let path = [Step::P(PStep::ArrayIndex(30))];
+    let told = read(&base, &path, false, &mut |v, asked| {
+        let InferredType::Union(arms) = v else { panic!("a union: {v:?}") };
+        let held: Vec<Vec<InferredType>> = arms.iter().map(slots).collect();
+        assert_eq!(held.iter().map(Vec::len).collect::<Vec<_>>(), [0, 1, 4]);
+        assert_eq!(held[1][0], held[2][0]);
+        assert_eq!(asked, [Step::P(PStep::ArrayIndex(2))]);
+        assert_eq!(held[2][2], class(30));
+        Some(v.clone())
+    });
+    assert_eq!(told, Some(base));
+}
+
+/// Five lengths are more than a union holds: the lists join into one whose
+/// every slot is any of theirs, and none of the names comes back.
+#[test]
+fn a_join_of_more_lengths_than_a_union_holds_is_asked_whole() {
+    let values: Vec<InferredType> = (2..7).map(|n| list((0..n * 10).map(class))).collect();
+    let mut sizes = vec![];
+    let told = joined(&values.iter().collect::<Vec<_>>(), false, &mut |vs| {
+        sizes.push(vs.iter().map(|v| slots(v).len()).collect::<Vec<_>>());
+        Some(InferredType::ArrayRef)
+    });
+    assert_eq!(sizes, [[1, 2, 3, 4, 5], [20, 30, 40, 50, 60]]);
+    assert_eq!(told, Some(InferredType::ArrayRef));
+}
