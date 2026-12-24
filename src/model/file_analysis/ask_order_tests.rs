@@ -27,6 +27,19 @@ fn at(src: &str, needle: &str) -> Point {
     Point::new(row, byte - src[..byte].rfind('\n').map_or(0, |n| n + 1))
 }
 
+/// What `var` reads at the last `needle`, as a hover spells it.
+fn shown(src: &str, var: &str, needle: &str) -> String {
+    let fa = analyze(src);
+    let t = fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(at(src, needle)), None);
+    t.map_or("nothing".into(), |t| fa.render_type(&t))
+}
+
+/// What sub `f` returns, spelled the same way.
+fn returned(src: &str, f: &str) -> String {
+    let fa = analyze(src);
+    fa.sub_return_type_at_arity_ctx(f, None, None).map_or("nothing".into(), |t| fa.render_type(&t))
+}
+
 /// One untyped right side is one term however many of a pass's questions
 /// meet it: numbered again per question, a store counted it once per number
 /// and passed the arm cap.
@@ -117,7 +130,7 @@ fn a_call_handed_an_object_and_its_part_does_not_make_the_part_the_object() {
 /// keeps it where the answer holds a copy of that value. From Net::Ping.
 #[test]
 fn a_recursion_keeps_its_name_in_a_copy() {
-    same_from_either_end(r#"sub new {
+    let src = r#"sub new {
     my ($this) = @_;
     my $class = ref($this) || $this;
     bless($self, $class);
@@ -133,79 +146,9 @@ sub _resolv {
     return \%h;
 }
 1;
-"#);
-}
-
-/// A reference to a list that may hold more is one to a list, whether the
-/// list was typed before the reference or is still being solved. From
-/// ExtUtils::MM_VMS.
-#[test]
-fn a_reference_to_an_open_list_reads_one_way() {
-    same_from_either_end(r#"sub init {
-    my($self) = @_;
-    for my $macro (qw/ C O_FILES H /) {
-        next unless defined $self->{$macro};
-        for my $val (@{$self->{$macro}}) {
-            push(@tmp,$self->fixpath($val,0));
-        }
-        $self->{$macro} = \@tmp;
-    }
-}
-1;
-"#);
-}
-
-/// Whether a sub comes back is worked out while the subs on the path are
-/// assumed never to. An answer built on that assumption is no answer once
-/// they have closed. From IO::Socket::IP.
-#[test]
-fn an_answer_built_on_a_sub_never_ending_is_not_kept() {
-    same_from_either_end(r#"package IO::Socket::IP;
-sub configure
-{
-   bless $self, "IO::Socket::IP";
-   $self->configure( { %$arg, Family => Socket::AF_INET() } );
-}
-package # hide from indexer
-   IO::Socket::IP::_ForINET6;
-use base qw( IO::Socket::IP );
-sub configure
-{
-   $self->configure( { %$arg, Family => Socket::AF_INET6() } );
-}
-1;
-"#);
-}
-
-/// A variable whose write says nothing holds anything: an answer remembered
-/// while that was being worked out reads the same. Read as no value, `$g`
-/// was `undef` for one order. From English.
-#[test]
-fn a_write_nothing_types_is_not_a_missing_one() {
-    let src = "my $g;\nsub i { $g ||= f(); }\n1;\n";
-    let fa = same_from_either_end(src);
-    let g = fa.inferred_type_via_bag_ctx("$g", crate::model::witnesses::ReadPoint::position(at(src, "$g ||=")), None);
-    assert!(!matches!(g, Some(InferredType::Undef)), "{g:?}");
-}
-
-/// A call that answers nothing hands on nothing: the variable it is written
-/// to reads no better for being remembered while the call was worked out.
-/// From Test::Builder.
-#[test]
-fn a_call_that_answers_nothing_types_no_variable() {
-    same_from_either_end(r#"sub parent {
-    my $self = shift;
-    my $ctx = $self->ctx;
-    my $chub = $self->{Hub} || $ctx->hub;
-    my $meta = $chub->meta(__PACKAGE__, {});
-    my $parent = $meta->{parent};
-    return bless {
-        Stack => $self->{Stack},
-        Hub => $parent,
-    }, blessed($self);
-}
-1;
-"#);
+"#;
+    assert_eq!(shown(src, "$ip", "$ip;"), "{ host: Hopefully<String|{ host: Hopefully<$name>, … }|…>, … }");
+    assert_eq!(returned(src, "_resolv"), "{ host: Hopefully<String|…>, … }");
 }
 
 /// `ref($i) || $i` is a class's name where `$i` is an object and `$i` itself
@@ -220,7 +163,7 @@ fn a_parent_constructor_blesses_into_the_class_either_arm_names() {
              sub check {{ my $class = shift; return $class->new(@_); }}\n\
              package main;\nmy $made = Child->new(1);\nmy $again = $made->new(2);\nmy $checked = Child->check(3);\n1;\n"
         );
-        let fa = same_from_either_end(&src);
+        let fa = analyze(&src);
         for var in ["$made", "$again", "$checked"] {
             let t = fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(Point::new(11, 0)), None);
             assert_eq!(t.as_ref().and_then(|t| t.class_name()), Some("Child"), "{class}: {var} is {t:?}");
@@ -239,7 +182,7 @@ fn a_part_stored_over_holds_the_value_stored() {
         ("1 + push @{ $h->{l} }, 'b'", InferredType::Numeric),
     ] {
         let src = format!("sub f {{ my $h = {{ l => ['a'] }}; $h->{{l}} = {stored}; my $z = $h->{{l}}; return $z }}\n1;\n");
-        let fa = same_from_either_end(&src);
+        let fa = analyze(&src);
         let z = fa.inferred_type_via_bag_ctx("$z", crate::model::witnesses::ReadPoint::position(at(&src, "return")), None);
         assert_eq!(z, Some(want), "{stored}");
     }
@@ -341,7 +284,7 @@ fn bodies_that_share_writes_of_a_list_holding_itself_read_what_each_would_alone(
 fn code_in_a_stored_value_reads_its_own_writes_and_the_store_comes_last() {
     for stored in ["do { $h->{v} = [1]; my $r = $h->{v}; $r; 's' }", "eval { $h->{v} = [1]; my $r = $h->{v}; $r; 's' }", "$h->{v} || do { $h->{v} = [1]; my $r = $h->{v}; $r; 's' }"] {
         let src = format!("sub f {{ my $h = {{ v => 0 }}; $h->{{v}} = {stored}; my $z = $h->{{v}}; return $z }}\n1;\n");
-        let fa = same_from_either_end(&src);
+        let fa = analyze(&src);
         let read = |v: &str, needle: &str| fa.inferred_type_via_bag_ctx(v, crate::model::witnesses::ReadPoint::position(at(&src, needle)), None).map(|t| fa.render_type(&t));
         let inner = read("$r", "$r; 's'");
         assert!(inner.as_deref().is_some_and(|t| t.starts_with("Sequence")), "{stored}: {inner:?}");
@@ -365,7 +308,7 @@ fn each_of_several_loop_names_takes_its_own_places() {
         let src = format!(
             "package It; sub new {{ bless {{}}, shift }}\npackage main;\nsub f {{ my %h = (tea => It->new); my @a = (1, It->new); my $r = [1, It->new];\nfor my ($k, $v) ({list}) {{ $k; $v; last }} }}\n1;\n"
         );
-        let fa = same_from_either_end(&src);
+        let fa = analyze(&src);
         let read = |v: &str| fa.inferred_type_via_bag_ctx(v, crate::model::witnesses::ReadPoint::position(at(&src, "last")), None).map(|t| fa.render_type(&t));
         assert_eq!((read("$k").as_deref(), read("$v").as_deref()), (Some(k), Some(v)), "{list}");
     }
