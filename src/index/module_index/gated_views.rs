@@ -38,6 +38,8 @@ struct Entry {
 #[derive(Default)]
 pub(crate) struct GatedViews {
     entries: DashMap<PathBuf, Entry>,
+    /// Each file's settled gate verdicts.
+    pub(crate) gates: Settled<Vec<crate::model::file_analysis::GateVerdict>, GateTags>,
     /// Each file's settled receiver owner classes.
     pub(crate) receivers: Settled<Vec<Option<String>>, ReceiverTags>,
     /// Each file's settled plugin loads.
@@ -126,6 +128,13 @@ pub(crate) trait SettledTags {
     const HIT: &'static str;
     const REENTERED: &'static str;
     const SETTLED: &'static str;
+}
+
+pub(crate) struct GateTags;
+impl SettledTags for GateTags {
+    const HIT: &'static str = "gated_view.gates_hit";
+    const REENTERED: &'static str = "gated_view.gates_reentered";
+    const SETTLED: &'static str = "gated_view.gates_settled";
 }
 
 pub(crate) struct ReceiverTags;
