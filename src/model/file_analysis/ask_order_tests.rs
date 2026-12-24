@@ -21,6 +21,25 @@ fn same_from_either_end(src: &str) -> FileAnalysis {
     fa
 }
 
+/// Asserts what the expression spelled `text` (its last one) answers in a
+/// pass over the file's questions, asked first to last and last to first.
+fn reads_from_either_end(src: &str, text: &str, answer: Option<InferredType>) {
+    let fa = analyze(src);
+    let start = at(src, text);
+    let end = Point::new(start.row, start.column + text.len());
+    let asked = serde_json::json!(crate::model::witnesses::WitnessAttachment::Expr(Span { start, end }));
+    let answer = serde_json::json!(answer);
+    for reverse in [false, true] {
+        let answers = fa.registry_answers(reverse);
+        let read = answers.iter().find(|a| a[0] == asked).unwrap_or_else(|| panic!("`{text}` is asked"));
+        assert_eq!(read[1].get("type").unwrap_or(&serde_json::Value::Null), &answer, "`{text}`, asked last first: {reverse}");
+    }
+}
+
+fn an(class: &str) -> InferredType {
+    InferredType::ClassName(class.into())
+}
+
 fn at(src: &str, needle: &str) -> Point {
     let byte = src.rfind(needle).expect("needle");
     let row = src[..byte].matches('\n').count();
@@ -416,16 +435,17 @@ sub f1 { my ($x, $y);
 /// read as a call that answers nothing.
 #[test]
 fn a_call_on_the_class_of_what_a_loop_writes_answers_that_class() {
-    for source in [
-        r#"package A1; sub new { return bless {}, shift; }
+    let either = InferredType::Union(super::types::UnionArms::unjoined(vec![an("A1"), an("B1")]));
+    for (call, answer, source) in [
+        ("$c->new", an("A1"), r#"package A1; sub new { return bless {}, shift; }
 package main;
 sub f { my $x = A1->new;
     while ($_[1]) { my $c = ref $x; $x = $c->new; }
     return $x;
 }
 1;
-"#,
-        r#"package A1; sub new { return bless {}, shift; }
+"#),
+        ("$c->new", either, r#"package A1; sub new { return bless {}, shift; }
 package B1; sub new { return bless {}, shift; }
 package main;
 sub f { my $x = A1->new;
@@ -433,17 +453,17 @@ sub f { my $x = A1->new;
     return $x;
 }
 1;
-"#,
-        r#"package A1; sub new { my $class = shift; my $self = bless {}, ref $class || $class; return $self; }
+"#),
+        ("$x->new", an("A1"), r#"package A1; sub new { my $class = shift; my $self = bless {}, ref $class || $class; return $self; }
 package main;
 sub f { my $x = A1->new;
     while ($_[1]) { $x = $x->new; }
     return $x;
 }
 1;
-"#,
+"#),
     ] {
-        same_from_either_end(source);
+        reads_from_either_end(source, call, Some(answer));
     }
 }
 
@@ -452,7 +472,7 @@ sub f { my $x = A1->new;
 /// nothing.
 #[test]
 fn a_call_met_while_another_is_answered_is_answered_too() {
-    same_from_either_end(r#"sub conv {
+    let src = r#"sub conv {
     my $self  = shift;
     my $x = $self;
     if ($c) {
@@ -481,7 +501,9 @@ sub bpow {
     }
 }
 1;
-"#);
+"#;
+    reads_from_either_end(src, "$x->bpow()", Some(InferredType::Optional(Box::new(an("main")))));
+    reads_from_either_end(src, "$x->{sign}", Some(InferredType::Open(Box::new(InferredType::String))));
 }
 
 /// A question waits for the frames it reads, never for a call that reads
@@ -489,8 +511,7 @@ sub bpow {
 /// says nothing of the question's.
 #[test]
 fn a_question_does_not_wait_for_a_call_that_reads_it() {
-    same_from_either_end(
-        r#"my $LOG_10 = my $LOG_2 = my $HALF = '0.5';
+    let src = r#"my $LOG_10 = my $LOG_2 = my $HALF = '0.5';
 sub binf {
     unless (@_ && (defined(blessed()) && $_[0] || $_[0] =~ /^[a-z]\w*()*$/i)) { }
     if (${"${class}::_trap_inf"}) { }
@@ -528,8 +549,11 @@ sub _log_10 {
     $LIB->_ssub($x->{_e}, $x->{_es}, $LIB->_new());
 }
 1;
-"#,
-    );
+"#;
+    reads_from_either_end(src, "$class->new()", Some(an("main")));
+    // nothing says what `badd` gives, which is not that it gives nothing
+    reads_from_either_end(src, "$l_10->badd($l_2)", None);
+    reads_from_either_end(src, "$l_10->copy()", None);
 }
 
 /// Three methods that call each other round, each round wrapping the
@@ -538,8 +562,7 @@ sub _log_10 {
 /// once and not once per depth of the arguments, which has no end.
 #[test]
 fn a_call_that_comes_round_with_its_arguments_wrapped_reads_the_first() {
-    same_from_either_end(
-        r#"
+    let src = r#"
 package Meta;
 sub make {
     my $class = shift;
@@ -561,8 +584,11 @@ sub remake {
     return $class->make(@_);
 }
 1;
-"#,
-    );
+"#;
+    let a_meta = InferredType::Open(Box::new(an("Meta")));
+    for call in ["$class->build($options)", "$class->make(package => $class, @_)", "Meta->start($class)->remake(@_)"] {
+        reads_from_either_end(src, call, Some(a_meta.clone()));
+    }
 }
 
 /// `n` subs that each write and read one file variable, the writes of the

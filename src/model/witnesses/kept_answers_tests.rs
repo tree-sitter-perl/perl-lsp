@@ -103,6 +103,7 @@ fn a_recording_run_fills_no_system_it_cannot_solve() {
             budget::used().work
         })
     };
-    let (few, many) = (work(3), work(6));
-    assert!(few > 0 && many < 2 * few, "{few} for three methods, {many} for six");
+    // 400 with the systems left to the reader, 38,852 with each filled here
+    let six = work(6);
+    assert!((1..2_000).contains(&six), "{six} for six methods");
 }

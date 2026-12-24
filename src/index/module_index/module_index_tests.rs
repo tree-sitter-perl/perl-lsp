@@ -3386,8 +3386,8 @@ fn index_keeping_rows_in(rows: Arc<std::sync::Mutex<RowsInMemory>>) -> ModuleInd
 /// Methods that call each other round, each wrapping the arguments it was
 /// given in one more hash, through `n` subclasses, each in a file of its own: the
 /// calls of one file are filled inside the fill of another's, and one met
-/// there still comes round to the call it was met under. Missing that, each
-/// class more multiplies the work by seventeen, not by four.
+/// there still comes round to the call it was met under. Missing that, two
+/// classes cost seventeen times what one does.
 #[test]
 fn a_call_met_in_an_inner_fill_comes_round_too() {
     use crate::util::query_budget::{self as budget, Budgets};
@@ -3449,8 +3449,10 @@ sub object {{
             budget::used().work
         })
     };
-    let (one, two) = (work(1), work(2));
-    assert!(one > 1000 && two < 8 * one, "{one} for one class, {two} for two");
+    // 18,158 with the round seen; one class costs 4,374, and seventeen times
+    // that is 74,358
+    let two = work(2);
+    assert!((1_000..30_000).contains(&two), "{two} for two classes");
 }
 
 /// A system recorded for another file's ask can hold a frame it set aside
