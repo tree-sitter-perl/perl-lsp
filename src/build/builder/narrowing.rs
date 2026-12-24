@@ -14,7 +14,7 @@
 use tree_sitter::{Node, Point};
 
 use crate::cst::{node_to_span, Field, Kind, NodeExt};
-use crate::model::file_analysis::{Access, Binding, Place, PlaceDisturbanceIndex, ScopeId, Span};
+use crate::model::file_analysis::{Access, AccessKind, Binding, Place, PlaceDisturbanceIndex, RefKind, ScopeId, Span};
 use crate::model::witnesses::{StatedType, Unstripped};
 
 use super::extract::ListSlot;
@@ -737,6 +737,59 @@ fn recognize_ref_eq_guard<'a>(builder: &Builder<'a>, eq: Node<'a>, source: &[u8]
 }
 
 impl<'a> Builder<'a> {
+    /// A class test names a class, wherever it stands and whatever it tests:
+    /// `$x->isa('Foo')`, `UNIVERSAL::isa($x, 'Foo')`, `ref $x eq 'Foo'`,
+    /// `$x isa Foo`. (A guard needs a subject it can narrow; the name
+    /// doesn't.)
+    pub(super) fn add_class_test_ref(&mut self, test: Node<'a>) {
+        use crate::model::conventions::{is_bareword_class_name, PERL_SEP, PERL_SPELLINGS};
+        let Some(class) = self.tested_class(test) else { return };
+        let (name, span) = match class.is(Kind::Bareword) {
+            true => (class.utf8_text(self.source).ok().map(str::to_string), node_to_span(class)),
+            false => (crate::cst::plain_string_literal_text(class, self.source), crate::cst::string_content_span(class)),
+        };
+        // A bareword's trailing `::` (`Foo::Bar::`) quotes the name before it.
+        let Some(name) = name.filter(|n| !n.ends_with(PERL_SEP)) else { return };
+        if reftype_token(&name).is_none() && is_bareword_class_name(&name, &PERL_SPELLINGS) {
+            self.add_ref(RefKind::PackageRef, span, name, AccessKind::Test);
+        }
+    }
+
+    /// The operand of `test` that names the class.
+    fn tested_class(&self, test: Node<'a>) -> Option<Node<'a>> {
+        use crate::model::conventions::{is_instance_test_name, is_universal_class, split_qualified, PERL_SPELLINGS};
+        match test.kind_of() {
+            Kind::MethodCallExpression => {
+                let method = crate::cst::MethodCall::cast(test)?.method()?.utf8_text(self.source).ok()?;
+                is_instance_test_name(method).then(|| crate::cst::call_args(test).first().copied())?
+            }
+            Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => {
+                let (package, name) = split_qualified(crate::cst::callee_word(test, self.source)?, &PERL_SPELLINGS);
+                (package.is_some_and(is_universal_class) && is_instance_test_name(name))
+                    .then(|| crate::cst::call_args(test).get(1).copied())?
+            }
+            Kind::EqualityExpression if matches!(raw_mid_op(test, self.source).as_str(), "eq" | "ne") => {
+                let (left, right) = (test.field(Field::Left)?, test.field(Field::Right)?);
+                let tag = |n: Node<'a>| {
+                    self.ref_tag_call(crate::cst::peel_groups(n)).is_some_and(|(via, _)| via.can_name_a_class())
+                };
+                match (tag(left), tag(right)) {
+                    (true, _) => Some(right),
+                    (_, true) => Some(left),
+                    _ => None,
+                }
+            }
+            _ => self.isa_operands(test).map(|(_, class)| class),
+        }
+    }
+
+    /// The object and the class of an `$x isa Foo`.
+    pub(super) fn isa_operands(&self, node: Node<'a>) -> Option<(Node<'a>, Node<'a>)> {
+        use crate::model::conventions::is_instance_test_name;
+        let isa = node.is(Kind::RelationalExpression) && is_instance_test_name(&raw_mid_op(node, self.source));
+        isa.then(|| Some((node.field(Field::Left)?, node.field(Field::Right)?)))?
+    }
+
     /// Classify a guard's operand into the subject it narrows: a plain
     /// scalar (`Variable`), else a part of a variable whose every
     /// subscript names its slot (`Place`). An assignment's value is what it

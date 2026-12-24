@@ -145,6 +145,7 @@ impl<'a> Builder<'a> {
                 self.push_builtin_ends(node);
                 self.narrow_assertion(node);
                 self.visit_function_call(node);
+                self.add_class_test_ref(node);
             }
             // A builtin called with no arguments and no parens (`die;`): the
             // word alone is the call. Inside a call it is the call's name,
@@ -164,6 +165,7 @@ impl<'a> Builder<'a> {
             Kind::MethodCallExpression => {
                 self.narrow_assertion(node);
                 self.visit_method_call(node);
+                self.add_class_test_ref(node);
             }
 
             // Code-ref capture: `\&handler` or `\&Pkg::handler`.
@@ -228,7 +230,13 @@ impl<'a> Builder<'a> {
             }
             Kind::EqualityExpression | Kind::RelationalExpression => {
                 self.infer_comparison_type(node);
-                self.queue_children(node);
+                self.add_class_test_ref(node);
+                match self.isa_operands(node) {
+                    // The bare word after `isa` is a class's name, never a
+                    // call or a constant, and the test has named it.
+                    Some((object, class)) if class.is(Kind::Bareword) => self.queue_node(object),
+                    _ => self.queue_children(node),
+                }
             }
 
             // Unary operators

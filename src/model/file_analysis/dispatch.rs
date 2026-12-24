@@ -1712,6 +1712,16 @@ pub enum GuardVerdict {
     AlwaysFalse,
 }
 
+/// A class test naming a class nothing declares, and the declared classes
+/// whose names are nearly it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MisspelledClass {
+    /// The class name in the test.
+    pub span: Span,
+    pub name: String,
+    pub near: Vec<String>,
+}
+
 /// A resolved redundant/contradictory-guard finding — the **neutral** facts
 /// the render layer turns into a message, never the English itself. The model
 /// is the driver-neutral IR (`language_driver.rs`): every language's D3/D4
