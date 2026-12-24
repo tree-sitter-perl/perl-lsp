@@ -111,6 +111,42 @@ fn listing_methods_types_none_of_them() {
     assert_eq!(members.iter().map(|m| m.detail.clone()).collect::<Vec<_>>(), [row("kind", Some("Base")), row("own", None)]);
 }
 
+/// A class's keys are the ones its files write, and a write's class is the
+/// type of the hash written: a file with twice the writes costs about twice as
+/// much, where typing each hash alone walks every step below it again.
+#[test]
+fn listing_written_keys_types_each_hash_once() {
+    let list = |writes: usize| {
+        let mut src = String::from("package Node; sub new { bless {}, shift } sub next { my $s = shift; return $s }\nsub fill { my $n = Node->new;\n");
+        for i in 1..=writes {
+            src.push_str(&format!("$n = $n->next; $n->{{k{i}}} = 1;\n"));
+        }
+        src.push_str("}\n1;\n");
+        let fa = analyze(&src);
+        let before = crate::model::witnesses::query_rec_bodies();
+        let keys = fa.complete_hash_keys_for_class("Node", Point::new(0, 0), Some(&ModuleIndex::new_for_test()));
+        (keys.len(), crate::model::witnesses::query_rec_bodies() - before)
+    };
+    let ((few, short), (many, long)) = (list(20), list(40));
+    assert_eq!((few, many), (20, 40));
+    assert!(long < short * 3, "20 writes reduced {short} attachments, 40 reduced {long}: superlinear");
+}
+
+/// A key already listed is listed whoever else writes it, so writing it again
+/// asks nothing.
+#[test]
+fn a_key_written_again_asks_no_question() {
+    let cost = |again: usize| {
+        let src = format!("package Node; sub new {{ bless {{}}, shift }}\nsub fill {{ my $n = Node->new;\n{}}}\n1;\n", "$n->{k} = 1;\n".repeat(1 + again));
+        let fa = analyze(&src);
+        let before = crate::model::witnesses::query_rec_bodies();
+        let keys = fa.complete_hash_keys_for_class("Node", Point::new(0, 0), Some(&ModuleIndex::new_for_test()));
+        assert_eq!(keys.iter().map(|k| k.label.as_str()).collect::<Vec<_>>(), ["k"]);
+        crate::model::witnesses::query_rec_bodies() - before
+    };
+    assert_eq!(cost(10), cost(0));
+}
+
 /// `x = x.add()` with the write landing at its target: each read of `x`
 /// reaches its own statement's write, so every chase cuts a cycle at the
 /// read it started from. That cut is part of the read's own answer, and

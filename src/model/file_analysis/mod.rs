@@ -993,6 +993,12 @@ impl Drop for ResolvePass<'_> {
     }
 }
 
+/// See `FileAnalysis::sweep_pass`.
+pub(crate) struct SweepPass<'a> {
+    _session: crate::model::witnesses::ResolutionSession,
+    _answers: crate::model::witnesses::FoldMemoScope<'a>,
+}
+
 impl FileAnalysis {
     /// Shares settled registry answers across the queries of one pass over
     /// this analysis under `module_index` — the receiver stamp, a file's
@@ -1005,6 +1011,16 @@ impl FileAnalysis {
         module_index: Option<&'a dyn CrossFileLookup>,
     ) -> crate::model::witnesses::FoldMemoScope<'a> {
         crate::model::witnesses::FoldMemoScope::for_pass(&self.witnesses, module_index)
+    }
+
+    /// `query_pass` for a reader that asks one question per symbol or ref of
+    /// this analysis while a cursor waits: whose keys each access reads, what
+    /// each method returns. The questions share receivers as well as answers.
+    pub(crate) fn sweep_pass<'a>(&'a self, module_index: Option<&'a dyn CrossFileLookup>) -> SweepPass<'a> {
+        SweepPass {
+            _session: crate::model::witnesses::ResolutionSession::enter(module_index),
+            _answers: self.query_pass(module_index),
+        }
     }
 }
 

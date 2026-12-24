@@ -170,8 +170,7 @@ impl FileAnalysis {
     /// known. One pass types them all: the methods of a class call each
     /// other, so an answer one needed serves the rest.
     pub fn typed_rows(&self, rows: &[MethodRow], module_index: Option<&dyn CrossFileLookup>) -> Vec<String> {
-        let _session = crate::model::witnesses::ResolutionSession::enter(module_index);
-        let _pass = self.query_pass(module_index);
+        let _pass = self.sweep_pass(module_index);
         rows.iter()
             .map(|row| {
                 let returns = self

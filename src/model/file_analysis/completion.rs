@@ -502,15 +502,15 @@ impl FileAnalysis {
 
         // A written key is a known key even with no def: a keyed access is an
         // open container, so a literal's keys and later writes join the set.
-        let written = self.refs.every().filter(|r| {
-            r.access.is_write()
-                && matches!(r.kind, RefKind::HashKeyAccess { .. })
-                && self.key_owner(r, module_index).any(|o| o.found_by(owner))
-        });
+        let _pass = self.sweep_pass(module_index);
+        let written = self.refs.every().filter(|r| r.access.is_write() && matches!(r.kind, RefKind::HashKeyAccess { .. }));
         for r in written {
-            if !seen.insert(r.target_name.clone()) {
+            // A listed key is listed whoever else writes it: only a new one
+            // asks whose it is.
+            if seen.contains(&r.target_name) || !self.key_owner(r, module_index).any(|o| o.found_by(owner)) {
                 continue;
             }
+            seen.insert(r.target_name.clone());
             candidates.push(CompletionCandidate {
                 label: r.target_name.clone(),
                 kind: SymKind::Variable,
