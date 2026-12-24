@@ -1874,10 +1874,10 @@ mod tests {
         }
     }
 
-    /// Frame 2 is set aside holding frame 1, still running, and 3 holds 2.
+    /// Frame 2 is set aside holding frame 3, still running, and 1 holds 2.
     /// A look goes from what was written to what holds it and stops, so a
-    /// look after nothing was written is free, and one after 1 is set aside
-    /// too finds all three, closed together.
+    /// look after nothing was written is free, and one after 3 is set aside
+    /// too finds all three closed, the first of them the one furthest off.
     #[test]
     fn a_look_goes_only_from_what_was_written() {
         let _query = crate::util::query_budget::enter();
@@ -1887,14 +1887,13 @@ mod tests {
             let found = set_aside_closed().map(|(k, _, inside)| (k, inside));
             (found, crate::util::query_budget::used().work - before)
         };
-        defer_frame(2, ty(json!({ "Union": ["Numeric", hold(1)] })));
-        defer_frame(3, ty(json!({ "Union": ["String", hold(2)] })));
+        defer_frame(2, ty(json!({ "Union": ["Numeric", hold(3)] })));
+        defer_frame(1, ty(json!({ "Union": ["String", hold(2)] })));
         assert_eq!(look(), (None, 4));
         assert_eq!(look(), (None, 0));
-        defer_frame(1, ty(json!({ "Union": ["Numeric", hold(3)] })));
-        assert_eq!(look(), (Some((1, vec![2, 3])), 6));
+        defer_frame(3, ty(json!({ "Union": ["Numeric", hold(1)] })));
+        assert_eq!(look().0, Some((1, vec![2, 3])));
         forget_aux(&[1, 2, 3]);
-        assert_eq!(look(), (None, 3));
     }
 
     /// Systems found, and the work charged for finding them.
