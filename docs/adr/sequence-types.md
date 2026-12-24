@@ -195,7 +195,7 @@ which entry is solved first.
 A computed list keeps `COMPUTED_SLOTS` positions, a written one all of
 them. Where the list ends in a group that repeats, whole groups are dropped
 (`kept_before_group`), so what is kept stays in step with the group
-(`join_law_tests::a_long_list_is_cut_by_whole_groups`; Lean Rules.lean
+(`join_law_tests::a_long_list_keeps_its_group_in_step`; Lean Rules.lean
 `cut_mono`). A closed list has no group to stay in step with: cut past the
 cap, it does not lie below a shorter list that ends in a group of two or
 more, and no cut of it can (`cut_exact_wrong`). So for a closed computed
