@@ -1319,6 +1319,7 @@ impl<K: Kinds> Value<K> {
 
     /// Every witness attachment this value carries, mutably. Exhaustive so a
     /// variant that grows an attachment can't be skipped by a span rewrite.
+    #[cfg(feature = "pack-langs")]
     pub fn for_each_attachment_mut(&mut self, f: &mut dyn FnMut(&mut K::Attachment)) {
         let rewritten = self.rewrite(
             &Unordered,
@@ -1564,6 +1565,50 @@ fn refines<K: Kinds>(value: &Value<K>, bound: &Value<K>, order: &dyn TypeOrder) 
         }
         _ => false,
     }
+}
+
+/// What a place declared `bound` holds when the writes in sight leave
+/// `value`: at least that, and whatever else the declaration allows, since
+/// a write out of sight puts it there. So a write sharpens the arm of the
+/// bound it lands on and says nothing of the others (`?Foo` holding `null`
+/// is still `?Foo`, `int|Foo` holding `3` still `int|Foo`). A value that
+/// does not decidedly fit is no write the declaration knows: the bound.
+pub fn written_under<K: Kinds>(value: &Value<K>, bound: &Value<K>, order: &dyn TypeOrder) -> Value<K> {
+    if fit(value, bound, order) != Fit::Yes {
+        return bound.clone();
+    }
+    let mut sharper = false;
+    let mut held: Vec<Value<K>> = Vec::new();
+    for b in bound.receiver_arms() {
+        let landed: Vec<&Value<K>> = value.receiver_arms().iter().filter(|a| fit(a, b, order) == Fit::Yes).collect();
+        if landed.is_empty() || landed.contains(&b) {
+            held.push(b.clone());
+            continue;
+        }
+        for a in landed {
+            let holds = match (a, b) {
+                // The declaration types what any other write puts inside, so
+                // the parts in sight stand beside it.
+                (_, Value::HashWithKeys { .. } | Value::Sequence(_)) => join(a, b, order),
+                // The class a generic bound names, its arguments unwritten.
+                (_, Value::Parametric(v::ParametricType::Instance { base, .. }))
+                    if !matches!(a, Value::Parametric(_)) && a.class_name() == Some(base.as_str()) =>
+                {
+                    b.clone()
+                }
+                _ => join(a, &Value::Unknown, order),
+            };
+            sharper |= holds != *b;
+            held.push(holds);
+        }
+    }
+    if !sharper {
+        return bound.clone();
+    }
+    if bound.defined_part() != Some(bound) {
+        held.push(Value::Undef);
+    }
+    held.iter().skip(1).fold(held[0].clone(), |all, h| join(&all, h, order))
 }
 
 /// How a join lost precision: the closed set of widening steps, reported to

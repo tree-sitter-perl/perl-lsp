@@ -10,8 +10,8 @@ pub(super) fn handle(st: &mut ExtractState, e: &Event) {
         // One import row either way; the spellings differ in what the
         // document claims about the token, which the registry reads.
         Capture::Import(ImportCap::Path) => {
-            st.out.import_sites.push((e.text.clone(), e.span()));
-            st.out.imports.push(e.text.clone());
+            st.out.import_sites.push((e.text.to_string(), e.span()));
+            st.out.imports.push(e.text.to_string());
         }
         Capture::Import(ImportCap::Name) => name_row(st, e),
         Capture::Import(ImportCap::Module) => push_import(st, &e.text),
@@ -41,8 +41,8 @@ pub(super) fn handle(st: &mut ExtractState, e: &Event) {
 fn name_row(st: &mut ExtractState, e: &Event) {
     let names = &st.pack.names;
     let Some(sep) = names.use_map_sep() else {
-        st.out.import_sites.push((e.text.clone(), e.span()));
-        st.out.imports.push(e.text.clone());
+        st.out.import_sites.push((e.text.to_string(), e.span()));
+        st.out.imports.push(e.text.to_string());
         return;
     };
     let (qualifier, leaf) =
@@ -65,7 +65,7 @@ fn name_row(st: &mut ExtractState, e: &Event) {
         (None, Some(_)) => NameTable::Constant,
         (None, None) => NameTable::Class,
     };
-    let alias = in_match(ImportCap::Alias).map(|a| a.text.clone());
+    let alias = in_match(ImportCap::Alias).map(|a| a.text.to_string());
     // Only a top-level row is a member of the module: an import inside a
     // function binds a local of that call.
     let member = match (names.imports.binds, st.file_module, st.cur_scope) {
@@ -126,7 +126,7 @@ fn module_prefix(st: &ExtractState, match_id: usize, sep: &str) -> Option<String
 pub(super) fn bind_reach(st: &mut ExtractState) {
     let sections = &st.out.namespace_ranges;
     for row in st.out.use_rows.iter_mut() {
-        if let Some(sec) = crate::model::file_analysis::namespace_range_at(sections, row.span.start) {
+        if let Some(sec) = sections.at(row.span.start) {
             row.reach.start = row.reach.start.max(sec.span.start);
             row.reach.end = row.reach.end.min(sec.span.end);
         }
@@ -136,8 +136,8 @@ pub(super) fn bind_reach(st: &mut ExtractState) {
 /// Import-call arguments → imports, the module as written, in match order.
 pub(super) fn finish(st: &mut ExtractState) {
     for arg in st.adorned.by_match().filter(|e| e.cap == Capture::Import(ImportCap::Arg)) {
-        if !st.out.imports.contains(&arg.text) {
-            st.out.imports.push(arg.text.clone());
+        if !st.out.imports.iter().any(|i| *i == arg.text) {
+            st.out.imports.push(arg.text.to_string());
         }
     }
 }

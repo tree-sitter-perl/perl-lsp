@@ -17,7 +17,7 @@
 //! Rows and answers are (namespace, leaf) parts: the only strings split
 //! here are written spellings, never an identity this code joined.
 
-use super::{contains_point, innermost_scope_at, lookup_chain, namespace_range_at, NameSpellings, NamespaceRange, Scope, ScopeId, Span, SymKind, Symbol, SymbolFlags};
+use super::{contains_point, lookup_chain, Nested, NameSpellings, NamespaceRange, Scope, ScopeId, Span, SymKind, Symbol, SymbolFlags};
 use crate::model::conventions::join_qualified as join;
 use serde::{Deserialize, Serialize};
 use tree_sitter::Point;
@@ -123,11 +123,9 @@ pub trait ScopeClasses {
     fn declares_in(&self, scope: ScopeId, identity: &str) -> bool;
 }
 
-impl ScopeClasses for Vec<super::Symbol> {
+impl ScopeClasses for super::SymbolTable {
     fn declares_in(&self, scope: ScopeId, identity: &str) -> bool {
-        self.iter().any(|s| {
-            s.scope == scope && matches!(s.kind, super::SymKind::Package | super::SymKind::Class) && s.name == identity
-        })
+        self.types_named(identity).any(|s| s.scope == scope)
     }
 }
 
@@ -185,21 +183,21 @@ impl<'a> UseMap<'a> {
     /// written.
     pub fn at(
         rows: &'a [UseRow],
-        sections: &'a [NamespaceRange],
-        scopes: &'a [Scope],
+        sections: &'a Nested<NamespaceRange>,
+        scopes: &'a Nested<Scope>,
         names: &'a NameSpellings,
         site: Point,
         classes: &'a dyn ScopeClasses,
     ) -> Option<Self> {
-        Self::seen_from(rows, sections, scopes, names, site, innermost_scope_at(scopes, site), classes)
+        Self::seen_from(rows, sections, scopes, names, site, scopes.at(site).map(|s| s.id), classes)
     }
 
     /// `at`, for a spelling whose scope is in hand — a reference's, which
     /// extraction minted with it.
     pub fn in_scope(
         rows: &'a [UseRow],
-        sections: &'a [NamespaceRange],
-        scopes: &'a [Scope],
+        sections: &'a Nested<NamespaceRange>,
+        scopes: &'a Nested<Scope>,
         names: &'a NameSpellings,
         site: Point,
         from: ScopeId,
@@ -210,8 +208,8 @@ impl<'a> UseMap<'a> {
 
     fn seen_from(
         rows: &'a [UseRow],
-        sections: &'a [NamespaceRange],
-        scopes: &'a [Scope],
+        sections: &'a Nested<NamespaceRange>,
+        scopes: &'a Nested<Scope>,
         names: &'a NameSpellings,
         site: Point,
         from: Option<ScopeId>,
@@ -220,7 +218,7 @@ impl<'a> UseMap<'a> {
         Some(UseMap {
             rows,
             scope_step: from.map(|from| ScopeStep { scopes, from, classes }),
-            own_namespace: namespace_range_at(sections, site)
+            own_namespace: sections.at(site)
                 .map(|s| s.namespace.as_str())
                 .filter(|ns| !ns.is_empty()),
             sep: names.use_map_sep()?,

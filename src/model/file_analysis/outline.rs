@@ -201,7 +201,7 @@ impl FileAnalysis {
         // true fan-out without collapsing user-written overloads.
         let mut outline_seen: HashSet<(SymKind, String, usize, usize)> = HashSet::new();
 
-        for sym in &self.symbols {
+        for sym in self.symbols.every() {
             if sym.scope != parent_scope {
                 continue;
             }
@@ -402,7 +402,7 @@ impl FileAnalysis {
         let mut tokens: Vec<PerlSemanticToken> = Vec::new();
 
         // ---- Variable/parameter/self declarations from symbols ----
-        for sym in &self.symbols {
+        for sym in self.symbols.every() {
             match sym.kind {
                 SymKind::Variable | SymKind::Field => {
                     let is_self = self.is_receiver(sym);
@@ -467,7 +467,7 @@ impl FileAnalysis {
         // like the declaration. Package-keyed so a same-named non-constant sub
         // in a different package isn't mis-colored as a constant (the recolor
         // matches the call's resolved_package, not just the bare name).
-        let constant_names: std::collections::HashSet<(&str, &str)> = self.symbols.iter()
+        let constant_names: std::collections::HashSet<(&str, &str)> = self.symbols.every()
             .filter_map(|s| match &s.detail {
                 SymbolDetail::Sub { is_constant: true, .. } =>
                     s.package.as_deref().map(|p| (p, s.name.as_str())),
@@ -475,7 +475,7 @@ impl FileAnalysis {
             })
             .collect();
 
-        for r in self.refs() {
+        for r in self.refs().every() {
             // Skip declaration refs — the symbol loop already emits tokens for declarations
             if matches!(r.access, AccessKind::Declaration) {
                 continue;
@@ -543,7 +543,7 @@ impl FileAnalysis {
         }
 
         // ---- HashKeyDef symbols → property tokens ----
-        for sym in &self.symbols {
+        for sym in self.symbols.every() {
             if matches!(sym.kind, SymKind::HashKeyDef) {
                 tokens.push(PerlSemanticToken {
                     span: sym.selection_span,

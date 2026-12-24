@@ -24,7 +24,8 @@ fn fa_with_constraints(constraints: Vec<TypeConstraint>) -> FileAnalysis {
             captures: Vec::new(),
             direct: false,
             hints: Vec::new(),
-        }],
+        }]
+        .into(),
         ..Default::default()
     });
     for tc in constraints {
@@ -145,7 +146,8 @@ fn test_resolve_sub_return_type() {
             captures: Vec::new(),
             direct: false,
             hints: Vec::new(),
-        }],
+        }]
+        .into(),
         symbols: vec![Symbol {
             id: SymbolId(0),
             name: "get_config".to_string(),
@@ -178,7 +180,8 @@ fn test_resolve_sub_return_type() {
             declared_with: None,
             arity: None,
             in_force: None,
-        }],
+        }]
+        .into(),
         ..Default::default()
     });
     let zero_span = Span {
@@ -926,8 +929,6 @@ fn test_phase5_consumer_side_cross_file_resolves_via_enrichment() {
 
     // Stub `TestExporter` with `get_config` returning a hashref whose
     // keys (host, port, name) the builder synthesizes as HashKeyDefs.
-    // Enrichment reads these via `cached.sub_info("get_config").hash_keys()`
-    // and injects synthetic local HashKeyDefs against the consumer.
     let test_exporter_pm = r#"
 package TestExporter;
 use Exporter 'import';
@@ -3999,7 +4000,8 @@ fn a_callable_takes_one_key_set_and_returns_another() {
     let fa = build_fa_from_source("sub cfg { my %o = @_; my $v = $o{verbose}; return { host => 1 } }\n");
     let info = fa.sub_info_view("cfg").unwrap();
     assert_eq!(info.input_keys(), ["verbose".to_string()]);
-    assert_eq!(info.hash_keys(), ["host".to_string()]);
+    let returned = HashKeyOwner::Sub { package: Some("main".into()), name: "cfg".into() };
+    assert_eq!(fa.hash_key_defs_for_owner(&returned).iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["host"]);
 }
 
 /// A package-qualified call names the callee by its own name in its own
@@ -4047,16 +4049,11 @@ fn a_named_parameter_is_its_call_keys() {
 /// `Foo` none, so `Foo`'s subclasses never inherit a `name` attr from it.
 #[test]
 fn a_bless_into_another_class_slots_that_class() {
-    use crate::model::file_analysis::AttrProjectionKind;
     let src = "package Foo;\nsub meta { my $c = shift; bless({ name => $c }, 'Meta') }\nsub new { my $c = shift; bless({ size => 1 }, $c) }\n1;\n";
     let fa = build_fa_from_source(src);
-    let slots: Vec<(&str, &str)> = fa
-        .attr_projections
-        .iter()
-        .filter(|a| matches!(a.kind, AttrProjectionKind::InternalKey))
-        .map(|a| (a.class.as_str(), a.attr.as_str()))
-        .collect();
-    assert_eq!(slots, [("Meta", "name"), ("Foo", "size")]);
+    let slotted = |class: &str, key: &str| fa.attr_projections.has_slot(class, key);
+    assert!(slotted("Meta", "name") && slotted("Foo", "size"));
+    assert!(!slotted("Foo", "name") && !slotted("Meta", "size"));
     assert!(fa.field_projections_named("name", "Foo").is_none());
 }
 
@@ -4325,11 +4322,11 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
             candidate_defining_sub_in_package, bag_present, enriched_present, serves_enriched,
             whole_present, symbols_present, sweep_consult_answer, remember_sweep_consult,
             candidate_may_declare, candidate_bag_may_answer, refs_present, ref_candidate_paths,
-            ref_indexed_paths, prefetch_refs, cached_by_path, parents_cached, module_has_symbol,
+            ref_indexed_paths, cached_by_path, parents_cached, module_has_symbol,
             search_roots, file_role, workspace_root_path, module_path_cached, is_scoped,
             visibility_scope, flat_scope, for_each_cached_file, for_each_class_name, for_each_workspace_file,
             for_each_entity_bridged_to_named, for_each_handler_bridged_to,
-            direct_specializations_of, includers_of, visible_defs_with_prefix, defs_with_prefix,
+            direct_specializations_of, includers_of, visible_defs_with_prefix,
         );
         fn stored_row(
             &self,
@@ -4583,7 +4580,7 @@ fn an_untyped_arm_counts_whichever_question_came_first() {
         let arm = atts.iter().find(|a| matches!(a, WitnessAttachment::BranchArm(_))).expect("the ternary's arms");
         let answer = match reg.query(&fa.witnesses, &ReducerQuery::new(arm, Some(&ctx))) {
             ReducedValue::Type(t) => Some(t),
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+            ReducedValue::Effects(_) | ReducedValue::None => None,
         };
         answer
     };
@@ -4613,7 +4610,7 @@ fn a_modifier_loop_exit_reads_its_test_not_itself() {
         let exit = role(JoinRole::Exit).expect("the loop's exit join");
         let answer = match reg.query(&fa.witnesses, &ReducerQuery::new(&exit, Some(&ctx))) {
             ReducedValue::Type(t) => Some(t),
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+            ReducedValue::Effects(_) | ReducedValue::None => None,
         };
         answer
     };

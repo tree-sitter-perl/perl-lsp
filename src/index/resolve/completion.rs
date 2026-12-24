@@ -14,8 +14,8 @@ impl<'a> CandidateSet<'a> {
         if let Some(sym) = self
             .origin
             .symbols()
-            .iter()
-            .find(|s| s.name == type_name && wanted(&s.kind))
+            .named(type_name)
+            .find(|s| wanted(&s.kind))
         {
             return Some(self.origin_decl(sym.selection_span));
         }
@@ -25,8 +25,8 @@ impl<'a> CandidateSet<'a> {
             let whole = idx.whole_present(cached);
             let sym = whole
                 .symbols()
-                .iter()
-                .find(|s| s.name == type_name && wanted(&s.kind))?;
+                .named(type_name)
+                .find(|s| wanted(&s.kind))?;
             Some(RefLocation::at(FileKey::Path(cached.path.clone()), sym.selection_span, AccessKind::Declaration))
         })
     }
@@ -108,8 +108,6 @@ impl<'a> CandidateSet<'a> {
                             .clone();
                         let Some(sym) = whole
                             .symbols_named(&name)
-                            .iter()
-                            .map(|id| whole.symbol(*id))
                             .find(|s| whole.is_linkage_visible(s))
                         else {
                             continue;
@@ -346,7 +344,7 @@ impl<'a> CandidateSet<'a> {
                       seen: &mut std::collections::HashSet<String>,
                       out: &mut Vec<CompletionCandidate>| {
             let owners = pack_inline_owner_set(fa, owner);
-            for s in fa.symbols() {
+            for s in fa.symbols().every() {
                 let nested_container = matches!(s.kind, SymKind::Package | SymKind::Class)
                     && s.package.as_deref().is_some_and(|p| owners.iter().any(|o| o == p));
                 if !nested_container && !pack_member_of(fa, s, &owners) {

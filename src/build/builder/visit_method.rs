@@ -128,9 +128,7 @@ impl<'a> Builder<'a> {
             return None;
         }
         let class_named = self.imports.iter().any(|i| i.span.start < at && i.module_name == class)
-            || self.symbols.iter().any(|s| {
-                s.span.start < at && s.name == class && matches!(s.kind, SymKind::Package | SymKind::Class)
-            });
+            || self.symbols.types_named(class).any(|s| s.span.start < at);
         let verb_is_sub = self.sub_declared_before(method, at);
         let exporters: Vec<crate::model::file_analysis::Import> = self
             .imports
@@ -390,11 +388,7 @@ impl<'a> Builder<'a> {
                     // the FunctionCall ref's `resolved_package` points
                     // at the real definer — otherwise find_definition
                     // and hover_info's package-scoped match miss it.
-                    let matched_pkg = self.symbols.iter().find_map(|s| {
-                        if s.name != bw_text { return None; }
-                        if !matches!(s.kind, SymKind::Sub | SymKind::Method) { return None; }
-                        Some(s.package.clone())
-                    });
+                    let matched_pkg = self.symbols.callables_named(bw_text).next().map(|s| s.package.clone());
                     if let Some(pkg) = matched_pkg {
                         self.add_bound_ref(
                             RefKind::FunctionCall,
@@ -805,9 +799,7 @@ impl<'a> Builder<'a> {
             )
             .0
             .is_some()
-                || self.symbols.iter().any(|s| {
-                    s.name == row_name && matches!(s.kind, SymKind::Package | SymKind::Class)
-                });
+                || self.symbols.types_named(&row_name).next().is_some();
             if names_class {
                 return Some(StatedType::result_set(base, row_name).into());
             }
@@ -873,10 +865,7 @@ impl<'a> Builder<'a> {
             return None;
         }
         let candidate = row_class.replacen("::Result::", "::ResultSet::", 1);
-        let exists = self.symbols.iter().any(|s| {
-            s.name == candidate
-                && matches!(s.kind, SymKind::Package | SymKind::Class)
-        });
+        let exists = self.symbols.types_named(&candidate).next().is_some();
         if exists { Some(candidate) } else { None }
     }
 

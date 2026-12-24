@@ -155,7 +155,8 @@ fn equal_span_first_write_wins() {
             captures: Vec::new(),
             direct: false,
             hints: Vec::new(),
-        }],
+        }]
+        .into(),
         refs: vec![call("first", "$a", 4), call("second", "$b", 6)],
         ..Default::default()
     });

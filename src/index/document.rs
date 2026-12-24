@@ -267,7 +267,7 @@ impl Document {
 impl StableOutline {
     pub(crate) fn from_analysis(analysis: &FileAnalysis) -> Self {
         let mut outline = StableOutline::default();
-        for sym in analysis.symbols() {
+        for sym in analysis.symbols().every() {
             match sym.kind {
                 SymKind::Package | SymKind::Class => {
                     outline.packages.push((sym.name.clone(), sym.selection_span.start.row));

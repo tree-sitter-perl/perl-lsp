@@ -56,7 +56,7 @@ pub fn rehydration_miss_count() -> usize {
 pub(crate) fn collect_linkage_feed(analysis: &FileAnalysis) -> Vec<(String, bool)> {
     let mut index: std::collections::HashMap<std::borrow::Cow<'_, str>, usize> = std::collections::HashMap::new();
     let mut feed: Vec<(String, bool)> = Vec::new();
-    for sym in analysis.symbols() {
+    for sym in analysis.symbols().every() {
         // The C-linkage surface (`FileAnalysis::is_linkage_visible`) —
         // the same predicate completion gathering uses, so every name
         // registered here is also offerable and vice versa.
@@ -80,7 +80,7 @@ pub(crate) fn collect_linkage_feed(analysis: &FileAnalysis) -> Vec<(String, bool
     // Class rank is visibility-INDEPENDENT (the old occupant scan matched
     // any Class symbol): a non-linkage-visible Class sharing a visible
     // value's name still ranks the file as declaring that Class.
-    for sym in analysis.symbols() {
+    for sym in analysis.symbols().every() {
         if matches!(sym.kind, SymKind::Class) {
             if let Some(&i) = index.get(sym.name.as_str()) {
                 feed[i].1 = true;
@@ -318,7 +318,7 @@ pub struct ModuleIndex {
 pub fn package_names(analysis: &FileAnalysis) -> Vec<(String, bool)> {
     let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
     let mut out = Vec::new();
-    for sym in analysis.symbols() {
+    for sym in analysis.symbols().every() {
         if matches!(sym.kind, SymKind::Package | SymKind::Class)
             && seen.insert(sym.name.as_str())
         {

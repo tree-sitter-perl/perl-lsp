@@ -436,10 +436,7 @@ impl<'a> Builder<'a> {
 
             // Dedup: skip if a Sub/Method symbol already lands on this row
             // (recovered structurally above, or by an overlapping ERROR).
-            if self.symbols.iter().any(|s| {
-                matches!(s.kind, SymKind::Sub | SymKind::Method)
-                    && s.selection_span.start.row == row
-            }) {
+            if self.symbols.declared_on(row).any(|s| matches!(s.kind, SymKind::Sub | SymKind::Method)) {
                 continue;
             }
 
@@ -794,7 +791,7 @@ impl<'a> Builder<'a> {
                 );
                 // The receiver `method` supplies: no binding site names it,
                 // so `flag_receiver_symbols` cannot reach it.
-                self.symbols[self_id.0 as usize].flags |= SymbolFlags::RECEIVER;
+                self.symbols.edit(self_id, |s| *s.flags |= SymbolFlags::RECEIVER);
                 self.push_type_constraint(TypeConstraint::stated("$self".to_string(), self.current_scope(), span, StatedType::class(pkg)));
             }
         }
@@ -995,8 +992,8 @@ impl<'a> Builder<'a> {
             },
         );
         // Not a nameable entity — resolvable, never listed.
-        self.presentation_mut(sym_id).hide_in_outline = true;
-        self.symbols[sym_id.0 as usize].flags |= crate::model::file_analysis::SymbolFlags::ANONYMOUS;
+        self.symbols.edit(sym_id, |s| s.presentation.hide_in_outline = true);
+        self.symbols.edit(sym_id, |s| *s.flags |= crate::model::file_analysis::SymbolFlags::ANONYMOUS);
         if let Some(key) = key {
             self.anon_sub_symbols.insert(key, sym_id);
         }
@@ -1301,7 +1298,8 @@ impl<'a> Builder<'a> {
                                     node_to_span(var),
                                     SymbolDetail::Variable { sigil, decl_kind, initializer: crate::model::file_analysis::Initializer::Opaque, keys_of: None },
                                 );
-                                self.symbols[id.0 as usize].in_force = Some(param_node.end_position());
+                                let from = param_node.end_position();
+                                self.symbols.edit(id, |s| *s.in_force = Some(from));
                                 // TODO(slurpy-parameter): a slurpy parameter is the window's
                                 // tail from `slot` on: a `Tail(slot)` read of `@_` minted here,
                                 // never a branch at the reader. Owner: the unification stack.
@@ -1555,7 +1553,7 @@ impl<'a> Builder<'a> {
     /// The names this file calls as methods.
     pub(super) fn method_call_names(&self) -> std::collections::HashSet<&str> {
         self.refs
-            .iter()
+            .every()
             .filter(|r| matches!(r.kind, RefKind::MethodCall { .. }))
             .map(|r| crate::model::conventions::MethodToken::parse(&r.target_name).name())
             .collect()
@@ -1599,9 +1597,11 @@ impl<'a> Builder<'a> {
                 Verdict::No => Invocant::No,
                 Verdict::Yes => Invocant::Guessed,
             };
-            if let SymbolDetail::Sub { params, .. } = &mut self.symbols[c.sub_id.0 as usize].detail {
+            self.symbols.edit(c.sub_id, |s| {
+                if let SymbolDetail::Sub { params, .. } = s.detail {
                 params[0].invocant = invocant.invocant;
-            }
+                }
+            });
             self.push_invocant_type(&invocant, c.package, c.scope, c.span, Some(said));
         }
     }
@@ -1613,7 +1613,7 @@ impl<'a> Builder<'a> {
     pub(super) fn flag_receiver_symbols(&mut self) {
         let receivers: Vec<(String, Point)> = self
             .symbols
-            .iter()
+            .every()
             .filter_map(|s| match &s.detail {
                 SymbolDetail::Sub { params, .. } => params.first(),
                 _ => None,
@@ -1621,15 +1621,8 @@ impl<'a> Builder<'a> {
             .filter(|p| p.is_invocant())
             .filter_map(|p| Some((p.name.clone(), p.binding_site?)))
             .collect();
-        for (name, at) in receivers {
-            if let Some(sym) = self.symbols.iter_mut().find(|s| {
-                matches!(s.kind, SymKind::Variable)
-                    && s.name == name
-                    && s.span.start <= at
-                    && at <= s.span.end
-            }) {
-                sym.flags |= crate::model::file_analysis::SymbolFlags::RECEIVER;
-            }
+        for id in self.symbols.variables_covering(receivers) {
+            self.symbols.edit(id, |s| *s.flags |= crate::model::file_analysis::SymbolFlags::RECEIVER);
         }
     }
 
@@ -1664,7 +1657,8 @@ impl<'a> Builder<'a> {
                 *var_span,
                 detail,
             );
-            self.symbols[sym_id.0 as usize].in_force = Some(crate::cst::declaration_in_force_from(self.syntax, node));
+            let from = crate::cst::declaration_in_force_from(self.syntax, node);
+            self.symbols.edit(sym_id, |s| *s.in_force = Some(from));
             // A field's declaration facts ride the closed flag set (rule
             // #12): the attribute spellings become flags here, once, and
             // stay on the symbol as display text.
@@ -1674,9 +1668,10 @@ impl<'a> Builder<'a> {
                     .iter()
                     .filter_map(|a| crate::model::conventions::field_attribute_flag(a))
                     .fold(SymbolFlags::empty(), |acc, f| acc | f);
-                let sym = &mut self.symbols[sym_id.0 as usize];
-                sym.flags = flags;
-                sym.attributes = attributes;
+                self.symbols.edit(sym_id, |s| {
+                    *s.flags = flags;
+                    *s.attributes = attributes;
+                });
             }
             self.add_ref(
                 RefKind::Variable,

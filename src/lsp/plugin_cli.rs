@@ -206,17 +206,17 @@ fn diff_emissions(baseline: &FileAnalysis, with_plugin: &FileAnalysis, plugin_id
     // Symbols — namespace-tagged, so filter by id.
     let symbols: Vec<Value> = with_plugin
         .symbols()
-        .iter()
+        .every()
         .filter(|s| matches!(&s.namespace, Namespace::Framework { id } if id == plugin_id))
         .map(|s| symbol_to_snapshot(with_plugin, s))
         .collect();
 
     // Refs — diff by (kind, span, target_name).
     let baseline_ref_keys: std::collections::HashSet<String> =
-        baseline.refs().iter().map(ref_key).collect();
+        baseline.refs().every().map(ref_key).collect();
     let refs: Vec<Value> = with_plugin
         .refs()
-        .iter()
+        .every()
         .filter(|r| !baseline_ref_keys.contains(&ref_key(r)))
         .map(ref_to_snapshot)
         .collect();
