@@ -29,7 +29,7 @@ impl<K: Kinds> Value<K> {
             },
             Ty::Class(c) => Value::ClassName(c.clone()),
             Ty::Hash { form, keys, rest } => Value::HashWithKeys {
-                keys: Shared::new(
+                keys: SharedKeys::in_order(
                     keys.iter()
                         .map(|(k, v)| Some((k.clone(), match v { Some(v) => Some(held(v, names)?), None => None })))
                         .collect::<Option<Vec<_>>>()?,
@@ -218,7 +218,7 @@ impl<'w, 'a, 'n, K: Kinds> Reader<'w, 'a, 'n, K> {
                     }
                     None => None,
                 };
-                let hash = Value::HashWithKeys { keys: Shared::new(ks), rest, form: ListForm::try_from(*form).ok()? };
+                let hash = Value::HashWithKeys { keys: SharedKeys::in_order(ks), rest, form: ListForm::try_from(*form).ok()? };
                 // the engine's canonical spelling of an untyped hash ref
                 match matches!(hash, Value::HashWithKeys { form: ListForm::Ref, .. }) && hash.is_any_hash() {
                     true => Value::HashRef,
