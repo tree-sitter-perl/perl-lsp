@@ -234,6 +234,20 @@ impl PartOrder {
         (named, false)
     }
 
+    /// The keys above the first index in `keys` that names an element of a
+    /// list some write by index lays a value in; `None` where none does.
+    fn laid_whole<'k>(&self, keys: &'k [WriteKey]) -> Option<&'k [WriteKey]> {
+        let mut n = 0;
+        for (at, key) in keys.iter().enumerate() {
+            if matches!(key, WriteKey::Index(_) | WriteKey::AnyIndex) && self.nodes[n].laid_by_index {
+                return Some(&keys[..at]);
+            }
+            let Named::Node(below) = self.name(n, key, false) else { return None };
+            n = below;
+        }
+        None
+    }
+
     /// `keys` down to the first whose earliest write is none `met` takes, that
     /// one named as one no write goes down; `None` where it takes each.
     fn named_by(&self, keys: &[WriteKey], met: &dyn Fn(usize) -> bool) -> Option<Part> {
@@ -574,6 +588,10 @@ impl WitnessBag {
     /// as the writes a read there can meet name it. One later writes name is
     /// none to it, so the reads of N parts that go back past the first write
     /// to each are one question from there on, and not N.
+    ///
+    /// A join of writes by index is asked of the list it leaves: each such
+    /// write is read by every element, so N elements asked one by one would go
+    /// back through N joins each.
     pub(super) fn part_met(&self, at: &WitnessAttachment, part: &Part, point: Option<ReadPoint>) -> Part {
         let met = || {
             let Part::Under(keys) = part else { return None };
@@ -582,6 +600,11 @@ impl WitnessBag {
                 WitnessAttachment::Place(_) => (at.clone(), point?.at),
                 _ => return None,
             };
+            if let (WitnessAttachment::Join { .. }, Some(writes)) = (at, self.part_order(&place)) {
+                if let Some(list) = writes.parts.laid_whole(keys) {
+                    return Some(if list.is_empty() { Part::Whole } else { Part::Under(list.into()) });
+                }
+            }
             // A body that runs later may be written anywhere.
             if self.may_be(&place).next().is_some() {
                 return None;

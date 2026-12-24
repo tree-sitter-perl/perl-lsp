@@ -38,14 +38,16 @@ sub either { my ($s) = @_; my @k = (1, 1, 1, 1, 1, A->new, 1, 1, 1, 1, 1, 1);
 }
 
 /// Of a list nothing says the length of, an element handed out may be
-/// anything after, and a write to it or beside it is what is known.
+/// anything after, and a write to it or beside it is what is known: such a
+/// list has one type for all its elements.
 #[test]
 fn an_element_of_an_unknown_list_is_read_with_what_was_written() {
     let subs = r#"
 sub handed { my (@k) = @_; f($k[1]); f($k[2]); $k[1] = A->new; return $k[1] }
 sub test { my ($s, @k) = @_; if ($s->{x}) { $k[1] = A->new } return $k[1] }
+sub first { my ($s, @k) = @_; f($k[1]); f($k[2]); if ($s->{x}) { $k[1] = A->new } if ($s->{y}) { $k[2] = B->new } return $k[1] }
 sub nested { my ($k) = @_; $k->{l}[0] = A->new; f($k->{l}[0]); return $k->{l}[0] }
 "#;
-    let answers = returned(&format!("{CLASSES}{subs}"), ["handed", "test", "nested"]);
-    assert_eq!(answers, ["A|…"; 3]);
+    let answers = returned(&format!("{CLASSES}{subs}"), ["handed", "test", "first", "nested"]);
+    assert_eq!(answers, ["A|…", "A|…", "A|B|…", "A|…"]);
 }
