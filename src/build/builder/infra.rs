@@ -83,8 +83,8 @@ impl<'a> Builder<'a> {
     // TODO(source-order-fold): evaluate making the variable fold latest-wins
     // by source position (on the whole-program branch, design/whole-program-residuals.md);
     // a late seed would then lose to the shifts below it and this replay goes.
-    pub(super) fn seed_arg_window(&mut self, scope: ScopeId, span: Span, window: Vec<StatedType>, guess: Option<InvocantGuess>) {
-        self.push_arg_window(scope, span, window.clone(), Some(0), guess.as_ref());
+    pub(super) fn seed_arg_window(&mut self, scope: ScopeId, span: Span, window: Vec<StatedType>, guess: Option<InvocantSaid>) {
+        self.push_arg_window(scope, span, window.clone(), Some(0), guess);
         let consumes: Vec<(Point, Vec<super::control::ArmAround>)> =
             self.arg_head_consumes.iter().filter(|(s, ..)| *s == scope).map(|(_, at, arms)| (*at, arms.clone())).collect();
         // Where the window may change: after each shift, and where each arm
@@ -110,7 +110,7 @@ impl<'a> Builder<'a> {
                 Some(k) => (window.iter().skip(k as usize).cloned().collect(), Some(k)),
                 None => (Vec::new(), None),
             };
-            self.push_arg_window(scope, Span { start: p, end: p }, tail, from, guess.as_ref());
+            self.push_arg_window(scope, Span { start: p, end: p }, tail, from, guess);
         }
     }
 
@@ -123,7 +123,7 @@ impl<'a> Builder<'a> {
     // so a call still reads its own arguments past such a write. Owner rule:
     // the write mints a `Passed { from: None }` at its site, as a `shift`
     // that may not have run does.
-    fn push_arg_window(&mut self, scope: ScopeId, span: Span, window: Vec<StatedType>, from: Option<u32>, guess: Option<&InvocantGuess>) {
+    fn push_arg_window(&mut self, scope: ScopeId, span: Span, window: Vec<StatedType>, from: Option<u32>, guess: Option<InvocantSaid>) {
         use crate::model::witnesses::{Evidence, Extent, ReturnExpr, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         // The head the sub states, then whatever else a call passes: the
         // window's length is not known.
@@ -664,12 +664,12 @@ impl<'a> Builder<'a> {
 pub(super) fn guessed(
     value: crate::model::witnesses::WitnessPayload,
     otherwise: Option<crate::model::witnesses::WitnessPayload>,
-    guess: Option<&InvocantGuess>,
+    guess: Option<InvocantSaid>,
 ) -> crate::model::witnesses::WitnessPayload {
     match guess {
         None => value,
-        Some(g) => crate::model::witnesses::WitnessPayload::Where {
-            question: Box::new(crate::model::file_analysis::Question::ReadsAsMethod(Box::new(g.clone()))),
+        Some(said) => crate::model::witnesses::WitnessPayload::Where {
+            question: Box::new(crate::model::file_analysis::Question::ReadsAsMethod(said)),
             then: Box::new(value),
             otherwise: otherwise.map(Box::new),
         },

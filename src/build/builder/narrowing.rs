@@ -621,6 +621,9 @@ fn recognize_isa_guard<'a>(builder: &Builder<'a>, call: Node<'a>, source: &[u8])
 /// `__PACKAGE__` proves the enclosing class. A scalar compared to a
 /// literal (`$ref eq 'ARRAY'`) is a guard on whatever tag it holds —
 /// resolved once its value folds (`emit_tag_narrowing_witnesses`).
+// TODO(ne-kind-guards): `ref $x ne 'HASH'` states what `eq` does with the
+// sides swapped, and narrows neither side today. Rule: read `ne` here with
+// `asserts_when_true: false`.
 fn recognize_ref_eq_guard<'a>(builder: &Builder<'a>, eq: Node<'a>, source: &[u8]) -> Option<GuardFact<'a>> {
     if raw_mid_op(eq, source) != "eq" {
         return None;
@@ -783,7 +786,7 @@ impl<'a> Builder<'a> {
     /// no arm runs, for that construct's join.
     fn prove_untaken(&mut self, proven: Proven<'a>, of: Span) {
         let Proven { subject, op, read, since } = proven;
-        if op.strips_undef() {
+        if op.reads_its_subject() {
             self.emit_expr_witness(read);
         }
         if let (NarrowSubject::Place { place, key_vars, .. }, Some(payload)) = (subject, op.payload()) {
