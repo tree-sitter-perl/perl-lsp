@@ -2868,10 +2868,10 @@ fn a_sigil_call_is_never_the_builtin_of_its_name() {
     use crate::model::witnesses::ReadPoint;
     let after = |call: &str| {
         let fa = build_fa_from_source(&format!("sub log {{ 1 }}\nsub f {{\n    my ($z) = @_;\n    {call};\n    return $z;\n}}\n1;\n"));
-        fa.inferred_type_via_bag_ctx("$z", ReadPoint::position(Point { row: 4, column: 11 }), None)
+        fa.inferred_type_via_bag_ctx("$z", ReadPoint::position(Point { row: 4, column: 11 }), None).as_ref().map(crate::model::file_analysis::format_type_shape)
     };
-    assert_ne!(after("log($z)"), after("1"), "the builtin takes a number");
-    assert_eq!(after("&log($z)"), after("1"));
+    assert_eq!(after("log($z)").as_deref(), Some("Numeric|…"), "the builtin takes a number");
+    assert_eq!(after("&log($z)").as_deref(), Some("unknown"), "the sub may be handed anything");
 }
 
 /// `ref` of a union spells each arm's class, so a constructor called on
