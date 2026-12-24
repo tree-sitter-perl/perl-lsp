@@ -22,37 +22,68 @@ while (<$diff>) {
 }
 close $diff or die "git diff failed\n";
 
+# Rust source with every comment, string and character blanked, lines kept:
+# the tests hold Perl, whose braces and words are not ours.
+sub code_only {
+    my $src = shift;
+    $src =~ s{
+          //[^\n]*
+        | /\*.*?\*/
+        | \b(?:b|c)?r(\#*)".*?"\1
+        | "[^"\\]*+(?:\\.[^"\\]*+)*+"
+        | '(?:[^'\\\n]|\\[^\n][^'\n]*)'
+    }{ $& =~ s/[^\n]/ /gr }gesx;
+    return $src;
+}
+
+# Where the item whose text starts at `$at` ends: a block's own closing brace,
+# or the first `;` outside every bracket.
+sub item_end {
+    my ($src, $at, $has_block) = @_;
+    my $depth = 0;
+    pos($$src) = $at;
+    while ($$src =~ /([\[({])|([\])}])|;/g) {
+        if    ($1) { $depth++ }
+        elsif ($2) { return pos $$src if --$depth == 0 && $2 eq '}' && $has_block }
+        elsif ($depth == 0) { return pos $$src }
+    }
+    return length $$src;
+}
+
 # Every function, constant and static that test code declares, with its lines.
+my $attrs = qr/(?:\#\[(?:[^\[\]]|\[[^\[\]]*\])*\]\s*)*/;
 my @items;
 open my $ls, '-|', qw(git ls-files -- *.rs) or die "git ls-files: $!";
 while (my $path = <$ls>) {
     chomp $path;
     open my $in, '<', $path or next;
-    my @lines = <$in>;
-    my $in_tests = $path =~ /test/;
-    my $attrs    = '';
-    for my $i (0 .. $#lines) {
-        local $_ = $lines[$i];
-        if (/^\s*#\[/) { $attrs .= $_; next }
-        next if /^\s*(?:\/\/.*)?$/;
-        $in_tests ||= $attrs =~ /cfg\(.*\btest\b/ && /\bmod \w+ \{/;
-        if (/^(\s*)(pub\S*\s+(?:\(.*?\)\s*)?)?(?:async |const |unsafe )*(fn|const|static) (\w+)/) {
-            my ($indent, $pub, $kind, $name) = ($1, $2, $3, $4);
-            my $end  = $i;
-            my $rest = $+[4];
-            my $last = $kind eq 'fn' ? qr/^$indent\}/ : qr/;\s*$/;
-            $end++ while $lines[$end] !~ $last && $end < $#lines && !($kind eq 'fn' && $end == $i && /\}\s*$/);
-            # What the declaring line holds past the name, then the lines after it.
-            my $body = join '', substr($_, $rest), @lines[$i + 1 .. $end];
-            push @items, {
-                path => $path, name => $name, from => $i + 1, to => $end + 1,
-                test   => scalar($attrs =~ /#\[(?:\w+::)*test\b/),
-                # A private item of a `mod.rs` is in scope in its child modules.
-                shared => scalar($indent eq '' && ($pub || $path =~ m{/mod\.rs$})),
-                body   => $body,
-            } if $in_tests || $attrs =~ /cfg\(.*\btest\b/;
-        }
-        $attrs = '';
+    my $src = code_only(do { local $/; <$in> });
+
+    my @test_mods;
+    while ($src =~ /\#\[cfg\([^\]]*\btest\b[^\]]*\]\s*$attrs(?:pub\S*\s+)?mod\s+\w+\s*(?=\{)/g) {
+        my $at = pos $src;
+        push @test_mods, [$at, item_end(\$src, $at, 1)];
+        pos($src) = $at;
+    }
+
+    my ($line, $counted) = (1, 0);
+    while ($src =~ /^([ \t]*)($attrs)(pub(?:\([^)]*\))?\s+)?(?:(?:async|const|unsafe)\s+)*(fn|const|static)\s+(\w+)/mg) {
+        my ($indent, $marks, $pub, $kind, $name) = ($1, $2, $3, $4, $5);
+        my ($from, $at) = ($-[0], pos $src);
+        my $end = item_end(\$src, $at, $kind eq 'fn');
+        pos($src) = $at;
+        $line += substr($src, $counted, $from - $counted) =~ tr/\n//;
+        $counted = $from;
+        next unless $path =~ /test/ || $marks =~ /cfg\(.*\btest\b/s
+            || grep { $_->[0] <= $from && $from < $_->[1] } @test_mods;
+        push @items, {
+            path => $path, name => $name, from => $line,
+            to     => $line + (substr($src, $from, $end - $from) =~ tr/\n//),
+            test   => scalar($marks =~ /\#\[\s*(?:\w+::)*test\b/),
+            # A private item of a `mod.rs` is in scope in its child modules.
+            shared => scalar($indent eq '' && ($pub || $path =~ m{/mod\.rs$})),
+            body   => substr($src, $at, $end - $at),
+        };
     }
 }
 
