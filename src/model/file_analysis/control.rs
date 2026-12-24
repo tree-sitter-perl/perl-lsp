@@ -2061,7 +2061,8 @@ impl super::FileAnalysis {
                 joins.extend(arms);
             }
         }
-        joins.extend(landings.into_witnesses());
+        let stored = self.flow_edges.iter().zip(&bound).map(|(fe, (place, _))| Stored { place: place.clone(), value: fe.source, at: fe.target_at });
+        joins.extend(landings.into_witnesses(stored));
         // A member's writes join it as a variable's do; its place is its
         // own attachment, with no name to bind.
         let mut member_joins: Vec<Witness> = Vec::new();
@@ -2082,7 +2083,8 @@ impl super::FileAnalysis {
                 member_joins.extend(arms);
             }
         }
-        member_joins.extend(landings.into_witnesses());
+        let stored = stores.iter().filter_map(|(s, _)| Some(Stored { place: s.place.clone(), value: s.value?, at: s.at }));
+        member_joins.extend(landings.into_witnesses(stored));
 
         // A test changes nothing a place holds, so its joins hold as
         // regions, and where one answers nothing the value coming in stands.
@@ -2213,8 +2215,20 @@ impl WriteScopes {
 /// hold every path of the inner one, so it alone says what the place holds
 /// there: a read takes both as facts of one point, and the inner one's
 /// narrower answer would stand for the whole.
+///
+/// So does an assignment of the place whose value holds the construct
+/// (`$x = do { $x = 5; Foo->new }`): it stores once the value is made, so
+/// what the construct left is replaced where its join would land.
 #[derive(Default)]
 pub struct Landings(Vec<Landing>);
+
+/// A place given a whole new value: what it is made of, and where the place
+/// holds it.
+pub struct Stored {
+    pub place: super::Place,
+    pub value: Span,
+    pub at: Point,
+}
 
 struct Landing {
     /// The place as the read spells it.
@@ -2231,14 +2245,29 @@ impl Landings {
         self.0.extend(join.lands.iter().map(|&at| Landing { read: read.clone(), place: place.clone(), of: join.of, role: join.role, at }));
     }
 
-    pub fn into_witnesses(self) -> Vec<crate::model::witnesses::Witness> {
+    /// The joins that stand, over what each place is `stored`.
+    pub fn into_witnesses(self, stored: impl IntoIterator<Item = Stored>) -> Vec<crate::model::witnesses::Witness> {
         use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource, JOIN_SOURCE};
+        if self.0.is_empty() {
+            return Vec::new();
+        }
+        let mut stores: HashMap<super::Place, std::collections::BTreeMap<Point, Vec<Span>>> = HashMap::new();
+        for s in stored {
+            stores.entry(s.place).or_default().entry(s.at).or_default().push(s.value);
+        }
+        // A store the construct ends with, before its join is read.
+        let replaced = |l: &Landing| {
+            l.of.end <= l.at
+                && stores
+                    .get(&l.place)
+                    .is_some_and(|at| at.range(l.of.end..=l.at).any(|(_, values)| values.iter().any(|&v| contains(v, l.of))))
+        };
         let mut here: HashMap<(&super::Place, Point), Vec<Span>> = HashMap::new();
         for l in &self.0 {
             here.entry((&l.place, l.at)).or_default().push(l.of);
         }
         let stands: Vec<bool> =
-            self.0.iter().map(|l| !here[&(&l.place, l.at)].iter().any(|&of| of != l.of && contains(of, l.of))).collect();
+            self.0.iter().map(|l| !here[&(&l.place, l.at)].iter().any(|&of| of != l.of && contains(of, l.of)) && !replaced(l)).collect();
         self.0
             .into_iter()
             .zip(stands)
