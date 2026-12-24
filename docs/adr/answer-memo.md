@@ -468,7 +468,15 @@ asker's budget.
   exact charge later (`settle`), in that order, so the charge comes out as
   a walk at the time would have made it. It settles when something needs
   the exact spend: a charge that puts the upper count past the limit, a hit
-  no bound fits (walked then), the query's `used`, and the trace line. A
+  no bound fits (walked then), a replayed charge that does not fit under
+  the upper count (`affords`), the query's `used`, and the trace line. The
+  solver's solve and closed-write memos replay what a solve charged,
+  measured as the difference in the charged count (`measure`): exact
+  without settling, because a solve takes no shared answer (debug-asserted),
+  so a solve settles nothing. Settling there instead walks the graph of each
+  pending hit at every solve, near the limit or not: on Math::BigFloat
+  (2026-12-21, cloud box) about 23k walks over 120M nodes, 17% of its
+  `--check`. A
   node the query already closed or took costs nothing more and is not
   looked into. So every comparison with a limit is made on the exact
   spend, and the meter cuts the same queries at the same points, with the

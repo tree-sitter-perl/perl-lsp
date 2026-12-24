@@ -111,6 +111,9 @@ thread_local! {
     /// compares it before and after to learn whether it was stopped.
     static CUTS: Cell<u64> = const { Cell::new(0) };
     static OVERRIDE: Cell<Option<Budgets>> = const { Cell::new(None) };
+    /// Every shared answer taken on this thread (`take`). Monotone, so
+    /// `measure` can check that the work it measured took none.
+    static TAKEN: Cell<u64> = const { Cell::new(0) };
 }
 
 /// The meter of the query this guard opened, or of the one it is nested in.
@@ -258,11 +261,29 @@ pub fn charge(c: Cost) {
 
 /// Whether charging `c` now leaves the query unspent: a memo hit that would
 /// not is computed instead, so it stops exactly where a fresh walk would.
+///
+/// The upper count is at least the exact spend, so a charge that fits
+/// under it fits under the exact spend too: the hits charged by bound are
+/// settled only when it does not, as `charge` settles them only past the
+/// limit. Far from the limit, deciding costs no walk.
 pub fn affords(c: Cost) -> bool {
     if !metering() {
         return true;
     }
-    spent().is_none() && within(used(), c, limits())
+    spent().is_none() && (within(upper(), c, limits()) || within(used(), c, limits()))
+}
+
+/// `f`'s result and what it charged the meter. `f` takes no shared answer
+/// (`hit`, `reuse`), so everything it charged went to the meter at its
+/// exact amount, and the difference in the charged count is exact without
+/// settling the hits taken before it, which would walk the graph of every
+/// hit pending at each measurement, near the limit or not.
+pub fn measure<R>(f: impl FnOnce() -> R) -> (R, Cost) {
+    let (before, taken) = (charged(), TAKEN.with(|t| t.get()));
+    let r = f();
+    let after = charged();
+    debug_assert_eq!(TAKEN.with(|t| t.get()), taken, "a measured run took a shared answer, so its charge counts that hit at its bound");
+    (r, Cost { work: after.work.saturating_sub(before.work), bytes: after.bytes.saturating_sub(before.bytes) })
 }
 
 /// Run `f` with this thread's queries under `b`: the seam tests use to
@@ -763,6 +784,7 @@ fn take(node: Option<&Arc<CostNode>>, forced: bool) -> bool {
         return true;
     }
     let Some(node) = node else { return true };
+    TAKEN.with(|t| t.set(t.get() + 1));
     take_bounded(node, forced).unwrap_or_else(|| take_exact(Some(node), forced))
 }
 
@@ -942,6 +964,47 @@ mod tests {
             let _q = enter();
             assert!(!hit(Some(&top)), "past the limit the asker walks it instead");
             assert_eq!(used().work, 0);
+        });
+    }
+
+    /// A replayed charge that fits under the upper count is decided, and a
+    /// measured run is charged, without settling the hits taken by bound:
+    /// the pending hit is still pending after both, and once it settles the
+    /// query's spend is the exact walk plus the measured work.
+    #[test]
+    fn measuring_and_deciding_a_replay_leave_hits_by_bound_pending() {
+        let top = {
+            let _q = enter();
+            let p = open_frame();
+            let shared = {
+                let c = open_frame();
+                charge_work(10);
+                c.close(1).expect("metered")
+            };
+            for k in 2..4 {
+                let f = open_frame();
+                assert!(hit(Some(&shared)));
+                f.close(k).expect("metered");
+            }
+            p.close(9).expect("metered")
+        };
+        let pending = || LEDGER.with(|l| l.borrow().pending.len());
+        with_budgets(Budgets { work: 1000, bytes: UNBOUNDED }, || {
+            let _q = enter();
+            assert!(hit(Some(&top)));
+            let waiting = pending();
+            assert!(waiting > 0, "a hit whose bound fits is charged by bound");
+            assert!(affords(Cost { work: 5, bytes: 0 }));
+            let ((), c) = measure(|| charge_work(5));
+            assert_eq!(c, Cost { work: 5, bytes: 0 });
+            assert_eq!(pending(), waiting, "neither settled the hit");
+            assert_eq!(used().work, 15, "settled: the cold walk of 10 and the measured 5");
+        });
+        with_budgets(Budgets { work: 30, bytes: UNBOUNDED }, || {
+            let _q = enter();
+            assert!(hit(Some(&top)));
+            assert!(affords(Cost { work: 15, bytes: 0 }), "past the bound of 30 but within the exact 10 + 15: settled, then decided");
+            assert!(!affords(Cost { work: 21, bytes: 0 }));
         });
     }
 
