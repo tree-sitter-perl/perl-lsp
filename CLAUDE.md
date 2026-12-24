@@ -43,9 +43,10 @@ A test in the default run builds one small case and asserts a value written in
 the test. Banned at any size: values from a random generator, even with a fixed
 seed; loops over a corpus, a grid or ask orders, hoping one breaks; two runs of
 our own code compared with each other (memo on or off, forward or reverse, cold
-or warm) in place of a written answer; sleeping, polling or waiting for something
-to settle; asserting elapsed time (assert a work count). Fewer rounds, a smaller
-grid or a split does not make a sweep a test. A case a nightly `fuzz_*` run finds
+or warm, a dump and its round trip) in place of a written answer; sleeping,
+polling or waiting on a deadline for something to settle; asserting elapsed time
+(assert a work count). Fewer rounds, a smaller grid, a split, or a `fuzz_` twin
+kept beside it does not make a sweep a test. A case a nightly `fuzz_*` run finds
 becomes a test with its answer written out.
 
 **Run the `test-review` skill before you finish any work in this repo, and put its

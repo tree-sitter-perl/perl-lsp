@@ -29,14 +29,18 @@ answer written?** "Whatever the other run gives" is not an answer.
 | Shape | Why it goes |
 |---|---|
 | Values from a random generator, a fixed seed included | It hopes to hit a bug. Nobody can say what it covers. |
-| A loop over files, a grid of arguments, orders or sizes | The same hope, spelled as loops. |
-| Two runs of our own code compared: memo on and off, forward and reverse, cold and warm, used and fresh, old path and new | Both can be wrong together, and a failure names no cause. |
+| A loop over files, a grid of arguments, orders or sizes. A law checked over every pair in a list of values is one too | The same hope, spelled as loops. |
+| Two runs of our own code compared: memo on and off, forward and reverse, cold and warm, used and fresh, old path and new, a dump and its round trip | Both can be wrong together, and a failure names no cause. |
 | `sleep`, polling, or a deadline for something to settle | Slow when it passes, flaky when the runner is slow. |
 | An assertion on elapsed time | It measures the runner. |
-| `#[ignore]`, a new `fuzz_` or a raised budget, to get a bad test out of the way | The behaviour is still untested. |
+| `#[ignore]`, a `fuzz_` twin or a raised budget, to get a bad test out of the way | The behaviour is still untested. |
 
-These are fine: a short table of cases with the expected value written beside
-each one, and an assertion on a work count, which is the same on every machine.
+These are fine:
+
+- a short table of cases with the expected value written in every row;
+- an assertion on a work count, which is the same on every machine;
+- `wait_idle()`, which drains the resolver's queue as a one-shot run does, with
+  no deadline and no polling.
 
 ## 3. Time them
 
@@ -63,19 +67,17 @@ test is still a sweep.
 5. Delete the old test. If you can't name a behaviour, it tests nothing: delete
    it and say so.
 
-For example, a test that dumps a file's answers with the memo on and with it
-off, and compares the dumps:
+Three from this suite:
 
-```rust
-// Bad: passes when both dumps are wrong in the same way.
-assert_eq!(shared["answers"], without_fold_memo(|| fa.equivalence_dump())["answers"]);
-
-// Good: asks first the question that used to spoil the memo, then states
-// what the second one answers.
-let _scope = FoldMemoScope::enter();
-returns(&fa, "parse", uncalled());
-assert_eq!(returns(&fa, "parse", called()), InferredType::ArrayRef);
-```
+- `a_memo_answer_is_the_fresh_answer_in_any_ask_order` asked 96 questions forward
+  and in reverse, and compared each answer with a memo-less one. The order that
+  broke was `D::cursor` after `C::cursor`: ask those two, and assert the answer
+  `D::cursor` should give.
+- `a_read_of_a_wider_value_is_wider` read 40 random pairs of values 24 ways. Write
+  a few pairs with their reads: key `a` of `{a: Num}` is `Num`, and of its join
+  with `{a: Str}` is `Num|Str`.
+- `a_used_store_answers_as_an_empty_one` compared a used store with an empty one
+  over 12 random seeds. Keep the cases it found, each with its value.
 
 If the thing waited on is background work, call the step that does the work
 and assert its result.
