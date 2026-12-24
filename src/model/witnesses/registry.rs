@@ -462,7 +462,9 @@ pub enum Reads<'a> {
     Top,
     /// The value as far as these keys go, outermost first: whether it is
     /// closed, whether it holds them, and what is there. It may lack any
-    /// other key, and holds the top at those it has.
+    /// other key, and holds the top at those it has. `WriteKey::Remove` last
+    /// asks what a removal would change: whether the part is there, and
+    /// nothing of what it holds.
     Under(&'a [crate::model::file_analysis::WriteKey]),
 }
 
@@ -483,6 +485,8 @@ fn force_under(t: InferredType, keys: &[crate::model::file_analysis::WriteKey], 
     use crate::model::file_analysis::WriteKey;
     fn held_at(t: &InferredType, keys: &[WriteKey], out: &mut Vec<super::LazyRhs>) {
         match (t, keys) {
+            // Whether it is there, whatever it is.
+            (_, [WriteKey::Remove]) => {}
             (InferredType::Lazy(l), _) => out.push((**l).clone()),
             (InferredType::Union(arms), _) => arms.iter().for_each(|t| held_at(t, keys, out)),
             (InferredType::Open(t) | InferredType::Optional(t) | InferredType::Hopefully(t), _) => held_at(t, keys, out),

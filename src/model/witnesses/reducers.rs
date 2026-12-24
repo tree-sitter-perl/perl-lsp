@@ -81,7 +81,8 @@ pub(crate) enum Part {
     /// a place reads without laying its part writes over it.
     Identity,
     /// What it holds down these hash keys, outermost first; `AnyKey` last
-    /// for one no write names, which every such key reads alike. The answer
+    /// for one no write names, which every such key reads alike; `Remove`
+    /// last for whether anything is there (`Reads::Under`). The answer
     /// is the value as far as they go: it may lack any other key, so only a
     /// read down them looks at it.
     Under(std::sync::Arc<[crate::model::file_analysis::WriteKey]>),
