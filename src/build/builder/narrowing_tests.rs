@@ -490,14 +490,21 @@ fn an_arm_starts_from_the_way_its_test_went() {
 /// the test's own reads never come from there, whatever it starts from.
 #[test]
 fn a_test_written_after_its_arm_never_reads_the_arm() {
-    for body in ["return $i->{m} if $i && $i->{m};", "$h->{g} = $i->{m} if $i && exists $i->{m};", "return '' unless $h ? $i->{w} : ($i->{w} //= 1); $i->go;"] {
-        let src = format!("package P;\nour %INFO;\nsub f {{\n    my ($h) = @_;\n    my $i = $INFO{{$h}};\n    {body}\n}}");
-        let fa = build_fa(&src);
-        for (n, line) in src.lines().enumerate() {
-            for (col, _) in line.match_indices("$i") {
-                assert_ne!(fa.inferred_type_via_bag("$i", Point::new(n, col)), Some(InferredType::Never), "{body} at {n}:{col}");
-            }
-        }
+    // Each body with the type `$i` reads at each of its spellings, in order.
+    for (body, want) in [
+        ("return $i->{m} if $i && $i->{m};", ["nothing"; 3]),
+        ("$h->{g} = $i->{m} if $i && exists $i->{m};", ["nothing"; 3]),
+        ("return '' unless $h ? $i->{w} : ($i->{w} //= 1); $i->go;", ["nothing", "nothing", "HashRef|…"]),
+    ] {
+        let fa = build_fa(&format!("package P;\nour %INFO;\nsub f {{\n    my ($h) = @_;\n    my $i = $INFO{{$h}};\n{body}\n}}"));
+        let reads: Vec<String> = body
+            .match_indices("$i")
+            .map(|(col, _)| {
+                fa.inferred_type_via_bag("$i", Point::new(5, col))
+                    .map_or("nothing".into(), |t| crate::model::file_analysis::format_inferred_type(&t))
+            })
+            .collect();
+        assert_eq!(reads, want, "{body}");
     }
 }
 
