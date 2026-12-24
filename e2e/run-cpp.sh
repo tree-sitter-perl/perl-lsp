@@ -23,7 +23,7 @@ reap_servers() {
 trap reap_servers EXIT
 
 echo "building --features cpp,python release..."
-cargo build --release --features cpp,python >/dev/null 2>&1
+cargo build --release --features cpp,python -q
 
 # A throwaway cache for the suites, removed on exit — see e2e/run.sh. Set after
 # the build so cargo's own tooling keeps the user's cache. The pack suites build

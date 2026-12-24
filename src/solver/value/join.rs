@@ -1833,7 +1833,7 @@ fn arms_joined<K: Kinds>(
 /// The key lists one outermost [`join`] has joined, by the pair of lists.
 struct SharedJoins<K: Kinds>(std::marker::PhantomData<K>);
 
-type JoinedKeys<K: Kinds> = crate::solver::HashMap<
+type JoinedKeys<K> = crate::solver::HashMap<
     (usize, usize),
     Vec<(
         v::SharedKeys<K>,
@@ -1847,7 +1847,7 @@ type JoinedKeys<K: Kinds> = crate::solver::HashMap<
 /// The lists one outermost [`join`] has merged, by the pair of slot lists:
 /// each entry holds both sides (so neither address is reused while it
 /// stands), whether the order merged lists of two lengths, and the merge.
-type JoinedSeqs<K: Kinds> = crate::solver::HashMap<
+type JoinedSeqs<K> = crate::solver::HashMap<
     (usize, usize),
     Vec<(v::Seq<K>, v::Seq<K>, Value<K>)>,
 >;

@@ -579,6 +579,7 @@ impl ChaseTrace {
     }
 }
 
+#[cfg(test)]
 /// What a whole chase depends on beyond its own bag: which binders of
 /// the question it read, and whether a budget cut it short.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -4258,9 +4259,6 @@ pub struct ReducerRegistry {
 /// A write's base is the loop head it sits inside, still being solved.
 struct LoopPass;
 
-/// How many passes round a loop a recurring arm is chased at most.
-const MAX_LOOP_PASSES: u64 = 8;
-
 thread_local! {
     static PASS_NAMES: std::cell::Cell<u32> = const { std::cell::Cell::new(1) };
 }
@@ -4327,6 +4325,7 @@ impl ReducerRegistry {
         self.reducers.push(r);
     }
 
+    #[cfg(test)]
     /// `query`, and what the answer depends on beyond the bag
     /// (`ChaseEffect`).
     pub fn query_traced(

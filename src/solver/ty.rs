@@ -119,10 +119,6 @@ impl std::hash::Hash for Tags {
 /// engine `DefName` as JSON, or `None`.
 pub type NameOf<'a> = &'a dyn Fn(&[u32]) -> Option<Value>;
 
-pub fn unit(s: &str) -> Ty {
-    Ty::Unit(s.to_string())
-}
-
 #[derive(Debug)]
 pub struct TyErr(pub String);
 

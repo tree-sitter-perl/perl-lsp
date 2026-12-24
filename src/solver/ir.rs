@@ -1,17 +1,16 @@
-//! Load one `<n>.eq.json` (lab/IR.md), solve it, write its answers.
+//! Load one `<n>.eq.json` (lab/IR.md), solve it, write its answers. Built
+//! only with the tests: the engine hands the solver terms, never a document.
+
+mod parse;
 
 use super::graph::{EngineRules, Store};
-use super::solve::{solve_system, Rng, SolveStats, Solver, System};
-use super::term::{Members, ParseStats, Parser};
+use super::solve::{solve_system, Refusal, Rng, SolveStats, Solver, System};
+use parse::{Members, Parser};
 use super::ty::Ty;
 use serde_json::{json, Value};
 use super::HashMap;
 
 pub struct Outcome {
-    /// Per answer: (engine cell, oracle cell, the system holds no opaque
-    /// and drops no name), where the file carries them (IR v1).
-    pub refs: Vec<(Value, Value, bool)>,
-    pub unknown_rows: Vec<(u32, Option<Ty>, Value, bool)>,
     /// Every unknown's answer, by the id the file gave it (the order check
     /// compares all of them, aux unknowns included), unsettled: a method
     /// invocant stays `FirstParam` for the frame that hands it on.
@@ -19,12 +18,7 @@ pub struct Outcome {
     /// `[[equiv_key, {"type": T} | null], ...]`, as `--equiv-dump` writes answers.
     pub answers: Vec<(Value, Option<Ty>)>,
     pub solve: SolveStats,
-    pub parse: ParseStats,
     pub graph: super::graph::Stats,
-    pub notes: Vec<String>,
-    /// Rounds per SCC, keyed by the smallest id the file gave its unknowns
-    /// (so the order check compares them across relabelings), in key order.
-    pub rounds: Vec<(u32, u64)>,
 }
 
 /// `Member { owner: "C", name: "m", aspect: Returns, .. }` or an explicit
@@ -108,17 +102,6 @@ fn relabel(doc: &mut Value, rng: &mut Rng) -> HashMap<u64, u64> {
     map
 }
 
-/// Why a run gave no outcome.
-#[derive(Debug)]
-pub enum Refusal {
-    /// The system is not one the solver reads (its message).
-    Refused(String),
-    /// The asker's query budget ran out before the system settled.
-    Spent,
-    /// The solve looked into right sides nobody has typed (their spelling).
-    Lazy(Vec<String>),
-}
-
 impl From<String> for Refusal {
     fn from(m: String) -> Refusal {
         Refusal::Refused(m)
@@ -181,21 +164,7 @@ pub fn run(doc: &Value, seed: Option<u64>, engine: &'static dyn EngineRules) -> 
         }
     }
     let v1 = doc.get("ir_version").and_then(|v| v.as_u64()).unwrap_or(0) >= 1;
-    let mut parser = Parser { store: &mut store, members: &members, constants: &constants, stats: ParseStats::default(), notes: vec![], fresh: 1 << 30, extra: vec![] };
-    // which systems hold an opaque term or a dropped name (their answers prove nothing)
-    let mut sys_of: HashMap<u32, u64> = HashMap::default();
-    for u in doc.get("unknowns").and_then(|c| c.as_array()).into_iter().flatten() {
-        sys_of.insert(u["id"].as_u64().unwrap_or(0) as u32, u.get("scc").and_then(|s| s.as_u64()).unwrap_or(0));
-    }
-    let mut dirty_sys: crate::solver::HashSet<u64> = Default::default();
-    for e in doc.get("equations").and_then(|c| c.as_array()).into_iter().flatten() {
-        let id = e["x"].as_u64().unwrap_or(0) as u32;
-        let opaque = e["term"].to_string().contains("\"opaque\"");
-        let dropped = e.get("dropped").and_then(|d| d.as_array()).is_some_and(|d| !d.is_empty());
-        if opaque || dropped {
-            dirty_sys.insert(sys_of.get(&id).copied().unwrap_or(u64::MAX));
-        }
-    }
+    let mut parser = Parser { store: &mut store, members: &members, constants: &constants, fresh: 1 << 30, extra: vec![] };
     let mut known: crate::solver::HashSet<u32> = sys.unknowns.iter().copied().collect();
     for e in doc.get("equations").and_then(|c| c.as_array()).into_iter().flatten() {
         let id = e["x"].as_u64().ok_or("equation x")? as u32;
@@ -212,8 +181,6 @@ pub fn run(doc: &Value, seed: Option<u64>, engine: &'static dyn EngineRules) -> 
         sys.unknowns.push(id);
         sys.eqs.insert(id, t);
     }
-    let parse = parser.stats.clone();
-    let notes = parser.notes.clone();
     sys.unknowns.sort();
     let mut solver = Solver::new(&mut store);
     solver.labels = labels;
@@ -223,11 +190,8 @@ pub fn run(doc: &Value, seed: Option<u64>, engine: &'static dyn EngineRules) -> 
     if store.spent() {
         return Err(Refusal::Spent);
     }
-    let mut rounds: Vec<(u32, u64)> = solve.rounds.iter().map(|(comp, r)| (comp.iter().map(|x| *original.get(x).unwrap_or(x)).min().unwrap_or(0), *r)).collect();
-    rounds.sort();
     // asks: the equiv keys answers are filed under
     let mut asks: Vec<(u32, Value)> = vec![];
-    let mut refs: Vec<(Value, Value, bool)> = vec![];
     match doc.get("asks").and_then(|a| a.as_array()) {
         Some(a) => {
             for q in a {
@@ -236,8 +200,6 @@ pub fn run(doc: &Value, seed: Option<u64>, engine: &'static dyn EngineRules) -> 
                 let x = x as u32;
                 let key = q.get("key").or_else(|| q.get("equiv_key")).cloned().unwrap_or(Value::Null);
                 asks.push((x, key));
-                let clean = !dirty_sys.contains(&sys_of.get(&x).copied().unwrap_or(u64::MAX));
-                refs.push((q.get("engine").cloned().unwrap_or(Value::Null), q.get("oracle").cloned().unwrap_or(Value::Null), clean));
             }
         }
         None => {
@@ -246,52 +208,27 @@ pub fn run(doc: &Value, seed: Option<u64>, engine: &'static dyn EngineRules) -> 
             }
         }
     }
-    // every unknown the engine knows a value of, for the unknown-level score
-    let mut urows: Vec<(u32, Value, bool)> = vec![];
-    if v1 {
-        for u in doc.get("unknowns").and_then(|c| c.as_array()).into_iter().flatten() {
-            if u.get("engine_known").and_then(|b| b.as_bool()) == Some(true) {
-                let id = u["id"].as_u64().unwrap_or(0) as u32;
-                let clean = !dirty_sys.contains(&sys_of.get(&id).copied().unwrap_or(u64::MAX));
-                urows.push((id, u.get("engine").cloned().unwrap_or(Value::Null), clean));
-            }
-        }
-    }
     let mut roots: Vec<u32> = asks.iter().map(|(x, _)| sol.get(x).copied().unwrap_or(store.unknown)).collect();
-    roots.extend(urows.iter().map(|(x, _, _)| sol.get(x).copied().unwrap_or(store.unknown)));
     let mut every_ids: Vec<u32> = sys.unknowns.iter().copied().collect();
     every_ids.sort();
     roots.extend(every_ids.iter().map(|x| sol.get(x).copied().unwrap_or(store.unknown)));
     // Each unknown printed is the value of its own root: what names a def
     // of a recursion it is (by the file's id, as `every` reports it).
-    let mut tags: Vec<Option<u32>> = vec![None; asks.len() + urows.len()];
+    let mut tags: Vec<Option<u32>> = vec![None; asks.len()];
     tags.extend(every_ids.iter().map(|x| Some(*original.get(x).unwrap_or(x))));
     let mut tys = store.finalize_tagged(&roots, &tags);
     // printing settles what the asks made, which the budget may stop
     if store.spent() {
         return Err(Refusal::Spent);
     }
-    let etys = tys.split_off(asks.len() + urows.len());
+    let etys = tys.split_off(asks.len());
     let mut every: Vec<(u32, Option<Ty>)> = every_ids.iter().map(|x| *original.get(x).unwrap_or(x)).zip(etys).collect();
     every.sort_by_key(|e| e.0);
-    let utys = tys.split_off(asks.len());
     let answers = asks.into_iter().zip(tys).map(|((_, k), t)| (k, t.map(|t| t.settled(engine)))).collect();
-    let unknown_rows = urows.into_iter().zip(utys).map(|((x, e, c), t)| (x, t, e, c)).collect();
-    store.stats.max_cell_evals = store.max_cell_evals();
-    store.stats.cells_by_kind = store.cell_kinds();
     let graph = store.stats.clone();
-    Ok(Outcome { answers, refs, unknown_rows, every, solve, parse, graph, notes, rounds })
+    Ok(Outcome { answers, every, solve, graph })
 }
 
 pub fn every_json(o: &Outcome) -> Value {
     Value::Array(o.every.iter().map(|(k, t)| json!([format!("u{k}"), t.as_ref().map(|t| json!({ "type": t.to_json() })).unwrap_or(Value::Null)])).collect())
-}
-
-pub fn answers_json(o: &Outcome) -> Value {
-    Value::Array(
-        o.answers
-            .iter()
-            .map(|(k, t)| json!([k, t.as_ref().map(|t| json!({ "type": t.to_json() })).unwrap_or(Value::Null)]))
-            .collect(),
-    )
 }

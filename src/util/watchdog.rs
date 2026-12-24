@@ -41,6 +41,7 @@ static TERM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(
 /// The only thing a signal handler here does. Setting an `AtomicBool` is
 /// async-signal-safe; writing files, taking locks, or allocating is not, and
 /// the poller 250ms later is a fine place to do the unsafe parts.
+#[cfg(not(target_os = "wasi"))]
 extern "C" fn on_term(_sig: i32) {
     TERM.store(true, std::sync::atomic::Ordering::SeqCst);
 }

@@ -8,6 +8,12 @@ use std::fmt;
 use crate::model::file_analysis::{CaptureBy, CaptureFrom};
 use crate::model::witnesses::{StatedReturn, StatedType};
 
+/// Every word of a vocabulary, for a test that checks the whole of it.
+#[cfg(test)]
+pub trait Words: Sized + 'static {
+    const ALL: &'static [Self];
+}
+
 /// A closed enum whose variants each carry their query spelling: `parse`
 /// and `spelling` are generated from the one table, so they cannot drift.
 macro_rules! spelled {
@@ -16,16 +22,16 @@ macro_rules! spelled {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum $name { $($(#[$vm])* $var),* }
         impl $name {
-            /// Every word, for a test that checks the whole vocabulary; an
-            /// enum no such test reads leaves it unused.
-            #[cfg(test)]
-            pub const ALL: &'static [Self] = &[$($name::$var),*];
             pub fn spelling(self) -> &'static str {
                 match self { $($name::$var => $s),* }
             }
             fn parse(s: &str) -> Option<Self> {
                 match s { $($s => Some($name::$var),)* _ => None }
             }
+        }
+        #[cfg(test)]
+        impl Words for $name {
+            const ALL: &'static [Self] = &[$($name::$var),*];
         }
         impl fmt::Display for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
