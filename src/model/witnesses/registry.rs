@@ -8684,13 +8684,18 @@ impl ReducerRegistry {
         // answers is the call's exit, not the member's: the reader's own
         // dispatch then runs what follows the lookup (overrides, the
         // constructor's class, the invocant settled), as it would here.
-        if let (Callee::Method { .. }, Some(InferredType::Pending { pass, so_far: None, part })) = (callee, &found) {
+        // A constructor that waits on any question is the call's exit too:
+        // what it blesses into where that question says nothing is read off
+        // this dispatch.
+        if let (Callee::Method { constructs, .. }, Some(t @ InferredType::Pending { pass, so_far: None, part })) = (callee, &found) {
+            use super::solver::engine as eng;
             let exit = part.is_empty()
                 && q.context.is_some_and(|c| c.index.holds_exits())
-                && super::solver::engine::aux_of(*pass).is_some_and(|a| match &a.op {
-                    super::solver::engine::AuxOp::Ask(ask) => match &ask.question {
-                        super::solver::engine::Question::Read(att) => looked_up.contains(att),
-                        super::solver::engine::Question::Call(Callee::Method { name, lookup: Lookup::Named(owner), .. }) => {
+                && eng::aux_of(*pass).is_some_and(|a| match &a.op {
+                    _ if *constructs => eng::holds_a_question(t),
+                    eng::AuxOp::Ask(ask) => match &ask.question {
+                        eng::Question::Read(att) => looked_up.contains(att),
+                        eng::Question::Call(Callee::Method { name, lookup: Lookup::Named(owner), .. }) => {
                             looked_up.contains(&WitnessAttachment::returns_of(owner.clone(), name.clone()))
                         }
                         _ => false,
@@ -8713,17 +8718,21 @@ impl ReducerRegistry {
         // An invocant leaves its method as the object this call passed.
         let found = found.map(|t| settle_invocant(t, &recv, class_order(q)));
         // A constructor no class here answers for still blesses into the
-        // class it dispatched on. Through SUPER, the parent that would run is
-        // one nothing here declares, and what it returns is its own to say:
-        // the class, or anything (`Selenium::Remote::Driver::new` in a class
-        // whose parent is loaded at run time).
+        // class it dispatched on. One that runs and says nothing of what it
+        // returns (`return $class->_new(@_)`, where `_new` is XS or in a
+        // parent nothing here holds) returns the class, or anything. So does
+        // `SUPER::new` where nothing here declares the parent
+        // (`Selenium::Remote::Driver::new` in a class whose parent is loaded
+        // at run time).
         let unseen_parent = matches!(callee, Callee::Method { lookup: Lookup::Super { .. } | Lookup::Next { .. }, .. });
-        found.or_else(|| {
-            let class = constructs.then(|| recv?.class_name().map(|c| InferredType::ClassName(c.to_string()))).flatten()?;
-            Some(match unseen_parent {
-                true => crate::model::file_analysis::join(&class, &InferredType::Unknown, class_order(q)),
-                false => class,
-            })
+        let says_nothing = found.as_ref().is_some_and(|t| !t.is_known());
+        if !constructs || (found.is_some() && !says_nothing) {
+            return found;
+        }
+        let Some(class) = recv.as_ref().and_then(InferredType::class_name).map(|c| InferredType::ClassName(c.to_string())) else { return found };
+        Some(match unseen_parent || says_nothing {
+            true => crate::model::file_analysis::join(&class, &InferredType::Unknown, class_order(q)),
+            false => class,
         })
     }
 

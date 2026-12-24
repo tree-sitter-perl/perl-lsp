@@ -4332,3 +4332,31 @@ fn a_slot_filled_once_holds_what_the_third_file_makes() {
         assert_eq!(answered_across_files(body), "Shop::Col|…", "{body}");
     }
 }
+
+/// `new` returns its class even where it hands the work to a method nothing
+/// here types: one written in XS, or in a parent that is not installed. The
+/// call says so to a reader in another file, itself or through a sub of the
+/// constructor's file.
+#[test]
+fn a_constructor_that_says_nothing_returns_its_class() {
+    for new in [
+        "my $class = shift; my $self = $class->_new(@_); return $self",
+        "my $class = shift; return $class->_new(@_)",
+        "my $class = shift; my $self = $class->_open(@_); return $self",
+    ] {
+        let kid = format!(
+            "package Kid;\nour @ISA = ('Not::Here');\nsub new {{ {new} }}\nsub _open {{ return known(shift)->fresh }}\n\
+             sub made {{ my $k = Kid->new; return $k }}\n1;\n"
+        );
+        let idx = index_keeping_rows_in_memory();
+        let kid = parse_source_to_cached(&kid, "Kid");
+        idx.register_workspace_module(kid.path.to_path_buf(), Arc::clone(&kid.analysis));
+        for call in ["Kid->new", "Kid->made"] {
+            let reader = parse_source_to_cached(&format!("use Kid;\nmy $r = {call};\n$r;\n1;\n"), "Reader");
+            let at = crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0));
+            let got = reader.analysis.inferred_type_via_bag_ctx("$r", at, Some(&idx));
+            let got = got.map(|t| crate::model::file_analysis::format_inferred_type(&t));
+            assert_eq!(got.as_deref(), Some("Kid|…"), "{call}, new is {new}");
+        }
+    }
+}
