@@ -88,23 +88,24 @@ fn a_store_counts_the_lists_its_memo_keeps() {
     assert!(store.held() - before >= list as u64, "held {} of a {list}-byte list", store.held() - before);
 }
 
+/// The cap counts what a store holds past its first question, so a value
+/// larger than the cap is still shared by the questions about it.
 #[test]
 fn stores_past_the_cap_start_afresh() {
     use crate::solver::value::store::ValueStores;
-    let cap = 1 << 20;
     let order = Unordered;
-    let mut stores = ValueStores::<EngineKinds>::capped_at(cap);
-    let (mut most, mut last, mut afresh, mut one) = (0, 0, 0, 0);
-    for tag in 0..40 {
-        assert!(stores.join(&[&wide_hash(tag, 1000), &InferredType::Undef], &order, usize::MAX).is_some());
-        let held = stores.held();
-        one = one.max(if tag == 0 { held } else { 0 });
-        afresh += usize::from(held < last);
-        most = most.max(held);
-        last = held;
-    }
-    assert!(afresh > 0, "the run never passed the cap: {most}");
-    assert!(most <= cap + one, "held {most} between questions, {one} after the first");
+    let ask = |stores: &mut ValueStores<EngineKinds>, tag: usize| {
+        assert!(stores.join(&[&wide_hash(tag, 10), &InferredType::Undef], &order, usize::MAX).is_some());
+        stores.held()
+    };
+    let mut roomy = ValueStores::<EngineKinds>::capped_at(1 << 20);
+    let first = ask(&mut roomy, 0);
+    let second = ask(&mut roomy, 1);
+    assert!(first > 1 && second > first, "a store under the cap is kept: {first}, {second}");
+
+    let mut tight = ValueStores::<EngineKinds>::capped_at(1);
+    assert_eq!(ask(&mut tight, 0), first, "the first question's store is kept, whatever it holds");
+    assert_eq!(ask(&mut tight, 1), 0, "a store past the cap is gone after the question");
 }
 
 /// 240 subs that each join one 6,000-key literal: the literal alone is past
