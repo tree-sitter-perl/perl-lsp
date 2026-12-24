@@ -706,9 +706,32 @@ fn a_value_that_is_no_list_is_given_as_a_list_of_one() {
     assert_eq!(read_closed(&missing, &P::Tail(1), order), Some(given(vec![])));
 }
 
+/// A part read off a wider value is wider: what the join adds to the whole
+/// shows in the part, and a slot one side may lack reads as hoped for.
 #[test]
 fn a_read_of_a_wider_value_is_wider() {
-    reads_are_monotone(40, 0x2545_F491_4F6C_DD1D);
+    use crate::model::witnesses::solver::engine::read_closed;
+    use crate::model::witnesses::ProjectionStep as P;
+    use InferredType as T;
+    let order = &Unordered as &dyn TypeOrder;
+    let list = |slots: Vec<Held>, form| T::Sequence(Seq::tuple(SharedSeq::new(slots), form));
+    let (n, s) = (|| Held::new(T::Numeric), || Held::new(T::String));
+    let values = P::Values { gives: crate::model::file_analysis::EntryGives::List };
+    let cases: [(T, T, P, &str, &str); 7] = [
+        (hash(vec![("a", T::Numeric)]), hash(vec![("a", T::String)]), P::HashKey("a".into()), "Numeric", "Numeric|String"),
+        (hash(vec![("a", T::Numeric)]), hash(vec![("b", T::String)]), P::HashKey("a".into()), "Numeric", "Hopefully<Numeric>"),
+        (list(vec![n(), s()], ListForm::Ref), list(vec![n()], ListForm::Ref), P::ArrayIndex(1), "String", "Hopefully<String>"),
+        (list(vec![n(), s().hoped(true)], ListForm::Values), list(vec![s()], ListForm::Values), P::ArrayIndex(0), "Numeric", "Numeric|String"),
+        // `my ($x, @rest) = @l`: a slot of @l that may be missing still may be in @rest.
+        (list(vec![n(), s().hoped(true)], ListForm::Values), list(vec![s()], ListForm::Values), P::Tail(1), "Sequence<Hopefully<String>>", "Sequence<>|Sequence<Hopefully<String>>"),
+        (T::ClassName("Foo".into()), T::Undef, values, "Sequence<Foo>", "Sequence<Maybe<Foo>>"),
+        (T::ClassName("Foo".into()), T::Undef, P::HashKey("a".into()), "never", "Undef"),
+    ];
+    for (a, b, step, from_a, from_ab) in cases {
+        let ab = join(&a, &b, order);
+        let read = |t: &T| read_closed(t, &step, order).map(|r| format_type_shape(&r));
+        assert_eq!((read(&a).as_deref(), read(&ab).as_deref()), (Some(from_a), Some(from_ab)), "{step:?} of {} and of {}", show(&a), show(&ab));
+    }
 }
 
 #[test]
@@ -943,3 +966,4 @@ fn a_join_over_a_part_does_not_weigh_the_parts_values_again() {
     join_with_part(&[class("Other".into()), part], &order);
     assert!(order.0.get() <= 8 * n, "{} questions to join one more", order.0.get());
 }
+
