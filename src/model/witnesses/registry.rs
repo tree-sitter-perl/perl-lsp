@@ -2657,7 +2657,7 @@ impl QueryState {
         // A lazy right side the system holds stays a term until the solve
         // looks into it (`Unspelled::Lazy`, below).
         let ReducedValue::Type(mut t) = result else { return Err(result) };
-        self.settle_body(name, &mut t, q);
+        self.settle_body(&mut t, q);
         let t = &mut t;
         let holding = eng::aux_holding(name);
         // A frame that recurs outside any loop closes as its body's μ
@@ -2791,14 +2791,14 @@ impl QueryState {
     /// a name `body` holds, so `body` comes back read through what has.
     fn fill_sends(&mut self, reg: &ReducerRegistry, bag: &WitnessBag, name: u32, body: &mut InferredType, q: &ReducerQuery) -> Result<(), SendGap> {
         let filled = self.fill_sends_of(reg, bag, name, body, q);
-        self.settle_body(name, body, q);
+        self.settle_body(body, q);
         filled
     }
 
-    /// `body`, the body of frame `name` in hand, read through what has closed.
-    fn settle_body(&self, name: u32, body: &mut InferredType, q: &ReducerQuery) {
+    /// `body`, the body of a frame in hand, read through what has closed.
+    fn settle_body(&self, body: &mut InferredType, q: &ReducerQuery) {
         if !self.settled.is_empty() {
-            *body = self.settle_system(name, std::mem::replace(body, InferredType::Unknown), q);
+            *body = self.settle_system(std::mem::replace(body, InferredType::Unknown), q);
         }
     }
 
@@ -2837,7 +2837,7 @@ impl QueryState {
             let mut grew = false;
             for i in 0..sends.len() {
                 if std::mem::take(&mut dispatched) {
-                    self.settle_body(name, body, q);
+                    self.settle_body(body, q);
                     moved = step;
                 }
                 if looked[i] > moved && read[i].iter().all(|&j| grown[j] < looked[i]) {
@@ -2964,26 +2964,21 @@ impl QueryState {
         }
     }
 
-    /// The body `t` of frame `name` and every equation of its system read
-    /// through what has settled. A value in hand (a slot's base, a write's
+    /// The body `t` of a frame and every equation set aside read through
+    /// what has settled. A value in hand (a slot's base, a write's
     /// object) is put into an equation after another chase may have solved
     /// the system its name was of, and no solve can take a name that is
     /// closed. Read here, once, for whoever filed the equation.
-    fn settle_system(&self, name: u32, t: InferredType, q: &ReducerQuery) -> InferredType {
+    fn settle_system(&self, t: InferredType, q: &ReducerQuery) -> InferredType {
         let mut t = t;
         // A settled value may itself name what settled later.
         loop {
-            // Only a settled name that something still holds can be stale.
-            let named = t.passes_named();
-            if !self.settled.keys().any(|p| named.contains(p) || super::solver::engine::is_held(*p)) {
+            let late: Vec<(u32, Option<InferredType>)> =
+                super::solver::engine::take_late_closed().into_iter().filter_map(|p| self.settled.get(&p).map(|v| (p, v.clone()))).collect();
+            if late.is_empty() && !t.passes_named().iter().any(|p| self.settled.contains_key(p)) {
                 return t;
             }
-            let stale: Vec<(u32, Option<InferredType>)> =
-                super::solver::engine::names_outside(name, &t).into_iter().filter_map(|p| self.settled.get(&p).map(|v| (p, v.clone()))).collect();
-            if stale.is_empty() {
-                return t;
-            }
-            close_live(&stale, class_order(q));
+            close_live(&late, class_order(q));
             t = match self.read_settled(ReducedValue::Type(t), q) {
                 ReducedValue::Type(t) => t,
                 ReducedValue::None | ReducedValue::FactMap(_) | ReducedValue::Effects(_) => least(),
