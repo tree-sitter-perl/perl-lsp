@@ -5200,6 +5200,11 @@ impl Core {
                 let inner = self.vivify(vals, e, rest, vt, open).unwrap_or(self.unknown);
                 one(Self::hash_arm(0, vec![(k.as_str().into(), Self::lslot(inner))], open.then_some((unk, unk))))
             }
+            // every key goes on alike, so one value stands under them all
+            Hop::Keys(ks) => {
+                let inner = Self::lslot(self.vivify(vals, e, rest, vt, open).unwrap_or(self.unknown));
+                one(Self::hash_arm(0, ks.iter().map(|k| (k.as_str().into(), inner)).collect(), open.then_some((unk, unk))))
+            }
             Hop::Index(0) => {
                 let inner = self.vivify(vals, e, rest, vt, open).unwrap_or(self.unknown);
                 one(Arm::seq(0, vec![Self::lslot(inner)], 0, 0))
@@ -5712,9 +5717,63 @@ impl Core {
         })
     }
 
+    /// The write `rest` of `vt` under the key `k` of the map arm `a`, whose
+    /// keys and rest are `on` as the writes before this one left them. In
+    /// place: a write under each of N keys walks the map once (`Hop::Keys`).
+    #[allow(clippy::too_many_arguments)]
+    fn write_key(&mut self, vals: &[Val], site: &Site, a: &Arm, on: (&mut Vec<(Name, Slot)>, Option<(Slot, Slot)>), k: &str, rest: &[Hop], vt: Option<N>, replaces: bool) {
+        let unk = self.unknown;
+        let (keys, krest) = on;
+        match keys.binary_search_by(|(x, _)| (**x).cmp(k)) {
+            Err(_) if removes(rest) => {}
+            // an escape the rest does not cover makes no key,
+            // and neither does an edit of what is there
+            Err(_) if (escapes(rest, vt) || edits(rest)) && krest.is_none() => {}
+            // and one whose rest already gives anything is told
+            // nothing by it
+            Err(_) if escapes(rest, vt) && rest.len() == 1 && krest.is_some_and(|(_, v)| v.n == unk) => {}
+            Err(at) => {
+                let made = self.vivify(vals, site.e, rest, vt, false);
+                // an unlisted key the rest covers may be there
+                // already: written below, or made. An escape
+                // makes no key, so one that was missing still is
+                let n = match (made, krest, rest.is_empty()) {
+                    (made, Some((_, v)), false) => {
+                        let m = self.written_in(vals, site, a, In::Key(k), v.n, rest, vt);
+                        match made {
+                            Some(v) => self.join(&[v, m]),
+                            None => self.with_hope(m),
+                        }
+                    }
+                    (made, _, _) => made.unwrap_or(unk),
+                };
+                keys.insert(at, (k.into(), Self::lslot(n)));
+            }
+            Ok(i) if rest == [Hop::Remove] => {
+                keys.remove(i);
+            }
+            Ok(i) if rest.is_empty() => {
+                if vt.is_some() || replaces {
+                    keys[i].1 = Self::lslot(vt.unwrap_or(unk));
+                }
+            }
+            Ok(i) => {
+                let mut n = self.written_in(vals, site, a, In::Key(k), keys[i].1.n, rest, vt);
+                // a hoped key may be missing: the write makes it
+                // (made as an absent key is made, so the two agree)
+                if self.cur(vals, keys[i].1.n).abs.absent() {
+                    if let Some(m) = self.vivify(vals, site.e, rest, vt, false) {
+                        n = self.join(&[n, m]);
+                    }
+                }
+                keys[i].1 = Slot { n };
+            }
+        }
+    }
+
     fn write_arm(&mut self, vals: &[Val], a: &Arm, hops: &[Hop], vt: Option<N>, replaces: bool, site: &Site) -> Vec<Arm> {
         let Some((first, rest)) = hops.split_first() else { return vec![a.clone()] };
-        if let Hop::Keys(ks) = first {
+        if let (Hop::Keys(ks), false) = (first, matches!(a, Arm::Hash { .. })) {
             let mut arms = vec![a.clone()];
             let mut one = hops.to_vec();
             for k in ks.iter() {
@@ -5751,54 +5810,12 @@ impl Core {
                 let mut keys = keys.clone();
                 let mut krest = *krest;
                 match first {
-                    Hop::Keys(_) => unreachable!("taken one by one above"),
-                    Hop::Hash(k) => match keys.iter().position(|(x, _)| x == k) {
-                        None if removes(rest) => return vec![a.clone()],
-                        // an escape the rest does not cover makes no key,
-                        // and neither does an edit of what is there
-                        None if (escapes(rest, vt) || edits(rest)) && krest.is_none() => return vec![a.clone()],
-                        // and one whose rest already gives anything is told
-                        // nothing by it
-                        None if escapes(rest, vt) && rest.len() == 1 && krest.is_some_and(|(_, v)| v.n == unk) => return vec![a.clone()],
-                        None => {
-                            let made = self.vivify(vals, site.e, rest, vt, false);
-                            // an unlisted key the rest covers may be there
-                            // already: written below, or made. An escape
-                            // makes no key, so one that was missing still is
-                            let n = match (made, krest, rest.is_empty()) {
-                                (made, Some((_, v)), false) => {
-                                    let m = self.written_in(vals, site, a, In::Key(k), v.n, rest, vt);
-                                    match made {
-                                        Some(v) => self.join(&[v, m]),
-                                        None => self.with_hope(m),
-                                    }
-                                }
-                                (made, _, _) => made.unwrap_or(unk),
-                            };
-                            keys.push((k.as_str().into(), Self::lslot(n)));
-                            keys.sort_by(|a, b| a.0.cmp(&b.0));
+                    Hop::Keys(ks) => {
+                        for k in ks.iter() {
+                            self.write_key(vals, site, a, (&mut keys, krest), k, rest, vt, replaces);
                         }
-                        Some(i) if rest == [Hop::Remove] => {
-                            keys.remove(i);
-                        }
-                        Some(i) if rest.is_empty() => {
-                            if vt.is_none() && !replaces {
-                                return vec![a.clone()];
-                            }
-                            keys[i].1 = Self::lslot(vt.unwrap_or(unk));
-                        }
-                        Some(i) => {
-                            let mut n = self.written_in(vals, site, a, In::Key(k), keys[i].1.n, rest, vt);
-                            // a hoped key may be missing: the write makes it
-                            // (made as an absent key is made, so the two agree)
-                            if self.cur(vals, keys[i].1.n).abs.absent() {
-                                if let Some(m) = self.vivify(vals, site.e, rest, vt, false) {
-                                    n = self.join(&[n, m]);
-                                }
-                            }
-                            keys[i].1 = Slot { n };
-                        }
-                    },
+                    }
+                    Hop::Hash(k) => self.write_key(vals, site, a, (&mut keys, krest), k, rest, vt, replaces),
                     // any key may be the one taken out
                     Hop::AnyKey if rest == [Hop::Remove] => {
                         for (_, s) in keys.iter_mut() {
@@ -7080,31 +7097,47 @@ impl std::ops::Index<&N> for Sites {
     }
 }
 
-/// The escapes `paths` as fewer: those that go on alike under keys of their
-/// own are one (`Hop::Keys`). A run of N keys handed out is then one write of
-/// the map, and not N copies of it.
-pub fn one_write_each(paths: Vec<Vec<Step>>) -> Vec<Vec<Step>> {
-    let mut out: Vec<(Option<Vec<String>>, Vec<Step>)> = Vec::new();
-    for path in paths {
-        let Some((Step::W(Hop::Hash(k)), rest)) = path.split_first() else {
-            out.push((None, path));
+/// The escapes `paths` as fewer: those that differ in one hash key, at any
+/// depth, are one (`Hop::Keys`). A run of N keys handed out is then one write
+/// of the map, and not N copies of it.
+pub fn one_write_each(mut paths: Vec<Vec<Step>>) -> Vec<Vec<Step>> {
+    let deepest = paths.iter().map(Vec::len).max().unwrap_or(0);
+    for at in (0..deepest).rev() {
+        paths = one_at(paths, at);
+    }
+    paths
+}
+
+/// `paths`, those alike but for the key at `at` made one, each where the
+/// first of them stood.
+fn one_at(paths: Vec<Vec<Step>>, at: usize) -> Vec<Vec<Step>> {
+    // the keys met at `at`, and the path that carries them
+    let mut out: Vec<(Vec<String>, Vec<Step>)> = Vec::new();
+    let mut of: HashMap<Vec<Step>, usize> = HashMap::default();
+    for mut path in paths {
+        let Some(Step::W(Hop::Hash(k))) = path.get_mut(at) else {
+            out.push((Vec::new(), path));
             continue;
         };
-        match out.iter_mut().find_map(|(keys, on)| keys.as_mut().filter(|_| *on == rest)) {
-            Some(keys) => keys.push(k.clone()),
-            None => out.push((Some(vec![k.clone()]), rest.to_vec())),
+        let k = std::mem::take(k);
+        match of.get(&path) {
+            Some(i) => out[*i].0.push(k),
+            None => {
+                of.insert(path.clone(), out.len());
+                out.push((vec![k], path));
+            }
         }
     }
     out.into_iter()
-        .map(|(keys, rest)| match keys {
-            None => rest,
-            Some(mut keys) => {
-                let first = match keys.len() {
-                    1 => Hop::Hash(keys.remove(0)),
-                    _ => Hop::Keys(keys.into()),
-                };
-                std::iter::once(Step::W(first)).chain(rest).collect()
+        .map(|(mut keys, mut path)| {
+            keys.sort_unstable();
+            keys.dedup();
+            match keys.len() {
+                0 => {}
+                1 => path[at] = Step::W(Hop::Hash(keys.remove(0))),
+                _ => path[at] = Step::W(Hop::Keys(keys.into())),
             }
+            path
         })
         .collect()
 }
@@ -7231,5 +7264,34 @@ mod sites_tests {
         for p in [path(0, false), path(1, true), path(4, false), vec![Step::Deref, Step::Elem]] {
             assert_eq!(hop_count(&p), hops_of(&p).0.len());
         }
+    }
+}
+
+#[cfg(test)]
+mod one_write_each_tests {
+    use super::*;
+
+    fn key(k: &str) -> Step {
+        Step::W(Hop::Hash(k.to_string()))
+    }
+
+    fn any_of(ks: &[&str]) -> Step {
+        Step::W(Hop::Keys(ks.iter().map(|k| k.to_string()).collect()))
+    }
+
+    const AFTER: Step = Step::W(Hop::Unknown);
+
+    #[test]
+    fn paths_that_differ_in_one_key_at_any_depth_are_one_write() {
+        let two_deep = vec![vec![key("a"), key("y"), AFTER], vec![key("a"), key("x"), AFTER], vec![key("a"), key("z"), AFTER]];
+        assert_eq!(one_write_each(two_deep), vec![vec![key("a"), any_of(&["x", "y", "z"]), AFTER]]);
+        let every_pair = ["a", "b"].iter().flat_map(|a| ["x", "y"].map(|b| vec![key(a), key(b), AFTER])).collect();
+        assert_eq!(one_write_each(every_pair), vec![vec![any_of(&["a", "b"]), any_of(&["x", "y"]), AFTER]]);
+    }
+
+    #[test]
+    fn paths_that_differ_in_two_keys_stay_apart() {
+        let apart = vec![vec![key("a"), key("x"), AFTER], vec![key("b"), key("y"), AFTER], vec![AFTER]];
+        assert_eq!(one_write_each(apart.clone()), apart);
     }
 }

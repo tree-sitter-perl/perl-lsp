@@ -1170,6 +1170,29 @@ fn an_escape_of_a_slot_is_monotone_and_adds_nothing_twice() {
     }
 }
 
+/// One write under two keys below a third: made where nothing was, laid on
+/// the key that is there, and on both where both are.
+#[test]
+fn a_write_under_many_keys_lands_under_each_below_another() {
+    let mut s = Store::new(&super::graph::NoRules);
+    let (st, num) = (s.atom("String"), s.atom("Numeric"));
+    let both = w(&[Hop::Hash("a".into()), Hop::Keys(vec!["x".to_string(), "y".to_string()].into())], true);
+    let made = hash_of(&mut s, &[("x", num), ("y", num)], None);
+    let wanted = hash_of(&mut s, &[("a", made)], None);
+    let mut lands = |keys: &[&str]| {
+        let held: Vec<(&str, N)> = keys.iter().map(|k| (*k, st)).collect();
+        let inner = hash_of(&mut s, &held, None);
+        let of: &[(&str, N)] = if keys.is_empty() { &[] } else { &[("a", inner)] };
+        let h = hash_of(&mut s, of, None);
+        let written = apply(&mut s, h, &both, num);
+        let t = s.finalize(&[written, wanted]);
+        assert_eq!(t[0], t[1], "on {keys:?}");
+    };
+    lands(&[]);
+    lands(&["x"]);
+    lands(&["x", "y"]);
+}
+
 /// `$h{$k} =~ s/…//` over and over, on a hash of many keys: each value is
 /// opened once, wherever it is held, so another escape makes no cell for a
 /// key nothing wrote since.
