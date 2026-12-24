@@ -220,7 +220,12 @@ holds / fails, `@ctl.loop.body` what a loop repeats, `@ctl.loop.step` what
 runs after each pass (a `continue` block, a C-style `for`'s iterator).
 `@ctl.loop.once` replaces `@ctl.loop` when the body runs before the first
 test (`do … while`). Every arm pattern carries its construct, so a
-construct several patterns describe is one construct. A condition, a loop
+construct several patterns describe is one construct. Where a grammar lists
+a chain's clauses side by side (python's `elif`), each clause names the
+chain (`@ctl.chain`), whose `else` arms after the clause run where the
+clause's condition fails. A pattern never pairs two siblings of a list
+that no anchor joins: it matches every pair, and holds one open match per
+sibling when the second is missing. A condition, a loop
 list and an initialiser run whenever the construct does and are no arm.
 
 `@ctl.leave.<kind>` is a statement that leaves its block unconditionally,

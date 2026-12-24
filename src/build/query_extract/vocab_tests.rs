@@ -65,6 +65,44 @@ fn the_php_document_speaks_the_vocabulary() {
     speaks_the_vocabulary("php");
 }
 
+/// The query engine compares the matches it holds open with each other, so a
+/// pattern that leaves one open per item of a list (an item, then a sibling
+/// after it) costs the square of the list. Here 200 items need no more than
+/// 32 open.
+fn holds_few_matches_open(wanted: &str, src: &str) {
+    use tree_sitter::StreamingIterator;
+    let (_, pack, language) = bundled().into_iter().find(|(lang, ..)| *lang == wanted).unwrap();
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&language).unwrap();
+    let tree = parser.parse(src, None).unwrap();
+    assert!(!tree.root_node().has_error());
+    let query = tree_sitter::Query::new(&language, pack.query_source).unwrap();
+    let mut cursor = tree_sitter::QueryCursor::new();
+    cursor.set_match_limit(32);
+    let mut matches = cursor.matches(&query, tree.root_node(), src.as_bytes());
+    while matches.next().is_some() {}
+    drop(matches);
+    assert!(!cursor.did_exceed_match_limit(), "{wanted}: more than 32 matches open at once");
+}
+
+#[test]
+fn a_parameter_list_holds_no_match_open_per_parameter() {
+    let params: Vec<String> = (0..200).map(|i| format!("p{i}: int = {i}")).collect();
+    holds_few_matches_open("python", &format!("def f({}):\n    return p1\n", params.join(", ")));
+}
+
+#[test]
+fn a_python_chain_holds_no_match_open_per_clause() {
+    let clauses: String = (1..=200).map(|i| format!("elif x == {i}:\n    y = {i}\n")).collect();
+    holds_few_matches_open("python", &format!("if x == 0:\n    y = 0\n{clauses}"));
+}
+
+#[test]
+fn a_php_chain_holds_no_match_open_per_clause() {
+    let clauses: String = (1..=200).map(|i| format!(" elseif ($x == {i}) {{ $y = {i}; }}")).collect();
+    holds_few_matches_open("php", &format!("<?php\nif ($x == 0) {{ $y = 0; }}{clauses}\n"));
+}
+
 /// Each bundled document has its own test above.
 #[test]
 fn every_bundled_document_has_a_vocabulary_test() {

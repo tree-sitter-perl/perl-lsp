@@ -655,10 +655,8 @@
 (if_statement
   condition: (_) @ctl.cond
   alternative: [(else_if_clause) @ctl.else (else_clause body: (_) @ctl.else)]) @ctl.branch
-(else_if_clause condition: (_) @ctl.cond body: (_) @ctl.then) @ctl.branch
 (if_statement
-  alternative: (else_if_clause condition: (_) @ctl.cond) @ctl.branch
-  alternative: [(else_if_clause) @ctl.else (else_clause body: (_) @ctl.else)])
+  alternative: (else_if_clause condition: (_) @ctl.cond body: (_) @ctl.then) @ctl.branch) @ctl.chain
 (conditional_expression condition: (_) @ctl.cond body: (_) @ctl.then) @ctl.branch
 (conditional_expression condition: (_) @ctl.cond alternative: (_) @ctl.else) @ctl.branch
 (binary_expression left: (_) @ctl.cond operator: ["&&" "and"] right: (_) @ctl.then) @ctl.branch

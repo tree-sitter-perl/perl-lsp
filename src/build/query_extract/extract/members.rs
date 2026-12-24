@@ -96,6 +96,13 @@ fn params_of(ad: &Adorned, sig: &Event) -> Option<Vec<crate::model::file_analysi
     let mut params = Vec::new();
     for item in ad.list_items(sig) {
         let required = match item.cap {
+            Capture::Arity(ArityCap::PlacesEnd) => {
+                for p in params.iter_mut().filter(|p: &&mut ParamInfo| p.pass == ParamPass::Either) {
+                    p.pass = ParamPass::Positional;
+                    p.key = None;
+                }
+                continue;
+            }
             Capture::Arity(ArityCap::Required) => true,
             Capture::Arity(ArityCap::Optional) | Capture::Arity(ArityCap::Variadic) => false,
             _ => continue,
@@ -111,8 +118,6 @@ fn params_of(ad: &Adorned, sig: &Event) -> Option<Vec<crate::model::file_analysi
             }
         } else if stated(ArityCap::ByName) {
             ParamPass::Named
-        } else if stated(ArityCap::ByPlace) {
-            ParamPass::Positional
         } else if stated(ArityCap::Either) {
             ParamPass::Either
         } else {

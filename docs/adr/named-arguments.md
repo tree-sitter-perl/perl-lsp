@@ -21,8 +21,9 @@ list says which names it takes. The engine models that once.
 
 A pack states the mode on each parameter of an `@arity.sig` list:
 `@arity.either` for a language whose parameters a call may name (php,
-python), `@arity.by_name` / `@arity.by_place` where a separator narrows it
-(python's bare `*` and `/`, the narrower winning), and `@arity.variadic`
+python), `@arity.by_name` on each parameter a separator narrows to names
+(python's bare `*`), `@arity.places_end` on the separator that narrows
+every parameter before it to places (python's `/`), and `@arity.variadic`
 with `@arity.rest_places` / `@arity.rest_names` for a collector; a
 parameter with nothing stated is reached by place (C/C++). The list lands
 as the callable's `SymbolDetail::Sub` parameters, as Perl's does.
