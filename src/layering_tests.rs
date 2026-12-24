@@ -632,7 +632,7 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/witnesses/query.rs", 7, "engine value rules: layer 3 (one join, write, part read)"),
         ("model/witnesses/reducers.rs", 103, "engine value rules: layer 3 (one join, write, part read)"),
         ("model/witnesses/registry.rs", 327, "engine value rules: layer 3 (one join, write, part read); payload reads: layer 4"),
-        ("model/witnesses/solver/engine.rs", 73, "the typed bridge: deleted at layer 6 (+2 `Closed::Lazy`: which right sides a write looks into)"),
+        ("model/witnesses/solver/engine.rs", 72, "the typed bridge: deleted at layer 6 (+2 `Closed::Lazy`: which right sides a write looks into)"),
         ("model/witnesses/solver/mod.rs", 5, "the typed bridge: deleted at layer 6"),
         ("model/witnesses/solver/stored.rs", 20, "the stored form: layer 6"),
         ("model/witnesses/stated.rs", 8, "the one exit (and, by name, the one way in) of a type a source site states (`only_the_model_opens_a_stated_type`): layer 6"),
