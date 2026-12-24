@@ -9,7 +9,7 @@
 
 use super::join::{as_one_join, join_all_traced_by, join_traced, Widening};
 use super::*;
-use crate::solver::order::{TypeOrder, Unordered};
+use crate::solver::order::TypeOrder;
 use crate::solver::shared::Shared;
 use crate::solver::value as v;
 use crate::solver::HashMap;
@@ -857,10 +857,12 @@ pub fn close_passes<K: Kinds>(passes: &[(u32, Option<Value<K>>)], holders: &[&Va
 }
 
 /// The canonical recursion of each def of `defs`, which a rewrite changed:
-/// two of its shapes may now be the same value.
-pub(super) fn recanon<K: Kinds>(defs: &Shared<Value<K>>, of: &v::Recursion<K>) -> Vec<Value<K>> {
+/// two of its shapes may now be the same value, and the arms of a union it
+/// left gathered are joined under `order`.
+pub(super) fn recanon<K: Kinds>(defs: &Shared<Value<K>>, of: &v::Recursion<K>, order: &dyn TypeOrder) -> Vec<Value<K>> {
     let mut ignore = |_: &dyn Fn() -> Widening<K>| {};
-    let mut g = Graph::new(&Unordered, &mut ignore);
+    let mut g = Graph::new(order, &mut ignore);
+    g.gathered = true;
     g.def_names.insert(defs.addr(), of.names.clone());
     let roots: Vec<usize> = (0..defs.len() as u32).map(|i| g.def_node(defs, i)).collect();
     let Some(settled) = g.settle(&roots) else {
@@ -974,6 +976,10 @@ struct Graph<'o, 't, K: Kinds> {
     recursive: HashMap<usize, bool>,
     /// Each recursion's names, by its defs.
     def_names: HashMap<usize, v::DefNames<K>>,
+    /// The terms may hold arms a rewrite gathered and nothing joined
+    /// (`recanon`): each such value's head is the join of theirs. Every
+    /// other caller's values are joined already.
+    gathered: bool,
 }
 
 struct Settled<K: Kinds> {
@@ -993,6 +999,7 @@ struct Settled<K: Kinds> {
 impl<'o, 't, K: Kinds> Graph<'o, 't, K> {
     fn new(order: &'o dyn TypeOrder, trace: &'t mut dyn FnMut(&dyn Fn() -> Widening<K>)) -> Self {
         Graph {
+            gathered: false,
             order,
             trace,
             nodes: Vec::new(),
@@ -1359,9 +1366,30 @@ impl<'o, 't, K: Kinds> Graph<'o, 't, K> {
         node.expanding = false;
     }
 
+    /// The head of each value `v` may be.
+    fn arm_heads(&mut self, v: Value<K>, ctx: Option<&Shared<Value<K>>>, heads: &mut Vec<Value<K>>) {
+        match v {
+            Value::Union(arms) => arms.0.into_iter().for_each(|a| self.arm_heads(a, ctx, heads)),
+            Value::Optional(t) => {
+                self.arm_heads(*t, ctx, heads);
+                heads.push(Value::Undef);
+            }
+            Value::Open(t) => {
+                self.arm_heads(*t, ctx, heads);
+                heads.push(Value::Unknown);
+            }
+            v => heads.push(self.skeleton_of(v, ctx)),
+        }
+    }
+
     fn expand_term(&mut self, v: Value<K>, ctx: Option<Shared<Value<K>>>) -> (Value<K>, bool) {
         if !self.closes_in_head(&v) {
             return match self.is_recursive(&v) {
+                true if self.gathered => {
+                    let mut heads = Vec::new();
+                    self.arm_heads(v, ctx.as_ref(), &mut heads);
+                    (self.join_skels(heads).unwrap_or_else(nothing), false)
+                }
                 true => (self.skeleton_of(v, ctx.as_ref()), false),
                 false => (v, true),
             };
