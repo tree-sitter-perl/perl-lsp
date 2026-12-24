@@ -514,6 +514,21 @@ impl<T: Keyed + HoldsShared> KeyedList<T> {
         out
     }
 
+    /// `mapped`, over the items that hold mark `m`.
+    pub fn mapped_marked(&self, m: NodeMark, f: &mut dyn FnMut(&T) -> T) -> Self
+    where
+        T: HoldsMark + Clone,
+    {
+        fn go<T: Keyed + HoldsShared + HoldsMark + Clone>(n: &Node<T>, m: NodeMark, f: &mut dyn FnMut(&T) -> T) -> Node<T> {
+            match n {
+                _ if !n.holds_mark_below(m) => n.clone(),
+                Node::Items(l) => Node::Items(Shared::new(l.iter().map(|t| if t.holds_mark_below(m) { f(t) } else { t.clone() }).collect())),
+                Node::Below(l) => Node::below(l.iter().map(|k| go(k, m, f)).collect()),
+            }
+        }
+        KeyedList(go(&self.0, m, f))
+    }
+
     /// Whether any item can hold shared lists.
     pub fn nests(&self) -> bool {
         self.0.holds_shared()

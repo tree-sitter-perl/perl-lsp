@@ -2311,7 +2311,7 @@ fn lay_closed(base: &InferredType, value: Option<&InferredType>, hops: &[crate::
     use crate::solver::value::store::{charge, ValueStores, Written};
     let cfg = crate::solver::graph::SolveConfig { width_cap: usize::MAX, rules, ..crate::solver::graph::SolveConfig::new(&crate::model::file_analysis::SOLVER_RULES) };
     let mut looks_into = Vec::new();
-    let out = crate::solver::value::focus::written(base, &path, &mut |base| {
+    let out = crate::solver::value::focus::written(base, &path, value, cfg.rules.list_into_map, &mut |base, value| {
         // The solver holds a value as a tree, so a value the registry holds
         // shared (literals each holding the one before twice) unfolds as 2^n on
         // the way in and again on the way out; past a bound that write stays the

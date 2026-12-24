@@ -331,6 +331,14 @@ impl<K: Kinds> v::SharedKeys<K> {
         changed
     }
 
+    /// Every key maybe missing.
+    pub(super) fn hoped_all(&self) -> v::SharedKeys<K> {
+        self.mapped_marked(NodeMark::Sure, &mut |(k, v)| {
+            let held = v.clone().unwrap_or_else(|| v::Held::raw(Value::Unknown));
+            (k.clone(), Some(held.hoped(true)))
+        })
+    }
+
     /// `key` holding `value`, in place of what it held.
     pub fn set(&mut self, key: String, value: Option<v::Held<K>>) {
         self.put((key, value.filter(|v| !untyped(v))));
@@ -351,7 +359,10 @@ impl<K: Kinds> HoldsMark for v::Held<K> {
 
 impl<K: Kinds> HoldsMark for (String, Option<v::Held<K>>) {
     fn holds_mark_below(&self, m: NodeMark) -> bool {
-        self.1.as_ref().is_some_and(|h| h.holds_mark(m))
+        match m {
+            NodeMark::Sure => self.1.as_ref().is_none_or(|h| !h.is_hoped()),
+            m => self.1.as_ref().is_some_and(|h| h.holds_mark(m)),
+        }
     }
 }
 
@@ -1658,14 +1669,19 @@ pub(super) fn in_value_stores<K: Kinds, R>(f: impl FnOnce(&mut super::store::Val
     K::with_value_stores(f)
 }
 
+fn lists_are_maps(order: &dyn TypeOrder) -> bool {
+    crate::solver::graph::LangRules::of(order).list_into_map
+}
+
 /// What `path` reads off `base`, a value no unknown names, by the solver's
 /// read; `None` where the store cannot hold or print it.
 pub(crate) fn part_in_store<K: Kinds>(base: &Value<K>, path: &[crate::solver::graph::Step], order: &dyn TypeOrder) -> Option<Value<K>> {
-    let base = &super::focus::read(base, path);
-    let budget = crate::solver::graph::print_room(super::lower::printed_size(base), crate::solver::graph::runs_list_op(path));
-    let v = in_value_stores(|stores| stores.part(base, path, order, budget));
-    super::store::charge(&[base], v.as_ref());
-    v
+    super::focus::read(base, path, lists_are_maps(order), &mut |base| {
+        let budget = crate::solver::graph::print_room(super::lower::printed_size(base), crate::solver::graph::runs_list_op(path));
+        let v = in_value_stores(|stores| stores.part(base, path, order, budget));
+        super::store::charge(&[base], v.as_ref());
+        v
+    })
 }
 
 /// `base`, a value no unknown names, opened by the writes through `paths` in
@@ -1673,7 +1689,7 @@ pub(crate) fn part_in_store<K: Kinds>(base: &Value<K>, path: &[crate::solver::gr
 /// it, or a write looks into a right side put off.
 pub(crate) fn opened_in_store<K: Kinds>(base: &Value<K>, paths: &[Vec<crate::solver::graph::Step>], order: &dyn TypeOrder) -> Option<Value<K>> {
     let room: usize = paths.iter().map(Vec::len).sum();
-    super::focus::opened(base, paths, &mut |base| {
+    super::focus::opened(base, paths, lists_are_maps(order), &mut |base| {
         let budget = super::lower::printed_size(base) + room + crate::solver::graph::PRINT_BUDGET;
         let v = in_value_stores(|stores| stores.opened(base, paths, order, budget));
         super::store::charge(&[base], v.as_ref());
@@ -1714,7 +1730,7 @@ fn in_store<K: Kinds>(values: &[&Value<K>], order: &dyn TypeOrder) -> Option<Val
         step
     });
     let width_cap = if step { usize::MAX } else { UNION_WIDTH_CAP };
-    let v = super::focus::joined(values, &mut |values| {
+    let v = super::focus::joined(values, lists_are_maps(order), &mut |values| {
         let budget = values.iter().map(|v| super::lower::printed_size(*v)).fold(crate::solver::graph::PRINT_BUDGET, usize::saturating_add);
         let v = K::with_value_stores(|stores| stores.join_within(values, order, budget, width_cap));
         // charged as the question it is, whatever the store held already
@@ -2931,6 +2947,7 @@ impl<K: Kinds> Value<K> {
             NodeMark::Never => self.is_never(),
             NodeMark::Back => matches!(self, Value::RecVar(_)),
             NodeMark::Wide => super::focus::is_wide(self),
+            NodeMark::Sure => unreachable!("asked of a hash's keys alone"),
         }
     }
 

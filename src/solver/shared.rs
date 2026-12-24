@@ -234,6 +234,9 @@ pub enum NodeMark {
     /// A union of more kinds than a join leaves (`focus::is_wide`), which
     /// the next join cuts though both its sides hold it.
     Wide,
+    /// A key of the hash itself, none of one it holds, that is proven there:
+    /// a join with a hash that lacks it leaves it maybe missing.
+    Sure,
 }
 
 impl NodeMark {
@@ -246,6 +249,7 @@ impl NodeMark {
             NodeMark::Never => (256, 512),
             NodeMark::Back => (1024, 2048),
             NodeMark::Wide => (4096, 8192),
+            NodeMark::Sure => (16384, 32768),
         }
     }
 }
