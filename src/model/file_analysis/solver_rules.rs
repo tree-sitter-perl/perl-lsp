@@ -135,6 +135,21 @@ impl EngineRules for SolverRules {
         matches!(value_of(v), Some(InferredType::Lazy(_)))
     }
 
+    fn class_name(&self, v: &OpaqueValue) -> Option<String> {
+        value_of(v)?.class_name().map(str::to_string)
+    }
+
+    fn is_placeholder(&self, v: &OpaqueValue) -> bool {
+        value_of(v).is_some_and(InferredType::is_pending)
+    }
+
+    fn names_class(&self, v: &OpaqueValue) -> Option<String> {
+        match value_of(v)? {
+            InferredType::RefTagOf { names: Some(c), .. } => c.class_name().map(str::to_string),
+            _ => None,
+        }
+    }
+
     fn read_spelled(&self, text: &str) -> Option<OpaqueValue> {
         let t: InferredType = serde_json::from_str(text).ok()?;
         Some(Arc::new(t))

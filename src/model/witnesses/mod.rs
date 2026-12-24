@@ -1032,3 +1032,5 @@ mod read_marks_tests;
 mod budget_tests;
 #[cfg(test)]
 mod force_top_tests;
+#[cfg(test)]
+mod lazy_tests;

@@ -916,7 +916,7 @@ impl ModuleIndex {
             let mut h = std::collections::hash_map::DefaultHasher::new();
             ("enriched", path, key).hash(&mut h);
             h.finish()
-        });
+        }, crate::util::query_budget::Walk::Whole);
         // Cycle-tainted: some dep declined mid-enrich (mutual imports), so
         // this copy baked a RAW view of that dep. Caching it would serve
         // the degraded answer until an unrelated surface change; serving
@@ -1926,8 +1926,8 @@ mod sweep_answers_tests {
             let p = qb::open_frame();
             let c = qb::open_frame();
             qb::charge_work(1);
-            let child = c.close(1).expect("metered");
-            (child, p.close(2).expect("metered"))
+            let child = c.close(1, crate::util::query_budget::Walk::Whole).expect("metered");
+            (child, p.close(2, crate::util::query_budget::Walk::Whole).expect("metered"))
         };
         let key = |m: &str| ConsultVerdictKey::of(&ReducerQuery::new(&WitnessAttachment::returns_of("C".to_string(), m.to_string()), None));
         let path = std::path::Path::new("/x.pm");

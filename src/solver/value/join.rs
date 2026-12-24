@@ -25,7 +25,7 @@ impl<K: Kinds> v::Seq<K> {
     /// nothing names: what `ArrayRef` spells. A slot only hoped for is not
     /// one: the mark is something known of it, and `ArrayRef` has no place
     /// to keep it.
-    fn is_any_array(&self) -> bool {
+    pub(super) fn is_any_array(&self) -> bool {
         self.form == ListForm::Ref && self.rest == 1 && self.slots.len() == 1 && untyped(&self.slots[0])
     }
 
@@ -1595,7 +1595,48 @@ pub fn join_traced<K: Kinds>(
     order: &dyn TypeOrder,
     trace: &mut dyn FnMut(&dyn Fn() -> Widening<K>),
 ) -> Value<K> {
+    if a == b {
+        return a.clone();
+    }
+    if let Some(v) = in_store(&[a, b], order) {
+        return v;
+    }
     as_one_join(order, trace, |trace| join_exact(a, b, order, trace))
+}
+
+thread_local! {
+    /// A store join is under way on this thread: a join its lowering or
+    /// readback asks for runs on the values themselves.
+    static IN_STORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// TMP(one-join): the join in the asker's value store, or `None` where
+/// the store cannot hold or print it.
+fn in_store<K: Kinds>(values: &[&Value<K>], order: &dyn TypeOrder) -> Option<Value<K>> {
+    if IN_STORE.with(|g| g.get()) {
+        crate::util::ghost_stats::count("join.nested");
+        return None;
+    }
+    if super::recursion::in_skeleton_join::<K>() {
+        crate::util::ghost_stats::count("join.skeleton");
+        return None;
+    }
+    IN_STORE.with(|g| g.set(true));
+    struct Out;
+    impl Drop for Out {
+        fn drop(&mut self) {
+            IN_STORE.with(|g| g.set(false));
+        }
+    }
+    let _out = Out;
+    let budget = values.iter().map(|v| super::lower::printed_size(*v)).fold(crate::solver::graph::PRINT_BUDGET, usize::saturating_add);
+    let v = K::with_value_stores(|stores| stores.join(values, order, budget));
+    // charged as the question it is, whatever the store held already
+    super::store::charge(values, v.as_ref());
+    if v.is_none() {
+        crate::util::ghost_stats::count("join.store_declined");
+    }
+    v
 }
 
 /// The join itself, never widened: a least upper bound, so it answers the
@@ -2900,6 +2941,11 @@ pub fn join_all<K: Kinds>(types: &[Value<K>], order: &dyn TypeOrder) -> Option<V
 
 /// [`join_all`], with every widening step it took.
 pub fn join_all_traced<K: Kinds>(types: &[Value<K>], order: &dyn TypeOrder) -> Option<(Value<K>, Vec<Widening<K>>)> {
+    if types.len() > 1 && !IN_STORE.with(|g| g.get()) {
+        if let Some(traced) = super::store::join_traced(&types.iter().collect::<Vec<_>>(), order) {
+            return Some(traced);
+        }
+    }
     let mut steps = Vec::new();
     let t = join_all_traced_by(types, order, &mut |w| steps.push(w()))?;
     Some((t, steps))
@@ -2911,6 +2957,12 @@ pub(super) fn join_all_traced_by<K: Kinds>(
     trace: &mut dyn FnMut(&dyn Fn() -> Widening<K>),
 ) -> Option<Value<K>> {
     let (first, rest) = types.split_first()?;
+    if rest.is_empty() {
+        return Some(first.clone());
+    }
+    if let Some(v) = in_store(&types.iter().collect::<Vec<_>>(), order) {
+        return Some(v);
+    }
     Some(as_one_join(order, trace, |trace| rest.iter().fold(first.clone(), |acc, t| join_exact(&acc, t, order, trace))))
 }
 
