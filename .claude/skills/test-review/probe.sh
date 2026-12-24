@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Lists the tests a branch adds or changes, and the lines it adds that spell
+# Lists the tests a branch reaches, and the lines it adds that spell
 # a banned shape. A hit is a place to read, not a verdict, and no hits is not
 # a pass: a sweep usually hides in a helper the test calls.
 #
@@ -7,6 +7,7 @@
 set -euo pipefail
 
 base=${1:?usage: probe.sh <base ref, the branch this PR merges into>}
+here=$(cd "$(dirname "$0")" && pwd)
 cd "$(git rev-parse --show-toplevel)"
 from=$(git merge-base "$base" HEAD)
 
@@ -26,21 +27,9 @@ added() {
 }
 
 rust=$(added '*.rs')
-tests=$(git diff --no-ext-diff --no-color --function-context "$from" -- '*.rs' | awk '
-  /^\+\+\+ /                                  { file = substr($0, 7); name = ""; next }
-  /^@@ /                                      { name = ""; is_test = 0; next }
-  /^[ +]?[ \t]*#\[(tokio::)?test/             { is_test = 1; next }
-  /^[ +]?[ \t]*(pub )?(async )?fn [a-z0-9_]+/ {
-    name = $0; sub(/.*fn /, "", name); sub(/[^a-z0-9_].*/, "", name)
-    if (!is_test) name = ""
-    is_test = 0
-    if (name != "" && /^\+/) print file ": " name
-    next
-  }
-  /^[+-]/ && name != ""                       { print file ": " name }' | sort -u)
 
-echo "== tests added or changed since $(git rev-parse --short "$from")"
-echo "${tests:-none}"
+echo "== tests to read: added, edited, or using an edited helper, since $(git rev-parse --short "$from")"
+perl "$here/tests-touched.pl" "$from"
 
 hits() {
   local found

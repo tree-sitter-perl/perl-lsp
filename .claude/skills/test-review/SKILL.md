@@ -15,8 +15,8 @@ its answer. The rule is in `CLAUDE.md` under "A test states its answer".
 ```
 
 On a stack, `<base>` is the layer below, not `main`. The probe prints every
-test the branch adds or changes, then the added lines that spell a known bad
-shape. If it lists no test, no hit and no CI change, report that and stop.
+test the branch adds or changes and every test that uses a test helper it
+edited, then the added lines that spell a known bad shape. If it lists no test, no hit and no CI change, report that and stop.
 
 A hit is a place to read, not a verdict, and no hits is not a pass: a test
 that calls a sweep somebody else wrote adds no suspicious line.
@@ -93,4 +93,5 @@ Put one line in the PR body, and in the thread's last message:
 > (`a_used_store_answers_as_an_empty_one`).
 
 Name any test you were unsure about and why. Don't decide it silently.
-Bad tests that were there before your branch are reported, not fixed in it.
+A bad test that was there before your branch, one you reached through a helper
+included, is named in the report and not fixed in the branch.
