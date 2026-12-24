@@ -2101,6 +2101,8 @@ pub(super) struct QueryState {
     /// The path positions of the `Join` frames open on it. A cut closing at
     /// one is a loop's recurrence on itself (`docs/adr/cfg-tier.md` §Loops).
     open_joins: Vec<u32>,
+    /// How many of them are loop heads.
+    open_heads: u32,
     /// What an open join answers to a recurring arm chased again
     /// (`rechase_recurring`), by its path position.
     join_seeds: super::QueryMap<u32, InferredType>,
@@ -3844,6 +3846,7 @@ impl QueryState {
             low_cut: Taint::CLEAN,
             effects: vec![EffectFrame::new(0, super::Binders::NONE)],
             open_joins: Vec::new(),
+            open_heads: 0,
             join_seeds: Default::default(),
             recurs_at: Default::default(),
             frame_seeds: Default::default(),
@@ -4927,6 +4930,8 @@ impl ReducerRegistry {
             if joined {
                 state.open_joins.push(pos);
             }
+            let head = matches!(q.attachment, WitnessAttachment::Join { role: super::types::JoinRole::Head | super::types::JoinRole::HeadDefined, .. });
+            state.open_heads += u32::from(head);
             // Only a frame that opens reads its witnesses: a memo hit, or a
             // question that closes on a frame already open, reads none.
             if crate::util::ghost_stats::enabled() {
@@ -5022,6 +5027,7 @@ impl ReducerRegistry {
             if joined {
                 state.open_joins.pop();
             }
+            state.open_heads -= u32::from(head);
             state.solved_marks.remove(&pos);
             state.leave_callable(entered);
             if let Some(made) = walked {
@@ -6616,7 +6622,7 @@ impl ReducerRegistry {
         // read made before the statement it is written in (`ReadPoint::skips`)
         // sees none of that statement's writes, so what it lays before them
         // is what any other read does.
-        let shared = (temporal && point.is_some() && state.open_joins.is_empty())
+        let shared = (temporal && point.is_some() && state.open_heads == 0)
             .then(|| write_fold_key(bag, q, &uses))
             .flatten();
         // The writes a later read lays too, in the same order: up to the

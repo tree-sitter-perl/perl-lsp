@@ -106,3 +106,24 @@ fn a_change_keeps_what_it_leaves() {
     assert_eq!(l.apart(&m).len(), 1);
     assert_eq!(m.get("k009"), Some(&Item("k009".into(), 90)));
 }
+
+/// Past the list it was made of, a walk of the new one meets the items of
+/// the short list the write made and none beside.
+#[test]
+fn a_walk_past_an_older_list_meets_only_what_the_write_made() {
+    let l = written(300);
+    let mut m = l.clone();
+    m.put(Item(item(150).0, 1000));
+    let mut seen = Default::default();
+    let met = |l: &KeyedList<Item>, seen: &mut _| {
+        let mut met = Vec::new();
+        l.any_unseen(seen, &mut |t, _| {
+            met.push(t.1);
+            false
+        });
+        met
+    };
+    assert_eq!(met(&l, &mut seen).len(), 300);
+    let again = met(&m, &mut seen);
+    assert!(again.contains(&1000) && again.len() < 60, "{again:?}");
+}

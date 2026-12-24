@@ -88,6 +88,12 @@ pub(crate) enum Part {
 }
 
 impl Part {
+    /// The most keys a part goes down. `$x->{a}{b}…` N keys long is asked at
+    /// every step by each step past it: named in full, each of those is a
+    /// question of its own, N² of them. Short of them it asks for all that
+    /// lies under the first few, which every longer read shares.
+    const DEEPEST: usize = 4;
+
     /// This part of what holds the value at `key`.
     pub(super) fn below(&self, key: &str) -> Part {
         let first = crate::model::file_analysis::WriteKey::Hash(key.to_string());
@@ -95,7 +101,7 @@ impl Part {
             Part::Under(keys) => keys,
             Part::Whole | Part::Identity => &[],
         };
-        Part::Under(std::iter::once(first).chain(rest.iter().cloned()).collect())
+        Part::Under(std::iter::once(first).chain(rest.iter().cloned()).take(Part::DEEPEST).collect())
     }
 
     /// What of `to` is asked where `from` is read by an edge to it. Keys are
