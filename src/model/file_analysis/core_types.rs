@@ -431,7 +431,7 @@ impl Span {
 /// exactly as a pack declares its (`LangPack::names`); an analysis carries
 /// the ones it was built under (`PackFacts::names`). Borrowed for the
 /// languages the binary declares, owned when read back from a blob.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct NameSpellings {
     /// The namespace separator (`::`, `\`); `None` for a language whose
     /// names are never qualified (a flat linkage).
@@ -484,7 +484,7 @@ pub enum ReceiverParam {
 /// instance holds (a class-owned `HashKeyDef`) as well as its class's
 /// members. A language declares it on its spellings; the member walk reads
 /// the value and never asks which language it serves.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum InstanceSlots {
     /// Member access reaches only the class's members. Perl's slots are
     /// reached by `$obj->{key}`, a syntax of their own.
@@ -499,7 +499,7 @@ pub enum InstanceSlots {
 /// Where a language's code finds the class it belongs to — the class
 /// `$self` / `$this` names, the outline container, the package a trigger
 /// view gates on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum EnclosingClass {
     /// The innermost scope a class body names. A namespace only qualifies
     /// names: PHP's `namespace App;` and a Python module hold classes, and
@@ -528,7 +528,7 @@ pub enum ConstructionKey {
 }
 
 /// What a call whose callee names a class means in a language.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum ClassCall {
     /// It is a function call like any other: construction has a syntax of
     /// its own (PHP's `new Foo`, Perl's `Foo->new`), so `Foo()` never
@@ -542,7 +542,7 @@ pub enum ClassCall {
 
 /// A use-map language's import semantics, as data the extractor mints a
 /// row by.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct ImportRule {
     pub reach: ImportReach,
     pub prefix: ImportPrefix,
@@ -550,7 +550,7 @@ pub struct ImportRule {
 }
 
 /// What an import at a module's top level makes of the imported name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum ImportBinding {
     /// A spelling local to the importing file (PHP's `use`): no other
     /// file can name the class through it.
@@ -563,7 +563,7 @@ pub enum ImportBinding {
 }
 
 /// Where in its scope a row binds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum ImportReach {
     /// Its whole scope and namespace section, wherever it is written
     /// (PHP's `use`, resolved at compile time).
@@ -576,7 +576,7 @@ pub enum ImportReach {
 
 /// What a relative import's level (the separators an `@import.relative`
 /// capture holds) climbs from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum ImportPrefix {
     /// Nothing: every module path is absolute (PHP's `use \A\B` is `A\B`).
     #[default]
@@ -591,7 +591,7 @@ pub enum ImportPrefix {
 /// gate on. A separator alone does not decide it: Perl qualifies with
 /// `::` and every spelling is its own identity, while a use-map language
 /// resolves a bare leaf through the file's imports and namespace.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum ClassSpelling {
     /// The spelling IS the identity (Perl's `Foo::Bar`, C's flat linkage).
     #[default]

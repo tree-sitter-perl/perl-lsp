@@ -1,9 +1,11 @@
 //! The reference walks: `refs_to`, `group_refs` + group rename edits,
 //! `implementations_of`, and specialization families.
-use crate::model::file_analysis::Acquire;
+use crate::model::file_analysis::{Acquire, CachedModule, ClassSet, FileRole};
 use crate::util::canonical_path::CanonicalPath;
-use crate::model::file_analysis::FileRole;
+use super::sites::{Asked, AsksOfFile, HeldFile, Hit, Lane, NameSites, SiteFile};
 use super::*;
+use std::collections::HashSet;
+use std::sync::{Arc, OnceLock};
 
 /// Group construction shared by the local arm (cursor in the class
 /// file: spans are origin-local) and the consumer arm (group minted
@@ -128,45 +130,9 @@ pub(super) fn group_from_projections(
     }
 }
 
-/// Union of `refs_to` over a projection group's targets plus the group's
-/// origin-file spans. `mask_override` = `Some(EDITABLE)` for rename;
-/// `None` lets each target pick its references mask. Output is sorted +
-/// deduped like `refs_to`, and every span covers a bare name token, so a
-/// rename caller can write one replacement text at every location.
-pub fn group_refs(
-    files: &OpenDocs,
-    module_index: Option<&dyn CrossFileLookup>,
-    origin: &FileKey,
-    local_spans: &[Span],
-    pinned_spans: &[(CanonicalPath, Span)],
-    members: &[GroupMember],
-    mask_override: Option<RoleMask>,
-) -> Vec<RefLocation> {
-    let mut out: Vec<RefLocation> = local_spans
-        .iter()
-        .map(|span| RefLocation::at(origin.clone(), *span, AccessKind::Read))
-        .collect();
-    out.extend(pinned_spans.iter().map(|(path, span)| RefLocation::at(FileKey::Path(path.clone()), *span, AccessKind::Read)));
-    for m in members {
-        let mask = mask_override
-            .unwrap_or_else(|| references_mask_for(files, module_index, &m.target));
-        out.extend(refs_to(files, module_index, &m.target, mask));
-    }
-    out.sort_by(|a, b| {
-        key_for_sort(&a.key)
-            .cmp(&key_for_sort(&b.key))
-            .then_with(|| {
-                (a.span.start.row, a.span.start.column)
-                    .cmp(&(b.span.start.row, b.span.start.column))
-            })
-    });
-    out.dedup_by(|a, b| file_key_eq(&a.key, &b.key) && a.span == b.span);
-    out
-}
-
 /// Which files the backward walk visits. Everything else is shared by
-/// construction inside `walk_refs` — the session memo, the matcher
-/// (`collect_from_analysis`), and the sort+dedup —
+/// construction inside `walk_refs` — the session memo, the site reader
+/// (`sites`), and the sort+dedup —
 /// so "highlights is the origin-file slice of references" is ONE code
 /// path with a smaller enumeration, not a sibling implementation kept in
 /// agreement by a test. A new cross-cutting axis (a session concern, an
@@ -183,7 +149,7 @@ pub(super) enum WalkScope<'a> {
     /// it sees it by definition — and a fragment origin, seen only by
     /// textual inclusion, must still answer its own highlights); and the
     /// analysis is the origin's own copy handed to `resolve()` — already
-    /// whole and enriched, so it takes no `matcher_view` routing.
+    /// whole and enriched, so it takes no `read_view` routing.
     Origin { key: &'a FileKey, analysis: &'a FileAnalysis },
 }
 
@@ -477,6 +443,12 @@ struct RetrievalMemo {
     /// every cached file only to skip the shredded non-candidates (networkx
     /// heatmap: 693 files × 8,287 walks, 20.6 s of a 51 s gather).
     dep_files: dashmap::DashMap<(usize, u64), std::sync::Arc<DepFiles>>,
+    /// The files defining a set of classes, per asking scope: every member
+    /// of a class asks for its class's (`class_def_paths`).
+    class_def_paths: dashmap::DashMap<(usize, u64, ClassSet), Arc<Vec<String>>>,
+    /// The files that see one set of defining files through a textual
+    /// inclusion (`Gate`), one sweep of every cached file each.
+    by_inclusion: dashmap::DashMap<(usize, u64, Arc<Vec<String>>), Arc<HashSet<String>>>,
 }
 
 /// One cached-file snapshot split by the rows narrowing: files the rows
@@ -500,6 +472,8 @@ impl RetrievalMemoGuard {
                 candidates: dashmap::DashMap::new(),
                 indexed: dashmap::DashMap::new(),
                 dep_files: dashmap::DashMap::new(),
+                class_def_paths: dashmap::DashMap::new(),
+                by_inclusion: dashmap::DashMap::new(),
             });
         }
         RetrievalMemoGuard(())
@@ -582,105 +556,64 @@ fn retrieve_dep_files(
     Some(df)
 }
 
-/// The name keys the relational retrieval probes for `target`, spelled the
-/// way rows are written (`name_match_key`), so retrieval is exactly as
-/// generous as the matcher's name checks. A use spelled through a delegating
-/// macro carries a row under the delegate's key too (`RefTable::row_seeds`),
-/// so it needs no widening here.
-pub(super) fn retrieval_keys(target: &TargetRef) -> Vec<String> {
-    target.retrieval_keys(&target.names)
+/// What `work_out` answers for `(idx, asked)`, kept while a sweep memo is
+/// open. Two workers may work one out at once; they answer alike.
+fn swept<K: std::hash::Hash + Eq, V: Clone>(
+    memo: impl Fn(&RetrievalMemo) -> &dashmap::DashMap<K, V>,
+    key: K,
+    work_out: impl FnOnce() -> V,
+) -> V {
+    let slot = RETRIEVAL_MEMO.read().ok();
+    let Some(memo) = slot.as_ref().and_then(|s| s.as_ref()).map(memo) else { return work_out() };
+    if let Some(hit) = memo.get(&key) {
+        return hit.value().clone();
+    }
+    let fresh = work_out();
+    memo.insert(key, fresh.clone());
+    fresh
 }
 
-/// The analysis view the backward-walk matcher runs on for one closed file:
-/// the rows-axes view (`refs_present` — refs + symbols, bag not promised),
-/// upgraded to `whole_present` only when some name-matching ref's verdict
-/// isn't baked (`Ref::match_verdict_baked`) — those are exactly the matcher
-/// arms that re-derive through the file's witness bag at query time
-/// (unstamped method-call invocants, unowned hash keys), and a bag-stripped
-/// view would silently drop their sites. Handler targets additionally
-/// resolve receiver-gated dispatch candidates through the bag, so any file
-/// carrying provisional dispatches takes the whole view for them, as does
-/// a qualified Handler target in a file declaring a qualified handler of
-/// the name: its qualifier is read off the marked value through the bag.
+/// The files defining `classes` as `idx`'s asker sees them.
+pub(super) fn class_def_paths(idx: &dyn CrossFileLookup, classes: &ClassSet, work_out: impl FnOnce() -> Vec<String>) -> Arc<Vec<String>> {
+    let (id, epoch) = index_identity(idx);
+    swept(|m| &m.class_def_paths, (id, epoch, classes.clone()), || Arc::new(work_out()))
+}
+
+/// The analysis view one closed file's sites are read from: the rows-axes
+/// view (`refs_present` — refs + symbols, bag not promised), upgraded to
+/// `whole_present` only when `needs_bag` says some site's verdict isn't
+/// baked (`Ref::match_verdict_baked`), so that reading it asks the file's
+/// witness bag: a bag-stripped view would silently drop the site.
 ///
-/// The pre-scan runs on the rows view's OWN refs, so the upgrade decision
-/// can never miss a row the matcher would see. Cost model: verdict-baked
-/// files (the vast majority) cache bag-stripped at ~half the bytes, so the
-/// walk's working set fits the LRU instead of cycling it.
-pub(super) fn matcher_view(
-    idx: &dyn CrossFileLookup,
-    cached: &std::sync::Arc<crate::model::file_analysis::CachedModule>,
-    target: &TargetRef,
-) -> std::sync::Arc<FileAnalysis> {
+/// `needs_bag` runs on the rows view's OWN refs, so the decision can never
+/// miss a row the reader would see. Cost model: verdict-baked files (the
+/// vast majority) cache bag-stripped at ~half the bytes, so the walk's
+/// working set fits the LRU instead of cycling it.
+fn read_view(idx: &dyn CrossFileLookup, cached: &Arc<CachedModule>, needs_bag: &dyn Fn(&FileAnalysis) -> bool) -> Arc<FileAnalysis> {
     let view = idx.refs_present(cached);
-    let needs_whole = match &target.kind {
-        TargetKind::Handler { name, qualifier, .. } => {
-            !view.provisional_dispatches.is_empty()
-                || (qualifier.is_some()
-                    && view.symbols().named(name).any(|s| {
-                        matches!(&s.detail, crate::model::file_analysis::SymbolDetail::Handler { qualifier: Some(_), .. })
-                    }))
-        }
-        TargetKind::Sub { .. } | TargetKind::Method { .. } => target
-            .retrieval_keys(view.names())
-            .iter()
-            .flat_map(|k| view.ref_indices_keyed(k).iter().map(|&i| &view.refs()[i]))
-            .any(|r| {
-                r.member_site().is_some()
-                    && (r.unqualified_target_name(view.names()) == target.name
-                        || (r.constructs() && !target.constructed_classes.is_empty()))
-                    && !r.match_verdict_baked()
-            }),
-        TargetKind::HashKeyOfSub { .. }
-        | TargetKind::HashKeyOfInput { .. }
-        | TargetKind::HashKeyOfHandler { .. }
-        | TargetKind::HashKeyOfBridged(_)
-        | TargetKind::HashKeyOfHeld(_)
-        | TargetKind::InternalHashKey { .. } => view.refs_named(&target.name).any(|r| {
-            matches!(r.kind, RefKind::HashKeyAccess { .. })
-                && r.target_name == target.name
-                && !r.match_verdict_baked()
-        }),
-        _ => false,
-    };
-    if needs_whole {
+    if needs_bag(&view) {
         crate::util::ghost_stats::count("refs.matcher_upgrade");
-        // Split by CAUSE: the arm that forced the upgrade is the target kind,
-        // so a whole-copy decode is attributable to unstamped method calls,
-        // unbaked hash keys, or live dispatches — a bare upgrade count cannot
-        // say which, and they have different fixes.
-        crate::util::ghost_stats::count(match &target.kind {
-            TargetKind::Handler { .. } => "refs.upgrade_by.handler",
-            TargetKind::Sub { .. } | TargetKind::Method { .. } => "refs.upgrade_by.methodcall",
-            TargetKind::HashKeyOfSub { .. }
-            | TargetKind::HashKeyOfInput { .. }
-        | TargetKind::HashKeyOfHandler { .. }
-            | TargetKind::HashKeyOfBridged(_)
-        | TargetKind::HashKeyOfHeld(_)
-            | TargetKind::InternalHashKey { .. } => "refs.upgrade_by.hashkey",
-            _ => "refs.upgrade_by.other",
-        });
         return idx.whole_present(cached);
     }
     crate::util::ghost_stats::count("refs.matcher_rows_view");
-    crate::util::ghost_stats::count(match &target.kind {
-        TargetKind::Handler { .. } => "refs.rowsview_by.handler",
-        TargetKind::Sub { .. } | TargetKind::Method { .. } => "refs.rowsview_by.methodcall",
-        TargetKind::HashKeyOfSub { .. }
-        | TargetKind::HashKeyOfInput { .. }
-        | TargetKind::HashKeyOfHandler { .. }
-        | TargetKind::HashKeyOfBridged(_)
-        | TargetKind::HashKeyOfHeld(_)
-        | TargetKind::InternalHashKey { .. } => "refs.rowsview_by.hashkey",
-        _ => "refs.rowsview_by.other",
-    });
     view
 }
 
-/// Collect every reference to `target` across the masked file set.
-///
-/// - `files`   — open + workspace store
-/// - `module_index` — dep cache (consulted only if mask includes Dependency)
+/// Whether a direct walk of `target` reads `view`'s bag: a handler's gated
+/// dispatches resolve their receiver through it, and its qualifier is read
+/// off the marked value.
+fn direct_needs_bag(target: &TargetRef, view: &FileAnalysis) -> bool {
+    use crate::model::file_analysis::SymbolDetail;
+    let TargetKind::Handler { name, qualifier, .. } = &target.kind else { return false };
+    !view.provisional_dispatches.is_empty()
+        || (qualifier.is_some()
+            && view.symbols().named(name).any(|s| matches!(&s.detail, SymbolDetail::Handler { qualifier: Some(_), .. })))
+}
+
+/// Collect every reference to `target` across the files whose role matches
+/// `mask`. Deterministic: sorted by (path, span.start.row, span.start.col).
+/// Deduped on (path, span) — a single file present in multiple roles
+/// (OPEN + WORKSPACE during transition) collects once.
 pub fn refs_to(
     files: &OpenDocs,
     module_index: Option<&dyn CrossFileLookup>,
@@ -688,6 +621,231 @@ pub fn refs_to(
     mask: RoleMask,
 ) -> Vec<RefLocation> {
     walk_refs(files, module_index, target, mask, WalkScope::Workspace)
+}
+
+/// A target's visibility gate: which files can see one of its defining
+/// files. The role mask picks the tier; this decides per file.
+struct Gate<'t> {
+    target: &'t TargetRef,
+    ids: Vec<Option<u32>>,
+    /// Textual-inclusion extension: a file whose own closure reaches no def
+    /// path still sees the target when a DIRECT seer includes it (`ae.c:
+    /// #include "ae_epoll.c"` — the fragment compiles inside the includer's
+    /// TU with the includer's preamble, so its `zmalloc(...)` calls are real
+    /// references). One sweep collects the union of the direct seers'
+    /// closures; membership is the reverse edge. Empty def_paths (no gate —
+    /// every Perl target) skips the sweep.
+    by_inclusion: Arc<HashSet<String>>,
+}
+
+impl<'t> Gate<'t> {
+    fn of(target: &'t TargetRef, module_index: Option<&dyn CrossFileLookup>) -> Self {
+        let ids = def_path_ids(target);
+        let by_inclusion = match module_index.filter(|_| !target.def_paths.is_empty()) {
+            None => Arc::default(),
+            Some(idx) => {
+                let (id, epoch) = index_identity(idx);
+                swept(|m| &m.by_inclusion, (id, epoch, Arc::clone(&target.def_paths)), || {
+                    let mut seen: HashSet<String> = HashSet::new();
+                    idx.for_each_cached_file(&mut |cached| {
+                        if file_sees_target_ids(target, &ids, &cached.analysis, &cached.path.to_string_lossy()) {
+                            seen.extend(cached.analysis.pack.include_closure.iter_strs().map(|a| a.as_ref().to_owned()));
+                        }
+                    });
+                    Arc::new(seen)
+                })
+            }
+        };
+        Gate { target, ids, by_inclusion }
+    }
+
+    fn admits(&self, analysis: &FileAnalysis, file: &CanonicalPath) -> bool {
+        if self.target.def_paths.is_empty() {
+            return true;
+        }
+        let file = file.to_string_lossy();
+        file_sees_target_ids(self.target, &self.ids, analysis, &file) || self.by_inclusion.contains(file.as_ref())
+    }
+}
+
+/// What `NameSites` asks a target about a file, for one walk.
+struct Asker<'t> {
+    /// `None` for the origin scope, which has no gate (`WalkScope::Origin`).
+    gate: Option<Gate<'t>>,
+    target: &'t TargetRef,
+    index: Option<&'t dyn CrossFileLookup>,
+    /// The origin document, for a walk of that one file.
+    origin: Option<&'t FileAnalysis>,
+    /// Whether any file declaring the target's class says its name hoists;
+    /// asked once, and only of a target with bare words to judge.
+    may_hoist: OnceLock<bool>,
+}
+
+impl<'t> Asker<'t> {
+    fn new(gate: Option<Gate<'t>>, target: &'t TargetRef, index: Option<&'t dyn CrossFileLookup>, origin: Option<&'t FileAnalysis>) -> Self {
+        Asker { gate, target, index, origin, may_hoist: OnceLock::new() }
+    }
+
+    fn hoists_in(&self, class: &str, analysis: &FileAnalysis, path: &CanonicalPath) -> bool {
+        let scoped = super::sites::scanned_file_scope(self.index, analysis, path);
+        let index = scoped.as_ref().map(|s| s as &dyn CrossFileLookup).or(self.index);
+        class_member_bare_constant(&self.target.name, class, analysis, index).unwrap_or(false)
+    }
+}
+
+impl AsksOfFile for Asker<'_> {
+    fn sees(&self, file: &SiteFile) -> bool {
+        match (&self.gate, &file.held) {
+            (Some(gate), Some(held)) => gate.admits(held.resident(), &file.path),
+            _ => true,
+        }
+    }
+
+    fn hoists(&self, file: &SiteFile) -> bool {
+        if self.target.bare_constant {
+            return true;
+        }
+        let TargetKind::Method { class } = &self.target.kind else { return false };
+        let unindexed = !matches!(file.held, Some(HeldFile::Indexed(_)));
+        let may = unindexed
+            || *self.may_hoist.get_or_init(|| {
+                self.index.is_some_and(|idx| {
+                    idx.def_candidates(class, Acquire::Land)
+                        .iter()
+                        .any(|c| declares_bare_constant(&self.target.name, class, &idx.whole_present(c)) == Some(true))
+                })
+            });
+        may && match (&file.held, self.origin) {
+            (Some(held), _) => self.hoists_in(class, &held.with_symbols(self.index), &file.path),
+            (None, Some(origin)) => self.hoists_in(class, origin, &file.path),
+            (None, None) => false,
+        }
+    }
+}
+
+/// One file of a walk: where it is, what the walk may keep of it, and the
+/// view to read.
+struct Walked<'a> {
+    key: FileKey,
+    path: &'a CanonicalPath,
+    held: HeldFile,
+    view: &'a FileAnalysis,
+}
+
+/// Every file of `mask` that may hold a site under `keys` and that `admits`
+/// lets in, each once and from its best copy.
+fn for_each_candidate_file(
+    files: &OpenDocs,
+    module_index: Option<&dyn CrossFileLookup>,
+    keys: &[String],
+    mask: RoleMask,
+    admits: &dyn Fn(&FileAnalysis, &CanonicalPath) -> bool,
+    needs_bag: &dyn Fn(&FileAnalysis) -> bool,
+    visit: &mut dyn FnMut(Walked<'_>),
+) {
+    // Open docs (canonical — their index entries are skipped). Even when
+    // open isn't in the mask their paths are covered, so a WORKSPACE walk
+    // doesn't read an open file's pre-close state. An open doc reached
+    // through a symlinked root must shadow its own persisted generation, so
+    // it claims the spelling candidate rows carry.
+    let mut covered: HashSet<CanonicalPath> = HashSet::new();
+    files.for_each_open(|url, doc| {
+        if url.to_file_path().is_ok() {
+            covered.insert(doc.canonical_path.clone());
+        }
+        if mask.contains(RoleMask::OPEN) && admits(&doc.analysis, &doc.canonical_path) {
+            visit(Walked {
+                key: FileKey::Url(url.clone(), doc.canonical_path.clone()),
+                path: &doc.canonical_path,
+                held: HeldFile::Open(Arc::clone(&doc.analysis)),
+                view: &doc.analysis,
+            });
+        }
+    });
+    let Some(idx) = module_index.filter(|_| mask.intersects(RoleMask::WORKSPACE | RoleMask::DEPENDENCY)) else { return };
+
+    // Each file is admitted by its OWN tier (`index_role`): a front-door
+    // registration rides WORKSPACE, the rest (@INC) DEPENDENCY, or an
+    // EDITABLE rename would walk read-only deps (and vice versa).
+    let mut read = |cached: &Arc<CachedModule>| {
+        if !mask.contains(index_role(idx, &cached.path)) || !covered.insert(cached.path.clone()) || !admits(&cached.analysis, &cached.path) {
+            return;
+        }
+        let view = crate::util::ghost_stats::timed("refs.cand.view", || read_view(idx, cached, needs_bag));
+        crate::util::ghost_stats::timed("refs.cand.collect", || {
+            visit(Walked {
+                key: FileKey::Path(cached.path.clone()),
+                path: &cached.path,
+                held: HeldFile::Indexed(Arc::clone(cached)),
+                view: &view,
+            })
+        });
+    };
+
+    // Relational retrieval (`docs/adr/relational-ref-index.md`): the files
+    // holding name-keyed candidate rows, read through the SAME reader as
+    // every resident copy.
+    let candidates = crate::util::ghost_stats::timed("refs.retrieval.candidates", || retrieve_candidates(idx, keys));
+    crate::util::ghost_stats::count("refs.walks");
+    crate::util::ghost_stats::add_n("refs.candidates", candidates.len() as u64);
+    if crate::util::settings::Instrument::RefsDebug.on() {
+        eprintln!("[refs-debug] keys={:?} candidates={}", keys, candidates.len());
+    }
+    for path in candidates.iter() {
+        if let Some(cached) = idx.cached_by_path(path) {
+            read(&cached);
+        }
+    }
+
+    // The sweep behind it contributes the files without rows (degraded,
+    // persistence off, mid-index lag). Per FILE (`for_each_cached_file`):
+    // the name-keyed view both repeats files and HIDES a file that lost
+    // every name tie. A file WITH rows but ABSENT from the candidates has no
+    // matching ref/sym row, so — rows over-approximate references — it
+    // provably matches nothing and is skipped; this is what makes the walk's
+    // cost track the candidate count, not the tree's size. An empty candidate
+    // set is an answer, not an outage: a name no row carries narrows every
+    // shredded file away (a rename's collision probe asks for exactly such a
+    // name). An unavailable store answers no indexed paths, which skips
+    // nothing. A CANDIDATE is never skipped: `cached_by_path` can fail to
+    // resolve one (path-spelling gaps under warm-stub registration —
+    // observed on curl: server-warm references 4 sites vs the sweep's 155).
+    let _t = crate::util::ghost_stats::ScopedNs::start("refs.sweep.deps");
+    let indexed = crate::util::ghost_stats::timed("refs.retrieval.indexed_paths", || retrieve_indexed(idx));
+    let candidates: HashSet<&CanonicalPath> = candidates.iter().collect();
+    // Narrowed, a sweep visits exactly the unshredded files plus the
+    // candidates — so a sweep memo enumerates those instead of every cached
+    // file.
+    let partition = if indexed.is_empty() { None } else { retrieve_dep_files(idx, &indexed) };
+    match partition {
+        Some(df) => {
+            df.unindexed.iter().for_each(&mut read);
+            candidates.iter().filter_map(|p| df.by_path.get(*p)).for_each(&mut read);
+        }
+        None => idx.for_each_cached_file(&mut |cached| {
+            if !indexed.contains(&cached.path) || candidates.contains(&cached.path) {
+                read(cached);
+            }
+        }),
+    }
+}
+
+/// Every site of `asked` in the files of `mask` that `admits` lets in.
+fn read_sites(
+    files: &OpenDocs,
+    module_index: Option<&dyn CrossFileLookup>,
+    asked: &[Asked],
+    mask: RoleMask,
+    admits: &dyn Fn(&FileAnalysis, &CanonicalPath) -> bool,
+) -> NameSites {
+    let keys: Vec<String> = asked.iter().map(|a| a.key.clone()).collect();
+    let needs_bag = |view: &FileAnalysis| asked.iter().any(|a| a.needs_bag(view));
+    let mut sites = NameSites::default();
+    for_each_candidate_file(files, module_index, &keys, mask, admits, &needs_bag, &mut |w| {
+        let file = SiteFile { key: w.key, path: w.path.clone(), held: Some(w.held) };
+        sites.read(file, w.view, module_index, asked);
+    });
+    sites
 }
 
 /// THE backward walk. Both reference-shaped projections are this one
@@ -710,201 +868,164 @@ fn walk_refs(
     // cursor-move storm of highlight queries re-derives the same lattice
     // a workspace walk would.
     let _session = crate::model::witnesses::ResolutionSession::enter(module_index);
-    let mut out = Vec::new();
-    let memo = WalkMemo::default();
-
-    if let WalkScope::Origin { key, analysis } = scope {
-        let file = match key {
-            FileKey::Path(p) => p.clone(),
-            FileKey::Url(_, p) => p.clone(),
-        };
-        collect_from_analysis(key, analysis, target, module_index, &file, &memo, &mut out);
-        return sorted_deduped(out);
-    }
-
-    // Textual-inclusion extension of the closure gate: a file whose own
-    // closure reaches no def path still sees the target when a DIRECT seer
-    // includes it (`ae.c: #include "ae_epoll.c"` — the fragment compiles
-    // inside the includer's TU with the includer's preamble, so its
-    // `zmalloc(...)` calls are real references). One sweep collects the
-    // union of the direct seers' closures; membership is the reverse edge.
-    // Empty def_paths (no gate — every Perl target) skips the sweep.
-    let mut seen_by_inclusion: std::collections::HashSet<String> = Default::default();
-    let target_def_ids = def_path_ids(target);
-    if !target.def_paths.is_empty() {
-        if let Some(idx) = module_index {
-            idx.for_each_cached_file(&mut |cached| {
-                let own = cached.path.to_string_lossy();
-                if file_sees_target_ids(target, &target_def_ids, &cached.analysis, &own) {
-                    seen_by_inclusion.extend(cached.analysis.pack.include_closure.iter_strs().map(|a| a.as_ref().to_owned()));
-                }
-            });
+    let mut hits: Vec<Hit> = Vec::new();
+    let lane = Lane::of(target);
+    match (scope, lane) {
+        (WalkScope::Origin { key, analysis }, Some(lane)) => {
+            let mut sites = NameSites::default();
+            let (FileKey::Path(path) | FileKey::Url(_, path)) = key;
+            let file = SiteFile { key: key.clone(), path: path.clone(), held: None };
+            sites.read(file, analysis, module_index, &Asked::by(target, lane));
+            sites.reached_by(target, &Asker::new(None, target, module_index, Some(analysis)), &mut hits);
+        }
+        (WalkScope::Origin { key, analysis }, None) => {
+            let mut out = Vec::new();
+            collect_direct(key, analysis, target, module_index, &mut out);
+            hits.extend(out.into_iter().map(|l| (0, l)));
+        }
+        (WalkScope::Workspace, Some(lane)) => {
+            let gate = Gate::of(target, module_index);
+            let sites = read_sites(files, module_index, &Asked::by(target, lane), mask, &|fa, path| gate.admits(fa, path));
+            sites.reached_by(target, &Asker::new(None, target, module_index, None), &mut hits);
+        }
+        (WalkScope::Workspace, None) => {
+            let gate = Gate::of(target, module_index);
+            let keys = target.retrieval_keys(&target.names);
+            let mut out = Vec::new();
+            for_each_candidate_file(
+                files,
+                module_index,
+                &keys,
+                mask,
+                &|fa, path| gate.admits(fa, path),
+                &|view| direct_needs_bag(target, view),
+                &mut |w| collect_direct(&w.key, w.view, target, module_index, &mut out),
+            );
+            hits.extend(out.into_iter().map(|l| (0, l)));
         }
     }
-    let gate = |analysis: &FileAnalysis, file: &CanonicalPath| {
-        let file_str = file.to_string_lossy();
-        file_sees_target_ids(target, &target_def_ids, analysis, &file_str)
-            || seen_by_inclusion.contains(file_str.as_ref())
-    };
+    sorted_deduped(hits)
+}
 
-    // Row-narrowing gate: when the relational store is live for a masked
-    // dep/workspace tier, its `files` set is the complete "which files hold
-    // rows" marker. A file WITH rows but ABSENT from the candidate set has
-    // no matching ref/sym row, so — rows over-approximate references — it
-    // provably matches nothing; the resident sweeps below skip rehydrating
-    // it, leaving only rows-ABSENT files (persistence off, mid-index lag) to
-    // the whole-view fallback. Empty set (no opener, degraded) ⇒ every file
-    // is swept. This is what makes
-    // the pack references path cost track candidate count, not tree size.
-    let rows_active = mask.intersects(RoleMask::WORKSPACE | RoleMask::DEPENDENCY);
-    // Armed by the relational block below. The sweep-skip is sound ONLY
-    // for files that hold rows AND are NOT candidates (provably matchless).
-    // A CANDIDATE must never be skipped by the sweeps even though it holds
-    // rows: the relational block can fail to RESOLVE it (`cached_by_path`
-    // path-spelling gaps under warm-stub registration — observed on curl:
-    // server-warm references 4 sites vs the sweep's 155) and an unresolved
-    // candidate falls through to the whole-view sweeps for coverage.
-    // An empty candidate set is an answer, not an outage: a name no row
-    // carries narrows every shredded file away (a rename's collision probe
-    // asks for exactly such a name). An unavailable store answers an empty
-    // `rows_indexed`, which skips nothing.
-    let mut rows_indexed: std::sync::Arc<std::collections::HashSet<CanonicalPath>> = Default::default();
-    let mut candidate_set: std::collections::HashSet<CanonicalPath> = Default::default();
+/// The references images of many declarations, for a verb that asks for
+/// every one of them (`--heatmap`). Each name's sites are read once, whoever
+/// asks, and declarations that name one target share one image. Holds what
+/// it has read until it is dropped, so a sweep keeps one per name.
+pub struct SharedWalks<'a> {
+    files: &'a OpenDocs,
+    index: Option<&'a (dyn CrossFileLookup + Sync)>,
+    sites: Shared<(Asked, u8), NameSites>,
+    targets: Shared<(TargetRef, u8), ReferenceImage>,
+    groups: Shared<GroupKey, ReferenceImage>,
+}
 
-    // Open docs (canonical — their index entries are skipped).
-    let mut covered_paths: std::collections::HashSet<CanonicalPath> = std::collections::HashSet::new();
-    // An open doc reached through a symlinked root must shadow its own
-    // persisted generation, so it claims the spelling candidate rows carry.
-    let mut cover = |url: &Url, doc: &crate::index::document::Document| {
-        if url.to_file_path().is_ok() {
-            covered_paths.insert(doc.canonical_path.clone());
-        }
-    };
-    if mask.contains(RoleMask::OPEN) {
-        files.for_each_open(|url, doc| {
-            cover(url, doc);
-            // The walk applies visibility: role mask picked the tier, the
-            // closure gate decides per file (`file_sees_target_ids`); the
-            // matcher below only matches.
-            if !gate(&doc.analysis, &doc.canonical_path) {
-                return;
-            }
-            let key = FileKey::Url(url.clone(), doc.canonical_path.clone());
-            collect_from_analysis(&key, &doc.analysis, target, module_index, &doc.canonical_path, &memo, &mut out);
-        });
-    } else {
-        // Even if open isn't in the mask, track the paths so a WORKSPACE walk
-        // doesn't duplicate them (an open file's pre-close state isn't meaningful).
-        files.for_each_open(|url, doc| cover(url, doc));
+/// A group's spellings: its spans, each in its file, and its members, each
+/// with the mask it is walked under.
+type GroupKey = (Vec<(PathBuf, Span)>, Vec<(TargetRef, u8)>);
+
+/// One answer per key: the first asker works it out and any other waits.
+struct Shared<K, V>(dashmap::DashMap<K, Arc<OnceLock<Arc<V>>>>);
+
+impl<K: std::hash::Hash + Eq, V> Shared<K, V> {
+    fn get(&self, key: K, work_out: impl FnOnce() -> V) -> Arc<V> {
+        // The entry's lock is dropped before the work: working one answer
+        // out asks for others.
+        let slot = Arc::clone(self.0.entry(key).or_default().value());
+        Arc::clone(slot.get_or_init(|| Arc::new(work_out())))
+    }
+}
+
+impl<'a> SharedWalks<'a> {
+    pub fn new(files: &'a OpenDocs, index: Option<&'a (dyn CrossFileLookup + Sync)>) -> Self {
+        SharedWalks { files, index, sites: Shared(dashmap::DashMap::new()), targets: Shared(dashmap::DashMap::new()), groups: Shared(dashmap::DashMap::new()) }
     }
 
-    // Relational retrieval (`docs/adr/relational-ref-index.md`): the files
-    // holding name-keyed candidate rows, rehydrated (`whole_present`) and run
-    // through the SAME matcher as every resident copy. Runs BEFORE the
-    // resident sweep and claims `covered_paths`, so each file is collected
-    // from its best copy exactly once; the sweep behind it still contributes
-    // declaration-only files and files without rows (degraded, persistence
-    // off, mid-index lag) — composition stays at-least-as-complete whether
-    // or not resident refs were evicted.
-    if rows_active {
-        if let Some(idx) = module_index {
-            let keys = retrieval_keys(target);
-            let candidate_paths = crate::util::ghost_stats::timed("refs.retrieval.candidates", || retrieve_candidates(idx, &keys));
-            crate::util::ghost_stats::count("refs.walks");
-            crate::util::ghost_stats::add_n("refs.candidates", candidate_paths.len() as u64);
-            if crate::util::settings::Instrument::RefsDebug.on() {
-                eprintln!(
-                    "[refs-debug] keys={:?} candidates={}",
-                    keys,
-                    candidate_paths.len(),
-                );
-            }
-            rows_indexed = crate::util::ghost_stats::timed("refs.retrieval.indexed_paths", || retrieve_indexed(idx));
-            candidate_set = candidate_paths.iter().cloned().collect();
-            for path in candidate_paths.iter() {
-                if covered_paths.contains(path) {
-                    continue;
-                }
-                // Tier attribution: a front-door registration rides
-                // WORKSPACE, the rest (@INC) DEPENDENCY. The mask must admit
-                // the candidate's OWN tier, or an EDITABLE rename would walk
-                // read-only deps (and vice versa).
-                if !mask.contains(index_role(idx, path)) {
-                    continue;
-                }
-                let Some(cached) = idx.cached_by_path(path) else { continue };
-                covered_paths.insert(path.clone());
-                if !gate(&cached.analysis, &cached.path) {
-                    continue;
-                }
-                let key = FileKey::Path(cached.path.clone());
-                // The matcher reads refs (usage sites) AND symbols
-                // (declaration sites) — the rows-axes view, upgraded to
-                // whole only when a matching ref needs the bag.
-                let full = crate::util::ghost_stats::timed("refs.cand.view", || matcher_view(idx, &cached, target));
-                crate::util::ghost_stats::timed("refs.cand.collect", || collect_from_analysis(
-                    &key, &full, target, module_index, &cached.path, &memo, &mut out,
-                ));
-            }
-        }
+    fn index(&self) -> Option<&dyn CrossFileLookup> {
+        self.index.map(|i| i as &dyn CrossFileLookup)
     }
 
-    // The index's files, each admitted by its OWN tier (`index_role`): the
-    // project's front-door registrations and the @INC dependencies. Per-FILE
-    // sweep (`for_each_cached_file`): the name-keyed view both repeats files
-    // and HIDES a file that lost every name tie. Skip paths an open doc
-    // already covered — it is fresher.
-    if mask.intersects(RoleMask::WORKSPACE | RoleMask::DEPENDENCY) {
-        let _t = crate::util::ghost_stats::ScopedNs::start("refs.sweep.deps");
-        if let Some(idx) = module_index {
-            let mut visit = |cached: &std::sync::Arc<crate::model::file_analysis::CachedModule>| {
-                if !mask.contains(index_role(idx, &cached.path)) {
-                    return;
-                }
-                // Shredded but not a candidate ⇒ provably matchless; skip the
-                // rehydration. Candidates always fall through (the relational
-                // block may have failed to resolve them).
-                if rows_indexed.contains(&cached.path) && !candidate_set.contains(&cached.path) {
-                    return;
-                }
-                if !covered_paths.insert(cached.path.clone()) {
-                    return;
-                }
-                if !gate(&cached.analysis, &cached.path) {
-                    return;
-                }
-                let key = FileKey::Path(cached.path.clone());
-                // Rows-off fallback sweep: copies here may still be
-                // row-axes-evicted (rows exist, retrieval switched off) —
-                // the matcher needs refs + symbols, so take the rows view.
-                let full = matcher_view(idx, cached, target);
-                collect_from_analysis(&key, &full, target, module_index, &cached.path, &memo, &mut out);
+    pub(super) fn target(&self, target: &TargetRef, mask: RoleMask) -> Arc<ReferenceImage> {
+        self.targets.get((target.as_family(), mask.bits()), || {
+            let Some(lane) = Lane::of(target) else {
+                return ReferenceImage::of(refs_to(self.files, self.index(), target, mask));
             };
-            // Narrowed, a sweep visits exactly the unshredded files plus the
-            // candidates — so a sweep memo enumerates those instead of
-            // every cached file.
-            let partition = if rows_indexed.is_empty() {
-                None
-            } else {
-                retrieve_dep_files(idx, &rows_indexed)
-            };
-            match partition {
-                Some(df) => {
-                    for cached in &df.unindexed {
-                        visit(cached);
-                    }
-                    for path in &candidate_set {
-                        if let Some(cached) = df.by_path.get(path) {
-                            visit(cached);
-                        }
-                    }
-                }
-                None => idx.for_each_cached_file(&mut |cached| visit(cached)),
+            let _session = crate::model::witnesses::ResolutionSession::enter(self.index());
+            let asker = Asker::new(Some(Gate::of(target, self.index())), target, self.index(), None);
+            let mut hits = Vec::new();
+            for asked in Asked::by(target, lane) {
+                let sites = self.sites.get((asked.clone(), mask.bits()), || {
+                    read_sites(self.files, self.index(), std::slice::from_ref(&asked), mask, &|_, _| true)
+                });
+                sites.reached_by(target, &asker, &mut hits);
             }
-        }
+            ReferenceImage::of(sorted_deduped(hits))
+        })
     }
 
-    sorted_deduped(out)
+    pub(super) fn group(&self, spans: Vec<(FileKey, Span)>, members: &[(&TargetRef, RoleMask)]) -> Arc<ReferenceImage> {
+        let mut at: Vec<(PathBuf, Span)> = spans.iter().map(|(k, s)| (key_for_sort(k), *s)).collect();
+        at.sort_by(|a, b| (&a.0, a.1.start, a.1.end).cmp(&(&b.0, b.1.start, b.1.end)));
+        let named = members.iter().map(|(t, mask)| (t.as_family(), mask.bits())).collect();
+        self.groups.get((at, named), || {
+            let members = members.iter().map(|(t, mask)| self.target(t, *mask)).collect::<Vec<_>>();
+            ReferenceImage::of(group_union(spans, members.iter().map(|m| m.locs.as_slice())))
+        })
+    }
+}
+
+/// A group's image: its spans and its members' images, each span once.
+pub(super) fn group_union<'l>(spans: Vec<(FileKey, Span)>, members: impl Iterator<Item = &'l [RefLocation]>) -> Vec<RefLocation> {
+    let spans = spans.into_iter().map(|(key, span)| (0, RefLocation::at(key, span, AccessKind::Read)));
+    let members = members.enumerate().flat_map(|(i, locs)| locs.iter().map(move |l| (i as u32 + 1, l.clone())));
+    sorted_deduped(spans.chain(members).collect())
+}
+
+/// Every reference to one target, counted by file.
+pub struct ReferenceImage {
+    pub(super) locs: Vec<RefLocation>,
+    /// Each file with a site: its path, where its sites start in `locs`, and
+    /// how many uses the files before it hold.
+    files: Vec<(PathBuf, usize, usize)>,
+    uses: usize,
+}
+
+impl ReferenceImage {
+    pub(super) fn of(locs: Vec<RefLocation>) -> Self {
+        let mut files: Vec<(PathBuf, usize, usize)> = Vec::new();
+        let mut uses = 0;
+        for (i, l) in locs.iter().enumerate() {
+            let path = key_for_sort(&l.key);
+            if files.last().is_none_or(|(p, _, _)| *p != path) {
+                files.push((path, i, uses));
+            }
+            uses += usize::from(l.access != AccessKind::Declaration);
+        }
+        ReferenceImage { locs, files, uses }
+    }
+
+    /// The uses, a declaration's own sites left out.
+    pub fn uses(&self) -> usize {
+        self.uses
+    }
+
+    fn file(&self, path: &std::path::Path) -> Option<(&[RefLocation], usize)> {
+        let i = self.files.binary_search_by(|(p, _, _)| p.as_path().cmp(path)).ok()?;
+        let (_, start, before) = self.files[i];
+        let (end, after) = self.files.get(i + 1).map_or((self.locs.len(), self.uses), |(_, s, u)| (*s, *u));
+        Some((&self.locs[start..end], after - before))
+    }
+
+    /// The uses in the file at `path`.
+    pub fn uses_in(&self, path: &std::path::Path) -> usize {
+        self.file(path).map_or(0, |(_, uses)| uses)
+    }
+
+    /// Whether `span` in the file at `path` is one of the uses.
+    pub fn is_use(&self, path: &std::path::Path, span: Span) -> bool {
+        let Some((locs, _)) = self.file(path) else { return false };
+        let from = locs.partition_point(|l| l.span.start < span.start);
+        locs[from..].iter().take_while(|l| l.span.start == span.start).any(|l| l.span == span && l.access != AccessKind::Declaration)
+    }
 }
 
 /// The tier an index-held file rides, from the role on its record. A path
@@ -916,18 +1037,11 @@ pub(super) fn index_role(idx: &dyn CrossFileLookup, path: &CanonicalPath) -> Rol
     }
 }
 
-/// Stable output order + (path, span) dedup — the one spelling both walk
-/// scopes exit through. (The origin scope's single file makes the key
-/// component a constant; identical result, one implementation.)
-fn sorted_deduped(mut out: Vec<RefLocation>) -> Vec<RefLocation> {
-    out.sort_by(|a, b| {
-        key_for_sort(&a.key)
-            .cmp(&key_for_sort(&b.key))
-            .then_with(|| {
-                (a.span.start.row, a.span.start.column)
-                    .cmp(&(b.span.start.row, b.span.start.column))
-            })
-    });
+/// Stable output order + (path, span) dedup — the one spelling every walk
+/// exits through. Of two sites at one start the earlier in its file leads.
+fn sorted_deduped(mut hits: Vec<Hit>) -> Vec<RefLocation> {
+    hits.sort_by_cached_key(|(order, l)| (key_for_sort(&l.key), l.span.start.row, l.span.start.column, *order));
+    let mut out: Vec<RefLocation> = hits.into_iter().map(|(_, l)| l).collect();
     out.dedup_by(|a, b| file_key_eq(&a.key, &b.key) && a.span == b.span);
     out
 }

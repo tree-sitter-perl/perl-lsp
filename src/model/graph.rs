@@ -283,15 +283,9 @@ impl<'a> GraphView<'a> {
                     // member-block role macro, a single-file Perl `@ISA` chain).
                     // Symmetric with `parents_of` (local ∪ cross-file); the walk's
                     // seen-set dedups against the cross-file index below.
-                    for (child, parents) in self.fa.package_parent_edges() {
-                        if parents.iter().any(|p| p == class) {
-                            out.push(Node::Class(child.clone()));
-                        }
-                    }
+                    out.extend(self.fa.packages.children_of(class).iter().cloned().map(Node::Class));
                     if let Some(idx) = self.idx {
-                        for (pkg, _module) in idx.direct_children_of(class) {
-                            out.push(Node::Class(pkg));
-                        }
+                        out.extend(idx.direct_children_of(class).into_iter().map(Node::Class));
                     }
                 }
                 EdgeKind::Bridges => {
@@ -306,19 +300,7 @@ impl<'a> GraphView<'a> {
                     }
                 }
                 EdgeKind::Specializes => {
-                    // Local specs: this file's (spec → primary) map, inverted.
-                    // Deterministic order — HashMap iteration is randomized.
-                    let mut local: Vec<&String> = self
-                        .fa
-                        .pack.specializes
-                        .iter()
-                        .filter(|(_, primary)| primary.as_str() == class)
-                        .map(|(spec, _)| spec)
-                        .collect();
-                    local.sort();
-                    for spec in local {
-                        out.push(Node::Class(spec.clone()));
-                    }
+                    out.extend(self.fa.pack.specializes.of(class).iter().cloned().map(Node::Class));
                     if let Some(idx) = self.idx {
                         for (spec, _module) in idx.direct_specializations_of(class) {
                             out.push(Node::Class(spec));

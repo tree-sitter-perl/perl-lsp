@@ -851,7 +851,7 @@ fn build_pass(
         unreadable: b.unreadable,
         imports: b.imports,
         call_bindings: b.call_bindings,
-        packages,
+        packages: packages.into(),
         export: b.export,
         export_ok: b.export_ok,
         export_tags: b.export_tags,

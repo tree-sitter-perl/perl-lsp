@@ -1020,8 +1020,7 @@ impl FileAnalysis {
     fn one_below_isa(&self, classes: &super::ReceiverClasses, class: &str, module_index: Option<&dyn CrossFileLookup>) -> bool {
         classes
             .iter()
-            .flat_map(|c| self.descendant_family(c.to_string(), module_index))
-            .any(|below| self.class_isa(&below, class, module_index))
+            .any(|c| self.owned_accessor_family(c, module_index).iter().any(|below| self.class_isa(below, class, module_index)))
     }
 
     /// Whether one of `classes` has its own `isa` or `DOES`, so its parents

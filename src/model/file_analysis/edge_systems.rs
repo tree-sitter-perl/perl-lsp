@@ -88,7 +88,7 @@ impl FileAnalysis {
         // class of its object is the read's to say: another file can ask it
         // of any class of this one, and no read here need name the slot.
         let declared = self.symbols().every().filter(|s| matches!(s.kind, SymKind::Package | SymKind::Class)).map(|s| &s.name);
-        let classes: std::collections::BTreeSet<&String> = declared.chain(self.packages.keys()).collect();
+        let classes: std::collections::BTreeSet<&String> = declared.chain(self.packages.every().map(|(p, _)| p)).collect();
         for att in self.witnesses.attachments() {
             let WitnessAttachment::SlotWrites { space, name } = att else { continue };
             for class in &classes {

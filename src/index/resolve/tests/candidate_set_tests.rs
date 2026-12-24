@@ -369,10 +369,10 @@ fn collect_from_analysis_still_finds_sub_refs_after_scope_hardening() {
         names: crate::model::conventions::PERL_SPELLINGS,
         name: "greet".to_string(),
         kind: TargetKind::Sub { package: Some("Foo".to_string()) },
-        method_classes: Vec::new(),
+        method_classes: Default::default(),
         scope: OverrideScope::Dispatch,
-        def_paths: Vec::new(),
-        constructed_classes: Vec::new(),
+        def_paths: Default::default(),
+        constructed_classes: Default::default(),
         bare_constant: false, member_kind: None,
     };
     let store = OpenDocs::new();

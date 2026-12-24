@@ -203,6 +203,12 @@ impl CrossFileLookup for IndexReads<'_> {
             _ => self as *const Self as *const () as usize,
         }
     }
+    fn ancestry_identity(&self, class: &str) -> usize {
+        match self.reach {
+            Reach::Live(idx) => idx.ancestry_identity(class),
+            _ => self.identity(),
+        }
+    }
     fn resolution_epoch(&self) -> u64 {
         self.inner().map_or(0, |i| i.resolution_epoch())
     }
@@ -391,7 +397,7 @@ impl CrossFileLookup for IndexReads<'_> {
             i.for_each_handler_bridged_to(class_name, f)
         }
     }
-    fn direct_children_of(&self, class: &str) -> Vec<(String, String)> {
+    fn direct_children_of(&self, class: &str) -> Vec<String> {
         self.asked("direct_children_of", &[class]);
         self.inner().map_or_else(Vec::new, |i| i.direct_children_of(class))
     }

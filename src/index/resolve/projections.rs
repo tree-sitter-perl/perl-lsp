@@ -32,7 +32,7 @@ impl<'a> CandidateSet<'a> {
     /// The origin-scoped index — every forward resolution (identity,
     /// goto-def, implementations) reads through the closure scope built at
     /// construction. Backward walks take `self.module_index` (the base):
-    /// `collect_from_analysis` re-scopes per scanned file.
+    /// the walk re-scopes per scanned file.
     pub(super) fn idx(&self) -> Option<&dyn CrossFileLookup> {
         self.scoped
             .as_ref()
@@ -90,26 +90,46 @@ impl<'a> CandidateSet<'a> {
             return self.includer_sites(header);
         }
         match self.resolution() {
-            Some(ResolvedTarget::Target(t)) => {
-                let mask = self.target_visibility(t);
-                refs_to(self.files, self.module_index, t, mask)
+            Some(ResolvedTarget::Target(t)) => refs_to(self.files, self.module_index, t, self.target_visibility(t)),
+            Some(ResolvedTarget::Group { local_spans, pinned_spans, members, .. }) => {
+                let members = self.masked(members).into_iter().map(|(t, mask)| refs_to(self.files, self.module_index, t, mask)).collect::<Vec<_>>();
+                group_union(self.group_spans(local_spans, pinned_spans), members.iter().map(Vec::as_slice))
             }
-            Some(ResolvedTarget::Group { local_spans, pinned_spans, members, .. }) => group_refs(
-                self.files,
-                self.module_index,
-                &self.origin_key,
-                local_spans,
-                pinned_spans,
-                members,
-                self.visibility_override,
-            ),
-            Some(ResolvedTarget::Local) | None => self
-                .origin
-                .find_occurrences(self.point, self.idx())
-                .into_iter()
-                .map(|(span, access)| RefLocation::at(self.origin_key.clone(), span, access))
-                .collect(),
+            Some(ResolvedTarget::Local) | None => self.local_references(),
         }
+    }
+
+    /// `references()`, counted, reading each name's sites from `shared`.
+    pub fn reference_image(&self, shared: &SharedWalks<'_>) -> std::sync::Arc<ReferenceImage> {
+        let _session = crate::model::witnesses::ResolutionSession::enter(self.module_index);
+        match self.resolution().filter(|_| self.include_target().is_none()) {
+            Some(ResolvedTarget::Target(t)) => shared.target(t, self.target_visibility(t)),
+            Some(ResolvedTarget::Group { local_spans, pinned_spans, members, .. }) => {
+                shared.group(self.group_spans(local_spans, pinned_spans), &self.masked(members))
+            }
+            Some(ResolvedTarget::Local) | None => std::sync::Arc::new(ReferenceImage::of(self.references())),
+        }
+    }
+
+    fn local_references(&self) -> Vec<RefLocation> {
+        self.origin
+            .find_occurrences(self.point, self.idx())
+            .into_iter()
+            .map(|(span, access)| RefLocation::at(self.origin_key.clone(), span, access))
+            .collect()
+    }
+
+    /// A group's file-local spellings, each with the file it is in.
+    fn group_spans(&self, local: &[Span], pinned: &[(CanonicalPath, Span)]) -> Vec<(FileKey, Span)> {
+        let local = local.iter().map(|span| (self.origin_key.clone(), *span));
+        local.chain(pinned.iter().map(|(path, span)| (FileKey::Path(path.clone()), *span))).collect()
+    }
+
+    /// A group's members, each with the roles its walk covers: the override
+    /// when present, else its own `references_mask_for`.
+    fn masked<'m>(&self, members: &'m [GroupMember]) -> Vec<(&'m TargetRef, RoleMask)> {
+        let mask = |t| self.visibility_override.unwrap_or_else(|| references_mask_for(self.files, self.module_index, t));
+        members.iter().map(|m| (&m.target, mask(&m.target))).collect()
     }
 
     /// documentHighlight: the origin-file-narrowed image of `references()`,

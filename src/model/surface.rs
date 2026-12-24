@@ -276,7 +276,7 @@ impl Surface {
         // destructure is the per-package half of R1's classification gate
         // (`surface_feed.rs`) — a new `PackageFacts` field fails to
         // compile here until its cross-file visibility is decided.
-        for (pkg, facts) in feed.packages {
+        for (pkg, facts) in feed.packages.every() {
             let crate::model::file_analysis::PackageFacts {
                 // ---- Cross-file-visible: projected below.
                 parents,

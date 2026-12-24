@@ -912,6 +912,7 @@ fn enriched_present_default_is_the_raw_bag() {
         crate::model::file_analysis::lookup_defaults!(
             stored_rows,
             identity,
+        ancestry_identity,
             resolution_epoch,
             callable_ends,
             callable_never_completes,
@@ -997,7 +998,7 @@ fn enriched_present_default_is_the_raw_bag() {
             ) -> std::ops::ControlFlow<()>,
         ) {
         }
-        fn direct_children_of(&self, _p: &str) -> Vec<(String, String)> {
+        fn direct_children_of(&self, _p: &str) -> Vec<String> {
             Vec::new()
         }
         fn for_each_loader_shape(

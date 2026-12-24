@@ -16,6 +16,8 @@ mod use_map;
 pub use use_map::*;
 mod core_types;
 pub use core_types::*;
+mod package_table;
+pub use package_table::*;
 mod nested;
 pub use nested::*;
 mod attrs;
@@ -63,6 +65,8 @@ mod surface_feed;
 pub use surface_feed::*;
 mod ancestry;
 pub use ancestry::*;
+mod class_set;
+pub use class_set::*;
 mod deferral;
 pub use deferral::*;
 mod place;
@@ -147,7 +151,7 @@ pub struct FileAnalysis {
     /// fold and the role lanes all read the same entry, so a per-package
     /// join is a single lookup.
     #[serde(default)]
-    pub packages: HashMap<String, PackageFacts>,
+    pub packages: PackageTable,
 
     /// Exported function names from `@EXPORT = ...` assignments.
     pub export: Vec<String>,
@@ -485,7 +489,7 @@ impl FileAnalysis {
     /// — the inheritance-edge enumeration for reverse-index builds and
     /// dependency sweeps.
     pub fn package_parent_edges(&self) -> impl Iterator<Item = (&String, &[String])> {
-        self.packages.iter().map(|(pkg, f)| (pkg, f.parents.as_slice()))
+        self.packages.every().map(|(pkg, f)| (pkg, f.parents.as_slice()))
     }
 
     /// Every identity this file names across files, first-named first: what
@@ -563,60 +567,20 @@ impl FileAnalysis {
 /// which side holds the facts.
 pub trait LocalParents {
     fn declared_parents(&self, package: &str) -> &[String];
-    /// Names the parent graph's content, like the bag's generation: a memo
-    /// that outlives one query keys on it. A store that cannot change while
-    /// it is read answers a constant.
-    fn generation(&self) -> u64;
     /// The packages here naming `parent` as a parent, sorted.
-    fn local_children(&self, parent: &str) -> Vec<String>;
+    fn local_children(&self, parent: &str) -> &[String];
     /// Whether `package`'s parents are set at run time beyond those named.
     fn has_dynamic_parents(&self, _package: &str) -> bool {
         false
     }
 }
 
-fn children_in<'a, V: 'a>(map: impl Iterator<Item = (&'a String, &'a V)>, parents: impl Fn(&V) -> &[String], parent: &str) -> Vec<String> {
-    let mut out: Vec<String> = map.filter(|(_, v)| parents(v).iter().any(|p| p == parent)).map(|(k, _)| k.clone()).collect();
-    out.sort();
-    out
-}
-
-impl LocalParents for HashMap<String, Vec<String>> {
-    fn declared_parents(&self, package: &str) -> &[String] {
-        self.get(package).map_or(&[], |v| v.as_slice())
-    }
-    fn generation(&self) -> u64 {
-        0
-    }
-    fn local_children(&self, parent: &str) -> Vec<String> {
-        children_in(self.iter(), |v| v.as_slice(), parent)
-    }
-}
-
-impl LocalParents for HashMap<String, PackageFacts> {
-    fn declared_parents(&self, package: &str) -> &[String] {
-        self.get(package).map_or(&[], |f| f.parents.as_slice())
-    }
-    fn generation(&self) -> u64 {
-        0
-    }
-    fn local_children(&self, parent: &str) -> Vec<String> {
-        children_in(self.iter(), |f| f.parents.as_slice(), parent)
-    }
-    fn has_dynamic_parents(&self, package: &str) -> bool {
-        self.get(package).is_some_and(|f| f.dynamic_parents)
-    }
-}
-
 /// The builder's parent graph while the walk and plugins still extend it.
-/// Every write goes through a method that draws a fresh generation, so the
-/// fold memo sees a parent added mid-build without anyone remembering to
-/// tell it.
+/// No type query reads it: the finished file's `PackageTable` answers those.
 #[derive(Debug, Default)]
 pub struct PackageParents {
     parents: HashMap<String, Vec<String>>,
     dynamic: HashSet<String>,
-    generation: u64,
 }
 
 impl PackageParents {
@@ -637,7 +601,6 @@ impl PackageParents {
     }
 
     pub fn extend(&mut self, package: String, parents: impl IntoIterator<Item = String>) {
-        self.generation = crate::model::witnesses::next_generation();
         self.parents.entry(package).or_default().extend(parents);
     }
 
@@ -645,8 +608,7 @@ impl PackageParents {
     /// not the list it names.
     pub fn mark_dynamic(&mut self, package: String) {
         if !self.dynamic.contains(&package) {
-            self.generation = crate::model::witnesses::next_generation();
-            self.dynamic.insert(package);
+                self.dynamic.insert(package);
         }
     }
 
@@ -656,23 +618,7 @@ impl PackageParents {
 
     /// `@ISA = (...)` replaces rather than appends.
     pub fn replace(&mut self, package: String, parents: Vec<String>) {
-        self.generation = crate::model::witnesses::next_generation();
         self.parents.insert(package, parents);
-    }
-}
-
-impl LocalParents for PackageParents {
-    fn declared_parents(&self, package: &str) -> &[String] {
-        self.parents.declared_parents(package)
-    }
-    fn generation(&self) -> u64 {
-        self.generation
-    }
-    fn local_children(&self, parent: &str) -> Vec<String> {
-        self.parents.local_children(parent)
-    }
-    fn has_dynamic_parents(&self, package: &str) -> bool {
-        self.dynamic.contains(package)
     }
 }
 
@@ -697,7 +643,7 @@ pub struct FileAnalysisParts {
     pub unreadable: Vec<Span>,
     pub imports: ImportTable,
     pub call_bindings: Vec<CallBinding>,
-    pub packages: HashMap<String, PackageFacts>,
+    pub packages: PackageTable,
     pub pack: PackFacts,
     pub plugin: PluginFacts,
     pub export: Vec<String>,

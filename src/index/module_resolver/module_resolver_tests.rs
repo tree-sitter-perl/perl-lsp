@@ -898,7 +898,7 @@ fn a_vendor_class_lands_through_the_pack_door_from_composer_s_map() {
     assert_eq!(idx.file_role(&base), Some(FileRole::Dependency));
     assert_eq!(idx.get_cached("Acme\\Base", Acquire::Land).map(|m| m.path.clone()), Some(base));
     assert!(
-        idx.direct_children_of("Acme\\Root").iter().any(|(child, _)| child == "Acme\\Base"),
+        idx.direct_children_of("Acme\\Root").iter().any(|child| child == "Acme\\Base"),
         "a landed class's parent edge is published"
     );
     assert!(idx.land_pack_module(&map, "App\\User", php).1.is_none(), "the project's own class is the walk's");

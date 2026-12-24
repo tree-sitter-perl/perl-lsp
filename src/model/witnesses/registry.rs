@@ -850,7 +850,6 @@ const FOLD_MEMO_BYTES_CAP: usize = 64 << 20;
 struct FoldMemo {
     /// `None`: nothing asked of it yet.
     bag: Option<super::BagId>,
-    parents_generation: u64,
     epoch: u64,
     /// `None`: a build's memo, which admits any bag the build reaches but no
     /// query that can reach an index. `Some`: a pass's, which admits exactly
@@ -1580,7 +1579,6 @@ fn fold_memo_stamp(bag: &WitnessBag, q: &ReducerQuery) -> Option<FoldMemoStamp> 
     }
     Some(FoldMemoStamp {
         bag: Some(bag.id()),
-        parents_generation: q.context.map(|ctx| ctx.package_parents.generation()),
         epoch: index.map(|idx| idx.resolution_epoch()),
     })
 }
@@ -1601,9 +1599,6 @@ fn with_current_memo<T>(stamp: &FoldMemoStamp, f: impl FnOnce(&mut FoldMemo) -> 
             if stamp.bag.is_some() {
                 memo.bag = stamp.bag;
             }
-            if let Some(parents_generation) = stamp.parents_generation {
-                memo.parents_generation = parents_generation;
-            }
             if let Some(epoch) = stamp.epoch {
                 memo.epoch = epoch;
             }
@@ -1619,14 +1614,12 @@ fn with_current_memo<T>(stamp: &FoldMemoStamp, f: impl FnOnce(&mut FoldMemo) -> 
 #[derive(Clone, Copy)]
 struct FoldMemoStamp {
     bag: Option<super::BagId>,
-    parents_generation: Option<u64>,
     epoch: Option<u64>,
 }
 
 impl FoldMemoStamp {
     fn matches(&self, memo: &FoldMemo) -> bool {
         self.bag.is_none_or(|b| memo.bag == Some(b))
-            && self.parents_generation.map_or(true, |p| p == memo.parents_generation)
             && self.epoch.map_or(true, |e| e == memo.epoch)
     }
 }
@@ -1926,7 +1919,7 @@ pub(crate) fn key_owners_lookup(
     if !FOLD_MEMO.with(|m| m.borrow().as_ref().is_some_and(|memo| memo.admits_lookup(idx))) {
         return KeyOwnersLookup::Unshared;
     }
-    let stamp = FoldMemoStamp { bag: None, parents_generation: None, epoch: Some(idx.resolution_epoch()) };
+    let stamp = FoldMemoStamp { bag: None, epoch: Some(idx.resolution_epoch()) };
     let key = MemoKey::KeyOwners(question.clone());
     with_current_memo(&stamp, |memo| match memo.get(&key) {
         Some((MemoAnswer::KeyOwners(entry), _, paid)) if paid.serve() => {
@@ -9670,9 +9663,9 @@ fn class_family(ctx: &BagContext, class: &str) -> Option<Vec<String>> {
             return None;
         }
         let current = family[i].clone();
-        let mut children = ctx.package_parents.local_children(&current);
+        let mut children = ctx.package_parents.local_children(&current).to_vec();
         if let Some(idx) = ctx.index.lookup() {
-            children.extend(idx.direct_children_of(&current).into_iter().map(|(pkg, _)| pkg));
+            children.extend(idx.direct_children_of(&current));
         }
         for c in children {
             if !family.contains(&c) {
@@ -10523,7 +10516,7 @@ impl ReducerRegistry {
         };
         let t = super::solver::stored::load(sys)?;
         let ctx = q.context?;
-        let no_packages: std::collections::HashMap<String, crate::model::file_analysis::PackageFacts> = Default::default();
+        let no_packages: crate::model::file_analysis::PackageTable = Default::default();
         let no_scopes = Default::default();
         let pack = crate::model::file_analysis::PackFacts { names: ctx.pack.names.clone(), ..Default::default() };
         let bare = BagContext {

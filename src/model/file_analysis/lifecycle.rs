@@ -292,8 +292,8 @@ impl FileAnalysis {
             iteration: _,
         } = self.bag_context(None);
         // Order-free: each table is a map.
-        let packages = self.packages.iter().fold(0u64, |acc, p| acc.wrapping_add(wire_hash(&p)));
-        let specializes = pack.specializes.iter().fold(0u64, |acc, s| acc.wrapping_add(wire_hash(&s)));
+        let packages = self.packages.every().fold(0u64, |acc, p| acc.wrapping_add(wire_hash(&p)));
+        let specializes = pack.specializes.every().fold(0u64, |acc, s| acc.wrapping_add(wire_hash(&s)));
         let templates = pack.template_params.iter().fold(specializes, |acc, t| acc.wrapping_add(wire_hash(&t)));
         wire_hash(&(self.witnesses.sealed_fingerprint(), scopes, symbols, packages, templates, app_surface_consumers, &self.language))
     }
@@ -954,15 +954,6 @@ impl FileAnalysis {
         // The per-package table: flat entries + key strings + the name
         // vecs each entry owns. The `bool`/`Option` lanes ride the entry
         // struct, already counted by `mcap`.
-        fn pkg_facts(m: &HashMap<String, PackageFacts>) -> usize {
-            let mut b = mcap(m);
-            for (k, f) in m {
-                b += k.capacity()
-                    + (f.parents.capacity() + f.uses.capacity() + f.requires.capacity())
-                        * std::mem::size_of::<String>();
-            }
-            b
-        }
 
         let mut h = HeapBreakdown {
             files: 1,
@@ -1016,7 +1007,7 @@ impl FileAnalysis {
             + self.namespace_ranges.heap_bytes();
 
         // per-package small maps/sets + export lists.
-        h.misc += pkg_facts(&self.packages)
+        h.misc += self.packages.heap_bytes()
             + map_str_vec(&self.export_tags)
             + mcap(&self.type_provenance)
             + scap(&self.reassigned_vars)

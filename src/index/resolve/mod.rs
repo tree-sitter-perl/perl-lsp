@@ -50,6 +50,7 @@ mod completion;
 mod hierarchy;
 mod imports;
 mod refs;
+mod sites;
 mod collect;
 pub use target::*;
 pub use identity::*;
@@ -76,7 +77,7 @@ pub struct CandidateSet<'a> {
     origin_key: FileKey,
     point: tree_sitter::Point,
     /// The process's base index. Backward walks (`refs_to`, group walks) take THIS —
-    /// `collect_from_analysis` re-scopes per scanned file.
+    /// the walk re-scopes per scanned file (`sites`).
     module_index: Option<&'a dyn CrossFileLookup>,
     /// The origin's include-closure scope over `module_index`, built once at
     /// construction — the per-origin visibility rule every forward

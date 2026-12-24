@@ -504,7 +504,7 @@ impl FileAnalysis {
         let mut candidates: Vec<String> = self
             .symbols
             .types_with_leaf(&leaf, self.names())
-            .filter(|s| matches(&s.name))
+            .filter(|s| s.kind != SymKind::Module && matches(&s.name))
             .map(|s| s.name.clone())
             .collect();
         if let Some(idx) = module_index {
@@ -1026,7 +1026,7 @@ impl FileAnalysis {
         };
 
         let mut out: Vec<UnfulfilledRequire> = Vec::new();
-        let mut composers: Vec<&String> = self.packages.keys().collect();
+        let mut composers: Vec<&String> = self.packages.every().map(|(p, _)| p).collect();
         composers.sort();
         for pkg in composers {
             if self.is_role_package(pkg) {
@@ -1616,7 +1616,7 @@ impl ClassTable for crate::model::witnesses::BagContext<'_> {
                 }
             }
         };
-        for (spec, _) in self.pack.specializes.iter().filter(|(_, primary)| *primary == base) {
+        for spec in self.pack.specializes.of(base) {
             add(spec.clone(), self.pack.template_params.get(spec).cloned());
         }
         if let Some(idx) = self.index.lookup() {

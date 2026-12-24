@@ -119,6 +119,11 @@ ManyEvents	--heatmap	rows.
 ManyClasses	--heatmap	rows.
 ManyPyClasses	--heatmap	rows.
 ManyCppClasses	--heatmap	rows.
+OneBase	--heatmap	rows.
+SameName	--heatmap	rows.
+SameFunc	--heatmap	rows.
+NoType	--heatmap	rows.
+SameUse	--heatmap	rows.
 LongPerl	--check	tree.
 LongSets	--check	tree.
 LongSections	--check	tree.

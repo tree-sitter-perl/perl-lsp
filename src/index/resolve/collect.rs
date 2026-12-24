@@ -1,9 +1,9 @@
-//! The per-file collection machinery under the walks: `collect_from_analysis`,
-//! target matching (`symbol_defines_target`), `references_mask_for`, and the
+//! What the walks read of one file beside its `sites`: the two targets only
+//! a cursor asks for (`collect_direct`), `references_mask_for`, and the
 //! raw-word / pack def-path helpers.
-use crate::model::file_analysis::Acquire;
+use crate::model::file_analysis::{Acquire, ClassSet, HandlerKey};
 use super::*;
-use crate::model::file_analysis::{HandlerKey, MemberKey};
+use std::sync::Arc;
 
 /// The identifier under `point` in `source`, or `None` if the cursor is not
 /// on a `[A-Za-z0-9_]` word. Byte-scan (macros vanish from the analysis under
@@ -361,12 +361,12 @@ pub(super) fn method_classes_for(
     member_kind: Option<MemberKind>,
     module_index: Option<&dyn CrossFileLookup>,
     scope: OverrideScope,
-) -> Vec<String> {
+) -> ClassSet {
     // A target no cursor or declaration told about walks as a callable.
     let want = member_kind.unwrap_or(MemberKind::CALLABLE);
     match scope {
         OverrideScope::Hierarchy => origin.member_override_family(class, name, want, module_index),
-        OverrideScope::Dispatch => origin.member_rename_chain(class, name, want, module_index),
+        OverrideScope::Dispatch => origin.member_rename_chain(class, name, want, module_index).into_iter().collect(),
     }
 }
 
@@ -435,10 +435,10 @@ pub(super) fn pack_def_paths(
     name: &str,
     origin_defines: bool,
     idx: Option<&dyn CrossFileLookup>,
-) -> Vec<String> {
-    let Some(idx) = idx else { return Vec::new() };
+) -> Arc<Vec<String>> {
+    let Some(idx) = idx else { return Arc::default() };
     let Some((self_path, visible)) = idx.include_scope() else {
-        return Vec::new();
+        return Arc::default();
     };
     let self_str = self_path.to_string_lossy().into_owned();
     let mut out: Vec<String> = Vec::new();
@@ -470,7 +470,7 @@ pub(super) fn pack_def_paths(
     }
     out.sort();
     out.dedup();
-    out
+    Arc::new(out)
 }
 
 /// `pack_def_paths` unioned over a Method target's class set (`class` +
@@ -481,27 +481,21 @@ pub(super) fn pack_class_def_paths(
     target: &TargetRef,
     origin: &FileAnalysis,
     idx: Option<&dyn CrossFileLookup>,
-) -> Vec<String> {
+) -> Arc<Vec<String>> {
     let TargetKind::Method { class } = &target.kind else {
-        return Vec::new();
+        return Arc::default();
     };
-    let mut classes: Vec<&str> = vec![class.as_str()];
-    classes.extend(target.method_classes.iter().map(|c| c.as_str()));
-    classes.sort();
-    classes.dedup();
-    let origin_declares = |c: &str| {
-        origin
-            .symbols()
-            .types_named(c)
-            .any(|s| matches!(s.kind, SymKind::Class))
+    let Some(idx) = idx.filter(|i| i.include_scope().is_some()) else {
+        return Arc::default();
     };
-    let mut out: Vec<String> = Vec::new();
-    for c in classes {
-        out.extend(pack_def_paths(c, origin_declares(c), idx));
-    }
-    out.sort();
-    out.dedup();
-    out
+    let classes = std::iter::once(class.clone()).collect::<ClassSet>().union(&target.method_classes);
+    super::refs::class_def_paths(idx, &classes, || {
+        let origin_declares = |c: &str| origin.symbols().types_named(c).any(|s| matches!(s.kind, SymKind::Class));
+        let mut out: Vec<String> = classes.iter().flat_map(|c| pack_def_paths(c, origin_declares(c), Some(idx)).to_vec()).collect();
+        out.sort();
+        out.dedup();
+        out
+    })
 }
 
 /// A dispatch name that is actually spelled by *another* identifier, so the
@@ -533,160 +527,14 @@ pub(super) fn span_is_folded_name(
     })
 }
 
-/// The symbols of `analysis` that declare `target`, in symbol order. A
-/// method is looked up in the classes it may be declared in: every class of
-/// a file can declare the same name.
-pub(super) fn declarations_of<'a>(
-    target: &TargetRef,
-    analysis: &'a FileAnalysis,
-    module_index: Option<&dyn CrossFileLookup>,
-) -> Vec<&'a crate::model::file_analysis::Symbol> {
-    let table = analysis.symbols();
-    let mut named: Vec<_> = match &target.kind {
-        TargetKind::Method { class } => std::iter::once(class)
-            .chain(&target.method_classes)
-            .flat_map(|class| table.named_in(&target.name, Some(class)))
-            .collect(),
-        _ => table.named(&target.name).collect(),
-    };
-    named.sort_unstable_by_key(|s| s.id);
-    named.dedup_by_key(|s| s.id);
-    named.retain(|s| symbol_defines_target(s, target, analysis, module_index));
-    named
-}
-
-/// True when `sym` is a declaration of `target` (decl-span match).
-/// `analysis` is the file the symbol lives in — the structural gates
-/// (class-content, macro spans) need its scopes/macro table.
-fn symbol_defines_target(
-    sym: &crate::model::file_analysis::Symbol,
-    target: &TargetRef,
-    analysis: &FileAnalysis,
-    module_index: Option<&dyn CrossFileLookup>,
-) -> bool {
-    use crate::model::file_analysis::{HashKeyOwner, SymbolDetail};
-    if sym.name != target.name {
-        return false;
-    }
-    // Treat a sub and a method in the same package as the same
-    // callable — Perl's only distinction between them is call shape.
-    // `Sub { package }` matches exactly that scope (None = top-level
-    // script sub); `Method { class }` is `Sub { package: Some(class) }`
-    // with stricter intent.
-    match &target.kind {
-        // The `our` decl in the named package (`our $debug` in `Cfg`). The
-        // sigil-bearing name is already matched by the `sym.name == target.name`
-        // gate above; `collect_package_var` owns the (sigil-narrowed) span.
-        TargetKind::PackageVar { package } => {
-            matches!(&sym.detail, SymbolDetail::Variable { decl_kind, .. } if decl_kind.is_package_global())
-                && sym.package.as_deref() == Some(package.as_str())
-        }
-        TargetKind::Sub { package } => {
-            // Exact scope, OR — under Hierarchy — any class in the override
-            // family (so a base-`sub` rename also rewrites every override's
-            // decl). Dispatch keeps the strict single-scope match. Pack
-            // analyses compare namespace-aware (`pkg_agrees`), recovering an
-            // unattributed def's namespace positionally so a `detail::` def
-            // still declares its `detail`-scoped target.
-            let relative = !analysis.pack.include_closure.is_empty();
-            let recovered = match (sym.package.as_deref(), relative) {
-                (None, true) => analysis.enclosing_package_of(&sym.span),
-                _ => None,
-            };
-            let sym_pkg = sym.package.as_deref().or(recovered.as_deref());
-            let in_scope = pkg_agrees(analysis.names(), relative, sym_pkg, package.as_deref())
-                || (target.scope == OverrideScope::Hierarchy
-                    && target
-                        .method_classes
-                        .iter()
-                        .any(|c| Some(c.as_str()) == sym_pkg));
-            matches!(sym.kind, SymKind::Sub | SymKind::Method) && in_scope
-        }
-        TargetKind::Method { class } => {
-            // A `sub NAME` declaration belongs to this target if it lives in
-            // ANY class on the inheritance rename-chain — the parent that
-            // actually defines an inherited method, not only the cursor's
-            // static class. The chain is precomputed on the target (it can't
-            // be re-derived while scanning the base file, which doesn't know
-            // its children). Empty chain falls back to the strict class match
-            // so a Method built outside `TargetRef::method` still works.
-            let on_chain = target
-                .method_classes
-                .iter()
-                .any(|c| Some(c.as_str()) == sym.package.as_deref())
-                || sym.package.as_deref() == Some(class.as_str());
-            // A data member (cpp `o->field`) or enum constant mints the same
-            // by-name uses a method does, so its `Variable`/`Field` decl is
-            // the target's declaration too — gated by the structural
-            // class-content check, because a pack LOCAL inside an inline
-            // method also carries the class as sticky `package` and must
-            // never read as a member declaration.
-            // The declaring file's member namespace decides whether a
-            // member of the other family declares this target.
-            (matches!(sym.kind, SymKind::Sub | SymKind::Method)
-                || analysis.symbol_is_class_content(sym))
-                && on_chain
-                && target
-                    .member_kind
-                    .is_none_or(|k| k.admits_decl(sym.kind, sym.member_space, analysis.member_spaces()))
-        }
-        TargetKind::Package => matches!(
-            sym.kind,
-            SymKind::Package | SymKind::Class | SymKind::Module
-        ),
-        TargetKind::Constant { package } => {
-            crate::model::file_analysis::NameTable::Constant.holds(sym) && sym.package == *package
-        }
-        TargetKind::HashKeyOfSub { package, name } => matches!(
-            &sym.detail,
-            SymbolDetail::HashKeyDef {
-                owner: HashKeyOwner::Sub { package: op, name: on },
-                ..
-            } if op == package && on == name
-        ),
-        TargetKind::HashKeyOfInput { package, name, slot } => matches!(
-            &sym.detail,
-            SymbolDetail::HashKeyDef {
-                owner: HashKeyOwner::Input { package: op, name: on, slot: os },
-                ..
-            } if op.as_deref() == package.as_deref() && **on == **name && os == slot
-        ),
-        TargetKind::HashKeyOfHandler { owner, name, slot } => matches!(
-            &sym.detail,
-            SymbolDetail::HashKeyDef { owner: HashKeyOwner::Handler { owner: oo, name: on, slot: os }, .. }
-                if **oo == *owner && **on == **name && os == slot
-        ),
-        TargetKind::HashKeyOfHeld(wanted) => matches!(
-            &sym.detail,
-            SymbolDetail::HashKeyDef { owner, .. } if owner.found_by(wanted)
-        ),
-        TargetKind::HashKeyOfBridged(wanted) => matches!(
-            &sym.detail,
-            SymbolDetail::HashKeyDef { owner: HashKeyOwner::Bridged { class: n }, .. } if n == wanted
-        ),
-        // The slot's def is the group decl (the Method/HashKeyDef pair
-        // already collect it) — internal-key members contribute access
-        // sites only, no decl matching here.
-        TargetKind::InternalHashKey { .. } => false,
-        TargetKind::Handler { owner, name, qualifier } => analysis.handler_answers(
-            sym,
-            HandlerKey { owner, name, qualifier: qualifier.as_deref() },
-            module_index,
-        ),
-        // Every `#define` of the name is a declaration (config variants in
-        // different headers all surface, matching the forward macro lane's
-        // never-prune rule — a `#define`'s symbol can be Variable, Sub, or a
-        // member-block role's Class), as is a file-scope global's def. A
-        // Sub/Method symbol elsewhere is an unexpanded function-like macro
-        // USE parsed as a declaration (`int x ABSL_GUARDED_BY(mu);`) — the
-        // preprocessor would expand that token, so it joins the same
-        // identity; the `def_paths` gate already pinned this file as one
-        // that sees the macro.
-        TargetKind::FileScopeValue => {
-            analysis.names_macro_def(&sym.name, Some(sym.selection_span))
-                || analysis.symbol_is_file_scope_value(sym)
-                || ((!analysis.pack.include_closure.is_empty() || !analysis.pack.macro_defs.is_empty())
-                    && matches!(sym.kind, SymKind::Sub | SymKind::Method))
+/// Whether `analysis` declares `target`.
+fn declares(target: &TargetRef, analysis: &FileAnalysis, module_index: Option<&dyn CrossFileLookup>) -> bool {
+    match super::sites::Lane::of(target) {
+        Some(lane) => super::sites::declares(target, lane, analysis, module_index),
+        None => {
+            let mut sites = Vec::new();
+            collect_direct(&FileKey::Path(CanonicalPath::default()), analysis, target, module_index, &mut sites);
+            sites.iter().any(|l| l.access == AccessKind::Declaration)
         }
     }
 }
@@ -738,15 +586,15 @@ pub fn references_mask_for(
 ) -> RoleMask {
     let mut found_in_editable = false;
     files.for_each_open(|_url, doc| {
-        if !declarations_of(target, &doc.analysis, module_index).is_empty() {
+        if declares(target, &doc.analysis, module_index) {
             found_in_editable = true;
         }
     });
     if !found_in_editable {
         found_in_editable = editable_copy_satisfies(
             module_index,
-            &retrieval_keys(target),
-            &|fa: &FileAnalysis| !declarations_of(target, fa, module_index).is_empty(),
+            &target.retrieval_keys(&target.names),
+            &|fa: &FileAnalysis| declares(target, fa, module_index),
         );
     }
     // A class-keyed Method target whose decl we can't see in editable
@@ -854,561 +702,49 @@ pub(super) fn file_sees_target_ids(
         })
 }
 
-/// Per-walk scratch for facts that depend on the TARGET alone, not on the
-/// file being scanned, so a walk over N candidate files derives each once.
-/// Created by the walk driver; the matcher fills it lazily.
-#[derive(Default)]
-pub(super) struct WalkMemo {
-    /// `class_member_bare_constant`'s verdict per CANDIDATE file of the
-    /// target's class: a whole-copy fetch plus a symbol scan of that
-    /// candidate, which reads nothing about the asker. Which candidates an
-    /// asker sees stays per-asker (`visible_def_candidates` under its
-    /// closure); what each candidate answers is shared across every file
-    /// the walk scans.
-    pub(super) bare_constant_by_candidate:
-        std::cell::RefCell<std::collections::HashMap<PathBuf, Option<bool>>>,
-}
-
-pub(super) fn collect_from_analysis(
+/// The sites in one file of the two targets only a cursor asks for: a
+/// package global, whose spans need sigil handling, and a handler, whose
+/// identity is a `HandlerKey` and no class or package. Every other kind is
+/// read through `sites`, whoever asks.
+pub(super) fn collect_direct(
     key: &FileKey,
     analysis: &FileAnalysis,
     target: &TargetRef,
     module_index: Option<&dyn CrossFileLookup>,
-    file: &CanonicalPath,
-    memo: &WalkMemo,
     out: &mut Vec<RefLocation>,
 ) {
-    use crate::model::file_analysis::HashKeyOwner;
-    // Pack languages: name lookups during matching (invocant typing, the
-    // typedef chase) must resolve against THIS file's scope — the same
-    // visibility goto-def uses at this file's cursors — or a scanned file's
-    // `o->op_type` types against a globally-arbitrary same-named candidate
-    // and the site silently drops out.
-    // TODO(perl-scanned-scope): a scanned Perl file stays on the plain index
-    // although the set scopes a Perl ORIGIN by its search path; aligning the
-    // two changes Perl reference answers and costs a scope per scanned file,
-    // so it lands as its own measured change.
-    let scoped_storage: Option<crate::model::file_analysis::ScopedLookup>;
-    let module_index: Option<&dyn CrossFileLookup> = match module_index {
-        Some(idx) if crate::build::language_driver::LanguageRegistry::is_pack_language(&analysis.language) => {
-            scoped_storage = Some(super::origin_scope(idx, analysis, Some(file)));
-            // SAFETY: scoped_storage was just set to Some(..) on the line above,
-            // in this same match arm — a lifetime-extension idiom, not a fallible read.
-            Some(scoped_storage.as_ref().unwrap() as &dyn CrossFileLookup)
-        }
-        other => other,
+    let (owner, name, qualifier) = match &target.kind {
+        TargetKind::PackageVar { package } => return collect_package_var(key, analysis, package, &target.name, out),
+        TargetKind::Handler { owner, name, qualifier } => (owner, name, qualifier),
+        _ => return,
     };
-
-    // Package globals match by package + (qualified) name, not the callable
-    // scope machinery below — and their spans need sigil handling — so collect
-    // them on a dedicated path.
-    if let TargetKind::PackageVar { package } = &target.kind {
-        collect_package_var(key, analysis, package, &target.name, out);
-        return;
+    let wanted = HandlerKey { owner, name, qualifier: qualifier.as_deref() };
+    // A handler's name can be folded from a variable or a constant
+    // (`$obj->on($evt)`, `on(EVT)`): a reference, but no literal name token.
+    let mut at = |span: Span, access: AccessKind, skip: bool| {
+        let literal = !skip && !span_is_folded_name(analysis, span, true, &target.name);
+        out.push(RefLocation::at(key.clone(), span, access).with_rewrite(SiteRewrite::literal_if(literal)));
+    };
+    for sym in analysis.symbols().named(&target.name) {
+        if analysis.handler_answers(sym, HandlerKey { owner, name, qualifier: qualifier.as_deref() }, module_index) {
+            at(sym.selection_span, AccessKind::Declaration, false);
+        }
     }
-
-    // The member is constant across all refs in this call (the target's name,
-    // or the constructor role for a construction), so the varying key is the
-    // invocant class plus which of the two the ref asks for. Cache chains by
-    // that pair to avoid an O(refs × ancestor_depth) DFS on large files with
-    // many same-method calls against the same class.
-    let mut rename_chain_cache: std::collections::HashMap<(String, bool), Vec<String>> =
-        std::collections::HashMap::new();
-    // The chain walks the target's family (constant per call, so the
-    // class-keyed cache stays sound); the scanned file's namespace decides
-    // which uses that family reaches.
-    let chain_want = target.member_kind.unwrap_or(MemberKind::CALLABLE);
-    let namespace = analysis.member_spaces();
-    // Whether a call on `cn` asking for `member` reaches the target owned by
-    // `pkg`. Under Hierarchy the override family is precomputed and a call
-    // matches iff its class is in it — so `$child->m` and `$base->m` rename
-    // together (every family member descends from the root, so inheriting
-    // without overriding is covered by membership). The family walk runs
-    // INVERSE edges from the origin file, which can miss aliases declared
-    // elsewhere (perl5's `typedef struct op OP` lives in perl.h, so `OP`
-    // isn't in `op`'s computed family) — the UPWARD chain from the call's
-    // class needs no inverse index, so a class whose chain reaches the
-    // family is admitted too. Under Dispatch the call matches only if it
-    // dispatches to THIS def: `$child->m` reaches an ancestor target via the
-    // per-class chain, unrelated same-named methods stay out.
-    let mut reaches_target = |cn: &str, member: MemberKey<'_>, pkg: &str| -> bool {
-        let mut chain = || {
-            rename_chain_cache
-                .entry((cn.to_string(), matches!(member, MemberKey::Constructor)))
-                .or_insert_with(|| analysis.member_rename_chain(cn, member, chain_want, module_index))
-                .clone()
-        };
-        if target.scope == OverrideScope::Hierarchy {
-            target.method_classes.iter().any(|c| c == cn)
-                || chain().iter().any(|c| target.method_classes.iter().any(|f| f == c))
-        } else {
-            cn == pkg || chain().iter().any(|c| c == pkg)
-        }
-    };
-
-    // Pack (closure-carrying) files speak C++'s relative name lookup and may
-    // carry only partial namespace attribution — `pkg_agrees` reads this.
-    let relative_ns = !analysis.pack.include_closure.is_empty();
-    // Bare unresolved reads count as uses of a Method target only when the
-    // member's name hoists into the enclosing scope (an enumerator's does).
-    // Receiver-reached members (fields, methods) are matched through their
-    // call sites — a bare same-named token elsewhere is noise (the
-    // `formatter::format` 1621-hit sweep). Resolved once per scanned file,
-    // under this file's own closure scope.
-    let bare_constant_member = match &target.kind {
-        TargetKind::Method { class } => {
-            class_member_bare_constant(&target.name, class, analysis, module_index, Some(memo))
-                .unwrap_or(false)
-        }
-        _ => false,
-    };
-    // A FileScopeValue whose name is a macro THIS file can see: any resolved
-    // same-named read here is a macro use (the preprocessor would have
-    // expanded the token), even when it bound to an unexpanded-use artifact
-    // symbol. A GLOBAL-flavored target keeps the strict resolved-symbol
-    // check, so a shadowing local named like the global stays out.
-    let macro_visible_here = matches!(target.kind, TargetKind::FileScopeValue)
-        && names_visible_macro(&target.name, analysis, module_index);
-
-    // A callable/handler name can be FOLDED from another identifier: a variable
-    // (`$obj->on($evt)`, `$self->$m()`) or, for handlers, a constant
-    // (`on(EVT)`). The folded site is a *reference* to that variable/constant,
-    // not a literal name token — rename must skip it (references still list it),
-    // or it rewrites the variable/constant and corrupts the dispatch. A
-    // `FunctionCall` coincidence is a const-fold for a handler but a Sub's OWN
-    // call site otherwise, so only handlers fold through calls. Other kinds
-    // (Variable/Package/HashKey) have literal-name spans — always rewritable.
-    let (foldable, folds_through_calls) = match target.kind {
-        TargetKind::Handler { .. } => (true, true),
-        TargetKind::Sub { .. } | TargetKind::Method { .. } => (true, false),
-        _ => (false, false),
-    };
-    let rewritable_at = |span: Span| {
-        !(foldable && span_is_folded_name(analysis, span, folds_through_calls, &target.name))
-    };
-
-    // Include declaration spans when this file defines the target.
-    for sym in declarations_of(target, analysis, module_index) {
-        out.push(RefLocation::at(key.clone(), sym.selection_span, AccessKind::Declaration).with_rewrite(SiteRewrite::literal_if(rewritable_at(sym.selection_span))));
-    }
-
-    // Collect usage refs.
-    let callable_scope_for_refs: Option<Option<String>> = match &target.kind {
-        TargetKind::Sub { package } => Some(package.clone()),
-        TargetKind::Method { class } => Some(Some(class.clone())),
-        _ => None,
-    };
-    // Only the key buckets for the target (and, for a constructor, the
-    // classes it constructs) can hold a match — a use spelled through a
-    // delegating macro is bucketed under the delegate's key too. The union
-    // is walked in ref order so `out` keeps the vec's order (the final sort
-    // is by start point, and same-start refs — a chain's outer call and its
-    // receiver — rely on insertion order).
-    let mut keyed: Vec<usize> = Vec::new();
-    for k in target.retrieval_keys(analysis.names()) {
-        keyed.extend_from_slice(analysis.ref_indices_keyed(&k));
-    }
-    keyed.sort_unstable();
-    keyed.dedup();
-    let delegable = matches!(
-        target.kind,
-        TargetKind::Sub { .. } | TargetKind::Method { .. } | TargetKind::FileScopeValue
-    );
-    let all_refs = analysis.refs();
-    for (&ri, r) in keyed.iter().zip(all_refs.found(&keyed)) {
-        // Where calling a class constructs it (python's `Foo()`), a call
-        // whose name is a class runs that class's constructor, as php's
-        // `new Foo` does: the class it constructs, asked only for a
-        // constructor target. An `ImportedName` names the class and runs
-        // nothing, so its kind keeps it out.
-        let call_constructs = (!target.constructed_classes.is_empty()
-            && matches!(r.kind, RefKind::FunctionCall))
-        .then(|| analysis.class_named_by_call(r, module_index))
-        .flatten();
-        let construction = r.constructs() || call_constructs.is_some();
-        // A qualified call (`Foo::baz()` / `$o->Foo::Bar::baz()`) keeps its
-        // whole path in `target_name`; match it on the bare callable tail (the
-        // dispatch-class checks in the call arms below still pin the right
-        // package/class). A member value read matches on the same tail;
-        // every other ref kind matches by exact name.
-        // Where calling a class constructs it, a call-shaped token can name
-        // a class too (`class_named_by_call`), so a class target reads it
-        // as one.
-        let call_names_class = matches!(r.kind, RefKind::FunctionCall | RefKind::ImportedName)
-            && matches!(target.kind, TargetKind::Package)
-            && analysis.pack.names.class_call_sep().is_some();
-        let name_matches = if matches!(r.kind, RefKind::PackageRef) || call_names_class {
-            // A class token names the class its file's use-map says it
-            // does; the target is that identity.
-            analysis.spelled_identity(r) == target.name
-        } else if construction {
-            // A construction is keyed by its class; whether it runs this
-            // constructor is the dispatch check below.
-            !target.constructed_classes.is_empty()
-        } else if r.free_name_table().is_some() || r.member_site().is_some() {
-            r.unqualified_target_name(analysis.names()) == target.name
-        } else {
-            r.target_name == target.name
-        };
-        // A use spelled through a delegating macro (`IncRef(x)` where
-        // `#define IncRef(sv) Perl_Inc(sv)`, or the object-like alias
-        // `#define op_prune_chain_head Perl_op_prune_chain_head`) IS a use of
-        // the target — the backward see-through, minted by the build with
-        // this file's own preprocessor view (`RefTable::delegations`).
-        // Bypasses the package gates below (the delegation edge already
-        // pinned the identity) and is never rewritable (the token spells the
-        // MACRO's name).
-        let alias_matched = !name_matches
-            && delegable
-            && analysis.ref_delegates(ri).iter().any(|d| *d == target.name);
-        if !name_matches && !alias_matched {
-            continue;
-        }
-        // Sub + Method both match any call into that scope — function
-        // or method shape — per the "same callable, two shapes"
-        // invariant. Filter is a single scope comparison.
-        let mut also_on: Vec<String> = Vec::new();
-        let mut key_sources: Vec<KeySource> = Vec::new();
-        let matches_kind = alias_matched || match (&target.kind, analysis.resolved_kind(r, module_index)) {
-            (TargetKind::Method { class }, RefKind::FunctionCall) if call_constructs.is_some() => {
-                call_constructs.as_deref().is_some_and(|cn| reaches_target(cn, MemberKey::Constructor, class))
-            }
-            (TargetKind::Sub { .. } | TargetKind::Method { .. },
-             RefKind::FunctionCall | RefKind::ImportedName) => {
-                // callable_scope_for_refs is derived from the same target.kind
-                // match above; a mismatch means malformed input rather than a
-                // real match, so skip this ref instead of asserting the invariant.
-                let Some(scope) = callable_scope_for_refs.as_ref() else {
-                    continue;
-                };
-                // Under Hierarchy a bare call into ANY family class matches (the
-                // whole override family); Dispatch keeps the strict single
-                // scope. A bare imported call the single-file walk couldn't pin
-                // (`use Bank;` auto-imports `@EXPORT`, invisible at build) has
-                // no `Function` binding — re-derive it here, where the index
-                // is in hand.
-                // Relative-namespace semantics apply to namespace-scoped Subs
-                // only: a Method target's scope is a CLASS, which an
-                // unqualified call can't name-look-up into from outside — the
-                // tolerance would re-open the bare-name sweep on members.
-                let ns_relative = relative_ns && matches!(target.kind, TargetKind::Sub { .. });
-                let pkg_matches = |pkg: &Option<String>| {
-                    pkg_agrees(analysis.names(), ns_relative, pkg.as_deref(), scope.as_deref())
-                        // Inline-namespace transparency, BOTH directions. A
-                        // qualified `mylib::is_thing` / `absl::X` keys on the
-                        // transparent parent while the def sits under an inline
-                        // child (`v1`, `head`); an UNQUALIFIED in-namespace use
-                        // is the mirror — its enclosing owner is the inline
-                        // CHILD (`v1`) while the def is attributed to the parent
-                        // (`mylib`) whenever the child namespace was opened by a
-                        // macro the sticky context never recorded. Expanding
-                        // only one side matches the first but drops the second
-                        // (the def-anchored gr asymmetry). Expand BOTH and test
-                        // for a shared owner: a parent's set contains its inline
-                        // children, so parent↔child agrees whichever side names
-                        // the parent. Unrelated namespaces share nothing.
-                        || match (pkg.as_deref(), scope.as_deref()) {
-                            (Some(named), Some(actual)) => {
-                                let a = pack_inline_owner_set(analysis, named);
-                                let b = pack_inline_owner_set(analysis, actual);
-                                a.iter().any(|o| b.contains(o))
-                            }
-                            _ => false,
-                        }
-                        || (target.scope == OverrideScope::Hierarchy
-                            && target.method_classes.iter().any(|c| Some(c) == pkg.as_ref()))
-                };
-                match r.resolved_package() {
-                    Some(pinned) => pkg_matches(&Some(pinned.to_string())),
-                    // A use-map language's bare name resolves by the one
-                    // ladder goto-def walks: the namespace it lands in, not
-                    // the one it is written in.
-                    None => match analysis.names().use_map_sep().and_then(|_| analysis.free_name_declared(r, module_index)) {
-                        Some(landed) => landed.namespace == scope.as_deref().unwrap_or_default(),
-                        None => {
-                        // Unqualified + unresolved: derive the caller's own
-                        // enclosing namespace positionally (pack) — a plain
-                        // `vformat_to(...)` inside `namespace fmt` looks up
-                        // fmt's, not detail's — before falling to the
-                        // no-package comparison.
-                        let derived = analysis.deferred_call_package(r, module_index).or_else(
-                            || {
-                                relative_ns
-                                    .then(|| analysis.enclosing_package_of(&r.span))
-                                    .flatten()
-                            },
-                        );
-                        pkg_matches(&derived)
-                        }
-                    },
-                }
-            }
-            (TargetKind::Sub { .. } | TargetKind::Method { .. },
-             RefKind::MethodCall { .. } | RefKind::FieldAccess { .. }) => {
-                // Prefer the build-time-frozen dispatch edge (the `Method`
-                // binding) so a call that resolved at build
-                // time stays matched regardless of query-time inference. An
-                // absent edge means build-time lacked cross-file info (SUPER
-                // into a cross-file parent; enrichment re-stamps OPEN docs
-                // only) — re-resolve lazily here, where the index is in hand,
-                // rather than silently excluding the site. Either way the
-                // class then fans out over `member_rename_chain` so
-                // `$child->m` matches an ancestor-defined target while
-                // unrelated same-named methods stay out.
-                // Same derived-from-the-same-match invariant as the FunctionCall
-                // arm above; skip rather than assert if it ever doesn't hold.
-                let Some(scope) = callable_scope_for_refs.as_ref() else {
-                    continue;
-                };
-                // The use's family must be one the target's admits under
-                // the scanned file's member namespace: a value read never
-                // references a method where the families are separate.
-                if !target
-                    .member_kind
-                    .is_none_or(|k| k.admits_ref(MemberKind::of_ref(&r.kind), namespace))
-                {
-                    continue;
-                }
-                let member = r.member_key(analysis.names());
-                {
-                    // A union receiver dispatches on every arm, so the
-                    // site references each arm's member.
-                    let resolved_classes = analysis.receiver_classes(r, module_index, ReceiverPolicy::Edge);
-                    let mut unmatched: Vec<String> = Vec::new();
-                    let matched = match scope {
-                        Some(pkg) => resolved_classes.into_iter().fold(false, |any, cn| {
-                            let hit = reaches_target(&cn, member, pkg);
-                            // A class the site may be and the target is not:
-                            // only a matched site (some other class hit) keeps it.
-                            if !hit {
-                                unmatched.push(cn);
-                            }
-                            any || hit
-                        }),
-                        None => false,
-                    };
-                    if matched {
-                        also_on = unmatched;
-                    }
-                    matched
-                }
-            }
-            // A constant read references the constant it resolves to, by
-            // the one ladder goto-def walks.
-            (TargetKind::Constant { package }, RefKind::Constant) => analysis
-                .free_name_declared(r, module_index)
-                .is_some_and(|q| q.namespace == package.as_deref().unwrap_or_default()),
-            (TargetKind::Package, RefKind::PackageRef) => true,
-            (TargetKind::Package, RefKind::FunctionCall | RefKind::ImportedName) => call_names_class,
-            // A class member read by BARE name (`x = OP_SCOPE`,
-            // `case OP_SCOPE:`) — a `Variable` ref the generic goto-def
-            // resolves to this def by name (the value-read half of the shared
-            // Variable/Field DEF). An UNRESOLVED read counts only when the
-            // member's name actually hoists into the enclosing scope
-            // (`bare_constant_member`) — receiver-reached members (fields,
-            // methods) never match bare tokens, or every stray `format` in
-            // the workspace joins the set. A resolved read counts only when
-            // it binds the target's own class content (a genuinely-local
-            // variable — even one carrying the class as sticky package —
-            // stays out via the structural gate).
-            (TargetKind::Method { class }, RefKind::Variable) => match r.resolved_symbol() {
-                None => target.bare_constant || bare_constant_member,
-                Some(id) => {
-                    let s = analysis.symbol(id);
-                    analysis.symbol_is_class_content(s)
-                        && (s.package.as_deref() == Some(class.as_str())
-                            || target
-                                .method_classes
-                                .iter()
-                                .any(|c| Some(c.as_str()) == s.package.as_deref()))
-                }
-            },
-            // The same bare-constant gate for a TYPE-guessed token: a pack
-            // grammar parses a value in a type/value-ambiguous slot (a
-            // template argument `MakeError<StatusCode::kNotFound>`) as a type,
-            // minting a PackageRef — for an enum-constant member that token is
-            // a use (the value hoists, exactly like the unresolved bare read
-            // above). Receiver-reached members stay out on the same gate.
-            (TargetKind::Method { .. }, RefKind::PackageRef) => {
-                target.bare_constant || bare_constant_member
-            }
-            // A file-scope value's uses, all bare-name-keyed like its forward
-            // resolutions: a value read (object-like macro / global / enum
-            // constant), a type-position token (a type-alias `#define` used as
-            // a declared type), or an unresolved call (function-like macro —
-            // a package-pinned call belongs to that package's sub, not here).
-            (TargetKind::FileScopeValue, RefKind::Variable) => match r.resolved_symbol() {
-                None => true,
-                Some(id) => {
-                    let s = analysis.symbol(id);
-                    macro_visible_here
-                        || analysis.names_macro_def(&s.name, Some(s.selection_span))
-                        || analysis.symbol_is_file_scope_value(s)
-                }
-            },
-            (TargetKind::FileScopeValue, RefKind::PackageRef) => true,
-            (TargetKind::FileScopeValue, RefKind::FunctionCall | RefKind::ImportedName) => {
-                r.resolved_package().is_none()
-            }
-            (
-                TargetKind::HashKeyOfSub { package, name } | TargetKind::HashKeyOfInput { package, name, .. },
-                RefKind::HashKeyAccess { .. },
-            ) => {
-                // The owning callable's keys on the same side (what it returns
-                // or what it takes), widened across inheritance: a method's
-                // keys reach the subclass calls that dispatch to it, and a
-                // CONSTRUCTOR's reach every subclass: a base attr's ctor key
-                // (`Input{Animal, new}`) is also keyed by a SUBCLASS
-                // construction (`Dog->new(name => …)`, owner `Input{Dog, new}`),
-                // since `name` is the inherited attr. So renaming a base attr
-                // reaches child constructions.
-                let wanted_slot = match &target.kind {
-                    TargetKind::HashKeyOfInput { slot, .. } => Some(*slot),
-                    _ => None,
-                };
-                let owner_matches = |o: &HashKeyOwner| -> bool {
-                    let (op, on) = match (o, wanted_slot) {
-                        (HashKeyOwner::Sub { package, name }, None) => (package.as_deref(), name.as_str()),
-                        (HashKeyOwner::Input { package, name, slot }, Some(want)) if *slot == want => (package.as_deref(), &**name),
-                        _ => return false,
-                    };
-                    if on != name {
-                        return false;
-                    }
-                    if op == package.as_deref() {
-                        return true;
-                    }
-                    let (Some(child), Some(base)) = (op, package.as_deref()) else {
-                        return false;
-                    };
-                    if crate::model::conventions::is_constructor_name(on) {
-                        analysis.class_isa(child, base, module_index)
-                    } else {
-                        // Any other call on a subclass reaches the callable
-                        // it dispatches to, so an inherited method's keys
-                        // are its declaring class's.
-                        analysis
-                            .resolve_method_in_ancestors(child, on, module_index)
-                            .is_some_and(|m| m.class() == base)
-                    }
-                };
-                // Bound to its call, or a variable holding a call's value: the
-                // owners are read with the index, so a producer-origin rename
-                // reaches the consumer's `$c->{key}`.
-                key_site_matches(&analysis.key_owner(r, module_index), owner_matches, key, &mut key_sources)
-            },
-            (TargetKind::HashKeyOfHandler { owner, name, slot }, RefKind::HashKeyAccess { .. }) => {
-                // A handler's keys: the reads of its own parameter and the
-                // keys each dispatch to it passes, bound to that call.
-                let wanted = HashKeyOwner::Handler { owner: Box::new(owner.clone()), name: name.as_str().into(), slot: *slot };
-                key_site_matches(&analysis.key_owner(r, module_index), |o| *o == wanted, key, &mut key_sources)
-            }
-            (TargetKind::HashKeyOfHeld(wanted), RefKind::HashKeyAccess { .. }) => {
-                key_site_matches(&analysis.key_owner(r, module_index), |o| o.found_by(wanted), key, &mut key_sources)
-            }
-            (TargetKind::HashKeyOfBridged(wanted), RefKind::HashKeyAccess { .. }) => {
-                // A DBIC/Class::Accessor column. Its key uses are the
-                // condition args (`$rs->search({ col => … })`), owned by the
-                // `Column` namespace — NOT `$row->{col}` derefs, which carry a
-                // `Class` lookup and so never match here (a column isn't a hash
-                // slot). The call-bound case is the cross-file deferred arg key.
-                let target_owner = HashKeyOwner::Bridged { class: wanted.clone() };
-                key_site_matches(&analysis.key_owner(r, module_index), |o| o.found_by(&target_owner), key, &mut key_sources)
-            }
-            (TargetKind::InternalHashKey { class },
-             RefKind::HashKeyAccess { .. }) => {
-                // STRICT Class-owner shape (see the kind's doc), widened
-                // only by ancestry: a subclass poking `$self->{attr}` owns
-                // the access as ITS class — `Gadget isa Widget` ties it to
-                // Widget's attr. Never `found_by` (Sub-owned arg keys stay
-                // out).
-                key_site_matches(
-                    &analysis.key_owner(r, module_index),
-                    |o| matches!(o, HashKeyOwner::Class(c) if c == class || analysis.class_isa(c, class.as_str(), module_index)),
-                    key,
-                    &mut key_sources,
-                )
-            }
-            (TargetKind::Handler { owner, name, qualifier },
-             RefKind::DispatchCall { .. }) => {
-                r.handler_key() == Some(HandlerKey { owner, name, qualifier: qualifier.as_deref() })
-            }
-            _ => false,
-        };
-        if matches_kind {
-            // A member access's r.span covers the whole expression; callers
-            // (rename, highlight) want just the member-name token so they
-            // can replace or underline exactly the right characters.
-            let span = r.member_site().map_or(r.span, |m| m.name_span);
-            let rewrite = if alias_matched {
-                SiteRewrite::ThroughMacro
-            } else if construction {
-                // A construction's token spells the class, not the member.
-                SiteRewrite::Construction
-            } else if !also_on.is_empty() {
-                SiteRewrite::Shared { also_on: std::mem::take(&mut also_on) }
-            } else if !key_sources.is_empty() {
-                SiteRewrite::KeyShared { sources: std::mem::take(&mut key_sources) }
-            } else if r.spells_no_name() {
-                SiteRewrite::Skip
-            } else {
-                SiteRewrite::literal_if(rewritable_at(span))
-            };
-            out.push(RefLocation::at(key.clone(), span, r.access).with_rewrite(rewrite));
-            // A call folded from a variable (`my $m = 'process'; $self->$m()`)
-            // has a non-rewritable name token above; the rewrite belongs on the
-            // source string literal the fold came from (rule #9).
-            if let Some(src) = r.folded_from {
-                out.push(RefLocation::at(key.clone(), src, r.access).with_rewrite(SiteRewrite::literal_if(rewritable_at(src))));
+    for r in analysis.refs_named(&target.name) {
+        if r.target_name == target.name && matches!(r.kind, RefKind::DispatchCall { .. }) && r.handler_key() == Some(wanted) {
+            at(r.span, r.access, r.spells_no_name());
+            if let Some(literal) = r.folded_from {
+                at(literal, r.access, false);
             }
         }
     }
-
-    // Query-time dispatch resolution: gated candidates (which ride the cache
-    // ungated, even in non-open workspace/dependency files) resolve their
-    // receiver isa-check NOW against the module index. The `Applies` ones are
-    // handler call-sites that enrichment-eager promotion would have missed in
-    // any file that's never enriched. `applicable_dispatches` skips sites the
-    // emit-hook path already materialized above, so no double-count.
-    // See `docs/adr/receiver-gated-dispatch.md`.
-    if let TargetKind::Handler { owner, name, qualifier } = &target.kind {
-        let wanted = HandlerKey { owner, name, qualifier: qualifier.as_deref() };
-        for applied in analysis.applicable_dispatches(module_index) {
-            if applied.key() == wanted {
-                out.push(RefLocation::at(key.clone(), applied.span, AccessKind::Read).with_rewrite(SiteRewrite::literal_if(rewritable_at(applied.span))));
-            }
+    // Gated candidates (which ride the cache ungated, even in non-open
+    // files) resolve their receiver's isa-check NOW against the index;
+    // `applicable_dispatches` skips the sites the emit hook materialized
+    // above. See `docs/adr/receiver-gated-dispatch.md`.
+    for applied in analysis.applicable_dispatches(module_index) {
+        if applied.key() == wanted {
+            at(applied.span, AccessKind::Read, false);
         }
     }
-}
-
-/// Whether a key site whose value `owners` hold is one of the target's
-/// (`matches` says which owner is), and, when it is, the other sources of
-/// that value into `sources`: hashes the target is not, whose own sites of
-/// the key a rename from the target alone may leave behind
-/// (`SiteRewrite::KeyShared`). A holder of the target's value is reached
-/// through it, so only sources are listed. `site` is the file the site is
-/// in, the home of a lexical's group the value names there.
-fn key_site_matches(
-    owners: &crate::model::file_analysis::KeyOwners,
-    mut matches: impl FnMut(&crate::model::file_analysis::HashKeyOwner) -> bool,
-    site: &FileKey,
-    sources: &mut Vec<KeySource>,
-) -> bool {
-    use crate::model::file_analysis::HashKeyOwner;
-    if !owners.any(&mut matches) {
-        return false;
-    }
-    *sources = owners
-        .sources_homed()
-        .filter(|(o, _)| !matches(o))
-        .map(|(o, home)| KeySource {
-            owner: o.clone(),
-            home: match o.root() {
-                HashKeyOwner::Variable { .. } | HashKeyOwner::AnonInput { .. } => home.or(site.canonical_path()).cloned(),
-                _ => None,
-            },
-            left: None,
-        })
-        .collect();
-    true
 }

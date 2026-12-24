@@ -447,7 +447,7 @@ impl FileAnalysis {
         member: impl Into<MemberKey<'k>>,
         want: MemberKind,
         module_index: Option<&dyn CrossFileLookup>,
-    ) -> Vec<String> {
+    ) -> ClassSet {
         let member = member.into();
         let defines = |cls: &str| {
             matches!(
@@ -470,13 +470,19 @@ impl FileAnalysis {
         // alone would miss a sibling that composes into a shared consumer,
         // which is where a role's caller lives — and `collect`'s membership
         // test is what turns that miss into an empty references answer.
-        let mut family = self.descendant_family(root.clone(), module_index);
-        for p in self.dispatch_participants(&root, module_index) {
-            if !family.iter().any(|f| f == &p) {
-                family.push(p);
+        self.family(&root, Family::Dispatch, module_index)
+    }
+
+    /// The classes of `root`'s family, worked out once per sweep.
+    fn family(&self, root: &str, family: Family, module_index: Option<&dyn CrossFileLookup>) -> ClassSet {
+        SweepFamilies::shared(root, family, module_index, || {
+            let mut classes = self.descendants(root, module_index);
+            if family == Family::Dispatch {
+                classes.extend(self.dispatch_participants(root, module_index));
             }
-        }
-        family
+            classes.push(root.to_string());
+            classes.into_iter().collect()
+        })
     }
 
     /// Every class that participates in `class`'s dispatch for a method:
@@ -503,13 +509,7 @@ impl FileAnalysis {
     ) -> std::collections::BTreeSet<String> {
         use crate::model::graph::{EdgeKindMask, GraphView, Node, WalkControl};
         let probe = GraphView::new(self, module_index);
-        let mut descendants: Vec<String> = Vec::new();
-        probe.walk(Node::Class(class.to_string()), EdgeKindMask::INHERITS_INV, &mut |n| {
-            if let Node::Class(c) = n {
-                descendants.push(c.clone());
-            }
-            WalkControl::Continue
-        });
+        let descendants = self.descendants(class, module_index);
         let mut out: std::collections::BTreeSet<String> =
             descendants.iter().cloned().collect();
         for d in &descendants {
@@ -527,32 +527,18 @@ impl FileAnalysis {
         out
     }
 
-    /// A root class plus every transitive descendant that inherits from it,
-    /// over PROVEN inheritance edges only (`GraphView`'s `INHERITS_INV`
-    /// walk, which excludes the origin — re-added as the family head).
-    /// The shared descendant-walk tail of `member_override_family` and
-    /// `owned_accessor_family`; the two differ only in how they choose the
-    /// root (contract-root search UP vs the owning class itself).
-    pub(super) fn descendant_family(
-        &self,
-        root: String,
-        module_index: Option<&dyn CrossFileLookup>,
-    ) -> Vec<String> {
-        let mut family = vec![root.clone()];
-        let graph = crate::model::graph::GraphView::new(self, module_index);
-        graph.walk(
-            crate::model::graph::Node::Class(root),
-            crate::model::graph::EdgeKindMask::INHERITS_INV,
-            &mut |n| {
-                if let crate::model::graph::Node::Class(c) = n {
-                    if !family.iter().any(|f| f == c) {
-                        family.push(c.clone());
-                    }
-                }
-                crate::model::graph::WalkControl::Continue
-            },
-        );
-        family
+    /// Every transitive descendant of `class` over PROVEN inheritance edges
+    /// only (`GraphView`'s `INHERITS_INV` walk), `class` left out.
+    fn descendants(&self, class: &str, module_index: Option<&dyn CrossFileLookup>) -> Vec<String> {
+        use crate::model::graph::{EdgeKindMask, GraphView, Node, WalkControl};
+        let mut descendants = Vec::new();
+        GraphView::new(self, module_index).walk(Node::Class(class.to_string()), EdgeKindMask::INHERITS_INV, &mut |n| {
+            if let Node::Class(c) = n {
+                descendants.push(c.clone());
+            }
+            WalkControl::Continue
+        });
+        descendants
     }
 
     /// The rename family for a class-OWNED synthesized accessor (a Moo `has`
@@ -571,8 +557,8 @@ impl FileAnalysis {
         &self,
         class_name: &str,
         module_index: Option<&dyn CrossFileLookup>,
-    ) -> Vec<String> {
-        self.descendant_family(class_name.to_string(), module_index)
+    ) -> ClassSet {
+        self.family(class_name, Family::Owned, module_index)
     }
 
     /// Inheritance chain for a method rename: `[class, ..., defining_class]`.
