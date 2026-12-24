@@ -610,9 +610,11 @@ struct Builder<'a> {
     /// `KeyWrite`, with the scopes it is recorded in (walk-local dedup: one
     /// escape write opens the place from that point on through its scope,
     /// and the mutation-extension pass charges one bag query per record).
-    /// Keyed by binding and the hops below it (none for the variable's own
-    /// value): two subs' `my $p` are two variables.
-    escape_recorded: std::collections::HashMap<EscapedPlace, Vec<crate::model::file_analysis::ScopeId>>,
+    /// Keyed by binding, then the hops of the escape's write: two subs'
+    /// `my $p` are two variables, and a new value at a place forgets the
+    /// escapes at and below it (`place_rewritten`).
+    escape_recorded:
+        std::collections::HashMap<crate::model::file_analysis::Binding, std::collections::HashMap<Vec<crate::model::file_analysis::WriteKey>, Vec<crate::model::file_analysis::ScopeId>>>,
     /// The control document's roles per construct node, read on first use
     /// (`control::ControlRoles`).
     control_roles: std::cell::OnceCell<control::ControlRoles<'a>>,

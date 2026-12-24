@@ -1310,6 +1310,7 @@ impl<'a> Builder<'a> {
         // last to first.
         let mut lands: Vec<Span> = one_each.iter().map(|v| v.map_or_else(|| node_to_span(call), node_to_span)).collect();
         lands.sort_by_key(|s| s.start);
+        let in_place = key == WriteKey::Clear;
         for (v, span) in one_each.into_iter().zip(lands) {
             let takes = self.takes(Some(&key), v, None);
             self.key_writes.push(KeyWrite {
@@ -1324,6 +1325,7 @@ impl<'a> Builder<'a> {
                 written_by: None,
             });
         }
+        self.place_rewritten(var_text, &[], in_place, call, call.end_position());
         self.part_writes.push((call, var_text.to_string()));
     }
 

@@ -282,6 +282,7 @@ fn a_lazy_term_is_carried_and_reads_anything() {
         demand: None,
         receiver: None,
         args: Default::default(),
+        opened: false,
     };
     let value = crate::model::file_analysis::InferredType::Lazy(Box::new(term));
     let lazy = s.opaque(&ty::Opaque::of(r#"{"Lazy":0}"#.to_string(), std::sync::Arc::new(value)));
