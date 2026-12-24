@@ -3530,6 +3530,20 @@ fn read_rows_off_and_on(deps: &[&Arc<CachedModule>], src: &str, var: &str, point
     })
 }
 
+/// The answer of `$var` at `point` in `src`, read against the stored rows
+/// of `deps`.
+fn answer_from_rows(deps: &[&Arc<CachedModule>], src: &str, var: &str, point: tree_sitter::Point) -> Option<InferredType> {
+    let idx = index_keeping_rows_in(Default::default());
+    for m in deps {
+        idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
+    }
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+    let tree = parser.parse(src, None).unwrap();
+    let fa = crate::build::builder::build(&tree, src.as_bytes());
+    fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(point), Some(&idx))
+}
+
 /// A list a loop rebuilds element by element, its first value an exit that
 /// answers nothing (`Ext->fetch`, a class no file declares), reads through
 /// the row as through the file: the exit is a value nothing names inside
@@ -3584,14 +3598,13 @@ fn a_call_on_a_slot_of_an_object_a_loop_writes_has_a_value_with_rows_on() {
         "Lay",
     );
     let src = "use Lay;\nmy $l = Lay->new;\n1;\n";
-    let [off, on] = read_rows_off_and_on(&[&lay], src, "$l", tree_sitter::Point::new(2, 0));
-    assert!(off.as_ref().is_some_and(|t| t.class_name() == Some("Lay")), "decoding the file reads the object: {off:?}");
-    assert_eq!(on, off, "rows on reads as rows off");
+    let l = answer_from_rows(&[&lay], src, "$l", tree_sitter::Point::new(2, 0));
+    assert_eq!(l, Some(InferredType::ClassName("Lay".into())));
 }
 
 /// A call on a string that names a class (`$self->row_class->new`), and on
-/// one a branch may not reach: the solver has no case for a string, which
-/// is no answer and never a proof that the call does not come back.
+/// one a branch may not reach: the solver has no case for a string, so the
+/// call may answer anything.
 #[test]
 fn a_call_on_a_string_naming_a_class_has_a_value_with_rows_on() {
     let row = parse_source_to_cached("package Row;\nsub new { my $class = shift; my $self = bless({}, $class); return $self }\n1;\n", "Row");
@@ -3601,10 +3614,8 @@ fn a_call_on_a_string_naming_a_class_has_a_value_with_rows_on() {
             &format!("package Tab;\nsub new {{ my $class = shift; return bless({{}}, $class) }}\nsub row_class {{ return 'Row' }}\nsub add {{ my ($s, $x, $n) = @_; {body} return $n }}\n1;\n"),
             "Tab",
         );
-        let [off, on] = read_rows_off_and_on(&[&tab, &row], src, "$r", tree_sitter::Point::new(2, 0));
-        for (rows, t) in [("off", &off), ("on", &on)] {
-            assert!(t.as_ref().is_none_or(|t| !t.is_never()), "{body}: rows {rows}: {t:?}");
-        }
+        let r = answer_from_rows(&[&tab, &row], src, "$r", tree_sitter::Point::new(2, 0));
+        assert_eq!(r, Some(InferredType::Unknown), "{body}");
     }
 }
 
