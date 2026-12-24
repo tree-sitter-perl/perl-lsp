@@ -752,7 +752,8 @@ bitflags::bitflags! {
         const WRITER = 1 << 14;
         /// A method's receiver parameter (python `self`/`cls`): the object,
         /// not a member, though it sits inside the class body. Minted from
-        /// a capture, never spelled as an attribute.
+        /// a capture, never spelled as an attribute. A guessed Perl head
+        /// carries no flag: readers ask `FileAnalysis::is_receiver`.
         const RECEIVER = 1 << 15;
         /// A `Class` symbol that is a trait (php): its members are composed
         /// into the class that uses it, which never makes the trait an
@@ -1579,20 +1580,33 @@ impl Symbol {
     /// optional; only a parameter a position reaches counts). One
     /// question, both answers — overload ranking asks the symbol, never the
     /// shape (rule #10). `None` for non-callables.
-    pub fn param_arity(&self) -> Option<ParamArity> {
+    ///
+    /// `params` is the symbol's parameter list as its file settles it
+    /// (`FileAnalysis::param_arity` passes it).
+    pub(crate) fn param_arity_with(&self, params: Option<&[ParamInfo]>) -> Option<ParamArity> {
         if let Some(a) = self.arity {
             return Some(a);
         }
-        if let SymbolDetail::Sub { params, .. } = &self.detail {
+        if let Some(params) = params {
             // A by-name parameter is not a place in the argument list: its
             // key and value ride in whatever count the call passes.
-            let placed = |p: &&ParamInfo| p.pass.takes_position() && !p.pass.is_rest() && !p.is_invocant;
+            let placed = |p: &&ParamInfo| p.pass.takes_position() && !p.pass.is_rest() && !p.is_invocant();
             let total = params.iter().filter(placed).count();
             let required = params.iter().filter(placed).filter(|p| p.default.is_none()).count();
             let variadic = params.iter().any(|p| p.pass.is_rest() || p.pass == ParamPass::Named);
             return Some(ParamArity { total, required, variadic });
         }
         None
+    }
+
+    /// The arity the source states, with no body read: a guessed head is
+    /// a place, as a call that says nothing of it fills it. What the
+    /// Surface projects, which a bag-evicted copy must project alike.
+    pub fn stated_param_arity(&self) -> Option<ParamArity> {
+        match &self.detail {
+            SymbolDetail::Sub { params, .. } => self.param_arity_with(Some(params)),
+            _ => self.param_arity_with(None),
+        }
     }
 
     /// True when this symbol is a presentation duplicate that symbol-listing
@@ -2126,14 +2140,12 @@ pub struct ParamInfo {
     /// only a place reaches.
     #[serde(default)]
     pub key: Option<String>,
-    /// True when this param is the implicit receiver of the call,
-    /// supplied by the caller via `$obj->method(...)` rather than
-    /// written in the argument list. Sig help, hover, and outline
-    /// drop invocant params so users see what they actually type.
-    /// Whoever constructs the ParamInfo is responsible for setting
-    /// this — the core never infers it from the name.
+    /// Whether this param is the implicit receiver of the call, supplied
+    /// by the caller via `$obj->method(...)` rather than written in the
+    /// argument list. Whoever constructs the ParamInfo states it; the
+    /// core never infers it from the name.
     #[serde(default)]
-    pub is_invocant: bool,
+    pub invocant: Invocant,
     /// Where the parameter is BOUND: its signature token, or the `my (…) =
     /// @_` / `my $x = shift` declaration that unpacks it. Minted where the
     /// extractor reads that token (rule #11), so every parameter-anchored
@@ -2144,13 +2156,35 @@ pub struct ParamInfo {
     pub binding_site: Option<Point>,
 }
 
+/// Whether a parameter is its callable's receiver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Invocant {
+    #[default]
+    No,
+    /// The callable says so: a `method`, a pack's receiver, a plugin's
+    /// signature, a name that says invocant.
+    Stated,
+    /// A named sub's first parameter that only the package says is its
+    /// invocant: a call says what it passes, and every other reader asks
+    /// the sub's body (`FileAnalysis::params_of`, `Question::ReadsAsMethod`,
+    /// whose witnesses sit on this scope).
+    Guessed(ScopeId),
+}
+
 impl ParamInfo {
+    /// Whether the callable states this param is its receiver. A guessed
+    /// head is not: a call binds it by what it passes, and a reader with
+    /// no call settles it first (`FileAnalysis::params_of`).
+    pub fn is_invocant(&self) -> bool {
+        self.invocant == Invocant::Stated
+    }
+
     /// The name a call may write this parameter's argument under
     /// (`f(name: …)`): its key, where it takes one argument by name. A
     /// collecting parameter (`**kw`) takes the names no parameter does,
     /// so it has no label of its own, and the invocant is never written.
     pub fn label(&self) -> Option<&str> {
-        if self.pass.takes_name() && !self.pass.is_rest() && !self.is_invocant {
+        if self.pass.takes_name() && !self.pass.is_rest() && !self.is_invocant() {
             self.key.as_deref()
         } else {
             None
@@ -2298,8 +2332,8 @@ pub fn names_start(params: &[ParamInfo], receiver: Option<ReceiverParam>) -> Opt
 /// whoever calls it supplies it.
 fn written_params(params: &[ParamInfo], receiver: Option<ReceiverParam>) -> impl Iterator<Item = (usize, &ParamInfo)> {
     let first_is_receiver =
-        receiver == Some(ReceiverParam::First) && !params.iter().any(|p| p.is_invocant);
-    params.iter().enumerate().filter(move |(j, p)| !p.is_invocant && !(first_is_receiver && *j == 0))
+        receiver == Some(ReceiverParam::First) && !params.iter().any(ParamInfo::is_invocant);
+    params.iter().enumerate().filter(move |(j, p)| !p.is_invocant() && !(first_is_receiver && *j == 0))
 }
 
 /// How a call's arguments bind to a parameter: by place, by name, or as

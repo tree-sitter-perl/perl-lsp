@@ -461,7 +461,7 @@ fn signature_params_carry_how_a_call_passes_them() {
         ("$k".to_string(), None, ParamPass::Named),
         ("%opts".to_string(), None, ParamPass::RestNamed),
     ]);
-    let arity = fa.symbols().iter().find(|s| s.name == "f").unwrap().param_arity().unwrap();
+    let arity = fa.param_arity(fa.symbols().iter().find(|s| s.name == "f").unwrap()).unwrap();
     assert_eq!((arity.total, arity.required, arity.variadic), (1, 1, true));
 }
 

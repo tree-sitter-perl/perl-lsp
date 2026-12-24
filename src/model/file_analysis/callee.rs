@@ -52,6 +52,30 @@ impl Callee {
         }
     }
 
+    /// The callee's parameters as its own file reads them
+    /// (`FileAnalysis::params_of`): a call binds a head its body reads as
+    /// the invocant past its written arguments, as it does a stated one.
+    /// `None` when no source declares the callee.
+    pub fn params(&self, origin: &FileAnalysis, index: Option<&dyn CrossFileLookup>) -> Option<Vec<ParamInfo>> {
+        let declared = |s: &Symbol| matches!(s.detail, SymbolDetail::Sub { .. } | SymbolDetail::Handler { .. });
+        match self.at.as_ref()? {
+            CalleeAt::Here(id) => Some(origin.symbol(*id)).filter(|s| declared(s)).map(|s| origin.params_of(s).into_owned()),
+            CalleeAt::Installed { .. } => None,
+            CalleeAt::There { module, span } => {
+                let idx = index?;
+                let find = |fa: &FileAnalysis| fa.symbols().iter().find(|s| s.selection_span == *span && declared(s)).map(|s| fa.params_of(s).into_owned());
+                // Only a guessed head reads the body: the bag comes along
+                // only then.
+                let symbols = idx.symbols_present(module);
+                let guessed = symbols.symbols().iter().find(|s| s.selection_span == *span && declared(s)).is_some_and(|s| match &s.detail {
+                    SymbolDetail::Sub { params, .. } => params.iter().any(|p| matches!(p.invocant, Invocant::Guessed(_))),
+                    _ => false,
+                });
+                if guessed { find(&idx.whole_present(module)) } else { find(&symbols) }
+            }
+        }
+    }
+
     /// The owners the call's keys may be declared under: the declared
     /// callable's own input first — an inherited method's keys are its
     /// declaring class's — then the input the call names, under which a
@@ -104,17 +128,14 @@ impl Callee {
         if let Some(CalleeAt::Installed { names_at }) = self.at {
             return names_at.map(|n| Some(n as usize));
         }
-        match self.symbol(origin, index).map(|s| s.detail) {
-            Some(SymbolDetail::Sub { params, .. } | SymbolDetail::Handler { params, .. }) => names_start(&params, self.receiver),
-            _ => None,
-        }
+        self.params(origin, index).and_then(|params| names_start(&params, self.receiver))
     }
 
     fn slot_at(&self, origin: &FileAnalysis, index: Option<&dyn CrossFileLookup>, place: Option<u32>) -> InputSlot {
         let Some(place) = place else { return InputSlot::Named };
-        match self.symbol(origin, index).map(|s| s.detail) {
-            Some(SymbolDetail::Sub { params, .. } | SymbolDetail::Handler { params, .. }) => slot_at_place(&params, self.receiver, place),
-            _ => InputSlot::Named,
+        match self.params(origin, index) {
+            Some(params) => slot_at_place(&params, self.receiver, place),
+            None => InputSlot::Named,
         }
     }
 
@@ -166,11 +187,7 @@ impl Callee {
     /// constructor key a framework declares. A parameter taken only by
     /// place mints a key no call may pass.
     pub fn labels(&self, origin: &FileAnalysis, index: Option<&dyn CrossFileLookup>) -> Vec<String> {
-        let sym = self.symbol(origin, index);
-        let params: &[ParamInfo] = match sym.as_ref().map(|s| &s.detail) {
-            Some(SymbolDetail::Sub { params, .. } | SymbolDetail::Handler { params, .. }) => params,
-            _ => &[],
-        };
+        let params = self.params(origin, index).unwrap_or_default();
         let mut out: Vec<String> = params.iter().filter_map(ParamInfo::label).map(str::to_string).collect();
         // A parameter taken only by place is spelled as the key it mints.
         let refused = |k: &str| params.iter().any(|p| p.label().is_none() && !p.pass.is_rest() && p.name == k);

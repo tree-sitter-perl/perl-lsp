@@ -197,11 +197,10 @@ impl<'a> SubInfo<'a> {
         self.primary.span.start.row as u32
     }
 
-    pub fn params(&self) -> &'a [ParamInfo] {
-        match &self.primary.detail {
-            SymbolDetail::Sub { params, .. } => params,
-            _ => &[],
-        }
+    /// The parameters as the callable's own file reads them
+    /// (`FileAnalysis::params_of`).
+    pub fn params(&self) -> std::borrow::Cow<'a, [ParamInfo]> {
+        self.analysis.params_of(self.primary)
     }
 
     pub fn is_method(&self) -> bool {

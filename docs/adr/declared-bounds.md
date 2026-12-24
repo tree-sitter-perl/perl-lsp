@@ -238,6 +238,18 @@ reads `$e` as what a caller passes, never as a `T`, where a meet with the
 guessed `T` left nothing. A declared bound is what the value is meant to
 be, so a guard under one still meets it.
 
+Whether the first parameter is the invocant is the same question wherever
+it is asked. The parameter carries `Invocant::Guessed`, and every reader
+settles it with the sub's own bag: signature help, completion, the outline
+and the dump through `FileAnalysis::params_of`, inlay hints and semantic
+tokens through `FileAnalysis::is_receiver` (a stated receiver keeps
+`SymbolFlags::RECEIVER`), arity through `FileAnalysis::param_arity`, and a
+call binding its arguments through `Callee::params`, so a plain call skips
+a head the body reads as the invocant just as it skips a stated one. The
+build cannot ask: it places a call's keys past a guessed head only at the
+read (the callee is left unnamed, as for one another file declares), and
+keys no input off one.
+
 ## What a parameter takes
 
 Signature help, an argument slot's expected type and `param_inferred_type`

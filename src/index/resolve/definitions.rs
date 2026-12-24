@@ -279,7 +279,7 @@ impl<'a> CandidateSet<'a> {
     /// deterministic. `None` (fall through to single-def resolution) unless the
     /// call carries an arg count AND ≥2 same-name callables are in scope — so
     /// non-overloaded resolution is untouched. The arity FUEL is structural
-    /// (`Symbol::param_arity` / `Ref::arg_count`); the fit rule lives on
+    /// (`FileAnalysis::param_arity` / `Ref::arg_count`); the fit rule lives on
     /// `ParamArity::fit`.
     pub(super) fn overload_arity_definitions(&self) -> Option<Vec<RefLocation>> {
         if !self.pack {
@@ -362,7 +362,7 @@ impl<'a> CandidateSet<'a> {
                 && matches!(s.kind, SymKind::Sub | SymKind::Method)
                 && pkg_ok(s.package.as_deref())
         }) {
-            let fit = s.param_arity().map(|a| a.fit(argc)).unwrap_or(0);
+            let fit = analysis.param_arity(s).map(|a| a.fit(argc)).unwrap_or(0);
             push(owner_matched(s.package.as_deref()), fit, has_body(analysis, s), true, &self.origin_key, s.selection_span, &mut cands);
         }
         // The receiver class's OWN cached file. A member method is not
@@ -381,7 +381,7 @@ impl<'a> CandidateSet<'a> {
                         && matches!(s.kind, SymKind::Sub | SymKind::Method)
                         && pkg_ok(s.package.as_deref())
                 }) {
-                    let fit = s.param_arity().map(|a| a.fit(argc)).unwrap_or(0);
+                    let fit = whole.param_arity(s).map(|a| a.fit(argc)).unwrap_or(0);
                     push(owner_matched(s.package.as_deref()), fit, has_body(&whole, s), false, &key, s.selection_span, &mut cands);
                 }
             }
@@ -410,7 +410,7 @@ impl<'a> CandidateSet<'a> {
                         && matches!(s.kind, SymKind::Sub | SymKind::Method)
                         && pkg_ok(s.package.as_deref())
                 }) {
-                    let fit = s.param_arity().map(|a| a.fit(argc)).unwrap_or(0);
+                    let fit = whole.param_arity(s).map(|a| a.fit(argc)).unwrap_or(0);
                     push(owner_matched(s.package.as_deref()), fit, has_body(&whole, s), false, &key, s.selection_span, &mut cands);
                 }
             }

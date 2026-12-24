@@ -282,7 +282,7 @@ impl From<EmittedParam> for ParamInfo {
             name: p.name,
             default: p.default,
             pass,
-            key: None, is_invocant: p.is_invocant,
+            key: None, invocant: if p.is_invocant { crate::model::file_analysis::Invocant::Stated } else { crate::model::file_analysis::Invocant::No },
             // A plugin-declared signature: nothing in the source binds it.
             binding_site: None,
         }

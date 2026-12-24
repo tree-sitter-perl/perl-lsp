@@ -137,7 +137,7 @@ fn params_of(ad: &Adorned, sig: &Event) -> Option<Vec<crate::model::file_analysi
             }),
             key: (pass.takes_name() && !pass.is_rest() && !receiver).then(|| name.text.clone()),
             pass,
-            is_invocant: receiver,
+            invocant: if receiver { crate::model::file_analysis::Invocant::Stated } else { crate::model::file_analysis::Invocant::No },
             binding_site: Some(name.start),
         });
     }

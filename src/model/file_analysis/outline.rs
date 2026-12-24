@@ -205,7 +205,7 @@ impl FileAnalysis {
             }
             // The method receiver (`self`/`cls`) is tagged with the class by
             // the sticky context but isn't outline structure.
-            if sym.flags.contains(SymbolFlags::RECEIVER) {
+            if self.is_receiver(sym) {
                 continue;
             }
             // Local variables — navigation targets (goto-def, hover) but not
@@ -255,7 +255,7 @@ impl FileAnalysis {
                     // says "helper". Its detail is then the parameters.
                     let default_word = if matches!(sym.kind, SymKind::Method) { "method" } else { "sub" };
                     let params = match &sym.detail {
-                        SymbolDetail::Sub { params, .. } => outline_params(params),
+                        SymbolDetail::Sub { .. } => outline_params(&self.params_of(sym)),
                         _ => None,
                     };
                     let (label, outline_detail) = if sym.presentation.verb().is_some() {
@@ -403,7 +403,7 @@ impl FileAnalysis {
         for sym in &self.symbols {
             match sym.kind {
                 SymKind::Variable | SymKind::Field => {
-                    let is_self = sym.flags.contains(SymbolFlags::RECEIVER);
+                    let is_self = self.is_receiver(sym);
                     let (sigil, is_readonly, is_param) = match &sym.detail {
                         // Anchored on a use, not a declaration: the use's
                         // own ref carries the token.
@@ -484,7 +484,7 @@ impl FileAnalysis {
                     let is_self = r
                         .resolved_symbol()
                         .and_then(|sid| self.symbols.get(sid.0 as usize))
-                        .is_some_and(|s| s.flags.contains(SymbolFlags::RECEIVER));
+                        .is_some_and(|s| self.is_receiver(s));
                     let token_type = if is_self { TOK_KEYWORD } else { TOK_VARIABLE };
                     // Don't add sigil modifier for $self/$class — it would override the keyword color
                     let mut mods = if is_self { 0 } else { sigil_modifier(sigil) };
@@ -565,6 +565,6 @@ impl FileAnalysis {
 
 /// The non-invocant parameters as the outline's detail: `($o, %opts)`.
 fn outline_params(params: &[ParamInfo]) -> Option<String> {
-    let visible: Vec<&str> = params.iter().filter(|p| !p.is_invocant).map(|p| p.name.as_str()).collect();
+    let visible: Vec<&str> = params.iter().filter(|p| !p.is_invocant()).map(|p| p.name.as_str()).collect();
     (!visible.is_empty()).then(|| format!("({})", visible.join(", ")))
 }
