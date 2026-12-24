@@ -3011,6 +3011,27 @@ def f():
     assert_eq!(got, ["tuple[Numeric, String]", "list[Numeric|String]", "tuple[]", "{ a: Numeric, b: String, c: Numeric }"]);
 }
 
+/// What stands before the position stays; a computed one may be the front.
+#[test]
+fn a_list_edit_past_the_front_keeps_what_stands_before_it() {
+    let src = "\
+def f(n):
+    a = ['a', 1]
+    a.insert(1, 2)
+    b = ['a', 1]
+    b.pop(1)
+    c = ['a', 1]
+    del c[1]
+    d = ['a', 1]
+    d.insert(n, 2)
+    return 0
+";
+    let fa = py_in(src, None);
+    let shown = |v: &str| fa.inferred_type_via_bag(v, Point::new(9, 4)).map(|t| fa.render_type(&t)).unwrap_or_default();
+    let got: Vec<String> = ["a", "b", "c", "d"].iter().map(|v| shown(v)).collect();
+    assert_eq!(got, ["Sequence<String, Numeric…>", "Sequence<String, Numeric…>", "Sequence<String, Numeric|None…>", "list[Numeric|String]"]);
+}
+
 /// `del` and `pop` of a literal key take the element out, as python does
 /// (python 3, run offline: `{'k': 1}`, `{'k': 1, 'n': {}}`, `{'k': 1}`,
 /// `[2, 3]`); a level above the removed one is not made. A slot taken out

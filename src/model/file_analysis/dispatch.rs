@@ -1062,9 +1062,11 @@ pub enum WriteKey {
     Prepend,
     /// The values of a list added at the end (`xs.extend(ys)`).
     Extend,
-    /// A value added at a position the write computes, or values taken out
-    /// at one (`splice`, `xs.insert(i, v)`): how many it holds is unknown.
-    Insert,
+    /// A value added at a position past the front, or values taken out at
+    /// one (`splice`, `xs.insert(i, v)`): how many it holds is unknown. The
+    /// positions before the number held stay as they are: the one written
+    /// (`xs.insert(1, v)`), 0 where the write computes it.
+    Insert(u32),
     /// Every entry taken out (`xs.clear()`, `d.clear()`).
     Clear,
     /// The keys of a map merged in, a later key replacing an earlier one
@@ -1127,7 +1129,7 @@ impl WriteKey {
             | WriteKey::Pop
             | WriteKey::Prepend
             | WriteKey::Extend
-            | WriteKey::Insert
+            | WriteKey::Insert(_)
             | WriteKey::Reorder => PathStep::Array(Slots::All),
             // Whatever the value refers to, its kind unsaid.
             WriteKey::Unknown | WriteKey::AnyEntry | WriteKey::Clear | WriteKey::Admits(_) | WriteKey::Remove => PathStep::Deref,

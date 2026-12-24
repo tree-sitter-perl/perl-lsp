@@ -119,6 +119,21 @@ fn a_splice_that_replaces_the_front_puts_its_value_there() {
     assert_eq!(given("splice @_, 0, 2, 'a'; my $x = $_[0]; return $x").as_deref(), Some("String"));
 }
 
+#[test]
+fn a_splice_past_the_front_leaves_the_object_first() {
+    assert_eq!(called_on("splice @_, 1, 1; $_[0]->len").as_deref(), Some("R"));
+}
+
+#[test]
+fn a_value_spliced_in_past_the_front_leaves_the_object_first() {
+    assert_eq!(called_on("splice @_, 1, 0, 'a'; $_[0]->len").as_deref(), Some("R"));
+}
+
+#[test]
+fn a_splice_at_a_computed_offset_may_move_the_front() {
+    assert_eq!(called_on("splice @_, $main::i, 1; $_[0]->len"), None);
+}
+
 /// What `R->new->f(<args>)` gives where `f` runs `edit` and then returns
 /// `'s'` for `@_ == 1` and a `Dur` otherwise.
 fn guarded(edit: &str, args: &str) -> Option<String> {
@@ -131,6 +146,11 @@ fn guarded(edit: &str, args: &str) -> Option<String> {
 #[test]
 fn a_count_test_after_a_splice_counts_what_it_took() {
     assert_eq!(guarded("splice @_, 0, 2", "1, 2").as_deref(), Some("String"));
+}
+
+#[test]
+fn a_count_test_after_a_splice_past_the_front_counts_what_it_took() {
+    assert_eq!(guarded("my $self = shift; splice @_, 1, 1", "1, 2").as_deref(), Some("String"));
 }
 
 #[test]

@@ -662,7 +662,7 @@ impl<'a> Builder<'a> {
         let edit = match edit {
             WriteKey::Append => super::visit_use::IsaEdit::Append,
             WriteKey::Prepend => super::visit_use::IsaEdit::Prepend,
-            WriteKey::Insert => {
+            WriteKey::Insert(_) => {
                 let operand = |i: usize| {
                     rest.get(i).map(|n| n.utf8_text(self.source).ok().and_then(|t| t.trim().parse::<i64>().ok()))
                 };
@@ -1230,7 +1230,7 @@ impl<'a> Builder<'a> {
     /// value read where the list is read, or where one of them may give a
     /// list (`push @q, f(), 3`), one delta of the list they are written as.
     /// A `splice` at the front is the shifts and the `unshift` it stands for
-    /// (`front_splice`). The array is a named one, the
+    /// (its offset 0, its length a literal). The array is a named one, the
     /// array a scalar refers to (`@$r`, `@{$r}`), or the one an element holds
     /// (`@{ $h->{k} }`, `$h->{k}->@*`), which the edit writes below.
     pub(super) fn record_list_edit(&mut self, call: Node<'a>, array: Node<'a>, key: crate::model::file_analysis::WriteKey, values: &[Node<'a>]) {
@@ -1239,26 +1239,26 @@ impl<'a> Builder<'a> {
         for v in values {
             self.emit_expr_witness(*v);
         }
-        let front = if key == WriteKey::Insert { self.front_splice(values) } else { None };
-        // `splice`'s values follow its offset and length.
-        let added = match key {
-            WriteKey::Append | WriteKey::Prepend => values,
-            WriteKey::Insert => values.get(2..).unwrap_or_default(),
-            _ => &[],
-        };
-        let (mut edits, key) = match front {
-            Some(FrontSplice::Takes(n)) => (vec![(WriteKey::Shift, None); n], WriteKey::Prepend),
-            Some(FrontSplice::TakesAll) => (vec![(WriteKey::Clear, None)], WriteKey::Prepend),
-            None => (Vec::new(), key),
+        let (mut edits, key, added) = match key {
+            // Its values follow its offset and length.
+            WriteKey::Insert(_) => {
+                let added = values.get(2..).unwrap_or_default();
+                match self.splice_written(values) {
+                    (Some(0), Taken::Count(n)) if n <= super::visit_decl::MAX_UNPACKED_PLACES => (vec![(WriteKey::Shift, None); n], WriteKey::Prepend, added),
+                    (Some(0), Taken::Rest) => (vec![(WriteKey::Clear, None)], WriteKey::Prepend, added),
+                    (offset, _) => {
+                        let key = WriteKey::Insert(offset.and_then(|n| u32::try_from(n).ok()).unwrap_or(0));
+                        (if added.is_empty() { vec![(key.clone(), None)] } else { Vec::new() }, key, added)
+                    }
+                }
+            }
+            WriteKey::Append | WriteKey::Prepend if !values.is_empty() => (Vec::new(), key, values),
+            key => (vec![(key.clone(), None)], key, &[][..]),
         };
         let entries: Vec<_> = added.iter().map(|v| self.list_entry(*v)).collect();
         // One delta per value, in the order the values stand once added:
         // `unshift @a, 1, 2` puts 2 in front first.
-        if added.is_empty() {
-            if front.is_none() {
-                edits.push((key, None));
-            }
-        } else if entries.iter().all(|e| e.gives == EntryGives::One) {
+        if entries.iter().all(|e| e.gives == EntryGives::One) {
             let mut ones: Vec<_> = entries.into_iter().map(|e| (key.clone(), Some(WrittenValue::Of(e.value)))).collect();
             if key == WriteKey::Prepend {
                 ones.reverse();
@@ -1270,22 +1270,14 @@ impl<'a> Builder<'a> {
         self.record_container_edits(call, array, self.current_scope(), edits);
     }
 
-    /// What a `splice` whose operands after the array are `operands` takes
-    /// off the front: `splice @a, 0, 2` is two shifts, `splice @a, 0` takes
-    /// everything. `None` where it is written to start elsewhere, or its
-    /// length is not a small literal.
-    /// TODO(splice-position): `splice @a, 1, 0, $x` leaves the first slot
-    /// alone, and reads as if it might have changed it. Rule:
-    /// `WriteKey::Insert` carries its offset and length where both are
-    /// literal, and the slots before it stay.
-    pub(super) fn front_splice(&self, operands: &[Node<'a>]) -> Option<FrontSplice> {
-        let literal = |n: &Node<'a>| n.utf8_text(self.source).ok()?.trim().parse::<usize>().ok();
-        match operands {
-            [] => Some(FrontSplice::TakesAll),
-            [offset] if literal(offset)? == 0 => Some(FrontSplice::TakesAll),
-            [offset, length, ..] if literal(offset)? == 0 => literal(length).filter(|n| *n <= super::visit_decl::MAX_UNPACKED_PLACES).map(FrontSplice::Takes),
-            _ => None,
-        }
+    /// Where a `splice` whose operands after the array are `operands` starts
+    /// and what it takes, `None` and `Computed` where that is computed: an
+    /// offset left out is 0, a length left out takes the rest.
+    fn splice_written(&self, operands: &[Node<'a>]) -> (Option<usize>, Taken) {
+        let literal = |n: &Node<'a>| n.utf8_text(self.source).ok().and_then(|t| t.trim().parse::<usize>().ok());
+        let offset = operands.first().map_or(Some(0), literal);
+        let taken = operands.get(1).map_or(Taken::Rest, |n| literal(n).map_or(Taken::Computed, Taken::Count));
+        (offset, taken)
     }
 
     /// How many values the call `node` leaves `@_` short by, where it edits
@@ -1310,8 +1302,10 @@ impl<'a> Builder<'a> {
             WriteKey::Pop => Some(back(1)),
             WriteKey::Prepend => count(operands).map(|n| front(-n)),
             WriteKey::Append => count(operands).map(|n| back(-n)),
-            WriteKey::Insert => match self.front_splice(operands) {
-                Some(FrontSplice::Takes(n)) => count(&operands[2..]).map(|added| front(n as i64 - added)),
+            WriteKey::Insert(_) => match self.splice_written(operands) {
+                (Some(offset), Taken::Count(n)) => {
+                    count(&operands[2..]).map(|added| n as i64 - added).map(|n| if offset == 0 { front(n) } else { back(n) })
+                }
                 _ => None,
             },
             _ => None,
@@ -1868,9 +1862,10 @@ pub(super) struct ArgsTaken {
     pub(super) back: i64,
 }
 
-/// What a `splice` at the front of an array takes off it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum FrontSplice {
-    Takes(usize),
-    TakesAll,
+/// How many values a `splice` is written to take out.
+enum Taken {
+    Count(usize),
+    /// Everything from its offset on: no length is written.
+    Rest,
+    Computed,
 }

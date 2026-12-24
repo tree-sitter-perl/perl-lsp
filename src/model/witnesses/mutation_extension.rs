@@ -311,7 +311,7 @@ fn extend_on_stack(
     // on them, and values it holds by name added to a list splice or are
     // one value as they solve: either way the write is a term the solver
     // applies.
-    let spliced = matches!(hops.last(), Some(WriteKey::Append | WriteKey::Prepend | WriteKey::Extend | WriteKey::Insert | WriteKey::Merge))
+    let spliced = matches!(hops.last(), Some(WriteKey::Append | WriteKey::Prepend | WriteKey::Extend | WriteKey::Insert(_) | WriteKey::Merge))
         && vtype.is_some_and(InferredType::holds_solver_name);
     if spliced || names_only_held(shape) {
         *shape = super::solver::engine::mint_aux(
@@ -501,7 +501,7 @@ fn extend_on_stack(
                 // A list write on a hash: where a list is a map it lands on
                 // some key, as a computed key does; elsewhere it dies, so the
                 // hash it found is all this arm leaves.
-                WriteKey::Index(_) | WriteKey::AnyIndex | WriteKey::Append | WriteKey::Prepend | WriteKey::Insert | WriteKey::Extend => {
+                WriteKey::Index(_) | WriteKey::AnyIndex | WriteKey::Append | WriteKey::Prepend | WriteKey::Insert(_) | WriteKey::Extend => {
                     if !order.holds(crate::model::file_analysis::Subsumption::ListIntoMap) {
                         return false;
                     }
@@ -601,7 +601,11 @@ fn extend_on_stack(
             // A slot taken out leaves the others at positions and a length
             // no longer known, and undef where one was (the solver's rule).
             if rest == [WriteKey::Remove] && matches!(first, WriteKey::Index(_) | WriteKey::AnyIndex | WriteKey::AnyEntry) {
-                return extend_in_place(shape, &[WriteKey::Insert], Some(&InferredType::Undef), false, order);
+                let at = match first {
+                    WriteKey::Index(i) => u32::try_from(*i).unwrap_or(0),
+                    _ => 0,
+                };
+                return extend_in_place(shape, &[WriteKey::Insert(at)], Some(&InferredType::Undef), false, order);
             }
             if !rest.is_empty() {
                 // A position nothing names, with hops below: every slot may
@@ -648,14 +652,18 @@ fn extend_on_stack(
                     grown(shape, vec![vtype.cloned().unwrap_or(InferredType::Unknown), InferredType::Sequence(as_values)], order)
                 }
                 WriteKey::Extend => extend_in_place(shape, &[WriteKey::Append], Some(&values(vtype)), replaces, order),
-                WriteKey::Insert => {
+                WriteKey::Insert(at) => {
+                    let stays = seq.prefix().len().min(*at as usize);
                     let added = vtype.map(|v| {
                         let list = values(Some(v));
                         list.spread(order).map_or(list, |s| s.any_element(order).unwrap_or(InferredType::Unknown))
                     });
-                    let all: Vec<InferredType> = seq.slots().iter().map(|h| h.open().into_owned()).chain(added).collect();
-                    let one = crate::model::file_analysis::join_all(&all, order).unwrap_or(InferredType::Unknown);
-                    *seq = Seq::new(Vec::new(), vec![Held::new(one)], Vec::new(), seq.form);
+                    let after: Vec<InferredType> = seq.slots()[stays..].iter().map(|h| h.open().into_owned()).chain(added).collect();
+                    if after.is_empty() {
+                        return false;
+                    }
+                    let one = crate::model::file_analysis::join_all(&after, order).unwrap_or(InferredType::Unknown);
+                    *seq = Seq::new(seq.slots()[..stays].to_vec(), vec![Held::new(one)], Vec::new(), seq.form);
                     true
                 }
                 WriteKey::Clear => {
@@ -1121,7 +1129,7 @@ pub(super) fn vivify(hops: &[WriteKey], vtype: Option<&InferredType>, open: bool
         | WriteKey::Unknown
         | WriteKey::AnyEntry
         | WriteKey::Extend
-        | WriteKey::Insert
+        | WriteKey::Insert(_)
         | WriteKey::Merge
         | WriteKey::Reorder
         | WriteKey::Default(_)

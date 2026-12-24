@@ -2109,7 +2109,7 @@ pub fn write_closed(
     // spreads only a list of values. Owner: the solver port thread.
     let spread;
     let value = match (hops.last(), value) {
-        (Some(crate::model::file_analysis::WriteKey::Insert), Some(v)) => {
+        (Some(crate::model::file_analysis::WriteKey::Insert(_)), Some(v)) => {
             spread = v.dereferenced(false);
             spread.as_ref().or(Some(v))
         }

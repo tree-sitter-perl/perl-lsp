@@ -95,7 +95,8 @@ fn writes() -> Vec<Write> {
         w(&[Prepend], true),
         w(&[Shift], false),
         w(&[Pop], false),
-        w(&[Insert], true),
+        w(&[Insert(0)], true),
+        w(&[Insert(1)], true),
         w(&[Clear], false),
         w(&[a(), Append], true),
         w(&[a(), Pop], false),
@@ -641,7 +642,7 @@ fn a_join_nothing_reads_may_lag_when_its_system_settles() {
     let pushed = s.extend(part, vec![Step::W(Hop::Append)], chain);
     let all = s.join(&[pushed]);
     s.fill_hole(chain, all);
-    let put_in = s.extend(pair, vec![Step::W(Hop::Insert)], any_hash);
+    let put_in = s.extend(pair, vec![Step::W(Hop::Insert(0))], any_hash);
     let all = s.join(&[put_in, given]);
     s.fill_hole(pair, all);
     let second = s.read(pair, &[Step::Index(1)]);

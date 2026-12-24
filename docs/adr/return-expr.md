@@ -309,7 +309,8 @@ states, exactly as before.
   first slot. So the object answers until something moves the front, on one
   path or all, and a body's `$_[0]` after its `shift` is the first argument.
   A `splice` written at offset 0 with a literal length is the shifts and the
-  `unshift` it stands for (`front_splice`); any other opens the whole list.
+  `unshift` it stands for; one past the front leaves the slots before its
+  literal offset (`WriteKey::Insert`), and a computed offset opens the list.
 - **A parameter sits at its argument's place.** `my (undef, $x) = @_`,
   `shift; my $x = shift` and `$_[1]` each leave a nameless `$` where nothing
   names the argument, as `sub f ($, $x)` does.
@@ -377,7 +378,7 @@ innermost one in force that tests the argument count, so an early
 `return X unless @_;` guards the rest of the body as `AtLeast(1)`.
 A guard tests what is left of `@_`, and a band counts the arguments past
 the invocant, so each value taken off `@_` (`Builder::args_taken`: `shift`,
-`pop`, a `splice` at the front) on every path before the
+`pop`, a `splice` of literal offset and length) on every path before the
 guard (none under a branch, loop, modifier, ternary, the right side of a
 short-circuit or a nested sub) beyond the invocant's moves the band up by
 one, and each value added moves it down; an edit of unknown length leaves

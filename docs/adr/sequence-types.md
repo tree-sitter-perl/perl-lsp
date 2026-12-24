@@ -343,8 +343,9 @@ computed key on a map and a computed index on a list, since `$a[$k]` and
 `xs[i]` do not say which) or a `@drill.append` (`$a[] = v`). A call that
 edits a list or map in place is an `@edit.<what>` over its `@edit.list`:
 `append` / `prepend` a value at an end, `shift` / `pop` one off, `extend`
-by a list's values, `insert` at a position the call computes (`splice`,
-`xs.insert(i, v)`: how many values it holds is unknown after; a `splice`
+by a list's values, `insert` past the front (`splice`,
+`xs.insert(i, v)`: how many values it holds is unknown after, and the slots before a
+written position, `@edit.at`, stay; a `splice`
 written at the front is the shifts and `unshift` it stands for), `clear`,
 `merge` a map's keys (`d.update(e)`), `default` a literal key
 (`d.setdefault('k', v)`), `remove` one (`d.pop('k')`) and `reorder` (the sorts: the same values, each

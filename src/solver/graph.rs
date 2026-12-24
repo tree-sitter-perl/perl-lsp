@@ -673,7 +673,8 @@ pub enum Hop {
     Prepend,
     Shift,
     Pop,
-    Insert,
+    /// `WriteKey::Insert`: the positions before the number held stay.
+    Insert(u32),
     /// The values of the list written added at the end (last on the path).
     Extend,
     /// The keys of the value written land on the map: a named key over the
@@ -2211,7 +2212,7 @@ impl Core {
             Op::Read(b, Step::Single | Step::P(PStep::Entries(..))) => vec![*b],
             // the values a list is given are its own, and a list operator's
             // are those of the list it reads
-            Op::Extend(b, path, x) if matches!(path[..], [Step::W(Hop::Append | Hop::Prepend | Hop::Insert | Hop::Extend)]) => vec![*b, *x],
+            Op::Extend(b, path, x) if matches!(path[..], [Step::W(Hop::Append | Hop::Prepend | Hop::Insert(_) | Hop::Extend)]) => vec![*b, *x],
             Op::Read(b, Step::P(PStep::Values | PStep::List(_))) => vec![*b],
             Op::Extend(b, _, _) => vec![*b],
             Op::Below(site) => vec![self.sites[&site.e].0],
@@ -5028,7 +5029,7 @@ impl Core {
         if let [Hop::Admits(n)] = hops {
             return self.admitted(v, *n);
         }
-        if let (Some(x), [h @ (Hop::Append | Hop::Prepend | Hop::Insert)]) = (vt, hops) {
+        if let (Some(x), [h @ (Hop::Append | Hop::Prepend | Hop::Insert(_))]) = (vt, hops) {
             return self.write_spliced(vals, v, h, x, replaces, site);
         }
         if let [Hop::Merge] = hops {
@@ -5294,7 +5295,7 @@ impl Core {
                 s2.extend_from_slice(slots);
                 vec![seq(s2, lr, lf + slots.len())]
             }
-            _ if none_added && !matches!(h, Hop::Insert) => vec![a.clone()],
+            _ if none_added && !matches!(h, Hop::Insert(_)) => vec![a.clone()],
             Hop::Append => {
                 let mut all = all_of(&slots[p..]);
                 all.extend(all_of(ls));
@@ -5313,11 +5314,17 @@ impl Core {
                 s2.extend_from_slice(&slots[p + r..]);
                 vec![seq(s2, 1, sf)]
             }
-            Hop::Insert => {
-                let mut all = all_of(slots);
-                all.extend(all_of(ls));
-                let one = self.join(&all);
-                vec![seq(vec![Self::lslot(one)], 1, 0)]
+            Hop::Insert(at) => {
+                let stays = p.min(*at as usize);
+                let mut after = all_of(&slots[stays..]);
+                after.extend(all_of(ls));
+                if after.is_empty() {
+                    return vec![a.clone()];
+                }
+                let one = self.join(&after);
+                let mut s2 = slots[..stays].to_vec();
+                s2.push(Self::lslot(one));
+                vec![seq(s2, 1, 0)]
             }
             _ => vec![a.clone()],
         }
@@ -5612,7 +5619,7 @@ impl Core {
                     }
                     // where a list is a map, a list write on a map lands on
                     // some key, as a computed key does
-                    Hop::Index(_) | Hop::AnyIndex | Hop::Append | Hop::Prepend | Hop::Insert if self.cfg.rules.list_into_map => {
+                    Hop::Index(_) | Hop::AnyIndex | Hop::Append | Hop::Prepend | Hop::Insert(_) if self.cfg.rules.list_into_map => {
                         let mut h2 = hops.to_vec();
                         h2[0] = Hop::AnyKey;
                         return self.write_arm(vals, a, &h2, vt, replaces, site);
@@ -5627,7 +5634,7 @@ impl Core {
                     // a list write on a hash dies on this arm (`Not an ARRAY
                     // reference`): the arm goes on as it was, as a list arm
                     // does under a key write
-                    Hop::Index(_) | Hop::AnyIndex | Hop::Append | Hop::Prepend | Hop::Shift | Hop::Pop | Hop::Insert | Hop::Extend => return vec![a.clone()],
+                    Hop::Index(_) | Hop::AnyIndex | Hop::Append | Hop::Prepend | Hop::Shift | Hop::Pop | Hop::Insert(_) | Hop::Extend => return vec![a.clone()],
                     // nothing names a place to take out
                     Hop::Remove => return vec![a.clone()],
                     // anything else (a clear with hops below, a hop the lab does
@@ -5675,7 +5682,11 @@ impl Core {
                 // a hole, python's `del` shifts the rest down)
                 if rest == [Hop::Remove] && matches!(first, Hop::Index(_) | Hop::AnyIndex) {
                     let u = self.undef;
-                    return self.write_arm(vals, a, &[Hop::Insert], Some(u), false, site);
+                    let at = match first {
+                        Hop::Index(i) => u32::try_from(*i).unwrap_or(0),
+                        _ => 0,
+                    };
+                    return self.write_arm(vals, a, &[Hop::Insert(at)], Some(u), false, site);
                 }
                 if !rest.is_empty() {
                     let i = match first {
@@ -5704,7 +5715,7 @@ impl Core {
                         // arm goes on as it was, as a hash arm under a list write
                         Hop::Hash(_) | Hop::AnyKey | Hop::Remove | Hop::Merge | Hop::Default(_) => return vec![a.clone()],
                         // anything else with hops below may change any position
-                        Hop::Unknown | Hop::Other(_) | Hop::Admits(_) | Hop::Shift | Hop::Pop | Hop::Insert | Hop::Clear | Hop::Replaces | Hop::Extend | Hop::Reorder | Hop::AnyEntry => {
+                        Hop::Unknown | Hop::Other(_) | Hop::Admits(_) | Hop::Shift | Hop::Pop | Hop::Insert(_) | Hop::Clear | Hop::Replaces | Hop::Extend | Hop::Reorder | Hop::AnyEntry => {
                             return vec![self.join_unknown_positions(slots, r, sf, unk, true, form)];
                         }
                     };
@@ -5782,13 +5793,16 @@ impl Core {
                         slots.push(Self::lslot(one));
                         vec![seq(slots, 1, 0)]
                     }
-                    Hop::Insert => {
-                        let mut all: Vec<N> = slots.iter().map(|s| s.n).collect();
-                        if let Some(v) = vt {
-                            all.push(v);
+                    Hop::Insert(at) => {
+                        let stays = p.min(*at as usize);
+                        let after: Vec<N> = slots[stays..].iter().map(|s| s.n).chain(vt).collect();
+                        if after.is_empty() {
+                            return vec![a.clone()];
                         }
-                        let one = self.join(&all);
-                        vec![seq(vec![Self::lslot(one)], 1, 0)]
+                        let one = self.join(&after);
+                        slots.truncate(stays);
+                        slots.push(Self::lslot(one));
+                        vec![seq(slots, 1, 0)]
                     }
                     Hop::Clear => vec![seq(vec![], 0, 0)],
                     // as long as it was, any of its values in each slot
