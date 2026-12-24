@@ -26,6 +26,9 @@ pub struct ValueStore<K: Kinds> {
     /// Each node whose read was cut, with the largest budget that cut it:
     /// a read under no more is cut again, without printing it again.
     cut: HashMap<N, usize>,
+    /// Bytes `read` and `cut` hold, an estimate: a value by the nodes it
+    /// holds, so a list two reads share is counted at both.
+    read_bytes: u64,
 }
 
 /// A closed write's answer (`ValueStore::write`).
@@ -48,12 +51,14 @@ impl<K: Kinds> ValueStore<K> {
             memo: LowerMemo::default(),
             read: HashMap::default(),
             cut: HashMap::default(),
+            read_bytes: 0,
         }
     }
 
-    /// Bytes the store's cells hold.
+    /// Bytes the store holds: its cells, the lowered lists its memo keeps
+    /// alive, and the values and cuts it has read back.
     pub fn held(&self) -> u64 {
-        self.store.held
+        self.store.held.saturating_add(self.memo.bytes()).saturating_add(self.read_bytes)
     }
 
     /// `base` with `value` written at `path` (`None`: a write nothing
@@ -98,17 +103,25 @@ impl<K: Kinds> ValueStore<K> {
         crate::util::ghost_stats::count("value_store.read_miss");
         self.store.cfg.print_budget = budget;
         let cut_before = self.store.stats.print_cut;
-        let names = &self.memo.names;
+        let names = self.memo.names();
         let cell_tags: Vec<(N, u32)> = names.iter().enumerate().map(|(i, (c, _))| (*c, i as u32)).collect();
         let name = |tags: &[u32]| tags.first().and_then(|t| names.get(*t as usize)).map(|(_, n)| n.clone());
         let v = self.store.read_back::<K>(&[n], &[None], &cell_tags, Some(&name)).pop().flatten();
         if self.store.stats.print_cut > cut_before {
+            let cuts = self.cut.len();
             let b = self.cut.entry(n).or_insert(budget);
             *b = (*b).max(budget);
+            if self.cut.len() > cuts {
+                self.read_bytes = self.read_bytes.saturating_add(std::mem::size_of::<(N, usize)>() as u64);
+            }
             return None;
         }
         let printed = v.as_ref().map_or(0, printed_size);
-        self.read.insert(n, (v.clone(), printed));
+        let holds = |v: &Option<Value<K>>| (std::mem::size_of::<(N, Option<Value<K>>, usize)>() + v.as_ref().map_or(0, held_size) * std::mem::size_of::<Value<K>>()) as u64;
+        self.read_bytes = self.read_bytes.saturating_add(holds(&v));
+        if let Some((old, _)) = self.read.insert(n, (v.clone(), printed)) {
+            self.read_bytes = self.read_bytes.saturating_sub(holds(&old));
+        }
         Some(v)
     }
 }
@@ -236,8 +249,8 @@ impl<K: Kinds> ValueStore<K> {
         let roots: Vec<N> = (0..roots_len as u32).map(|i| sol.get(&i).copied().unwrap_or(self.store.unknown)).collect();
         self.store.cfg.print_budget = budget;
         let cut_before = self.store.stats.print_cut;
-        let base = self.memo.names.len() as u32;
-        let mut cell_tags: Vec<(N, u32)> = self.memo.names.iter().enumerate().map(|(i, (c, _))| (*c, i as u32)).collect();
+        let base = self.memo.names().len() as u32;
+        let mut cell_tags: Vec<(N, u32)> = self.memo.names().iter().enumerate().map(|(i, (c, _))| (*c, i as u32)).collect();
         let mut tags = vec![None; roots.len()];
         for (i, name) in names.iter().enumerate().take(roots.len()) {
             if name.is_some() {
@@ -245,7 +258,7 @@ impl<K: Kinds> ValueStore<K> {
                 cell_tags.push((roots[i], base + i as u32));
             }
         }
-        let held = &self.memo.names;
+        let held = self.memo.names();
         // a cell two different names name is the value of neither: the
         // name is no part of the type, so it prints as the μ
         let name = |t: &[u32]| {
@@ -319,11 +332,12 @@ pub fn charge<K: Kinds>(inputs: &[&Value<K>], answer: Option<&Value<K>>) {
 /// one lattice, so a write under another never reads them.
 pub struct ValueStores<K: Kinds> {
     by: HashMap<(crate::solver::graph::LangRules, usize), ValueStore<K>>,
+    cap: u64,
 }
 
 impl<K: Kinds> Default for ValueStores<K> {
     fn default() -> Self {
-        ValueStores { by: HashMap::default() }
+        ValueStores { by: HashMap::default(), cap: VALUE_STORE_BYTES }
     }
 }
 
@@ -372,11 +386,21 @@ impl<K: Kinds> ValueStores<K> {
         None
     }
 
+    #[cfg(test)]
+    pub fn capped_at(cap: u64) -> Self {
+        ValueStores { by: HashMap::default(), cap }
+    }
+
+    /// Bytes the stores hold between questions.
+    pub fn held(&self) -> u64 {
+        self.by.values().map(ValueStore::held).sum()
+    }
+
     pub fn with<R>(&mut self, cfg: SolveConfig, f: impl FnOnce(&mut ValueStore<K>) -> R) -> R {
         let key = (cfg.rules, cfg.width_cap);
         let store = self.by.entry(key).or_insert_with(|| ValueStore::new(cfg));
         let r = f(store);
-        if store.held() > VALUE_STORE_BYTES {
+        if store.held() > self.cap {
             crate::util::ghost_stats::count("value_store.reset");
             self.by.remove(&key);
         }
