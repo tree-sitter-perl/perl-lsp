@@ -6562,6 +6562,7 @@ function f($c, $i) {
 /// What a loop over nothing binds has no type: PHP's own functions fill an
 /// array they take by reference, which no fact here says, so an empty value
 /// is no proof that the loop never runs. What does fill it still binds.
+#[cfg(feature = "php")]
 #[test]
 fn a_loop_over_nothing_in_sight_gives_no_answer() {
     for (before, looped, want) in [
