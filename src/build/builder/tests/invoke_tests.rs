@@ -185,6 +185,25 @@ fn a_use_that_names_the_callee_binds_it_to_its_module() {
     assert_eq!(calls, vec!["?first", "Carp::confess", "String::Formatter::stringf"]);
 }
 
+/// A word before an arrow may be a sub of another file, which only the index
+/// says. A class this file declares, loads or inherits is not asked about.
+#[test]
+fn a_class_this_file_spells_is_not_asked_for_as_a_sub() {
+    use crate::model::witnesses::{Callee, WitnessPayload};
+    let src = "package A::Own;\nuse A::Loaded;\nuse parent -norequire, 'A::Up';\nsub f { A::Own->new; A::Loaded->new; A::Up->new; A::maybe->go }\n1;\n";
+    let mut asked: Vec<String> = build_fa(src)
+        .witnesses
+        .all()
+        .iter()
+        .filter_map(|w| match &w.payload {
+            WitnessPayload::Invoke { callee: Callee::Package { package, name }, .. } => Some(format!("{package}::{name}")),
+            _ => None,
+        })
+        .collect();
+    asked.dedup();
+    assert_eq!(asked, ["A::maybe"]);
+}
+
 // ---- A parameter read answers the call's argument ----
 
 const PARAMS: &str = "\

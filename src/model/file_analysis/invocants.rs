@@ -833,15 +833,11 @@ impl FileAnalysis {
     /// where the word is a class spelling. A qualified word names a sub of
     /// that package and no other: `Foo::Bar->new` is no call of a `Bar`
     /// declared here.
-    ///
-    /// TODO(qualified-call-invocant): a qualified word naming another file's
-    /// sub (`Foo::bar->x`) reads as the class it spells. Asking the index
-    /// would land a module for the qualifier of every class name written.
     fn bareword_call(&self, word: &str, idx: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
         let returned = match split_qualified(word, self.names()) {
             (None, name) => self.sub_return_type_at_arity_ctx(name, ArgCount::Exactly(0), idx),
-            (Some(package), name) => self
-                .has_sub_in_package(name, package)
+            (Some(package), name) => (self.has_sub_in_package(name, package)
+                || idx.is_some_and(|i| i.module_declaring_method_in_package(name, package).is_some()))
                 .then(|| self.find_method_return_type(package, name, idx, Some(0)))
                 .flatten(),
         };
