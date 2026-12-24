@@ -174,3 +174,27 @@ fn a_write_past_the_branch_that_ends_a_body_ends_the_pass() {
     let around = view(branch(sp((0, 12), (0, 38)), sp((0, 12), (0, 14)), &[(assign, false)]), Vec::new());
     assert_eq!(head(&around, assign), vec![entry, Point::new(0, 14), end], "the test holding skips the write");
 }
+
+/// `a && b && c && …`: past the whole, control came by its last term, or by a
+/// way out of the test before it that never reached the term, which the join
+/// names. However long the test, no join spells the ways of the links inside.
+#[test]
+fn a_join_names_the_ways_of_the_test_before_it() {
+    let term = |i: usize| sp((0, 10 * i), (0, 10 * i + 5));
+    let upto = |i: usize| sp((0, 0), (0, 10 * i + 5));
+    let paths = |terms: usize| {
+        let view = ControlView {
+            constructs: (1..terms).map(|i| branch(upto(i), upto(i - 1), &[(term(i), true)])).collect(),
+            labels: Vec::new(),
+            leaves: Vec::new(),
+            gates: Vec::new(),
+            bodies: Vec::new(),
+            returns: Vec::new(),
+            raises: Vec::new(),
+        };
+        let plan = JoinPlan::new(&view);
+        let whole = view.constructs.last().expect("two terms or more");
+        after(&plan, whole).iter().map(|p| (p.at, p.from.is_some())).collect::<Vec<_>>()
+    };
+    assert_eq!(paths(4), vec![(term(2).end, true), (term(3).end, false)]);
+}
