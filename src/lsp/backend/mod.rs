@@ -120,6 +120,10 @@ pub struct Backend {
     /// Bounded-wait cap (ms) for the cold-open pull-verb heal; 0 disables it.
     /// Set from `initializationOptions.coldWaitMs`, default `DEFAULT_COLD_WAIT_MS`.
     cold_wait_ms: Arc<std::sync::atomic::AtomicU64>,
+    /// The client fills a completion row's `detail` in when it shows the row,
+    /// so a list leaves return types to `completion_resolve`. Set in
+    /// `initialize` from `completionItem.resolveSupport`.
+    method_types_per_row: Arc<std::sync::atomic::AtomicBool>,
     /// Slice-2 rehydration LRU cap in MiB, from `initializationOptions.
     /// maxCacheMb` (default `DEFAULT_MAX_CACHE_MB`).
     max_cache_mb: Arc<std::sync::atomic::AtomicUsize>,

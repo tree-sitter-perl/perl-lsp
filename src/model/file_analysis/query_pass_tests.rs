@@ -78,14 +78,37 @@ fn a_member_list_types_each_method_once() {
             src.push_str(&format!("sub m{i} {{ my $self = shift; return $self->m{} }}\n", i - 1));
         }
         let fa = analyze(&src);
+        let rows: Vec<MethodRow> = fa
+            .complete_methods_for_class("Chain", Some(&idx))
+            .into_iter()
+            .filter_map(|m| match m.detail {
+                Some(CandidateDetail::Method(row)) => Some(row),
+                _ => None,
+            })
+            .collect();
         let before = crate::model::witnesses::query_rec_bodies();
-        let members = fa.complete_methods_for_class("Chain", Some(&idx));
-        (members, crate::model::witnesses::query_rec_bodies() - before)
+        let typed = fa.typed_rows(&rows, Some(&idx));
+        (typed, crate::model::witnesses::query_rec_bodies() - before)
     };
-    let ((members, short), (_, long)) = (list(20), list(40));
-    let last = members.iter().find(|m| m.label == "m20").expect("m20 is listed");
-    assert_eq!(last.detail.as_deref(), Some("Chain → String"));
+    let ((typed, short), (_, long)) = (list(20), list(40));
+    assert_eq!(typed, vec!["Chain → String"; 21]);
     assert!(long < short * 3, "20 methods reduced {short} attachments, 40 reduced {long}: superlinear");
+}
+
+/// Listing a class's methods reads names and places only, however much typing
+/// one of them would cost.
+#[test]
+fn listing_methods_types_none_of_them() {
+    let idx = ModuleIndex::new_for_test();
+    let fa = analyze("package Base; sub kind { return 'x' }\npackage Leaf; our @ISA = ('Base'); sub own { $_[0]->kind }\n1;\n");
+    let before = crate::model::witnesses::query_rec_bodies();
+    let mut members = fa.complete_methods_for_class("Leaf", Some(&idx));
+    assert_eq!(crate::model::witnesses::query_rec_bodies() - before, 0, "a list asked for a type");
+    members.sort_by(|a, b| a.label.cmp(&b.label));
+    let row = |method: &str, from: Option<&str>| {
+        Some(CandidateDetail::Method(MethodRow { class: "Leaf".into(), method: method.into(), from: from.map(str::to_string) }))
+    };
+    assert_eq!(members.iter().map(|m| m.detail.clone()).collect::<Vec<_>>(), [row("kind", Some("Base")), row("own", None)]);
 }
 
 /// `x = x.add()` with the write landing at its target: each read of `x`

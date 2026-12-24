@@ -4629,7 +4629,7 @@ fn completion_items_in(path: &str, lang: &str, src: &str) -> Vec<tower_lsp::lsp_
     let tree = driver.for_path(&path).unwrap().make_parser().parse(&src, None).unwrap();
     let store = crate::index::open_docs::OpenDocs::new();
     let canon = crate::util::canonical_path::CanonicalPath::fixture(path);
-    let (items, _) = crate::lsp::backend::pack_completion(&store, &fa, &src, &tree, point, lang, Some(&canon), &idx, None);
+    let (items, _) = crate::lsp::backend::pack_completion(&store, &fa, &src, &tree, point, lang, Some(&canon), &idx, None, crate::lsp::symbols::MethodTypes::InList);
     items
 }
 

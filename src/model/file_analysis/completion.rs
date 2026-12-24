@@ -212,6 +212,48 @@ impl MemberRank {
     }
 }
 
+/// The text beside a candidate's label.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CandidateDetail {
+    Text(String),
+    /// A method, whose text ends in its return type. Naming the method is a
+    /// table lookup and typing it is a solve, so a list names every row and
+    /// `FileAnalysis::typed_rows` types the ones a reader asks for.
+    Method(MethodRow),
+}
+
+impl From<String> for CandidateDetail {
+    fn from(text: String) -> Self {
+        CandidateDetail::Text(text)
+    }
+}
+
+impl From<&str> for CandidateDetail {
+    fn from(text: &str) -> Self {
+        CandidateDetail::Text(text.to_string())
+    }
+}
+
+/// A method as a member list names it: found on `class`, declared by `from`
+/// when an ancestor declares it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct MethodRow {
+    pub class: String,
+    pub method: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+}
+
+impl MethodRow {
+    /// The row's text with no return type.
+    pub fn place(&self) -> String {
+        match &self.from {
+            Some(from) => format!("{} (from {})", self.class, from),
+            None => self.class.clone(),
+        }
+    }
+}
+
 /// A completion candidate from FileAnalysis resolution (pure table lookup).
 #[derive(Debug, Clone)]
 pub struct CompletionCandidate {
@@ -220,7 +262,7 @@ pub struct CompletionCandidate {
     /// The member is declared `static` (the extraction's "static"
     /// attribute): what a scoped access (`Foo::`) offers.
     pub is_static: bool,
-    pub detail: Option<String>,
+    pub detail: Option<CandidateDetail>,
     pub insert_text: Option<String>,
     pub sort_priority: u8,
     /// Additional text edits applied when this candidate is accepted.
@@ -400,7 +442,7 @@ impl FileAnalysis {
                     } else {
                         "sub"
                     }
-                    .to_string(),
+                    .into(),
                 ),
                 insert_text: None,
                 sort_priority: PRIORITY_FILE_WIDE,
@@ -450,7 +492,7 @@ impl FileAnalysis {
                 label: def.name.clone(),
                 kind: SymKind::Variable,
                 is_static: false,
-                detail: Some(detail),
+                detail: Some(detail.into()),
                 insert_text: None,
                 sort_priority: if is_dynamic { PRIORITY_DYNAMIC } else { PRIORITY_FILE_WIDE },
                 additional_edits: vec![],
@@ -475,7 +517,7 @@ impl FileAnalysis {
                 label: r.target_name.clone(),
                 kind: SymKind::Variable,
                 is_static: false,
-                detail: Some(detail_of(&r.target_name)),
+                detail: Some(detail_of(&r.target_name).into()),
                 insert_text: None,
                 sort_priority: PRIORITY_FILE_WIDE,
                 additional_edits: vec![],
@@ -497,7 +539,7 @@ impl FileAnalysis {
                             label: key.clone(),
                             kind: SymKind::Variable,
                             is_static: false,
-                            detail: Some(format!("{}()->{{{}}}", name, key)),
+                            detail: Some(format!("{}()->{{{}}}", name, key).into()),
                             insert_text: None,
                             sort_priority: PRIORITY_FILE_WIDE,
                             additional_edits: vec![],
@@ -612,7 +654,7 @@ impl FileAnalysis {
                         label: k,
                         kind: SymKind::Variable,
                         is_static: false,
-                        detail: Some(format!("{}() option", sub_name)),
+                        detail: Some(format!("{}() option", sub_name).into()),
                         insert_text: None,
                         sort_priority: PRIORITY_FILE_WIDE,
                         additional_edits: vec![],
@@ -657,7 +699,7 @@ impl FileAnalysis {
                 label: format!("&{}", sym.name),
                 kind: SymKind::Method,
                 is_static: false,
-                detail: Some("my method".to_string()),
+                detail: Some("my method".into()),
                 insert_text: Some(format!("&{}", sym.name)),
                 sort_priority: PRIORITY_LOCAL,
                 additional_edits: vec![],
@@ -723,7 +765,7 @@ impl FileAnalysis {
                         } else {
                             "sub"
                         }
-                        .to_string(),
+                        .into(),
                     ),
                     insert_text: None,
                     sort_priority: PRIORITY_FILE_WIDE,
@@ -748,7 +790,7 @@ impl FileAnalysis {
                         } else {
                             "package"
                         }
-                        .to_string(),
+                        .into(),
                     ),
                     insert_text: None,
                     sort_priority: PRIORITY_LESS_RELEVANT,
@@ -777,7 +819,7 @@ impl FileAnalysis {
                 label: format!("{}{}", k, sep.trim_end()),
                 kind: SymKind::Variable,
                 is_static: false,
-                detail: Some(format!("{}({}{}…)", name, k, sep)),
+                detail: Some(format!("{}({}{}…)", name, k, sep).into()),
                 insert_text: Some(format!("{}{}", k, sep)),
                 sort_priority: PRIORITY_LOCAL,
                 additional_edits: vec![],
@@ -870,7 +912,7 @@ impl FileAnalysis {
                         label: format!("{} =>", k),
                         kind: SymKind::Variable,
                         is_static: false,
-                        detail: Some(format!("{}(%{})", call_name, slurpy_name)),
+                        detail: Some(format!("{}(%{})", call_name, slurpy_name).into()),
                         insert_text: Some(format!("{} => ", k)),
                         sort_priority: PRIORITY_LOCAL,
                         additional_edits: vec![],
@@ -887,7 +929,7 @@ impl FileAnalysis {
                         label: format!("{} =>", k),
                         kind: SymKind::Variable,
                         is_static: false,
-                        detail: Some(format!("{}()", call_name)),
+                        detail: Some(format!("{}()", call_name).into()),
                         insert_text: Some(format!("{} => ", k)),
                         sort_priority: PRIORITY_LOCAL,
                         additional_edits: vec![],
@@ -1117,7 +1159,7 @@ impl FileAnalysis {
                                     label: format!("{} =>", key),
                                     kind: SymKind::Variable,
                                     is_static: false,
-                                    detail: Some(format!("{}->new(:param)", class_name)),
+                                    detail: Some(format!("{}->new(:param)", class_name).into()),
                                     insert_text: Some(format!("{} => ", key)),
                                     sort_priority: PRIORITY_LOCAL,
                     additional_edits: vec![],
@@ -1173,6 +1215,7 @@ fn generate_cross_sigil_candidates(
     priority: u8,
     out: &mut Vec<CompletionCandidate>,
 ) {
+    let detail = detail.map(CandidateDetail::from);
     match requested_sigil {
         '$' => {
             if decl_sigil == '$' {
@@ -1194,7 +1237,7 @@ fn generate_cross_sigil_candidates(
                     label: format!("${}[]", bare_name),
                     kind: SymKind::Variable,
                     is_static: false,
-                    detail: detail.clone().or(Some(format!("@{}", bare_name))),
+                    detail: detail.clone().or(Some(format!("@{}", bare_name).into())),
                     insert_text: Some(format!("{}[", bare_name)),
                     sort_priority: priority,
                     additional_edits: vec![],
@@ -1208,7 +1251,7 @@ fn generate_cross_sigil_candidates(
                     is_static: false,
                     detail: detail
                         .clone()
-                        .or(Some(format!("last index of @{}", bare_name))),
+                        .or(Some(format!("last index of @{}", bare_name).into())),
                     insert_text: Some(format!("#{}", bare_name)),
                     sort_priority: priority.saturating_add(1),
                     additional_edits: vec![],
@@ -1222,7 +1265,7 @@ fn generate_cross_sigil_candidates(
                     label: format!("${}{{}}", bare_name),
                     kind: SymKind::Variable,
                     is_static: false,
-                    detail: detail.clone().or(Some(format!("%{}", bare_name))),
+                    detail: detail.clone().or(Some(format!("%{}", bare_name).into())),
                     insert_text: Some(format!("{}{{", bare_name)),
                     sort_priority: priority,
                     additional_edits: vec![],
@@ -1250,7 +1293,7 @@ fn generate_cross_sigil_candidates(
                     label: format!("@{}[]", bare_name),
                     kind: SymKind::Variable,
                     is_static: false,
-                    detail: Some("array slice".to_string()),
+                    detail: Some("array slice".into()),
                     insert_text: Some(format!("{}[", bare_name)),
                     sort_priority: priority.saturating_add(1),
                     additional_edits: vec![],
@@ -1264,7 +1307,7 @@ fn generate_cross_sigil_candidates(
                     label: format!("@{}{{}}", bare_name),
                     kind: SymKind::Variable,
                     is_static: false,
-                    detail: detail.clone().or(Some("hash slice".to_string())),
+                    detail: detail.clone().or(Some("hash slice".into())),
                     insert_text: Some(format!("{}{{", bare_name)),
                     sort_priority: priority,
                     additional_edits: vec![],
@@ -1292,7 +1335,7 @@ fn generate_cross_sigil_candidates(
                     label: format!("%{}{{}}", bare_name),
                     kind: SymKind::Variable,
                     is_static: false,
-                    detail: Some("hash kv slice".to_string()),
+                    detail: Some("hash kv slice".into()),
                     insert_text: Some(format!("{}{{", bare_name)),
                     sort_priority: priority.saturating_add(1),
                     additional_edits: vec![],
@@ -1306,7 +1349,7 @@ fn generate_cross_sigil_candidates(
                     label: format!("%{}[]", bare_name),
                     kind: SymKind::Variable,
                     is_static: false,
-                    detail: Some("array kv slice".to_string()),
+                    detail: Some("array kv slice".into()),
                     insert_text: Some(format!("{}[", bare_name)),
                     sort_priority: priority,
                     additional_edits: vec![],
