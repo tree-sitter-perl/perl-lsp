@@ -4062,6 +4062,72 @@ fn a_static_property_is_reached_through_its_own_side_and_illegally_through_the_o
     assert_eq!(illegal, [(18, "count"), (19, "X")]);
 }
 
+const SCOPE_VALUES: &str = "<?php
+class Thing { public function go(): int { return 1; } }
+class Maker {
+    const K = 1;
+    public static Thing $inst;
+    public Maker $next;
+    public static function boot(): Maker { return new Maker(); }
+    public static function make(): Thing { return new Thing(); }
+}
+class Other {
+    const K = 2;
+    public static int $inst;
+    public static function make(): Other { return new Other(); }
+}
+function mk(): Maker { return new Maker(); }
+$m = Maker::boot();
+$m::make()->go('stored');
+Maker::boot()::make()->go('static call');
+mk()::make()->go('call');
+(new Maker())::make()->go('new');
+$m->next::make()->go('property');
+$m->boot()::make()->go('method call');
+$m::$inst->go('stored static');
+mk()::$inst->go('call static');
+mk()::K;
+$m::K;
+$k = Thing::class;
+(new $k())->go('stored class');
+(new (Thing::class)())->go('class');
+$kinds = ['t' => Thing::class];
+(new $kinds['t']())->go('element');
+";
+
+/// Any expression can stand before `::` or after `new`, and the class it
+/// gives is the one looked in, whether or not a variable held it first.
+#[cfg(feature = "php")]
+#[test]
+fn any_expression_can_stand_where_a_class_does() {
+    let ws = Workspace::new(&[("scope.php", SCOPE_VALUES)]);
+    let go = [site("scope.php", 1, 30)];
+    for (line, col) in [
+        ("$m::make()->go('stored')", 12),
+        ("Maker::boot()::make()->go('static call')", 23),
+        ("mk()::make()->go('call')", 14),
+        ("(new Maker())::make()->go('new')", 23),
+        ("$m->next::make()->go('property')", 18),
+        ("$m->boot()::make()->go('method call')", 20),
+        ("$m::$inst->go('stored static')", 11),
+        ("mk()::$inst->go('call static')", 13),
+        ("(new $k())->go('stored class')", 12),
+        ("(new (Thing::class)())->go('class')", 24),
+        ("(new $kinds['t']())->go('element')", 21),
+    ] {
+        assert_eq!(ws.defs("scope.php", line, col), go, "{line}");
+    }
+    let make = [site("scope.php", 7, 27)];
+    assert_eq!(ws.defs("scope.php", "mk()::make()", 6), make);
+    assert_eq!(ws.defs("scope.php", "Maker::boot()::make()", 15), make);
+    let inst = [site("scope.php", 4, 25)];
+    assert_eq!(ws.defs("scope.php", "$m::$inst", 5), inst);
+    assert_eq!(ws.defs("scope.php", "mk()::$inst", 7), inst);
+    let k = [site("scope.php", 3, 10)];
+    assert_eq!(ws.defs("scope.php", "mk()::K;", 6), k);
+    assert_eq!(ws.defs("scope.php", "$m::K;", 4), k);
+}
+
 const MEMBER_VALUES: &str = "<?php
 class Widget {}
 class Gadget {}
@@ -4701,6 +4767,7 @@ fn member_completion_offers_what_the_operator_reaches() {
     assert_eq!(at("self::|"), ["$count", "LIMIT", "class", "greet", "make", "run"], "the enclosing class");
     assert_eq!(at("static::|"), ["$count", "LIMIT", "class", "greet", "make", "run"], "the called class");
     assert_eq!(at("Base::make()->|"), instance, "a call on the class");
+    assert_eq!(at("Base::make()::|"), statics, "the class of what a call gives");
     assert_eq!(at("$b->gr|eet();"), instance, "completing in place of a member");
 }
 
