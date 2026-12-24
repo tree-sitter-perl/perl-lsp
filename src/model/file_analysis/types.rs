@@ -66,7 +66,7 @@ impl ParametricType {
     /// when a specialization class by this exact spelling exists
     /// (`template<> struct formatter<int>` minted `formatter<int>`),
     /// member resolution keys there instead of the base primary
-    /// (`FileAnalysis::dispatch_class_of`). Canonical by construction:
+    /// (`Value::dispatch_ladder`). Canonical by construction:
     /// args were canonicalized at peel time and joined `", "`, matching
     /// `canonical_template_spelling`'s output for the source text.
     pub fn exact_spelling(&self) -> Option<String> {

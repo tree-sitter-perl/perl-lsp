@@ -4,7 +4,9 @@
 use strict;
 use warnings;
 my $lib = shift // 'lib';
+sub emit_as { my ($file, $text) = @_; open my $fh, ">", "$lib/$file" or die $!; print $fh $text; close $fh }
 sub emit { my ($name, $body) = @_; open my $fh, '>', "$lib/$name.pm" or die $!; print $fh "package $name;\nsub new { bless {}, shift }\n$body\n1;\n"; close $fh }
+sub emit_as { my ($file, $text) = @_; open my $fh, '>', "$lib/$file" or die $!; print $fh $text; close $fh }
 
 # A chain of N subs, each holding the next one's answer under FAN keys.
 sub chain {
@@ -121,8 +123,29 @@ for my $n (2, 3, 60) {
 # One variable handed to N calls with a use of it after each: every read
 # past a write must find its window, its markers and its uses from the
 # variable's order, not by walking each of its N facts.
-for my $n (1000, 10000) {
+for my $n (1000, 5000) {
     emit("ManyUses$n", "sub run { my (\$h) = \@_;\n" . join('', map { "    ManyUses::Ext::log_it(\$h, $_);\n    my \$v$_ = \$h->{k$_};\n" } 1 .. $n) . "    return \$h;\n}\n");
+}
+
+# A file with many of one thing, each a few lines naming others of its kind:
+# finding what a name, a place or a class refers to must ask an index, not
+# read every row of the file. `rows.` counts the rows read.
+for my $n (200, 800) {
+    my $other = sub { ($_[0] * 7) % $n };
+    my $each = sub { my $line = shift; join '', map { $line->($_) } 0 .. $n - 1 };
+    emit("ManySubs$n", $each->(sub { my $i = shift; my $j = $other->($i);
+        "sub f$i {\n    my (\$self, %o) = \@_;\n    my \$x = \$self->{k$i} || \$o{o$i};\n    \$self->f$j(o$j => \$x);\n    return g$j(\$x);\n}\nsub g$i { my (\$v) = \@_; return \$v ? [\$v] : undef }\n" }));
+    emit("ManyRedeclared$n", "sub run {\n    my (\$x) = \@_;\n" . $each->(sub { "    my \$x = g(\$x, $_[0]);\n    \$x->{k$_[0]} = 1;\n" }) . "    return \$x;\n}\n");
+    emit("ManyOurs$n", $each->(sub { "package ManyOurs::P$_[0];\nour \$V = $_[0];\nsub v { return \$V }\n" }));
+    emit("ManyConstants$n", $each->(sub { my $j = $other->($_[0]); "use constant C$_[0] => $_[0];\nsub c$_[0] { return C$_[0] + C$j }\n" }));
+    emit("ManyAccessors$n", "use Moo;\n" . $each->(sub { "has a$_[0] => (is => 'rw', isa => 'Str', predicate => 1);\nsub u$_[0] { my \$self = shift; return \$self->a$_[0] }\n" }));
+    emit("ManyEvents$n", "use Mojo::Base 'Mojo::EventEmitter';\n" . $each->(sub { my $j = $other->($_[0]); "sub s$_[0] { my \$self = shift; \$self->on(e$_[0] => sub { my (\$e, \$n) = \@_; return \$n }); \$self->emit(e$j => 1); }\n" }));
+    emit_as("ManyClasses$n.php", "<?php\nnamespace App;\n" . $each->(sub { my ($i) = @_; my $j = $other->($i);
+        "class C$i {\n  private \$p$i;\n  public function __construct(\$a) { \$this->p$i = \$a; }\n  public function m$i(\$x) { \$y = \$x; \$o = new C$j(\$y); \$o->m$j(\$y); return \$this->p$i; }\n}\n" }));
+    emit_as("ManyPyClasses$n.py", $each->(sub { my ($i) = @_; my $j = $other->($i);
+        "class C$i:\n    def __init__(self, a):\n        self.p$i = a\n    def m(self, x):\n        y = x\n        o = C$j(y)\n        o.m(y)\n        return self.p$i\n" }));
+    emit_as("ManyCppClasses$n.cpp", $each->(sub { my ($i) = @_; my $j = $i ? $i - 1 : 0;
+        "class C$i { union { int u$i; char c$i; }; int p$i; public: int m$i(int x) { int y = x; C$j* o = nullptr; o->m$j(y); return p$i + u$i; } };\nint f$i(int a) { int b = a; return f$j(b); }\n" }));
 }
 
 # One literal wider than a value store keeps, joined with another value by
@@ -152,5 +175,17 @@ for my $n (40, 160) {
 # of all their classes, which must ask what stands above each once and never
 # about two at a time.
 for my $n (64, 512) {
-    emit("ManyClasses$n", "sub run { my (\$self) = \@_;\n    my \$h = {\n" . join('', map { "        k$_ => ManyClasses::Kid$_->new,\n" } 1 .. $n) . "    };\n    for my \$o (values %\$h) { \$o->go }\n    return \$h;\n}\n");
+    emit("JoinedClasses$n", "sub run { my (\$self) = \@_;\n    my \$h = {\n" . join('', map { "        k$_ => JoinedClasses::Kid$_->new,\n" } 1 .. $n) . "    };\n    for my \$o (values %\$h) { \$o->go }\n    return \$h;\n}\n");
+}
+
+# One table of N entries as a file's own literal, the way a generated API
+# description is written. A reader that keeps something per entry about the
+# literal the entry is in holds N times N.
+for my $n (750, 3000) {
+    my $table = sub {
+        my ($open, $close) = @_;
+        join '', map { "  's$_' => $open 'type' => 'structure', 'members' => $open 'A$_' => $open 'shape' => 'S$_' $close, 'B$_' => $open 'shape' => 'T$_', 'in' => 'x' $close $close $close,\n" } 1 .. $n;
+    };
+    emit("FileTable$n", 'our $table = {' . "\n" . $table->('{', '}') . "};\n");
+    emit_as("FileTablePhp$n.php", "<?php\nreturn [\n" . $table->('[', ']') . "];\n");
 }

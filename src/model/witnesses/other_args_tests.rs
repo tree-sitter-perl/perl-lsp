@@ -71,6 +71,25 @@ my $deep = deep('a', 2);
     assert!(may_be_a_list(&deep), "[['a']]: {deep:?}");
 }
 
+/// A tree walk calls itself on each child and hands the results to a call
+/// nothing types: its own value names none of them, so nothing but its frame's
+/// close is left to solve the inner calls.
+#[test]
+fn a_recursive_call_the_answer_does_not_hold_is_still_solved() {
+    let [rule, count] = at_the_end(
+        r#"package R;
+sub new { bless {}, shift }
+sub rule { my ($self, $tests) = @_; my @kids = map { $self->rule($_) } @$tests; $self->{made}->(@kids); return R->new }
+sub count { my ($tree) = @_; report(map { count($_) } @$tree); return 1 }
+my $rule = R->new->rule([]);
+my $count = count([]);
+"#,
+        ["$rule", "$count"],
+    );
+    assert_eq!(rule.class_name(), Some("R"), "{rule:?}");
+    assert_eq!(count, InferredType::Numeric, "{count:?}");
+}
+
 /// The inner call's receiver is known only once the outer one's answer is,
 /// so the solver dispatches it, off the path the outer one is on.
 #[test]

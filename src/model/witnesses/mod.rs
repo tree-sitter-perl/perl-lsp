@@ -173,6 +173,14 @@ impl Lane {
     }
 }
 
+/// No window holds a `MayBe`: a closure a place is handed to leaves one, and
+/// a read asks the lane for those that count where it stands
+/// (`WitnessBag::may_be_at`), so a window that listed them would be as long
+/// as the place has closures.
+fn read_by_its_lane(w: &Witness) -> bool {
+    matches!(w.payload, WitnessPayload::MayBe(_))
+}
+
 pub(crate) use crate::solver::FixedState;
 
 pub(crate) type QueryMap<K, V> = HashMap<K, V, FixedState>;
@@ -329,10 +337,11 @@ impl LiveFloor {
     /// the value moved (`SpanIndex::boundary`). A windowed fact made past
     /// the read, or by a statement the read runs before, is not there yet.
     pub(crate) fn retires(&self, idx: usize, w: &Witness) -> bool {
-        idx != self.before
-            && w.payload.is_windowed()
-            && (!self.read.reaches(w.span.start)
-                || (w.span.start < self.latest && (w.span.start == w.span.end || w.span.end < self.latest)))
+        read_by_its_lane(w)
+            || (idx != self.before
+                && w.payload.is_windowed()
+                && (!self.read.reaches(w.span.start)
+                    || (w.span.start < self.latest && (w.span.start == w.span.end || w.span.end < self.latest))))
     }
 }
 
@@ -340,12 +349,16 @@ impl SpanOrder {
     /// Count the witness at `idx` in, at the end of its lists.
     fn note(&mut self, w: &Witness, idx: usize) {
         self.by_start.push(idx);
+        if w.span.start == w.span.end {
+            self.zero_width += 1;
+        }
+        if read_by_its_lane(w) {
+            return;
+        }
         if matches!(w.payload, WitnessPayload::Reset | WitnessPayload::Unbind) {
             self.markers.push(idx);
         }
-        if w.span.start == w.span.end {
-            self.zero_width += 1;
-        } else if w.payload.is_windowed() {
+        if w.span.start < w.span.end && w.payload.is_windowed() {
             self.regions.push(idx);
         }
         if matches!(w.payload, WitnessPayload::Extend(_)) {
@@ -659,10 +672,6 @@ impl WitnessBag {
         self.content = Some(self.witnesses.iter().fold(0u64, |acc, w| acc.wrapping_add(witness_hash(w))));
     }
 
-    pub fn untrack_content(&mut self) {
-        self.content = None;
-    }
-
     /// The fingerprint `track_content` keeps; computed on the spot when the
     /// bag isn't tracking.
     pub fn content_fingerprint(&self) -> u64 {
@@ -897,11 +906,6 @@ impl WitnessBag {
             .collect();
         out.dedup();
         out
-    }
-
-    /// Iterate witnesses matching a predicate. O(n).
-    pub fn filter<P: Fn(&Witness) -> bool>(&self, pred: P) -> Vec<&Witness> {
-        self.witnesses.iter().filter(|w| pred(w)).collect()
     }
 
     pub fn rebuild_index(&mut self) {
@@ -1237,36 +1241,6 @@ impl WitnessBag {
         self.retain_witnesses(|w| {
             !(&w.attachment == att
                 && matches!(&w.source, WitnessSource::Builder(s) if s == tag))
-        });
-        let removed = before - self.witnesses.len();
-        if removed > 0 {
-            self.rebuild_index();
-        }
-        removed
-    }
-
-    /// Drop `Builder(tag)`-sourced witnesses at a SET of binding sites —
-    /// each (attachment, span.start) pair identifies one binding, so a
-    /// binding can refine its published type without touching a sibling
-    /// binding of the same variable at another site. One retain + at most
-    /// one index rebuild for the whole set: a per-site form costs a full bag
-    /// scan AND an index rebuild per call, O(N * bag) for N bindings — 20+
-    /// seconds of a 46k-line-file fold.
-    pub fn remove_attachment_sources_at(
-        &mut self,
-        items: &[(WitnessAttachment, Point)],
-        tag: &str,
-    ) -> usize {
-        if items.is_empty() {
-            return 0;
-        }
-        let _t = crate::util::ghost_stats::ScopedNs::start("bag::remove_at_batch");
-        let keys: std::collections::HashSet<(&WitnessAttachment, Point)> =
-            items.iter().map(|(a, p)| (a, *p)).collect();
-        let before = self.witnesses.len();
-        self.retain_witnesses(|w| {
-            !(matches!(&w.source, WitnessSource::Builder(s) if s == tag)
-                && keys.contains(&(&w.attachment, w.span.start)))
         });
         let removed = before - self.witnesses.len();
         if removed > 0 {

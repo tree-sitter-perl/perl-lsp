@@ -167,12 +167,6 @@ impl Binders {
     pub(crate) fn without(self, other: Binders) -> Binders {
         Binders(self.0 & !other.0)
     }
-
-    /// The binders whose value a caller supplies: every read but an
-    /// invocant the answer still names.
-    pub fn from_callers(self) -> Binders {
-        self.without(Binders::INVOCANT)
-    }
 }
 
 /// A query's binders as a memo key reads them: identity, not a read.
@@ -754,14 +748,10 @@ pub struct BagContext<'a> {
     /// (`FileAnalysis::origin`): what a recursion closed here names its
     /// declarations in.
     pub file: Option<&'a std::path::Path>,
-    pub scopes: &'a [Scope],
+    pub scopes: &'a crate::model::file_analysis::Nested<Scope>,
     /// The bag's file's symbols: a variable place's binding names its
     /// declaration. Empty for a copy whose symbols were evicted.
-    pub symbols: &'a [crate::model::file_analysis::Symbol],
-    /// Each package's framework, by the package that owns it. No query
-    /// carries its asker's, and no reducer reads one today: a fold that
-    /// needs a package's framework reads it here.
-    pub package_framework: &'a dyn crate::model::file_analysis::PackageFrameworks,
+    pub symbols: &'a crate::model::file_analysis::SymbolTable,
     /// The index, reachable only through a handle that records each
     /// question as an exit (`IndexReads`).
     pub index: super::IndexReads<'a>,
@@ -853,14 +843,9 @@ pub(crate) fn class_order<'q>(q: &'q ReducerQuery) -> &'q dyn crate::model::file
 /// empty. The payoff is that a variant carrying richer payload (the resolved
 /// owner alongside the type — see `docs/adr/skipping-cross-file-work.md`)
 /// arrives as a list of compile errors naming every site that must decide.
-///
-/// `FactMap` is the reserved payload-bearing shape and is deliberately
-/// unproduced and unread; reaching for it does not avoid the above, because a
-/// reducer that starts returning it stops returning `Type` for those callers.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ReducedValue {
     Type(InferredType),
-    FactMap(Vec<(String, FactValue)>),
     None,
     /// How something ends: the answer of an attachment that
     /// `asks_effects`, never of one that holds a value. A type reader
@@ -869,10 +854,6 @@ pub enum ReducedValue {
 }
 
 impl ReducedValue {
-    /// A type a write may grow (`InferredType::may_be_shape`).
-    pub fn may_be_shape(&self) -> bool {
-        matches!(self, ReducedValue::Type(t) if t.may_be_shape())
-    }
 }
 
 pub trait WitnessReducer: Send + Sync {

@@ -1940,9 +1940,9 @@ pub enum UntracedAt {
 /// whole-program analysis epic.
 pub fn body_joins(
     scopes: &[super::Scope],
-    symbols: &[super::Symbol],
+    symbols: &super::SymbolTable,
     bodies: &[CallableBody],
-    refs: &[super::Ref],
+    refs: super::Rows<'_, super::Ref>,
     writes: &[BoundWrite],
 ) -> Vec<crate::model::witnesses::Witness> {
     use super::{Binding, Place, RefKind};
@@ -1978,7 +1978,7 @@ pub fn body_joins(
     // A write whose body reads the variable ahead of it may store what the
     // body found there, grown (`$x = [$x]`): the value waits on the entry.
     let mut read_at: HashMap<super::SymbolId, Vec<Point>> = HashMap::new();
-    for r in refs.iter().filter(|r| matches!(r.access, super::AccessKind::Read)) {
+    for r in refs.clone().filter(|r| matches!(r.access, super::AccessKind::Read)) {
         if let Some(sid) = r.resolved_symbol().filter(|sid| written.contains_key(sid)) {
             read_at.entry(sid).or_default().push(r.span.start);
         }
@@ -2224,7 +2224,7 @@ impl<'w> EntryWrites<'w> {
 /// `WitnessBag::confine_writes`.
 pub fn confined_writes(
     scopes: &[super::Scope],
-    symbols: &[super::Symbol],
+    symbols: &super::SymbolTable,
     bodies: &[CallableBody],
     writes: &[BoundWrite],
 ) -> HashMap<(crate::model::witnesses::WitnessAttachment, Point), Option<Point>> {
@@ -2484,7 +2484,7 @@ impl super::FileAnalysis {
         rows.extend(untraced.iter().filter_map(|w| Some(PartWrite { name: w.name.clone()?, scope: w.scope, at: w.lands, token: w.of })));
         // The Perl builder makes these regions as it lowers them.
         self.witnesses.confine_writes(&confined_writes(&self.scopes, self.symbols(), &view.bodies, &writes));
-        for w in body_joins(&self.scopes, self.symbols(), &view.bodies, self.refs(), &writes) {
+        for w in body_joins(&self.scopes, self.symbols(), &view.bodies, self.refs().every(), &writes) {
             self.witnesses.push(w);
         }
         let (states, stores) = self.member_states(stores, &view.returns);
@@ -2935,12 +2935,13 @@ impl super::FileAnalysis {
         if stores.is_empty() {
             return (out, kept);
         }
-        let body_of = |m: super::SymbolId| {
-            self.scopes
-                .iter()
-                .position(|s| s.kind.is_callable() && s.owner == Some(m))
-                .map(|i| ScopeId(i as u32))
-        };
+        let mut bodies: HashMap<super::SymbolId, ScopeId> = HashMap::new();
+        for s in self.scopes.iter().filter(|s| s.kind.is_callable()) {
+            if let Some(m) = s.owner {
+                bodies.entry(m).or_insert(s.id);
+            }
+        }
+        let body_of = |m: super::SymbolId| bodies.get(&m).copied();
         let point = |p: Point| Span { start: p, end: p };
         let fact = |place: &super::Place, payload, span| Witness {
             attachment: WitnessAttachment::Place(Box::new(place.clone())),
@@ -2988,7 +2989,7 @@ impl super::FileAnalysis {
         seeded: &mut HashSet<super::Place>,
         out: &mut Vec<crate::model::witnesses::Witness>,
     ) {
-        use super::{Binding, Place, SymKind, SymbolFlags};
+        use super::{Binding, Place, SymKind};
         use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment, WitnessPayload, WitnessSource, JOIN_SOURCE};
         if !seeded.insert(place.clone()) {
             return;
@@ -2997,8 +2998,8 @@ impl super::FileAnalysis {
         let (Some(class), [super::PathStep::Member(name)]) = (sym.package.as_deref(), place.path.as_slice()) else { return };
         let Some((ctor, ctor_body)) = self
             .symbols
-            .iter()
-            .filter(|s| s.kind == SymKind::Method && s.package.as_deref() == Some(class) && s.flags.contains(SymbolFlags::CONSTRUCTOR))
+            .constructors_in(Some(class))
+            .filter(|s| s.kind == SymKind::Method)
             .find_map(|s| Some((s.id, body_of(s.id)?)))
         else {
             return;
@@ -3015,8 +3016,8 @@ impl super::FileAnalysis {
             // A promoted parameter is the member, set as the call begins.
             let promoted = self
                 .symbols
-                .iter()
-                .filter(|s| s.kind == SymKind::Field && s.name == *name && s.package.as_deref() == Some(class))
+                .named_in(name, Some(class))
+                .filter(|s| s.kind == SymKind::Field)
                 .find_map(|s| {
                     self.declared_together(s)
                         .find(|t| t.scope == ctor_body && t.kind != SymKind::HashKeyDef)
@@ -3030,7 +3031,7 @@ impl super::FileAnalysis {
         }
         // A method its language runs on an object no constructor built
         // starts from nothing the constructor says.
-        if m == ctor || sym.flags.contains(SymbolFlags::UNCONSTRUCTED) {
+        if m == ctor || sym.flags.contains(super::SymbolFlags::UNCONSTRUCTED) {
             return;
         }
         let body = self.scopes[home.0 as usize].span;
@@ -3170,7 +3171,7 @@ impl super::FileAnalysis {
     pub(crate) fn lay_untraced_writes(&mut self, bodies: &[CallableBody]) -> Vec<UntracedWrite> {
         use super::{Binding, Place};
         use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment as WA, WitnessPayload as WP, WitnessSource};
-        let stored: HashSet<super::SymbolId> = self.symbols().iter().filter(|s| self.is_stored(s)).map(|s| s.id).collect();
+        let stored: HashSet<super::SymbolId> = self.symbols().every().filter(|s| self.is_stored(s)).map(|s| s.id).collect();
         if stored.is_empty() {
             return Vec::new();
         }
@@ -3189,7 +3190,7 @@ impl super::FileAnalysis {
                 }
             }
         }
-        for r in self.refs().iter() {
+        for r in self.refs().every() {
             if !matches!(r.kind, super::RefKind::Variable | super::RefKind::ContainerAccess) || !matches!(r.access, super::AccessKind::Read) {
                 continue;
             }

@@ -11,13 +11,13 @@ pub(super) fn flatten_spelled<'t>(
     cap: Capture,
     links: &super::links::Links<'t>,
     pack: &LangPack,
-    source: &[u8],
+    source: &'t [u8],
     match_id: usize,
 ) -> Flattened<'t> {
     let Some((leaf, scopes)) = links.spelled_leaf(node, source) else {
-        return Event::at(node, cap, node.utf8_text(source).unwrap_or("").to_string(), match_id);
+        return Event::at(node, cap, node.utf8_text(source).unwrap_or(""), match_id);
     };
-    let event = Event::at(leaf, cap, leaf.utf8_text(source).unwrap_or("").to_string(), match_id);
+    let event = Event::at(leaf, cap, leaf.utf8_text(source).unwrap_or(""), match_id);
     match scopes {
         Some(scopes) => {
             let qualifier = scopes.join(pack.names.sep().unwrap_or_default());
@@ -102,7 +102,7 @@ pub(super) fn drop_declarations(st: &mut ExtractState) {
 }
 
 /// The namespaces the `@space.*` captures on a member token state.
-pub(super) fn space_ask<'a>(on: impl Iterator<Item = &'a Event>) -> Option<crate::model::file_analysis::SpaceAsk> {
+pub(super) fn space_ask<'a, 's: 'a>(on: impl Iterator<Item = &'a Event<'s>>) -> Option<crate::model::file_analysis::SpaceAsk> {
     use crate::model::file_analysis::SpaceAsk;
     on.fold(None, |acc: Option<SpaceAsk>, t| match t.cap {
         Capture::Space { id, mark } => {

@@ -138,9 +138,7 @@ fn cross_file_member_hover(
 ) -> Option<String> {
     let cached = midx.candidate_defining_sub_in_package(defining, defining, member)?;
     let whole = midx.whole_present(&cached);
-    let sym = whole.symbols().iter().find(|s| {
-        s.name == member && matches!(s.kind, FaSymKind::Sub | FaSymKind::Method) && s.package.as_deref() == Some(defining)
-    })?;
+    let sym = whole.symbols().callables_in(member, Some(defining)).next()?;
     let text = crate::util::text::read_source(&cached.path).ok()?;
     let fname = cached.path.file_name().and_then(|f| f.to_str()).unwrap_or("");
     let mut out = render_symbol_hover(sym, &text, &sym.span.start, language, &whole, sym.span.start, Some(midx), Some(via));
@@ -173,12 +171,12 @@ fn render_candidate_hover(
     let sym_at = |a: &FileAnalysis| -> Option<usize> {
         let at = |s: &crate::model::file_analysis::Symbol| s.selection_span.start == loc.span.start;
         a.symbols()
-            .iter()
+            .every()
             .position(|s| at(s) && Some(s.name.as_str()) == named)
-            .or_else(|| a.symbols().iter().position(at))
+            .or_else(|| a.symbols().every().position(at))
             .or_else(|| {
                 a.symbols()
-                    .iter()
+                    .every()
                     .position(|s| s.selection_span.start.row == loc.span.start.row
                         && crate::model::file_analysis::contains_point(&s.selection_span, loc.span.start))
             })

@@ -61,7 +61,7 @@ fn written_at(ad: &Adorned, e: &Event) -> (Point, bool) {
 
 /// The unpacking target a name sits in and the name's position in it: that
 /// of the target's element it stands in.
-fn tuple_slot<'e>(ad: &'e Adorned, e: &Event) -> Option<(&'e Event, i32)> {
+fn tuple_slot<'e>(ad: &'e Adorned, e: &Event) -> Option<(&'e Event<'e>, i32)> {
     let target = ad.in_match(e.match_id, Capture::Flow(FlowCap::Unpack))?;
     let holder = ad.tree.node(target.site);
     let mut node = ad.tree.node(e.site);
@@ -168,7 +168,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
         }
         Capture::Expr(ExprCap::ReturnClass) => {
             if !e.text.is_empty() {
-                out.class_returns.push((cur_scope, e.span(), e.text.clone()));
+                out.class_returns.push((cur_scope, e.span(), e.text.to_string()));
             }
         }
         Capture::Flow(FlowCap::Target) => {
@@ -180,7 +180,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             let mut relative = None;
             if let Some((annot, ..)) = ad.annot_in_match(e.match_id) {
                 for &scope in &target_scopes {
-                    st.narrowing.annot_text_by_var.insert(((pack.shape_name)(&e.text), scope), annot.text.clone());
+                    st.narrowing.annot_text_by_var.insert(((pack.shape_name)(&e.text), scope), annot.text.to_string());
                 }
                 relative = super::defs::names_relative(ad, annot).map(|rel| (rel, enclosing));
             }
@@ -293,7 +293,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             if let Some(value) = ad.in_match(e.match_id, Capture::Domain(DomainCap::Value)) {
                 out.domain_sites.push(crate::model::file_analysis::DomainSite {
                     slot: (pack.shape_name)(&e.text),
-                    value: if is_identifier_text(&value.text) { value.text.clone() } else { String::new() },
+                    value: if is_identifier_text(&value.text) { value.text.to_string() } else { String::new() },
                     slot_span: e.span(),
                 });
             }
@@ -380,7 +380,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                 let recv_expr = expr_on(ad, &mut st.minted, out, recv);
                 out.call_sites.push(crate::build::query_extract::CallSite {
                     span,
-                    callee: recv.text.clone(),
+                    callee: recv.text.to_string(),
                     callee_at: recv.start,
                     receiver: Some(recv.span()),
                     receiver_expr: Some(recv_expr),
@@ -395,7 +395,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                 };
                 out.refs.push(SkelRef {
                     kind: RefCap::MemberCall,
-                    name: recv.text.clone(),
+                    name: recv.text.to_string(),
                     start: recv.start,
                     end: recv.end,
                     scope: cur_scope,
@@ -430,7 +430,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             use crate::model::witnesses::ProjectionStep;
             let part = |cap: DrillCap| ad.in_match(e.match_id, Capture::Drill(cap));
             let step = if let Some(k) = part(DrillCap::Key) {
-                Some(ProjectionStep::HashKey(k.text.clone()))
+                Some(ProjectionStep::HashKey(k.text.to_string()))
             } else if let Some(i) = part(DrillCap::Index) {
                 i.text.trim().parse::<i32>().ok().map(ProjectionStep::ArrayIndex)
             } else {
@@ -513,7 +513,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                 expr,
                 scope: cur_scope,
                 names,
-                text: e.text.clone(),
+                text: e.text.to_string(),
                 object: ad.in_match(e.match_id, Capture::Ref(RefCap::Receiver)).is_some(),
             });
         }
@@ -556,7 +556,7 @@ pub(super) fn emit_shapes(st: &mut ExtractState) {
                 Entry::Merge(m.span(), v.span())
             } else if let Some(v) = value {
                 if let Some(k) = part(ShapeCap::Key) {
-                    keyed.insert(v.site, k.text.clone());
+                    keyed.insert(v.site, k.text.to_string());
                 }
                 Entry::Value(v.site, v.span())
             } else {
@@ -952,8 +952,8 @@ pub(super) fn finish(st: &mut ExtractState) {
         ];
         let key = ad.in_match(mid, Capture::Edit(EditCap::Key));
         let keyed = |cap: EditCap| ad.in_match(mid, Capture::Edit(cap)).zip(key);
-        let defaulted = keyed(EditCap::Default).map(|(c, k)| (vec![WriteKey::Default(k.text.clone())], c.end));
-        let removed = keyed(EditCap::Remove).map(|(c, k)| (vec![WriteKey::Hash(k.text.clone()), WriteKey::Remove], c.end));
+        let defaulted = keyed(EditCap::Default).map(|(c, k)| (vec![WriteKey::Default(k.text.to_string())], c.end));
+        let removed = keyed(EditCap::Remove).map(|(c, k)| (vec![WriteKey::Hash(k.text.to_string()), WriteKey::Remove], c.end));
         let found = defaulted.or(removed).or_else(|| edits
             .into_iter()
             .find_map(|(k, key)| ad.in_match(mid, Capture::Edit(k)).map(|c| (vec![key], c.end))));
@@ -1037,7 +1037,7 @@ fn part_path(ad: &Adorned, minted: &[Minted], at: &Event) -> Option<(PartRoot, V
     while let Some((hop, base)) = ad.on(at).filter(|d| d.cap == Capture::Expr(ExprCap::Drill)).find_map(|d| {
         let part = |cap: DrillCap| ad.in_match(d.match_id, Capture::Drill(cap));
         let hop = if let Some(k) = part(DrillCap::Key) {
-            WriteKey::Hash(k.text.clone())
+            WriteKey::Hash(k.text.to_string())
         } else if let Some(i) = part(DrillCap::Index) {
             WriteKey::Index(i.text.trim().parse::<i32>().ok()?)
         } else if let Some(i) = part(DrillCap::Ordinal) {

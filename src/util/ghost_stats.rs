@@ -905,7 +905,10 @@ fn registry() -> &'static Mutex<Vec<Weak<GhostStats>>> {
 pub fn write_json() -> bool {
     use std::fmt::Write as _;
     let mut out = String::from("{\n");
-    let totals = merged();
+    let mut totals = merged();
+    if let Some(kb) = super::watchdog::peak_rss_kb() {
+        totals.counters.insert("memory.peak_kb".to_string(), kb);
+    }
 
     let c = &totals.counters;
     let _ = write!(out, "  \"counters\": {{");

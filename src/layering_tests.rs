@@ -657,11 +657,11 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/file_analysis/child_contracts.rs", 5, "(b) key owners, narrowing and the lints they decide: the arms a child hands its parent's code"),
         ("model/file_analysis/class_queries.rs", 8, "(a) receivers and dispatch; misplaced writes and field domains are (b) key owners, narrowing and the lints they decide"),
         ("model/file_analysis/completion.rs", 5, "(d) completion by expected type: signature param types and what a parameter takes"),
-        ("model/file_analysis/cross_file.rs", 5, "(a) receivers and dispatch: a cross-file sub's return; loader shapes are (c) packs and the plugin API's declarations"),
+        ("model/file_analysis/cross_file.rs", 4, "(a) receivers and dispatch: a cross-file sub's return; loader shapes are (c) packs and the plugin API's declarations"),
         ("model/file_analysis/dispatch.rs", 4, "(b) key owners, narrowing and the lints they decide: deref verdicts and guard predicates; receiver owners are (a) receivers and dispatch"),
         ("model/file_analysis/enrichment.rs", 5, "(b) key owners, narrowing and the lints they decide: guard redundancy, deref verdicts; loader config params are (c) packs and the plugin API's declarations"),
         ("model/file_analysis/hover.rs", 1, "hover applies the use to the read (`used`): (b) key owners, narrowing and the lints they decide"),
-        ("model/file_analysis/invocants.rs", 21, "(a) receivers and dispatch: the invocant ladder and dispatch projections"),
+        ("model/file_analysis/invocants.rs", 20, "(a) receivers and dispatch: the invocant ladder and dispatch projections"),
         ("model/file_analysis/mod.rs", 8, "the `DefNameOf`, `KTerm`, `Keyer` and `Lower` aliases, the resolve memo ((a) receivers and dispatch) and plugin loader config ((c) packs and the plugin API's declarations)"),
         ("model/file_analysis/queries.rs", 25, "(a) receivers and dispatch: the query front doors shape their answers"),
         ("model/file_analysis/top.rs", 4, "(a) receivers and dispatch: `Top` holds an answer and passes its questions on"),
@@ -675,7 +675,7 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/witnesses/mutation_extension.rs", 101, "engine value rules: layer 3 (one join, write, part read) (the write; +1 typing the right sides a write looks into)"),
         ("model/witnesses/query.rs", 7, "engine value rules: layer 3 (one join, write, part read)"),
         ("model/witnesses/reducers.rs", 104, "engine value rules: layer 3 (one join, write, part read)"),
-        ("model/witnesses/registry.rs", 411, "engine value rules: layer 3 (one join, write, part read); payload reads: layer 4 (+5 `HeldRun`: the values a run of calls may write, whether one is anything at all, and what stood under them; +2 `Filling`: the body a call's receivers are looked for in, and the case it is given; +14 `RoundCall`: arguments held as unknowns, what a call reads of it, and the top a further one takes; +1 `edge_row`: what takes a row's answer down; +7 `held_at`: what a write put under the keys asked for; +4 the read a later one continues from: what it is told, and whether writes are laid over it)"),
+        ("model/witnesses/registry.rs", 410, "engine value rules: layer 3 (one join, write, part read); payload reads: layer 4 (+5 `HeldRun`: the values a run of calls may write, whether one is anything at all, and what stood under them; +2 `Filling`: the body a call's receivers are looked for in, and the case it is given; +14 `RoundCall`: arguments held as unknowns, what a call reads of it, and the top a further one takes; +1 `edge_row`: what takes a row's answer down; +7 `held_at`: what a write put under the keys asked for; +4 the read a later one continues from: what it is told, and whether writes are laid over it)"),
         ("model/witnesses/solver/engine.rs", 108, "the typed bridge: deleted at layer 6 (+6 what an answer names: whether it names an open system, which names still settle, the one name many stand as; +2 `Closed::Lazy`: which right sides a write looks into; +1 `opened_closed`: the store read as a type)"),
         ("model/witnesses/solver/mod.rs", 5, "the typed bridge: deleted at layer 6"),
         ("model/witnesses/solver/equations.rs", 5, "the stored form: layer 6 (what a digest hashes of each equation)"),
@@ -1744,7 +1744,6 @@ fn key_owner_stamps_are_read_through_the_ladder() {
             ("model/file_analysis/core_types.rs", 2, "the bake gate (a group is unbaked) and the row seed's owner column"),
             ("model/file_analysis/cursor_queries.rs", 1, "absence of a stamp: an unbound call-argument key"),
             ("model/file_analysis/lifecycle.rs", 1, "verbatim: links a ref to the def minted under the same stamp"),
-            ("model/file_analysis/sym_index.rs", 1, "verbatim: the refs stamped with one owner"),
         ],
     );
     assert!(drift.is_empty(), "{}", drift.join("\n"));
@@ -2080,11 +2079,10 @@ fn packs_do_not_borrow_perls_current_package_token() {
 fn namespace_lane_is_written_through_open_sections() {
     let files = layer_files(&[Layer::Solver, Layer::Model, Layer::Build, Layer::Index, Layer::Lsp]);
     let seen = count_lines(&files, &|l| l.contains("NamespaceRange {") || l.contains("namespace_ranges.push("));
-    let allow: &[(&str, usize, &str)] = &[(
-        "model/file_analysis/core_types.rs",
-        3,
-        "the struct itself and `OpenSections`' two writers",
-    )];
+    let allow: &[(&str, usize, &str)] = &[
+        ("model/file_analysis/core_types.rs", 3, "the struct itself and `OpenSections`' two writers"),
+        ("model/file_analysis/nested.rs", 1, "the trait impl that says where a section is"),
+    ];
     let drift = allowlist_drift("namespace lane writers", &seen, allow);
     assert!(drift.is_empty(), "{}", drift.join("\n"));
 }
@@ -2698,7 +2696,7 @@ fn raw_scope_climbs_are_containment_only() {
 /// A size is not a depth: measured in rows, a file without a trailing
 /// newline and the sub it ends with tie, and the answer then rides push
 /// order. What holds a point innermost is decided by containment
-/// (`inner_first`, `innermost_scope_at`), never by a row-difference size.
+/// (`inner_first`, `Nested::at`), never by a row-difference size.
 #[test]
 fn innermost_is_containment_not_size() {
     let files: Vec<(String, String)> =
@@ -3191,11 +3189,14 @@ fn recursive_bag_walks_grow_their_own_stack() {
 fn lane_mutators_move_their_generation() {
     let allow: &[(&str, &str, &str)] = &[
         ("ref_table.rs", "touched", "the bump itself"),
-        ("ref_table.rs", "index_keys", "private, reached only from `push` / `rekey`, which bump"),
-        ("ref_table.rs", "adopt_text_refs", "on `FileAnalysis`: mutates through `RefTable::push`"),
+        ("ref_table.rs", "index_keys", "private, reached only from `push`, which bumps"),
         ("symbol_table.rs", "touched", "the bump itself"),
         ("symbol_table.rs", "adopt_path_symbols", "on `FileAnalysis`: mutates through `SymbolTable::push`"),
-        ("symbol_table.rs", "symbols_mut", "on `FileAnalysis`: hands out `SymbolTable::as_mut_slice`"),
+        ("symbol_table.rs", "edit_symbols", "on `FileAnalysis`: mutates through `SymbolTable::edit_each`"),
+        ("symbol_table.rs", "index", "private, reached only from `push` / `rebuild_indices`, which bump"),
+        ("symbol_table.rs", "file", "private, reached only from `index` / `edit`, which bump"),
+        ("symbol_table.rs", "unfile", "private, reached only from `edit`, which bumps"),
+        ("symbol_table.rs", "next", "an answer's own iterator: it moves through ids, not the table"),
     ];
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/model/file_analysis");
     let mut bad = Vec::new();
@@ -3219,6 +3220,71 @@ fn lane_mutators_move_their_generation() {
         }
     }
     assert_eq!(allowed_seen, allow.len(), "an allowlisted mutator is gone: shrink the list");
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// A read of a whole table is spelled `every`, and `Rows` is the only way to
+/// one, so this is every place that takes it. Each is asked once per file,
+/// pass or request: asked once per symbol, ref or line it costs the file's
+/// length squared. A reader that knows a name, a place, an owner or a class
+/// asks the table's index (`SymbolTable`, `RefTable`), which this never
+/// lists; `rows.` in stress/shapes/growth.tsv is what a wrong entry trips.
+#[test]
+fn whole_table_reads_are_listed() {
+    let reads = count_lines(&layer_files(&[Layer::Model, Layer::Build, Layer::Index, Layer::Lsp]), &|l| {
+        l.contains(".every()") || l.contains(".every_mut()")
+    });
+    let bad = allowlist_drift(
+        "whole-table reads",
+        &reads,
+        &[
+            ("build/builder/aliases.rs", 2, "once per pass of the build"),
+            ("build/builder/docs.rs", 1, "once per pass of the build"),
+            ("build/builder/fold.rs", 6, "once per pass of the build"),
+            ("build/builder/joins.rs", 3, "once per pass of the build"),
+            ("build/builder/pipeline.rs", 7, "once per pass of the build"),
+            ("build/builder/plugin_emit.rs", 3, "once per pass of the build"),
+            ("build/builder/visit_calls.rs", 1, "once per pass of the build"),
+            ("build/builder/visit_decl.rs", 2, "once per pass of the build"),
+            ("build/query_extract/skeleton.rs", 13, "once per pass of the build"),
+            ("index/document.rs", 1, "once per file landed or listed"),
+            ("index/module_index/mod.rs", 3, "once per file landed or listed"),
+            ("index/module_index/parts.rs", 1, "once per file landed or listed"),
+            ("index/resolve/completion.rs", 1, "once per file a request reads"),
+            ("index/resolve/hierarchy.rs", 1, "once per file a request reads"),
+            ("lsp/backend/server.rs", 1, "once per request or per listing"),
+            ("lsp/cli/heatmap.rs", 1, "once per request or per listing"),
+            ("lsp/cli/mod.rs", 1, "once per request or per listing"),
+            ("lsp/cli/query.rs", 3, "once per request or per listing"),
+            ("lsp/plugin_cli.rs", 3, "once per request or per listing"),
+            ("lsp/symbols/code_actions.rs", 2, "once per request or per listing"),
+            ("lsp/symbols/completion.rs", 2, "once per request or per listing"),
+            ("lsp/symbols/diagnostics.rs", 5, "once per request or per listing"),
+            ("lsp/symbols/hover.rs", 3, "once per request or per listing"),
+            ("lsp/symbols/signature.rs", 2, "once per request or per listing"),
+            ("model/file_analysis/ancestry.rs", 2, "once per file, for a pass or a listing"),
+            ("model/file_analysis/callee.rs", 3, "once per file, for a pass or a listing"),
+            ("model/file_analysis/class_queries.rs", 9, "once per file, for a pass or a listing"),
+            ("model/file_analysis/completion.rs", 8, "once per completion"),
+            ("model/file_analysis/control.rs", 3, "once per file, for a pass or a listing"),
+            ("model/file_analysis/cross_file.rs", 1, "once per file, for a pass or a listing"),
+            ("model/file_analysis/cursor_queries.rs", 1, "once per cursor"),
+            ("model/file_analysis/dispatch.rs", 2, "once per file, for a pass or a listing"),
+            ("model/file_analysis/edge_systems.rs", 2, "once per file, for a pass or a listing"),
+            ("model/file_analysis/enrichment.rs", 5, "once per enrichment or view"),
+            ("model/file_analysis/invocants.rs", 1, "once per file, for a pass or a listing"),
+            ("model/file_analysis/lifecycle.rs", 7, "once per file, as its tables are indexed and sealed"),
+            ("model/file_analysis/mod.rs", 1, "once per file, for a pass or a listing"),
+            ("model/file_analysis/outline.rs", 5, "once per listing"),
+            ("model/file_analysis/queries.rs", 4, "once per file, for a pass or a listing"),
+            ("model/file_analysis/ref_table.rs", 1, "its test spelling"),
+            ("model/file_analysis/symbol_table.rs", 6, "an index over the table, or its test spelling"),
+            ("model/file_analysis/type_hints.rs", 1, "once per listing"),
+            ("model/surface.rs", 4, "once per projection"),
+            ("model/witnesses/comes_back.rs", 1, "once per solve of a file's ends"),
+            ("model/witnesses/index_reads.rs", 1, "once per file, as its keys are held as equations"),
+        ],
+    );
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 

@@ -4716,11 +4716,11 @@ fn a_spelled_namespace_lists_its_methods_as_declared() {
     let driver = crate::build::language_driver::LanguageRegistry::compiled().for_path(std::path::Path::new("x.php")).unwrap();
     let declared = |src: &str, path: &str| {
         let mut fa = driver.analyze_with_path(src, Some(std::path::Path::new(path)));
-        for sym in fa.symbols_mut() {
+        fa.edit_symbols(|sym| {
             if matches!(sym.kind, SymKind::Method) {
                 sym.presentation.set_label(Some(format!("{}()", sym.name)));
             }
-        }
+        });
         fa
     };
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
@@ -5652,6 +5652,47 @@ function m(Logger $q) { if ($q instanceof FileLogger) { return $q; } return $q; 
     assert_ne!(at("q", 9, 43), Some(logger()), "even an untyped one");
     assert_eq!(at("q", 10, 32), Some(logger()), "unwritten, the parameter holds its declared type");
     assert_eq!(at("q", 11, 64), Some(T::ClassName("FileLogger".into())), "a guard narrows within the bound");
+}
+
+/// A property's default says what one write left, so it never takes from the
+/// declaration: `null` in a nullable one, or a value of one arm of a union,
+/// leaves every arm declared. A write sharpens the arm it lands on alone. A
+/// static one is opened besides, for the writes out of sight.
+#[cfg(feature = "php")]
+#[test]
+fn a_property_default_leaves_every_declared_arm() {
+    for (member, read, holds) in [
+        ("public ?Usr $p = null;", "$this->p", "Usr|null"),
+        ("public Usr|null $p = null;", "$this->p", "Usr|null"),
+        ("public static ?Usr $p = null;", "self::$p", "Usr|…"),
+        ("public ?Usr $p; function w() { $this->p = null; }", "$this->p", "Usr|null"),
+        ("public int|Usr $p = 3;", "$this->p", "int|float|Usr"),
+        ("public int|Usr|null $p = null;", "$this->p", "int|float|Usr|null"),
+        ("public int|Usr $p = 3; function w() { $this->p = new Admin(); }", "$this->p", "int|float|Admin|…"),
+    ] {
+        let src = format!("<?php\nclass Usr {{}}\nclass Admin extends Usr {{}}\nclass H {{ {member} function f() {{ return {read}; }} }}\n");
+        let fa = php(&src);
+        let held = fa.sub_return_type_at_arity("f", Some(0)).expect(member);
+        assert_eq!(fa.render_type(&held), holds, "{member}");
+    }
+}
+
+/// Goto-def on a method called through such a property lands on the declared
+/// class, by an object, by the class and through a subclass alike.
+#[cfg(feature = "php")]
+#[test]
+fn a_call_through_a_null_default_property_finds_its_method() {
+    let src = "<?php
+class Usr { function last() {} }
+class H { public static ?Usr $n = null; public ?Usr $inst = null; function g() { $this->inst->last(); } }
+class K extends H { function g() { static::$n->last(); } }
+function f() { H::$n->last(); }
+function i(H $h) { $h->inst->last(); }
+";
+    let ws = Workspace::new(&[("/fake/a.php", src)]);
+    for call in ["$this->inst->last", "static::$n->last", "H::$n->last", "$h->inst->last"] {
+        assert_eq!(ws.defs("a.php", call, call.len() - 1), [("a.php".to_string(), 1, 21)], "{call}");
+    }
 }
 
 /// What a parameter takes is its declaration, asked where the call binds it:
