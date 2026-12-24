@@ -4059,24 +4059,24 @@ fn a_search_ends_where_the_walk_was_refused() {
     for (name, src) in [
         ("Far", "package Far;\nsub far { return {} }\n1;\n"),
         ("Mid", "package Mid;\nuse Far;\nsub s0 { return Far->far }\n1;\n"),
-        ("Alt", "package Alt;\nour @ISA = ('Mid', 'Me');\nsub new { return bless {}, shift }\nsub up { my $self = shift; return $self->SUPER::s0 }\n1;\n"),
+        ("Alt", "package Alt;\nour @ISA = ('Mid', 'Me');\nsub new { return bless {}, shift }\n1;\n"),
     ] {
         let m = parse_source_to_cached(src, name);
         idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
     }
-    let src = "package Me;\nsub s0 { return [] }\nmy $o = Alt->new;\nmy $r = $o->s0;\nmy $u = $o->up;\n1;\n";
+    let src = "package Me;\nsub s0 { return [] }\npackage Own;\nour @ISA = ('Mid', 'Me');\nsub up { my $self = shift; return $self->SUPER::s0 }\npackage main;\nmy $r = Alt->new->s0;\nmy $u = (bless {}, 'Own')->up;\n1;\n";
     let mut parser = tree_sitter::Parser::new();
     parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
     let fa = crate::build::builder::build(&parser.parse(src, None).unwrap(), src.as_bytes());
     let lookup: &dyn crate::model::file_analysis::CrossFileLookup = &idx;
-    let mut whole = [false; 2];
-    for fuel in 0..16 {
-        for (i, var) in ["$r", "$u"].into_iter().enumerate() {
-            let _s = ResolutionSession::enter_with_budget(Some(lookup), fuel);
-            let t = fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(5, 0)), Some(lookup));
-            assert!(!t.as_ref().is_some_and(|t| t.is_array_shaped()), "{var} with fuel {fuel}: {t:?}, the second parent's");
-            whole[i] = !ResolutionSession::degraded() && t.as_ref().is_some_and(|t| t.is_known());
-        }
+    let ask = |var, fuel| {
+        let _s = ResolutionSession::enter_with_budget(Some(lookup), fuel);
+        fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(8, 0)), Some(lookup))
+    };
+    // Each with the fuel its last consult lacks.
+    for (var, short) in [("$r", 3), ("$u", 1)] {
+        assert_eq!(ask(var, short), None, "{var}: `Mid` was refused, and `Me` does not speak for it");
+        let whole = ask(var, short + 1);
+        assert!(whole.as_ref().is_some_and(|t| t.is_hash_shaped()), "{var}: the first parent's hash: {whole:?}");
     }
-    assert_eq!(whole, [true; 2], "with fuel enough both are the first parent's hash");
 }
