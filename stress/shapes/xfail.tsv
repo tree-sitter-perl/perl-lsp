@@ -8,8 +8,6 @@ and-chain	--check	growth
 write-chain	--check	growth
 callback-table	--check	growth
 clique	--check	growth
-ring	--check	growth
-ring	--heatmap	growth
 shared-writes	--check	growth
 fold	--equiv-dump	growth
 ManyUses10000	--check	10

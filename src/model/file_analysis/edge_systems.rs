@@ -15,9 +15,9 @@ const MOST_PLACES: u32 = 64;
 /// How many times over a file's facts may be written out as equations before
 /// its answers say no more than the facts do. Keys that share one system (a
 /// file variable every sub writes) each write all of it, so their digests
-/// move together, and taking them is quadratic. Perl's library (1,151 files,
-/// 2026-12-23) writes at most 2 times over in a file of any size, 4 in the
-/// smallest; the shared shape (`SharedLexicalArms`) 93 times.
+/// move together, and taking them is quadratic. Of 8,621 real Perl files
+/// (2026-12-24: Perl's library, the gold modules, BMO, Znuny) two of Znuny's
+/// largest write more than this, 8 and 14 times over.
 const MOST_COPIES: usize = 8;
 
 /// What a file answers under every key another file can ask
@@ -180,7 +180,7 @@ struct Shapes {
     /// `None`: a place or a count past `MOST_PLACES` is read.
     places: Option<u32>,
     arities: Vec<u32>,
-    /// How many equations the rows so far wrote, and the most they may.
+    /// How much the rows so far wrote (`StoredRow::written`), and the most they may.
     written: std::cell::Cell<usize>,
     most: usize,
 }
@@ -245,7 +245,7 @@ impl Shapes {
                 let shape = Shape { receiver, places: arity.unwrap_or(places), arity, demand };
                 let (row, read) = ask(fa, att, site, shape, reads, solved);
                 shape.hash(&mut h);
-                self.written.set(self.written.get() + row.equations());
+                self.written.set(self.written.get() + row.written());
                 row.digest(spell, &mut waits)?.hash(&mut h);
                 Some(read)
             };

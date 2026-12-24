@@ -173,12 +173,22 @@ pub enum StoredRow {
 }
 
 impl StoredRow {
-    /// How many equations the row writes out.
-    pub fn equations(&self) -> usize {
-        match self {
-            StoredRow::System(sys) => sys.eqs.len(),
-            StoredRow::Nothing | StoredRow::Decode(_) => 0,
-        }
+    /// How much the row's equations write out, each type in them by what it
+    /// holds (`held_nodes`): one equation can name every arm the ones before
+    /// it joined.
+    pub fn written(&self) -> usize {
+        let StoredRow::System(sys) = self else { return 0 };
+        let op = |op: &StoredOp| -> usize {
+            match op {
+                StoredOp::Extend { value, .. } => value.iter().map(|t| t.held_nodes()).sum(),
+                StoredOp::Relay { writes } => writes.iter().filter_map(|(_, v)| v.as_ref()).map(|t| t.held_nodes()).sum(),
+                StoredOp::Ask { args, otherwise, .. } => args.values.iter().chain(otherwise).map(|t| t.held_nodes()).sum(),
+                StoredOp::Send { args, .. } => args.values.iter().map(|t| t.held_nodes()).sum(),
+                StoredOp::When { value, .. } => value.held_nodes(),
+                StoredOp::Opened { .. } | StoredOp::Project(_) | StoredOp::Reference { .. } | StoredOp::Frame => 0,
+            }
+        };
+        sys.eqs.iter().map(|e| e.base.held_nodes() + op(&e.op)).sum()
     }
 
     /// A digest of what the row says, each type in it as `spell` spells it:
