@@ -50,6 +50,15 @@ settle (`settle_invocant`), so a frame keyed by its receiver's class hands it
 on unsettled. The solver's bottom (a frame that never ends) comes back as no
 answer, the wider reading; the engine's "no answer" never enters as bottom.
 
+Nor does what the solver itself can't open. A part read off an object
+(`Core::parts_unnamed`: a class, the invocant or a parametric type held
+whole, `HashRef`) is anything, however the object is spelled, and a call on a
+receiver no case names (`Guard::Uncased`: open, a string that may name a
+class, a bare reference that may be blessed) may answer anything. Bottom is a
+proof that no value arrives, and it spreads: a write of it, the object
+written into and every caller's result are bottom with it, so one unopened
+read makes a constructor in another file never come back.
+
 ## The switch
 
 A cyclic group is answered by the solver alone; there are no rounds.
