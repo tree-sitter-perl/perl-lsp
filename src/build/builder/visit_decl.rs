@@ -1563,12 +1563,12 @@ impl<'a> Builder<'a> {
             // argument, guessed with the scopes that have none.
             let Some(mut invocant) = params.first().filter(|p| p.name.starts_with('$')).cloned() else { continue };
             let guess = self.invocant_guess(&c.package, c.scope, Some(&invocant), said);
-            // What the file alone decides is stated; the rest is the
-            // body's, asked where it is read.
+            // A sub the file says is plain has none. A guess the name
+            // decides is still a guess, asked where it is read, so the
+            // build places no call's keys by it.
             invocant.invocant = match guess.said_verdict() {
-                Some(Verdict::Yes) => Invocant::Stated,
                 Some(Verdict::No) => Invocant::No,
-                None => Invocant::Guessed(c.scope),
+                Some(Verdict::Yes) | None => Invocant::Guessed(c.scope),
             };
             if let SymbolDetail::Sub { params, .. } = &mut self.symbols[c.sub_id.0 as usize].detail {
                 params[0].invocant = invocant.invocant;
