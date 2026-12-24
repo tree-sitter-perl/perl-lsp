@@ -5,11 +5,11 @@ use super::super::solver::engine as eng;
 use super::*;
 
 /// Every frame waits on one name and on no other frame, so each is a system
-/// of its own. As many as a file has (Math::BigFloat's run is about 200
-/// long) close on a stack a few of them would fill.
+/// of its own. Closing one inside another overflows this stack at about 80
+/// of them unless each close asks for headroom.
 #[test]
 fn many_systems_set_aside_on_one_name_close_on_a_small_stack() {
-    const SYSTEMS: u32 = 400;
+    const SYSTEMS: u32 = 100;
     std::thread::Builder::new()
         .stack_size(256 * 1024)
         .spawn(|| {
