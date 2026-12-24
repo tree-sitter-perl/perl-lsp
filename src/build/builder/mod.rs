@@ -216,14 +216,15 @@ struct DeferredVarHolds {
     plugin_id: String,
 }
 
-/// A named sub of a package that may be a class, whose first parameter is
-/// its invocant if it is a method rather than a plain helper; decided by
-/// `mark_method_invocants`.
+/// A named sub of a package, whose first argument is its invocant if it is
+/// called as a method; guessed by `guess_invocants`.
 struct MethodOrHelperSub {
     sub_id: SymbolId,
     scope: ScopeId,
     span: Span,
     package: String,
+    /// Its first parameter's name says invocant (`$self`, `$class`).
+    named_invocant: bool,
 }
 
 /// What `use MODULE` grants a package under a `framework_mode_makers()`
@@ -315,7 +316,7 @@ struct Builder<'a> {
     /// The argument windows the walk saw a head for (a declared invocant):
     /// `(sub scope, where the window opens, its values)`, laid with the
     /// rest by `seed_arg_windows`.
-    arg_window_seeds: Vec<(ScopeId, Span, Vec<InferredType>)>,
+    arg_window_seeds: Vec<(ScopeId, Span, Vec<InferredType>, Option<InvocantGuess>)>,
     /// `(package, name)` of each sub the file calls as a plain function
     /// (`name(...)`; a `\&name` reference is not a call).
     plain_called_subs: std::collections::HashSet<(String, String)>,

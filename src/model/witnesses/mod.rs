@@ -118,6 +118,8 @@ impl Lane {
         match payload {
             WitnessPayload::MayBe(_) => Some(Lane::MayBe),
             WitnessPayload::Bound { .. } => Some(Lane::Bound),
+            // A witness under a question rides its arm's lane.
+            WitnessPayload::Where { then, .. } => Lane::of(then),
             WitnessPayload::BrandOverlay { .. } | WitnessPayload::MarksFrom { .. } => Some(Lane::Brand),
             WitnessPayload::Extend(x) if !x.escapes() => Some(Lane::Grows),
             _ => None,

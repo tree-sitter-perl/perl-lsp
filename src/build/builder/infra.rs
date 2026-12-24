@@ -96,8 +96,8 @@ impl<'a> Builder<'a> {
     // TODO(source-order-fold): evaluate making the variable fold latest-wins
     // by source position (on the whole-program branch, design/whole-program-residuals.md);
     // a late seed would then lose to the shifts below it and this replay goes.
-    pub(super) fn seed_arg_window(&mut self, scope: ScopeId, span: Span, window: Vec<InferredType>) {
-        self.push_arg_window(scope, span, window.clone(), Some(0));
+    pub(super) fn seed_arg_window(&mut self, scope: ScopeId, span: Span, window: Vec<InferredType>, guess: Option<InvocantGuess>) {
+        self.push_arg_window(scope, span, window.clone(), Some(0), guess.as_ref());
         let consumes: Vec<(Point, Vec<super::control::ArmAround>)> =
             self.arg_head_consumes.iter().filter(|(s, ..)| *s == scope).map(|(_, at, arms)| (*at, arms.clone())).collect();
         // Where the window may change: after each shift, and where each arm
@@ -123,7 +123,7 @@ impl<'a> Builder<'a> {
                 Some(k) => (window.iter().skip(k as usize).cloned().collect(), Some(k)),
                 None => (Vec::new(), None),
             };
-            self.push_arg_window(scope, Span { start: p, end: p }, tail, from);
+            self.push_arg_window(scope, Span { start: p, end: p }, tail, from, guess.as_ref());
         }
     }
 
@@ -136,35 +136,42 @@ impl<'a> Builder<'a> {
     // so a call still reads its own arguments past such a write. Owner rule:
     // the write mints a `Passed { from: None }` at its site, as a `shift`
     // that may not have run does.
-    fn push_arg_window(&mut self, scope: ScopeId, span: Span, window: Vec<InferredType>, from: Option<u32>) {
+    fn push_arg_window(&mut self, scope: ScopeId, span: Span, window: Vec<InferredType>, from: Option<u32>, guess: Option<&InvocantGuess>) {
         use crate::model::witnesses::{BoundType, Evidence, Extent, ReturnExpr, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         // The head the sub states, then whatever else a call passes: the
         // window's length is not known.
-        let stated = InferredType::Sequence(crate::model::file_analysis::Seq::new(
-            window.iter().cloned().map(crate::model::file_analysis::Held::new).collect(),
-            vec![crate::model::file_analysis::Held::new(InferredType::Unknown)],
-            Vec::new(),
-            crate::model::file_analysis::ListForm::Values,
-        ));
-        self.push_type_constraint(TypeConstraint {
-            variable: "@_".into(),
-            scope,
-            constraint_span: span,
-            inferred_type: stated.clone(),
-        });
+        let window_of = |head: &[InferredType]| {
+            InferredType::Sequence(crate::model::file_analysis::Seq::new(
+                head.iter().cloned().map(crate::model::file_analysis::Held::new).collect(),
+                vec![crate::model::file_analysis::Held::new(InferredType::Unknown)],
+                Vec::new(),
+                crate::model::file_analysis::ListForm::Values,
+            ))
+        };
+        let stated = window_of(&window);
+        // Where the guess does not hold the window states no head.
+        let otherwise = (!window.is_empty()).then(|| WitnessPayload::InferredType(window_of(&[])));
+        self.push_value_witness("@_".into(), scope, span.start, guessed(WitnessPayload::InferredType(stated.clone()), otherwise, guess));
         // No caller passed what the sub states, so it is also an assumed
         // bound: a guard on `$_[0]` tests what a caller passed, never the
         // guess (docs/adr/declared-bounds.md §Assumed bounds).
         self.push_witness(Witness {
             attachment: WitnessAttachment::Variable { name: "@_".into(), scope },
             source: WitnessSource::Builder("assumed_invocant".into()),
-            payload: WitnessPayload::Bound { ty: BoundType::Type(stated), evidence: Evidence::Assumed, extent: Extent::Entry },
+            payload: guessed(
+                WitnessPayload::Bound { ty: BoundType::Type(stated), evidence: Evidence::Assumed, extent: Extent::Entry },
+                (!window.is_empty()).then(|| WitnessPayload::Bound { ty: BoundType::Type(window_of(&[])), evidence: Evidence::Assumed, extent: Extent::Entry }),
+                guess,
+            ),
             span: Span { start: span.start, end: span.start },
         });
         self.push_witness(Witness {
             attachment: WitnessAttachment::Variable { name: "@_".into(), scope },
             source: WitnessSource::Builder("arg_window".into()),
-            payload: WitnessPayload::ReturnExpr(ReturnExpr::Passed { from, known: window }),
+            // A guessed head is no statement: it lives only under its
+            // question, so nothing reads it (the file's demand, for one)
+            // where the guess does not hold.
+            payload: WitnessPayload::ReturnExpr(ReturnExpr::Passed { from, known: if guess.is_some() { Vec::new() } else { window } }),
             span: Span { start: span.start, end: span.start },
         });
     }
@@ -661,5 +668,22 @@ impl<'a> Builder<'a> {
             depth += 1;
         }
         out
+    }
+}
+
+/// `value`, under `guess` only where the sub reads as a method, else
+/// `otherwise` (`Question::ReadsAsMethod`).
+pub(super) fn guessed(
+    value: crate::model::witnesses::WitnessPayload,
+    otherwise: Option<crate::model::witnesses::WitnessPayload>,
+    guess: Option<&InvocantGuess>,
+) -> crate::model::witnesses::WitnessPayload {
+    match guess {
+        None => value,
+        Some(g) => crate::model::witnesses::WitnessPayload::Where {
+            question: Box::new(crate::model::file_analysis::Question::ReadsAsMethod(Box::new(g.clone()))),
+            then: Box::new(value),
+            otherwise: otherwise.map(Box::new),
+        },
     }
 }

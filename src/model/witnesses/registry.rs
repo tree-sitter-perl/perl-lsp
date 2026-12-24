@@ -6638,10 +6638,10 @@ impl ReducerRegistry {
                 }
                 WitnessPayload::Where { question, then, otherwise } => {
                     use crate::model::file_analysis::Verdict;
-                    let verdict = match q.context {
+                    let verdict = question.decide_in(bag).unwrap_or_else(|| match q.context {
                         Some(ctx) => question.decide(ctx),
                         None => question.undecided(),
-                    };
+                    });
                     match verdict {
                         Verdict::Yes => Some((**then).clone()),
                         Verdict::No => otherwise.as_deref().cloned(),
@@ -8618,7 +8618,23 @@ fn bound_in_force<'b>(
     let mut retired: Option<Option<Point>> = None;
     let mut best: Option<(&Witness, &BoundType, Evidence, Extent)> = None;
     for w in bounds {
-        let WitnessPayload::Bound { ty, evidence, extent } = &w.payload else {
+        // A bound under a question (a guessed invocant's) holds only where
+        // the question does, as the value beside it does.
+        let payload = match &w.payload {
+            WitnessPayload::Where { question, then, otherwise } => {
+                let verdict = question.decide_in(bag).unwrap_or_else(|| match q.context {
+                    Some(ctx) => question.decide(ctx),
+                    None => question.undecided(),
+                });
+                match (verdict, otherwise) {
+                    (crate::model::file_analysis::Verdict::Yes, _) => &**then,
+                    (_, Some(arm)) => &**arm,
+                    (_, None) => continue,
+                }
+            }
+            p => p,
+        };
+        let WitnessPayload::Bound { ty, evidence, extent } = payload else {
             continue;
         };
         let stated = match extent {
