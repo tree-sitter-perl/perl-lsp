@@ -77,6 +77,12 @@ impl<'s> Event<'s> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Bytes of source text the last extraction's events held copies of.
+    pub(super) static COPIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The source under `node`.
 fn text_of<'s>(node: tree_sitter::Node<'_>, source: &'s [u8]) -> &'s str {
     node.utf8_text(source).unwrap_or("")
@@ -659,6 +665,8 @@ pub fn extract_in(
             _ => flat.push(Event::at(node, cap, text_of(node, source), match_id)),
         }
     }
+    #[cfg(test)]
+    COPIED.set(flat.iter().map(|(_, e)| if let Cow::Owned(text) = &e.text { text.len() } else { 0 }).sum());
     // Each capture sits on its node's site, sites in preorder. Within a
     // site a `@scope` on the SAME node as a `@def` (a function_definition
     // carries its own body scope) must open AFTER the def is recorded, so
