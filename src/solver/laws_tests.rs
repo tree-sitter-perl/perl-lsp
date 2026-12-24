@@ -738,11 +738,38 @@ fn solve_a_random_system(seed: u64) {
     s.settle();
 }
 
-/// Systems whose last round moves a join nothing reads: it lags for good, is
-/// forgotten when the rounds close, and is no settled value that moved.
+/// The last round moves a join nothing reads: it lags for good, is forgotten
+/// when the rounds close, and is no settled value that moved
+/// (`check_idempotent`, which every debug solve runs).
+///
+/// `pair` is `({ a: String }, Foo)` with a `HashRef` put in any number of
+/// times, `part` is that pair or `pair`'s second value, and `chain` is `part`
+/// with `chain` itself pushed on: a push on what may be no list is anything.
 #[test]
 fn a_join_nothing_reads_may_lag_when_its_system_settles() {
-    [7663, 134136, 230015].into_iter().for_each(solve_a_random_system);
+    let mut s = Store::new(&super::graph::NoRules);
+    let (string, foo, any_hash) = (s.atom("String"), s.class("Foo"), s.atom("HashRef"));
+    let hash = s.hash(0, vec![("a".into(), Slot { n: string })], None);
+    let given = s.seq(1, vec![Slot { n: hash }, Slot { n: foo }], 0, 0);
+    let start = s.next_node();
+    let (chain, pair, part) = (s.hole(), s.hole(), s.hole());
+    let pushed = s.extend(part, vec![Step::W(Hop::Append)], chain);
+    let all = s.join(&[pushed]);
+    s.fill_hole(chain, all);
+    let put_in = s.extend(pair, vec![Step::W(Hop::Insert)], any_hash);
+    let all = s.join(&[put_in, given]);
+    s.fill_hole(pair, all);
+    let second = s.read(pair, &[Step::Index(1)]);
+    let all = s.join(&[given, second]);
+    s.fill_hole(part, all);
+    s.seal(start);
+    s.settle();
+    let (hash, foo) = (r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a","String"]]},"rest":null}}"#, r#"{"ClassName":"Foo"}"#);
+    let one_or_more = |t: &str| format!(r#"{{"Sequence":{{"form":1,"layout":[1,0],"slots":{{"Def":[{t}]}}}}}}"#);
+    let two = format!(r#"{{"Sequence":{{"form":1,"layout":null,"slots":{{"Def":[{hash},{foo}]}}}}}}"#);
+    assert_eq!(shown(&mut s, pair), one_or_more(&format!(r#"{{"Union":["HashRef",{foo},{hash}]}}"#)));
+    assert_eq!(shown(&mut s, part), format!(r#"{{"Hopefully":{{"Union":["HashRef",{foo},{hash},{two}]}}}}"#));
+    assert_eq!(shown(&mut s, chain), r#"{"Hopefully":"Top"}"#);
 }
 
 #[test]
