@@ -263,6 +263,10 @@ struct AuxTable {
     by_shape: HashMap<u64, Vec<u32>>,
     /// The names this question gave a value (`forget_solved`).
     solved: HashSet<u32>,
+    /// What stands below this name came with the run (`Scope::with_exits`):
+    /// the runs after it read it too, so a system given up here lets go of
+    /// its value and not of it.
+    given: u32,
 }
 
 /// The frames set aside for a later system, each with the names its body
@@ -634,8 +638,9 @@ impl Scope {
     /// Forget what this scope minted, its aux and the frames it set aside: a
     /// run whose answer was copied out (a stored system) owns no name another
     /// query reads. All but the exits: each question another file answers
-    /// (`outside`), asked of nothing the run minted but such questions. No
-    /// close solves one, so it reads in the next run as in
+    /// (`outside`), and each step taken from nothing the run minted but such
+    /// questions and steps (what a call that may write its argument leaves
+    /// in it). No close solves one, so it reads in the next run as in
     /// this. `before` are those this run was given (`Scope::with_exits`).
     pub fn keep_exits(&self, before: Before) -> Exits {
         assert_eq!(OUTER.with(|o| o.borrow().len()), self.depth, "keep_exits on a scope that is not the innermost");
@@ -651,14 +656,24 @@ impl Scope {
         // In the order they were minted, so what one is asked of is settled
         // before it.
         for k in new {
-            let answered = aux.map.get(&k).is_some_and(|a| matches!(&a.op, AuxOp::Ask(ask) if ask.answer.as_ref() == Some(&outside())));
-            let settled = answered && aux.names.get(&k).is_none_or(|ns| ns.iter().all(|n| is_free(*n) || (*n < k && aux.map.contains_key(n))));
+            let answered = aux.map.get(&k).is_some_and(|a| match &a.op {
+                AuxOp::Ask(ask) => ask.answer.as_ref() == Some(&outside()),
+                // Its cases are filled where it is read, with what that run made.
+                AuxOp::Send(_) | AuxOp::Member(_) => false,
+                AuxOp::Extend { .. } | AuxOp::Project(_) | AuxOp::Reference { .. } | AuxOp::Relay { .. } | AuxOp::When { .. } => true,
+            });
+            // One that names nothing is no wait, and the next run may solve it.
+            let settled = answered && aux.names.get(&k).is_some_and(|ns| !ns.is_empty() && ns.iter().all(|n| is_free(*n) || (*n < k && aux.map.contains_key(n))));
             if !settled {
                 aux.remove(&k);
             }
         }
         RETEST.with(|r| r.borrow_mut().clear());
         READY.with(|r| r.borrow_mut().clear());
+        // Who holds a name is asked to take a system in with all that waits
+        // on it. None of these waits: left in, each run's systems took in
+        // what every run before had made of the same question.
+        aux.held_by.clear();
         Exits(aux)
     }
 
@@ -669,6 +684,7 @@ impl Scope {
             let mut a = a.borrow_mut();
             assert!(a.is_empty(), "exits come into a scope before it mints");
             *a = exits.0;
+            a.given = before.next;
         });
         before
     }
@@ -1759,7 +1775,9 @@ pub fn forget_aux(names: &[u32]) {
     AUX.with(|a| {
         let mut a = a.borrow_mut();
         for n in names {
-            a.remove(n);
+            if *n >= a.given {
+                a.remove(n);
+            }
         }
     });
     DEFERRED.with(|d| {
