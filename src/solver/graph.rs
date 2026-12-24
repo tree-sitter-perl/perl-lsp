@@ -1384,7 +1384,7 @@ impl Store {
         let (ro, rn) = (self.core.rank(old), self.core.rank(&v));
         assert!(rn > ro, "rank did not rise at n{c} ({:?}): {ro:?} -> {rn:?}\n  old {old:?}\n  new {v:?}", self.core.ops[c as usize]);
         if rn.0 == 0 {
-            self.seen.0 = self.seen.0.max(rn.3);
+            self.seen.0 = self.seen.0.max(rn.4);
         }
         for a in &v.arms {
             if let Arm::Seq { slots, .. } = a {
@@ -2632,14 +2632,16 @@ impl Core {
 
     /// `rank(v)` (design §3.2), compared lexicographically: top, then
     /// the names (`names_rank`; a join drops one only for a heavier one),
-    /// then the open lists' layout (a shorter prefix or group ranks higher: the join
+    /// then how many arms are maps (where a list is a map, one map takes in
+    /// every list of its form, however long: `list_as_map`; no join turns a
+    /// map back into a list), then the open lists' layout (a shorter prefix or group ranks higher: the join
     /// only shortens them, and the exact lists a layout takes in rank below
     /// one step of it), then every flag, arm, key, hoped mark and slot
     /// member. A join that changes a value raises it; a round asserts it.
-    pub fn rank(&self, v: &Val) -> (u64, u64, u64, u64) {
+    pub fn rank(&self, v: &Val) -> (u64, u64, u64, u64, u64) {
         const BIG: u64 = 1 << 32;
         if v.top {
-            return (1, 0, 0, v.abs.absent() as u64);
+            return (1, 0, 0, 0, v.abs.absent() as u64);
         }
         let mem = |s: &Slot| -> u64 {
             let n = self.resolve(s.n);
@@ -2682,7 +2684,8 @@ impl Core {
                 }
             }
         }
-        (0, self.names_rank(&v.arms), layout, small)
+        let maps = v.arms.iter().filter(|a| is_map(a)).count() as u64;
+        (0, self.names_rank(&v.arms), maps, layout, small)
     }
 
     /// What the names among the arms weigh (objects, classes, strings): an
