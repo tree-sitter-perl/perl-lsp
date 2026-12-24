@@ -2,7 +2,7 @@
 //! class they stand (`AuxOp::Relay`, `lay_writes`).
 
 /// What `sub` of the class returns, as it is shown.
-fn returned<const N: usize>(src: &str, subs: [&str; N]) -> [String; N] {
+pub(super) fn returned<const N: usize>(src: &str, subs: [&str; N]) -> [String; N] {
     let tree = crate::build::builder::create_parser().parse(src, None).expect("parse");
     let fa = crate::build::builder::build(&tree, src.as_bytes());
     subs.map(|sub| fa.render_type(&fa.sub_return_type_at_arity(sub, None).unwrap_or_else(|| panic!("{sub} answers"))))

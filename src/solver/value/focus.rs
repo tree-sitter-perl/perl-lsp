@@ -8,7 +8,7 @@
 //! program that builds a value a step at a time asks as much at its last step
 //! as at its first, and the value it is answered shares what did not change.
 //!
-//! Two things are named:
+//! Three things are named:
 //!
 //! - A list or hash no hop of the question goes into, by a stand-in for the
 //!   whole of it. Equal ones go by one name, so a join of a part with itself
@@ -19,11 +19,17 @@
 //!   them leaves both maybe missing. Where either comes back holding anything
 //!   else, the question said something of every key.
 //!
+//! - The slots of a list the question names none of, by one stand-in slot
+//!   for each stretch of them. The slots after it move up, so the question
+//!   names each place by where it stands in the shorter list
+//!   ([`Parts::moved`]). One that comes back in a place of its own is told as
+//!   the stretch; anywhere else, the question said something of its slots.
+//!
 //! Where what comes back can't be told so, the question is asked whole.
 
 use super::join::UNION_WIDTH_CAP;
-use super::{Held, KeyRest, Kinds, ListForm, SharedKeys, SharedSeq, UnionArms, Value};
-use crate::solver::graph::{Hop, PStep, Step};
+use super::{Held, KeyRest, Kinds, ListForm, Seq, SharedKeys, SharedSeq, UnionArms, Value};
+use crate::solver::graph::{place_in_list, Hop, PStep, Step};
 use crate::solver::shared::NodeMark;
 use crate::solver::{HashMap, HashSet};
 use crate::util::stack::with_stack_headroom;
@@ -37,7 +43,7 @@ const WORTH_NAMING: usize = 8;
 const THERE: &str = "\0there";
 const MAYBE: &str = "\0maybe";
 const PART: &str = "\0part";
-const FRONT: &str = "\0front";
+const SLOTS: &str = "\0slots";
 
 /// A value that goes by `name`: one nothing a hash's rest names takes in.
 fn by_name<K: Kinds>(name: String) -> Value<K> {
@@ -74,8 +80,8 @@ enum Shown {
     Slots,
     /// The keys its group asks for, the others by the stand-in keys.
     Keys(usize),
-    /// A list of known length added to at its end: all it held, by one slot.
-    Front(usize),
+    /// The slots its run asks for, the others by the stand-in slot.
+    Places(usize),
 }
 
 /// Hashes that hold the same under every key but those asked for.
@@ -84,14 +90,81 @@ struct Group<K: Kinds> {
     asked: BTreeSet<String>,
 }
 
+/// Lists that hold the same at every place below `upto` but those asked for.
+struct Run<K: Kinds> {
+    of: SharedSeq<K>,
+    upto: usize,
+    asked: BTreeSet<usize>,
+    /// Every slot is spelled after all.
+    all: bool,
+}
+
+/// How a run's lists are spelled below `upto`: the places asked for, and one
+/// stand-in slot for each stretch of the others.
+struct Kept {
+    upto: usize,
+    spelled: Vec<Spelled>,
+}
+
+#[derive(Clone)]
+enum Spelled {
+    Place(usize),
+    /// The places from the first up to the second.
+    LeftOut(usize, usize),
+}
+
+impl<K: Kinds> Run<K> {
+    fn kept(&self) -> Option<Kept> {
+        let asked = || self.asked.range(..self.upto).copied();
+        if self.all || self.upto - asked().count() < WORTH_NAMING {
+            return None;
+        }
+        let mut spelled = Vec::new();
+        let mut next = 0;
+        for at in asked().chain([self.upto]) {
+            match at - next {
+                0 => {}
+                1 => spelled.push(Spelled::Place(next)),
+                _ => spelled.push(Spelled::LeftOut(next, at)),
+            }
+            if at < self.upto {
+                spelled.push(Spelled::Place(at));
+            }
+            next = at + 1;
+        }
+        Some(Kept { upto: self.upto, spelled })
+    }
+}
+
+impl Kept {
+    /// Where the slot at `at` stands in the shorter list.
+    fn moved(&self, at: usize) -> usize {
+        match at.checked_sub(self.upto) {
+            Some(past) => self.spelled.len() + past,
+            None => self.spelled.partition_point(|s| match s {
+                Spelled::Place(p) => *p < at,
+                Spelled::LeftOut(_, to) => *to <= at,
+            }),
+        }
+    }
+}
+
 /// A question's parts: which containers it goes into, and what stands behind
 /// each name it was given. A container is known by its list's address, which
 /// the values asked about hold for as long as the question runs.
 struct Parts<K: Kinds> {
     shown: HashMap<usize, Shown>,
     groups: Vec<Group<K>>,
-    /// The lists shown as [`Shown::Front`].
-    fronts: Vec<SharedSeq<K>>,
+    runs: Vec<Run<K>>,
+    /// The stretches left out, by the number each stand-in slot goes by: the
+    /// run and the places. Numbered as they come, so that questions about
+    /// different places of a list are one question.
+    stretches: Vec<(usize, usize, usize)>,
+    /// The run of the lists a step names a place of, by the path it is on
+    /// and how many steps are left there.
+    steps: HashMap<(usize, usize), Option<usize>>,
+    /// The path the question is following.
+    path: usize,
     named: Vec<Value<K>>,
     by_value: HashMap<Value<K>, usize>,
     met: HashSet<Vec<usize>>,
@@ -154,33 +227,109 @@ fn address<K: Kinds>(v: &Value<K>) -> Option<usize> {
 
 impl<K: Kinds> Parts<K> {
     fn new(maps: bool) -> Self {
-        Parts { shown: HashMap::default(), groups: Vec::new(), fronts: Vec::new(), named: Vec::new(), by_value: HashMap::default(), met: HashSet::default(), cuts: Rebuilt::default(), maps, whole: false }
+        Parts { shown: HashMap::default(), groups: Vec::new(), runs: Vec::new(), stretches: Vec::new(), steps: HashMap::default(), path: 0, named: Vec::new(), by_value: HashMap::default(), met: HashSet::default(), cuts: Rebuilt::default(), maps, whole: false }
     }
 
     /// `v` spelled slot by slot; not one already asked for some keys only.
     fn show(&mut self, v: &Value<K>) {
         match address(v) {
-            Some(at) => self.whole |= *self.shown.entry(at).or_insert(Shown::Slots) != Shown::Slots,
+            Some(at) => match *self.shown.entry(at).or_insert(Shown::Slots) {
+                Shown::Slots => {}
+                Shown::Keys(_) => self.whole = true,
+                Shown::Places(r) => self.runs[r].all = true,
+            },
             None => self.whole = true,
         }
     }
 
-    /// `v`, the one list the question adds to at its end, asked for no slot
-    /// of it: those of a list of known length stand as they are. Whether it
-    /// could be: not where a slot means something only where it stands.
-    fn show_front(&mut self, v: &Value<K>) -> bool {
-        let Value::Sequence(s) = v else { return false };
-        let slots = s.slots();
-        let plain = |m: &NodeMark| !slots.holds_mark(*m);
-        if !s.is_exact() || slots.len() <= WORTH_NAMING || ![NodeMark::Back, NodeMark::Never, NodeMark::Wide, NodeMark::Pass, NodeMark::Loops].iter().all(plain) {
-            return false;
+    /// `lists` as one run, asked for each place two of them differ in: those
+    /// places, and the run. `None` where each is spelled slot by slot.
+    fn run(&mut self, lists: &[&SharedSeq<K>], upto: usize) -> Option<(usize, Vec<usize>)> {
+        let mut runs: Vec<usize> = Vec::new();
+        let mut spelled = upto <= WORTH_NAMING;
+        for l in lists {
+            match self.shown.get(&l.addr()) {
+                Some(Shown::Places(r)) if !runs.contains(r) => runs.push(*r),
+                Some(Shown::Places(_)) | None => {}
+                Some(_) => spelled = true,
+            }
         }
-        let g = Shown::Front(self.fronts.len());
-        if *self.shown.entry(slots.addr()).or_insert(g) != g {
-            return false;
+        if spelled || runs.len() > 1 {
+            runs.iter().for_each(|r| self.runs[*r].all = true);
+            lists.iter().for_each(|l| { self.shown.entry(l.addr()).or_insert(Shown::Slots); });
+            return None;
         }
-        self.fronts.push(slots.clone());
-        true
+        let r = runs.first().copied().unwrap_or_else(|| {
+            self.runs.push(Run { of: lists[0].clone(), upto, asked: BTreeSet::new(), all: false });
+            self.runs.len() - 1
+        });
+        let run = &mut self.runs[r];
+        run.upto = run.upto.min(upto);
+        let mut differ: Vec<usize> = Vec::new();
+        for l in lists.iter().filter(|l| l.addr() != run.of.addr()) {
+            differ.extend((0..run.upto).filter(|i| l[*i] != run.of[*i]));
+        }
+        differ.sort_unstable();
+        differ.dedup();
+        run.asked.extend(differ.iter().copied());
+        lists.iter().for_each(|l| { self.shown.insert(l.addr(), Shown::Places(r)); });
+        Some((r, differ))
+    }
+
+    /// Whether nothing asks yet how the slots of `v` are spelled.
+    fn free(&self, v: &Value<K>) -> bool {
+        address(v).is_none_or(|at| !self.shown.contains_key(&at))
+    }
+
+    /// The lists among `found`, asked for the place `at` of each, and what
+    /// they may hold there. `below`: the steps left after this one.
+    fn ask_place<'v>(&mut self, found: &[&'v Value<K>], at: i64, below: usize) -> Vec<&'v Value<K>> {
+        let seqs: Vec<&Seq<K>> = found.iter().filter_map(|v| if let Value::Sequence(s) = v { Some(s) } else { None }).collect();
+        let Some(upto) = seqs.iter().map(|s| s.prefix().len()).min() else { return Vec::new() };
+        let lists: Vec<&SharedSeq<K>> = seqs.iter().map(|s| s.slots()).collect();
+        let place = usize::try_from(at).ok();
+        let run = match place {
+            Some(_) => self.run(&lists, upto),
+            // Counted from the end.
+            None => {
+                found.iter().filter(|v| matches!(v, Value::Sequence(_))).for_each(|v| self.show(v));
+                None
+            }
+        };
+        let step = (self.path, below);
+        let run = run.map(|(r, _)| r);
+        if let Some(had) = self.steps.insert(step, run).filter(|had| *had != run) {
+            // One step names one place: the lists it goes into are spelled alike.
+            [had, run].into_iter().flatten().for_each(|r| self.runs[r].all = true);
+        }
+        let Some(place) = place else { return lists.into_iter().flat_map(|l| l.iter().map(Held::term)).collect() };
+        if let Some(r) = run {
+            self.runs[r].asked.insert(place);
+        }
+        seqs.iter().flat_map(|s| match s.prefix().get(place) {
+            Some(slot) => std::slice::from_ref(slot),
+            None => &s.slots()[s.prefix().len()..],
+        }).map(Held::term).collect()
+    }
+
+    /// `path`, the question's `n`th, with each place it names named by where
+    /// it stands in the lists as they are spelled.
+    fn moved(&self, n: usize, path: &[Step]) -> Vec<Step> {
+        let mut path = path.to_vec();
+        let len = path.len();
+        for (i, step) in path.iter_mut().enumerate() {
+            let Some(Some(run)) = self.steps.get(&(n, len - i - 1)) else { continue };
+            let Some(kept) = self.runs[*run].kept() else { continue };
+            match step {
+                Step::W(Hop::Index(at)) | Step::P(PStep::ArrayIndex(at)) => *at = kept.moved(*at as usize) as i64,
+                Step::W(Hop::Hash(k)) | Step::P(PStep::HashKey(k)) => {
+                    let at = place_in_list(k).expect("a key asked for as a place (`place_of`)");
+                    *k = kept.moved(at as usize).to_string();
+                }
+                _ => unreachable!("no other step names a place (`ask_place`)"),
+            }
+        }
+        path
     }
 
     /// A question that may join any two of `vs`: where two containers of one
@@ -241,9 +390,19 @@ impl<K: Kinds> Parts<K> {
             }
         }
         if lists.len() > 1 {
-            lists.iter().for_each(|l| self.show(l));
-            let slots: Vec<&Value<K>> = lists.iter().filter_map(|l| if let Value::Sequence(s) = l { Some(s.slots().iter().map(Held::term)) } else { None }).flatten().collect();
-            self.meet(&slots);
+            let seqs: Vec<&Seq<K>> = lists.iter().filter_map(|l| if let Value::Sequence(s) = l { Some(s) } else { None }).collect();
+            let upto = seqs.iter().map(|s| s.prefix().len()).min().unwrap_or(0);
+            let slots: Vec<&SharedSeq<K>> = seqs.iter().map(|s| s.slots()).collect();
+            let past = match self.run(&slots, upto) {
+                Some((_, differ)) => {
+                    for at in differ {
+                        self.meet(&slots.iter().map(|s| s[at].term()).collect::<Vec<_>>());
+                    }
+                    upto
+                }
+                None => 0,
+            };
+            self.meet(&slots.iter().flat_map(|s| s[past..].iter().map(Held::term)).collect::<Vec<_>>());
         }
     }
 
@@ -322,7 +481,7 @@ impl<K: Kinds> Parts<K> {
     /// `keys` asked for `key`, and what it holds there.
     fn ask_key<'v>(&mut self, keys: &'v SharedKeys<K>, key: Option<&str>) -> Option<&'v Value<K>> {
         let g = match self.shown.get(&keys.addr()) {
-            Some(Shown::Slots | Shown::Front(_)) => None,
+            Some(Shown::Slots | Shown::Places(_)) => None,
             Some(Shown::Keys(g)) => Some(*g),
             None if keys.len() <= WORTH_NAMING => {
                 self.shown.insert(keys.addr(), Shown::Slots);
@@ -357,9 +516,13 @@ impl<K: Kinds> Parts<K> {
         match step {
             // What a container holds as a list or hash of values is spelled of
             // its keys and slots; a list of unlike ones is joined into one.
-            Step::P(PStep::Deref(_)) => {
+            Step::P(PStep::Deref(hash)) => {
                 for v in &found {
-                    self.ask_shape(v);
+                    match v {
+                        // An array read as one keeps each value in its place.
+                        Value::Sequence(s) if !hash && !self.maps => drop(self.run(&[s.slots()], s.prefix().len())),
+                        _ => self.ask_shape(v),
+                    }
                 }
                 self.along(vs, below, written)
             }
@@ -383,11 +546,24 @@ impl<K: Kinds> Parts<K> {
                     let parts: Vec<Value<K>> = found.iter().filter_map(part).collect();
                     self.read_out(&parts.iter().collect::<Vec<_>>());
                 }
-                self.along_key(&found, k, below, written)
+                match self.place_of(&found, k).filter(|_| !matches!(step, Step::W(Hop::Default(_)))) {
+                    Some(at) => {
+                        let held = self.ask_place(&found, at, below.len());
+                        with_stack_headroom(|| self.along(&held, below, written))
+                    }
+                    None => self.along_key(&found, k, below, written),
+                }
             }
             Step::W(Hop::Keys(ks)) => ks.iter().for_each(|k| self.along_key(&found, k, below, written)),
             Step::W(Hop::Index(_) | Hop::AnyIndex) | Step::P(PStep::ArrayIndex(_) | PStep::Element) if !self.maps => {
                 let mut held = Vec::new();
+                let place = match step {
+                    Step::W(Hop::Index(at)) | Step::P(PStep::ArrayIndex(at)) => Some(*at),
+                    _ => None,
+                };
+                if let Some(at) = place {
+                    held = self.ask_place(&found, at, below.len());
+                }
                 for v in found {
                     match v {
                         // A loop over a hash binds what it holds.
@@ -397,7 +573,7 @@ impl<K: Kinds> Parts<K> {
                             held.extend(rest.iter().map(|r| r.value.term()));
                         }
                         Value::HashWithKeys { keys, .. } => drop(self.ask_key(keys, None)),
-                        Value::Sequence(s) => {
+                        Value::Sequence(s) if place.is_none() => {
                             self.show(v);
                             held.extend(s.slots().iter().map(Held::term));
                         }
@@ -408,29 +584,37 @@ impl<K: Kinds> Parts<K> {
                     self.read_out(&held);
                 }
                 self.along(&held, below, written);
-                // An entry a list gains or repeats may stand beside any other.
+                // A value a list gains or repeats may stand beside any other.
+                self.meet(&held);
+            }
+            // Those that touch an end of a list, and leave each other slot as
+            // it is.
+            Step::W(Hop::Append | Hop::Prepend | Hop::Extend | Hop::Shift | Hop::Pop) if matches!(below, [] | [Step::W(Hop::Replaces)]) && (!self.maps || of_lists(&found)) && found.iter().all(|v| !matches!(v, Value::Sequence(_)) || self.free(v)) => {
+                found.iter().for_each(|v| if let Value::HashWithKeys { keys, .. } = v {
+                    self.ask_key(keys, None);
+                });
+                let seqs: Vec<&Seq<K>> = found.iter().filter_map(|v| if let Value::Sequence(s) = v { Some(s) } else { None }).collect();
+                let mut held: Vec<&Value<K>> = written.to_vec();
+                for s in seqs {
+                    let fixed = s.prefix().len();
+                    if let Some((r, _)) = self.run(&[s.slots()], fixed) {
+                        self.runs[r].asked.extend([0, fixed - 1]);
+                    }
+                    held.extend(s.slots()[fixed..].iter().map(Held::term));
+                }
+                // What is written is spelled of its slots where they are added.
+                for v in containers_of(written) {
+                    if let Value::Sequence(s) = v {
+                        self.show(v);
+                        held.extend(s.slots().iter().map(Held::term));
+                    }
+                }
                 self.meet(&held);
             }
             Step::W(Hop::Append | Hop::Prepend | Hop::Insert(_) | Hop::Extend | Hop::Shift | Hop::Pop) if below.is_empty() && !self.maps => {
                 found.iter().for_each(|v| if let Value::HashWithKeys { keys, .. } = v {
                     self.ask_key(keys, None);
                 });
-                if matches!(step, Step::W(Hop::Append | Hop::Extend)) {
-                    let mut lists = found.iter().filter(|v| matches!(v, Value::Sequence(_)));
-                    if let (Some(one), None) = (lists.next(), lists.next()) {
-                        if self.show_front(one) {
-                            let added = containers_of(written);
-                            added.iter().filter(|v| matches!(v, Value::Sequence(_))).for_each(|v| self.show(v));
-                            let mut held: Vec<&Value<K>> = written.to_vec();
-                            for v in added {
-                                if let Value::Sequence(s) = v {
-                                    held.extend(s.slots().iter().map(Held::term));
-                                }
-                            }
-                            return self.meet(&held);
-                        }
-                    }
-                }
                 let mut held: Vec<&Value<K>> = written.to_vec();
                 for v in found.into_iter().chain(containers_of(written)) {
                     if let Value::Sequence(s) = v {
@@ -493,8 +677,7 @@ impl<K: Kinds> Parts<K> {
                 | PStep::Other(_),
             )
             | Step::Key(_)
-            | Step::EKey(_)
-            | Step::UnderKey(_)
+            | Step::EKey(_) | Step::UnderKey(_)
             | Step::Index(_)
             | Step::Elem
             | Step::AnyKey
@@ -523,6 +706,14 @@ impl<K: Kinds> Parts<K> {
     /// read opens what each holds, as an escape of it does.
     fn read_out(&mut self, parts: &[&Value<K>]) {
         self.along(parts, &[Step::W(Hop::Unknown)], &[]);
+    }
+
+    /// Whether each of `found` is a list with a slot of its own at `key`,
+    /// which names that place where a list is a hash.
+    fn place_of(&self, found: &[&Value<K>], key: &str) -> Option<i64> {
+        let at = place_in_list(key).filter(|_| self.maps && of_lists(found))?;
+        let there = |v: &&Value<K>| matches!(v, Value::Sequence(s) if usize::try_from(at).is_ok_and(|at| at < s.prefix().len()));
+        found.iter().all(there).then(|| i64::try_from(at).ok()).flatten()
     }
 
     fn along_key(&mut self, found: &[&Value<K>], key: &str, below: &[Step], written: &[&Value<K>]) {
@@ -563,11 +754,29 @@ impl<K: Kinds> Parts<K> {
                 };
                 Value::HashWithKeys { keys, rest, form: *form }
             }
-            (Value::Sequence(seq), Some(Some(Shown::Front(g)))) => seq.with_slots(SharedSeq::new(vec![Held::new(by_name(format!("{FRONT}{g}")))])),
             (Value::Sequence(seq), Some(Some(_))) => {
                 let at = seq.slots().addr();
                 if !self.cuts.slots.contains_key(&at) {
-                    let slots: Vec<Held<K>> = seq.slots().iter().map(|s| self.cut_slot(s)).collect();
+                    let kept = if let Some(Some(Shown::Places(r))) = shown { Some(r).zip(self.runs[r].kept()) } else { None };
+                    let slots: Vec<Held<K>> = match kept {
+                        Some((r, kept)) => {
+                            let below = kept.spelled.iter().map(|s| match s {
+                                Spelled::Place(p) => self.cut_slot(&seq.slots()[*p]),
+                                Spelled::LeftOut(from, to) => {
+                                    let stretch = (r, *from, *to);
+                                    let n = self.stretches.iter().position(|s| *s == stretch).unwrap_or_else(|| {
+                                        self.stretches.push(stretch);
+                                        self.stretches.len() - 1
+                                    });
+                                    Held::new(by_name(format!("{SLOTS}{n}")))
+                                }
+                            });
+                            let mut slots: Vec<Held<K>> = below.collect();
+                            slots.extend(seq.slots()[kept.upto..].iter().map(|s| self.cut_slot(s)));
+                            slots
+                        }
+                        None => seq.slots().iter().map(|s| self.cut_slot(s)).collect(),
+                    };
                     self.cuts.slots.insert(at, SharedSeq::new(slots));
                 }
                 seq.with_slots(self.cuts.slots[&at].clone())
@@ -583,7 +792,7 @@ impl<K: Kinds> Parts<K> {
 
     fn cut_keys(&mut self, keys: &SharedKeys<K>, shown: Shown) -> SharedKeys<K> {
         let slots: Vec<(String, Option<Held<K>>)> = match shown {
-            Shown::Slots | Shown::Front(_) => keys.iter().map(|(k, s)| (k.clone(), s.clone())).collect(),
+            Shown::Slots | Shown::Places(_) => keys.iter().map(|(k, s)| (k.clone(), s.clone())).collect(),
             Shown::Keys(g) => self.groups[g].asked.iter().filter_map(|k| Some((k.clone(), keys.held(k)?.clone()))).collect(),
         };
         let mut slots: Vec<_> = slots.into_iter().map(|(k, s)| (k, s.map(|s| self.cut_slot(&s)))).collect();
@@ -641,11 +850,7 @@ impl<K: Kinds> Parts<K> {
             Value::Sequence(seq) => {
                 let at = seq.slots().addr();
                 if !back.lists.slots.contains_key(&at) {
-                    let front = seq.prefix().first().filter(|s| !s.is_hoped()).and_then(|s| name_of(s.term())?.strip_prefix(FRONT)?.parse::<usize>().ok());
-                    let mut slots: Vec<Held<K>> = front.map_or_else(Vec::new, |g| self.fronts[g].to_vec());
-                    for s in seq.slots().iter().skip(usize::from(front.is_some())) {
-                        slots.push(self.told_slot(s, back)?);
-                    }
+                    let slots = self.told_places(seq, back)?;
                     let slots = one_of(&mut back.slots, SharedSeq::new(slots));
                     back.lists.slots.insert(at, slots);
                 }
@@ -720,6 +925,26 @@ impl<K: Kinds> Parts<K> {
         })
     }
 
+    /// The slots of a list of an answer, with those left out back where their
+    /// stand-in is. It is one place, wherever a push or a shift moved it to;
+    /// in a part that repeats, or one that may be missing, it says something
+    /// of each of them.
+    fn told_places(&self, seq: &Seq<K>, back: &mut Told<K>) -> Option<Vec<Held<K>>> {
+        let mut slots: Vec<Held<K>> = Vec::with_capacity(seq.slots().len());
+        let fixed = seq.prefix().len();
+        for (at, s) in seq.slots().iter().enumerate() {
+            match name_of(s.term()).and_then(|n| n.strip_prefix(SLOTS)) {
+                Some(stretch) if at < fixed && !s.is_hoped() => {
+                    let (r, from, to) = *self.stretches.get(stretch.parse::<usize>().ok()?)?;
+                    slots.extend_from_slice(self.runs[r].of.get(from..to)?);
+                }
+                Some(_) => return None,
+                None => slots.push(self.told_slot(s, back)?),
+            }
+        }
+        Some(slots)
+    }
+
     fn told_slot(&self, slot: &Held<K>, back: &mut Told<K>) -> Option<Held<K>> {
         let t = with_stack_headroom(|| self.told(slot.term(), back))?;
         match t == *slot.term() {
@@ -771,11 +996,23 @@ impl Kind {
     }
 }
 
-/// `ask` of `values`, given only the parts `plan` says the question goes
-/// into. `joins`: what it answers holds each of them.
-fn asked<K: Kinds>(values: &[&Value<K>], maps: bool, joins: bool, plan: impl FnOnce(&mut Parts<K>), ask: &mut dyn FnMut(&[&Value<K>]) -> Option<Value<K>>) -> Option<Value<K>> {
+/// Whether `found` are lists and nothing else.
+fn of_lists<K: Kinds>(found: &[&Value<K>]) -> bool {
+    found.iter().all(|v| matches!(v, Value::Sequence(_)))
+}
+
+/// `ask` of `values` through `paths`, given only the parts `plan` says the
+/// question goes into. `joins`: what it answers holds each of them.
+fn asked<K: Kinds>(values: &[&Value<K>], paths: &[Vec<Step>], maps: bool, joins: bool, plan: impl FnOnce(&mut Parts<K>), ask: &mut dyn FnMut(&[&Value<K>], &[Vec<Step>]) -> Option<Value<K>>) -> Option<Value<K>> {
+    // What a question costs is what its values are spelled with.
+    let ask = &mut |vs: &[&Value<K>], ps: &[Vec<Step>]| {
+        if crate::util::ghost_stats::enabled() {
+            crate::util::ghost_stats::count_by("focus.asked_size", vs.iter().map(|v| super::lower::printed_size(*v) as u64).fold(0, u64::saturating_add).min(u64::from(u32::MAX)));
+        }
+        ask(vs, ps)
+    };
     if values.iter().all(|v| super::lower::printed_size(*v) <= 2 * WORTH_NAMING) {
-        return ask(values);
+        return ask(values, paths);
     }
     let mut parts = Parts::new(maps);
     plan(&mut parts);
@@ -787,11 +1024,16 @@ fn asked<K: Kinds>(values: &[&Value<K>], maps: bool, joins: bool, plan: impl FnO
             for g in &mut parts.groups {
                 g.asked.extend(g.of.marked(m).into_iter().map(|(k, _)| k.clone()));
             }
+            for r in parts.runs.iter_mut().filter(|r| r.of.holds_mark(m)) {
+                let marked = |v: &Value<K>| if matches!(m, NodeMark::Loops) { holds_itself(v) } else { v.holds_mark(m) };
+                r.asked.extend((0..r.upto).filter(|i| marked(r.of[*i].term())));
+            }
         }
         let small: Vec<Value<K>> = values.iter().map(|v| parts.cut(v)).collect();
-        if !parts.named.is_empty() || !parts.groups.is_empty() || !parts.fronts.is_empty() {
+        if !parts.named.is_empty() || !parts.groups.is_empty() || !parts.runs.is_empty() {
+            let moved: Vec<Vec<Step>> = paths.iter().enumerate().map(|(n, p)| parts.moved(n, p)).collect();
             // No answer about the parts is none about the whole.
-            let answer = ask(&small.iter().collect::<Vec<_>>())?;
+            let answer = ask(&small.iter().collect::<Vec<_>>(), &moved)?;
             let mut back = Told { named: HashSet::default(), lists: Rebuilt::default(), keys: HashSet::default(), slots: HashSet::default() };
             if let Some(all) = parts.told(&answer, &mut back) {
                 // A join that lost one took it for a kind of another value.
@@ -804,28 +1046,37 @@ fn asked<K: Kinds>(values: &[&Value<K>], maps: bool, joins: bool, plan: impl FnO
     } else {
         crate::util::ghost_stats::count("focus.whole");
     }
-    ask(values)
+    ask(values, paths)
 }
 
-/// A write of `value` through `path` on `base`: `ask` of the two.
-pub fn written<K: Kinds>(base: &Value<K>, path: &[Step], value: Option<&Value<K>>, maps: bool, ask: &mut dyn FnMut(&Value<K>, Option<&Value<K>>) -> Option<Value<K>>) -> Option<Value<K>> {
+/// A write of `value` through `path` on `base`: `ask` of the two and the
+/// path to write through.
+pub fn written<K: Kinds>(base: &Value<K>, path: Vec<Step>, value: Option<&Value<K>>, maps: bool, ask: &mut dyn FnMut(&Value<K>, &[Step], Option<&Value<K>>) -> Option<Value<K>>) -> Option<Value<K>> {
     let values: Vec<&Value<K>> = std::iter::once(base).chain(value).collect();
-    asked(&values, maps, false, |p| p.along(&[base], path, &values[1..]), &mut |vs| ask(vs[0], vs.get(1).copied()))
+    let paths = [path];
+    asked(&values, &paths, maps, false, |p| p.along(&[base], &paths[0], &values[1..]), &mut |vs, ps| ask(vs[0], &ps[0], vs.get(1).copied()))
 }
 
 /// `base` joined with what the writes through `paths` leave on it.
-pub fn opened<K: Kinds>(base: &Value<K>, paths: &[Vec<Step>], maps: bool, ask: &mut dyn FnMut(&Value<K>) -> Option<Value<K>>) -> Option<Value<K>> {
-    asked(&[base], maps, true, |p| paths.iter().for_each(|path| p.along(&[base], path, &[])), &mut |vs| ask(vs[0]))
+pub fn opened<K: Kinds>(base: &Value<K>, paths: &[Vec<Step>], maps: bool, ask: &mut dyn FnMut(&Value<K>, &[Vec<Step>]) -> Option<Value<K>>) -> Option<Value<K>> {
+    let plan = |p: &mut Parts<K>| {
+        for (n, path) in paths.iter().enumerate() {
+            p.path = n;
+            p.along(&[base], path, &[]);
+        }
+    };
+    asked(&[base], paths, maps, true, plan, &mut |vs, ps| ask(vs[0], ps))
 }
 
 /// The join of `values`.
 pub fn joined<K: Kinds>(values: &[&Value<K>], maps: bool, ask: &mut dyn FnMut(&[&Value<K>]) -> Option<Value<K>>) -> Option<Value<K>> {
-    asked(values, maps, true, |p| p.meet(values), ask)
+    asked(values, &[], maps, true, |p| p.meet(values), &mut |vs, _| ask(vs))
 }
 
 /// What `path` reads off `base`.
-pub fn read<K: Kinds>(base: &Value<K>, path: &[Step], maps: bool, ask: &mut dyn FnMut(&Value<K>) -> Option<Value<K>>) -> Option<Value<K>> {
-    asked(&[base], maps, false, |p| p.along(&[base], path, &[]), &mut |vs| ask(vs[0]))
+pub fn read<K: Kinds>(base: &Value<K>, path: &[Step], maps: bool, ask: &mut dyn FnMut(&Value<K>, &[Step]) -> Option<Value<K>>) -> Option<Value<K>> {
+    let paths = [path.to_vec()];
+    asked(&[base], &paths, maps, false, |p| p.along(&[base], path, &[]), &mut |vs, ps| ask(vs[0], &ps[0]))
 }
 
 /// Whether `v` is, or may be, a value that holds itself.
@@ -843,3 +1094,7 @@ pub(super) fn is_wide<K: Kinds>(v: &Value<K>) -> bool {
 pub(super) fn is_crowded<K: Kinds>(v: &Value<K>) -> bool {
     matches!(v, Value::Union(arms) if arms.iter().filter(|t| matches!(t, Value::Lazy(_))).count() > UNION_WIDTH_CAP)
 }
+
+#[cfg(test)]
+#[path = "focus_tests.rs"]
+mod focus_tests;

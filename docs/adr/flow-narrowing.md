@@ -649,6 +649,14 @@ round the loop, and so does one in an arm the read is not in. The answer is
 the whole read's with the other keys left out, never a different rule: a
 join that holds a write to the key is read as it always was.
 
+An index names an element the same way, for what hands the element on
+(`g($l->[0])`), until something moves the list's elements (a `shift`, a
+`splice`). A write by index that lays a value may make the list longer, so it
+says something of every element and a read by index takes it. A key whose
+first write comes after all a read can meet is none to that read
+(`WitnessBag::part_met`): it is asked as any key no write names, so N such
+reads are one question from there back.
+
 **A read continues from the read before it.** The writes a read laid over a
 place's value are kept with the value (the registry's write folds) under the
 place, the part asked for and the last write laid, so the next read lays only

@@ -352,12 +352,12 @@ impl EndsSoFar {
     }
 }
 
-/// Whether `att` is a place read, or a part of one down hash keys: a value
-/// its writes make up, which a question can take a part of.
+/// Whether `att` is a place read, or a part of one down keys and indexes: a
+/// value its writes make up, which a question can take a part of.
 fn drills_a_place(bag: &WitnessBag, att: &WitnessAttachment) -> bool {
     let mut read = false;
     let plain = |w: &Witness| match &w.payload {
-        WitnessPayload::Edge(WitnessAttachment::Place(_)) | WitnessPayload::Projected { step: ProjectionStep::HashKey(_), .. } => true,
+        WitnessPayload::Edge(WitnessAttachment::Place(_)) | WitnessPayload::Projected { step: ProjectionStep::HashKey(_) | ProjectionStep::ArrayIndex(_), .. } => true,
         WitnessPayload::EvaluatedBefore(_) | WitnessPayload::EvaluatedAfter(_) => true,
         _ => false,
     };
@@ -1763,7 +1763,22 @@ enum FoldHome {
 }
 
 /// Where `q`'s place keeps its write folds, when anything may.
-fn write_fold_key(bag: &WitnessBag, q: &ReducerQuery, uses: &[Use]) -> Option<(FoldHome, WriteFoldKey)> {
+///
+/// A part only escapes name reads the writes as any part no write names does,
+/// where what stands under them does too: the escapes are opened after. Only
+/// a value read off another place, or a body that runs later, may be asked for
+/// the part itself.
+fn write_fold_key(bag: &WitnessBag, q: &ReducerQuery, uses: &[Use], raw: &[&Witness]) -> Option<(FoldHome, WriteFoldKey)> {
+    let laid = bag.part_laid(q.attachment, q.part());
+    let alike = laid != *q.part()
+        && bag.may_be(q.attachment).next().is_none()
+        && raw.iter().all(|w| match &w.payload {
+            WitnessPayload::Edge(on) => bag.part_named(on, q.part()) == bag.part_named(on, &laid),
+            WitnessPayload::Projected { step, .. } => super::reducers::Part::key(step).is_none(),
+            _ => true,
+        });
+    let filed = q.derive(q.attachment).for_part(if alike { laid } else { q.part().clone() });
+    let q = &filed;
     let home = match q.context.is_some_and(|ctx| ctx.index.holds_exits()) {
         true => FoldHome::Run,
         false => FoldHome::Memo(fold_memo_stamp(bag, q)?),
@@ -6660,7 +6675,7 @@ impl ReducerRegistry {
         // sees none of that statement's writes, so what it lays before them
         // is what any other read does.
         let shared = (temporal && point.is_some() && state.open_heads == 0)
-            .then(|| write_fold_key(bag, q, &uses))
+            .then(|| write_fold_key(bag, q, &uses, raw))
             .flatten();
         // The writes a later read lays too, in the same order: up to the
         // first that stands where this one reads (`Made::stands_for`), an
@@ -6993,9 +7008,9 @@ impl ReducerRegistry {
     /// (`LazyRhs`), typed only when a read opens the slot, or typed now where
     /// the write's value decides structure (`docs/adr/lazy-right-sides.md`).
     /// Typed now: a write that moves positions or names keys by its value
-    /// (push, merge, splice), any write a solver system holds by name
-    /// (onto a pass, or under a binder that names one), which the system
-    /// takes whole, and a right side the bag states outright.
+    /// (push, merge, splice) or joins what a list repeats, any write a solver
+    /// system holds by name (onto a pass, or under a binder that names one),
+    /// which the system takes whole, and a right side the bag states outright.
     fn laid_value(
         &self,
         bag: &WitnessBag,
@@ -7017,6 +7032,12 @@ impl ReducerRegistry {
             super::WrittenValue::Slot { list, slot } if slot_leaf => (list, Some(*slot)),
             _ => return self.written_value(bag, q, state, v),
         };
+        // One that joins what a list repeats is one kind among those, and put
+        // off it would be one more for each write.
+        let joins = || {
+            let hops: Vec<_> = hops.iter().map(crate::model::file_analysis::solver_write_hop).collect();
+            base.is_some_and(|b| !b.has_slot_of_its_own(&hops))
+        };
         // A right side that answers nothing is a value nothing names: the
         // slot holds the top, as a forced term that answers nothing does.
         // A right side the bag states outright (a literal) has no chase to
@@ -7025,7 +7046,7 @@ impl ReducerRegistry {
             let ws = bag.for_attachment(expr);
             !ws.is_empty() && ws.iter().all(|w| matches!(w.payload, WitnessPayload::InferredType(_)))
         };
-        if solved() || stated() {
+        if joins() || solved() || stated() {
             return Some(self.written_value(bag, q, state, v).unwrap_or(InferredType::Unknown));
         }
         // The term carries the binders it reads under, so the answer laying
@@ -7472,6 +7493,8 @@ impl ReducerRegistry {
                     _ => None,
                 };
                 let sub_q = q.derive(target).whole_as(q);
+                let part = bag.part_met(target, sub_q.part(), None);
+                let sub_q = sub_q.for_part(part);
                 let sub_q = match &dispatched {
                     Some(recv) => sub_q.with_receiver(self_receiver(recv.clone())),
                     None => sub_q,
@@ -7956,8 +7979,8 @@ impl ReducerRegistry {
                     // The base is asked for the part drilled into alone where
                     // it is a place's value, whose writes to other parts are
                     // then no steps of this read.
-                    let whole = match step {
-                        ProjectionStep::HashKey(k) if drills_a_place(bag, base) => whole.for_part(q.part().below(k)),
+                    let whole = match super::reducers::Part::key(step) {
+                        Some(key) if drills_a_place(bag, base) => whole.for_part(q.part().below(key)),
                         _ => whole,
                     };
                     let base_t = match (base, q.context) {
@@ -9645,7 +9668,7 @@ impl ReducerRegistry {
             asked_from(from, &att, ctx).at(point)
         };
         let asked = if from.is_some() { q.part().clone() } else { reads.part() };
-        let part = bag.part_named(&att, &asked);
+        let part = bag.part_met(&att, &bag.part_named(&att, &asked), point);
         let q = q.for_part(part);
         match &*self.query_rec(bag, &q, state) {
             ReducedValue::Type(t) => Some(t.clone()),

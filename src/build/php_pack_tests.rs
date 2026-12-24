@@ -6622,3 +6622,17 @@ fn a_rebind_in_one_arm_leaves_the_later_arms_their_fact() {
     assert_eq!(at(6), Some(crate::model::file_analysis::InferredType::String), "rebound in this arm");
     assert_eq!(at(8), Some(crate::model::file_analysis::InferredType::Undef), "neither write ran");
 }
+
+/// A numbered key of a list is a place in it, whatever stands beside it, till
+/// a key that is no next place makes a map of the list.
+#[cfg(feature = "php")]
+#[test]
+fn a_numbered_key_reads_its_place_in_a_long_list() {
+    let row = ["1"; 12].join(", ");
+    let fa = php(&format!(
+        "<?php\nclass A {{}}\nfunction placed() {{ $k = [{row}]; $k[3] = new A(); $k[] = 'x'; return [$k[2], $k[3], $k['4'], $k[12]]; }}\nfunction mapped() {{ $k = [{row}]; $k[3] = new A(); $k['z'] = 'x'; return [$k[2], $k[3], $k['4'], $k['z']]; }}\n"
+    ));
+    let returned = |f: &str| fa.render_type(&fa.sub_return_type_at_arity(f, None).unwrap_or_else(|| panic!("{f} answers")));
+    assert_eq!(returned("placed"), "array{int|float, A, int|float, string}");
+    assert_eq!(returned("mapped"), "array{int|float, A, int|float, string}");
+}
