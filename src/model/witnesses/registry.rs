@@ -1720,9 +1720,16 @@ fn lane_tainted() -> bool {
 /// questions, each fresh walk entering the other), which taints every lane
 /// from that one in. A refusal is the question's too, so it is remembered
 /// for the memo's generation and the question is not walked on a lane again.
+/// Beneath a lane already tainted no lane is started: that lane's answer is
+/// thrown away whatever this one says, and its walk is only unwinding. The
+/// question is refused nothing; an asker outside the cycle asks it afresh.
 fn on_own_lane<R>(stamp: &FoldMemoStamp, key: u64, walk: impl FnOnce() -> R, stands: impl FnOnce(&R) -> bool) -> Option<(R, Paid)> {
     if with_current_memo(stamp, |memo| memo.lanes_refused.contains(&key)).unwrap_or(true) {
         crate::util::ghost_stats::count("budget.own_lane.refused_before");
+        return None;
+    }
+    if lane_tainted() {
+        crate::util::ghost_stats::count("budget.own_lane.doomed");
         return None;
     }
     let open_at = OPEN_LANES.with(|l| l.borrow().iter().position(|(k, _)| *k == key));
