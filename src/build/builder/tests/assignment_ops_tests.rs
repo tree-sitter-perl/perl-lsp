@@ -430,3 +430,20 @@ fn a_call_on_the_right_side_runs_before_its_store() {
     let package = format!("{pre} our $G; keep(1); $G = Bar->new; return $G;");
     assert_eq!(returns(&package), Some(InferredType::ClassName("Bar".into())), "{package}");
 }
+
+// A slot's right side is put off until a read opens it, and a later write
+// into the slot looks into it: the right side is typed first, so the write
+// lands on what the call returned (the key the call wrote stays, the key
+// the write adds is there), never beside it or over an open value.
+#[test]
+fn a_write_into_a_slot_put_off_lands_on_its_typed_value() {
+    let src = "package P;\nsub f { my %h; $h{l} = g(); $h{l}{k} = 1; return $h{l}; }\nsub g { return { a => 1 }; }\n1;\n";
+    let t = build_fa(src).sub_return_type_at_arity("f", None);
+    use crate::model::file_analysis::{Held, ListForm, SharedKeys};
+    let key = |k: &str| (k.to_string(), Some(Held::new(InferredType::Numeric)));
+    assert_eq!(
+        t,
+        Some(InferredType::HashWithKeys { keys: SharedKeys::in_order(vec![key("a"), key("k")]), rest: None, form: ListForm::Ref }),
+        "{t:?}"
+    );
+}

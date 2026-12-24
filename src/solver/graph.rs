@@ -816,6 +816,9 @@ pub struct Core {
     /// Per write cell and value: whether the value is the write's own
     /// result (`holds_itself_at`).
     holds_itself: HashMap<(N, N), bool>,
+    /// The cycle of holding each cell is on (`holding_cycle`), for every
+    /// cell read from one whose holdings are all built.
+    holding_cycles: HashMap<N, u32>,
     ext_memo: HashMap<(N, Vec<Step>, N), N>,
     when_memo: HashMap<(N, Guard, N), N>,
     atom_memo: HashMap<String, N>,
@@ -823,6 +826,9 @@ pub struct Core {
     opaque: HashMap<Name, Option<super::ty::OpaqueValue>>,
     /// The opaque atoms that are right sides nobody has typed yet.
     lazy: HashSet<Name>,
+    /// Per write cell, the right sides nobody has typed that its write
+    /// looked into (`write_val`): what the write needs typed to be exact.
+    lazy_written: HashMap<N, std::collections::BTreeSet<Name>>,
     /// Every constant by its value (`done_keyed`).
     const_memo: HashMap<Val, N>,
     /// Each recursive group's holes by its defs and the binders around it:
@@ -1683,11 +1689,13 @@ impl Core {
             join2_memo: HashMap::default(),
             read_memo: HashMap::default(),
             holds_itself: HashMap::default(),
+            holding_cycles: HashMap::default(),
             ext_memo: HashMap::default(),
             when_memo: HashMap::default(),
             atom_memo: HashMap::default(),
             opaque: HashMap::default(),
             lazy: HashSet::default(),
+            lazy_written: HashMap::default(),
             const_memo: HashMap::default(),
             rec_memo: HashMap::default(),
             class_memo: HashMap::default(),
@@ -1945,20 +1953,9 @@ impl Core {
                 found = true;
                 break;
             }
-            // the value holds the container: it is the container (the
-            // name, a join that holds it, a narrowing of it, a later write
-            // onto it, which leaves the same container) or a literal with
-            // it in a slot; a part read off it is another value
             if seen.insert(n) {
-                match &self.ops[n as usize] {
-                    Op::Join(set) => stack.extend(set.iter().copied()),
-                    Op::Ctor(a) => stack.extend(a.slots().iter().map(|s| s.n)),
-                    Op::Read(b, Step::P(PStep::Admits(_) | PStep::Scalar(_) | PStep::Defined)) => stack.push(*b),
-                    Op::Extend(b, _, _) => stack.push(*b),
-                    Op::Below(site) => stack.push(self.sites[&site.e].0),
-                    Op::Hole => unbuilt = true,
-                    _ => {}
-                }
+                unbuilt |= matches!(self.ops[n as usize], Op::Hole);
+                stack.extend(self.held_in(n));
             }
         }
         // a name whose equation is not built yet answers later, as built
@@ -1966,6 +1963,90 @@ impl Core {
             self.holds_itself.insert((w, v), found);
         }
         found
+    }
+
+    /// `holds_itself_at` for a slot `v` of the literal `w`: the literal
+    /// holds the slot, so the slot holds the literal where the two are on
+    /// one cycle. Read off the cycles found once for all the cells below,
+    /// so a value nested `n` deep costs `n`, not a walk down per level.
+    fn slot_holds(&mut self, w: N, v: N) -> bool {
+        let (rw, rv) = (self.resolve(w), self.resolve(v));
+        match self.holding_cycle(rv) {
+            Some(cycle) => rw == rv || self.holding_cycles.get(&rw) == Some(&cycle),
+            None => self.holds_itself_at(w, v),
+        }
+    }
+
+    /// The cells the value of `n` holds and is one container with: the
+    /// members of a join, what a narrowing or a later write is laid on
+    /// (which leaves the same container), and the slots of a literal. A
+    /// part read off a value is another value.
+    fn held_in(&self, n: N) -> Vec<N> {
+        match &self.ops[n as usize] {
+            Op::Join(set) => set.iter().copied().collect(),
+            Op::Ctor(a) => a.slots().iter().map(|s| s.n).collect(),
+            Op::Read(b, Step::P(PStep::Admits(_) | PStep::Scalar(_) | PStep::Defined)) => vec![*b],
+            Op::Extend(b, _, _) => vec![*b],
+            Op::Below(site) => vec![self.sites[&site.e].0],
+            _ => vec![],
+        }
+    }
+
+    /// The strongly connected part of the holdings (`held_in`) `v` is in, by
+    /// number; `None` while something `v` holds is not built yet. Every cell
+    /// read on the way is numbered with it, once (Tarjan, iterative).
+    fn holding_cycle(&mut self, v: N) -> Option<u32> {
+        if let Some(&c) = self.holding_cycles.get(&v) {
+            return Some(c);
+        }
+        let mut next = self.holding_cycles.len() as u32;
+        let mut done: Vec<(N, u32)> = Vec::new();
+        let mut index: HashMap<N, usize> = HashMap::default();
+        // each open cell: itself, what it holds, how many of those are read,
+        // and the oldest open cell it reaches
+        let mut path: Vec<(N, Vec<N>, usize, usize)> = Vec::new();
+        let mut open: Vec<N> = Vec::new();
+        let mut closed: HashSet<N> = HashSet::default();
+        let mut enter = Some(v);
+        loop {
+            if let Some(n) = enter.take() {
+                if matches!(self.ops[n as usize], Op::Hole) {
+                    return None;
+                }
+                let at = index.len();
+                index.insert(n, at);
+                open.push(n);
+                path.push((n, self.held_in(n), 0, at));
+            }
+            let Some((n, held, read, low)) = path.last_mut() else { break };
+            if let Some(&m) = held.get(*read) {
+                *read += 1;
+                let m = self.resolve(m);
+                match index.get(&m) {
+                    _ if self.holding_cycles.contains_key(&m) || closed.contains(&m) => {}
+                    Some(&i) => *low = (*low).min(i),
+                    None => enter = Some(m),
+                }
+                continue;
+            }
+            let (n, low) = (*n, *low);
+            path.pop();
+            if low == index[&n] {
+                while let Some(m) = open.pop() {
+                    closed.insert(m);
+                    done.push((m, next));
+                    if m == n {
+                        break;
+                    }
+                }
+                next += 1;
+            }
+            if let Some(parent) = path.last_mut() {
+                parent.3 = parent.3.min(low);
+            }
+        }
+        self.holding_cycles.extend(done);
+        self.holding_cycles.get(&v).copied()
     }
 
     pub fn resolve(&self, mut n: N) -> N {
@@ -2269,6 +2350,13 @@ impl Core {
         n
     }
 
+    /// The right sides nobody has typed that the write `n` (an `extend`
+    /// cell) looked into, by their spelling: a write through one is exact
+    /// only once it is typed.
+    pub fn lazy_written(&self, n: N) -> Vec<String> {
+        self.lazy_written.get(&self.resolve(n)).map_or(vec![], |xs| xs.iter().map(|x| x.0.to_string()).collect())
+    }
+
     pub fn extend(&mut self, base: N, path: Vec<Step>, v: N) -> N {
         if path.is_empty() {
             return v;
@@ -2366,7 +2454,7 @@ impl Core {
                 let mut kept = Vec::with_capacity(keys.len());
                 for (k, s) in keys {
                     let v = self.cur(vals, s.n);
-                    if v.is_bottom() && !self.holds_itself_at(c, s.n) {
+                    if v.is_bottom() && !self.slot_holds(c, s.n) {
                         return Val::default();
                     }
                     // a key that can only be missing says nothing a hash
@@ -2384,7 +2472,7 @@ impl Core {
                 let pfx = if r == 0 { n } else { n - r - x };
                 let mut group_ok = true;
                 for (i, s) in slots.iter().enumerate() {
-                    if !self.cur(vals, s.n).is_bottom() || self.holds_itself_at(c, s.n) {
+                    if !self.cur(vals, s.n).is_bottom() || self.slot_holds(c, s.n) {
                         continue;
                     }
                     if i >= pfx && i < pfx + r {
@@ -3914,6 +4002,15 @@ impl Core {
     }
 
     fn write_val(&mut self, vals: &[Val], v: &Val, hops: &[Hop], vt: Option<N>, replaces: bool, site: &Site) -> Val {
+        if !v.open {
+            for a in &v.arms {
+                if let Arm::Atom(x) = a {
+                    if self.lazy.contains(&**x) {
+                        self.lazy_written.entry(site.e).or_default().insert(x.clone());
+                    }
+                }
+            }
+        }
         let v = &*self.lazy_opened(v);
         // the place is what a use of it as a reference leaves: what stands
         // when it is that container, the empty one where nothing does
@@ -5248,6 +5345,20 @@ impl Store {
 /// past the budget the rest prints as `…`.
 pub const PRINT_BUDGET: usize = 128;
 
+/// The defs of a recursion in the order they are written, and where each
+/// stands in it.
+pub(crate) struct DefOrder {
+    at: Vec<usize>,
+    of: HashMap<usize, u32>,
+}
+
+impl DefOrder {
+    fn new(at: Vec<usize>) -> Self {
+        let of = at.iter().enumerate().map(|(i, &d)| (d, i as u32)).collect();
+        DefOrder { at, of }
+    }
+}
+
 pub(crate) struct Writer<'a> {
     pub(crate) left: std::cell::Cell<usize>,
     pub(crate) cut: std::cell::Cell<bool>,
@@ -5263,7 +5374,7 @@ pub(crate) struct Writer<'a> {
     tags: HashMap<usize, Vec<u32>>,
     /// Per recursion (strongly connected class), the defs it was first
     /// written with.
-    entered: std::cell::RefCell<HashMap<usize, Vec<usize>>>,
+    entered: std::cell::RefCell<HashMap<usize, std::rc::Rc<DefOrder>>>,
     /// The values the opaque atoms hold, by spelling.
     pub(crate) opaque: &'a HashMap<Name, Option<super::ty::OpaqueValue>>,
 }
@@ -5356,7 +5467,7 @@ impl<'a> Writer<'a> {
 
     /// Defs of the recursion through `c`, in DFS order from `c` (slot order),
     /// so they depend on the graph alone.
-    fn defs_from(&self, c: usize) -> Vec<usize> {
+    fn defs_from(&self, c: usize) -> DefOrder {
         let comp = self.scc[c];
         let mut seen = vec![c];
         let mut met: HashSet<usize> = [c].into_iter().collect();
@@ -5373,7 +5484,7 @@ impl<'a> Writer<'a> {
                 }
             }
         }
-        seen
+        DefOrder::new(seen)
     }
 
     /// The member of `w`'s recursion its defs are read from: the one whose
@@ -5397,7 +5508,9 @@ impl<'a> Writer<'a> {
         // Only a member whose own head reads least (its slots into the
         // recursion read alike) can start the least reading: a long cycle
         // of unlike shapes has one, and its reading is the only one taken.
+        let members = DefOrder::new(members);
         let local: Vec<(Ty, usize)> = members
+            .at
             .iter()
             .map(|&m| {
                 self.left.set(self.budget);
@@ -5411,7 +5524,7 @@ impl<'a> Writer<'a> {
             .map(|&m| {
                 self.left.set(self.budget);
                 let defs = self.defs_from(m);
-                let key: Vec<Ty> = defs.iter().map(|&d| self.head(d, Some(&defs))).collect();
+                let key: Vec<Ty> = defs.at.iter().map(|&d| self.head(d, Some(&defs))).collect();
                 (key, m)
             })
             .min()
@@ -5422,7 +5535,7 @@ impl<'a> Writer<'a> {
         least
     }
 
-    pub(crate) fn slot(&self, s: Slot, ctx: Option<&Vec<usize>>) -> Ty {
+    pub(crate) fn slot(&self, s: Slot, ctx: Option<&DefOrder>) -> Ty {
         if self.left.get() == 0 {
             self.cut.set(true);
             return Ty::Unit("Unknown".into());
@@ -5430,31 +5543,25 @@ impl<'a> Writer<'a> {
         self.left.set(self.left.get() - 1);
         let (w, hoped) = (self.base[s.n as usize], self.base[s.n as usize] != s.n as usize);
         let hope = |t: Ty| if hoped { Ty::Hopefully(Box::new(t)) } else { t };
-        let t = if let Some(defs) = ctx.filter(|d| d.contains(&w)) {
-            hope(Ty::Back(defs.iter().position(|&d| d == w).unwrap() as u32))
+        let t = if let Some(&at) = ctx.and_then(|d| d.of.get(&w)) {
+            hope(Ty::Back(at))
         } else if self.cyclic[w] {
             // one def order per recursion, from where the read first met it,
             // so every slot into it holds the same recursion re-rooted
             let first = self.entered.borrow().get(&self.scc[w]).cloned();
-            let (defs, root) = match first {
-                Some(defs) => {
-                    let root = defs.iter().position(|&d| d == w).expect("a member of its recursion") as u32;
-                    (defs, root)
-                }
-                None => {
-                    let defs = self.defs_from(self.least_entry(w));
-                    self.entered.borrow_mut().insert(self.scc[w], defs.clone());
-                    let root = defs.iter().position(|&d| d == w).expect("a member of its recursion") as u32;
-                    (defs, root)
-                }
-            };
-            if defs.len() > self.left.get() {
+            let defs = first.unwrap_or_else(|| {
+                let defs = std::rc::Rc::new(self.defs_from(self.least_entry(w)));
+                self.entered.borrow_mut().insert(self.scc[w], defs.clone());
+                defs
+            });
+            let root = defs.of[&w];
+            if defs.at.len() > self.left.get() {
                 self.cut.set(true);
                 self.left.set(0);
                 return Ty::Unit("Unknown".into());
             }
-            let tys = defs.iter().map(|&d| self.head(d, Some(&defs))).collect();
-            let of = super::ty::Tags(defs.iter().map(|d| self.tags.get(d).cloned().unwrap_or_default()).collect());
+            let tys = defs.at.iter().map(|&d| self.head(d, Some(&defs))).collect();
+            let of = super::ty::Tags(defs.at.iter().map(|d| self.tags.get(d).cloned().unwrap_or_default()).collect());
             hope(Ty::Rec { defs: tys, root, of })
         } else {
             self.head(s.n as usize, None)
@@ -5462,7 +5569,7 @@ impl<'a> Writer<'a> {
         t
     }
 
-    fn head(&self, c: usize, ctx: Option<&Vec<usize>>) -> Ty {
+    fn head(&self, c: usize, ctx: Option<&DefOrder>) -> Ty {
         if self.left.get() == 0 {
             self.cut.set(true);
             return Ty::Unit("Unknown".into());
@@ -5495,7 +5602,7 @@ impl<'a> Writer<'a> {
         v.open && !v.top && v.arms.is_empty() && !v.abs.absent()
     }
 
-    fn arm(&self, a: &Arm, ctx: Option<&Vec<usize>>) -> Ty {
+    fn arm(&self, a: &Arm, ctx: Option<&DefOrder>) -> Ty {
         match a {
             Arm::Atom(x) if let Some(value) = self.opaque.get(&**x) => Ty::Other(super::ty::Opaque { text: x.to_string(), value: value.clone() }),
             Arm::Atom(x) => Ty::Unit(x.to_string()),

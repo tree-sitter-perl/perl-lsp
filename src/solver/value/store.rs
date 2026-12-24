@@ -23,6 +23,9 @@ pub struct ValueStore<K: Kinds> {
     /// Each node read back, with the nodes it printed: a read is served
     /// again only under a budget it fits.
     read: HashMap<N, (Option<Value<K>>, usize)>,
+    /// Each node whose read was cut, with the largest budget that cut it:
+    /// a read under no more is cut again, without printing it again.
+    cut: HashMap<N, usize>,
 }
 
 /// A closed write's answer (`ValueStore::write`).
@@ -32,6 +35,9 @@ pub enum Written<K: Kinds> {
     Refused,
     /// The answer prints past the budget.
     Cut,
+    /// The write looked into right sides nobody has typed yet (by their
+    /// spelling, `opaque_text`): exact only once they are typed.
+    Lazy(Vec<String>),
 }
 
 impl<K: Kinds> ValueStore<K> {
@@ -41,6 +47,7 @@ impl<K: Kinds> ValueStore<K> {
             store: Store::with_config(SolveConfig { metered: false, ..cfg }),
             memo: LowerMemo::default(),
             read: HashMap::default(),
+            cut: HashMap::default(),
         }
     }
 
@@ -65,6 +72,10 @@ impl<K: Kinds> ValueStore<K> {
         }
         let n = self.store.extend(bn, path, vn);
         self.store.settle();
+        let lazy = self.store.lazy_written(n);
+        if !lazy.is_empty() {
+            return Written::Lazy(lazy);
+        }
         match self.read(n, budget) {
             Some(v) => Written::Value(v),
             None => Written::Cut,
@@ -80,6 +91,10 @@ impl<K: Kinds> ValueStore<K> {
                 return Some(v.clone());
             }
         }
+        if self.cut.get(&n).is_some_and(|b| budget <= *b) {
+            crate::util::ghost_stats::count("value_store.cut_hit");
+            return None;
+        }
         crate::util::ghost_stats::count("value_store.read_miss");
         self.store.cfg.print_budget = budget;
         let cut_before = self.store.stats.print_cut;
@@ -88,6 +103,8 @@ impl<K: Kinds> ValueStore<K> {
         let name = |tags: &[u32]| tags.first().and_then(|t| names.get(*t as usize)).map(|(_, n)| n.clone());
         let v = self.store.read_back::<K>(&[n], &[None], &cell_tags, Some(&name)).pop().flatten();
         if self.store.stats.print_cut > cut_before {
+            let b = self.cut.entry(n).or_insert(budget);
+            *b = (*b).max(budget);
             return None;
         }
         let printed = v.as_ref().map_or(0, printed_size);
@@ -247,7 +264,7 @@ impl<K: Kinds> ValueStore<K> {
         // substituted through shapes, never through a binder), so a cycle
         // through a pass this system leaves free is not the store's to close.
         let rec_holds_pass = |v: &Value<K>| {
-            v.any_node(&mut |n| matches!(n, Value::Rec(r) if r.defs().iter().any(|d| d.any_node(&mut |m| matches!(m, Value::Pending { .. })))))
+            v.any_node(&mut |n| matches!(n, Value::Rec(r) if r.defs().holds_mark(crate::solver::shared::NodeMark::Pass)))
         };
         if read.iter().flatten().any(rec_holds_pass) {
             return Closed::Refused;
