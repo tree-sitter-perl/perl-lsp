@@ -3692,7 +3692,7 @@ fn passed_window(
     let order = super::reducers::class_order(q);
     let passed = crate::model::file_analysis::Seq::measured_places(
         q.receiver().iter().chain(q.args().iter()).cloned().collect(),
-        q.args().lists_from().map(|n| n as usize + usize::from(q.receiver().is_some())),
+        &|i| i.checked_sub(usize::from(q.receiver().is_some())).is_some_and(|n| q.args().lists().contains(&(n as u32))),
         crate::model::file_analysis::ListForm::Values,
         order,
     );
@@ -3750,7 +3750,7 @@ fn window_length(bag: &WitnessBag, q: &ReducerQuery, read: &WitnessAttachment, s
         .1?;
     let passed = crate::model::file_analysis::Seq::measured_places(
         q.receiver().iter().chain(q.args().iter()).cloned().collect(),
-        q.args().lists_from().map(|n| n as usize + usize::from(q.receiver().is_some())),
+        &|i| i.checked_sub(usize::from(q.receiver().is_some())).is_some_and(|n| q.args().lists().contains(&(n as u32))),
         crate::model::file_analysis::ListForm::Values,
         class_order(q),
     );
@@ -5404,7 +5404,7 @@ impl ReducerRegistry {
             let row = match stored_key.as_ref() {
                 Some((sk, stamp)) if idx.reserve_stored_row(&cached.path, *stamp, sk) => {
                     let f = crate::util::ghost_stats::timed("consult.bag_present", || idx.bag_present(cached));
-                    let row = crate::util::ghost_stats::timed("consult.stored_record", || self.residual_row(&f, q, ladder));
+                    let row = crate::util::ghost_stats::timed("consult.stored_record", || self.residual_row(&f, q, sk, ladder));
                     idx.record_stored_row(&cached.path, *stamp, sk, row.clone());
                     full = Some(f);
                     Some(std::sync::Arc::new(row))
@@ -7650,6 +7650,9 @@ impl ReducerRegistry {
                 // values in its places (`f(@pair)`, `m(x => @_)` under the
                 // call that entered the body); any other spread leaves the
                 // places after it, and the arity, unknown.
+                // TODO(held-spread): one the solver still holds by name is
+                // measured once it closes (`PassedArgs::settle`), so a stored
+                // answer that passes it on keeps the places after it.
                 CallArg::Spread(att) => match self.operand_type(bag, q, state, site, att).and_then(|t| measured_spread(&t, class_order(q))) {
                     Some(values) => arg_types.extend(values),
                     None => {
@@ -7676,9 +7679,7 @@ impl ReducerRegistry {
                 // length, so the window measured off these places knows no
                 // position after it (`passed_window`, `window_length`).
                 CallArg::MayGiveList(att) => arg_types.push_list(
-                    self.operand_type(bag, q, state, site, att)
-                        .unwrap_or(InferredType::Unknown)
-                        .as_entry(crate::model::file_analysis::EntryGives::List),
+                    self.operand_type(bag, q, state, site, att).unwrap_or(InferredType::Unknown),
                 ),
                 CallArg::Named { .. } => {}
             }
@@ -7995,7 +7996,7 @@ impl ReducerRegistry {
         }
         // What the asker hands another file leaves no term behind.
         let receiver = receiver.map(|t| self.force_all(bag, q.context, state, t));
-        let args = super::reducers::PassedArgs::from_places(args.iter().map(|t| self.arg_leaving(bag, q.context, state, t.clone())).collect(), args.lists_from());
+        let args = super::reducers::PassedArgs::from_places(args.iter().map(|t| self.arg_leaving(bag, q.context, state, t.clone())).collect(), args.lists().to_vec());
         self.free_name_cross_file(ctx, &names, ask, arity_hint, demand, receiver, &args, state)
     }
 
@@ -9031,7 +9032,7 @@ impl ReducerRegistry {
     /// The asked key's system on the decoded `full`: the chase run with the
     /// receiver and each argument free and every exit held as a question
     /// (`IndexReads::residual`), in a scope and a memo of its own.
-    fn residual_row(&self, full: &crate::model::file_analysis::FileAnalysis, q: &ReducerQuery, ladder: &ClassLadder) -> super::solver::stored::StoredRow {
+    fn residual_row(&self, full: &crate::model::file_analysis::FileAnalysis, q: &ReducerQuery, key: &super::solver::stored::StoredKey, ladder: &ClassLadder) -> super::solver::stored::StoredRow {
         use super::solver::engine as eng;
         let ctx = BagContext {
             file: full.origin(),
@@ -9045,8 +9046,10 @@ impl ReducerRegistry {
             member_spaces: crate::model::conventions::member_spaces_for(&full.language),
             iteration: &crate::model::conventions::conventions_of(&full.language).iteration,
         };
-        let nargs = q.args().iter().count() as u32;
-        let frees = super::reducers::PassedArgs::from_places((0..nargs).map(|i| eng::free(1 + i)).collect(), q.args().lists_from());
+        // A list goes in as the list it is, a binder for each value it holds.
+        let mut binders = (1..).map(eng::free);
+        let mut next = || binders.next().expect("binders do not run out");
+        let frees = super::reducers::PassedArgs::from_places(key.places.iter().map(|p| p.filled(&mut next)).collect(), key.lists.clone());
         let free_q = ladder
             .keep_arity(q.derive(q.attachment))
             .at(None)
@@ -9127,7 +9130,7 @@ impl ReducerRegistry {
     pub(super) fn answer_residual(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, t: &InferredType) -> Result<Option<InferredType>, &'static str> {
         use super::solver::engine as eng;
         let receiver = q.keyed().receiver.clone();
-        let args = q.args().passed_values();
+        let (_, args) = q.args().by_shape(class_order(q));
         let mut t = eng::instantiate(t, class_order(q), &|k| match k {
             0 => receiver.clone(),
             n => args.get(n as usize - 1).cloned(),
@@ -9153,18 +9156,27 @@ impl ReducerRegistry {
             reading.holds(t.passes_named());
             let mut closed: super::QueryMap<u32, InferredType> = Default::default();
             let mut none_now: Vec<u32> = Vec::new();
-            // Operands first, and each equation once every name its base
-            // holds has a value, in one reading: a slot written hundreds of
-            // times is a chain where each write's base holds every write
-            // before it, and read a name at a time each of those equations
-            // is joined again for each write.
+            // Operands first, and each equation once every name it holds
+            // has a value, in one reading: a slot written hundreds of times
+            // is a chain where each write's base holds every write before
+            // it, and what it writes may read one of them. Read a name at a
+            // time, each of those equations is joined again for each write.
+            // Where none is ready (a loop through what a write is given, a
+            // name another system closes), one whose base alone is goes
+            // ahead.
             let mut waiting: Vec<u32> = eng::aux_reached(&t);
             waiting.reverse();
             waiting.retain(|k| !nothing.contains(k));
             let mut at = 0;
             let mut taken = false;
-            while at < waiting.len() || std::mem::take(&mut taken) {
-                if at == waiting.len() {
+            let mut by_base = false;
+            loop {
+                if at == waiting.len() || by_base && taken {
+                    if !taken && by_base {
+                        break;
+                    }
+                    by_base = !taken;
+                    taken = false;
                     waiting.retain(|k| !closed.contains_key(k) && !none_now.contains(k));
                     at = 0;
                     continue;
@@ -9177,7 +9189,8 @@ impl ReducerRegistry {
                     none_now.push(k);
                     continue;
                 }
-                if !a.base.passes_named().iter().all(|n| closed.contains_key(n)) {
+                let awaited = if by_base { a.base.passes_named() } else { eng::aux_names(&a) };
+                if !awaited.iter().all(|n| closed.contains_key(n)) {
                     continue;
                 }
                 if !closed.is_empty() {
@@ -9683,8 +9696,8 @@ mod stored {
         Some(StoredKey {
             key,
             receiver: q.receiver().is_some(),
-            nargs: q.args().iter().count() as u32,
-            lists_from: q.args().lists_from(),
+            places: q.args().by_shape(super::super::reducers::class_order(q)).0,
+            lists: q.args().lists().to_vec(),
             arity: if callable { q.arity_hint() } else { None },
             demand: if callable { q.keyed().demand } else { None },
         })

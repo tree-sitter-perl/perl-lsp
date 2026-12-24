@@ -4370,8 +4370,8 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
     let key = crate::model::witnesses::solver::stored::StoredKey {
         key: crate::model::witnesses::ConclusionKey::returns_of("Shop::Cart", "total"),
         receiver: true,
-        nargs: 0,
-        lists_from: None,
+        places: Vec::new(),
+        lists: Vec::new(),
         arity: None,
         demand: None,
     };

@@ -38,9 +38,16 @@ step on it. The fill loop runs solve → fill until nothing new
 
 ### The key
 
-`StoredKey` = `(ConclusionKey, receiver passed?, nargs, lists_from, arity
+`StoredKey` = `(ConclusionKey, receiver passed?, places, lists, arity
 band, demand)`: the shape of what the reader passes, never its values, so
 one row answers every caller with that shape.
+
+`places` is the shape of what each argument place gives (`PlaceShape`): one
+value, or a list by how many values its parts hold. A row holds one free
+binder for each value, never one for a whole list: `f(two())` with
+`sub two { (3, 'x') }` fills `$_[1]` and `$_[2]`, and a binder standing for
+both reads the second as absent. `lists` names the places whose value the
+asker still holds unsolved and that may turn out to be a list.
 
 ### Where rows live
 

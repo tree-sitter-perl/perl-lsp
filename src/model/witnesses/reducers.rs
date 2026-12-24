@@ -377,30 +377,33 @@ pub struct Handed {
 /// A call's argument types, shared: a memo key holding them costs a
 /// refcount, and they key by value (`Hash`/`Eq` on `InferredType`), never by
 /// a rendering. `whole`: they are every value the call passes; otherwise a
-/// spread nothing measured follows them, so the list goes on past them.
+/// spread nothing measured follows them, so the list goes on past them. The
+/// places that may give a list are few and rare, so they cost every other
+/// key one word.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ArgTypes(std::sync::Arc<[InferredType]>, bool, Option<u32>);
+pub struct ArgTypes(std::sync::Arc<[InferredType]>, bool, Option<std::sync::Arc<Vec<u32>>>);
 
 /// The values a call passes, one per place as the call counted them: a
 /// place whose syntax gives one value holds one, even a value the solver
-/// still holds by name. `lists_from`: the first place that may give a list
-/// whose length nothing knows yet (`CallArg::MayGiveList` holding a name
-/// the solver holds), from which on the places a window counts are unknown.
+/// still holds by name. `lists`: the places that may give a list whose
+/// length nothing knows yet (`CallArg::MayGiveList` holding a name the
+/// solver holds). Once the solver closes one, it is what a call written with
+/// that value passes (`settled`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct PassedArgs {
     values: Vec<InferredType>,
-    lists_from: Option<u32>,
+    lists: Vec<u32>,
 }
 
 impl PassedArgs {
     /// Places that each hold one value, or the list their type says.
     pub fn new(values: Vec<InferredType>) -> Self {
-        PassedArgs { values, lists_from: None }
+        PassedArgs { values, lists: Vec::new() }
     }
 
     /// Places as a stored system spelled them (`solver::stored`).
-    pub fn from_places(values: Vec<InferredType>, lists_from: Option<u32>) -> Self {
-        PassedArgs { values, lists_from }
+    pub fn from_places(values: Vec<InferredType>, lists: Vec<u32>) -> Self {
+        PassedArgs { values, lists }
     }
 
     pub fn push_one(&mut self, t: InferredType) {
@@ -413,10 +416,22 @@ impl PassedArgs {
 
     /// A place that may give a list: what its value gives, once solved.
     pub fn push_list(&mut self, t: InferredType) {
-        if self.lists_from.is_none() && t.holds_solver_name() {
-            self.lists_from = Some(self.values.len() as u32);
-        }
+        self.lists.push(self.values.len() as u32);
         self.values.push(t);
+        self.settle();
+    }
+
+    /// A place no longer held by name counts as one written with its value.
+    fn settle(&mut self) {
+        let values = &mut self.values;
+        self.lists.retain(|&n| {
+            let t = &mut values[n as usize];
+            let held = t.holds_solver_name();
+            if !held {
+                *t = t.clone().as_entry(crate::model::file_analysis::EntryGives::List);
+            }
+            held
+        });
     }
 
     /// The first place, taken off as a receiver (`$cb->($obj, …)`).
@@ -424,12 +439,12 @@ impl PassedArgs {
         if self.values.is_empty() {
             return None;
         }
-        self.lists_from = self.lists_from.and_then(|n| n.checked_sub(1));
+        self.lists = self.lists.iter().filter_map(|n| n.checked_sub(1)).collect();
         Some(self.values.remove(0))
     }
 
-    pub fn lists_from(&self) -> Option<u32> {
-        self.lists_from
+    pub fn lists(&self) -> &[u32] {
+        &self.lists
     }
 }
 
@@ -501,25 +516,34 @@ impl CallArgs {
     }
 
     /// `passed`, each place as the call counted it (`PassedArgs`).
-    pub fn passed_args(args: PassedArgs, arity: Option<u32>) -> Self {
+    pub fn passed_args(mut args: PassedArgs, arity: Option<u32>) -> Self {
+        args.settle();
         let whole = arity == Some(args.values.len() as u32);
-        CallArgs(Frame::Passed(ArgTypes(args.values.into(), whole, args.lists_from)))
+        CallArgs(Frame::Passed(ArgTypes(args.values.into(), whole, (!args.lists.is_empty()).then(|| args.lists.into()))))
     }
 
     /// The values passed, each place as the call counted it.
     pub(super) fn passed_values(&self) -> PassedArgs {
-        PassedArgs { values: self.types().map_or_else(Vec::new, |t| t.0.to_vec()), lists_from: self.lists_from() }
+        PassedArgs { values: self.types().map_or_else(Vec::new, |t| t.0.to_vec()), lists: self.lists().to_vec() }
     }
 
-    /// The first place that may give a list of a length nothing knows yet
-    /// (`PassedArgs::lists_from`).
-    pub(super) fn lists_from(&self) -> Option<u32> {
-        self.types().and_then(|t| t.2)
+    /// What each place gives the callee's `@_`, taken apart: the shape of the
+    /// list it gives, and the values that fill it.
+    pub(super) fn by_shape(&self, order: &dyn crate::model::file_analysis::TypeOrder) -> (Vec<crate::solver::value::list::PlaceShape>, PassedArgs) {
+        let mut values = PassedArgs::default();
+        let shapes = self.iter().map(|t| t.place_shape(order, &mut |v| values.push_one(v))).collect();
+        (shapes, values)
+    }
+
+    /// The places that may give a list of a length nothing knows yet
+    /// (`PassedArgs::lists`).
+    pub(super) fn lists(&self) -> &[u32] {
+        self.types().and_then(|t| t.2.as_deref()).map_or(&[], Vec::as_slice)
     }
 
     /// These arguments, each value as `f` reads it, in the same frame.
     pub(super) fn map_types(&self, mut f: impl FnMut(&InferredType) -> InferredType) -> CallArgs {
-        let map = |t: &ArgTypes, f: &mut dyn FnMut(&InferredType) -> InferredType| ArgTypes(t.0.iter().map(f).collect(), t.1, t.2);
+        let map = |t: &ArgTypes, f: &mut dyn FnMut(&InferredType) -> InferredType| ArgTypes(t.0.iter().map(f).collect(), t.1, t.2.clone());
         CallArgs(match &self.0 {
             Frame::None => Frame::None,
             Frame::Passed(t) => Frame::Passed(map(t, &mut f)),

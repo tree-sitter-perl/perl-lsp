@@ -3872,28 +3872,41 @@ sub build {{ my $invocant = shift; my $class = ref($invocant) || $invocant; retu
 /// again for each write.
 #[test]
 fn reading_a_row_of_many_writes_joins_each_base_once() {
-    let writes: String = (0..20).map(|i| format!("    if ($_[{i}]) {{ $ctx->{{k{i}}} = Conf->value({i}) }}\n")).collect();
-    let conf = parse_source_to_cached("package Conf;\nsub ctx { return { a => 1 } }\nsub value { return $_[1] ? 'x' : 2 }\n1;\n", "Conf");
-    let loader = parse_source_to_cached(&format!("package Loader;\nuse Conf;\nsub load {{\n    my $ctx = Conf->ctx;\n{writes}    return $ctx;\n}}\n1;\n"), "Loader");
+    reads_a_row_of_writes(&|i| format!("Conf->value({i})"), 20, 15_000);
+}
+
+/// Each write reads the one before it, so what it writes waits for that one
+/// as its base does.
+#[test]
+fn reading_a_row_of_chained_writes_joins_each_base_once() {
+    reads_a_row_of_writes(&|i| format!("Conf->id($ctx->{{k{}}} || Conf->value({i}))", i.wrapping_sub(1)), 8, 3_900);
+}
+
+fn reads_a_row_of_writes(value: &dyn Fn(u32) -> String, writes: u32, most: u64) {
+    let conf = parse_source_to_cached("package Conf;\nsub ctx { return { a => 1 } }\nsub value { return $_[1] ? 'x' : 2 }\nsub id { return $_[1] }\n1;\n", "Conf");
+    let body: String = (0..writes).map(|i| format!("    if ($_[{i}]) {{ $ctx->{{k{i}}} = {} }}\n", value(i))).collect();
+    let loader = parse_source_to_cached(&format!("package Loader;\nuse Conf;\nsub load {{\n    my $ctx = Conf->ctx;\n{body}    return $ctx;\n}}\n1;\n"), "Loader");
     let src = "use Loader;\nmy $c = Loader->load;\n1;\n";
     let mut parser = tree_sitter::Parser::new();
     parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
     let tree = parser.parse(src, None).unwrap();
     let fa = crate::build::builder::build(&tree, src.as_bytes());
-    let mut answers = Vec::new();
-    for idx in [ModuleIndex::new_for_test(), index_keeping_rows_in_memory()] {
-        for m in [&conf, &loader] {
-            idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
-        }
-        for _ in 0..2 {
-            answers.push(fa.inferred_type_via_bag_ctx("$c", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0)), Some(&idx)));
-        }
+    let idx = index_keeping_rows_in_memory();
+    for m in [&conf, &loader] {
+        idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
     }
-    // The last question alone, answered from the row: 10,629 steps, and
-    // 27,859 when each round of closed writes was joined in by itself.
+    let ask = || fa.inferred_type_via_bag_ctx("$c", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0)), Some(&idx));
+    ask();
+    let read = ask().expect("the row answers");
+    // The last question alone, answered from the row.
     let work = crate::util::query_budget::used().work;
-    assert!(answers[0].is_some() && answers.windows(2).all(|w| w[0] == w[1]), "rows on reads as rows off: {answers:?}");
-    assert!(work < 15_000, "reading the row took {work} steps");
+    let key = |k: &str| read.key_value(k).flatten().map(|v| v.without_hope().clone());
+    assert_eq!(key("a"), Some(InferredType::Numeric));
+    let written = crate::model::file_analysis::join(&InferredType::Numeric, &InferredType::String, &crate::model::file_analysis::Unordered);
+    for i in 0..writes {
+        assert_eq!(key(&format!("k{i}")), Some(written.clone()), "k{i} of {read:?}");
+    }
+    assert!(work < most, "reading the row took {work} steps");
 }
 
 /// A list another file's sub pushes its arguments onto (`add_kid`'s
@@ -3931,7 +3944,7 @@ fn a_slot_list_pushed_from_arguments_reads_the_same_with_rows_on() {
 #[test]
 fn an_argument_still_being_solved_crosses_the_file_edge_as_the_top() {
     let xb = parse_source_to_cached(
-        "package XB;\nsub new { bless {}, shift }\nsub wrap { my ($s, $v) = @_; return [$v] }\nsub wrap_fn { return [$_[0]] }\n1;\n",
+        "package XB;\nsub new { bless {}, shift }\nsub two { return (3, 'x') }\nsub second { return $_[2] }\nsub third { return $_[3] }\nsub wrap { my ($s, $v) = @_; return [$v] }\nsub wrap_fn { return [$_[0]] }\n1;\n",
         "XB",
     );
     let mut answers = Vec::new();
@@ -4100,4 +4113,43 @@ fn a_parent_in_this_file_does_not_answer_ahead_of_one_in_another() {
     mid_s_hash(&fa, "built");
     fa.enrich_imported_types_with_keys(Some(lookup));
     mid_s_hash(&fa, "enriched");
+}
+
+/// An argument that is itself a call counts as many places as the inner call
+/// gives, whether the reader learns that from the file or from its row.
+#[test]
+fn a_call_passed_to_a_call_reads_the_same_with_rows_on() {
+    let conf = parse_source_to_cached(
+        "package Conf;\nsub one { return $_[1] ? 'x' : 2 }\nsub two { return (3, 'x') }\nsub first { return $_[1] }\nsub second { return $_[2] }\nsub third { return $_[3] }\nsub wrap { my ($s, $v) = @_; return [$v] }\n1;\n",
+        "Conf",
+    );
+    let string = |t: &InferredType| matches!(t, InferredType::String);
+    let number = |t: &InferredType| matches!(t, InferredType::Numeric);
+    let either = |t: &InferredType| *t.without_hope() == crate::model::file_analysis::join(&InferredType::Numeric, &InferredType::String, &crate::model::file_analysis::Unordered);
+    let open = |t: &InferredType| !t.is_known() || matches!(t.without_hope(), InferredType::Open(_));
+    let cases: [(&str, &dyn Fn(&InferredType) -> bool); 8] = [
+        ("Conf->first(Conf->one(1))", &either),
+        ("Conf->wrap(Conf->one(1))->[0]", &either),
+        ("Conf->first(Conf->two)", &number),
+        ("Conf->second(Conf->two)", &string),
+        ("Conf->third(Conf->two, 'x')", &string),
+        ("Conf->first(3, Conf->nope)", &number),
+        ("Conf->second(3, Conf->nope)", &open),
+        ("Conf->third(Conf->nope, 'x', 3)", &open),
+    ];
+    for (call, right) in cases {
+        let loader = parse_source_to_cached(&format!("package Loader;\nuse Conf;\nsub load {{ return {call} }}\n1;\n"), "Loader");
+        let src = "use Loader;\nmy $c = Loader->load;\n1;\n";
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+        let fa = crate::build::builder::build(&parser.parse(src, None).unwrap(), src.as_bytes());
+        let idx = index_keeping_rows_in_memory();
+        for m in [&conf, &loader] {
+            idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
+        }
+        for asked in ["first", "again"] {
+            let t = fa.inferred_type_via_bag_ctx("$c", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0)), Some(&idx)).unwrap();
+            assert!(right(&t), "{call}, asked {asked}: {t:?}");
+        }
+    }
 }
