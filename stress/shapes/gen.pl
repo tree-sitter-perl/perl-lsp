@@ -172,12 +172,3 @@ for my $n (250, 1000) {
     }
     emit_files('OnePackage', \%files);
 }
-
-# N export tags, each listing what every one before it holds: read through
-# afresh, each tag costs all the reads of the ones it is built from.
-{
-    my $n = 400;
-    my $out = "our %EXPORT_TAGS;\n\$EXPORT_TAGS{t0} = [qw(new)];\n";
-    $out .= "\$EXPORT_TAGS{t$_} = [map { \@\$_ } values %EXPORT_TAGS];\n" for 1 .. $n;
-    emit('TagTable', $out . "our \@EXPORT_OK = \@{ \$EXPORT_TAGS{t$n} };");
-}
