@@ -478,7 +478,7 @@ fn a_shape_grown_from_a_pass_is_still_the_pass() {
 /// between the pass and the part have no copy of their own.
 #[test]
 fn a_part_several_reads_deep_closes_the_same_from_either_end() {
-    use crate::model::file_analysis::recursion::Read;
+    use crate::solver::value::Read;
     let hash = |key: &str, under: InferredType| InferredType::HashWithKeys {
         keys: vec![(key.to_string(), Some(Held::new(under)))].into(),
         rest: None,
@@ -518,7 +518,7 @@ fn a_part_several_reads_deep_closes_the_same_from_either_end() {
 /// between them or none is.
 #[test]
 fn a_part_joined_into_the_head_it_reads_closes_the_same_from_either_end() {
-    use crate::model::file_analysis::recursion::Read;
+    use crate::solver::value::Read;
     let hash = |key: &str, under: InferredType| InferredType::HashWithKeys {
         keys: vec![(key.to_string(), Some(Held::new(under)))].into(),
         rest: None,
@@ -544,7 +544,7 @@ fn a_part_joined_into_the_head_it_reads_closes_the_same_from_either_end() {
 /// a remembered answer that is the part is closed over before the pass.
 #[test]
 fn a_part_among_its_passes_values_closes_the_same_from_either_end() {
-    use crate::model::file_analysis::recursion::Read;
+    use crate::solver::value::Read;
     let leaf = tower(1, InferredType::String);
     let whole = InferredType::HashWithKeys {
         keys: vec![("prev".to_string(), Some(Held::new(leaf.clone())))].into(),

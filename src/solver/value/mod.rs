@@ -41,6 +41,7 @@ impl<K: Kinds> Held<K> {
 
 pub mod join;
 pub mod list;
+pub mod lower;
 pub mod readback;
 pub mod recursion;
 
