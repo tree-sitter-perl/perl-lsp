@@ -50,7 +50,11 @@ subtree cut by a cycle that closed above it depends on the path it was
 reached from. A subtree the query's budget cut is asked again on a lane of
 its own and stored under the budgets (Query budgets, Cut answers). Ladders
 longer than 64 rungs are not stored, and the memo ages past 64 MiB per
-thread (`FoldMemo::age`: the older half is dropped).
+thread (`FoldMemo::age`: the older half is dropped). An entry is charged for
+everything its effect holds (`ChaseTrace::heap_bytes`), the list of exits and
+the set beside it among them: on Math::BigFloat (2026-12-22, cloud box) those
+are a fifth to half of what the cap counts. An exit itself is
+shared by every list naming it and is not charged to any.
 
 A recursion is the exception, once solved (`promote_solved`). An answer cut
 at a frame above it is stored when that frame closes clean: the pass that

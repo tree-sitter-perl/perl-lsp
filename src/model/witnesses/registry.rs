@@ -540,6 +540,16 @@ impl ChaseTrace {
         self.rungs.is_empty() && !self.poison && !self.through_invocant
     }
 
+    /// A rough charge for what the trace holds. Every field is named, so one
+    /// added later is counted or left out on purpose. An exit is shared by
+    /// every trace that lists it, so a trace is charged for its pointers.
+    fn heap_bytes(&self) -> usize {
+        const RUNG: usize = 96;
+        const EXIT: usize = std::mem::size_of::<super::keys::HeldExit>();
+        let ChaseTrace { rungs, exits, exits_seen, cuts, poison: _, through_invocant: _, reads: _, refused: _ } = self;
+        rungs.len() * RUNG + exits.capacity() * EXIT + exits_seen.capacity() * (EXIT + 1) + cuts.capacity() * std::mem::size_of::<CutRead>()
+    }
+
     fn add_exit(&mut self, e: &super::keys::HeldExit) {
         if self.exits_seen.len() != self.exits.len() {
             self.exits_seen = self.exits.iter().cloned().collect();
@@ -1126,12 +1136,11 @@ fn read_keyed_entry_bytes(fk: &FoldMemoKey) -> usize {
 }
 
 /// A rough charge for one fold-memo entry: the table's slot, the shared
-/// value, the effect's rungs and the answer's cost node. The cap bounds the
+/// value, what the effect holds and the answer's cost node. The cap bounds the
 /// order of magnitude, not the byte.
 fn fold_memo_entry_bytes(key: &MemoKey, answer: &MemoAnswer, effect: &ChaseTrace, paid: &Paid) -> usize {
     const SLOT: usize = std::mem::size_of::<MemoKey>() + 2 * std::mem::size_of::<usize>();
     const VALUE: usize = 128;
-    const RUNG: usize = 96;
     let value = match answer {
         MemoAnswer::Reduced(_) => VALUE,
         MemoAnswer::SlotOwners(index) => index.by_class.values().map(|ws| VALUE * (ws.len() + 1)).sum(),
@@ -1142,7 +1151,7 @@ fn fold_memo_entry_bytes(key: &MemoKey, answer: &MemoAnswer, effect: &ChaseTrace
         MemoKey::Fold(fk) | MemoKey::WriteFold(fk) => fk.1.as_ref().map_or(0, super::reducers::CallArgsKey::heap_bytes),
         MemoKey::KeyOwners(_) => 0,
     };
-    SLOT + value + args + effect.rungs.len() * RUNG + paid.node.as_deref().map_or(0, crate::util::query_budget::CostNode::heap_bytes)
+    SLOT + value + args + effect.heap_bytes() + paid.node.as_deref().map_or(0, crate::util::query_budget::CostNode::heap_bytes)
 }
 
 /// What a pass-scoped memo may answer for. Addresses, not ids: the scope
@@ -9618,5 +9627,22 @@ mod stored {
             }
             c.insert(p, entries);
         });
+    }
+}
+
+#[cfg(test)]
+mod chase_trace_tests {
+    use super::*;
+
+    /// The memo's cap counts what a trace keeps: its exits, and the set that
+    /// finds a repeat among them.
+    #[test]
+    fn a_trace_is_charged_for_the_exits_it_lists() {
+        let mut t = ChaseTrace::default();
+        assert_eq!(t.heap_bytes(), 0);
+        for i in 0..100 {
+            t.add_exit(&super::super::keys::HeldExit::new(super::super::Exit::Named(format!("C{i}"))));
+        }
+        assert!(t.heap_bytes() >= 2 * 100 * std::mem::size_of::<super::super::keys::HeldExit>(), "{}", t.heap_bytes());
     }
 }
