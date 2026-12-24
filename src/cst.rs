@@ -852,6 +852,18 @@ pub(crate) fn localized_target(target: Node) -> Node {
     target
 }
 
+/// Whether a loop runs while assigning `node` to a list gives it values
+/// (`while (my ($k, $v) = each %h)`): the test counts them, so the body runs
+/// only where there were some.
+pub(crate) fn is_listed_by_a_loop_test<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -> bool {
+    let Some(assign) = syn.parent(node).filter(|p| p.is(Kind::AssignmentExpression) && p.field(Field::Right) == Some(node)) else { return false };
+    let to_list = assign.field_raw(Field::Left).is_some_and(|l| is_list_literal(l) || l.field(Field::Variables).is_some());
+    to_list
+        && syn.parent(assign).is_some_and(|p| {
+            matches!(p.kind_of(), Kind::LoopStatement | Kind::CstyleForStatement | Kind::PostfixLoopExpression) && p.field(Field::Condition) == Some(assign)
+        })
+}
+
 /// Whether a `local` saves the element `node` is or reaches: `$h{a}{b}`
 /// and `$h{a}` in `local $h{a}{b}`, alone or in a list.
 pub(crate) fn is_localized<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -> bool {

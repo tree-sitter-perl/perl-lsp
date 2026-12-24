@@ -311,3 +311,23 @@ sub filled { my $s = { l => [Q->new] }; { local $s->{l} = []; } my $r = 'x'; for
     assert_eq!(returns(src, "whole_sub"), "Q");
     assert_eq!(returns(src, "filled"), "String|Q");
 }
+
+/// `each` gives no values where no entry is left, so what a list assignment
+/// takes from it may be undef unless an entry is proven; a loop whose test
+/// is that assignment runs its body only on an entry.
+#[test]
+fn each_gives_nothing_where_no_entry_is_proven() {
+    let src = "\
+sub key_of_none { my $h = {}; my ($k) = each %$h; return $k }
+sub value_of_none { my %h; my ($k, $v) = each %h; return $v }
+sub proven { my %h = (a => Q->new); my ($k, $v) = each %h; return $v }
+sub hoped { my $h = {}; $h->{$_[0]} = Q->new; my ($k, $v) = each %$h; return $v }
+sub looped { my $h = {}; $h->{$_[0]} = Q->new; my $r = 1; while (my ($k, $v) = each %$h) { $r = $v } return $r }
+sub looped_after { my $h = {}; $h->{$_[0]} = Q->new; my ($r, $k, $v) = (1); $r = $v while ($k, $v) = each %$h; return $r }";
+    assert_eq!(returns(src, "key_of_none"), "Undef");
+    assert_eq!(returns(src, "value_of_none"), "Undef");
+    assert_eq!(returns(src, "proven"), "Q");
+    assert_eq!(returns(src, "hoped"), "Hopefully<Q>");
+    assert_eq!(returns(src, "looped"), "Numeric|Q");
+    assert_eq!(returns(src, "looped_after"), "Numeric|Q");
+}

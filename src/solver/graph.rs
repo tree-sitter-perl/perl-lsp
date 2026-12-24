@@ -525,7 +525,7 @@ impl EntryGives {
 }
 
 /// A list operator or view (`map`, `grep`, `sort`, `reverse`; `keys`,
-/// `values`, `each`), each over a list of values: what the engine's
+/// `values`, `each`), over a list of values: what the engine's
 /// `Composite::Transform` applies and `PStep::List` reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum ListOp {
@@ -535,9 +535,12 @@ pub enum ListOp {
     Reverse,
     Keys,
     Values,
+    /// One entry's key and value, or no values where none is left.
     Each,
     /// `(LIST) x N`, with `N` where it is written as a number.
     Repeat(Option<u32>),
+    /// `Each` where a loop's test takes it: the body runs only on an entry.
+    EachPair,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -4314,7 +4317,7 @@ impl Core {
         // reads the container itself
         let values;
         let v = match op {
-            L::Keys | L::Values | L::Each | L::Map => v,
+            L::Keys | L::Values | L::Each | L::EachPair | L::Map => v,
             L::Grep | L::Sort | L::Reverse | L::Repeat(_) => {
                 let n = self.read(base, &[Step::P(PStep::Values)]);
                 values = self.cur(vals, n);
@@ -4333,22 +4336,25 @@ impl Core {
         };
         let mut out = Val { open: false, abs: Abs::Proven, arms: Arms::default(), never: false, top: false };
         let nothing = v.abs.undef() || v.abs.absent();
-        if nothing && op != L::Each {
+        let each = matches!(op, L::Each | L::EachPair);
+        // something nothing here names is iterated
+        let unnamed = v.open || v.top || (arms.is_empty() && !nothing);
+        if (nothing && op != L::EachPair) || (unnamed && op == L::Each) {
             // nothing to iterate
             self.insert_arm(&mut out.arms, exact(vec![]));
         }
         // `each` is read as the pair of an entry, one nothing says where there is none
-        if v.open || (nothing && op == L::Each) || v.top || (arms.is_empty() && out.arms.is_empty()) {
+        if unnamed || (nothing && each) {
             let u = self.unknown;
             let any = match op {
-                L::Each => exact(vec![Slot { n: u }, Slot { n: u }]),
+                L::Each | L::EachPair => exact(vec![Slot { n: u }, Slot { n: u }]),
                 _ => any_list(u),
             };
             self.insert_arm(&mut out.arms, any);
         }
         for a in &arms {
             let made = match op {
-                L::Keys | L::Values | L::Each => {
+                L::Keys | L::Values | L::Each | L::EachPair => {
                     let (n, key, value) = match a {
                         Arm::Hash { keys, rest, .. } => {
                             let mut ks = vec![self.atom("String")];
@@ -4364,13 +4370,16 @@ impl Core {
                         }
                         _ => (None, self.unknown, self.unknown),
                     };
-                    // no entry, no pair
-                    if op == L::Each && n == Some(0) {
+                    // with no entry proven there may be none, and no pair
+                    if op == L::Each && n.is_none_or(|n| n == 0) {
+                        self.insert_arm(&mut out.arms, exact(vec![]));
+                    }
+                    if each && n == Some(0) {
                         continue;
                     }
                     let (key, value) = (known(self, key), known(self, value));
                     match (op, n) {
-                        (L::Each, _) => exact(vec![Slot { n: key }, Slot { n: value }]),
+                        (L::Each | L::EachPair, _) => exact(vec![Slot { n: key }, Slot { n: value }]),
                         (_, Some(n)) if n <= COMPUTED_SLOTS => exact(vec![Slot { n: if op == L::Keys { key } else { value } }; n]),
                         _ => any_list(if op == L::Keys { key } else { value }),
                     }

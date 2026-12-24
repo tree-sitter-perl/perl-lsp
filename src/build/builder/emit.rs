@@ -1088,7 +1088,11 @@ impl<'a> Builder<'a> {
             Kind::Func1opCallExpression => self.builtin_call_name(node)?,
             _ => self.forward_callee_name(node)?,
         };
-        let op = crate::model::builtins::builtin_list_op(&name)?;
+        use crate::model::file_analysis::ListOp;
+        let op = match crate::model::builtins::builtin_list_op(&name)? {
+            ListOp::Each if crate::cst::is_listed_by_a_loop_test(self.syntax, node) => ListOp::EachPair,
+            op => op,
+        };
         let operand = match node.kind_of() {
             Kind::Func1opCallExpression => node.elements().next()?,
             _ => node.field(Field::Arguments)?,
