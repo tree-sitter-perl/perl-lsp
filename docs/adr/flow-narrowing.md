@@ -310,8 +310,9 @@ It names nothing: what is untyped stays untyped, and undef and absence stay,
 since no reference test passes them. It never drops a class: the type `Foo`
 holds an object of `Foo` and the name `'Foo'` alike (`my $class = ref($self) ||
 $self`), so a failed `ref` or `blessed` may have seen the name. `ne`
-is `eq` at the other polarity. Tests that failed one after another (an `else`
-past two `elsif`s, `return if A || B`) join into one refusal of all they pass;
+is `eq` at the other polarity. Of tests that ran one after another, in one
+condition (`return if A || B`) or down an `elsif` chain, the last to name a
+subject speaks for it (`last_speaks`): it read what the ones before it left;
 where only one of two is known to have failed (`A && B` false) it refuses what
 both pass, so `ref $x && ref $x eq 'HASH'` failed still means no hash, and so
 does `$x && ref $x eq 'HASH'` (`refusals`). A tag kept in a variable (`my $r = ref $x; … if $r eq
@@ -507,10 +508,14 @@ reads its own narrowing. The pack tier states the same strip the same way.
 `Defined` answers only over a base known to be possibly undef (`Optional`,
 `Undef`). Over anything else, a class or an `Unknown`, it is no evidence,
 so the region never outranks what the read already knows: a deref's rep
-inside `if (defined $c)` still reads, and an `isa` beside the guard still
-holds. A conjunction that proves a type for a subject drops its `defined`
-of that subject (`conjoin`): the type is already defined, and two regions
-on one span would otherwise tie.
+inside `if (defined $c)` still reads. Where less
+else speaks for the place the step says so (`Unstripped`): a join's arm is all
+there is and answers the base itself, and a test that ran after another of its
+subject answers a base something types. In `if (!defined $n) {…} elsif (!$n)
+{…} else { $n }` the second test reads an `$n` the first proved set, and
+would otherwise leave the `else` with the `$n` from before the chain. Two
+tests that each state a type (`$x->isa('A') && $x->isa('B')`) both stand and
+join: neither read the other.
 
 ## Evaluation order: a modifier runs before its statement
 
