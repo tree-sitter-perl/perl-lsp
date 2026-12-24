@@ -1433,6 +1433,7 @@ pub fn body_joins(
     // but opens what the body reads, as an escape does.
     let inner_part = |w: &BoundWrite| w.part && !bodies_around(scopes, &symbols[w.sym.0 as usize], w.scope, &body_of).is_empty();
     let mut seen: HashSet<(super::SymbolId, super::ScopeId)> = HashSet::new();
+    let mut entries: HashMap<super::SymbolId, EntryWrites> = HashMap::new();
     for r in refs {
         if !matches!(r.kind, RefKind::Variable | RefKind::ContainerAccess) || !matches!(r.access, super::AccessKind::Read) {
             continue;
@@ -1447,19 +1448,31 @@ pub fn body_joins(
             if body.span.start <= made.start || !seen.insert((sid, s)) {
                 continue;
             }
+            let entry = entries.entry(sid).or_insert_with(|| EntryWrites::of(ws, inner_part));
             let from = body.made_before.unwrap_or(made.start);
-            let reaches = |w: &&&BoundWrite| !inner_part(w) && (body.hoisted || w.at >= from);
-            let opened = ws.iter().any(|w| inner_part(w));
-            if !opened && !ws.iter().filter(reaches).any(|w| w.reassigns || w.at >= from) {
+            let first = if body.hoisted { 0 } else { entry.first_at(from) };
+            if !entry.opened && !entry.reaches(first, from) {
                 continue;
             }
-            let role = if opened { JoinRole::EntryOpen } else { JoinRole::Entry };
+            let role = if entry.opened { JoinRole::EntryOpen } else { JoinRole::Entry };
             let join = WitnessAttachment::Join { place: Box::new(Place::variable(Binding::Lexical(sid))), of: body.span, role };
             for payload in [WitnessPayload::Reset, WitnessPayload::Edge(join.clone())] {
                 out.push(Witness { attachment: read_of(sid), source: source(), payload, span: Span { start: body.span.start, end: made.end } });
             }
             out.push(arm(&join, sid, from, None));
-            out.extend(ws.iter().filter(reaches).map(|w| arm(&join, sid, w.at, w.value)));
+            for block in entry.blocks(first) {
+                let ws = &entry.kept[block.clone()];
+                if ws.len() < SHARED_ENTRY_MIN {
+                    out.extend(ws.iter().map(|w| arm(&join, sid, w.at, w.value)));
+                    continue;
+                }
+                let of = Span { start: ws[0].at, end: ws[ws.len() - 1].at };
+                let shared = WitnessAttachment::Join { place: Box::new(Place::variable(Binding::Lexical(sid))), of, role: JoinRole::Entry };
+                if entry.minted.insert((block.start, block.end)) {
+                    out.extend(ws.iter().map(|w| arm(&shared, sid, w.at, w.value)));
+                }
+                out.push(Witness { attachment: join.clone(), source: source(), payload: WitnessPayload::Edge(shared), span: Span { start: from, end: from } });
+            }
         }
     }
 
@@ -1518,6 +1531,60 @@ pub fn body_joins(
         out.extend(kept.iter().map(|w| arm(&join, sid, w.at, w.value)));
     }
     out
+}
+
+/// The shortest block of writes the entries share. A shorter one costs an
+/// entry a handful of arms of its own, and a join of joins may read a hint
+/// (`T|…`) otherwise than one join of all the arms does.
+const SHARED_ENTRY_MIN: usize = 16;
+
+/// The writes to one variable that the bodies reading it may see at their
+/// entry. A named sub sees all of them and a body made at a point those from
+/// there on, so a file whose N subs each write and read one variable has
+/// N × N (body, write) pairs. The bodies share them instead: in position
+/// order, a suffix of the writes is at most log N blocks, each a power of
+/// two long and starting at a multiple of its length, and each block a body
+/// needs, of [`SHARED_ENTRY_MIN`] writes or more, is one `Entry` join, named
+/// by the span from its first write to its
+/// last (no body's span starts where a write lands).
+struct EntryWrites<'w> {
+    /// Some later-running body writes a part of the variable: every entry
+    /// reads open, and such a write is no arm.
+    opened: bool,
+    kept: Vec<&'w BoundWrite>,
+    any_reassigns: bool,
+    minted: HashSet<(usize, usize)>,
+}
+
+impl<'w> EntryWrites<'w> {
+    fn of(ws: &[&'w BoundWrite], inner_part: impl Fn(&BoundWrite) -> bool) -> Self {
+        let mut kept: Vec<&BoundWrite> = ws.iter().copied().filter(|w| !inner_part(w)).collect();
+        kept.sort_by_key(|w| w.at);
+        EntryWrites { opened: kept.len() < ws.len(), any_reassigns: kept.iter().any(|w| w.reassigns), kept, minted: HashSet::new() }
+    }
+
+    fn first_at(&self, from: Point) -> usize {
+        self.kept.iter().take_while(|w| w.at < from).count()
+    }
+
+    /// Whether a write from `first` on changes what a body made at `from`
+    /// reads there: one that rebinds, or one after it is made.
+    fn reaches(&self, first: usize, from: Point) -> bool {
+        first < self.kept.len() && (self.any_reassigns || self.kept[self.kept.len() - 1].at >= from)
+    }
+
+    /// The blocks that make up the writes from `first` on.
+    fn blocks(&self, first: usize) -> Vec<std::ops::Range<usize>> {
+        let n = self.kept.len();
+        let mut out = Vec::new();
+        let mut at = first;
+        while at < n {
+            let len = 1usize << at.trailing_zeros().min((n - at).ilog2());
+            out.push(at..at + len);
+            at += len;
+        }
+        out
+    }
 }
 
 /// Where each write made inside a later-running body stops holding: the
