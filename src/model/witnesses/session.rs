@@ -54,7 +54,7 @@ struct CandidateKey {
     path: u32,
     attachment: WitnessAttachment,
     receiver: Option<String>,
-    arity: Option<u32>,
+    arity: ArgCount,
     /// A callable's arms can turn on the caller's demand, so two demands
     /// are two answers.
     demand: Option<super::CallDemand>,
@@ -74,7 +74,7 @@ struct CandidateKey {
 pub struct ConsultVerdictKey {
     pub attachment: WitnessAttachment,
     pub receiver: Option<String>,
-    pub arity: Option<u32>,
+    pub arity: ArgCount,
     pub demand: Option<super::CallDemand>,
     /// `CallArgs::types_key`.
     pub args: Option<super::reducers::ArgTypes>,

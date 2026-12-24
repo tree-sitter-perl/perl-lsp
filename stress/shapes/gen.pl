@@ -1,6 +1,7 @@
 #!/usr/bin/env perl
 # Writes the generated cases of the shape stress corpus into lib/: the ones
-# whose size is the point (a chain is as long as its source).
+# whose size is the point (a chain is as long as its source), and the ones
+# made of several files, each a directory of its own.
 use strict;
 use warnings;
 my $lib = shift // 'lib';
@@ -168,4 +169,38 @@ for my $n (40, 160) {
     emit("ChainKeys$n", "sub r { my \$s = shift; my (\$h) = \@_; return " . $chain->(sub { "\$h->{k$_[0]}, \$h->{k@{[$_[0] * 7 % $n]}}" }) . "; }\n");
     # N lines, each storing what an unknown sub makes of two keys of one hash.
     emit("StoredCalls$n", "sub r { my \$s = shift; my (\$h) = \@_;\n" . join('', map { "    \$h->{r$_} = StoredCalls::Ext::fmt(\$h->{k$_}, \$h->{k@{[$_ * 7 % $n]}});\n" } 0 .. $n - 1) . "    return \$h; }\n");
+}
+
+# One table of N entries as a file's own literal, the way a generated API
+# description is written. A reader that keeps something per entry about the
+# literal the entry is in holds N times N.
+for my $n (750, 3000) {
+    my $table = sub {
+        my ($open, $close) = @_;
+        join '', map { "  's$_' => $open 'type' => 'structure', 'members' => $open 'A$_' => $open 'shape' => 'S$_' $close, 'B$_' => $open 'shape' => 'T$_', 'in' => 'x' $close $close $close,\n" } 1 .. $n;
+    };
+    emit("FileTable$n", 'our $table = {' . "\n" . $table->('{', '}') . "};\n");
+    emit_as("FileTablePhp$n.php", "<?php\nreturn [\n" . $table->('[', ']') . "];\n");
+}
+for my $n (16, 128) {
+    # One file that declares N packages (Camelcade's `_Deparsed_XSubs.pm`
+    # declares about a thousand), each with a parent and a sub of its own and
+    # one every package has.
+    emit("ManyPackages$n", join('', map { "package ManyPackages::P$_; our \@ISA = ('ManyPackages::Ext$_'); sub own$_ { $_ } sub new { bless {}, shift }\n" } 0 .. $n - 1));
+}
+for my $n (16, 128) {
+    # One package filled by N files, each calling into the next (FHEM's
+    # `main`, 534 files).
+    mkdir "$lib/OnePackage$n" or die $!;
+    for my $i (0 .. $n - 1) {
+        open my $fh, '>', "$lib/OnePackage$n/m$i.pm" or die $!;
+        print $fh "package main;\n", (map { "sub m${i}_$_ { m@{[($i + 1) % $n]}_$_() }\n" } 1 .. 10), "1;\n";
+    }
+}
+
+# One chain of N calls. The receiver of each call is the whole chain before
+# it, so a call that keeps its receiver's text holds N times N.
+for my $n (1000, 4000) {
+    my $calls = join '', map { "\n    ->where('col$_', 'value$_')" } 1 .. $n;
+    emit_as("LongChainPhp$n.php", "<?php\nfunction build(\$q) {\n    return \$q$calls;\n}\n");
 }

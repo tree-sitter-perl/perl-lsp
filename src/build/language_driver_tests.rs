@@ -1146,3 +1146,135 @@ fn a_walk_over_the_branches_of_a_macro_ends() {
         assert_eq!(after(macros, open).as_deref(), Some(reads), "{macros}");
     }
 }
+
+/// Every string `fa` stores that runs over a line end: expression text,
+/// where the source writes each name on one line.
+#[cfg(any(feature = "cpp", feature = "php", feature = "python"))]
+fn stored_text_over_lines(fa: &crate::model::file_analysis::FileAnalysis) -> Vec<String> {
+    fn walk(v: &serde_json::Value, out: &mut Vec<String>) {
+        match v {
+            serde_json::Value::String(s) if s.contains('\n') => out.push(s.clone()),
+            serde_json::Value::Array(a) => a.iter().for_each(|v| walk(v, out)),
+            serde_json::Value::Object(o) => o.iter().for_each(|(_, v)| walk(v, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(&serde_json::to_value(fa).unwrap(), &mut out);
+    out
+}
+
+/// An analysis keeps names and spans, never an expression's text: nested
+/// expressions each hold the ones inside, so their texts add up to the
+/// square of the nesting. One expression of each kind, broken over lines. A
+/// guarded part of a variable (`$q->{conn}->{db}`) keeps its spelling for the
+/// message, no longer than the path it holds, so each stands on one line.
+#[cfg(all(feature = "cpp", feature = "php", feature = "python"))]
+#[test]
+fn an_analysis_stores_no_expression_text() {
+    let perl = "
+package A;
+our (%h, @a);
+sub f {
+    my ($q) = @_;
+    $q->{conn}->{db} = B->new(
+            1);
+    if (defined $q->{conn}->{db}) {
+        $q->{conn}->{db}
+            ->ping(
+                1)
+            ->pong;
+    }
+    my $v = $h{ g(
+        $q) }[ g(
+        $q) ];
+    foo(sub {
+        $q->on(e => sub {
+            1 });
+    });
+    push @{ $q
+        ->items }, { k => [
+        1 ] };
+    return $q
+        ? $q . g(
+            1)
+        : @{ $q
+            ->rows };
+}
+1;
+";
+    let php = "<?php
+class A {
+    function f(B $q) {
+        $this->conn = new B(
+            1);
+        if ($this->conn->db !== null) {
+            $this->conn->db
+                ->ping(
+                    1)
+                ->pong();
+        }
+        $v = $q[g(
+            $q)]
+            ->x;
+        g(function () use ($q) {
+            return $q->on('e', fn() =>
+                1);
+        });
+        return $q
+            ? ['k' => [
+                1]]
+            : B::make(
+                1)
+                ->go();
+    }
+}
+";
+    let python = "
+class A:
+    def f(self, q):
+        self.conn = B(
+            1)
+        if (self.conn.db is not None):
+            (self.conn.db
+                .ping(
+                    1)
+                .pong())
+        v = q[g(
+            q)].x
+        g(lambda: q.on('e', lambda:
+            1))
+        return {'k': [
+            1]} if q else B(
+            1).go()
+";
+    let cpp = "
+struct B { B* db; B* ping(int); int pong(); };
+struct A {
+    B* conn;
+    int f(B* q, B** a) {
+        conn->db = q->ping(
+            1);
+        if (conn->db) {
+            conn->db
+                ->ping(
+                    1)
+                ->pong();
+        }
+        auto v = a[q->ping(
+            1)->pong()]
+            ->db;
+        auto l = [&]() { return q->ping(
+            1); };
+        return (*
+            q).pong();
+    }
+};
+";
+    for (language, source) in [("perl", perl), ("php", php), ("python", python), ("cpp", cpp)] {
+        let registry = LanguageRegistry::compiled();
+        let fa = registry.for_id(language).unwrap().analyze(source);
+        assert!(fa.refs().iter().any(|r| r.target_name == "pong"), "{language}: the chain was read");
+        assert_eq!(stored_text_over_lines(&fa), [""; 0], "{language}");
+    }
+}

@@ -403,6 +403,22 @@ fn tuple(form: ListForm, slots: &[InferredType]) -> InferredType {
     InferredType::Sequence(Seq::tuple(slots.to_vec().into(), form))
 }
 
+/// `$t = [$t, $t]`, thirty times over: the two lists joined share their parts,
+/// so a pair of them is met once per path to it, 2^30 times at the bottom.
+/// Merged once each, this is thirty merges.
+#[test]
+fn a_join_merges_a_pair_of_nested_lists_once() {
+    const DEEP: usize = 30;
+    let tower = |leaf: InferredType| (0..DEEP).fold(leaf, |t, _| tuple(ListForm::Ref, &[t.clone(), t]));
+    let mut at = join(&tower(InferredType::String), &tower(InferredType::Numeric), &Unordered);
+    for level in 0..DEEP {
+        let InferredType::Sequence(list) = &at else { panic!("level {level}: {at:?}") };
+        assert_eq!(list.slots().len(), 2, "level {level}");
+        at = InferredType::clone(&list.slots()[level % 2]);
+    }
+    assert_eq!(at, join(&InferredType::String, &InferredType::Numeric, &Unordered));
+}
+
 #[test]
 fn sequences_absorb_or_stay_arms_below_the_cap() {
     use crate::solver::value::Value::{Numeric as N, String as S};
@@ -4387,7 +4403,7 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
         receiver: true,
         nargs: 0,
         gives: Vec::new(),
-        arity: None,
+        arity: crate::model::witnesses::ArgCount::NoCall,
         demand: None,
     };
     assert!(scope.stored_row(other, 9, &key).is_some(), "another file's stored system");

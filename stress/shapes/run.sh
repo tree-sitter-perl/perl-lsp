@@ -60,7 +60,8 @@ stop() {
 # Size of a case: its bytes, over the floor's for a curve (which carries the
 # floor's `strict` and `warnings`); a generated case carries neither.
 size_of() {
-    local n=$(wc -c <"$1")
+    local n
+    if [ -d "$1" ]; then n=$(cat "$1"/* | wc -c); else n=$(wc -c <"$1"); fi
     case $1 in "$here"/curves/*) n=$((n - $(wc -c <"$here/curves/floor.pm"))) ;; esac
     echo "$n"
 }
@@ -77,12 +78,13 @@ counters_of() {
     printf '%s\n' "${cs[@]}" | awk '!seen[$0]++'
 }
 
-# run_case NAME FAMILY FILE... : every verb the case is gated on, failing
+# run_case NAME FAMILY FILE|DIRECTORY... : every verb the case is gated on, failing
 # fast. Sets WORK[NAME/VERB/COUNTER] to its work under each counter it is
 # read under for that verb, over the floor's for a curve.
 declare -A WORK LIMIT STOPPED
 run_case() {
     local name=$1 family=$2; shift 2
+    [ -d "$1" ] && set -- "$1"/*
     local -a lang=()
     case $1 in
         *.py) lang=(--lang python) ;;
@@ -172,7 +174,7 @@ check_growth() {
 
 # Members of each family, by size: "family size name file".
 members() {
-    for f in "$here"/curves/*.pm "$work"/gen/*.*; do
+    for f in "$here"/curves/*.pm "$work"/gen/*; do
         local name=$(basename "$f"); name=${name%.*}
         if [[ $name =~ ^(.*[a-z])-([0-9]+)$ ]] || [[ $name =~ ^([A-Z][A-Za-z]*[a-z])([0-9]+)$ ]]; then
             echo "${BASH_REMATCH[1]} ${BASH_REMATCH[2]} $name $f"
