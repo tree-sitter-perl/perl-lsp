@@ -8,6 +8,7 @@
 //! delegates its ref-shaped queries to it.
 
 use super::*;
+use std::sync::OnceLock;
 
 /// Every ref in one file, plus the derived lookups over them.
 ///
@@ -51,9 +52,10 @@ pub struct RefTable {
     #[serde(skip, default)]
     by_target: HashMap<SymbolId, Vec<usize>>,
 
-    /// Every ref by where it starts.
+    /// The refs by the place each covers, worked out when first asked. No
+    /// edit moves a ref, so only a change of which refs there are drops it.
     #[serde(skip, default)]
-    by_start: Vec<u32>,
+    placed: OnceLock<Nesting>,
 
     /// Call-shaped refs (MethodCall / FunctionCall) sorted by
     /// `(start, end, index)`: the call spanning exactly an expression, by
@@ -188,6 +190,7 @@ impl RefTable {
     /// emissions) refresh the indices afterwards.
     pub fn push(&mut self, r: Ref) {
         self.touched();
+        self.placed = OnceLock::new();
         self.refs.push(r);
     }
 
@@ -240,12 +243,31 @@ impl RefTable {
         Found::of(&self.refs, ids, |&i| i)
     }
 
+    fn placed(&self) -> &Nesting {
+        self.placed.get_or_init(|| Nesting::of(self.refs.len(), |i| self.refs[i as usize].span))
+    }
+
     /// The refs that start at `start`, in ref order.
-    pub fn starting_at(&self, start: Point) -> Found<'_, Ref, u32> {
-        let at = |i: u32| self.refs[i as usize].span.start;
-        let lo = self.by_start.partition_point(|&i| at(i) < start);
-        let len = self.by_start[lo..].partition_point(|&i| at(i) == start);
-        Found::of(&self.refs, &self.by_start[lo..lo + len], |&i| i as usize)
+    pub fn starting_at(&self, start: Point) -> impl Iterator<Item = &Ref> + '_ {
+        let mut ids = self.placed().starting(start, start, |i| self.refs[i as usize].span).to_vec();
+        ids.sort_unstable();
+        ids.into_iter().map(|i| self.read(i))
+    }
+
+    /// The refs that hold `point`, innermost first (`Nesting::around`).
+    pub fn around(&self, point: Point) -> impl Iterator<Item = &Ref> + '_ {
+        self.placed().around(point, |i| self.refs[i as usize].span).map(|i| self.read(i))
+    }
+
+    /// The refs that lie wholly inside `span`, by where they start.
+    pub fn inside(&self, span: Span) -> impl Iterator<Item = &Ref> + '_ {
+        let ids = self.placed().starting(span.start, span.end, |i| self.refs[i as usize].span);
+        ids.iter().map(|&i| self.read(i)).filter(move |r| r.span.end <= span.end)
+    }
+
+    fn read(&self, i: u32) -> &Ref {
+        count_read::<Ref>(1);
+        &self.refs[i as usize]
     }
 
     /// Calls in the file's deepest fluent chain (`a->b->c` is 2, the
@@ -332,6 +354,7 @@ impl RefTable {
             return;
         }
         self.refs.truncate(base);
+        self.placed = OnceLock::new();
         self.by_key.retain(|_, v| {
             v.retain(|&i| i < base);
             !v.is_empty()
@@ -340,7 +363,6 @@ impl RefTable {
             v.retain(|&i| i < base);
             !v.is_empty()
         });
-        self.by_start.retain(|&i| (i as usize) < base);
         self.calls_by_span.retain(|&i| i < base);
         self.member_hops.retain(|&i| i < base);
         let refs = &self.refs;
@@ -360,7 +382,7 @@ impl RefTable {
         self.by_target.clear();
         self.calls_by_span.clear();
         self.member_hops.clear();
-        self.by_start = (0..self.refs.len() as u32).collect();
+        self.placed = OnceLock::new();
         for i in 0..self.refs.len() {
             self.index_keys(i, names);
             let r = &self.refs[i];
@@ -377,7 +399,6 @@ impl RefTable {
             }
         }
         let refs = &self.refs;
-        self.by_start.sort_by_key(|&i| (refs[i as usize].span.start, i));
         self.calls_by_span.sort_by_key(|&i| (refs[i].span.start, refs[i].span.end, i));
         self.member_hops.sort_by_key(|&i| (member_hop_key(&refs[i]), i));
         self.longest_call_chain = self
@@ -408,12 +429,6 @@ impl RefTable {
         let had_suffix = self.calls_by_span.iter().chain(&self.member_hops).any(|&i| i >= base);
         self.calls_by_span.retain(|&i| i < base);
         self.member_hops.retain(|&i| i < base);
-        self.by_start.retain(|&i| (i as usize) < base);
-        if base < self.refs.len() {
-            let refs = &self.refs;
-            self.by_start.extend(base as u32..refs.len() as u32);
-            self.by_start.sort_by_key(|&i| (refs[i as usize].span.start, i));
-        }
         let mut grew = false;
         for i in base..self.refs.len() {
             let r = &self.refs[i];
@@ -449,7 +464,7 @@ impl RefTable {
         self.refs = Vec::new();
         self.by_key = HashMap::new();
         self.by_target = HashMap::new();
-        self.by_start = Vec::new();
+        self.placed = OnceLock::new();
         self.calls_by_span = Vec::new();
         self.member_hops = Vec::new();
         self.longest_call_chain = 0;
@@ -486,7 +501,7 @@ impl RefTable {
         let mut b = mcap(&self.by_target)
             + mcap(&self.by_key)
             + (self.calls_by_span.capacity() + self.member_hops.capacity()) * std::mem::size_of::<usize>()
-            + self.by_start.capacity() * std::mem::size_of::<u32>();
+            + self.placed.get().map_or(0, Nesting::heap_bytes);
         for (k, v) in &self.by_key {
             b += k.capacity() + v.capacity() * std::mem::size_of::<usize>();
         }

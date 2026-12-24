@@ -599,7 +599,7 @@ struct Builder<'a> {
     /// Plugin-declared projection-group members: accessor methods whose
     /// names derive from an attr (`predicate => has_x`). Flushed into
     /// `FileAnalysis.attr_accessors`.
-    attr_projections: Vec<crate::model::file_analysis::AttrProjection>,
+    attr_projections: crate::model::file_analysis::AttrProjections,
 
     /// Places whose escape is already recorded as an open-switching
     /// `KeyWrite`, with the scopes it is recorded in (walk-local dedup: one

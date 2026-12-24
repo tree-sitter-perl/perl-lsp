@@ -160,7 +160,7 @@ impl<'a> CandidateSet<'a> {
             defs.push(RefLocation::at(key.clone(), span, AccessKind::Declaration));
         };
         // The decl's own file first (a static's forward decl and body).
-        for s in decl_fa.symbols().every().filter(|s| cand_is_def(decl_fa, s)) {
+        for s in decl_fa.symbols().named(&sym.name).filter(|s| cand_is_def(decl_fa, s)) {
             push(&mut defs, &decl.key, s.selection_span);
         }
         // Cross-file: the full def-candidates table, closure-connected to the
@@ -196,7 +196,7 @@ impl<'a> CandidateSet<'a> {
                     }
                     let key = FileKey::Path(cached.path.clone());
                     let whole = idx.whole_present(cached);
-                    for s in whole.symbols().every().filter(|s| cand_is_def(&whole, s)) {
+                    for s in whole.symbols().named(&sym.name).filter(|s| cand_is_def(&whole, s)) {
                         push(&mut defs, &key, s.selection_span);
                     }
                 }
@@ -218,7 +218,7 @@ impl<'a> CandidateSet<'a> {
                         }
                         let key = FileKey::Path(cached.path.clone());
                         let whole = idx.whole_present(cached);
-                        for s in whole.symbols().every().filter(|s| cand_is_def(&whole, s)) {
+                        for s in whole.symbols().named(&sym.name).filter(|s| cand_is_def(&whole, s)) {
                             if s.selection_span.start == decl.span.start
                                 && file_key_eq(&key, &decl.key)
                             {

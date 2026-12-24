@@ -244,7 +244,7 @@ impl FileAnalysis {
                     // return the tail method's POD. The dynamic-dispatch method
                     // token IS this variable, so the point lands in
                     // `method_name_span` only for the genuine case.
-                    let method_hover = self.refs.every()
+                    let method_hover = self.refs.around(point)
                         .find(|mr| matches!(&mr.kind, RefKind::MethodCall { method_name_span, .. }
                                 if contains_point(method_name_span, point))
                             && mr.target_name != r.target_name);

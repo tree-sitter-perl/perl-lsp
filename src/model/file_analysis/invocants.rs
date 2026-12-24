@@ -131,10 +131,7 @@ impl FileAnalysis {
                     // variable, so resolve the variable — not the event. Mirrors
                     // the `rename_kind_at` guard so references/highlight/rename
                     // agree (the event's literal sites still resolve from there).
-                    if let Some(var) = self.refs.every().find(|o| {
-                        matches!(o.kind, RefKind::Variable | RefKind::ContainerAccess)
-                            && contains_point(&o.span, point)
-                    }) {
+                    if let Some(var) = self.refs.around(point).find(|o| matches!(o.kind, RefKind::Variable | RefKind::ContainerAccess)) {
                         if let Some(sym_id) = var
                             .resolved_symbol()
                             .or_else(|| self.resolve_variable(&var.target_name, point).map(|s| s.id))

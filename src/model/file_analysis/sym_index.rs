@@ -150,29 +150,20 @@ impl FileAnalysis {
         self.refs.by_key(key)
     }
 
-    /// Find all refs that resolve to a specific symbol.
-    pub fn refs_to(&self, target: SymbolId) -> Vec<&Ref> {
-        self.refs.every()
-            .filter(|r| r.resolved_symbol() == Some(target))
-            .collect()
-    }
-
-    /// Find all hash key accesses/definitions for a given owner.
-    pub fn hash_keys_for_owner(&self, owner: &HashKeyOwner) -> Vec<&Ref> {
-        self.refs.every()
-            .filter(|r| r.hash_key_owner() == Some(owner))
-            .collect()
-    }
-
     /// The defs of the key `name` a lookup of `owner`'s keys finds.
     pub fn key_defs_named<'s, 'q>(&'s self, name: &str, owner: &'q HashKeyOwner) -> impl Iterator<Item = &'s Symbol> + use<'s, 'q> {
         self.symbols.keys_named(name).filter(move |s| matches!(&s.detail, SymbolDetail::HashKeyDef { owner: o, .. } if o.found_by(owner)))
     }
 
+    /// The refs a matcher comparing whole names or their last segments could
+    /// match to `name`, in ref order.
+    pub fn refs_named(&self, name: &str) -> Found<'_, Ref, usize> {
+        self.refs.found(self.refs.by_key(&name_match_key(name, self.names())))
+    }
+
     /// The places this file reads or writes a key called `name`.
     pub fn key_refs_named<'s, 'q>(&'s self, name: &'q str) -> impl Iterator<Item = &'s Ref> + use<'s, 'q> {
-        let filed = self.refs.found(self.refs.by_key(&name_match_key(name, self.names())));
-        filed.filter(move |r| r.target_name == name && matches!(r.kind, RefKind::HashKeyAccess { .. }))
+        self.refs_named(name).filter(move |r| r.target_name == name && matches!(r.kind, RefKind::HashKeyAccess { .. }))
     }
 
     /// Find all hash key definition symbols for a given owner.

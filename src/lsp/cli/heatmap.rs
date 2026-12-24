@@ -58,10 +58,6 @@ fn heatmap_symbol_row(
     use file_analysis::{AccessKind, Namespace, RefKind, SymKind};
     use std::collections::HashSet;
 
-    let within = |outer: &file_analysis::Span, inner: &file_analysis::Span| {
-        let s = |p: &tree_sitter::Point| (p.row, p.column);
-        s(&inner.start) >= s(&outer.start) && s(&inner.end) <= s(&outer.end)
-    };
     let path_str = path.display().to_string();
 
     // fan_in = the references image minus the symbol's declaration site(s);
@@ -110,13 +106,11 @@ fn heatmap_symbol_row(
     let fan_out: Option<usize> = if is_callable {
         let _t = crate::util::ghost_stats::ScopedNs::start("heatmap.fanout");
         let mut callees: HashSet<&str> = HashSet::new();
-        for r in analysis.refs().every() {
-            if within(&sym.span, &r.span)
-                && matches!(
-                    analysis.resolved_kind(r, Some(routing_idx)),
-                    RefKind::FunctionCall | RefKind::MethodCall { .. } | RefKind::DispatchCall { .. }
-                )
-            {
+        for r in analysis.refs().inside(sym.span) {
+            if matches!(
+                analysis.resolved_kind(r, Some(routing_idx)),
+                RefKind::FunctionCall | RefKind::MethodCall { .. } | RefKind::DispatchCall { .. }
+            ) {
                 callees.insert(r.unqualified_target_name(analysis.names()));
             }
         }

@@ -1009,7 +1009,7 @@ impl FileAnalysis {
         h.cpp_extras += vcap(&self.provisional_dispatches)
             + vcap(&self.guard_sites)
             + vcap(&self.arrow_deref_sites)
-            + vcap(&self.attr_projections)
+            + self.attr_projections.heap_bytes()
             + vcap(&self.flow_edges)
             + vcap(&self.loader_config_params)
             + self.namespace_ranges.heap_bytes();

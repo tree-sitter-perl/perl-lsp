@@ -68,6 +68,12 @@ pub struct SymbolTable {
     callables: OnceLock<Nested<(Span, SymbolId)>>,
     #[serde(skip, default)]
     packages: OnceLock<Nested<(Span, SymbolId)>>,
+    /// The symbols by the place each one's name is written.
+    #[serde(skip, default)]
+    tokens: OnceLock<Nesting>,
+    /// The inline namespaces by the one each is written in.
+    #[serde(skip, default)]
+    inline_namespaces: OnceLock<HashMap<String, Vec<SymbolId>>>,
 }
 
 /// The symbols under one name, in the orders its readers ask for. Each
@@ -349,6 +355,8 @@ impl SymbolTable {
         self.leaves = OnceLock::new();
         self.callables = OnceLock::new();
         self.packages = OnceLock::new();
+        self.tokens = OnceLock::new();
+        self.inline_namespaces = OnceLock::new();
     }
 
     /// The content's generation (`touched`).
@@ -607,6 +615,17 @@ impl SymbolTable {
         self.found(run_of(&self.by_place, row, |id| self[id.0 as usize].selection_span.start.row))
     }
 
+    /// The symbols whose name's token holds `point`, innermost first
+    /// (`Nesting::around`).
+    pub fn written_around(&self, point: Point) -> impl Iterator<Item = &Symbol> + '_ {
+        let token = |i: u32| self.symbols[i as usize].selection_span;
+        let tokens = self.tokens.get_or_init(|| Nesting::of(self.symbols.len(), token));
+        tokens.around(point, token).map(|i| {
+            count_read::<Symbol>(1);
+            &self.symbols[i as usize]
+        })
+    }
+
     /// The handlers `class` owns.
     pub fn handlers_of(&self, class: &str) -> Found<'_, Symbol, SymbolId> {
         self.found(self.handlers.get(class).map_or(&[], |v| v.as_slice()))
@@ -633,6 +652,20 @@ impl SymbolTable {
             leaves
         });
         self.found(leaves.get(leaf).map_or(&[], |v| v.as_slice()))
+    }
+
+    /// The inline namespaces written directly in the namespace `parent`.
+    pub fn inline_namespaces_in(&self, parent: &str) -> Found<'_, Symbol, SymbolId> {
+        let inline = self.inline_namespaces.get_or_init(|| {
+            let mut inline: HashMap<String, Vec<SymbolId>> = HashMap::new();
+            for s in self.every().filter(|s| s.kind == SymKind::Package && s.flags.contains(SymbolFlags::INLINE)) {
+                if let Some(parent) = &s.package {
+                    inline.entry(parent.clone()).or_default().push(s.id);
+                }
+            }
+            inline
+        });
+        self.found(inline.get(parent).map_or(&[], |v| v.as_slice()))
     }
 
     /// The bodies of the symbols `is` holds of, nested; of two over the
@@ -931,7 +964,7 @@ impl SymbolTable {
             b += k.capacity() + (v.variables.capacity() + v.ours.capacity()) * std::mem::size_of::<SymbolId>()
                 + (v.declared.capacity() + v.filed.capacity()) * std::mem::size_of::<(NamedAs, SymbolId)>();
         }
-        for (k, v) in self.handlers.iter().chain(self.leaves.get().into_iter().flatten()) {
+        for (k, v) in self.handlers.iter().chain(self.leaves.get().into_iter().flatten()).chain(self.inline_namespaces.get().into_iter().flatten()) {
             b += k.capacity() + v.capacity() * std::mem::size_of::<SymbolId>();
         }
         for v in self.keys.values() {

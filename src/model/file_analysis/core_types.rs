@@ -660,6 +660,11 @@ impl NameSpellings {
         self.sigils.contains(&c)
     }
 
+    /// `name` as written, and led by each of the language's sigils.
+    pub fn spellings_of(&self, name: &str) -> Vec<String> {
+        std::iter::once(name.to_string()).chain(self.sigils.iter().map(|c| format!("{c}{name}"))).collect()
+    }
+
     /// A typed name without its leading sigils: the bare identity token a
     /// rename writes (`$total` → `total`). A language with no sigils keeps
     /// every character — a `$` in its identifiers is identifier text.

@@ -171,3 +171,64 @@ fn a_fact_stated_over_a_region_that_holds_it_adds_nothing() {
     assert!(held.hold("x", span(0, 9)), "around both");
     assert!(!held.hold("x", span(4, 8)));
 }
+
+#[test]
+fn a_deep_nest_that_ended_is_passed_over() {
+    // 0 holds a nest of thirty that closes at row 5; 31 follows it.
+    let nest = (1..=30).map(|i| region((1, i), (5, 60 - i), i as u32));
+    let all = std::iter::once(region((0, 0), (9, 0), 0)).chain(nest).chain([region((7, 0), (8, 0), 31)]);
+    let n = Nested::from(all.collect::<Vec<_>>());
+    assert_eq!(around(&n, p(6, 0)), [0]);
+    assert_eq!(around(&n, p(7, 5)), [31, 0]);
+    assert_eq!(around(&n, p(5, 32)), (0..=28).rev().collect::<Vec<u32>>());
+}
+
+#[test]
+fn the_ref_at_a_point_is_the_innermost_around_it() {
+    let fa = parse("package P;\nsub go { my ($self, $k) = @_; $self->{$k}->run($k); }\n");
+    let key = p(1, "sub go { my ($self, $k) = @_; $self->{$".len());
+    assert_eq!(fa.ref_at(key).map(|r| r.target_name.as_str()), Some("$k"));
+    let around: Vec<Span> = fa.refs().around(key).map(|r| r.span).collect();
+    assert!(around.len() > 1, "the call and the key hold it too: {around:?}");
+    assert!(around.iter().all(|s| contains_point(s, key)));
+    assert!(fa.refs().around(p(0, 0)).next().is_none());
+}
+
+#[test]
+fn the_symbol_at_a_point_is_the_first_written_there() {
+    let fa = parse("package P;\nuse Moo;\nhas size => (is => 'ro');\nsub go { 1 }\n");
+    assert_eq!(fa.symbol_at(p(3, 5)).map(|s| s.name.as_str()), Some("go"));
+    let stacked: Vec<SymbolId> = fa.symbols().written_around(p(2, 5)).map(|s| s.id).collect();
+    assert!(stacked.len() > 1, "an accessor and a key from one token");
+    assert_eq!(fa.symbol_at(p(2, 5)).map(|s| s.id), stacked.iter().min().copied());
+    assert!(fa.symbol_at(p(3, 0)).is_none());
+}
+
+#[test]
+fn the_refs_inside_a_body_are_that_bodys() {
+    let fa = parse("sub a { b(); c(); }\nsub b { c(); }\nsub c { 1 }\n");
+    let called = |name: &str| {
+        let body = fa.symbols().callables_named(name).next().unwrap().span;
+        fa.refs().inside(body).filter(|r| matches!(r.kind, RefKind::FunctionCall)).map(|r| r.target_name.as_str()).collect::<Vec<_>>()
+    };
+    assert_eq!(called("a"), ["b", "c"]);
+    assert_eq!(called("b"), ["c"]);
+    assert!(called("c").is_empty());
+}
+
+#[test]
+fn an_accessor_leads_to_the_attribute_its_name_embeds() {
+    let mut made = AttrProjections::default();
+    let accessor = |class: &str, attr: &str, method: &str| AttrProjection::accessor(class.into(), attr.into(), method.into());
+    made.push(accessor("A", "size", "has_size"));
+    made.push(accessor("A", "size", "is_ready"));
+    made.push(accessor("A", "size", "size"));
+    assert_eq!(made.attr_of_accessor("A", "has_size"), Some("size"));
+    assert_eq!(made.attr_of_accessor("A", "is_ready"), None, "embeds nothing: a method of its own");
+    assert_eq!(made.attr_of_accessor("A", "size"), None, "the attribute itself");
+    assert_eq!(made.attr_of_accessor("B", "has_size"), None);
+    assert_eq!(made.of("A", "size").count(), 3);
+    assert!(!made.has_slot("A", "size"));
+    made.push(AttrProjection { class: "A".into(), attr: "size".into(), kind: AttrProjectionKind::InternalKey });
+    assert!(made.has_slot("A", "size"), "made after an answer");
+}

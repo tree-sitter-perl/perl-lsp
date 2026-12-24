@@ -18,6 +18,8 @@ mod core_types;
 pub use core_types::*;
 mod nested;
 pub use nested::*;
+mod attrs;
+pub use attrs::*;
 mod rows;
 pub use rows::*;
 mod ref_table;
@@ -264,7 +266,7 @@ pub struct FileAnalysis {
     pub arrow_deref_sites: Vec<ArrowDerefSite>,
 
     #[serde(default)]
-    pub attr_projections: Vec<AttrProjection>,
+    pub attr_projections: AttrProjections,
 
     /// Variables (by declaring symbol) reassigned after declaration
     /// (`$v = …` with the
@@ -724,7 +726,7 @@ pub struct FileAnalysisParts {
     pub provisional_dispatches: Vec<ProvisionalDispatch>,
     pub guard_sites: Vec<GuardSite>,
     pub arrow_deref_sites: Vec<ArrowDerefSite>,
-    pub attr_projections: Vec<AttrProjection>,
+    pub attr_projections: AttrProjections,
     pub reassigned_vars: HashSet<SymbolId>,
     pub dbic_source_name: Option<String>,
     pub column_keyed_verbs: HashSet<String>,

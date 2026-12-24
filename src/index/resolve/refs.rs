@@ -636,7 +636,7 @@ pub(super) fn matcher_view(
         | TargetKind::HashKeyOfHandler { .. }
         | TargetKind::HashKeyOfBridged(_)
         | TargetKind::HashKeyOfHeld(_)
-        | TargetKind::InternalHashKey { .. } => refs_keyed(&view, &target.name).any(|r| {
+        | TargetKind::InternalHashKey { .. } => view.refs_named(&target.name).any(|r| {
             matches!(r.kind, RefKind::HashKeyAccess { .. })
                 && r.target_name == target.name
                 && !r.match_verdict_baked()

@@ -38,29 +38,109 @@ pub struct Nested<T> {
     nesting: OnceLock<Nesting>,
 }
 
-/// The regions by where they start, an outer one ahead of what it holds.
+/// The regions of a list by where they start, an outer one ahead of what it
+/// holds, with the latest end of each run of them, so the ones that hold a
+/// point are found without passing those that ended before it.
 #[derive(Debug, Clone, Default)]
-struct Nesting {
+pub(super) struct Nesting {
     order: Vec<u32>,
-    /// Per place in `order`, the last region before it still open where it
-    /// starts (its own place where there is none).
-    outer: Vec<u32>,
+    /// A binary tree over `order`: its leaves, from `leaves()` on, are the
+    /// regions in order, and each node above names the one of its two that
+    /// ends later.
+    latest: Vec<u32>,
 }
 
+const NO_REGION: u32 = u32::MAX;
+
 impl Nesting {
-    fn add<T: Region>(&mut self, items: &[T], i: u32) {
-        let at = self.order.len() as u32;
-        let start = items[i as usize].span().start;
-        let open = at.checked_sub(1).and_then(|last| {
-            self.around(last).find(|&p| items[self.order[p as usize] as usize].span().end >= start)
-        });
-        self.order.push(i);
-        self.outer.push(open.unwrap_or(at));
+    pub(super) fn of(len: usize, span: impl Fn(u32) -> Span) -> Self {
+        let mut order: Vec<u32> = (0..len as u32).collect();
+        order.sort_by_key(|&i| (span(i).start, std::cmp::Reverse(span(i).end)));
+        let mut nesting = Nesting { order, latest: Vec::new() };
+        nesting.plant(&span);
+        nesting
     }
 
-    /// The place `from` and those open around it, innermost first.
-    fn around(&self, from: u32) -> impl Iterator<Item = u32> + '_ {
-        std::iter::successors(Some(from), |&p| Some(self.outer[p as usize]).filter(|&o| o != p))
+    fn leaves(&self) -> usize {
+        self.latest.len() / 2
+    }
+
+    /// One leaf at least stays free, so the place after the last is one.
+    fn plant(&mut self, span: &impl Fn(u32) -> Span) {
+        let leaves = (self.order.len() + 1).next_power_of_two();
+        self.latest = vec![NO_REGION; leaves * 2];
+        self.latest[leaves..leaves + self.order.len()].copy_from_slice(&self.order);
+        for node in (1..leaves).rev() {
+            self.settle(node, span);
+        }
+    }
+
+    fn settle(&mut self, node: usize, span: &impl Fn(u32) -> Span) {
+        let (a, b) = (self.latest[node * 2], self.latest[node * 2 + 1]);
+        let ends = |i: u32| (i != NO_REGION).then(|| span(i).end);
+        self.latest[node] = if ends(b) >= ends(a) { b } else { a };
+    }
+
+    fn settle_above(&mut self, place: usize, span: &impl Fn(u32) -> Span) {
+        let mut node = (self.leaves() + place) / 2;
+        while node > 0 {
+            self.settle(node, span);
+            node /= 2;
+        }
+    }
+
+    /// Add region `i`, which starts no sooner than any before it.
+    fn add(&mut self, i: u32, span: impl Fn(u32) -> Span) {
+        self.order.push(i);
+        if self.order.len() >= self.leaves() {
+            return self.plant(&span);
+        }
+        let place = self.order.len() - 1;
+        let leaf = self.leaves() + place;
+        self.latest[leaf] = i;
+        self.settle_above(place, &span);
+    }
+
+    /// The last place before `place` whose region ends at `point` or after.
+    fn before(&self, place: usize, point: Point, span: &impl Fn(u32) -> Span) -> Option<usize> {
+        let reaches = |node: usize| {
+            let i = self.latest[node];
+            i != NO_REGION && span(i).end >= point
+        };
+        let leaves = self.leaves();
+        let mut node = leaves + place;
+        while node > 1 {
+            if node % 2 == 1 && reaches(node - 1) {
+                node -= 1;
+                while node < leaves {
+                    node = if reaches(node * 2 + 1) { node * 2 + 1 } else { node * 2 };
+                }
+                return Some(node - leaves);
+            }
+            node /= 2;
+        }
+        None
+    }
+
+    /// The regions `point` is in, innermost first: the latest to start, then
+    /// the earliest to end, then the last of the list.
+    pub(super) fn around<'a, S: Fn(u32) -> Span + 'a>(&'a self, point: Point, span: S) -> impl Iterator<Item = u32> + use<'a, S> {
+        let mut place = self.order.partition_point(|&i| span(i).start <= point);
+        std::iter::from_fn(move || {
+            place = self.before(place, point, &span)?;
+            Some(self.order[place])
+        })
+    }
+
+    /// The regions that start from `from` to `to`, by where they start.
+    pub(super) fn starting(&self, from: Point, to: Point, span: impl Fn(u32) -> Span) -> &[u32] {
+        let lo = self.order.partition_point(|&i| span(i).start < from);
+        let len = self.order[lo..].partition_point(|&i| span(i).start <= to);
+        &self.order[lo..lo + len]
+    }
+
+    pub(super) fn heap_bytes(&self) -> usize {
+        (self.order.capacity() + self.latest.capacity()) * std::mem::size_of::<u32>()
     }
 }
 
@@ -104,24 +184,28 @@ impl<T: Region> Nested<T> {
             // Regions mostly come in source order, so a builder asking as
             // it adds never orders the list again.
             Some(nesting) if in_order && nesting.order.last().is_none_or(|&l| l as usize == self.items.len() - 2) => {
-                nesting.add(&self.items, self.items.len() as u32 - 1)
+                nesting.add(self.items.len() as u32 - 1, |i| self.items[i as usize].span())
             }
             _ => self.nesting = OnceLock::new(),
         }
     }
 
-    /// Change one region. One that ends sooner nests as it did.
+    /// Change one region. One that ends sooner keeps its place.
     pub fn edit<R>(&mut self, i: usize, change: impl FnOnce(&mut T) -> R) -> R {
         let was = self.items[i].span();
         let out = change(&mut self.items[i]);
         let now = self.items[i].span();
-        let alone = |n: &Nesting| {
-            let starts = |i: u32| self.items[i as usize].span().start;
-            let from = n.order.partition_point(|&i| starts(i) < was.start);
-            n.order.get(from + 1).is_none_or(|&i| starts(i) != was.start)
-        };
-        if now.start != was.start || now.end > was.end || !self.nesting.get().is_none_or(alone) {
-            self.nesting = OnceLock::new();
+        if now == was {
+            return out;
+        }
+        let span = |i: u32| self.items[i as usize].span();
+        let alone = |n: &&mut Nesting| now.start == was.start && n.starting(was.start, was.start, span).len() == 1;
+        match self.nesting.get_mut().filter(alone) {
+            Some(nesting) => {
+                let place = nesting.order.partition_point(|&i| span(i).start < was.start);
+                nesting.settle_above(place, &span);
+            }
+            None => self.nesting = OnceLock::new(),
         }
         out
     }
@@ -132,28 +216,14 @@ impl<T: Region> Nested<T> {
         self.items.iter_mut().for_each(change);
     }
 
-    /// The regions `point` is in, innermost first: the latest to start,
-    /// then the earliest to end, then the last added.
+    /// The regions `point` is in, innermost first (`Nesting::around`).
     pub fn around(&self, point: Point) -> impl Iterator<Item = &T> + '_ {
-        let nesting = self.nesting.get_or_init(|| {
-            let mut order: Vec<u32> = (0..self.items.len() as u32).collect();
-            order.sort_by_key(|&i| {
-                let span = self.items[i as usize].span();
-                (span.start, std::cmp::Reverse(span.end))
-            });
-            let mut nesting = Nesting::default();
-            for i in order {
-                nesting.add(&self.items, i);
-            }
-            nesting
-        });
-        let after = nesting.order.partition_point(|&i| self.items[i as usize].span().start <= point);
-        let last = (after as u32).checked_sub(1);
-        last.into_iter()
-            .flat_map(|last| nesting.around(last))
-            .map(|p| &self.items[nesting.order[p as usize] as usize])
+        let span = |i: u32| self.items[i as usize].span();
+        let nesting = self.nesting.get_or_init(|| Nesting::of(self.items.len(), span));
+        nesting
+            .around(point, span)
+            .map(|i| &self.items[i as usize])
             .inspect(|_| crate::util::ghost_stats::count("rows.regions"))
-            .filter(move |r| contains_point(&r.span(), point))
     }
 
     /// The innermost region `point` is in.
@@ -163,6 +233,6 @@ impl<T: Region> Nested<T> {
 
     pub fn heap_bytes(&self) -> usize {
         self.items.capacity() * std::mem::size_of::<T>()
-            + self.nesting.get().map_or(0, |n| (n.order.capacity() + n.outer.capacity()) * std::mem::size_of::<u32>())
+            + self.nesting.get().map_or(0, Nesting::heap_bytes)
     }
 }

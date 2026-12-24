@@ -494,7 +494,7 @@ fn build_pass(
         provisional_dispatches: Vec::new(),
         gated_emissions: Vec::new(),
         method_call_invocant: std::collections::HashMap::new(),
-        attr_projections: Vec::new(),
+        attr_projections: Default::default(),
         escape_recorded: std::collections::HashMap::new(),
         run_before: Default::default(),
         control_roles: std::cell::OnceCell::new(),

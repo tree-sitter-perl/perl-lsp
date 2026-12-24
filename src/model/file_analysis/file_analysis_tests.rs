@@ -4046,16 +4046,11 @@ fn a_named_parameter_is_its_call_keys() {
 /// `Foo` none, so `Foo`'s subclasses never inherit a `name` attr from it.
 #[test]
 fn a_bless_into_another_class_slots_that_class() {
-    use crate::model::file_analysis::AttrProjectionKind;
     let src = "package Foo;\nsub meta { my $c = shift; bless({ name => $c }, 'Meta') }\nsub new { my $c = shift; bless({ size => 1 }, $c) }\n1;\n";
     let fa = build_fa_from_source(src);
-    let slots: Vec<(&str, &str)> = fa
-        .attr_projections
-        .iter()
-        .filter(|a| matches!(a.kind, AttrProjectionKind::InternalKey))
-        .map(|a| (a.class.as_str(), a.attr.as_str()))
-        .collect();
-    assert_eq!(slots, [("Meta", "name"), ("Foo", "size")]);
+    let slotted = |class: &str, key: &str| fa.attr_projections.has_slot(class, key);
+    assert!(slotted("Meta", "name") && slotted("Foo", "size"));
+    assert!(!slotted("Foo", "name") && !slotted("Meta", "size"));
     assert!(fa.field_projections_named("name", "Foo").is_none());
 }
 
