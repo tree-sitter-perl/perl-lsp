@@ -75,7 +75,6 @@ mod edge_systems;
 mod cursor_queries;
 mod invocants;
 pub use invocants::DispatchTarget;
-pub(crate) use invocants::dbic_row_class;
 mod hover;
 mod type_hints;
 pub use type_hints::ReturnRelation;
