@@ -1622,6 +1622,18 @@ impl Callee {
     pub fn is_portable(&self) -> bool {
         !matches!(self, Callee::Value(_) | Callee::Function { local: Some(_), .. })
     }
+
+    /// The question a call of the method on a receiver of `class` puts to
+    /// it. `None`: it is no method, or no one class answers it (`SUPER`).
+    pub fn asked_on(&self, class: Option<&str>) -> Option<WitnessAttachment> {
+        let Callee::Method { name, lookup, .. } = self else { return None };
+        let class = match lookup {
+            Lookup::Receiver => class?,
+            Lookup::Named(class) => class,
+            Lookup::Super { .. } | Lookup::Next { .. } => return None,
+        };
+        Some(WitnessAttachment::returns_of(class, name.clone()))
+    }
 }
 
 /// Where a named method's lookup starts.
