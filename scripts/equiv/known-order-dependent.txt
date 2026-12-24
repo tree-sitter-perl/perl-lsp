@@ -6,6 +6,7 @@
 /usr/share/perl/5.38.2/B/Op_private.pm
 /usr/share/perl/5.38.2/CPAN/Meta/Merge.pm
 /usr/share/perl/5.38.2/ExtUtils/MakeMaker.pm
+/usr/share/perl/5.38.2/Math/BigFloat.pm
 /usr/share/perl/5.38.2/Math/BigInt.pm
 /usr/share/perl/5.38.2/Net/Ping.pm
 /usr/share/perl/5.38.2/TAP/Parser/Iterator/Process.pm
