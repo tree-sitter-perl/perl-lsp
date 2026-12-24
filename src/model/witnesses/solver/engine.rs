@@ -858,14 +858,22 @@ pub fn waits_for(name: u32, frame: u32) {
 /// waits on is outside the query: free names, and systems that stand already.
 /// No frame above can add to it, so its unknowns are its solution as far as
 /// one is to be had here, and whatever is asked later names them as it does a
-/// free one. False, and nothing closed, where a frame open above is part of it.
+/// free one. False, and nothing closed, where a frame open above is part of
+/// it, or where nothing outside holds it open: such a system is closed when
+/// its questions are answered (`set_aside_closed`), and kept standing it would
+/// be worked out again in every run it was handed to.
 pub fn stand(name: u32, body: &InferredType) -> bool {
     let mut inside = system(name, body);
     inside.push(name);
     let own: HashSet<u32> = inside.iter().copied().collect();
-    let outside = |n: &u32| own.contains(n) || is_free(*n) || is_standing(*n);
+    let mut waits = false;
+    let mut only_outside = |n: &u32| {
+        let outside = is_free(*n) || is_standing(*n);
+        waits |= outside;
+        outside || own.contains(n)
+    };
     let beneath = DEFERRED.with(|d| inside.iter().any(|k| d.borrow().waits.contains_key(k)));
-    if beneath || !inside.iter().all(|k| with_names(*k, |ns| ns.iter().all(outside))) {
+    if beneath || !inside.iter().all(|k| with_names(*k, |ns| ns.iter().all(&mut only_outside))) || !waits {
         return false;
     }
     crate::util::ghost_stats::count("solver.system_stands");
@@ -942,24 +950,26 @@ pub fn holds_frame_open_above(name: u32, t: &InferredType) -> bool {
     reached_until(t, &HashSet::default(), &|n| n != name && frame_open(n)).is_none()
 }
 
-/// Which names the system of frame `name` waits for, having no equation
-/// for them: a frame open above, whose system takes it, or a free name
-/// (`free`), which a reader of the stored system binds.
+/// Which names the system of frame `name` waits for, another's to supply: a
+/// frame open above, whose system takes it, or a free name (`free`), which a
+/// reader of the stored system binds. One that stands (`stand`) waits for
+/// such a reader itself, and so does all that reads it.
 pub fn waited_for_by(name: u32) -> impl Fn(u32) -> bool {
-    move |n| n != name && (is_free(n) || frame_open(n))
+    move |n| n != name && (is_free(n) || is_standing(n) || frame_open(n))
 }
 
 /// The unknowns `t` reaches without passing through one of `known`, or
-/// `None` where that comes to a name that has no equation and `stops`.
+/// `None` where that comes to a name that has no equation still to be read
+/// here and `stops`.
 /// `known` are unknowns that reach none, `t` read beside a system already
 /// taken in.
 pub fn reached_until(t: &InferredType, known: &HashSet<u32>, stops: &dyn Fn(u32) -> bool) -> Option<Vec<u32>> {
     let mut out: Vec<u32> = Vec::new();
     let mut open = false;
     walk_names(t, &mut |n| {
-        let unknown = is_unknown(n);
-        open |= !unknown && stops(n);
-        let go = unknown && !known.contains(&n) && !is_standing(n);
+        let unread = is_unknown(n) && !is_standing(n);
+        open |= !unread && stops(n);
+        let go = unread && !known.contains(&n);
         if go {
             out.push(n);
         }
@@ -2564,6 +2574,31 @@ mod tests {
         defer_frame(7, body.clone());
         assert!(!stand(7, &body));
         frame_closes(3);
+        forget_aux(&[7]);
+    }
+
+    /// A loop on itself alone waits for no name another supplies: it is closed
+    /// here once its questions are answered.
+    #[test]
+    fn a_system_nothing_outside_holds_open_does_not_stand() {
+        let _scope = Scope::enter();
+        let body = ty(json!({ "Union": ["String", hold(7)] }));
+        defer_frame(7, body.clone());
+        assert!(!stand(7, &body));
+        forget_aux(&[7]);
+    }
+
+    /// What reads a system that stands waits as long as that one does: its
+    /// calls are for the reader that binds the free name.
+    #[test]
+    fn a_reader_of_a_system_that_stands_waits_with_it() {
+        let _scope = Scope::enter();
+        let body = free(0);
+        defer_frame(7, body.clone());
+        assert!(stand(7, &body));
+        let reads = |t: InferredType| reached_until(&t, &HashSet::default(), &waited_for_by(8)).is_none();
+        assert!(reads(ty(json!({ "Union": ["Numeric", hold(7)] }))));
+        assert!(!reads(ty(json!({ "Union": ["Numeric", hold(8)] }))));
         forget_aux(&[7]);
     }
 
