@@ -435,7 +435,10 @@ fn a_side_question_cut_in_the_leftover_is_not_filed_as_whole() {
     let ReducedValue::Type(heavy) = heavy else { panic!("{heavy:?}") };
     let under = |t: &InferredType, key: &str| t.without_hope().key_value(key).flatten().unwrap_or_else(|| panic!("no `{key}` in {t:?}"));
     let i = under(&under(&heavy, "g"), "i");
-    let at = |k| i.without_hope().element(k, &crate::model::file_analysis::Unordered).unwrap_or(InferredType::Unknown);
+    let at = |k| match i.without_hope().element(k, &crate::model::file_analysis::Unordered) {
+        Some(InferredType::Open(t)) => *t,
+        t => t.unwrap_or(InferredType::Unknown),
+    };
     assert!(at(0).is_hash_shaped() && at(1).is_array_shaped(), "{i:?}");
 }
 
