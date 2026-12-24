@@ -485,7 +485,9 @@ asker's budget.
   it reaches once and skips the paid ones, so it is never more than either.
   Near the limit both add up answers that overlap, so a second upper count
   is kept beside the first: the query's own frames plus every node its hits
-  reach, each once (`ceiling`). It is the union of the hits' runs (`Cover`),
+  reach, each once (`ceiling`). One function takes a hit (`ledger::hit`,
+  in `util/query_budget/ledger.rs`, which keeps both counts private), so no
+  hit is in one count and not the other. The second is the union of the hits' runs (`Cover`),
   worked out only once the first count no longer fits. It bounds the query,
   not one hit: a node beneath a question already paid is reached but not
   paid, and a later hit on it still pays, which the union counted already.
