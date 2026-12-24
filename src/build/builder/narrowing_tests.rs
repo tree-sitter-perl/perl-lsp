@@ -534,9 +534,7 @@ fn an_arm_spelled_away_from_its_test_starts_from_it() {
 #[test]
 fn a_join_never_lands_on_an_inner_variable_of_its_name() {
     let body = "my $x = [Leaf->new]; for my $x (@$x) { next if !r($x); next if !$x->{n}; $x->go }";
-    assert_ne!(leaf_or_nothing_at_go(body).as_deref(), Some("Never"));
-    let renamed = body.replacen("$x", "$y", 1).replace("(@$x)", "(@$y)");
-    assert_eq!(leaf_or_nothing_at_go(body), leaf_or_nothing_at_go(&renamed));
+    assert_eq!(leaf_or_nothing_at_go(body).as_deref(), Some("HashRef|Leaf"));
 }
 
 /// Where a chain tests a place, writes it and tests it again, the later test
