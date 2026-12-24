@@ -1136,3 +1136,7 @@ mod scalar_context_tests;
 #[cfg(test)]
 #[path = "return_expr_tests.rs"]
 mod return_expr_tests;
+
+#[cfg(test)]
+#[path = "loop_write_tests.rs"]
+mod loop_write_tests;
