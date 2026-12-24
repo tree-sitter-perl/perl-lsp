@@ -113,7 +113,7 @@ fn a_recursive_call_on_the_same_types_reads_the_call_it_is_in() {
 
 /// A list nothing measured counts no place, so nothing says it is what the
 /// first call passed. A body walked for that one alone never comes back.
-/// (The solver's own dispatch of such a call: `stress/shapes`, `CoreNumber`.)
+/// (The solver's own dispatch of such a call: `stress/shapes`, `EmptyRound`.)
 #[test]
 fn a_recursive_call_on_an_unmeasured_list_answers_for_it() {
     let [spread] = at_the_end(
