@@ -218,3 +218,36 @@ fn a_list_nothing_types_has_no_known_length() {
         assert_eq!(holds(body), want, "{body}");
     }
 }
+
+/// A write in a loop's test runs on every pass, so the next pass's test
+/// starts from what it left. Each want is perl's.
+#[test]
+fn a_loop_test_that_takes_from_a_list_takes_the_next_one_each_pass() {
+    let src = "\
+sub taken { my @q = (1, Q->new); my $r; while (my $k = shift @q) { $r = $k } return $r }
+sub popped { my @q = (Q->new, 1); my $r; while (my $k = pop @q) { $r = $k } return $r }
+sub behind { my $q = [1, Q->new]; my $r; while (my $k = shift @$q) { $r = $k } return $r }
+sub counted { my @q = (1, Q->new); my $r; for (; my $k = shift @q;) { $r = $k } return $r }
+sub scalar_too { my $h = 1; my $r; while (do { $r = $h; $h = Q->new; 1 }) { last if rand > 1 } return $r }";
+    assert_eq!(returns(src, "taken"), "Maybe<Numeric|Q>");
+    assert_eq!(returns(src, "popped"), "Maybe<Numeric|Q>");
+    assert_eq!(returns(src, "behind"), "Maybe<Numeric|Q>");
+    assert_eq!(returns(src, "counted"), "Maybe<Numeric|Q>");
+    assert_eq!(returns(src, "scalar_too"), "Numeric|Q");
+}
+
+/// A test written after what it guards runs first, so the statement reads
+/// what the test assigned, never what the variable held before it.
+#[test]
+fn a_statement_reads_what_the_test_written_after_it_assigned() {
+    let src = "\
+sub returned { my $v; return $v if $v = Q->new; return 2 }
+sub kept { my $v = 'x'; my $r = 1; $r = $v if $v = Q->new; return $r }
+sub refused { my $v = 'x'; my $r = 1; $r = $v unless $v = Q->new; return $r }
+sub listed { my $v = 'x'; my $r = 1; $r = $v if ($v) = Q->new; return $r }
+sub looped { my $v = 'x'; my $r = 1; $r = $v while $v = Q->new; return $r }
+sub taken { my @q = (Q->new, 2); my $r = 1; my $v = 'x'; $r = $v while $v = shift @q; return $r }";
+    for sub in ["returned", "kept", "refused", "listed", "looped", "taken"] {
+        assert_eq!(returns(src, sub), "Numeric|Q", "{sub}");
+    }
+}
