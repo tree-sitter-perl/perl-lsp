@@ -630,7 +630,7 @@ impl ModuleEdgeIndexes {
     fn indexable_names(analysis: &FileAnalysis) -> Vec<String> {
         let mut names: std::collections::HashSet<String> = std::collections::HashSet::new();
         let gated = analysis.gated_candidates();
-        for sym in analysis.symbols().iter().chain(&gated.symbols) {
+        for sym in analysis.symbols().every().chain(&gated.symbols) {
             if matches!(
                 sym.kind,
                 SymKind::Sub | SymKind::Method | SymKind::Package | SymKind::Class

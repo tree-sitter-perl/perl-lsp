@@ -23,14 +23,16 @@ pub(super) use narrowing::statements_listed;
 
 /// One capture, as a fact on the node it tags: the node's site, its span,
 /// and what the match said there.
-struct Event {
+struct Event<'s> {
     /// The head of the tagged node's same-range chain: every capture on a
     /// range is on one site.
     site: crate::cst::NodeId,
     start: Point,
     end: Point,
     cap: Capture,
-    text: String,
+    /// Borrowed from the source where the source writes it: captures nest (every
+    /// entry of a literal tags the literal), so a copy each is quadratic.
+    text: std::borrow::Cow<'s, str>,
     /// Query match id — name captures join their parent def through it.
     match_id: usize,
     /// What flattening read off the live node that the text cannot carry.
@@ -54,16 +56,16 @@ enum Payload {
 }
 
 /// A capture before it is placed: the live node it tags, and the event.
-type Flattened<'t> = (tree_sitter::Node<'t>, Event);
+type Flattened<'t> = (tree_sitter::Node<'t>, Event<'t>);
 
-impl Event {
-    fn at<'t>(node: tree_sitter::Node<'t>, cap: Capture, text: String, match_id: usize) -> Flattened<'t> {
+impl<'s> Event<'s> {
+    fn at(node: tree_sitter::Node<'s>, cap: Capture, text: impl Into<std::borrow::Cow<'s, str>>, match_id: usize) -> Flattened<'s> {
         let event = Event {
             site: crate::cst::NodeId::default(),
             start: node.start_position(),
             end: node.end_position(),
             cap,
-            text,
+            text: text.into(),
             match_id,
             payload: None,
         };
@@ -90,7 +92,7 @@ fn with(f: Flattened<'_>, payload: Payload) -> Flattened<'_> {
 /// node" instead of keeping a join table of its own.
 struct Adorned<'a, 't> {
     tree: &'a crate::cst::Structure<'t>,
-    tags: crate::cst::NodeFacts<Event>,
+    tags: crate::cst::NodeFacts<Event<'t>>,
     /// Tag positions grouped by match id (`match_start[m]..match_start[m+1]`
     /// in `by_match`), each group in walk order.
     by_match: Vec<u32>,
@@ -98,7 +100,7 @@ struct Adorned<'a, 't> {
 }
 
 impl<'a, 't> Adorned<'a, 't> {
-    fn new(tree: &'a crate::cst::Structure<'t>, tags: crate::cst::NodeFacts<Event>, match_count: usize) -> Self {
+    fn new(tree: &'a crate::cst::Structure<'t>, tags: crate::cst::NodeFacts<Event<'t>>, match_count: usize) -> Self {
         let events = tags.all();
         let mut match_start = vec![0u32; match_count + 2];
         for e in events {
@@ -117,7 +119,7 @@ impl<'a, 't> Adorned<'a, 't> {
     }
 
     /// Every capture, in walk order: sites in preorder.
-    fn events(&self) -> &[Event] {
+    fn events(&self) -> &[Event<'t>] {
         self.tags.all()
     }
 
@@ -128,18 +130,18 @@ impl<'a, 't> Adorned<'a, 't> {
     }
 
     /// Every capture of match `mid`, in walk order.
-    fn of_match(&self, mid: usize) -> impl Iterator<Item = &Event> + '_ {
+    fn of_match(&self, mid: usize) -> impl Iterator<Item = &Event<'t>> + '_ {
         self.of_match_ixs(mid).map(|ix| &self.events()[ix])
     }
 
     /// Match `mid`'s `cap` capture: the first, where a quantified capture
     /// repeats.
-    fn in_match(&self, mid: usize, cap: Capture) -> Option<&Event> {
+    fn in_match(&self, mid: usize, cap: Capture) -> Option<&Event<'t>> {
         self.in_match_ix(mid, cap).map(|ix| &self.events()[ix])
     }
 
     /// Match `mid`'s declared type and the extent its capture states.
-    fn annot_in_match(&self, mid: usize) -> Option<(&Event, crate::model::witnesses::Extent, Collects)> {
+    fn annot_in_match(&self, mid: usize) -> Option<(&Event<'t>, crate::model::witnesses::Extent, Collects)> {
         self.of_match_ixs(mid).find_map(|ix| match self.events()[ix].cap {
             Capture::TypeAnnot(extent, collects) => Some((&self.events()[ix], extent, collects)),
             _ => None,
@@ -151,12 +153,12 @@ impl<'a, 't> Adorned<'a, 't> {
     }
 
     /// Every match's captures, matches in id order.
-    fn by_match(&self) -> impl Iterator<Item = &Event> + '_ {
+    fn by_match(&self) -> impl Iterator<Item = &Event<'t>> + '_ {
         self.by_match.iter().map(|&ix| &self.events()[ix as usize])
     }
 
     /// The captures on `e`'s node (and every node sharing its range).
-    fn on(&self, e: &Event) -> impl Iterator<Item = &Event> + '_ {
+    fn on(&self, e: &Event) -> impl Iterator<Item = &Event<'t>> + '_ {
         self.on_ixs(e).map(|ix| &self.events()[ix])
     }
 
@@ -177,7 +179,7 @@ impl<'a, 't> Adorned<'a, 't> {
     /// whose own match states its list belongs to that list wherever it
     /// sits: a construction tagged a list on its own node (php's `new A(new
     /// B)`) is an item of the list around it, not of itself.
-    fn list_items<'e>(&'e self, list: &'e Event) -> impl Iterator<Item = &'e Event> + 'e {
+    fn list_items<'e>(&'e self, list: &'e Event) -> impl Iterator<Item = &'e Event<'t>> + 'e {
         let mut nested_end = 0;
         self.within(list).filter_map(move |ix| {
             let t = &self.events()[ix];
@@ -386,7 +388,7 @@ impl ExtractState<'_, '_> {
     /// at or before the code it covers, and a statement form is cut short
     /// only where its successor starts.
     fn namespace_at(&self, at: Point) -> Option<&str> {
-        crate::model::file_analysis::namespace_range_at(&self.out.namespace_ranges, at)
+        self.out.namespace_ranges.at(at)
             .map(|r| r.namespace.as_str())
             .filter(|ns| !ns.is_empty())
     }
@@ -614,7 +616,7 @@ pub fn extract_in(
             }
             Capture::Qualifier => flat.push(Event::at(node, cap, links.qualifier_text(node, source), match_id)),
             Capture::Ctl(CtlCap::Gate) => {
-                let event = Event::at(node, cap, String::new(), match_id);
+                let event = Event::at(node, cap, "", match_id);
                 flat.push(match syntax.main().lift(links.gate_statement(node)) {
                     Some(statement) => with(event, Payload::Runs(statement.site().id())),
                     None => event,
@@ -624,7 +626,7 @@ pub fn extract_in(
             // `__init__`) is named by its pattern, at the token that
             // writes it.
             Capture::Def { part: DefPart::Anchor, .. } => {
-                let event = Event::at(node, cap, node.utf8_text(source).unwrap_or("").to_string(), match_id);
+                let event = Event::at(node, cap, node.utf8_text(source).unwrap_or(""), match_id);
                 let named = compiled
                     .query
                     .property_settings(pattern)
@@ -649,7 +651,7 @@ pub fn extract_in(
                     .to_string();
                 flat.push(Event::at(node, cap, class, match_id))
             }
-            _ => flat.push(Event::at(node, cap, node.utf8_text(source).unwrap_or("").to_string(), match_id)),
+            _ => flat.push(Event::at(node, cap, node.utf8_text(source).unwrap_or(""), match_id)),
         }
     }
     // Each capture sits on its node's site, sites in preorder. Within a
@@ -667,7 +669,7 @@ pub fn extract_in(
         _ => 1,
     };
     let tree = syntax.main();
-    let mut placed: Vec<(crate::cst::NodeId, Event)> = flat
+    let mut placed: Vec<(crate::cst::NodeId, Event<'_>)> = flat
         .into_iter()
         .map(|(node, mut e)| {
             e.site = tree.lift(node).expect("a capture is a node of the parse it matched").site().id();

@@ -73,7 +73,7 @@ impl FileAnalysis {
     /// are the caller's to rule out — they need the producer's surface.
     pub fn undeclared_variable_uses(&self) -> impl Iterator<Item = &Ref> + '_ {
         // A qualified `$main::x` names its package, so strict accepts it.
-        self.refs().iter().filter(move |r| {
+        self.refs().every().filter(move |r| {
             self.declaration_required_at(r.scope, r.span.start)
                 && r.qualified_var_target(self.names()).is_none()
                 && r.resolved_symbol().is_some_and(|id| {
@@ -88,7 +88,7 @@ impl FileAnalysis {
 
     /// Find the innermost scope containing a point.
     pub fn scope_at(&self, point: Point) -> Option<ScopeId> {
-        innermost_scope_at(&self.scopes, point)
+        self.scopes.at(point).map(|s| s.id)
     }
 
     /// What `start` is inside, innermost first (`scope_chain_of`) — a
@@ -335,7 +335,7 @@ impl FileAnalysis {
         &self,
         mut f: impl FnMut(&str, MemberOp, Span, &[DerefStep]),
     ) {
-        for r in self.refs() {
+        for r in self.refs().every() {
             let Some(site) = r.member_site() else { continue };
             let (Some(span), Some((typed, op_span))) = (site.invocant_span, site.member_op) else {
                 continue;
@@ -401,7 +401,6 @@ impl FileAnalysis {
             file: self.origin(),
             scopes: &self.scopes,
             symbols: self.symbols(),
-            package_framework: &self.packages,
             index,
             package_parents: &self.packages,
             app_surface_consumers: &self.plugin.app_surface_consumers,
@@ -467,7 +466,9 @@ impl FileAnalysis {
     /// Where a read of the node at `span` asks: the read point of the ref
     /// recorded exactly there. `None` for text the build never saw.
     pub fn read_at(&self, span: Span) -> Option<ReadPoint> {
-        self.ref_at(span.start).filter(|r| r.span == span).map(Ref::read_point)
+        // Regions nest, so none that starts earlier is narrower.
+        let narrowest = self.refs.starting_at(span.start).min_by_key(|r| (inner_first(&r.span), r.is_cursor_companion(&self.pack) as u8));
+        narrowest.filter(|r| r.span == span).map(Ref::read_point)
     }
 
     /// What a narrowing subject holds at `point`, each method invocant left
@@ -586,7 +587,7 @@ impl FileAnalysis {
                 .with_receiver(receiver);
             match ReducerRegistry::with_defaults().query_reading(&self.witnesses, &mq, reads) {
                 ReducedValue::Type(t) => Some(t),
-                ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+                ReducedValue::Effects(_) | ReducedValue::None => None,
             }
         })
     }
@@ -646,7 +647,7 @@ impl FileAnalysis {
         let q = ReducerQuery::new(&att, Some(&ctx));
         match reg.query_reading(&self.witnesses, &q, reads) {
             ReducedValue::Type(t) => Some(t),
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+            ReducedValue::Effects(_) | ReducedValue::None => None,
         }
     }
 
@@ -889,7 +890,7 @@ impl FileAnalysis {
         let ctx = self.bag_context(module_index);
         crate::model::witnesses::query_sub_return_type(
             &self.witnesses,
-            self.symbols.as_slice(),
+            &self.symbols,
             sub_name,
             arity,
             None,
@@ -901,9 +902,10 @@ impl FileAnalysis {
     /// Powers dynamic-key completion: `$self->{` completes
     /// with both `has`-declared keys and keys observed as write
     /// targets across the class's methods.
+    #[cfg(test)]
     pub fn mutated_keys_on_class(&self, class: &str, module_index: Option<&dyn CrossFileLookup>) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
-        for r in self.refs.iter().filter(|r| r.access.is_write() && matches!(r.kind, RefKind::HashKeyAccess { .. })) {
+        for r in self.refs.every().filter(|r| r.access.is_write() && matches!(r.kind, RefKind::HashKeyAccess { .. })) {
             let matches_class = self.key_owner(r, module_index).any(|o| match o {
                 HashKeyOwner::Class(c) => c == class,
                 HashKeyOwner::Sub { package: Some(p), .. } => p == class,
@@ -960,14 +962,10 @@ impl FileAnalysis {
                 // A declared global wins over the one minted from uses, as
                 // it does in the binder.
                 let global = |minted: bool| {
-                    self.symbols.iter().find(|s| {
-                        s.name == name
-                            && s.package.as_deref().unwrap_or("main") == package
-                            && match s.detail {
-                                SymbolDetail::Variable { decl_kind: DeclKind::Our, .. } => !minted,
-                                SymbolDetail::Variable { decl_kind: DeclKind::Implicit | DeclKind::Mention, .. } => minted,
-                                _ => false,
-                            }
+                    self.symbols.globals(&name, &package).find(|s| match s.detail {
+                        SymbolDetail::Variable { decl_kind: DeclKind::Our, .. } => !minted,
+                        SymbolDetail::Variable { decl_kind: DeclKind::Implicit | DeclKind::Mention, .. } => minted,
+                        _ => false,
                     })
                 };
                 global(false).or_else(|| global(true)).map(|s| s.id)
@@ -986,30 +984,11 @@ impl FileAnalysis {
         // A fact made in the scope declaring the name is that binding's,
         // wherever in the scope it sits: a member's declared type spans its
         // class from the class's start.
-        let mut declared = self.symbols.declared_directly_in(scope).iter().map(|sid| &self.symbols[sid.0 as usize]).filter(|s| {
-            s.name == name
-                && matches!(s.kind, SymKind::Variable | SymKind::Field)
-                && !super::NameTable::Constant.holds(s)
-                && !matches!(&s.detail, SymbolDetail::Variable { decl_kind, .. } if decl_kind.is_package_variable())
-        });
-        // A use inside a declaring statement reads what the declaration
-        // shadows, so it binds further out.
-        if let Some(first) = declared.next() {
-            let mut shadowed = false;
-            let mut hit = None;
-            for s in std::iter::once(first).chain(declared) {
-                let view = s.in_view();
-                if view.at(at) {
-                    hit = Some(s);
-                } else if view.from <= at {
-                    shadowed = true;
-                }
-            }
-            match hit {
-                Some(sym) => return (Binding::Lexical(self.binding_symbol(sym.id)), scope),
-                None if !shadowed => return (Binding::Lexical(self.binding_symbol(first.id)), scope),
-                None => {}
-            }
+        match self.symbols.fact_of_declaration(name, scope, at) {
+            ScopeHolds::Declared(id) => return (Binding::Lexical(self.binding_symbol(id)), scope),
+            // A use inside a declaring statement reads what the declaration
+            // shadows, so it binds further out.
+            ScopeHolds::Gated | ScopeHolds::Nothing => {}
         }
         let use_pkg = self.package_at(at).unwrap_or("main");
         match self.variable_use_in(name, at, scope) {
@@ -1066,9 +1045,8 @@ impl FileAnalysis {
     pub fn variables_declared_in(&self, scope: ScopeId) -> impl Iterator<Item = SymbolId> + '_ {
         self.symbols
             .declared_directly_in(scope)
-            .iter()
-            .copied()
-            .filter(|&v| matches!(self.symbols[v.0 as usize].kind, SymKind::Variable))
+            .filter(|s| s.kind == SymKind::Variable)
+            .map(|s| s.id)
     }
 
     /// What the declaration `sym` holds at `point`: its own binding's
@@ -1095,10 +1073,7 @@ impl FileAnalysis {
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Option<InferredType> {
         let at = param.binding_site?;
-        let sym = self.symbols_named(&param.name).iter().copied().find(|&sid| {
-            let s = &self.symbols[sid.0 as usize];
-            s.kind == SymKind::Variable && s.selection_span.start == at
-        })?;
+        let sym = self.symbols.declared_at(at).find(|s| s.kind == SymKind::Variable && s.name == param.name)?.id;
         let att = crate::model::witnesses::WitnessAttachment::Place(Box::new(self.declared_place(sym)));
         crate::model::witnesses::query_declared_bound(&self.witnesses, &self.bag_context(module_index), &att)
     }
@@ -1162,18 +1137,9 @@ impl FileAnalysis {
 
     fn variable_use_in(&self, name: &str, at: Point, scope: ScopeId) -> VariableUse {
         let chain = variable_lookup_chain(&self.scopes, scope, name);
-        variable_use(name, at, chain, self.package_at(at), self.names(), |scope| {
-            self.symbols.declared_directly_in(scope).iter().map(|sid| &self.symbols[sid.0 as usize]).filter(|s| s.name == name).filter_map(move |s| {
-                // A member is in force throughout its class, wherever it is
-                // declared — a pack's too, which the ref binders reach
-                // through its receiver instead.
-                if s.kind == SymKind::Field {
-                    let view = InView::from(self.scopes[scope.0 as usize].span.start);
-                    return Some(VariableDecl { id: s.id, view, gate: None, scope_wide: false });
-                }
-                s.variable_decl()
-            })
-        })
+        // A member is in force throughout its class, wherever it is declared
+        // — a pack's too, which the ref binders reach through its receiver.
+        variable_use(name, at, chain, self.package_at(at), self.names(), &self.symbols, FieldsSeen::Throughout)
     }
 
     /// Closed-shape hash-key typo sites: a READ of `$config->{typo}` where
@@ -1195,7 +1161,7 @@ impl FileAnalysis {
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Vec<KeyTypoSite> {
         let mut out = Vec::new();
-        for r in self.refs() {
+        for r in self.refs().every() {
             let RefKind::HashKeyAccess { ref var_text, .. } = r.kind else { continue };
             // `$config->{k}` (scalar holding a hashref) and `$config{k}`
             // (literal `%config`, canonical var_text) — same model, both
@@ -1285,14 +1251,7 @@ impl FileAnalysis {
     /// is the post-field-deletion authority. Returns owned because
     /// the value is synthesized by the reducer, not stored.
     pub fn sub_return_type_local(&self, name: &str) -> Option<InferredType> {
-        for sym in &self.symbols {
-            if sym.name == name && matches!(sym.kind, SymKind::Sub | SymKind::Method) {
-                if let Some(t) = self.symbol_return_type_stated(sym.id, None) {
-                    return Some(t);
-                }
-            }
-        }
-        None
+        self.symbols.callables_named(name).find_map(|s| self.symbol_return_type_stated(s.id, None))
     }
 
     /// How a call to this callable ends, as far as this file states

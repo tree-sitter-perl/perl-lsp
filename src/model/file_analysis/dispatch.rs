@@ -360,11 +360,11 @@ pub const RECEIVER_OWNED: &str = "<receiver-owned>";
 /// bridging it to the owner — one stored fact, read as both. A handler
 /// whose owner waits on its receiver bridges `RECEIVER_OWNED`.
 pub(crate) fn bridge_classes<'a>(
-    symbols: &'a [Symbol],
+    symbols: impl Iterator<Item = &'a Symbol>,
     namespaces: &'a [PluginNamespace],
 ) -> impl Iterator<Item = &'a str> {
     let bridged = namespaces.iter().flat_map(|ns| ns.bridges.iter().map(|Bridge::Class(c)| c.as_str()));
-    let owners = symbols.iter().filter_map(|s| match &s.detail {
+    let owners = symbols.filter_map(|s| match &s.detail {
         SymbolDetail::Handler { owner, .. } => {
             owner.class().or_else(|| owner.receiver_at().map(|_| RECEIVER_OWNED))
         }
@@ -376,7 +376,7 @@ pub(crate) fn bridge_classes<'a>(
 /// The entities this file makes visible from `class`, each once: the
 /// entities of namespaces bridged to it, and the Handlers it owns.
 pub(crate) fn for_each_entity_bridged_to<'a>(
-    symbols: &'a [Symbol],
+    symbols: &'a SymbolTable,
     namespaces: &'a [PluginNamespace],
     class: &str,
     mut visit: impl FnMut(&'a Symbol) -> std::ops::ControlFlow<()>,
@@ -389,10 +389,8 @@ pub(crate) fn for_each_entity_bridged_to<'a>(
             if seen.insert(*id) { visit(sym)?; }
         }
     }
-    for sym in symbols {
-        if matches!(&sym.detail, SymbolDetail::Handler { owner, .. } if owner.class() == Some(class))
-            && seen.insert(sym.id)
-        {
+    for sym in symbols.handlers_of(class) {
+        if seen.insert(sym.id) {
             visit(sym)?;
         }
     }
@@ -526,11 +524,6 @@ impl LookupChain {
         self.0.iter().copied()
     }
 
-    /// Whether a declaration made in `scope` is in view.
-    pub fn contains(&self, scope: ScopeId) -> bool {
-        self.0.contains(&scope)
-    }
-
     /// Every symbol a scope on the chain binds, innermost scope first and
     /// in declaration order within one. A key — of a hash, or an
     /// instance's slot (`self.x = …`) — is reached through its container
@@ -538,7 +531,7 @@ impl LookupChain {
     pub fn bindings(self, symbols: &SymbolTable) -> impl Iterator<Item = &Symbol> {
         self.0
             .into_iter()
-            .flat_map(move |scope| symbols.declared_directly_in(scope).iter().map(move |sid| &symbols[sid.0 as usize]))
+            .flat_map(move |scope| symbols.declared_directly_in(scope))
             .filter(|s| s.kind != SymKind::HashKeyDef && !s.is_mention())
     }
 }
@@ -660,19 +653,6 @@ impl<I> VariableDecl<'_, I> {
     }
 }
 
-/// Of the declarations one scope holds, the one a use at `at` names: the
-/// latest of those in force there (in view at it, or scope-wide), the
-/// earliest of equals.
-pub fn latest_in_force<'a, I>(decls: impl IntoIterator<Item = VariableDecl<'a, I>>, at: Point) -> Option<VariableDecl<'a, I>> {
-    let mut best: Option<VariableDecl<'a, I>> = None;
-    for d in decls {
-        if d.in_force(at) && best.as_ref().is_none_or(|b| d.view.from > b.view.from) {
-            best = Some(d);
-        }
-    }
-    best
-}
-
 /// What a variable use names. THE binding rule, for every language: each
 /// binder mints from it (Perl's `resolve_variable_refs`, a pack's skeleton
 /// conversion) and `FileAnalysis::variable_binding` answers from it, so a
@@ -692,19 +672,16 @@ pub enum VariableUse {
 
 /// Resolve the variable use `name` written at `at`: along `chain`, the
 /// nearest scope holding a declaration in force there that the use can
-/// reach. `decls_in(scope)` lists the variables `scope` declares under
-/// `name`.
-pub fn variable_use<'a, I>(
+/// reach (`SymbolTable::variable_in_force`).
+pub fn variable_use(
     name: &str,
     at: Point,
     chain: LookupChain,
     use_package: Option<&str>,
     names: &NameSpellings,
-    decls_in: impl Fn(ScopeId) -> I,
-) -> VariableUse
-where
-    I: IntoIterator<Item = VariableDecl<'a, SymbolId>>,
-{
+    symbols: &SymbolTable,
+    fields: FieldsSeen,
+) -> VariableUse {
     // The qualifier names the package directly, so the lexical chain is
     // irrelevant and a `my` of the same name is never the answer.
     if let Some((package, name)) = crate::model::conventions::split_qualified_var(name, names) {
@@ -712,15 +689,10 @@ where
     }
     let mut gated_our = false;
     for scope in chain.scopes() {
-        let reachable = decls_in(scope).into_iter().filter(|d| match d.gate {
-            Some(pkg) if pkg != use_package.unwrap_or("main") => {
-                gated_our |= d.in_force(at);
-                false
-            }
-            _ => true,
-        });
-        if let Some(d) = latest_in_force(reachable, at) {
-            return VariableUse::Declared(d.id);
+        match symbols.variable_in_force(name, scope, at, use_package.unwrap_or("main"), fields) {
+            ScopeHolds::Declared(id) => return VariableUse::Declared(id),
+            ScopeHolds::Gated => gated_our = true,
+            ScopeHolds::Nothing => {}
         }
     }
     if gated_our {
@@ -929,7 +901,7 @@ impl HashKeyOwner {
     /// The named input of the callable `sym`: under its package, or, for
     /// a callable no package holds, the namespace its declaration sits in
     /// — a module's function is that module's, not every module's.
-    pub fn input_of(sym: &Symbol, namespaces: &[NamespaceRange]) -> Self {
+    pub fn input_of(sym: &Symbol, namespaces: &Nested<NamespaceRange>) -> Self {
         if let SymbolDetail::Handler { owner, .. } = &sym.detail {
             return HashKeyOwner::Handler { owner: Box::new(owner.clone()), name: sym.name.as_str().into(), slot: InputSlot::Named };
         }
@@ -937,7 +909,7 @@ impl HashKeyOwner {
             return HashKeyOwner::AnonInput { callable: sym.id, slot: InputSlot::Named };
         }
         let package = sym.package.clone().or_else(|| {
-            namespace_range_at(namespaces, sym.selection_span.start)
+            namespaces.at(sym.selection_span.start)
                 .map(|r| r.namespace.clone())
                 .filter(|n| !n.is_empty())
         });
@@ -980,12 +952,17 @@ impl HashKeyOwner {
     /// from accidentally finding keys registered to a *different*
     /// method on the same class.
     pub fn found_by(&self, lookup: &HashKeyOwner) -> bool {
-        if self == lookup { return true; }
-        match (self, lookup) {
-            (HashKeyOwner::Sub { package: Some(c1), .. }, HashKeyOwner::Class(c2)) => c1 == c2,
-            (HashKeyOwner::Input { package: Some(c1), .. }, HashKeyOwner::Class(c2)) => **c1 == **c2,
-            (HashKeyOwner::Held { holder: h1, key: k1 }, HashKeyOwner::Held { holder: h2, key: k2 }) => k1 == k2 && h1.found_by(h2),
-            _ => false,
+        self == lookup || self.wider().as_ref() == Some(lookup)
+    }
+
+    /// The one other lookup that finds this owner's keys (`found_by`): the
+    /// class's, for a key one of its callables declares.
+    pub fn wider(&self) -> Option<HashKeyOwner> {
+        match self {
+            HashKeyOwner::Sub { package: Some(class), .. } => Some(HashKeyOwner::Class(class.clone())),
+            HashKeyOwner::Input { package: Some(class), .. } => Some(HashKeyOwner::Class(class.to_string())),
+            HashKeyOwner::Held { holder, key } => Some(HashKeyOwner::Held { holder: Box::new(holder.wider()?), key: key.clone() }),
+            _ => None,
         }
     }
 }
@@ -1431,12 +1408,12 @@ impl FileAnalysis {
             let i = sites.iter().position(|s| *s == at)?;
             receivers.get(i).cloned().flatten()
         };
-        for sym in self.symbols.as_mut_slice() {
+        self.symbols.edit_each(|sym| {
             if let Some(owner) = sym.detail.owning_handler_mut() {
                 owner.settle(&class_of);
             }
-        }
-        for r in self.refs.iter_mut() {
+        });
+        for r in self.refs.every_mut() {
             if let Some(owner) = r.binding.as_mut().and_then(RefBinding::owning_handler_mut) {
                 owner.settle(&class_of);
             }
@@ -1782,8 +1759,8 @@ impl FileAnalysis {
     /// would have included as candidates.
     pub fn bridge_classes(&self) -> Vec<String> {
         let gated = self.gated_candidates();
-        let mut out: Vec<String> = bridge_classes(self.symbols.as_slice(), &self.plugin.namespaces)
-            .chain(bridge_classes(&gated.symbols, &[]))
+        let mut out: Vec<String> = bridge_classes(self.symbols.every(), &self.plugin.namespaces)
+            .chain(bridge_classes(gated.symbols.iter(), &[]))
             .map(str::to_string)
             .collect();
         out.sort_unstable();
@@ -1798,7 +1775,7 @@ impl FileAnalysis {
         class: &str,
         visit: impl FnMut(&'a Symbol) -> std::ops::ControlFlow<()>,
     ) -> std::ops::ControlFlow<()> {
-        for_each_entity_bridged_to(self.symbols.as_slice(), &self.plugin.namespaces, class, visit)
+        for_each_entity_bridged_to(&self.symbols, &self.plugin.namespaces, class, visit)
     }
 
     /// Does any plugin namespace in this file bridge to `class`? Reads only

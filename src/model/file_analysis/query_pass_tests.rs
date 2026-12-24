@@ -66,6 +66,28 @@ fn reading_every_receiver_under_an_index_reduces_each_link_once() {
     assert!(long < short * 3, "60 links reduced {short} attachments, 120 reduced {long}: superlinear");
 }
 
+/// Each method returns the one before it, and a list of members shows every
+/// return type: a list twice as long costs about twice as much, where typing
+/// each member alone walks every method below it again.
+#[test]
+fn a_member_list_types_each_method_once() {
+    let idx = ModuleIndex::new_for_test();
+    let list = |methods: usize| {
+        let mut src = String::from("package Chain;\nsub m0 { return 'x' }\n");
+        for i in 1..=methods {
+            src.push_str(&format!("sub m{i} {{ my $self = shift; return $self->m{} }}\n", i - 1));
+        }
+        let fa = analyze(&src);
+        let before = crate::model::witnesses::query_rec_bodies();
+        let members = fa.complete_methods_for_class("Chain", Some(&idx));
+        (members, crate::model::witnesses::query_rec_bodies() - before)
+    };
+    let ((members, short), (_, long)) = (list(20), list(40));
+    let last = members.iter().find(|m| m.label == "m20").expect("m20 is listed");
+    assert_eq!(last.detail.as_deref(), Some("Chain → String"));
+    assert!(long < short * 3, "20 methods reduced {short} attachments, 40 reduced {long}: superlinear");
+}
+
 /// `x = x.add()` with the write landing at its target: each read of `x`
 /// reaches its own statement's write, so every chase cuts a cycle at the
 /// read it started from. That cut is part of the read's own answer, and

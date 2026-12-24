@@ -136,3 +136,20 @@ fn fuzz_force_top_keeps_the_top() {
         assert_eq!(top_of(&whole), top_of(&top), "round {round}\nx = {x:?}\nwhole = {whole:?}\ntop = {top:?}");
     }
 }
+
+#[test]
+fn a_method_may_be_called_on_a_shape_whatever_its_slots_hold() {
+    use InferredType as T;
+    // `[lazy…]|{ a => lazy, … => Numeric }`: either container may have been
+    // blessed since, typed slots or not, so which class a call runs in is open.
+    let list = T::Sequence(Seq::new(Vec::new(), vec![Held::new(lazy(0))], Vec::new(), ListForm::Ref));
+    let rest = KeyRest { key: Held::new(T::String), value: Held::new(T::Numeric) };
+    let hash = T::HashWithKeys { keys: SharedKeys::in_order(vec![("a".to_string(), Some(Held::new(lazy(0))))]), rest: Some(rest), form: ListForm::Ref };
+    let x = join(&list, &hash, &Unordered);
+    assert_eq!(x.receiver_arms().len(), 2, "{x:?}");
+
+    let typed = force_each_with(x.clone(), &Unordered, &mut |_| T::Numeric);
+    assert!(!typed.holds_lazy() && typed.dispatches_open(), "{typed:?}");
+    let untyped = drop_slot_lazies(x, &Unordered);
+    assert!(!untyped.holds_lazy() && untyped.dispatches_open(), "{untyped:?}");
+}

@@ -752,14 +752,12 @@ fn query_memo_keeps_inherited_receiver_per_child_in_one_query() {
     let mut package_parents: HashMap<String, Vec<String>> = HashMap::new();
     package_parents.insert("Foo".into(), vec!["Parent".into()]);
     package_parents.insert("Bar".into(), vec!["Parent".into()]);
-    let package_framework: HashMap<String, FrameworkFact> = HashMap::new();
-    let scopes: Vec<Scope> = Vec::new();
+    let scopes = Default::default();
     let consumers: Vec<String> = Vec::new();
     let ctx = BagContext {
         file: None,
         scopes: &scopes,
-        symbols: &[],
-        package_framework: &package_framework,
+        symbols: crate::model::file_analysis::SymbolTable::empty(),
         index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &package_parents,
         app_surface_consumers: &consumers,
@@ -1121,7 +1119,7 @@ fn a_parent_class_aliased_position_answers_the_child_dispatch() {
         std::collections::HashMap::new();
     packages.entry("Child".into()).or_default().parents = vec!["S".into()];
     // The context's scope chain is what the callee's `Variable` edge walks.
-    let scopes: Vec<Scope> = vec![
+    let scopes = crate::model::file_analysis::Nested::from(vec![
         Scope { id: ScopeId(0), parent: None, kind: crate::model::file_analysis::ScopeKind::File, span: span(0, 0, 9, 0), package: None, owner: None, implicit_receiver: false, runs_on: None, closed: false, in_place: false, captures: Vec::new(), direct: false, hints: Vec::new() },
         Scope {
             id: ScopeId(1),
@@ -1138,12 +1136,11 @@ fn a_parent_class_aliased_position_answers_the_child_dispatch() {
             direct: false,
             hints: Vec::new(),
         },
-    ];
+    ]);
     let ctx = BagContext {
         file: None,
         scopes: &scopes,
-        symbols: &[],
-        package_framework: &packages,
+        symbols: crate::model::file_analysis::SymbolTable::empty(),
         index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &packages,
         app_surface_consumers: &[],

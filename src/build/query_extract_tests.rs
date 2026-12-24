@@ -4376,7 +4376,7 @@ fn a_call_whose_value_a_statement_stores_gates_what_follows() {
     use crate::model::witnesses::Ends;
     let ends = |path: &str, src: &str, name: &str| {
         let fa = analyzed(path, src);
-        fa.symbol_ends(fa.symbols().iter().find(|s| s.name == name).unwrap().id)
+        fa.symbol_ends(fa.symbols().named(name).next().unwrap().id)
     };
     assert_eq!(ends("/x/s.py", "def fatal():\n    raise E()\ndef f():\n    x = fatal()\n", "f"), Ends::UNWINDS);
     assert_eq!(ends("/x/s.py", "def fatal():\n    raise E()\ndef f():\n    x: int = fatal()\n", "f"), Ends::UNWINDS);
@@ -4396,7 +4396,7 @@ fn a_gate_reaches_its_statement_through_any_depth_of_stores() {
     use crate::model::witnesses::Ends;
     let ends = |path: &str, src: &str, name: &str| {
         let fa = analyzed(path, src);
-        fa.symbol_ends(fa.symbols().iter().find(|s| s.name == name).unwrap().id)
+        fa.symbol_ends(fa.symbols().named(name).next().unwrap().id)
     };
     let py = "def fatal():\n    raise E()\ndef f():\n";
     assert_eq!(ends("/x/s.py", &format!("{py}    a = b = c = fatal()\n"), "f"), Ends::UNWINDS);
