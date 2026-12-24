@@ -343,10 +343,15 @@ pub fn innermost_scope_at(scopes: &[Scope], point: Point) -> Option<ScopeId> {
 /// The callable whose body is `from` or encloses it: the first scope up the
 /// chain that names its owner.
 pub fn owning_callable(scopes: &[Scope], from: Option<ScopeId>) -> Option<SymbolId> {
+    owning_callable_where(scopes, from, |_| true)
+}
+
+/// The nearest callable around `from` that `is` holds of.
+pub fn owning_callable_where(scopes: &[Scope], from: Option<ScopeId>, is: impl Fn(SymbolId) -> bool) -> Option<SymbolId> {
     let mut cur = from;
     while let Some(id) = cur {
         let sc = scopes.get(id.0 as usize)?;
-        if let Some(owner) = sc.owner {
+        if let Some(owner) = sc.owner.filter(|&s| is(s)) {
             return Some(owner);
         }
         cur = sc.parent;

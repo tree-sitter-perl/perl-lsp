@@ -855,7 +855,7 @@ impl<'a> Builder<'a> {
             }
         }
         let sub_id = self.ensure_anon_sub_symbol(node, &params);
-        self.push_callable_scope(ScopeKind::Sub { name: "(anon)".into() }, node, sub_id);
+        self.push_callable_scope(ScopeKind::Sub { name: crate::model::conventions::ANONYMOUS_SUB.into() }, node, sub_id);
         let input = HashKeyOwner::AnonInput { callable: sub_id, slot: crate::model::file_analysis::InputSlot::Named };
         self.record_signature_params(node, &params, Some(input));
         self.detect_first_param_type(&params, node, self.current_package.clone());
@@ -971,7 +971,7 @@ impl<'a> Builder<'a> {
             return *id;
         }
         let sym_id = self.add_symbol(
-            "(anon)".into(),
+            crate::model::conventions::ANONYMOUS_SUB.into(),
             SymKind::Sub,
             span,
             self.sub_keyword_span(node).unwrap_or(span),
