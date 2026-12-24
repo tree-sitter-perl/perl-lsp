@@ -719,6 +719,18 @@ pub enum EntryGives {
     OneIfReached,
 }
 
+impl EntryGives {
+    /// What the entry gives (`Value::as_entry`) where `read` is what its
+    /// read answered: one nothing answers still gives a list where its
+    /// syntax can.
+    pub fn of<K: Kinds>(self, read: Option<Value<K>>) -> Option<Value<K>> {
+        match (read, self) {
+            (None, EntryGives::One | EntryGives::OneIfReached) => None,
+            (read, _) => Some(read.unwrap_or(Value::Unknown).as_entry(self)),
+        }
+    }
+}
+
 impl<K: Kinds> Value<K> {
     /// Rewrite every class name the type carries through `f`, recursing
     /// into the shapes that nest one (sequence elements, optionals, keyed

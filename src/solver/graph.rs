@@ -4035,6 +4035,13 @@ impl Core {
         if hops.is_empty() {
             return vt;
         }
+        // Values added to a list that is not there are added to an empty
+        // one, so a list among them splices as it does on a list that
+        // stands. A cell and no constant: what `x` holds may still grow.
+        if let ([h @ (Hop::Append | Hop::Prepend | Hop::AppendStar | Hop::PrependStar)], Some(x)) = (hops, vt) {
+            let empty = self.done_keyed(Val { arms: Arms::one(Arm::seq(0, vec![], 0, 0)), ..Val::default() });
+            return Some(self.extend(empty, vec![Step::W(h.clone())], x));
+        }
         let key = (e, hops.to_vec(), vt, open);
         if let Some(n) = self.viv_memo.get(&key) {
             return Some(*n);

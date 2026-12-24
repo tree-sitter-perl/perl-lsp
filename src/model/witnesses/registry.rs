@@ -6180,10 +6180,11 @@ impl ReducerRegistry {
         state: &mut QueryState,
         v: &super::WrittenValue,
     ) -> Option<InferredType> {
-        let t = self.operand_type(bag, q, state, Point::default(), &v.expr)?;
-        match v.slot {
-            Some(n) => t.element(n, class_order(q)),
-            None => Some(t),
+        use crate::model::file_analysis::Takes;
+        let t = self.operand_type(bag, q, state, Point::default(), &v.expr);
+        match v.takes {
+            Takes::Slot(n) => t?.element(n, class_order(q)),
+            Takes::Value(gives) => gives.of(t),
         }
     }
 
@@ -6230,7 +6231,7 @@ impl ReducerRegistry {
         Some(InferredType::Lazy(Box::new(super::LazyRhs {
             bag: bag.id(),
             expr: v.expr.clone(),
-            slot: v.slot,
+            slot: v.takes.slot(),
             point,
             arity: None,
             demand: None,
@@ -7058,7 +7059,10 @@ impl ReducerRegistry {
                     // a value nothing types is still one the use took.
                     let base_t = match self.bound_stood_in(bag, q, state, base_t) {
                         None if matches!(step, ProjectionStep::Admits(_)) => Some(crate::model::file_analysis::InferredType::Unknown),
-                        base_t => base_t,
+                        base_t => match step {
+                            ProjectionStep::Values { gives } => gives.of(base_t),
+                            _ => base_t,
+                        },
                     };
                     let answered = base_t.and_then(|base_raw| self.read_step(bag, q, state, base_raw, step));
                     // An arm of a join is a way in, as an edge arm is: one
@@ -9478,7 +9482,7 @@ impl ReducerRegistry {
                         ProjectionStep::Tail(n) => t.tail(*n as usize, class_order(q)),
                         ProjectionStep::Slot(n) => t.slot(*n, class_order(q)),
                         ProjectionStep::Splice => Some(t.splice(class_order(q))),
-                        ProjectionStep::Values => Some(InferredType::Sequence(t.spread(class_order(q)).unwrap_or_else(|| {
+                        ProjectionStep::Values { .. } => Some(InferredType::Sequence(t.spread(class_order(q)).unwrap_or_else(|| {
                             // Any other value is one: `my @a = $x`.
                             crate::model::file_analysis::Seq::tuple(
                                 crate::model::file_analysis::SharedSeq::new(vec![crate::model::file_analysis::Held::new(t.clone())]),

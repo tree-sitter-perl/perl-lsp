@@ -94,7 +94,7 @@ impl<'a> Builder<'a> {
     }
 
     /// [`crate::cst::entry_gives`], a builtin answered by its table row.
-    fn entry_gives(&self, node: Node<'a>) -> crate::model::file_analysis::EntryGives {
+    pub(super) fn entry_gives(&self, node: Node<'a>) -> crate::model::file_analysis::EntryGives {
         let builtin_one = |call: Node<'a>| self.builtin_call_name(call).is_some_and(|n| crate::model::builtins::gives_one_value(&n));
         crate::cst::entry_gives(node, &builtin_one)
     }

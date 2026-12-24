@@ -1564,7 +1564,7 @@ impl<'a> Builder<'a> {
                     })));
                 }
                 Some(vt) if vt.starts_with('@') => {
-                    inferred = Some(WitnessPayload::Projected { base: value, step: crate::model::witnesses::ProjectionStep::Values });
+                    inferred = Some(WitnessPayload::Projected { base: value, step: crate::model::witnesses::ProjectionStep::Values { gives: self.entry_gives(right) } });
                 }
                 _ => {}
             }
@@ -1727,7 +1727,7 @@ impl<'a> Builder<'a> {
                             .unwrap_or(crate::model::file_analysis::ScopeId(0)),
                         span,
                         rhs: None,
-                        rhs_slot: None,
+                        takes: crate::model::file_analysis::Takes::ONE,
                         replaces: false,
                         written_by: None,
                     });

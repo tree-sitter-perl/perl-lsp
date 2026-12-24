@@ -36,7 +36,7 @@ pub(crate) fn emit_mutation_extension_witnesses(
     debug_assert_eq!(bindings.len(), key_writes.len());
     for (w, (binding, home)) in key_writes.iter().zip(bindings) {
         let place = crate::model::file_analysis::Place::variable(binding.clone());
-        let value = w.rhs.clone().map(|expr| WrittenValue { expr, slot: w.rhs_slot });
+        let value = w.rhs.clone().map(|expr| WrittenValue { expr, takes: w.takes });
         let source = WitnessSource::Builder("mutation_extension".into());
         // Zero-width at the write: invisible to reads before it.
         // TODO(escape-own-read): an escape stands at the start of the read
@@ -279,16 +279,22 @@ fn untyped_slot(h: &Held) -> bool {
 /// union's arms fold through the registry's join (its arm order and merges).
 fn in_registry_spelling(base: &InferredType, t: InferredType, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
     use crate::model::file_analysis::join;
-    let mut spelled = false;
-    base.rewrite(order, &mut |x: &InferredType| { spelled |= *x == InferredType::ArrayRef; None }, &mut |_| None);
+    // A list the write made is no bare reference a deref observed: spelled
+    // as one, it would lose to the list it replaced (`subsumes_narrowing`).
+    let (mut spelled, mut listed) = (false, false);
+    base.rewrite(order, &mut |x| { spelled |= *x == InferredType::ArrayRef; listed |= matches!(x, InferredType::Sequence(_)); None }, &mut |_| None);
     let any_list = InferredType::Sequence(Seq::new(vec![], vec![Held::new(InferredType::Unknown)], vec![], ListForm::Ref));
     let refold = |x: &InferredType| match x {
         InferredType::Union(arms) => arms.iter().cloned().reduce(|a, b| join(&a, &b, order)).filter(|j| j != x),
         _ => None,
     };
     let mut post = |x: &InferredType| refold(x);
-    let mut pre = |x: &InferredType| (spelled && *x == any_list).then_some(InferredType::ArrayRef);
-    let t = t.rewrite(order, &mut pre, &mut post).unwrap_or(t);
+    let mut spellings = [any_list, InferredType::ArrayRef];
+    if listed && !spelled {
+        spellings.reverse();
+    }
+    let respell = spelled || listed;
+    let t = t.rewrite(order, &mut |x| (respell && *x == spellings[0]).then(|| spellings[1].clone()), &mut post).unwrap_or(t);
     refold(&t).unwrap_or(t)
 }
 
