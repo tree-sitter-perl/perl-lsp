@@ -1126,6 +1126,8 @@ mod call_ref_index_tests;
 #[cfg(test)]
 mod use_map_tests;
 #[cfg(test)]
+mod ask_order_tests;
+#[cfg(test)]
 mod query_pass_tests;
 #[cfg(test)]
 mod shape_stress_tests;

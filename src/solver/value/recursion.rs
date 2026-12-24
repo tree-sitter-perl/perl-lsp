@@ -318,6 +318,14 @@ impl<K: Kinds> Value<K> {
         matches!(self, Value::Pending { .. })
     }
 
+    /// Does this stand for a value nothing has answered yet: one still being
+    /// solved, or a right side nobody has typed? What it answers may be an
+    /// arm already there, so it is no arm of its own and no width counts it.
+    /// The join that puts its answer in its place counts that answer.
+    pub fn is_to_come(&self) -> bool {
+        matches!(self, Value::Pending { .. } | Value::Lazy(_))
+    }
+
     /// Does any part of this value name a pass (`Pending`)? No answer that
     /// leaves a query does.
     pub fn names_a_pass(&self) -> bool {

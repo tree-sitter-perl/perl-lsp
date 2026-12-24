@@ -1240,6 +1240,9 @@ impl<'a> FoldMemoScope<'a> {
     fn open(owner: Option<PassOwner>) -> Self {
         let fresh = (!build_memos_disabled()).then(|| FoldMemo { owner, ..FoldMemo::default() });
         let outer = FOLD_MEMO.with(|m| std::mem::replace(&mut *m.borrow_mut(), fresh));
+        // The value stores the scope holds keep atoms that name lazy right
+        // sides, so a term keeps one number for as long as they live.
+        super::lazy::spelling_opens();
         FoldMemoScope { outer, _owner: std::marker::PhantomData }
     }
 }
@@ -1343,6 +1346,7 @@ impl Drop for FoldMemoScope<'_> {
     fn drop(&mut self) {
         let outer = self.outer.take();
         FOLD_MEMO.with(|m| *m.borrow_mut() = outer);
+        super::lazy::spelling_closes();
     }
 }
 
@@ -7332,25 +7336,19 @@ impl ReducerRegistry {
         sole_witness: bool,
         out: &mut Vec<Witness>,
     ) {
-        let others: Vec<InferredType> = out
-            .iter()
-            .filter_map(|w| match &w.payload {
-                WitnessPayload::InferredType(t) if t.is_known() => Some(t.clone()),
-                _ => None,
-            })
-            .collect();
         let join = state.open_joins.last().copied();
         // An answered arm nothing types is an entry too: the top, which
         // the head's equation holds as any other arm (`my (@l) = ()` read
-        // untyped, then pushed to round the loop, is `[T…] | …`).
-        let untyped_entry = out.iter().any(|w| matches!(&w.payload, WitnessPayload::InferredType(t) if !t.is_known()));
-        let seed = (!others.is_empty())
-            .then(|| crate::model::file_analysis::join_all(&others, &crate::model::file_analysis::Unordered))
-            .flatten()
-            .map(|seed| match untyped_entry {
-                true => crate::model::file_analysis::join(&seed, &InferredType::Unknown, &crate::model::file_analysis::Unordered),
-                false => seed,
-            });
+        // untyped, then pushed to round the loop, is `[T…] | …`), alone or
+        // beside others: what a pass adds shows beside it either way.
+        let answered: Vec<InferredType> = out
+            .iter()
+            .filter_map(|w| match &w.payload {
+                WitnessPayload::InferredType(t) => Some(if t.is_known() { t.clone() } else { InferredType::Unknown }),
+                _ => None,
+            })
+            .collect();
+        let seed = crate::model::file_analysis::join_all(&answered, &crate::model::file_analysis::Unordered);
         // An arm already answered that holds the head's name (a remembered
         // answer read round the loop) is an arm of the head's equation like
         // the recurring ones: it sits in the seed, and reads what they read.
@@ -7367,38 +7365,10 @@ impl ReducerRegistry {
             .filter(|(_, w)| matches!(&w.payload, WitnessPayload::InferredType(t) if reaches(t)))
             .map(|(i, _)| i)
             .collect();
-        // The entry: what the head holds before any pass, its own name read
-        // as nothing (`x = F(x)` has a value past nothing iff `F(⊥)` does,
-        // Lean `entry_needed`). An arm that holds the name beside a value
-        // (`{} | x`: the entry read round an enclosing loop back to this
-        // head) is an entry by that value; one that holds another frame (an
-        // enclosing loop's head, whose own entry its system carries) may
-        // be, and the solve says (`solve_loop_head`). A head with neither
-        // (every arm is only its own name, as when the entry read was cut)
-        // is `x = x ⊔ pass x`, whose least value is nothing: never the
-        // head's value. It reads the top round the loop, as a head the
-        // solver cannot take does.
-        // An aux unknown holds the frames its base holds: a write over the
-        // enclosing head is that head, grown.
-        let other_frame = |t: &InferredType| {
-            let frame = |p: &u32| Some(*p) != name && !super::solver::engine::is_aux(*p);
-            t.passes_named().iter().any(frame)
-                || super::solver::engine::aux_reached(t).iter().any(|a| super::solver::engine::aux_of(*a).is_some_and(|aux| aux.base.passes_named().iter().any(frame)))
-        };
-        let has_entry = untyped_entry || out.iter().any(|w| match &w.payload {
-            WitnessPayload::InferredType(t) if t.is_known() && !reaches(t) => true,
-            WitnessPayload::InferredType(t) => name
-                .and_then(|name| t.without_pass(name))
-                .is_some_and(|rest| rest.is_known() && (!reaches(&rest) || other_frame(&rest))),
-            _ => false,
-        });
-        if seed.is_some() && !has_entry {
-            crate::util::ghost_stats::count("solver.head.fallback.no_entry");
-        }
         // A head inside another loop's joins that loop's system: no depth
         // bound.
         let pass = match (join, seed) {
-            (Some(join), Some(seed)) if has_entry => Some((join, seed)),
+            (Some(join), Some(seed)) => Some((join, seed)),
             _ => None,
         };
         let resolved: Vec<Option<InferredType>> = match pass {
