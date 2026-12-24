@@ -1585,13 +1585,13 @@ impl<'a> Builder<'a> {
         // the assignment's own value (an aggregate assignment's value is
         // none other), and the write stores that, so a join of the
         // variable's writes (`%by = (%by, %$b)` round a loop) joins hashes.
-        if let Some(it) = inferred.as_ref().filter(|_| self.lhs_list_targets(left).is_none()) {
+        if let Some(it) = inferred.filter(|_| self.lhs_list_targets(left).is_none()) {
             use crate::model::witnesses::{Witness, WitnessAttachment, WitnessSource};
             let span = node_to_span(node);
             self.push_witness(Witness {
                 attachment: WitnessAttachment::Expr(span),
                 source: WitnessSource::Builder("expression".into()),
-                payload: it.clone(),
+                payload: it,
                 span,
             });
             value_span = span;
@@ -1617,10 +1617,6 @@ impl<'a> Builder<'a> {
             // pairing. This guard just keeps the eager arm below from
             // mis-typing a list's first var (`get_var_text_from_lhs`
             // returns only `$a`) as the whole RHS.
-        } else if let Some(it) = inferred {
-            if let Some(vt) = self.get_var_text_from_lhs(left) {
-                self.push_value_witness(vt, self.current_scope(), at, it);
-            }
         }
         // The unresolved single-var case (a cross-file chain that
         // didn't type at walk time) is now minted + lowered by the

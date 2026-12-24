@@ -306,8 +306,9 @@ pub(super) enum Through {
     /// The ones asked for list their own.
     Own,
     /// Every way before the named node and after it as runs, and the node's
-    /// own ways past the gates between.
-    Inner { runs: Vec<JoinArm>, ways: Ways, at: Point, gates: Vec<Gate> },
+    /// own ways past the gates between. `namer` is the one that names it,
+    /// where that is not the one asked for.
+    Inner { runs: Vec<JoinArm>, ways: Ways, namer: Option<Ways>, at: Point, gates: Vec<Gate> },
 }
 
 impl WayTree {
@@ -511,8 +512,9 @@ impl WayTree {
             runs.extend(one_of(ways, end));
         }
         let (p, i) = self.nodes[to].parent.expect("inside another");
-        let ways = self.nodes[p].items[i].arm.from.expect("named by it");
-        Through::Inner { runs, ways, at: self.nodes[p].items[i].arm.at, gates: out(0) }
+        let named = |(p, i): (usize, usize)| self.nodes[p].items[i].arm.from.expect("named by it");
+        let namer = self.nodes[p].parent.filter(|_| p != n).map(named);
+        Through::Inner { runs, ways: named((p, i)), namer, at: self.nodes[p].items[i].arm.at, gates: out(0) }
     }
 
     fn first_way(&self, mut n: usize) -> Point {

@@ -1462,8 +1462,17 @@ impl<'v> JoinPlan<'v> {
         match through {
             Through::Own => vec![JoinArm { from: Some(ways), ..on }],
             Through::Run(paths) => paths.into_iter().map(on_path).collect(),
-            Through::Inner { runs, ways, at, gates } => {
-                runs.into_iter().chain([JoinArm { from: Some(ways), gates, ..read(at) }]).map(on_path).collect()
+            Through::Inner { runs, ways: inner, namer, at, gates } => {
+                let c = &self.view.constructs[ways.construct()];
+                let past = [namer, Some(inner)].into_iter().flatten().filter(|_| matches!(ways, Ways::Past(_))).find_map(|w| match w {
+                    Ways::Past(k) => Some(&self.view.constructs[k]).filter(|k| self.read_past(c, k, writes)),
+                    Ways::Unrun(_) => None,
+                });
+                let through = match past {
+                    Some(k) => JoinArm { gates, ..read(landing(k)) },
+                    None => JoinArm { from: Some(inner), gates, ..read(at) },
+                };
+                runs.into_iter().chain([through]).map(on_path).collect()
             }
         }
     }
@@ -1495,8 +1504,10 @@ impl<'v> JoinPlan<'v> {
                     continue;
                 }
                 let c = &self.view.constructs[ways.construct()];
+                // A macro's `if` stands at its one token, its arm where the
+                // body is spelled: what touches the arm touches a way out.
                 let over = match ways {
-                    Ways::Past(_) => c.span,
+                    Ways::Past(_) => c.arms.iter().fold(c.span, |s, a| Span { start: s.start.min(a.span.start), end: s.end.max(a.span.end) }),
                     Ways::Unrun(_) => c.cond.unwrap_or(c.span),
                 };
                 let ahead = c.cond.is_some_and(|cond| c.arms.iter().any(|a| a.span.start < cond.end));
@@ -1678,18 +1689,7 @@ impl<'v> JoinPlan<'v> {
         }
         let from = out.len();
         match self.closing(c, a, writes) {
-            // A branch's arm holding a write that gives no kind would carry
-            // out the kind its test gave the place there: the arm comes out
-            // past the branch, as the place stands there. Not where the
-            // branch ends with `c` (an `elsif` closing the arm before it):
-            // past it stands the join of `c` itself.
-            Some(inner)
-                if inner.kind == ControlKind::Branch
-                    && landing(inner) < landing(c)
-                    && writes.kindless.is_some_and(|e| inner.arms.iter().any(|a| contains(a.span, e))) =>
-            {
-                out.push(JoinArm { arm: Some(a.span), ..read(landing(inner)) })
-            }
+            Some(inner) if self.read_past(c, inner, writes) => out.push(JoinArm { arm: Some(a.span), ..read(landing(inner)) }),
             Some(inner) => out.extend(self.named(Ways::Past(self.ix(inner)), JoinArm { arm: Some(a.span), ..read(a.tail) }, writes)),
             None => out.push(JoinArm { arm: Some(a.span), ..read(a.tail) }),
         }
@@ -1697,6 +1697,18 @@ impl<'v> JoinPlan<'v> {
         if !self.gates[ix].is_empty() {
             out[from..].iter_mut().for_each(|p| p.gates.push(self.past_calls(ix)));
         }
+    }
+
+    /// Whether a path out of `c` through `inner` reads the place past
+    /// `inner` instead of on each of its ways out. A branch's arm holding a
+    /// write that gives no kind would carry out the kind its test gave the
+    /// place there, so the path comes out past the branch, as the place
+    /// stands there. Not where the branch ends with `c` (an `elsif` closing
+    /// the arm before it): past it stands the join of `c` itself.
+    fn read_past(&self, c: &Construct, inner: &Construct, writes: Writes<'_>) -> bool {
+        inner.kind == ControlKind::Branch
+            && landing(inner) < landing(c)
+            && writes.kindless.is_some_and(|e| inner.arms.iter().any(|a| contains(a.span, e)))
     }
 
     /// What must come back for control to run through the arm at `ix`, which

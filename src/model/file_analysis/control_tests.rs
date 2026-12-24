@@ -278,3 +278,39 @@ fn a_loops_jumps_are_told_apart_only_where_the_place_changes() {
     let read: Vec<usize> = plan.told_apart(&head.arms, &|from| written.first_in(from, end)).iter().map(|a| a.at.row).filter(|r| (1..9).contains(r)).collect();
     assert_eq!((named, read), (1, vec![1, 4]));
 }
+
+/// `if (a) { c ? push(@l, $x) : 0 }`: an escape gives `$x` no kind, so the
+/// path past the `if` reads it past the ternary, not as each side's test
+/// left it. An `if` around them, which skips to the ternary's ways out where
+/// nothing else touches `$x`, reads it past the inner `if` likewise.
+#[test]
+fn an_escape_is_read_past_the_branch_it_is_in_from_any_depth() {
+    let ternary = Construct { tail: Point::new(2, 30), ..branch(sp((2, 2), (2, 30)), sp((2, 2), (2, 5)), &[(sp((2, 8), (2, 20)), true), (sp((2, 23), (2, 30)), false)]) };
+    let around = |open: usize, close: usize| Construct {
+        arms: vec![Arm { span: sp((open, 9), (close, 0)), role: ArmRole::When(true), tail: Point::new(2, 30) }],
+        tail: Point::new(2, 30),
+        ..branch(sp((open, 0), (close, 1)), sp((open, 3), (open, 5)), &[])
+    };
+    let view = ControlView {
+        constructs: vec![around(0, 4), around(1, 3), ternary],
+        labels: Vec::new(),
+        leaves: Vec::new(),
+        gates: Vec::new(),
+        bodies: Vec::new(),
+        returns: Vec::new(),
+        raises: Vec::new(),
+    };
+    let plan = JoinPlan::new(&view);
+    let escape = sp((2, 15), (2, 17));
+    let at = [Written { at: escape.end, tokens: escape, opens: true, escapes: true }];
+    let touches = Touches::over([], [escape.start, escape.end]);
+    let writes = Writes { at: &at, kindless: Some(escape), touches: Some(&touches) };
+    // The path that runs the arm; the one that skips it is listed first.
+    let through = |c: usize| {
+        let joins = plan.branch_joins(&view.constructs[c], None, sp((0, 0), (99, 0)), escape, writes, false, &|_| false);
+        let paths = &joins.iter().find(|j| j.role == JoinRole::After).expect("a join past it").arms;
+        paths.iter().skip(1).map(|p| (p.at, p.from)).collect::<Vec<_>>()
+    };
+    let read_past = |c: usize| vec![(landing(&view.constructs[c]), None)];
+    assert_eq!((through(1), through(0)), (read_past(2), read_past(1)));
+}
