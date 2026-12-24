@@ -209,7 +209,12 @@ impl<'w, 'a, 'n, K: Kinds> Reader<'w, 'a, 'n, K> {
                     }
                     None => None,
                 };
-                Value::HashWithKeys { keys: Shared::new(ks), rest, form: ListForm::try_from(*form).ok()? }
+                let hash = Value::HashWithKeys { keys: Shared::new(ks), rest, form: ListForm::try_from(*form).ok()? };
+                // the engine's canonical spelling of an untyped hash ref
+                match matches!(hash, Value::HashWithKeys { form: ListForm::Ref, .. }) && hash.is_any_hash() {
+                    true => Value::HashRef,
+                    false => hash,
+                }
             }
             Arm::Seq { form, slots, rest, suffix } => {
                 let held = slots.iter().map(|s| self.held(*s)).collect::<Option<Vec<_>>>()?;
