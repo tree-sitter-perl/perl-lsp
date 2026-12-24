@@ -460,10 +460,10 @@ pub(super) struct ChaseTrace {
     /// however deep under a combining frame it was reached. Unlike `rungs`
     /// these are not a ladder: they say what the answer depends on, not how
     /// to compute it.
-    exits: Vec<super::Exit>,
+    exits: Vec<super::keys::HeldExit>,
     /// `exits` as a set, for the membership test of a long trace; rebuilt
     /// from `exits` whenever the two disagree in size (a trace built whole).
-    exits_seen: std::collections::HashSet<super::Exit>,
+    exits_seen: std::collections::HashSet<super::keys::HeldExit, super::FixedState>,
     /// The binders of this subtree's own question that it read.
     reads: super::Binders,
     /// The open frames above this subtree a cycle beneath it closed at
@@ -505,7 +505,7 @@ struct CutRead {
 struct ClosedFrame {
     reads: super::Binders,
     through_invocant: bool,
-    exits: Vec<super::Exit>,
+    exits: Vec<super::keys::HeldExit>,
     /// Its ladder is no part of the ladder of a subtree cut at it: a rung
     /// it recorded poisons there, as one beneath a combining frame does.
     poison: bool,
@@ -540,7 +540,7 @@ impl ChaseTrace {
         self.rungs.is_empty() && !self.poison && !self.through_invocant
     }
 
-    fn add_exit(&mut self, e: &super::Exit) {
+    fn add_exit(&mut self, e: &super::keys::HeldExit) {
         if self.exits_seen.len() != self.exits.len() {
             self.exits_seen = self.exits.iter().cloned().collect();
         }
@@ -3238,7 +3238,7 @@ impl QueryState {
     pub(super) fn note_exit(&mut self, exit: super::Exit) {
         let at = self.opaque_frames;
         let rung = exit.rung().cloned();
-        let mut trace = ChaseTrace { exits: vec![exit], ..ChaseTrace::default() };
+        let mut trace = ChaseTrace { exits: vec![super::keys::HeldExit::new(exit)], ..ChaseTrace::default() };
         match rung {
             // Nameable, but reached through a frame that will transform it.
             // Dropping the residual silently would be worse than poisoning:
@@ -3355,8 +3355,8 @@ impl QueryState {
         let Some(ctx) = q.and_then(|q| q.context) else { return };
         let exits = ctx.index.drain();
         let open = self.open_effect();
-        for e in &exits {
-            open.effect.add_exit(e);
+        for e in exits {
+            open.effect.add_exit(&super::keys::HeldExit::new(e));
         }
     }
 
@@ -4063,7 +4063,7 @@ impl ReducerRegistry {
         // A cut nested in another query stopped one frame of that query's,
         // which no consumer may keep.
         let chase = ChaseEffect {
-            exits: effect.exits,
+            exits: effect.exits.iter().map(|e| e.get().clone()).collect(),
             reads: effect.reads,
             through_invocant: effect.through_invocant,
             truncated: budget_cut && !outermost,
