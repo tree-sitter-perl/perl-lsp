@@ -331,7 +331,7 @@ impl ModuleEdgeIndexes {
                 None => Self::symbol_derived_names(analysis, std::iter::empty()),
             }
         } else {
-            let rec = Self::symbol_derived_names(analysis, crate::model::surface::callable_ends(analysis));
+            let rec = Self::symbol_derived_names(analysis, crate::model::surface::callable_ends(analysis).into_iter());
             self.name_records.insert(path.to_path_buf(), rec.clone());
             rec
         };

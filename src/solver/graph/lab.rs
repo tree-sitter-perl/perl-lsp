@@ -12,6 +12,9 @@ impl EngineRules for NoRules {
     fn new_object(&self, _: &crate::solver::ty::OpaqueValue) -> Option<(Vec<Made>, bool)> {
         None
     }
+    fn invocants(&self, _: &crate::solver::ty::OpaqueValue) -> Option<(Vec<Made>, bool)> {
+        None
+    }
     fn ref_tag(&self, _: &[TagArm<'_>], _: bool, _: bool, _: &crate::solver::ty::Opaque) -> Option<crate::solver::ty::Opaque> {
         None
     }
