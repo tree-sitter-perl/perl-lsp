@@ -140,3 +140,7 @@ OnePackage	--check	edges.names_fed
 OnePackage	--check	work.steps
 OnePackage	--check	work.bytes
 LongChainPhp	--check	memory.peak_kb
+Elements	--check	focus.asked_size
+Elements	--check	work.steps
+ElementsPhp	--equiv-dump	focus.asked_size
+ElementsPhp	--equiv-dump	work.steps

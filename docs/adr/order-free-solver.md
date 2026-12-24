@@ -165,7 +165,10 @@ things keep a step's cost the step's own:
 - **A question names the parts it does not go into**
   (`solver/value/focus.rs`). The keys no hop goes down stand behind two
   stand-in keys, one there and one maybe missing, and a container no hop goes
-  into behind one stand-in for the whole of it. The answer is told with the
+  into behind one stand-in for the whole of it. The slots of a list no hop
+  goes to stand behind one stand-in for each stretch of them, and the question
+  names each place by where it stands in the shorter list; a numbered key is
+  such a place where a list is a map. The answer is told with the
   parts put back. Where a stand-in comes back holding or beside anything it
   should not, the question said something of every part and is asked whole.
 - **A call goes to its receiver through the registry alone**, so a chain of N

@@ -249,3 +249,15 @@ for my $n (1000, 4000) {
     my $calls = join '', map { "\n    ->where('col$_', 'value$_')" } 1 .. $n;
     emit_as("LongChainPhp$n.php", "<?php\nfunction build(\$q) {\n    return \$q$calls;\n}\n");
 }
+
+# N elements of one array, each taken out by index, written where a test
+# holds, and read again; and N pushed onto a list of known length, each read
+# after its push. Every read is of one element, whatever stands beside it.
+for my $n (32, 256) {
+    emit_as("Elements$n.pm", "package Elements;\nuse strict;\nuse warnings;\nsub new { my \$c = shift; return bless {}, \$c }\nsub bar { return 1 }\nsub all { my (\$self, \@k) = \@_;\n    my \@l;\n"
+        . join('', map { "    \$self->bar(\$k[$_]);\n    if (\$self->{on}) { \$k[$_] = Elements->new; }\n    \$k[$_]->bar;\n    push \@l, Elements->new;\n    \$l[@{[$_ - 1]}]->bar;\n" } 1 .. $n)
+        . "    return 1;\n}\n1;\n");
+    emit_as("ElementsPhp$n.php", "<?php\nclass A {\n    public function bar() { return 1; }\n}\nfunction all() {\n    \$k = [];\n"
+        . join('', map { "    \$k[] = new A();\n    \$k[@{[$_ - 1]}]->bar();\n" } 1 .. $n)
+        . "    return 1;\n}\n");
+}

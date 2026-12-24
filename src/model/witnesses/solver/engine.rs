@@ -2422,7 +2422,7 @@ fn lay_closed(base: &InferredType, value: Option<&InferredType>, hops: &[crate::
     use crate::solver::value::store::{charge, ValueStores, Written};
     let cfg = crate::solver::graph::SolveConfig { width_cap: usize::MAX, rules, ..crate::solver::graph::SolveConfig::new(&crate::model::file_analysis::SOLVER_RULES) };
     let mut looks_into = Vec::new();
-    let out = crate::solver::value::focus::written(base, &path, value, cfg.rules.list_into_map, &mut |base, value| {
+    let out = crate::solver::value::focus::written(base, path, value, cfg.rules.list_into_map, &mut |base, path, value| {
         // The solver holds a value as a tree, so a value the registry holds
         // shared (literals each holding the one before twice) unfolds as 2^n on
         // the way in and again on the way out; past a bound that write stays the
@@ -2435,7 +2435,7 @@ fn lay_closed(base: &InferredType, value: Option<&InferredType>, hops: &[crate::
             return None;
         }
         let budget = size + path.len() + crate::solver::graph::PRINT_BUDGET;
-        let written = crate::model::witnesses::registry::with_scope_held(|stores: &mut ValueStores<crate::model::file_analysis::EngineKinds>| stores.with(cfg.clone(), |store| store.write(base, path.clone(), value, budget)));
+        let written = crate::model::witnesses::registry::with_scope_held(|stores: &mut ValueStores<crate::model::file_analysis::EngineKinds>| stores.with(cfg.clone(), |store| store.write(base, path.to_vec(), value, budget)));
         let out = match written {
             Written::Value(v) => v,
             Written::Refused => None,
