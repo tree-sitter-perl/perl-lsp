@@ -565,7 +565,7 @@ impl<'a> Builder<'a> {
                 // `\shift`, `\pop @_`: the element taken off is the caller's
                 // value itself, and a reference to it writes it.
                 Kind::Func1opCallExpression => {
-                    matches!(n.child(0).and_then(|k| k.utf8_text(self.source).ok()), Some("shift" | "pop"))
+                    crate::cst::func1op_name(n, self.source).and_then(crate::model::builtins::takes_list_end).is_some()
                         && crate::cst::nth_element(n, 0).is_none_or(|a| a.utf8_text(self.source).ok() == Some("@_"))
                         && self.syntax.parent(n).is_some_and(|p| p.is(Kind::RefgenExpression))
                 }
