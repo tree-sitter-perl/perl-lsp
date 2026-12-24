@@ -354,6 +354,16 @@ impl WriteArms {
     }
 }
 
+/// A write standing in for those that made one level of a part's container
+/// (`WitnessBag::made_beside`).
+pub(crate) struct Made {
+    pub(super) witness: Witness,
+    /// The write it stands for, by place in the bag, and the level it made.
+    /// None for one that stands where the read does, which is that read's
+    /// alone.
+    pub(super) stands_for: Option<(usize, usize)>,
+}
+
 /// What a read of one part of a place takes (`WitnessBag::part_window`).
 pub(super) struct PartFacts<'b> {
     /// The place's own facts that stand at the read.
@@ -363,7 +373,7 @@ pub(super) struct PartFacts<'b> {
     /// For each level of the part, what the writes to its other parts leave
     /// of it: a container where there may have been none. One stands for
     /// them all.
-    pub(super) makes: Vec<Witness>,
+    pub(super) makes: Vec<Made>,
 }
 
 impl WitnessBag {
@@ -503,7 +513,7 @@ impl WitnessBag {
     /// since `from`, else one some path may have, up to `to`. None where a
     /// write the read lays anyway says so.
     #[allow(clippy::too_many_arguments)]
-    fn made_beside(&self, landed: &Landed, writes: &SpanOrder, keys: &[WriteKey], depth: usize, from: Option<Point>, read: ReadPoint, to: Point, met: &[usize]) -> Option<Witness> {
+    fn made_beside(&self, landed: &Landed, writes: &SpanOrder, keys: &[WriteKey], depth: usize, from: Option<Point>, read: ReadPoint, to: Point, met: &[usize]) -> Option<Made> {
         let ws = &self.witnesses;
         let site = |i: usize| ws[i].span.start;
         let node = *writes.parts.down(&keys[..depth]).0.get(depth)?;
@@ -529,11 +539,12 @@ impl WitnessBag {
         let WitnessPayload::Extend(x) = &ws[i].payload else { return None };
         let at = if weak { read.at } else { site(i) };
         let hops = x.hops[..=depth.min(x.hops.len() - 1)].to_vec();
-        Some(Witness {
+        let witness = Witness {
             payload: WitnessPayload::Extend(super::types::KeyExtension { hops, value: None, replaces: true, weak, written_by: None }),
             span: Span { start: at, end: at },
             ..ws[i].clone()
-        })
+        };
+        Some(Made { witness, stands_for: (!weak).then_some((i, depth)) })
     }
 }
 

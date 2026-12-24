@@ -731,14 +731,18 @@ impl WitnessBag {
         }
     }
 
-    /// Where each of `raw` stands in the bag, which is the same in every
-    /// copy; `None` when one is no witness of this bag.
-    pub(crate) fn places_of(&self, raw: &[&Witness]) -> Option<Vec<usize>> {
+    /// A name for each of `raw` that every copy of the bag gives it: where it
+    /// stands, or, for one of `made`, the write and level it stands for.
+    /// `None` for one no other read has.
+    pub(crate) fn places_of(&self, raw: &[&Witness], made: &[part_window::Made]) -> Vec<Option<usize>> {
         let held = self.witnesses.as_ptr_range();
         raw.iter()
             .map(|w| {
-                let w: *const Witness = *w;
-                held.contains(&w).then(|| (w as usize - held.start as usize) / std::mem::size_of::<Witness>())
+                let p: *const Witness = *w;
+                match held.contains(&p) {
+                    true => Some((p as usize - held.start as usize) / std::mem::size_of::<Witness>()),
+                    false => made.iter().find(|m| std::ptr::eq(&m.witness, *w)).and_then(|m| m.stands_for).map(|(i, depth)| self.witnesses.len() * (depth + 1) + i),
+                }
             })
             .collect()
     }
