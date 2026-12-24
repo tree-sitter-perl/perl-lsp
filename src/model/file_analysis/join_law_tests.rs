@@ -305,6 +305,10 @@ fn hash<T: Into<Held>>(keys: Vec<(&str, T)>) -> InferredType {
     InferredType::HashWithKeys { keys: SharedKeys::in_order(keys), rest: None, form: ListForm::Ref }
 }
 
+fn union(arms: Vec<InferredType>) -> InferredType {
+    InferredType::Union(super::types::UnionArms::unjoined(arms))
+}
+
 /// A join made inside another is a step of it: only the whole is widened, or
 /// a value past the cap would forget arms the next one absorbs.
 #[test]
@@ -383,6 +387,20 @@ fn a_key_widened_to_anything_is_a_key_nothing_types() {
         join_all(&values[..3], &Unordered).unwrap()
     };
     assert_eq!(join(&step, &values[3], &Unordered), flat, "{}\n{}", show(&step), show(&flat));
+}
+
+/// A write finds its key by its place in the one order of keys, where `9`
+/// stands before `10`. The solver orders keys by text, so a write to a hash it
+/// joined and handed back in that order put a second `9` beside the first.
+#[test]
+fn a_write_to_a_joined_hash_replaces_its_number_key() {
+    use crate::model::witnesses::extend_in_place;
+    use InferredType as T;
+    let of = |nine: T| hash(vec![("9", nine), ("10", T::Numeric), ("11", T::Bool)]);
+    let mut t = join(&of(T::String), &of(T::Regexp), &Unordered);
+    assert_eq!(t, of(union(vec![T::Regexp, T::String])), "{}", show(&t));
+    extend_in_place(&mut t, &[WriteKey::Hash("9".into())], Some(&T::Numeric), true, &Unordered);
+    assert_eq!(t, of(T::Numeric), "{}", show(&t));
 }
 
 /// A union's arms stand in one order, whoever made it.
