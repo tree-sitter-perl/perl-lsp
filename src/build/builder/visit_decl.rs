@@ -1201,7 +1201,7 @@ impl<'a> Builder<'a> {
                     n.field(Field::Arguments).is_none()
                         && n.utf8_text(self.source).is_ok_and(|t| t.starts_with('&') && !t.ends_with(')'))
                 }
-                _ => crate::cst::is_bare_call_of(n, self.source, "shift") || crate::cst::is_bare_call_of(n, self.source, "pop"),
+                _ => crate::cst::bare_list_end_taken(n, self.source).is_some(),
             };
             if hit {
                 return true;

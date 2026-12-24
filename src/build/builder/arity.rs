@@ -128,9 +128,7 @@ pub(super) fn node_is_arity_magnitude(node: tree_sitter::Node, source: &[u8]) ->
         return crate::cst::names_arg_array(node, source);
     }
     if node.is(Kind::Func1opCallExpression) {
-        let Some(kw) = node.child(0) else { return false };
-        let Ok(name) = kw.utf8_text(source) else { return false };
-        if name != "scalar" {
+        if !crate::cst::func1op_name(node, source).is_some_and(crate::model::builtins::gives_operand_as_one_value) {
             return false;
         }
         for i in 0..node.named_child_count() {

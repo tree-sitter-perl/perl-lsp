@@ -521,7 +521,7 @@ pub(super) fn recognize_type_check<'a>(builder: &Builder<'a>, call: Node<'a>) ->
 
 /// `defined $x` / `defined($x)` → strip `Optional` off the subject.
 fn recognize_defined_guard<'a>(builder: &Builder<'a>, call: Node<'a>, source: &[u8]) -> Option<GuardFact<'a>> {
-    if call.child(0)?.utf8_text(source).ok()? != "defined" {
+    if crate::model::builtins::asks_of_operand(crate::cst::func1op_name(call, source)?) != Some(crate::model::builtins::Asked::Defined) {
         return None;
     }
     let arg = func1op_subject_arg(call)?;

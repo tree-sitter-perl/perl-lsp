@@ -1916,6 +1916,24 @@ fn allowlist_drift(what: &str, seen: &HashMap<String, usize>, allow: &[(&str, us
     out
 }
 
+/// What a Perl builtin does with its operand is a column of
+/// `model/builtins.rs`: the build and the CST view ask the table's question
+/// (`takes_list_end`, `asks_of_operand`), and a name spelled beside it is a
+/// second list that drifts. Every name whose row carries the column is
+/// probed, so a new row is covered from the commit that adds it.
+#[test]
+fn handled_builtins_are_read_off_the_table() {
+    let names: Vec<String> = crate::model::builtins::handled_names().map(|n| format!("\"{n}\"")).collect();
+    let files: Vec<(String, String)> = layer_files(&[Layer::Cst, Layer::Build])
+        .into_iter()
+        .filter(|(rel, _)| rel.starts_with("build/builder/") || rel.starts_with("cst"))
+        .filter(|(rel, _)| !rel.contains("/tests/") && !rel.ends_with("_tests.rs"))
+        .collect();
+    let seen = count_lines(&files, &|l| names.iter().any(|n| l.contains(n.as_str())));
+    let drift = allowlist_drift("a builtin named beside its table", &seen, &[]);
+    assert!(drift.is_empty(), "{}", drift.join("\n"));
+}
+
 /// Rule #12: a language's spellings have ONE home — `conventions.rs` for
 /// Perl, the `LangPack` (as data on `PackFacts`) for a pack. A namespace
 /// separator, a sigil, or an attribute name as a LITERAL anywhere else in
@@ -2490,7 +2508,7 @@ fn node_kinds_are_read_by_id() {
         ("build/cpp_reparse/validate.rs", 9, "the C++ reparse compiles in builds that do not link its grammar: legacy"),
         ("build/cursor_sentinel.rs", 5, "kinds a pack declares by name, for any grammar"),
         ("build/query_predicates.rs", 3, "kinds a query document names, for any grammar"),
-        ("cst.rs", 5, "tokens: the assignment operator, a binary operator, `no`, `{`, and a func1op's keyword"),
+        ("cst.rs", 4, "tokens: the assignment operator, a binary operator, `no` and `{`"),
         ("cst/syntax.rs", 2, "`SyntaxNode::kind`, the name itself, and its Debug"),
         ("lsp/cli/mod.rs", 1, "`--parse` prints the kind's name"),
         ("lsp/cursor_context.rs", 5, "the Perl cursor detector (rule #6): `->`, brackets and commas are tokens"),
