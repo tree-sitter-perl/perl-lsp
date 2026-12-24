@@ -121,3 +121,10 @@ ManyPyClasses	--heatmap	rows.
 ManyCppClasses	--heatmap	rows.
 FileTable	--check	memory.peak_kb
 FileTablePhp	--check	memory.peak_kb
+ManyPackages	--check	edges.names_fed
+ManyPackages	--check	enrichment_key.names_read
+ManyPackages	--check	work.steps
+ManyPackages	--check	work.bytes
+OnePackage	--check	edges.names_fed
+OnePackage	--check	work.steps
+OnePackage	--check	work.bytes
