@@ -4416,17 +4416,6 @@ fn self_receiver(recv: Option<InferredType>) -> Option<InferredType> {
     }
 }
 
-/// The receiver `att` is asked under from inside `q`, on the object `recv`.
-/// `q` asked again on its own object is the same question, so it keeps the
-/// spelling `q` has: a reader outside names the object by its class, and
-/// under `Self` the loop would be entered once more instead of closing.
-fn receiver_under(q: &ReducerQuery, att: &WitnessAttachment, recv: &Option<InferredType>) -> Option<InferredType> {
-    match att == q.attachment && recv == q.receiver() {
-        true => recv.clone(),
-        false => self_receiver(recv.clone()),
-    }
-}
-
 /// An answer solved under `self_receiver(receiver)`, the Self it names
 /// settled to the caller's own `receiver`.
 fn settle_self(t: InferredType, receiver: &Option<InferredType>, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
@@ -7658,7 +7647,7 @@ impl ReducerRegistry {
         if let Some((receiver, class)) = &passed.receiver {
             let Some(object) = self.operand_type(bag, q, state, at, receiver) else { return false };
             let order = class_order(q);
-            if !object.receiver_arms().iter().filter_map(|arm| arm.class_name()).any(|c| order.isa(c, class)) {
+            if !object.receiver_arms().iter().filter_map(|arm| arm.class_name()).any(|c| order.ancestry(c).isa(class)) {
                 return false;
             }
         }
@@ -8888,7 +8877,7 @@ impl ReducerRegistry {
             let sub_q = q.derive(att)
                 .with_arity(arity)
                 .handed(demand)
-                .with_receiver(receiver_under(q, att, on))
+                .with_receiver(self_receiver(on.clone()))
                 .with_args(CallArgs::passed_args(arg_types.clone(), arity));
             match &*self.query_rec(bag, &sub_q, state) {
                 ReducedValue::Type(t) => Some(t.clone()),
@@ -9207,8 +9196,8 @@ impl ReducerRegistry {
         // scope (a name-keyed pack) has no closure to gate by: every
         // candidate is reachable by rule. Disagreeing candidates are a
         // genuine ambiguity and answer nothing; a prototype and its
-        // definition agree. Transparent hosts (no rule known) skip the arm.
-        let scope = idx.visibility_scope().map(|(p, v)| (p.to_string_lossy().into_owned(), v));
+        // definition agree. A host language has neither and skips the arm.
+        let scope = idx.include_scope().map(|(p, v)| (p.to_string_lossy().into_owned(), v));
         if scope.is_none() && !idx.flat_scope() {
             return declared.then_some(None);
         }
@@ -10626,7 +10615,13 @@ impl ReducerRegistry {
         };
         let reader = ladder.keep_arity(q.derive(q.attachment)).with_context(Some(&bare)).with_values_handed(receiver, args);
         let loaded = super::solver::engine::aux_reached(&t);
-        let r = self.answer_residual(bag, &reader, state, &t);
+        // A file that knows nothing of the key stores the key's own question
+        // for the index. The reader is asking it already: this file has no
+        // answer, and the reader's next file or parent is tried.
+        let r = match asks_itself(&t, &reader) {
+            Some(own) => Ok(own),
+            None => self.answer_residual(bag, &reader, state, &t),
+        };
         // The row's own unknowns are gone with its answer, those it no
         // longer reaches too (a question answered nothing, a bound name).
         let held = match &r {
@@ -10804,7 +10799,7 @@ impl ReducerRegistry {
                                 // so a read of the slot being read is the
                                 // same question and closes its loop.
                                 let returns = matches!(att, WitnessAttachment::Member { aspect: MemberAspect::Returns, .. });
-                                let under = if returns { receiver_under(q, att, &recv) } else { recv.clone() };
+                                let under = if returns { self_receiver(recv.clone()) } else { recv.clone() };
                                 let rq = ask.asked(q.derive(att)).with_receiver(under);
                                 let read = match &*self.query_rec(bag, &rq, state) {
                                     ReducedValue::Type(t) => Some(t.clone()),
@@ -11479,6 +11474,19 @@ fn hold_exit(
 ) -> InferredType {
     let answer = q.context.and_then(|c| c.index.left_open()).map(|_| super::solver::engine::outside());
     mint_ask(question, receiver, args, arity, demand, answer, otherwise)
+}
+
+/// Whether all a stored system says is the question it was stored for, asked
+/// of the index on what the asker passes. `Some` holds what the file itself
+/// makes of the key (`AskCall::otherwise`).
+fn asks_itself(t: &InferredType, q: &ReducerQuery) -> Option<Option<InferredType>> {
+    use super::solver::engine as eng;
+    let asked = t.passes_named().into_iter().next().filter(|_| t.is_unsolved_name()).and_then(eng::aux_of)?;
+    let eng::AuxOp::Ask(ask) = &asked.op else { return None };
+    let as_passed = (!ask.on_receiver || asked.base == eng::free(0)) && ask.args.iter().zip(1..).all(|(a, k)| *a == eng::free(k));
+    let own = ask.question == question_of(q.attachment, q) && as_passed;
+    let closed = ask.otherwise.iter().all(|t| t.passes_named().is_empty());
+    (own && closed).then(|| ask.otherwise.clone())
 }
 
 fn mint_ask(

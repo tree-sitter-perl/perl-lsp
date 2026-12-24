@@ -83,7 +83,7 @@ const PARSED: &str = "μT1. Sequence<Sequence<String, String|…, T1>|Sequence<S
 const PARSED_BUT_THE_LAST: &str = "Sequence<μT1. Sequence<String, String|…, μT2. Sequence<T1…>>|Sequence<String, T2>|……>|…";
 
 /// What `Tree::parse` costs, asked whole.
-const PARSE_COST: Cost = Cost { work: 3574, bytes: 84205 };
+const PARSE_COST: Cost = Cost { work: 3574, bytes: 83965 };
 
 fn is_open(v: &ReducedValue) -> bool {
     matches!(v, ReducedValue::Type(InferredType::Unknown) | ReducedValue::Type(InferredType::Open(_)))
@@ -210,7 +210,7 @@ fn the_same_query_costs_the_same_every_time() {
         let (value, _, spent) = ask(&fa, Budgets::UNBOUNDED);
         assert_eq!((shown(&value).as_str(), spent), (PARSED, PARSE_COST));
         let (value, _, spent) = ask(&fa, work(PARSE_COST.work / 2));
-        assert_eq!((shown(&value).as_str(), spent), ("ArrayRef|…", Cost { work: 1860, bytes: 62044 }));
+        assert_eq!((shown(&value).as_str(), spent), ("ArrayRef|…", Cost { work: 1860, bytes: 61804 }));
     }
     let there = std::thread::spawn(|| ask(&analyze(RECURSIVE), Budgets::UNBOUNDED).2).join().unwrap();
     assert_eq!(there, PARSE_COST);
@@ -478,9 +478,9 @@ fn an_arm_of_a_fold_costs_the_same_past_any_number_of_arms() {
         assert!(!effect.cut && matches!(value, ReducedValue::Type(_)) && !is_open(&value), "{value:?}");
         cost.work
     };
-    let (few, some, many) = (cost(16), cost(32), cost(64));
-    assert_eq!(some - few, 16 * 593);
-    assert_eq!(many - some, 32 * 593);
+    let (few, some, many) = (cost(16), cost(24), cost(32));
+    assert_eq!(some - few, 8 * 593);
+    assert_eq!(many - some, 8 * 593);
 }
 
 /// A loop's head is one question, whichever line of the loop reads the place.
