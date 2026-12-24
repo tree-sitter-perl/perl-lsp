@@ -292,7 +292,8 @@ fn branch_arms_disagree_fold_to_a_union() {
     let reg = ReducerRegistry::with_defaults();
     let att = WitnessAttachment::BranchArm(span(0, 0, 0, 0));
     let q = ReducerQuery::new(&att, None);
-    assert_eq!(reg.query(&bag, &q), ReducedValue::Type(crate::model::file_analysis::join(&InferredType::Numeric, &InferredType::String, &crate::model::file_analysis::Unordered)));
+    let ReducedValue::Type(t) = reg.query(&bag, &q) else { panic!("no type") };
+    assert_eq!(crate::model::file_analysis::format_type_shape(&t), "Numeric|String");
 }
 
 // Edge-shaped branch arm: walker emits `Edge(Variable{...})` for a
