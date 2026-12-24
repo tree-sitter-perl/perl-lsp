@@ -54,6 +54,7 @@ mod const_fold_tests;
 mod union_tests;
 mod alias_groups_tests;
 mod runs_now_tests;
+mod shared_end_tests;
 mod list_reads_tests;
 mod list_operations_tests;
 mod effect_gate_tests;

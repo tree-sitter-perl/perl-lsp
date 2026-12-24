@@ -661,10 +661,11 @@ impl<'v> JoinPlan<'v> {
     /// of its arms. Each arm after the first begins from the value
     /// entering its construct, so an arm never sees a sibling's write,
     /// whether or not the language makes an arm a scope. A write held to
-    /// a scope (`written_in`, an arm that is a block) is already gone where
-    /// the next arm begins, and needs no entry there. A path on which the variable is not yet bound
+    /// a scope (`held_in`, an arm that is a block), it and every construct
+    /// inside the branch that carries it out, is already gone where the next
+    /// arm begins, and needs no entry there. A path on which the variable is not yet bound
     /// reaches no read of it.
-    pub fn branch_joins(&self, c: &'v Construct, bound_from: Option<Point>, written_in: Span, written: Span, writes: Writes<'_>) -> Vec<BranchJoin> {
+    pub fn branch_joins(&self, c: &'v Construct, bound_from: Option<Point>, held_in: &WriteScopes, written: Span, writes: Writes<'_>) -> Vec<BranchJoin> {
         use crate::model::witnesses::JoinRole;
         let bound = |p: &Point| bound_from.is_none_or(|b| b <= *p);
         let (after, reached) = self.after_join(c, bound_from, writes);
@@ -674,6 +675,7 @@ impl<'v> JoinPlan<'v> {
         // A try it reaches joins its own arms (`try_joins`).
         for k in reached.into_iter().filter(|k| k.kind == ControlKind::Branch && contains(k.span, written)) {
             let entry = entry_point(k);
+            let written_in = held_in.inside(k);
             // The first arm starts where the test leaves the variable; the arm
             // holding the write and each one after it start over from the
             // entering value. A write in the test runs before every arm, so it
@@ -1737,7 +1739,7 @@ impl super::FileAnalysis {
         untraced: &[UntracedWrite],
     ) {
         use super::{Binding, Place};
-        use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment, WitnessPayload, WitnessSource, JOIN_SOURCE};
+        use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let mut view = std::borrow::Cow::Borrowed(view);
         // A call gates: its callee's own file says how it ends, read on the
         // effect lane at query time.
@@ -1827,14 +1829,7 @@ impl super::FileAnalysis {
         }
         let mut minted: HashSet<(Place, Span, JoinRole)> = HashSet::new();
         let mut joins: Vec<Witness> = Vec::new();
-        let source = || WitnessSource::Builder(JOIN_SOURCE.into());
-        let lands_at = |att: &WitnessAttachment, join: &WitnessAttachment, lands: &[Point], out: &mut Vec<Witness>| {
-            for &p in lands {
-                for payload in [WitnessPayload::Reset, WitnessPayload::Edge(join.clone())] {
-                    out.push(Witness { attachment: att.clone(), source: source(), payload, span: Span { start: p, end: p } });
-                }
-            }
-        };
+        let mut landings = Landings::default();
         let bound: Vec<(Place, super::ScopeId)> = rows
             .iter()
             .map(|w| {
@@ -1858,15 +1853,16 @@ impl super::FileAnalysis {
                 _ => None,
             };
             let site = WriteSite { place, at, scope: w.scope, home: *home, bound_from, written: w.token, writes: Writes::of(&writes_of[place]) };
-            for (scope, join, lands, arms) in self.write_joins(&plan, &site, &mut minted) {
-                let att = WitnessAttachment::Variable { name: w.name.clone(), scope };
-                lands_at(&att, &join, &lands, &mut joins);
+            for (scope, join, arms) in self.write_joins(&plan, &site, &mut minted) {
+                landings.add(&WitnessAttachment::Variable { name: w.name.clone(), scope }, place, &join);
                 joins.extend(arms);
             }
         }
+        joins.extend(landings.into_witnesses());
         // A member's writes join it as a variable's do; its place is its
         // own attachment, with no name to bind.
         let mut member_joins: Vec<Witness> = Vec::new();
+        let mut landings = Landings::default();
         for (store, home) in &stores {
             let site = WriteSite {
                 place: &store.place,
@@ -1877,11 +1873,13 @@ impl super::FileAnalysis {
                 written: store.token,
                 writes: Writes::of(&writes_of[&store.place]),
             };
-            for (_, join, lands, arms) in self.write_joins(&plan, &site, &mut minted) {
-                lands_at(&WitnessAttachment::Place(Box::new(store.place.clone())), &join, &lands, &mut member_joins);
+            let read = WitnessAttachment::Place(Box::new(store.place.clone()));
+            for (_, join, arms) in self.write_joins(&plan, &site, &mut minted) {
+                landings.add(&read, &store.place, &join);
                 member_joins.extend(arms);
             }
         }
+        member_joins.extend(landings.into_witnesses());
 
         // A test changes nothing a place holds, so its joins hold as
         // regions, and where one answers nothing the value coming in stands.
@@ -1938,25 +1936,33 @@ impl super::FileAnalysis {
 
     /// The branch and loop joins a write makes of its place, out to the
     /// place's binding (or the callable the write runs in): each with the
-    /// scope it is held to, the points it lands at, and its arms.
+    /// scope it is held to and its arms' facts.
     fn write_joins(
         &self,
         plan: &JoinPlan<'_>,
         site: &WriteSite<'_>,
         minted: &mut HashSet<(super::Place, Span, crate::model::witnesses::JoinRole)>,
-    ) -> Vec<(super::ScopeId, crate::model::witnesses::WitnessAttachment, Vec<Point>, Vec<crate::model::witnesses::Witness>)> {
+    ) -> Vec<(super::ScopeId, BranchJoin, Vec<crate::model::witnesses::Witness>)> {
         use crate::model::witnesses::WitnessAttachment;
         let reach = Reach::of(&self.scopes, site.scope, site.home);
-        let holding = plan
+        let holding: Vec<&Construct> = plan
             .arms_holding(site.at)
             .filter(|(_, a)| contains(a.span, site.written))
             .take_while(|(_, a)| contains(reach.within, a.span))
             .filter(|(c, _)| !plan.is_lifted(c) && contains(reach.within, c.span))
-            .filter(|(c, _)| site.bound_from.is_none_or(|b| !plan.binds_each_pass(c, b)));
+            .filter(|(c, _)| site.bound_from.is_none_or(|b| !plan.binds_each_pass(c, b)))
+            .map(|(c, _)| c)
+            .collect();
         let mut out = Vec::new();
-        for (c, _) in holding {
+        // The scope the write is held to, and the one around each construct
+        // that carries it out.
+        let held_in = WriteScopes {
+            write: self.scopes[site.scope.0 as usize].span,
+            carried: holding.iter().map(|c| (c.span, self.scopes[reach.holding_scope(&self.scopes, c.span).0 as usize].span)).collect(),
+        };
+        for c in holding {
             let found = match c.kind {
-                ControlKind::Branch => plan.branch_joins(c, site.bound_from, self.scopes[site.scope.0 as usize].span, site.written, site.writes),
+                ControlKind::Branch => plan.branch_joins(c, site.bound_from, &held_in, site.written, site.writes),
                 ControlKind::Loop { .. } => plan.loop_joins(c, site.bound_from, site.writes, false),
                 ControlKind::Try { .. } => plan.try_joins(c, site.bound_from, site.writes),
                 ControlKind::Block { .. } => plan.block_joins(c, site.bound_from, site.writes),
@@ -1964,16 +1970,86 @@ impl super::FileAnalysis {
             // Held to the scope around the construct, so a sibling block
             // never sees them.
             let scope = reach.joins_scope(&self.scopes, c.span, &found);
-            for BranchJoin { role, of, lands, arms } in found {
-                if !minted.insert((site.place.clone(), of, role)) {
+            for join in found {
+                if !minted.insert((site.place.clone(), join.of, join.role)) {
                     continue;
                 }
-                let join = WitnessAttachment::Join { place: Box::new(site.place.clone()), of, role };
-                let arms = join_arms(&join, site.place, &arms, &Proofs::new());
-                out.push((scope, join, lands, arms));
+                let att = WitnessAttachment::Join { place: Box::new(site.place.clone()), of: join.of, role: join.role };
+                let arms = join_arms(&att, site.place, &join.arms, &Proofs::new());
+                out.push((scope, join, arms));
             }
         }
         out
+    }
+}
+
+/// The scopes a write is held to on its way out of the constructs around it.
+pub struct WriteScopes {
+    /// The scope the write is made in.
+    pub write: Span,
+    /// Each construct holding the write, and the scope around it, where the
+    /// construct's join leaves what was written.
+    pub carried: Vec<(Span, Span)>,
+}
+
+impl WriteScopes {
+    /// The scope holding what the write leaves inside `k`.
+    fn inside(&self, k: &Construct) -> Span {
+        self.carried
+            .iter()
+            .filter(|(of, _)| *of != k.span && contains(k.span, *of))
+            .fold(self.write, |held, &(_, around)| if contains(around, held) { around } else { held })
+    }
+}
+
+/// Where joins land: each as a write of its place (`Reset` and the edge to
+/// the join).
+///
+/// A construct that ends where one inside it does (`$f or do { … }`,
+/// `eval { … }`) lands its join on the same point. The outer one's paths
+/// hold every path of the inner one, so it alone says what the place holds
+/// there: a read takes both as facts of one point, and the inner one's
+/// narrower answer would stand for the whole.
+#[derive(Default)]
+pub struct Landings(Vec<Landing>);
+
+struct Landing {
+    /// The place as the read spells it.
+    read: crate::model::witnesses::WitnessAttachment,
+    place: super::Place,
+    of: Span,
+    role: crate::model::witnesses::JoinRole,
+    at: Point,
+}
+
+impl Landings {
+    /// `join` of `place` lands at each of its points, read as `read`.
+    pub fn add(&mut self, read: &crate::model::witnesses::WitnessAttachment, place: &super::Place, join: &BranchJoin) {
+        self.0.extend(join.lands.iter().map(|&at| Landing { read: read.clone(), place: place.clone(), of: join.of, role: join.role, at }));
+    }
+
+    pub fn into_witnesses(self) -> Vec<crate::model::witnesses::Witness> {
+        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource, JOIN_SOURCE};
+        let mut here: HashMap<(&super::Place, Point), Vec<Span>> = HashMap::new();
+        for l in &self.0 {
+            here.entry((&l.place, l.at)).or_default().push(l.of);
+        }
+        let stands: Vec<bool> =
+            self.0.iter().map(|l| !here[&(&l.place, l.at)].iter().any(|&of| of != l.of && contains(of, l.of))).collect();
+        self.0
+            .into_iter()
+            .zip(stands)
+            .filter(|(_, stands)| *stands)
+            .flat_map(|(Landing { read, place, of, role, at }, _)| {
+                let join = WitnessAttachment::Join { place: Box::new(place), of, role };
+                [WitnessPayload::Reset, WitnessPayload::Edge(join)].map(|payload| Witness {
+                    attachment: read.clone(),
+                    source: WitnessSource::Builder(JOIN_SOURCE.into()),
+                    payload,
+                    span: Span { start: at, end: at },
+                })
+            })
+            .collect()
     }
 }
 
