@@ -42,7 +42,6 @@ pub fn workspace_surface(conn: &Connection, path: &str) -> Option<crate::model::
     super::load_surface(conn, path).or_else(|| {
         crate::util::ghost_stats::count("surface.projected_from_row");
         let fa = super::load_one_diag(conn, path, true).ok()?;
-        let _answer_memo = crate::model::witnesses::FoldMemoScope::enter();
         Some(crate::model::surface::Surface::project(&fa))
     })
 }
@@ -82,7 +81,6 @@ pub fn repair_surfaces_slice(conn: &Connection, paths: &[String]) -> usize {
             // decode would project a smaller file than the one on disk.
             let fa = super::load_one_diag(conn, path, true).ok()?;
             let depth = row_depth(conn, path);
-            let _answer_memo = crate::model::witnesses::FoldMemoScope::enter();
             let surface = crate::model::surface::Surface::project_at(&fa, depth);
             match super::encode_surface(&surface) {
                 Some(bytes) if !bytes.is_empty() => Some((path, bytes)),

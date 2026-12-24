@@ -228,6 +228,9 @@ pub(crate) fn print_usage() {
     eprintln!();
     eprintln!("REFACTORING:");
     eprintln!("  perl-lsp --rename <root> <file> <line> <col> <new>     Cross-file rename");
+    eprintln!("    [--override-scope hierarchy|dispatch]                rename a method with its overrides");
+    eprintln!("                                                         (default), or only the calls that");
+    eprintln!("                                                         reach the one at the cursor");
     eprintln!("  perl-lsp --workspace-symbol <root> <query>             Search symbols");
     eprintln!("  perl-lsp --batch <root>                                Stream JSONL queries (one startup, many)");
     eprintln!();
@@ -315,7 +318,6 @@ fn cli_full_startup(root: &str) -> (open_docs::OpenDocs, module_index::ModuleInd
     // Indexing without the index (bridge-less) is what forced callers to
     // hand-roll their own `index_workspace_with_index`, and they drifted.
     let module_index = module_index::ModuleIndex::new_for_cli();
-    module_index.mark_long_lived_from_env();
     // Wake the headless resolver: it blocks on this channel for the
     // map's name listing + SQLite warm.
     module_index.set_workspace_root(Some(&ws_root));

@@ -2,7 +2,7 @@
 //! gated emissions, dispatch/guard resolution, enrichment indices.
 
 use super::*;
-use crate::model::witnesses::Reads;
+use crate::model::witnesses::{BagType, Reads};
 
 /// How many copies (`my $y = $x`) `hoped_read` follows back to the read.
 const MAX_HOPED_COPIES: usize = 8;
@@ -53,7 +53,7 @@ impl FileAnalysis {
             // rule's static type.
             let agreed = crate::model::file_analysis::join_all(&shapes, &self.type_order(module_index))
                 .filter(InferredType::is_settled)
-                .unwrap_or_else(|| m.fallback.clone());
+                .unwrap_or_else(|| m.fallback.0.clone());
             // Anchored at the parameter's binding token (a write marker at
             // its declaration retires what lies strictly before it), else
             // the scope's start.
@@ -66,7 +66,7 @@ impl FileAnalysis {
                 variable: m.variable.clone(),
                 scope: m.scope,
                 constraint_span: span,
-                inferred_type: agreed,
+                inferred_type: BagType(agreed),
             });
         }
     }
@@ -303,7 +303,7 @@ impl FileAnalysis {
                     mint.witnesses.push(Witness {
                         attachment: WitnessAttachment::Symbol(id),
                         source: WitnessSource::Plugin(em.plugin_id.clone()),
-                        payload: WitnessPayload::InferredType(rt.clone()),
+                        payload: WitnessPayload::InferredType(BagType(rt.clone())),
                         span: gs.span,
                     });
                     if matches!(gs.kind, SymKind::Method | SymKind::Sub) {
@@ -574,7 +574,7 @@ impl FileAnalysis {
                     variable: variable.to_string(),
                     scope: binding.scope,
                     constraint_span: binding.span,
-                    inferred_type: rt.clone(),
+                    inferred_type: BagType(rt.clone()),
                 });
             }
         }
@@ -866,6 +866,65 @@ impl FileAnalysis {
         out
     }
 
+    /// Each class test ([`AccessKind::Test`]) naming a class nothing
+    /// declares, where a class that is declared has nearly its name: the
+    /// same but for case (`B::Special`, `B::SPECIAL`), or the same last part
+    /// at the same depth under the same top (`PPI::Token::Subscript`,
+    /// `PPI::Structure::Subscript`). An undeclared name with no such
+    /// neighbour is most often a module not installed or a class made at run
+    /// time, so it says nothing (`docs/adr/class-tests.md`).
+    pub fn misspelled_class_tests(&self, module_index: Option<&dyn CrossFileLookup>) -> Vec<MisspelledClass> {
+        use super::split_qualified;
+        use crate::model::conventions::nearly_same_name;
+        use std::collections::{BTreeMap, HashMap};
+        let names = self.names();
+        let declared = |c: &str| super::ancestry::class_declared(c, self.symbols(), module_index);
+        // The namespace is asked first: its file is often what declares the
+        // class, and asking lands it.
+        let missing: Vec<&Ref> = self
+            .refs()
+            .iter()
+            .filter(|r| r.access == AccessKind::Test)
+            .filter(|r| split_qualified(&r.target_name, names).0.is_some_and(|ns| !ns.is_empty() && declared(ns)))
+            .filter(|r| !declared(&r.target_name))
+            .collect();
+        let Some(index) = module_index.filter(|_| !missing.is_empty()) else { return Vec::new() };
+        let leaf = |name: &str| split_qualified(name, names).1.to_lowercase();
+        // One pass over the names, however many tests ask. A class given its
+        // parents by name (`@B::SPECIAL::ISA = ...`) has no `package` to be
+        // declared by, and is there all the same.
+        let mut alike: HashMap<String, BTreeMap<String, bool>> =
+            missing.iter().map(|r| (leaf(&r.target_name), Default::default())).collect();
+        let mut meet = |name: &str, extends: bool| {
+            if let Some(alike) = alike.get_mut(&leaf(name)) {
+                *alike.entry(name.to_string()).or_default() |= extends;
+            }
+        };
+        index.for_each_class_name(&mut |name| meet(name, false));
+        let mut extending = |fa: &FileAnalysis| {
+            fa.package_parent_edges().filter(|(_, parents)| !parents.is_empty()).for_each(|(c, _)| meet(c, true))
+        };
+        extending(self);
+        index.for_each_cached_file(&mut |file| extending(&file.analysis));
+        missing
+            .into_iter()
+            .filter_map(|r| {
+                let alike = alike.get(&leaf(&r.target_name))?;
+                // Installed though nothing landed it, or made by its `@ISA`.
+                if alike.contains_key(&r.target_name) {
+                    return None;
+                }
+                let near: Vec<String> = alike
+                    .iter()
+                    .filter(|(c, _)| nearly_same_name(&r.target_name, c, names))
+                    .filter(|(c, extends)| **extends || declared(c))
+                    .map(|(c, _)| c.clone())
+                    .collect();
+                (!near.is_empty()).then(|| MisspelledClass { span: r.span, name: r.target_name.clone(), near })
+            })
+            .collect()
+    }
+
     /// D3/D4: each recorded guard whose outcome is constant given its
     /// subject's prior (pre-guard) type — redundant (always-true) or
     /// contradictory (always-false). Only fires on a *confident* prior type
@@ -893,7 +952,7 @@ impl FileAnalysis {
                 }
             }
             let Some(prior) = self
-                .subject_value_at(&g.subject, crate::model::witnesses::ReadPoint::position(g.before_point), module_index)
+                .subject_value_at(&g.subject, crate::model::witnesses::ReadPoint::position(g.read_at), module_index)
                 .filter(InferredType::is_known)
             else {
                 continue;
@@ -913,7 +972,7 @@ impl FileAnalysis {
                     Undefness::MayBeUndef | Undefness::MayBeMissing | Undefness::Unsaid => continue,
                 },
                 // Rep `ref…eq` guards (HASH/ARRAY/CODE) name no class — residual.
-                GuardPredicate::IsType(tested, ClassTest::InstanceOf) => {
+                GuardPredicate::IsType(BagType(tested), ClassTest::InstanceOf) => {
                     let Some(target) = tested.class_name() else { continue };
                     let classes = self.dispatch_classes_of(&prior, module_index);
                     if self.answers_isa_itself(&classes, module_index) {
@@ -927,7 +986,7 @@ impl FileAnalysis {
                         IsA::Unsaid => continue,
                     }
                 }
-                GuardPredicate::IsType(tested, ClassTest::Exactly) => {
+                GuardPredicate::IsType(BagType(tested), ClassTest::Exactly) => {
                     let Some(target) = tested.class_name() else { continue };
                     if !prior.is_never_exactly(target, &ctx) {
                         continue;

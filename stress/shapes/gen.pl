@@ -4,7 +4,6 @@
 use strict;
 use warnings;
 my $lib = shift // 'lib';
-sub emit_as { my ($file, $text) = @_; open my $fh, '>', "$lib/$file" or die $!; print $fh $text; close $fh }
 sub emit { my ($name, $body) = @_; open my $fh, '>', "$lib/$name.pm" or die $!; print $fh "package $name;\nsub new { bless {}, shift }\n$body\n1;\n"; close $fh }
 
 # A chain of N subs, each holding the next one's answer under FAN keys.
@@ -24,11 +23,11 @@ emit('Chain3', chain(320, 3, '{ end => 1 }'));
 emit('ChainRing2', chain(320, 2, '{ end => 1, back => $self->f0 }'));
 emit('ChainRing3', chain(320, 3, '{ end => 1, back => $self->f0 }'));
 
-# A chain of literals in one sub.
-{
+# A chain of literals in one sub, at two lengths.
+for my $n (40, 320) {
     my $body = "sub lit { my \$self = shift;\n    my \$v0 = { end => 1 };\n";
-    $body .= "    my \$v$_ = { a => \$v@{[$_ - 1]}, b => \$v@{[$_ - 1]}, c => [ \$v@{[$_ - 1]}, \$v@{[$_ - 1]} ] };\n" for 1 .. 320;
-    emit('ChainLit', $body . "    return \$v320;\n}\n");
+    $body .= "    my \$v$_ = { a => \$v@{[$_ - 1]}, b => \$v@{[$_ - 1]}, c => [ \$v@{[$_ - 1]}, \$v@{[$_ - 1]} ] };\n" for 1 .. $n;
+    emit("ChainLit$n", $body . "    return \$v$n;\n}\n");
 }
 
 # A chain grown by key writes.
@@ -119,39 +118,32 @@ for my $n (2, 3, 60) {
     emit('SharedLexical', $out);
 }
 
-# The same file lexical read in arms (49_SSCam.pm's opcode parsers): each of
-# K subs reads M parts of it in each of A if/elsif arms. A read through a
-# level vivifies that level, so every reading sub writes the lexical too and
-# every read sits on the cycle through all K subs; a read the work budget
-# cuts is walked again by the next one.
-{
-    my ($k, $arms, $m) = (20, 3, 5);
-    my $out = "my %own;\nsub load { my (\$j) = \@_; \$own{T} = decode_json(\$j); }\n";
-    for my $i (1 .. $k) {
-        $out .= "sub p$i { my (\$h) = \@_;\n";
-        for my $a (1 .. $arms) {
-            $out .= '    ' . ($a == 1 ? 'if' : 'elsif') . " (\$h->{op} == $a) {\n";
-            $out .= "        my \$v$_ = \$own{T}{data}{k${i}_$_};\n" for 1 .. $m;
-            $out .= "    }\n";
-        }
-        $out .= "}\n";
-    }
-    emit('SharedLexicalArms', $out);
-}
-
 # One variable handed to N calls with a use of it after each: every read
 # past a write must find its window, its markers and its uses from the
 # variable's order, not by walking each of its N facts.
-{
-    my $n = 10000;
-    emit('ManyUses', "sub run { my (\$h) = \@_;\n" . join('', map { "    ManyUses::Ext::log_it(\$h, $_);\n    my \$v$_ = \$h->{k$_};\n" } 1 .. $n) . "    return \$h;\n}\n");
+for my $n (1000, 10000) {
+    emit("ManyUses$n", "sub run { my (\$h) = \@_;\n" . join('', map { "    ManyUses::Ext::log_it(\$h, $_);\n    my \$v$_ = \$h->{k$_};\n" } 1 .. $n) . "    return \$h;\n}\n");
 }
 
-# One variable of the file that each of N subs, or a member that each of N
-# inline methods, writes and reads: every body may see every write, so N
-# bodies that each list them all make N x N arms.
+# One literal wider than a value store keeps, joined with another value by
+# each of N subs: a store emptied after every join lays the literal N times.
 {
-    my $n = 1000;
-    emit('SharedWrites', "my \$x = 0;\n" . join('', map { "sub f$_ { \$x = $_; return \$x }\n" } 1 .. $n));
-    emit_as('SharedWrites.cpp', "class A {\n    int x;\npublic:\n" . join('', map { "    int f$_() { x = $_; return x; }\n" } 1 .. $n) . "};\n");
+    my ($k, $n) = (6000, 24);
+    emit('WideLiteral', "sub base { my \$b = {\n" . join('', map { "  k$_ => { a$_ => 1, b$_ => 's', c => [1, 's'] },\n" } 1 .. $k) . "};\n    return \$b;\n}\n"
+        . join('', map { "sub u$_ { my (\$c) = \@_; my \$r = \$c ? base() : { y => 1 }; return \$r; }\n" } 1 .. $n));
+}
+
+# What a call or an escape hands out is opened at every later read, so each of
+# these grows with the square of N where a read opens or lays one at a time
+# what the reads before it did already. Two sizes of each, so its rows bound
+# the growth as well as the work.
+for my $n (40, 160) {
+    my $chain = sub { join '->', '$s', map { "a$_(" . $_[0]->($_) . ')' } 0 .. $n - 1 };
+    # A chain of N calls handed the same two parts, two parts in turn, and
+    # two keys of a hash that no other call is handed.
+    emit("ChainSame$n", "sub r { my \$s = shift; return " . $chain->(sub { '$_[0], $_[1]' }) . "; }\n");
+    emit("ChainTurn$n", "sub r { my \$s = shift; return " . $chain->(sub { '$_[' . $_[0] % 2 . ']' }) . "; }\n");
+    emit("ChainKeys$n", "sub r { my \$s = shift; my (\$h) = \@_; return " . $chain->(sub { "\$h->{k$_[0]}, \$h->{k@{[$_[0] * 7 % $n]}}" }) . "; }\n");
+    # N lines, each storing what an unknown sub makes of two keys of one hash.
+    emit("StoredCalls$n", "sub r { my \$s = shift; my (\$h) = \@_;\n" . join('', map { "    \$h->{r$_} = StoredCalls::Ext::fmt(\$h->{k$_}, \$h->{k@{[$_ * 7 % $n]}});\n" } 0 .. $n - 1) . "    return \$h; }\n");
 }

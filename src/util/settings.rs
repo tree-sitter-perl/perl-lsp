@@ -183,6 +183,9 @@ settings! {
         GhostReemitMilliseconds = "PERL_LSP_GHOST_REEMIT_MILLISECONDS",
         Probes = "PERL_LSP_PROBES",
         GhostTrace = "PERL_LSP_GHOST_TRACE",
+        /// `<prefix>=<n>[,<prefix>=<n>…]`: stop the run, its counters
+        /// written, once the counters under any prefix pass its n.
+        GhostLimit = "PERL_LSP_GHOST_LIMIT",
         GhostJson = "PERL_LSP_GHOST_JSON",
         GhostJsonDir = "PERL_LSP_GHOST_JSON_DIR",
         TimingsJson = "PERL_LSP_TIMINGS_JSON",
@@ -248,25 +251,19 @@ impl Host {
 }
 
 settings! {
-    /// Settings that pick between two behaviours, each kept only until the
-    /// owner rules on it. Nothing new belongs here.
-    PendingRuling {
-        /// `reverse`: the order `--equiv-dump` asks its questions in.
+    /// What the test harnesses set, and no user should. One makes a check
+    /// stricter or changes a debug dump; none may change an answer.
+    TestNet {
+        /// `reverse`: `--equiv-dump` asks its questions last first.
         EquivAskOrder = "PERL_LSP_EQUIV_ASK_ORDER",
-        /// The CLI's rename scope.
-        RenameScope = "PERL_LSP_RENAME_SCOPE",
-        /// Makes the residency tripwire a panic.
+        /// `1`: a broken residency invariant panics instead of degrading.
         StrictResidency = "PERL_LSP_STRICT_RESIDENCY",
-        /// SQLite's synchronous level.
-        SqliteSync = "PERL_LSP_SQLITE_SYNC",
-        /// `1`: a one-shot run behaves as a server.
-        LongLived = "PERL_LSP_LONG_LIVED",
     }
 }
 
-impl PendingRuling {
-    pub fn choice(self) -> Option<String> {
-        self.text()
+impl TestNet {
+    pub fn is(self, word: &str) -> bool {
+        self.text().as_deref() == Some(word)
     }
 }
 

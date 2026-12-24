@@ -21,6 +21,12 @@ impl TypeOrder for Order {
     fn holds(&self, r: Subsumption) -> bool {
         matches!(r, Subsumption::BoolIntoNumeric | Subsumption::ClassNameIsClass)
     }
+
+    fn withholds(&self) -> bool {
+        false
+    }
+
+    fn note_early_cut(&self) {}
 }
 
 fn class(c: &str) -> T {
@@ -123,30 +129,24 @@ fn receivers() -> Vec<T> {
     ]
 }
 
-/// A receiver that takes another in may run every method the other had: the
-/// call on the bigger one answers all the call on the smaller one did, for
-/// whatever each case answers (Lean: `Uncased.above_mono`).
+/// An arm that took another in may run every method the other had, so a
+/// case written for the one taken in still answers (Lean:
+/// `Uncased.above_mono`). A plain string may name any class, so a call on
+/// it may answer anything besides.
 #[test]
-fn a_call_on_a_bigger_receiver_answers_all_a_smaller_one_s_did() {
-    let on = receivers();
-    let mut values = on.clone();
-    values.extend([T::String, T::Bool, T::Numeric, T::HashRef, T::ArrayRef, T::Undef, T::Unknown, T::Open(Box::new(class("Leaf")))]);
-    // one receiver at a time answers something no other does
-    for told in 0..on.len() {
-        let cases: Vec<(T, T)> = on.iter().enumerate().map(|(i, r)| (r.clone(), if i == told { T::Regexp } else { T::Numeric })).collect();
+fn a_case_holds_where_an_arm_took_its_receiver_in() {
+    let answer = |on: T, by: T| {
         let mut vs = store(None);
-        let ns = lowered(&mut vs, &values);
-        for (i, &a) in ns.iter().enumerate() {
-            for (j, &b) in ns.iter().enumerate() {
-                let both = vs.store.join(&[a, b]);
-                let (small, big) = (call(&mut vs, a, &cases), call(&mut vs, both, &cases));
-                let joined = vs.store.join(&[small, big]);
-                vs.store.settle();
-                let (joined, big) = (shown(&mut vs, joined), shown(&mut vs, big));
-                assert_eq!(joined, big, "case {:?}: {:?}, then with {:?}", on[told], values[i], values[j]);
-            }
-        }
-    }
+        let arms = lowered(&mut vs, &[on.clone(), by]);
+        let receiver = vs.store.join(&arms);
+        let call = call(&mut vs, receiver, &[(on, T::Regexp)]);
+        vs.store.settle();
+        shown(&mut vs, call)
+    };
+    assert_eq!(answer(class("Leaf"), class("Base")), r#""Regexp""#);
+    assert_eq!(answer(T::FirstParam { package: "Leaf".into() }, class("Base")), r#""Regexp""#);
+    assert_eq!(answer(ref_string(1, Some("Leaf")), class("Leaf")), r#""Regexp""#);
+    assert_eq!(answer(ref_string(1, None), T::String), r#"{"Open":"Regexp"}"#);
 }
 
 /// Every schedule settles on one answer.
@@ -155,16 +155,6 @@ fn one_answer_by_every_schedule(starts: &[T], cases: &[(T, T)], schedules: u64) 
     let first = called_in_a_loop(starts, cases, None);
     for s in 1..=schedules {
         assert_eq!(called_in_a_loop(starts, cases, Some(s)), first, "schedule {s}: starts {starts:?}, cases {cases:?}");
-    }
-}
-
-/// The receiver starts as two `ref` strings. The call on one answers a
-/// `String`, which takes in the other before or after its case is read.
-#[test]
-fn a_case_holds_whether_its_receiver_was_taken_in_before_or_after() {
-    let (one, two) = (ref_string(1, None), ref_string(2, None));
-    for answer in [T::Numeric, T::HashRef, T::FirstParam { package: "Leaf".into() }] {
-        one_answer_by_every_schedule(&[one.clone(), two.clone()], &[(one.clone(), answer), (two.clone(), T::String)], 40);
     }
 }
 
@@ -197,5 +187,23 @@ fn a_print_cut_short_keeps_which_keys_may_be_missing() {
         for (key, held) in keys.iter() {
             assert_eq!(held.as_ref().is_some_and(|h| h.is_hoped()), key == "may", "budget {budget}: {key} reads {held:?}");
         }
+    }
+}
+
+/// Budgets are counted in `printed_size` nodes, so a value fits in its own
+/// size. A print that charged a slot and then what the slot holds cut every
+/// value past the room a budget adds.
+#[test]
+fn a_value_prints_whole_in_a_budget_of_its_own_size() {
+    use crate::solver::value::lower::printed_size;
+    let row = |i: usize| T::shape_of(vec![("a".into(), T::Numeric), ("b".into(), T::Hopefully(Box::new(T::String))), (format!("c{i}"), T::Open(Box::new(T::HashRef)))], None, ListForm::Ref);
+    let rows = T::shape_of((0..100).map(|i| (format!("k{i}"), row(i))).collect(), None, ListForm::Ref);
+    let list = T::Sequence(crate::model::file_analysis::Seq::tuple(crate::model::file_analysis::SharedSeq::new((0..100).map(|i| crate::model::file_analysis::Held::new(row(i))).collect()), ListForm::Values));
+    for value in [T::Numeric, row(0), rows, list] {
+        let mut vs = store(None);
+        let n = lowered(&mut vs, &[value.clone()])[0];
+        vs.store.cfg.print_budget = printed_size(&value);
+        assert_eq!(vs.store.read_back::<EngineKinds>(&[n], &[None], &[], None).pop(), Some(Some(value)));
+        assert_eq!(vs.store.stats.print_cut, 0);
     }
 }

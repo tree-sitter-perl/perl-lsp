@@ -28,9 +28,9 @@ of comparing its name against a per-language list. `CONSTRUCTOR`,
 `__construct`, every method declared without a body, and a class whose
 body declares a catch-all. Perl mints the first two where it mints the
 symbol, from its `new` convention and from a role's `requires`. A Perl
-named sub's first parameter is the receiver only where its body reads it
-as one, which the build does not know: it carries no flag, and readers ask
-`FileAnalysis::is_receiver`, which reads the flag or asks the body.
+named sub's first parameter is a guessed receiver
+(`Invocant::Guessed`): it carries no flag, and readers ask
+`FileAnalysis::is_receiver`, which reads the flag or the guess.
 `SCOPE_WIDE` is the kind of def that minted it: a variable `@def.assigned`
 declares is in force across its scope, so the binding rule
 (`variable_use`) reads it off the symbol.

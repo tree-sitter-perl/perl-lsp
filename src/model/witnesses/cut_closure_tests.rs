@@ -24,7 +24,7 @@ fn witness(row: usize, col: usize, payload: WitnessPayload) -> Witness {
 /// lands before its value. `read(0)` is the `A`.
 fn self_cycling_chain(links: usize) -> WitnessBag {
     let mut bag = WitnessBag::new();
-    bag.push(witness(0, 0, WitnessPayload::InferredType(InferredType::ClassName("A".into()))));
+    bag.push(witness(0, 0, WitnessPayload::InferredType(BagType(InferredType::ClassName("A".into())))));
     for i in 1..=links {
         bag.push(witness(i, 0, WitnessPayload::Edge(expr(i, 4))));
         bag.push(witness(i, 4, WitnessPayload::Edge(expr(i, 0))));

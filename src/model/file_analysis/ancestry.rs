@@ -198,9 +198,10 @@ pub fn ancestry_closed(
 }
 
 /// Whether a class of this name is declared in the file `symbols` are of, or
-/// in one the index has.
+/// in one the index has. A `use Foo` (`SymKind::Module`) asks for the class
+/// and declares nothing: the module may not be installed.
 pub fn class_declared(name: &str, symbols: &[Symbol], module_index: Option<&dyn CrossFileLookup>) -> bool {
-    symbols.iter().any(|s| matches!(s.kind, SymKind::Class | SymKind::Package | SymKind::Module) && s.name == name)
+    symbols.iter().any(|s| matches!(s.kind, SymKind::Class | SymKind::Package) && s.name == name)
         || module_index.is_some_and(|idx| idx.holds_class(name, Acquire::Land))
 }
 
@@ -259,6 +260,12 @@ impl TypeOrder for IsaOrder<'_> {
     fn holds(&self, rule: Subsumption) -> bool {
         self.rules.holds(rule)
     }
+
+    fn withholds(&self) -> bool {
+        false
+    }
+
+    fn note_early_cut(&self) {}
 }
 
 /// Does `class`, or any of its transitive ancestors (cross-file), satisfy

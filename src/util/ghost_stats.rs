@@ -233,6 +233,42 @@ pub fn count(tag: &str) {
     // AFTER the guard drops: the re-emit locks the same map, and this mutex
     // is not reentrant.
     maybe_reemit_attribution();
+    note_limit(tag, 1);
+}
+
+/// Ceilings on the counters under each of a few prefixes
+/// (`PERL_LSP_GHOST_LIMIT=hop.=900,work.steps=4000`), so a harness that knows
+/// how much work a run may do stops it the moment any count is past that,
+/// instead of waiting for it to finish or hit a wall. Each sum is one atomic
+/// beside the sharded maps: the maps are summed only at write.
+struct Limit {
+    prefix: String,
+    max: u64,
+    sum: AtomicU64,
+}
+
+fn limits() -> &'static [Limit] {
+    static L: OnceLock<Vec<Limit>> = OnceLock::new();
+    L.get_or_init(|| {
+        let Some(spelled) = Instrument::GhostLimit.spelled() else { return Vec::new() };
+        spelled
+            .split(',')
+            .filter_map(|one| {
+                let (prefix, max) = one.rsplit_once('=')?;
+                Some(Limit { prefix: prefix.to_string(), max: max.trim().parse().ok()?, sum: AtomicU64::new(0) })
+            })
+            .collect()
+    })
+}
+
+fn note_limit(tag: &str, n: u64) {
+    for l in limits() {
+        if tag.starts_with(&l.prefix) && l.sum.fetch_add(n, Ordering::Relaxed) + n > l.max {
+            eprintln!("ghost limit: the counters under `{}` passed {}", l.prefix, l.max);
+            // 3: neither a clean run (0), nor diagnostics (1), nor an error (2).
+            exit_flushed(3, "ghost-limit");
+        }
+    }
 }
 
 /// Process-start reference for the re-emit clock. An `Instant` cannot live in
@@ -282,6 +318,7 @@ pub fn count_by(tag: &str, n: u64) {
     scope_count(tag, n);
     with_shard(|s| bump(&mut s.counters, tag, n));
     maybe_reemit_attribution();
+    note_limit(tag, n);
 }
 
 // ---------------------------------------------------------------------------

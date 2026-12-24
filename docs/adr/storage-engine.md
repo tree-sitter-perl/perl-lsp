@@ -25,9 +25,13 @@ Surface {
     packages: [ {
         name,
         parents,          // resolved isa/roles/bridges, post-fold
-        methods: [ { name, kind, arity_shape, return: InferredType,
-                     hash_keys, provenance } ],
+        methods: [ { name, kind, arity_shape, hash_keys, input_keys,
+                     ends } ],
     } ],
+    answers,                 // asked key → digest of its answer's equation
+                              // system (`docs/adr/stored-equations.md`)
+    equations,               // the bag's fingerprint, where `answers`
+                              // cannot say all
     imports, exports, reexports,
     export_tags,             // tag → members: `:tag` grouping is
                               // cross-file semantics even when the flat
@@ -61,8 +65,12 @@ with a stated not-cross-file-visible reason):
   class the pack names for it (`ANONYMOUS`, php's `class@anonymous:R:C`)
   is off the Surface with everything it declares: no other file can spell
   it, and its name stands for where it is written.
+- **An answer is its system, not a type.** What a sub gives can turn on
+  what its caller passes and on what other files answer, and a type solved
+  from one file reads `…` for both sides of such an edit
+  (`return $conf->{left}` → `{right}`). `answers` digests the open system
+  instead, for every key another file can ask, slots included.
 - **Typed fields, not display strings** (rule #10's lossy-string form).
-  `return: Option<InferredType>`, never `"returns Foo"`. Consumers project.
 - **Derived from the post-fold `FileAnalysis`**, emitted by the builder as
   a sibling output — a pure projection, produced once per build,
   immediately after `finalize_post_walk()`.

@@ -639,6 +639,66 @@
  (#not-eq? @narrow.var "this"))
 ((conditional_expression condition: [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var] @narrow.truthy)
  (#not-eq? @narrow.var "this"))
+; `if ($x = f())`, `($x = f()) !== null`: a test of what an assignment
+; stored is a test of what it wrote, read as the value written.
+((binary_expression
+   left: (parenthesized_expression (assignment_expression
+     left: [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]
+     right: (_) @narrow.value))
+   operator: "instanceof"
+   right: [(name) (qualified_name)] @narrow.type) @narrow.is
+ (#not-eq? @narrow.var "this"))
+((binary_expression
+   left: (parenthesized_expression (assignment_expression
+     left: [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]
+     right: (_) @narrow.value))
+   operator: "!=="
+   right: (null)) @narrow.set
+ (#not-eq? @narrow.var "this"))
+((binary_expression
+   left: (null)
+   operator: "!=="
+   right: (parenthesized_expression (assignment_expression
+     left: [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]
+     right: (_) @narrow.value))) @narrow.set
+ (#not-eq? @narrow.var "this"))
+((binary_expression
+   left: (parenthesized_expression (assignment_expression
+     left: [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]
+     right: (_) @narrow.value))
+   operator: "==="
+   right: (null)) @narrow.unset
+ (#not-eq? @narrow.var "this"))
+((binary_expression
+   left: (null)
+   operator: "==="
+   right: (parenthesized_expression (assignment_expression
+     left: [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]
+     right: (_) @narrow.value))) @narrow.unset
+ (#not-eq? @narrow.var "this"))
+((function_call_expression
+   function: [(name) @_fn (qualified_name . (name) @_fn)]
+   arguments: (arguments . (argument (assignment_expression
+     left: [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]
+     right: (_) @narrow.value)) .)) @narrow.unset
+ (#eq? @_fn "is_null")
+ (#not-eq? @narrow.var "this"))
+((parenthesized_expression (assignment_expression
+     left: [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]
+     right: (_) @narrow.value) @narrow.truthy)
+ (#not-eq? @narrow.var "this"))
+((unary_op_expression
+   operator: "!"
+   argument: (assignment_expression
+     left: [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]
+     right: (_) @narrow.value) @narrow.truthy)
+ (#not-eq? @narrow.var "this"))
+((binary_expression
+   operator: ["&&" "and" "||" "or"]
+   right: (assignment_expression
+     left: [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]
+     right: (_) @narrow.value) @narrow.truthy)
+ (#not-eq? @narrow.var "this"))
 ; A condition built of atoms decides them through its connectives.
 (unary_op_expression operator: "!") @narrow.not
 (binary_expression operator: ["&&" "and"]) @narrow.and

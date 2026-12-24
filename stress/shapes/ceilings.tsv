@@ -1,78 +1,20 @@
-# Most work a case may do under a verb: what the run measured when the row was
-# written, plus a quarter, rounded up to two figures. Raise a row only with the
-# reason the curve grew.
-# A fourth column names the counters a row sums instead of the hops (see
-# run.sh). The merge and slot-relay curves gate the equations the solver
-# solves under --check: list edits and slot writes held as solver terms grow
-# those, and the wall with them, while the hops stay level. Their --heatmap runs read the cache --check
-# wrote, so their equations say nothing there.
-# The and-chain curve gates the paths the join plan walks out of a test: they
-# grow with the square of its terms (each prefix of it is a branch), and with
-# their cube if each place tested walks them again.
-# case	verb	max_work	counter
-and-chain-16	--check	380	joins.test_paths
-and-chain-64	--check	5400	joins.test_paths
-and-chain-256	--check	83000	joins.test_paths
-attrs-1	--check	2300
-attrs-3	--check	6900
-attrs-5	--check	15000
-clique-3	--check	15000
-clique-4	--check	89000
-clique-4	--heatmap	74000
-clique-5	--check	280000
-clique-5	--heatmap	420000
-fold-0	--check	7400
-fold-0	--equiv-dump	280000
-fold-1	--check	39000
-fold-1	--equiv-dump	1600000
-fold-4	--check	53000
-guarded-hash-16	--check	1200
-guarded-hash-64	--check	4300
-guarded-scalar-16	--check	630
-guarded-scalar-64	--check	2300
+# Most work a case may do under a verb, where the amount itself is the
+# fact: the merge curves' equations (limits Veesh set; never raise them), a
+# dependency row never refused, a literal reset a fixed number of times.
+# Growth is growth.tsv's.
 # A callable's frame on a call cycle is its own equation (`name = body`), +108
 # on each merge curve, the same at every size.
 # `@{ $self->{first} } = (…)` is a write to the slot: four of them in `first`
 # and `last`, +370 to +400 on each merge curve.
 # A read off a value the solver holds is an equation of its own: `$x->{items}`
 # asked of each class `$x` may be, `[0]`, `|| 0`. The curves hold 1,300 of
-# them where the engine read 430 and guessed the rest: +2,400 on each merge
-# curve, and 143 a merge method as before.
-merge-2	--check	5300	solver.system_equations
-merge-4	--check	5700	solver.system_equations
-merge-8	--check	6400	solver.system_equations
-mutator-1	--check	23000
-mutator-3	--check	91000
-mutator-5	--check	230000
-ring-1	--check	43000
-ring-1	--heatmap	25000
-ring-2	--check	130000
-ring-2	--heatmap	74000
-ring-3	--check	240000
-ring-3	--heatmap	150000
-stages-1	--check	56000
-stages-1	--equiv-dump	2400000
-stages-2	--check	67000
-stages-2	--equiv-dump	3500000
-tokenizer-2	--check	11000
-tokenizer-3	--check	44000
-tokenizer-4	--check	11000
-call-chain-1	--check	12000
-call-chain-2	--check	36000
-call-chain-3	--check	72000
-call-chain-4	--check	240000
-# The getters `mk` and `d` are systems of their own, +4 on each relay curve.
-slot-relay-2	--check	17	solver.system_equations
-slot-relay-8	--check	24	solver.system_equations
-slot-relay-32	--check	54	solver.system_equations
-# The unguarded-writes curve gates the writes laid (memo hits and misses
-# alike): each read lays only the writes its last read did not, 3N for N
-# write-read pairs as measured. N²/2 is a read laying
-# every write before it again.
-unguarded-writes-16	--check	60	solver.memo.write
-unguarded-writes-64	--check	240	solver.memo.write
-unguarded-writes-256	--check	960	solver.memo.write
+# them where the engine read 430 and guessed the rest: +600 on merge-2.
 # HeldCaller hands a dependency's methods lists it is still writing, and those
 # methods call methods on their own receiver: every row of theirs is kept
 # (the calls stored by name), so none is refused and decoded per call.
+# case	verb	max_work	counter
+merge-2	--check	3100	solver.system_equations
+merge-4	--check	3300	solver.system_equations
+merge-8	--check	3700	solver.system_equations
 HeldCaller	--check	0	stored.refused
+WideLiteral	--check	4	value_store.reset

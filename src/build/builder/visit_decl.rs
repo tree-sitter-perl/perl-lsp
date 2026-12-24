@@ -10,13 +10,13 @@ impl<'a> Builder<'a> {
 
     pub(super) fn visit_node(&mut self, node: Node<'a>) {
         self.observe_deref(node);
-        // Every call form, `CORE::shift(@_)` and a bare `CORE::shift` too.
-        if self.is_shift_call(node) {
-            self.consume_arg_head(node);
+        if let Some(end) = crate::cst::bare_list_end_taken(node, self.source) {
+            self.take_arg_end(node, end);
         }
         if super::eval_text::runs_text(&self.syntax, node, self.source, || self.patterns_run_text_at(node)) {
-            self.text_runs.push(node);
             self.record_run_text_writes(node);
+        } else if node.is(Kind::SubstitutionRegexp) {
+            self.record_replacement_writes(node);
         }
         match node.kind_of() {
             Kind::PackageStatement => self.visit_package(node),
@@ -145,6 +145,7 @@ impl<'a> Builder<'a> {
                 self.push_builtin_ends(node);
                 self.narrow_assertion(node);
                 self.visit_function_call(node);
+                self.add_class_test_ref(node);
             }
             // A builtin called with no arguments and no parens (`die;`): the
             // word alone is the call. Inside a call it is the call's name,
@@ -164,6 +165,7 @@ impl<'a> Builder<'a> {
             Kind::MethodCallExpression => {
                 self.narrow_assertion(node);
                 self.visit_method_call(node);
+                self.add_class_test_ref(node);
             }
 
             // Code-ref capture: `\&handler` or `\&Pkg::handler`.
@@ -177,6 +179,7 @@ impl<'a> Builder<'a> {
             Kind::HashElementExpression => self.visit_hash_element(node),
             Kind::SliceExpression | Kind::KeyvalExpression => {
                 self.visit_hash_slice(node);
+                self.record_slice_copy_out(node);
                 // A slice through a reference (`$h{n}->@{qw(a b)}`) makes it.
                 if let Some(b) = node.field(Field::Hashref) {
                     self.lay_vivify(b, crate::model::witnesses::RefRep::Hash, node);
@@ -228,7 +231,13 @@ impl<'a> Builder<'a> {
             }
             Kind::EqualityExpression | Kind::RelationalExpression => {
                 self.infer_comparison_type(node);
-                self.queue_children(node);
+                self.add_class_test_ref(node);
+                match self.isa_operands(node) {
+                    // The bare word after `isa` is a class's name, never a
+                    // call or a constant, and the test has named it.
+                    Some((object, class)) if class.is(Kind::Bareword) => self.queue_node(object),
+                    _ => self.queue_children(node),
+                }
             }
 
             // Unary operators
@@ -855,7 +864,7 @@ impl<'a> Builder<'a> {
             }
         }
         let sub_id = self.ensure_anon_sub_symbol(node, &params);
-        self.push_callable_scope(ScopeKind::Sub { name: "(anon)".into() }, node, sub_id);
+        self.push_callable_scope(ScopeKind::Sub { name: crate::model::conventions::ANONYMOUS_SUB.into() }, node, sub_id);
         let input = HashKeyOwner::AnonInput { callable: sub_id, slot: crate::model::file_analysis::InputSlot::Named };
         self.record_signature_params(node, &params, Some(input));
         self.detect_first_param_type(&params, node, self.current_package.clone());
@@ -971,7 +980,7 @@ impl<'a> Builder<'a> {
             return *id;
         }
         let sym_id = self.add_symbol(
-            "(anon)".into(),
+            crate::model::conventions::ANONYMOUS_SUB.into(),
             SymKind::Sub,
             span,
             self.sub_keyword_span(node).unwrap_or(span),
@@ -1293,9 +1302,9 @@ impl<'a> Builder<'a> {
                                     SymbolDetail::Variable { sigil, decl_kind, initializer: crate::model::file_analysis::Initializer::Opaque, keys_of: None },
                                 );
                                 self.symbols[id.0 as usize].in_force = Some(param_node.end_position());
-                                // TODO(arg-window-writes): a slurpy parameter is the window's
-                                // tail from `slot` on — a `Passed` slice the producer mints here,
-                                // never a branch at the reader.
+                                // TODO(slurpy-parameter): a slurpy parameter is the window's
+                                // tail from `slot` on: a `Tail(slot)` read of `@_` minted here,
+                                // never a branch at the reader. Owner: the unification stack.
                                 // TODO(named-parameter-default): `:$s = D` gives the
                                 // parameter no type. Rule: it holds what a call passes
                                 // by its key (open until TODO(named-arg-binding) binds
@@ -1505,9 +1514,9 @@ impl<'a> Builder<'a> {
     /// at `span` is called on. Nothing states it, so it is also an assumed
     /// bound on the parameter: a guard there tests what a caller passed,
     /// never the guess (docs/adr/declared-bounds.md §Assumed bounds). Under
-    /// a `guess`, the value holds only where the body reads as a method
+    /// a `guess`, the value holds only where the sub reads as a method
     /// (`Question::ReadsAsMethod`).
-    pub(super) fn push_invocant_type(&mut self, invocant: &ParamInfo, pkg: String, scope: ScopeId, span: Span, guess: Option<&InvocantGuess>) {
+    pub(super) fn push_invocant_type(&mut self, invocant: &ParamInfo, pkg: String, scope: ScopeId, span: Span, guess: Option<InvocantSaid>) {
         use crate::model::witnesses::{Evidence, Extent, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let head = StatedType::first_param(pkg);
         // Anchored at the invocant's binding token: the declaration's
@@ -1530,26 +1539,7 @@ impl<'a> Builder<'a> {
         });
         // `@_`'s argument window for this scope, headed by the same
         // invocant, laid after the walk with the scopes that have none.
-        self.arg_window_seeds.push((scope, span, vec![head], guess.cloned()));
-    }
-
-    /// The guess that `scope`'s sub, in `package`, is a method: its first
-    /// argument, held from entry by its named parameter (if any) and by
-    /// `$_[0]` until the first `shift`.
-    pub(super) fn invocant_guess(&self, package: &str, scope: ScopeId, param: Option<&ParamInfo>, said: InvocantSaid) -> InvocantGuess {
-        use crate::model::file_analysis::{Binding, EntryHolder, PathStep, Place, Slot, Slots};
-        let entry = self.scopes[scope.0 as usize].span.start;
-        let shifted = self.arg_head_consumes.iter().filter(|(s, ..)| *s == scope).map(|(_, at, _)| *at).min();
-        let mut holders = vec![EntryHolder {
-            place: Place { root: Binding::Arguments(scope), path: vec![PathStep::Array(Slots::One(Slot::Const(0)))] },
-            from: entry,
-            until: shifted,
-        }];
-        if let Some(p) = param.filter(|p| p.name.starts_with('$')) {
-            let site = p.binding_site.unwrap_or(entry);
-            holders.push(EntryHolder { place: Place::variable(self.binding_of(&p.name, site, scope).0), from: site, until: None });
-        }
-        InvocantGuess { package: package.to_string(), holders, said }
+        self.arg_window_seeds.push((scope, span, vec![head], guess));
     }
 
     /// Whether `pkg`'s sub `name` is a plain function, which is what decides
@@ -1573,8 +1563,7 @@ impl<'a> Builder<'a> {
 
     /// Post-walk: every named sub of a package guesses that its first
     /// argument is its invocant, with what the file says of how it is
-    /// called (`InvocantSaid`); the read decides, with the index and the
-    /// sub's body (`Question::ReadsAsMethod`).
+    /// called (`InvocantSaid`); the read decides (`Question::ReadsAsMethod`).
     pub(super) fn guess_invocants(&mut self) {
         let pending = std::mem::take(&mut self.method_or_helper_subs);
         let mut guessed = Vec::new();
@@ -1603,25 +1592,24 @@ impl<'a> Builder<'a> {
             // With no named first parameter the window alone holds the
             // argument, guessed with the scopes that have none.
             let Some(mut invocant) = params.first().filter(|p| p.name.starts_with('$')).cloned() else { continue };
-            let guess = self.invocant_guess(&c.package, c.scope, Some(&invocant), said);
-            // A sub the file says is plain has none. A guess the name
-            // decides is still a guess, asked where it is read, so the
-            // build places no call's keys by it.
-            invocant.invocant = match guess.said_verdict() {
-                Some(Verdict::No) => Invocant::No,
-                Some(Verdict::Yes) | None => Invocant::Guessed(c.scope),
+            // A sub the file says is plain has none. The rest are asked
+            // where they are read, so the build places no call's keys by
+            // one.
+            invocant.invocant = match said.verdict() {
+                Verdict::No => Invocant::No,
+                Verdict::Yes => Invocant::Guessed,
             };
             if let SymbolDetail::Sub { params, .. } = &mut self.symbols[c.sub_id.0 as usize].detail {
                 params[0].invocant = invocant.invocant;
             }
-            self.push_invocant_type(&invocant, c.package, c.scope, c.span, Some(&guess));
+            self.push_invocant_type(&invocant, c.package, c.scope, c.span, Some(said));
         }
     }
 
     /// Every callable's stated invocant is a `RECEIVER` symbol: the
-    /// variable its binding site declares. A guessed head is asked of its
-    /// body at read (`FileAnalysis::is_receiver`); consumers ask that,
-    /// never the name.
+    /// variable its binding site declares. A guessed head is asked at
+    /// read (`FileAnalysis::is_receiver`); consumers ask that, never the
+    /// name.
     pub(super) fn flag_receiver_symbols(&mut self) {
         let receivers: Vec<(String, Point)> = self
             .symbols

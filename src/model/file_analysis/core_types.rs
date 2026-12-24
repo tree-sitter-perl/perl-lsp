@@ -343,10 +343,15 @@ pub fn innermost_scope_at(scopes: &[Scope], point: Point) -> Option<ScopeId> {
 /// The callable whose body is `from` or encloses it: the first scope up the
 /// chain that names its owner.
 pub fn owning_callable(scopes: &[Scope], from: Option<ScopeId>) -> Option<SymbolId> {
+    owning_callable_where(scopes, from, |_| true)
+}
+
+/// The nearest callable around `from` that `is` holds of.
+pub fn owning_callable_where(scopes: &[Scope], from: Option<ScopeId>, is: impl Fn(SymbolId) -> bool) -> Option<SymbolId> {
     let mut cur = from;
     while let Some(id) = cur {
         let sc = scopes.get(id.0 as usize)?;
-        if let Some(owner) = sc.owner {
+        if let Some(owner) = sc.owner.filter(|&s| is(s)) {
             return Some(owner);
         }
         cur = sc.parent;
@@ -1423,6 +1428,33 @@ pub fn cut_region(region: Span, cuts: impl IntoIterator<Item = Option<Point>>) -
     (key(&region.start) < key(&end)).then_some(Span { start: region.start, end })
 }
 
+/// A fact about a variable that holds over a region, before the variable is
+/// bound.
+#[derive(Debug, Clone)]
+pub struct VariableRegion {
+    pub fact: crate::model::witnesses::Witness,
+    /// For what a test proves: what of its condition runs after it.
+    pub since: Option<Span>,
+}
+
+/// Where what a test proves of a place holds over `region`. The proof is of
+/// the value the test read, so a write in what ran between that read and the
+/// region (`since`: `$x->isa('A') and $x = f()`) leaves nothing of it, and a
+/// write inside the region ends it there. `disturbed` answers the earliest
+/// write of the place in a span.
+pub fn proved_region(region: Span, since: &[Span], disturbed: impl Fn(Span) -> Option<Point>) -> Option<Span> {
+    still_proved(since, &disturbed).then(|| cut_region(region, [disturbed(region)]))?
+}
+
+/// Whether nothing that ran `since` a test read a place wrote it.
+pub fn still_proved(since: &[Span], disturbed: impl Fn(Span) -> Option<Point>) -> bool {
+    since.iter().all(|ran| {
+        // A write that ends where the read does is the one the test read.
+        let start = Point { row: ran.start.row, column: ran.start.column + 1 };
+        start > ran.end || disturbed(Span { start, end: ran.end }).is_none()
+    })
+}
+
 /// The other symbols `sym`'s declaration token minted: the ring
 /// `Symbol::declared_with` links, `sym` left out.
 pub fn declared_together<'s>(symbols: &'s [Symbol], sym: &'s Symbol) -> impl Iterator<Item = &'s Symbol> + 's {
@@ -1591,9 +1623,8 @@ impl Symbol {
         None
     }
 
-    /// The arity the source states, with no body read: a guessed head is
-    /// a place, as a call that says nothing of it fills it. What the
-    /// Surface projects, which a bag-evicted copy must project alike.
+    /// The arity the source states: a guessed head is a place, as a call
+    /// that says nothing of it fills it. What the Surface projects.
     pub fn stated_param_arity(&self) -> Option<ParamArity> {
         match &self.detail {
             SymbolDetail::Sub { params, .. } => self.param_arity_with(Some(params)),
@@ -2156,10 +2187,9 @@ pub enum Invocant {
     /// signature, a name that says invocant.
     Stated,
     /// A named sub's first parameter that only the package says is its
-    /// invocant: a call says what it passes, and every other reader asks
-    /// the sub's body (`FileAnalysis::params_of`, `Question::ReadsAsMethod`,
-    /// whose witnesses sit on this scope).
-    Guessed(ScopeId),
+    /// invocant: a call says what it passes, and every other reader takes
+    /// it as one (`FileAnalysis::params_of`, `Question::ReadsAsMethod`).
+    Guessed,
 }
 
 impl ParamInfo {
@@ -2780,7 +2810,7 @@ impl Ref {
             kind,
             span: self.span,
             access: match self.access {
-                AccessKind::Read => 0,
+                AccessKind::Read | AccessKind::Test => 0,
                 AccessKind::Write | AccessKind::WriteIfUnset => 1,
                 AccessKind::Declaration => 2,
             },
@@ -2884,8 +2914,8 @@ pub enum ReceiverPolicy {
     Edge,
     /// Navigation wanting the answer its own view resolves: only a freeze
     /// stamped under that view answers. A conventional invocant
-    /// (`$self`) whose value names no class dispatches on the enclosing
-    /// class.
+    /// (`$self`) whose value says nothing of its class dispatches on the
+    /// enclosing class.
     Navigate,
     /// `Navigate` without the enclosing-class guess: a diagnostic must not
     /// warn about a class the code never named.
@@ -2898,8 +2928,9 @@ pub enum ReceiverPolicy {
 pub enum ReceiverSource {
     /// The receiver's value (or a qualified method token) names them.
     Stated,
-    /// A conventional invocant whose value names no class, dispatched on
-    /// the enclosing class. `ReceiverPolicy::Stated` reads this as empty.
+    /// A sub's receiver whose value says nothing of its class
+    /// (`Value::leaves_class_unsaid`), dispatched on the enclosing class.
+    /// `ReceiverPolicy::Stated` reads this as empty.
     EnclosingClass,
 }
 
@@ -3320,6 +3351,10 @@ pub enum AccessKind {
     /// it initialises the place, never overwrites it. Kept at the END for
     /// bincode variant-index stability.
     WriteIfUnset,
+    /// A class named to ask whether a value is of it (`$x->isa('Foo')`,
+    /// `ref $x eq 'Foo'`): perl never loads the class, and a name nothing
+    /// declares fails the test without a word.
+    Test,
 }
 
 impl AccessKind {

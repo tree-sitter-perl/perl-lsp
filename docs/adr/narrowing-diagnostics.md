@@ -55,7 +55,8 @@ hints are in force and mints it on the site; elsewhere the element derefs
 stay in the stream for D6.
 Everything else ships behind a default-off `DiagnosticOptions` flag
 (`optionalDeref`, `redundantGuard`, `derefShape`, `uncheckedIndex`,
-`uncheckedKey`, `unresolvedMethodCrossFile`), mirrored as `--…` CLI flags. They graduate
+`uncheckedKey`, `misspelledClass` (`docs/adr/class-tests.md`),
+`unresolvedMethodCrossFile`), mirrored as `--…` CLI flags. They graduate
 to default-on per code once the gold substrate and real projects show no
 false-positive flood; `unresolvedMethodCrossFile` promotes last, because
 cross-file classes carry the codegen/XS methods the static walker can't

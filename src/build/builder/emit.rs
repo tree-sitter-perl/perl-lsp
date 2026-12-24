@@ -352,14 +352,13 @@ impl<'a> Builder<'a> {
                 let return_edge = self.coderef_return_edge_for(node);
                 Some(StatedType::callable(return_edge).into())
             }
-            // A `shift` of `@_` is the head of the argument window at its
-            // point; the walk's `consume_arg_head` advances the window past it.
-            _ if self.is_shift_call(node) => Some(WitnessPayload::Projected {
+            // A bare `shift` or `pop` gives the end of `@_` it takes off.
+            _ if crate::cst::bare_list_end_taken(node, self.source).is_some() => Some(WitnessPayload::Projected {
                 base: WitnessAttachment::Variable {
                     name: "@_".into(),
                     scope: self.scope_of(node),
                 },
-                step: crate::model::witnesses::ProjectionStep::ArrayIndex(0),
+                step: crate::model::witnesses::ProjectionStep::ArrayIndex(crate::cst::bare_list_end_taken(node, self.source)?),
             }),
 
             // `shift @q` / `pop @q` gives the slot it takes off.
@@ -1029,7 +1028,7 @@ impl<'a> Builder<'a> {
         let mut below = node;
         while let Some(up) = self.syntax.parent(below).filter(|up| !crate::cst::is_callable_boundary(up.kind_of())) {
             let written = match up.is(Kind::AssignmentExpression) {
-                true if up.field(Field::Right) == Some(below) => up.field(Field::Left).filter(|l| part(*l)),
+                true if up.field(Field::Right) == Some(below) => up.field(Field::Left).map(crate::cst::localized_target).filter(|l| part(*l)),
                 true => None,
                 false => self.first_handed(up).filter(|(_, name)| crate::model::builtins::modifies_its_array_argument(name)).map(|(first, _)| first),
             };
@@ -1089,7 +1088,11 @@ impl<'a> Builder<'a> {
             Kind::Func1opCallExpression => self.builtin_call_name(node)?,
             _ => self.forward_callee_name(node)?,
         };
-        let op = crate::model::builtins::builtin_list_op(&name)?;
+        use crate::model::file_analysis::ListOp;
+        let op = match crate::model::builtins::builtin_list_op(&name)? {
+            ListOp::Each if crate::cst::is_listed_by_a_loop_test(self.syntax, node) => ListOp::EachPair,
+            op => op,
+        };
         let operand = match node.kind_of() {
             Kind::Func1opCallExpression => node.elements().next()?,
             _ => node.field(Field::Arguments)?,
@@ -1106,8 +1109,10 @@ impl<'a> Builder<'a> {
         // A written element and the levels on a write's path are the write,
         // not drills: their keys extend the shape
         // (`emit_mutation_extension_witnesses`) instead of being read out of
-        // it — unless the write reads the element first (`ElementWrite`).
+        // it — unless the write reads the element first (`ElementWrite`), or
+        // a `local` saves it, to give it back (`lay_restored_elements`).
         if matches!(node.kind_of(), Kind::HashElementExpression | Kind::ArrayElementExpression)
+            && !crate::cst::is_localized(self.syntax, node)
             && (self.on_write_path(node)
                 || self.element_write_kind(node).is_some_and(|w| !w.reads_element()))
         {
@@ -1340,7 +1345,7 @@ impl<'a> Builder<'a> {
         let payload = match left {
             WitnessPayload::Edge(base) => WitnessPayload::Projected {
                 base,
-                step: crate::model::witnesses::ProjectionStep::Defined,
+                step: crate::model::witnesses::ProjectionStep::Defined(crate::model::witnesses::Unstripped::Itself),
             },
             scalar => scalar,
         };

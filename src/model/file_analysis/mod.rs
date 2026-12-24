@@ -61,8 +61,11 @@ pub(crate) mod control;
 pub use control::*;
 mod queries;
 pub use queries::{hint_in, vivify_dies_in};
+mod child_contracts;
+pub use child_contracts::*;
 mod enrichment;
 mod class_queries;
+mod edge_systems;
 mod cursor_queries;
 mod invocants;
 pub use invocants::DispatchTarget;
@@ -616,10 +619,6 @@ impl PackageParents {
         self.parents.contains_key(package)
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = (&String, &Vec<String>)> {
-        self.parents.iter()
-    }
-
     pub fn to_map(&self) -> HashMap<String, Vec<String>> {
         self.parents.clone()
     }
@@ -802,7 +801,7 @@ pub struct LoaderConfigParam {
     pub variable: String,
     pub scope: ScopeId,
     pub in_role: String,
-    pub fallback: InferredType,
+    pub fallback: crate::model::witnesses::BagType,
 }
 
 /// One projection of a field/attr decl — the entity that encodes group
@@ -976,18 +975,14 @@ pub(crate) const PASS_MIN_CHAIN: usize = 32;
 pub(crate) struct ResolvePass<'a>(std::marker::PhantomData<&'a FileAnalysis>);
 
 impl<'a> ResolvePass<'a> {
-    /// `None` when `module_index` is present, when the file has no chain
-    /// long enough to pay for the bookkeeping (`PASS_MIN_CHAIN`), or when the
-    /// build memos are off (`build_memos_disabled`): every top-level
-    /// resolution then starts from an empty memo.
+    /// `None` when `module_index` is present, and when the file has no
+    /// chain long enough to pay for the bookkeeping (`PASS_MIN_CHAIN`): every
+    /// top-level resolution then starts from an empty memo.
     pub(crate) fn open(
         analysis: &'a FileAnalysis,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Option<Self> {
-        if module_index.is_some()
-            || analysis.refs.longest_call_chain() < PASS_MIN_CHAIN
-            || crate::model::witnesses::build_memos_disabled()
-        {
+        if module_index.is_some() || analysis.refs.longest_call_chain() < PASS_MIN_CHAIN {
             return None;
         }
         RESOLVE_PASSES.with(|p| p.set(p.get() + 1));

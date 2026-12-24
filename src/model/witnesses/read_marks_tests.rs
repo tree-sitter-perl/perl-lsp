@@ -45,7 +45,7 @@ fn traced(fa: &FileAnalysis, class: &str, name: &str, ask: Ask) -> (ReducedValue
         Some(args) => q.with_args({ let n = args.len() as u32; CallArgs::passed(args, Some(n)) }),
         None => q,
     };
-    let (value, _, effect) = ReducerRegistry::with_defaults().query_traced(&fa.witnesses, &q);
+    let (value, effect) = ReducerRegistry::with_defaults().query_traced(&fa.witnesses, &q);
     (value, effect.reads)
 }
 
@@ -179,18 +179,14 @@ const GROWS_IN_A_LOOP: &str = "package T;\n\
 #[test]
 fn an_answer_does_not_turn_on_what_the_memo_held() {
     let fa = analyze(GROWS_IN_A_LOOP);
-    let fresh_called = traced(&fa, "T", "parse", called()).0;
-    let fresh_plain = traced(&fa, "T", "parse", Ask::default()).0;
-    assert_eq!(fresh_called, ReducedValue::Type(InferredType::ArrayRef), "control: the list the loop grows is no empty tuple");
-    {
+    // The list the loop grows is no empty tuple, whichever question the memo filed first.
+    let grown = ReducedValue::Type(InferredType::ArrayRef);
+    for first_called in [false, true] {
         let _scope = FoldMemoScope::enter();
-        assert_eq!(traced(&fa, "T", "parse", Ask::default()).0, fresh_plain);
-        assert_eq!(traced(&fa, "T", "parse", called()).0, fresh_called, "asked after the uncalled body");
-    }
-    {
-        let _scope = FoldMemoScope::enter();
-        assert_eq!(traced(&fa, "T", "parse", called()).0, fresh_called);
-        assert_eq!(traced(&fa, "T", "parse", Ask::default()).0, fresh_plain, "asked after the call");
+        let asks = if first_called { [called(), Ask::default()] } else { [Ask::default(), called()] };
+        for ask in asks {
+            assert_eq!(traced(&fa, "T", "parse", ask).0, grown, "call asked first: {first_called}");
+        }
     }
 }
 
@@ -211,7 +207,7 @@ const AUDITED: &str = "package C;\n\
 /// only in binders the answer says it did not read, is that question's
 /// answer too, in value and in effect; and no read is lost on the way.
 #[test]
-fn recorded_reads_cover_every_binder_an_answer_turns_on() {
+fn fuzz_recorded_reads_cover_every_binder_an_answer_turns_on() {
     let fa = analyze(AUDITED);
     let names = ["new", "me", "tagged", "group", "siblings", "before", "parse"];
     let (_, tally) = read_audit::with_audit(|| {
@@ -251,16 +247,34 @@ fn a_reference_to_a_pass_holds_what_the_pass_has_so_far() {
     assert_eq!(InferredType::pending(7, None).referenced(false, &crate::model::file_analysis::Unordered), None);
 }
 
-/// Every answer under one memo scope is the answer a fresh, memo-less walk
-/// gives, value, residuals and effect alike, in whichever order the
-/// questions are asked. It does not hold yet: `D::cursor` asked with no
-/// arity after its arity-0/1 questions reads their stored answers, gaining a
-/// `_cursor` Holds exit and losing its residuals (36 of 864 in reverse
-/// order). `TODO(cycle-close-binders)`; `docs/adr/answer-memo.md` §What an
-/// answer read.
+/// A memo answer keeps the exit the walk found: `D::cursor` asked with no
+/// count after its one- and two-argument questions were filed is still the
+/// `_cursor` slot's open `C`, read through its invocant.
 #[test]
-#[ignore = "TODO(cycle-close-binders): a memo answer's exits and residuals move with ask order"]
 fn a_memo_answer_is_the_fresh_answer_in_any_ask_order() {
+    const SRC: &str = "package C;\n\
+        sub new { my $class = shift; return bless {}, $class }\n\
+        sub build { my $self = shift; return C->new }\n\
+        sub cursor { my $self = shift; return $self->{_cursor} ||= do { $self->build } }\n\
+        package D;\nour @ISA = ('C');\n1;\n";
+    let fa = analyze(SRC);
+    let _scope = super::registry::FoldMemoScope::enter();
+    for arity in [Some(0), Some(1), None] {
+        let ctx = fa.bag_context(None);
+        let att = WitnessAttachment::returns_of("D".to_string(), "cursor".to_string());
+        let q = ReducerQuery::new(&att, Some(&ctx)).with_arity(arity);
+        let (value, effect) = ReducerRegistry::with_defaults().query_traced(&fa.witnesses, &q);
+        assert_eq!(value, ReducedValue::Type(InferredType::Open(Box::new(InferredType::ClassName("C".into())))), "arity {arity:?}");
+        assert!(effect.through_invocant && !effect.truncated && !effect.cut, "arity {arity:?}: {effect:?}");
+    }
+}
+
+#[test]
+fn fuzz_a_memo_answer_is_the_fresh_answer_in_any_ask_order() {
+    memo_answers_are_fresh(&[None, Some(0), Some(1)], true);
+}
+
+fn memo_answers_are_fresh(arities: &[Option<u32>], every_args: bool) {
     const SRC: &str = "package C;\n\
         sub new { my $class = shift; return bless {}, $class }\n\
         sub build { my $self = shift; return C->new }\n\
@@ -280,18 +294,18 @@ fn a_memo_answer_is_the_fresh_answer_in_any_ask_order() {
             Some(args) => q.with_args({ let n = args.len() as u32; CallArgs::passed(args, Some(n)) }),
             None => q,
         };
-        let (v, r, mut e) = ReducerRegistry::with_defaults().query_traced(&fa.witnesses, &q);
+        let (v, mut e) = ReducerRegistry::with_defaults().query_traced(&fa.witnesses, &q);
         e.reads = Binders::NONE;
-        e.exits.sort();
-        format!("{v:?} {r:?} {e:?}")
+        format!("{v:?} {e:?}")
     };
     let mut asks = Vec::new();
     for owner in ["C", "D"] {
         for name in ["cursor", "new", "build", "me", "tagged", "group", "siblings", "parse"] {
             for receiver in [None, class("C"), class("D")] {
-                for arity in [None, Some(0), Some(1)] {
+                for &arity in arities {
                     for demand in [None, Some(CallDemand::Scalar)] {
-                        for args in [None, Some(Vec::new()), Some(vec![InferredType::String])] {
+                        let args_tried = if every_args { vec![None, Some(Vec::new()), Some(vec![InferredType::String])] } else { vec![None, Some(vec![InferredType::String])] };
+                        for args in args_tried {
                             asks.push((owner, name, Ask { receiver: receiver.clone(), arity, demand, args }));
                         }
                     }
@@ -313,3 +327,4 @@ fn a_memo_answer_is_the_fresh_answer_in_any_ask_order() {
     }
     assert!(differ.is_empty(), "{} of {} answers differ from fresh: {:?}", differ.len(), asks.len() * 2, &differ[..differ.len().min(8)]);
 }
+

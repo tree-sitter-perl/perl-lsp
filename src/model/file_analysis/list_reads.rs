@@ -3,7 +3,7 @@
 //! of reading a list is `solver::value::list`).
 
 use super::{join, join_all, EntryGives, Held, InferredType, ListForm, Seq, SharedKeys, TypeOrder, Unordered};
-use crate::model::witnesses::{RefRep, ScalarUse, UndefAtUse, Use, UseNeeds};
+use crate::model::witnesses::{RefRep, RefTest, ScalarUse, UndefAtUse, Use, UseNeeds};
 
 impl InferredType {
     /// The list a list written out gives (`[f(), 3]`, `(1, @rows)`, a
@@ -132,6 +132,8 @@ impl InferredType {
     pub fn used_by(&self, by: Use, order: &dyn TypeOrder, held: &mut dyn FnMut(&InferredType) -> InferredType) -> InferredType {
         match by {
             Use::Ref(needs) => self.admitted_by(needs, order, held),
+            Use::Failed(test) => self.refused_by(test, order, held),
+            Use::Reference => self.referring_by(order, held),
             Use::Scalar(s) => self.used_in_scalar(s, order, held),
         }
     }
@@ -204,6 +206,52 @@ impl InferredType {
     /// string may name a package variable there.
     pub fn admitted(&self, needs: UseNeeds, order: &dyn TypeOrder) -> InferredType {
         self.admitted_by(needs, order, &mut |t| t.clone())
+    }
+}
+
+impl InferredType {
+    /// What a failed `test` leaves of the value
+    /// (`Use::Failed`): every arm but the ones the test always passes. What
+    /// nothing types may still be anything, so it stays open, and an undef
+    /// or absent value is no reference, so it stays.
+    fn refused_by(&self, test: RefTest, order: &dyn TypeOrder, held: &mut dyn FnMut(&InferredType) -> InferredType) -> InferredType {
+        use InferredType as T;
+        let drop_if = |passes: bool| if passes { T::Never } else { self.clone() };
+        match self {
+            T::Open(known) => join(&known.refused_by(test, order, held), &T::Unknown, order),
+            T::Hopefully(inner) => T::hoped(inner.refused_by(test, order, held)),
+            T::Optional(inner) => join(&T::Undef, &inner.refused_by(test, order, held), order),
+            T::Union(arms) => arms.iter().fold(T::Never, |acc, a| join(&acc, &a.refused_by(test, order, held), order)),
+            T::HashRef | T::HashWithKeys { form: ListForm::Ref, .. } => drop_if(test.hash),
+            T::ArrayRef => drop_if(test.array),
+            T::Sequence(seq) if seq.form == ListForm::Ref => drop_if(test.array),
+            T::CodeRef { .. } => drop_if(test.code),
+            // A class type is its objects and its name alike.
+            T::ClassName(_) | T::FirstParam { .. } | T::Parametric(_) | T::TypeConstraintOf(_) | T::Regexp => self.clone(),
+            T::Pending { .. } => held(self),
+            T::Unknown | T::Undef | T::Never | T::String | T::Numeric | T::Bool | T::RefTagOf { .. } => self.clone(),
+            // A container by value is no reference; the rest say nothing
+            // yet of their arms.
+            T::HashWithKeys { form: ListForm::Values, .. } | T::Sequence(_) => self.clone(),
+            T::Rec(_) | T::RecVar(_) | T::Lazy(_) | T::Branded { .. } => self.clone(),
+        }
+    }
+
+    /// What a passed `ref $x` leaves of the value (`Use::Reference`): every
+    /// arm but those that are no reference.
+    fn referring_by(&self, order: &dyn TypeOrder, held: &mut dyn FnMut(&InferredType) -> InferredType) -> InferredType {
+        use InferredType as T;
+        match self {
+            T::Undef | T::String | T::Numeric | T::Bool | T::RefTagOf { .. } => T::Never,
+            T::Open(known) => join(&known.referring_by(order, held), &T::Unknown, order),
+            T::Hopefully(inner) | T::Optional(inner) => inner.referring_by(order, held),
+            T::Union(arms) => arms.iter().fold(T::Never, |acc, a| join(&acc, &a.referring_by(order, held), order)),
+            T::Pending { .. } => held(self),
+            T::Unknown | T::Never => self.clone(),
+            T::HashRef | T::ArrayRef | T::CodeRef { .. } | T::HashWithKeys { .. } | T::Sequence(_) => self.clone(),
+            T::ClassName(_) | T::FirstParam { .. } | T::Parametric(_) | T::TypeConstraintOf(_) | T::Regexp => self.clone(),
+            T::Rec(_) | T::RecVar(_) | T::Lazy(_) | T::Branded { .. } => self.clone(),
+        }
     }
 }
 

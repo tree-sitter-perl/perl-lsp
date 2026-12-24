@@ -248,6 +248,9 @@ pub(crate) fn extend_in_place_typing(shape: &mut InferredType, hops: &[WriteKey]
     // Entered from deep inside a query chase, and its own frame is large in
     // a debug build.
     let changed = crate::util::stack::with_stack_headroom(|| extend_on_stack(shape, hops, vtype, replaces, order, type_lazy));
+    if changed {
+        shape.settle_keys(order);
+    }
     // What the write built is strict too: a reorder can move a slot that may
     // be missing to one proven present.
     if changed && shape.holds_never_part() {
@@ -279,28 +282,9 @@ fn untyped_slot(h: &Held) -> bool {
     !h.is_hoped() && *h.open() == InferredType::Unknown
 }
 
-/// The solver's answer in the registry's spelling, so one value has one
-/// spelling whichever side laid the write: `[unknown…]` is the `ArrayRef` a
-/// base spelled so (the solver reads `ArrayRef` as `[unknown…]`), and a
-/// union's arms fold through the registry's join (its arm order and merges).
-fn in_registry_spelling(base: &InferredType, t: InferredType, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
-    use crate::model::file_analysis::join;
-    let mut spelled = false;
-    base.rewrite(order, &mut |x: &InferredType| { spelled |= *x == InferredType::ArrayRef; None }, &mut |_| None);
-    let any_list = InferredType::Sequence(Seq::new(vec![], vec![Held::new(InferredType::Unknown)], vec![], ListForm::Ref));
-    let refold = |x: &InferredType| match x {
-        InferredType::Union(arms) => arms.iter().cloned().reduce(|a, b| join(&a, &b, order)).filter(|j| j != x),
-        _ => None,
-    };
-    let mut post = |x: &InferredType| refold(x);
-    let mut pre = |x: &InferredType| (spelled && *x == any_list).then_some(InferredType::ArrayRef);
-    let t = t.rewrite(order, &mut pre, &mut post).unwrap_or(t);
-    refold(&t).unwrap_or(t)
-}
-
 /// Whether `t` names a pass, and every pass it names is an unknown the
 /// solver holds bare (`InferredType::holds_solver_name`, at any depth).
-fn names_only_held(t: &InferredType) -> bool {
+pub(super) fn names_only_held(t: &InferredType) -> bool {
     let mut named = false;
     let other = t.any_node(&mut |n| match n {
         InferredType::Pending { pass, so_far: None, part } if part.is_empty() && super::solver::engine::solves(*pass) => {
@@ -342,7 +326,6 @@ fn extend_on_stack(
     loop {
         match write_closed(&base, hops, value.as_deref(), replaces, order) {
             Closed::Laid(t) => {
-                let t = in_registry_spelling(&base, t, order);
                 let changed = t != *shape;
                 *shape = t;
                 return changed;

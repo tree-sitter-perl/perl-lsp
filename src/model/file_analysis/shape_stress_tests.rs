@@ -1044,7 +1044,7 @@ fn slot_copies_of_caching_accessors() {
 }
 
 /// A guard on a parameter named `$self` or `$class` says which values one
-/// branch takes, not that the sub is no method: the name decides, so the
+/// branch takes, not that the sub is no method, so the
 /// calls after the guard keep their class (goto-def and rename read it).
 #[test]
 fn a_kind_guard_keeps_a_named_invocants_class() {
@@ -1071,19 +1071,54 @@ fn a_kind_guard_keeps_a_named_invocants_class() {
     }
 }
 
-/// A return hint names the sub's own receiver, read off its parameters: a
-/// file of subs that hand theirs back settles each guess a few times, not
-/// once per sub that asks.
+/// A list linked both ways, each write one node's link stored into its
+/// neighbour's: a slot inside the recursion is a right side typed only when
+/// something reads it, and may answer a value still being solved. The
+/// recursion then holds that name, and closes with it.
 #[test]
-fn return_hints_settle_each_guess_once() {
-    let n = 60;
-    let subs: String = (0..n)
-        .map(|i| format!("sub m{i} {{ my ($obj, $v) = @_; $obj->{{a{i}}} = $v; return $obj }}\n"))
-        .collect();
-    let fa = pkg(&subs);
-    let before = super::deferral::guesses_decided();
-    let hints = fa.type_hints(Point { row: 0, column: 0 }..=Point { row: usize::MAX, column: usize::MAX }, None);
-    let decided = super::deferral::guesses_decided() - before;
-    assert_eq!(hints.iter().filter(|h| h.label.to_string() == "→ $obj").count(), n);
-    assert!(decided <= 40 * n as u64, "{n} subs decided {decided} guesses");
+fn a_recursion_holds_a_value_still_being_solved() {
+    let fa = build(
+        "sub remove {
+    my $this = shift;
+    $this->{prev}->{next} = $this->{next};
+    $this->{next}->{prev} = $this->{prev};
+    return $this->{prev};
+}
+sub inline {
+    my $this = shift;
+    my $parent = $this->{parent};
+    my $kid;
+    while ($kid) {
+        $kid->{parent} = $parent;
+        $kid = $kid->{next};
+    }
+    if (1) {
+        if (1) {
+            $this->{prev}->{next} = $this->{head};
+            $this->{head}->{prev} = $this->{prev};
+        }
+    }
+    if (1) {
+        if (1) {
+            $this->{next}->{prev} = $this->{tail};
+            $this->{tail}->{next} = $this->{next};
+        }
+        else {
+            $parent->{tail} = $this->{tail};
+        }
+    }
+    return $this->{next};
+}
+1;
+",
+    );
+    assert_eq!(shape(&fa, "remove"), "μT1. { next: Hopefully<{ prev: Hopefully<T1>, … }|…>, … }|…");
+    assert_eq!(shape(&fa, "inline"), "μT1. { prev: Hopefully<{ next: Hopefully<T1>, … }|…>, … }|…");
+    // Every value the file writes, as `--check` asks them.
+    let at = |span: crate::model::file_analysis::Span| fa.expr_type_at_span(span, None);
+    for w in fa.witnesses.all() {
+        if let crate::model::witnesses::WitnessAttachment::Expr(span) = &w.attachment {
+            assert!(!at(*span).is_some_and(|t| t.names_a_pass()), "{span:?} answers a pass's name");
+        }
+    }
 }

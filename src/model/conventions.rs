@@ -468,6 +468,22 @@ pub fn split_qualified<'a>(name: &'a str, names: &NameSpellings) -> (Option<&'a 
     }
 }
 
+/// Whether `other` is `name` but for case, or has its first part, its last
+/// part and its depth (`PPI::Token::Subscript`, `PPI::Structure::Subscript`):
+/// how a name written wrong differs from the one meant.
+pub fn nearly_same_name(name: &str, other: &str, names: &NameSpellings) -> bool {
+    let frame = |name: &str| {
+        let (mut rest, last) = split_qualified(name, names);
+        let (mut first, mut depth) = (last.to_string(), 1);
+        while let Some(qualifier) = rest {
+            let (outer, part) = split_qualified(qualifier, names);
+            (rest, first, depth) = (outer, part.to_string(), depth + 1);
+        }
+        (first, last.to_string(), depth)
+    };
+    name != other && (name.to_lowercase() == other.to_lowercase() || frame(name) == frame(other))
+}
+
 /// A Perl module's path relative to an `@INC` root: `Foo::Bar` → `Foo/Bar.pm`.
 pub fn perl_module_rel_path(module: &str) -> String {
     format!("{}.pm", module.replace(PERL_SEP, "/"))
@@ -668,14 +684,53 @@ fn use_version(version: &str) -> Option<(u32, u32)> {
     Some((major, minor))
 }
 
-/// Whether a prototype makes its sub a named unary operator: one scalar
-/// slot, optional or not (`$`, `_`, `;$`, `;_`). A parenless call of such a
-/// sub takes one argument and stops at the first operator that binds
-/// looser (`f $x, 2` is `f($x), 2`; `f $x < 3` is `f($x) < 3`). `proto` is
-/// the text between the parentheses.
+/// What a prototype's slot takes of its argument.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PrototypeSlot {
+    /// Its value (`$`, `_`, `&`, `*`).
+    Value,
+    /// A reference to the variable it names (`\@`, `\[$@%]`): `f @l, 1`
+    /// of `sub f(\@@)` passes `\@l`.
+    Reference,
+    /// A reference to the array or hash it names, else its value (`+`).
+    ContainerReference,
+    /// Every argument from here on (`@`, `%`).
+    Rest,
+}
+
+/// The slots of a prototype, the text between its parentheses.
+pub fn prototype_slots(proto: &str) -> Vec<PrototypeSlot> {
+    let mut chars = proto.chars().filter(|c| !c.is_whitespace() && *c != ';');
+    let mut out = Vec::new();
+    while let Some(c) = chars.next() {
+        out.push(match c {
+            '\\' => {
+                if chars.next() == Some('[') {
+                    chars.by_ref().find(|c| *c == ']');
+                }
+                PrototypeSlot::Reference
+            }
+            '+' => PrototypeSlot::ContainerReference,
+            '@' | '%' => PrototypeSlot::Rest,
+            _ => PrototypeSlot::Value,
+        });
+    }
+    out
+}
+
+/// Whether a prototype passes one of its arguments by reference.
+pub fn takes_by_reference(proto: &str) -> bool {
+    prototype_slots(proto).iter().any(|s| matches!(s, PrototypeSlot::Reference | PrototypeSlot::ContainerReference))
+}
+
+/// Whether a prototype makes its sub a named unary operator: one slot for
+/// one argument, optional or not (`$`, `_`, `;$`, `\@`, `+`). A parenless
+/// call of such a sub takes one argument and stops at the first operator
+/// that binds looser (`f $x, 2` is `f($x), 2`; `f $x < 3` is `f($x) < 3`).
+/// `proto` is the text between the parentheses.
 pub fn prototype_is_unary(proto: &str) -> bool {
-    let slots: String = proto.chars().filter(|c| !c.is_whitespace()).collect();
-    matches!(slots.strip_prefix(';').unwrap_or(&slots), "$" | "_")
+    let block_or_glob = proto.contains(['&', '*']);
+    matches!(prototype_slots(proto)[..], [slot] if slot != PrototypeSlot::Rest) && !block_or_glob
 }
 
 /// Whether a prototype takes a block first (`&`, `&;$`, `&@`): a parenless
@@ -936,7 +991,7 @@ impl CompileTimeToken {
 /// The library functions that do the same are plugin-declared
 /// (`ref_tag_functions()`).
 pub fn is_ref_builtin(name: &str) -> bool {
-    name == "ref"
+    core_function(name) == "ref"
 }
 
 /// A name that can be written as a method / sub call — a syntactically valid
@@ -1226,10 +1281,30 @@ impl<'a> MethodToken<'a> {
     }
 }
 
+/// The name an anonymous sub's scope and symbol carry.
+pub const ANONYMOUS_SUB: &str = "(anon)";
+
+/// Whether a method token re-dispatches to the next class (`next::method`,
+/// `maybe::next::method`): a call of the method the enclosing sub is, which
+/// the token never names.
+pub fn is_next_method_token(token: &str) -> bool {
+    matches!(token, "next::method" | "maybe::next::method")
+}
+
 #[cfg(test)]
 mod tests {
     use super::{is_bareword_class_name, InvocantText, MethodToken, PERL_SPELLINGS};
     use crate::model::file_analysis::{ClassSpelling, NameSpellings};
+
+    #[test]
+    fn a_name_through_core_is_the_builtins() {
+        use super::core_function;
+        assert_eq!(core_function("CORE::push"), "push");
+        assert_eq!(core_function("push"), "push");
+        assert_eq!(core_function("Foo::push"), "Foo::push");
+        // The sub a module put in the builtin's place.
+        assert_ne!(core_function("CORE::GLOBAL::push"), "push");
+    }
 
     #[test]
     fn a_pattern_holds_code_where_perl_reads_it() {
@@ -1277,6 +1352,23 @@ mod tests {
             assert!(PERL_CONVENTIONS.runtime_functions(other).is_empty(), "{other:?}");
         }
         assert!(conventions_of("php").runtime_functions("CORE").is_empty());
+    }
+
+    #[test]
+    fn a_nearly_same_name_keeps_its_frame() {
+        let near = |a, b| super::nearly_same_name(a, b, &PERL_SPELLINGS);
+        assert!(near("PPI::Token::Subscript", "PPI::Structure::Subscript"));
+        assert!(near("B::Special", "B::SPECIAL"));
+        assert!(near("App::A::B::Row", "App::C::D::Row"));
+        for other in ["PPI::Token::Subscript", "PPI::Subscript", "XML::Token::Subscript", "PPI::Token::Structure"] {
+            assert!(!near("PPI::Token::Subscript", other), "{other}");
+        }
+    }
+
+    #[test]
+    fn the_ref_builtin_is_read_through_core() {
+        assert!(super::is_ref_builtin("ref") && super::is_ref_builtin("CORE::ref"));
+        assert!(!super::is_ref_builtin("Foo::ref") && !super::is_ref_builtin("CORE::GLOBAL::ref"));
     }
 
     #[test]

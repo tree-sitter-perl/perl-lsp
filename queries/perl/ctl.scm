@@ -8,6 +8,7 @@
 ;   @ctl.then / @ctl.else     what runs where the condition holds / fails
 ;   @ctl.else.unset           what runs where the condition's value is unset
 ;   @ctl.loop.body            what a loop runs while its test holds
+;   @ctl.loop.until           the word that runs the body while the test fails
 ;   @ctl.loop.step            what runs after each pass, before the next test
 ;   @ctl.loop.list            what a loop iterates: runs once, before the first test
 ;   @ctl.block.next           a block `last` and `next` leave, testing nothing
@@ -73,9 +74,8 @@
 (method_call_expression method: (_) @ctl.order.late)
 
 ; ---- loops ----
-; TODO(cfg-loop-polarity): an `until` body runs where its condition fails;
-; nothing reads a loop condition's polarity yet. Owner: the 0.11 CFG follow-up.
 (loop_statement condition: (_) @ctl.cond block: (_) @ctl.loop.body) @ctl.loop
+(loop_statement "until" @ctl.loop.until) @ctl.loop
 (loop_statement continue: (_) @ctl.loop.step) @ctl.loop
 (cstyle_for_statement block: (_) @ctl.loop.body) @ctl.loop
 (cstyle_for_statement condition: (_) @ctl.cond) @ctl.loop
@@ -87,6 +87,8 @@
 (for_statement list: (_) @ctl.loop.list) @ctl.loop
 (postfix_loop_expression (do_expression) @ctl.loop.body condition: (_) @ctl.cond) @ctl.loop.once
 (postfix_loop_expression . (_) @ctl.loop.body condition: (_) @ctl.cond) @ctl.loop
+(postfix_loop_expression (do_expression) "until" @ctl.loop.until) @ctl.loop.once
+(postfix_loop_expression "until" @ctl.loop.until) @ctl.loop
 (postfix_for_expression . (_) @ctl.loop.body list: (_) @ctl.loop.list) @ctl.loop
 (statement_label label: (_) @ctl.label statement: [(loop_statement) (cstyle_for_statement) (for_statement)] @ctl.loop)
 
@@ -131,9 +133,10 @@
 
 ; ---- leaving ----
 ; `die` and `exit` are calls; how a call ends is the effect lane's
-; (`model/builtins.rs`). `redo` restarts the body without the test, a back
-; edge like `next`'s.
+; (`model/builtins.rs`). `redo` restarts the body, a bare block's too,
+; without the test.
 (return_expression) @ctl.leave.return
 (loopex_expression "last" (label)? @ctl.label) @ctl.leave.break
-(loopex_expression ["next" "redo"] (label)? @ctl.label) @ctl.leave.continue
+(loopex_expression "next" (label)? @ctl.label) @ctl.leave.continue
+(loopex_expression "redo" (label)? @ctl.label) @ctl.leave.redo
 (goto_expression) @ctl.leave.jump

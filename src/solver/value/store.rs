@@ -14,9 +14,10 @@ use crate::solver::arms::Arms;
 use crate::solver::graph::{SolveConfig, Step, Store, N};
 use crate::solver::HashMap;
 
-/// Bytes a store's cells may hold before it starts afresh: a store is a
-/// memo, so starting afresh costs time, never an answer. Every worker holds
-/// one, so a process holds this many times its workers.
+/// Bytes a store may hold past what its first question left in it before it
+/// starts afresh: a store is a memo, so starting afresh costs time, never an
+/// answer. Every worker holds one, so a process holds this many times its
+/// workers.
 pub const VALUE_STORE_BYTES: u64 = 4 << 20;
 
 pub struct ValueStore<K: Kinds> {
@@ -34,6 +35,8 @@ pub struct ValueStore<K: Kinds> {
     /// Bytes `read` and `cut` hold, an estimate: a value by the nodes it
     /// holds, so a list two reads share is counted at both.
     read_bytes: u64,
+    /// What the store held once its first question was answered.
+    opened_at: Option<u64>,
 }
 
 /// A value read back (`ValueStore::read`).
@@ -64,6 +67,7 @@ impl<K: Kinds> ValueStore<K> {
             read: HashMap::default(),
             cut: HashMap::default(),
             read_bytes: 0,
+            opened_at: None,
         }
     }
 
@@ -180,6 +184,39 @@ impl<K: Kinds> ValueStore<K> {
 }
 
 impl<K: Kinds> ValueStore<K> {
+    /// `base` joined with what a write through each path in turn leaves on
+    /// it, no value written: one question for the run, so a run of N such
+    /// writes prints one value and not one per write. `None` where a write
+    /// looks into a right side put off, which only the asker can type.
+    pub fn opened(&mut self, base: &Value<K>, paths: &[Vec<Step>], order: &dyn crate::solver::order::TypeOrder, budget: usize) -> Option<Joined<K>> {
+        if !self.orders(&[base], order) {
+            return Some(Joined::Reordered);
+        }
+        let mut lower = Lower::with_memo(&mut self.store, std::mem::take(&mut self.memo));
+        let bn = lower.closed(base);
+        let refused = lower.refused;
+        self.memo = lower.into_memo();
+        if refused {
+            return Some(Joined::Refused);
+        }
+        let mut n = bn;
+        for path in paths {
+            let nothing = self.store.novalue;
+            let written = self.store.extend(n, path.clone(), nothing);
+            self.store.settle();
+            if !self.store.lazy_written(written).is_empty() {
+                return None;
+            }
+            n = self.store.join(&[n, written]);
+        }
+        self.store.settle();
+        Some(match self.read(n, budget) {
+            Some(Some(v)) => Joined::Value(v),
+            Some(None) => Joined::Value(Value::Never),
+            None => Joined::Cut,
+        })
+    }
+
     /// What `path` reads off `base`, read back within `budget` printed
     /// nodes. Joins under `order`, as `join` does.
     pub fn part(&mut self, base: &Value<K>, path: &[Step], order: &dyn crate::solver::order::TypeOrder, budget: usize) -> Joined<K> {
@@ -314,9 +351,9 @@ impl<K: Kinds> ValueStore<K> {
         if self.store.stats.print_cut > cut_before {
             return Closed::Cut;
         }
-        // A recursion holds no pass (the engine's invariant: a pass is
-        // substituted through shapes, never through a binder), so a cycle
-        // through a pass this system leaves free is not the store's to close.
+        // A cycle through a pass this system leaves free is left to the
+        // engine's closer: a solve that does close the pass reads the
+        // recursion's shapes as equations (`Keyer::recursion`).
         let rec_holds_pass = |v: &Value<K>| {
             v.any_node(&mut |n| matches!(n, Value::Rec(r) if r.defs().holds_mark(crate::solver::shared::NodeMark::Pass)))
         };
@@ -368,11 +405,15 @@ pub fn charge<K: Kinds>(inputs: &[&Value<K>], answer: Option<&Value<K>>) {
     crate::util::query_budget::charge(crate::util::query_budget::Cost { work, bytes: 0 });
 }
 
+/// The lattice a store's cells are laid under: the language's rules, the
+/// width cap, and whether the class order withholds what other files declare
+/// (`TypeOrder::withholds`).
+type StoreKey = (crate::solver::graph::LangRules, usize, bool);
+
 /// The value stores a holder keeps, one per lattice its writes run under
-/// (`SolveConfig::rules` and the width cap): a store's cells are laid under
-/// one lattice, so a write under another never reads them.
+/// ([`StoreKey`]), so a write under another never reads its cells.
 pub struct ValueStores<K: Kinds> {
-    by: HashMap<(crate::solver::graph::LangRules, usize), ValueStore<K>>,
+    by: HashMap<StoreKey, ValueStore<K>>,
     cap: u64,
 }
 
@@ -403,15 +444,21 @@ impl<K: Kinds> ValueStores<K> {
         self.joined(order, crate::solver::graph::UNION_WIDTH_CAP, &mut |store| store.part(base, path, order, budget))
     }
 
+    /// `ValueStore::opened`, as `join`; `None` also where a write looks into
+    /// a right side put off.
+    pub fn opened(&mut self, base: &Value<K>, paths: &[Vec<Step>], order: &dyn crate::solver::order::TypeOrder, budget: usize) -> Option<Value<K>> {
+        self.joined(order, crate::solver::graph::UNION_WIDTH_CAP, &mut |store| store.opened(base, paths, order, budget).unwrap_or(Joined::Refused))
+    }
+
     fn joined(&mut self, order: &dyn crate::solver::order::TypeOrder, width_cap: usize, ask: &mut dyn FnMut(&mut ValueStore<K>) -> Joined<K>) -> Option<Value<K>> {
         let cfg = SolveConfig { width_cap, rules: crate::solver::graph::LangRules::of(order), ..SolveConfig::new(K::engine()) };
         for _ in 0..2 {
-            match self.with(cfg.clone(), &mut *ask) {
+            match self.under(cfg.clone(), order, &mut *ask) {
                 Joined::Value(v) => return Some(v),
                 Joined::Refused | Joined::Cut => return None,
                 Joined::Reordered => {
                     crate::util::ghost_stats::count("value_store.order_reset");
-                    self.by.remove(&(cfg.rules, cfg.width_cap));
+                    self.by.remove(&(cfg.rules, cfg.width_cap, order.withholds()));
                 }
             }
         }
@@ -430,12 +477,12 @@ impl<K: Kinds> ValueStores<K> {
     ) -> Option<(Vec<Option<Value<K>>>, Vec<Option<Value<K>>>)> {
         let cfg = SolveConfig { rules: crate::solver::graph::LangRules::of(order), ..SolveConfig::new(K::engine()) };
         for _ in 0..2 {
-            match self.with(cfg.clone(), |store| store.close(passes, holders, names, order, budget)) {
+            match self.under(cfg.clone(), order, |store| store.close(passes, holders, names, order, budget)) {
                 Closed::Values(b, h) => return Some((b, h)),
                 Closed::Refused | Closed::Cut => return None,
                 Closed::Reordered => {
                     crate::util::ghost_stats::count("value_store.order_reset");
-                    self.by.remove(&(cfg.rules, cfg.width_cap));
+                    self.by.remove(&(cfg.rules, cfg.width_cap, order.withholds()));
                 }
             }
         }
@@ -452,15 +499,41 @@ impl<K: Kinds> ValueStores<K> {
         self.by.values().map(ValueStore::held).sum()
     }
 
+    /// `f` on the store for `cfg`'s lattice under `order`. An order that
+    /// withholds classes has a store of its own, and one that cut a union
+    /// early (`TypeOrder::note_early_cut`) is not kept: a later question
+    /// that met the cut cell would not hear of it.
+    fn under<R>(&mut self, cfg: SolveConfig, order: &dyn crate::solver::order::TypeOrder, f: impl FnOnce(&mut ValueStore<K>) -> R) -> R {
+        let key = (cfg.rules, cfg.width_cap, order.withholds());
+        let (r, cut_early) = self.keyed(key, cfg, f);
+        if order.withholds() && cut_early {
+            self.by.remove(&key);
+            order.note_early_cut();
+        }
+        r
+    }
+
+    /// `f` on the store for `cfg`'s lattice, for what no class order
+    /// decides.
     pub fn with<R>(&mut self, cfg: SolveConfig, f: impl FnOnce(&mut ValueStore<K>) -> R) -> R {
-        let key = (cfg.rules, cfg.width_cap);
+        self.keyed((cfg.rules, cfg.width_cap, false), cfg, f).0
+    }
+
+    /// `f` on the store kept under `key`, and whether that store ever cut a
+    /// union early.
+    fn keyed<R>(&mut self, key: StoreKey, cfg: SolveConfig, f: impl FnOnce(&mut ValueStore<K>) -> R) -> (R, bool) {
         let store = self.by.entry(key).or_insert_with(|| ValueStore::new(cfg));
         let r = f(store);
-        if store.held() > self.cap {
+        let cut_early = store.store.stats.cut_early > 0;
+        // What one question lays it had to: the cap is on what a store keeps
+        // past the one that opened it, so a run of questions about one value
+        // larger than the cap still shares it.
+        let held = store.held();
+        if held - *store.opened_at.get_or_insert(held) > self.cap {
             crate::util::ghost_stats::count("value_store.reset");
             self.by.remove(&key);
         }
-        r
+        (r, cut_early)
     }
 }
 

@@ -17,6 +17,7 @@ impl ModuleIndex {
                 "enriched-overlay".into(),
             ),
             enrichment_key_memo: Arc::new(DashMap::new()),
+            key_shares: Arc::new(DashMap::new()),
             ref_rows_opener: std::sync::RwLock::new(None),
             ref_rows_conn: crate::index::module_cache::RetainedReader::new(),
             workspace_modules: Arc::new(DashMap::new()),
@@ -301,13 +302,18 @@ impl ModuleIndex {
         crate::util::ghost_stats::count("demand.wait");
         crate::util::ghost_stats::timed("demand.waited", || {
             self.core.ask([ask.clone()]);
-            // A one-shot run also waits for what the landed file asked for in
-            // turn: each landing moves the epoch the memos are kept under, so
-            // one that lands behind the reader empties them wherever it
-            // happens to be, and two runs do different work.
-            self.wait_on_resolver(|| self.core.asked_now(&ask) && (!one_shot || self.resolver_idle()));
+            self.wait_on_resolver(|| self.read_may_resume(&ask, one_shot));
         });
         true
+    }
+
+    /// Whether a read that asked for `ask` has what it waits for: its answer
+    /// and, in a one-shot run, what the landed file asked for in turn. Each
+    /// landing moves the epoch the memos are kept under, so one that lands
+    /// behind the reader empties them wherever it happens to be, and two
+    /// runs do different work.
+    pub(super) fn read_may_resume(&self, ask: &crate::build::dependency_map::Ask, one_shot: bool) -> bool {
+        self.core.asked_now(ask) && (!one_shot || self.resolver_idle())
     }
 
     /// Block until `done` holds; the resolver notifies after every answer
@@ -726,15 +732,6 @@ impl ModuleIndex {
         }
         self.core.long_lived
             .store(true, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    /// `PERL_LSP_LONG_LIVED=1` forces the long-lived behaviors in one-shot
-    /// CLI processes — the harness lane that keeps the server-only paths
-    /// (enriched retries) under a regression net.
-    pub fn mark_long_lived_from_env(&self) {
-        if crate::util::settings::PendingRuling::LongLived.choice().as_deref() == Some("1") {
-            self.mark_long_lived();
-        }
     }
 
     // ---- Test-only methods ----

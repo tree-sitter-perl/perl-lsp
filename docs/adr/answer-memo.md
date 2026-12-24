@@ -23,9 +23,7 @@ A memo exists only while a `FoldMemoScope` is open, one per thread:
 
 There is no switch that runs the binary with the scopes closed: the memo is
 the path production runs, and a run without it measures nothing anyone
-pays. The control arm of an equivalence net (`without_fold_memo`) is the one
-memo-less path, and it only ever checks answers. `--equiv-dump` asks its
-answers as one pass (`query_pass`), as the lints do.
+pays. `--equiv-dump` asks its answers as one pass (`query_pass`), as the lints do.
 
 ## Key and validity
 
@@ -57,13 +55,10 @@ two values that differ only in the bag they name are ordered by it last.
 Only answers no frame above them shaped are stored (`Taint::CLEAN`): a
 subtree cut by a cycle that closed above it depends on the path it was
 reached from. A subtree the query's budget cut is asked again on a lane of
-its own and stored under the budgets (Query budgets, Cut answers). Ladders
-longer than 64 rungs are not stored, and the memo ages past 64 MiB per
+its own and stored under the budgets (Query budgets, Cut answers). The
+memo ages past 64 MiB per
 thread (`FoldMemo::age`: the older half is dropped). An entry is charged for
-everything its effect holds (`ChaseTrace::heap_bytes`), the list of exits and
-the set beside it among them: on Math::BigFloat (2026-12-22, cloud box) those
-are a fifth to half of what the cap counts. An exit itself is
-shared by every list naming it and is not charged to any.
+everything its effect holds (`ChaseTrace::heap_bytes`).
 
 A dependency's stored rows are solved one ask at a time, each in a memo of
 its own, and hand each other their clean answers (`stored::Kept`). Those are
@@ -105,15 +100,12 @@ the finished analysis, index withheld.
 
 ## What an entry carries
 
-An answer is not only its value. A chase also records, for the bake, the
-ladder rungs it reached at its own opaque depth (`note_exit`) and whether
-anything beneath it poisoned the chase. These are the frame's `Effect`, built per frame and folded into the parent
-as frames close. Every memo entry (this memo, the per-query memo, the
-fan-out memo) carries its subtree's effect, and a hit replays it at the
-depth it is re-reached from: transparently it records the rungs a fresh
-chase would; under a combining frame (`in_opaque_frame`) any recorded rung
-poisons, as it would fresh. The bake reads the top-level effect from
-`query_with_residuals`.
+An answer is not only its value. A chase also records what it rests on:
+the binders of its question it read, the open frames that shaped it, a
+dispatch through an invocant no caller supplied, and a refused consult.
+These are the frame's `ChaseTrace`, built per frame and folded into the
+parent as frames close. Every memo entry (this memo, the per-query memo, the
+fan-out memo) carries its subtree's, and a hit replays it.
 
 **Every answer is its receiver's.** The receiver is part of the key, so N
 classes reading one inherited slot hold N entries, one per receiver, even
@@ -179,11 +171,10 @@ structural, not a list of sites:
   candidate memo and the sweep's verdict store hold, with each answer, the
   binders of its key the consult read; a hit records exactly those. Both
   are keyed by demand. The session's also holds what the candidate's walk
-  recorded (its exits, its poison, a dispatch through the invocant) and a
+  recorded (a dispatch through the invocant, a refused consult) and a
   hit replays it (`session::CandidateAnswer`): served without it, one
   question had two effects, smaller wherever the session answered first.
-  The sweep's verdicts carry no effect yet. A candidate list served from the session still logs
-  its exit (`IndexReads::asked_of`).
+  The sweep's verdicts carry no effect yet.
 - **The cycle guard is asked before any memo.** A question already on the
   path is that frame's recurrence whatever a memo holds for its key
   (`QueryState::on_path`, the per-query memo, this memo and the fan-out
@@ -202,7 +193,7 @@ structural, not a list of sites:
 - **An answer cut at a frame above owes that frame's effect.** Its trace
   carries the debt (`CutRead`: the frame, and the binders that reached the
   meeting question unchanged); when the frame closes, what it read of
-  those binders, its exits and its poison are the promoted answer's
+  those binders is the promoted answer's
   (`ClosedFrame`, `absorb_cut`). A candidate answer remembered beneath an
   unpaid debt records every binder of its key as read.
 
@@ -245,27 +236,18 @@ Asked with no arity, the `||=` meets itself through the slot and the cycle
 closes above the slot's frame; asked as a call (arity 0) the inner
 expression is another question, the cycle closes at the slot, and the
 slot's class ladder is consulted where the first walk never reached it.
-The exits and the poison differ by arity and no accessor read it. Recording
+No accessor read the arity. Recording
 where a cycle closes as a read of the binders its key compares is the
 sound answer and makes every such callable its caller's; it is not done
 (`TODO(cycle-close-binders)`, owned by the array-types stack).
 
-The same gap makes some answers depend on the order a memo was filled in.
-The memo is keyed exactly, so the `cursor` shape's `D::cursor` asked with no
-arity AFTER its arity-0 and arity-1 questions reads their stored answers
-where a fresh walk reaches the cycle through the slot: 36 of 864 questions
-of the probe (every receiver × arity × demand × arguments of the shape above
-and its neighbours, asked under one scope in reverse order) answer with an
-added `Declarers(Member{C, _cursor, Holds})` exit and no residuals, where
-fresh they carry residuals `[C::cursor, D::cursor]` and no such exit;
-forward order matches fresh throughout, and switching off each layer's own
-sharing leaves the count at 36. The value is the same, but
-the residuals decide whether the bake can mint a `Link`
-(`query_with_residuals`), so for such a callable the bake's choice between
-`Link` and `OpenNone` moves with ask order, and the fresh walk that never
-reaches the slot's class ladder may mint a `Link` without the slot's
-cross-file writers. The fix is the same TODO, owned by the term-algebra
-thread; `read_marks_tests.rs` keeps the probe as an ignored test.
+The value and the effect of every answer are a fresh walk's in whichever
+order the questions are asked: `read_marks_tests.rs` asks the shape above
+and its neighbours at every receiver, arity, demand and argument list under
+one scope, forwards and backwards.
+The audit scores within one bag address for a second reason of the same
+kind: a `Bound` argument frame carries the address, so two addresses of
+one bag hold separate entries computed on separate paths.
 
 ## Shared by recorded reads
 
@@ -283,8 +265,7 @@ The demand is the exception: an answer is shared only under the demand it
 was asked under, read or not. Two members of one call cycle answer by
 whichever is solved first, which then holds the cycle open while the other
 reads the first's stored answer as a fixed value (Mojo::Server's `app`
-default and `build_app` give `None` one way and `Unknown` the other, with
-other exits). Exact hits meet that order already; serving across demands
+default and `build_app` give `None` one way and `Unknown` the other). Exact hits meet that order already; serving across demands
 reorders it, and no read of the demand is there to record. Across the
 other binders the audit finds no such difference on the corpora measured.
 
@@ -413,16 +394,27 @@ asker's budget.
   question the budget cut walked it to the budget again (49_SSCam.pm: one
   `%owndata` join walked to the budget by ten queries in the first minute).
 
-  A lane is the answer only where nothing outside it shaped it. A frame
-  that a cycle closing above shaped, that names a pass or an unknown the
-  walk minted, or whose lane reads cut a question an enclosing lane is
-  still answering (a recursion through cut questions: each fresh walk
-  enters the other, `OPEN_LANES`), is left to its asker, as before. The
-  refusal is the question's, not the asker's: it is kept for the memo's
-  generation (`lanes_refused`), so the lane is walked once whoever asks.
-  Once a lane is known to be such a one its answer goes unused, so no lane
-  is started beneath it: each would walk to the budget again for a walk
-  that is only unwinding. What is skipped is not refused.
+  A lane is the answer only where nothing outside it shaped it. It starts
+  from nothing, so inside a recursion it walks afresh a question that is
+  open above it, where the walk in place closes the cycle: it is dearer, and
+  is cut somewhere else. So a lane that enters a question open above it ends
+  there and answers nothing, and its asker keeps its own walk
+  (`util/query_budget/lanes.rs`). Every cycle guard's key is a question
+  there, a fan-out's and a slot-owner build's included. What a walk entered
+  is kept in its query's log beside what it cost, over the same runs of
+  ticks, so an answer a lane is handed is looked through as if it were
+  walked. A lane that names a pass or an unknown its walk minted is no
+  answer either; that is the question's own doing, so it is kept for the
+  memo's generation (`lanes_refused`). Once a lane has ended at an open
+  question no lane is started until that question closes: each frame between
+  the two reaches the one whose lane ended, and through it the open question,
+  so its lane would end there too. Starting them all is quadratic in the
+  length of the cycle.
+
+  Whoever reads a filed cut answer is cut in it, whatever its meter reads
+  (`hit_cut`): the walk passes the limit from nothing, and what the reader has
+  paid of it is part of what the reader has spent.
+
   Only a scope's memo files a lane, so with no scope open a cut frame
   answers its asker's walk.
 
@@ -433,14 +425,21 @@ asker's budget.
   asked in what that query left, so it goes to a lane too and is never
   filed as if it had had the whole budget (`QueryState::whole_query`).
 
-  A filed lane is read wherever its question is asked, inside a recursion
-  too, where walking it in place would have met the cycle closing above
-  and stopped sooner. So the open part of an answer that reads a cut
-  question can depend on which query asked it first; the proven part
-  cannot. Only answers the budget cut carry this: a frame nothing cut
-  beneath is filed and read as before. `TODO(cut-answer-order)`, owned by
-  the solver/engine unification: the order laws make a lane's answer the
-  in-place walk's wherever it is read.
+  So no question inside a recursion is filed while the recursion is open,
+  and a recursive sub's cut answer is one answer whatever was asked before it.
+  Tested by sweeps over every pair of subs (`budget_tests.rs`), not proved.
+  `TODO(cut-answer-order)`, owned by the ask-order work, is what is left: two
+  questions of one cycle each asked from outside it (two subs that call each
+  other). The second reads the first one's cut where its own walk would have
+  closed the cycle, so the open part of the later answer depends on which was
+  asked first; the proven part cannot. Refusing to read a cut answer whose
+  walk entered a question open at the reader removes that too, and was
+  measured (2026-12-23, cloud box, release, `--check`): each of a cycle's
+  questions then walks it to the limit for itself, and 32 subs sharing one
+  file lexical go from 15 s to 115 s. The rule that would do both: a cycle the
+  budget cannot finish is walked once and cut as one, whichever of its
+  questions is asked. The charge below has the same root
+  (`TODO(cycle-charge)`).
 
   The budgets are in `derivation_fingerprint`, so a run under other budgets
   clears the stored rows rather than reading them; a row its own budget cut
@@ -465,7 +464,12 @@ asker's budget.
   below) and an overcharge where that walk repeated one in a cycle:
   `Paid::holds` skips a node already paid under another origin, but two
   nodes of one question from one origin both count, and when the second
-  was a memo replay a cold walk would have paid it once. An overcharged hit
+  was a memo replay a cold walk would have paid it once. It is an overcharge
+  too where several answers of one cycle are handed over: each was solved by
+  a query that entered the cycle at it, and a cold walk solves the cycle once
+  (three subs calling each other: 2,305 units alone, 3,655 after another of
+  them). `TODO(cycle-charge)`, owned by the ask-order work: a query pays for
+  solving a cycle once, whichever of its answers it is handed. An overcharged hit
   can cut a query its cold walk finishes, and that cut answer is filed
   (`cut_under`) and served to the next fresh ask under the same budgets, so
   in that case where a query is cut does turn on which query filled the
@@ -598,13 +602,11 @@ asker's budget.
 | resolution-session receiver memo | cross-file, path-keyed, owns the consult budget |
 | sweep memos | cross-thread, hold rehydrated files |
 
-## Equivalence
+## Tests
 
-Named tests hold a shared answer to the unshared one on the inputs that
-once told them apart (`query_pass_tests.rs`, `held_key_nav_tests.rs`):
-`without_fold_memo`, test-only, runs the control with the memo off and an
-enclosing scope's memo set aside, or the control would read the answers it
-checks. Nothing outside `cargo test` turns the memo off.
+Named tests state a shared answer on the inputs that once told it from the
+unshared one (`query_pass_tests.rs`, `held_key_nav_tests.rs`). Nothing turns
+the memo off.
 
 ## Cost
 

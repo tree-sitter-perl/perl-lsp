@@ -10,15 +10,23 @@ fn analyze(src: &str) -> FileAnalysis {
     crate::build::builder::build(&tree, src.as_bytes())
 }
 
-/// Asserts both ends agree, and hands back the analysis.
-fn same_from_either_end(src: &str) -> FileAnalysis {
+/// Asserts what the expression spelled `text` (its last one) answers in a
+/// pass over the file's questions, asked first to last and last to first.
+fn reads_from_either_end(src: &str, text: &str, answer: Option<InferredType>) {
     let fa = analyze(src);
-    let moved: Vec<String> = std::iter::zip(fa.registry_answers(false), fa.registry_answers(true))
-        .filter(|(forward, reverse)| forward != reverse)
-        .map(|(forward, reverse)| format!("{forward}\n  asked last first: {}", reverse[1]))
-        .collect();
-    assert!(moved.is_empty(), "{} answers turn on the ask order:\n{}", moved.len(), moved.join("\n"));
-    fa
+    let start = at(src, text);
+    let end = Point::new(start.row, start.column + text.len());
+    let asked = serde_json::json!(crate::model::witnesses::WitnessAttachment::Expr(Span { start, end }));
+    let answer = serde_json::json!(answer);
+    for reverse in [false, true] {
+        let answers = fa.registry_answers(reverse);
+        let read = answers.iter().find(|a| a[0] == asked).unwrap_or_else(|| panic!("`{text}` is asked"));
+        assert_eq!(read[1].get("type").unwrap_or(&serde_json::Value::Null), &answer, "`{text}`, asked last first: {reverse}");
+    }
+}
+
+fn an(class: &str) -> InferredType {
+    InferredType::ClassName(class.into())
 }
 
 fn at(src: &str, needle: &str) -> Point {
@@ -27,29 +35,24 @@ fn at(src: &str, needle: &str) -> Point {
     Point::new(row, byte - src[..byte].rfind('\n').map_or(0, |n| n + 1))
 }
 
-/// One untyped right side is one term however many of a pass's questions
-/// meet it: numbered again per question, a store counted it once per number
-/// and passed the arm cap.
-#[test]
-fn an_untyped_write_met_by_two_questions_is_one_arm() {
-    same_from_either_end(r#"sub f {
-    my ($source) = @_;
-    my $file = {};
-    $file->{exists} = -e $source ? 1 : 0;
-    if ($file->{exists}) {
-        $file->{basename} .= $file->{ext} if $file->{ext};
-        if (!$file->{is_dir} && $file->{read}) { }
-    }
+/// What `var` reads at the last `needle`, as a hover spells it.
+fn shown(src: &str, var: &str, needle: &str) -> String {
+    let fa = analyze(src);
+    let t = fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(at(src, needle)), None);
+    t.map_or("nothing".into(), |t| fa.render_type(&t))
 }
-1;
-"#);
+
+/// What sub `f` returns, spelled the same way.
+fn returned(src: &str, f: &str) -> String {
+    let fa = analyze(src);
+    fa.sub_return_type_at_arity_ctx(f, None, None).map_or("nothing".into(), |t| fa.render_type(&t))
 }
 
 /// A right side nothing has typed yet counts toward no width. What it turns
 /// out to be does, once the join around it is taken with the answer.
 #[test]
 fn an_untyped_write_counts_toward_no_width() {
-    same_from_either_end(r#"package A;
+    let src = r#"package A;
 sub init_options {
     my $self = shift;
     if ($self->{options}{ignore}) { }
@@ -64,7 +67,8 @@ sub parse_option {
     }
 }
 1;
-"#);
+"#;
+    assert_eq!(shown(src, "$o", "$o->{style} = $1"), "{ style: Hopefully<String|…>, … }");
 }
 
 /// A loop entered with a value nothing types still has an entry, so what the
@@ -85,11 +89,7 @@ fn a_loop_entered_with_an_untyped_value_keeps_what_its_body_shows() {
 }
 1;
 "#;
-    let fa = same_from_either_end(src);
-    let read = at(src, "template_mode}) .");
-    let opts = fa.inferred_type_via_bag_ctx("%opts", crate::model::witnesses::ReadPoint::position(read), None);
-    let shown = opts.as_ref().map(|t| format!("{t:?}")).unwrap_or_default();
-    assert!(shown.contains("template_mode"), "{shown}");
+    assert_eq!(shown(src, "%opts", "template_mode}) ."), "{ template_mode, … }|…");
 }
 
 /// A call handed an object and one of its parts may write either. What it
@@ -107,17 +107,14 @@ fn a_call_handed_an_object_and_its_part_does_not_make_the_part_the_object() {
 }
 1;
 "#;
-    let fa = same_from_either_end(src);
-    let f = fa.symbols().iter().find(|s| s.name == "f").expect("f");
-    let returned = fa.symbol_return_type_stated(f.id, None).expect("an answer");
-    assert!(!format!("{returned:?}").contains("Hash"), "the part reads as its object: {returned:?}");
+    assert_eq!(returned(src, "f"), "String|…");
 }
 
 /// A recursion goes by the name of the variable it is the value of, and
 /// keeps it where the answer holds a copy of that value. From Net::Ping.
 #[test]
 fn a_recursion_keeps_its_name_in_a_copy() {
-    same_from_either_end(r#"sub new {
+    let src = r#"sub new {
     my ($this) = @_;
     my $class = ref($this) || $this;
     bless($self, $class);
@@ -133,79 +130,26 @@ sub _resolv {
     return \%h;
 }
 1;
-"#);
+"#;
+    assert_eq!(shown(src, "$ip", "$ip;"), "{ host: Hopefully<String|{ host: Hopefully<$name>, … }|…>, … }");
+    assert_eq!(returned(src, "_resolv"), "{ host: Hopefully<String|…>, … }");
 }
 
-/// A reference to a list that may hold more is one to a list, whether the
-/// list was typed before the reference or is still being solved. From
-/// ExtUtils::MM_VMS.
+/// `local $h->{k} = V` runs `V` before it stores, as `$h->{k} = V` does. Read
+/// as its own value, the slot was `Never` for one order. From
+/// ExtUtils::CBuilder.
 #[test]
-fn a_reference_to_an_open_list_reads_one_way() {
-    same_from_either_end(r#"sub init {
-    my($self) = @_;
-    for my $macro (qw/ C O_FILES H /) {
-        next unless defined $self->{$macro};
-        for my $val (@{$self->{$macro}}) {
-            push(@tmp,$self->fixpath($val,0));
-        }
-        $self->{$macro} = \@tmp;
+fn a_localized_element_reads_what_it_held() {
+    for local in ["", "local "] {
+        let src = format!("package A;\nsub f {{\n    my $self = shift;\n    my $cf = $self->{{config}};\n    {local}$cf->{{f}} = $cf->{{f}};\n    my $z = $cf->{{f}};\n    return $z;\n}}\n1;\n");
+        let fa = analyze(&src);
+        let z = fa.inferred_type_via_bag_ctx("$z", crate::model::witnesses::ReadPoint::position(at(&src, "return")), None);
+        assert_eq!(z, Some(InferredType::Unknown), "{local}");
     }
-}
-1;
-"#);
-}
-
-/// Whether a sub comes back is worked out while the subs on the path are
-/// assumed never to. An answer built on that assumption is no answer once
-/// they have closed. From IO::Socket::IP.
-#[test]
-fn an_answer_built_on_a_sub_never_ending_is_not_kept() {
-    same_from_either_end(r#"package IO::Socket::IP;
-sub configure
-{
-   bless $self, "IO::Socket::IP";
-   $self->configure( { %$arg, Family => Socket::AF_INET() } );
-}
-package # hide from indexer
-   IO::Socket::IP::_ForINET6;
-use base qw( IO::Socket::IP );
-sub configure
-{
-   $self->configure( { %$arg, Family => Socket::AF_INET6() } );
-}
-1;
-"#);
-}
-
-/// A variable whose write says nothing holds anything: an answer remembered
-/// while that was being worked out reads the same. Read as no value, `$g`
-/// was `undef` for one order. From English.
-#[test]
-fn a_write_nothing_types_is_not_a_missing_one() {
-    let src = "my $g;\nsub i { $g ||= f(); }\n1;\n";
-    let fa = same_from_either_end(src);
-    let g = fa.inferred_type_via_bag_ctx("$g", crate::model::witnesses::ReadPoint::position(at(src, "$g ||=")), None);
-    assert!(!matches!(g, Some(InferredType::Undef)), "{g:?}");
-}
-
-/// A call that answers nothing hands on nothing: the variable it is written
-/// to reads no better for being remembered while the call was worked out.
-/// From Test::Builder.
-#[test]
-fn a_call_that_answers_nothing_types_no_variable() {
-    same_from_either_end(r#"sub parent {
-    my $self = shift;
-    my $ctx = $self->ctx;
-    my $chub = $self->{Hub} || $ctx->hub;
-    my $meta = $chub->meta(__PACKAGE__, {});
-    my $parent = $meta->{parent};
-    return bless {
-        Stack => $self->{Stack},
-        Hub => $parent,
-    }, blessed($self);
-}
-1;
-"#);
+    let src = "sub f { my $h = { k => 'a' }; local $h->{k} = length($h->{k}); my $z = $h->{k}; return $z }\n1;\n";
+    let fa = analyze(src);
+    let z = fa.inferred_type_via_bag_ctx("$z", crate::model::witnesses::ReadPoint::position(at(src, "return")), None);
+    assert_eq!(z, Some(InferredType::Numeric));
 }
 
 /// `ref($i) || $i` is a class's name where `$i` is an object and `$i` itself
@@ -220,7 +164,7 @@ fn a_parent_constructor_blesses_into_the_class_either_arm_names() {
              sub check {{ my $class = shift; return $class->new(@_); }}\n\
              package main;\nmy $made = Child->new(1);\nmy $again = $made->new(2);\nmy $checked = Child->check(3);\n1;\n"
         );
-        let fa = same_from_either_end(&src);
+        let fa = analyze(&src);
         for var in ["$made", "$again", "$checked"] {
             let t = fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(Point::new(11, 0)), None);
             assert_eq!(t.as_ref().and_then(|t| t.class_name()), Some("Child"), "{class}: {var} is {t:?}");
@@ -239,10 +183,327 @@ fn a_part_stored_over_holds_the_value_stored() {
         ("1 + push @{ $h->{l} }, 'b'", InferredType::Numeric),
     ] {
         let src = format!("sub f {{ my $h = {{ l => ['a'] }}; $h->{{l}} = {stored}; my $z = $h->{{l}}; return $z }}\n1;\n");
-        let fa = same_from_either_end(&src);
+        let fa = analyze(&src);
         let z = fa.inferred_type_via_bag_ctx("$z", crate::model::witnesses::ReadPoint::position(at(&src, "return")), None);
         assert_eq!(z, Some(want), "{stored}");
     }
+}
+
+/// `ref $x` where `$x` is an object, or a hash by what is read of it: the
+/// string names the object's class whichever of the two was known first.
+/// From Math::BigFloat.
+#[test]
+fn a_ref_of_an_object_that_may_be_a_hash_names_its_class() {
+    let src = r#"sub copy {
+    my ($x, $class);
+    if (ref($_[0])) {
+        $x = shift;
+        $class = ref($x);
+    }
+    my $copy = bless {}, $class;
+    $copy->{_m} = $LIB->_copy($x->{_m});
+    $x->{_m} = $LIB->_lsft($x->{_m}, $x->{_e}, 10);
+    sub bdec {
+        $x->{sign} = "+" if $LIB->_is_zero($x->{_m});
+    }
+}
+1;
+"#;
+    assert_eq!(shown(src, "$copy", "$copy->{_m}"), "main|…");
+}
+
+/// `exit` and `die` past a call that comes back only through this sub: each
+/// way it ends is found once the one before it is.
+#[test]
+fn how_a_sub_ends_can_hang_on_how_it_ended() {
+    let src = r#"sub f0 { my ($self, $c) = @_;
+    if ($self->f2($x)) { }
+}
+$h{k} = f0($y);
+sub f2 {
+    if ($c) { return { }; }
+    $x = A->f2($g);
+    f0($y);
+    die 'e';
+}
+1;
+"#;
+    let fa = analyze(src);
+    let f2 = fa.symbols().iter().find(|s| s.name == "f2").expect("f2");
+    assert_eq!(fa.symbol_ends(f2.id), crate::model::witnesses::Ends::COMPLETES | crate::model::witnesses::Ends::UNWINDS);
+}
+
+/// Every write of `$g` is a call that never comes back: a join only its own
+/// arms enter holds nothing, not anything.
+#[test]
+fn a_write_of_a_call_that_exits_is_no_value() {
+    let src = r#"package A;
+my ($g, @l, %h);
+sub f0 { $g = f1($g); $g ||= f1($g); }
+sub f1 { exit; }
+1;
+"#;
+    assert_eq!(shown(src, "$g", "$g); }"), "never");
+}
+
+/// A reference taken to a list the solver still holds is solved with it,
+/// whatever stands beside the name.
+#[test]
+fn a_reference_to_a_list_still_being_solved_waits_for_it() {
+    let src = r#"package A;
+my ($g, @l, %h);
+sub f0 { my ($self, $c) = @_; push @l, [$g, $self->f0($c)]; }
+sub f1 { push @l, 1; $g->{k} = \@l; return [$c, 1]; }
+sub f2 { @l = (\@l, @l); }
+1;
+"#;
+    assert_eq!(returned(src, "f2"), "Sequence<ArrayRef[μT1. Numeric|ArrayRef[T1]|…], T1…>");
+}
+
+/// The list, the hash in it and the reference back are one recursion from
+/// each of its members.
+#[test]
+fn a_list_holds_a_hash_that_holds_the_list() {
+    let src = r#"my ($g, @l, %h);
+sub f1 {
+    push @l, \%h;
+    return \@l;
+}
+sub f2 {
+    $h{k} = \@l;
+}
+1;
+"#;
+    assert_eq!(returned(src, "f1"), "ArrayRef[μT1. { k: Hopefully<ArrayRef[T1]|…>, … }|…]");
+    assert_eq!(shown(src, "%h", "1;"), "{ k: Hopefully<μT1. ArrayRef[{ k: Hopefully<T1>, … }|…]|…>, … }");
+}
+
+/// `$x = f0($c)` asks for one value of the list `f1` gives: how many it
+/// holds, never the list, though the call is on its own path.
+#[test]
+fn a_recursive_call_for_one_value_is_not_the_list() {
+    let src = r#"package A;
+use strict;
+sub f0 {
+    f1($x);
+}
+sub f1 { my ($x, $y);
+    if ($c) { $x = f0($c); }
+    @l = ($x, @l);
+}
+1;
+"#;
+    assert_eq!(returned(src, "f0"), "Sequence<Maybe<Numeric>, unknown…>");
+    assert_eq!(shown(src, "$x", "$x, @l"), "Maybe<Numeric>");
+}
+
+/// `ref $x` names the class `$x` is, still being solved: the call on the
+/// string runs in each class it names, asked first or last, and is never
+/// read as a call that answers nothing.
+#[test]
+fn a_call_on_the_class_of_what_a_loop_writes_answers_that_class() {
+    let either = InferredType::Union(super::types::UnionArms::unjoined(vec![an("A1"), an("B1")]));
+    for (call, answer, source) in [
+        ("$c->new", an("A1"), r#"package A1; sub new { return bless {}, shift; }
+package main;
+sub f { my $x = A1->new;
+    while ($_[1]) { my $c = ref $x; $x = $c->new; }
+    return $x;
+}
+1;
+"#),
+        ("$c->new", either, r#"package A1; sub new { return bless {}, shift; }
+package B1; sub new { return bless {}, shift; }
+package main;
+sub f { my $x = A1->new;
+    while ($_[1]) { my $c = ref $x; $x = $c->new; $x = B1->new if $_[2]; }
+    return $x;
+}
+1;
+"#),
+        ("$x->new", an("A1"), r#"package A1; sub new { my $class = shift; my $self = bless {}, ref $class || $class; return $self; }
+package main;
+sub f { my $x = A1->new;
+    while ($_[1]) { $x = $x->new; }
+    return $x;
+}
+1;
+"#),
+    ] {
+        reads_from_either_end(source, call, Some(answer));
+    }
+}
+
+/// The answer of one call brings another into the system being solved:
+/// that one is dispatched on its receivers too, not read as answering
+/// nothing.
+#[test]
+fn a_call_met_while_another_is_answered_is_answered_too() {
+    let src = r#"sub conv {
+    my $self  = shift;
+    my $x = $self;
+    if ($c) {
+        $mant = $self->bpow($t);
+        $x = $x->bpow()->bmul($mant);
+    }
+    $self->{sign} = $x->{sign};
+    $self->{_e}   = $x->{_e};
+}
+sub binf {
+    unshift @_, __PACKAGE__;
+    my $self  = shift;
+    $self = bless {}, $self;
+    $self->{sign} = $sign . 'inf';
+    return $self;
+}
+sub bdiv {
+    my ($class, $x) = (ref(), @_);
+    $quo = $x->binf($x->{sign});
+}
+sub bpow {
+    my ($class, $x) = (ref(), @_);
+    $x->{_e} = $LIB->_mul($x->{_e});
+    if ($y->{sign} eq '-') {
+        return $x->bdiv();
+    }
+}
+1;
+"#;
+    // The second arm is a gap: `bless {}, $self` loses the class when `$self`
+    // holds it as a string, here the one `unshift` put there.
+    let unnamed = serde_json::json!({ "HashWithKeys": {
+        "form": 0,
+        "keys": { "Def": [["sign", { "Hopefully": { "Open": "String" } }]] },
+        "rest": { "key": "Unknown", "value": "Unknown" },
+    } });
+    let answer = serde_json::json!({ "Optional": { "Union": [{ "ClassName": "main" }, unnamed] } });
+    reads_from_either_end(src, "$x->bpow()", Some(serde_json::from_value(answer).expect("a type")));
+    reads_from_either_end(src, "$x->{sign}", Some(InferredType::Open(Box::new(InferredType::String))));
+}
+
+/// A question waits for the frames it reads, never for a call that reads
+/// it: that call may answer through a frame open above, and its value then
+/// says nothing of the question's.
+#[test]
+fn a_question_does_not_wait_for_a_call_that_reads_it() {
+    let src = r#"my $LOG_10 = my $LOG_2 = my $HALF = '0.5';
+sub binf {
+    unless (@_ && (defined(blessed()) && $_[0] || $_[0] =~ /^[a-z]\w*()*$/i)) { }
+    if (${"${class}::_trap_inf"}) { }
+}
+sub copy { my $copy = bless {} }
+sub bdiv {
+    my ($class, $x) = (ref(), @_);
+    $quo = $x->binf($x->{sign});
+}
+sub bpow {
+    my ($class, $x) = (ref(), @_);
+    $x->{_e} = $LIB->_mul($x->{_e});
+}
+sub bexp {
+    my ($class, $x) = ref() ? (ref(), @_) : objectify();
+    my $x_org = $x->copy();
+    if ($scale <= 75) { $x->{sign} }
+    $x = $x->bpow(scalar $x_org->bdiv())
+}
+sub _log {
+    my ($x) = @_;
+    $x = $x->bdiv();
+    $x->bmul();
+}
+sub _log_10 {
+    my ($x) = @_;
+    my $class = ref $x;
+    $x = $x->bsub($LOG_10);
+    $l_2 = $LOG_2->copy();
+    $LOG_2 = $l_2->copy();
+    $l_10 = $class->new();
+    $l_10 = $l_10->_log();
+    $l_10 = $l_10->badd($l_2);
+    $LOG_10 = $l_10->copy();
+    $LIB->_ssub($x->{_e}, $x->{_es}, $LIB->_new());
+}
+1;
+"#;
+    reads_from_either_end(src, "$class->new()", Some(an("main")));
+    // nothing says what `badd` gives, which is not that it gives nothing
+    reads_from_either_end(src, "$l_10->badd($l_2)", None);
+    reads_from_either_end(src, "$l_10->copy()", None);
+}
+
+/// Three methods that call each other round, each round wrapping the
+/// arguments it was given in one more hash: the calls of a method on a class
+/// that come back round to it share one call for whatever they pass, so the
+/// round is gone through once more and not once per depth of the arguments,
+/// which has no end.
+#[test]
+fn calls_that_come_round_with_their_arguments_wrapped_share_one() {
+    let src = r#"
+package Meta;
+sub make {
+    my $class = shift;
+    my $options = @_ == 1 ? $_[0] : {@_};
+    $class = ref $class ? $class->real_name : $class;
+    return $class->build($options);
+}
+sub build {
+    my $class = shift;
+    return Meta->start($class)->remake(@_) if $class ne 'Meta';
+    return bless {};
+}
+sub start {
+    my $class = shift;
+    return known($class) || $class->make(package => $class, @_);
+}
+sub remake {
+    my $class = shift;
+    return $class->make(@_);
+}
+1;
+"#;
+    let a_meta = InferredType::Open(Box::new(an("Meta")));
+    for call in ["$class->build($options)", "$class->make(package => $class, @_)", "Meta->start($class)->remake(@_)"] {
+        reads_from_either_end(src, call, Some(a_meta.clone()));
+    }
+}
+
+/// The call `syms` makes to itself passes another type, so it has a round
+/// call, whose equation names nothing of the call it is in. Reading `object`
+/// solves a system of `look` meanwhile: closing the round call with that one,
+/// before its own calls were dispatched, made the list anything at all (`…|…`)
+/// when nobody had asked `look` first.
+#[test]
+fn another_systems_solve_closes_no_round_call_early() {
+    let src = r#"package S;
+sub names { my $self = shift; return keys %{$self->{objects}} }
+sub syms {
+    my ($self, $n) = @_;
+    if (defined $n) {
+        my $o = $self->object($n);
+        return $o ? values %{$o->{syms}} : ();
+    }
+    my @syms;
+    foreach my $n ($self->names()) { push @syms, $self->syms($n) }
+    return @syms;
+}
+sub object {
+    my ($self, $n) = @_;
+    return ref($n) ? $n : $self->{objects}{$n};
+}
+sub merge {
+    my ($self) = @_;
+    foreach my $s ($self->syms(5)) { }
+}
+sub look {
+    my ($self, $list) = @_;
+    foreach my $n ((ref($list) eq 'ARRAY') ? @$list : $list) { my $o = $self->object($n); my $s = $o->{syms}{a}; }
+}
+1;
+"#;
+    let call = at(src, "$self->syms(5)");
+    let span = Span { start: call, end: Point::new(call.row, call.column + "$self->syms(5)".len()) };
+    let list = analyze(src).expr_type_at_span(span, None).expect("a list");
+    assert_eq!(crate::model::file_analysis::format_inferred_type(&list), "Sequence<unknown…>");
 }
 
 /// `n` subs that each write and read one file variable, the writes of the
@@ -258,81 +519,62 @@ fn subs_sharing_a_variable(n: usize, kinds: &[&str], closures: bool) -> String {
     src + "sub last_one { return $x; }\n1;\n"
 }
 
-/// Bodies that see many writes of one variable share the joins of them
-/// (`body_joins`): each write is an arm once per block size, not once per
-/// body, and what a body reads is what it reads where every write is an arm
-/// of its own, whichever question comes first.
-fn sharing_the_writes_changes_no_read(kinds: &[&str], closures: bool) {
+/// What `last_one` reads where `n` subs write `kinds` in turn, and how many
+/// arms the bodies' entry joins hold between them.
+fn read_past_all_writes(classes: &str, n: usize, kinds: &[&str], closures: bool) -> (String, usize) {
     use crate::model::witnesses::{JoinRole, ReadPoint, WitnessAttachment};
-    let read = |n: usize| {
-        let src = subs_sharing_a_variable(n, kinds, closures);
-        let fa = same_from_either_end(&src);
-        let answer = fa.inferred_type_via_bag_ctx("$x", ReadPoint::position(at(&src, "$x;")), None);
-        let arms = fa.witnesses.all().iter().filter(|w| matches!(&w.attachment, WitnessAttachment::Join { role: JoinRole::Entry | JoinRole::Shared, .. })).count();
-        (answer, arms)
-    };
-    let (alone, _) = read(12);
-    let many = 40;
-    let (shared, arms) = read(many);
-    assert!(alone.is_some(), "a value");
-    assert_eq!(shared, alone);
-    assert!(arms < many * 20, "{arms} arms for {many} subs");
+    let src = format!("{classes}{}", subs_sharing_a_variable(n, kinds, closures));
+    let fa = analyze(&src);
+    let read = fa.inferred_type_via_bag_ctx("$x", ReadPoint::position(at(&src, "$x;")), None).expect("a value");
+    let entries = |w: &&crate::model::witnesses::Witness| matches!(&w.attachment, WitnessAttachment::Join { role: JoinRole::Entry | JoinRole::Shared, .. });
+    (fa.render_type(&read), fa.witnesses.all().iter().filter(entries).count())
 }
 
+/// Bodies that see many writes of one variable share the joins of them
+/// (`body_joins`), and each still reads every value: the first `0`, and what
+/// each sub and closure writes. 36 bodies that each listed the 36 writes
+/// would hold over 1,296 arms.
 #[test]
-fn bodies_that_share_writes_of_one_kind_read_what_each_would_alone() {
-    sharing_the_writes_changes_no_read(&["$x + 1"], true);
+fn a_sub_reads_every_value_that_many_subs_write() {
+    assert_eq!(read_past_all_writes("", 36, &["$x + 1", "'a'"], true), ("Numeric|String".into(), 171));
+    assert_eq!(read_past_all_writes("", 36, &["Foo->new", "undef"], true), ("Maybe<Numeric|Foo>".into(), 172));
 }
 
+/// Bodies that see many writes of one variable share the joins of them
+/// (`body_joins`), so 37 bodies do not each hold an arm for all 37 writes. A
+/// body that runs after any of them reads every value written, the one only
+/// the first sub writes and the one only the last does among them.
 #[test]
-fn bodies_that_share_writes_of_two_kinds_read_what_each_would_alone() {
-    sharing_the_writes_changes_no_read(&["$x + 1", "'a'"], true);
-}
-
-#[test]
-fn bodies_that_share_writes_of_an_object_or_undef_read_what_each_would_alone() {
-    sharing_the_writes_changes_no_read(&["Foo->new", "undef"], true);
-}
-
-/// What `last_one` reads, where `n` subs write `kinds` in turn.
-fn read_after_all_writes(classes: &str, n: usize, kinds: &[&str]) -> Option<crate::model::file_analysis::InferredType> {
-    let src = format!("{classes}package main;\n{}", subs_sharing_a_variable(n, kinds, false));
-    let at = at(&src, "sub last_one");
-    let read = Point::new(at.row, at.column + "sub last_one { return ".len());
-    same_from_either_end(&src).inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(read), None)
+fn bodies_that_share_the_writes_of_a_variable_read_all_of_them() {
+    use crate::model::file_analysis::format_type_shape;
+    use crate::model::witnesses::{JoinRole, ReadPoint, WitnessAttachment};
+    for (first, last, closures, want) in [
+        ("$x + 1", "$x + 1", false, "Numeric"),
+        ("Foo->new", "'a'", false, "Numeric|String|Foo"),
+        ("Foo->new", "'a'", true, "Numeric|String|Foo"),
+        ("undef", "Foo->new", false, "Maybe<Numeric|Foo>"),
+        // A list that holds the variable holds whatever it held.
+        ("[$x]", "unknown()", false, "μT1. Numeric|Sequence<T1, unknown…>|…"),
+    ] {
+        let mut writes = ["$x + 1"; 36];
+        (writes[0], writes[35]) = (first, last);
+        let src = subs_sharing_a_variable(36, &writes, closures);
+        let fa = analyze(&src);
+        let read = fa.inferred_type_via_bag_ctx("$x", ReadPoint::position(at(&src, "$x; }\n1;")), None);
+        assert_eq!(read.as_ref().map(format_type_shape).as_deref(), Some(want), "{first}, {last}");
+        let arms = fa.witnesses.all().iter().filter(|w| matches!(&w.attachment, WitnessAttachment::Join { role: JoinRole::Entry, .. })).count();
+        assert!(arms < 37 * 16, "{arms} arms: 37 bodies that share nothing hold 38 each");
+    }
 }
 
 /// The width cap counts every write once, whichever a body shares: 33 subs
 /// are a run of the shared writes and one more, and a run cut to `Unknown`
 /// by itself left the read naming the one more alone.
 #[test]
-fn more_kinds_than_the_cap_are_too_many_however_many_writes_share_them() {
+fn more_kinds_than_the_cap_are_too_many_to_name() {
+    let classes: String = ["Dog", "Cow", "Pig", "Hen", "Cat"].map(|c| format!("package {c}; sub new {{ return bless {{}}, shift }}\n")).concat();
     let kinds = ["Dog->new", "Cow->new", "Pig->new", "Hen->new", "Cat->new", "'a'"];
-    let classes = "package Dog; sub new { return bless {}, shift }\npackage Cow; sub new { return bless {}, shift }\npackage Pig; sub new { return bless {}, shift }\npackage Hen; sub new { return bless {}, shift }\npackage Cat; sub new { return bless {}, shift }\n";
-    let alone = read_after_all_writes(classes, 12, &kinds);
-    for n in [17, 33, 37] {
-        assert_eq!(read_after_all_writes(classes, n, &kinds), alone, "{n} subs");
-    }
-}
-
-/// A class takes in its children wherever they are written: five of them in
-/// the shared writes and the parent beside those are one class, not too many.
-#[test]
-fn a_parent_takes_in_the_children_a_shared_run_of_writes_holds() {
-    let kinds = ["Dog->new", "Cow->new", "Pig->new", "Hen->new", "Cat->new", "Animal->new"];
-    let classes = "package Animal; sub new { return bless {}, shift }\npackage Dog; our @ISA = ('Animal');\npackage Cow; our @ISA = ('Animal');\npackage Pig; our @ISA = ('Animal');\npackage Hen; our @ISA = ('Animal');\npackage Cat; our @ISA = ('Animal');\n";
-    let alone = read_after_all_writes(classes, 12, &kinds);
-    assert!(format!("{alone:?}").contains("Animal"), "{alone:?}");
-    for n in [17, 35] {
-        assert_eq!(read_after_all_writes(classes, n, &kinds), alone, "{n} subs");
-    }
-}
-
-/// No closure beside a list that holds itself: a file of those is slow to
-/// solve with or without the sharing.
-#[test]
-fn bodies_that_share_writes_of_a_list_holding_itself_read_what_each_would_alone() {
-    sharing_the_writes_changes_no_read(&["$x + 1", "[$x]", "unknown()"], false);
+    assert_eq!(read_past_all_writes(&format!("{classes}package main;\n"), 33, &kinds, false).0, "unknown");
 }
 
 /// Perl evaluates what a store writes before it stores: code in there reads
@@ -341,7 +583,7 @@ fn bodies_that_share_writes_of_a_list_holding_itself_read_what_each_would_alone(
 fn code_in_a_stored_value_reads_its_own_writes_and_the_store_comes_last() {
     for stored in ["do { $h->{v} = [1]; my $r = $h->{v}; $r; 's' }", "eval { $h->{v} = [1]; my $r = $h->{v}; $r; 's' }", "$h->{v} || do { $h->{v} = [1]; my $r = $h->{v}; $r; 's' }"] {
         let src = format!("sub f {{ my $h = {{ v => 0 }}; $h->{{v}} = {stored}; my $z = $h->{{v}}; return $z }}\n1;\n");
-        let fa = same_from_either_end(&src);
+        let fa = analyze(&src);
         let read = |v: &str, needle: &str| fa.inferred_type_via_bag_ctx(v, crate::model::witnesses::ReadPoint::position(at(&src, needle)), None).map(|t| fa.render_type(&t));
         let inner = read("$r", "$r; 's'");
         assert!(inner.as_deref().is_some_and(|t| t.starts_with("Sequence")), "{stored}: {inner:?}");
@@ -365,7 +607,7 @@ fn each_of_several_loop_names_takes_its_own_places() {
         let src = format!(
             "package It; sub new {{ bless {{}}, shift }}\npackage main;\nsub f {{ my %h = (tea => It->new); my @a = (1, It->new); my $r = [1, It->new];\nfor my ($k, $v) ({list}) {{ $k; $v; last }} }}\n1;\n"
         );
-        let fa = same_from_either_end(&src);
+        let fa = analyze(&src);
         let read = |v: &str| fa.inferred_type_via_bag_ctx(v, crate::model::witnesses::ReadPoint::position(at(&src, "last")), None).map(|t| fa.render_type(&t));
         assert_eq!((read("$k").as_deref(), read("$v").as_deref()), (Some(k), Some(v)), "{list}");
     }

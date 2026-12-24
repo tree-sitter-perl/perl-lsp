@@ -331,7 +331,7 @@ impl ModuleEdgeIndexes {
                 None => Self::symbol_derived_names(analysis, std::iter::empty()),
             }
         } else {
-            let rec = Self::symbol_derived_names(analysis, crate::model::surface::callable_ends(analysis));
+            let rec = Self::symbol_derived_names(analysis, crate::model::surface::callable_ends(analysis).into_iter());
             self.name_records.insert(path.to_path_buf(), rec.clone());
             rec
         };
@@ -754,7 +754,7 @@ impl PackRegistrationParts {
 
 /// The workspace registration TOKEN — the Perl twin of
 /// `PackRegistrationParts`. Same private-field / choke-point-mint discipline:
-/// minted only by `prepare_workspace_parts` (strip) in this module.
+/// minted only by `workspace_parts` (strip) in this module.
 pub(crate) struct WorkspaceRegistrationParts {
     pub(super) arc: Arc<FileAnalysis>,
     /// EVERY package name the file declares (name, is-class), extracted
@@ -779,13 +779,12 @@ impl WorkspaceRegistrationParts {
     }
 }
 
-/// Who is recording a surface. While a doc is OPEN, cross-file consumers
-/// read its BUFFER analysis (query priority: open docs shadow the indexed
-/// disk copy), so the freshness baseline must track the buffer: a
-/// `Background` write (bulk indexer, watcher tick, save re-register) for an
-/// open path describes a disk state consumers cannot see and is SUPPRESSED
-/// — otherwise an edit reverting the buffer to the disk state reads
-/// Unchanged against the wrong baseline and skips the consumer refresh.
+/// Who is recording a surface. While a doc is OPEN, the freshness baseline
+/// tracks its BUFFER: a `Background` write (bulk indexer, watcher tick, save
+/// re-register) leaves the record alone — otherwise an edit reverting the
+/// buffer to the disk state reads Unchanged against the wrong baseline and
+/// skips the consumer refresh. It answers for the registered copy instead,
+/// which is what other files read their types off (`OpenDocRecord`).
 /// `did_close` reconciles: consumers flip back to the disk copy, so the
 /// close path re-records it (and refreshes whoever the flip dirtied).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -803,9 +802,8 @@ pub enum SurfaceWrite {
 /// caller that records a surface always holds the consumer answer from the
 /// same path.
 pub struct SurfaceDirty {
-    /// Rides the answer for callers that gate on FirstSeen vs Unchanged vs
-    /// Changed; today's consumers act only on `dirty` (empty ⇒ nothing to do).
-    #[cfg_attr(not(test), expect(dead_code, reason = "the tests read it"))]
+    /// For a caller that gates on FirstSeen: a file the index first hears of
+    /// changes answers that never named it, so `dirty` alone misses them.
     pub verdict: crate::model::surface::SurfaceVerdict,
     pub dirty: std::collections::HashSet<std::path::PathBuf>,
 }

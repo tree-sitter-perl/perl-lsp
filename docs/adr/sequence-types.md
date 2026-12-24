@@ -148,7 +148,15 @@ which keeps a shape held many times shared. A list written where it is
 read (`my @l = (1)`) is all there is and still reads `Undef` past its
 end. A call's result is open only when what the callee returns is.
 A member of a namespace its language fixes (`MemberSpaces::fixed`, php's
-class constants) is written by its declaration alone and stays closed. A
+class constants) is written by its declaration alone and stays closed. The
+value itself is open beside its parts: Perl's `$self->{k}` joins `…` at the
+read, and a pack member with no declared type takes one write of the top
+(`FileAnalysis::lay_unseen_member_writes`), so PHP's `public $p = '';` reads
+`string|…` and `public $p = null;` reads unknown. A declared type holds
+whoever writes it, so such a member reads its declaration. A private
+instance member's value stays closed (`private $n = 1;` reads `int`), since
+in ordinary code its own class writes it; reflection, a bound closure and
+`unserialize` are the ways past that, and are not followed. A
 pack writes an open tuple in its tuple carrier ending in `…`
 (`array{string, string, …}`), as it writes an open shape.
 
@@ -195,7 +203,7 @@ which entry is solved first.
 A computed list keeps `COMPUTED_SLOTS` positions, a written one all of
 them. Where the list ends in a group that repeats, whole groups are dropped
 (`kept_before_group`), so what is kept stays in step with the group
-(`join_law_tests::a_long_list_is_cut_by_whole_groups`; Lean Rules.lean
+(`join_law_tests::a_long_list_keeps_its_group_in_step`; Lean Rules.lean
 `cut_mono`). A closed list has no group to stay in step with: cut past the
 cap, it does not lie below a shorter list that ends in a group of two or
 more, and no cut of it can (`cut_exact_wrong`). So for a closed computed

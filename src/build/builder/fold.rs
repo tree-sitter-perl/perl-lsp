@@ -316,7 +316,13 @@ impl<'a> Builder<'a> {
         let r = &self.refs[i];
         let token = MethodToken::parse(&r.target_name);
         let walked = self.method_call_args.get(&i);
+        let next = match crate::model::conventions::is_next_method_token(&r.target_name) {
+            true => Some(self.named_sub_around(r.scope)?),
+            false => None,
+        };
+        let name = next.as_ref().map_or(token.name(), |(_, name)| name).to_string();
         let lookup = match token {
+            _ if next.is_some() => Lookup::Next { writer: next?.0 },
             MethodToken::Super(_) => Lookup::Super { writer: self.package_at_pos(r.span.start)?.to_string() },
             MethodToken::Bare(_) if walked.is_some() => Lookup::Receiver,
             MethodToken::Bare(_) => Lookup::Named(self.method_call_invocant.get(&i)?.clone()),
@@ -328,14 +334,24 @@ impl<'a> Builder<'a> {
         };
         Some(WitnessPayload::Invoke {
             callee: Callee::Method {
-                name: token.name().to_string(),
+                constructs: crate::model::conventions::is_constructor_name(&name),
+                name,
                 lookup,
-                constructs: crate::model::conventions::is_constructor_name(token.name()),
             },
             receiver,
             args: walked.cloned(),
             demand: self.method_call_demand.get(&i).copied(),
         })
+    }
+
+    /// The named sub `scope` runs in: the package it is installed in and its
+    /// name. An anonymous sub has no name to dispatch on, and `next::method`
+    /// looks past it.
+    fn named_sub_around(&self, scope: ScopeId) -> Option<(String, String)> {
+        let named = |s: SymbolId| self.symbols[s.0 as usize].name != crate::model::conventions::ANONYMOUS_SUB;
+        let sub = crate::model::file_analysis::owning_callable_where(&self.scopes, Some(scope), named)?;
+        let sub = &self.symbols[sub.0 as usize];
+        Some((sub.package.clone()?, sub.name.clone()))
     }
 
     /// Step 2: emit a `UnionOnArgs` `ReturnExpr` per arity-
@@ -1082,7 +1098,7 @@ impl<'a> Builder<'a> {
             let SymbolDetail::Sub { params, .. } = &callable.detail else { continue };
             // `%args` collects the names a call passes; `$o` (`$o->{key}`)
             // holds the hash the argument at its place is. A guessed head
-            // is the body's to read, so the build keys no input off it.
+            // is the read's to settle, so the build keys no input off it.
             let slot = match params.iter().enumerate().find(|(_, p)| p.name == *name) {
                 Some((_, p)) if p.pass == ParamPass::RestNamed => InputSlot::Named,
                 Some((j, p)) if matches!(p.pass, ParamPass::Positional | ParamPass::Either) && p.invocant == crate::model::file_analysis::Invocant::No => {
@@ -1142,7 +1158,7 @@ impl<'a> Builder<'a> {
                 || self.framework_read.contains(&args.id());
             let owner = HashKeyOwner::named_input(package, name);
             // Where the callee's names begin past a guessed head is the
-            // callee body's to say: the read places them.
+            // read's to say.
             let elsewhere = !framework && (!self.declares_input(&owner) || self.local_params_of(&owner).is_none());
             let gate = if elsewhere {
                 Gate::StrictOrDefer(owner, crate::model::witnesses::RefIdx(call as u32))

@@ -268,6 +268,11 @@ pub enum JoinRole {
     /// (`join_part`), so what a body reads does not depend on which of its
     /// arms it shares. Kept at the END for bincode variant-index stability.
     Shared,
+    /// Where an arm starts whose construct's test writes the place: the
+    /// ways out of the test that send control there. Its own role, since an
+    /// arm that is wholly a branch has that branch's `ArmStart` on the same
+    /// span. Kept at the END for bincode variant-index stability.
+    Tested,
 }
 
 /// The question a `Member` attachment asks of its member.
@@ -518,6 +523,11 @@ impl WitnessAttachment {
         }
     }
 
+    /// Is this the argument array of a callable, or the writes of one?
+    pub fn names_arguments(&self) -> bool {
+        matches!(self, WitnessAttachment::Place(p) | WitnessAttachment::PlaceWrites(p) if p.is_variable() && matches!(p.root, crate::model::file_analysis::Binding::Arguments(_)))
+    }
+
     /// The binding whose whole value this attachment states facts about.
     pub fn variable_binding(&self) -> Option<&crate::model::file_analysis::Binding> {
         match self {
@@ -625,7 +635,7 @@ impl WitnessPayload {
             | WitnessPayload::Bound { ty: BoundType::Edge(t), .. }
             | WitnessPayload::ScalarOf { of: t, .. }
             | WitnessPayload::MayBe(t) => f(t),
-            WitnessPayload::Bound { ty: BoundType::Type(t), .. } => t.for_each_attachment_mut(f),
+            WitnessPayload::Bound { ty: BoundType::Type(BagType(t)), .. } => t.for_each_attachment_mut(f),
             WitnessPayload::Used { .. } => {}
             WitnessPayload::Tuple(ts) => ts.iter_mut().for_each(|t| f(&mut t.value)),
             WitnessPayload::SlotWrite { receiver, value } => {
@@ -656,7 +666,7 @@ impl WitnessPayload {
                     f(t);
                 }
             }
-            WitnessPayload::InferredType(t) => t.for_each_attachment_mut(f),
+            WitnessPayload::InferredType(BagType(t)) => t.for_each_attachment_mut(f),
             WitnessPayload::ReturnExpr(r) => r.for_each_attachment_mut(f),
             WitnessPayload::Gated { gates, arm } => {
                 gates.iter_mut().for_each(|g| f(g));
@@ -705,7 +715,7 @@ impl WitnessPayload {
     /// routes to does.
     pub fn for_each_class_name(&self, f: &mut dyn FnMut(&str)) {
         match self {
-            WitnessPayload::InferredType(t) => t.for_each_class_name(f),
+            WitnessPayload::InferredType(BagType(t)) => t.for_each_class_name(f),
             WitnessPayload::ReturnExpr(re) => re.for_each_class_name(f),
             _ => {}
         }
@@ -786,7 +796,7 @@ impl ReturnExpr {
     /// The attachments inside the types this expression names.
     pub fn for_each_attachment_mut(&mut self, f: &mut dyn FnMut(&mut WitnessAttachment)) {
         match self {
-            ReturnExpr::Concrete(t) | ReturnExpr::ReceiverOr(t) => t.for_each_attachment_mut(f),
+            ReturnExpr::Concrete(BagType(t)) | ReturnExpr::ReceiverOr(BagType(t)) => t.for_each_attachment_mut(f),
             ReturnExpr::Operator(ParametricOp::RowOf(r) | ParametricOp::ParamOf { of: r, .. }) => {
                 r.for_each_attachment_mut(f)
             }
@@ -800,7 +810,7 @@ impl ReturnExpr {
             }
             ReturnExpr::Of(a) => f(a),
             ReturnExpr::New(inner) | ReturnExpr::StoredDefault(inner) | ReturnExpr::Constrained(inner) => inner.for_each_attachment_mut(f),
-            ReturnExpr::Passed { known, .. } => known.iter_mut().for_each(|t| t.for_each_attachment_mut(f)),
+            ReturnExpr::Passed { known, .. } => known.iter_mut().for_each(|BagType(t)| t.for_each_attachment_mut(f)),
             ReturnExpr::Called(inner) => inner.for_each_attachment_mut(f),
             ReturnExpr::Receiver | ReturnExpr::Arg(_) => {}
         }
@@ -812,7 +822,7 @@ impl ReturnExpr {
     /// classes its operators build.
     pub fn for_each_class_name(&self, f: &mut dyn FnMut(&str)) {
         match self {
-            ReturnExpr::Concrete(t) | ReturnExpr::ReceiverOr(t) => t.for_each_class_name(f),
+            ReturnExpr::Concrete(BagType(t)) | ReturnExpr::ReceiverOr(BagType(t)) => t.for_each_class_name(f),
             ReturnExpr::Operator(ParametricOp::RowOf(r) | ParametricOp::ParamOf { of: r, .. }) => r.for_each_class_name(f),
             ReturnExpr::Operator(ParametricOp::InstanceOf { base, args }) => {
                 f(base);
@@ -827,7 +837,7 @@ impl ReturnExpr {
             ReturnExpr::New(inner) | ReturnExpr::StoredDefault(inner) | ReturnExpr::Constrained(inner) | ReturnExpr::Called(inner) => {
                 inner.for_each_class_name(f)
             }
-            ReturnExpr::Passed { known, .. } => known.iter().for_each(|t| t.for_each_class_name(f)),
+            ReturnExpr::Passed { known, .. } => known.iter().for_each(|BagType(t)| t.for_each_class_name(f)),
             ReturnExpr::Receiver | ReturnExpr::Arg(_) | ReturnExpr::Of(_) => {}
         }
     }
@@ -872,7 +882,7 @@ impl WitnessSource {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum WitnessPayload {
     /// Final-form type belief — what legacy `TypeConstraint` carries.
-    InferredType(InferredType),
+    InferredType(BagType),
     /// Edge fact: "the value at my attachment is whatever resolves at
     /// `target`." The registry materializes these at query time — chase
     /// the target via recursive query, replace the edge with a synthetic
@@ -1357,7 +1367,7 @@ pub struct TagGuard {
 /// (`TypeName`) that the chase resolves like any other edge.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum BoundType {
-    Type(InferredType),
+    Type(BagType),
     Edge(WitnessAttachment),
 }
 
@@ -1617,6 +1627,18 @@ impl Callee {
     pub fn is_portable(&self) -> bool {
         !matches!(self, Callee::Value(_) | Callee::Function { local: Some(_), .. })
     }
+
+    /// The question a call of the method on a receiver of `class` puts to
+    /// it. `None`: it is no method, or no one class answers it (`SUPER`).
+    pub fn asked_on(&self, class: Option<&str>) -> Option<WitnessAttachment> {
+        let Callee::Method { name, lookup, .. } = self else { return None };
+        let class = match lookup {
+            Lookup::Receiver => class?,
+            Lookup::Named(class) => class,
+            Lookup::Super { .. } | Lookup::Next { .. } => return None,
+        };
+        Some(WitnessAttachment::returns_of(class, name.clone()))
+    }
 }
 
 /// Where a named method's lookup starts.
@@ -1628,6 +1650,12 @@ pub enum Lookup {
     Super { writer: String },
     /// A named class (`->Foo::m`, or a plugin-declared dispatch class).
     Named(String),
+    /// The class after `writer` in the object's own method order
+    /// (`->next::method`). Read through the writer's parents, as `SUPER` is:
+    /// an object of a class below may put a sibling in between, so how the
+    /// call ends is not stated (TODO(next-method-siblings)). Kept at the END
+    /// for bincode variant-index stability.
+    Next { writer: String },
 }
 
 /// One argument of an `Invoke`.
@@ -1651,6 +1679,20 @@ pub enum CallArg {
     /// the values it gives there (`InferredType::listed`). Kept at the END
     /// for bincode variant-index stability.
     MayGiveList(ListEntry),
+}
+
+/// What a [`ProjectionStep::Defined`] answers over a base that is never
+/// unset: how much else speaks for the place it is stated on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Unstripped {
+    /// Nothing: whatever else the read of the place knows stands, and the
+    /// test never outranks it.
+    Silent,
+    /// The base where something types it: the test ran after another of its
+    /// subject, whose proof only its own read holds now.
+    Typed,
+    /// The base, typed or not: a join's arm, which is all there is.
+    Itself,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1685,10 +1727,10 @@ pub enum ProjectionStep {
     /// The value once it is set: the base without its null (`?Foo` →
     /// `Foo`, `A|B|null` → `A|B`), what a passing `isset($x)` / `$x !==
     /// null` / `if (opt)` / `defined $x` proves of the value it tests. A
-    /// base not known to be possibly unset (a class, `Unknown`) answers
-    /// nothing, so the test never outranks what its read already knows. Kept at the END for
-    /// bincode variant-index stability (bump `EXTRACT_VERSION`).
-    Defined,
+    /// base the test takes nothing from (a class, `Unknown`) answers as
+    /// [`Unstripped`] says. Kept at the END for bincode variant-index
+    /// stability (bump `EXTRACT_VERSION`).
+    Defined(Unstripped),
     /// What a type-constraint value admits: `TypeConstraintOf(T)` → `T`,
     /// what a passing `$type->check($x)` proves of `$x`. Any other base
     /// answers nothing. Kept at the END for bincode variant-index
@@ -1779,21 +1821,14 @@ pub enum ProjectionStep {
 pub enum Use {
     /// As a reference: the value holds only the arms the use takes.
     Ref(UseNeeds),
+    /// A test of what it refers to that failed (`ref $x eq 'ARRAY'` in the
+    /// `else`): every arm stands but those the test always passes.
+    Failed(RefTest),
+    /// `ref $x` held: only references stand, whatever they refer to.
+    Reference,
     /// In a scalar context: every arm stands, and the part of the value
     /// nothing types is what the context makes of it, left open.
     Scalar(ScalarUse),
-}
-
-impl Use {
-    /// Whether an object of some class passes the use: a scalar context
-    /// takes every value, a reference use only where it reaches through a
-    /// blessing (`@$o`), never where it tests the kind (`ref $o eq 'ARRAY'`).
-    pub fn passes_objects(self) -> bool {
-        match self {
-            Use::Ref(needs) => needs.objects,
-            Use::Scalar(_) => true,
-        }
-    }
 }
 
 /// What a scalar context makes of the value it reads (`$x + 1`, `$x . ''`,
@@ -1839,6 +1874,37 @@ pub enum RefRep {
     Code,
 }
 
+/// The kinds of unblessed reference a test always passes; tests that failed
+/// one after another join (`Self::or`), since the value is none of them. A
+/// class is never among them: the value of a class type may be the class's
+/// name (`my $class = ref($self) || $self`), a string no reference test passes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RefTest {
+    pub hash: bool,
+    pub array: bool,
+    pub code: bool,
+}
+
+impl RefTest {
+    /// `ref $x`, and `$x` itself: a reference is true.
+    pub const ANY: RefTest = RefTest { hash: true, array: true, code: true };
+    /// Passes none for certain (`blessed $x`).
+    pub const NONE: RefTest = RefTest { hash: false, array: false, code: false };
+
+    /// `ref $x eq 'HASH'`, `reftype $x eq 'HASH'`.
+    pub fn kind(rep: RefRep) -> RefTest {
+        RefTest { hash: rep == RefRep::Hash, array: rep == RefRep::Array, code: rep == RefRep::Code }
+    }
+
+    pub fn and(self, other: RefTest) -> RefTest {
+        RefTest { hash: self.hash && other.hash, array: self.array && other.array, code: self.code && other.code }
+    }
+
+    pub fn or(self, other: RefTest) -> RefTest {
+        RefTest { hash: self.hash || other.hash, array: self.array || other.array, code: self.code || other.code }
+    }
+}
+
 /// What an undef (or absent) value becomes at a use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum UndefAtUse {
@@ -1868,7 +1934,7 @@ impl ProjectionStep {
                 | ProjectionStep::Element
                 | ProjectionStep::ListElement { .. }
                 | ProjectionStep::Values { .. }
-                | ProjectionStep::Defined
+                | ProjectionStep::Defined(_)
                 | ProjectionStep::Admits(_)
                 | ProjectionStep::Constructed
                 | ProjectionStep::Named
@@ -1898,7 +1964,7 @@ impl ProjectionStep {
     pub(in crate::model::witnesses) fn reads_a_part(&self) -> bool {
         !matches!(
             self,
-            ProjectionStep::Defined | ProjectionStep::Admits(_) | ProjectionStep::ConstrainedInner | ProjectionStep::Constructed | ProjectionStep::Named | ProjectionStep::RefTag { .. } | ProjectionStep::List(_) | ProjectionStep::Entries { .. }
+            ProjectionStep::Defined(_) | ProjectionStep::Admits(_) | ProjectionStep::ConstrainedInner | ProjectionStep::Constructed | ProjectionStep::Named | ProjectionStep::RefTag { .. } | ProjectionStep::List(_) | ProjectionStep::Entries { .. }
         )
     }
 
@@ -1963,7 +2029,7 @@ impl ProjectionStep {
 pub enum ReturnExpr {
     /// Concrete type — equivalent to a plain `InferredType` payload on a
     /// Symbol attachment.
-    Concrete(InferredType),
+    Concrete(BagType),
     /// Receiver placeholder. Evaluates to `q.receiver`; `None` when the
     /// query carries no receiver (build-time lookup, not a call site) —
     /// the reducer returns `None` rather than guessing.
@@ -1975,7 +2041,7 @@ pub enum ReturnExpr {
     /// (`Child->new` → `Child`), so it must substitute the receiver; the
     /// fallback (the enclosing class) keeps bare `sub_return_type` queries
     /// answering instead of going `None`. Composes through `SUPER::new`.
-    ReceiverOr(InferredType),
+    ReceiverOr(BagType),
     /// Apply a parametric operator with `ReturnExpr`-valued sub-positions.
     /// Substitution recurses, evaluates, and re-wraps as `ParametricType`
     /// so the value-side accessors (`class_name`, `column_row`, …)
@@ -2015,17 +2081,16 @@ pub enum ReturnExpr {
     /// Kept at the END for bincode variant-index stability.
     New(Box<ReturnExpr>),
     /// An argument window (Perl's `@_`): the values the call passes — its
-    /// receiver first where it has one, then its arguments — from slot
-    /// `from` on, with the first `known.len()` of them as the callee states
-    /// them itself (its invocant head). `from: None` is a window whose
-    /// position no longer follows the call (a `shift` that may not have
-    /// run). The registry resolves it against the call the query entered
+    /// receiver first where it has one, then its arguments — with the first
+    /// `known.len()` of them as the callee states them itself (its invocant
+    /// head). It is what the array holds as the callable is entered; a
+    /// `shift` or any other write of the array is a write of it. The registry resolves it against the call the query entered
     /// the window's callable through (`CallArgs::binds`); one left here had
     /// no such call, and answers nothing, so the window's own witnesses
     /// answer as they do without one (`docs/adr/return-expr.md` §Parameters).
     ///
     /// Kept at the END for bincode variant-index stability.
-    Passed { from: Option<u32>, known: Vec<InferredType> },
+    Passed { known: Vec<BagType> },
     /// The inner expression, read under the call the chase entered the
     /// callable around this witness with: what a value built from that
     /// callable's parameters is at a call site. Outside such a call it
@@ -2055,7 +2120,7 @@ impl ReturnExpr {
     pub fn map_of(&self, f: &mut impl FnMut(&WitnessAttachment) -> Option<InferredType>) -> ReturnExpr {
         match self {
             ReturnExpr::Of(att) => match f(att) {
-                Some(t) => ReturnExpr::Concrete(t),
+                Some(t) => ReturnExpr::Concrete(BagType(t)),
                 None => self.clone(),
             },
             ReturnExpr::UnionOnArgs { branches } => ReturnExpr::UnionOnArgs {
@@ -2098,7 +2163,7 @@ impl ReturnExpr {
     pub fn stands_alone(&self) -> bool {
         match self {
             ReturnExpr::Of(_) | ReturnExpr::Called(_) | ReturnExpr::Passed { .. } => false,
-            ReturnExpr::Concrete(t) | ReturnExpr::ReceiverOr(t) => t.passes_named().is_empty(),
+            ReturnExpr::Concrete(BagType(t)) | ReturnExpr::ReceiverOr(BagType(t)) => t.passes_named().is_empty(),
             ReturnExpr::Receiver | ReturnExpr::Arg(_) => true,
             ReturnExpr::UnionOnArgs { branches } => branches.iter().all(|(_, e)| e.stands_alone()),
             ReturnExpr::New(inner) | ReturnExpr::StoredDefault(inner) | ReturnExpr::Constrained(inner) => inner.stands_alone(),

@@ -14,6 +14,11 @@ pub trait Kinds: Serialize + Clone + std::fmt::Debug + PartialEq + Eq + std::has
     type Lazy: Clone + std::fmt::Debug + PartialEq + Eq + std::hash::Hash + PartialOrd + Ord + Serialize + for<'de> Deserialize<'de> + Send + Sync + 'static;
     type Site: Clone + Copy + std::fmt::Debug + PartialEq + Eq + std::hash::Hash + PartialOrd + Ord + Serialize + for<'de> Deserialize<'de> + Send + Sync + 'static;
 
+    /// What opens a [`questions::stated::Stated`]: a value of it can be made
+    /// only where the engine's bag is kept, so the compiler refuses every
+    /// other opener.
+    type Opener;
+
     /// Whether the system under way solves `name`: a pending read of it is
     /// an unknown the solver settles, not a cycle a recursion closes.
     fn solver_holds(name: u32) -> bool;

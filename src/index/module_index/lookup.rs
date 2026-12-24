@@ -921,6 +921,12 @@ impl CrossFileLookup for ModuleIndex {
         }
     }
 
+    fn for_each_class_name(&self, f: &mut dyn FnMut(&str)) {
+        // Copied out: `f` runs with no shard of the table held.
+        let held: Vec<String> = self.core.all_defs.iter().map(|e| e.key().clone()).collect();
+        held.iter().chain(self.core.available_names().iter()).for_each(|n| f(n));
+    }
+
     fn complete_module_names(&self, prefix: &str) -> Vec<(String, Option<crate::model::file_analysis::FileRole>)> {
         self.complete_module_names(prefix)
     }

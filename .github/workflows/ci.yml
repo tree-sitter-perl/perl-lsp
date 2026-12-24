@@ -40,6 +40,13 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # A compiler warning in this crate fails the build, in every job: native and
+  # wasm, with and without the pack languages, the tests included. Code only
+  # the tests use is `#[cfg(test)]`; dead code is deleted, never allowed.
+  # Set here and not in `.cargo/config.toml`, so a half-finished edit still
+  # builds on a developer's machine. See the same thing locally with
+  # `CARGO_BUILD_WARNINGS=deny cargo check --tests --features cpp,php,python`.
+  CARGO_BUILD_WARNINGS: deny
 
 jobs:
   rust-tests:
@@ -179,7 +186,7 @@ jobs:
 
       - name: Run shape stress suite
         timeout-minutes: 12
-        run: stress/shapes/run.sh target/release/perl-lsp 60 2000000000
+        run: stress/shapes/run.sh target/release/perl-lsp 10 2000000000
 
   gold-corpus:
     name: Gold corpus

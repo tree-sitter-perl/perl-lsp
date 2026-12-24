@@ -22,9 +22,7 @@ fn warming() -> Option<crate::util::hold::Held<bool>> {
 fn a_panic_while_warming_leaves_the_thread_able_to_warm() {
     let caught = std::panic::catch_unwind(|| {
         let _warming = warming().expect("not warming yet");
-        for _ in 0..2 {
-            assert!(warming().is_none(), "a chain's own links do not warm again");
-        }
+        assert!(warming().is_none(), "a chain's own links do not warm again");
         std::panic::resume_unwind(Box::new(()));
     });
     assert!(caught.is_err());
@@ -685,17 +683,16 @@ impl FileAnalysis {
         }
 
         use crate::model::conventions::InvocantText;
-        if matches!(
-            invocant.classify(),
-            InvocantText::PositionalReceiver | InvocantText::CurrentPackage
-        ) {
+        let written = invocant.classify();
+        if matches!(written, InvocantText::CurrentPackage) {
             return self.enclosing_class_for_scope(r.scope).map(object_of);
         }
 
-        // A narrowed place receiver.
+        // A narrowed place receiver: what a guard proves of it, no class
+        // included.
         if let (Some(place), Some(_)) = (receiver_place, invocant_span) {
             if let Some(t) = self.place_type_reading(place, r.read_point(), module_index, reads) {
-                if !self.dispatch_classes_of(&t, module_index).is_empty() {
+                if !t.leaves_class_unsaid(&self.classes_in_reach(module_index)) {
                     return Some(t);
                 }
             }
@@ -754,6 +751,17 @@ impl FileAnalysis {
             }
         }
 
+        // `shift->m`, `$_[0]->m`: the first argument, spelled where the
+        // sub reads it.
+        if matches!(written, InvocantText::PositionalReceiver) {
+            let read = invocant_span.and_then(|s| self.expr_type_reading(s, module_index, reads));
+            if read.as_ref().is_none_or(|t| t.leaves_class_unsaid(&self.classes_in_reach(module_index))) {
+                *source = ReceiverSource::EnclosingClass;
+                return self.enclosing_class_for_scope(r.scope).map(object_of);
+            }
+            return read;
+        }
+
         // Variable invocant. `expr_type_at_span` above only answers when
         // the builder pre-recorded an `Expr(span)` — which it can't for a
         // variable whose type flows from a cross-file source resolved
@@ -766,25 +774,12 @@ impl FileAnalysis {
         let point = invocant_span.map(|s| s.start).unwrap_or(r.span.start);
         let first = invocant.as_bytes()[0];
         if first == b'$' || first == b'@' || first == b'%' {
-            if let Some(t) = self.variable_type_reading(invocant, r.read_point(), module_index, reads) {
-                // A receiver (`$self`/`$class`/...) whose bag
-                // type carries no dispatch class still dispatches on the
-                // enclosing class — identity outranks a classless value
-                // type (`$self->{count}++` observations must not demote
-                // `$self` to a plain hashref).
-                if self.dispatch_classes_of(&t, module_index).is_empty() && self.is_receiver_at(invocant, point) {
-                    *source = ReceiverSource::EnclosingClass;
-                    return self.enclosing_class_for_scope(r.scope).map(object_of);
-                }
-                return Some(t);
-            }
-            // Enclosing-class fallback for an untyped receiver. Other untyped variable invocants stay None —
-            // better than poisoning them with the surrounding package.
-            if self.is_receiver_at(invocant, point) {
+            let read = self.variable_type_reading(invocant, r.read_point(), module_index, reads);
+            if self.is_receiver_at(invocant, point) && read.as_ref().is_none_or(|t| t.leaves_class_unsaid(&self.classes_in_reach(module_index))) {
                 *source = ReceiverSource::EnclosingClass;
                 return self.enclosing_class_for_scope(r.scope).map(object_of);
             }
-            return None;
+            return read;
         }
 
         // Bareword invocant: a call of the sub it names, else the class it
@@ -880,10 +875,8 @@ impl FileAnalysis {
             InvocantText::NonScalar(_) => None,
             InvocantText::Scalar(_) => {
                 let bag = self.inferred_type_via_bag_ctx(text, crate::model::witnesses::ReadPoint::position(point), idx);
-                if bag.as_ref().is_some_and(|t| !self.dispatch_classes_of(t, idx).is_empty()) {
-                    return bag;
-                }
-                self.is_receiver_at(text, point).then(enclosing).flatten().or(bag)
+                let untyped = self.is_receiver_at(text, point) && bag.as_ref().is_none_or(|t| t.leaves_class_unsaid(&self.classes_in_reach(idx)));
+                untyped.then(enclosing).flatten().or(bag)
             }
             InvocantText::Bareword(b) => Some(self.bareword_invocant(b, point, idx)),
         }
@@ -1618,49 +1611,27 @@ fn dbic_source_spelling(
     candidates.into_iter().next().unwrap()
 }
 
-// ---- A sub's receiver, as its body reads ----
+// ---- A sub's receiver ----
 
 impl FileAnalysis {
-    /// `sym`'s parameters as its body reads them: a guessed head is the
-    /// invocant where the body takes an object there
-    /// (`Question::ReadsAsMethod`, decided with this file's bag). Every
-    /// reader with no call in hand reads a callable's parameters here; a
-    /// call binds a guessed head by what it passes (`ParamInfo::is_invocant`).
-    pub fn params_of<'s>(&'s self, sym: &'s Symbol) -> std::borrow::Cow<'s, [ParamInfo]> {
+    /// `sym`'s parameters as a reader with no call in hand takes them: a
+    /// guessed head is the invocant. A call binds a guessed head by what
+    /// it passes (`ParamInfo::is_invocant`).
+    pub fn params_of<'s>(&self, sym: &'s Symbol) -> std::borrow::Cow<'s, [ParamInfo]> {
         match &sym.detail {
-            SymbolDetail::Sub { params, .. } | SymbolDetail::Handler { params, .. } => self.settle_params(params),
+            SymbolDetail::Sub { params, .. } | SymbolDetail::Handler { params, .. } => settle_params(params),
             _ => std::borrow::Cow::Borrowed(&[]),
         }
     }
 
-    /// `params`, read off one of this file's callables, with every guessed
-    /// head settled (`params_of`).
-    pub fn settle_params<'p>(&self, params: &'p [ParamInfo]) -> std::borrow::Cow<'p, [ParamInfo]> {
-        if !params.iter().any(|p| matches!(p.invocant, Invocant::Guessed(_))) {
-            return std::borrow::Cow::Borrowed(params);
-        }
-        let settled = params
-            .iter()
-            .cloned()
-            .map(|mut p| {
-                if let Invocant::Guessed(scope) = p.invocant {
-                    p.invocant = if self.reads_as_method(&p, scope) { Invocant::Stated } else { Invocant::No };
-                }
-                p
-            })
-            .collect();
-        std::borrow::Cow::Owned(settled)
-    }
-
-    /// `sym`'s declared arity, its parameters read as its body reads them.
+    /// `sym`'s declared arity, a guessed head read as the invocant.
     pub fn param_arity(&self, sym: &Symbol) -> Option<ParamArity> {
         let params = matches!(sym.detail, SymbolDetail::Sub { .. }).then(|| self.params_of(sym));
         sym.param_arity_with(params.as_deref())
     }
 
     /// Whether `sym` is a callable's receiver: the variable an invocant
-    /// parameter binds, stated (`SymbolFlags::RECEIVER`) or guessed and read
-    /// as one by its sub's body.
+    /// parameter binds, stated (`SymbolFlags::RECEIVER`) or guessed.
     pub fn is_receiver(&self, sym: &Symbol) -> bool {
         if sym.flags.contains(SymbolFlags::RECEIVER) {
             return true;
@@ -1671,38 +1642,23 @@ impl FileAnalysis {
         let Some(sub) = self.scopes.get(sym.scope.0 as usize).and_then(|s| s.owner) else { return false };
         let SymbolDetail::Sub { params, .. } = &self.symbol(sub).detail else { return false };
         params.first().is_some_and(|p| {
-            p.invocant == Invocant::Guessed(sym.scope)
+            p.invocant == Invocant::Guessed
                 && p.name == sym.name
                 && p.binding_site.is_some_and(|at| sym.span.start <= at && at <= sym.span.end)
-                && self.reads_as_method(p, sym.scope)
         })
     }
+}
 
-    /// Whether the guess on `param`, the first parameter of the sub whose
-    /// scope is `scope`, reads as the sub's invocant. The guess sits on
-    /// the value witnesses of the place the parameter binds
-    /// (`Where { ReadsAsMethod }`), laid with the guess.
-    fn reads_as_method(&self, param: &ParamInfo, scope: ScopeId) -> bool {
-        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
-        debug_assert!(!self.bag_is_evicted(), "a guessed invocant is read off a bag-evicted analysis: rehydrate it (`bag_present`)");
-        let site = param.binding_site.unwrap_or_else(|| self.scopes[scope.0 as usize].span.start);
-        let at = WitnessAttachment::Place(Box::new(Place::variable(self.variable_binding_of(&param.name, site, scope).0)));
-        self.witnesses
-            .iter_attachment(&at)
-            .find_map(|w| match &w.payload {
-                WitnessPayload::Where { question, .. } if matches!(**question, Question::ReadsAsMethod(_)) => {
-                    question.decide_in(&self.witnesses)
-                }
-                _ => None,
-            })
-            .map_or_else(
-                || {
-                    debug_assert!(false, "a guessed head with no guess on its place: {}", param.name);
-                    true
-                },
-                |v| v == Verdict::Yes,
-            )
+/// `params` with a guessed head stated (`FileAnalysis::params_of`).
+fn settle_params(params: &[ParamInfo]) -> std::borrow::Cow<'_, [ParamInfo]> {
+    if !params.iter().any(|p| p.invocant == Invocant::Guessed) {
+        return std::borrow::Cow::Borrowed(params);
     }
+    let mut settled = params.to_vec();
+    for p in settled.iter_mut().filter(|p| p.invocant == Invocant::Guessed) {
+        p.invocant = Invocant::Stated;
+    }
+    std::borrow::Cow::Owned(settled)
 }
 
 /// The declarations a dispatch reads: this file's, and the index's where

@@ -219,6 +219,14 @@ impl<K: Kinds> Value<K> {
         classes
     }
 
+    /// Whether this receiver says nothing of its class: no value it may be
+    /// names one, and one may be untyped. Only then does a sub's receiver
+    /// dispatch on the enclosing class; one a guard proves an array is an
+    /// array.
+    pub fn leaves_class_unsaid(&self, table: &dyn ClassTable) -> bool {
+        self.receiver_is_open() && self.classes(table).is_empty()
+    }
+
     /// The value this receiver is where a call on it runs in `class`: its
     /// only arm, else the arm that dispatches there.
     pub fn arm_in(&self, class: &str, table: &dyn ClassTable) -> Option<Value<K>> {

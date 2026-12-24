@@ -169,9 +169,14 @@ fn a_foreach_list_runs_before_the_loop_whichever_question_comes_first() {
     parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
     let tree = parser.parse(src, None).unwrap();
     let fa = crate::build::builder::build(&tree, src.as_bytes());
-    let shared = fa.equivalence_dump();
-    let control = crate::model::witnesses::without_fold_memo(|| fa.equivalence_dump());
-    assert_eq!(shared["answers"], control["answers"]);
+    let data = || fa.inferred_type_via_bag_ctx("$data", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(4, 0)), None).map(format_type_shape);
+    let take = || fa.sub_return_type_at_arity_ctx("take", None, None).map(format_type_shape);
+    for data_first in [true, false] {
+        let _scope = crate::model::witnesses::FoldMemoScope::enter();
+        let (d, t) = if data_first { let d = data(); (d, take()) } else { let t = take(); (data(), t) };
+        // `%$data` makes it a hash ref; `\%temp` holds what `delete` took out.
+        assert_eq!((d.as_deref(), t.as_deref()), (Some("HashRef"), Some("{ … }")), "$data asked first: {data_first}");
+    }
 }
 
 /// A join's value after a statement reads the point its question is asked
@@ -190,9 +195,14 @@ fn an_answer_read_at_a_point_is_not_served_at_another() {
     parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
     let tree = parser.parse(src, None).unwrap();
     let fa = crate::build::builder::build(&tree, src.as_bytes());
-    let shared = fa.equivalence_dump();
-    let control = crate::model::witnesses::without_fold_memo(|| fa.equivalence_dump());
-    assert_eq!(shared["answers"], control["answers"]);
+    use crate::model::witnesses::{FoldMemoScope, JoinRole, ReducedValue, ReducerQuery, ReducerRegistry, WitnessAttachment};
+    let _scope = FoldMemoScope::enter();
+    assert_eq!(fa.inferred_type_via_bag("$val", tree_sitter::Point::new(6, 0)), Some(InferredType::Never), "asked past `$val or die(...)`");
+    let past = |a: &&WitnessAttachment| matches!(a, WitnessAttachment::Join { role: JoinRole::After, of, .. } if of.start.row == 4);
+    let past = fa.witnesses.attachments().find(past).expect("the value past `$val or die(...)`");
+    let ctx = fa.bag_context(None);
+    let nowhere = ReducerRegistry::with_defaults().query(&fa.witnesses, &ReducerQuery::new(past, Some(&ctx)));
+    assert_eq!(nowhere, ReducedValue::None, "asked at no point, it is not that point's answer");
 }
 
 /// The test that ends a `foreach` runs past its list, so the value past the
@@ -232,4 +242,25 @@ fn a_read_of_a_hash_lays_only_the_writes_since_the_last_one() {
     };
     let (few, many) = (laid(8), laid(24));
     assert!(many <= few * 4, "8 pairs of writes laid {few}, 24 laid {many}");
+}
+
+/// A statement reads its hash at the right side's points and then at the
+/// place it stores to, which stands before them: that read too goes on from
+/// one before it.
+#[test]
+fn a_read_left_of_the_last_one_lays_no_write_again() {
+    let laid = |n: usize| {
+        let lines: String = (0..n).map(|i| format!("$h->{{r{i}}} = fmt($h->{{a{i}}}, $h->{{b{i}}});\n")).collect();
+        let fa = analyze(&format!("package Row;\nuse Fmt;\nsub row {{ my ($s, $h) = @_;\n{lines}return $h }}\n1;\n"));
+        let reads: Vec<_> = fa.refs().iter().filter(|r| r.target_name == "$h").map(|r| r.span.start).collect();
+        assert!(reads.len() >= 3 * n, "{} reads", reads.len());
+        let _scope = crate::model::witnesses::FoldMemoScope::enter();
+        let before = crate::model::witnesses::writes_laid();
+        for at in reads.chunks(3).flat_map(|line| line.iter().rev()) {
+            fa.inferred_type_via_bag_ctx("$h", crate::model::witnesses::ReadPoint::position(*at), None);
+        }
+        crate::model::witnesses::writes_laid() - before
+    };
+    let (few, many) = (laid(10), laid(40));
+    assert!(many <= few * 6, "10 lines laid {few} writes, 40 laid {many}");
 }

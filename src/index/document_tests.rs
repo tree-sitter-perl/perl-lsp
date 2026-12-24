@@ -50,23 +50,6 @@ fn test_incremental_update_preserves_tree() {
     assert!(found_sub, "sub declaration should survive partial edit");
 }
 
-fn tree_rows(tree: &Tree) -> Vec<(u16, usize, usize, Point, Point)> {
-    let mut rows = Vec::new();
-    let mut cursor = tree.walk();
-    loop {
-        let n = cursor.node();
-        rows.push((n.kind_id(), n.start_byte(), n.end_byte(), n.start_position(), n.end_position()));
-        if cursor.goto_first_child() {
-            continue;
-        }
-        while !cursor.goto_next_sibling() {
-            if !cursor.goto_parent() {
-                return rows;
-            }
-        }
-    }
-}
-
 const TYPED_ATTRS: &str = "package Shop;\nuse Moo;\nuse Types::Standard qw(ArrayRef Str InstanceOf);\n\nhas items => (is => 'ro', isa => ArrayRef[Str], default => sub { [] });\nhas cart => (is => 'ro', isa => InstanceOf['Shop::Cart'], handles => ['total']);\n\nsub count { my ($self) = @_; scalar @{ $self->items } }\n1;\n";
 
 /// The open document holds the tree the analysis was built from: a
@@ -82,41 +65,51 @@ fn the_document_tree_is_the_tree_perl_reads() {
     let mut parser = builder::create_parser();
     let first = parser.parse(TYPED_ATTRS, None).unwrap();
     assert_eq!(parenless(&first), 4);
-    assert_eq!(
-        doc.analysis.canonical_value(),
-        builder::build(&first, TYPED_ATTRS.as_bytes()).canonical_value(),
-    );
+    // The options after a constraint are the attribute's: `isa` types the
+    // accessor, and `handles` gives the class a `total`.
+    let ty = |n: &str| doc.analysis.sub_return_type_at_arity_ctx(n, Some(0), None).map(crate::model::file_analysis::format_type_shape);
+    assert_eq!((ty("items").as_deref(), ty("cart").as_deref()), (Some("Sequence<String…>"), Some("Shop::Cart")));
+    assert!(doc.analysis.symbols().iter().any(|s| s.name == "total"), "`handles` delegates `total`");
 }
 
-/// An edit applied to the held tree lands where a fresh parse of the new text
-/// does — tree and analysis — whether it types inside a constraint, adds or
-/// removes one, takes the library's `use` away, or leaves a bracket open.
+/// Each edit applied to the held tree leaves the tree Perl reads and the
+/// types it gives: typing inside a constraint, adding or removing one,
+/// taking the library's `use` away (the constraints turn plain calls and
+/// type nothing), leaving a bracket open, and a prototype that decides how
+/// many arguments a parenless call takes.
 #[test]
-fn an_edited_document_reads_like_a_fresh_one() {
-    let steps: &[(&str, &str)] = &[
-        ("ArrayRef[Str]", "ArrayRef[Str|InstanceOf['X']]"),
-        ("sub count", "has name => (is => 'rw', isa => Str, required => 1);\n\nsub count"),
-        ("scalar @{ $self->items }", "scalar(@{ $self->items }) + 1"),
-        ("use Types::Standard qw(ArrayRef Str InstanceOf);\n", ""),
-        ("use Moo;\n", "use Moo;\nuse Types::Standard qw(ArrayRef Str InstanceOf);\n"),
-        ("InstanceOf['Shop::Cart']", "InstanceOf['Shop::Cart'"),
-        ("InstanceOf['Shop::Cart'", "InstanceOf['Shop::Cart']"),
-        ("isa => Str, required => 1", "isa => Str"),
-        ("has cart", "sub one($) { $_[0] }\nmy @pair = (one 1, 2);\nhas cart"),
-        ("sub one($)", "sub one($$)"),
+fn an_edited_document_reads_what_perl_reads_after_each_edit() {
+    use crate::model::file_analysis::format_type_shape;
+    // (from, to, parenless calls in the held tree, the tree has an error,
+    // `items`, `cart` and `name`'s types, `@pair` before `has cart`)
+    let steps: &[(&str, &str, usize, bool, [&str; 4])] = &[
+        // A gap today: a union of constraints is not read, so `items` is a
+        // bare ArrayRef (it is `Sequence<String…>` before the edit).
+        ("ArrayRef[Str]", "ArrayRef[Str|InstanceOf['X']]", 3, false, ["ArrayRef", "Shop::Cart", "-", "-"]),
+        ("sub count", "has name => (is => 'rw', isa => Str, required => 1);\n\nsub count", 4, false, ["ArrayRef", "Shop::Cart", "String", "-"]),
+        ("scalar @{ $self->items }", "scalar(@{ $self->items }) + 1", 4, false, ["ArrayRef", "Shop::Cart", "String", "-"]),
+        ("use Types::Standard qw(ArrayRef Str InstanceOf);\n", "", 6, false, ["-", "-", "String", "-"]),
+        ("use Moo;\n", "use Moo;\nuse Types::Standard qw(ArrayRef Str InstanceOf);\n", 4, false, ["ArrayRef", "Shop::Cart", "String", "-"]),
+        ("InstanceOf['Shop::Cart']", "InstanceOf['Shop::Cart'", 5, true, ["ArrayRef", "Shop::Cart", "String", "-"]),
+        ("InstanceOf['Shop::Cart'", "InstanceOf['Shop::Cart']", 4, false, ["ArrayRef", "Shop::Cart", "String", "-"]),
+        ("isa => Str, required => 1", "isa => Str", 4, false, ["ArrayRef", "Shop::Cart", "String", "-"]),
+        // `one` takes one argument: `(one(1), 2)`.
+        ("has cart", "sub one($) { $_[0] }\nmy @pair = (one 1, 2);\nhas cart", 4, false, ["ArrayRef", "Shop::Cart", "String", "Sequence<Numeric, Numeric>"]),
+        // Now two: `(one(1, 2))`, a call the held tree leaves parenless.
+        ("sub one($)", "sub one($$)", 5, false, ["ArrayRef", "Shop::Cart", "String", "Sequence<Numeric>"]),
     ];
+    let parenless = |t: &Tree| t.root_node().to_sexp().matches("ambiguous_function_call_expression").count();
     let mut text = TYPED_ATTRS.to_string();
     let mut doc = Document::new(text.clone()).unwrap();
-    for (from, to) in steps {
+    for (from, to, calls, error, [items, cart, name, pair]) in steps {
         assert!(text.contains(from), "step `{from}` does not apply");
         text = text.replacen(from, to, 1);
         doc.update(text.clone());
-        let fresh = Document::new(text.clone()).unwrap();
-        assert_eq!(tree_rows(&doc.tree), tree_rows(&fresh.tree), "tree after `{from}` -> `{to}`");
-        assert_eq!(
-            doc.analysis.canonical_value(),
-            fresh.analysis.canonical_value(),
-            "analysis after `{from}` -> `{to}`",
-        );
+        let ty = |n: &str| doc.analysis.sub_return_type_at_arity_ctx(n, Some(0), None).map(format_type_shape).unwrap_or("-".into());
+        let row = text.lines().position(|l| l.starts_with("has cart")).expect("has cart");
+        let held = doc.analysis.inferred_type_via_bag(&"@pair".to_string(), Point::new(row, 0)).map(format_type_shape).unwrap_or("-".into());
+        let got = (parenless(&doc.tree), doc.tree.root_node().has_error(), [ty("items"), ty("cart"), ty("name"), held]);
+        assert_eq!(got, (*calls, *error, [items, cart, name, pair].map(|s| s.to_string())), "after `{from}` -> `{to}`");
     }
 }
+

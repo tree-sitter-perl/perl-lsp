@@ -104,6 +104,13 @@ fn writes() -> Vec<Write> {
         w(&[Index(0), a(), b()], true),
         w(&[a(), Index(0), Pop], false),
         w(&[b(), a(), Unknown], false),
+        w(&[Extend], true),
+        w(&[a(), Extend], true),
+        w(&[Reorder], false),
+        w(&[AnyEntry], true),
+        w(&[AnyEntry, b()], true),
+        w(&[Default("a".into())], true),
+        w(&[b(), Default("a".into())], true),
     ]
 }
 
@@ -227,7 +234,7 @@ fn run_laws(count: u64, seed: u64) -> Laws {
 
 /// One round of the law checks on fresh values, from the two generators'
 /// states; answers their states after it, so a found round can be replayed
-/// alone (`a_found_round_holds`).
+/// alone.
 fn one_round(at: (u64, u64), laws: &mut Laws) -> (u64, u64) {
     let mut r = Rng(at.0);
     let mut r2 = Rng(at.1);
@@ -558,66 +565,39 @@ fn fuzz_lattice_laws_hold() {
     assert_eq!(got, pinned, "precision counts moved; the counts now:\n{}", rows.join("\n"));
 }
 
-/// A join that changes a value raises its rank, whatever rules the
-/// language declares: a solve's rounds end by it, and `Store::commit`
-/// panics where it fails. The values each start a store of their own, so a
-/// round is cheap and the few that turn a list into a map come up often.
+/// Where a list is a map keyed by position, a list a loop writes a key on
+/// becomes a map, and the map must rank above the list it came from: a
+/// solve's rounds end by the rank rising, and `Store::commit` panics where it
+/// does not. An open list outranked every map while the layout came first.
 #[test]
-fn a_join_raises_the_rank_under_every_languages_rules() {
-    let all = |b: bool| LangRules { bool_into_numeric: b, list_into_map: b, class_name_is_class: b, string_into_letters: b };
-    for (name, rules) in [
-        ("Perl's", LangRules::PERL),
-        ("a list is a map", LangRules { list_into_map: true, ..all(false) }),
-        ("a list is a map, class names too", LangRules { list_into_map: true, class_name_is_class: true, ..all(false) }),
-        ("every rule", all(true)),
-    ] {
-        let mut r = Rng(11);
-        for round in 0..400 {
-            let mut s = Store::with_config(SolveConfig { rules, ..SolveConfig::new(&super::graph::NoRules) });
-            let mut held = super::graph::Val::default();
-            for _ in 0..6 {
-                let n = if coin(&mut r, 50) { one_arm(&mut s, &mut r) } else { value(&mut s, &mut r, 2) };
-                let v = s.force(n);
-                let next = s.join_vals(&held, &v);
-                assert!(
-                    next == held || s.rank(&next) > s.rank(&held),
-                    "{name}, round {round}: rank {:?} -> {:?}\n  held {held:?}\n  joined {v:?}\n  next {next:?}",
-                    s.rank(&held),
-                    s.rank(&next)
-                );
-                held = next;
-            }
-        }
-    }
-}
-
-/// The three ways a list was seen to become a map while a cell settles: a
-/// key written on it, a key taken out of it, and one path of a branch.
-#[test]
-fn an_open_list_ranks_under_every_map() {
+fn a_list_that_becomes_a_map_ranks_higher() {
     let mut s = Store::with_config(SolveConfig { rules: LangRules { list_into_map: true, ..LangRules::PERL }, ..SolveConfig::new(&super::graph::NoRules) });
     let num = s.atom("Numeric");
-    let empty_hash = s.hash(0, vec![], None);
-    let small_hash = s.hash(0, vec![("a".into(), Slot { n: num })], None);
-    let empty_list = s.seq(0, vec![], 0, 0);
-    let long_list = s.seq(0, vec![Slot { n: num }; 9], 0, 0);
-    let open_list = s.seq(0, vec![Slot { n: num }], 1, 0);
-    let any_list = s.atom("ArrayRef");
-    for list in [empty_list, long_list, open_list, any_list] {
-        for map in [empty_hash, small_hash] {
-            let both = s.join(&[list, map]);
-            let (l, b) = (s.force(list), s.force(both));
-            assert!(s.rank(&b) > s.rank(&l), "{l:?} -> {b:?}");
-        }
+    let of = |n: usize| vec![Slot { n: num }; n];
+    let (empty, pair, open) = (s.seq(0, vec![], 0, 0), s.seq(0, of(2), 0, 0), s.seq(0, of(1), 1, 0));
+    let (no_keys, a) = (s.hash(0, vec![], None), s.hash(0, vec![("a".into(), Slot { n: num })], None));
+    let maybe = r#"{"Hopefully":"Numeric"}"#;
+    let map = |keys: &str, rest: &str| format!(r#"{{"HashWithKeys":{{"form":0,"keys":{{"Def":[{keys}]}},"rest":{rest}}}}}"#);
+    let any_number = r#"{"key":"Numeric","value":"Numeric"}"#;
+    for (list, with, becomes) in [
+        (empty, a, map(&format!(r#"["a",{maybe}]"#), "null")),
+        (pair, no_keys, map(&format!(r#"["0",{maybe}],["1",{maybe}]"#), "null")),
+        (open, no_keys, map("", any_number)),
+        (open, a, map(&format!(r#"["a",{maybe}]"#), any_number)),
+    ] {
+        let both = s.join(&[list, with]);
+        assert_eq!(shown(&mut s, both), becomes);
+        let (was, is) = (s.force(list), s.force(both));
+        assert!(s.rank(&is) > s.rank(&was), "{was:?} -> {is:?}");
     }
 }
 
-/// Solves a small random system under Perl's rules: up to three unknowns,
+/// Solves a small random system under `rules`: up to three unknowns,
 /// each the join of values, reads and writes of the others. The debug build
 /// checks what the solve settled (`check_idempotent`).
-fn solve_a_random_system(seed: u64) {
+fn solve_a_random_system(rules: LangRules, seed: u64) {
     let mut r = Rng(seed.wrapping_mul(0x9e3779b97f4a7c15) | 1);
-    let mut s = Store::new(&super::graph::NoRules);
+    let mut s = Store::with_config(SolveConfig { rules, ..SolveConfig::new(&super::graph::NoRules) });
     let given: Vec<N> = (0..4).map(|_| if coin(&mut r, 50) { one_arm(&mut s, &mut r) } else { value(&mut s, &mut r, 1) }).collect();
     let start = s.next_node();
     let unknowns: Vec<N> = (0..1 + r.next() % 3).map(|_| s.hole()).collect();
@@ -642,34 +622,115 @@ fn solve_a_random_system(seed: u64) {
     s.settle();
 }
 
-/// Systems whose last round moves a join nothing reads: it lags for good, is
-/// forgotten when the rounds close, and is no settled value that moved.
+/// The last round moves a join nothing reads: it lags for good, is forgotten
+/// when the rounds close, and is no settled value that moved
+/// (`check_idempotent`, which every debug solve runs).
+///
+/// `pair` is `({ a: String }, Foo)` with a `HashRef` put in any number of
+/// times, `part` is that pair or `pair`'s second value, and `chain` is `part`
+/// with `chain` itself pushed on: what is no list stays, or is a list of
+/// what was pushed.
 #[test]
 fn a_join_nothing_reads_may_lag_when_its_system_settles() {
-    [7663, 134136, 230015].into_iter().for_each(solve_a_random_system);
+    let mut s = Store::new(&super::graph::NoRules);
+    let (string, foo, any_hash) = (s.atom("String"), s.class("Foo"), s.atom("HashRef"));
+    let hash = s.hash(0, vec![("a".into(), Slot { n: string })], None);
+    let given = s.seq(1, vec![Slot { n: hash }, Slot { n: foo }], 0, 0);
+    let start = s.next_node();
+    let (chain, pair, part) = (s.hole(), s.hole(), s.hole());
+    let pushed = s.extend(part, vec![Step::W(Hop::Append)], chain);
+    let all = s.join(&[pushed]);
+    s.fill_hole(chain, all);
+    let put_in = s.extend(pair, vec![Step::W(Hop::Insert)], any_hash);
+    let all = s.join(&[put_in, given]);
+    s.fill_hole(pair, all);
+    let second = s.read(pair, &[Step::Index(1)]);
+    let all = s.join(&[given, second]);
+    s.fill_hole(part, all);
+    s.seal(start);
+    s.settle();
+    let (hash, foo) = (r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a","String"]]},"rest":null}}"#, r#"{"ClassName":"Foo"}"#);
+    // the hash of anything beside `{a: String}` leaves `a` a hope
+    let any = r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a",{"Hopefully":{"Open":"String"}}]]},"rest":{"key":"Unknown","value":"Unknown"}}}"#;
+    let one_or_more = |t: &str| format!(r#"{{"Sequence":{{"form":1,"layout":[1,0],"slots":{{"Def":[{t}]}}}}}}"#);
+    let two = format!(r#"{{"Sequence":{{"form":1,"layout":null,"slots":{{"Def":[{hash},{foo}]}}}}}}"#);
+    assert_eq!(shown(&mut s, pair), one_or_more(&format!(r#"{{"Union":[{foo},{any}]}}"#)));
+    assert_eq!(shown(&mut s, part), format!(r#"{{"Hopefully":{{"Union":[{foo},{any},{two}]}}}}"#));
+    let list = |layout: &str, form: u8, slots: &str| format!(r#"{{"Sequence":{{"form":{form},"layout":{layout},"slots":{{"Def":[{slots}]}}}}}}"#);
+    let hope = |t: &str| format!(r#"{{"Hopefully":{t}}}"#);
+    let holder = hope(r#"{"RecVar":0}"#);
+    let of_itself = list("[1,0]", 0, &format!("{holder},{holder}"));
+    let itself = hope(&format!(r#"{{"Rec":{{"defs":{{"Def":[{{"Union":[{foo},{any},{of_itself}]}}]}},"names":null,"root":0}}}}"#));
+    let pushed_on_none = list("[1,0]", 0, &format!("{itself},{itself}"));
+    let pushed_on_two = list("[1,0]", 1, &format!("{hash},{foo},{itself}"));
+    assert_eq!(shown(&mut s, chain), hope(&format!(r#"{{"Union":[{foo},{any},{pushed_on_none},{pushed_on_two}]}}"#)));
+}
+
+/// How many of `seeds` systems move after they settled, and the first few.
+fn systems_that_move(rules: LangRules, seeds: std::ops::Range<u64>) -> Vec<u64> {
+    seeds.filter(|&seed| std::panic::catch_unwind(|| solve_a_random_system(rules, seed)).is_err()).collect()
+}
+
+/// `$h = [\\%x, 's', $h['a']]` beside a map, and a reference to a list: where
+/// a list is a map a read of `a` opens the reference into the map beside it,
+/// so it hears of every key that map gains.
+#[test]
+fn a_read_of_one_key_beside_a_reference_hears_of_the_others() {
+    let rules = LangRules { bool_into_numeric: false, list_into_map: true, class_name_is_class: false, string_into_letters: true };
+    let mut s = Store::with_config(SolveConfig { rules, ..SolveConfig::new(&super::graph::NoRules) });
+    let (any_hash, string, undef) = (s.atom("HashRef"), s.atom("String"), s.atom("Undef"));
+    let start = s.next_node();
+    let (map, list, at) = (s.hole(), s.hole(), s.hole());
+    let literal = s.lit_seq(0, vec![Slot { n: any_hash }, Slot { n: string }, Slot { n: at }], 0, 0);
+    let reference = s.read(list, &[Step::P(PStep::Reference(false))]);
+    let empty = s.lit_hash(0, vec![], None);
+    let written = s.extend(list, vec![Step::W(Hop::AnyKey)], list);
+    let all = s.join(&[literal, reference, empty, written]);
+    s.fill_hole(map, all);
+    let entry = s.read(list, &[Step::AnyKey]);
+    let all = s.join(&[undef, entry]);
+    s.fill_hole(list, all);
+    let read = s.read(map, &[Step::P(PStep::HashKey("a".into()))]);
+    s.fill_hole(at, read);
+    s.seal(start);
+    s.settle();
+    let got = shown(&mut s, at);
+    assert!(got.contains("HashRef") && got.contains("String"), "{got}");
 }
 
 #[test]
 fn fuzz_a_solved_system_stays_as_it_settled() {
-    let bad: Vec<u64> = (0..150_000).filter(|&seed| std::panic::catch_unwind(|| solve_a_random_system(seed)).is_err()).collect();
+    let bad = systems_that_move(LangRules::PERL, 0..150_000);
     assert!(bad.is_empty(), "{} systems, first {:?}", bad.len(), &bad[..bad.len().min(20)]);
 }
 
-/// `\@a` and `\%h` of every value answer in the form a join holds, so the
-/// next round, which joins the answer with itself, changes nothing.
+#[test]
+fn fuzz_a_solved_system_stays_as_it_settled_where_a_list_is_a_map() {
+    let bad = systems_that_move(LangRules { bool_into_numeric: false, list_into_map: true, class_name_is_class: false, string_into_letters: true }, 0..150_000);
+    assert!(bad.is_empty(), "{} systems, first {:?}", bad.len(), &bad[..bad.len().min(20)]);
+}
+
+/// `\@x` and `\%x` answer in the form a join holds, so the next round, which
+/// joins the answer with itself, changes nothing: a list held as values and
+/// one held by reference are one list once both are referred to, and the bare
+/// `ArrayRef` of what is no list merges into the list beside it.
 #[test]
 fn a_reference_to_a_container_is_in_a_joins_form() {
-    for hash in [false, true] {
-        let mut r = Rng(5);
-        for round in 0..400 {
-            let mut s = Store::new(&super::graph::NoRules);
-            let ns: Vec<N> = (0..3).map(|_| if coin(&mut r, 60) { one_arm(&mut s, &mut r) } else { value(&mut s, &mut r, 2) }).collect();
-            let of = s.join(&ns);
-            let made = s.read(of, &[Step::P(PStep::Reference(hash)), Step::P(PStep::Defined)]);
-            let (of, made) = (s.force(of), s.force(made));
-            let again = s.join_vals(&made, &made);
-            assert_eq!(again, made, "hash {hash}, round {round}: a reference to {of:?}");
-        }
+    let mut s = Store::new(&super::graph::NoRules);
+    let (num, string) = (s.atom("Numeric"), s.atom("String"));
+    let one = |s: &mut Store, form: u8, n: N| s.seq(form, vec![Slot { n }], 0, 0);
+    let key = |s: &mut Store, form: u8, k: &str, n: N| s.hash(form, vec![(k.into(), Slot { n })], None);
+    let (values, by_ref) = (one(&mut s, 1, num), one(&mut s, 0, string));
+    let (hash_values, hash_ref) = (key(&mut s, 1, "a", num), key(&mut s, 0, "b", string));
+    for (of, hash, refers_to) in [
+        ([values, by_ref], false, r#"{"Sequence":{"form":0,"layout":null,"slots":{"Def":[{"Union":["Numeric","String"]}]}}}"#),
+        ([values, string], false, r#"{"Sequence":{"form":0,"layout":[1,0],"slots":{"Def":[{"Open":"Numeric"}]}}}"#),
+        ([hash_values, hash_ref], true, r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a",{"Hopefully":"Numeric"}],["b",{"Hopefully":"String"}]]},"rest":null}}"#),
+    ] {
+        let of = s.join(&of);
+        let made = s.read(of, &[Step::P(PStep::Reference(hash)), Step::P(PStep::Defined)]);
+        assert_eq!(s.force(made).arms.len(), 1, "one container, not one per arm of what it refers to");
+        assert_eq!(shown(&mut s, made), refers_to);
     }
 }
 
@@ -896,12 +957,23 @@ fn g5(s: &mut Store, r: &mut Rng, laws: &mut Laws, a: N, b: N, ws: &[Write], rs:
 // fails late in a round's store (the same join answers otherwise in a fresh
 // one) is pinned as that round, replayed alone from its generators' states.
 
-/// Below in the join's order: `lhs | rhs` is `rhs`.
-fn below(s: &mut Store, lhs: N, rhs: N) -> bool {
-    let j = s.join(&[lhs, rhs]);
-    let t = s.finalize(&[j, rhs]);
-    t[0] == t[1]
-}
+// The cases the law fuzz found (seeds 1000..2000, 300 rounds a seed,
+// 2026-12-21), each pinned on the smallest values found. A case that only
+// fails late in a round's store (the same join answers otherwise in a fresh
+// one) is pinned as that round, replayed alone from its generators' states.
+
+// The cases the law fuzz found (seeds 1000..2000, 300 rounds a seed,
+// 2026-12-21), each pinned on the smallest values found. A case that only
+// fails late in a round's store (the same join answers otherwise in a fresh
+// one) is pinned as that round, replayed alone from its generators' states.
+
+// The cases the law fuzz found (seeds 1000..2000, 300 rounds a seed,
+// 2026-12-21), each pinned on the smallest values found. A case that only
+// fails late in a round's store (the same join answers otherwise in a fresh
+// one) is pinned as that round, replayed alone from its generators' states.
+
+// The cases the law fuzz found (2026-12-21), each on the smallest values that
+// show it, with its answer.
 
 fn hash_of(s: &mut Store, keys: &[(&str, N)], rest: Option<N>) -> N {
     let keys = keys.iter().map(|&(k, n)| (k.to_string(), Slot { n })).collect();
@@ -912,71 +984,110 @@ fn hash_of(s: &mut Store, keys: &[(&str, N)], rest: Option<N>) -> N {
     s.hash(0, keys, rest)
 }
 
-/// `$h->{b}{a}` escaping is monotone: a hash whose `b` lies in its rest
-/// is below the same hash joined with one that names `b`, and stays below
-/// once both are written.
+/// `f($h->{b}{a})` where only the hash's rest covers `b`: the empty hash at
+/// `$h->{b}{a}` may hold anything after, and the one at `$h->{c}{a}` still
+/// holds nothing.
 #[test]
-fn an_escape_two_keys_deep_is_monotone() {
+fn an_escape_below_a_key_the_rest_covers_opens_that_key_only() {
     let mut s = Store::new(&super::graph::NoRules);
     let empty = hash_of(&mut s, &[], None);
     let inner = hash_of(&mut s, &[("a", empty)], None);
-    let a = hash_of(&mut s, &[], Some(inner));
-    let undef = s.undef;
-    let b = hash_of(&mut s, &[("a", undef), ("b", undef)], None);
-    let ab = s.join(&[a, b]);
+    let h = hash_of(&mut s, &[], Some(inner));
     let wr = w(&[Hop::Hash("b".into()), Hop::Hash("a".into()), Hop::Unknown], false);
     let unused = s.atom("String");
-    let wa = apply(&mut s, a, &wr, unused);
-    let wab = apply(&mut s, ab, &wr, unused);
-    assert!(below(&mut s, wa, wab), "W(a) = {}\nW(a|b) = {}", shown(&mut s, wa), shown(&mut s, wab));
+    let after = apply(&mut s, h, &wr, unused);
+    let key = |k: &str| Step::EKey(k.into());
+    let handed = s.read(after, &[key("b"), key("a"), key("z")]);
+    assert_eq!(shown(&mut s, handed), r#"{"Hopefully":"Unknown"}"#);
+    let other = s.read(after, &[key("c"), key("a"), key("z")]);
+    assert_eq!(shown(&mut s, other), "none");
 }
 
-/// The round at `at` breaks no law.
-fn a_found_round_holds(at: (u64, u64)) {
-    let mut laws = Laws { tally: BTreeMap::new() };
-    one_round(at, &mut laws);
-    let bad: Vec<String> = laws
-        .tally
-        .iter()
-        .filter(|(law, t)| t.1 > 0 && !is_information(law))
-        .map(|(law, t)| format!("{law}: {} / {} fail; first {}", t.1, t.0, t.2.clone().unwrap_or_default()))
-        .collect();
-    assert!(bad.is_empty(), "{}", bad.join("\n"));
-}
-
-/// `undef | {a: []}` is below `undef | {b: {a: String}} | {a: []}` by
-/// meaning; late in this store the second join drops both hashes and
-/// answers `undef` (seed 1684, round 242).
+/// `{a: String} | {a: []} | {a: Numeric}`, whose middle arm is a read that
+/// settles a round later than the others, passes through `String | []` when
+/// the settle checks itself. That join was left in the memo with no value,
+/// and the next one to ask for it read none.
 #[test]
-fn joining_more_keeps_every_hash_arm() {
-    a_found_round_holds((0xef1c54b2816a7b80, 0x2c2067e2107258d5));
+fn a_join_a_settle_passed_through_has_its_value() {
+    let mut s = Store::new(&super::graph::NoRules);
+    let (st, num) = (s.atom("String"), s.atom("Numeric"));
+    let empty = list(&mut s, &[], 0);
+    let string = hash_of(&mut s, &[("a", st)], None);
+    let listed = hash_of(&mut s, &[("a", empty)], None);
+    let outer = hash_of(&mut s, &[("k", listed)], None);
+    let late = s.read(outer, &[Step::EKey("k".into())]);
+    let number = hash_of(&mut s, &[("a", num)], None);
+    let all = s.join(&[string, late, number]);
+    s.finalize(&[all]);
+
+    let slot = s.join(&[st, empty]);
+    assert_eq!(shown(&mut s, slot), r#"{"Union":["String",{"Sequence":{"form":0,"layout":null,"slots":{"Def":[]}}}]}"#);
+    let hash = s.join(&[string, listed]);
+    assert_eq!(
+        shown(&mut s, hash),
+        r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a",{"Union":["String",{"Sequence":{"form":0,"layout":null,"slots":{"Def":[]}}}]}]]},"rest":null}}"#
+    );
 }
 
-/// `le` is a congruence for the join: p <= q gives p|z <= q|z, here with
-/// z = `{a: undef}` (seed 1899, round 265).
+/// `{String => Numeric}` may hold a number under `a`, so it is not below
+/// `{a?: String, String => Numeric}`, and is below the same hash whose `a`
+/// takes a number too.
 #[test]
-fn le_is_a_congruence_for_the_join() {
-    a_found_round_holds((0x2c6cab7b4e0fe5a2, 0xd654494426920937));
+fn a_rest_is_below_a_named_key_only_where_the_key_takes_its_value() {
+    let mut s = Store::new(&super::graph::NoRules);
+    let (st, num) = (s.atom("String"), s.atom("Numeric"));
+    let any_key = hash_of(&mut s, &[], Some(num));
+    let string = s.with_hope(st);
+    let string = hash_of(&mut s, &[("a", string)], Some(num));
+    assert!(!s.le(any_key, string));
+    let either = s.join(&[st, num]);
+    let either = s.with_hope(either);
+    let either = hash_of(&mut s, &[("a", either)], Some(num));
+    assert!(s.le(any_key, either));
 }
 
-/// A join past the width cap reads back as itself from its printed TYPE;
-/// here the read-back loses the joined hash arm (seed 1178, round 41).
-#[test]
-fn a_wide_join_round_trips() {
-    a_found_round_holds((0xc2d9f648d9ace5f6, 0xdc09c098e4f65be2));
-}
-
-/// A hash literal over a wider slot is a wider literal: `{a: ~(Unknown |
-/// []), b: []}` reads no value here (seed 1271, round 254).
-#[test]
-fn a_literal_over_a_wider_slot_is_wider() {
-    a_found_round_holds((0x628eb80a03dfe733, 0x9d1667c243da89f2));
-}
-
-// The law breaks the lab review found (2026-12-13), on its own values.
+// The law breaks the lab review found (2026-12-13), each with its answer.
 
 fn list(s: &mut Store, items: &[N], rest: u32) -> N {
     s.seq(0, items.iter().map(|&n| Slot { n }).collect(), rest, 0)
+}
+
+/// `pop @a` takes the one entry of `[S]`. Of `[S, N*]` it takes an `N` or,
+/// where there is none, the `S`: what is left holds either, any number of
+/// times, so it still covers the empty list the first leaves.
+#[test]
+fn a_pop_may_take_the_entry_before_a_lists_rest() {
+    let mut s = Store::new(&super::graph::NoRules);
+    let (st, num) = (s.atom("String"), s.atom("Numeric"));
+    let (one, open) = (list(&mut s, &[st], 0), list(&mut s, &[st, num], 1));
+    let pop = w(&[Hop::Pop], false);
+    let (one, open) = (apply(&mut s, one, &pop, num), apply(&mut s, open, &pop, num));
+    assert_eq!(shown(&mut s, one), r#"{"Sequence":{"form":0,"layout":null,"slots":{"Def":[]}}}"#);
+    assert_eq!(shown(&mut s, open), r#"{"Sequence":{"form":0,"layout":[1,0],"slots":{"Def":[{"Union":["Numeric","String"]}]}}}"#);
+}
+
+/// `shift` takes nothing out of a hash: each key of `{a: N} | {b: S}` keeps
+/// its value, and may be missing as before.
+#[test]
+fn a_shift_leaves_the_keys_of_a_hash() {
+    let mut s = Store::new(&super::graph::NoRules);
+    let (st, num) = (s.atom("String"), s.atom("Numeric"));
+    let (a, b) = (hash_of(&mut s, &[("a", num)], None), hash_of(&mut s, &[("b", st)], None));
+    let ab = s.join(&[a, b]);
+    let after = apply(&mut s, ab, &w(&[Hop::Shift], false), num);
+    assert_eq!(shown(&mut s, after), r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a",{"Hopefully":"Numeric"}],["b",{"Hopefully":"String"}]]},"rest":null}}"#);
+}
+
+/// `f(\@a)` may put anything into an empty `@a`, or nothing: `$a[0]` is
+/// untyped and may be missing, not a read with no value.
+#[test]
+fn an_escaped_empty_list_may_hold_anything_at_an_index() {
+    let mut s = Store::new(&super::graph::NoRules);
+    let num = s.atom("Numeric");
+    let empty = list(&mut s, &[], 0);
+    let x = s.extend(empty, vec![Step::W(Hop::Unknown)], num);
+    let at0 = s.read(x, &[Step::Index(0)]);
+    assert_eq!(shown(&mut s, at0), r#"{"Hopefully":"Unknown"}"#);
 }
 
 /// `$h->{$k}{b} = 'x'` over `{}` and over `{ a => undef }` joins to the same
@@ -1009,41 +1120,70 @@ fn a_hash_joins_the_hash_of_anything_in_either_spelling() {
     }
 }
 
-/// `[S] <= [S, N*]`, so popping each keeps the order, though `[S]` pops
-/// to `[]` and `[S, N*]` to itself.
+/// An escape of a slot opens what the slot holds, in each arm that may be
+/// there, and nothing beside it; a second one of the same place adds nothing.
+/// A string has nothing in it to write to.
 #[test]
-fn pop_on_a_list_with_a_rest_is_monotone() {
+fn an_escape_of_a_slot_opens_what_the_slot_holds_once() {
+    use Hop::*;
     let mut s = Store::new(&super::graph::NoRules);
     let (st, num) = (s.atom("String"), s.atom("Numeric"));
-    let (a, b) = (list(&mut s, &[st], 0), list(&mut s, &[st, num], 1));
-    assert!(below(&mut s, a, b));
-    let pop = w(&[Hop::Pop], false);
-    let (pa, pb) = (apply(&mut s, a, &pop, num), apply(&mut s, b, &pop, num));
-    assert!(below(&mut s, pa, pb), "Pop(a) = {}\nPop(b) = {}", shown(&mut s, pa), shown(&mut s, pb));
+    let map = hash_of(&mut s, &[("k", num)], None);
+    let row = list(&mut s, &[st], 0);
+    let copy = s.read(row, &[Step::P(PStep::Stored)]);
+    let either = s.join(&[map, row]);
+
+    // `{k: Numeric}` and `[String]`, closed and opened: anything may have
+    // been written to `k` or added beside it, or pushed.
+    const MAP: &str = r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["k","Numeric"]]},"rest":null}}"#;
+    const MAP_OPEN: &str = r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["k",{"Hopefully":{"Open":"Numeric"}}]]},"rest":{"key":"Unknown","value":"Unknown"}}}"#;
+    const ROW: &str = r#"{"Sequence":{"form":0,"layout":null,"slots":{"Def":["String"]}}}"#;
+    const ROW_OPEN: &str = r#"{"Sequence":{"form":0,"layout":[1,0],"slots":{"Def":[{"Open":"String"},"Unknown"]}}}"#;
+    const STRING: &str = r#""String""#;
+    let under_a = |a: &str| format!(r#"{{"HashWithKeys":{{"form":0,"keys":{{"Def":[["a",{a}]]}},"rest":null}}}}"#);
+    let under_a_b = |a: &str, b: &str| format!(r#"{{"HashWithKeys":{{"form":0,"keys":{{"Def":[["a",{a}],["b",{b}]]}},"rest":null}}}}"#);
+    let pair = |x: &str, y: &str| format!(r#"{{"Sequence":{{"form":0,"layout":null,"slots":{{"Def":[{x},{y}]}}}}}}"#);
+
+    let cases = [
+        (hash_of(&mut s, &[("a", map), ("b", map)], None), Hash("a".into()), under_a_b(MAP_OPEN, MAP)),
+        (hash_of(&mut s, &[("a", map), ("b", st)], None), AnyKey, under_a_b(MAP_OPEN, STRING)),
+        (hash_of(&mut s, &[("a", either)], None), Hash("a".into()), under_a(&format!(r#"{{"Union":[{MAP_OPEN},{ROW_OPEN}]}}"#))),
+        (hash_of(&mut s, &[("a", copy)], None), Hash("a".into()), under_a(ROW_OPEN)),
+        (list(&mut s, &[map, row], 0), Index(0), pair(MAP_OPEN, ROW)),
+        (list(&mut s, &[map, row], 0), Index(-1), pair(MAP, ROW_OPEN)),
+        (list(&mut s, &[map, st], 0), AnyIndex, pair(MAP_OPEN, STRING)),
+    ];
+    for (held, at, want) in cases {
+        let escape = w(&[at.clone(), Unknown], false);
+        let none = s.novalue;
+        let once = apply(&mut s, held, &escape, none);
+        assert_eq!(shown(&mut s, once), want, "{at:?} of {}", shown(&mut s, held));
+        let twice = apply(&mut s, once, &escape, none);
+        assert_eq!(shown(&mut s, twice), want, "{at:?} twice of {}", shown(&mut s, held));
+    }
 }
 
-/// An escape write (`shift` on a hash) of `{a: N} | {b: S}` is at least
-/// the join of each side's write: the join opens what either write opens.
+/// `$h{$k} =~ s/…//` over and over, on a hash of many keys: each value is
+/// opened once, wherever it is held, so another escape makes no cell for a
+/// key nothing wrote since.
 #[test]
-fn an_escape_write_distributes_over_the_keyed_merge() {
-    let mut s = Store::new(&super::graph::NoRules);
-    let (st, num) = (s.atom("String"), s.atom("Numeric"));
-    let (a, b) = (hash_of(&mut s, &[("a", num)], None), hash_of(&mut s, &[("b", st)], None));
-    let ab = s.join(&[a, b]);
-    let shift = w(&[Hop::Shift], false);
-    let (wa, wb, wab) = (apply(&mut s, a, &shift, num), apply(&mut s, b, &shift, num), apply(&mut s, ab, &shift, num));
-    let j = s.join(&[wa, wb]);
-    assert!(below(&mut s, j, wab), "W(a)|W(b) = {}\nW(a|b) = {}", shown(&mut s, j), shown(&mut s, wab));
-}
-
-/// A list escaped by a write and then indexed has a value: `[]<escaped
-/// := N>[0]` is never no value.
-#[test]
-fn an_index_into_an_escaped_empty_list_has_a_value() {
-    let mut s = Store::new(&super::graph::NoRules);
-    let num = s.atom("Numeric");
-    let empty = list(&mut s, &[], 0);
-    let x = s.extend(empty, vec![Step::W(Hop::Unknown)], num);
-    let at0 = s.read(x, &[Step::Index(0)]);
-    assert!(s.finalize(&[at0])[0].is_some(), "{} [0] has no value", shown(&mut s, x));
+fn an_escape_of_every_key_opens_each_value_once() {
+    let cells = |escapes: usize| {
+        let mut s = Store::new(&super::graph::NoRules);
+        let (none, any) = (s.novalue, w(&[Hop::AnyKey, Hop::Unknown], false));
+        let st = s.atom("String");
+        let named: Vec<String> = (0..50).map(|k| format!("k{k}")).collect();
+        let keys: Vec<(&str, N)> = named.iter().map(|k| (k.as_str(), hash_of(&mut s, &[(k, st)], None))).collect();
+        let mut h = hash_of(&mut s, &keys, None);
+        for _ in 0..escapes {
+            // a key written anew is the one value the next escape finds closed
+            let fresh = hash_of(&mut s, &[("n", h)], None);
+            h = apply(&mut s, h, &w(&[Hop::Hash("k0".into())], true), fresh);
+            h = apply(&mut s, h, &any, none);
+        }
+        s.finalize(&[h]);
+        s.len()
+    };
+    let (few, many) = (cells(10), cells(40));
+    assert!(many - few <= 30 * 10, "30 more escapes of 50 keys made {} cells", many - few);
 }

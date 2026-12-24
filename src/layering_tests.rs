@@ -306,7 +306,7 @@ fn grammar_stays_in_the_builder_layer() {
 /// that pins an unstripped `FileAnalysis` resident must appear here with a
 /// reason its residency is bounded. The stripped alternatives
 /// (`register_symbols_stripping` / `register_workspace_stripping` /
-/// `prepare_pack_parts` / `prepare_workspace_parts` + the deferred writer
+/// `prepare_pack_parts` / `workspace_parts` + the deferred writer
 /// halves) are the DEFAULT for anything bulk — a new call site of the APIs
 /// below compiles and passes every functional test while silently
 /// re-pinning the gigabytes the eviction axes strip (the chromium 20 GB
@@ -597,7 +597,7 @@ fn only_the_solver_and_presentation_destructure_types() {
         &["model/file_analysis/types.rs", "model/file_analysis/list_reads.rs", "model/file_analysis/shown.rs"];
     const SITES: &[(&str, usize, &str)] = &[
         ("build/cursor_sentinel.rs", 4, "(a) receivers and dispatch: the pack cursor's receiver; the domain slot is (d) completion by expected type"),
-        ("build/plugin/mod.rs", 12, "(c) packs and the plugin API's declarations"),
+        ("build/plugin/mod.rs", 11, "(c) packs and the plugin API's declarations"),
         ("build/plugin/rhai_host.rs", 33, "(c) packs and the plugin API's declarations: the type constructors the plugin engine registers"),
         ("index/module_index/lookup.rs", 1, "(c) packs and the plugin API's declarations: loader shapes"),
         ("index/module_index/queries.rs", 1, "(a) receivers and dispatch: a cached sub return"),
@@ -611,30 +611,32 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("lsp/symbols/diagnostics.rs", 1, "a warning names the arms the model decided on: presentation, inline"),
         ("lsp/symbols/hover.rs", 1, "(a) receivers and dispatch: hover picks the receiver's arm and substitutes a template"),
         ("lsp/symbols/mod.rs", 1, "a re-export"),
-        ("model/file_analysis/class_queries.rs", 11, "(a) receivers and dispatch; misplaced writes and field domains are (b) key owners, narrowing and the lints they decide"),
+        ("model/file_analysis/child_contracts.rs", 5, "(b) key owners, narrowing and the lints they decide: the arms a child hands its parent's code"),
+        ("model/file_analysis/class_queries.rs", 8, "(a) receivers and dispatch; misplaced writes and field domains are (b) key owners, narrowing and the lints they decide"),
         ("model/file_analysis/completion.rs", 5, "(d) completion by expected type: signature param types and what a parameter takes"),
         ("model/file_analysis/cross_file.rs", 5, "(a) receivers and dispatch: a cross-file sub's return; loader shapes are (c) packs and the plugin API's declarations"),
-        ("model/file_analysis/dispatch.rs", 5, "(b) key owners, narrowing and the lints they decide: deref verdicts and guard predicates; receiver owners are (a) receivers and dispatch"),
+        ("model/file_analysis/dispatch.rs", 4, "(b) key owners, narrowing and the lints they decide: deref verdicts and guard predicates; receiver owners are (a) receivers and dispatch"),
         ("model/file_analysis/enrichment.rs", 6, "(b) key owners, narrowing and the lints they decide: guard redundancy, deref verdicts; loader config params are (c) packs and the plugin API's declarations"),
         ("model/file_analysis/hover.rs", 1, "hover applies the use to the read (`used`): (b) key owners, narrowing and the lints they decide"),
         ("model/file_analysis/invocants.rs", 21, "(a) receivers and dispatch: the invocant ladder and dispatch projections"),
-        ("model/file_analysis/mod.rs", 9, "the `DefNameOf`, `KTerm`, `Keyer` and `Lower` aliases, the resolve memo ((a) receivers and dispatch) and plugin loader config ((c) packs and the plugin API's declarations)"),
+        ("model/file_analysis/mod.rs", 8, "the `DefNameOf`, `KTerm`, `Keyer` and `Lower` aliases, the resolve memo ((a) receivers and dispatch) and plugin loader config ((c) packs and the plugin API's declarations)"),
         ("model/file_analysis/queries.rs", 23, "(a) receivers and dispatch: the query front doors shape their answers"),
         ("model/file_analysis/recursion.rs", 5, "the engine's aliases for the solver's recursion types: go with the alias at layer 6"),
         ("model/file_analysis/solver_rules.rs", 23, "the typed bridge: deleted at layer 6 (the engine-kind rules)"),
-        ("model/surface.rs", 10, "the stored form: layer 6"),
+        ("model/surface.rs", 9, "the stored form: layer 6"),
+        ("model/file_analysis/edge_systems.rs", 2, "the stored form: layer 6 (a place is passed: which type is no matter)"),
         ("model/witnesses/index_reads.rs", 2, "(c) packs and the plugin API's declarations: loader shapes"),
         ("model/witnesses/lazy.rs", 3, "minted payloads and literal types: layer 4 (the bag speaks it)"),
         ("model/witnesses/mod.rs", 2, "minted payloads and literal types: layer 4 (the bag speaks it)"),
-        ("model/witnesses/mutation_extension.rs", 108, "engine value rules: layer 3 (one join, write, part read) (the write; +1 typing the right sides a write looks into)"),
+        ("model/witnesses/mutation_extension.rs", 101, "engine value rules: layer 3 (one join, write, part read) (the write; +1 typing the right sides a write looks into)"),
         ("model/witnesses/query.rs", 7, "engine value rules: layer 3 (one join, write, part read)"),
-        ("model/witnesses/reducers.rs", 103, "engine value rules: layer 3 (one join, write, part read)"),
-        ("model/witnesses/registry.rs", 366, "engine value rules: layer 3 (one join, write, part read); payload reads: layer 4"),
-        ("model/witnesses/solver/engine.rs", 100, "the typed bridge: deleted at layer 6 (+2 `Closed::Lazy`: which right sides a write looks into)"),
+        ("model/witnesses/reducers.rs", 104, "engine value rules: layer 3 (one join, write, part read)"),
+        ("model/witnesses/registry.rs", 397, "engine value rules: layer 3 (one join, write, part read); payload reads: layer 4 (+5 `HeldRun`: the values a run of calls may write, whether one is anything at all, and what stood under them; +2 `Filling`: the body a call's receivers are looked for in, and the case it is given; +14 `RoundCall`: arguments held as unknowns, what a call reads of it, and the top a further one takes)"),
+        ("model/witnesses/solver/engine.rs", 105, "the typed bridge: deleted at layer 6 (+2 `Closed::Lazy`: which right sides a write looks into; +1 `opened_closed`: the store read as a type; +3 what a question is asked with, and whether a value or a system reaches one)"),
         ("model/witnesses/solver/mod.rs", 5, "the typed bridge: deleted at layer 6"),
-        ("model/witnesses/solver/stored.rs", 22, "the stored form: layer 6"),
-        ("model/witnesses/stated.rs", 8, "the one exit (and, by name, the one way in) of a type a source site states (`only_the_model_opens_a_stated_type`): layer 6"),
-        ("model/witnesses/types.rs", 32, "minted payloads and literal types: layer 4 (the bag speaks it) (the payload enum)"),
+        ("model/witnesses/solver/stored.rs", 26, "the stored form: layer 6"),
+        ("model/witnesses/stated.rs", 10, "the form the bag holds a type in (`BagType`) and what opens a stated one: layer 6"),
+        ("model/witnesses/types.rs", 28, "minted payloads and literal types: layer 4 (the bag speaks it) (the payload enum)"),
     ];
 
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -697,40 +699,33 @@ fn a_shown_type_has_no_way_back() {
     assert!(out.is_empty(), "a type leaves the display form: {out:#?}");
 }
 
-/// A type a source site states (`Stated`) is minted closed: a pack or an
-/// extractor picks a constructor and never sees a variant. The model opens
-/// it, in one file, to make the payload, bound or deferred return the bag
-/// holds, and lets one in there, by name. A second opener would hand its
-/// caller the solver's value to match on, which is what the seal is for.
-/// The plugin API still speaks the raw value, so its two crossings are
-/// public: every caller of one is counted, count-exact, shrink-only. Tests
-/// open one to compare it.
+/// A type a source site states (`Stated`), and the form the bag holds it in
+/// (`BagType`), are closed to everything outside the model: the compiler
+/// refuses an opener. The plugin API still speaks the raw value, so its two
+/// crossings are public, and every caller of one is counted here:
+/// count-exact, shrink-only (`TODO(plugin-stated-types)`).
 #[test]
-fn only_the_model_opens_a_stated_type() {
+fn stated_types_cross_the_plugin_api_at_counted_sites() {
     const PLUGIN: &[(&str, usize, &str)] = &[
         ("build/builder/frameworks.rs", 3, "a constraint's inner type as the plugin's vocabulary answers it, bare and under parameters; a nested constraint handed to it as a parameter"),
         ("build/builder/narrowing.rs", 1, "the type a plugin says a passed check proves"),
         ("build/builder/pattern_dispatch.rs", 1, "an accessor's `isa`, handed to the plugin"),
         ("build/builder/plugin_emit.rs", 2, "the return a plugin declares for a method, and for a sub"),
+        ("build/plugin/mod.rs", 1, "the return an override states"),
     ];
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut opens: Vec<String> = Vec::new();
     let mut crossings: HashMap<String, usize> = HashMap::new();
-    for (path, layer, stem) in source_files() {
+    for (path, _layer, stem) in source_files() {
         let rel = path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
-        if layer == Layer::Solver || stem == "tests" || rel.contains("/tests/") || rel == "layering_tests.rs" {
+        if stem == "tests" || rel.contains("/tests/") || rel == "layering_tests.rs" || rel == "model/witnesses/stated.rs" {
             continue;
         }
         let code = without_test_modules(&code_only(&fs::read_to_string(&path).unwrap()));
-        if code.contains("into_bag_value") || code.contains("from_bag_value") {
-            opens.push(rel.clone());
-        }
         let n = code.matches("for_plugin").count() + code.matches("from_plugin").count();
-        if n > 0 && rel != "model/witnesses/stated.rs" {
+        if n > 0 {
             crossings.insert(rel, n);
         }
     }
-    assert_eq!(opens, ["model/witnesses/stated.rs"], "a stated type is opened, or a value becomes one, outside the model's one file");
     let drift = allowlist_drift("stated types crossing the plugin API", &crossings, PLUGIN);
     assert!(drift.is_empty(), "{}", drift.join("\n"));
 }
@@ -1899,7 +1894,7 @@ fn language_spellings_have_one_home() {
     let allow: &[(&str, usize, &str)] = &[
         ("index/module_cache/rows.rs", 1, "SQLite LIKE escaping — SQL syntax, not a language spelling"),
         ("index/module_cache/sql.rs", 1, "the LIKE statement's `ESCAPE` clause — SQL syntax, not a language spelling"),
-        ("model/conventions.rs", 10, "Perl's home: `PERL_SPELLINGS`, `Sigil::char` and the sigil sites, the escape in a pattern's text (`pattern_holds_code`), plus the test's php-shaped fixture spellings and its use-map assertion"),
+        ("model/conventions.rs", 11, "Perl's home: `PERL_SPELLINGS`, `Sigil::char` and the sigil sites, the reference mark in a prototype, the escape in a pattern's text (`pattern_holds_code`), plus the test's php-shaped fixture spellings and its use-map assertion"),
         ("model/file_analysis/class_queries.rs", 1, "Perl sigil trim on a Corinna field (legacy)"),
         ("model/file_analysis/completion.rs", 7, "Perl sigils re-derived outside conventions.rs — legacy, shrink-only"),
         ("model/file_analysis/cursor_queries.rs", 2, "Perl sigil sites (legacy)"),
@@ -2484,7 +2479,6 @@ fn build_facts_are_not_keyed_by_position() {
         }
     }
     let allow: &[(&str, usize, &str)] = &[
-        ("build/builder/joins.rs", 1, "a join minted once per place, construct and role, by the `Join` attachment's own key: the construct's span is the region the query tier reads a join by (`join_may_be`, `loop_carries`), and the model's planner names a construct by it"),
         ("build/builder/mod.rs", 5, "a slot write's stored value by the key's span, read back from the write's ref, which holds a span and no node (TODO(ref-site-links)); `use`, dispatch and method-call emissions deduplicated by the span the emission names, a plugin's own data with no node behind it; the arms a test narrows a place over, by the arm's span, as the model's join planner names an arm"),
         ("build/builder/pattern_dispatch.rs", 2, "a match seen again in a later round, by the union of its captures' spans, which is no one node; a pattern's owner by pattern index, not a position"),
         ("build/cpp_reparse/defs.rs", 1, "a sorted keyword table, not a position"),

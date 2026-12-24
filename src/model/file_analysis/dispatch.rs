@@ -1110,6 +1110,19 @@ pub enum WriteKey {
     Remove,
 }
 
+impl WriteKey {
+    /// Whether the places at `a` and `b` below one variable share nothing:
+    /// they part at a key or a slot both name.
+    pub fn apart(a: &[WriteKey], b: &[WriteKey]) -> bool {
+        a.iter().zip(b).find(|(x, y)| x != y).is_some_and(|parted| match parted {
+            (WriteKey::Hash(_), WriteKey::Hash(_)) => true,
+            // `-1` may be any slot.
+            (WriteKey::Index(x), WriteKey::Index(y)) => *x >= 0 && *y >= 0,
+            _ => false,
+        })
+    }
+}
+
 impl KeyWrite {
     /// The write hands the value on rather than writing a part of it.
     pub fn escapes(&self) -> bool {
@@ -1661,7 +1674,7 @@ impl ArrowDerefSite {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum GuardPredicate {
     /// `isa`/`DOES`/`ref…eq` proving a concrete type.
-    IsType(InferredType, ClassTest),
+    IsType(crate::model::witnesses::BagType, ClassTest),
     /// `defined`/`blessed` — asserts the subject is not undef.
     Defined,
 }
@@ -1677,8 +1690,7 @@ pub enum ClassTest {
 
 /// A guard condition recorded at build time for the redundancy diagnostics
 /// (D3/D4). The narrowing engine already recognizes these; this captures
-/// the subject + predicate + the point to read the subject's PRIOR type
-/// (in the guard, before any narrowed region).
+/// the subject + predicate + the point where the guard reads the subject.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GuardSite {
     pub subject: Place,
@@ -1692,9 +1704,9 @@ pub struct GuardSite {
     /// Diagnostic range: the guard literal (the predicate plus the `!`s
     /// applied directly to it), not the whole condition around it.
     pub span: Span,
-    /// Where to read the subject's prior (un-narrowed) type.
+    /// Where the guard reads its subject: before what it proves holds.
     #[serde(with = "PointDef")]
-    pub before_point: Point,
+    pub read_at: Point,
     /// For a guard on a statement (`STMT if G`, `G or STMT`), what the
     /// statement runs: the call it makes (the value an assignment stores),
     /// else the statement. The guard decides the rest of the block only where
@@ -1711,6 +1723,16 @@ pub enum GuardVerdict {
     AlwaysTrue,
     /// The condition is always false (D4).
     AlwaysFalse,
+}
+
+/// A class test naming a class nothing declares, and the declared classes
+/// whose names are nearly it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MisspelledClass {
+    /// The class name in the test.
+    pub span: Span,
+    pub name: String,
+    pub near: Vec<String>,
 }
 
 /// A resolved redundant/contradictory-guard finding — the **neutral** facts

@@ -295,17 +295,37 @@ guard dominates either asserts the guard TRUE or FALSE;
 `op_for_region(holds)` returns the fact's op when polarity matches, else
 `op.negated()`. `To(_).negated()` is `None` ("not Foo" has no positive
 lookup target → emit nothing, stay wide); `Defined.negated()` is
-`To(Undef)`; `ImpliesDefined.negated()` is `None`. `undef` is false whatever an
+`To(Undef)`. `undef` is false whatever an
 overload says, so a true subject is defined (the same strip as `defined`),
-but a false one may be `0` or `''` (an unblessed ref, for `blessed`), so a
-failed test proves nothing, and D3/D4 never judge one. So the `defined`-family negatives (`else` of `if (defined
+but a false one may be `0` or `''`, so a failed truth test says nothing of
+definedness, and D3/D4 never judge one.
+
+A test of the reference itself has a complement, `Refuses { read, test }`: a
+meet that drops the arms the test always passes (`Use::Failed(RefTest)`,
+`RefTest` being the set of kinds it passes). `ref $x eq 'ARRAY'` failed drops
+the array references, `ref $x` every unblessed reference. A false `$x` is no
+reference either, but alone it lays nothing: `else` arms of truth tests are
+everywhere and reading a reference there is not.
+It names nothing: what is untyped stays untyped, and undef and absence stay,
+since no reference test passes them. It never drops a class: the type `Foo`
+holds an object of `Foo` and the name `'Foo'` alike (`my $class = ref($self) ||
+$self`), so a failed `ref` or `blessed` may have seen the name. `ne`
+is `eq` at the other polarity. Of tests that ran one after another, in one
+condition (`return if A || B`) or down an `elsif` chain, the last to name a
+subject speaks for it (`last_speaks`): it read what the ones before it left;
+where only one of two is known to have failed (`A && B` false) it refuses what
+both pass, so `ref $x && ref $x eq 'HASH'` failed still means no hash, and so
+does `$x && ref $x eq 'HASH'` (`refusals`). A tag kept in a variable (`my $r = ref $x; … if $r eq
+'HASH'`) narrows only where it matches; its failure says nothing yet.
+
+ So the `defined`-family negatives (`else` of `if (defined
 $x)`, `return if defined $x`, `unless (defined $x)`) narrow to the bottom
 `Undef`, lighting up the early-exit rows **for free** through the
 existing polarity plumbing. `narrow_block_guard` walks the whole
 `if`/`elsif`*/`else` chain: each arm narrows by its own condition plus the
 cumulative negation of every preceding condition, so an elsif-chain `else`
-(and the intervening elsif blocks) light up the `defined`-family negatives
-too — non-representable negations (`isa`) contribute nothing, making the
+(and the intervening elsif blocks, and the conditions between them) light up
+the `defined`-family and `ref` negatives too — non-representable negations (`isa`) contribute nothing, making the
 cross-condition intersection automatic. General negation stays parked
 (see `optional-types.md`).
 
@@ -314,11 +334,17 @@ A condition is read through its connectives before any atom is
 and chain calls). `!X` / `not X` read X at the flipped polarity. `A && B`
 (or `and`) proves both sides only where it holds, and `A || B` (or `or`)
 proves both sides false only where it fails; the other outcome of each
-proves nothing about either side alone, so `return if (defined($x) && $y)`
+proves of a subject only what both sides would, so `return if (defined($x) && $y)`
 leaves `$x` as it was rather than `Undef`. D3/D4 judge each guard literal
 (an atom with the negations applied directly to it) at its own span and
 polarity, since a verdict on one conjunct is not a verdict on the
 condition.
+
+A test may write its subject and test it again (`if (!$x || !($x = nx()))`).
+The later test is what holds past the construct: a proof made before the
+write ends at it. An assignment is its target as a subject (`if ($x = f())`,
+`defined($x = f())`, PHP's `($x = f()) !== null`), judged once it has
+written.
 
 A statement modifier is a one-arm region: `STMT if G` narrows STMT by G
 TRUE, `STMT unless G` by G FALSE, exit or not. A ternary's branches and a
@@ -488,10 +514,14 @@ reads its own narrowing. The pack tier states the same strip the same way.
 `Defined` answers only over a base known to be possibly undef (`Optional`,
 `Undef`). Over anything else, a class or an `Unknown`, it is no evidence,
 so the region never outranks what the read already knows: a deref's rep
-inside `if (defined $c)` still reads, and an `isa` beside the guard still
-holds. A conjunction that proves a type for a subject drops its `defined`
-of that subject (`conjoin`): the type is already defined, and two regions
-on one span would otherwise tie.
+inside `if (defined $c)` still reads. Where less
+else speaks for the place the step says so (`Unstripped`): a join's arm is all
+there is and answers the base itself, and a test that ran after another of its
+subject answers a base something types. In `if (!defined $n) {…} elsif (!$n)
+{…} else { $n }` the second test reads an `$n` the first proved set, and
+would otherwise leave the `else` with the `$n` from before the chain. Two
+tests that each state a type (`$x->isa('A') && $x->isa('B')`) both stand and
+join: neither read the other.
 
 ## Evaluation order: a modifier runs before its statement
 

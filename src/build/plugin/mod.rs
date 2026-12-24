@@ -1210,7 +1210,7 @@ impl OverrideReturn {
     pub fn payload(&self) -> Option<crate::model::witnesses::WitnessPayload> {
         use crate::model::witnesses::WitnessPayload;
         match self {
-            OverrideReturn::Type(t) => Some(WitnessPayload::InferredType(t.clone())),
+            OverrideReturn::Type(t) => Some(crate::model::witnesses::StatedType::from_plugin(t.clone()).into()),
             OverrideReturn::Expr(e) => Some(WitnessPayload::ReturnExpr(e.clone())),
             OverrideReturn::ByDemand(_) => None,
         }

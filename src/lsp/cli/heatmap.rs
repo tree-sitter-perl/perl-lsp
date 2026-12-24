@@ -356,7 +356,7 @@ pub(crate) fn cli_heatmap(root: &str, opts: &[String]) {
     } else {
         resolve::RoleMask::EDITABLE
     };
-    let scope = override_scope_from_env();
+    let scope = resolve::OverrideScope::default();
 
     // Heatmap output keeps its established 1-based/char coordinates
     // (`SourceCache::new(CoordFmt::EditorOneBasedChar)` per gather worker).

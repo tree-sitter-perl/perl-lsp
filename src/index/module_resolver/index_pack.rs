@@ -346,8 +346,8 @@ pub fn index_pack_language(
                     // bag/refs are recoverable, i.e. when there is an
                     // encoding to persist (a degraded analysis has none).
                     let payload = if persist {
-                        module_cache::encode_analysis(&analysis).map(|blob| {
-                            (blob, analysis.row_seeds())
+                        module_cache::encode_analysis_projected(&analysis, crate::model::surface::SurfaceDepth::Solved).map(|(blob, surface)| {
+                            (blob, analysis.row_seeds(), surface)
                         })
                     } else {
                         None
@@ -357,8 +357,9 @@ pub fn index_pack_language(
                         // the writer — it registers after the chunk COMMITS,
                         // so an evicted copy is never reachable before its blob
                         // can rehydrate it.
-                        let mut parts = crate::index::module_index::ModuleIndex::prepare_pack_parts(
-                            analysis, crate::model::file_analysis::Residency::Skeleton,
+                        let (blob, seeds, surface) = payload.unwrap();
+                        let mut parts = crate::index::module_index::ModuleIndex::pack_parts(
+                            analysis, crate::model::file_analysis::Residency::Skeleton, surface,
                         );
                         let stub_blob = module_cache::encode_stub(
                             parts.feed(),
@@ -369,7 +370,6 @@ pub fn index_pack_language(
                         // Recording before the writer's COMMIT is safe — the
                         // freshness index is session-local.
                         parts.record_surface(&pack_index, &canon);
-                        let (blob, seeds) = payload.unwrap();
                         let arc = Arc::clone(parts.arc());
                         send_to_writer(&fresh_tx, FreshEntry {
                             path: canon.clone(),
@@ -387,7 +387,7 @@ pub fn index_pack_language(
                         }
                         let arc = Arc::new(analysis);
                         pack_index.register_symbols(path.clone(), arc.clone());
-                        if let Some((blob, seeds)) = payload {
+                        if let Some((blob, seeds, _)) = payload {
                             send_to_writer(&fresh_tx, FreshEntry {
                                 path: canon.clone(),
                                 arc,
