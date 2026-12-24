@@ -572,54 +572,13 @@ impl FileAnalysis {
         module_index: Option<&dyn CrossFileLookup>,
         reads: Reads,
     ) -> Option<InferredType> {
-        use crate::model::witnesses::{
-            ReducedValue, ReducerQuery, ReducerRegistry,
-            WitnessAttachment,
-        };
-
         // The call's value enters at its `Expr`, where brand overlays sit. The
         // `Invoke` there names its own receiver and arguments: a receiver on
         // this question would be what the ENCLOSING sub was called on, and a
         // chain that starts at `$self` would be walked again from its end.
-        let own_span = self.refs[ref_idx].span;
-        let primary = self.bag_query_expr_span(own_span, module_index, reads);
-        // Fallback for a chain receiver whose class the BUILDER couldn't
-        // pin (so `emit_method_call_return_edges` never emitted the
-        // `Expression → Edge(Member{package, method})` for this
-        // call): resolve the method's return via the receiver's class at
-        // QUERY time. This is what lets a receiver-relative projection
-        // — `$rs->search({...})->first` (RowOf on the fluent-search
-        // result, class only known once the fluent chain resolves) —
-        // type the row without an intermediate variable. Only fires when
-        // the primary Expression query is empty AND the receiver's class
-        // is known, so ordinary calls (whose build edge already answered)
-        // are untouched.
-        primary.or_else(|| {
-            let RefKind::MethodCall { invocant_span: Some(span), .. } = &self.refs[ref_idx].kind else { return None };
-            // Only a receiver whose span is STRICTLY inside the call's own is
-            // an inner chain hop. An equal or wider one (overlapping refs that
-            // route branding emits) would recurse back onto this same call.
-            let strictly_inside = (span.start.row, span.start.column) >= (own_span.start.row, own_span.start.column)
-                && (span.end.row, span.end.column) <= (own_span.end.row, own_span.end.column)
-                && *span != own_span;
-            let receiver = strictly_inside.then(|| self.expr_type_whole(*span, module_index)).flatten();
-            let class = receiver.as_ref()?.class_name()?.to_string();
-            let method = crate::model::conventions::MethodToken::parse(
-                &self.refs[ref_idx].target_name,
-            )
-            .name()
-            .to_string();
-            let arity = self.refs[ref_idx].arg_count.map(|c| c as u32);
-            let moc = WitnessAttachment::returns_of(class, method);
-            let ctx = self.bag_context(module_index);
-            let mq = ReducerQuery::new(&moc, Some(&ctx))
-                .with_arity(arity)
-                .with_receiver(receiver);
-            match ReducerRegistry::with_defaults().query_reading(&self.witnesses, &mq, reads) {
-                ReducedValue::Type(t) => Some(t),
-                ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
-            }
-        })
+        // The registry is the only one that goes from a call to its receiver:
+        // it does so through its memo, once per call of a chain.
+        self.bag_query_expr_span(self.refs[ref_idx].span, module_index, reads)
     }
 
     /// Registry query against `Expr(span)` — the bag attachment the
