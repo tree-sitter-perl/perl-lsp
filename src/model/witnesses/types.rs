@@ -19,8 +19,8 @@ pub struct Witness {
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum WitnessAttachment {
-    /// Variable-in-scope facts — what `TypeConstraint` / `CallBinding`
-    /// index by.
+    /// Variable-in-scope facts — what `TypeConstraint` indexes
+    /// by.
     Variable { name: String, scope: ScopeId },
     /// Result type of a method call, keyed by its index into
     /// `FileAnalysis::refs`. Only `RefKind::MethodCall` refs get

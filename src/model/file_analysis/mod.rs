@@ -116,7 +116,6 @@ pub struct FileAnalysis {
     #[serde(default)]
     pub unreadable: Vec<Span>,
     pub imports: ImportTable,
-    pub call_bindings: Vec<CallBinding>,
 
     /// The namespace lane: which namespace is in force over each range of
     /// the file (`namespace_at`) — Perl's packages, PHP's namespace
@@ -692,7 +691,6 @@ pub struct FileAnalysisParts {
     pub fold_ranges: Vec<FoldRange>,
     pub unreadable: Vec<Span>,
     pub imports: ImportTable,
-    pub call_bindings: Vec<CallBinding>,
     pub packages: HashMap<String, PackageFacts>,
     pub pack: PackFacts,
     pub plugin: PluginFacts,

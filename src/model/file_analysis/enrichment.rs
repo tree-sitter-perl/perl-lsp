@@ -360,11 +360,9 @@ impl FileAnalysis {
 }
 
 impl FileAnalysis {
-    /// Resolve call bindings for imported functions: return-type TCs plus
-    /// hash-key owner stamps on their accesses (the producer's real
-    /// HashKeyDef is the single source — no consumer-side stub). Call after
-    /// building, when the module index is available. What an editor is
-    /// served: the type enrichment plus the receiver owners settled.
+    /// What an editor is served: the type enrichment plus the receiver
+    /// owners settled. Call after building, when the module index is
+    /// available.
     pub fn enrich_imported_types_with_keys(
         &mut self,
         module_index: Option<&dyn CrossFileLookup>,
@@ -387,9 +385,7 @@ impl FileAnalysis {
         // the outer session.
         let _session = crate::model::witnesses::ResolutionSession::enter(module_index);
         // Truncate back to baseline so repeated enrichment doesn't
-        // accumulate duplicates. Enrichment pushes Variable witnesses
-        // via `push_type_constraint` and synthetic symbols + witnesses
-        // for imported-hash-key completion.
+        // accumulate duplicates.
         self.symbols.truncate_to_baseline();
         self.witnesses.truncate(self.base_witness_count);
         self.refs.truncate_to_baseline();
@@ -411,24 +407,6 @@ impl FileAnalysis {
         // markers with caller-side `PluginLoad` facts across the index.
         self.apply_loader_config_params(module_index);
 
-        // Imported return types for the variables this file binds to a
-        // function call; other imported return types are reached lazily by
-        // `query_sub_return_type` walking `module_index.find_exporters(name)`.
-        let mut imported_returns: HashMap<String, InferredType> = HashMap::new();
-        // NEED-driven: both maps are consumed only through `call_bindings`
-        // lookups (the return-TC push and the hash-key owner fixup below), so
-        // only names this file actually binds are worth querying. Scanning
-        // every exported symbol instead runs a cross-file registry chase per
-        // export — and each raw-bag miss force-builds the exporter's enriched
-        // overlay, whose own enrichment recurses into ITS imports: one warm
-        // didOpen cascaded into deep-copying + enriching the entire dep
-        // closure (~340 overlay builds, ~146k overlay consults on crm) for
-        // answers nothing consumed.
-        let needed_names: std::collections::HashSet<&str> = self
-            .variable_function_calls(module_index)
-            .flat_map(|(_, func, _)| [func, split_qualified(func, self.names()).1])
-            .collect();
-        // A file with no call bindings needs no provider walk at all.
         // Does an IMPORT ever collide with an ancestor's method of the
         // same name? That is the one case where folding imports into the
         // package-symbol chase would be actively WRONG rather than merely
@@ -469,122 +447,9 @@ impl FileAnalysis {
                 }
             }
         }
-        if let Some(idx) = module_index.filter(|_| !needed_names.is_empty()) {
-            let _chase = crate::util::ghost_stats::ScopedNs::start("chase.total");
-            let _attrib = crate::util::ghost_stats::Attribute::start("chase");
-            crate::util::ghost_stats::count("chase.file");
-            for import in &self.imports {
-                crate::util::ghost_stats::count("chase.import");
-                crate::util::ghost_stats::count_distinct(
-                    "chase.import", &import.module_name);
-                // A split exporter's subs live across its candidate files.
-                for cached in idx.visible_def_candidates(&import.module_name, Acquire::Land) {
-                    crate::util::ghost_stats::count("chase.candidate");
-                    crate::util::ghost_stats::count_distinct(
-                        "chase.candidate", &cached.path.display().to_string());
-                // Return-shape reads go through the bag — the resident index
-                // copy may be bag-evicted (workspace tier included), so take
-                // the bag-present view for the whole scan.
-                // The scan below only does work for a symbol that is BOTH
-                // needed here and exported there, so a candidate exporting
-                // none of `needed_names` contributes nothing — and the
-                // expensive part of finding that out is fetching a view.
-                //
-                // `export_lookup` (@EXPORT u @EXPORT_OK) is not an evictable
-                // axis and is rebuilt by `build_indices` on every copy, so this
-                // reads the RESIDENT analysis: no rehydrate, no decode, no LRU
-                // traffic. Measured on the substrate: it drops the per-candidate
-                // bag fetch from 7,829 to 332 (95.8% of them were for providers
-                // that matched nothing). Do not "simplify" this to a
-                // symbols-axis probe — `symbols_present` rehydrates too, and
-                // doing that made the chase SLOWER, not faster.
-                if !needed_names.iter().any(|n| cached.analysis.exports_name(n)) {
-                    crate::util::ghost_stats::count("chase.candidate_skipped");
-                    continue;
-                }
-                crate::util::ghost_stats::count_distinct(
-                    "chase.fetched", &cached.path.display().to_string());
-                let whole = crate::util::ghost_stats::timed(
-                    "chase.bag_present", || idx.bag_present(&cached));
-                crate::util::ghost_stats::count("chase.fetched");
-                crate::util::ghost_stats::add_n(
-                    "chase.witnesses_rehydrated", whole.witnesses.len() as u64);
-                crate::util::ghost_stats::add_n(
-                    "chase.symbols_rehydrated", whole.symbols.len() as u64);
-                // Fetched on the first return-type MISS (fallback-on-miss): the
-                // exporter's own return may chain through ITS imports (A→B→C),
-                // materialized only after the exporter is itself enriched — the
-                // transitive-enrichment case. `enriched_present` is ENRICHING-
-                // guarded, so a mutual A↔B import declines to the raw bag rather
-                // than looping, and the tainted copy is never cached.
-                let mut enriched: Option<std::sync::Arc<FileAnalysis>> = None;
-                for sym in whole.symbols.every() {
-                    if !matches!(sym.kind, SymKind::Sub | SymKind::Method) {
-                        continue;
-                    }
-                    if !needed_names.contains(sym.name.as_str()) {
-                        continue;
-                    }
-                    if !whole.exports_name(&sym.name) {
-                        continue;
-                    }
-                    crate::util::ghost_stats::count("chase.sym_matched");
-                    if matches!(sym.detail, SymbolDetail::Sub { .. }) {
-                        crate::util::ghost_stats::count("chase.return_query");
-                        let mut ty = crate::util::ghost_stats::timed(
-                            "chase.symbol_return_type_stated",
-                            || whole.symbol_return_type_stated(sym.id, None),
-                        );
-                        if ty.is_none() {
-                            crate::util::ghost_stats::count("chase.return_miss");
-                            if idx.serves_enriched() {
-                                let en = enriched.get_or_insert_with(|| {
-                                    crate::util::ghost_stats::count("chase.enriched_present");
-                                    crate::util::ghost_stats::timed(
-                                        "chase.enriched_present",
-                                        || idx.enriched_present(&cached),
-                                    )
-                                });
-                                if en.witnesses.id() != whole.witnesses.id() {
-                                    ty = en.symbol_return_type_stated(sym.id, None);
-                                }
-                            }
-                        }
-                        if let Some(ty) = ty {
-                            imported_returns.insert(sym.name.clone(), ty);
-                        }
-                    }
-                }
-                }
-            }
-        }
-
-        // Push call-binding TCs for imports whose return type the
-        // cross-file scan resolved. A local sub's value reaches the
-        // variable through its flow edge to the call instead.
-        let mut to_push: Vec<TypeConstraint> = Vec::new();
-        for (variable, func, binding) in self.variable_function_calls(module_index) {
-            if self.sub_return_type_local(func).is_some()
-                || crate::model::builtins::builtin_returns(func).is_some()
-            {
-                continue;
-            }
-            if let Some(rt) = imported_returns.get(func) {
-                to_push.push(TypeConstraint {
-                    variable: variable.to_string(),
-                    scope: binding.scope,
-                    constraint_span: binding.span,
-                    inferred_type: BagType(rt.clone()),
-                });
-            }
-        }
-        for tc in to_push {
-            self.push_type_constraint(tc);
-        }
-
-        // No synthetic HashKeyDef is materialized for imported keys: the
-        // producer's real def is the single source, reached at query time
-        // through `key_owner` with the index in hand.
+        // Nothing of an imported sub is copied here. What a call to it gives
+        // is the call's `Expr`, read with the index and the call's own
+        // arguments, and whose keys that value has is `key_owner`'s.
 
         self.rebuild_enrichment_indices();
     }

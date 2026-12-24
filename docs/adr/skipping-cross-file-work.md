@@ -16,7 +16,7 @@ instrumentation cost.
 |---|---|---|
 | `stamp_method_call_targets` | **~10,000** | 63% of all blob decodes |
 | `pattern_dispatch` | 3,690 | 91.6% of it the query traversal |
-| the provider chase | 241 | was 1,541 before the export gate |
+| the provider chase | 241 | was 1,541 before the export gate; since deleted (`enrichment-build-cost.md`) |
 
 `stamp` dominates and its cost is **success**, not failure: resolving an
 invocant means walking ancestors, and walking ancestors means rehydrating

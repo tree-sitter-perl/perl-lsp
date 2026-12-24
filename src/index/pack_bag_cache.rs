@@ -175,16 +175,16 @@ impl PackBagCache {
                     g.on_hit();
                 }
                 crate::util::ghost_stats::count("bagcache.hit");
-                crate::util::ghost_stats::count_attributed("bagcache_hit");
+                crate::util::ghost_stats::count("bagcache_hit");
                 return Ok(arc);
             }
             // Resident, but stripped — a rows-axes reader retained it and a
             // bag request cannot be served from it.
             crate::util::ghost_stats::count("bagcache.miss_stripped_resident");
-            crate::util::ghost_stats::count_attributed("bagcache_miss");
+            crate::util::ghost_stats::count("bagcache_miss");
         } else {
             crate::util::ghost_stats::count("bagcache.miss_absent");
-            crate::util::ghost_stats::count_attributed("bagcache_miss");
+            crate::util::ghost_stats::count("bagcache_miss");
         }
         if let Some(g) = &self.ghost {
             g.on_miss(&path.to_string_lossy());

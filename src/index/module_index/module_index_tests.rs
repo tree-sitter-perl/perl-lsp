@@ -1177,7 +1177,7 @@ fn an_untyped_override_in_another_file_hides_the_parents() {
 }
 
 #[test]
-fn enrichment_is_transitive_through_the_overlay() {
+fn an_imported_call_answers_through_two_files() {
     let c = parse_source_to_cached(
         "package C;\nour @EXPORT_OK = ('thing');\nsub thing { return bless {}, 'Widget' }\n1;\n",
         "C",
@@ -1198,23 +1198,14 @@ fn enrichment_is_transitive_through_the_overlay() {
     // Precondition: A's RAW bag can't type go (make imported, no index).
     assert_eq!(a.analysis.sub_return_type_at_arity("go", None), None);
 
-    // Enrich A through the overlay; its OWN bag must now answer go → Widget
-    // WITHOUT an index, proving enrichment baked the A→B→C transitive type.
-    let enriched_a = idx.enriched_snapshot(&a).expect("A enriches");
-    let t = enriched_a
-        .sub_return_type_at_arity("go", None)
-        .expect("enrichment must bake make's C-derived return into A");
+    let t = a.analysis.sub_return_type_at_arity_ctx("go", None, Some(&idx)).expect("go returns what C's thing makes");
     assert_eq!(t.class_name().as_deref(), Some("Widget"), "{t:?}");
 }
 
-/// Seam (c), cycle: mutual imports whose exports type only through each
-/// other exercise the ENRICHING re-entrant guard (enrichment's own import
-/// scan is its first customer). The re-entrant enrich declines to the raw
-/// bag, the cyclic build is tainted → answered as a DECLINE, and the tainted
-/// copy is never cached — so a repeat query re-declines identically and the
-/// call terminates (no hang / stack overflow).
+/// Two subs that only return each other's answer never return: the ask ends
+/// and says so.
 #[test]
-fn transitive_enrichment_mutual_import_terminates_without_poison() {
+fn subs_that_only_return_each_other_across_files_never_return() {
     let a = parse_source_to_cached(
         "package CycA;\nuse CycB 'bfn';\nour @EXPORT_OK = ('afn');\nsub afn { my $x = bfn(); return $x }\n1;\n",
         "CycA",
@@ -1227,12 +1218,9 @@ fn transitive_enrichment_mutual_import_terminates_without_poison() {
     idx.register_workspace_module(a.path.to_path_buf(), Arc::clone(&a.analysis));
     idx.register_workspace_module(b.path.to_path_buf(), Arc::clone(&b.analysis));
 
-    // Terminates: the guard declines the re-entrant enrich, the tainted build
-    // answers as a decline (None), never a cached degraded copy.
-    let snap = idx.enriched_snapshot(&a);
-    assert!(snap.is_none(), "mutually-cyclic enrich declines deterministically");
-    // Deterministic + no poison: a second call re-declines identically.
-    assert!(idx.enriched_snapshot(&a).is_none());
+    let shown = |cm: &CachedModule, sub: &str| cm.analysis.sub_return_type_at_arity_ctx(sub, None, Some(&idx));
+    assert_eq!(shown(&a, "afn"), Some(InferredType::Never));
+    assert_eq!(shown(&b, "bfn"), Some(InferredType::Never));
 }
 
 /// The rehydration-miss tripwire's observable: an evicted registered copy

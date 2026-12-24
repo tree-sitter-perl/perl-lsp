@@ -1656,9 +1656,10 @@ $b->touch();
     // so the test fails for the right reason.
     let mut consumer_fa = parse(consumer_src);
     consumer_fa.enrich_imported_types_with_keys(Some(&idx));
-    let b_type = consumer_fa.inferred_type_via_bag(
+    let b_type = consumer_fa.inferred_type_via_bag_ctx(
         "$b",
-        tree_sitter::Point { row: 4, column: 0 },
+        crate::model::witnesses::ReadPoint::position(tree_sitter::Point { row: 4, column: 0 }),
+        Some(&idx),
     );
     assert_eq!(
         b_type.as_ref().and_then(|t| t.class_name()),
@@ -1798,9 +1799,10 @@ $x->ping();
     consumer_fa.enrich_imported_types_with_keys(Some(&idx));
 
     // Sanity: enrichment typed $x as C.
-    let x_type = consumer_fa.inferred_type_via_bag(
+    let x_type = consumer_fa.inferred_type_via_bag_ctx(
         "$x",
-        tree_sitter::Point { row: 4, column: 0 },
+        crate::model::witnesses::ReadPoint::position(tree_sitter::Point { row: 4, column: 0 }),
+        Some(&idx),
     );
     assert_eq!(
         x_type.as_ref().and_then(|t| t.class_name()),
@@ -1973,9 +1975,10 @@ $x->makeFoo()->ping();
     consumer_fa.enrich_imported_types_with_keys(Some(&idx));
 
     // Sanity: $x types as P via enrichment.
-    let x_type = consumer_fa.inferred_type_via_bag(
+    let x_type = consumer_fa.inferred_type_via_bag_ctx(
         "$x",
-        tree_sitter::Point { row: 4, column: 0 },
+        crate::model::witnesses::ReadPoint::position(tree_sitter::Point { row: 4, column: 0 }),
+        Some(&idx),
     );
     assert_eq!(
         x_type.as_ref().and_then(|t| t.class_name()),
