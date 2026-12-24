@@ -6125,13 +6125,21 @@ impl ReducerRegistry {
             return Some(self.materialize_reaching(bag, q, state, arms));
         }
         let facts = bag.part_window(q.attachment, q.part(), q.attachment.is_temporal().then(|| q.point()).flatten()?)?;
-        let plain = self.materialize_reaching(bag, q, state, facts.standing.clone());
+        let mut standing = facts.standing;
+        let mut plain = self.materialize_reaching(bag, q, state, standing.clone());
+        // A join of paths that state nothing says the place holds a value
+        // nothing types, so a read that goes past one still holds that.
+        let untold = facts.past.map(|join| Witness { payload: WitnessPayload::InferredType(BagType(InferredType::Unknown)), ..join.clone() });
+        if let (Some(untold), ReducedValue::None) = (&untold, self.reduce_materialized(&plain, q)) {
+            standing.push(untold);
+            plain.push(untold.clone());
+        }
         let adds = || !facts.makes.is_empty() || facts.writes.iter().any(|w| !is_escape(w));
         let lays = matches!(self.reduce_materialized(&plain, q), ReducedValue::Type(t) if super::lays_writes(&t, adds));
         if !lays || facts.makes.is_empty() && facts.writes.is_empty() {
             return Some(plain);
         }
-        let raw: Vec<&Witness> = facts.standing.into_iter().chain(facts.makes.iter().map(|m| &m.witness)).chain(facts.writes).collect();
+        let raw: Vec<&Witness> = standing.into_iter().chain(facts.makes.iter().map(|m| &m.witness)).chain(facts.writes).collect();
         Some(self.lower_and_reach(bag, q, state, &raw, &facts.makes))
     }
 

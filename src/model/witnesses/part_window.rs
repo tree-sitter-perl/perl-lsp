@@ -406,6 +406,8 @@ pub(super) struct PartFacts<'b> {
     /// of it: a container where there may have been none. One stands for
     /// them all.
     pub(super) makes: Vec<Made>,
+    /// The latest join before the read, met or gone past.
+    pub(super) past: Option<&'b Witness>,
 }
 
 impl WitnessBag {
@@ -524,6 +526,7 @@ impl WitnessBag {
                 break;
             }
         }
+        let past = landed.marks[..passed].iter().rev().copied().take_while(|&j| written.is_none_or(|w| w <= site(j))).find(|&j| visible(j));
         let join = ahead.max(behind).map(|k| landed.marks[k]);
         let from = join.map(site).max(written);
         let mut standing: Vec<usize> = landed.standing(ws, from, read).collect();
@@ -551,6 +554,7 @@ impl WitnessBag {
             standing: standing.iter().map(writes_at).collect(),
             writes: self.met_in(place, met.iter().map(writes_at).collect(), Some(read)),
             makes,
+            past: past.map(|j| &ws[j]),
         })
     }
 
