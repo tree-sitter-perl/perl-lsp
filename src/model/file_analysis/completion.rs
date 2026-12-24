@@ -946,7 +946,7 @@ impl FileAnalysis {
 
                 // Strip the implicit invocant from the display list: a
                 // `method`'s, a plugin-marked framework invocant (`$c` for
-                // helpers), or a guessed head the body reads as one.
+                // helpers), or a guessed head.
                 if params.first().is_some_and(ParamInfo::is_invocant) {
                     params.remove(0);
                 }
