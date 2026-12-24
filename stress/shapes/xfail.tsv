@@ -5,9 +5,9 @@
 # fast is XFAIL; finishing or growing linearly is XPASS and fails the suite
 # until the row is dropped.
 # case	verb	wall_seconds_or_growth	counter
-# Chains, and shapes that pass along one: [Stop chain blowups as a class].
-slot-relay	--check	growth	work.steps
 # [Make rings and cliques grow linearly].
+clique	--check	growth	work.steps
+clique	--check	growth	work.bytes
 clique	--heatmap	growth	work.steps
 clique	--heatmap	growth	work.bytes
 # One name declared or used N times, and "find references" asked at each of

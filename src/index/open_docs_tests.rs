@@ -77,7 +77,7 @@ my $b = make_b();
         .read();
     assert_eq!(
         baseline,
-        crate::model::surface::Surface::project(&base),
+        (crate::model::surface::Surface::project(&base), crate::model::surface::edge_digest(&base)),
         "baseline is the pristine build's projection"
     );
 
@@ -116,7 +116,10 @@ fn an_edit_leaves_its_surface_to_the_record() {
     doc.update("package P;\nsub f { return P->new }\nsub new { bless {}, shift }\n1;\n".to_string());
     let built = doc.baseline_surface.clone().expect("a perl doc has one");
     assert!(!built.is_projected(), "the edit did not wait for it");
-    assert_eq!(built.read(), crate::model::surface::Surface::project(&doc.analysis));
+    assert_eq!(
+        built.read(),
+        (crate::model::surface::Surface::project(&doc.analysis), crate::model::surface::edge_digest(&doc.analysis))
+    );
     assert!(built.is_projected(), "worked out once, and the build let go");
 }
 

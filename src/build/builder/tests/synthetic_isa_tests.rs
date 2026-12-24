@@ -1615,8 +1615,8 @@ fn gated_content_is_declared_to_rows_and_surface() {
     assert!(seeds.held.iter().any(|n| n == "name"), "a held row");
     assert!(!seeds.syms.iter().any(|s| s.name == "name"), "no base row");
     assert_ne!(
-        crate::model::surface::Surface::project(&a),
-        crate::model::surface::Surface::project(&b),
+        crate::model::surface::Shown::of(&a),
+        crate::model::surface::Shown::of(&b),
         "a gated-only edit is a cross-file change"
     );
 }

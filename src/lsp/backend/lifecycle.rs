@@ -464,9 +464,11 @@ impl DiagCtx {
             doc.baseline_surface.clone()?
         };
         let canon = self.open_docs.file_path_of(uri)?;
+        let (surface, answers) = built.read();
         Some(self.module_index.record_and_dirty_value(
             &canon,
-            built.read(),
+            surface,
+            || Some(answers),
             crate::index::module_index::SurfaceWrite::OpenDoc,
         ))
     }
