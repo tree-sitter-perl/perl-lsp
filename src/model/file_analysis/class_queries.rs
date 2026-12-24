@@ -464,7 +464,7 @@ impl FileAnalysis {
                     // live across the set (`seen` dedups).
                     for cached in mi.visible_def_candidates(cls, Acquire::Land) {
                         let there = MemberPlace::in_file(module_index, &cached.path, depth);
-                        mi.whole_present(&cached).collect_class_fields(
+                        mi.symbols_present(&cached).collect_class_fields(
                             cls, &mut candidates, &mut seen, &site, space, spelled, there,
                         );
                     }
