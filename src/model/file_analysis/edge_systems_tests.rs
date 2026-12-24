@@ -431,3 +431,26 @@ fn what_an_edit_puts_in_a_slot_no_read_here_names_shows_in_the_surface() {
         assert_eq!(with("Aa->new"), with("Aa->new"), "{shape}");
     }
 }
+
+/// Cost: 49 questions a call, past any number of calls. Whether each call in
+/// a loop comes back is another file's to say, so the loop never has a value
+/// here; it is worked out once all the same, and every question after reads
+/// it by name.
+#[test]
+fn a_loop_other_files_decide_is_worked_out_once() {
+    let cost = |arms: usize| {
+        let mut src = String::from("package Tree;\nsub parse {\n  my ($self, $tokens) = @_;\n  my @left;\n  while (@$tokens) {\n    my $token = shift @$tokens;\n");
+        for i in 0..arms {
+            let word = if i == 0 { "if" } else { "elsif" };
+            src.push_str(&format!("    {word} ($token eq 'AND{i}') {{\n      my @right = $self->parse($tokens);\n      @left = [ $token => [ @left, @right ] ];\n    }}\n"));
+        }
+        src.push_str("  }\n  return @left;\n}\n1;\n");
+        let fa = analyze(&src);
+        let before = crate::model::witnesses::query_rec_bodies();
+        let answers = fa.edge_answers(&Spell { nameless: &[] }).expect("within the copies a file may write");
+        assert!(answers.whole);
+        crate::model::witnesses::query_rec_bodies() - before
+    };
+    let (few, some, many) = (cost(8), cost(16), cost(32));
+    assert_eq!((some - few, many - some), (8 * 49, 16 * 49));
+}

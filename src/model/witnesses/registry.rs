@@ -2609,7 +2609,7 @@ impl QueryState {
                 }
             };
             let Some((value, t)) = slot.filter(|(_, t)| **t == pos) else { continue };
-            let named = matches!(value, ReducedValue::Type(v) if v.names_a_pass());
+            let named = matches!(value, ReducedValue::Type(v) if !super::solver::engine::names_no_open_system(v));
             if short || named {
                 match &entry {
                     CutEntry::Memo(key) => drop(self.memo.remove(key)),
@@ -3027,8 +3027,10 @@ impl QueryState {
                 }
                 // The body holds a frame still open above: its equation is
                 // one of that frame's system, solved with it.
-                Err(eng::Unspelled::Foreign(p)) if p != name && (eng::frame_open(p) || eng::is_deferred(p) || eng::is_free(p)) => {
-                    return Ok(set_aside(name, t));
+                Err(eng::Unspelled::Foreign(p)) if p != name && (eng::frame_open(p) || eng::is_deferred(p) || eng::is_free(p) || eng::is_standing(p)) => {
+                    let named = set_aside(name, t);
+                    eng::stand(name, t);
+                    return Ok(named);
                 }
                 Err(eng::Unspelled::Foreign(p)) => format!("foreign.{}", eng::foreign_kind(p)),
                 Err(eng::Unspelled::Copy) => "copy".into(),
