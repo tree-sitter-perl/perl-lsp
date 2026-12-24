@@ -157,7 +157,7 @@ fn recursions() -> Vec<InferredType> {
         let tree = parser.parse(source, None).unwrap();
         let fa = crate::build::builder::build(&tree, source.as_bytes());
         for sub in subs {
-            let Some(t) = fa.sub_return_type_at_arity_ctx(sub, None, None) else { continue };
+            let Some(t) = fa.sub_return_type_at_arity_ctx(sub, crate::model::witnesses::ArgCount::NoCall, None) else { continue };
             for key in ["k", "lhs", "params", "rhs", "list"] {
                 out.extend(t.key_value(key).flatten());
             }

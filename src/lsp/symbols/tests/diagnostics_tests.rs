@@ -992,6 +992,14 @@ fn never_runs_lines(source: &str) -> Vec<u32> {
         .collect()
 }
 
+/// `d(@_)` may pass nothing, and then answers the object. Read as passing
+/// something, only the call itself was left, and its use never ran.
+#[test]
+fn a_call_of_unknown_count_leaves_its_use_reachable() {
+    let src = "package C;\nsub new { return bless {}, shift }\nsub ok { return 1 }\nsub d { return C->new unless @_; return d(@_) }\nsub f { my $v = d(@_);\n$v->ok if $v;\nreturn 5 }\n1;\n";
+    assert_eq!(never_runs_lines(src), Vec::<u32>::new());
+}
+
 /// `bless $o, $o->class` reads what `$o` was before it is an object of that
 /// class. Read as the new object, its class hung on itself and nothing was
 /// left. From Bugzilla::BugUrl.

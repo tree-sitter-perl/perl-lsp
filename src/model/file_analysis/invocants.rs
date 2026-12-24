@@ -3,6 +3,7 @@
 //! predicates.
 
 use super::*;
+use crate::model::witnesses::ArgCount;
 
 /// One class a member access looks in, and the value its member runs on.
 pub type DispatchTarget = crate::solver::value::questions::receivers::DispatchTarget<EngineKinds>;
@@ -206,7 +207,7 @@ impl FileAnalysis {
         receiver: &InferredType,
         member: &str,
         module_index: Option<&dyn CrossFileLookup>,
-        arg_count: Option<usize>,
+        arg_count: ArgCount,
     ) -> Option<InferredType> {
         receiver.join_over_arms(&self.type_order(module_index), |arm| {
             // Most specific first: a member the winning specialization does
@@ -721,6 +722,7 @@ impl FileAnalysis {
                 if let RefKind::MethodCall { .. } = &self.refs[recv_idx].kind {
                     let recv = &self.refs[recv_idx];
                     let recv_method = recv.unqualified_target_name(self.names());
+                    let passes = self.passed_by(recv_idx);
                     let answers: Vec<_> = self
                         .receiver_classes(recv, module_index, ReceiverPolicy::Navigate)
                         .into_iter()
@@ -728,7 +730,7 @@ impl FileAnalysis {
                             if crate::model::conventions::is_constructor_name(recv_method) {
                                 return Some(object_of(recv_class));
                             }
-                            self.find_method_return_type(&recv_class, recv_method, module_index, None)
+                            self.method_return_type_on(&DispatchTarget::named(&recv_class), recv_method, module_index, passes)
                         })
                         .collect();
                     if let Some(t) = join_all(&answers, &self.type_order(module_index)) {
@@ -884,7 +886,7 @@ impl FileAnalysis {
     /// would land a module for the qualifier of every class name written.
     fn bareword_call(&self, word: &str, idx: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
         let returned = match split_qualified(word, self.names()) {
-            (None, name) => self.sub_return_type_at_arity_ctx(name, Some(0), idx),
+            (None, name) => self.sub_return_type_at_arity_ctx(name, ArgCount::Exactly(0), idx),
             (Some(package), name) => self
                 .has_sub_in_package(name, package)
                 .then(|| self.find_method_return_type(package, name, idx, Some(0)))

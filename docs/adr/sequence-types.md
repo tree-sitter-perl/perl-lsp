@@ -212,7 +212,10 @@ list of more than `COMPUTED_SLOTS` values the first law does not hold.
 The arity an arm is picked by counts a call as written, one value
 (`->name($self->x)` picks the setter), and `(a => f(), b => 1)` keeps `b`
 a key: both are the same guess, which the window (`CallArg::MayGiveList`)
-never turns into a proof. `list_values` is the count read where a list is
+never turns into a proof, and which stands where the window is passed on
+(`$self->one(@_)`, `ReducerQuery::counted_as_written`). A `List` entry
+nothing measures is no such guess: `f(grep { … } @x)` may pass nothing, so
+the call's count is what is written beside it, or more. `list_values` is the count read where a list is
 read (`list-in-pairs`): a list of values its length, a hash twice its
 keys, one of unknown length `Even` for pairs or `Any`. A pack's list
 element and call argument are one value by its language, and its spread is
