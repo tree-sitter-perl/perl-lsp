@@ -7737,6 +7737,7 @@ impl ReducerRegistry {
                             _ => base_t,
                         },
                     };
+                    let tested_known = base_t.as_ref().is_some_and(|t| t.is_known());
                     let answered = base_t.and_then(|base_raw| self.read_step(bag, q, state, base_raw, step));
                     // An arm of a join is a way in, as an edge arm is: one
                     // nothing types makes the place untyped rather than
@@ -7745,9 +7746,11 @@ impl ReducerRegistry {
                     // A guard proves something of the value standing under it.
                     // Where it tested one nothing typed it says nothing, and
                     // what stands there may be typed since: `$c && $c->{p}`
-                    // tests `$c` before `->{p}` uses it as a hash.
+                    // tests `$c` before `->{p}` uses it as a hash. One that took
+                    // away all that was known of its value says so: past
+                    // `ref $x`, an `$x` that is a hash or unknown is unknown.
                     let proof = |p: &&Witness| p.span == w.span && matches!(p.payload, WitnessPayload::Proof);
-                    let answered = answered.filter(|t| t.is_known() || w.span.start == w.span.end || !raw.iter().any(|p| proof(&p)));
+                    let answered = answered.filter(|t| t.is_known() || tested_known || w.span.start == w.span.end || !raw.iter().any(|p| proof(&p)));
                     if let Some(t) = answered {
                         out.push(Witness {
                             attachment: w.attachment.clone(),
