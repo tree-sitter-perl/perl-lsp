@@ -351,12 +351,12 @@ impl EndsSoFar {
     }
 }
 
-/// Whether `att` is a place read, or a part of one down hash keys: a value
+/// Whether `att` is a place read, or a part of one down keys and indexes: a value
 /// its writes make up, which a question can take a part of.
 fn drills_a_place(bag: &WitnessBag, att: &WitnessAttachment) -> bool {
     let mut read = false;
     let plain = |w: &Witness| match &w.payload {
-        WitnessPayload::Edge(WitnessAttachment::Place(_)) | WitnessPayload::Projected { step: ProjectionStep::HashKey(_), .. } => true,
+        WitnessPayload::Edge(WitnessAttachment::Place(_)) | WitnessPayload::Projected { step: ProjectionStep::HashKey(_) | ProjectionStep::ArrayIndex(_), .. } => true,
         WitnessPayload::EvaluatedBefore(_) | WitnessPayload::EvaluatedAfter(_) => true,
         _ => false,
     };
@@ -7933,8 +7933,8 @@ impl ReducerRegistry {
                     // The base is asked for the part drilled into alone where
                     // it is a place's value, whose writes to other parts are
                     // then no steps of this read.
-                    let whole = match step {
-                        ProjectionStep::HashKey(k) if drills_a_place(bag, base) => whole.for_part(q.part().below(k)),
+                    let whole = match super::reducers::Part::key(step) {
+                        Some(key) if drills_a_place(bag, base) => whole.for_part(q.part().below(key)),
                         _ => whole,
                     };
                     let base_t = match (base, q.context) {

@@ -12,15 +12,20 @@ use std::collections::HashMap;
 use tree_sitter::Point;
 
 use super::reducers::{Part, ReadPoint};
-use super::types::{JoinRole, ProjectionStep, UseNeeds, Witness, WitnessAttachment, WitnessPayload};
+use super::types::{JoinRole, UseNeeds, Witness, WitnessAttachment, WitnessPayload};
 use super::{reaches, SpanOrder, WitnessBag};
 use crate::model::file_analysis::{Span, WriteKey};
 
 /// A place's part writes by the hash keys they go down, each list by the
 /// same order as `SpanOrder`'s.
+///
+/// An index names an element as a key does an entry, but only for what hands
+/// the element on (`registry::is_escape`): any other write by index can make
+/// the list longer, and so says something of every element.
 #[derive(Debug, Default, Clone)]
 pub(super) struct PartOrder {
-    /// By the keys above it (its node, by index) and its own name.
+    /// By the keys above it (its node, by index) and its own name, an index
+    /// as the key it is where a list is a map.
     below: HashMap<(usize, String), usize>,
     /// The first is the place itself.
     nodes: Vec<PartNode>,
@@ -36,6 +41,34 @@ struct PartNode {
     at: Vec<usize>,
     /// Every write that goes down the keys to here.
     through: Vec<usize>,
+    /// Whether some write names an element here.
+    indexed: bool,
+    /// Whether some write moves the elements here, or may: an index then
+    /// names one element before it and another after.
+    moved: bool,
+}
+
+/// What a key names below a node.
+enum Named {
+    /// What the writes through this node touch.
+    Node(usize),
+    /// An entry no write names.
+    Unnamed,
+    /// Nothing of its own: a read of it takes all that lies here.
+    All,
+}
+
+/// Whether a write that goes on with `hops` at a list may leave an element
+/// at another index.
+fn moves(hops: &[WriteKey]) -> bool {
+    match hops {
+        [WriteKey::Index(_) | WriteKey::AnyIndex | WriteKey::AnyEntry | WriteKey::AnyKey | WriteKey::Hash(_), WriteKey::Remove] => true,
+        [WriteKey::Shift | WriteKey::Prepend | WriteKey::Insert | WriteKey::Reorder | WriteKey::Merge, ..] => true,
+        // What takes the list whole may move them too, and opens each.
+        [] | [WriteKey::Unknown, ..] => false,
+        [WriteKey::Hash(_) | WriteKey::AnyKey | WriteKey::Index(_) | WriteKey::AnyIndex | WriteKey::AnyEntry | WriteKey::Default(_), ..] => false,
+        [WriteKey::Append | WriteKey::Extend | WriteKey::Pop | WriteKey::Clear | WriteKey::Admits(_) | WriteKey::Remove, ..] => false,
+    }
 }
 
 impl PartOrder {
@@ -45,12 +78,22 @@ impl PartOrder {
         if self.nodes.is_empty() {
             self.nodes.push(PartNode::default());
         }
+        let escape = super::registry::is_escape(w);
         let mut n = 0;
         let mut rest = &x.hops[..];
         f(&mut self.nodes[n].through);
-        while let [WriteKey::Hash(k), after @ ..] = rest {
+        loop {
+            self.nodes[n].moved |= moves(rest);
+            let (k, after) = match rest {
+                [WriteKey::Hash(k), after @ ..] => (k.clone(), after),
+                [WriteKey::Index(i), after @ ..] if escape && *i >= 0 => {
+                    self.nodes[n].indexed = true;
+                    (i.to_string(), after)
+                }
+                _ => break,
+            };
             let fresh = self.nodes.len();
-            n = *self.below.entry((n, k.clone())).or_insert(fresh);
+            n = *self.below.entry((n, k)).or_insert(fresh);
             if n == fresh {
                 self.nodes.push(PartNode::default());
             }
@@ -62,7 +105,7 @@ impl PartOrder {
         if !matches!(rest, [WriteKey::Admits(_)]) {
             f(&mut self.nodes[n].at);
         }
-        if super::registry::is_escape(w) {
+        if escape {
             f(&mut self.escapes);
         }
     }
@@ -71,8 +114,19 @@ impl PartOrder {
         self.nodes.iter_mut().flat_map(|n| [&mut n.at, &mut n.through]).chain([&mut self.escapes])
     }
 
+    /// What `key` names below `node`.
+    fn name(&self, node: usize, key: &WriteKey) -> Named {
+        let of = |k: String| self.below.get(&(node, k)).map_or(Named::Unnamed, |&n| Named::Node(n));
+        match key {
+            WriteKey::Hash(k) => of(k.clone()),
+            WriteKey::Index(i) if *i >= 0 && self.nodes[node].indexed && !self.nodes[node].moved => of(i.to_string()),
+            WriteKey::Index(_) => Named::All,
+            _ => Named::Unnamed,
+        }
+    }
+
     /// The nodes down `keys` that some write goes through, the place first,
-    /// and whether they reach the last key.
+    /// and whether the last holds all a read down them takes.
     fn down(&self, keys: &[WriteKey]) -> (Vec<usize>, bool) {
         let mut nodes = Vec::new();
         if self.nodes.is_empty() {
@@ -80,12 +134,11 @@ impl PartOrder {
         }
         nodes.push(0);
         for key in keys {
-            let below = match key {
-                WriteKey::Hash(k) => self.below.get(&(nodes[nodes.len() - 1], k.clone())),
-                _ => None,
-            };
-            let Some(&below) = below else { return (nodes, false) };
-            nodes.push(below);
+            match self.name(nodes[nodes.len() - 1], key) {
+                Named::Node(below) => nodes.push(below),
+                Named::Unnamed => return (nodes, false),
+                Named::All => return (nodes, true),
+            }
         }
         (nodes, true)
     }
@@ -101,11 +154,11 @@ impl PartOrder {
     /// nothing under `key`, by its place in the list.
     fn last_beside(&self, ws: &[Witness], node: usize, key: &WriteKey, among: std::ops::Range<usize>) -> Option<usize> {
         let through = &self.nodes[node].through[..among.end];
-        let below = match key {
-            WriteKey::Hash(k) => self.below.get(&(node, k.clone())),
-            _ => None,
+        let below = match self.name(node, key) {
+            Named::Node(n) => Some(&self.nodes[n].through),
+            Named::Unnamed | Named::All => None,
         };
-        let touching = [Some(&self.nodes[node].at), below.map(|&n| &self.nodes[n].through)];
+        let touching = [Some(&self.nodes[node].at), below];
         let upto = |list: &[usize], i: usize| list.partition_point(|&j| (ws[j].span.start, j) < (ws[i].span.start, i));
         let last = *through.last()?;
         // Every write from here to the last touches it: the lists hold parts
@@ -118,24 +171,23 @@ impl PartOrder {
         (run > among.start).then(|| run - 1)
     }
 
-    /// `keys` as the writes name them: past the first none does, every key
-    /// reads alike.
-    fn named(&self, keys: &[WriteKey]) -> Vec<WriteKey> {
+    /// `keys` as the writes name them, and whether they end where all that
+    /// lies there is read: past the first none does, every key reads alike.
+    fn named(&self, keys: &[WriteKey]) -> (Vec<WriteKey>, bool) {
         let mut n = 0;
         let mut named = Vec::new();
         for key in keys {
-            let below = match key {
-                WriteKey::Hash(k) => self.below.get(&(n, k.clone())),
-                _ => None,
-            };
-            let Some(&below) = below else {
-                named.push(WriteKey::AnyKey);
-                break;
-            };
+            match self.name(n, key) {
+                Named::Node(below) => n = below,
+                Named::Unnamed => {
+                    named.push(if matches!(key, WriteKey::Index(_)) { WriteKey::AnyIndex } else { WriteKey::AnyKey });
+                    return (named, false);
+                }
+                Named::All => return (named, true),
+            }
             named.push(key.clone());
-            n = below;
         }
-        named
+        (named, false)
     }
 
     pub(super) fn heap_bytes(&self) -> usize {
@@ -455,9 +507,13 @@ impl WitnessBag {
         let Some(writes) = self.part_order(place) else { return Part::Whole };
         let above = down.len();
         down.extend(keys.iter().cloned());
-        let named = writes.parts.named(&down);
-        // Under a key no write names, every key reads alike.
-        Part::Under(if named.len() > above { named[above..].into() } else { vec![WriteKey::AnyKey].into() })
+        let (named, all) = writes.parts.named(&down);
+        match named.len() > above {
+            true => Part::Under(named[above..].into()),
+            false if all => Part::Whole,
+            // Under a key no write names, every key reads alike.
+            false => Part::Under(vec![WriteKey::AnyKey].into()),
+        }
     }
 
     /// The place whose value `att` holds, or holds a part of, and the keys
@@ -467,8 +523,8 @@ impl WitnessBag {
         while !matches!(at, WitnessAttachment::Place(_)) {
             at = self.iter_attachment(at).find_map(|w| match &w.payload {
                 WitnessPayload::Edge(p @ WitnessAttachment::Place(_)) => Some(p),
-                WitnessPayload::Projected { base, step: ProjectionStep::HashKey(k) } => {
-                    keys.push(WriteKey::Hash(k.clone()));
+                WitnessPayload::Projected { base, step } => {
+                    keys.push(super::reducers::Part::key(step)?);
                     Some(base)
                 }
                 _ => None,
@@ -616,6 +672,11 @@ impl WitnessBag {
     /// write the read lays anyway says so.
     #[allow(clippy::too_many_arguments)]
     fn made_beside(&self, landed: &Landed, writes: &SpanOrder, keys: &[WriteKey], depth: usize, from: Option<Point>, read: ReadPoint, to: Point, met: &[usize]) -> Option<Made> {
+        // What hands an element on makes no list, and any other write by index
+        // is one this read lays.
+        if matches!(keys[depth], WriteKey::Index(_) | WriteKey::AnyIndex) {
+            return None;
+        }
         let ws = &self.witnesses;
         let site = |i: usize| ws[i].span.start;
         let node = *writes.parts.down(&keys[..depth]).0.get(depth)?;
