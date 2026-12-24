@@ -91,19 +91,17 @@ fn a_store_counts_the_lists_its_memo_keeps() {
 #[test]
 fn stores_past_the_cap_start_afresh() {
     use crate::solver::value::store::ValueStores;
-    let cap = 1 << 20;
     let order = Unordered;
-    let mut stores = ValueStores::<EngineKinds>::capped_at(cap);
-    let (mut most, mut last, mut afresh) = (0, 0, 0);
-    for tag in 0..40 {
-        assert!(stores.join(&[&wide_hash(tag, 1000), &InferredType::Undef], &order, usize::MAX).is_some());
-        let held = stores.held();
-        afresh += usize::from(held < last);
-        most = most.max(held);
-        last = held;
-    }
-    assert!(afresh > 0, "the run never passed the cap: {most}");
-    assert!(most <= cap, "held {most} between questions");
+    let hash = wide_hash(0, 10);
+
+    let mut kept = ValueStores::<EngineKinds>::capped_at(1 << 20);
+    assert!(kept.join(&[&hash, &InferredType::Undef], &order, usize::MAX).is_some());
+    let held = kept.held();
+    assert!(held > 0, "a store under the cap is kept");
+
+    let mut dropped = ValueStores::<EngineKinds>::capped_at(held - 1);
+    assert!(dropped.join(&[&hash, &InferredType::Undef], &order, usize::MAX).is_some());
+    assert_eq!(dropped.held(), 0, "a store past the cap is gone after the question");
 }
 
 /// An escape that ends on a right side nobody has typed looks into nothing:
