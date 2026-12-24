@@ -26,6 +26,7 @@ use super::{Held, KeyRest, Kinds, ListForm, SharedKeys, SharedSeq, UnionArms, Va
 use crate::solver::graph::{Hop, PStep, Step};
 use crate::solver::shared::NodeMark;
 use crate::solver::{HashMap, HashSet};
+use crate::util::stack::with_stack_headroom;
 use std::collections::BTreeSet;
 
 /// Fewer keys than this are not worth naming, nor is a container that prints
@@ -141,6 +142,10 @@ impl<K: Kinds> Parts<K> {
     /// A question that may join any two of `vs`: where two containers of one
     /// kind differ, it goes into both.
     fn meet(&mut self, vs: &[&Value<K>]) {
+        with_stack_headroom(|| self.meet_here(vs))
+    }
+
+    fn meet_here(&mut self, vs: &[&Value<K>]) {
         let mut found = containers_of(vs);
         let mut seen: HashSet<&Value<K>> = HashSet::default();
         found.retain(|v| seen.insert(*v));
@@ -423,7 +428,7 @@ impl<K: Kinds> Parts<K> {
                 _ => {}
             }
         }
-        self.along(&held, below, written);
+        with_stack_headroom(|| self.along(&held, below, written))
     }
 
     /// `v` as the question is given it.
@@ -477,7 +482,7 @@ impl<K: Kinds> Parts<K> {
     }
 
     fn cut_slot(&mut self, slot: &Held<K>) -> Held<K> {
-        Held::raw(self.cut(slot.term())).hoped(slot.is_hoped())
+        Held::raw(with_stack_headroom(|| self.cut(slot.term()))).hoped(slot.is_hoped())
     }
 
     /// `v`, a container the question does not go into, by its name.
@@ -598,7 +603,7 @@ impl<K: Kinds> Parts<K> {
     }
 
     fn told_slot(&self, slot: &Held<K>, back: &mut Told<K>) -> Option<Held<K>> {
-        let t = self.told(slot.term(), back)?;
+        let t = with_stack_headroom(|| self.told(slot.term(), back))?;
         match t == *slot.term() {
             true => Some(slot.clone()),
             false => Some(Held::new(t).hoped(slot.is_hoped())),

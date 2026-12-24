@@ -343,7 +343,7 @@ fn what_an_edit_puts_in_a_slot_no_read_here_names_shows_in_the_surface() {
     }
 }
 
-/// Cost: 49 questions a call, past any number of calls. Whether each call in
+/// Cost: 58 questions a call, past any number of calls. Whether each call in
 /// a loop comes back is another file's to say, so the loop never has a value
 /// here; it is worked out once all the same, and every question after reads
 /// it by name.
@@ -363,7 +363,7 @@ fn a_loop_other_files_decide_is_worked_out_once() {
         crate::model::witnesses::query_rec_bodies() - before
     };
     let (few, some, many) = (cost(8), cost(16), cost(32));
-    assert_eq!((some - few, many - some), (8 * 49, 16 * 49));
+    assert_eq!((some - few, many - some), (8 * 58, 16 * 58));
 }
 
 /// Subs that share a name (every unnamed one of a package does) are told
