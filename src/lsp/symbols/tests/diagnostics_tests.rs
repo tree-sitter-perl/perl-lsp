@@ -519,6 +519,22 @@ pub(super) fn cached_class(module: &str, methods: &[&str]) -> std::sync::Arc<cra
     ))
 }
 
+/// A call's receiver is not what the sub holding the call was called on: a
+/// chain that starts at `$self` is one step per call, however long.
+#[test]
+fn a_chain_on_self_is_walked_once() {
+    let mut src: String = (0..8)
+        .map(|i| format!("package S{i}; sub new {{ bless {{}}, shift }} sub step {{ return S{}->new }}\n", i + 1))
+        .collect();
+    src.push_str(
+        "package S8; sub new { bless {}, shift }\npackage S0;\n\
+         sub go { my $self = shift; $self->step->step->step->nope; return }\n",
+    );
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let diags = unresolved_method_diags(&src, &idx, DiagnosticOptions::default());
+    assert_eq!(diags, ["'nope' is not defined in S3"]);
+}
+
 fn unresolved_method_diags(
     source: &str,
     idx: &crate::index::module_index::ModuleIndex,
