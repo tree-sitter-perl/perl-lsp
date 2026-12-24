@@ -2113,6 +2113,13 @@ fn least() -> InferredType {
     InferredType::Never
 }
 
+/// The frame `name`, whose body is `t`, set aside for a later system: it
+/// answers its own name until that one is solved.
+fn set_aside(name: u32, t: &InferredType) -> ReducedValue {
+    super::solver::engine::defer_frame(name, t.clone());
+    ReducedValue::Type(InferredType::pending(name, None))
+}
+
 /// What a frame closes its name over.
 enum FrameBody {
     Value(InferredType),
@@ -2805,13 +2812,12 @@ impl QueryState {
         // up with it), never solved nor given up alone.
         // So is a round call's (`RoundCall::with`).
         if let Some(with) = round {
-            eng::defer_frame(name, t.clone());
+            let named = set_aside(name, t);
             eng::waits_for(name, with);
-            return Ok(ReducedValue::Type(InferredType::pending(name, None)));
+            return Ok(named);
         }
         if eng::holds_frame_open_above(name, t) {
-            eng::defer_frame(name, t.clone());
-            return Ok(ReducedValue::Type(InferredType::pending(name, None)));
+            return Ok(set_aside(name, t));
         }
         let opaque = self.first_rounds.get(&name).map_or(Some("no_log"), |round| crate::model::file_analysis::round_opaque(name, *round));
         let gap = match opaque {
@@ -2822,14 +2828,18 @@ impl QueryState {
                 // this system: the system is one of that frame's, as a body
                 // holding it is.
                 Err(SendGap::Open) => {
-                    eng::defer_frame(name, t.clone());
-                    return Ok(ReducedValue::Type(InferredType::pending(name, None)));
+                    return Ok(set_aside(name, t));
                 }
                 Err(SendGap::Why(why)) => Some(why.to_string()),
             },
         };
         let why = match gap {
             Some(why) => why,
+            // A loop over what another file answers is its reader's to
+            // solve, who can ask: here the answer could only be anything.
+            None if q.context.is_some_and(|c| c.index.holds_exits()) && eng::left_to_its_reader(name, t) => {
+                return Ok(set_aside(name, t));
+            }
             None => match eng::solve_frame(name, t, super::reducers::class_order(q), untyped, &|k| self.unknown_names.get(&k).cloned().flatten()) {
                 // Which right sides an earlier question typed is the order
                 // the questions came in: each one the solve looks into is
@@ -2868,8 +2878,7 @@ impl QueryState {
                 // The body holds a frame still open above: its equation is
                 // one of that frame's system, solved with it.
                 Err(eng::Unspelled::Foreign(p)) if p != name && (eng::frame_open(p) || eng::is_deferred(p) || eng::is_free(p)) => {
-                    eng::defer_frame(name, t.clone());
-                    return Ok(ReducedValue::Type(InferredType::pending(name, None)));
+                    return Ok(set_aside(name, t));
                 }
                 Err(eng::Unspelled::Foreign(p)) => format!("foreign.{}", eng::foreign_kind(p)),
                 Err(eng::Unspelled::Copy) => "copy".into(),
@@ -10197,6 +10206,25 @@ impl ReducerRegistry {
         // term, and the top inside a value.
         let mut nothing: Vec<u32> = Vec::new();
         let reading = eng::RowReading::enter();
+        // A loop a question of `waiting` is asked with, solved: one whose
+        // system holds no question still to be answered and no frame open
+        // above.
+        let a_loop_asked_with = |state: &mut QueryState, waiting: &[u32]| {
+            for mut term in waiting.iter().filter_map(|k| eng::asked_with(*k)).flatten() {
+                if eng::holds_a_question(&term) {
+                    continue;
+                }
+                let inst = state.name_pass();
+                if state.fill_sends(self, bag, inst, &mut term, q).is_err() || eng::holds_frame_open_above(inst, &term) || eng::holds_a_question(&term) {
+                    continue;
+                }
+                match eng::solve_frame(inst, &term, class_order(q), eng::Untyped::Anything, &|_| None) {
+                    Ok((_, solved)) if !solved.is_empty() => return solved.into_iter().map(|(k, v)| (k, v.unwrap_or_else(least))).collect(),
+                    Ok(_) | Err(_) => {}
+                }
+            }
+            Default::default()
+        };
         loop {
             // A close the dispatch below ran may have solved and forgotten
             // unknowns `t` still names.
@@ -10350,6 +10378,11 @@ impl ReducerRegistry {
                 }
                 closed.insert(k, v);
                 taken = true;
+            }
+            // A question asked of a loop's value waits for the loop, which
+            // turns on no question of its own.
+            if closed.is_empty() && none_now.is_empty() {
+                closed = a_loop_asked_with(state, &waiting);
             }
             let more_nothing = !none_now.is_empty();
             nothing.extend(none_now);
