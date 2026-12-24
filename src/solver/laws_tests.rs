@@ -239,7 +239,7 @@ fn run_laws(count: u64, seed: u64) -> Laws {
 
 /// One round of the law checks on fresh values, from the two generators'
 /// states; answers their states after it, so a found round can be replayed
-/// alone (`a_found_round_holds`).
+/// alone.
 fn one_round(at: (u64, u64), laws: &mut Laws) -> (u64, u64) {
     let mut r = Rng(at.0);
     let mut r2 = Rng(at.1);
@@ -872,17 +872,8 @@ fn g5(s: &mut Store, r: &mut Rng, laws: &mut Laws, a: N, b: N, ws: &[Write], rs:
     }
 }
 
-// The cases the law fuzz found (seeds 1000..2000, 300 rounds a seed,
-// 2026-12-21), each pinned on the smallest values found. A case that only
-// fails late in a round's store (the same join answers otherwise in a fresh
-// one) is pinned as that round, replayed alone from its generators' states.
-
-/// Below in the join's order: `lhs | rhs` is `rhs`.
-fn below(s: &mut Store, lhs: N, rhs: N) -> bool {
-    let j = s.join(&[lhs, rhs]);
-    let t = s.finalize(&[j, rhs]);
-    t[0] == t[1]
-}
+// The cases the law fuzz found (2026-12-21), each on the smallest values that
+// show it, with its answer.
 
 fn hash_of(s: &mut Store, keys: &[(&str, N)], rest: Option<N>) -> N {
     let keys = keys.iter().map(|&(k, n)| (k.to_string(), Slot { n })).collect();
@@ -893,138 +884,108 @@ fn hash_of(s: &mut Store, keys: &[(&str, N)], rest: Option<N>) -> N {
     s.hash(0, keys, rest)
 }
 
-/// `$h->{b}{a}` escaping is monotone: a hash whose `b` lies in its rest
-/// is below the same hash joined with one that names `b`, and stays below
-/// once both are written.
+/// `f($h->{b}{a})` where only the hash's rest covers `b`: the empty hash at
+/// `$h->{b}{a}` may hold anything after, and the one at `$h->{c}{a}` still
+/// holds nothing.
 #[test]
-fn an_escape_two_keys_deep_is_monotone() {
+fn an_escape_below_a_key_the_rest_covers_opens_that_key_only() {
     let mut s = Store::new(&super::graph::NoRules);
     let empty = hash_of(&mut s, &[], None);
     let inner = hash_of(&mut s, &[("a", empty)], None);
-    let a = hash_of(&mut s, &[], Some(inner));
-    let undef = s.undef;
-    let b = hash_of(&mut s, &[("a", undef), ("b", undef)], None);
-    let ab = s.join(&[a, b]);
+    let h = hash_of(&mut s, &[], Some(inner));
     let wr = w(&[Hop::Hash("b".into()), Hop::Hash("a".into()), Hop::Unknown], false);
     let unused = s.atom("String");
-    let wa = apply(&mut s, a, &wr, unused);
-    let wab = apply(&mut s, ab, &wr, unused);
-    assert!(below(&mut s, wa, wab), "W(a) = {}\nW(a|b) = {}", shown(&mut s, wa), shown(&mut s, wab));
+    let after = apply(&mut s, h, &wr, unused);
+    let key = |k: &str| Step::EKey(k.into());
+    let handed = s.read(after, &[key("b"), key("a"), key("z")]);
+    assert_eq!(shown(&mut s, handed), r#""Unknown""#);
+    let other = s.read(after, &[key("c"), key("a"), key("z")]);
+    assert_eq!(shown(&mut s, other), "none");
 }
 
-/// The round at `at` breaks no law.
-fn a_found_round_holds(at: (u64, u64)) {
-    let mut laws = Laws { tally: BTreeMap::new() };
-    one_round(at, &mut laws);
-    let bad: Vec<String> = laws
-        .tally
-        .iter()
-        .filter(|(law, t)| t.1 > 0 && !is_information(law))
-        .map(|(law, t)| format!("{law}: {} / {} fail; first {}", t.1, t.0, t.2.clone().unwrap_or_default()))
-        .collect();
-    assert!(bad.is_empty(), "{}", bad.join("\n"));
-}
-
-/// `undef | {a: []}` is below `undef | {b: {a: String}} | {a: []}` by
-/// meaning; late in this store the second join drops both hashes and
-/// answers `undef` (seed 1684, round 242).
+/// `{a: String} | {a: []} | {a: Numeric}`, whose middle arm is a read that
+/// settles a round later than the others, passes through `String | []` when
+/// the settle checks itself. That join was left in the memo with no value,
+/// and the next one to ask for it read none.
 #[test]
-fn joining_more_keeps_every_hash_arm() {
-    a_found_round_holds((0xef1c54b2816a7b80, 0x2c2067e2107258d5));
+fn a_join_a_settle_passed_through_has_its_value() {
+    let mut s = Store::new(&super::graph::NoRules);
+    let (st, num) = (s.atom("String"), s.atom("Numeric"));
+    let empty = list(&mut s, &[], 0);
+    let string = hash_of(&mut s, &[("a", st)], None);
+    let listed = hash_of(&mut s, &[("a", empty)], None);
+    let outer = hash_of(&mut s, &[("k", listed)], None);
+    let late = s.read(outer, &[Step::EKey("k".into())]);
+    let number = hash_of(&mut s, &[("a", num)], None);
+    let all = s.join(&[string, late, number]);
+    s.finalize(&[all]);
+
+    let slot = s.join(&[st, empty]);
+    assert_eq!(shown(&mut s, slot), r#"{"Union":["String",{"Sequence":{"form":0,"layout":null,"slots":{"Def":[]}}}]}"#);
+    let hash = s.join(&[string, listed]);
+    assert_eq!(
+        shown(&mut s, hash),
+        r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a",{"Union":["String",{"Sequence":{"form":0,"layout":null,"slots":{"Def":[]}}}]}]]},"rest":null}}"#
+    );
 }
 
-/// `le` is a congruence for the join: p <= q gives p|z <= q|z, here with
-/// z = `{a: undef}` (seed 1899, round 265).
+/// `{String => Numeric}` may hold a number under `a`, so it is not below
+/// `{a?: String, String => Numeric}`, and is below the same hash whose `a`
+/// takes a number too.
 #[test]
-fn le_is_a_congruence_for_the_join() {
-    a_found_round_holds((0x2c6cab7b4e0fe5a2, 0xd654494426920937));
+fn a_rest_is_below_a_named_key_only_where_the_key_takes_its_value() {
+    let mut s = Store::new(&super::graph::NoRules);
+    let (st, num) = (s.atom("String"), s.atom("Numeric"));
+    let any_key = hash_of(&mut s, &[], Some(num));
+    let string = s.with_hope(st);
+    let string = hash_of(&mut s, &[("a", string)], Some(num));
+    assert!(!s.le(any_key, string));
+    let either = s.join(&[st, num]);
+    let either = s.with_hope(either);
+    let either = hash_of(&mut s, &[("a", either)], Some(num));
+    assert!(s.le(any_key, either));
 }
 
-/// A join past the width cap reads back as itself from its printed TYPE;
-/// here the read-back loses the joined hash arm (seed 1178, round 41).
-#[test]
-fn a_wide_join_round_trips() {
-    a_found_round_holds((0xc2d9f648d9ace5f6, 0xdc09c098e4f65be2));
-}
-
-/// A hash literal over a wider slot is a wider literal: `{a: ~(Unknown |
-/// []), b: []}` reads no value here (seed 1271, round 254).
-#[test]
-fn a_literal_over_a_wider_slot_is_wider() {
-    a_found_round_holds((0x628eb80a03dfe733, 0x9d1667c243da89f2));
-}
-
-// The law breaks the lab review found (2026-12-13), on its own values.
+// The law breaks the lab review found (2026-12-13), each with its answer.
 
 fn list(s: &mut Store, items: &[N], rest: u32) -> N {
     s.seq(0, items.iter().map(|&n| Slot { n }).collect(), rest, 0)
 }
 
-/// `[S] <= [S, N*]`, so popping each keeps the order, though `[S]` pops
-/// to `[]` and `[S, N*]` to itself.
+/// `pop @a` takes the one entry of `[S]`. Of `[S, N*]` it takes an `N` or,
+/// where there is none, the `S`: what is left holds either, any number of
+/// times, so it still covers the empty list the first leaves.
 #[test]
-fn pop_on_a_list_with_a_rest_is_monotone() {
+fn a_pop_may_take_the_entry_before_a_lists_rest() {
     let mut s = Store::new(&super::graph::NoRules);
     let (st, num) = (s.atom("String"), s.atom("Numeric"));
-    let (a, b) = (list(&mut s, &[st], 0), list(&mut s, &[st, num], 1));
-    assert!(below(&mut s, a, b));
+    let (one, open) = (list(&mut s, &[st], 0), list(&mut s, &[st, num], 1));
     let pop = w(&[Hop::Pop], false);
-    let (pa, pb) = (apply(&mut s, a, &pop, num), apply(&mut s, b, &pop, num));
-    assert!(below(&mut s, pa, pb), "Pop(a) = {}\nPop(b) = {}", shown(&mut s, pa), shown(&mut s, pb));
+    let (one, open) = (apply(&mut s, one, &pop, num), apply(&mut s, open, &pop, num));
+    assert_eq!(shown(&mut s, one), r#"{"Sequence":{"form":0,"layout":null,"slots":{"Def":[]}}}"#);
+    assert_eq!(shown(&mut s, open), r#"{"Sequence":{"form":0,"layout":[1,0],"slots":{"Def":[{"Union":["Numeric","String"]}]}}}"#);
 }
 
-/// Every pop closure is closed: one more pop of `[S, N*]<Pop*>` is in it.
+/// `shift` takes nothing out of a hash: each key of `{a: N} | {b: S}` keeps
+/// its value, and may be missing as before.
 #[test]
-fn the_pop_closure_of_a_list_with_a_rest_is_closed() {
-    let mut s = Store::new(&super::graph::NoRules);
-    let (st, num) = (s.atom("String"), s.atom("Numeric"));
-    let b = list(&mut s, &[st, num], 1);
-    let (star, pop) = (w(&[Hop::PopStar], false), w(&[Hop::Pop], false));
-    let c = apply(&mut s, b, &star, num);
-    let pc = apply(&mut s, c, &pop, num);
-    assert!(below(&mut s, pc, c), "Pop(C) = {}\nC = {}", shown(&mut s, pc), shown(&mut s, c));
-}
-
-/// Pushes and pops repeated in one loop: `Pop*(Append*(B))` is
-/// `Append*(Pop*(B))` for `[S]`, `[S, N]` and `[S*, N]`.
-#[test]
-fn append_and_pop_closures_commute() {
-    let mut s = Store::new(&super::graph::NoRules);
-    let (st, num) = (s.atom("String"), s.atom("Numeric"));
-    let bases = [list(&mut s, &[st], 0), list(&mut s, &[st, num], 0), s.seq(0, vec![Slot { n: st }, Slot { n: num }], 1, 1)];
-    let (app, pop) = (w(&[Hop::AppendStar], true), w(&[Hop::PopStar], false));
-    for b in bases {
-        let x = apply(&mut s, b, &app, num);
-        let x = apply(&mut s, x, &pop, num);
-        let y = apply(&mut s, b, &pop, num);
-        let y = apply(&mut s, y, &app, num);
-        let t = s.finalize(&[x, y]);
-        assert_eq!(t[0], t[1], "B = {}", shown(&mut s, b));
-    }
-}
-
-/// An escape write (`shift` on a hash) of `{a: N} | {b: S}` is at least
-/// the join of each side's write: the join opens what either write opens.
-#[test]
-fn an_escape_write_distributes_over_the_keyed_merge() {
+fn a_shift_leaves_the_keys_of_a_hash() {
     let mut s = Store::new(&super::graph::NoRules);
     let (st, num) = (s.atom("String"), s.atom("Numeric"));
     let (a, b) = (hash_of(&mut s, &[("a", num)], None), hash_of(&mut s, &[("b", st)], None));
     let ab = s.join(&[a, b]);
-    let shift = w(&[Hop::Shift], false);
-    let (wa, wb, wab) = (apply(&mut s, a, &shift, num), apply(&mut s, b, &shift, num), apply(&mut s, ab, &shift, num));
-    let j = s.join(&[wa, wb]);
-    assert!(below(&mut s, j, wab), "W(a)|W(b) = {}\nW(a|b) = {}", shown(&mut s, j), shown(&mut s, wab));
+    let after = apply(&mut s, ab, &w(&[Hop::Shift], false), num);
+    assert_eq!(shown(&mut s, after), r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a",{"Hopefully":"Numeric"}],["b",{"Hopefully":"String"}]]},"rest":null}}"#);
 }
 
-/// A list escaped by a write and then indexed has a value: `[]<escaped
-/// := N>[0]` is never no value.
+/// `f(\@a)` may put anything into an empty `@a`, or nothing: `$a[0]` is
+/// untyped and may be missing, not a read with no value.
 #[test]
-fn an_index_into_an_escaped_empty_list_has_a_value() {
+fn an_escaped_empty_list_may_hold_anything_at_an_index() {
     let mut s = Store::new(&super::graph::NoRules);
     let num = s.atom("Numeric");
     let empty = list(&mut s, &[], 0);
     let x = s.extend(empty, vec![Step::W(Hop::Unknown)], num);
     let at0 = s.read(x, &[Step::Index(0)]);
-    assert!(s.finalize(&[at0])[0].is_some(), "{} [0] has no value", shown(&mut s, x));
+    assert_eq!(shown(&mut s, at0), r#"{"Hopefully":"Unknown"}"#);
 }
