@@ -1416,13 +1416,15 @@ fn args_untouched_statements_do_not_end_the_unpack() {
          sub make_class { 1 }\n\
          sub counted { my $n = scalar(@_); my $x = shift; }\n\
          sub handed { &other; my $x = shift; }\n\
-         sub guarded { return unless defined $_[0]; my $x = shift; }\n",
+         sub guarded { return unless defined $_[0]; my $x = shift; }\n\
+         sub nested { my $cb = sub { shift }; my $x = shift; }\n",
     );
     assert_eq!(param_names(&fa, "import"), ["$class"]);
     assert!(fa.is_receiver_at("$class", Point::new(1, 60)), "the conventional invocant name settles it as the receiver");
     assert!(param_names(&fa, "counted").is_empty(), "`@_` read: the preamble ends");
     assert!(param_names(&fa, "handed").is_empty(), "`&other;` hands `@_` on");
     assert!(param_names(&fa, "guarded").is_empty(), "`$_[0]` read");
+    assert_eq!(param_names(&fa, "nested"), ["$x"], "the inner sub shifts its own `@_`");
 }
 
 /// A special variable binds like any global, but Perl owns its name: its

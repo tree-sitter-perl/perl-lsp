@@ -1629,6 +1629,7 @@ impl SkeletonAnalysis {
         if let Some(disturbances) = &disturbances {
             use crate::model::file_analysis::Binding;
             use crate::model::witnesses::{Witness, WitnessAttachment as WA, WitnessSource};
+            let paths = crate::model::file_analysis::Paths::of(&self.control);
             for (place, n) in narrowed {
                 if matches!(place.root, Binding::Package(..) | Binding::Arguments(_)) {
                     continue;
@@ -1636,17 +1637,16 @@ impl SkeletonAnalysis {
                 // A plain assignment to the root is one of `place_writes`; a
                 // declaration of the name binds a new variable.
                 let disturbed = |over| disturbances.earliest_in(&place, over);
-                let Some(held) = crate::model::file_analysis::proved_region(n.region, &[n.since], disturbed) else {
-                    continue;
-                };
-                let attachment = WA::Place(Box::new(place));
-                for payload in [n.refined, crate::model::witnesses::WitnessPayload::Proof] {
-                    bag.push(Witness {
-                        attachment: attachment.clone(),
-                        source: WitnessSource::Builder("skeleton-narrow".into()),
-                        payload,
-                        span: held,
-                    });
+                let attachment = WA::Place(Box::new(place.clone()));
+                for held in crate::model::file_analysis::proved_region(n.region, &[n.since], &paths, disturbed) {
+                    for payload in [n.refined.clone(), crate::model::witnesses::WitnessPayload::Proof] {
+                        bag.push(Witness {
+                            attachment: attachment.clone(),
+                            source: WitnessSource::Builder("skeleton-narrow".into()),
+                            payload,
+                            span: held,
+                        });
+                    }
                 }
             }
         }
@@ -2190,7 +2190,7 @@ impl SkeletonAnalysis {
         // A stored variable may change past a callable's entry and each
         // call; those writes cut what a test proves of it, as a rebind does.
         let untraced = fa.lay_untraced_writes(&self.control.bodies);
-        fa.bind_variable_regions(std::mem::take(&mut self.variable_regions), &untraced);
+        fa.bind_variable_regions(std::mem::take(&mut self.variable_regions), &self.control, &untraced);
         // A write to a part of a variable is a delta on the place it binds,
         // and a construct holding it joins the variable past it.
         let key_writes = std::mem::take(&mut self.key_writes);
@@ -2622,9 +2622,10 @@ fn guard_facts(
                     out.untaken.push((g.of, place, payload));
                 }
             }
-            GuardFact::Narrowed(arm) => out.narrowed.add(&place, arm),
+            GuardFact::Narrowed(arm) => {
+                out.narrowed.hold(place, arm);
+            }
         }
     }
-    out.narrowed.seal();
     out
 }

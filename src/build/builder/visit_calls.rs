@@ -1324,7 +1324,7 @@ impl<'a> Builder<'a> {
         scope: crate::model::file_analysis::ScopeId,
         edits: Vec<(crate::model::file_analysis::WriteKey, Option<crate::model::witnesses::WrittenValue>)>,
     ) {
-        let lands = super::extract::past_node(write);
+        let lands = super::extract::past_node(self.syntax, write);
         let name = match crate::cst::container_reference(container) {
             Some(elem) if matches!(elem.kind_of(), Kind::HashElementExpression | Kind::ArrayElementExpression) => {
                 for (key, value) in edits {
@@ -1365,7 +1365,7 @@ impl<'a> Builder<'a> {
         edits: Vec<(crate::model::file_analysis::WriteKey, Option<crate::model::witnesses::WrittenValue>)>,
     ) {
         use crate::model::file_analysis::KeyWrite;
-        let lands = super::extract::past_node(write);
+        let lands = super::extract::past_node(self.syntax, write);
         let in_place = edits.iter().any(|(key, _)| *key == crate::model::file_analysis::WriteKey::Clear);
         for (key, rhs) in edits {
             self.key_writes.push(KeyWrite {

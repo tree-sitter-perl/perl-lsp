@@ -153,9 +153,9 @@ fn a_write_past_the_branch_that_ends_a_body_ends_the_pass() {
     };
     let head = |v: &ControlView, tokens: Span| {
         let plan = JoinPlan::new(v);
-        let joins = plan.loop_joins(&v.constructs[0], None, Writes::of(&[Written { at: end, tokens, opens: false }]), false);
+        let joins = plan.loop_joins(&v.constructs[0], None, Writes::of(&WrittenAt::from(vec![Written { at: end, tokens, opens: false }])), false);
         let arms = joins.into_iter().find(|j| j.role == JoinRole::Head).expect("a head").arms;
-        let arms = plan.spelled_out(arms, Writes::of(&[Written { at: end, tokens, opens: false }]));
+        let arms = plan.spelled_out(arms, Writes::of(&WrittenAt::from(vec![Written { at: end, tokens, opens: false }])));
         let mut at: Vec<Point> = arms.into_iter().map(|a| a.at).collect();
         at.sort();
         at
@@ -197,4 +197,19 @@ fn a_join_names_the_ways_of_the_test_before_it() {
         after(&plan, whole).iter().map(|p| (p.at, p.from.is_some())).collect::<Vec<_>>()
     };
     assert_eq!(paths(4), vec![(term(2).end, true), (term(3).end, false)]);
+}
+
+/// A write is found by where it lands and by the code its tokens are in,
+/// whichever order the writes were met in.
+#[test]
+fn a_places_writes_are_found_by_where_they_are() {
+    let write = |at: usize, from: usize, to: usize| Written { at: Point::new(0, at), tokens: sp((0, from), (0, to)), opens: false };
+    let writes = WrittenAt::from(vec![write(90, 5, 80), write(20, 10, 12), write(50, 40, 42)]);
+    let landing = |from: usize, to: usize| writes.landing_in(sp((0, from), (0, to))).iter().map(|w| w.at.column).collect::<Vec<_>>();
+    assert_eq!(landing(20, 50), [20, 50], "both ends count");
+    assert!(landing(21, 49).is_empty());
+    assert!(landing(60, 10).is_empty(), "a region that ends before it starts");
+    assert!(writes.made_in(sp((0, 8), (0, 15))));
+    assert!(writes.made_in(sp((0, 4), (0, 15))), "the first write to start is not the one inside");
+    assert!(!writes.made_in(sp((0, 13), (0, 41))), "the second write runs past it");
 }

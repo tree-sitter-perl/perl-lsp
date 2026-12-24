@@ -2495,7 +2495,7 @@ fn node_kinds_are_read_by_id() {
         ("build/cpp_reparse/synthetic.rs", 7, "the C++ reparse compiles in builds that do not link its grammar: legacy"),
         ("build/cpp_reparse/validate.rs", 9, "the C++ reparse compiles in builds that do not link its grammar: legacy"),
         ("build/cursor_sentinel.rs", 5, "kinds a pack declares by name, for any grammar"),
-        ("build/query_predicates.rs", 3, "kinds a query document names, for any grammar"),
+        ("build/query_predicates.rs", 2, "kinds a query document names, for any grammar"),
         ("cst.rs", 4, "tokens: the assignment operator, a binary operator, `no` and `{`"),
         ("cst/syntax.rs", 2, "`SyntaxNode::kind`, the name itself, and its Debug"),
         ("lsp/cli/mod.rs", 1, "`--parse` prints the kind's name"),
@@ -2524,14 +2524,14 @@ fn build_facts_are_not_keyed_by_position() {
         }
     }
     let allow: &[(&str, usize, &str)] = &[
+        ("build/builder/demand.rs", 1, "the early exits of a block, searched by element index, not a position"),
         ("build/builder/mod.rs", 4, "a slot write's stored value by the key's span, read back from the write's ref, which holds a span and no node (TODO(ref-site-links)); `use`, dispatch and method-call emissions deduplicated by the span the emission names, a plugin's own data with no node behind it"),
-        ("build/builder/narrowing.rs", 1, "the arm of a run of tests a write is in: the index of writes answers with a position, and a run's arms are in source order"),
         ("build/builder/pattern_dispatch.rs", 2, "a match seen again in a later round, by the union of its captures' spans, which is no one node; a pattern's owner by pattern index, not a position"),
         ("build/cpp_reparse/defs.rs", 1, "a sorted keyword table, not a position"),
         ("build/cpp_reparse/mod.rs", 1, "the splice map: a transformed byte offset to the source's, a map between two texts"),
         ("build/dependency_map.rs", 1, "a dependency map's name table, searched by name, not a position"),
         ("build/language_driver.rs", 3, "the line index (a byte to its row, text not tree); macro expansion sites by span, which cross from an expansion to its call site (the macro rework's)"),
-        ("build/query_extract/extract/narrowing.rs", 1, "how far past each construct a test's join holds, by the construct's span, the key the model's `GuardFacts::bounds` is read by"),
+        ("build/query_extract/extract/narrowing.rs", 2, "how far past each construct a test's join holds, by the construct's span, the key the model's `GuardFacts::bounds` is read by; which construct tests at a node, by the span the control view names a construct by"),
         ("build/query_extract/skeleton.rs", 5, "call arguments and claimed refs, which cross from a macro's expansion to its call site (the macro rework's); how far past each construct a test's join holds, by the construct's span, the key the model's `GuardFacts::bounds` is read by"),
     ];
     let drift = allowlist_drift("position-keyed side indexes", &seen, allow);
@@ -2598,12 +2598,60 @@ fn position_keyed_sites(code: &str) -> usize {
     n
 }
 
+/// A query runs through `build/query_run.rs`: a cursor of its own keeps a
+/// match open at every level of a deep expression, and a chain of N costs
+/// N².
+#[test]
+fn queries_run_in_one_place() {
+    let files: Vec<(String, String)> = layer_files(&[Layer::Cst, Layer::Build, Layer::Lsp, Layer::Index])
+        .into_iter()
+        .filter(|(rel, _)| !rel.contains("/tests/") && !rel.ends_with("_tests.rs"))
+        .map(|(rel, text)| (rel, without_test_modules(&code_only(&text))))
+        .collect();
+    let seen = count_lines(&files, &|l| l.contains("QueryCursor"));
+    let drift = allowlist_drift("query cursors (query_run::each_match)", &seen, &[("build/query_run.rs", 2, "the one home")]);
+    assert!(drift.is_empty(), "{}", drift.join("\n"));
+}
+
+/// A climb to the root asked by every node of a chain costs the square of
+/// it: an `elsif` is a level deeper than the arm before it. An answer read
+/// off the nodes above is kept per node (`Climbed`, `SyntaxForest::around`).
+/// The sites left climb each node once themselves, or through what a list
+/// literal's own parens hold. Shrink-only.
+#[test]
+fn climbs_keep_their_answers() {
+    let files: Vec<(String, String)> = layer_files(&[Layer::Cst, Layer::Build])
+        .into_iter()
+        .filter(|(rel, _)| rel != "cst/syntax.rs")
+        .map(|(rel, text)| (rel, code_only(&text)))
+        .collect();
+    let seen = count_lines(&files, &|l| {
+        l.contains(".ancestors(") || l.contains("while let") && (l.contains(".parent(") || l.contains(".parent_raw(") || l.contains(".up()"))
+    });
+    let allow: &[(&str, usize, &str)] = &[
+        ("build/builder/joins.rs", 1, "stops at the first node a climb before it passed"),
+        ("cst.rs", 4, "a fixed few levels, or out through the list literals nested around a target"),
+    ];
+    assert_eq!(seen, allow.iter().map(|(f, n, _)| (f.to_string(), *n)).collect());
+}
+
+/// A node's text is read off the node (`utf8_text`). Reading the whole file
+/// as text to slice one node out of it checks every byte of the file, once
+/// per node asked.
+#[test]
+fn a_node_never_decodes_the_whole_file() {
+    let files: Vec<(String, String)> = layer_files(&[Layer::Build]).into_iter().map(|(rel, text)| (rel, code_only(&text))).collect();
+    let seen = count_lines(&files, &|l| l.contains("from_utf8(self.source)") || l.contains("from_utf8_lossy(self.source)"));
+    assert!(seen.is_empty(), "{seen:?}");
+}
+
 /// Upward and sideways steps go through the core syntax tree
 /// (`cst::SyntaxForest`, `docs/adr/core-syntax-tree.md`). tree-sitter's
 /// `Node::parent` and its sibling steps rescan from the root on every call
 /// — linear in each level's width, so a climb on a flat 750-statement file
 /// costs hundreds of steps per hop, and per-use climbs are what made
-/// Webmin's build slower with every feature. The raw sites left run once per
+/// Webmin's build slower with every feature. The tree's own steps have names
+/// of their own (`SyntaxNode::up` / `next` / `prev`). The raw sites left run once per
 /// request, read a `Path`, or walk a tree no build forest holds yet; each says
 /// which. Shrink-only.
 #[test]
@@ -2680,7 +2728,7 @@ fn raw_scope_climbs_are_containment_only() {
         chain_call || parent_step || t.contains("scope_parent") || (t.contains("successors(") && t.contains(".parent"))
     });
     let allow: &[(&str, usize, &str)] = &[
-        ("cst/syntax.rs", 5, "the syntax tree's own node parents, not scopes"),
+        ("cst/syntax.rs", 4, "the syntax tree's own node parents, not scopes"),
         ("build/builder/visit_use.rs", 2, "find_sub_symbol_for[_scope]: the Sub/Method body a scope sits in"),
         ("model/file_analysis/core_types.rs", 2, "scope_depth: nesting depth, the innermost-scope tie-break and the variable-completion rank; owning_callable: the first body up the tree that names its callable"),
         ("model/file_analysis/class_queries.rs", 3, "a member's declaring scope inside its class body; package_at's innermost scope that names a package; whether a member write sits inside a constructor body, its closures included"),
@@ -3190,6 +3238,7 @@ fn lane_mutators_move_their_generation() {
     let allow: &[(&str, &str, &str)] = &[
         ("ref_table.rs", "touched", "the bump itself"),
         ("ref_table.rs", "index_keys", "private, reached only from `push`, which bumps"),
+        ("ref_table.rs", "binding", "on `RefFacts`, handed out only by `every_mut`, which bumps"),
         ("symbol_table.rs", "touched", "the bump itself"),
         ("symbol_table.rs", "adopt_path_symbols", "on `FileAnalysis`: mutates through `SymbolTable::push`"),
         ("symbol_table.rs", "edit_symbols", "on `FileAnalysis`: mutates through `SymbolTable::edit_each`"),
