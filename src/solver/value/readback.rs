@@ -185,9 +185,6 @@ impl<'w, 'a, 'n, K: Kinds> Reader<'w, 'a, 'n, K> {
             let t = self.w.slot(s, None);
             return Value::from_solver(&t.hope_outermost().engine_top(), self.names);
         }
-        if !self.take() {
-            return Some(self.past_budget(n));
-        }
         self.head(n)
     }
 
