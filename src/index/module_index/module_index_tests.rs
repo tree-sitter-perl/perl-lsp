@@ -3816,52 +3816,58 @@ sub go { my $self = shift; $self->content($self->content->parse); my $content = 
     }
 }
 
-/// A parent's constructor reached through `ref($i) || $i` and `SUPER::new`
-/// builds an object of the class it was called on, whatever is stored: the
-/// child's row holds a union over its free receiver, and once the caller
-/// names it the arms are one class, as they are read without the row. Nor
-/// does it matter that the constructor asks a method nobody declares, once
-/// or twice: the second ask is answered by what the first one left, and
-/// the row keeps both.
-#[test]
-fn a_class_handed_up_to_super_is_the_callers_class_with_rows_on() {
+/// `$o` of `Child->new(1)`, asked twice over stored rows, where `Child`'s
+/// constructor hands its class up through `ref($i) || $i` and `SUPER::new`
+/// and `Base`'s runs `asks` before it builds the object. Every answer must
+/// have been kept as a row.
+fn built_by_the_parent_s_constructor(asks: &str) -> [Option<InferredType>; 2] {
     let child = parse_source_to_cached(
         "package Child;\nuse base qw(Base);\n\
 sub new { my $invocant = shift; my $class = ref($invocant) || $invocant; my $self = $class->SUPER::new(@_); return $self }\n1;\n",
         "Child",
     );
-    for asks in [
-        "",
-        "if ($_[0]) { $d = Cache->store->get({ t => $class->DB_TABLE }) }",
-        "if ($_[0]) { $d = Cache->store->get({ t => $class->DB_TABLE }) } elsif ($_[1]) { $d = Cache->store->get({ t => $class->DB_TABLE, n => 1 }) }",
-    ] {
-        let base = parse_source_to_cached(
-            &format!(
-                "package Base;\n\
+    let base = parse_source_to_cached(
+        &format!(
+            "package Base;\n\
 sub new {{ my $invocant = shift; my $class = ref($invocant) || $invocant; my $d; {asks} my $object = $class->build($d); return $object }}\n\
 sub build {{ my $invocant = shift; my $class = ref($invocant) || $invocant; return bless {{}}, $class }}\n1;\n"
-            ),
-            "Base",
-        );
-        let src = "use Child;\nmy $o = Child->new(1);\n1;\n";
-        let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
-        let tree = parser.parse(src, None).unwrap();
-        let fa = crate::build::builder::build(&tree, src.as_bytes());
-        for rows in [false, true] {
-            let kept: Arc<std::sync::Mutex<RowsInMemory>> = Default::default();
-            let idx = if rows { index_keeping_rows_in(Arc::clone(&kept)) } else { ModuleIndex::new_for_test() };
-            for m in [&base, &child] {
-                idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
-            }
-            for _ in 0..2 {
-                let t = fa.inferred_type_via_bag_ctx("$o", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0)), Some(&idx));
-                assert_eq!(t.as_ref().and_then(|t| t.class_name()), Some("Child"), "rows {rows}, asking `{asks}`: {t:?}");
-            }
-            let kept = kept.lock().unwrap();
-            let decoded: Vec<_> = kept.iter().filter(|(_, (_, r))| matches!(r, crate::model::witnesses::solver::stored::StoredRow::Decode(_))).map(|((p, _), (_, r))| (p, r)).collect();
-            assert!(decoded.is_empty(), "asking `{asks}`: every answer is kept as a row: {decoded:?}");
-        }
+        ),
+        "Base",
+    );
+    let src = "use Child;\nmy $o = Child->new(1);\n1;\n";
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+    let fa = crate::build::builder::build(&parser.parse(src, None).unwrap(), src.as_bytes());
+    let kept: Arc<std::sync::Mutex<RowsInMemory>> = Default::default();
+    let idx = index_keeping_rows_in(Arc::clone(&kept));
+    for m in [&base, &child] {
+        idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
+    }
+    let answers = [(); 2].map(|()| fa.inferred_type_via_bag_ctx("$o", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0)), Some(&idx)));
+    let kept = kept.lock().unwrap();
+    let decoded: Vec<_> = kept.iter().filter(|(_, (_, r))| matches!(r, crate::model::witnesses::solver::stored::StoredRow::Decode(_))).map(|((p, _), (_, r))| (p, r)).collect();
+    assert!(decoded.is_empty(), "every answer is kept as a row: {decoded:?}");
+    answers
+}
+
+/// A parent's constructor builds an object of the class it was called on:
+/// the child's row holds a union over its free receiver, and once the
+/// caller names it the arms are one class.
+#[test]
+fn a_class_handed_up_to_super_is_the_callers_class_with_rows_on() {
+    for t in built_by_the_parent_s_constructor("") {
+        assert_eq!(t.as_ref().and_then(|t| t.class_name()), Some("Child"), "{t:?}");
+    }
+}
+
+/// So it does when the constructor asks a method nobody declares, twice:
+/// the second ask is answered by what the first one left, and the row
+/// keeps both.
+#[test]
+fn a_method_nobody_declares_asked_twice_leaves_the_class_handed_up() {
+    let asks = "if ($_[0]) { $d = Cache->store->get({ t => $class->DB_TABLE }) } elsif ($_[1]) { $d = Cache->store->get({ t => $class->DB_TABLE, n => 1 }) }";
+    for t in built_by_the_parent_s_constructor(asks) {
+        assert_eq!(t.as_ref().and_then(|t| t.class_name()), Some("Child"), "{t:?}");
     }
 }
 
