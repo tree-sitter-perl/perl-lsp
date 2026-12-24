@@ -610,6 +610,28 @@ fn a_part_of_an_object_held_whole_reads_as_a_class_s_does() {
     }
 }
 
+/// `Twig` is a `Leaf` and a `Leaf` is a `Node`, each learned from its own
+/// join, and `Twig` never met `Node`: an object of `Leaf` that grows to one of
+/// `Node` still rises.
+#[test]
+fn a_class_outranks_the_one_below_it_whichever_pairs_were_asked() {
+    use crate::model::file_analysis::{opaque_text, InferredType as T};
+    let under = |x: &str, y: &str| matches!((x, y), ("Twig", "Leaf" | "Node") | ("Leaf", "Node"));
+    for pairs in [[["Twig", "Leaf"], ["Leaf", "Node"]], [["Leaf", "Node"], ["Twig", "Leaf"]]] {
+        let mut s = graph::Store::with_config(graph::SolveConfig { rules: graph::LangRules::PERL, ..graph::SolveConfig::new(&SOLVER_RULES) });
+        for pair in pairs {
+            assert!(s.order_classes(&pair.map(String::from), &mut |x, y| under(x, y)));
+        }
+        let [leaf, node] = ["Leaf", "Node"].map(|c| {
+            let t = T::FirstParam { package: c.to_string() };
+            let n = s.opaque(&ty::Opaque::of(opaque_text(&t).expect("a closed value has a spelling"), std::sync::Arc::new(t)));
+            s.force(n)
+        });
+        assert_eq!(s.join_vals(&leaf, &node), node);
+        assert!(s.rank(&node) > s.rank(&leaf), "asked {pairs:?}: {:?} -> {:?}", s.rank(&leaf), s.rank(&node));
+    }
+}
+
 /// A join that changes a value raises its rank (`Store::commit` asserts it in
 /// every build), however many strings, values held whole and classes one arm
 /// takes in, and however many cells one reference names.
