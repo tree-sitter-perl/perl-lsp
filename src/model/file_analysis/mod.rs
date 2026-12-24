@@ -83,7 +83,6 @@ mod edge_systems;
 mod cursor_queries;
 mod invocants;
 pub use invocants::DispatchTarget;
-pub(crate) use invocants::dbic_row_class;
 mod hover;
 mod type_hints;
 pub use type_hints::ReturnRelation;
@@ -919,88 +918,6 @@ struct FieldGroup {
     reader_kind: MemberKind,
 }
 
-/// Occurs-check + memo node for the `expr_type_whole` ⇄
-/// `method_call_return_type_via_bag` mutual recursion. The pair hops
-/// across FileAnalysis instances (a chained cross-file return-type query
-/// re-enters the receiver's file) and mints a fresh `ReducerRegistry`
-/// query per hop, so the registry's own bag-keyed visited set never sees
-/// the repeat — only this outer guard can. Keyed by the file's
-/// bag (`BagId`) and span/ref, as the registry's own is.
-#[derive(PartialEq, Eq, Hash, Clone, Copy)]
-enum ResolveNode {
-    /// `expr_type_whole(span)` of a file.
-    Expr(crate::model::witnesses::BagId, Span, crate::model::witnesses::Reads<'static>),
-    /// `method_call_return_type_via_bag(ref_idx)` of a file.
-    MethodCall(crate::model::witnesses::BagId, usize, crate::model::witnesses::Reads<'static>),
-}
-
-thread_local! {
-    /// Per-thread active-resolution stack (the occurs check). Rayon build
-    /// workers each own one; never a shared field (these are `&self`
-    /// methods).
-    static RESOLVE_STACK: std::cell::RefCell<Vec<ResolveNode>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-    /// Per-thread memo, alive only for the duration of one outermost
-    /// resolution (cleared when the stack drains). Collapses the
-    /// exponential re-computation of a node reached through many parents
-    /// in a dense cross-file return-type graph — the cycle guard bounds
-    /// *depth*, this bounds *work*. Within one outermost resolution the
-    /// FileAnalyses are immutable, so a node's answer is stable and safe
-    /// to reuse; on-path (cycle-blocked) answers are never memoized.
-    static RESOLVE_MEMO: std::cell::RefCell<HashMap<ResolveNode, (Option<InferredType>, bool)>> =
-        std::cell::RefCell::new(HashMap::new());
-    /// Times `enter` refused a node (on the path, or past the depth cap).
-    /// An answer whose subtree saw a refusal depends on the path it was
-    /// asked from, so it is never shared beyond that path's resolution.
-    static RESOLVE_REFUSALS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    /// Open `ResolvePass` scopes on this thread.
-    static RESOLVE_PASSES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-}
-
-/// Shortest fluent chain for which a `ResolvePass` pays off. Gated on cost,
-/// measured 2026-10-13 (cold `--check` A/B, single-threaded): on real
-/// projects, whose chains are short, keeping and sifting the memo made the
-/// stamp pass 7-8% slower (ensembl, Znuny). Below this length every chase is
-/// short anyway, so only a file with a long chain pays the bookkeeping.
-pub(crate) const PASS_MIN_CHAIN: usize = 32;
-
-/// Keeps path-independent resolve answers across top-level resolutions for
-/// as long as it lives. Only sound while every FileAnalysis the resolutions
-/// can reach is immutable and alive, so it borrows the one analysis it
-/// serves and refuses to open when an index could reach others.
-pub(crate) struct ResolvePass<'a>(std::marker::PhantomData<&'a FileAnalysis>);
-
-impl<'a> ResolvePass<'a> {
-    /// `None` when `module_index` is present, and when the file has no
-    /// chain long enough to pay for the bookkeeping (`PASS_MIN_CHAIN`): every
-    /// top-level resolution then starts from an empty memo.
-    pub(crate) fn open(
-        analysis: &'a FileAnalysis,
-        module_index: Option<&dyn CrossFileLookup>,
-    ) -> Option<Self> {
-        if module_index.is_some() || analysis.refs.longest_call_chain() < PASS_MIN_CHAIN {
-            return None;
-        }
-        RESOLVE_PASSES.with(|p| p.set(p.get() + 1));
-        Some(ResolvePass(std::marker::PhantomData))
-    }
-}
-
-impl Drop for ResolvePass<'_> {
-    fn drop(&mut self) {
-        let left = RESOLVE_PASSES.with(|p| {
-            p.set(p.get() - 1);
-            p.get()
-        });
-        if left == 0 && RESOLVE_STACK.with(|s| s.borrow().is_empty()) {
-            // Replaced, not cleared: the map is thread-local on a long-lived
-            // worker, and `clear` would keep a whole pass's capacity forever.
-            let held = RESOLVE_MEMO.with(|m| std::mem::take(&mut *m.borrow_mut()).len());
-            crate::util::ghost_stats::count_by("resolve_pass.entries_at_close", held as u64);
-        }
-    }
-}
-
 /// See `FileAnalysis::sweep_pass`.
 pub(crate) struct SweepPass<'a> {
     _session: crate::model::witnesses::ResolutionSession,
@@ -1032,100 +949,14 @@ impl FileAnalysis {
     }
 }
 
-/// Depth budget for a genuinely (non-cyclic) deep chain — the occurs check
-/// is the primary termination guarantee. Not a stack guard: both resolvers
-/// enter through `with_stack_headroom`, so the stack grows past any cap.
-/// A fluent chain of N calls nests 2N deep (call ⇄ receiver expression).
-const RESOLVE_DEPTH_CAP: usize = 256;
-
-/// Entry cap on the stack-scoped memo. A dense workspace's reachable
-/// return-type graph is bounded by its ref count; this only fires on a
-/// pathological blow-up, degrading to recompute (still terminating via
-/// the occurs check) rather than growing unbounded.
-const RESOLVE_MEMO_CAP: usize = 50_000;
-
-/// RAII stack frame. `enter` returns `None` when `node` is already on
-/// the active stack (a return-type cycle → answer `None` instead of
-/// re-entering) or the depth cap is hit; otherwise pushes and pops on
-/// unwind. When the stack drains back to empty the memo is cleared, so
-/// it never outlives the outermost resolution.
-struct ResolveGuard {
-    node: ResolveNode,
-    refusals_before: u64,
-    truncations_before: u64,
-}
-
-impl ResolveGuard {
-    fn enter(node: ResolveNode) -> Option<Self> {
-        RESOLVE_STACK.with(|s| {
-            let mut st = s.borrow_mut();
-            if st.len() >= RESOLVE_DEPTH_CAP || st.contains(&node) {
-                RESOLVE_REFUSALS.with(|c| c.set(c.get() + 1));
-                None
-            } else {
-                st.push(node);
-                Some(ResolveGuard {
-                    node,
-                    refusals_before: RESOLVE_REFUSALS.with(|c| c.get()),
-                    truncations_before: crate::model::witnesses::query_rec_truncations(),
-                })
-            }
-        })
-    }
-
-    /// Memo lookup for `node` — hits only survive within one outermost
-    /// resolution (the guard clears the map on drain), or for the life of a
-    /// `ResolvePass` when the answer was path-independent.
-    fn memo_get(node: &ResolveNode) -> Option<Option<InferredType>> {
-        let (ty, shareable) = RESOLVE_MEMO.with(|m| m.borrow().get(node).cloned())?;
-        crate::util::ghost_stats::count("resolve_memo.hit");
-        if !shareable {
-            // Reading a path-dependent answer makes the reader path-dependent.
-            RESOLVE_REFUSALS.with(|c| c.set(c.get() + 1));
-        }
-        Some(ty)
-    }
-
-    /// Record this frame's answer. It is path-independent when nothing in
-    /// its subtree was refused by the occurs check or either depth cap.
-    fn store(self, ty: Option<InferredType>) {
-        let shareable = RESOLVE_REFUSALS.with(|c| c.get()) == self.refusals_before
-            && crate::model::witnesses::query_rec_truncations() == self.truncations_before;
-        RESOLVE_MEMO.with(|m| {
-            let mut mm = m.borrow_mut();
-            if mm.len() < RESOLVE_MEMO_CAP {
-                mm.insert(self.node, (ty, shareable));
-            }
-        });
-    }
-}
-
-impl Drop for ResolveGuard {
-    fn drop(&mut self) {
-        RESOLVE_STACK.with(|s| {
-            let mut st = s.borrow_mut();
-            st.pop();
-            if st.is_empty() {
-                RESOLVE_MEMO.with(|m| {
-                    if RESOLVE_PASSES.with(|p| p.get()) > 0 {
-                        m.borrow_mut().retain(|_, (_, shareable)| *shareable);
-                    } else {
-                        m.borrow_mut().clear();
-                    }
-                });
-            }
-        });
-    }
-}
-
 
 #[cfg(test)]
 #[path = "file_analysis_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[path = "call_ref_index_tests.rs"]
-mod call_ref_index_tests;
+#[path = "chain_receiver_tests.rs"]
+mod chain_receiver_tests;
 #[cfg(test)]
 mod lookup_tests;
 #[cfg(test)]

@@ -394,7 +394,7 @@ impl FileAnalysis {
         // callee returns.
         if let Some(call) = key_ref.value_key_call() {
             let class = self
-                .method_call_return_top(call.0 as usize, module_index)
+                .call_top(call.0 as usize, module_index)
                 .and_then(|t| t.key_class(&self.classes_in_reach(module_index)));
             return match class {
                 Some(class) => KeyOwners::of(HashKeyOwner::Class(class)),

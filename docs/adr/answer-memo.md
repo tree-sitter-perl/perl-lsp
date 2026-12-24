@@ -580,8 +580,8 @@ asker's budget.
   a cap of its own (`cache_policy::sweep_answers_cap`, 512 MiB or half of
   RAM): past it a verdict is not kept and is walked again by its next asker.
 - **What charges nothing.** A persisted Surface's return
-  and the resolve memo carry no node: their hit is a lookup, so the meter
-  misses the walk it replaces but not any work the query does. The persisted
+  carries no node: its hit is a lookup, so the meter misses the walk it
+  replaces but not any work the query does. The persisted
   Surface and the warm stubs are keyed by the budgets as the stored rows
   are (`schema::answer_steering`): a Surface projected under
   `--query-work 1000` holds returns its budget cut, and a run under other

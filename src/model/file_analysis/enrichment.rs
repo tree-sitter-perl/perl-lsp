@@ -1117,7 +1117,7 @@ impl FileAnalysis {
     fn rebuild_enrichment_indices(&mut self) {
         self.link_hash_key_defs();
 
-        self.refs.refresh_name_target_indices(&self.pack.names);
+        self.refs.rebuild_indices(&self.pack.names);
     }
 
 

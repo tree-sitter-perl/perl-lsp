@@ -91,9 +91,6 @@ asks it first. The key lints ask `Top` whether the hash is closed before they
 ask for their key; without it, a value handed to 600 calls with a read after
 each took over 20 s, and takes 1 s (2026-12-24).
 
-An `Under` answer is not kept in the resolve memo: its key is the node, and two
-keys of one value are two answers.
-
 ## What differs from eager
 
 The eager lay types the right side inside the read of the place it writes,

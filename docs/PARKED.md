@@ -152,11 +152,6 @@ marked otherwise; the drain re-derived each rationale against current code.
   parent leaves a stale entry (one i64 / one registration). Pre-existing
   shared convention, no new hazard class; consistency nit — route all
   three through the reconstruction if ever touched. [recorded 2026-07-19]
-- **`RESOLVE_MEMO` vs `PackBagCache`**: same surface shape ("cache of
-  computed values"), OPPOSITE contracts — thread-local stack-scoped
-  correctness memo cleared on resolve-stack drain vs long-lived
-  byte-accounted LRU invalidated on content change. Never unify under one
-  cache abstraction. [recorded 2026-07-17]
 - **The identifier class is ASCII, decided in the model.**
   `conventions::is_bareword_class_name` (and `is_callable_sub_name` over
   it) accepts a segment as an identifier only when it is
