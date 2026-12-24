@@ -5254,10 +5254,12 @@ impl Core {
                 s2.extend_from_slice(ls);
                 vec![seq(s2, lr, lf)]
             }
-            Hop::Prepend if exact && lr == 0 => {
+            // a list of known length only moves the positions after it, as a
+            // one-value unshift does
+            Hop::Prepend if lr == 0 => {
                 let mut s2 = ls.to_vec();
                 s2.extend_from_slice(slots);
-                vec![seq(s2, 0, 0)]
+                vec![seq(s2, r, sf)]
             }
             Hop::Prepend if exact => {
                 let mut s2 = ls.to_vec();
@@ -5274,10 +5276,12 @@ impl Core {
                 vec![seq(s2, 1, 0)]
             }
             Hop::Prepend => {
-                let mut all = all_of(ls);
+                let lp = ls.len() - lr - lf;
+                let mut all = all_of(&ls[lp..]);
                 all.extend(all_of(&slots[..p + r]));
                 let one = self.join(&all);
-                let mut s2 = vec![Self::lslot(one)];
+                let mut s2 = ls[..lp].to_vec();
+                s2.push(Self::lslot(one));
                 s2.extend_from_slice(&slots[p + r..]);
                 vec![seq(s2, 1, sf)]
             }
