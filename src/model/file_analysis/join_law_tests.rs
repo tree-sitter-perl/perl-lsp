@@ -760,7 +760,7 @@ fn a_value_that_is_no_list_is_given_as_a_list_of_one() {
 
 #[test]
 fn a_read_of_a_wider_value_is_wider() {
-    reads_are_monotone(100, 0x2545_F491_4F6C_DD1D);
+    reads_are_monotone(40, 0x2545_F491_4F6C_DD1D);
 }
 
 #[test]

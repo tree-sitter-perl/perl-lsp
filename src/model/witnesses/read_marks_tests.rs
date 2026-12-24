@@ -253,8 +253,19 @@ fn a_reference_to_a_pass_holds_what_the_pass_has_so_far() {
 
 /// Every answer under one memo scope is the answer a fresh, memo-less walk
 /// gives, value and effect alike, in whichever order the questions are asked.
+/// The default run asks a part of the grid: each count and argument list is
+/// asked with one other beside it; the whole grid is the nightly fuzz's.
 #[test]
 fn a_memo_answer_is_the_fresh_answer_in_any_ask_order() {
+    memo_answers_are_fresh(&[None, Some(1)], false);
+}
+
+#[test]
+fn fuzz_a_memo_answer_is_the_fresh_answer_in_any_ask_order() {
+    memo_answers_are_fresh(&[None, Some(0), Some(1)], true);
+}
+
+fn memo_answers_are_fresh(arities: &[Option<u32>], every_args: bool) {
     const SRC: &str = "package C;\n\
         sub new { my $class = shift; return bless {}, $class }\n\
         sub build { my $self = shift; return C->new }\n\
@@ -282,9 +293,10 @@ fn a_memo_answer_is_the_fresh_answer_in_any_ask_order() {
     for owner in ["C", "D"] {
         for name in ["cursor", "new", "build", "me", "tagged", "group", "siblings", "parse"] {
             for receiver in [None, class("C"), class("D")] {
-                for arity in [None, Some(0), Some(1)] {
+                for &arity in arities {
                     for demand in [None, Some(CallDemand::Scalar)] {
-                        for args in [None, Some(Vec::new()), Some(vec![InferredType::String])] {
+                        let args_tried = if every_args { vec![None, Some(Vec::new()), Some(vec![InferredType::String])] } else { vec![None, Some(vec![InferredType::String])] };
+                        for args in args_tried {
                             asks.push((owner, name, Ask { receiver: receiver.clone(), arity, demand, args }));
                         }
                     }
