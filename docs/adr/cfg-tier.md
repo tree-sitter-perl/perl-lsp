@@ -62,7 +62,9 @@ test, further down the page, never reads its own answer.
 An arm control never comes out of is no arm of the join: one holding a
 leaving statement with no arm between them, or a branch with both ways
 covered whose every arm leaves (`JoinPlan`, from the control view's
-leaves). A jump out of a block (`last` in a bare block) leaves the arms
+leaves). That is asked of the arm before the branch that closes it: the
+ternary in `return $x ? 1 : 2` runs ahead of the leaving, and none of its
+paths comes out. A jump out of a block (`last` in a bare block) leaves the arms
 inside the block and comes out past it. A test changes nothing its subject holds, so a join a test
 makes, rather than a write, lands as a region from past the construct to
 the end of the scope around it instead of a `Reset`: where it answers
