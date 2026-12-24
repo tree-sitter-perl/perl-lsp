@@ -647,7 +647,7 @@ impl WayTree {
 /// One value read at `at`, where control comes out past every gate of any
 /// one of `ways`.
 fn one_of(ways: Vec<Vec<Gate>>, at: Point) -> Vec<JoinArm> {
-    let path = |gates| JoinArm { at, arm: None, untaken: None, from: None, gates, mute: false, jumps: None };
+    let path = |gates| JoinArm { at, arm: None, untaken: None, from: None, gates, mute: false, jumps: None, carried: None };
     match ways.iter().any(Vec::is_empty) {
         true => vec![path(Vec::new())],
         false => ways.into_iter().map(path).collect(),

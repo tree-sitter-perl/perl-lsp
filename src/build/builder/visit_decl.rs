@@ -1671,6 +1671,9 @@ impl<'a> Builder<'a> {
             );
             let from = crate::cst::declaration_in_force_from(self.syntax, node);
             self.symbols.edit(sym_id, |s| *s.in_force = Some(from));
+            if decl_kind == DeclKind::State {
+                self.symbols.edit(sym_id, |s| *s.flags |= SymbolFlags::STATIC);
+            }
             // A field's declaration facts ride the closed flag set (rule
             // #12): the attribute spellings become flags here, once, and
             // stay on the symbol as display text.
@@ -1697,9 +1700,9 @@ impl<'a> Builder<'a> {
             }
             // A lexical declared bare starts empty, so the writes that
             // follow grow it from nothing: an array or hash with nothing in
-            // it, a scalar undef. A `state` one holds what the last call
-            // left, so only its first run starts empty.
-            if decl_kind == DeclKind::My && !assigned {
+            // it, a scalar undef. A `state` one starts so on its first run,
+            // and on each later one as the last run left it (`body_joins`).
+            if matches!(decl_kind, DeclKind::My | DeclKind::State) && !assigned {
                 let empty = match sigil {
                     '$' => Some(StatedType::null()),
                     '@' => Some(StatedType::tuple_of(Vec::new(), ListForm::Values)),

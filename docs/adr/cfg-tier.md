@@ -222,6 +222,50 @@ and the solver's least fixed point is reached. Completion reads the same
 joins: a local first written further down a loop's body is offered at its
 top, where a later pass carries it (`FileAnalysis::in_completion_view`).
 
+### Everything that comes round again
+
+A write reaches code above it wherever control, or the value, comes back
+there. Each way back feeds a join where it arrives, and the solver above takes
+the cycle; there is no other mechanism.
+
+| What comes back | Where it lands | Declared by |
+|---|---|---|
+| a loop's next pass, a `continue` block, a `for`'s step | the loop's `Head` | `@ctl.loop*`, `@ctl.loop.step` |
+| `redo` | the head of the loop or block | `@ctl.leave.redo` |
+| a callback run per element, a comprehension's element, an `s///e` | the head of a loop no jump leaves | `@ctl.loop.through` |
+| `goto` | the statement it names | `@ctl.landing` |
+| a jump out of a `try` with a `finally` | where the jump goes, as the `finally` left it | `@ctl.try.finally` |
+| a local kept between runs (`state`, a function's `static`) | past its declaration | `SymbolFlags::STATIC` |
+| a variable bound outside a sub, a closure or a recursion that writes it | the body's `Entry` | `@ctl.body` |
+
+**Jumps to a label.** A `goto` lands on a statement of its own callable,
+ahead or behind, across any construct, so a label is no construct: each one a
+jump may land on joins every place the callable writes
+(`JoinPlan::landing_joins`), fed by control running into it and by one join
+of every jump to a label of that callable. The jumps are joined once so that
+L labels and J jumps cost a place L + J and not L × J, and a label also reads
+what jumps to its neighbours carry: wider than the source, never narrower. A
+`goto` that computes its name is one more such jump. A label whose code says
+nothing of a place before the next label joins nothing for it. Code past a
+leave is reached again from a label below it, so a leave ahead of one does not
+end the arm or the body around both. A label the callable does not hold
+(Perl looks for one in the callers too) is not followed. `goto &f` is a
+`return`.
+
+**A jump through a `finally`.** `break`, `continue`, `redo` and `goto` run the
+`finally` of every `try` they leave, innermost first (`Crossed`). The jump is a
+path into the first, each one's end is a path into the next, and the jump
+arrives as the last one left the place.
+
+**Locals that keep their value.** The declaration's own write is made by the
+first run alone. Past it the local holds that value or what another run left
+(`kept_joins`): the value at the end of the code around the declaration, at
+each statement that leaves it, and ahead of each assignment that replaces the
+whole value, for a run that died before it. The arms are ends of the run, not
+its writes: an arm per write is a system of every write against every key. One
+whose variable the file hands on by reference starts each run open, and a PHP
+`static` a call follows reads open past the call.
+
 ### How a loop's join is solved
 
 A loop head's recurring arms, and a frame that recurs, are chased once with

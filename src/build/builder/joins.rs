@@ -6,7 +6,7 @@
 
 use super::control::ReturnsFrom;
 use super::*;
-use crate::model::file_analysis::{body_joins, Asked, BoundWrite, Binding, BranchJoin, Construct, ControlKind, JoinPlan, Laid, Mentions, Minted, Place, Proofs, Reach, Stored, Touches, WriteSite, WrittenAt, Writes, Written};
+use crate::model::file_analysis::{body_joins, kept_joins, Asked, BoundWrite, Binding, BranchJoin, Construct, ControlKind, JoinPlan, Laid, Mentions, Minted, Place, Proofs, Reach, Stored, Touches, WriteSite, WrittenAt, Writes, Written};
 use crate::model::witnesses::{JoinRole, Witness, WitnessAttachment};
 use std::collections::{HashMap, HashSet};
 
@@ -50,6 +50,8 @@ impl<'a> Builder<'a> {
             .iter()
             .map(|&(n, ..)| n)
             .chain(seeds.iter().map(|g| g.construct))
+            // A jump by name reaches writes it is nowhere near.
+            .chain(self.syntax.file_nodes_of_kind(&[Kind::GotoExpression, Kind::StatementLabel]).into_iter().map(|n| n.ts()))
             .filter(|&n| self.syntax.root_of(n) == Some(main))
             .flat_map(|n| {
                 // A node seen has had what is around it seen.
@@ -160,7 +162,7 @@ impl<'a> Builder<'a> {
         // does.
         let writes: Vec<BoundWrite> = writes
             .into_iter()
-            .chain(call_writes.iter().map(|(n, _, b)| (*n, b)).chain(name_writes.iter().map(|w| (w.site, &w.binding))).filter_map(|(call, binding)| {
+            .chain(call_writes.iter().chain(&self.alias_part_writes).map(|(n, _, b)| (*n, b)).chain(name_writes.iter().map(|w| (w.site, &w.binding))).filter_map(|(call, binding)| {
                 let at = node_to_span(call).end;
                 let scope = self.scope_of(call);
                 match binding {
@@ -169,8 +171,16 @@ impl<'a> Builder<'a> {
                 }
             }))
             .collect();
+        // An escape hands on what the variable holds, which the next run
+        // finds as this one left it. The variable itself is handed on by a
+        // reference to it, whose writes are laid on it (`name_writes`).
+        let handed = self.key_writes.iter().filter(|w| w.escapes()).filter_map(|w| match self.binding_of(&w.var_text, w.span.start, w.scope).0 {
+            Binding::Lexical(sym) => Some(BoundWrite { sym, at: w.span.start, scope: w.scope, target: None, reassigns: false, value: None, part: true }),
+            _ => None,
+        });
+        let kept: Vec<BoundWrite> = writes.iter().copied().chain(handed).collect();
         let body_facts: Vec<Witness> =
-            effect_arms.into_iter().chain(body_joins(&self.scopes, &self.symbols, &view.bodies, self.refs.every(), &writes)).collect();
+            effect_arms.into_iter().chain(body_joins(&self.scopes, &self.symbols, &view.bodies, self.refs.every(), &writes)).chain(kept_joins(&self.scopes, &self.symbols, &view, &kept, &HashSet::new())).collect();
         if assignments.is_empty() && seeds.is_empty() {
             for w in body_facts {
                 self.push_witness(w);

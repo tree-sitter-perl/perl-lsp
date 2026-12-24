@@ -2209,7 +2209,8 @@ impl SkeletonAnalysis {
             .map(|w| crate::model::file_analysis::PartWrite { name: w.var_text.clone(), scope: w.scope, at: w.span.start, token: w.span })
             .collect();
         let guards = guard_facts(&fa, guards, guard_places, std::mem::take(&mut self.control_bounds), disturbances.as_ref(), &untraced);
-        fa.assemble_joins(&std::mem::take(&mut self.control), guards, disturbances.as_ref(), member_stores, &parts, &untraced);
+        let handed_on = crate::model::file_analysis::handed_on(key_writes.iter().zip(bindings.iter().map(|(b, _)| b)));
+        fa.assemble_joins(&std::mem::take(&mut self.control), guards, disturbances.as_ref(), member_stores, &parts, &untraced, &handed_on);
         // Seal base_*_count so a later enrich pass (the CLI/--batch path
         // runs it unconditionally) truncates to the FULL analysis, not to
         // zero — otherwise enrichment wipes every pack-language symbol.

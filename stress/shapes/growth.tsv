@@ -138,3 +138,7 @@ OnePackage	--check	edges.names_fed
 OnePackage	--check	work.steps
 OnePackage	--check	work.bytes
 LongChainPhp	--check	memory.peak_kb
+Labels	--check	bag.rebuild_index_witnesses
+Labels	--check	work.steps
+KeptKeys	--check	work.steps
+KeptKeys	--check	hop.

@@ -1627,6 +1627,12 @@ impl Symbol {
         self.presentation.hide_in_outline
     }
 
+    /// A local bound once for every run of the code around it, so a run finds
+    /// what the last one left (Perl's `state`, a function's `static`).
+    pub fn keeps_its_value(&self) -> bool {
+        self.kind == SymKind::Variable && self.flags.contains(SymbolFlags::STATIC)
+    }
+
     /// A global this file only mentions (`DeclKind::Mention`): its uses
     /// bind to it, but it declares nothing here.
     pub fn is_mention(&self) -> bool {

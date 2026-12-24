@@ -583,6 +583,16 @@
 (for_statement right: (_) @ctl.loop.list) @ctl.loop
 (while_statement alternative: (else_clause body: (_) @ctl.else)) @ctl.loop
 (for_statement alternative: (else_clause body: (_) @ctl.else)) @ctl.loop
+; A comprehension runs its element once per item, past what its first `for`
+; iterates; no jump is written in one.
+[(list_comprehension body: (_) @ctl.loop.body)
+ (set_comprehension body: (_) @ctl.loop.body)
+ (dictionary_comprehension body: (_) @ctl.loop.body)
+ (generator_expression body: (_) @ctl.loop.body)] @ctl.loop.through
+[(list_comprehension body: (_) . (for_in_clause right: (_) @ctl.loop.list))
+ (set_comprehension body: (_) . (for_in_clause right: (_) @ctl.loop.list))
+ (dictionary_comprehension body: (_) . (for_in_clause right: (_) @ctl.loop.list))
+ (generator_expression body: (_) . (for_in_clause right: (_) @ctl.loop.list))] @ctl.loop.through
 ; A try runs its body; where the body unwinds, an except; where it
 ; completes, its else; past them all, its finally.
 (try_statement body: (_) @ctl.try.body) @ctl.try

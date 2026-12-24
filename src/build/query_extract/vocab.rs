@@ -484,6 +484,8 @@ spelled! {
         /// (`last OUTER`): a jump with a name leaves the nearest construct
         /// carrying it.
         Label = "label",
+        /// A statement a `goto` lands on by the name it carries (`label`).
+        Landing = "landing",
         /// How many enclosing constructs a jump leaves (php's `break 2`).
         Levels = "levels",
         /// The statement a position's chain is, where that is not the node

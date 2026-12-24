@@ -1088,8 +1088,11 @@
 (throw_statement) @ctl.leave.throw
 (continue_statement) @ctl.leave.continue
 (break_statement) @ctl.leave.break
-; A bare block's statements run where it stands.
-(compound_statement) @flow.block
+; A `goto` lands on the statement of its function that its name labels.
+(goto_statement label: (_) @ctl.label) @ctl.leave.jump
+(labeled_statement label: (_) @ctl.label) @ctl.landing
+; A bare block's statements run where it stands, and so does a labelled one.
+[(compound_statement) (labeled_statement)] @flow.block
 
 ; How a call to a function ends is how its body does; a call a statement
 ; runs (the statement itself, or the value an assignment or a declaration

@@ -536,6 +536,7 @@
 (foreach_statement . (variable_name (name) @flow.escape) (by_ref))
 (foreach_statement . (variable_name (name) @flow.escape) (pair (by_ref)))
 (anonymous_function_use_clause (by_ref (variable_name (name) @flow.escape)))
+(array_element_initializer (by_ref (variable_name (name) @flow.escape)))
 
 ; Parentheses hold the value they wrap.
 ((parenthesized_expression (_) @expr.wrapper.inner) @expr.wrapper
@@ -786,6 +787,9 @@
 (return_statement) @ctl.leave.return
 (continue_statement (integer)? @ctl.levels) @ctl.leave.continue
 (break_statement (integer)? @ctl.levels) @ctl.leave.break
+; A `goto` lands on the statement of its function that its name labels.
+(goto_statement (name) @ctl.label) @ctl.leave.jump
+(named_label_statement (name) @ctl.label) @ctl.landing
 (exit_statement) @ctl.leave.exit
 (expression_statement (throw_expression)) @ctl.leave.throw
 ((expression_statement

@@ -3178,3 +3178,14 @@ fn a_staticmethod_among_other_decorators_has_no_receiver() {
     assert!(!receiver("self"));
     assert!(receiver("this"));
 }
+
+#[cfg(feature = "python")]
+#[test]
+fn a_comprehension_runs_its_element_for_each_item() {
+    let fa = crate::build::language_driver::LanguageRegistry::compiled()
+        .for_path(std::path::Path::new("t.py"))
+        .unwrap()
+        .analyze("class B:\n    pass\ndef f(xs):\n    h = []\n    r = [h.append(B()) for i in xs]\n    return h\n");
+    let h = fa.inferred_type_via_bag("h", tree_sitter::Point::new(5, 11)).map(|t| fa.render_type(&t));
+    assert_eq!(h.as_deref(), Some("list[B|…]"));
+}

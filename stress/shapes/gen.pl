@@ -249,3 +249,15 @@ for my $n (1000, 4000) {
     my $calls = join '', map { "\n    ->where('col$_', 'value$_')" } 1 .. $n;
     emit_as("LongChainPhp$n.php", "<?php\nfunction build(\$q) {\n    return \$q$calls;\n}\n");
 }
+
+# N labels in one sub, each jumped to, over N variables written past one of
+# them: a join at every label for every variable is N times N.
+for my $n (100, 400) {
+    emit("Labels$n", "sub run {\n    my (\$c) = \@_;\n" . join('', map { "    my \$v$_ = $_;\n" } 0 .. $n - 1) . join('', map { "    L$_: \$v$_ = Labels->new if \$c == $_;\n    goto L$_ if \$c > $_;\n" } 0 .. $n - 1) . "    return \$v0;\n}\n");
+}
+
+# A hash one sub keeps between calls, each of its N keys written from
+# another: what the last call left is read by every one of them.
+for my $n (50, 200) {
+    emit("KeptKeys$n", "use feature 'state';\nsub run {\n    my (\$c) = \@_;\n    state \$s;\n" . join('', map { "    \$s->{k$_} = \$s->{k@{[$_ * 7 % $n]}} if \$c == $_;\n" } 0 .. $n - 1) . "    return \$s;\n}\n");
+}
