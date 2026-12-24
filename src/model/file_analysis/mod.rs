@@ -1134,6 +1134,8 @@ mod shape_stress_tests;
 #[cfg(test)]
 mod safe_cuts_tests;
 #[cfg(test)]
+mod store_afresh_tests;
+#[cfg(test)]
 mod join_law_tests;
 #[cfg(test)]
 mod dispatch_tests;
