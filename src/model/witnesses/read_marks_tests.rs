@@ -179,18 +179,14 @@ const GROWS_IN_A_LOOP: &str = "package T;\n\
 #[test]
 fn an_answer_does_not_turn_on_what_the_memo_held() {
     let fa = analyze(GROWS_IN_A_LOOP);
-    let fresh_called = traced(&fa, "T", "parse", called()).0;
-    let fresh_plain = traced(&fa, "T", "parse", Ask::default()).0;
-    assert_eq!(fresh_called, ReducedValue::Type(InferredType::ArrayRef), "control: the list the loop grows is no empty tuple");
-    {
+    // The list the loop grows is no empty tuple, whichever question the memo filed first.
+    let grown = ReducedValue::Type(InferredType::ArrayRef);
+    for first_called in [false, true] {
         let _scope = FoldMemoScope::enter();
-        assert_eq!(traced(&fa, "T", "parse", Ask::default()).0, fresh_plain);
-        assert_eq!(traced(&fa, "T", "parse", called()).0, fresh_called, "asked after the uncalled body");
-    }
-    {
-        let _scope = FoldMemoScope::enter();
-        assert_eq!(traced(&fa, "T", "parse", called()).0, fresh_called);
-        assert_eq!(traced(&fa, "T", "parse", Ask::default()).0, fresh_plain, "asked after the call");
+        let asks = if first_called { [called(), Ask::default()] } else { [Ask::default(), called()] };
+        for ask in asks {
+            assert_eq!(traced(&fa, "T", "parse", ask).0, grown, "call asked first: {first_called}");
+        }
     }
 }
 
@@ -211,7 +207,7 @@ const AUDITED: &str = "package C;\n\
 /// only in binders the answer says it did not read, is that question's
 /// answer too, in value and in effect; and no read is lost on the way.
 #[test]
-fn recorded_reads_cover_every_binder_an_answer_turns_on() {
+fn fuzz_recorded_reads_cover_every_binder_an_answer_turns_on() {
     let fa = analyze(AUDITED);
     let names = ["new", "me", "tagged", "group", "siblings", "before", "parse"];
     let (_, tally) = read_audit::with_audit(|| {
