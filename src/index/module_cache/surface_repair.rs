@@ -23,7 +23,7 @@ pub fn paths_needing_surface_repair(conn: &Connection) -> Vec<String> {
             return Vec::new();
         }
     };
-    let rows = stmt.query_map(params![super::extract_version(), super::surface_version()], |r| {
+    let rows = stmt.query_map(params![super::EXTRACT_VERSION, super::surface_version()], |r| {
         r.get::<_, String>(0)
     });
     match rows {
@@ -41,7 +41,7 @@ fn row_depth(conn: &Connection, path: &str) -> crate::model::surface::SurfaceDep
     let only_dependency = conn
         .query_row(
             sql::MODULE_ONLY_DEPENDENCY.registered(),
-            params![path, super::extract_version()],
+            params![path, super::EXTRACT_VERSION],
             |r| r.get::<_, bool>(0),
         )
         .unwrap_or(false);

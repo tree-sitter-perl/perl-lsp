@@ -7,9 +7,6 @@ another slot never types it. Math::BigFloat and Math::BigInt spend nearly all
 their time typing right sides nobody reads (cloud box, 2026-12-16:
 BigFloat 151 s eager vs 34 s lazy, BigInt 21 s lazy).
 
-`PERL_LSP_LAZY_RHS=0` types every right side as it is laid: the control the
-lazy path is checked against.
-
 ## The term
 
 `InferredType::Lazy(LazyRhs)` (`model/witnesses/lazy.rs`): the write's

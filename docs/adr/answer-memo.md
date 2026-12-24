@@ -114,8 +114,7 @@ hoped term) is something the body can read beyond dispatch, so it stays the
 key; the ghost counters `recv_class.value_key.<why>` count those, and none
 fired on the files measured (2026-12-10). A top-level ask keeps the
 receiver its consumer passed: `query` settles it already, and the body's
-own calls meet under Self one level down. `PERL_LSP_RECV_CLASS=0` keys by
-the value, the A/B control.
+own calls meet under Self one level down.
 
 Measured 2026-12-10, `--check` hops (the `hop.*` counters): SQL::Abstract::Tree
 572,968 → 428,325, DBIx::Class::ResultSet 1,290,136 → 797,214, the same
@@ -201,15 +200,15 @@ invocant already named. Telling the two apart needs the value the callee
 would have computed for another receiver, which is the question itself.
 The cost is an answer filed as its receiver's that every receiver shares.
 
-**The read audit.** `PERL_LSP_READ_AUDIT=1` checks the record on real
-code, sharing nothing: where this memo holds an answer for the same
+**The read audit.** `read_audit::with_audit` checks the record in a test,
+sharing nothing: where this memo holds an answer for the same
 attachment, point and bag under other binders, the question is solved
 afresh and scored against it. A different value or effect where the stored
 reads name none of the differing binders is `read_audit.differs` /
 `effect_differs` (logged, with both keys); a difference in the reads alone
 is `reads_differ`; a query dropped holding a read is `lost_read`. An answer
 cut by the path is one path's and is only counted (`cut_same` /
-`cut_differs`). `read_marks_tests.rs` runs the same scoring in the suite.
+`cut_differs`). `read_marks_tests.rs` runs it.
 
 One difference the audit reports is not a read some site forgot, and in
 every case measured it leaves the value alone. The cycle guard's key
@@ -239,8 +238,7 @@ and its neighbours, asked under one scope in reverse order) answer with an
 added `Declarers(Member{C, _cursor, Holds})` exit and no residuals, where
 fresh they carry residuals `[C::cursor, D::cursor]` and no such exit;
 forward order matches fresh throughout, and switching off each layer's own
-sharing (`PERL_LSP_READ_ARGS`, `PERL_LSP_RECV_CLASS`, `PERL_LSP_LOOP_STOPS`,
-`PERL_LSP_SAFE_CUTS`) leaves the count at 36. The value is the same, but
+sharing leaves the count at 36. The value is the same, but
 the residuals decide whether the bake can mint a `Link`
 (`query_with_residuals`), so for such a callable the bake's choice between
 `Link` and `OpenNone` moves with ask order, and the fresh walk that never
@@ -259,7 +257,7 @@ A question that misses its own key is served a clean answer filed there
 under binders it agrees with on every one that answer read, and the hit
 replays the answer's effect as an exact hit does: a solve that never read
 its arguments answers every call whose arguments alone differ. It is the
-rule the audit checks, so under `PERL_LSP_READ_AUDIT=1` the found answer
+rule the audit checks, so under the audit the found answer
 is scored against a fresh solve instead of served. The index holds an
 entry per memo entry, charged to the memo's bytes, and goes with it.
 
@@ -275,9 +273,7 @@ other binders the audit finds no such difference on the corpora measured.
 Measured 2026-12-10, `--check` hops: SQL::Abstract::Tree 428,325 →
 418,116, DBIx::Class::ResultSet 797,214 → 790,793; the families whose
 shared answers hold a pass round (registry, tokenizer) lose a quarter of
-their hops, the rest a constant. `PERL_LSP_READ_ARGS=0` keys by the whole
-question only, and leaves the session's candidate answers without their
-effect: the A/B control.
+their hops, the rest a constant.
 
 ## Slot owners
 
@@ -333,9 +329,7 @@ not stored; an entry is served only to a chase whose guards it would meet
 none of, depths counted from where it is asked, and its guards are added
 to that chase's, so an enclosing walk is judged by them too. A served
 answer is therefore the one a fresh walk gives there. Walks that checked
-more than 512 guards are not stored. Under `PERL_LSP_FOLD_MEMO_EQUIV=1`
-every hit is walked again with the memo off and compared
-(`key_owners.memo.equiv.agree` / `differ`).
+more than 512 guards are not stored.
 
 ## Query budgets
 
@@ -448,9 +442,9 @@ asker's budget.
   questions handed over. No real query measured comes near the 32M default
   even overcharged (ResultSet's largest query walks 95K cold and no query
   there is charged more than 13x its cold walk, so none passes about 1.3M),
-  so at the defaults this moves no cut. The check is `PERL_LSP_BUDGET_COLD=1`, which takes a
-  shared answer only when the asking query made it, against the same run
-  without it. Measured 2026-12-10 (one thread, unbounded): SQL::Abstract::Tree
+  so at the defaults this moves no cut. Measured 2026-12-10, taking a
+  shared answer only when the asking query made it against the same run
+  without that (one thread, unbounded): SQL::Abstract::Tree
   at 4M work, all 1729 queries charged exactly their cold walk;
   stages-1's `--equiv-dump` total within 0.5%; clique-5 `--check` total
   +14%, worst query +46%; DBIx::Class::ResultSet `--check` 88% of queries
@@ -521,13 +515,10 @@ asker's budget.
   whole-project run some queries cost differently run to run.
 - **Tuning.** `--query-work N` / `--query-bytes N` (`unbounded` for either),
   or `PERL_LSP_QUERY_WORK` / `PERL_LSP_QUERY_BYTES` beneath them. Both
-  `unbounded` is the layer off, the A/B control. Every switch that steers
-  an answer (`PERL_LSP_SAFE_CUTS`, `PERL_LSP_RECV_CLASS`,
-  `PERL_LSP_READ_ARGS`, `PERL_LSP_LOOP_STOPS`, `PERL_LSP_BUDGET_COLD`) is in
-  the keys of the stored rows, the persisted Surfaces and the warm
-  stubs, and `SAFE_CUTS`, whose `callbacks` cut the builder reads, in the
-  blobs' extract version, so an A/B run against a warm cache neither reads
-  the default run's stores nor leaves its own for the default run. `budget.cut.<lane>.<kind>`
+  `unbounded` is the layer off. The budgets are in the keys of the stored
+  rows, the persisted Surfaces and the warm stubs, so a run under other
+  budgets against a warm cache neither reads the default run's stores nor
+  leaves its own for the default run. `budget.cut.<lane>.<kind>`
   counts each cut query by the lane that ran out and its attachment's kind;
   `PERL_LSP_BUDGET_TRACE=<file>` writes one line per top-level query (work,
   bytes, the lane that cut it, its milliseconds, the millisecond the cut
@@ -545,18 +536,11 @@ asker's budget.
 
 ## Equivalence
 
-`PERL_LSP_FOLD_MEMO_EQUIV=1 cargo test` rebuilds every file the suite
-touches with the memo off and asserts the analyses agree, and re-asks the
-Surface at encode time with a memo open and with none
-(`without_fold_memo` sets an enclosing scope's memo aside, or the control
-would read the answers it checks). The two passes over a
-finished analysis — the receiver stamp and diagnostics, the latter under the
-module index — re-run with no memo and no resolution session and compare
-(`check_pass_equiv`, `fold_memo.equiv.pass_agree` / `pass_differ`); a control
-that the budget cut is incomplete and is skipped
-(`pass_control_truncated`). On a
-real run the encode-time check counts `fold_memo.equiv.agree` /
-`fold_memo.equiv.differ` and logs a difference.
+Named tests hold a shared answer to the unshared one on the inputs that
+once told them apart (`query_pass_tests.rs`, `held_key_nav_tests.rs`):
+`without_fold_memo`, test-only, runs the control with the memo off and an
+enclosing scope's memo set aside, or the control would read the answers it
+checks. Nothing outside `cargo test` turns the memo off.
 
 ## Cost
 

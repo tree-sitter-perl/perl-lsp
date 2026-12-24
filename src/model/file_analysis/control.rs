@@ -1492,10 +1492,10 @@ pub fn body_joins(
         // body the variable holds what it held where the body was made, its
         // parts open, rather than each write read back through the body's
         // own entry, which every later read of the place would wait on.
-        let opens = !body.hoisted && crate::model::witnesses::safe_cuts::safe_cut(crate::model::witnesses::safe_cuts::SafeCut::Callbacks);
+        let opens = !body.hoisted;
         let (opened, kept): (Vec<&BoundWrite>, Vec<&BoundWrite>) = by_body[&key].iter().partition(|w| opens && w.part);
         let role = if opened.is_empty() { JoinRole::Writes } else { JoinRole::WritesOpen };
-        let shared = body.hoisted && opened.is_empty() && shared_writes_join();
+        let shared = body.hoisted && opened.is_empty();
         // The shared join is named by where the variable is bound: an empty
         // span there, which no read sits in (a read inside `of` is the
         // body's own, which a per-body join leaves out).
@@ -1520,13 +1520,6 @@ pub fn body_joins(
         out.extend(kept.iter().map(|w| arm(&join, sid, w.at, w.value)));
     }
     out
-}
-
-/// `PERL_LSP_SHARED_WRITES=0`: one `Writes` join per named sub (the A/B
-/// control).
-fn shared_writes_join() -> bool {
-    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *V.get_or_init(|| std::env::var("PERL_LSP_SHARED_WRITES").as_deref() != Ok("0"))
 }
 
 /// Where each write made inside a later-running body stops holding: the

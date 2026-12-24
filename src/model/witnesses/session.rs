@@ -181,20 +181,6 @@ pub struct ResolutionSession {
     owns: bool,
 }
 
-/// Run `f` with no session open, the enclosing one set aside and restored
-/// on drop: the fold memo's control arm, whose answers must not come back out
-/// of a session the shared arm filled.
-pub(crate) fn without_session<R>(f: impl FnOnce() -> R) -> R {
-    struct Restore(Option<SessionState>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            SESSION.with(|s| *s.borrow_mut() = self.0.take());
-        }
-    }
-    let _restore = Restore(SESSION.with(|s| s.borrow_mut().take()));
-    f()
-}
-
 impl ResolutionSession {
     /// Open a session for `idx`. `None` (no cross-file index) opens
     /// nothing: every memoizable consult goes through a lookup.
@@ -415,7 +401,7 @@ pub(super) fn visible_def_candidates(
 /// one served without it are two effects for one question, and the read
 /// audit then sees a binder difference that is only this memo's.
 /// `None`: no walk made it (a baked answer, a pre-filter skip, a sweep
-/// verdict), or the read-keyed layer is off (`registry::read_keyed_on`).
+/// verdict).
 #[derive(Clone)]
 pub(super) struct CandidateAnswer {
     pub value: Arc<ReducedValue>,
@@ -614,12 +600,10 @@ thread_local! {
 pub struct SweepReceivers(());
 
 impl SweepReceivers {
-    /// Open the memo. `PERL_LSP_NO_SWEEP_RECEIVERS=1` leaves it shut (A/B).
+    /// Open the memo.
     pub fn open() -> Self {
-        if std::env::var("PERL_LSP_NO_SWEEP_RECEIVERS").as_deref() != Ok("1") {
-            if let Ok(mut slot) = SWEEP_RECEIVERS.write() {
-                *slot = Some(SweepReceiverMemo::default());
-            }
+        if let Ok(mut slot) = SWEEP_RECEIVERS.write() {
+            *slot = Some(SweepReceiverMemo::default());
         }
         SweepReceivers(())
     }

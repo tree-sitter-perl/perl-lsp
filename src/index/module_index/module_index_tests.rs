@@ -2023,16 +2023,12 @@ fn residency_is_a_ladder_so_a_bag_view_always_carries_its_rows() {
 
 /// `for_strip` is the one place the "rows only once the blob can rehydrate
 /// them" rule lives — it used to be `let strip_rows = strip_bag && rows_ok`
-/// written out at each tier. Eviction off means whole regardless of
-/// `rows_ok`; rows_ok false never yields a rows strip.
+/// written out at each tier. `rows_ok` false never yields a rows strip.
 #[test]
 fn for_strip_never_yields_rows_without_bag() {
     use crate::model::file_analysis::Residency;
-    for rows_ok in [false, true] {
-        assert_eq!(Residency::for_strip(false, rows_ok), Residency::Whole);
-    }
-    assert_eq!(Residency::for_strip(true, false), Residency::RowsOnly);
-    assert_eq!(Residency::for_strip(true, true), Residency::Skeleton);
+    assert_eq!(Residency::for_strip(false), Residency::RowsOnly);
+    assert_eq!(Residency::for_strip(true), Residency::Skeleton);
 }
 
 /// An enriched copy must carry the flags that describe the analysis it came
@@ -3272,11 +3268,9 @@ fn a_returned_class_lands_when_a_read_reaches_it() {
     idx.request_demand_of(&fa);
     idx.wait_idle();
     assert!(idx.get_cached("Maker", Acquire::Land).is_some());
-    let eager = crate::model::witnesses::eager_deps();
-    assert_eq!(
-        idx.get_cached("Made", Acquire::Land).is_some(),
-        eager,
-        "landing Maker descends into the class its sub returns only under PERL_LSP_EAGER_DEPS"
+    assert!(
+        idx.get_cached("Made", Acquire::Land).is_none(),
+        "landing Maker does not descend into the class its sub returns"
     );
 
     // A one-shot run's reads wait in place: the read that reaches Made asks
