@@ -1959,8 +1959,15 @@ impl<'v> TypeRender<'v> {
             InferredType::Unknown | InferredType::Pending { .. } | InferredType::Lazy(_) => self.tag_label("unknown"),
             InferredType::Never => self.tag_label("never"),
             InferredType::Union(arms) => {
-                let arms: Vec<TypeLabel> = arms.iter().map(|a| self.fmt(a)).collect();
-                TypeLabel::join(arms, "|")
+                // two strings that name different subjects read alike
+                let mut labels: Vec<TypeLabel> = Vec::with_capacity(arms.len());
+                for a in arms.iter() {
+                    let l = self.fmt(a);
+                    if !labels.contains(&l) {
+                        labels.push(l);
+                    }
+                }
+                TypeLabel::join(labels, "|")
             }
             InferredType::Open(known) => self.fmt(known).then_str("|…"),
             InferredType::Rec(r) => self.fmt_def(r.clone(), r.root()),

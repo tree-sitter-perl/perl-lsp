@@ -28,6 +28,13 @@ pub enum Subsumption {
 pub trait TypeOrder {
     /// `child` is `ancestor` or inherits from it.
     fn isa(&self, child: &str, ancestor: &str) -> bool;
+    /// `ancestor` takes in an object of `child` where they join: `child` is
+    /// it or inherits from it, and not the other way round too. Two classes
+    /// that inherit from each other (Perl refuses them at the first method
+    /// call) are two values, or the answer would be whichever was met last.
+    fn takes_in(&self, ancestor: &str, child: &str) -> bool {
+        child == ancestor || (self.isa(child, ancestor) && !self.isa(ancestor, child))
+    }
     /// The one least class every class in `classes` is an instance of;
     /// `None` when there is none or it is not unique.
     fn common_class(&self, classes: &[&str]) -> Option<String>;

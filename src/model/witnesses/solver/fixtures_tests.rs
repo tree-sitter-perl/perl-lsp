@@ -591,3 +591,47 @@ fn a_part_of_an_object_held_whole_reads_as_a_class_s_does() {
         }
     }
 }
+
+/// A join that changes a value raises its rank (`Store::commit` asserts it in
+/// every build), however many strings, values held whole and classes one arm
+/// takes in.
+#[test]
+fn the_rank_rises_over_every_name_a_join_drops() {
+    use crate::model::file_analysis::{opaque_text, InferredType as T, Mark, ParametricType, RefTagFn, Span};
+    use crate::solver::solve::Rng;
+    let tag = |row: usize, names: Option<&str>| {
+        let p = tree_sitter::Point { row, column: 0 };
+        T::RefTagOf { subject: None, site: Span { start: p, end: p }, via: RefTagFn::Ref, of: None, names: names.map(|c| Box::new(T::ClassName(c.into()))) }
+    };
+    let classes = ["Twig", "Leaf", "Sib", "Node"];
+    let under = |x: &str, y: &str| matches!((x, y), ("Twig", "Leaf" | "Node") | ("Leaf" | "Sib", "Node"));
+    let mut rng = Rng(5);
+    for ordered in [false, true] {
+        let mut s = graph::Store::with_config(graph::SolveConfig { rules: graph::LangRules { class_name_is_class: true, ..graph::LangRules::PERL }, ..graph::SolveConfig::new(&SOLVER_RULES) });
+        if ordered {
+            assert!(s.order_classes(&classes.map(String::from), &mut |x, y| under(x, y)));
+        }
+        let held = |s: &mut graph::Store, t: T| {
+            let text = opaque_text(&t).expect("a closed value has a spelling");
+            s.opaque(&ty::Opaque::of(text, std::sync::Arc::new(t)))
+        };
+        let mut pool = vec![s.atom("String"), s.atom("Numeric"), held(&mut s, tag(1, None)), held(&mut s, tag(2, None))];
+        for (i, c) in classes.iter().enumerate() {
+            let mark = Mark { ns: "x".into(), key: "k".into(), value: "v".into(), scope: Default::default() };
+            pool.push(s.class(c));
+            pool.push(held(&mut s, T::FirstParam { package: c.to_string() }));
+            pool.push(held(&mut s, T::Parametric(ParametricType::Instance { base: c.to_string(), args: vec![] })));
+            pool.push(held(&mut s, T::branded(T::ClassName(c.to_string()), vec![mark])));
+            pool.extend((0..4).map(|k| held(&mut s, tag(10 + 4 * i + k, Some(c)))));
+        }
+        let pool: Vec<graph::Val> = pool.into_iter().map(|n| s.force(n)).collect();
+        for _ in 0..4_000 {
+            let mut acc = graph::Val::default();
+            for _ in 0..10 {
+                let more = s.join_vals(&acc, &pool[(rng.next() % pool.len() as u64) as usize]);
+                assert!(more == acc || s.rank(&more) > s.rank(&acc), "{:?} -> {:?}\n  {acc:?}\n  {more:?}", s.rank(&acc), s.rank(&more));
+                acc = more;
+            }
+        }
+    }
+}
