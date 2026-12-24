@@ -1,6 +1,9 @@
 //! What a use, a guard or an expected type asks of a value.
 
+use super::super::join::{fit, Fit};
 use super::super::{Kinds, Value};
+use crate::solver::graph::NeedRep;
+use crate::solver::order::TypeOrder;
 
 /// What a value says of being undef where it is read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,5 +38,42 @@ impl<K: Kinds> Value<K> {
     /// of several.
     pub fn is_settled(&self) -> bool {
         !matches!(self, Value::Union(_) | Value::Open(_) | Value::Unknown)
+    }
+
+    /// Whether this is a value to offer where `expected` is taken: every
+    /// defined arm the value is known to have fits it ([`fit`]), an object of
+    /// a class or of one under it included. For ranking what a reader may
+    /// mean, never for a warning: an undef arm and an open value's `…` are
+    /// passed over, where a proof would stop at them.
+    pub fn suits(&self, expected: &Value<K>, order: &dyn TypeOrder) -> bool {
+        // An invocant and an object of its class are two arms to a join, and
+        // one object to whoever passes it.
+        let is_one = |arm: &Value<K>| {
+            arm.class_name().is_some_and(|c| {
+                expected.receiver_arms().iter().filter_map(Value::class_name).any(|e| order.isa(c, e))
+            })
+        };
+        let arms = self.receiver_arms();
+        expected.is_known()
+            && !arms.is_empty()
+            && arms.iter().all(|a| a.is_known() && (is_one(a) || fit(a, expected, order) == Fit::Yes))
+    }
+
+    /// Which kinds of reference the value's defined arms are, each once: how
+    /// a `->` after it may go on. An object names none, whatever holds it.
+    pub fn reference_kinds(&self) -> Vec<NeedRep> {
+        let mut kinds = Vec::new();
+        for arm in self.receiver_arms() {
+            let kind = match arm {
+                a if a.is_array_shaped() => NeedRep::Array,
+                a if a.is_hash_shaped() => NeedRep::Hash,
+                Value::CodeRef { .. } => NeedRep::Code,
+                _ => continue,
+            };
+            if !kinds.contains(&kind) {
+                kinds.push(kind);
+            }
+        }
+        kinds
     }
 }

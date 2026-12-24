@@ -67,11 +67,13 @@ enum Slot {
   The slot picks the question; the seams answer it. No slot ever
   enumerates names itself.
 - **`Slot::expected_type()`** — the type-constrained completion hook:
-  `ArgPosition` (param type at index) and comparison-shaped slots
-  (`op_type == |` → the field's DOMAIN) return the expected
-  `InferredType`; everything else `None`. Consumed by completion ranking
-  at both the backend and symbols call sites, which reorder candidates by
-  matching type.
+  `ArgPosition` (what the parameter at the index takes, whichever file
+  declares the sub: `FileAnalysis::taken_type`) and comparison-shaped slots
+  (`op_type == |` → the field's DOMAIN) return the expected type;
+  everything else `None`. Completion lifts each candidate whose value
+  `suits` it: every defined arm fits, a subclass under its class included.
+  That is a ranking, not a proof, so an undef arm or an open value's `…`
+  is passed over where a warning would stop.
 
 ## Loose-coupling / undo story (per the standing forks convention)
 
