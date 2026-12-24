@@ -830,6 +830,41 @@ fn an_override_never_inherits_the_parents_return_type() {
     );
 }
 
+/// The first class that defines a method is the one the call runs, whatever
+/// its body returns: one that types nothing never hands the question on to a
+/// parent it hides.
+#[test]
+fn an_override_that_types_nothing_still_hides_the_parents() {
+    let par = "package Par;\nsub new { return bless {}, shift }\nsub conf { return 'path' }\n";
+    let bodies = [
+        ("an unresolved call", "sub conf { return Settings->load }"),
+        ("an empty body", "sub conf { }"),
+        ("a call that dies", "sub bye { die 'x' }\nsub conf { my $s = shift; return $s->bye }"),
+        ("a call of itself", "sub conf { my $s = shift; return $s->conf }"),
+        ("two that call each other", "sub back { my $s = shift; return $s->conf }\nsub conf { my $s = shift; return $s->back }"),
+    ];
+    for (shape, body) in bodies {
+        let fa = build_fa(&format!(
+            "{par}package Kid;\nour @ISA = ('Par');\n{body}\n\
+             package Below;\nour @ISA = ('Kid', 'Par');\npackage Plain;\nour @ISA = ('Par');\n1;\n"
+        ));
+        let shown = |class: &str| fa.find_method_return_type(class, "conf", None, Some(0)).filter(|t| t.is_known());
+        assert_eq!(shown("Kid"), None, "{shape}: the class that defines it");
+        assert_eq!(shown("Below"), None, "{shape}: a class below it, whose next parent types it");
+        assert_eq!(shown("Plain"), Some(InferredType::String), "{shape}: a class that inherits");
+    }
+}
+
+/// The class below a constructor that types nothing is still what the
+/// constructor builds.
+#[test]
+fn an_inherited_constructor_that_types_nothing_builds_the_class_asked() {
+    let fa = build_fa(
+        "package Par;\nsub new { return Settings->load }\npackage Kid;\nour @ISA = ('Par');\npackage main;\nmy $k = Kid->new;\n$k;\n1;\n",
+    );
+    assert_eq!(fa.inferred_type_via_bag("$k", Point::new(6, 0)), Some(InferredType::ClassName("Kid".into())));
+}
+
 fn parents_of(fa: &FileAnalysis, pkg: &str) -> Vec<String> {
     fa.declared_parents(pkg).to_vec()
 }
