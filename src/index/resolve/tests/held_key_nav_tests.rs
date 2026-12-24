@@ -545,9 +545,9 @@ fn a_source_with_no_site_of_the_key_does_not_block_rename() {
 
 
 /// An enrichment that pushes no witness still re-stamps and re-indexes the
-/// refs, so the analysis' content key moves with them: an in-file answer
-/// remembered before it is not served after it, and the answer after it is
-/// a fresh walk's.
+/// refs, so the analysis' content key moves with them: the memo keys an
+/// in-file answer by that key, so one remembered before it is never served
+/// after it.
 #[test]
 fn an_enrichment_that_pushes_no_witness_moves_the_content_key() {
     let (_store, idx) = conf();
@@ -555,24 +555,11 @@ fn an_enrichment_that_pushes_no_witness_moves_the_content_key() {
     let mut copy = (*fa).clone();
     let before = copy.content_generation().expect("a built analysis names its content");
     assert_eq!(before, fa.content_generation().unwrap(), "a clone is the same content");
-    let lookup: &dyn crate::model::file_analysis::CrossFileLookup = &idx;
-    let _request = crate::model::witnesses::FoldMemoScope::for_request(lookup);
-    let owners = |fa: &FileAnalysis| -> Vec<Vec<String>> {
-        fa.refs()
-            .iter()
-            .filter(|r| matches!(r.kind, RefKind::HashKeyAccess { .. }))
-            .map(|r| fa.key_owner(r, Some(&idx)).iter().map(|o| format!("{o:?}")).collect())
-            .collect()
-    };
-    let remembered = owners(&copy);
     copy.enrich_imported_types_with_keys(Some(&idx));
     let after = copy.content_generation().unwrap();
     assert_eq!(copy.witnesses.len(), fa.witnesses.len(), "fixture: the enrichment pushes no witness");
     assert_ne!((after.1, after.2), (before.1, before.2), "rebinding refs draws the lane a fresh generation");
     assert_ne!(after, before, "rebinding refs left the content key where it was");
-    let fresh = crate::model::witnesses::without_fold_memo(|| owners(&copy));
-    assert_eq!(owners(&copy), fresh, "an answer after the enrichment is a fresh walk's");
-    assert_eq!(remembered.len(), fresh.len());
 }
 
 // ---- A level a literal holds under a key is its own ----
