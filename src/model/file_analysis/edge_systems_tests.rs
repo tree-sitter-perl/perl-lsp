@@ -384,6 +384,21 @@ fn keys_that_share_one_system_are_cut_by_what_they_write() {
     assert!(few < many && few <= Some(MOST_COPIES), "{few:?} copies, then {many:?}");
 }
 
+/// Each call that may end the sub leaves one more arm of `$o`, and its
+/// equation names every arm before it. The keys of `$o` share those equations,
+/// so in a long sub what they write is many times the file, though the
+/// equations are few: such a file is cut, and a short one says every answer.
+#[test]
+fn equations_that_each_name_every_arm_before_them_are_cut_by_their_size() {
+    let answered = |lines: usize| {
+        let calls: String = (0..lines).map(|i| format!("h($o->{{b{i}}}) if $o->{{a{i}}};\n")).collect();
+        let fa = analyze(&format!("package S;\nsub f {{\nmy ($o) = @_;\n{calls}return 1;\n}}\n1;\n"));
+        fa.edge_answers(&Spell { nameless: &[] }).is_some()
+    };
+    assert!(answered(2), "a short sub is no more than its file");
+    assert!(!answered(20), "20 calls write 44 equations of up to 20 arms for each of 40 keys");
+}
+
 /// A slot the file only writes to is asked by the files that read it, and so
 /// is one whose accessor leaves the object to its caller (`$_[0]{a}`): what
 /// each holds is in the surface.

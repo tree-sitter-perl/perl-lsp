@@ -2944,6 +2944,11 @@ impl<K: Kinds> Value<K> {
         self.holds_mark(NodeMark::Lazy)
     }
 
+    /// Nodes this value holds, a shared list counted once.
+    pub fn held_nodes(&self) -> usize {
+        super::lower::held_size(self)
+    }
+
     /// Nodes this value has written out as a tree, a shared list counted
     /// at every place it stands (as the wire's `Ref`s expand); saturates.
     /// Linear in the value as held: a shared list is sized once.
