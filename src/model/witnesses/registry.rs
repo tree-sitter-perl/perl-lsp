@@ -7851,7 +7851,7 @@ impl ReducerRegistry {
                     // An arm of a join is a way in, as an edge arm is: one
                     // nothing types makes the place untyped rather than
                     // leaving the other arms to speak for it.
-                    let answered = answered.or_else(|| (q.attachment.folds_every_arm() && !sole_witness).then_some(InferredType::Unknown));
+                    let answered = answered.or_else(|| (q.attachment.folds_every_arm() && (!sole_witness || matches!(q.attachment, WitnessAttachment::Join { .. }))).then_some(InferredType::Unknown));
                     // A guard proves something of the value standing under it.
                     // Where it tested one nothing typed it says nothing, and
                     // what stands there may be typed since: `$c && $c->{p}`
