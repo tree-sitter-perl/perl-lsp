@@ -4875,7 +4875,7 @@ fn delete_takes_the_element_out() {
         ("my %h = (k => 1, n => 2); delete $h{$q}", "%h", "{ k: Hopefully<Numeric>, n: Hopefully<Numeric> }", "{k=>1} ($q = 'n')"),
         ("my $r = {k => 1}; delete $r->{n}{m}", "$r", "{ k: Numeric, n: {  } }", "{k=>1,n=>{}}"),
         ("my $r; delete $r->{n}", "$r", "{  }", "{}"),
-        ("my @a = (1, 'x', 2); delete $a[1]", "@a", "Sequence<Maybe<Numeric|String>…>", "[1,undef,2]"),
+        ("my @a = (1, 'x', 2); delete $a[1]", "@a", "Sequence<Numeric, Maybe<Numeric|String>…>", "[1,undef,2]"),
     ];
     let mut wrong = Vec::new();
     for (line, var, want, _perl) in rows {

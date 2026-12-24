@@ -28,6 +28,7 @@ Foo->bar(1);
         name: "bar".to_string(),
         is_method: true,
         invocant: Some("Foo".to_string()),
+        invocant_start: None,
         active_param: 0,
         at_key_position: false,
         used_keys: Default::default(),

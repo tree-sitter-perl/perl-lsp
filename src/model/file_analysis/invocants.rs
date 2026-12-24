@@ -754,12 +754,15 @@ impl FileAnalysis {
         }
 
         // `shift->m`, `$_[0]->m`: the first argument, spelled where the
-        // sub reads it.
+        // sub reads it. Untyped there, it is the object the sub is called on
+        // only while that is still what stands first.
         if matches!(written, Some(InvocantText::PositionalReceiver)) {
             let read = invocant_span.and_then(|s| self.expr_type_reading(s, module_index, reads));
-            if read.as_ref().is_none_or(|t| t.leaves_class_unsaid(&self.classes_in_reach(module_index))) {
+            let at = crate::model::witnesses::ReadPoint::position(invocant_span.map_or(r.span.start, |s| s.start));
+            let unsaid = read.as_ref().is_none_or(|t| t.leaves_class_unsaid(&self.classes_in_reach(module_index)));
+            if let Some(front) = unsaid.then(|| self.object_in_front(r.scope, at, module_index)).flatten() {
                 *source = ReceiverSource::EnclosingClass;
-                return self.enclosing_class_for_scope(r.scope).map(object_of);
+                return Some(front);
             }
             return read;
         }
@@ -810,6 +813,17 @@ impl FileAnalysis {
             }
         }
         None
+    }
+
+    /// The object of the enclosing class, where the sub around `scope` still
+    /// has it as its first argument at `at`: what `shift` or `$_[0]` there
+    /// gives when the sub is called on one. Outside every sub `shift` takes
+    /// from `@ARGV`, which holds none.
+    fn object_in_front(&self, scope: ScopeId, at: crate::model::witnesses::ReadPoint, idx: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
+        let object = object_of(self.enclosing_class_for_scope(scope)?);
+        let args = unbound_variable(&self.scopes, crate::model::conventions::ARGUMENT_ARRAY, "main", scope).0;
+        let front = crate::model::witnesses::query_front_argument(&self.witnesses, &self.bag_context(idx), &args, object, at)?;
+        (!front.leaves_class_unsaid(&self.classes_in_reach(idx))).then_some(front)
     }
 
     /// The class a bare name at `point` reads its members from: `None`
@@ -874,7 +888,8 @@ impl FileAnalysis {
         use crate::model::conventions::InvocantText;
         let enclosing = || self.enclosing_class_for_scope(scope).map(object_of);
         match InvocantText::parse(text) {
-            InvocantText::CurrentPackage | InvocantText::PositionalReceiver => enclosing(),
+            InvocantText::CurrentPackage => enclosing(),
+            InvocantText::PositionalReceiver => self.object_in_front(scope, crate::model::witnesses::ReadPoint::position(point), idx),
             InvocantText::NonScalar(_) => None,
             InvocantText::Scalar(_) => {
                 let bag = self.variable_type_whole(text, crate::model::witnesses::ReadPoint::position(point), idx);
@@ -921,7 +936,7 @@ impl FileAnalysis {
         let in_class_method = || self.enclosing_callable_at(point).is_some_and(|s| s.flags.contains(SymbolFlags::STATIC));
         match InvocantText::parse(text) {
             InvocantText::CurrentPackage => true,
-            InvocantText::PositionalReceiver => in_class_method(),
+            InvocantText::PositionalReceiver => in_class_method() && self.invocant_text_type(text, point, idx).is_some(),
             InvocantText::Scalar(_) => self.is_receiver_at(text, point) && in_class_method(),
             InvocantText::NonScalar(_) => false,
             InvocantText::Bareword(b) => self.bareword_call(b, idx).is_none(),

@@ -350,7 +350,7 @@ impl<K: Kinds> Parts<K> {
                 // An entry a list gains or repeats may stand beside any other.
                 self.meet(&held);
             }
-            Step::W(Hop::Append | Hop::Prepend | Hop::Insert | Hop::Extend | Hop::Shift | Hop::Pop) if below.is_empty() && !self.maps => {
+            Step::W(Hop::Append | Hop::Prepend | Hop::Insert(_) | Hop::Extend | Hop::Shift | Hop::Pop) if below.is_empty() && !self.maps => {
                 found.iter().for_each(|v| if let Value::HashWithKeys { keys, .. } = v {
                     self.ask_key(keys, None);
                 });

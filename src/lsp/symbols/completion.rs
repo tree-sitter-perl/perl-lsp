@@ -492,7 +492,7 @@ fn completion_items_native(
     let mut suppress_firehose = false;
     if let Some(call_ctx) = cursor_context::find_call_context(tree, source.as_bytes(), point) {
         if call_ctx.is_method {
-            let dispatch_class = analysis.invocant_text_classes(call_ctx.invocant.as_deref(), point, Some(module_index));
+            let dispatch_class = analysis.invocant_text_classes(call_ctx.invocant.as_deref(), call_ctx.invocant_point(point), Some(module_index));
             let has_any_handlers = dispatch_class.iter().any(|c|
                 class_has_dispatch_handlers(analysis, module_index, c, &call_ctx.name)
             );
@@ -517,7 +517,7 @@ fn completion_items_native(
                 let dispatch_cands = dispatch_target_completions(
                     analysis,
                     module_index,
-                    call_ctx.invocant.as_deref(),
+                    &dispatch_class,
                     &call_ctx.name,
                     point,
                     tree,
@@ -580,9 +580,9 @@ fn completion_items_native(
                 })
             } else {
                 let invocant_text = receiver.receiver_text.as_deref().unwrap_or("");
-                analysis.complete_methods(invocant_text, point, Some(module_index))
+                analysis.complete_methods(invocant_text, receiver.receiver_start.unwrap_or(point), Some(module_index))
             });
-            if receiver.receiver_text.as_deref().is_some_and(|t| analysis.invocant_names_class(t, point, Some(module_index))) {
+            if receiver.receiver_text.as_deref().is_some_and(|t| analysis.invocant_names_class(t, receiver.receiver_start.unwrap_or(point), Some(module_index))) {
                 for rank in member_cands.iter_mut().filter_map(|c| c.member_rank.as_mut()) {
                     rank.on_class_receiver();
                 }
@@ -696,7 +696,7 @@ fn completion_items_native(
                         &call_ctx.name,
                         call_ctx.is_method,
                         call_ctx.invocant.as_deref(),
-                        point,
+                        call_ctx.invocant_point(point),
                         &call_ctx.used_keys,
                         Some(module_index),
                     ));

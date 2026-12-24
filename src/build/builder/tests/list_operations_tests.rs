@@ -125,8 +125,8 @@ sub u { my @a = (1); unshift @a, 'a', Q->new; return @a }
 sub s { my @a = (1, 2); splice @a, 1, 0, 'x'; return @a }
 sub t { my @a = (1, 2); splice @a, 1; return @a }";
     assert_eq!(returns(src, "u"), "Sequence<String, Q, Numeric>");
-    assert_eq!(returns(src, "s"), "ArrayRef[Numeric|String]");
-    assert_eq!(returns(src, "t"), "ArrayRef[Numeric]");
+    assert_eq!(returns(src, "s"), "Sequence<Numeric, Numeric|String…>");
+    assert_eq!(returns(src, "t"), "Sequence<Numeric, Numeric…>");
 }
 
 #[test]
@@ -204,7 +204,10 @@ fn a_list_nothing_types_has_no_known_length() {
         ("my @l = $q->m; return $l[3];", "unknown"),
         ("my @l; push @l, @$q; return $l[3];", "unknown"),
         ("my @l; unshift @l, @$q; return $l[1];", "unknown"),
-        ("my @l = (1); splice @l, 0, 1, @$q; return $l[1];", "Numeric|…"),
+        ("my @l = (1); splice @l, 0, 1, @$q; return $l[1];", "unknown"),
+        ("my @l = (1); splice @l, 1, 0, @$q; return $l[1];", "unknown"),
+        ("my @l = (1); splice @l, 1, 0, @$q; return $l[0];", "Numeric"),
+        ("my @l = (1); splice @l, $main::i, 0, @$q; return $l[1];", "Numeric|…"),
         ("my $l = ['a']; push @$l, @$q; return $l;", "Sequence<String, unknown…>"),
         ("my $h = {}; push @{$h->{l}}, @$q; return $h->{l}[1];", "unknown"),
         // One value is one slot, whatever it is.

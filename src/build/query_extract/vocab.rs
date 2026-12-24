@@ -788,7 +788,8 @@ spelled! {
     /// `list` it edits and each `value` it adds or merges in (one match per
     /// value). The call is the edit's capture: `append` / `prepend` a value
     /// at an end, `shift` / `pop` one off, `extend` by a list's values,
-    /// `insert` at a computed position (with or without a value), `clear`
+    /// `insert` past the front (with or without a value; `at` is the
+    /// position it is written at), `clear`
     /// every entry, `merge` a map's keys, `reorder` the values, `default`
     /// the literal `key` to the value where the key is missing, `remove`
     /// the literal `key` (python's `d.pop('k')`).
@@ -807,6 +808,7 @@ spelled! {
         List = "list",
         Value = "value",
         Key = "key",
+        At = "at",
     }
 }
 

@@ -140,6 +140,31 @@ pub fn query_place_type(
         .filter(|t| !t.is_never() || ctx.iteration.empty_is_proof || bag.unbound_at(&WitnessAttachment::Place(Box::new(place.clone())), point))
 }
 
+/// What the argument array `args` holds first at `point` when its sub is
+/// called on `object`: the object while nothing has moved the front, and
+/// whatever each `shift`, `splice`, `unshift` or write before `point` leaves
+/// there.
+pub fn query_front_argument(
+    bag: &WitnessBag,
+    ctx: &BagContext,
+    args: &crate::model::file_analysis::Binding,
+    object: InferredType,
+    point: ReadPoint,
+) -> Option<InferredType> {
+    let crate::model::file_analysis::Binding::Arguments(callable) = args else { return None };
+    let owner = ctx.scopes.get(callable.0 as usize)?.owner?;
+    let att = WitnessAttachment::Place(Box::new(crate::model::file_analysis::Place::variable(args.clone())));
+    let q = ReducerQuery::new(&att, Some(ctx))
+        .at(Some(point))
+        .with_receiver(Some(object))
+        .with_args(super::reducers::CallArgs::passed(Vec::new(), ArgCount::AtLeast(0)));
+    let q = q.entering(bag, owner)?;
+    match ReducerRegistry::with_defaults().query(bag, &q) {
+        ReducedValue::Type(t) => t.element(0, ctx),
+        ReducedValue::Effects(_) | ReducedValue::None => None,
+    }
+}
+
 /// `query_place_type` with each method invocant it holds left as the
 /// invocant (`FirstParam`): the object some caller will pass, which only a
 /// caller can name. For a reader judging the value as a proof, to which the
