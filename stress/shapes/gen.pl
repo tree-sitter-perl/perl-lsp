@@ -155,3 +155,11 @@ for my $n (2, 3, 60) {
     emit('SharedWrites', "my \$x = 0;\n" . join('', map { "sub f$_ { \$x = $_; return \$x }\n" } 1 .. $n));
     emit_as('SharedWrites.cpp', "class A {\n    int x;\npublic:\n" . join('', map { "    int f$_() { x = $_; return x; }\n" } 1 .. $n) . "};\n");
 }
+
+# One literal wider than a value store keeps, joined with another value by
+# each of N subs: a store emptied after every join lays the literal N times.
+{
+    my ($k, $n) = (6000, 24);
+    emit('WideLiteral', "sub base { my \$b = {\n" . join('', map { "  k$_ => { a$_ => 1, b$_ => 's', c => [1, 's'] },\n" } 1 .. $k) . "};\n    return \$b;\n}\n"
+        . join('', map { "sub u$_ { my (\$c) = \@_; my \$r = \$c ? base() : { y => 1 }; return \$r; }\n" } 1 .. $n));
+}

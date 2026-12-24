@@ -626,7 +626,7 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/witnesses/index_reads.rs", 2, "(c) packs and the plugin API's declarations: loader shapes"),
         ("model/witnesses/lazy.rs", 3, "minted payloads and literal types: layer 4 (the bag speaks it)"),
         ("model/witnesses/mod.rs", 2, "minted payloads and literal types: layer 4 (the bag speaks it)"),
-        ("model/witnesses/mutation_extension.rs", 108, "engine value rules: layer 3 (one join, write, part read) (the write; +1 typing the right sides a write looks into)"),
+        ("model/witnesses/mutation_extension.rs", 101, "engine value rules: layer 3 (one join, write, part read) (the write; +1 typing the right sides a write looks into)"),
         ("model/witnesses/query.rs", 7, "engine value rules: layer 3 (one join, write, part read)"),
         ("model/witnesses/reducers.rs", 103, "engine value rules: layer 3 (one join, write, part read)"),
         ("model/witnesses/registry.rs", 367, "engine value rules: layer 3 (one join, write, part read); payload reads: layer 4"),
