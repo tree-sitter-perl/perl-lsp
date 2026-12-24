@@ -1037,6 +1037,24 @@ fn a_body_reads_nothing_from_the_step_spelled_before_it() {
     assert_eq!(never_runs_lines(src), Vec::<u32>::new());
 }
 
+/// `ok my $x = X->new;`: the store is done where the call is. Read there,
+/// what the call left in `$x` hung on itself, and nothing was left.
+#[test]
+fn a_store_that_ends_the_call_it_is_handed_to_leaves_its_value() {
+    for call in [
+        "ok my $x = X->new;",
+        "my $x; ok $x = X->new;",
+        "my $x; ok $x ||= X->new;",
+        "my $x; ok $x //= X->new;",
+        "ok 1, my $x = X->new;",
+        "ok \\(my $x = X->new);",
+        "ok \\my $x;",
+    ] {
+        let src = format!("package X; sub new {{ return bless {{}}, shift }} sub m {{ 1 }}\npackage main;\nsub ok {{ 1 }}\n{call} $x->m;\n");
+        assert_eq!(never_runs_lines(&src), Vec::<u32>::new(), "{call}");
+    }
+}
+
 #[test]
 fn a_guard_on_a_guessed_invocant_tests_what_was_passed() {
     // CPAN::Meta::Converter: a sub of a class package, used only as a code
