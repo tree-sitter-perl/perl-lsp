@@ -523,7 +523,6 @@ fn the_build_reads_no_type() {
     const ENTRIES: &[&str] = &[
         "ReducerRegistry",
         "ReducerQuery",
-        "query_variable_type",
         "query_variable_place",
         "query_place_type",
         "query_sub_return_type",
@@ -697,7 +696,7 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/witnesses/lazy.rs", 3, "minted payloads and literal types: layer 4 (the bag speaks it)"),
         ("model/witnesses/mod.rs", 2, "minted payloads and literal types: layer 4 (the bag speaks it)"),
         ("model/witnesses/mutation_extension.rs", 102, "engine value rules: layer 3 (one join, write, part read) (the write; +1 typing the right sides a write looks into)"),
-        ("model/witnesses/query.rs", 8, "engine value rules: layer 3 (one join, write, part read)"),
+        ("model/witnesses/query.rs", 7, "engine value rules: layer 3 (one join, write, part read)"),
         ("model/witnesses/reducers.rs", 103, "engine value rules: layer 3 (one join, write, part read)"),
         ("model/witnesses/registry.rs", 327, "engine value rules: layer 3 (one join, write, part read); payload reads: layer 4"),
         ("model/witnesses/solver/engine.rs", 73, "the typed bridge: deleted at layer 6 (+2 `Closed::Lazy`: which right sides a write looks into)"),
@@ -2692,7 +2691,6 @@ fn raw_scope_climbs_are_containment_only() {
         chain_call || parent_step || t.contains("scope_parent") || (t.contains("successors(") && t.contains(".parent"))
     });
     let allow: &[(&str, usize, &str)] = &[
-        ("build/builder/infra.rs", 1, "package_for_node: the package of the innermost scope that names one"),
         ("cst/syntax.rs", 5, "the syntax tree's own node parents, not scopes"),
         ("build/builder/visit_use.rs", 2, "find_sub_symbol_for[_scope]: the Sub/Method body a scope sits in"),
         ("model/file_analysis/core_types.rs", 2, "scope_depth: nesting depth, the innermost-scope tie-break and the variable-completion rank; owning_callable: the first body up the tree that names its callable"),

@@ -294,26 +294,6 @@ fn parse_file(path: &str) -> Result<(String, tree_sitter::Tree, file_analysis::F
     Ok((source, tree, analysis))
 }
 
-/// A single-shot verb's end on a failed helper: print why, exit 1.
-fn or_exit<T>(r: Result<T, String>) -> T {
-    r.unwrap_or_else(|e| {
-        eprintln!("{}", e);
-        exit_with(1, "exit");
-    })
-}
-
-fn parse_point(line_str: &str, col_str: &str) -> tree_sitter::Point {
-    let line: usize = line_str.parse().unwrap_or_else(|_| {
-        eprintln!("line must be a number");
-        exit_with(1, "exit");
-    });
-    let col: usize = col_str.parse().unwrap_or_else(|_| {
-        eprintln!("col must be a number");
-        exit_with(1, "exit");
-    });
-    tree_sitter::Point::new(line, col)
-}
-
 /// Full CLI workspace setup: index the workspace, then ask the dependency
 /// tier for what the project's files name and wait for the resolver thread
 /// to land it. Mirrors the LSP server's startup, synchronously: a one-shot

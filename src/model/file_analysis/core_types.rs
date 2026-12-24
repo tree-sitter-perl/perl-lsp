@@ -847,6 +847,8 @@ pub enum FamilyReach {
     /// of a class either one descends from (`is_protected_compatible_scope`,
     /// `zend_check_protected`), so a parent's method sets a `protected(set)`
     /// member its child declares.
+    // The PHP pack is feature-gated.
+    #[cfg_attr(not(feature = "php"), allow(dead_code))]
     Lineage,
 }
 

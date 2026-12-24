@@ -510,13 +510,9 @@ fn include_closure_cache(
 /// complete gather next session re-derives it. An UNRESOLVED include (a system
 /// header off the search path) is NOT incompleteness — it's a legitimate
 /// closure boundary, deterministic across runs.
-pub fn include_closure(file_path: &std::path::Path, src: &str) -> (Vec<String>, bool) {
-    let (gather, complete) = include_gather(file_path, src);
-    (gather.closure.clone(), complete)
-}
-
-/// `include_closure` plus each direct directive's target — the driver's
-/// include step, which mints `IncludeDirective::target` from it.
+///
+/// Each direct directive's target comes with it: the driver's include step
+/// mints `IncludeDirective::target` from that.
 pub fn include_gather(
     file_path: &std::path::Path,
     src: &str,

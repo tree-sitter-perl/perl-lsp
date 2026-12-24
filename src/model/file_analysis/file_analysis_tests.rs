@@ -2254,7 +2254,6 @@ $dog->speak();
 /// namespace that owns `list`.
 #[test]
 fn test_route_controller_token_resolves_cross_file() {
-    use crate::index::module_index::ModuleIndex;
     use std::sync::Arc;
 
     // App file declaring the route. The mojo-routes plugin turns the
@@ -2320,7 +2319,6 @@ fn test_route_controller_token_resolves_cross_file() {
 /// ```
 #[test]
 fn test_partial_route_brand_composes_with_camelize_cross_file() {
-    use crate::index::module_index::ModuleIndex;
     use std::sync::Arc;
 
     let app = build_fa_from_source(
@@ -2415,7 +2413,6 @@ fn test_partial_route_brand_composes_with_camelize_cross_file() {
 /// actually defines the method is chosen.
 #[test]
 fn test_route_controller_token_disambiguates_by_ownership() {
-    use crate::index::module_index::ModuleIndex;
     use std::sync::Arc;
 
     let app = build_fa_from_source(

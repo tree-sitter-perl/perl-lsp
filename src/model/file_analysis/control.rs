@@ -1227,13 +1227,11 @@ impl<'v> JoinPlan<'v> {
 
 /// Where a place's joins land and stop: the scopes from the site out, the
 /// region the joins stay inside (the binding's scope, or the callable the
-/// site runs in, whichever is nearer), and whether the binding is inside it.
+/// site runs in, whichever is nearer).
 pub struct Reach {
     pub chain: Vec<super::ScopeId>,
     pub stop: super::ScopeId,
     pub within: Span,
-    pub home_inside: bool,
-    pub callable: super::ScopeId,
 }
 
 impl Reach {
@@ -1249,7 +1247,7 @@ impl Reach {
         let home_inside = pos(home).is_some_and(|h| pos(callable).is_some_and(|c| h <= c));
         let stop = if home_inside { home } else { callable };
         let within = scopes[stop.0 as usize].span;
-        Reach { chain, stop, within, home_inside, callable }
+        Reach { chain, stop, within }
     }
 
     /// The innermost scope of the reach holding `span`.

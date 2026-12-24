@@ -251,11 +251,6 @@ pub fn limits() -> Budgets {
     LIMIT.with(|l| l.get())
 }
 
-/// Nothing charged yet: the outermost query's first step.
-pub fn fresh() -> bool {
-    outermost() && used() == Cost::default() && spent().is_none()
-}
-
 pub fn charge_work(n: u64) {
     charge(Cost { work: n, bytes: 0 });
 }
