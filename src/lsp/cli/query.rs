@@ -860,10 +860,11 @@ fn outline_json(analysis: &file_analysis::FileAnalysis, idx: &module_index::Modu
         if let Some(container) = analysis.union_container_of(sym) {
             entry["container"] = serde_json::json!(container.name);
         }
-        if let file_analysis::SymbolDetail::Sub { ref params, is_method, .. } = sym.detail {
-            if params.iter().any(|p| !p.is_invocant) {
+        if let file_analysis::SymbolDetail::Sub { is_method, .. } = sym.detail {
+            let params = analysis.params_of(sym);
+            if params.iter().any(|p| !p.is_invocant()) {
                 let param_names: Vec<&str> = params.iter()
-                    .filter(|p| !p.is_invocant)
+                    .filter(|p| !p.is_invocant())
                     .map(|p| p.name.as_str())
                     .collect();
                 entry["params"] = serde_json::json!(param_names);
@@ -880,7 +881,7 @@ fn outline_json(analysis: &file_analysis::FileAnalysis, idx: &module_index::Modu
         }
         if let file_analysis::SymbolDetail::Handler { ref params, ref dispatchers, .. } = sym.detail {
             let param_names: Vec<&str> = params.iter()
-                .filter(|p| !p.is_invocant)
+                .filter(|p| !p.is_invocant())
                 .map(|p| p.name.as_str())
                 .collect();
             entry["params"] = serde_json::json!(param_names);
@@ -1439,7 +1440,6 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
     let mut sub_entries = Vec::with_capacity(subs.len());
     for sym in &subs {
         let SymbolDetail::Sub {
-            ref params,
             is_method,
             opaque_return,
             ref doc,
@@ -1454,6 +1454,7 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
         // (`my $c = shift`, a plugin's claim anchored on that token) is in
         // the temporal window.
         let probe = sym.span.end;
+        let params = analysis.params_of(sym);
 
         let bag_default = analysis
             .sub_return_type_at_arity_ctx(&sym.name, None, Some(&module_index))
@@ -1483,7 +1484,7 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
                     .map(file_analysis::format_inferred_type);
                 serde_json::json!({
                     "name": p.name,
-                    "is_invocant": p.is_invocant,
+                    "is_invocant": p.is_invocant(),
                     "is_slurpy": p.pass.is_rest(),
                     "default": p.default,
                     "inferred_type": inferred,

@@ -1750,3 +1750,90 @@ fn dbic_source_spelling(
     candidates.sort_by(|a, b| fam_size[b].cmp(&fam_size[a]).then_with(|| a.cmp(b)));
     candidates.into_iter().next().unwrap()
 }
+
+// ---- A sub's receiver, as its body reads ----
+
+impl FileAnalysis {
+    /// `sym`'s parameters as its body reads them: a guessed head is the
+    /// invocant where the body takes an object there
+    /// (`Question::ReadsAsMethod`, decided with this file's bag). Every
+    /// reader with no call in hand reads a callable's parameters here; a
+    /// call binds a guessed head by what it passes (`ParamInfo::is_invocant`).
+    pub fn params_of<'s>(&'s self, sym: &'s Symbol) -> std::borrow::Cow<'s, [ParamInfo]> {
+        match &sym.detail {
+            SymbolDetail::Sub { params, .. } | SymbolDetail::Handler { params, .. } => self.settle_params(params),
+            _ => std::borrow::Cow::Borrowed(&[]),
+        }
+    }
+
+    /// `params`, read off one of this file's callables, with every guessed
+    /// head settled (`params_of`).
+    pub fn settle_params<'p>(&self, params: &'p [ParamInfo]) -> std::borrow::Cow<'p, [ParamInfo]> {
+        if !params.iter().any(|p| matches!(p.invocant, Invocant::Guessed(_))) {
+            return std::borrow::Cow::Borrowed(params);
+        }
+        let settled = params
+            .iter()
+            .cloned()
+            .map(|mut p| {
+                if let Invocant::Guessed(scope) = p.invocant {
+                    p.invocant = if self.reads_as_method(&p, scope) { Invocant::Stated } else { Invocant::No };
+                }
+                p
+            })
+            .collect();
+        std::borrow::Cow::Owned(settled)
+    }
+
+    /// `sym`'s declared arity, its parameters read as its body reads them.
+    pub fn param_arity(&self, sym: &Symbol) -> Option<ParamArity> {
+        let params = matches!(sym.detail, SymbolDetail::Sub { .. }).then(|| self.params_of(sym));
+        sym.param_arity_with(params.as_deref())
+    }
+
+    /// Whether `sym` is a callable's receiver: the variable an invocant
+    /// parameter binds, stated (`SymbolFlags::RECEIVER`) or guessed and read
+    /// as one by its sub's body.
+    pub fn is_receiver(&self, sym: &Symbol) -> bool {
+        if sym.flags.contains(SymbolFlags::RECEIVER) {
+            return true;
+        }
+        if !matches!(sym.kind, SymKind::Variable) {
+            return false;
+        }
+        let Some(sub) = self.scopes.get(sym.scope.0 as usize).and_then(|s| s.owner) else { return false };
+        let SymbolDetail::Sub { params, .. } = &self.symbol(sub).detail else { return false };
+        params.first().is_some_and(|p| {
+            p.invocant == Invocant::Guessed(sym.scope)
+                && p.name == sym.name
+                && p.binding_site.is_some_and(|at| sym.span.start <= at && at <= sym.span.end)
+                && self.reads_as_method(p, sym.scope)
+        })
+    }
+
+    /// Whether the guess on `param`, the first parameter of the sub whose
+    /// scope is `scope`, reads as the sub's invocant. The guess sits on
+    /// the value witnesses of the place the parameter binds
+    /// (`Where { ReadsAsMethod }`), laid with the guess.
+    fn reads_as_method(&self, param: &ParamInfo, scope: ScopeId) -> bool {
+        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
+        debug_assert!(!self.bag_is_evicted(), "a guessed invocant is read off a bag-evicted analysis: rehydrate it (`bag_present`)");
+        let site = param.binding_site.unwrap_or_else(|| self.scopes[scope.0 as usize].span.start);
+        let at = WitnessAttachment::Place(Box::new(Place::variable(self.variable_binding_of(&param.name, site, scope).0)));
+        self.witnesses
+            .iter_attachment(&at)
+            .find_map(|w| match &w.payload {
+                WitnessPayload::Where { question, .. } if matches!(**question, Question::ReadsAsMethod(_)) => {
+                    question.decide_in(&self.witnesses)
+                }
+                _ => None,
+            })
+            .map_or_else(
+                || {
+                    debug_assert!(false, "a guessed head with no guess on its place: {}", param.name);
+                    true
+                },
+                |v| v == Verdict::Yes,
+            )
+    }
+}

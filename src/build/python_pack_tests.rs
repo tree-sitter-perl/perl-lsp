@@ -2502,7 +2502,7 @@ fn a_def_states_how_each_parameter_is_reached() {
     let SymbolDetail::Sub { params, .. } = &m.detail else { panic!("{:?}", m.detail) };
     let got: Vec<(&str, ParamPass, Option<&str>, Option<&str>, bool)> = params
         .iter()
-        .map(|p| (p.name.as_str(), p.pass, p.key.as_deref(), p.default.as_deref(), p.is_invocant))
+        .map(|p| (p.name.as_str(), p.pass, p.key.as_deref(), p.default.as_deref(), p.is_invocant()))
         .collect();
     use ParamPass::*;
     assert_eq!(

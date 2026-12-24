@@ -1148,10 +1148,11 @@ impl<'a> Builder<'a> {
             let Some(callable) = scope.owner.map(|id| &self.symbols[id.0 as usize]) else { continue };
             let SymbolDetail::Sub { params, .. } = &callable.detail else { continue };
             // `%args` collects the names a call passes; `$o` (`$o->{key}`)
-            // holds the hash the argument at its place is.
+            // holds the hash the argument at its place is. A guessed head
+            // is the body's to read, so the build keys no input off it.
             let slot = match params.iter().enumerate().find(|(_, p)| p.name == *name) {
                 Some((_, p)) if p.pass == ParamPass::RestNamed => InputSlot::Named,
-                Some((j, p)) if matches!(p.pass, ParamPass::Positional | ParamPass::Either) && !p.is_invocant => {
+                Some((j, p)) if matches!(p.pass, ParamPass::Positional | ParamPass::Either) && p.invocant == crate::model::file_analysis::Invocant::No => {
                     InputSlot::At(j as u16)
                 }
                 _ => continue,
@@ -1207,7 +1208,9 @@ impl<'a> Builder<'a> {
                 || (keyword.is_some() && stated.is_none())
                 || self.framework_read.contains(&args.id());
             let owner = HashKeyOwner::named_input(package, name);
-            let elsewhere = !framework && !self.declares_input(&owner);
+            // Where the callee's names begin past a guessed head is the
+            // callee body's to say: the read places them.
+            let elsewhere = !framework && (!self.declares_input(&owner) || self.local_params_of(&owner).is_none());
             let gate = if elsewhere {
                 Gate::StrictOrDefer(owner, crate::model::witnesses::RefIdx(call as u32))
             } else {

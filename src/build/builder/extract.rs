@@ -1599,10 +1599,14 @@ impl<'a> Builder<'a> {
     }
 
     /// The parameters of the callable `owner` is the input of, where this
-    /// file declares it.
+    /// file declares it and names them all (no guessed head).
     pub(super) fn local_params_of(&self, owner: &HashKeyOwner) -> Option<Vec<crate::model::file_analysis::ParamInfo>> {
+        // A guessed head leaves the parameters unnamed here: whether a
+        // call's first argument fills it is its body's to say, at the read.
         let params = |s: &Symbol| match &s.detail {
-            SymbolDetail::Sub { params, .. } | SymbolDetail::Handler { params, .. } => Some(params.clone()),
+            SymbolDetail::Sub { params, .. } | SymbolDetail::Handler { params, .. } => {
+                (!params.iter().any(|p| matches!(p.invocant, crate::model::file_analysis::Invocant::Guessed(_)))).then(|| params.clone())
+            }
             _ => None,
         };
         match owner {

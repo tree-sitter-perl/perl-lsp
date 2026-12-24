@@ -59,20 +59,27 @@ pub struct EntryHolder {
 }
 
 impl InvocantGuess {
+    /// What the file says decides the guess with no body to read: a sub
+    /// called or exported as a function, or one in a package the file
+    /// never makes a class (with no name that says invocant), is plain.
+    /// `None` leaves it to the body.
+    pub fn said_verdict(&self) -> Option<Verdict> {
+        match self.said {
+            InvocantSaid::Function | InvocantSaid::Unsaid { local_class: false } => Some(Verdict::No),
+            InvocantSaid::Name | InvocantSaid::Unsaid { local_class: true } => None,
+        }
+    }
+
     /// Whether the body lets its first argument be the invocant: no guard
     /// or use of what a holder holds from entry can pass for an object of
     /// `package` (`ref $e eq 'ARRAY'`, `@$e`). The first one that cannot
     /// decides; a holder written first holds something else.
     fn decide(&self, bag: &crate::model::witnesses::WitnessBag) -> Verdict {
-        match self.said {
-            InvocantSaid::Name => {}
-            InvocantSaid::Function => return Verdict::No,
-            InvocantSaid::Unsaid { local_class } => {
-                if !local_class {
-                    crate::util::ghost_stats::count("invocant_guess.no_class");
-                    return Verdict::No;
-                }
+        if let Some(said) = self.said_verdict() {
+            if self.said == (InvocantSaid::Unsaid { local_class: false }) {
+                crate::util::ghost_stats::count("invocant_guess.no_class");
             }
+            return said;
         }
         use crate::model::witnesses::{ProjectionStep, WitnessAttachment, WitnessPayload};
         let refuses = |by: crate::model::witnesses::Use| !by.passes_objects();

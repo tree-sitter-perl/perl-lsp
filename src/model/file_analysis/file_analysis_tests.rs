@@ -4727,6 +4727,31 @@ fn a_guessed_invocant_holds_only_where_the_body_takes_an_object() {
 }
 
 #[test]
+fn a_guessed_head_shows_as_the_invocant_only_where_the_body_reads_one() {
+    // Outline, signature help and the receiver flag ask the body the
+    // question the head's type asks: `meth`'s `$s` is its receiver and is
+    // left out of what a caller writes; `plain`'s `$e` is a parameter.
+    let src = "package T;\nsub new { bless {}, shift }\n\
+               sub meth { my ($s, $y) = @_; return $s->{x} }\n\
+               sub plain { my ($e, $y) = @_; return 1 if ref $e eq 'ARRAY'; $e }\n1;\n";
+    let fa = build_fa_from_source(src);
+    let names = |sub: &str| {
+        let sym = fa.symbols().iter().find(|s| s.name == sub).expect(sub);
+        fa.params_of(sym).iter().filter(|p| !p.is_invocant()).map(|p| p.name.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(names("meth"), ["$y"]);
+    assert_eq!(names("plain"), ["$e", "$y"]);
+    let receiver = |name: &str, row: usize| {
+        let col = src.lines().nth(row).unwrap().find(name).unwrap();
+        fa.is_receiver_at(name, Point::new(row, col))
+    };
+    assert!(receiver("$s", 2));
+    assert!(!receiver("$e", 3));
+    let arity = |sub: &str| fa.param_arity(fa.symbols().iter().find(|s| s.name == sub).unwrap()).unwrap().total;
+    assert_eq!((arity("meth"), arity("plain")), (1, 2));
+}
+
+#[test]
 fn a_package_is_a_class_only_as_the_file_shows_it() {
     // `package T` blesses in one file; another adds `helper` to it. The
     // guess reads only what the sub's own file says of T, so no other

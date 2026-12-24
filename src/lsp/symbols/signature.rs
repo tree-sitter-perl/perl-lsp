@@ -178,7 +178,7 @@ pub(super) fn dispatch_target_completions(
             let SymbolDetail::Handler { params, .. } = &seen.sym.detail else { return };
             let display: Vec<String> = params
                 .iter()
-                .filter(|p| !p.is_invocant)
+                .filter(|p| !p.is_invocant())
                 .map(|p| p.name.clone())
                 .collect();
             acc.entry(seen.spelled()).or_insert((display, seen.provenance.to_string()));
@@ -476,7 +476,7 @@ fn string_dispatch_signature_for(
 
         let display: Vec<&ParamInfo> = params
             .iter()
-            .filter(|p| !p.is_invocant)
+            .filter(|p| !p.is_invocant())
             .collect();
         let labels: Vec<String> = display.iter()
             .map(|p| match &p.default {
@@ -719,7 +719,7 @@ fn native_signature_help(
                     };
                     // Skip the invocant — its type is obvious (covers
                     // plugin-marked invocants like a helper's `$c`).
-                    if p.is_invocant {
+                    if p.is_invocant() {
                         return base;
                     }
                     // Cross-file: the pre-resolved param types. Local: the
