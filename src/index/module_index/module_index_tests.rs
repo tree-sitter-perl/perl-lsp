@@ -1700,7 +1700,7 @@ fn register_stripped(idx: &ModuleIndex, path: PathBuf, fa: crate::model::file_an
 }
 
 /// Re-registering one file must not wipe a same-named sibling's edges
-/// (`purge_module` used to drop the loser's contributions with no replay).
+/// (a purge by name alone would drop the loser's contributions).
 /// The sibling here is SYMBOL-EVICTED, so the re-feed exercises the
 /// path-keyed name-record replay, not a live symbol scan.
 #[test]
@@ -1775,85 +1775,109 @@ fn reregister_sheds_dropped_package_names() {
 
 // ---- Reverse-index bucket contracts ----
 //
-// `ModuleBucket` replaced a `Vec<String>` whose per-insert linear scan made
-// bulk feeds quadratic in bucket size, and `purge_module` gained a
-// never-fed guard because its sweep is O(every bucket of every map). Both
-// are performance changes whose FAILURE MODE is silent wrong answers — a
-// dropped edge, or a stale one that survives a purge — so the contracts
-// they rest on are pinned here.
+// The failure mode of all of these is a silent wrong answer: a dropped edge,
+// or a stale one that outlives its file.
 
 #[test]
-fn a_bucket_dedups_and_keeps_first_fed_order() {
+fn a_bucket_lists_a_module_once_until_its_last_file_leaves() {
     use crate::index::module_index::ModuleBucket;
-    let mut b = ModuleBucket::default();
-    b.insert("B");
-    b.insert("A");
-    b.insert("B"); // re-feed must not grow the bucket
-    assert_eq!(b.as_slice(), &["B".to_string(), "A".to_string()]);
-    b.remove("B");
-    assert_eq!(b.as_slice(), &["A".to_string()]);
-    assert!(!b.is_empty());
-    b.remove("A");
-    assert!(b.is_empty());
+    // 3 stays a list, 200 becomes a tree: `new`, declared by every module of
+    // a workspace, lives far past the switch.
+    for n in [3, 200] {
+        let mut b = ModuleBucket::default();
+        for i in (0..n).rev() {
+            b.add(&format!("M{i:03}"));
+        }
+        b.add("M001");
+        let all: Vec<String> = (0..n).map(|i| format!("M{i:03}")).collect();
+        assert_eq!(b.to_vec(), all, "each once, in name order");
+        assert_eq!((b.files("M001"), b.files("M002")), (2, 1));
+        b.remove("M001");
+        assert!(b.contains("M001"), "its other file still says so");
+        b.remove("M001");
+        assert!(!b.contains("M001"));
+        b.remove("M001");
+        b.add("M001");
+        assert_eq!(b.files("M001"), 1, "a removal of nothing owes nothing");
+        for m in &all {
+            b.remove(m);
+        }
+        assert!(b.is_empty());
+    }
 }
 
 #[test]
-fn a_bucket_still_dedups_past_the_set_threshold() {
-    // The membership set materializes only once a bucket is big enough for
-    // the scan to cost more than the hash. Crossing that boundary must not
-    // change behavior — the worst real bucket (`new`, declared by every
-    // module in the workspace) lives far past it.
-    use crate::index::module_index::ModuleBucket;
-    let mut b = ModuleBucket::default();
-    for i in 0..200 {
-        b.insert(&format!("M{i}"));
-    }
-    assert_eq!(b.as_slice().len(), 200);
-    for i in 0..200 {
-        b.insert(&format!("M{i}")); // every one a duplicate
-    }
-    assert_eq!(b.as_slice().len(), 200, "re-feed grew a set-backed bucket");
-    b.remove("M150");
-    assert_eq!(b.as_slice().len(), 199);
-    b.insert("M150"); // removed from the set too, so it can come back
-    assert_eq!(b.as_slice().len(), 200);
-}
-
-#[test]
-fn purge_reaches_every_edge_a_publication_created() {
-    // The never-fed guard makes `purge_module` a no-op for a module with no
-    // edges. If ANY write path published edges without marking, the guard
-    // would skip a module that does have them and the stale edge would
-    // outlive its file — which is why the spec/children writes go through
-    // `publish_*` rather than touching the maps directly.
+fn a_pack_class_s_edges_are_the_last_ones_its_file_said() {
     use crate::index::module_index::ModuleEdgeIndexes;
     let edges = ModuleEdgeIndexes::new();
-    edges.publish_spec("Primary", "Spec::Impl");
-    edges.publish_child("Base", "Derived");
-    assert!(!edges.specs_for("Primary").is_empty());
-    assert!(!edges.children_of("Base").is_empty());
+    let path = PathBuf::from("/fake/a.cpp");
+    edges.file_pack_class("Impl", &path, &["Base".to_string()], &["Primary"]);
+    assert_eq!(edges.children_of("Base"), ["Impl"]);
+    assert_eq!(edges.specs_for("Primary"), ["Impl"]);
+    edges.file_pack_class("Impl", &path, &["Other".to_string()], &[]);
+    assert!(edges.children_of("Base").is_empty() && edges.specs_for("Primary").is_empty());
+    assert_eq!(edges.children_of("Other"), ["Impl"]);
+    edges.retract("Never::Filed", &path);
+    edges.retract("Impl", &PathBuf::from("/fake/b.cpp"));
+    assert_eq!(edges.children_of("Other"), ["Impl"], "another name's or file's departure is not this one's");
+    edges.retract("Impl", &path);
+    assert!(edges.snapshot().is_empty(), "{:?}", edges.snapshot());
+}
 
-    edges.purge_module("Spec::Impl");
-    edges.purge_module("Derived");
-    assert!(
-        edges.specs_for("Primary").is_empty(),
-        "a directly-published spec edge survived its module's purge",
-    );
-    assert!(
-        edges.children_of("Base").is_empty(),
-        "a directly-published child edge survived its module's purge",
-    );
+/// A file of many packages (an XS-declarations file lists a thousand) holds
+/// each name once, under the package that says it. What no package of the
+/// file owns goes under the first: one name is enough to reach the file.
+#[test]
+fn a_project_file_s_edges_are_filed_under_the_package_that_says_them() {
+    let src = "package A;\nour @ISA = ('Base::A');\nour @EXPORT_OK = ('shown');\nsub a1 {}\nsub shared {}\n\
+               package B;\nour @ISA = ('Base::B');\nsub shared {}\nsub b1 {}\n*{'Else::put'} = sub { 1 };\n1;\n";
+    let idx = ModuleIndex::new_for_test();
+    idx.register_workspace_module(PathBuf::from("/tmp/perl_lsp_filed_AB.pm"), Arc::new(build_fa(src)));
+    assert_eq!(idx.modules_with_symbol("a1"), ["A"]);
+    assert_eq!(idx.modules_with_symbol("b1"), ["B"]);
+    assert_eq!(idx.modules_with_symbol("shared"), ["A", "B"]);
+    assert_eq!(idx.modules_with_parent("Base::A"), ["A"]);
+    assert_eq!(idx.modules_with_parent("Base::B"), ["B"]);
+    assert_eq!(idx.modules_providing_package("B"), ["B"]);
+    assert_eq!(idx.modules_providing_package("Else"), ["A"]);
+    assert_eq!(idx.modules_with_symbol("shown"), ["A"]);
+    // The export list is the file's, whichever package a caller `use`s.
+    assert_eq!(idx.find_exporters("shown"), ["A", "B"]);
+
+    // A dependency is reached by the one name the map placed it under.
+    let dep = ModuleIndex::new_for_test();
+    dep.insert_cache("A", Some(parse_source_to_cached(src, "A")));
+    assert_eq!(dep.modules_with_symbol("b1"), ["A"]);
+    assert_eq!(dep.modules_with_parent("Base::B"), ["A"]);
+    assert_eq!(dep.find_exporters("shown"), ["A"]);
 }
 
 #[test]
-fn purging_a_never_fed_module_is_a_no_op_not_a_wipe() {
-    use crate::index::module_index::ModuleEdgeIndexes;
-    let edges = ModuleEdgeIndexes::new();
-    edges.publish_child("Base", "Derived");
-    // A name nothing ever fed: the guard skips the sweep, and the sweep
-    // skipping must not be observable as lost edges for OTHER modules.
-    edges.purge_module("Never::Fed");
-    assert_eq!(edges.children_of("Base"), vec!["Derived".to_string()]);
+fn a_file_that_leaves_a_package_takes_only_its_own_edges() {
+    let idx = ModuleIndex::new_for_test();
+    let (a, b) = (PathBuf::from("/tmp/perl_lsp_leave_a.pm"), PathBuf::from("/tmp/perl_lsp_leave_b.pm"));
+    idx.register_workspace_module(a.clone(), Arc::new(build_fa("package Shop;\nsub both {}\nsub only_a {}\n1;\n")));
+    idx.register_workspace_module(b.clone(), Arc::new(build_fa("package Shop;\nsub both {}\nsub only_b {}\n1;\n")));
+    let shop = |idx: &ModuleIndex| ["both", "only_a", "only_b"].map(|n| idx.modules_with_symbol(n) == ["Shop"]);
+    let slot = |idx: &ModuleIndex| idx.module_path_cached("Shop").map(|p| p.as_path().to_path_buf());
+    assert_eq!(shop(&idx), [true, true, true]);
+    assert_eq!(slot(&idx), Some(a.clone()), "the smaller path wins the name");
+
+    // Edited out of the package, then back in without its own sub.
+    idx.register_workspace_module(a.clone(), Arc::new(build_fa("package Elsewhere;\nsub both {}\n1;\n")));
+    assert_eq!(shop(&idx), [false, false, true], "`both` is Elsewhere's too now");
+    assert_eq!(idx.modules_with_symbol("both"), ["Elsewhere", "Shop"]);
+    assert_eq!(slot(&idx), Some(b.clone()));
+    idx.register_workspace_module(a.clone(), Arc::new(build_fa("package Shop;\nsub both {}\n1;\n")));
+    assert_eq!(shop(&idx), [true, false, true]);
+    assert_eq!(slot(&idx), Some(a.clone()));
+
+    idx.unregister_workspace_path(&a);
+    assert_eq!(shop(&idx), [true, false, true]);
+    assert_eq!(slot(&idx), Some(b.clone()));
+    idx.unregister_workspace_path(&b);
+    assert_eq!(shop(&idx), [false, false, false]);
+    assert_eq!(slot(&idx), None);
 }
 
 // ---- the resolution session (docs/adr/resolution-session.md) ----
@@ -2252,32 +2276,6 @@ fn unregistering_a_workspace_file_retracts_its_loader_shapes() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// A purge must retract a sibling's contribution too, not just the last
-/// feed's. Both files under `Dup::Mod` publish `new`; if the record replaced
-/// instead of unioning, the first file's keys would go unrecorded and its
-/// edge would outlive the purge.
-#[test]
-fn a_purge_retracts_every_sibling_feed_under_one_name() {
-    use crate::index::module_index::ModuleEdgeIndexes;
-    let edges = ModuleEdgeIndexes::new();
-    for (i, src) in [
-        "package Dup::Mod; sub only_in_first {}",
-        "package Dup::Mod; sub only_in_second {}",
-    ]
-    .iter()
-    .enumerate()
-    {
-        let fa = build_fa(src);
-        edges.feed("Dup::Mod", &PathBuf::from(format!("/fake/s{i}.pm")), &fa);
-    }
-    edges.purge_module("Dup::Mod");
-    assert!(
-        edges.snapshot().is_empty(),
-        "a sibling feed's edges survived the purge: {:?}",
-        edges.snapshot()
-    );
-}
-
 /// A cross-package typeglob install (`*{'DateTime::_ymd2rd'} = sub {…}`
 /// inside `package DateTime::PP`) attributes the synthesized sub to the
 /// TARGET package at build time. Nothing in the file DECLARES `DateTime`,
@@ -2661,13 +2659,13 @@ fn a_stripped_copy_keeps_its_handler_owner_bridges() {
     };
     let path = PathBuf::from("/fake/emitter.pm");
     let edges = ModuleEdgeIndexes::new();
-    edges.feed("My::Emitter", &path, &fa);
+    edges.feed("My::Emitter", &path, &fa, FiledUnder::EachPackage);
     let whole = bridges(&edges);
     assert!(!whole.is_empty(), "the owned handler bridges its owner");
 
     fa.evict_to(crate::model::file_analysis::Residency::Skeleton);
-    edges.purge_module("My::Emitter");
-    edges.feed("My::Emitter", &path, &fa);
+    edges.retract("My::Emitter", &path);
+    edges.feed("My::Emitter", &path, &fa, FiledUnder::EachPackage);
     assert_eq!(bridges(&edges), whole, "the stripped replay lost a bridge");
 }
 
@@ -2719,8 +2717,8 @@ fn a_module_name_s_ends_row_speaks_for_every_file_under_it() {
     let returns = build_fa("package Pkg;\nsub bail { return 1 }\n1;\n");
     for (first, second) in [(&dies, &returns), (&returns, &dies)] {
         let edges = ModuleEdgeIndexes::new();
-        edges.feed("Pkg", &PathBuf::from("/fake/a.pm"), first);
-        edges.feed("Pkg", &PathBuf::from("/fake/b.pm"), second);
+        edges.feed("Pkg", &PathBuf::from("/fake/a.pm"), first, FiledUnder::EachPackage);
+        edges.feed("Pkg", &PathBuf::from("/fake/b.pm"), second, FiledUnder::EachPackage);
         let ends = edges.callable_ends("bail").expect("a never-returning declarer is recorded");
         assert!(ends.contains(Ends::COMPLETES), "the returning declaration was dropped: {ends:?}");
     }
@@ -2736,10 +2734,10 @@ fn a_callable_that_writes_its_arguments_is_not_one_that_never_comes_back() {
     let bump = build_fa("package Pkg;\nsub bump { $_[0] = 5 }\n1;\n");
     let dies = build_fa("package Die;\nsub bump { die 'x' }\n1;\n");
     let edges = ModuleEdgeIndexes::new();
-    edges.feed("Pkg", &PathBuf::from("/fake/pkg.pm"), &bump);
+    edges.feed("Pkg", &PathBuf::from("/fake/pkg.pm"), &bump, FiledUnder::EachPackage);
     assert!(edges.callable_ends("bump").is_some(), "the writer has a row");
     assert!(!edges.callable_never_completes("bump"));
-    edges.feed("Die", &PathBuf::from("/fake/die.pm"), &dies);
+    edges.feed("Die", &PathBuf::from("/fake/die.pm"), &dies, FiledUnder::EachPackage);
     assert!(edges.callable_never_completes("bump"));
 }
 
@@ -2754,7 +2752,7 @@ fn a_module_s_row_says_which_of_its_subs_write_their_arguments() {
     let mut fa = build_fa("package Pkg;\nsub bump { $_[0] = 5 }\nsub pure { my ($v) = @_; 1 }\n1;\n");
     let path = PathBuf::from("/fake/pkg.pm");
     let edges = ModuleEdgeIndexes::new();
-    edges.feed("Pkg", &path, &fa);
+    edges.feed("Pkg", &path, &fa, FiledUnder::EachPackage);
     let writes = |edges: &ModuleEdgeIndexes, name: &str| match edges.member_ends("Pkg", name) {
         MemberEnds::Declared(e) => e.contains(Ends::WRITES_ARGS),
         other => panic!("{name} is declared: {other:?}"),
@@ -2762,8 +2760,8 @@ fn a_module_s_row_says_which_of_its_subs_write_their_arguments() {
     assert!(writes(&edges, "bump"));
     assert!(!writes(&edges, "pure"));
     fa.evict_to(crate::model::file_analysis::Residency::Skeleton);
-    edges.purge_module("Pkg");
-    edges.feed("Pkg", &path, &fa);
+    edges.retract("Pkg", &path);
+    edges.feed("Pkg", &path, &fa, FiledUnder::EachPackage);
     assert!(writes(&edges, "bump"), "the stripped replay lost the write");
     assert!(!writes(&edges, "pure"));
     // A copy whose bag is gone (a warm start's) spells it from its surface.
@@ -2773,7 +2771,7 @@ fn a_module_s_row_says_which_of_its_subs_write_their_arguments() {
     let edges = ModuleEdgeIndexes::new();
     edges.record_names(&path, &fa, &surface);
     fa.evict_to(crate::model::file_analysis::Residency::Skeleton);
-    edges.feed("Pkg", &path, &fa);
+    edges.feed("Pkg", &path, &fa, FiledUnder::EachPackage);
     assert!(writes(&edges, "bump"), "a bag-less copy lost the write");
     assert!(!writes(&edges, "pure"));
 }
