@@ -375,3 +375,32 @@ fn a_guard_that_says_nothing_hides_nothing_the_test_found() {
     }
     assert_eq!(returns("sub f { my ($s, $c) = @_; if ($c && $c->[0]) { my $y = $c; return $y } die }", "f"), "ArrayRef");
 }
+
+/// Calls in a row handed parts of one hash: each part may be what a call
+/// that writes its arguments left, whichever of them it is and whatever
+/// parts the calls between are handed, and a part only readers are handed
+/// stays as it was.
+#[test]
+fn a_part_handed_to_calls_in_a_row_is_what_any_of_them_leaves() {
+    let at = |calls: &str, read: &str| {
+        let src = format!("\
+sub put {{ $_[0] = Q->new; return }}
+sub get {{ my ($x) = @_; return }}
+sub f {{ my $k = shift; my $h = {{ a => 1, b => 'x' }}; {calls}; return $h->{{{read}}} }}");
+        returns(&src, "f")
+    };
+    let (any_a, any_b) = ("Numeric|\u{2026}", "String|\u{2026}");
+    for (calls, a, b) in [
+        ("get($h->{a}, $h->{b}); get($h->{a}, $h->{b})", "Numeric", "String"),
+        ("put($h->{a}); get($h->{b}); get($h->{a})", any_a, "String"),
+        ("get($h->{a}); get($h->{b}); put($h->{a}); get($h->{b})", any_a, "String"),
+        ("put($h->{a}); put($h->{b}); put($h->{a})", any_a, any_b),
+        ("get($h->{a}); put($h->{$k}); get($h->{a})", any_a, any_b),
+        ("put($h->{$k}); get($h->{b}); get($h->{$k})", any_a, any_b),
+        ("get($h->{$k}); put($h->{b}); get($h->{$k}); get($h->{a})", "Numeric", any_b),
+        ("$k->go($h->{a}, $h->{b})->go($h->{b}, $h->{a})", any_a, any_b),
+        ("$k->go($h->{a})->go($h->{$k})->go($h->{a})", any_a, any_b),
+    ] {
+        assert_eq!((at(calls, "a"), at(calls, "b")), (a.to_string(), b.to_string()), "{calls}");
+    }
+}
