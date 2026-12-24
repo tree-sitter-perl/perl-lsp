@@ -1,9 +1,11 @@
 //! The engine's side of the solver (`crate::solver`): the systems the
 //! registry sets aside and hands it (`engine`), the stored equations
-//! dependencies answer with (`stored`), and the one readback from its
+//! dependencies answer with (`stored`), a digest of all a file answers
+//! (`equations`), and the one readback from its
 //! answers to the engine's types.
 
 pub mod engine;
+pub mod equations;
 pub mod stored;
 
 use crate::model::file_analysis::InferredType;

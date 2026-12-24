@@ -182,7 +182,7 @@ pub struct Surface {
     /// (`edge_systems::MOST_COPIES`).
     pub answers: Vec<(crate::model::witnesses::ConclusionKey, u64)>,
     /// A digest of what `answers` went on without (`EdgeAnswers::asked`,
-    /// `EdgeAnswers::receivers`), and of the answers under a class no other
+    /// `EdgeAnswers::waits`), and of the answers under a class no other
     /// file can name. `None` at `SurfaceDepth::Equations`.
     pub assumed: Option<u64>,
     /// The stamp of the file's equations (`FileAnalysis::equations_stamp`),

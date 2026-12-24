@@ -270,6 +270,8 @@ struct AuxTable {
     by_shape: HashMap<u64, Vec<u32>>,
     /// The names this question gave a value (`forget_solved`).
     solved: HashSet<u32>,
+    /// The calls and member reads given cases (`set_send_cases`).
+    filled: Vec<u32>,
     /// What stands below this name came with the run (`Scope::with_exits`):
     /// the runs after it read it too, so a system given up here lets go of
     /// its value and not of it.
@@ -617,8 +619,8 @@ pub struct Scope {
     depth: usize,
 }
 
-/// The questions one run left for other files, for the next run over the
-/// same bag to name alike (`Scope::keep_exits`).
+/// What one run left for other files to say, and what it says of that, for
+/// the next run over the same bag to name alike (`Scope::keep_exits`).
 #[derive(Default)]
 pub struct Exits(AuxTable);
 
@@ -645,16 +647,24 @@ impl Scope {
     /// Forget what this scope minted, its aux and the frames it set aside: a
     /// run whose answer was copied out (a stored system) owns no name another
     /// query reads. All but the exits: each question another file answers
-    /// (`outside`), and each step taken from nothing the run minted but such
-    /// questions and steps (what a call that may write its argument leaves
-    /// in it). No close solves one, so it reads in the next run as in
-    /// this. `before` are those this run was given (`Scope::with_exits`).
+    /// (`outside`), and whatever is said of nothing the run minted but
+    /// exits, a call on one or a part read of one as much as a write. No
+    /// close solves one, so it reads in the next run as in this, and an
+    /// answer that names it serves there. No operation is left out by its
+    /// kind: a run would walk again all that led up to each one left out,
+    /// and one question a line makes that the lines squared.
+    /// `before` are those this run was given (`Scope::with_exits`).
     pub fn keep_exits(&self, before: Before) -> Exits {
         assert_eq!(OUTER.with(|o| o.borrow().len()), self.depth, "keep_exits on a scope that is not the innermost");
         let frames = FRAMES_OPEN.with(|f| std::mem::take(&mut *f.borrow_mut()));
         let mut aux = Tables::take().aux;
         FRAMES_OPEN.with(|f| *f.borrow_mut() = frames);
         aux.solved.clear();
+        // What a call answers on each class is worked out where it is read:
+        // its equation is the call, and the next run meets it so.
+        for k in std::mem::take(&mut aux.filled) {
+            aux.edit(k, |a| a.op.cases_mut().into_iter().for_each(|cases| cases.clear()));
+        }
         let new: Vec<u32> = match before.next <= aux_next() {
             true if ((aux_next() - before.next) as usize) < aux.len() => (before.next..aux_next()).filter(|k| aux.map.contains_key(k)).collect(),
             _ => aux.map.keys().copied().filter(|k| *k >= before.next).collect::<std::collections::BTreeSet<u32>>().into_iter().collect(),
@@ -663,14 +673,9 @@ impl Scope {
         // In the order they were minted, so what one is asked of is settled
         // before it.
         for k in new {
-            let answered = aux.map.get(&k).is_some_and(|a| match &a.op {
-                AuxOp::Ask(ask) => ask.answer.as_ref() == Some(&outside()),
-                // Its cases are filled where it is read, with what that run made.
-                AuxOp::Send(_) | AuxOp::Member(_) => false,
-                AuxOp::Extend { .. } | AuxOp::Project(_) | AuxOp::Reference { .. } | AuxOp::Relay { .. } | AuxOp::Opened { .. } | AuxOp::When { .. } => true,
-            });
+            let open = aux.map.get(&k).is_some_and(|a| !matches!(&a.op, AuxOp::Ask(ask) if ask.answer.as_ref() != Some(&outside())));
             // One that names nothing is no wait, and the next run may solve it.
-            let settled = answered && aux.names.get(&k).is_some_and(|ns| !ns.is_empty() && ns.iter().all(|n| is_free(*n) || (*n < k && aux.map.contains_key(n))));
+            let settled = open && aux.names.get(&k).is_some_and(|ns| !ns.is_empty() && ns.iter().all(|n| is_free(*n) || (*n < k && aux.map.contains_key(n))));
             if !settled {
                 aux.remove(&k);
             }
@@ -1404,7 +1409,9 @@ fn receiver_of(d: crate::solver::value::lower::Dispatched<'_, crate::model::file
 /// Fill the cases of the call or member read `name`.
 pub fn set_send_cases(name: u32, cases: Cases) {
     AUX.with(|a| {
-        a.borrow_mut().edit(name, |aux| {
+        let mut a = a.borrow_mut();
+        a.filled.push(name);
+        a.edit(name, |aux| {
             if let Some(held) = aux.op.cases_mut() {
                 *held = cases;
             }

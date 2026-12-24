@@ -379,9 +379,35 @@ fn keys_that_share_one_system_are_cut_by_what_they_write() {
         let subs: String = (0..subs).map(|i| format!("sub p{i} {{\n{}}}\n", reads(i))).collect();
         analyze(&format!("package P;\nmy %own;\nsub load {{ $own{{T}} = decode($_[0]); }}\n{subs}1;\n"))
     };
-    let needed = |fa: &FileAnalysis| (1..).find(|&copies| fa.edge_answers_within(&Spell { nameless: &[] }, copies).is_some());
-    let (few, many) = (needed(&file(1)), needed(&file(3)));
-    assert!(few < many && few <= Some(MOST_COPIES), "{few:?} copies, then {many:?}");
+    let within = |subs: usize| file(subs).edge_answers_said(&Spell { nameless: &[] }, 2, &mut Equations::default()).is_some();
+    assert_eq!([1, 6].map(within), [true, false]);
+}
+
+/// Each line asks what the one before it left in the variable, a call another
+/// file decides. The answers name each other, so each line is worked out once
+/// and its equations are read once, however many lines come after it.
+#[test]
+fn a_run_of_calls_another_file_decides_is_read_once_a_line() {
+    let cost = |line: &str, lines: usize| {
+        let fa = analyze(&format!("package P;\nsub f {{\nmy ($x, $y) = @_;\n{}return $x;\n}}\n1;\n", line.repeat(lines)));
+        let before = crate::model::witnesses::query_rec_bodies();
+        let mut said = Equations::default();
+        let whole = fa.edge_answers_said(&Spell { nameless: &[] }, MOST_COPIES, &mut said).is_some_and(|e| e.whole);
+        assert!(whole, "{line}");
+        (crate::model::witnesses::query_rec_bodies() as i64 - before as i64, said.read() as i64)
+    };
+    // The most answers worked out and equations read for each line past the fourth.
+    let most = [
+        ("$x = $x->leaf if $y->ok;\n", (22, 13)),
+        ("$x = $x->leaf($y) if $y->ok;\n", (58, 23)),
+        ("$x = $x->{leaf} if $y->ok;\n", (29, 5)),
+        ("$x = R->new if $y->ok; $x = $x->leaf;\n", (17, 8)),
+    ];
+    for (line, (answers, equations)) in most {
+        let (few, many) = (cost(line, 4), cost(line, 24));
+        let each = ((many.0 - few.0) as f64 / 20.0, (many.1 - few.1) as f64 / 20.0);
+        assert!(each.0 <= answers as f64 && each.1 <= equations as f64, "each line of {line} works out {} answers and reads {} equations", each.0, each.1);
+    }
 }
 
 /// A slot the file only writes to is asked by the files that read it, and so
