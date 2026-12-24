@@ -556,15 +556,22 @@ impl WitnessBag {
         };
         let passed = landed.marks.partition_point(|&i| site(i) <= read.at);
         // A loop's head is over the steps later in its body.
-        let ahead = steps.iter().filter_map(next).min().and_then(|a| last_visible(passed, a, &|upto| landed.ends.last_from(upto, a)));
+        let mut ahead = steps.iter().filter_map(next).min().and_then(|a| last_visible(passed, a, &|upto| landed.ends.last_from(upto, a)));
         let mut behind = None;
         // Each step met before one a join is over is laid by this read.
         let mut left: Vec<&[usize]> = steps.iter().map(|list| &list[..list.partition_point(|&i| site(i) <= read.at)]).collect();
         while let Some(list) = left.iter_mut().max_by_key(|list| list.last().map(|&i| site(i))).filter(|list| !list.is_empty()) {
-            let step = site(list[list.len() - 1]);
+            let last = list[list.len() - 1];
+            let step = site(last);
             *list = &list[..list.len() - 1];
-            if written.is_some_and(|w| step < w) {
+            if written.is_some_and(|w| step < w) || ahead.is_some_and(|k| step < site(landed.marks[k])) {
                 break;
+            }
+            // One in an arm the read is not in comes to it round a loop
+            // over both, as a step ahead does.
+            if ahead.is_none() && !reaches(&ws[last], read.at) {
+                let begun = landed.marks.partition_point(|&i| site(i) <= step);
+                ahead = last_visible(begun, step, &|upto| landed.ends.last_from(upto, step));
             }
             behind = last_visible(passed, step, &|upto| landed.starts.last_from(upto, Reverse(step)).filter(|&k| step <= site(landed.marks[k])));
             if behind.is_some() {
