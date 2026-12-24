@@ -2682,8 +2682,18 @@ impl<'v> JoinPlan<'v> {
         let mut around: Vec<(&'v Construct, bool)> = Vec::new();
         // An arm ending where the write lands (`$x = $c ? 1 : 2`'s `2`) is
         // part of the value written, not around the write.
+        // The construct another arm was carried out of: this arm still
+        // starts from where the test left the place.
+        let mut only_starts = None;
         for (c, a) in self.arms_holding(site.at).filter(|(_, a)| contains(a.span, site.written)) {
-            if !within(a.span) || !minted.holds(site, self.ix(c), false) {
+            if !within(a.span) {
+                break;
+            }
+            if !minted.holds(site, self.ix(c), false) {
+                if c.kind == ControlKind::Branch && !minted.starts_arms(site.place, c) {
+                    only_starts = Some(self.ix(c));
+                    around.push((c, false));
+                }
                 break;
             }
             around.push((c, false));
@@ -2714,7 +2724,8 @@ impl<'v> JoinPlan<'v> {
                 // test is read past by nothing: every arm of the other
                 // starts from a way out of it, and so does what follows the
                 // other.
-                let past_unread = construct.kind == ControlKind::Branch && self.starts_from(construct, site, minted);
+                let past_unread = construct.kind == ControlKind::Branch
+                    && (!tested && only_starts == Some(self.ix(construct)) || self.starts_from(construct, site, minted));
                 out.push(Holding { construct, tested, past_unread, written_in });
                 if !self.is_lifted(construct) {
                     let around = scopes[reach.holding_scope(scopes, construct.span).0 as usize].span;
@@ -2760,6 +2771,11 @@ impl Minted {
         self.joins.insert((place.clone(), join.of, join.role))
     }
 
+    /// Whether an arm of `c` already starts `place` over.
+    fn starts_arms(&self, place: &super::Place, c: &Construct) -> bool {
+        self.joins.contains(&(place.clone(), c.span, crate::model::witnesses::JoinRole::ArmStart))
+    }
+
     fn holds(&mut self, site: &WriteSite<'_>, k: usize, tested: bool) -> bool {
         self.held.insert((site.place.clone(), k, tested, site.held.is_some()))
     }
@@ -2782,7 +2798,8 @@ struct Holding<'v> {
     construct: &'v Construct,
     /// The write is in its test ([`JoinPlan::deciding_tests`]).
     tested: bool,
-    /// Nothing reads the place where it ends.
+    /// No join is to be laid where it ends: nothing reads the place there,
+    /// or it is laid already.
     past_unread: bool,
     /// The scope holding what the write leaves inside it.
     written_in: Span,

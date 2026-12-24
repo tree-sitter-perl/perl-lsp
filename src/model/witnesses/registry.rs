@@ -7746,6 +7746,10 @@ impl ReducerRegistry {
                     }
                     match resolved {
                         Some(t) if t.is_never() && names_ways(target) && !names_ways(q.attachment) => {}
+                        // Ways out one of which speaks for nothing silence
+                        // whoever takes them, as an arm of its own would. One
+                        // that only brings a value nothing types answers it.
+                        None if joined && names_ways(target) => return Vec::new(),
                         Some(t) => out.push(Witness {
                             attachment: w.attachment.clone(),
                             source: w.source.clone(),
@@ -7756,8 +7760,9 @@ impl ReducerRegistry {
                         // still a way in: untyped, it makes the whole
                         // untyped, rather than leaving the others to speak
                         // for it. A lone arm is the whole: what it lacks,
-                        // the value lacks.
-                        None if q.attachment.folds_every_arm() && !sole_witness => out.push(Witness {
+                        // the value lacks. A join says so of its place even
+                        // then: only one no path comes out of says nothing.
+                        None if q.attachment.folds_every_arm() && (!sole_witness || joined) => out.push(Witness {
                             attachment: w.attachment.clone(),
                             source: w.source.clone(),
                             payload: WitnessPayload::InferredType(BagType(InferredType::Unknown)),
@@ -8175,11 +8180,9 @@ impl ReducerRegistry {
             return t;
         }
         let mut on: Vec<Vec<u32>> = Vec::new();
-        for arm in bag.iter_attachment(join) {
-            if let WitnessPayload::Gated { gates, arm: None } = &arm.payload {
-                if self.closed_gate(bag, q, state, gates).is_none() {
-                    on.push(waits_of(bag, q, gates, EndsAsk::Ends));
-                }
+        for gates in bag.silencing_gates(join) {
+            if self.closed_gate(bag, q, state, gates).is_none() {
+                on.push(waits_of(bag, q, gates, EndsAsk::Ends));
             }
         }
         if on.is_empty() {

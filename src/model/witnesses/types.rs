@@ -588,6 +588,15 @@ pub enum WitnessSource {
 }
 
 impl WitnessPayload {
+    /// Where the arm of a join this is leads, past the gates it stands behind.
+    pub(super) fn arm_target(&self) -> Option<&WitnessAttachment> {
+        match self {
+            WitnessPayload::Edge(to) => Some(to),
+            WitnessPayload::Gated { arm: Some(arm), .. } => arm.arm_target(),
+            _ => None,
+        }
+    }
+
     /// Does this witness BIND the variable's value — a type, a class
     /// assertion, a first-param or bless witness — as opposed to observing
     /// its use (a deref, a numeric context)? The reset rule and the

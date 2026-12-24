@@ -524,12 +524,8 @@ impl WitnessBag {
         let enters = matches!(role, JoinRole::ArmStart | JoinRole::Tested);
         is_construct_join(*role).then(|| {
             let paths = self.iter_attachment(join).flat_map(|w| {
-                let payload = match &w.payload {
-                    WitnessPayload::Gated { arm: Some(arm), .. } => arm,
-                    payload => payload,
-                };
-                let named = match payload {
-                    WitnessPayload::Edge(WitnessAttachment::Join { of, role, .. }) if role.names_ways() => Some(*of),
+                let named = match w.payload.arm_target() {
+                    Some(WitnessAttachment::Join { of, role, .. }) if role.names_ways() => Some(*of),
                     _ => None,
                 };
                 named.into_iter().chain([Span { start: w.span.start, end: w.span.start }])

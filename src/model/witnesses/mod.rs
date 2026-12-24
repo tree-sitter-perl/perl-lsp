@@ -87,6 +87,10 @@ pub struct WitnessBag {
     /// made when a read of one part first crosses such a join.
     #[serde(skip)]
     write_arms: std::sync::OnceLock<BagMap<WitnessAttachment, part_window::WriteArms>>,
+    /// The named ways out (`JoinRole::names_ways`) that hold a path which
+    /// speaks for nothing, or name one that does (`silencing_gates`).
+    #[serde(skip)]
+    silencing: std::sync::OnceLock<std::collections::HashSet<WitnessAttachment>>,
     /// Names this bag's content (`BagId`): every mutation draws a fresh one.
     #[serde(skip)]
     id: BagId,
@@ -571,6 +575,7 @@ impl<'de> Deserialize<'de> for WitnessBag {
             var_scopes: Default::default(),
             spans: Default::default(),
             write_arms: Default::default(),
+            silencing: Default::default(),
             lanes: Default::default(),
             uses: Default::default(),
             id: BagId::default(),
@@ -607,6 +612,7 @@ impl WitnessBag {
         for arms in self.write_arms.get().into_iter().flat_map(|m| m.values()) {
             idx_bytes += std::mem::size_of::<(WitnessAttachment, part_window::WriteArms)>() + arms.heap_bytes();
         }
+        idx_bytes += self.silencing.get().map_or(0, |s| s.capacity() * (std::mem::size_of::<WitnessAttachment>() + 1));
         idx_bytes += self.uses.capacity() * std::mem::size_of::<(WitnessAttachment, Vec<UseKind>)>();
         for kinds in self.uses.values() {
             idx_bytes += kinds.iter().map(UseKind::heap_bytes).sum::<usize>();
@@ -701,6 +707,7 @@ impl WitnessBag {
         );
         self.id = BagId::written();
         self.write_arms = Default::default();
+        self.silencing = Default::default();
         let idx = self.witnesses.len();
         let slot = self.index.entry(w.attachment.clone()).or_default();
         if slot.is_empty() {
@@ -823,6 +830,44 @@ impl WitnessBag {
         self.index.get(att).into_iter().flatten().map(|&i| &self.witnesses[i])
     }
 
+    /// The gates of each path of `join`, its own or one of the ways out it
+    /// names, that speaks for nothing once control comes back from them.
+    pub(super) fn silencing_gates<'b>(&'b self, join: &'b WitnessAttachment) -> Vec<&'b [WitnessAttachment]> {
+        let named = |w: &'b Witness| match w.payload.arm_target() {
+            Some(to @ WitnessAttachment::Join { role, .. }) if role.names_ways() => Some(to),
+            _ => None,
+        };
+        let holding = self.silencing.get_or_init(|| {
+            let mut named_by: BagMap<&WitnessAttachment, Vec<&WitnessAttachment>> = Default::default();
+            let mut left: Vec<&WitnessAttachment> = Vec::new();
+            for w in self.witnesses.iter().filter(|w| matches!(&w.attachment, WitnessAttachment::Join { role, .. } if role.names_ways())) {
+                if matches!(w.payload, WitnessPayload::Gated { arm: None, .. }) {
+                    left.push(&w.attachment);
+                }
+                if let Some(to) = named(w) {
+                    named_by.entry(to).or_default().push(&w.attachment);
+                }
+            }
+            let mut holding = std::collections::HashSet::new();
+            while let Some(att) = left.pop() {
+                if holding.insert(att.clone()) {
+                    left.extend(named_by.get(att).into_iter().flatten());
+                }
+            }
+            holding
+        });
+        let (mut gates, mut left) = (Vec::new(), vec![join]);
+        while let Some(at) = left.pop() {
+            for w in self.iter_attachment(at) {
+                if let WitnessPayload::Gated { gates: on, arm: None } = &w.payload {
+                    gates.push(&on[..]);
+                }
+                left.extend(named(w).filter(|to| holding.contains(*to)));
+            }
+        }
+        gates
+    }
+
     /// How many witnesses `att` carries: a hop's work (`util::query_budget`).
     pub fn witness_count(&self, att: &WitnessAttachment) -> usize {
         self.index.get(att).map_or(0, |v| v.len())
@@ -868,6 +913,7 @@ impl WitnessBag {
         self.var_scopes.clear();
         self.spans.clear();
         self.write_arms = Default::default();
+        self.silencing = Default::default();
         self.lanes.iter_mut().for_each(BagMap::clear);
         self.uses.clear();
         for (i, w) in self.witnesses.iter().enumerate() {
