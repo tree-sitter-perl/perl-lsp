@@ -47,6 +47,8 @@ pub struct SharedList<T: HoldsShared> {
     digest: Once64,
     /// The nodes it prints as (`Shared::printed`).
     printed: Once64,
+    /// The items under a list of lists (`keyed::Node::Below`).
+    under: Once64,
     /// What is made once of this list ([`ListMemo`]), boxed so a list
     /// nothing asks it of spends one word on it.
     memo: std::sync::OnceLock<Box<ListMemo<T>>>,
@@ -100,7 +102,7 @@ struct Opened<T: HoldsShared> {
 
 impl<T: HoldsShared> SharedList<T> {
     fn fresh(items: Vec<T>) -> Self {
-        SharedList { items, facts: std::sync::atomic::AtomicU16::new(0), digest: Once64::default(), printed: Once64::default(), memo: std::sync::OnceLock::new() }
+        SharedList { items, facts: std::sync::atomic::AtomicU16::new(0), digest: Once64::default(), printed: Once64::default(), under: Once64::default(), memo: std::sync::OnceLock::new() }
     }
 
     fn memo(&self) -> &ListMemo<T> {
@@ -540,6 +542,11 @@ impl<T: std::hash::Hash + HoldsShared> std::hash::Hash for Shared<T> {
 }
 
 impl<T: HoldsShared> Shared<T> {
+    /// How many items the lists it is of hold, off `count` of each.
+    pub(super) fn under(&self, count: impl Fn(&T) -> usize) -> usize {
+        self.0.under.get(|| self.0.items.iter().map(count).sum::<usize>() as u64) as usize
+    }
+
     /// How many nodes the list prints as, a list it holds counted wherever it
     /// stands, off `size` of each item; found once per allocation.
     pub fn printed(&self, size: impl Fn(&T) -> u64) -> u64 {

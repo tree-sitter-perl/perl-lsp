@@ -42,7 +42,7 @@ fn rises(key: &str) -> u32 {
 /// The items under some of the keys: a list of them, or of what stands below.
 pub enum Node<T: Keyed + HoldsShared> {
     Items(Shared<T>),
-    Below(Shared<Node<T>>, usize),
+    Below(Shared<Node<T>>),
 }
 
 /// The list. Clone is a refcount.
@@ -52,7 +52,7 @@ impl<T: Keyed + HoldsShared> Clone for Node<T> {
     fn clone(&self) -> Self {
         match self {
             Node::Items(l) => Node::Items(l.clone()),
-            Node::Below(l, n) => Node::Below(l.clone(), *n),
+            Node::Below(l) => Node::Below(l.clone()),
         }
     }
 }
@@ -67,26 +67,25 @@ impl<T: Keyed + HoldsShared> Node<T> {
     fn len(&self) -> usize {
         match self {
             Node::Items(l) => l.len(),
-            Node::Below(_, n) => *n,
+            Node::Below(l) => l.under(Node::len),
         }
     }
 
     fn below(kids: Vec<Node<T>>) -> Node<T> {
-        let n = kids.iter().map(Node::len).sum();
-        Node::Below(Shared::new(kids), n)
+        Node::Below(Shared::new(kids))
     }
 
     fn last_key(&self) -> &str {
         match self {
             Node::Items(l) => l.last().expect("no empty list below another").key(),
-            Node::Below(l, _) => l.last().expect("no empty list below another").last_key(),
+            Node::Below(l) => l.last().expect("no empty list below another").last_key(),
         }
     }
 
     fn addr(&self) -> usize {
         match self {
             Node::Items(l) => l.addr(),
-            Node::Below(l, _) => l.addr(),
+            Node::Below(l) => l.addr(),
         }
     }
 }
@@ -164,7 +163,7 @@ impl<T: Keyed + HoldsShared + Clone> KeyedList<T> {
         loop {
             match at {
                 Node::Items(l) => return l.binary_search_by(|t| T::order(t.key(), key)).ok().map(|i| &l[i]),
-                Node::Below(l, _) => at = l.get(l.partition_point(|n| T::order(n.last_key(), key).is_lt()))?,
+                Node::Below(l) => at = l.get(l.partition_point(|n| T::order(n.last_key(), key).is_lt()))?,
             }
         }
     }
@@ -184,7 +183,7 @@ impl<T: Keyed + HoldsShared + Clone> KeyedList<T> {
             }
             match n {
                 Node::Items(l) => list(l, |t| f(t)).map(|l| Node::Items(Shared::new(l))),
-                Node::Below(l, n) => list(l, |k| go(k, f)).map(|l| Node::Below(Shared::new(l), *n)),
+                Node::Below(l) => list(l, |k| go(k, f)).map(Node::below),
             }
         }
         go(&self.0, f).map(KeyedList)
@@ -221,7 +220,7 @@ impl<T: Keyed + HoldsShared + Clone> KeyedList<T> {
                     }
                     (leaves(items), 0)
                 }
-                Node::Below(l, _) => {
+                Node::Below(l) => {
                     let at = l.partition_point(|k| T::order(k.last_key(), item.key()).is_lt()).min(l.len() - 1);
                     let (new, h) = go(&l[at], item);
                     let mut kids = l.to_vec();
@@ -267,7 +266,7 @@ impl<T: Keyed + HoldsShared + Clone> KeyedList<T> {
         fn met<T: Keyed + HoldsShared + Clone>(a: &Node<T>, b: &Node<T>, h: u32) -> Node<T> {
             match (a, b) {
                 (Node::Items(a), Node::Items(b)) => Node::Items(Shared::new(a.iter().chain(b.iter()).cloned().collect())),
-                (Node::Below(a, _), Node::Below(b, _)) => {
+                (Node::Below(a), Node::Below(b)) => {
                     let mut kids = a.to_vec();
                     let mut rest = b.iter().cloned();
                     if rises(a.last().expect("no empty list").last_key()) < h {
@@ -286,7 +285,7 @@ impl<T: Keyed + HoldsShared + Clone> KeyedList<T> {
                     let left: Vec<T> = l.iter().filter(|t| T::order(t.key(), key).is_ne()).cloned().collect();
                     ((!left.is_empty()).then(|| Node::Items(Shared::new(left))), 0)
                 }
-                Node::Below(l, _) => {
+                Node::Below(l) => {
                     let at = l.partition_point(|k| T::order(k.last_key(), key).is_lt());
                     let (new, h) = go(&l[at], key);
                     let mut kids = l.to_vec();
@@ -308,7 +307,7 @@ impl<T: Keyed + HoldsShared + Clone> KeyedList<T> {
             }
         }
         let mut left = go(&self.0, key).0.expect("more than one item");
-        while let Node::Below(l, _) = &left {
+        while let Node::Below(l) = &left {
             let [only] = &l[..] else { break };
             left = only.clone();
         }
@@ -389,7 +388,7 @@ impl<'a, T: Keyed + HoldsShared> Iter<'a, T> {
                     self.items = l.iter();
                     return;
                 }
-                Node::Below(l, _) => {
+                Node::Below(l) => {
                     let mut kids = l.iter();
                     n = kids.next().expect("no empty list below another");
                     self.up.push(kids);
@@ -476,7 +475,7 @@ impl<T: Keyed + HoldsShared> HoldsShared for Node<T> {
     fn holds_shared(&self) -> bool {
         match self {
             Node::Items(l) => l.nests(),
-            Node::Below(l, _) => l.nests(),
+            Node::Below(l) => l.nests(),
         }
     }
 }
@@ -485,7 +484,7 @@ impl<T: Keyed + HoldsShared + HoldsMark> HoldsMark for Node<T> {
     fn holds_mark_below(&self, m: NodeMark) -> bool {
         match self {
             Node::Items(l) => l.holds_mark(m),
-            Node::Below(l, _) => l.holds_mark(m),
+            Node::Below(l) => l.holds_mark(m),
         }
     }
 }
@@ -507,7 +506,7 @@ impl<T: Keyed + HoldsShared> KeyedList<T> {
             match n {
                 _ if !n.holds_mark_below(m) => {}
                 Node::Items(l) => out.extend(l.iter().filter(|t| t.holds_mark_below(m))),
-                Node::Below(l, _) => l.iter().for_each(|n| go(n, m, out)),
+                Node::Below(l) => l.iter().for_each(|n| go(n, m, out)),
             }
         }
         let mut out = Vec::new();
@@ -525,7 +524,7 @@ impl<T: Keyed + HoldsShared> KeyedList<T> {
         fn go<T: Keyed + HoldsShared>(n: &Node<T>, size: &dyn Fn(&T) -> u64) -> u64 {
             match n {
                 Node::Items(l) => l.printed(size),
-                Node::Below(l, _) => l.printed(|k| go(k, size)),
+                Node::Below(l) => l.printed(|k| go(k, size)),
             }
         }
         go(&self.0, size)
@@ -539,7 +538,7 @@ impl<T: Keyed + HoldsShared + Clone> KeyedList<T> {
         fn go<T: Keyed + HoldsShared + Clone>(n: &Node<T>, layout: u64, order: &dyn TypeOrder, open: &dyn Fn(&[T], &dyn TypeOrder) -> Option<Vec<T>>) -> Option<Node<T>> {
             match n {
                 Node::Items(l) => l.opened_once(layout, order, open).map(Node::Items),
-                Node::Below(l, n) => {
+                Node::Below(l) => {
                     let kids = |kids: &[Node<T>], order: &dyn TypeOrder| {
                         let mut out: Option<Vec<Node<T>>> = None;
                         for (i, k) in kids.iter().enumerate() {
@@ -549,7 +548,7 @@ impl<T: Keyed + HoldsShared + Clone> KeyedList<T> {
                         }
                         out
                     };
-                    l.opened_once(layout, order, kids).map(|l| Node::Below(l, *n))
+                    l.opened_once(layout, order, kids).map(Node::Below)
                 }
             }
         }
@@ -560,7 +559,7 @@ impl<T: Keyed + HoldsShared + Clone> KeyedList<T> {
     pub fn joined_once(&self, order: &dyn TypeOrder, join: impl FnOnce(&Self, &dyn TypeOrder) -> Option<T::Joined>) -> Option<T::Joined> {
         match &self.0 {
             Node::Items(l) => l.joined_once(order, |_, order| join(self, order)),
-            Node::Below(l, _) => l.joined_once(order, |_, order| join(self, order)),
+            Node::Below(l) => l.joined_once(order, |_, order| join(self, order)),
         }
     }
 }
@@ -575,7 +574,7 @@ impl<T: Keyed + HoldsShared + PartialEq> PartialEq for Node<T> {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Node::Items(a), Node::Items(b)) => a == b,
-            (Node::Below(a, n), Node::Below(b, m)) => n == m && a == b,
+            (Node::Below(a), Node::Below(b)) => a == b,
             _ => false,
         }
     }
@@ -626,7 +625,7 @@ impl<T: Keyed + HoldsShared + std::hash::Hash> std::hash::Hash for Node<T> {
     fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
         match self {
             Node::Items(l) => l.hash(h),
-            Node::Below(l, _) => l.hash(h),
+            Node::Below(l) => l.hash(h),
         }
     }
 }
