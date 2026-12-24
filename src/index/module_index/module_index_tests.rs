@@ -943,7 +943,7 @@ fn enriched_present_default_is_the_raw_bag() {
             workspace_root_path,
             module_path_cached,
             is_scoped,
-            visibility_scope,
+            include_scope,
             flat_scope,
             for_each_cached_file, for_each_class_name,
             for_each_workspace_file,
@@ -4467,4 +4467,15 @@ fn hover_shows_what_an_inherited_method_returns() {
         let hover = open.hover_info(at, src, Some(&idx)).unwrap();
         assert!(hover.contains(returns), "{call}: {hover}");
     }
+}
+
+/// Another file may add methods to a class (`package Kid;` reopened). The
+/// class's own file knows nothing of them, and is asked first.
+#[test]
+fn a_member_list_shows_what_a_method_added_by_another_file_returns() {
+    let (_, open, idx) = kid_of_base();
+    let added = "package Kid;\nsub lit { return 'x' }\nsub also { my $self = shift; return $self }\n1;\n";
+    idx.register_workspace_module("/w/kid/Added.pm".into(), parse_source_to_cached(added, "Added").analysis.clone());
+    let row = |method: &str| crate::model::file_analysis::MethodRow { class: "Kid".into(), method: method.into(), from: None };
+    assert_eq!(open.typed_rows(&[row("lit"), row("also")], Some(&idx)), ["Kid → String", "Kid → Kid"]);
 }

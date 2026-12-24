@@ -4,7 +4,7 @@
 
 use super::{EngineKinds, Held, InferredType as T, RefTagFn, Span};
 use crate::solver::graph::{Hop, SolveConfig, Step};
-use crate::solver::order::{Subsumption, TypeOrder};
+use crate::solver::order::{Ancestry, Subsumption, TypeOrder};
 use crate::solver::solve::Rng;
 use crate::solver::value::store::{ValueStores, Written};
 use crate::solver::value::{lower::printed_size, DefName, Kinds, RecName};
@@ -22,14 +22,15 @@ const PHP: Order = Order(&[Subsumption::ListIntoMap, Subsumption::StringIntoLett
 const EVERY: Order = Order(&[Subsumption::BoolIntoNumeric, Subsumption::ClassNameIsClass, Subsumption::ListIntoMap]);
 
 impl TypeOrder for Order {
-    fn isa(&self, class: &str, ancestor: &str) -> bool {
-        class == ancestor
-            || (ancestor == "Base" && (class.starts_with("Kid") || class == "Leaf" || class == "Twig"))
-            || (ancestor == "Leaf" && class == "Twig")
-            || matches!((class, ancestor), ("Ring1", "Ring2") | ("Ring2", "Ring1"))
-    }
-    fn common_class(&self, _: &[&str]) -> Option<String> {
-        None
+    fn ancestry(&self, class: &str) -> Ancestry {
+        let above: &[&str] = match class {
+            "Twig" => &["Leaf", "Base"],
+            "Ring1" => &["Ring2"],
+            "Ring2" => &["Ring1"],
+            c if c.starts_with("Kid") || c == "Leaf" => &["Base"],
+            _ => &[],
+        };
+        Ancestry::of(class, above.iter().map(|c| c.to_string()))
     }
     fn holds(&self, r: Subsumption) -> bool {
         self.0.contains(&r)

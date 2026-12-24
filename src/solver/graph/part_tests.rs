@@ -7,9 +7,8 @@ use crate::solver::laws_tests::shown;
 /// `K1` and `K2` stand under `Base`.
 fn store() -> Store {
     let mut s = Store::with_config(SolveConfig::new(&NoRules));
-    for k in ["K1", "K2"] {
-        assert!(s.order_classes(&[k.to_string(), "Base".to_string()], &mut |x, y| (x, y) == (k, "Base")));
-    }
+    let told = |k: &str| Ancestry::of(k, (k != "Base").then(|| "Base".to_string()));
+    assert!(s.order_classes(["K1", "K2", "Base"].map(told).to_vec()));
     s
 }
 
