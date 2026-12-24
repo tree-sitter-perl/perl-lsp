@@ -1137,29 +1137,46 @@ fn an_index_into_an_escaped_empty_list_has_a_value() {
     assert!(s.finalize(&[at0])[0].is_some(), "{} [0] has no value", shown(&mut s, x));
 }
 
-/// The escapes that end on a slot: of one key or position, or of any.
-fn slot_escapes() -> Vec<Write> {
-    use Hop::*;
-    [Hash("a".into()), AnyKey, Index(0), Index(1), Index(-1), Index(-2), AnyIndex].into_iter().map(|at| w(&[at, Unknown], false)).collect()
-}
-
-/// An escape of a slot opens each value it may hold: more in the slot is
-/// more after it, and a second one of the same place adds nothing.
+/// An escape of a slot opens what the slot holds, in each arm that may be
+/// there, and nothing beside it; a second one of the same place adds nothing.
+/// A string has nothing in it to write to.
 #[test]
-fn an_escape_of_a_slot_is_monotone_and_adds_nothing_twice() {
-    let mut r = Rng(0x9E3779B97F4A7C15);
-    for i in 0..400 {
-        let mut s = Store::new(&super::graph::NoRules);
-        let (a, b) = (value(&mut s, &mut r, 3), value(&mut s, &mut r, 3));
-        let ab = s.join(&[a, b]);
-        let unused = s.undef;
-        for wr in slot_escapes() {
-            let (wa, wab) = (apply(&mut s, a, &wr, unused), apply(&mut s, ab, &wr, unused));
-            assert!(below(&mut s, wa, wab), "{i} {:?}\na = {}\nb = {}\nW(a) = {}\nW(a|b) = {}", wr.hops, shown(&mut s, a), shown(&mut s, b), shown(&mut s, wa), shown(&mut s, wab));
-            let twice = apply(&mut s, wab, &wr, unused);
-            let t = s.finalize(&[wab, twice]);
-            assert_eq!(t[0], t[1], "{i} {:?} twice on {}", wr.hops, shown(&mut s, ab));
-        }
+fn an_escape_of_a_slot_opens_what_the_slot_holds_once() {
+    use Hop::*;
+    let mut s = Store::new(&super::graph::NoRules);
+    let (st, num) = (s.atom("String"), s.atom("Numeric"));
+    let map = hash_of(&mut s, &[("k", num)], None);
+    let row = list(&mut s, &[st], 0);
+    let copy = s.read(row, &[Step::P(PStep::Stored)]);
+    let either = s.join(&[map, row]);
+
+    // `{k: Numeric}` and `[String]`, closed and opened: anything may have
+    // been written to `k` or added beside it, or pushed.
+    const MAP: &str = r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["k","Numeric"]]},"rest":null}}"#;
+    const MAP_OPEN: &str = r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["k",{"Hopefully":{"Open":"Numeric"}}]]},"rest":{"key":"Unknown","value":"Unknown"}}}"#;
+    const ROW: &str = r#"{"Sequence":{"form":0,"layout":null,"slots":{"Def":["String"]}}}"#;
+    const ROW_OPEN: &str = r#"{"Sequence":{"form":0,"layout":[1,0],"slots":{"Def":[{"Open":"String"},"Unknown"]}}}"#;
+    const STRING: &str = r#""String""#;
+    let under_a = |a: &str| format!(r#"{{"HashWithKeys":{{"form":0,"keys":{{"Def":[["a",{a}]]}},"rest":null}}}}"#);
+    let under_a_b = |a: &str, b: &str| format!(r#"{{"HashWithKeys":{{"form":0,"keys":{{"Def":[["a",{a}],["b",{b}]]}},"rest":null}}}}"#);
+    let pair = |x: &str, y: &str| format!(r#"{{"Sequence":{{"form":0,"layout":null,"slots":{{"Def":[{x},{y}]}}}}}}"#);
+
+    let cases = [
+        (hash_of(&mut s, &[("a", map), ("b", map)], None), Hash("a".into()), under_a_b(MAP_OPEN, MAP)),
+        (hash_of(&mut s, &[("a", map), ("b", st)], None), AnyKey, under_a_b(MAP_OPEN, STRING)),
+        (hash_of(&mut s, &[("a", either)], None), Hash("a".into()), under_a(&format!(r#"{{"Union":[{MAP_OPEN},{ROW_OPEN}]}}"#))),
+        (hash_of(&mut s, &[("a", copy)], None), Hash("a".into()), under_a(ROW_OPEN)),
+        (list(&mut s, &[map, row], 0), Index(0), pair(MAP_OPEN, ROW)),
+        (list(&mut s, &[map, row], 0), Index(-1), pair(MAP, ROW_OPEN)),
+        (list(&mut s, &[map, st], 0), AnyIndex, pair(MAP_OPEN, STRING)),
+    ];
+    for (held, at, want) in cases {
+        let escape = w(&[at.clone(), Unknown], false);
+        let none = s.novalue;
+        let once = apply(&mut s, held, &escape, none);
+        assert_eq!(shown(&mut s, once), want, "{at:?} of {}", shown(&mut s, held));
+        let twice = apply(&mut s, once, &escape, none);
+        assert_eq!(shown(&mut s, twice), want, "{at:?} twice of {}", shown(&mut s, held));
     }
 }
 
