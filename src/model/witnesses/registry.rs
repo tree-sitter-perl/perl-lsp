@@ -1769,11 +1769,40 @@ fn write_fold_key(bag: &WitnessBag, q: &ReducerQuery, uses: &[Use]) -> Option<(F
     Some((home, (fold_memo_key(key, q), uses.to_vec())))
 }
 
-/// The write folds a place keeps, each filed by how many writes it laid. A
-/// statement reads the place at several points and not from the left (a right
-/// side before the place it is stored in), so the longest fold alone is past
-/// the next read and that read would lay every write again.
-const WRITE_FOLDS_KEPT: usize = 8;
+/// The slot a place keeps the fold of its first `n` writes in. Reads come in
+/// any order (a statement reads its right side before the place it stores in,
+/// a chain is asked from its last call back), so a place keeps the last few
+/// folds and, for every power of two, the last one that many writes long times
+/// an odd number: each shorter read finds one close under it, and N reads lay
+/// about N log N writes in the worst order.
+fn write_fold_slot(n: usize) -> usize {
+    match n.trailing_zeros() as usize {
+        ones if ones < WRITE_FOLD_LOW => n % (1 << WRITE_FOLD_LOW),
+        level => (1 << WRITE_FOLD_LOW) + level,
+    }
+}
+
+/// Folds of every length are kept for the last `1 << WRITE_FOLD_LOW` writes.
+const WRITE_FOLD_LOW: usize = 3;
+
+/// The slots that may hold a fold of at most `n` writes.
+fn write_fold_slots(n: usize) -> impl Iterator<Item = usize> {
+    let levels = WRITE_FOLD_LOW..n.checked_ilog2().map_or(0, |l| l as usize + 1);
+    (1..(1 << WRITE_FOLD_LOW).min(n + 1)).chain(levels.map(|l| (1 << WRITE_FOLD_LOW) + l))
+}
+
+/// The lengths past `from` a read laying `to` writes keeps a fold at on its
+/// way: the last of each power of two, the greatest first.
+fn write_fold_marks(from: usize, to: usize) -> Vec<usize> {
+    let mut marks: Vec<usize> = (WRITE_FOLD_LOW..to.checked_ilog2().map_or(0, |l| l as usize + 1))
+        .filter_map(|l| {
+            let last = to >> l;
+            Some((last - (1 - last % 2)) << l).filter(|&n| from < n && n < to)
+        })
+        .collect();
+    marks.sort_unstable_by_key(|&n| std::cmp::Reverse(n));
+    marks
+}
 
 /// A kept write fold, with what laying it recorded and cost.
 type KeptWriteFold = (std::sync::Arc<WriteFold>, std::sync::Arc<ChaseTrace>, Paid);
@@ -1784,7 +1813,7 @@ type RunFolds = super::QueryMap<(WriteFoldKey, usize), KeptWriteFold>;
 /// The folds `kept` finds by slot that laid the first writes of `laid`, the
 /// longest first.
 fn longest_first(laid: &[usize], kept: impl FnMut(usize) -> Option<KeptWriteFold>) -> Vec<KeptWriteFold> {
-    let mut kept: Vec<_> = (0..WRITE_FOLDS_KEPT).filter_map(kept).filter(|(fold, ..)| laid.starts_with(&fold.laid)).collect();
+    let mut kept: Vec<_> = write_fold_slots(laid.len()).filter_map(kept).filter(|(fold, ..)| laid.starts_with(&fold.laid)).collect();
     kept.sort_by_key(|(fold, ..)| std::cmp::Reverse(fold.laid.len()));
     kept
 }
@@ -2363,7 +2392,7 @@ impl QueryState {
 
     fn keep_write_fold(&mut self, home: &FoldHome, fk: WriteFoldKey, fold: WriteFold, effect: &std::sync::Arc<ChaseTrace>, paid: Paid) {
         crate::util::ghost_stats::count("write_fold.stored");
-        let slot = fold.laid.len() % WRITE_FOLDS_KEPT;
+        let slot = write_fold_slot(fold.laid.len());
         let fold = std::sync::Arc::new(fold);
         match home {
             FoldHome::Memo(stamp) => fold_memo_insert(stamp, MemoKey::WriteFold(fk, slot), MemoAnswer::WriteFold(fold), effect, paid),
@@ -6620,9 +6649,11 @@ impl ReducerRegistry {
                 run = prior.fold.run.clone();
             }
         }
-        // Files the fold once the last write a later read shares is laid.
+        let mut marks = write_fold_marks(start, laid.len());
+        // Files the fold of the first `n` writes. One the read passes on its
+        // way is taken up again at once, as another read of it would.
         macro_rules! keep {
-            () => {
+            ($n:expr) => {
                 if let Some((home, fk)) = shared.take() {
                     let effect = state.pop_effect(Some(q));
                     // Once the query is spent a walk beneath leaves no new
@@ -6634,28 +6665,43 @@ impl ReducerRegistry {
                         && state.low_cut == low_before
                         && query_rec_truncations() == truncations_before
                         && effect.cuts.is_empty()
-                        && laid.len() > start;
+                        && $n > start;
                     let walk = if settled { crate::util::query_budget::Walk::Whole } else { crate::util::query_budget::Walk::Assumed };
                     let node = cost_frame.take().and_then(|f| f.close(cost_key(&MemoKey::WriteFold(fk.clone(), 0)), walk));
                     if settled {
                         let place = |j: usize| places[j].expect("a write laid for later reads has a place");
                         let fold = WriteFold {
-                            seen: write_fold_seen(raw, &places, delta_sites[laid.len() - 1]),
+                            seen: write_fold_seen(raw, &places, delta_sites[$n - 1]),
                             grown: grown.iter().map(|(j, t)| (place(*j), t.clone())).collect(),
                             current: current.clone(),
                             last_effective: last_effective.map(place),
                             prev,
-                            laid: laid.clone(),
+                            laid: laid[..$n].to_vec(),
                             run: run.clone(),
                         };
-                        state.keep_write_fold(&home, fk, fold, &effect, Paid::of(node));
+                        let paid = Paid::of(node);
+                        state.keep_write_fold(&home, fk.clone(), fold, &effect, paid.clone());
+                        if $n < laid.len() {
+                            cost_frame = Some(crate::util::query_budget::open_frame());
+                            state.push_effect(Some(q));
+                            state.replay_hit(Some(q), &effect, Taint::CLEAN);
+                            if paid.serve() {
+                                shared = Some((home, fk));
+                            } else {
+                                state.pop_effect(Some(q));
+                                cost_frame = None;
+                            }
+                        }
                     }
                 }
             };
         }
         for (k, (i, d)) in deltas.into_iter().enumerate().skip(start) {
             if k == laid.len() {
-                keep!();
+                keep!(laid.len());
+            } else if marks.last() == Some(&k) {
+                marks.pop();
+                keep!(k);
             }
             #[cfg(test)]
             WRITES_LAID.with(|c| c.set(c.get() + 1));
@@ -6838,7 +6884,7 @@ impl ReducerRegistry {
                 }
             }
         }
-        keep!();
+        keep!(laid.len());
         if let (Some(t), Some(j)) = (current, last_effective) {
             grown.push((j, beside(t, &passes)));
         }
