@@ -592,9 +592,7 @@ which the window dropped, so that read is read whole
 (`QueryState::silenced`). A frame is charged the window it reads, not the
 variable's whole life (`frame_window`), so the read after N guarded writes,
 hash or scalar, costs linear work (`stress/shapes` `guarded-hash`,
-`guarded-scalar`). `PERL_LSP_NO_LIVE_WINDOW=1` reads every witness, the A/B
-control, and `PERL_LSP_LIVE_WINDOW_EQUIV=1 cargo test` builds every file
-both ways and compares the analyses.
+`guarded-scalar`).
 
 A chain of self-reads (`$x = $x->next` × N) still costs a fold per write:
 the value at write N depends on write N-1's, and the chase's memo dies with

@@ -1133,7 +1133,6 @@ fn warm_stub_roundtrip_and_lane_selection() {
         let (mut stubs, mut fulls) = (0usize, 0usize);
         warm_pack_stream_with_stubs(
             conn,
-            true,
             &mut |_p| true,
             &mut |_p, _fa| true,
             &mut |_p, payload| match payload {
@@ -1153,16 +1152,6 @@ fn warm_stub_roundtrip_and_lane_selection() {
     assert_eq!(run(&conn, true), (1, 0));
     // Stub declined (e.g. derived rows missing): falls back to full decode.
     assert_eq!(run(&conn, false), (1, 1));
-    // use_stubs=false (NO_EVICT): straight to the full lane.
-    let (mut stubs, mut fulls) = (0usize, 0usize);
-    warm_pack_stream_with_stubs(&conn, false, &mut |_p| true, &mut |_p, _fa| true, &mut |_p, payload| {
-        match payload {
-            WarmPayload::Stub(_) => stubs += 1,
-            WarmPayload::Full(..) => fulls += 1,
-        }
-        WarmDirective::Handled
-    });
-    assert_eq!((stubs, fulls), (0, 1));
 
     // A rewritten modules row must orphan the stub (stale-skeleton guard).
     save_to_db(&conn, &path_str, &Some(cached), "workspace").unwrap();
@@ -1360,7 +1349,7 @@ fn load_one_diag_discriminates_failures() {
     conn.execute(
         "INSERT INTO modules (module_name, path, mtime_secs, file_size, source, \
          analysis, extract_version, deps_stamp) VALUES ('E','/empty.pm',0,0,'import',NULL,?1,0)",
-        params![extract_version()],
+        params![EXTRACT_VERSION],
     )
     .unwrap();
     assert!(matches!(
@@ -1370,7 +1359,7 @@ fn load_one_diag_discriminates_failures() {
     conn.execute(
         "INSERT INTO modules (module_name, path, mtime_secs, file_size, source, \
          analysis, extract_version, deps_stamp) VALUES ('G','/garbage.pm',0,0,'import',?1,?2,0)",
-        params![Some(vec![9u8, 9, 9, 9]), extract_version()],
+        params![Some(vec![9u8, 9, 9, 9]), EXTRACT_VERSION],
     )
     .unwrap();
     assert!(matches!(
@@ -1710,7 +1699,7 @@ fn a_deleted_files_rows_are_collectable() {
         params![
             path_str, mtime, size,
             enc.analysis, enc.bag,
-            extract_version()
+            EXTRACT_VERSION
         ],
     ).unwrap();
 
@@ -1828,7 +1817,7 @@ fn pre_split_rows_are_filtered_not_guessed() {
         "INSERT OR REPLACE INTO modules
            (module_name, path, mtime_secs, file_size, source, analysis, bag, extract_version, deps_stamp)
          VALUES (?1, ?1, 0, 0, 'workspace', ?2, NULL, ?3, 0)",
-        params![pm_str, whole_blob, extract_version().wrapping_sub(1)],
+        params![pm_str, whole_blob, EXTRACT_VERSION.wrapping_sub(1)],
     )
     .unwrap();
 
@@ -2434,7 +2423,7 @@ fn a_surface_persisted_under_other_budgets_reads_absent() {
     assert_eq!(
         surface_version(),
         surface_stamp_under(&Steering::of_process()),
-        "the persist path stamps what this process's steering spells"
+        "the persist path stamps what this process's budgets spell"
     );
     assert!(load_surface(&conn, "/surfbudget/App.pm").is_some(), "precondition");
     let process = Steering::of_process();
@@ -2442,11 +2431,6 @@ fn a_surface_persisted_under_other_budgets_reads_absent() {
     assert!(
         super::blob::load_surface_stamped(&conn, "/surfbudget/App.pm", &surface_stamp_under(&tuned)).is_none(),
         "a run under other budgets read this run's surface"
-    );
-    let flagged = process.clone().with_flag("PERL_LSP_RECV_CLASS", "0");
-    assert!(
-        super::blob::load_surface_stamped(&conn, "/surfbudget/App.pm", &surface_stamp_under(&flagged)).is_none(),
-        "a run under another solver switch read this run's surface"
     );
     conn.execute("UPDATE surfaces SET version = ?1", rusqlite::params![surface_stamp_under(&tuned)]).unwrap();
     assert!(load_surface(&conn, "/surfbudget/App.pm").is_none(), "this run read a tuned run's surface");
@@ -2475,9 +2459,6 @@ fn stored_systems_solved_under_other_budgets_are_cleared() {
 /// owed a repair.
 #[test]
 fn a_dependency_row_keeps_its_equations_unsolved() {
-    if crate::model::witnesses::eager_deps() {
-        return;
-    }
     let conn = test_db();
     let src = "package Dep::Thing;\nsub new { return bless {}, shift }\nsub name { return 'x' }\n1;\n";
     let dep = parse_source_to_cached(src, std::path::Path::new("/demand/Dep.pm"));

@@ -43,11 +43,6 @@ fn empty_table() -> &'static BTreeMap<String, Macro> {
     E.get_or_init(BTreeMap::new)
 }
 
-fn force_slow_path() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("PERL_LSP_CPP_NO_FASTPATH").is_some())
-}
-
 /// Build the macro view for one analyze. FAST path (the common case): the file
 /// LOCAL macros are the only set fixpointed here; external names resolve by
 /// lookup into the cached, already-expanded `external.expanded`. SLOW path
@@ -60,17 +55,13 @@ fn build_effective_macros<'a>(
     src: &str,
     external: &'a PreExpandedExternal,
     alias_only: bool,
-    force_slow: bool,
 ) -> EffectiveMacros<'a> {
     let local_all = collect_macros(tree, src.as_bytes());
     let ext = external.variant(alias_only);
     // Conservative clean-split test (ALL local names, pre-retain): if any local
     // name collides with an external def, or is named by any external body, the
     // two tiers interact and the split can't stay byte-identical → slow path.
-    let clean = !force_slow
-        && local_all
-            .keys()
-            .all(|k| !ext.table.contains_key(k) && !ext.body_idents.contains(k));
+    let clean = local_all.keys().all(|k| !ext.table.contains_key(k) && !ext.body_idents.contains(k));
     if clean {
         let mut local = local_all;
         if alias_only {
@@ -166,35 +157,8 @@ pub(super) fn preprocess_with_mode(
     alias_only: bool,
     expand_region_bodies: bool,
 ) -> (String, SpliceMap) {
-    preprocess_with_mode_inner(tree, src, external, alias_only, force_slow_path(), expand_region_bodies)
-}
-
-/// The splice pass proper, `force_slow` explicit (env-gate read at the public
-/// boundary) so the differential test can drive the fast and slow tiers on the
-/// same input and assert byte-identical output.
-pub(super) fn preprocess_with_mode_inner(
-    tree: &Tree,
-    src: &str,
-    external: &PreExpandedExternal,
-    alias_only: bool,
-    force_slow: bool,
-    expand_region_bodies: bool,
-) -> (String, SpliceMap) {
-    let mut splices =
-        compute_splices_inner(tree, src, external, alias_only, force_slow, expand_region_bodies);
+    let mut splices = compute_splices(tree, src, external, alias_only, expand_region_bodies);
     apply(src, &mut splices)
-}
-
-/// The splice set the expansion pass would apply — exposed separately so the
-/// per-splice salvage can bisect it (`salvage_splices`).
-pub(super) fn compute_splices(
-    tree: &Tree,
-    src: &str,
-    external: &PreExpandedExternal,
-    alias_only: bool,
-    expand_region_bodies: bool,
-) -> Vec<Splice> {
-    compute_splices_inner(tree, src, external, alias_only, force_slow_path(), expand_region_bodies)
 }
 
 /// The per-name expansion-safety verdict, computed ONCE from the macro's body
@@ -256,16 +220,17 @@ fn local_macro_activation(tree: &Tree, src: &str) -> HashMap<String, usize> {
     out
 }
 
-fn compute_splices_inner(
+/// The splice set the expansion pass would apply — exposed separately so the
+/// per-splice salvage can bisect it (`salvage_splices`).
+pub(super) fn compute_splices(
     tree: &Tree,
     src: &str,
     external: &PreExpandedExternal,
     alias_only: bool,
-    force_slow: bool,
     expand_region_bodies: bool,
 ) -> Vec<Splice> {
     let eff = crate::util::timings::phase("cpp.macro_expand", || {
-        build_effective_macros(tree, src, external, alias_only, force_slow)
+        build_effective_macros(tree, src, external, alias_only)
     });
     if eff.is_empty() {
         return Vec::new();

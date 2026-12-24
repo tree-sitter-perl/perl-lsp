@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Order-freedom sweep: every file of a fixed list, dumped three ways by one
+# Order-freedom sweep: every file of a fixed list, dumped two ways by one
 # binary, must give the same analysis and the same answers.
 #
 #   scripts/equiv/sweep.sh BINARY LIST OUT
@@ -7,9 +7,8 @@
 # Per file, each run in a fresh cache:
 #   fwd    --equiv-dump, the answers asked in their written order
 #   rev    the same, asked last first (PERL_LSP_EQUIV_ASK_ORDER=reverse)
-#   nomemo the same, the solve memo off (PERL_LSP_SOLVE_MEMO=0)
 # A file fails when a run exits nonzero (a crash, a debug assertion, the
-# per-run time cap) or when rev or nomemo dumps differ from fwd. A listed
+# per-run time cap) or when the rev dump differs from fwd. A listed
 # file that does not exist fails too, so the set never shrinks unseen.
 #
 # Env: SWEEP_JOBS (default: nproc), SWEEP_SECONDS (per-run cap, default 180).
@@ -36,11 +35,10 @@ one() {
     mkdir -p "$d"
     local start end mode rc
     start=$(date +%s)
-    for mode in fwd rev nomemo; do
+    for mode in fwd rev; do
         local env=()
         case $mode in
             rev) env=(PERL_LSP_EQUIV_ASK_ORDER=reverse) ;;
-            nomemo) env=(PERL_LSP_SOLVE_MEMO=0) ;;
         esac
         env "${env[@]}" XDG_CACHE_HOME="$d/cache-$mode" \
             timeout "$cap" "$bin" --equiv-dump "$d/$mode" "$f" > /dev/null 2> "$d/$mode.err"
@@ -52,7 +50,7 @@ one() {
             why+="$mode:exit-$rc "
         fi
     done
-    for mode in rev nomemo; do
+    for mode in rev; do
         [ -d "$d/$mode" ] && [ -d "$d/fwd" ] || continue
         # A dump's name carries its content's hash: equal name sets, equal dumps.
         if ! diff -q <(find "$d/fwd" -name '*.json' -printf '%f\n' | sort) \
@@ -76,12 +74,12 @@ grep -v '^\s*\(#\|$\)' "$list" | nl -ba -w1 -s$'\t' \
 
 total=$(grep -vc '^\s*\(#\|$\)' "$list")
 failed=$(wc -l < "$out/failures.tsv")
-echo "sweep: $total files, $failed failed (rev = reverse ask order, nomemo = solve memo off)"
+echo "sweep: $total files, $failed failed (rev = reverse ask order)"
 if [ "$failed" -gt 0 ]; then
     sort -n "$out/failures.tsv" | head -50
     # The first few differences, explained by the equivalence differ.
     sort -n "$out/failures.tsv" | grep differs | head -5 | while IFS=$'\t' read -r i why f; do
-        for mode in rev nomemo; do
+        for mode in rev; do
             case $why in *"$mode:differs"*)
                 echo "--- $f: fwd vs $mode"
                 python3 "$here/diff.py" "$out/files/$i/fwd" "$out/files/$i/$mode" 2>&1 | head -40 ;;

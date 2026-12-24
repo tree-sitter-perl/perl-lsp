@@ -138,16 +138,12 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
         })
         .unwrap_or_default();
 
-    // A server descends further than a one-shot run (`descent`). Both
-    // follow a landed file's `use` lines, which keeps the held set the
-    // closure of the project's imports in every mode, and both strip what
-    // they land once its row is saved: the follow lands far more than a
+    // A server and a one-shot run descend alike (`descent`): both follow a
+    // landed file's `use` lines, which keeps the held set the closure of
+    // the project's imports in every mode, and both strip what they land
+    // once its row is saved: the follow lands far more than a
     // run reads, and a whole copy of each held to exit cost Conch 625 MB
     // against 387 MB stripped, for the price of rehydrating what is read.
-    // Under `PERL_LSP_EAGER_DEPS` a one-shot run follows only what it
-    // must, as before demand solving.
-    let prefetch = server.is_some() || !crate::model::witnesses::eager_deps();
-    let strip = eviction_enabled();
     let mut sweep_owed = false;
     // What the map loads in every session is asked in every session, a
     // server's and a one-shot run's alike.
@@ -207,10 +203,10 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
             if let Ask::File(path) = &ask {
                 crate::util::ghost_stats::count("resolver.file_landed");
                 let landing = crate::util::ghost_stats::timed("resolver.land", || {
-                    land_file(&core, db.as_ref(), &map, map_gen, path, &mut parse, &mut prepared, strip)
+                    land_file(&core, db.as_ref(), &map, map_gen, path, &mut parse, &mut prepared, true)
                 });
                 if let Some(providers) = &landing.whole {
-                    core.ask(descent(providers, landing.returned, prefetch));
+                    core.ask(descent(providers));
                 }
                 let outcome = if landing.stored.is_some() { Outcome::Landed } else { Outcome::Miss };
                 core.asked.insert(ask, (map_gen, outcome));
@@ -230,18 +226,14 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
                     // reaches a project class's installed parents only
                     // through it. Its resident copy is stripped, so the
                     // descent reads the lanes that survive a strip.
-                    let returned = match crate::model::witnesses::eager_deps() {
-                        true => stated_return_classes(&project_file.analysis, StatedSubs::All),
-                        false => Vec::new(),
-                    };
-                    core.ask(descent(&[project_file], returned, prefetch));
+                    core.ask(descent(&[project_file]));
                     landed = true;
                     continue;
                 }
                 log::info!("Resolving module '{}'", module_name);
                 crate::util::ghost_stats::count("resolver.module_resolved");
-                let Landing { whole, stored, returned } = crate::util::ghost_stats::timed("resolver.land", || {
-                    land_module(&core, db.as_ref(), &map, map_gen, &module_name, &mut parse, &mut prepared, strip)
+                let Landing { whole, stored } = crate::util::ghost_stats::timed("resolver.land", || {
+                    land_module(&core, db.as_ref(), &map, map_gen, &module_name, &mut parse, &mut prepared, true)
                 });
                 match &stored {
                     Some(providers) => log::info!(
@@ -255,7 +247,7 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
                 }
                 landed |= stored.is_some();
                 if let Some(providers) = &whole {
-                    core.ask(descent(providers, returned, prefetch));
+                    core.ask(descent(providers));
                 }
                 if let (Ask::Name(n), Some(providers)) = (&ask, &stored) {
                     core.ask(member_targets(providers, n));
@@ -330,14 +322,13 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
 
 /// What a landed file asks for next. Parents and re-exports always: the
 /// MRO and a module's export surface read them at query time, and a class's
-/// facts live only in its own file. With `prefetch`, also its imports —
-/// what exports and inheritance a session may walk before anyone asks.
-/// `returned`: under `PERL_LSP_EAGER_DEPS`, the classes the providers'
-/// callables return (`inc.rs::returned_classes`); otherwise empty, and a
-/// read that reaches a returned class asks it (`ModuleIndex::get_cached`).
-fn descent(providers: &[Arc<CachedModule>], returned: Vec<String>, prefetch: bool) -> Vec<Ask> {
+/// facts live only in its own file. Also its imports — what exports and
+/// inheritance a session may walk before anyone asks. A class a provider's
+/// callable returns is asked by the read that reaches it
+/// (`ModuleIndex::get_cached`).
+fn descent(providers: &[Arc<CachedModule>]) -> Vec<Ask> {
     use crate::model::file_analysis::InferredType;
-    let mut asks: Vec<String> = returned;
+    let mut asks: Vec<String> = Vec::new();
     // Every provider's, not just the winner's: a shadowed twin has its own
     // `use` list and `@ISA`, and a class only it names must still resolve.
     for m in providers {
@@ -353,9 +344,7 @@ fn descent(providers: &[Arc<CachedModule>], returned: Vec<String>, prefetch: boo
         // it registers (Mojolicious.pm's own DefaultHelpers) is part of
         // the loader's surface.
         asks.extend(fa.plugin_load_modules().map(str::to_string));
-        if prefetch {
-            asks.extend(fa.imports.iter().map(|i| i.module_name.clone()));
-        }
+        asks.extend(fa.imports.iter().map(|i| i.module_name.clone()));
         // A gated emission's accessors name classes too (a `belongs_to` its
         // target); asked as candidates, like every other feed of gated
         // content.
@@ -367,43 +356,6 @@ fn descent(providers: &[Arc<CachedModule>], returned: Vec<String>, prefetch: boo
     }
     asks.retain(|n| !n.is_empty());
     asks.into_iter().map(Ask::Name).collect()
-}
-
-/// Which subs `stated_return_classes` asks.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum StatedSubs {
-    All,
-    /// Only those no surface carries.
-    Lexical,
-}
-
-/// The classes `fa`'s subs state they return, asked of its bag: for a copy
-/// with no surface at hand, and for the lexical subs a surface leaves out.
-/// One pass, so subs answering through one another share what they solve.
-pub(super) fn stated_return_classes(fa: &crate::model::file_analysis::FileAnalysis, which: StatedSubs) -> Vec<String> {
-    use crate::model::file_analysis::{InferredType, SymKind, SymbolDetail};
-    let subs: Vec<_> = fa
-        .symbols()
-        .iter()
-        .filter(|sym| {
-            matches!(sym.kind, SymKind::Sub | SymKind::Method)
-                && match sym.detail {
-                    SymbolDetail::Sub { lexical, .. } => which == StatedSubs::All || lexical,
-                    _ => false,
-                }
-        })
-        .map(|sym| sym.id)
-        .collect();
-    if subs.is_empty() {
-        return Vec::new();
-    }
-    let _pass = fa.query_pass(None);
-    subs.into_iter()
-        .filter_map(|id| match fa.symbol_return_type_stated(id, None) {
-            Some(InferredType::ClassName(c)) => Some(c),
-            _ => None,
-        })
-        .collect()
 }
 
 /// An ask for a module MEMBER (`jinja2.Environment`, which lands `jinja2`)

@@ -563,7 +563,7 @@ impl IndexCore {
     /// projects it alike.
     pub(crate) fn surface_depth_of(&self, path: &crate::util::canonical_path::CanonicalPath) -> crate::model::surface::SurfaceDepth {
         match self.records.role_of(path) {
-            Some(crate::model::file_analysis::FileRole::Dependency) => crate::model::surface::SurfaceDepth::of_dependency(),
+            Some(crate::model::file_analysis::FileRole::Dependency) => crate::model::surface::SurfaceDepth::Equations,
             _ => crate::model::surface::SurfaceDepth::Solved,
         }
     }
@@ -573,7 +573,7 @@ impl IndexCore {
             Some(s) => s,
             None if !m.analysis.bag_is_evicted() => {
                 crate::util::ghost_stats::count("dependency.surface_projected");
-                crate::model::surface::Surface::project_at(&m.analysis, crate::model::surface::SurfaceDepth::of_dependency())
+                crate::model::surface::Surface::project_at(&m.analysis, crate::model::surface::SurfaceDepth::Equations)
             }
             None => {
                 crate::util::ghost_stats::count("dependency.surface_unrecorded");

@@ -31,7 +31,6 @@ pub use registry::*;
 mod mutation_extension;
 mod lazy;
 pub use lazy::LazyRhs;
-pub mod safe_cuts;
 pub mod solver;
 pub(crate) use mutation_extension::*;
 mod query;

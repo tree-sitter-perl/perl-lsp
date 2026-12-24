@@ -138,12 +138,8 @@ pub fn index_pack_language(
             // written after it so the next warm takes the stub lane.
             let mut pending_stubs: Vec<(PathBuf, Vec<u8>, (i64, i64))> = Vec::new();
             let rows_present = module_cache::paths_with_ref_rows(conn);
-            // A stub's skeleton is stripped by construction; under NO_EVICT
-            // the resident copies must stay whole, so stubs are bypassed.
-            let use_stubs = eviction_enabled();
             let _n = module_cache::warm_pack_stream_with_stubs(
                 conn,
-                use_stubs,
                 // Dead rows (files the current walk no longer includes) are
                 // rejected before any stub/blob bytes are read; stamp-stale
                 // dead rows GC too.
@@ -189,7 +185,7 @@ pub fn index_pack_language(
                         ));
                     }
                     // The ladder that used to be `strip_bag && rows_ok`.
-                    let level = crate::model::file_analysis::Residency::for_strip(eviction_enabled(), rows_ok);
+                    let level = crate::model::file_analysis::Residency::for_strip(rows_ok);
                     let fully_stripped = level == crate::model::file_analysis::Residency::Skeleton;
                     let mut parts = crate::index::module_index::ModuleIndex::prepare_pack_parts(
                         fa,
@@ -280,7 +276,7 @@ pub fn index_pack_language(
         }
         let (fresh_tx, fresh_rx) = bounded_persist_channel::<FreshEntry>();
         let persist = conn.is_some();
-        let strip = persist && eviction_enabled();
+        let strip = persist;
         // Every DELIBERATE whole-copy registration under strip increments
         // this; the post-index tripwire flags any fully-resident copy it
         // can't account for (a silent RAM pin no functional test sees).

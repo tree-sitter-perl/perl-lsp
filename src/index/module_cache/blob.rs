@@ -244,12 +244,6 @@ fn encode_whole(
     // ONE projection, used for the persisted surface and handed back for the
     // caller's freshness record: the two describe one state by construction.
     let projected = crate::model::surface::Surface::project_at(fa, depth);
-    // The persist path shares one answer memo across the projection's
-    // questions (`index_perl`); under the equivalence net they are asked
-    // again with a memo open and with none, and must not tell them apart.
-    if crate::model::witnesses::fold_memo_equiv_enabled() && depth == crate::model::surface::SurfaceDepth::Solved {
-        check_shared_memo_equiv(fa, &projected);
-    }
     let surface = encode_surface(&projected).unwrap_or_default();
     Some((
         EncodedAnalysis {
@@ -261,24 +255,6 @@ fn encode_whole(
     ))
 }
 
-
-fn check_shared_memo_equiv(fa: &FileAnalysis, persisted: &crate::model::surface::Surface) {
-    let ask = || crate::model::surface::Surface::project(fa);
-    let shared = {
-        let _memo = crate::model::witnesses::FoldMemoScope::enter();
-        ask()
-    };
-    let control = crate::model::witnesses::without_fold_memo(ask);
-    let verdicts = [("surface", shared == control), ("persisted_surface", *persisted == control)];
-    for (what, agree) in verdicts {
-        crate::util::ghost_stats::count(if agree { "fold_memo.equiv.agree" } else { "fold_memo.equiv.differ" });
-        if !agree {
-            log::error!("fold-memo equivalence: {what} differs with the shared memo");
-            #[cfg(test)]
-            panic!("fold-memo: the shared memo changed the {what}");
-        }
-    }
-}
 
 /// Decompress + deserialize an analysis blob, installing `bag` when the
 /// caller wants the witness lane.
@@ -412,7 +388,7 @@ pub fn load_one_diag(
     // worth doing if THIS is the dominant term.
     let mut rows: Vec<(Option<Vec<u8>>, i64, i64, Option<Vec<u8>>, bool)> =
         crate::util::ghost_stats::timed("decode.1_sql_fetch", || {
-            stmt.query_map(params![path, super::extract_version()], |row| {
+            stmt.query_map(params![path, super::EXTRACT_VERSION], |row| {
                 Ok((
                     row.get::<_, Option<Vec<u8>>>(0)?,
                     row.get::<_, i64>(1)?,
@@ -703,7 +679,7 @@ pub fn save_generation(conn: &Connection, g: &PersistedGeneration<'_>) -> Result
                 g.source,
                 Some(&g.blob.analysis),
                 Some(&g.blob.bag),
-                super::extract_version(),
+                super::EXTRACT_VERSION,
                 deps
             ],
         )?;
