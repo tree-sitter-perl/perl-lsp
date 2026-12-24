@@ -595,12 +595,12 @@ pub fn assigns_every_argument(name: &str) -> bool {
     matches!(handles(name), Some(Handles::Assigns(at)) if at.is_empty())
 }
 
-/// Whether a call of `name` with `args` arguments writes the string its
-/// value is a part of (`Handles::PartOf`), `through` saying that the value
-/// itself is written.
-pub fn writes_the_string_it_parts(name: &str, args: usize, through: bool) -> bool {
+/// Whether a call of `name` writes the string its value is a part of
+/// (`Handles::PartOf`): `passes` says whether the call has an argument at a
+/// position, `through` whether the value itself is written.
+pub fn writes_the_string_it_parts(name: &str, passes: impl FnOnce(usize) -> bool, through: bool) -> bool {
     match handles(name) {
-        Some(Handles::PartOf { replaced_by }) => through || replaced_by.is_some_and(|at| args > at as usize),
+        Some(Handles::PartOf { replaced_by }) => through || replaced_by.is_some_and(|at| passes(at as usize)),
         _ => false,
     }
 }

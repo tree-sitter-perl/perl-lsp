@@ -66,6 +66,27 @@ that answers "where is this node" is built beside it.
   structural predicates never builds one; the pack extractor builds its
   forest on the first match that asks.
 
+- **A child knows its place.** Which element of its parent a node is, and
+  whether it is the last, are read off the node (`element_index`,
+  `is_last_element`), never found by listing the parent's children: asked of
+  every argument of a call, a listing costs the square of the call.
+- **A climb is made once.** An answer that is the same for every node on the
+  way up (the arm a node is in, where the value it ends really ends) is kept
+  for each node passed (`Climbed`, `SyntaxForest::value_end`), so the next
+  node to ask stops at the first one that knows. A chain of N operators or
+  `elsif`s is N levels deep, and a climb per level is N².
+- **A query runs in windows.** A tree-sitter cursor keeps one match open per
+  level for a pattern that starts at a kind that nests in itself, so a chain
+  of N costs it N². `build/query_run.rs` is the one runner: it starts a
+  pattern at each node of every 64th level with a start depth of 64, and
+  each match is met once, by the window its root is in. A pattern must
+  therefore be rooted at one node of a named kind; the document and a
+  plugin's patterns fail to load otherwise (`query_predicates::check`).
+- **A repeated child is one step of a pattern, never two.** `(x (a) (b))`
+  over a node with N of each is N² matches. A fact stated among repeated
+  children is a tag on the parent instead (`docs/adr/capture-vocabulary.md`),
+  and `query_siblings_tests` refuses a pattern with two repeatable steps.
+
 `layering_tests::tree_steps_go_through_the_syntax_tree` counts raw
 `parent` / sibling / `child_with_descendant` steps under `cst`, `build/` and
 `lsp/`. The sites left are cursor-time (one climb per request), `Path`

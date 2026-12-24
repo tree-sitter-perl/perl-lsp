@@ -89,15 +89,27 @@ fn arity_of(ad: &Adorned, sig: &Event) -> ParamArity {
 
 /// A signature's parameters, in order. A parameter's name is the def its
 /// node declares; how a call reaches it is what the document states on it
-/// (`@arity.either` and its narrowings), by place where it states nothing.
+/// (`@arity.either`), narrowed by the separators around it (`@arity.by_name`
+/// before it, `@arity.by_place` after it), by place where it states nothing.
 /// `None` when a parameter has no name.
 fn params_of(ad: &Adorned, sig: &Event) -> Option<Vec<crate::model::file_analysis::ParamInfo>> {
     use crate::model::file_analysis::{ParamInfo, ParamPass};
     let mut params = Vec::new();
+    let by_place = Capture::Arity(ArityCap::ByPlace);
+    let mut placed_ahead = ad.list_items(sig).filter(|t| t.cap == by_place).count();
+    let mut named_after = false;
     for item in ad.list_items(sig) {
         let required = match item.cap {
             Capture::Arity(ArityCap::Required) => true,
             Capture::Arity(ArityCap::Optional) | Capture::Arity(ArityCap::Variadic) => false,
+            Capture::Arity(ArityCap::ByName) => {
+                named_after = true;
+                continue;
+            }
+            Capture::Arity(ArityCap::ByPlace) => {
+                placed_ahead -= 1;
+                continue;
+            }
             _ => continue,
         };
         let stated = |cap| ad.on(item).any(|t| t.cap == Capture::Arity(cap));
@@ -109,9 +121,9 @@ fn params_of(ad: &Adorned, sig: &Event) -> Option<Vec<crate::model::file_analysi
             } else {
                 ParamPass::Rest
             }
-        } else if stated(ArityCap::ByName) {
+        } else if named_after {
             ParamPass::Named
-        } else if stated(ArityCap::ByPlace) {
+        } else if placed_ahead > 0 {
             ParamPass::Positional
         } else if stated(ArityCap::Either) {
             ParamPass::Either

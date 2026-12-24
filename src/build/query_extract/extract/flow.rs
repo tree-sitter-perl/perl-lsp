@@ -314,7 +314,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             let end = ad
                 .around(e)
                 .map(|a| &ad.events()[a])
-                .filter(|a| matches!(a.cap, Capture::Ctl(c) if c.is_arm()))
+                .filter(|a| matches!(a.cap, Capture::Ctl(c) if c.is_arm() || c == CtlCap::BranchLater))
                 .min_by_key(|a| ad.width(a))
                 .filter(|a| !before(a.start, scope.start))
                 .map_or(scope.end, |a| a.end);

@@ -6578,3 +6578,14 @@ fn a_loop_over_nothing_in_sight_gives_no_answer() {
         assert_eq!(fa.inferred_type_via_bag_ctx("y", at, None), want, "{src}");
     }
 }
+
+/// A write in one arm ends what the test said of the variable there and
+/// nowhere else: the next arm runs only when the first did not.
+#[cfg(feature = "php")]
+#[test]
+fn a_rebind_in_one_arm_leaves_the_later_arms_their_fact() {
+    let fa = php("<?php\nfunction f($x, $c) {\n    if ($x !== null) {\n        $x = 1;\n    } elseif ($c) {\n        $x = 'a';\n        g($x);\n    } else {\n        g($x);\n    }\n}\n");
+    let at = |row: usize| fa.inferred_type_via_bag("x", tree_sitter::Point::new(row, 10));
+    assert_eq!(at(6), Some(crate::model::file_analysis::InferredType::String), "rebound in this arm");
+    assert_eq!(at(8), Some(crate::model::file_analysis::InferredType::Undef), "neither write ran");
+}

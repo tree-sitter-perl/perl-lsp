@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
 use tree_sitter::{
-    CaptureQuantifier, Node, Query, QueryCursor, QueryPredicateArg, StreamingIterator,
+    CaptureQuantifier, Node, Query, QueryPredicateArg,
 };
 
 use crate::model::file_analysis::{ReceiverIsa, RefBinding, Span, TriggerGate};
@@ -25,6 +25,7 @@ use super::{node_to_span, Builder};
 use crate::cst::{perl::Kind, NodeExt};
 use crate::build::query_extract::Capture;
 use crate::build::query_predicates::admits;
+use crate::build::query_run::{each_match, From};
 
 /// A `#receiver-isa?` deferred predicate on a pattern: NOT a match-time
 /// filter (receiver isa is a cross-file, query-time question — see
@@ -238,11 +239,9 @@ pub(crate) fn verify_pattern_expects(spec: &PatternSpec) -> Result<(), String> {
         let mut texts: HashMap<String, String> = HashMap::new();
         let syntax = std::cell::OnceCell::new();
         {
-            let mut cursor = QueryCursor::new();
-            let mut it = cursor.matches(query, tree.root_node(), ex.src.as_bytes());
-            while let Some(m) = it.next() {
+            each_match(query, tree.root_node(), ex.src.as_bytes(), From::Tree, |m| {
                 if !admits(query, m, || syntax.get_or_init(|| crate::cst::SyntaxForest::new(tree.root_node()))) {
-                    continue;
+                    return;
                 }
                 count += 1;
                 let text = |n: Node<'_>| n.utf8_text(ex.src.as_bytes()).unwrap_or("").to_string();
@@ -255,7 +254,7 @@ pub(crate) fn verify_pattern_expects(spec: &PatternSpec) -> Result<(), String> {
                         }
                     }
                 }
-            }
+            });
         }
         if count != ex.matches {
             return Err(format!(
@@ -508,25 +507,20 @@ impl<'a> Builder<'a> {
         let replaced = |caps: &[(u32, Node<'a>)]| caps.iter().any(|(_, n)| self.syntax.is_replaced(*n));
         let mut run = |root: Node<'a>, check: bool| {
             let mut out: Vec<FileMatch<'a>> = Vec::new();
-            let mut cursor = QueryCursor::new();
-            {
-                let mut it = cursor.matches(query, root, self.source);
-                while let Some(m) = it.next() {
-                    if !keep(m) {
-                        continue;
-                    }
-                    let caps: Vec<(u32, Node<'a>)> =
-                        m.captures
-                            .iter()
-                            .map(|cap| (cap.index, crate::cst::captured_value(self.syntax.parent_raw(cap.node), cap.node)))
-                            .collect();
-                    if caps.is_empty() || (check && replaced(&caps)) {
-                        continue;
-                    }
-                    out.push((m.pattern_index, caps));
+            exceeded |= each_match(query, root, self.source, From::Tree, |m| {
+                if !keep(m) {
+                    return;
                 }
-            }
-            exceeded |= cursor.did_exceed_match_limit();
+                let caps: Vec<(u32, Node<'a>)> = m
+                    .captures
+                    .iter()
+                    .map(|cap| (cap.index, crate::cst::captured_value(self.syntax.parent_raw(cap.node), cap.node)))
+                    .collect();
+                if caps.is_empty() || (check && replaced(&caps)) {
+                    return;
+                }
+                out.push((m.pattern_index, caps));
+            });
             out
         };
         let mut injections = self.syntax.injections().peekable();

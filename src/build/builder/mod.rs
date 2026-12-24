@@ -287,6 +287,14 @@ struct RouteBase {
     on_class: String,
 }
 
+/// A part write or an edit through the variable `name`, evaluated around a
+/// node, and the ones of other variables further out.
+struct PartWrite {
+    name: String,
+    span: Span,
+    outer: Option<std::rc::Rc<PartWrite>>,
+}
+
 struct Builder<'a> {
     source: &'a [u8],
     /// Every parse this build reads (the main tree and each `s///e`
@@ -294,7 +302,7 @@ struct Builder<'a> {
     /// through `Node::parent`, which rescans from the root.
     syntax: &'a crate::cst::SyntaxForest<'a>,
 
-    scopes: Vec<Scope>,
+    scopes: crate::model::file_analysis::Nested<Scope>,
     symbols: SymbolTable,
     /// Callable symbol → the scope that is its body (`Scope::owner`'s
     /// inverse) and the node declaring it, recorded where the Sub/Method
@@ -519,6 +527,10 @@ struct Builder<'a> {
     /// scope is the nearest one up its arena chain, so no lookup scans
     /// every scope's span.
     scope_opened: Vec<u32>,
+    /// The part writes around each node asked about (`part_writes_around`).
+    written_around: crate::cst::Climbed<Option<std::rc::Rc<PartWrite>>>,
+    /// The scope around each node asked about.
+    scopes_around: crate::cst::Climbed<ScopeId>,
     current_package: Option<String>,
     next_scope_id: u32,
     next_symbol_id: u32,
@@ -617,6 +629,30 @@ struct Builder<'a> {
     /// The control document's roles per construct node, read on first use
     /// (`control::ControlRoles`).
     control_roles: std::cell::OnceCell<control::ControlRoles<'a>>,
+    /// What the conditions in force prove at each node asked about.
+    in_force: crate::cst::Climbed<demand::InForce<'a>>,
+    /// The demand on each node asked about ([`Builder::call_demand`]).
+    demands: crate::cst::Climbed<Option<crate::model::witnesses::SiteDemand>>,
+    /// The statement of its callable's body each node asked about is in, with
+    /// the body ([`Builder::args_pulled_before`]).
+    body_statements: crate::cst::Climbed<Option<(Node<'a>, Node<'a>)>>,
+    /// Whether a node's value goes to the caller ([`Builder::is_returned_value`]).
+    returned: crate::cst::Climbed<bool>,
+    /// The block a node runs in, and whether it always does
+    /// ([`Builder::block_localizing`]).
+    run_in: crate::cst::Climbed<Option<(Node<'a>, bool)>>,
+    /// What a jump at each node asked about ends, with a label and without
+    /// ([`Builder::jumps_out_of`]).
+    turned_by: crate::cst::Climbed<[Option<crate::cst::NodeId>; 2]>,
+    /// Whether a node's value is kept ([`Builder::value_is_held`]).
+    held: crate::cst::Climbed<bool>,
+    /// Whether a node's value is its callable's ([`Builder::is_tail_statement`]).
+    tails: crate::cst::Climbed<bool>,
+    /// What each block's early exits leave holding below them, at each of its
+    /// statements.
+    past_exits: std::cell::RefCell<std::collections::HashMap<crate::cst::NodeId, demand::Exits<'a>>>,
+    /// The `shift`s that have run before each statement of a callable's body.
+    pulled_before: std::cell::RefCell<std::collections::HashMap<crate::cst::NodeId, std::collections::HashMap<usize, u32>>>,
     /// The node each of `flow_edges` writes through, in step with it
     /// (`push_flow_edge` is the one writer): where a rebind cuts is where
     /// control goes on past that node.
@@ -850,7 +886,7 @@ struct Builder<'a> {
     untaken_proofs: Vec<narrowing::UntakenProof>,
     guard_seeds: Vec<narrowing::GuardSeed<'a>>,
     /// Each arm a test narrows, by the place it narrows there.
-    narrowed_arms: crate::model::file_analysis::Narrowed,
+    narrowed_arms: crate::model::file_analysis::HeldRegions<Place>,
 
     /// Recognized guard conditions, for the redundant/contradictory-guard
     /// diagnostics (D3/D4). Recorded alongside narrowing emission; moved into
