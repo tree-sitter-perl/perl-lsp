@@ -476,11 +476,12 @@ sub _log_10 {
 }
 
 /// Three methods that call each other round, each round wrapping the
-/// arguments it was given in one more hash: a call met under one of the same
-/// method on the same class reads that one, so the round is gone through
-/// once and not once per depth of the arguments, which has no end.
+/// arguments it was given in one more hash: the calls of a method on a class
+/// that come back round to it share one call for whatever they pass, so the
+/// round is gone through once more and not once per depth of the arguments,
+/// which has no end.
 #[test]
-fn a_call_that_comes_round_with_its_arguments_wrapped_reads_the_first() {
+fn calls_that_come_round_with_their_arguments_wrapped_share_one() {
     same_from_either_end(
         r#"
 package Meta;
@@ -502,6 +503,43 @@ sub start {
 sub remake {
     my $class = shift;
     return $class->make(@_);
+}
+1;
+"#,
+    );
+}
+
+/// The call `syms` makes to itself passes another type, so it has a round
+/// call, whose equation names nothing of the call it is in. Reading `object`
+/// solves a system of `look` meanwhile: closing the round call with that one,
+/// before its own calls were dispatched, made the list anything at all
+/// unless `look` had been asked first.
+#[test]
+fn another_systems_solve_closes_no_round_call_early() {
+    same_from_either_end(
+        r#"package S;
+sub names { my $self = shift; return keys %{$self->{objects}} }
+sub syms {
+    my ($self, $n) = @_;
+    if (defined $n) {
+        my $o = $self->object($n);
+        return $o ? values %{$o->{syms}} : ();
+    }
+    my @syms;
+    foreach my $n ($self->names()) { push @syms, $self->syms($n) }
+    return @syms;
+}
+sub object {
+    my ($self, $n) = @_;
+    return ref($n) ? $n : $self->{objects}{$n};
+}
+sub merge {
+    my ($self) = @_;
+    foreach my $s ($self->syms(5)) { }
+}
+sub look {
+    my ($self, $list) = @_;
+    foreach my $n ((ref($list) eq 'ARRAY') ? @$list : $list) { my $o = $self->object($n); my $s = $o->{syms}{a}; }
 }
 1;
 "#,
