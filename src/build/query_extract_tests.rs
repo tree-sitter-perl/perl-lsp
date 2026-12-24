@@ -4438,3 +4438,17 @@ fn a_recovery_pair_names_tokens_of_the_grammar_once() {
     assert!(read(r#"((ERROR) (#recover-pair! "(" ")") (#recover-pair! "(" "]"))"#).unwrap_err().contains("two closers"));
     assert!(read(r#"((ERROR) (#recover-pair! "("))"#).is_err());
 }
+
+/// As `a_sub_reads_every_value_that_many_subs_write`, for a member that 36
+/// inline methods each write and read.
+#[test]
+fn cpp_inline_methods_share_the_writes_of_a_member() {
+    use crate::model::witnesses::{JoinRole, WitnessAttachment};
+    let methods: String = (1..=36).map(|i| format!("    int f{i}() {{ x = {i}; return x; }}\n")).collect();
+    let src = format!("class A {{\n    int x;\npublic:\n{methods}}};\n");
+    let fa = crate::build::language_driver::LanguageRegistry::compiled().for_path(std::path::Path::new("a.cpp")).unwrap().analyze(&src);
+    let arms = fa.witnesses.all().iter().filter(|w| matches!(&w.attachment, WitnessAttachment::Join { role: JoinRole::Entry | JoinRole::Shared, .. })).count();
+    // bodies that each listed every write they see would hold 703
+    assert_eq!(arms, 419);
+    assert_eq!(fa.sub_return_type_at_arity("f36", Some(0)).map(|t| fa.render_type(&t)).as_deref(), Some("Numeric"));
+}
