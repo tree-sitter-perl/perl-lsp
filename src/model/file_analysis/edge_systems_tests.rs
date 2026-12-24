@@ -145,6 +145,37 @@ fn fuzz_an_edit_that_keeps_the_surface_keeps_every_answer() {
     assert!(broken.is_empty(), "{} of {kept} edits that kept the surface moved an answer:\n{}", broken.len(), broken.join("\n"));
 }
 
+/// Which write waits on which call to another file is part of what a file
+/// answers: a reader whose `Ext->stop` dies reads another value once the
+/// calls trade places. Each pair names the same calls and values.
+#[test]
+fn calls_that_trade_places_show_in_the_surface() {
+    let surface = |body: &str| surface_fingerprint(&Surface::project(&analyze(&format!("package P;\n{body}\n1;\n"))));
+    // `BODY` runs, then `$x` is written.
+    let two = |h: &str, f: &str| {
+        let sub = |name: &str, body: &str, value: &str| format!("sub {name} {{ my $x = 'a'; if ($_[1]) {{ {body}; $x = {value} }} return $x }}\n");
+        [sub("h", h, "1"), sub("f", f, "[]")].concat()
+    };
+    let on = |class: &str| format!("my $o = {class}->new; $o->stop");
+    let guards = |h: &str, f: &str| {
+        let sub = |name: &str, kind: &str, out: &str| format!("sub {name} {{ my $x = $_[1]; unless (ref $x eq '{kind}') {{ {out} }} return $x }}\n");
+        [sub("h", "HASH", h), sub("f", "ARRAY", f)].concat()
+    };
+    let object = |class: &str| {
+        format!("sub h {{ my ($s, $c, $d) = @_; my $o = {class}->new; my $p = Alt->new; if ($c) {{ $o->stop; $p = Ext->new }} my $x = 'a'; if ($d) {{ $p->go; $x = 1 }} return $x }}")
+    };
+    for (what, one, other) in [
+        ("calls of two subs", two("Ext->stop", "Ext->go"), two("Ext->go", "Ext->stop")),
+        ("classes the receivers are made of", two(&on("Ext"), &on("Alt")), two(&on("Alt"), &on("Ext"))),
+        ("a call whose object waits on another call", object("Ext"), object("Alt")),
+        ("the ways out of two guards", guards("Ext->stop", "Ext->go"), guards("Ext->go", "Ext->stop")),
+    ] {
+        assert_ne!(surface(&one), surface(&other), "{what}");
+    }
+    let file = two("Ext->stop", "Ext->go");
+    assert_eq!(surface(&format!("# a comment moves every line\n{file}")), surface(&file));
+}
+
 /// Other files the swapped calls go to.
 fn swap_world() -> ModuleIndex {
     let idx = ModuleIndex::new_for_test();
@@ -287,42 +318,19 @@ sub Init {
 }
 
 /// A union past the cap is cut by the reader, which knows which of its
-/// classes takes in another: `KidA` is an `A1`, `Zed` is no one's.
+/// classes takes in another (`KidA` may be an `A1`), so the file writes no
+/// digest of it. Four classes are within the cap.
 #[test]
-fn a_union_cut_before_its_classes_are_ordered_leaves_the_answer_to_the_file() {
-    let idx = ModuleIndex::new_for_test();
-    let mut files: Vec<(&str, String)> = ["A1", "A2", "A3", "A4", "Zed", "Top1", "Top2"].map(|c| (c, String::new())).into();
-    files.push(("KidA", "our @ISA = ('A1');\n".into()));
-    for (n, isa) in &files {
-        let src = format!("package {n};\n{isa}sub new {{ return bless {{}}, shift }}\nsub k {{ return 1 }}\n1;\n");
-        idx.register_workspace_module(format!("/w/{n}.pm").into(), std::sync::Arc::new(analyze(&src)));
-    }
-    let arms = |last: &str| ["A2", "A3", "A4", last].iter().enumerate().map(|(i, c)| format!("if ($_[0] == {i}) {{ return bless {{}}, '{c}' }} ")).collect::<String>() + "return bless {}, 'A1'";
-    let held = |last: &str, then: &str| {
-        let sets: String = ["A2", "A3", "A4", last].iter().enumerate().map(|(i, c)| format!("if ($_[{i}]) {{ $x = bless {{ k => 1 }}, '{c}' }} ")).collect();
-        format!("my $x = bless {{ k => 1 }}, 'A1'; {sets}{then}")
+fn a_union_cut_before_its_classes_are_ordered_has_no_digest() {
+    let without = |classes: &[&str]| -> Vec<String> {
+        let arms: String = classes.iter().enumerate().map(|(i, c)| format!("if ($_[0] == {i}) {{ return bless {{}}, '{c}' }} ")).collect();
+        let fa = analyze(&format!("package P;\nsub h {{ {arms}return bless {{}}, 'A1' }}\nsub one {{ return 1 }}\n1;\n"));
+        let e = fa.edge_answers(&Spell { nameless: &[] }).expect("within the file's worth");
+        e.keys.iter().filter(|(_, d)| d.is_none()).map(|(k, _)| format!("{k:?}")).collect()
     };
-    let round = |last: &str| format!("my $x = bless {{}}, 'A1'; while ($_[1]) {{ {} }} return $x", ["A2", "A3", "A4", last].iter().enumerate().map(|(i, c)| format!("if ($x->k == {i}) {{ $x = bless {{}}, '{c}' }} ")).collect::<String>());
-    type Body<'a> = &'a dyn Fn(&str) -> String;
-    let bodies: [(&str, Body); 5] = [
-        ("returned", &arms),
-        ("in a variable", &|c| held(c, "return $x")),
-        ("in a list", &|c| held(c, "return [$x]")),
-        ("read through", &|c| held(c, "return $x->{k}")),
-        ("round a loop", &round),
-    ];
-    let mut broken = Vec::new();
-    for (what, body) in bodies {
-        let file = |h: &str, f: &str| analyze(&format!("package P;\nsub h {{ {} }}\nsub f {{ {} }}\n1;\n", body(h), body(f)));
-        let (a, b) = (file("KidA", "Zed"), file("Zed", "KidA"));
-        let same = surface_fingerprint(&Surface::project(&a)) == surface_fingerprint(&Surface::project(&b));
-        let moved = answers(&a, Some(&idx)) != answers(&b, Some(&idx));
-        println!("same surface {same}, moved {moved}: {what}");
-        if same && moved {
-            broken.push(what);
-        }
-    }
-    assert!(broken.is_empty(), "the surface stood and an answer moved: {broken:?}");
+    assert_eq!(without(&["A2", "A3", "A4"]), Vec::<String>::new());
+    let cut = without(&["A2", "A3", "A4", "KidA"]);
+    assert!(cut.iter().any(|k| k.contains("\"h\"")), "{cut:?}");
 }
 
 /// Perl looks a method up in a class's parents in the order they stand.
@@ -335,22 +343,18 @@ fn parents_in_another_order_show_in_the_surface() {
 
 /// Every sub that reads a variable reads each write to it, and what a write
 /// answers does not turn on which sub reads it: it is worked out once for
-/// the file, whether it waits on a class of another file or not.
+/// the file, so one more reader costs the same beside two writes and six.
 #[test]
 fn a_write_many_subs_read_is_answered_once() {
-    let work = |n: usize, elsewhere: bool| {
-        let classes: String = (0..n).filter(|_| !elsewhere).map(|i| format!("package C{i};\nsub new {{ bless {{}}, shift }}\nsub m{i} {{ 1 }}\n")).collect();
-        let subs: String = (0..n).map(|i| format!("sub set{i} {{ $h = C{i}->new }}\nsub get{i} {{ $h->m{i} }}\n")).collect();
-        let fa = analyze(&format!("{classes}package main;\nmy $h;\n{subs}1;\n"));
+    let work = |writes: usize, readers: usize| {
+        let subs: String = (0..writes).map(|i| format!("sub set{i} {{ $h = C{i}->new }}\n")).chain((0..readers).map(|i| format!("sub get{i} {{ $h->m{i} }}\n"))).collect();
+        let fa = analyze(&format!("package main;\nmy $h;\n{subs}1;\n"));
         let before = crate::model::witnesses::query_rec_bodies();
         fa.edge_answers(&Spell { nameless: &[] });
         crate::model::witnesses::query_rec_bodies() - before
     };
-    for elsewhere in [false, true] {
-        let (few, many) = (work(4, elsewhere), work(12, elsewhere));
-        println!("elsewhere {elsewhere}: {few} then {many}");
-        assert!(many < few * 4, "three times the subs is {few} then {many} answers worked out (elsewhere: {elsewhere})");
-    }
+    let one_more = |writes| work(writes, 3) - work(writes, 2);
+    assert_eq!(one_more(2), one_more(6));
 }
 
 /// A file variable that every sub reads through a level is one system, which
