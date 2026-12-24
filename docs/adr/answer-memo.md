@@ -24,7 +24,15 @@ A memo exists only while a `FoldMemoScope` is open, one per thread:
 There is no switch that runs the binary with the scopes closed: the memo is
 the path production runs, and a run without it measures nothing anyone
 pays. `--equiv-dump` asks its answers as one pass (`query_pass`), as the lints do.
-So does a class's member list, which types every member it shows (`member_list_pass`).
+So do the two readers that ask one question per row while a cursor waits
+(`sweep_pass`, a pass plus one `ResolutionSession`): the typing of a member
+list's method rows (`typed_rows`; when a list types its rows at all is
+`cursor-context-completion.md` §Method rows), and the keys of a class, where
+every written key asks whose hash it lands on.
+
+A per-file pass inside a walk over many files is not free: it takes the place
+of the request's scope until it drops, and the key-owner answers the request
+shares across files are out of reach meanwhile.
 
 ## Key and validity
 

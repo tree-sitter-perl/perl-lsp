@@ -598,12 +598,14 @@ fn run_one(
                 let canon = doc.path.as_ref().map(CanonicalPath::resolve);
                 tphase!("completion_items", backend::pack_completion(
                     ws, &doc.analysis, &doc.text, &doc.tree, point, doc.language,
-                    canon.as_ref(), idx, Some(&doc.held_callee)))
+                    canon.as_ref(), idx, Some(&doc.held_callee),
+                    symbols::MethodTypes::InList))
             } else {
                 tphase!("completion_items", symbols::completion_items(
                     ws, &open_docs::FileKey::Path(CanonicalPath::resolve(file)),
                     &doc.analysis, &doc.tree, &doc.text, pos, idx,
-                    Some(doc.stable_outline.package_lines())))
+                    Some(doc.stable_outline.package_lines()),
+                    symbols::MethodTypes::InList))
             };
             let mut out = String::new();
             for it in &items {
