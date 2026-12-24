@@ -1347,7 +1347,13 @@ const MOST_LEFT_OPEN: usize = 64;
 /// question no index has answered, and is small enough to leave to a reader
 /// with one.
 pub fn left_to_its_reader(name: u32, body: &InferredType) -> bool {
-    let inside = system(name, body);
+    waits_for_its_reader(&system(name, body))
+}
+
+/// Whether the system of the unknowns `inside` reads a question no index has
+/// answered, and is small enough to leave to a reader with one: solved here,
+/// the question would read as anything.
+fn waits_for_its_reader(inside: &[u32]) -> bool {
     inside.len() <= MOST_LEFT_OPEN && AUX.with(|a| inside.iter().any(|k| a.borrow().get(k).is_some_and(is_unanswered)))
 }
 
@@ -1630,7 +1636,8 @@ pub fn close_live(passes: &[(u32, Option<InferredType>)], close: &dyn Fn(&[&Infe
 }
 
 /// The first unknown set aside (a deferred frame or an aux) whose system
-/// now holds nothing outside it: every name its equations held beyond the
+/// now holds nothing outside it and waits for no reader
+/// (`waits_for_its_reader`): every name its equations held beyond the
 /// system has closed (a closed name that reads as the top takes the names
 /// beside it with it), so no system still to be solved will take it. An
 /// unknown's value never waits on what holds it (an equation naming it
@@ -1655,7 +1662,10 @@ pub fn set_aside_closed() -> Option<(u32, Option<InferredType>, Vec<u32>)> {
     READY.with(|r| r.borrow_mut().extend(ready.into_iter().filter(taken)));
     while let Some(k) = READY.with(|r| r.borrow().first().copied()) {
         if is_live(k) && taken(&k) && !now_held_open(k) {
-            return Some((k, deferred_body(k), reached_from(k)));
+            let inside = reached_from(k);
+            if !waits_for_its_reader(&inside) {
+                return Some((k, deferred_body(k), inside));
+            }
         }
         READY.with(|r| r.borrow_mut().remove(&k));
     }
@@ -1721,8 +1731,7 @@ fn now_held_open(k: u32) -> bool {
 
 /// Whether the live unknown `k` reaches, through the names it holds and the
 /// frames it was asked beneath (`waits_for`), one still open, a frame
-/// name that is no live unknown, a question no index has answered, or an
-/// unknown the rows being read hold.
+/// name that is no live unknown, or an unknown the rows being read hold.
 /// `found` keeps what a walk settled: every unknown on the way to such a
 /// name, or every one it visited if it met none.
 fn held_open(k: u32, held: &Holders, found: &mut HashMap<u32, bool>, walked: &mut u64) -> bool {
@@ -1738,10 +1747,7 @@ fn held_open(k: u32, held: &Holders, found: &mut HashMap<u32, bool>, walked: &mu
             from.insert(n, at);
             stack.push(n);
         }
-        // A question no index has answered yet is its reader's, as
-        // `system_indexed` leaves it: solved here, it would read as anything.
-        let unanswered = AUX.with(|a| a.borrow().get(&at).is_some_and(is_unanswered));
-        let open = unanswered || held.contains(&at) || asked_beneath.is_some_and(frame_open) || with_names(at, |ns| {
+        let open = held.contains(&at) || asked_beneath.is_some_and(frame_open) || with_names(at, |ns| {
             for &n in ns.iter().filter(|n| **n != at) {
                 match is_live(n) {
                     true if found.get(&n) == Some(&true) => return true,
@@ -2533,6 +2539,29 @@ mod tests {
 
     fn ty(v: Value) -> InferredType {
         serde_json::from_value(v).expect("an engine type")
+    }
+
+    /// `sub f { return [g(), g(), ..] }`, each `g` one only the reader's index
+    /// can answer. The reader is left a small `f` to solve, and a large one is
+    /// solved where its frame closes: every question on it would solve it again.
+    #[test]
+    fn a_frame_too_large_for_its_reader_is_solved_where_it_closes() {
+        use crate::model::file_analysis::{ListForm, Seq};
+        let ask = |n: u32| {
+            let handed = crate::model::witnesses::reducers::Handed { demand: None, forwarded: false };
+            let ask = AskCall { question: Question::HoldsIf(vec![n]), args: Default::default(), arity: None, demand: handed, on_receiver: false, answer: None, otherwise: None };
+            mint_aux(InferredType::String, AuxOp::Ask(Box::new(ask)))
+        };
+        let close = |asks: usize| {
+            let _scope = Scope::enter();
+            let slots: Vec<InferredType> = (0..asks as u32).map(ask).collect();
+            defer_frame(1, InferredType::Sequence(Seq::tuple(slots.into(), ListForm::Ref)));
+            let closed = set_aside_closed().map(|(k, ..)| k);
+            forget_aux(&[1]);
+            closed
+        };
+        assert_eq!(close(MOST_LEFT_OPEN), None);
+        assert_eq!(close(MOST_LEFT_OPEN + 1), Some(1));
     }
 
     fn hold(pass: u32) -> Value {
