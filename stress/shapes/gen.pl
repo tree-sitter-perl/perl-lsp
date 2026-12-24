@@ -24,11 +24,11 @@ emit('Chain3', chain(320, 3, '{ end => 1 }'));
 emit('ChainRing2', chain(320, 2, '{ end => 1, back => $self->f0 }'));
 emit('ChainRing3', chain(320, 3, '{ end => 1, back => $self->f0 }'));
 
-# A chain of literals in one sub.
-{
+# A chain of literals in one sub, at two lengths.
+for my $n (40, 320) {
     my $body = "sub lit { my \$self = shift;\n    my \$v0 = { end => 1 };\n";
-    $body .= "    my \$v$_ = { a => \$v@{[$_ - 1]}, b => \$v@{[$_ - 1]}, c => [ \$v@{[$_ - 1]}, \$v@{[$_ - 1]} ] };\n" for 1 .. 320;
-    emit('ChainLit', $body . "    return \$v320;\n}\n");
+    $body .= "    my \$v$_ = { a => \$v@{[$_ - 1]}, b => \$v@{[$_ - 1]}, c => [ \$v@{[$_ - 1]}, \$v@{[$_ - 1]} ] };\n" for 1 .. $n;
+    emit("ChainLit$n", $body . "    return \$v$n;\n}\n");
 }
 
 # A chain grown by key writes.
@@ -142,9 +142,8 @@ for my $n (2, 3, 60) {
 # One variable handed to N calls with a use of it after each: every read
 # past a write must find its window, its markers and its uses from the
 # variable's order, not by walking each of its N facts.
-{
-    my $n = 10000;
-    emit('ManyUses', "sub run { my (\$h) = \@_;\n" . join('', map { "    ManyUses::Ext::log_it(\$h, $_);\n    my \$v$_ = \$h->{k$_};\n" } 1 .. $n) . "    return \$h;\n}\n");
+for my $n (1000, 10000) {
+    emit("ManyUses$n", "sub run { my (\$h) = \@_;\n" . join('', map { "    ManyUses::Ext::log_it(\$h, $_);\n    my \$v$_ = \$h->{k$_};\n" } 1 .. $n) . "    return \$h;\n}\n");
 }
 
 # One variable of the file that each of N subs, or a member that each of N

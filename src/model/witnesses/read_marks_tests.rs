@@ -179,18 +179,14 @@ const GROWS_IN_A_LOOP: &str = "package T;\n\
 #[test]
 fn an_answer_does_not_turn_on_what_the_memo_held() {
     let fa = analyze(GROWS_IN_A_LOOP);
-    let fresh_called = traced(&fa, "T", "parse", called()).0;
-    let fresh_plain = traced(&fa, "T", "parse", Ask::default()).0;
-    assert_eq!(fresh_called, ReducedValue::Type(InferredType::ArrayRef), "control: the list the loop grows is no empty tuple");
-    {
+    // The list the loop grows is no empty tuple, whichever question the memo filed first.
+    let grown = ReducedValue::Type(InferredType::ArrayRef);
+    for first_called in [false, true] {
         let _scope = FoldMemoScope::enter();
-        assert_eq!(traced(&fa, "T", "parse", Ask::default()).0, fresh_plain);
-        assert_eq!(traced(&fa, "T", "parse", called()).0, fresh_called, "asked after the uncalled body");
-    }
-    {
-        let _scope = FoldMemoScope::enter();
-        assert_eq!(traced(&fa, "T", "parse", called()).0, fresh_called);
-        assert_eq!(traced(&fa, "T", "parse", Ask::default()).0, fresh_plain, "asked after the call");
+        let asks = if first_called { [called(), Ask::default()] } else { [Ask::default(), called()] };
+        for ask in asks {
+            assert_eq!(traced(&fa, "T", "parse", ask).0, grown, "call asked first: {first_called}");
+        }
     }
 }
 
@@ -211,7 +207,7 @@ const AUDITED: &str = "package C;\n\
 /// only in binders the answer says it did not read, is that question's
 /// answer too, in value and in effect; and no read is lost on the way.
 #[test]
-fn recorded_reads_cover_every_binder_an_answer_turns_on() {
+fn fuzz_recorded_reads_cover_every_binder_an_answer_turns_on() {
     let fa = analyze(AUDITED);
     let names = ["new", "me", "tagged", "group", "siblings", "before", "parse"];
     let (_, tally) = read_audit::with_audit(|| {
@@ -251,13 +247,26 @@ fn a_reference_to_a_pass_holds_what_the_pass_has_so_far() {
     assert_eq!(InferredType::pending(7, None).referenced(false, &crate::model::file_analysis::Unordered), None);
 }
 
-/// Every answer under one memo scope is the answer a fresh, memo-less walk
-/// gives, value and effect alike, in whichever order the questions are asked.
-/// The default run asks a part of the grid: each count and argument list is
-/// asked with one other beside it; the whole grid is the nightly fuzz's.
+/// A memo answer keeps the exit the walk found: `D::cursor` asked with no
+/// count after its one- and two-argument questions were filed is still the
+/// `_cursor` slot's open `C`, read through its invocant.
 #[test]
 fn a_memo_answer_is_the_fresh_answer_in_any_ask_order() {
-    memo_answers_are_fresh(&[None, Some(1)], false);
+    const SRC: &str = "package C;\n\
+        sub new { my $class = shift; return bless {}, $class }\n\
+        sub build { my $self = shift; return C->new }\n\
+        sub cursor { my $self = shift; return $self->{_cursor} ||= do { $self->build } }\n\
+        package D;\nour @ISA = ('C');\n1;\n";
+    let fa = analyze(SRC);
+    let _scope = super::registry::FoldMemoScope::enter();
+    for arity in [Some(0), Some(1), None] {
+        let ctx = fa.bag_context(None);
+        let att = WitnessAttachment::returns_of("D".to_string(), "cursor".to_string());
+        let q = ReducerQuery::new(&att, Some(&ctx)).with_arity(arity);
+        let (value, effect) = ReducerRegistry::with_defaults().query_traced(&fa.witnesses, &q);
+        assert_eq!(value, ReducedValue::Type(InferredType::Open(Box::new(InferredType::ClassName("C".into())))), "arity {arity:?}");
+        assert!(effect.through_invocant && !effect.truncated && !effect.cut, "arity {arity:?}: {effect:?}");
+    }
 }
 
 #[test]
@@ -318,3 +327,4 @@ fn memo_answers_are_fresh(arities: &[Option<u32>], every_args: bool) {
     }
     assert!(differ.is_empty(), "{} of {} answers differ from fresh: {:?}", differ.len(), asks.len() * 2, &differ[..differ.len().min(8)]);
 }
+

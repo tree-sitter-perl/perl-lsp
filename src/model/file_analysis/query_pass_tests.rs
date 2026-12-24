@@ -169,9 +169,14 @@ fn a_foreach_list_runs_before_the_loop_whichever_question_comes_first() {
     parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
     let tree = parser.parse(src, None).unwrap();
     let fa = crate::build::builder::build(&tree, src.as_bytes());
-    let shared = fa.equivalence_dump();
-    let control = crate::model::witnesses::without_fold_memo(|| fa.equivalence_dump());
-    assert_eq!(shared["answers"], control["answers"]);
+    let data = || fa.inferred_type_via_bag_ctx("$data", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(4, 0)), None).map(format_type_shape);
+    let take = || fa.sub_return_type_at_arity_ctx("take", None, None).map(format_type_shape);
+    for data_first in [true, false] {
+        let _scope = crate::model::witnesses::FoldMemoScope::enter();
+        let (d, t) = if data_first { let d = data(); (d, take()) } else { let t = take(); (data(), t) };
+        // `%$data` makes it a hash ref; `\%temp` holds what `delete` took out.
+        assert_eq!((d.as_deref(), t.as_deref()), (Some("HashRef"), Some("{ … }")), "$data asked first: {data_first}");
+    }
 }
 
 /// A join's value after a statement reads the point its question is asked

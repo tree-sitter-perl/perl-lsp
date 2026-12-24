@@ -1,40 +1,7 @@
-# Most work a case may do under a verb: what the run measured when the row was
-# written, plus a quarter, rounded up to two figures. Raise a row only with the
-# reason the curve grew.
-# A fourth column names the counters a row sums instead of the hops (see
-# run.sh). The merge and slot-relay curves gate the equations the solver
-# solves under --check: list edits and slot writes held as solver terms grow
-# those, and the wall with them, while the hops stay level. Their --heatmap runs read the cache --check
-# wrote, so their equations say nothing there.
-# The and-chain curve gates the paths the join plan walks out of a test: they
-# grow with the square of its terms (each prefix of it is a branch), and with
-# their cube if each place tested walks them again. The write-chain curve is
-# the same test writing in each term: its places join where the whole test
-# ends, and a join in each prefix holding them would be the cube.
-# case	verb	max_work	counter
-and-chain-16	--check	270	joins.test_paths
-and-chain-64	--check	3000	joins.test_paths
-and-chain-256	--check	43000	joins.test_paths
-write-chain-16	--check	1000	joins.test_paths
-write-chain-64	--check	16000	joins.test_paths
-write-chain-256	--check	250000	joins.test_paths
-attrs-1	--check	2300
-attrs-3	--check	6900
-attrs-5	--check	15000
-clique-3	--check	15000
-clique-4	--check	89000
-clique-4	--heatmap	74000
-clique-5	--check	280000
-clique-5	--heatmap	420000
-fold-0	--check	7400
-fold-0	--equiv-dump	280000
-fold-1	--check	39000
-fold-1	--equiv-dump	1600000
-fold-4	--check	53000
-guarded-hash-16	--check	1200
-guarded-hash-64	--check	4300
-guarded-scalar-16	--check	630
-guarded-scalar-64	--check	2300
+# Most work a case may do under a verb, where the amount itself is the
+# fact: the merge curves' equations (limits Veesh set; never raise them), a
+# dependency row never refused, a literal reset a fixed number of times.
+# Growth is growth.tsv's.
 # A callable's frame on a call cycle is its own equation (`name = body`), +108
 # on each merge curve, the same at every size.
 # `@{ $self->{first} } = (…)` is a write to the slot: four of them in `first`
@@ -42,75 +9,12 @@ guarded-scalar-64	--check	2300
 # A read off a value the solver holds is an equation of its own: `$x->{items}`
 # asked of each class `$x` may be, `[0]`, `|| 0`. The curves hold 1,300 of
 # them where the engine read 430 and guessed the rest: +600 on merge-2.
-merge-2	--check	3100	solver.system_equations
-merge-4	--check	3300	solver.system_equations
-merge-8	--check	3700	solver.system_equations
-mutator-1	--check	23000
-mutator-3	--check	91000
-mutator-5	--check	230000
-# A ring's --check also takes the systems of the file's surface, each sub
-# asked once more for any caller: under twice the hops at every size.
-ring-1	--check	64000
-ring-1	--heatmap	25000
-ring-2	--check	220000
-ring-2	--heatmap	74000
-ring-3	--check	460000
-ring-3	--heatmap	150000
-stages-1	--check	56000
-stages-1	--equiv-dump	2400000
-stages-2	--check	67000
-stages-2	--equiv-dump	3500000
-tokenizer-2	--check	11000
-tokenizer-3	--check	44000
-tokenizer-4	--check	11000
-call-chain-1	--check	12000
-call-chain-2	--check	36000
-call-chain-3	--check	72000
-call-chain-4	--check	240000
-# A surface no longer solves what it only describes, so these solve nothing
-# under --check today; the rows bound what a change may bring back.
-slot-relay-2	--check	9	solver.system_equations
-slot-relay-8	--check	17	solver.system_equations
-slot-relay-32	--check	47	solver.system_equations
-# The unguarded-writes curve gates the writes laid (memo hits and misses
-# alike): each read lays only the writes its last read did not, 3N for N
-# write-read pairs as measured. N²/2 is a read laying
-# every write before it again.
-unguarded-writes-16	--check	60	solver.memo.write
-unguarded-writes-64	--check	240	solver.memo.write
-unguarded-writes-256	--check	960	solver.memo.write
 # HeldCaller hands a dependency's methods lists it is still writing, and those
 # methods call methods on their own receiver: every row of theirs is kept
 # (the calls stored by name), so none is refused and decoded per call.
+# case	verb	max_work	counter
+merge-2	--check	3100	solver.system_equations
+merge-4	--check	3300	solver.system_equations
+merge-8	--check	3700	solver.system_equations
 HeldCaller	--check	0	stored.refused
-# N entries of one table, each a hash holding a callback that reads that
-# entry: every callback reads the table, and all of them share one walk of its
-# writes. The rows gate the right sides typed, which a walk per callback
-# doubles eightfold.
-callback-table-8	--check	120	lazy_rhs.forced
-callback-table-16	--check	380	lazy_rhs.forced
-callback-table-32	--check	1400	lazy_rhs.forced
-# N subs that each call four others: one cycle is one system, so the work
-# follows the calls, not the ways through them.
-call-web-12	--check	5400
-call-web-24	--check	9900
-call-web-48	--check	21000
-# A literal wider than a store keeps stays laid from one join to the next.
 WideLiteral	--check	4	value_store.reset
-# N subs that each write one file lexical and read it back. Any sub may run
-# before any other, so a read chases all N writes: N² chases is what the
-# question asks, and the rows bound it there.
-shared-writes-10	--check	3100
-shared-writes-40	--check	34000
-shared-writes-160	--check	470000
-# What a chain of calls, or a line storing a call's result, hands out is
-# opened by every later read. Read back from the value store once per write,
-# N of them grow in a line; opened or laid again by each read, N².
-ChainSame40	--check	870	value_store.read_miss
-ChainSame160	--check	3000	value_store.read_miss
-ChainTurn40	--check	610	value_store.read_miss
-ChainTurn160	--check	2500	value_store.read_miss
-ChainKeys40	--check	1200	value_store.read_miss
-ChainKeys160	--check	5000	value_store.read_miss
-StoredCalls40	--check	800	value_store.read_miss
-StoredCalls160	--check	4800	value_store.read_miss

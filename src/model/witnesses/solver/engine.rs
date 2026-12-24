@@ -1235,6 +1235,36 @@ pub fn solve_frame(name: u32, body: &InferredType, order: &dyn TypeOrder, untype
     Ok((frame, it.collect()))
 }
 
+/// Whether `a` is a question no index has answered yet.
+fn is_unanswered(a: &Aux) -> bool {
+    matches!(&a.op, AuxOp::Ask(ask) if ask.answer.is_none())
+}
+
+/// What the question `name` is asked with, its receiver first; `None` where
+/// `name` is no question.
+pub fn asked_with(name: u32) -> Option<Vec<InferredType>> {
+    aux_of(name).filter(|a| matches!(a.op, AuxOp::Ask(_))).map(|a| aux_terms(&a).into_iter().cloned().collect())
+}
+
+/// Whether `t` reaches a question.
+pub fn holds_a_question(t: &InferredType) -> bool {
+    aux_reached(t).iter().any(|k| asked_with(*k).is_some())
+}
+
+/// The most equations a loop is left to its reader with, who solves them
+/// once for each question that comes to them. In a larger one an answer of
+/// another file reads as anything (Math::BigFloat's `new` calls most of its
+/// file, and most of that calls back through three others).
+const MOST_LEFT_OPEN: usize = 64;
+
+/// Whether the system of the frame `name`, whose body is `body`, reads a
+/// question no index has answered, and is small enough to leave to a reader
+/// with one.
+pub fn left_to_its_reader(name: u32, body: &InferredType) -> bool {
+    let inside = system(name, body);
+    inside.len() <= MOST_LEFT_OPEN && AUX.with(|a| inside.iter().any(|k| a.borrow().get(k).is_some_and(is_unanswered)))
+}
+
 /// How much of a value a walk for receivers takes: the value itself, or
 /// every value it holds as well.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1721,7 +1751,10 @@ fn system_indexed(name: u32, body: &InferredType) -> Vec<u32> {
                 let mut from: HashMap<u32, u32> = HashMap::from_iter([(k, k)]);
                 let mut stack = vec![k];
                 while let Some(at) = stack.pop() {
-                    let mut out = false;
+                    // A question nobody has answered yet waits on its reader:
+                    // solved with what it is asked of, it would read as
+                    // anything and never be asked.
+                    let mut out = a.map.get(&at).is_some_and(is_unanswered);
                     for &n in names_of(at).unwrap_or_default().iter().filter(|n| !seed(n)) {
                         match found.get(&n) {
                             Some(true) => out = true,
@@ -2541,15 +2574,54 @@ mod tests {
         }
     }
 
-    /// Four fixed runs of the two sweeps above, so a change that breaks
-    /// either rule fails here and not only in the nightly's.
+    /// One fixed run of what the sweeps above vary: a system a row holds is
+    /// not found until the row lets go, one that waits on a frame still open
+    /// above is found once that frame closes, and a call holding two frames
+    /// is found after them, on its own: a value never waits on what holds
+    /// it. A look charges the same each time.
     #[test]
-    fn four_runs_look_only_at_what_was_written_and_charge_alike() {
-        for seed in 1..=4 {
-            let (found, work) = a_random_run(seed);
-            assert!(found > 0, "seed {seed} sets no system aside");
-            assert_eq!(a_random_run(seed), (found, work), "seed {seed}");
-        }
+    fn a_look_finds_each_system_once_nothing_outside_holds_it() {
+        let run = || {
+            let _query = crate::util::query_budget::enter();
+            let _scope = Scope::enter();
+            let body = |k: u32, other: u32| ty(json!({ "Union": ["Numeric", hold(k), hold(other)] }));
+            let close = |names: &[u32]| {
+                let passes: Vec<(u32, Option<InferredType>)> = names.iter().map(|n| (*n, Some(InferredType::String))).collect();
+                close_live(&passes, &|ts| ts.iter().map(|_| InferredType::String).collect());
+                forget_aux(names);
+            };
+            let mut seen = Vec::new();
+            let look = |seen: &mut Vec<Option<(u32, Vec<u32>)>>| seen.push(set_aside_closed().map(|(k, _, inside)| (k, inside)));
+            // 1 and 2 hold each other, and a row being read holds 2.
+            let row = RowReading::enter();
+            row.holds(vec![2]);
+            defer_frame(1, body(1, 2));
+            defer_frame(2, body(2, 1));
+            look(&mut seen);
+            drop(row);
+            look(&mut seen);
+            close(&[1, 2]);
+            // 3 waits on 4, a frame still open above.
+            defer_frame(3, body(3, 4));
+            look(&mut seen);
+            close(&[4]);
+            look(&mut seen);
+            close(&[3]);
+            // A call on 5 answering 6, minted before 5 and 6 are set aside:
+            // it holds them, they do not hold it.
+            let aux = pass_of(&mint_aux(InferredType::pending(5, None), call(vec![], vec![(Receiver::Class("C".into()), Some(InferredType::pending(6, None)))])));
+            defer_frame(5, body(5, 6));
+            defer_frame(6, body(6, 5));
+            look(&mut seen);
+            close(&[5, 6]);
+            look(&mut seen);
+            close(&[aux]);
+            (aux, seen, crate::util::query_budget::used().work)
+        };
+        let (aux, seen, work) = run();
+        assert_eq!(seen, vec![None, Some((1, vec![2])), None, Some((3, vec![])), Some((5, vec![6])), Some((aux, vec![aux]))]);
+        assert_eq!(work, 43, "charged");
+        assert_eq!(run().2, work, "a second run charges the same");
     }
 
     /// Systems found, and the work charged for finding them.

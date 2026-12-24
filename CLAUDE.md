@@ -19,10 +19,13 @@ gold-corpus/run.pl                      # gold harness (needs release build + in
 perl-lsp --dump-package <root> <pkg>    # debug type inference for a package
 scripts/equiv/run.sh [<base>]           # whole-analysis equivalence vs base (refactor PRs)
 stress/shapes/run.sh                    # shapes that grow, share and recur, through --check and
-                                        # --heatmap under a wall and a memory bound (needs release build).
-                                        # `curves/` are growth series gated on work: `ceilings.tsv`
-                                        # caps each case's ghost `hop.*` sum over the floor, `xfail.tsv`
-                                        # names the runs known to die at a bound (XPASS = drop the row)
+                                        # --heatmap under a 10 s wall and a memory bound (needs release
+                                        # build); stops at the first failure. Each family runs at its
+                                        # smallest and largest size and may grow at most 1.5x as fast as
+                                        # its source under each counter its rows name (`growth.tsv`,
+                                        # `work.steps`/`work.bytes` = what the query budget is charged);
+                                        # the big run stops at that limit; `ceilings.tsv` caps the few amounts
+                                        # that are facts, `xfail.tsv` names what fails today (XPASS = drop the row)
 ```
 
 **CI fails on a compiler warning**, in every build it makes (`CARGO_BUILD_WARNINGS`

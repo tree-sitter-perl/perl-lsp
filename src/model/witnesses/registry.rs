@@ -386,6 +386,35 @@ fn at_its_point(key: &VisitedKey, q: &ReducerQuery) -> Option<VisitedKey> {
     Some(k)
 }
 
+/// Counts what a frame on `q` reads by payload (`hop.*`), and again for an
+/// `Expr` (`expr_hop.*`), whose recurring shapes are candidates for a
+/// parameterised conclusion.
+fn count_hops(bag: &WitnessBag, q: &ReducerQuery) {
+    let live = frame_window(bag, q);
+    let read: Box<dyn Iterator<Item = &Witness>> = match &live {
+        Some(live) => Box::new(live.iter().copied()),
+        None => Box::new(bag.iter_attachment(&q.attachment)),
+    };
+    let expr = matches!(q.attachment, WitnessAttachment::Expr(_));
+    for w in read {
+        let (hop, expr_hop) = match &w.payload {
+            WitnessPayload::InferredType(_) => ("hop.inferred_type", "expr_hop.inferred_type"),
+            WitnessPayload::Edge(_) => ("hop.edge", "expr_hop.edge"),
+            WitnessPayload::Invoke { .. } => ("hop.invoke", "expr_hop.invoke"),
+            WitnessPayload::ReturnExpr(_) => ("hop.return_expr", "expr_hop.return_expr"),
+            WitnessPayload::Fact { .. } => ("hop.fact", "expr_hop.fact"),
+            WitnessPayload::Derivation => ("hop.derivation", "expr_hop.derivation"),
+            WitnessPayload::Custom { .. } => ("hop.custom", "expr_hop.custom"),
+            WitnessPayload::Projected { .. } => ("hop.projected", "expr_hop.projected"),
+            _ => ("hop.other", "expr_hop.other"),
+        };
+        crate::util::ghost_stats::count(hop);
+        if expr {
+            crate::util::ghost_stats::count(expr_hop);
+        }
+    }
+}
+
 /// How much of an answer its reader reads. A value leaving its bag leaves
 /// no lazy right side behind: a `Whole` reader has every one typed; a
 /// `Keys` reader has none typed and every key by name; a
@@ -2212,6 +2241,13 @@ fn least() -> InferredType {
     InferredType::Never
 }
 
+/// The frame `name`, whose body is `t`, set aside for a later system: it
+/// answers its own name until that one is solved.
+fn set_aside(name: u32, t: &InferredType) -> ReducedValue {
+    super::solver::engine::defer_frame(name, t.clone());
+    ReducedValue::Type(InferredType::pending(name, None))
+}
+
 /// What a frame closes its name over.
 enum FrameBody {
     Value(InferredType),
@@ -2926,13 +2962,12 @@ impl QueryState {
         // up with it), never solved nor given up alone.
         // So is a round call's (`RoundCall::with`).
         if let Some(with) = round {
-            eng::defer_frame(name, t.clone());
+            let named = set_aside(name, t);
             eng::waits_for(name, with);
-            return Ok(ReducedValue::Type(InferredType::pending(name, None)));
+            return Ok(named);
         }
         if eng::holds_frame_open_above(name, t) {
-            eng::defer_frame(name, t.clone());
-            return Ok(ReducedValue::Type(InferredType::pending(name, None)));
+            return Ok(set_aside(name, t));
         }
         let opaque = self.first_rounds.get(&name).map_or(Some("no_log"), |round| crate::model::file_analysis::round_opaque(name, *round));
         let gap = match opaque {
@@ -2943,14 +2978,18 @@ impl QueryState {
                 // this system: the system is one of that frame's, as a body
                 // holding it is.
                 Err(SendGap::Open) => {
-                    eng::defer_frame(name, t.clone());
-                    return Ok(ReducedValue::Type(InferredType::pending(name, None)));
+                    return Ok(set_aside(name, t));
                 }
                 Err(SendGap::Why(why)) => Some(why.to_string()),
             },
         };
         let why = match gap {
             Some(why) => why,
+            // A loop over what another file answers is its reader's to
+            // solve, who can ask: here the answer could only be anything.
+            None if q.context.is_some_and(|c| c.index.holds_exits()) && eng::left_to_its_reader(name, t) => {
+                return Ok(set_aside(name, t));
+            }
             None => match eng::solve_frame(name, t, super::reducers::class_order(q), untyped, &|k| self.unknown_names.get(&k).cloned().flatten()) {
                 // Which right sides an earlier question typed is the order
                 // the questions came in: each one the solve looks into is
@@ -2989,8 +3028,7 @@ impl QueryState {
                 // The body holds a frame still open above: its equation is
                 // one of that frame's system, solved with it.
                 Err(eng::Unspelled::Foreign(p)) if p != name && (eng::frame_open(p) || eng::is_deferred(p) || eng::is_free(p)) => {
-                    eng::defer_frame(name, t.clone());
-                    return Ok(ReducedValue::Type(InferredType::pending(name, None)));
+                    return Ok(set_aside(name, t));
                 }
                 Err(eng::Unspelled::Foreign(p)) => format!("foreign.{}", eng::foreign_kind(p)),
                 Err(eng::Unspelled::Copy) => "copy".into(),
@@ -4756,53 +4794,8 @@ impl ReducerRegistry {
         q: &ReducerQuery,
         state: &mut QueryState,
     ) -> std::sync::Arc<ReducedValue> {
-        // The chase has landed on a raw-derivation attachment: what does it
-        // read at EVERY attachment it enters, not just the `Expr` ones? An
-        // `Edge` is only expressible as a conclusion if what it points at is
-        // too, transitively.
-        if crate::util::ghost_stats::enabled() {
-            let live = frame_window(bag, q);
-            let read: Box<dyn Iterator<Item = &Witness>> = match &live {
-                Some(live) => Box::new(live.iter().copied()),
-                None => Box::new(bag.iter_attachment(&q.attachment)),
-            };
-            for w in read {
-                crate::util::ghost_stats::count(match &w.payload {
-                    WitnessPayload::InferredType(_) => "hop.inferred_type",
-                    WitnessPayload::Edge(_) => "hop.edge",
-                    WitnessPayload::Invoke { .. } => "hop.invoke",
-                    WitnessPayload::ReturnExpr(_) => "hop.return_expr",
-                    WitnessPayload::Fact { .. } => "hop.fact",
-                    WitnessPayload::Derivation => "hop.derivation",
-                    WitnessPayload::Custom { .. } => "hop.custom",
-                    WitnessPayload::Projected { .. } => "hop.projected",
-                    _ => "hop.other",
-                });
-            }
-        }
         if matches!(q.attachment, WitnessAttachment::Expr(_)) {
             TOUCHED_EXPR.with(|c| c.set(true));
-            // WHY the chase needs the raw derivation here. If these land in a
-            // few recurring payload shapes, each is a candidate for a
-            // PARAMETERISED conclusion (`ReturnExpr::Receiver` already is
-            // one — "returns its invocant", a function of the query rather
-            // than a value). If they are spread across everything, the
-            // derivation is genuinely open and no conclusion layer closes it.
-            if crate::util::ghost_stats::enabled() {
-                for w in bag.iter_attachment(&q.attachment) {
-                    crate::util::ghost_stats::count(match &w.payload {
-                        WitnessPayload::InferredType(_) => "expr_hop.inferred_type",
-                        WitnessPayload::Edge(_) => "expr_hop.edge",
-                        WitnessPayload::Invoke { .. } => "expr_hop.invoke",
-                        WitnessPayload::ReturnExpr(_) => "expr_hop.return_expr",
-                        WitnessPayload::Fact { .. } => "expr_hop.fact",
-                        WitnessPayload::Derivation => "expr_hop.derivation",
-                        WitnessPayload::Custom { .. } => "expr_hop.custom",
-                        WitnessPayload::Projected { .. } => "expr_hop.projected",
-                        _ => "expr_hop.other",
-                    });
-                }
-            }
         }
         // The query's budget ran out: every frame still open answers what
         // it has, and no frame opens. Marked as the depth cap marks, so no
@@ -4852,7 +4845,6 @@ impl ReducerRegistry {
         }
         let cost_frame = crate::util::query_budget::open_frame();
         let cuts_before = crate::util::query_budget::cuts();
-        crate::util::query_budget::charge_work(frame_window(bag, q).map_or_else(|| bag.witness_count(&q.attachment), |live| live.len()) as u64);
         // A cut closing at an open join is a loop's recurrence on itself
         // (`docs/adr/cfg-tier.md` §Loops).
         let joined = matches!(q.attachment, WitnessAttachment::Join { .. });
@@ -4864,6 +4856,12 @@ impl ReducerRegistry {
             if joined {
                 state.open_joins.push(pos);
             }
+            // Only a frame that opens reads its witnesses: a memo hit, or a
+            // question that closes on a frame already open, reads none.
+            if crate::util::ghost_stats::enabled() {
+                count_hops(bag, q);
+            }
+            crate::util::query_budget::charge_work(frame_window(bag, q).map_or_else(|| bag.witness_count(&q.attachment), |live| live.len()) as u64);
             #[cfg(test)]
             QUERY_REC_BODIES.with(|c| c.set(c.get() + 1));
             // Until the frame's system is solved: the calls that solve
@@ -10387,6 +10385,25 @@ impl ReducerRegistry {
         // term, and the top inside a value.
         let mut nothing: Vec<u32> = Vec::new();
         let reading = eng::RowReading::enter();
+        // A loop a question of `waiting` is asked with, solved: one whose
+        // system holds no question still to be answered and no frame open
+        // above.
+        let a_loop_asked_with = |state: &mut QueryState, waiting: &[u32]| {
+            for mut term in waiting.iter().filter_map(|k| eng::asked_with(*k)).flatten() {
+                if eng::holds_a_question(&term) {
+                    continue;
+                }
+                let inst = state.name_pass();
+                if state.fill_sends(self, bag, inst, &mut term, q).is_err() || eng::holds_frame_open_above(inst, &term) || eng::holds_a_question(&term) {
+                    continue;
+                }
+                match eng::solve_frame(inst, &term, class_order(q), eng::Untyped::Anything, &|_| None) {
+                    Ok((_, solved)) if !solved.is_empty() => return solved.into_iter().map(|(k, v)| (k, v.unwrap_or_else(least))).collect(),
+                    Ok(_) | Err(_) => {}
+                }
+            }
+            Default::default()
+        };
         loop {
             // A close the dispatch below ran may have solved and forgotten
             // unknowns `t` still names.
@@ -10540,6 +10557,11 @@ impl ReducerRegistry {
                 }
                 closed.insert(k, v);
                 taken = true;
+            }
+            // A question asked of a loop's value waits for the loop, which
+            // turns on no question of its own.
+            if closed.is_empty() && none_now.is_empty() {
+                closed = a_loop_asked_with(state, &waiting);
             }
             let more_nothing = !none_now.is_empty();
             nothing.extend(none_now);

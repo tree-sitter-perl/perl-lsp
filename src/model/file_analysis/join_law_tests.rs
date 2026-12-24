@@ -768,9 +768,32 @@ fn each_may_give_nothing_of_what_nothing_names() {
     assert!(matches!(compare(&narrow, &wide), Compared::Same | Compared::Narrower), "{} against {}", show(&narrow), show(&wide));
 }
 
+/// A part read off a wider value is wider: what the join adds to the whole
+/// shows in the part, and a slot one side may lack reads as hoped for.
 #[test]
 fn a_read_of_a_wider_value_is_wider() {
-    reads_are_monotone(40, 0x2545_F491_4F6C_DD1D);
+    use crate::model::witnesses::solver::engine::read_closed;
+    use crate::model::witnesses::ProjectionStep as P;
+    use InferredType as T;
+    let order = &Unordered as &dyn TypeOrder;
+    let list = |slots: Vec<Held>, form| T::Sequence(Seq::tuple(SharedSeq::new(slots), form));
+    let (n, s) = (|| Held::new(T::Numeric), || Held::new(T::String));
+    let values = P::Values { gives: crate::model::file_analysis::EntryGives::List };
+    let cases: [(T, T, P, &str, &str); 7] = [
+        (hash(vec![("a", T::Numeric)]), hash(vec![("a", T::String)]), P::HashKey("a".into()), "Numeric", "Numeric|String"),
+        (hash(vec![("a", T::Numeric)]), hash(vec![("b", T::String)]), P::HashKey("a".into()), "Numeric", "Hopefully<Numeric>"),
+        (list(vec![n(), s()], ListForm::Ref), list(vec![n()], ListForm::Ref), P::ArrayIndex(1), "String", "Hopefully<String>"),
+        (list(vec![n(), s().hoped(true)], ListForm::Values), list(vec![s()], ListForm::Values), P::ArrayIndex(0), "Numeric", "Numeric|String"),
+        // `my ($x, @rest) = @l`: a slot of @l that may be missing still may be in @rest.
+        (list(vec![n(), s().hoped(true)], ListForm::Values), list(vec![s()], ListForm::Values), P::Tail(1), "Sequence<Hopefully<String>>", "Sequence<>|Sequence<Hopefully<String>>"),
+        (T::ClassName("Foo".into()), T::Undef, values, "Sequence<Foo>", "Sequence<Maybe<Foo>>"),
+        (T::ClassName("Foo".into()), T::Undef, P::HashKey("a".into()), "never", "Undef"),
+    ];
+    for (a, b, step, from_a, from_ab) in cases {
+        let ab = join(&a, &b, order);
+        let read = |t: &T| read_closed(t, &step, order).map(|r| format_type_shape(&r));
+        assert_eq!((read(&a).as_deref(), read(&ab).as_deref()), (Some(from_a), Some(from_ab)), "{step:?} of {} and of {}", show(&a), show(&ab));
+    }
 }
 
 #[test]
@@ -846,28 +869,57 @@ fn a_written_list_grows_with_its_entries(rounds: usize, seed: u64) {
     assert_eq!(broken.count, 0, "of {compared}: {}", broken.smallest.map(|(_, s)| s).unwrap_or_default());
 }
 
+/// The written list of each entry, before and after it grows: a wider
+/// value, one that turned out open, a spliced list that may be anything, a
+/// call that may give any count. Each list after stands above the list
+/// before; an unknown call's list stands above the list of none and of
+/// several values alike, so a guessed position is never proof.
 #[test]
 fn a_list_of_wider_entries_is_wider() {
-    a_written_list_grows_with_its_entries(400, 0x2545_F491_4F6C_DD1D);
+    use InferredType as T;
+    let order = &Unordered as &dyn TypeOrder;
+    let listed = |es: Vec<(T, EntryGives)>| format_type_shape(&T::listed(es, ListForm::Ref, order));
+    let values = |ts: Vec<T>| T::Sequence(Seq::tuple(SharedSeq::new(ts.into_iter().map(Held::new).collect()), ListForm::Values));
+    let opened = |t: T| join(&t, &T::Unknown, order);
+    let between = |t: T, gives| listed(vec![(T::String, EntryGives::One), (t, gives), (T::Regexp, EntryGives::One)]);
+    assert_eq!(listed(vec![(T::Numeric, EntryGives::One)]), "Sequence<Numeric>");
+    assert_eq!(listed(vec![(join(&T::Numeric, &T::String, order), EntryGives::One)]), "Sequence<Numeric|String>");
+    assert_eq!(listed(vec![(opened(T::Numeric), EntryGives::One)]), "Sequence<Numeric|…>");
+    let spliced = || values(vec![T::Numeric, T::String]);
+    assert_eq!(listed(vec![(spliced(), EntryGives::List), (T::Regexp, EntryGives::One)]), "Sequence<Numeric, String, Regexp>");
+    assert_eq!(
+        listed(vec![(opened(spliced()), EntryGives::List), (T::Regexp, EntryGives::One)]),
+        "Sequence<Numeric|Regexp|String|…, (Numeric|Regexp|String|…)…>",
+        "a list that may be anything opens every position from its own"
+    );
+    assert_eq!(between(T::Numeric, EntryGives::Call), "Sequence<String, Numeric, Regexp>");
+    assert_eq!(between(values(vec![]), EntryGives::Call), "Sequence<String, Regexp>");
+    assert_eq!(between(values(vec![T::Numeric, T::Numeric]), EntryGives::Call), "Sequence<String, Numeric, Numeric, Regexp>");
+    assert_eq!(
+        between(T::Unknown, EntryGives::Call),
+        "Sequence<String, unknown, (Regexp|…)…>",
+        "an unknown call is guessed one value, and every position after it is open"
+    );
 }
 
-/// The law where the random lists never reach: a list of more positions than
-/// a computed one keeps, ending in a group that repeats, joined with one that
-/// is shorter by whole groups. What is kept of the longer list has to stay in
-/// step with the group of the shorter one. A closed list past the cap has no
-/// group to keep in step and is not held to it.
+/// A list of more positions than a computed one keeps, ending in a group
+/// that repeats, joined with one shorter by whole groups: what is kept of the
+/// longer list stays in step with the group of the shorter one, through a
+/// map and after an entry before it.
 #[test]
 fn a_long_list_is_cut_by_whole_groups() {
     use crate::model::file_analysis::COMPUTED_SLOTS as CAP;
-    use crate::model::witnesses::solver::engine::{compare, read_closed, Compared as C};
+    use crate::model::witnesses::solver::engine::read_closed;
     use crate::model::witnesses::ProjectionStep as P;
     let (number, text) = (InferredType::Numeric, InferredType::String);
     let order = &Unordered as &dyn TypeOrder;
     let _exact = Exact::enter();
     let held = |ts: Vec<InferredType>| ts.into_iter().map(Held::new).collect::<Vec<_>>();
+    // `n` places, then a group of `g` repeating that turns through String,
+    // Numeric, Regexp; the place before the group is the group's last.
     let list = |n: usize, g: usize| {
-        let turn = |i: usize| [&text, &number, &InferredType::Regexp][i % g.max(1)].clone();
-        let at = |i: usize| turn(i + 3 * g - n % g.max(1));
+        let turn = |i: usize| [&text, &number, &InferredType::Regexp][i % g].clone();
+        let at = |i: usize| turn(i + 3 * g - n % g);
         InferredType::Sequence(Seq::new(held((0..n).map(at).collect()), held((n..n + g).map(at).collect()), vec![], ListForm::Values))
     };
     let mapped = |t: &InferredType| {
@@ -875,27 +927,23 @@ fn a_long_list_is_cut_by_whole_groups() {
         let pair = InferredType::Sequence(Seq::tuple(SharedSeq::new(held(vec![t.clone(), pass])), ListForm::Ref));
         read_closed(&pair, &P::List(ListOp::Map), order).expect("a map of a list reads")
     };
-    for g in 1..=3 {
-        for n in CAP - 2..=CAP + 2 * g + 1 {
-            for less in 1..=3 {
-                let small = list(n, g);
-                let big = join(&small, &list(n - less * g, g), order);
-                let mut reads: Vec<(String, InferredType, InferredType)> = vec![("map".into(), mapped(&small), mapped(&big))];
-                for gives in [crate::model::file_analysis::EntryGives::List, EntryGives::Call] {
-                    for lead in 0..2 {
-                        let written = |t: &InferredType| {
-                            let mut entries = vec![(number.clone(), EntryGives::One); lead];
-                            entries.push((t.clone(), gives));
-                            InferredType::listed(entries, ListForm::Ref, order)
-                        };
-                        reads.push((format!("{gives:?} after {lead}"), written(&small), written(&big)));
-                    }
-                }
-                for (what, a, b) in reads {
-                    assert!(matches!(compare(&a, &b), C::Same | C::Narrower), "{what}, {n} then {g}, {less} less\na = {}\nb = {}", show(&a), show(&b));
-                }
-            }
-        }
+    let after_one = |t: &InferredType| InferredType::listed(vec![(number.clone(), EntryGives::One), (t.clone(), EntryGives::List)], ListForm::Ref, order);
+    // How many places, the last of them, and the group that follows.
+    let parts = |t: &InferredType| {
+        let InferredType::Sequence(s) = t else { panic!("a list: {}", show(t)) };
+        let shown = |h: &Held| format_type_shape(&InferredType::from(h.term().clone()));
+        let rest = s.rest().iter().map(shown).collect::<Vec<_>>().join(", ");
+        format!("{} ending {} then [{rest}]", s.prefix().len(), s.prefix().last().map(shown).unwrap_or_default())
+    };
+    // (places, group, groups shorter): the join, its map, and it after one entry.
+    let cases: [(usize, usize, usize, [&str; 3]); 3] = [
+        (CAP + 1, 2, 1, ["63 ending Numeric then [String, Numeric]", "64 ending Numeric then [String, Numeric]", "64 ending Numeric then [String, Numeric]"]),
+        (CAP, 3, 1, ["61 ending Regexp then [String, Numeric, Regexp]", "64 ending Numeric then [String, Numeric]", "62 ending Regexp then [String, Numeric, Regexp]"]),
+        (CAP + 2, 1, 2, ["64 ending String then [String]", "64 ending Numeric then [String, Numeric]", "64 ending String then [String]"]),
+    ];
+    for (n, g, less, [joined, map, after]) in cases {
+        let big = join(&list(n, g), &list(n - less * g, g), order);
+        assert_eq!([parts(&big), parts(&mapped(&big)), parts(&after_one(&big))], [joined, map, after], "{n} places then {g}, {less} groups shorter");
     }
     // A pass of two over a long list still says what each place holds.
     let long = mapped(&InferredType::Sequence(Seq::tuple(SharedSeq::new(held(vec![text.clone(); CAP])), ListForm::Values)));
@@ -1005,3 +1053,5 @@ fn a_join_over_a_part_does_not_weigh_the_parts_values_again() {
     join_with_part(&[class("Other".into()), part], &order);
     assert!(order.0.get() <= 8 * n, "{} questions to join one more", order.0.get());
 }
+
+

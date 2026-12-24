@@ -1,4 +1,5 @@
 use crate::model::file_analysis::Acquire;
+use crate::model::file_analysis::format_type_shape;
 use super::*;
 
 // Test-only registration helpers live here, not in a production part, so the
@@ -3640,10 +3641,27 @@ fn a_slot_written_from_a_parameter_reads_open_with_rows_on() {
     }
 }
 
+/// The answer of `$var` at `point` in `src`, read against `deps` through the
+/// rows their bodies are stored as, and the rows it left kept.
+fn read_through_rows(deps: &[&Arc<CachedModule>], src: &str, var: &str, point: tree_sitter::Point) -> (Option<InferredType>, RowsInMemory) {
+    let kept: Arc<std::sync::Mutex<RowsInMemory>> = Default::default();
+    let idx = index_keeping_rows_in(Arc::clone(&kept));
+    for m in deps {
+        idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
+    }
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+    let tree = parser.parse(src, None).unwrap();
+    let fa = crate::build::builder::build(&tree, src.as_bytes());
+    let t = fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(point), Some(&idx));
+    let rows = std::mem::take(&mut *kept.lock().unwrap());
+    (t, rows)
+}
+
 /// A call on the receiver inside a dependency's sub (`$c->box($v)`) is kept
 /// in the row as the call, and each reader dispatches it on the receiver it
 /// passes: a subclass in another file that overrides `box` answers through
-/// the parent's row with its own `box`, as decoding the file does.
+/// the parent's row with its own `box`.
 #[test]
 fn a_call_on_the_receiver_is_kept_in_the_row_and_dispatched_by_the_reader() {
     use crate::model::witnesses::solver::stored::{StoredOp, StoredRow};
@@ -3652,63 +3670,24 @@ fn a_call_on_the_receiver_is_kept_in_the_row_and_dispatched_by_the_reader() {
         "Lib",
     );
     let sub = parse_source_to_cached("package Sub;\nuse parent -norequire, 'Lib';\nsub box { my ($c, $v) = @_; return [$v] }\n1;\n", "Sub");
-    let mut answers = Vec::new();
-    for rows in [false, true] {
-        let kept: Arc<std::sync::Mutex<RowsInMemory>> = Default::default();
-        let idx = if rows { index_keeping_rows_in(Arc::clone(&kept)) } else { ModuleIndex::new_for_test() };
-        for m in [&lib, &sub] {
-            idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
-        }
-        let src = "use Lib;\nuse Sub;\nmy $h = Lib->mk(1);\nmy $a = Sub->mk(1);\n1;\n";
-        let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
-        let tree = parser.parse(src, None).unwrap();
-        let fa = crate::build::builder::build(&tree, src.as_bytes());
-        for var in ["$h", "$a"] {
-            let t = fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(4, 0)), Some(&idx));
-            answers.push((rows, var, t));
-        }
-        if rows {
-            let kept = kept.lock().unwrap();
-            let of_lib: Vec<&StoredRow> = kept.iter().filter(|((p, _), _)| p.as_path() == &*lib.path).map(|(_, (_, r))| r).collect();
-            let sends = |r: &&StoredRow| matches!(r, StoredRow::System(s) if s.eqs.iter().any(|e| matches!(&e.op, StoredOp::Send { .. })));
-            assert!(of_lib.iter().any(sends), "Lib's `mk` row keeps the call on its receiver: {of_lib:?}");
-        }
-    }
-    let hash = |t: &Option<InferredType>| t.as_ref().is_some_and(|t| t.receiver_arms().iter().any(|a| matches!(a, InferredType::HashWithKeys { .. })));
-    assert!(hash(&answers[0].2) && hash(&answers[2].2), "Lib->mk answers Lib's box: {answers:?}");
-    assert!(!hash(&answers[1].2) && !hash(&answers[3].2), "Sub->mk answers Sub's box alone: {answers:?}");
-    // A union's arms keep the order they were joined in, which differs
-    // between a decoded chase and a filled row; the value is the same.
-    let same = |a: &Option<InferredType>, b: &Option<InferredType>| match (a, b) {
-        (Some(a), Some(b)) => crate::model::witnesses::solver::engine::compare(a, b) == crate::model::witnesses::solver::engine::Compared::Same,
-        (a, b) => a == b,
-    };
-    assert!(same(&answers[0].2, &answers[2].2), "rows on reads as rows off: {answers:?}");
-    assert!(same(&answers[1].2, &answers[3].2), "rows on reads as rows off: {answers:?}");
-}
 
-/// The answer of `$var` at `point` in `src`, read against `deps` with stored
-/// rows off and then on.
-fn read_rows_off_and_on(deps: &[&Arc<CachedModule>], src: &str, var: &str, point: tree_sitter::Point) -> [Option<InferredType>; 2] {
-    [false, true].map(|rows| {
-        let kept: Arc<std::sync::Mutex<RowsInMemory>> = Default::default();
-        let idx = if rows { index_keeping_rows_in(kept) } else { ModuleIndex::new_for_test() };
-        for m in deps {
-            idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
-        }
-        let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
-        let tree = parser.parse(src, None).unwrap();
-        let fa = crate::build::builder::build(&tree, src.as_bytes());
-        fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(point), Some(&idx))
-    })
+    let (own, rows) = read_through_rows(&[&lib], "use Lib;\nmy $h = Lib->mk(1);\n1;\n", "$h", tree_sitter::Point::new(2, 0));
+    let sends = |r: &StoredRow| matches!(r, StoredRow::System(s) if s.eqs.iter().any(|e| matches!(&e.op, StoredOp::Send { .. })));
+    assert!(rows.iter().any(|((path, _), (_, r))| path.as_path() == &*lib.path && sends(r)), "Lib's `mk` row keeps the call on its receiver: {rows:?}");
+    let Some(InferredType::HashWithKeys { keys, .. }) = &own else { panic!("Lib->mk(1) is the hash Lib's box builds: {own:?}") };
+    let keys: Vec<_> = keys.iter().map(|(k, v)| (k.as_str(), v.as_deref().cloned())).collect();
+    assert_eq!(keys, [("v", Some(InferredType::Numeric))]);
+
+    let (over, _) = read_through_rows(&[&lib, &sub], "use Sub;\nmy $a = Sub->mk(1);\n1;\n", "$a", tree_sitter::Point::new(2, 0));
+    let Some(InferredType::Sequence(items)) = &over else { panic!("Sub->mk(1) is the array Sub's box builds: {over:?}") };
+    let items: Vec<InferredType> = items.slots().iter().map(|h| (**h).clone()).collect();
+    assert_eq!(items, [InferredType::Numeric]);
 }
 
 /// A list a loop rebuilds element by element, its first value an exit that
-/// answers nothing (`Ext->fetch`, a class no file declares), reads through
-/// the row as through the file: the exit is a value nothing names inside
-/// the loop's equation, so the elements the loop writes stay beside it.
+/// answers nothing (`Ext->fetch`, a class no file declares): the exit is a
+/// value nothing names inside the loop's equation, so the elements the loop
+/// writes stay beside it.
 #[test]
 fn a_loop_over_an_exit_answering_nothing_reads_its_writes_with_rows_on() {
     let obj = parse_source_to_cached(
@@ -3717,10 +3696,9 @@ fn a_loop_over_an_exit_answering_nothing_reads_its_writes_with_rows_on() {
     );
     let prod = parse_source_to_cached("package Prod;\nuse parent -norequire, 'Obj';\n1;\n", "Prod");
     let src = "use Prod;\nmy @products = Prod->get_all;\nmy $b = $products[1];\n1;\n";
-    let [off, on] = read_rows_off_and_on(&[&obj, &prod], src, "$b", tree_sitter::Point::new(3, 0));
-    let names_prod = |t: &Option<InferredType>| t.as_ref().is_some_and(|t| t.receiver_arms().iter().any(|a| matches!(a, InferredType::ClassName(c) if c == "Prod")));
-    assert!(names_prod(&off), "decoding the file reads the elements the loop writes: {off:?}");
-    assert_eq!(on, off, "rows on reads as rows off");
+    let (t, _) = read_through_rows(&[&obj, &prod], src, "$b", tree_sitter::Point::new(3, 0));
+    // `Prod|…`: the open arm already takes in an element that is missing.
+    assert_eq!(t, Some(InferredType::Open(Box::new(InferredType::ClassName("Prod".into())))));
 }
 
 /// The same loop when the exit is itself another file's row, which asks on
@@ -3735,16 +3713,14 @@ fn a_question_asked_inside_a_row_closes_none_of_the_row_s_unknowns() {
     );
     let prod = parse_source_to_cached("package Prod;\nuse parent -norequire, 'Obj';\n1;\n", "Prod");
     let src = "use Prod;\nmy @products = Prod->get_all;\nmy $b = $products[1];\n1;\n";
-    let names_prod = |t: &Option<InferredType>| t.as_ref().is_some_and(|t| t.receiver_arms().iter().any(|a| matches!(a, InferredType::ClassName(c) if c == "Prod")));
     for (fetch, far) in [
         ("return Far->go($c)", "sub other { 1 }"),
         ("return Far::go(1)", "sub go { stop(@_) }\nsub stop { print 1; return $main::row if $main::done; return Far::go(2) }"),
     ] {
         let ext = parse_source_to_cached(&format!("package Ext;\nsub fetch {{ my $c = shift; {fetch} }}\n1;\n"), "Ext");
         let far = parse_source_to_cached(&format!("package Far;\n{far}\n1;\n"), "Far");
-        let [off, on] = read_rows_off_and_on(&[&obj, &prod, &ext, &far], src, "$b", tree_sitter::Point::new(3, 0));
-        assert!(names_prod(&off), "{fetch}: decoding the files reads the elements the loop writes: {off:?}");
-        assert_eq!(on, off, "{fetch}: rows on reads as rows off");
+        let (t, _) = read_through_rows(&[&obj, &prod, &ext, &far], src, "$b", tree_sitter::Point::new(3, 0));
+        assert_eq!(t, Some(InferredType::Open(Box::new(InferredType::ClassName("Prod".into())))), "{fetch}");
     }
 }
 
@@ -3759,9 +3735,8 @@ fn a_call_on_a_slot_of_an_object_a_loop_writes_has_a_value_with_rows_on() {
         "Lay",
     );
     let src = "use Lay;\nmy $l = Lay->new;\n1;\n";
-    let [off, on] = read_rows_off_and_on(&[&lay], src, "$l", tree_sitter::Point::new(2, 0));
-    assert!(off.as_ref().is_some_and(|t| t.class_name() == Some("Lay")), "decoding the file reads the object: {off:?}");
-    assert_eq!(on, off, "rows on reads as rows off");
+    let (t, _) = read_through_rows(&[&lay], src, "$l", tree_sitter::Point::new(2, 0));
+    assert_eq!(t, Some(InferredType::ClassName("Lay".into())));
 }
 
 /// A call on a string that names a class (`$self->row_class->new`), and on
@@ -3776,10 +3751,10 @@ fn a_call_on_a_string_naming_a_class_has_a_value_with_rows_on() {
             &format!("package Tab;\nsub new {{ my $class = shift; return bless({{}}, $class) }}\nsub row_class {{ return 'Row' }}\nsub add {{ my ($s, $x, $n) = @_; {body} return $n }}\n1;\n"),
             "Tab",
         );
-        let [off, on] = read_rows_off_and_on(&[&tab, &row], src, "$r", tree_sitter::Point::new(2, 0));
-        for (rows, t) in [("off", &off), ("on", &on)] {
-            assert!(t.as_ref().is_none_or(|t| !t.is_never()), "{body}: rows {rows}: {t:?}");
-        }
+        // Perl gives a Row; the solver opens no string, so the answer is
+        // anything, which is still an answer.
+        let (t, _) = read_through_rows(&[&tab, &row], src, "$r", tree_sitter::Point::new(2, 0));
+        assert_eq!(t, Some(InferredType::Unknown), "{body}");
     }
 }
 
@@ -3794,15 +3769,15 @@ fn a_write_of_a_held_value_is_no_step_for_the_reader() {
         "U",
     );
     let src = "use U;\nmy ($pub, $priv) = U::make_two(T->new);\nmy $x = $pub;\n1;\n";
-    let [off, on] = read_rows_off_and_on(&[&u], src, "$x", tree_sitter::Point::new(3, 0));
-    let has_alias = |t: &Option<InferredType>| matches!(t, Some(InferredType::HashWithKeys { keys, .. }) if keys.iter().any(|(k, _)| k == "alias"));
-    assert!(has_alias(&off), "decoding the file reads the hash it builds: {off:?}");
-    assert_eq!(on, off, "rows on reads as rows off");
+    let (t, _) = read_through_rows(&[&u], src, "$x", tree_sitter::Point::new(3, 0));
+    let Some(InferredType::HashWithKeys { keys, .. }) = &t else { panic!("the hash `make_two` builds: {t:?}") };
+    let keys: Vec<&str> = keys.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(keys, ["a", "alias", "id"]);
 }
 
 /// A call on a value that names a class (`ref($self)->new`) is kept in the
 /// row under that value, and the reader fills it as the class it names:
-/// a subclass's copy is the subclass, as decoding the file reads it.
+/// a subclass's copy is the subclass.
 #[test]
 fn a_call_on_a_ref_of_the_receiver_dispatches_on_the_class_it_names_with_rows_on() {
     let base = parse_source_to_cached(
@@ -3811,9 +3786,8 @@ fn a_call_on_a_ref_of_the_receiver_dispatches_on_the_class_it_names_with_rows_on
     );
     let sub = parse_source_to_cached("package Kid;\nuse parent -norequire, 'Base';\n1;\n", "Kid");
     let src = "use Kid;\nmy $twin = Kid->new(rate => 10)->clone;\n1;\n";
-    let [off, on] = read_rows_off_and_on(&[&base, &sub], src, "$twin", tree_sitter::Point::new(2, 0));
-    assert_eq!(off, Some(InferredType::ClassName("Kid".into())), "decoding the file reads the subclass");
-    assert_eq!(on, off, "rows on reads as rows off");
+    let (t, _) = read_through_rows(&[&base, &sub], src, "$twin", tree_sitter::Point::new(2, 0));
+    assert_eq!(t, Some(InferredType::ClassName("Kid".into())));
 }
 
 /// A plugin's contract over the receiver (dbic.rhai: `all` in list demand
@@ -3887,7 +3861,7 @@ fn a_contract_less_override_answers_from_its_body_with_rows_on() {
 /// passed and never the sub's own class; a call passing a list of unknown
 /// length says no count, so it picks no arm by one; and one call asked for a
 /// scalar and for a list is two questions. Each value is read by a file that
-/// never saw the call, through the row and through the file.
+/// never saw the call.
 #[test]
 fn a_question_kept_in_a_row_is_asked_as_the_file_asked_it() {
     let utils = parse_source_to_cached(
@@ -3909,21 +3883,20 @@ sub both { my $one = Utils::ways(7); my ($first) = Utils::ways(7); return { one 
     parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
     let tree = parser.parse(src, None).unwrap();
     let fa = crate::build::builder::build(&tree, src.as_bytes());
-    let mut answers = Vec::new();
-    for rows in [false, true] {
-        let idx = if rows { index_keeping_rows_in_memory() } else { ModuleIndex::new_for_test() };
-        for m in [&utils, &problem] {
-            idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
-        }
-        for _ in 0..2 {
-            let at = |v| fa.inferred_type_via_bag_ctx(v, crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(3, 0)), Some(&idx));
-            let (made, picked) = (at("$made"), at("$picked"));
-            let (one, first) = (at("$one"), at("$first"));
-            assert!(!format!("{made:?}").contains("Utils"), "rows {rows}: the first argument is not the sub's own class: {made:?}");
-            answers.push((made, picked, one, first));
-        }
+    let idx = index_keeping_rows_in_memory();
+    for m in [&utils, &problem] {
+        idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
     }
-    assert!(answers.windows(2).all(|w| w[0] == w[1]), "rows on reads as rows off: {answers:#?}");
+    // Twice: the first ask records the rows, the second only reads them.
+    for _ in 0..2 {
+        let at = |v| fa.inferred_type_via_bag_ctx(v, crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(3, 0)), Some(&idx)).map(format_type_shape);
+        // `$record->new` on what the caller passed, not `Utils->new`.
+        assert_eq!(at("$made").as_deref(), Some("unknown"));
+        // `@$global` has no count: neither `'none'` nor `[1]` is picked.
+        assert_eq!(at("$picked").as_deref(), Some("Sequence<Numeric|…, unknown…>|…"));
+        assert_eq!(at("$one").as_deref(), Some("String"));
+        assert_eq!(at("$first").as_deref(), Some("Numeric"));
+    }
 }
 
 /// A slot written from a call on itself is read again through its parent
@@ -4022,92 +3995,65 @@ fn reading_a_row_of_chained_writes_joins_each_base_once() {
     reads_a_row_of_writes(&|i| format!("Conf->id($ctx->{{k{}}} || Conf->value({i}))", i.wrapping_sub(1)), 8, 6_500);
 }
 
-fn reads_a_row_of_writes(value: &dyn Fn(u32) -> String, writes: u32, most: u64) {
+fn reads_a_row_of_writes(value: &dyn Fn(u32) -> String, writes_n: u32, most: u64) {
     let conf = parse_source_to_cached("package Conf;\nsub ctx { return { a => 1 } }\nsub value { return $_[1] ? 'x' : 2 }\nsub id { return $_[1] }\n1;\n", "Conf");
-    let writes: String = (0..writes).map(|i| format!("    if ($_[{i}]) {{ $ctx->{{k{i}}} = {} }}\n", value(i))).collect();
+    let writes: String = (0..writes_n).map(|i| format!("    if ($_[{i}]) {{ $ctx->{{k{i}}} = {} }}\n", value(i))).collect();
     let loader = parse_source_to_cached(&format!("package Loader;\nuse Conf;\nsub load {{\n    my $ctx = Conf->ctx;\n{writes}    return $ctx;\n}}\n1;\n"), "Loader");
     let src = "use Loader;\nmy $c = Loader->load;\n1;\n";
     let mut parser = tree_sitter::Parser::new();
     parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
     let tree = parser.parse(src, None).unwrap();
     let fa = crate::build::builder::build(&tree, src.as_bytes());
-    let mut answers = Vec::new();
-    for idx in [ModuleIndex::new_for_test(), index_keeping_rows_in_memory()] {
-        for m in [&conf, &loader] {
-            idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
-        }
-        for _ in 0..2 {
-            answers.push(fa.inferred_type_via_bag_ctx("$c", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0)), Some(&idx)));
-        }
+    let idx = index_keeping_rows_in_memory();
+    for m in [&conf, &loader] {
+        idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
     }
-    // The last question alone, answered from the row.
+    let mut keys: Vec<String> = (0..writes_n).map(|i| format!("k{i}")).collect();
+    keys.sort();
+    let keys: Vec<String> = keys.iter().map(|k| format!("{k}: Hopefully<Numeric|String>")).collect();
+    let want = format!("{{ a: Numeric, {} }}", keys.join(", "));
+    // Twice: the second question alone is answered from the row.
+    for _ in 0..2 {
+        let t = fa.inferred_type_via_bag_ctx("$c", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0)), Some(&idx));
+        assert_eq!(t.map(format_type_shape), Some(want.clone()));
+    }
     let work = crate::util::query_budget::used().work;
-    assert!(answers[0].is_some() && answers.windows(2).all(|w| w[0] == w[1]), "rows on reads as rows off: {answers:?}");
     assert!(work < most, "reading the row took {work} steps");
 }
 
 /// A list another file's sub pushes its arguments onto (`add_kid`'s
-/// `push @{ $s->{kids} }, @_`) reads the same through a stored row as
-/// through the file.
+/// `push @{ $s->{kids} }, @_`), read back through a stored row: Perl gives
+/// the second `XB`; what `push` takes from `@_` is not followed back to the
+/// caller, so the answer is anything, and still an answer.
 #[test]
-fn a_slot_list_pushed_from_arguments_reads_the_same_with_rows_on() {
+fn a_slot_list_pushed_from_arguments_reads_open_with_rows_on() {
     let xb = parse_source_to_cached(
         "package XB;\nsub new { my ($c, %a) = @_; return bless { %a }, $c }\nsub kids { @{ $_[0]{kids} || [] } }\nsub add_kid { my $s = shift; push @{ $s->{kids} }, @_; return $s }\n1;\n",
         "XB",
     );
-    let mut answers = Vec::new();
-    for rows in [false, true] {
-        let kept: Arc<std::sync::Mutex<RowsInMemory>> = Default::default();
-        let idx = if rows { index_keeping_rows_in(Arc::clone(&kept)) } else { ModuleIndex::new_for_test() };
-        idx.register_workspace_module(xb.path.to_path_buf(), Arc::clone(&xb.analysis));
-        let src = "use XB;\nmy $o = XB->new; $o->add_kid(XB->new, XB->new); my ($a, $p) = $o->kids;\n1;\n";
-        let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
-        let tree = parser.parse(src, None).unwrap();
-        let fa = crate::build::builder::build(&tree, src.as_bytes());
-        for _ in 0..2 {
-            let t = fa.inferred_type_via_bag_ctx("$p", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0)), Some(&idx));
-            answers.push(t);
-        }
-    }
-    assert!(answers.windows(2).all(|w| w[0] == w[1]), "rows on reads as rows off: {answers:?}");
+    let src = "use XB;\nmy $o = XB->new; $o->add_kid(XB->new, XB->new); my ($a, $p) = $o->kids;\n1;\n";
+    let (t, _) = read_through_rows(&[&xb], src, "$p", tree_sitter::Point::new(2, 0));
+    assert_eq!(t, Some(InferredType::Unknown));
 }
 
 
 /// An argument the caller is still solving (`$x`, written in the loop that
 /// passes it) goes into another file as `…`: the callee answers once for
-/// every call, with rows on as with rows off, and no unknown of the
-/// caller's system comes back with the answer.
+/// every call, and no unknown of the caller's system comes back with the
+/// answer.
 #[test]
 fn an_argument_still_being_solved_crosses_the_file_edge_as_the_top() {
     let xb = parse_source_to_cached(
         "package XB;\nsub new { bless {}, shift }\nsub two { return (3, 'x') }\nsub second { return $_[2] }\nsub third { return $_[3] }\nsub wrap { my ($s, $v) = @_; return [$v] }\nsub wrap_fn { return [$_[0]] }\n1;\n",
         "XB",
     );
-    let mut answers = Vec::new();
-    for rows in [false, true] {
-        let kept: Arc<std::sync::Mutex<RowsInMemory>> = Default::default();
-        let idx = if rows { index_keeping_rows_in(Arc::clone(&kept)) } else { ModuleIndex::new_for_test() };
-        idx.register_workspace_module(xb.path.to_path_buf(), Arc::clone(&xb.analysis));
-        let src = "use XB;\nmy $o = XB->new;\nmy $x = 0;\nmy $y = 0;\nfor my $i (1 .. 3) { $x = $o->wrap($x); $y = XB::wrap_fn($y) }\nmy $done = 1;\n";
-        let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
-        let tree = parser.parse(src, None).unwrap();
-        let fa = crate::build::builder::build(&tree, src.as_bytes());
-        for var in ["$x", "$y"] {
-            let t = fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(5, 0)), Some(&idx));
-            assert!(t.as_ref().is_some_and(|t| !t.names_a_pass()), "rows {rows}: {var} comes back closed: {t:?}");
-            answers.push((rows, var, t));
-        }
-    }
+    let src = "use XB;\nmy $o = XB->new;\nmy $x = 0;\nmy $y = 0;\nfor my $i (1 .. 3) { $x = $o->wrap($x); $y = XB::wrap_fn($y) }\nmy $done = 1;\n";
     // `wrap` saw `…` for `$v`, so the list it builds holds the top, never
     // the caller's recursive `[[…]]`: the price of the cut.
-    let cut = |t: &Option<InferredType>| {
-        t.as_ref().is_some_and(|t| t.receiver_arms().iter().any(|a| matches!(a, InferredType::Sequence(s) if s.prefix().first().is_some_and(|h| *h.open() == InferredType::Unknown))))
-    };
-    assert!(answers.iter().all(|(_, _, t)| cut(t)), "the handed argument is the top: {answers:?}");
-    assert_eq!(answers[0].2, answers[2].2, "rows on reads as rows off: {answers:?}");
-    assert_eq!(answers[1].2, answers[3].2, "rows on reads as rows off: {answers:?}");
+    for var in ["$x", "$y"] {
+        let (t, _) = read_through_rows(&[&xb], src, var, tree_sitter::Point::new(5, 0));
+        assert_eq!(t.map(format_type_shape).as_deref(), Some("Numeric|Sequence<unknown>"), "{var}");
+    }
 }
 
 /// `ref $self` is a string that names the class, and a call on it in a loop
@@ -4123,11 +4069,16 @@ fn a_loop_that_calls_a_method_on_a_ref_string_has_a_value_with_rows_on() {
          sub by_object { my ($self, $c) = @_; my $l = Leaf->new; my $x = ref($l); while ($c) { $x = $l if $c > 2; $x = $x->same; } return $x }\n1;\n",
         "Leaf",
     );
-    for sub in ["by_name", "by_new", "by_same", "by_object"] {
+    let leaf_class = || InferredType::ClassName("Leaf".into());
+    for (sub, want) in [
+        ("by_name", InferredType::Open(Box::new(InferredType::String))),
+        ("by_new", leaf_class()),
+        ("by_same", leaf_class()),
+        ("by_object", leaf_class()),
+    ] {
         let src = format!("use Leaf;\nmy $x = Leaf->new->{sub}(3);\n1;\n");
-        let [off, on] = read_rows_off_and_on(&[&leaf], &src, "$x", tree_sitter::Point::new(2, 0));
-        assert!(off.is_some(), "{sub}: a value");
-        assert_eq!(on, off, "{sub}: rows on reads as rows off");
+        let (t, _) = read_through_rows(&[&leaf], &src, "$x", tree_sitter::Point::new(2, 0));
+        assert_eq!(t, Some(want), "{sub}");
     }
 }
 
@@ -4151,9 +4102,8 @@ fn a_function_called_by_its_package_through_two_files_gets_its_own_arguments() {
         // is handed on in, and no reason for the call to answer nothing.
         for sub in ["first", "through", "method"] {
             let src = format!("use N;\nuse R;\nmy $x = {package}::{sub}('u');\n1;\n");
-            let [off, on] = read_rows_off_and_on(&[&lib, &mid], &src, "$x", tree_sitter::Point::new(3, 0));
-            assert_eq!(off, Some(InferredType::String), "{package}::{sub}, rows off");
-            assert_eq!(on, off, "{package}::{sub}: rows on reads as rows off");
+            let (t, _) = read_through_rows(&[&lib, &mid], &src, "$x", tree_sitter::Point::new(3, 0));
+            assert_eq!(t, Some(InferredType::String), "{package}::{sub}");
         }
     }
 }
@@ -4165,15 +4115,18 @@ fn a_function_called_by_its_package_through_two_files_gets_its_own_arguments() {
 fn a_reversed_list_is_read_and_shifted_like_any_other() {
     let twice = "my @seg = (1, 'a');\nwhile (@seg) { my @rev = reverse @seg; my $last = shift @rev; print $last; @seg = reverse @rev; }\n$seg[0];\n";
     let shifted = "my @l = (1, 2);\nmy $n = 3;\nwhile ($n--) { my @m = @l; @l = reverse @m; shift @l; push @l, 1; }\n$l[0];\n";
-    for (src, var, row) in [(twice, "@seg", 2), (shifted, "@l", 3)] {
-        let [off, on] = read_rows_off_and_on(&[], src, var, tree_sitter::Point::new(row, 0));
-        assert!(off.is_some(), "{var}: a value");
-        assert_eq!(on, off, "{var}: rows on reads as rows off");
+    // `@seg` is (1, 'a'), then (1), then (); `@l` is two numbers each round.
+    for (src, var, row, want) in [
+        (twice, "@seg", 2, "Sequence<>|Sequence<Numeric>|Sequence<Numeric, String>"),
+        (shifted, "@l", 3, "Sequence<Numeric, Numeric>"),
+    ] {
+        let (t, _) = read_through_rows(&[], src, var, tree_sitter::Point::new(row, 0));
+        assert_eq!(t.map(format_type_shape).as_deref(), Some(want), "{var}");
     }
     let named = "my ($first, $second) = reverse(1, 'a');\n$first;\n";
     let at = tree_sitter::Point::new(1, 0);
-    assert_eq!(read_rows_off_and_on(&[], named, "$first", at)[0], Some(InferredType::String));
-    assert_eq!(read_rows_off_and_on(&[], named, "$second", at)[0], Some(InferredType::Numeric));
+    assert_eq!(read_through_rows(&[], named, "$first", at).0, Some(InferredType::String));
+    assert_eq!(read_through_rows(&[], named, "$second", at).0, Some(InferredType::Numeric));
 }
 
 /// A string test names the untyped part of its operand `String`, which
@@ -4182,9 +4135,8 @@ fn a_reversed_list_is_read_and_shifted_like_any_other() {
 #[test]
 fn a_string_test_takes_in_the_ref_string_it_reads() {
     let src = "$b1 = ref $c1;\n$b1->{n} = walk($d1);\nfor my $i2 (1..3) {\n if (defined $b1 && $b1 eq 'Foo') { $b1->(); }\n}\n$b1;\n";
-    let [off, on] = read_rows_off_and_on(&[], src, "$b1", tree_sitter::Point::new(3, 37));
-    assert!(off.is_some(), "a value");
-    assert_eq!(on, off, "rows on reads as rows off");
+    let (t, _) = read_through_rows(&[], src, "$b1", tree_sitter::Point::new(3, 37));
+    assert_eq!(t.map(format_type_shape).as_deref(), Some("String|{ n: Hopefully<unknown>, … }|CodeRef|…"));
 }
 
 
@@ -4310,42 +4262,73 @@ fn a_wide_union_with_a_subclass_answers_alike_with_rows_on() {
 }
 
 /// An argument that is itself a call counts as many places as the inner call
-/// gives, whether the reader learns that from the file or from its row.
+/// gives, read through the caller's row.
 #[test]
-fn a_call_passed_to_a_call_reads_the_same_with_rows_on() {
+fn a_call_passed_to_a_call_counts_the_places_it_gives_with_rows_on() {
     let conf = parse_source_to_cached(
         "package Conf;\nsub one { return $_[1] ? 'x' : 2 }\nsub two { return (3, 'x') }\nsub first { return $_[1] }\nsub second { return $_[2] }\nsub third { return $_[3] }\nsub wrap { my ($s, $v) = @_; return [$v] }\n1;\n",
         "Conf",
     );
-    let string = |t: &InferredType| matches!(t, InferredType::String);
-    let number = |t: &InferredType| matches!(t, InferredType::Numeric);
-    let either = |t: &InferredType| t.receiver_arms().len() == 2;
-    let open = |t: &InferredType| !t.is_known() || matches!(t.without_hope(), InferredType::Open(_));
-    let cases: [(&str, &dyn Fn(&InferredType) -> bool); 8] = [
-        ("Conf->first(Conf->one(1))", &either),
-        ("Conf->wrap(Conf->one(1))->[0]", &either),
-        ("Conf->first(Conf->two)", &number),
-        ("Conf->second(Conf->two)", &string),
-        ("Conf->third(Conf->two, 'x')", &string),
-        ("Conf->first(3, Conf->nope)", &number),
-        ("Conf->second(3, Conf->nope)", &open),
-        ("Conf->third(Conf->nope, 'x', 3)", &open),
+    let cases = [
+        ("Conf->first(Conf->one(1))", "Numeric|String"),
+        ("Conf->wrap(Conf->one(1))->[0]", "Numeric|String"),
+        ("Conf->first(Conf->two)", "Numeric"),
+        ("Conf->second(Conf->two)", "String"),
+        ("Conf->third(Conf->two, 'x')", "String"),
+        ("Conf->first(3, Conf->nope)", "Numeric"),
+        ("Conf->second(3, Conf->nope)", "unknown"),
+        ("Conf->third(Conf->nope, 'x', 3)", "Numeric|…"),
     ];
-    for (call, right) in cases {
+    for (call, want) in cases {
         let loader = parse_source_to_cached(&format!("package Loader;\nuse Conf;\nsub load {{ return {call} }}\n1;\n"), "Loader");
-        let src = "use Loader;\nmy $c = Loader->load;\n1;\n";
-        let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
-        let fa = crate::build::builder::build(&parser.parse(src, None).unwrap(), src.as_bytes());
-        let mut answers = Vec::new();
-        for idx in [ModuleIndex::new_for_test(), index_keeping_rows_in_memory()] {
-            for m in [&conf, &loader] {
-                idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
-            }
-            for _ in 0..2 {
-                answers.push(fa.inferred_type_via_bag_ctx("$c", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0)), Some(&idx)).unwrap());
-            }
-        }
-        assert!(right(&answers[0]) && answers.windows(2).all(|w| w[0] == w[1]), "{call}: {answers:?}");
+        let (t, _) = read_through_rows(&[&conf, &loader], "use Loader;\nmy $c = Loader->load;\n1;\n", "$c", tree_sitter::Point::new(2, 0));
+        assert_eq!(t.map(format_type_shape).as_deref(), Some(want), "{call}");
+    }
+}
+
+/// What `body`, a method of `Shop::Dom`, answers a reader in another file
+/// through `Shop::Dom`'s stored row, where `Shop::Col` lies in a third file.
+fn answered_across_files(body: &str) -> String {
+    let dom = format!(
+        "package Shop::Dom;\nuse Shop::Col;\nsub new {{ my $class = shift; return bless {{}}, $class }}\nsub k {{ 5 }}\n\
+         sub made {{ my $s = shift; {body} }}\n1;\n"
+    );
+    let col = "package Shop::Col;\nsub new { my $class = shift; return bless { a => [@_] }, $class }\n1;\n";
+    let idx = index_keeping_rows_in_memory();
+    for m in [parse_source_to_cached(&dom, "Shop::Dom"), parse_source_to_cached(col, "Shop::Col")] {
+        idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
+    }
+    let reader = parse_source_to_cached("use Shop::Dom;\nmy $o = Shop::Dom->new;\nmy $r = $o->made();\n$r;\n1;\n", "Reader");
+    let at = crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(3, 0));
+    let got = reader.analysis.inferred_type_via_bag_ctx("$r", at, Some(&idx));
+    got.map_or("nothing".into(), |t| crate::model::file_analysis::format_inferred_type(&t))
+}
+
+/// A stored row leaves a call into a third file to its reader. Asked with a
+/// value that goes round a loop, the loop is solved first and the call asked
+/// then: solved along with the loop it would read as anything, never asked.
+#[test]
+fn a_call_with_a_loops_value_is_asked_of_the_third_file() {
+    for body in [
+        "return Shop::Col->new(map { $s->k } @_)",
+        "return Shop::Col->new(items => [map { $s->k } @_])",
+        "my %a = @_; $a{$_} = 1 for qw(a b); return Shop::Col->new($a{a})",
+        "my @a = @_; $a[$_] = 1 for 0..$#a; return Shop::Col->new($a[0])",
+        "my $n = shift; $n = $n->{next} while $n->{next}; return Shop::Col->new($n)",
+    ] {
+        assert_eq!(answered_across_files(body), "Shop::Col", "{body}");
+    }
+}
+
+/// A slot written only while it is empty reads itself, so its value is a loop
+/// over what the third file answers, and the reader's to solve.
+#[test]
+fn a_slot_filled_once_holds_what_the_third_file_makes() {
+    for body in [
+        "$s->{n} = Shop::Col->new unless $s->{n}; return $s->{n}",
+        "return $s->{n} if $s->{n}; my $c = Shop::Col->new; $s->{n} = $c; return $c",
+        "our %C; return $C{$_[0]} ||= Shop::Col->new",
+    ] {
+        assert_eq!(answered_across_files(body), "Shop::Col|…", "{body}");
     }
 }

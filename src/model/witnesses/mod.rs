@@ -412,21 +412,15 @@ impl SpanOrder {
 
     /// The latest write marker holding at `read`, and an earlier one that
     /// holds there too. `None` when no earlier one does: then nothing before
-    /// the latest is retired.
+    /// the latest is retired. A marker in the statement `read` skips was
+    /// never run, so it holds nothing there.
     fn floor(&self, ws: &[Witness], read: ReadPoint) -> Option<LiveFloor> {
-        let site = |i: usize| ws[i].span.start;
-        // A marker the skipped statement made is not there for the read: the
-        // latest is then the one before the statement.
-        let seen = |found: Option<usize>| match (found, read.skips) {
-            (Some(i), Some(s)) if read.skips_site(site(i)) => self.resets.latest_reaching_before(ws, s.start, read.at),
-            _ => found,
-        };
-        let latest = site(seen(self.resets.latest_reaching(ws, read.at))?);
+        let latest = ws[self.resets.latest_reaching(ws, read)?].span.start;
         // The earliest marker, as a point fact, holds wherever it is read;
         // past a region that ended, the latest earlier one still holding.
         let before = match self.resets.members.first() {
-            Some(&i) if site(i) < latest && reaches(&ws[i], read.at) && !read.skips_site(site(i)) => i,
-            _ => seen(self.resets.latest_reaching_before(ws, latest, read.at))?,
+            Some(&i) if ws[i].span.start < latest && reaches(&ws[i], read.at) && !read.skips_site(ws[i].span.start) => i,
+            _ => self.resets.latest_reaching_before(ws, latest, read)?,
         };
         Some(LiveFloor { latest, before, read })
     }
@@ -459,6 +453,11 @@ impl SpanOrder {
         picked.extend(floor.map(|f| f.before));
         picked.extend(self.kept.iter().copied().filter(|&i| !read.skips_site(ws[i].span.start)));
         picked.retain(|&i| reaches(&ws[i], read.at));
+        // A skipped point fact is one of those `zero_width` counts, so what
+        // is left may be a sole witness after all.
+        if read.skips.is_some() && picked.len() < 2 {
+            return None;
+        }
         picked.sort_unstable();
         Some(picked.into_iter().map(|i| &ws[i]).collect())
     }
@@ -507,14 +506,26 @@ impl Reaching {
     }
 
     /// The latest member at or before `point` that still holds there
-    /// (`reaches`).
-    fn latest_reaching(&self, ws: &[Witness], point: Point) -> Option<usize> {
-        self.scan_back(ws, self.members.partition_point(|&i| ws[i].span.start <= point), point)
+    /// (`reaches`), outside the statement `point` skips.
+    fn latest_reaching(&self, ws: &[Witness], point: ReadPoint) -> Option<usize> {
+        self.latest_unskipped(ws, self.members.partition_point(|&i| ws[i].span.start <= point.at), point)
     }
 
-    /// The latest member before `site` that holds at `point`.
-    fn latest_reaching_before(&self, ws: &[Witness], site: Point, point: Point) -> Option<usize> {
-        self.scan_back(ws, self.members.partition_point(|&i| ws[i].span.start < site), point)
+    /// The latest member before `site` that holds at `point`, outside the
+    /// statement `point` skips.
+    fn latest_reaching_before(&self, ws: &[Witness], site: Point, point: ReadPoint) -> Option<usize> {
+        self.latest_unskipped(ws, self.members.partition_point(|&i| ws[i].span.start < site), point)
+    }
+
+    /// The latest of the members before `upto` holding at `point`. The ones
+    /// a skipped statement made stand together, so where one of them is the
+    /// latest the scan goes on from the statement's start.
+    fn latest_unskipped(&self, ws: &[Witness], upto: usize, point: ReadPoint) -> Option<usize> {
+        let found = self.scan_back(ws, upto, point.at)?;
+        match point.skips.filter(|_| point.skips_site(ws[found].span.start)) {
+            Some(s) => self.scan_back(ws, self.members.partition_point(|&i| ws[i].span.start < s.start), point.at),
+            None => Some(found),
+        }
     }
 
     /// The members a nest of regions around `site` is among, innermost
@@ -883,7 +894,7 @@ impl WitnessBag {
 
     /// The witnesses of temporal `att` that can bear on a read at `point`,
     /// in bag order, already narrowed to those reaching `point`
-    /// (`reaches`) — or `None` when the order can't prove the rest inert
+    /// (`reaches`, and not made by the statement it skips) — or `None` when the order can't prove the rest inert
     /// and the caller must read them all.
     ///
     /// A read at `point` sees the latest write at or before it that still

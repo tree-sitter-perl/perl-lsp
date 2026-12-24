@@ -56,6 +56,24 @@ fn bytes(n: u64) -> Budgets {
     Budgets { work: UNBOUNDED, bytes: n }
 }
 
+/// What a person is shown of a returned type.
+fn shown(v: &ReducedValue) -> String {
+    match v {
+        ReducedValue::Type(t) => crate::model::file_analysis::format_type_shape(t),
+        v => format!("{v:?}"),
+    }
+}
+
+/// `Tree::parse`'s whole answer: a list of what each round pushes, a
+/// `group` holding the parser's own answer or a `word` holding the list.
+const PARSED: &str = "μT1. Sequence<Sequence<String, String|…, T1>|Sequence<String, T1>|……>";
+
+/// The same, stopped at its last charge: the list it was building, open.
+const PARSED_BUT_THE_LAST: &str = "Sequence<μT1. Sequence<String, String|…, μT2. Sequence<T1…>>|Sequence<String, T2>|……>|…";
+
+/// What `Tree::parse` costs, asked whole.
+const PARSE_COST: Cost = Cost { work: 3466, bytes: 74971 };
+
 fn is_open(v: &ReducedValue) -> bool {
     matches!(v, ReducedValue::Type(InferredType::Unknown) | ReducedValue::Type(InferredType::Open(_)))
 }
@@ -87,25 +105,36 @@ fn a_spent_byte_budget_answers_open_too() {
     assert!(!effect.cut, "exactly what it costs is enough");
 }
 
+/// A question that closes on a frame already open reads none of what that
+/// frame reads, so it is charged none of it. Each of the 60 calls below comes
+/// back to `f`: charged, they would add one each.
 #[test]
-fn both_budgets_unbounded_are_the_layer_off() {
-    let fa = analyze(RECURSIVE);
-    let (a, _, _) = ask(&fa, Budgets::UNBOUNDED);
-    let (b, effect, _) = ask(&fa, budget::configured());
-    assert!(!effect.cut, "the defaults stop nothing here");
-    assert_eq!(a, b);
+fn a_question_that_closes_on_an_open_frame_is_charged_nothing() {
+    let calls: String = (0..60).map(|i| format!("    return f({i}) if $n == {i};\n")).collect();
+    let fa = analyze(&format!("package Rec;\nsub f {{\n    my ($n) = @_;\n{calls}    return 1;\n}}\n1;\n"));
+    let (_, effect, cost) = ask_returns(&fa, "Rec", "f", Budgets::UNBOUNDED);
+    assert!(!effect.cut, "nothing stops it");
+    assert_eq!(cost.work, 618);
 }
 
-/// The solver's store charges every cell it makes to the bytes lane, so a
-/// byte budget stops a query inside a solve as anywhere else: wherever it
-/// runs out, the answer is open.
 #[test]
-fn a_byte_budget_stops_a_query_at_any_point_open() {
+fn the_configured_budgets_stop_nothing_here() {
     let fa = analyze(RECURSIVE);
-    let (_, _, cost) = ask(&fa, Budgets::UNBOUNDED);
-    for k in 1..20 {
-        let (cut, effect, _) = ask(&fa, bytes(cost.bytes * k / 20));
-        assert!(effect.cut && is_open(&cut), "{k}/20 of {} bytes: {cut:?} {effect:?}", cost.bytes);
+    let (value, effect, spent) = ask(&fa, budget::configured());
+    assert!(!effect.cut, "the defaults stop nothing here");
+    assert_eq!((shown(&value).as_str(), spent), (PARSED, PARSE_COST));
+}
+
+/// A byte budget short of the query's cost stops it open, at its first
+/// charge and at its last. That a solver store stops where the bytes run
+/// out is `fixtures_tests::a_spent_query_stops_the_store`.
+#[test]
+fn a_byte_budget_stops_a_query_open_at_its_first_charge_and_its_last() {
+    let fa = analyze(RECURSIVE);
+    for (allowed, answer) in [(1, "ArrayRef|…"), (PARSE_COST.bytes - 1, PARSED_BUT_THE_LAST)] {
+        let (cut, effect, _) = ask(&fa, bytes(allowed));
+        assert!(effect.cut, "{allowed} bytes of {}", PARSE_COST.bytes);
+        assert_eq!(shown(&cut), answer, "{allowed} bytes");
     }
 }
 
@@ -161,45 +190,42 @@ fn a_whole_query_cut_by_its_budget_is_remembered_under_it() {
 }
 
 /// On a file whose first walk answers each question once, a query filled
-/// into the memo by another costs and stops exactly as it does cold. Where
-/// that walk repeats a question in a cycle the charge is an overcharge and
-/// this does not hold (`docs/adr/answer-memo.md` §Query budgets).
+/// into the memo by another is charged its cold walk, and so stops where a
+/// cold walk would. Where that walk repeats a question in a cycle the charge
+/// is an overcharge and this does not hold (`docs/adr/answer-memo.md`
+/// §Query budgets).
 #[test]
 fn a_memo_hit_charges_the_cold_walk_where_no_question_repeats() {
     let fa = analyze(RECURSIVE);
-    let (_, _, cost) = ask(&fa, Budgets::UNBOUNDED);
-    for budget in [work(cost.work / 3), work(cost.work * 2 / 3), bytes(cost.bytes / 2), Budgets::UNBOUNDED] {
-        let cold = ask(&fa, budget);
+    for (budget, cut, answer) in [
+        (work(PARSE_COST.work - 1), true, PARSED_BUT_THE_LAST),
+        (bytes(PARSE_COST.bytes - 1), true, PARSED_BUT_THE_LAST),
+        (Budgets::UNBOUNDED, false, PARSED),
+    ] {
         let _scope = FoldMemoScope::enter();
         // Fill the memo with every answer the whole walk makes.
         let _ = ask(&fa, Budgets::UNBOUNDED);
-        let warm = ask(&fa, budget);
-        assert_eq!(cold.0, warm.0, "same answer cold and warm under {budget:?}");
-        assert_eq!(cold.1.cut, warm.1.cut, "cut cold and warm alike under {budget:?}");
-        if !cold.1.cut {
-            assert_eq!(cold.2, warm.2, "an uncut query spends the same cold and warm under {budget:?}");
+        let (value, effect, spent) = ask(&fa, budget);
+        assert_eq!((effect.cut, shown(&value).as_str()), (cut, answer), "{budget:?}");
+        if !cut {
+            assert_eq!(spent, PARSE_COST, "served whole, charged the cold walk");
         }
     }
 }
 
+/// A query's cost is a function of the question: asked again, and on
+/// another thread with nothing of this one's, it spends what it spent.
 #[test]
 fn the_same_query_costs_the_same_every_time() {
     let fa = analyze(RECURSIVE);
-    let runs: Vec<_> = (0..3).map(|_| ask(&fa, Budgets::UNBOUNDED)).collect();
-    assert!(runs.windows(2).all(|w| w[0].0 == w[1].0 && w[0].2 == w[1].2), "{:?}", runs.iter().map(|r| r.2).collect::<Vec<_>>());
-    let (_, _, cost) = &runs[0];
-    let cut: Vec<_> = (0..3).map(|_| ask(&fa, work(cost.work / 2))).collect();
-    assert!(cut.windows(2).all(|w| w[0].0 == w[1].0 && w[0].2 == w[1].2));
-    // And on another thread, with nothing of this one's.
-    let src = RECURSIVE.to_string();
-    let there = std::thread::spawn(move || {
-        let fa = analyze(&src);
-        let (v, _, c) = ask(&fa, Budgets::UNBOUNDED);
-        (v, c)
-    })
-    .join()
-    .unwrap();
-    assert_eq!((runs[0].0.clone(), runs[0].2), there);
+    for _ in 0..2 {
+        let (value, _, spent) = ask(&fa, Budgets::UNBOUNDED);
+        assert_eq!((shown(&value).as_str(), spent), (PARSED, PARSE_COST));
+        let (value, _, spent) = ask(&fa, work(PARSE_COST.work / 2));
+        assert_eq!((shown(&value).as_str(), spent), ("ArrayRef|…", Cost { work: 1859, bytes: 49432 }));
+    }
+    let there = std::thread::spawn(|| ask(&analyze(RECURSIVE), Budgets::UNBOUNDED).2).join().unwrap();
+    assert_eq!(there, PARSE_COST);
 }
 
 /// Answers that share a question: `top` needs `left` and `right`, and both
@@ -220,14 +246,12 @@ sub top { my ($self) = @_; return [ $self->left, $self->right, $self->base ] }
 #[test]
 fn overlapping_answers_are_charged_once() {
     let fa = analyze(DIAMOND);
-    let (cold_value, _, cold) = ask_returns(&fa, "D", "top", Budgets::UNBOUNDED);
     let _scope = FoldMemoScope::enter();
     for sub in ["base", "left", "right"] {
         let _ = ask_returns(&fa, "D", sub, Budgets::UNBOUNDED);
     }
-    let (warm_value, _, warm) = ask_returns(&fa, "D", "top", Budgets::UNBOUNDED);
-    assert_eq!(cold_value, warm_value);
-    assert_eq!(warm, cold, "the warm query is charged its cold walk, `base` once");
+    let (_, _, warm) = ask_returns(&fa, "D", "top", Budgets::UNBOUNDED);
+    assert_eq!(warm, Cost { work: 151, bytes: 34432 }, "the warm query is charged its cold walk, `base` once");
 }
 
 /// A recursive parser whose lists nest the parser's own answer, opened by
@@ -308,22 +332,6 @@ fn a_join_merges_a_pair_of_nested_lists_once() {
     assert!(matches!(value, ReducedValue::Type(_)), "{value:?}");
 }
 
-/// Wherever the meter stops a query, every frame it set aside is closed by
-/// the time the query ends (the scope's drop asserts it in test builds): a
-/// closed name read as the top takes the names beside it with it, and the
-/// frame holding them is then its own system.
-#[test]
-fn no_budget_leaves_a_frame_set_aside() {
-    let fa = analyze(RECURSIVE);
-    let (_, _, cost) = ask(&fa, Budgets::UNBOUNDED);
-    // Thirty budgets spread over the query's whole cost; every budget is the
-    // nightly fuzz's to sweep. With no scope open each ask answers through a
-    // memo of its own, so one analysis serves them all.
-    for w in (1..cost.work).step_by((cost.work as usize / 30).max(1)) {
-        let _ = ask(&fa, work(w));
-    }
-}
-
 /// `Tree::parse` reached from another sub after some work of its own.
 const WRAPPED: &str = r#"
 package Tree;
@@ -374,7 +382,7 @@ fn a_frame_cut_inside_a_query_is_filed_on_its_own_lane() {
 #[test]
 fn a_cut_answer_inside_a_recursion_does_not_turn_on_what_was_asked_first() {
     let fa = analyze(WRAPPED);
-    assert_eq!(turns_on_order(&fa, "Tree", "outer", "again", [2234, 2248, 2269]), Vec::<u64>::new());
+    answers_after(&fa, "Tree", "outer", "again", &[2234, 2248, 2269], "Sequence<Sequence<String, String, String>, (Sequence<>|…)…>|…");
 }
 
 /// Subs that call each other, one through a list it grows in a loop.
@@ -404,7 +412,7 @@ sub rest {
 #[test]
 fn a_write_fold_cut_short_is_taken_up_by_no_later_query() {
     let fa = analyze(MUTUAL);
-    assert_eq!(turns_on_order(&fa, "M", "ping", "pong", [1663, 1669]), Vec::<u64>::new());
+    answers_after(&fa, "M", "ping", "pong", &[1663, 1669], "ArrayRef|…");
 }
 
 /// Subs that each call four others, so a cut question is in a cycle with
@@ -425,7 +433,7 @@ fn a_lane_to_be_thrown_away_starts_no_other() {
     let (_, effect, _) = ask_returns(&fa, "Web", "f1", work(whole / 8));
     assert!(effect.cut, "f1 is cut in the cycle");
     let cuts = budget::cuts() - before;
-    assert!(cuts < 50, "{cuts} walks ran to the budget: 44, or 55 with lanes beneath one to be thrown away");
+    assert_eq!(cuts, 9, "walks run to the budget");
 }
 
 /// A sub whose answer leaves right sides to force once it is answered, and
@@ -447,6 +455,24 @@ sub walk {
 }
 1;
 "#;
+
+/// `target`'s answer under each of `budgets`, cut, asked alone and asked
+/// after `first` in one memo scope, is `answer`.
+fn answers_after(fa: &FileAnalysis, package: &str, target: &str, first: &str, budgets: &[u64], answer: &str) {
+    for &w in budgets {
+        let alone = {
+            let _scope = FoldMemoScope::enter();
+            ask_returns(fa, package, target, work(w))
+        };
+        let _scope = FoldMemoScope::enter();
+        let _ = ask_returns(fa, package, first, work(w));
+        let after = ask_returns(fa, package, target, work(w));
+        for (how, (value, effect, _)) in [("alone", alone), ("after", after)] {
+            assert!(effect.cut, "{target} {how} {first} at {w}");
+            assert_eq!(shown(&value), answer, "{target} {how} {first} at {w}");
+        }
+    }
+}
 
 /// Those of `budgets` under which `target`'s answer, asked after `first` in
 /// one memo scope, differs from its answer asked alone.

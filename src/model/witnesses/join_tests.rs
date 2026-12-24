@@ -82,11 +82,9 @@ fn read(bag: &WitnessBag, point: Point) -> ReducedValue {
 #[test]
 fn a_read_past_a_join_is_either_arm() {
     let bag = bag_with_join(Some(InferredType::ClassName("Bar".into())));
-    let foo = InferredType::ClassName("Foo".into());
-    let bar = InferredType::ClassName("Bar".into());
-    let either = crate::model::file_analysis::join(&bar, &foo, &crate::model::file_analysis::Unordered);
+    let ReducedValue::Type(either) = read(&bag, at(5, 0)) else { panic!("no type") };
     assert!(matches!(either, InferredType::Union(_)), "{either:?}");
-    assert_eq!(read(&bag, at(5, 0)), ReducedValue::Type(either));
+    assert_eq!(crate::model::file_analysis::format_type_shape(&either), "Bar|Foo");
 }
 
 #[test]
