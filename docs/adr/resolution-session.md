@@ -42,11 +42,18 @@ avoiding it would mean pinning every consulted analysis for the walk
 
 ## The soundness gates
 
-**One visibility scope.** Entries are used only under the same
-`&dyn CrossFileLookup` the session was opened with. A pack file's
-`ScopedLookup` is a different object, so a closure-narrowed candidate view
-never reads a memo minted under the unscoped index, nor writes one. Pack
-behaviour is therefore unchanged by construction.
+**One lookup, one set of answers.** Entries are used only under the lookup
+they were made under (`CrossFileLookup::identity`). The session keeps two
+sets: the index's it was opened on, and the scope's last asked under. A
+file scoped by its own include closure gets a set of its own, dropped when
+the next file's scope asks, so a closure-narrowed candidate view never
+reads an answer made under the whole index, nor makes one for it.
+
+A walk over a name-keyed language (php, python) asks under ONE scope for
+all its files (`ScopedLookup::for_identities`): class names are identities
+by the time they are looked up, so no file's use-map has a say in what one
+means, and what `Maker::make()` returns is worked out once for the walk.
+The walk's budget covers every lookup it asks under.
 
 **The epoch.** Validity rides `CrossFileLookup::resolution_epoch()` — the
 same additive counter (`gen_counter` + `shape_bumps` + freshness writes)
@@ -54,6 +61,10 @@ the enrichment-key memo validates against. Any index mutation moves it and
 the session drops memo, candidates and interned paths wholesale. A new
 mutation path must move one of the counter's legs; it never needs to know
 this memo exists.
+
+An answer computed across a mutation saw the index half before and half
+after, so everything kept says when its computation began (`AsOf`) and is
+kept only if the epoch has not moved since.
 
 **Truncated values are remembered like any other — measured, not assumed.**
 The first design refused to store a value the cycle guard fed by cutting a

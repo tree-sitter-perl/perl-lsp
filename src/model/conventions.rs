@@ -1104,6 +1104,18 @@ pub enum Invocant {
     /// spelling. The place rides here, on the receiver it describes, so
     /// every member ref carries it at no cost to the ones without.
     Place { name: InvocantName, place: Box<crate::model::file_analysis::Place> },
+    /// A receiver whose token can only name a class (php's `Arr::wrap`,
+    /// `parent::x`): the extractor resolved which as it minted the ref, so
+    /// typing it reads nothing else. Boxed like the other rare payloads.
+    Class(Box<SpelledClass>),
+}
+
+/// The class an [`Invocant::Class`] receiver names.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SpelledClass {
+    /// The token as written (`Arr`, `parent`).
+    pub written: InvocantName,
+    pub identity: String,
 }
 
 /// How a [`Bridged`](Invocant::Bridged) token resolves to a class. Strict
@@ -1128,6 +1140,12 @@ impl Invocant {
         Invocant::Name(InvocantName::assume_canonical(s))
     }
 
+    /// This receiver, whose token names the class `identity`.
+    pub fn naming_class(self, identity: String) -> Self {
+        let written = InvocantName::assume_canonical(self.text());
+        Invocant::Class(Box::new(SpelledClass { written, identity }))
+    }
+
     /// A receiver expression, typed only by the bag at its span.
     pub fn expr(s: impl Into<String>) -> Self {
         Invocant::Expr(InvocantName::assume_canonical(s))
@@ -1150,6 +1168,7 @@ impl Invocant {
     pub fn as_name(&self) -> Option<&InvocantName> {
         match self {
             Invocant::Name(n) | Invocant::Expr(n) | Invocant::Place { name: n, .. } => Some(n),
+            Invocant::Class(c) => Some(&c.written),
             Invocant::Bridged { .. } | Invocant::Marked(_) => None,
         }
     }
@@ -1158,7 +1177,7 @@ impl Invocant {
     pub fn place(&self) -> Option<&crate::model::file_analysis::Place> {
         match self {
             Invocant::Place { place, .. } => Some(place),
-            Invocant::Name(_) | Invocant::Expr(_) | Invocant::Bridged { .. } | Invocant::Marked(_) => None,
+            Invocant::Name(_) | Invocant::Expr(_) | Invocant::Class(_) | Invocant::Bridged { .. } | Invocant::Marked(_) => None,
         }
     }
 
@@ -1173,6 +1192,7 @@ impl Invocant {
     pub fn text(&self) -> &str {
         match self {
             Invocant::Name(n) | Invocant::Expr(n) | Invocant::Place { name: n, .. } => n,
+            Invocant::Class(c) => &c.written,
             Invocant::Bridged { token, .. } => token,
             Invocant::Marked(_) => "",
         }

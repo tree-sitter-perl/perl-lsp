@@ -1900,6 +1900,8 @@ type SendCases = std::collections::BTreeMap<super::solver::engine::Receiver, Opt
 /// when the top-level query returns, so it never leaks state across
 /// queries whose context (scopes / module_index) differs.
 pub(super) struct QueryState {
+    /// The index state the query began under; `None` when it asks no index.
+    began: Option<super::session::AsOf>,
     rounds: Rounds,
     /// The query's frames and aux unknowns in the solver's tables. Dropped
     /// after `rounds`, which forgets the unknowns of its own nothing read.
@@ -2707,7 +2709,9 @@ impl QueryState {
             ReducedValue::Type(_) | ReducedValue::Effects(_) | ReducedValue::None => Vec::new(),
         };
         if named.is_empty() {
-            super::session::remember_candidate_answer(idx, path, memo_q, value, read, effect, paid.clone());
+            if let Some(began) = self.began {
+                super::session::remember_candidate_answer(idx, began, path, memo_q, value, read, effect, paid.clone());
+            }
             remember_sweep(idx, path, key, value, read, paid);
             return;
         }
@@ -3474,7 +3478,9 @@ impl QueryState {
                     match (settled, self.unsettled_candidates[*i].take()) {
                         (true, Some(c)) => {
                             if let Some(idx) = closing.index {
-                                super::session::remember_candidate_verdict(idx, &c.path, &c.key, &now, c.keyed, c.effect.clone(), c.paid.clone());
+                                if let Some(began) = self.began {
+                                    super::session::remember_candidate_verdict(idx, began, &c.path, &c.key, &now, c.keyed, c.effect.clone(), c.paid.clone());
+                                }
                                 remember_sweep(idx, &c.path, &c.key, &now, c.keyed, c.paid);
                             }
                         }
@@ -3684,9 +3690,11 @@ impl QueryState {
         }
     }
 
-    pub(super) fn new() -> Self {
+    /// A state for a query asked when the index stood at `began`.
+    pub(super) fn new(began: Option<super::session::AsOf>) -> Self {
         let budget = crate::util::query_budget::enter();
         QueryState {
+            began,
             solver_scope: super::solver::engine::Scope::enter(),
             silenced: false,
             gave_up: false,
@@ -3917,7 +3925,7 @@ impl QueryState {
 
     /// A state whose bottom frame is `q`'s own, so its reads are kept.
     pub(super) fn for_query(q: &ReducerQuery) -> Self {
-        let mut s = Self::new();
+        let mut s = Self::new(q.context.and_then(|ctx| ctx.index.lookup()).map(super::session::AsOf::now));
         s.effects[0].query = query_id(q);
         s.whole_query = true;
         if s.meter_root && crate::util::query_budget::trace_enabled() {
@@ -5817,7 +5825,9 @@ impl ReducerRegistry {
                 .filter(|(_, _, paid)| paid.serve())
             {
                 q.read(read);
-                super::session::remember_candidate_answer(idx, &cached.path, &memo_q, &hit, read, None, paid);
+                if let Some(began) = state.began {
+                    super::session::remember_candidate_answer(idx, began, &cached.path, &memo_q, &hit, read, None, paid);
+                }
                 if let ControlFlow::Break(v) = rungs.offer(ladder, state, (*hit).clone()) {
                     return v;
                 }
@@ -10185,7 +10195,7 @@ impl ReducerRegistry {
         // The answers one residual run computed that a fresh run computes
         // the same (clean, naming no unknown but the free ones and what other
         // files answer) serve the next run over the same bag.
-        let mut own = QueryState::new();
+        let mut own = QueryState::new(ctx.index.lookup().map(super::session::AsOf::now));
         own.earlier = std::mem::take(&mut solved.answers);
         own.earlier_by_reads = std::mem::take(&mut solved.by_reads);
         let before = own.solver_scope.with_exits(std::mem::take(&mut solved.exits));

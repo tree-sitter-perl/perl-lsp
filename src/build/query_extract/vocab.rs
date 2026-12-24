@@ -689,6 +689,14 @@ impl ReceiverCap {
     pub fn value(self, class: String) -> crate::model::witnesses::WitnessPayload {
         class_by_site(class, self == ReceiverCap::Called).value()
     }
+
+    /// Whether the token names the same class whoever runs the code.
+    pub fn is_one_class(self) -> bool {
+        match self {
+            ReceiverCap::Class | ReceiverCap::Enclosing | ReceiverCap::Super | ReceiverCap::Declared => true,
+            ReceiverCap::Called => false,
+        }
+    }
 }
 
 spelled! {
