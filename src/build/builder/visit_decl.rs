@@ -11,6 +11,7 @@ impl<'a> Builder<'a> {
     pub(super) fn visit_node(&mut self, node: Node<'a>) {
         self.observe_deref(node);
         if super::eval_text::runs_text(&self.syntax, node, self.source, || self.patterns_run_text_at(node)) {
+            self.text_runs.push(node);
             self.record_run_text_writes(node);
         }
         match node.kind_of() {

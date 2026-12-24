@@ -446,7 +446,15 @@ fn what_perl_or_run_text_sets_opens_a_package_variable() {
         ("$G = 1; eval '$G = Bar->new';", "$G", "Numeric|…"),
         ("$G = 1; my $c = '1'; eval $c;", "$G", "Numeric|…"),
         ("$G = 1; evalbytes('$G = 2');", "$G", "Numeric|…"),
+        ("$G = 1; require Foo;", "$G", "Numeric|…"),
+        ("$G = 1; my @l = sort by_g @x;", "$G", "Numeric|…"),
+        ("$G = 1; $s =~ s/(a)/$1/ee;", "$G", "Numeric|…"),
+        ("$! = 0; my @l = <*.c>;", "$!", "Numeric|…"),
+        ("$G = 1; eval { dies() };", "$G", "Numeric|…"),
         // Each sets its own and nothing else.
+        ("$G = 1; my @l = sort { $a <=> $b } @x;", "$G", "Numeric"),
+        ("$G = 1; $s =~ s/(a)/$1/e;", "$G", "Numeric"),
+        ("$G = 1; require 5.010;", "$G", "Numeric"),
         ("$G = 1; eval { die };", "$G", "Numeric"),
         ("$G = 1; open(my $f, '<', 'x');", "$G", "Numeric"),
         ("$@ = ''; open(my $f, '<', 'x');", "$@", "String"),
@@ -466,6 +474,27 @@ fn a_failed_defined_or_may_have_skipped_its_right_side() {
         let got = build_fa(&src).inferred_type_via_bag("$v", Point::new(2, 0)).as_ref().map(crate::model::file_analysis::format_type_shape);
         assert_eq!(got.as_deref(), Some(want), "{test}");
     }
+}
+
+/// An `eval` sets `$@` as it ends, whatever it is the last thing of and
+/// however its body ends.
+#[test]
+fn an_eval_that_ends_what_holds_it_sets_its_error() {
+    for body in [
+        "eval { 1 };",
+        "if ($_[0]) { eval { foo(); 1 } }",
+        "for my $f (@_) { eval { die 'x' }; }",
+        "my $r = $_[0] ? eval { dies() } : 0;",
+        "$_[0] and eval '1';",
+        // What the block itself stored is gone too.
+        "eval { $@ = 1; die 'x' };",
+    ] {
+        let src = format!("sub foo {{ 1 }} sub dies {{ die 'x' }}\nsub f {{ $@ = undef; {body}\n$@;\n}}\n");
+        assert_eq!(build_fa(&src).inferred_type_via_bag("$@", Point::new(2, 0)), Some(InferredType::Unknown), "{body}");
+    }
+    // It starts out empty in the block, whatever it held before.
+    let src = "sub f { $@ = { a => 1 }; eval {\n$@;\n1 }; }\n";
+    assert_ne!(build_fa(src).inferred_type_via_bag("$@", Point::new(1, 0)).map(|t| t.is_open()), Some(false));
 }
 
 #[test]
