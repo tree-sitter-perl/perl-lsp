@@ -91,7 +91,9 @@ pub enum AuxOp {
 pub struct AskCall {
     pub question: Question,
     pub args: crate::model::witnesses::reducers::PassedArgs,
-    pub exact: bool,
+    /// How many values the asker passes, where it knows (a spread nothing
+    /// measured, a question no call carried: unknown).
+    pub arity: Option<u32>,
     pub demand: crate::model::witnesses::reducers::Handed,
     /// Whether the question carries a receiver (the aux's base).
     pub on_receiver: bool,
@@ -101,6 +103,17 @@ pub struct AskCall {
     /// answer stands in for when it has one, as the class ladder's answer
     /// stands in for the local one when the file is read.
     pub otherwise: Option<InferredType>,
+}
+
+impl AskCall {
+    /// `rq` asked as this question was: with its arguments, their count and
+    /// its demand, and none of what the asker of the whole answer passes.
+    pub fn asked<'q>(&self, rq: crate::model::witnesses::ReducerQuery<'q>) -> crate::model::witnesses::ReducerQuery<'q> {
+        rq.at(None)
+            .with_arity(self.arity)
+            .handed(self.demand)
+            .with_args(crate::model::witnesses::reducers::CallArgs::passed_args(self.args.clone(), self.arity))
+    }
 }
 
 /// What an exit asks: a call the index dispatches, or an attachment it reads.

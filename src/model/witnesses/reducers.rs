@@ -1835,8 +1835,8 @@ impl WitnessReducer for ReturnExprReducer {
             let call = super::solver::engine::AskCall {
                 question: super::solver::engine::Question::Stated(Box::new(re.clone())),
                 args: q.args().passed_values(),
-                exact: true,
-                demand: Handed { demand: q.keyed().demand, forwarded: false },
+                arity: q.arity_hint(),
+                demand: Handed { demand: q.demand(), forwarded: false },
                 on_receiver: q.receiver().is_some(),
                 answer: None,
                 otherwise: None,
