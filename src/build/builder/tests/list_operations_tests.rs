@@ -251,3 +251,16 @@ sub taken { my @q = (Q->new, 2); my $r = 1; my $v = 'x'; $r = $v while $v = shif
         assert_eq!(returns(src, sub), "Numeric|Q", "{sub}");
     }
 }
+
+/// `unshift` moves the positions after what it adds and keeps each one's
+/// value, also on a list whose length is not known (a sub's arguments).
+#[test]
+fn an_unshift_keeps_the_positions_of_a_list_of_unknown_length() {
+    let src = "\
+sub open_list { my ($o) = @_; my @q = (1, @$o); unshift @q, Q->new; return @q }
+sub two { my ($o) = @_; my @q = (1, @$o); unshift @q, Q->new, 'a'; return @q }
+sub maybe { my ($o) = @_; my @q = (1, @$o); unshift @q, Q->new if rand > 1; return @q }";
+    assert_eq!(returns(src, "open_list"), "Sequence<Q, Numeric, unknown…>");
+    assert_eq!(returns(src, "two"), "Sequence<Q, String, Numeric, unknown…>");
+    assert_eq!(returns(src, "maybe"), "Sequence<Numeric|Q, (Numeric|…)…>");
+}
