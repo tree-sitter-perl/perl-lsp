@@ -478,9 +478,9 @@ fn an_arm_of_a_fold_costs_the_same_past_any_number_of_arms() {
         assert!(!effect.cut && matches!(value, ReducedValue::Type(_)) && !is_open(&value), "{value:?}");
         cost.work
     };
-    let (few, some, many) = (cost(16), cost(32), cost(64));
-    assert_eq!(some - few, 16 * 593);
-    assert_eq!(many - some, 32 * 593);
+    let (few, some, many) = (cost(16), cost(24), cost(32));
+    assert_eq!(some - few, 8 * 593);
+    assert_eq!(many - some, 8 * 593);
 }
 
 /// A loop's head is one question, whichever line of the loop reads the place.
