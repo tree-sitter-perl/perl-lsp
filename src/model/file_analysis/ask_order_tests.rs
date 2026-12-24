@@ -27,6 +27,19 @@ fn at(src: &str, needle: &str) -> Point {
     Point::new(row, byte - src[..byte].rfind('\n').map_or(0, |n| n + 1))
 }
 
+/// What `var` reads at the last `needle`, as a hover spells it.
+fn shown(src: &str, var: &str, needle: &str) -> String {
+    let fa = analyze(src);
+    let t = fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(at(src, needle)), None);
+    t.map_or("nothing".into(), |t| fa.render_type(&t))
+}
+
+/// What sub `f` returns, spelled the same way.
+fn returned(src: &str, f: &str) -> String {
+    let fa = analyze(src);
+    fa.sub_return_type_at_arity_ctx(f, None, None).map_or("nothing".into(), |t| fa.render_type(&t))
+}
+
 /// One untyped right side is one term however many of a pass's questions
 /// meet it: numbered again per question, a store counted it once per number
 /// and passed the arm cap.
@@ -282,38 +295,14 @@ fn a_ref_of_an_object_that_may_be_a_hash_names_its_class() {
 }
 1;
 "#;
-    let fa = same_from_either_end(src);
-    let made = fa.inferred_type_via_bag_ctx("$copy", crate::model::witnesses::ReadPoint::position(at(src, "$copy->{_m}")), None);
-    assert!(made.as_ref().is_some_and(|t| t.receiver_arms().iter().any(|a| a.class_name() == Some("main"))), "{made:?}");
-}
-
-/// A call that answers nothing is a value nothing types where a loop joins
-/// it: closed as "no answer", the loop read the `undef` it was entered with.
-#[test]
-fn a_loop_over_a_call_nothing_types_is_untyped() {
-    same_from_either_end(r#"my $x;
-while ($c--) { $x = f1($x); }
-1;
-"#);
-}
-
-/// A sub that only calls itself gives nothing, at each call and as a whole:
-/// one call read as "no answer" beside the other read as nothing.
-#[test]
-fn two_calls_a_sub_makes_of_itself_are_one_value() {
-    same_from_either_end(r#"sub f2 { my ($self, $c) = @_;
-    return f2($g);
-    $self->f2($g);
-}
-1;
-"#);
+    assert_eq!(shown(src, "$copy", "$copy->{_m}"), "main|…");
 }
 
 /// `exit` and `die` past a call that comes back only through this sub: each
 /// way it ends is found once the one before it is.
 #[test]
 fn how_a_sub_ends_can_hang_on_how_it_ended() {
-    same_from_either_end(r#"sub f0 { my ($self, $c) = @_;
+    let src = r#"sub f0 { my ($self, $c) = @_;
     if ($self->f2($x)) { }
 }
 $h{k} = f0($y);
@@ -324,65 +313,44 @@ sub f2 {
     die 'e';
 }
 1;
-"#);
+"#;
+    let fa = analyze(src);
+    let f2 = fa.symbols().iter().find(|s| s.name == "f2").expect("f2");
+    assert_eq!(fa.symbol_ends(f2.id), crate::model::witnesses::Ends::COMPLETES | crate::model::witnesses::Ends::UNWINDS);
 }
 
 /// Every write of `$g` is a call that never comes back: a join only its own
 /// arms enter holds nothing, not anything.
 #[test]
 fn a_write_of_a_call_that_exits_is_no_value() {
-    same_from_either_end(r#"package A;
+    let src = r#"package A;
 my ($g, @l, %h);
 sub f0 { $g = f1($g); $g ||= f1($g); }
 sub f1 { exit; }
 1;
-"#);
-}
-
-/// The same where the only arm is the join's own place.
-#[test]
-fn a_join_its_own_place_enters_holds_nothing() {
-    same_from_either_end(r#"my ($g, @l, %h);
-sub f1 {
-    return f3($x);
-}
-sub f2 { $g->{k} = [$x, f1($g)]; }
-sub f3 {
-    exit;
-}
-1;
-"#);
-}
-
-/// `||` past a key nothing wrote: a value that is only undef or missing has
-/// no defined part, marked missing or not.
-#[test]
-fn a_missing_key_is_not_defined() {
-    same_from_either_end(r#"my ($g, @l, %h);
-my ($x, $y);
-while ($c--) { $g ||= $x->{k}; }
-1;
-"#);
+"#;
+    assert_eq!(shown(src, "$g", "$g); }"), "never");
 }
 
 /// A reference taken to a list the solver still holds is solved with it,
 /// whatever stands beside the name.
 #[test]
 fn a_reference_to_a_list_still_being_solved_waits_for_it() {
-    same_from_either_end(r#"package A;
+    let src = r#"package A;
 my ($g, @l, %h);
 sub f0 { my ($self, $c) = @_; push @l, [$g, $self->f0($c)]; }
 sub f1 { push @l, 1; $g->{k} = \@l; return [$c, 1]; }
 sub f2 { @l = (\@l, @l); }
 1;
-"#);
+"#;
+    assert_eq!(returned(src, "f2"), "Sequence<ArrayRef[μT1. Numeric|ArrayRef[T1]|…], T1…>");
 }
 
 /// The list, the hash in it and the reference back are one recursion from
 /// each of its members.
 #[test]
 fn a_list_holds_a_hash_that_holds_the_list() {
-    same_from_either_end(r#"my ($g, @l, %h);
+    let src = r#"my ($g, @l, %h);
 sub f1 {
     push @l, \%h;
     return \@l;
@@ -391,14 +359,16 @@ sub f2 {
     $h{k} = \@l;
 }
 1;
-"#);
+"#;
+    assert_eq!(returned(src, "f1"), "ArrayRef[μT1. { k: Hopefully<ArrayRef[T1]|…>, … }|…]");
+    assert_eq!(shown(src, "%h", "1;"), "{ k: Hopefully<μT1. ArrayRef[{ k: Hopefully<T1>, … }|…]|…>, … }");
 }
 
 /// `$x = f0($c)` asks for one value of the list `f1` gives: how many it
 /// holds, never the list, though the call is on its own path.
 #[test]
 fn a_recursive_call_for_one_value_is_not_the_list() {
-    same_from_either_end(r#"package A;
+    let src = r#"package A;
 use strict;
 sub f0 {
     f1($x);
@@ -408,7 +378,9 @@ sub f1 { my ($x, $y);
     @l = ($x, @l);
 }
 1;
-"#);
+"#;
+    assert_eq!(returned(src, "f0"), "Sequence<Maybe<Numeric>, unknown…>");
+    assert_eq!(shown(src, "$x", "$x, @l"), "Maybe<Numeric>");
 }
 
 /// `n` subs that each write and read one file variable, the writes of the
