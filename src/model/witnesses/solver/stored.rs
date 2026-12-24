@@ -77,6 +77,8 @@ pub enum StoredQuestion {
     Stated(Box<crate::model::witnesses::ReturnExpr>),
     /// `Question::HoldsIf`.
     HoldsIf(Vec<u32>),
+    /// `Question::HoldsIfAny`.
+    HoldsIfAny(Vec<u32>),
 }
 
 /// Why a system stays with its file.
@@ -247,7 +249,7 @@ impl StoredRow {
                 StoredOp::Reference { hash } => d.plain(hash),
                 StoredOp::Ask { question, args, arity, demand, on_receiver, otherwise } => {
                     match question {
-                        StoredQuestion::HoldsIf(on) => {
+                        StoredQuestion::HoldsIf(on) | StoredQuestion::HoldsIfAny(on) => {
                             let mut place = |w: &u32| {
                                 waits.iter().position(|x| x == w).unwrap_or_else(|| {
                                     waits.push(*w);
@@ -255,7 +257,11 @@ impl StoredRow {
                                 }) as u32
                             };
                             let on: Vec<u32> = on.iter().map(&mut place).collect();
-                            d.plain(&(StoredQuestion::HoldsIf(on), arity, demand, on_receiver));
+                            let placed = match question {
+                                StoredQuestion::HoldsIfAny(_) => StoredQuestion::HoldsIfAny(on),
+                                _ => StoredQuestion::HoldsIf(on),
+                            };
+                            d.plain(&(placed, arity, demand, on_receiver));
                         }
                         question => d.plain(&(question, arity, demand, on_receiver)),
                     }
@@ -425,6 +431,7 @@ pub fn store(t: &InferredType) -> Result<StoredSystem, Unstorable> {
                     Question::Stated(re) if re.stands_alone() => StoredQuestion::Stated(re),
                     Question::Stated(_) => return Err(Unstorable::Stated),
                     Question::HoldsIf(waits) => StoredQuestion::HoldsIf(waits),
+                    Question::HoldsIfAny(waits) => StoredQuestion::HoldsIfAny(waits),
                 };
                 StoredOp::Ask {
                     question,
@@ -484,6 +491,7 @@ pub fn load(s: &StoredSystem) -> Option<InferredType> {
                     StoredQuestion::Read(att) => Question::Read(att.clone()),
                     StoredQuestion::Stated(re) => Question::Stated(re.clone()),
                     StoredQuestion::HoldsIf(waits) => Question::HoldsIf(waits.clone()),
+                    StoredQuestion::HoldsIfAny(waits) => Question::HoldsIfAny(waits.clone()),
                 },
                 args: args(a),
                 arity: *arity,
