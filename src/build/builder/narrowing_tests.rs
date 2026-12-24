@@ -2006,9 +2006,13 @@ fn a_test_that_decides_still_says_so_past_a_write() {
     assert_eq!(reads_of_o("if (($o = P2->new) && $x) { 1 } else { $o->r1; f($o); }"), ["P2"]);
     // One made of the test's halves comes after every way out of them, as
     // does one a later operand makes.
-    for test in ["$o = ($x && f())", "($x && f()) == ($o = P2->new)", "g($x && f(), $o = P2->new)", "($o = P2->new) == ($x && f())"] {
-        let read = reads_of_o(&format!("$o = 'old';\nif ({test}) {{ 1 }} else {{ $o->r1; $o = 1; }}"));
-        assert!(!read[0].contains("String"), "{test}: {read:?}");
+    for (test, want) in [
+        ("$o = ($x && f())", "unknown"),
+        ("($x && f()) == ($o = P2->new)", "P2"),
+        ("g($x && f(), $o = P2->new)", "P2"),
+        ("($o = P2->new) == ($x && f())", "P2"),
+    ] {
+        assert_eq!(reads_of_o(&format!("$o = 'old';\nif ({test}) {{ 1 }} else {{ $o->r1; $o = 1; }}")), [want], "{test}");
     }
     // Where the test held, every half of it ran.
     assert_eq!(reads_of_o("return unless $x && ($o = P2->new);\n$o->r1;"), ["P2"]);
