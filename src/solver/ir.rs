@@ -5,7 +5,7 @@ use super::solve::{solve_system, Rng, SolveStats, Solver, System};
 use super::term::{Members, ParseStats, Parser};
 use super::ty::Ty;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use super::HashMap;
 
 pub struct Outcome {
     /// Per answer: (engine cell, oracle cell, the system holds no opaque
@@ -136,7 +136,7 @@ pub fn run(doc: &Value, seed: Option<u64>, engine: &'static dyn EngineRules) -> 
     // a shuffled run edits its own copy; an unshuffled one reads the caller's
     let mut rng = seed.map(Rng);
     // new id -> the id the file gave, so every unknown compares across orders
-    let mut original: HashMap<u32, u32> = HashMap::new();
+    let mut original: HashMap<u32, u32> = HashMap::default();
     let owned: Option<Value> = rng.as_mut().map(|r| {
         let mut d = doc.clone();
         shuffle_json(&mut d, r);
@@ -147,7 +147,7 @@ pub fn run(doc: &Value, seed: Option<u64>, engine: &'static dyn EngineRules) -> 
     // the asker's language rules, which the document carries
     let cfg = super::graph::SolveConfig { rules: super::graph::LangRules::from_json(doc.get("rules")), ..super::graph::SolveConfig::new(engine) };
     let mut store = Store::with_config(cfg);
-    let mut constants = HashMap::new();
+    let mut constants = HashMap::default();
     for c in doc.get("constants").and_then(|c| c.as_array()).into_iter().flatten() {
         let id = c["id"].as_u64().ok_or("constant id")? as u32;
         let t = Ty::parse(&c["value"]).map_err(|e| e.0)?;
@@ -155,7 +155,7 @@ pub fn run(doc: &Value, seed: Option<u64>, engine: &'static dyn EngineRules) -> 
         constants.insert(id, n);
     }
     let mut members = Members::default();
-    let mut labels = HashMap::new();
+    let mut labels = HashMap::default();
     let mut sys = System::default();
     for u in doc.get("unknowns").and_then(|c| c.as_array()).into_iter().flatten() {
         let id = u["id"].as_u64().ok_or("unknown id")? as u32;
@@ -181,11 +181,11 @@ pub fn run(doc: &Value, seed: Option<u64>, engine: &'static dyn EngineRules) -> 
     let v1 = doc.get("ir_version").and_then(|v| v.as_u64()).unwrap_or(0) >= 1;
     let mut parser = Parser { store: &mut store, members: &members, constants: &constants, stats: ParseStats::default(), notes: vec![], fresh: 1 << 30, extra: vec![] };
     // which systems hold an opaque term or a dropped name (their answers prove nothing)
-    let mut sys_of: HashMap<u32, u64> = HashMap::new();
+    let mut sys_of: HashMap<u32, u64> = HashMap::default();
     for u in doc.get("unknowns").and_then(|c| c.as_array()).into_iter().flatten() {
         sys_of.insert(u["id"].as_u64().unwrap_or(0) as u32, u.get("scc").and_then(|s| s.as_u64()).unwrap_or(0));
     }
-    let mut dirty_sys: std::collections::HashSet<u64> = Default::default();
+    let mut dirty_sys: crate::solver::HashSet<u64> = Default::default();
     for e in doc.get("equations").and_then(|c| c.as_array()).into_iter().flatten() {
         let id = e["x"].as_u64().unwrap_or(0) as u32;
         let opaque = e["term"].to_string().contains("\"opaque\"");
@@ -194,7 +194,7 @@ pub fn run(doc: &Value, seed: Option<u64>, engine: &'static dyn EngineRules) -> 
             dirty_sys.insert(sys_of.get(&id).copied().unwrap_or(u64::MAX));
         }
     }
-    let mut known: std::collections::HashSet<u32> = sys.unknowns.iter().copied().collect();
+    let mut known: crate::solver::HashSet<u32> = sys.unknowns.iter().copied().collect();
     for e in doc.get("equations").and_then(|c| c.as_array()).into_iter().flatten() {
         let id = e["x"].as_u64().ok_or("equation x")? as u32;
         let t = if v1 { parser.term_v1(&e["term"]) } else { parser.term(&e["term"]) }.map_err(|m| format!("equation for x{id}: {m}"))?;

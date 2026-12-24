@@ -40,7 +40,7 @@ fn atom(rng: &mut Rng) -> InferredType {
 fn lazy(id: usize) -> InferredType {
     let p = tree_sitter::Point::new(id, 0);
     InferredType::Lazy(Box::new(LazyRhs {
-        bag: (0, 1),
+        bag: crate::model::witnesses::BagId::Written(1),
         expr: WitnessAttachment::Expr(Span { start: p, end: p }),
         slot: None,
         point: None,

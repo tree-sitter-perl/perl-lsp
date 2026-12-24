@@ -275,7 +275,7 @@ fn a_lazy_term_is_carried_and_reads_anything() {
     // A lazy right side is never spelled outside the query that laid it, so
     // the solver holds it only as the engine hands it over, value and all.
     let term = crate::model::witnesses::LazyRhs {
-        bag: (0, 0),
+        bag: crate::model::witnesses::BagId::Unnamed,
         expr: crate::model::witnesses::WitnessAttachment::Expression(crate::model::witnesses::RefIdx(0)),
         slot: None,
         point: None,

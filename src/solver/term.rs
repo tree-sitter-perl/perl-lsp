@@ -3,7 +3,8 @@
 use super::graph::{Guard, Hop, PStep, Step, Store, N};
 use super::ty::Ty;
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
+use super::HashMap;
 use std::rc::Rc;
 
 pub type T = Rc<Term>;
@@ -565,7 +566,7 @@ pub fn subst(t: &T, map: &HashMap<u32, T>, fv: &mut Fv, count: &mut u64) -> T {
         memo.insert(ptr(t), r.clone());
         r
     }
-    let mut memo = HashMap::new();
+    let mut memo = HashMap::default();
     go(t, map, fv, &mut memo, count)
 }
 
@@ -626,7 +627,7 @@ pub fn build_in(t: &T, bound: &[(u32, N)], store: &mut Store, fv: &mut Fv) -> N 
         n
     }
     let env: HashMap<u32, N> = bound.iter().copied().collect();
-    let mut memo = HashMap::new();
+    let mut memo = HashMap::default();
     let _ = fv;
     go(t, &env, store, fv, &mut memo)
 }
@@ -786,10 +787,10 @@ fn proj_step(v: &Value) -> PStep {
 
 /// Distinct nodes of a term DAG.
 pub fn size(t: &T) -> usize {
-    fn go(t: &T, seen: &mut std::collections::HashSet<*const Term>) {
+    fn go(t: &T, seen: &mut super::HashSet<*const Term>) {
         crate::util::stack::with_stack_headroom(|| go_node(t, seen))
     }
-    fn go_node(t: &T, seen: &mut std::collections::HashSet<*const Term>) {
+    fn go_node(t: &T, seen: &mut super::HashSet<*const Term>) {
         if !seen.insert(Rc::as_ptr(t)) {
             return;
         }
@@ -811,7 +812,7 @@ pub fn size(t: &T) -> usize {
             }
         }
     }
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = super::HashSet::default();
     go(t, &mut seen);
     seen.len()
 }

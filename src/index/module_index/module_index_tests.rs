@@ -3285,6 +3285,40 @@ fn a_returned_class_lands_when_a_read_reaches_it() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A one-shot run's read resumes only once everything its landing asked for
+/// has landed too: a parent landing behind the reader would move the epoch
+/// its memos are kept under wherever the reader happened to be.
+#[test]
+fn a_one_shot_read_waits_for_what_its_landing_asks_for() {
+    use crate::util::canonical_path::CanonicalPath;
+    let base = std::env::temp_dir().join(format!("pl-demand-settled-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("lib")).unwrap();
+    std::fs::create_dir_all(base.join("proj")).unwrap();
+    let base = CanonicalPath::resolve(base).into_path_buf();
+    for i in 0..30 {
+        std::fs::write(
+            base.join("lib").join(format!("Link{i}.pm")),
+            format!("package Link{i};\nuse parent 'Link{}';\nsub m{i} {{ 1 }}\n1;\n", i + 1),
+        )
+        .unwrap();
+    }
+    std::fs::write(base.join("lib").join("Link30.pm"), "package Link30;\nsub new { bless {}, shift }\n1;\n").unwrap();
+
+    let idx = ModuleIndex::new_for_test();
+    idx.set_search_roots_for_test(&[base.join("lib")]);
+    idx.set_workspace_root(Some(&crate::util::canonical_path::WorkspaceRoot::resolve(base.join("proj"))));
+    idx.wait_idle();
+    idx.reads_wait_for_landings();
+
+    assert!(idx.get_cached("Link0", Acquire::Land).is_some());
+    let epoch = idx.resolution_epoch();
+    idx.wait_idle();
+    assert_eq!(idx.resolution_epoch(), epoch, "a parent landed after the read that asked for its child had resumed");
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// An index whose stored rows live in memory, as the cache keeps them on disk.
 type RowsInMemory = std::collections::HashMap<(PathBuf, Vec<u8>), (u64, crate::model::witnesses::solver::stored::StoredRow)>;
 

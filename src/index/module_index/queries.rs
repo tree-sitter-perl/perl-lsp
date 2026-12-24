@@ -179,35 +179,22 @@ impl ModuleIndex {
     /// resolver serves this index.
     pub fn wait_idle(&self) {
         use std::sync::atomic::Ordering::Acquire;
+        if self.core.queue.served.load(Acquire) {
+            self.wait_on_resolver(|| self.resolver_idle());
+        }
+    }
+
+    fn resolver_idle(&self) -> bool {
+        use std::sync::atomic::Ordering::Acquire;
         let q = &self.core.queue;
-        if !q.served.load(Acquire) {
-            return;
-        }
-        let mut guard = self.core.resolved.mu.lock().unwrap();
-        loop {
-            // Read under `pending`: the drain takes a batch and marks the
-            // queue busy under that lock, so no batch is between the two.
-            let idle = {
-                let pending = q.pending.lock().unwrap();
-                q.started.load(Acquire)
-                    && pending.is_empty()
-                    && !q.map_moved.load(Acquire)
-                    && !q.map_inputs_moved.load(Acquire)
-                    && !q.busy.load(Acquire)
-            };
-            if idle {
-                return;
-            }
-            // The timeout only bounds a wake the thread's notify could
-            // race; every state change above is followed by one.
-            guard = self
-                .core
-                .resolved
-                .cv
-                .wait_timeout(guard, std::time::Duration::from_millis(50))
-                .unwrap()
-                .0;
-        }
+        // Read under `pending`: the drain takes a batch and marks the queue
+        // busy under that lock, so no batch is between the two.
+        let pending = q.pending.lock().unwrap();
+        q.started.load(Acquire)
+            && pending.is_empty()
+            && !q.map_moved.load(Acquire)
+            && !q.map_inputs_moved.load(Acquire)
+            && !q.busy.load(Acquire)
     }
 
     /// A watched file moved: when it is a manifest the dependency map was
@@ -304,8 +291,8 @@ impl ModuleIndex {
     fn await_answer(&self, name: &str) -> bool {
         use std::sync::atomic::Ordering::Acquire;
         let q = &self.core.queue;
-        let waits = self.core.reads_wait.load(Acquire) || WAIT_HERE.with(|w| w.get());
-        if !waits || !q.served.load(Acquire) {
+        let one_shot = self.core.reads_wait.load(Acquire);
+        if !(one_shot || WAIT_HERE.with(|w| w.get())) || !q.served.load(Acquire) {
             return false;
         }
         let ask = crate::build::dependency_map::Ask::Name(name.to_string());
@@ -324,7 +311,11 @@ impl ModuleIndex {
         crate::util::ghost_stats::count("demand.wait");
         crate::util::ghost_stats::timed("demand.waited", || {
             self.core.ask([ask.clone()]);
-            self.wait_on_resolver(|| self.core.asked_now(&ask));
+            // A one-shot run also waits for what the landed file asked for in
+            // turn: each landing moves the epoch the memos are kept under, so
+            // one that lands behind the reader empties them wherever it
+            // happens to be, and two runs do different work.
+            self.wait_on_resolver(|| self.core.asked_now(&ask) && (!one_shot || self.resolver_idle()));
         });
         true
     }
