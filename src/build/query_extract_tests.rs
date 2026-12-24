@@ -4463,6 +4463,9 @@ fn a_recovery_pair_names_tokens_of_the_grammar_once() {
     assert!(read(r#"((ERROR) (#recover-pair! "(" "<<<"))"#).unwrap_err().contains("not a token"));
     assert!(read(r#"((ERROR) (#recover-pair! "(" ")") (#recover-pair! "(" "]"))"#).unwrap_err().contains("two closers"));
     assert!(read(r#"((ERROR) (#recover-pair! "("))"#).is_err());
+    assert_eq!(read(r#"((ERROR) (#recover-end! ";"))"#).unwrap().end(), Some(";"));
+    assert!(read(r#"((ERROR) (#recover-end! "<<<"))"#).unwrap_err().contains("not a token"));
+    assert!(read(r#"((ERROR) (#recover-end! ";") (#recover-end! ":"))"#).unwrap_err().contains("two tokens"));
 }
 
 /// As `a_sub_reads_every_value_that_many_subs_write`, for a member that 36

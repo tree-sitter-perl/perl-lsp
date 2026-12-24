@@ -1208,5 +1208,7 @@
 ; when the user has not typed the closer yet (`f(a, |`). A token fact, stated
 ; once for the document. Never a block brace: an unclosed `{` is the normal
 ; state while writing a body, and closing it would buy a retry per request
-; for nothing a cursor arm reads. ----
-((ERROR) (#recover-pair! "(" ")") (#recover-pair! "[" "]"))
+; for nothing a cursor arm reads. The end of a statement is here because the
+; name after `->` may be a variable or stand on the next line, so a half-typed
+; `$this->` takes the line below as its member. ----
+((ERROR) (#recover-pair! "(" ")") (#recover-pair! "[" "]") (#recover-end! ";"))

@@ -75,10 +75,18 @@ sentinel, reading each node's children before the cursor right to left and
 descending only into subtrees that hold an error) and reparses once with
 `__CURSOR__ <closer>`. The retry is kept only when that open and the spliced
 closer are children of one non-ERROR node and the closer is not MISSING;
-anything else keeps the plain parse. No terminator vocabulary, no arm-specific
-accept, and at most two parses per request at any depth: the outer brackets
-belong to the code after the cursor. Which tokens pair is the document's
-`#recover-pair!` declaration (`pack-vocabulary.md`). Counters:
+anything else keeps the plain parse. No arm-specific accept, and at most two
+parses per request at any depth: the outer brackets belong to the code after
+the cursor. Which tokens pair is the document's `#recover-pair!` declaration
+(`pack-vocabulary.md`).
+
+**A statement with no end.** PHP reads `$this->|` above `$x = 1;` as
+`$this->$x`, and above `foo();` as `$this->foo()`, so the sentinel is thrown
+into an ERROR and no member is being named. When the sentinel sits right in
+an ERROR and no bracket is open, the one retry splices the token the document
+declares with `#recover-end!`, and is kept when the sentinel is no longer in
+an ERROR. C++ and Python declare none: their grammars keep the sentinel as
+the member in this shape. Counters:
 `cursor.recovery.retry`, `cursor.recovery.rejected`. Known hole: cpp
 `g(a, |` with no `;` before the `}` retries into a tree whose call is right
 but whose enclosing `void f() {…}` reads as a declaration with an initializer
