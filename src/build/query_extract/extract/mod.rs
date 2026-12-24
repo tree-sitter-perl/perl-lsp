@@ -18,6 +18,8 @@ mod members;
 mod narrowing;
 mod refs;
 mod scopes;
+#[cfg(test)]
+pub(super) use narrowing::statements_listed;
 
 /// One capture, as a fact on the node it tags: the node's site, its span,
 /// and what the match said there.
