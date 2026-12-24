@@ -103,14 +103,18 @@ fn a_choice_between_paths_loads_each() {
 }
 
 /// Each choice doubles the spellings of a string that holds it, and each
-/// append of a string to itself its length.
+/// append of a string to itself its length. The part that would pass a limit
+/// (1,024 spellings, 4,096 bytes) is unknown and the rest is still read; an
+/// append past it leaves the variable unknown.
 #[test]
 fn a_string_of_many_choices_is_read_as_far_as_the_limit() {
-    let choices: String = (0..40).map(|i| format!("my $c{i} = $x ? 'a{i}' : 'b{i}'; ")).collect();
-    let all: String = (0..40).map(|i| format!("$c{i}")).collect();
-    assert!(paths(&format!("{choices} do \"{all}.pl\";")).len() <= 1024);
-    let appends = "$s .= $x ? 'a' : 'b'; ".repeat(40);
-    assert!(paths(&format!("my $s = './'; {appends} do $s;")).len() <= 1024);
-    let doubled = "$d = \"$d$d\"; ".repeat(60);
-    assert!(paths(&format!("my $d = 'x'; {doubled} do $d;")).iter().all(|p| p.len() <= 5000));
+    let spelled = paths(&format!("my $c = $x ? 'a' : 'b'; do \"{}.pl\";", "$c".repeat(11)));
+    assert_eq!(spelled.len(), 1024);
+    assert_eq!((spelled[0].as_str(), spelled[1023].as_str()), ("aaaaaaaaaa….pl", "bbbbbbbbbb….pl"));
+    let appended = |times| paths(&format!("my $s = './'; {} do $s;", "$s .= $x ? 'a' : 'b'; ".repeat(times)));
+    assert_eq!((appended(10).len(), appended(10)[0].as_str()), (1024, "./aaaaaaaaaa"));
+    assert_eq!(appended(11), [""; 0]);
+    // Doubled twelve times it fills the limit, so the thirteenth adds nothing.
+    let doubled = paths(&format!("my $d = 'x'; {} do $d;", "$d = \"$d$d\"; ".repeat(13)));
+    assert_eq!(doubled, [format!("{}…", "x".repeat(4096))]);
 }
