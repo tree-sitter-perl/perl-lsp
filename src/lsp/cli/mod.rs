@@ -335,7 +335,7 @@ fn cli_full_startup(root: &str) -> (open_docs::OpenDocs, module_index::ModuleInd
                 Some(ws_root.cache_key()),
                 &module_index,
                 None,
-                crate::lsp::backend::max_cache_mb_default() as usize * 1024 * 1024,
+                crate::lsp::backend::max_cache_mb_default().saturating_mul(1024 * 1024),
             )
         })
     };

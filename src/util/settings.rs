@@ -56,8 +56,34 @@ settings! {
     }
 }
 
+/// A cap may be turned down to this share of its stock size. Below that a
+/// cache holds too little to be one, and `0` would be a switch.
+const SMALLEST_SHARE: usize = 16;
+
 impl Cap {
-    pub fn number(self) -> Option<usize> {
+    /// The cap in force, in the setting's own unit: `stock` unless set, and
+    /// never under the floor. The only way to read a cap.
+    pub fn or_stock(self, stock: usize) -> usize {
+        self.set().map_or(stock, |asked| Self::floored(asked, stock))
+    }
+
+    /// `or_stock` for a cap whose unit is MiB, in bytes.
+    pub fn bytes_or_stock(self, stock_mib: usize) -> usize {
+        self.or_stock(stock_mib).saturating_mul(1024 * 1024)
+    }
+
+    /// `asked`, from wherever a cap was asked for, raised to the floor of a
+    /// cap whose stock size is `stock`.
+    pub fn floored(asked: usize, stock: usize) -> usize {
+        asked.max((stock / SMALLEST_SHARE).max(1))
+    }
+
+    /// Whether the user chose the size, so a derived one must not replace it.
+    pub fn is_pinned(self) -> bool {
+        self.set().is_some()
+    }
+
+    fn set(self) -> Option<usize> {
         self.text()?.parse().ok()
     }
 }
@@ -196,5 +222,26 @@ settings! {
 impl PendingRuling {
     pub fn choice(self) -> Option<String> {
         self.text()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_cap_can_be_set_to_nothing() {
+        assert_eq!(Cap::floored(0, 128), 8);
+        assert_eq!(Cap::floored(0, 8), 1, "a small stock still floors above zero");
+        assert_eq!(Cap::floored(20, 128), 20, "a smaller cap is allowed");
+        assert_eq!(Cap::floored(4096, 128), 4096, "so is a larger one");
+    }
+
+    #[test]
+    fn a_cap_read_from_the_environment_is_floored() {
+        std::env::set_var(Cap::SweepProviders.name(), "0");
+        assert_eq!(Cap::SweepProviders.bytes_or_stock(1024), 64 * 1024 * 1024);
+        std::env::remove_var(Cap::SweepProviders.name());
+        assert_eq!(Cap::SweepProviders.or_stock(1024), 1024);
     }
 }
