@@ -24,6 +24,7 @@
 //! Which node is a member access, its receiver and its operator, is the
 //! pack document's answer (`CursorDocument`), read over the reparse.
 
+use crate::model::witnesses::ArgCount;
 use crate::build::query_extract::{CursorDocument, MemberSite};
 use crate::model::file_analysis::{
     expected_member_op, object_of, CrossFileLookup, FileAnalysis, InferredType, MemberKind, MemberMode, MemberOp, MemberReach,
@@ -742,7 +743,7 @@ fn resolve_node_type<'t>(
                 analysis.field_value_type(&base_ty, name, module_index, want)
             })
             .flatten();
-        return read.or_else(|| analysis.member_value_type(&base_ty, name, module_index, None));
+        return read.or_else(|| analysis.member_value_type(&base_ty, name, module_index, ArgCount::NoCall));
     }
     // Transparent wrappers — `(expr)`, `*p`, `&obj` — denote the same class
     // as their operand (pointer-/reference-ness dropped). Peel and recurse so
@@ -772,7 +773,7 @@ fn resolve_node_type<'t>(
                             &object_of(class),
                             name,
                             module_index,
-                            None)
+                            ArgCount::NoCall)
                     })
                 {
                     return Some(t);

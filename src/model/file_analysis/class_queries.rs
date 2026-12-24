@@ -2,6 +2,7 @@
 //! surfaces, field/enum domains, package context.
 
 use super::*;
+use crate::model::witnesses::ArgCount;
 
 impl FileAnalysis {
     /// What this file states `Symbol(sym_id)` returns at this arity, no
@@ -63,16 +64,16 @@ impl FileAnalysis {
         // `(Empty, Concrete(_))` arm. Without this a writer's
         // UnionOnArgs would be unmatched at a None hint (AtLeast(1)
         // doesn't match None) and the query would silently return None.
-        let resolved_arity = arg_count.map(|n| n as u32).or_else(|| {
+        let resolved_arity = arg_count.or_else(|| {
             self.symbols
                 .get(sym_id.0 as usize)
                 .and_then(|s| match &s.detail {
-                    SymbolDetail::Sub { params, .. } => Some(params.len() as u32),
+                    SymbolDetail::Sub { params, .. } => Some(params.len()),
                     _ => None,
                 })
         });
         let q = ReducerQuery::new(&att, Some(&ctx))
-            .with_arity(resolved_arity)
+            .with_arity(ArgCount::stated(resolved_arity))
             .with_receiver(receiver);
         match reg.query(&self.witnesses, &q) {
             ReducedValue::Type(t) => Some(t),
@@ -104,7 +105,7 @@ impl FileAnalysis {
         // RowOf(Receiver) wraps the Parametric (when one is
         // supplied via the `arg_count` Some path elsewhere). Same
         // policy as `query_sub_return_type`'s class-fallback rule.
-        self.method_return_type_on(&DispatchTarget::named(class_name), method_name, module_index, arg_count)
+        self.method_return_type_on(&DispatchTarget::named(class_name), method_name, module_index, ArgCount::stated(arg_count))
     }
 
     /// `find_method_return_type` with the receiver's FULL value threaded
@@ -118,7 +119,7 @@ impl FileAnalysis {
         on: &DispatchTarget,
         method_name: &str,
         module_index: Option<&dyn CrossFileLookup>,
-        arg_count: Option<usize>,
+        arg_count: ArgCount,
     ) -> Option<InferredType> {
         use crate::model::witnesses::{
             ReducedValue, ReducerQuery, ReducerRegistry,
@@ -127,9 +128,9 @@ impl FileAnalysis {
         let att = WitnessAttachment::returns_of(on.class.clone(), method_name.to_string());
         let ctx = self.bag_context(module_index);
         let q = ReducerQuery::new(&att, Some(&ctx))
-            .with_arity(arg_count.map(|n| n as u32))
+            .with_arity(arg_count)
             .with_receiver(Some(on.receiver.clone()))
-            .with_args(crate::model::witnesses::CallArgs::passed(Vec::new(), arg_count.map(|n| n as u32)));
+            .with_args(crate::model::witnesses::CallArgs::passed(Vec::new(), arg_count));
         let reg = ReducerRegistry::with_defaults();
         match reg.query(&self.witnesses, &q) {
             ReducedValue::Type(t) => Some(t),
