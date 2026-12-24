@@ -1484,7 +1484,7 @@ fn verb_readiness_policies_are_enumerated() {
 
 /// The environment is read in `util/settings.rs` and nowhere else, whatever
 /// the read is spelled as. There a variable is a variant of its role's enum
-/// (budget, cap, instrument, host), so a new one is given a role before it can
+/// (cap, budget, build budget, instrument, host), so a new one is given a role before it can
 /// be read, and one nothing reads does not compile.
 #[test]
 fn the_environment_is_read_only_in_settings() {
@@ -1581,8 +1581,10 @@ fn time_valued_env_vars_name_their_unit() {
     let settings = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/util/settings.rs");
     let text = fs::read_to_string(settings).expect("read settings");
     let names: Vec<&str> =
-        text.lines().filter_map(|l| l.trim().strip_suffix("\",")?.split_once(" = \"")).map(|(_, name)| name).collect();
-    assert!(names.contains(&"PERL_LSP_MAX_SECONDS"), "the settings' names were not found: {names:?}");
+        text.lines().filter_map(|l| l.split_once(" = \"")?.1.split_once("\",")).map(|(name, _)| name).collect();
+    for known in ["PERL_LSP_MAX_SECONDS", "PERL_LSP_RHAI_MAX_OPS"] {
+        assert!(names.contains(&known), "the settings' names were not found: {names:?}");
+    }
     let mut offenders: Vec<&str> = names
         .into_iter()
         .filter(|name| {

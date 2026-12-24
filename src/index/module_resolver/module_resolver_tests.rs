@@ -482,6 +482,16 @@ fn two_askers_with_different_use_lib_see_different_providers() {
 
 // ---- The bounded persist queue ----
 
+/// The channel allocates every slot when it opens, so a depth past the bound
+/// is held to it.
+#[test]
+fn the_queue_depth_has_a_ceiling() {
+    std::env::set_var("PERL_LSP_WRITE_QUEUE_DEPTH", usize::MAX.to_string());
+    let depth = write_queue_depth();
+    std::env::remove_var("PERL_LSP_WRITE_QUEUE_DEPTH");
+    assert_eq!(depth, 65_536);
+}
+
 /// The cap has to be a property of the design, not of the corpus: an
 /// unbounded channel parks whatever the walk outruns, which at 138k files is
 /// about four fifths of the corpus in RAM. With a bound, a producer that gets
