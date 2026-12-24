@@ -107,14 +107,14 @@ fn a_spent_byte_budget_answers_open_too() {
 
 /// A question that closes on a frame already open reads none of what that
 /// frame reads, so it is charged none of it. Each of the 60 calls below comes
-/// back to `f`, which states 61 arms: 3,660 witnesses if each were charged.
+/// back to `f`: charged, they would add one each.
 #[test]
 fn a_question_that_closes_on_an_open_frame_is_charged_nothing() {
     let calls: String = (0..60).map(|i| format!("    return f({i}) if $n == {i};\n")).collect();
     let fa = analyze(&format!("package Rec;\nsub f {{\n    my ($n) = @_;\n{calls}    return 1;\n}}\n1;\n"));
     let (_, effect, cost) = ask_returns(&fa, "Rec", "f", Budgets::UNBOUNDED);
     assert!(!effect.cut, "nothing stops it");
-    assert!(cost.work < 3_660, "{cost:?}");
+    assert_eq!(cost.work, 618);
 }
 
 #[test]
