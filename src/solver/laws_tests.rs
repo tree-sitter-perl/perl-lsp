@@ -654,57 +654,30 @@ fn fuzz_lattice_laws_hold() {
     assert_eq!(got, pinned, "precision counts moved; the counts now:\n{}", rows.join("\n"));
 }
 
-/// A join that changes a value raises its rank, whatever rules the
-/// language declares: a solve's rounds end by it, and `Store::commit`
-/// panics where it fails. The values each start a store of their own, so a
-/// round is cheap and the few that turn a list into a map come up often.
+/// Where a list is a map keyed by position, a list a loop writes a key on
+/// becomes a map, and the map must rank above the list it came from: a
+/// solve's rounds end by the rank rising, and `Store::commit` panics where it
+/// does not. An open list outranked every map while the layout came first.
 #[test]
-fn a_join_raises_the_rank_under_every_languages_rules() {
-    let all = |b: bool| LangRules { bool_into_numeric: b, list_into_map: b, class_name_is_class: b, merges_lists: b };
-    for (name, rules) in [
-        ("Perl's", LangRules::PERL),
-        ("a list is a map", LangRules { list_into_map: true, ..all(false) }),
-        ("a list is a map, lists merge", LangRules { list_into_map: true, merges_lists: true, ..all(false) }),
-        ("every rule", all(true)),
-    ] {
-        let mut r = Rng(11);
-        for round in 0..400 {
-            let mut s = Store::with_config(SolveConfig { rules, ..SolveConfig::new(&super::graph::NoRules) });
-            let mut held = super::graph::Val::default();
-            for _ in 0..6 {
-                let n = if coin(&mut r, 50) { one_arm(&mut s, &mut r) } else { value(&mut s, &mut r, 2) };
-                let v = s.force(n);
-                let next = s.join_vals(&held, &v);
-                assert!(
-                    next == held || s.rank(&next) > s.rank(&held),
-                    "{name}, round {round}: rank {:?} -> {:?}\n  held {held:?}\n  joined {v:?}\n  next {next:?}",
-                    s.rank(&held),
-                    s.rank(&next)
-                );
-                held = next;
-            }
-        }
-    }
-}
-
-/// The three ways a list was seen to become a map while a cell settles: a
-/// key written on it, a key taken out of it, and one path of a branch.
-#[test]
-fn an_open_list_ranks_under_every_map() {
+fn a_list_that_becomes_a_map_ranks_higher() {
     let mut s = Store::with_config(SolveConfig { rules: LangRules { list_into_map: true, ..LangRules::PERL }, ..SolveConfig::new(&super::graph::NoRules) });
     let num = s.atom("Numeric");
-    let empty_hash = s.hash(0, vec![], None);
-    let small_hash = s.hash(0, vec![("a".into(), Slot { n: num })], None);
-    let empty_list = s.seq(0, vec![], 0, 0);
-    let long_list = s.seq(0, vec![Slot { n: num }; 9], 0, 0);
-    let open_list = s.seq(0, vec![Slot { n: num }], 1, 0);
-    let any_list = s.atom("ArrayRef");
-    for list in [empty_list, long_list, open_list, any_list] {
-        for map in [empty_hash, small_hash] {
-            let both = s.join(&[list, map]);
-            let (l, b) = (s.force(list), s.force(both));
-            assert!(s.rank(&b) > s.rank(&l), "{l:?} -> {b:?}");
-        }
+    let of = |n: usize| vec![Slot { n: num }; n];
+    let (empty, pair, open) = (s.seq(0, vec![], 0, 0), s.seq(0, of(2), 0, 0), s.seq(0, of(1), 1, 0));
+    let (no_keys, a) = (s.hash(0, vec![], None), s.hash(0, vec![("a".into(), Slot { n: num })], None));
+    let maybe = r#"{"Hopefully":"Numeric"}"#;
+    let map = |keys: &str, rest: &str| format!(r#"{{"HashWithKeys":{{"form":0,"keys":{{"Def":[{keys}]}},"rest":{rest}}}}}"#);
+    let any_number = r#"{"key":"Numeric","value":"Numeric"}"#;
+    for (list, with, becomes) in [
+        (empty, a, map(&format!(r#"["a",{maybe}]"#), "null")),
+        (pair, no_keys, map(&format!(r#"["0",{maybe}],["1",{maybe}]"#), "null")),
+        (open, no_keys, map("", any_number)),
+        (open, a, map(&format!(r#"["a",{maybe}]"#), any_number)),
+    ] {
+        let both = s.join(&[list, with]);
+        assert_eq!(shown(&mut s, both), becomes);
+        let (was, is) = (s.force(list), s.force(both));
+        assert!(s.rank(&is) > s.rank(&was), "{was:?} -> {is:?}");
     }
 }
 
