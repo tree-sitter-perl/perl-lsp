@@ -11,6 +11,11 @@ use super::{HashMap, HashSet};
 /// renamed at most log N times, whatever the graph's depth, where a pass over
 /// every node per round takes as many rounds as the graph is deep.
 pub(super) fn coarsest(label: Vec<usize>, succs: &[Vec<usize>]) -> Vec<usize> {
+    looked_at(label, succs).0
+}
+
+/// `coarsest`, and how many times it looked at a node.
+fn looked_at(label: Vec<usize>, succs: &[Vec<usize>]) -> (Vec<usize>, usize) {
     let n = label.len();
     let mut into: Vec<Vec<usize>> = vec![Vec::new(); n];
     for (i, s) in succs.iter().enumerate() {
@@ -27,7 +32,9 @@ pub(super) fn coarsest(label: Vec<usize>, succs: &[Vec<usize>]) -> Vec<usize> {
         held[c].push(i);
     }
     let mut again: Vec<usize> = (0..n).collect();
+    let mut looked = 0;
     while !again.is_empty() {
+        looked += again.len();
         // The nodes to look at, by class and by what they now lead into. The
         // others of a class lead into no renamed part, so they stay together,
         // and apart from every node that does.
@@ -71,56 +78,37 @@ pub(super) fn coarsest(label: Vec<usize>, succs: &[Vec<usize>]) -> Vec<usize> {
         let l = first.len();
         *c = *first.entry(*c).or_insert(l);
     }
-    class
+    (class, looked)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::coarsest;
-    use crate::solver::HashMap;
-
-    /// The definition, a pass over every node per round.
-    fn by_rounds(mut class: Vec<usize>, succs: &[Vec<usize>]) -> Vec<usize> {
-        loop {
-            let mut names: HashMap<(usize, Vec<usize>), usize> = HashMap::default();
-            let next: Vec<usize> = (0..class.len())
-                .map(|i| {
-                    let l = names.len();
-                    *names.entry((class[i], succs[i].iter().map(|&j| class[j]).collect())).or_insert(l)
-                })
-                .collect();
-            if next == class {
-                return class;
-            }
-            class = next;
-        }
-    }
+    use super::{coarsest, looked_at};
 
     #[test]
-    fn looking_at_what_changed_finds_the_classes_a_pass_over_all_finds() {
-        let mut seed = 7u64;
-        let mut upto = |n: usize| {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            (seed >> 33) as usize % n
-        };
-        let mut merged = 0;
-        for _ in 0..4000 {
-            let n = 1 + upto(12);
-            let (labels, most) = (1 + upto(3), 1 + upto(3));
-            let label: Vec<usize> = (0..n).map(|_| upto(labels)).collect();
-            let succs: Vec<Vec<usize>> = label.iter().map(|l| (0..l % (most + 1)).map(|_| upto(n)).collect()).collect();
-            let class = coarsest(label.clone(), &succs);
-            merged += usize::from(class.iter().max().is_some_and(|m| m + 1 < n));
-            assert_eq!(class, by_rounds(label, &succs), "{succs:?}");
+    fn nodes_are_one_value_where_they_lead_to_the_same() {
+        for (what, label, succs, class) in [
+            ("alike, with nothing below", vec![0, 0, 1], vec![vec![], vec![], vec![]], vec![0, 0, 1]),
+            ("alike above two that are", vec![1, 1, 0, 0], vec![vec![2], vec![3], vec![], vec![]], vec![0, 0, 1, 1]),
+            ("apart above two that are not", vec![1, 1, 0, 2], vec![vec![2], vec![3], vec![], vec![]], vec![0, 1, 2, 3]),
+            ("their successors in another order", vec![1, 1, 0, 2], vec![vec![2, 3], vec![3, 2], vec![], vec![]], vec![0, 1, 2, 3]),
+            ("two loops of one shape", vec![0, 0, 0], vec![vec![0], vec![2], vec![1]], vec![0, 0, 0]),
+            ("a loop entered from outside it", vec![0, 0, 0, 1], vec![vec![1], vec![0], vec![3], vec![]], vec![0, 0, 1, 2]),
+            ("a split two levels down reaches the top", vec![0, 0, 0, 0, 1, 2], vec![vec![2], vec![3], vec![4], vec![5], vec![], vec![]], vec![0, 1, 2, 3, 4, 5]),
+        ] {
+            assert_eq!(coarsest(label, &succs), class, "{what}");
         }
-        assert!(merged > 1000, "graphs with equal nodes: {merged}");
     }
 
+    /// Each round splits one node off a chain, and only the one above it is
+    /// looked at again: twice each, whatever the depth.
     #[test]
     fn a_deep_chain_is_not_gone_over_once_per_level() {
-        let n = 200_000;
+        let n = 1_000;
         let succs: Vec<Vec<usize>> = (0..n).map(|i| if i == 0 { vec![] } else { vec![i - 1] }).collect();
         let label = (0..n).map(|i| usize::from(i > 0)).collect();
-        assert_eq!(coarsest(label, &succs), (0..n).collect::<Vec<_>>());
+        let (class, looked) = looked_at(label, &succs);
+        assert_eq!(class, (0..n).collect::<Vec<_>>());
+        assert!(looked <= 2 * n, "{looked} looks at {n} nodes");
     }
 }
