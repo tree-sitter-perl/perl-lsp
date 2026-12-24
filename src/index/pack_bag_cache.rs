@@ -122,6 +122,7 @@ impl PackBagCache {
     /// the exact persisted blob from SQLite into the LRU and return it. Returns
     /// `None` only when the loader can't produce the file (no row / decode
     /// failure) — the caller then degrades to the bag-less resident copy.
+    #[cfg(test)]
     pub fn bag_for(&self, path: &Path) -> Option<Arc<FileAnalysis>> {
         self.bag_for_diag(path).ok()
     }
@@ -150,6 +151,7 @@ impl PackBagCache {
     /// one budget, one recency clock, one invalidation. A whole entry already
     /// resident answers as-is (superset); a stripped entry never satisfies a
     /// later `bag_for` (it re-decodes whole and replaces the entry).
+    #[cfg(test)]
     pub fn rows_for(&self, path: &Path) -> Option<Arc<FileAnalysis>> {
         self.get_or_load(path, false, true).ok()
     }

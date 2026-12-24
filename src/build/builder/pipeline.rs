@@ -900,17 +900,6 @@ impl<'a> Builder<'a> {
         self.push_type_constraint_from(tc, crate::model::witnesses::WitnessSource::Builder("type_constraint".into()));
     }
 
-    /// `push_type_constraint` with a plugin source so the witness carries
-    /// `Plugin` priority. A plugin that knows a variable's type
-    /// (`->helper(_ => sub/\&sub)` → `$c` is a controller) must dominate
-    /// builder heuristics for that variable — the `my $c = shift` idiom
-    /// otherwise types `$c` as the enclosing class. `FrameworkAwareTypeFold`
-    /// prefers the higher-priority class assertion (source-priority axis,
-    /// CLAUDE.md "Source priority breaks ties").
-    pub(crate) fn push_plugin_type_constraint(&mut self, tc: TypeConstraint, plugin_id: String) {
-        self.push_type_constraint_from(tc, crate::model::witnesses::WitnessSource::Plugin(plugin_id));
-    }
-
     /// The reset marker for a plain assignment to an already-bound name:
     /// zero-width at the site, a `WitnessPayload::Reset`.
     /// `FrameworkAwareTypeFold` reads it as the cutoff every earlier belief

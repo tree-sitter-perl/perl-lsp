@@ -197,17 +197,6 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Local-only isa: does `child` reach `ancestor` through this
-    /// file's `package_parents`? THE isa seam's build-time face:
-    /// `class_isa` over the builder's still-accumulating parent map (a
-    /// `LocalParents` impl), no index at build. Same walker, same
-    /// budget as every other isa question — this was the one isa walk
-    /// with no bound at all (seen-set only), and "no cycle" is a weaker
-    /// guarantee than "terminates in bounded time".
-    pub(super) fn package_isa_local(&self, child: &str, ancestor: &str) -> bool {
-        crate::model::file_analysis::class_isa(child, ancestor, &self.package_parents, None)
-    }
-
     /// Record a plugin's marks on the expression spanning `at`: every reader
     /// of an expression's value (a chained call's receiver, an assignment's
     /// edge) enters at its `Expr`, whatever kind of expression it is.
