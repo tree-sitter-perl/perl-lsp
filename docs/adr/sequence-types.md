@@ -111,9 +111,25 @@ All of them live in `model/file_analysis/list_reads.rs`.
   values; positions are `Numeric`, a keyed shape's keys `String` joined
   with its rest's key. The list is there when it is iterated, so neither
   is hoped for.
-- **`Tail(n)`**: the list from slot `n` on, the slurpy target of
-  `my ($a, @rest) = …` (`Extraction::Slurpy(n)`). Past the prefix one rest
-  slot holds anything the rest or the suffix may.
+- **`Values` / `Slot(n)` / `Tail(n)` / `ListElement`** (`my @a = X`, the
+  targets of `my ($a, @rest) = X`, `for (X)`): what a list is given of `X`.
+  One rule says which lists `X` gives (`Core::given_lists`, `Value::values`):
+  a list its values, a hash its pairs, and any other value, undef and a
+  reference included, the list of itself. So `my ($p, @rest) = 0` leaves
+  `@rest` empty, never untyped, and `my @a = $x` keeps the undef `$x` may be.
+  Past the prefix a tail's one rest slot holds anything the rest or the
+  suffix may.
+
+`()` gives no values where a list is asked for and undef where one value is.
+Which of the two is syntax, so an arm of a choice (`$c ? () : @l`, the die
+path of `eval`) states it as it is minted (`Builder::push_branch_arm`),
+as a return's arm does by its caller's demand (`tags::UndefArm`).
+
+A `map` whose passes may differ in length has no counted length: each pass
+picks its own arm, so what they make is a repeated group as long as every
+length is a multiple of. `map { $c ? ($k => $v) : () } @l` stays pairs, and
+a hash read from a list keeps keys and values apart wherever its even
+positions stay even (`in_pairs`).
 
 **A list read out of a stored place is open.** An object's slot, a
 package variable and a Mojo `has` getter's default are written by code no
@@ -136,38 +152,64 @@ class constants) is written by its declaration alone and stays closed. A
 pack writes an open tuple in its tuple carrier ending in `…`
 (`array{string, string, …}`), as it writes an open shape.
 
-**Measuring.** The build records one entry per written element; the read
-measures them (`Seq::measured`). A list of values (`@a`, `return (1, 2)`,
-`return @rows`) splices its slots in, a hash of values (`%h`) its pairs,
-and a reference (`[…]`, `{…}`, `\@a`) or anything else is one value.
-After an entry of unknown length the rest are a suffix; after two, one
-rest slot holds what lies between. Array literals, paren lists and the
-argument window `@_` (`passed_window`) are all measured, so `f(@pair)`
-places its arguments where Perl does. `list_values` is the same count
-read where a list is read (`list-in-pairs`): a list of values its length,
-a hash twice its keys, one of unknown length `Even` for pairs or `Any`.
+**Measuring.** The build records one entry per written element, with how
+many values its syntax gives (`ListEntry`: the value's edge and an
+`EntryGives`); the read lays them out. One function does it for every
+list and language, `InferredType::listed`: array literals, paren lists,
+list assignment, `return (…)`, what `push`, `unshift` and `splice` add, a
+declared tuple, a concatenation and the argument window `@_`
+(`passed_list`). The rule is the solver's (`Core::entries` and
+`Core::laid_out`, read through `ProjectionStep::Entries`), so a list whose
+entries are still being solved is a term of their system and one whose
+entries are known is the same read run at once.
 
-An entry nothing types counts as one value only where its syntax gives
-one: a scalar variable, an element or key read, a literal, a reference,
-an operator that makes one value. An entry whose syntax can give a list —
-a call of any kind (a function, a method, a coderef `->()`, a builtin
-whose table row does not say it gives one value), an array or hash, a
-dereference (`@$x`, `@{…}`, `$x->@*`, `%$x`), a slice, a match, a range, a
-block's last value — and that nothing types is a list of unknown length,
-so the entries after it are a suffix: `(@$n, User->new)` reads
-`Sequence<unknown…, User>` and its index 2 `Hopefully<User|…>`, never
-`Undef`. The syntax class is a fact the build mints on the entry
-(`ListEntry::gives`, `cst::entry_gives`); the build types nothing, so
-the read decides with the entry's value (`InferredType::as_entry`): a
-typed entry gives what its type gives, whatever its syntax. A call's
-arguments are such a list too: an operand that can give a list and is no
-aggregate is `CallArg::MayGiveList`, so the argument window of
-`third($o->list, User->new)` knows no position past the call and the
-callee's `$_[2]` is no proof of `undef`. The arity an arm is picked by
-still counts the call as written, one value: a guess the window never
-turns into a proof. A pack's list element and call argument are one value by its
-language, and its spread is a `Splice` that reads an untyped value as a
-list of unknown length, as R's `c()` reads each part.
+A typed entry gives what its type gives, whatever its syntax: a list of
+values (`@a`, `return (1, 2)`, `return @rows`) its slots, a hash of values
+(`%h`) some number of pairs, a reference (`[…]`, `{…}`, `\@a`) or
+anything else one value. The syntax decides only the part nothing types
+(`cst::entry_gives`):
+
+- `One`: a scalar variable, an element or key read, a literal, a
+  reference, an operator that makes one value. It counts as one value.
+- `List`: an array or hash, a dereference (`@$x`, `@{…}`, `$x->@*`,
+  `%$x`), a slice, a match, a range, a block's last value, a builtin whose
+  table row says it gives a list. It is a list of unknown length, and what
+  follows may stand anywhere after it.
+- `Call`: a function, a method, a coderef `->()`. It is guessed to be one
+  value, so what follows is shown where it is written, and it may be a list
+  of any length, so each of those positions is open: `(mystery(), 3, 'a')`
+  reads `Numeric|…` at 1 and `String|…` at 2, and `my ($p, $q) =
+  (mystery(), 3)` gives `$q` `Numeric|…`. An open value proves nothing, so
+  the guess never reaches a warning: `(ext_fn(), User->new)` reads
+  `User|…` at 2, never `Undef`.
+
+`laid_out` places entries by the fewest values each may give. A position
+is certain up to the first entry of unknown length; past it, every entry
+that may stand at a position joins there. The kept prefix is the shortest
+length the list may have, and the rest holds what may stand past it. Two
+laws hold it (`join_law_tests::a_written_list_grows_with_its_entries`):
+the list grows with each entry, so the list an unknown call is in lies
+above the list any answer for that call gives; and it does not depend on
+which entry is solved first.
+
+A computed list keeps `COMPUTED_SLOTS` positions, a written one all of
+them. Where the list ends in a group that repeats, whole groups are dropped
+(`kept_before_group`), so what is kept stays in step with the group
+(`join_law_tests::a_long_list_keeps_its_group_in_step`; Lean Rules.lean
+`cut_mono`). A closed list has no group to stay in step with: cut past the
+cap, it does not lie below a shorter list that ends in a group of two or
+more, and no cut of it can (`cut_exact_wrong`). So for a closed computed
+list of more than `COMPUTED_SLOTS` values the first law does not hold.
+
+The arity an arm is picked by counts a call as written, one value
+(`->name($self->x)` picks the setter), and `(a => f(), b => 1)` keeps `b`
+a key: both are the same guess, which the window (`CallArg::MayGiveList`)
+never turns into a proof. `list_values` is the count read where a list is
+read (`list-in-pairs`): a list of values its length, a hash twice its
+keys, one of unknown length `Even` for pairs or `Any`. A pack's list
+element and call argument are one value by its language, and its spread is
+a `Splice` that reads an untyped value as a list of unknown length, as R's
+`c()` reads each part.
 
 ### A loop binds an element
 
@@ -263,22 +305,25 @@ edit writes below. What a delta does to the list it lands on
   container is not there, nothing changes (Perl's `delete $h{n}{m}` still
   makes `n`, because the delete reads through it, `lay_vivify`).
 
+A store lands where its statement ends (`cst::value_end`), past everything
+its right side reads and writes. That is also where the join of a construct
+the statement closes lands (`for (…) { push @l, (3) }`), and there the join
+is read first and the store last.
+
 A bare `my @a` / `my %h` declares the empty list or map, and an empty
 literal (`[]`, `{}`, PHP's `[]`, Python's `[]` and `{}`) is one, so the
 writes after it grow from nothing; an escape opens it. Whether a write ran is the CFG's: past a
-branch or loop holding it a join folds the arms. At a loop head, list
-arms merge structurally (`merge_list_arms`, pick 25) instead of staying
-union arms, so `my @q; for (…) { push @q, User->new }` settles on a list
-of `User` in two passes. An arm that is itself a union of lists is each of
-them (`my @u = $c ? (1) : (1, 2)` ahead of the loop): the join is
-associative, so the head merges what it was entered with and what each
-pass appends as it would those lists side by side, where taking the union
-whole would add an arm a pass until the cap widened it; a read under a write whose base is the head
-still being solved is untyped until the head's passes say what stands
-there (`LoopPass`). A member's slot has no order of writes: its methods run
-in any order, any number of times, so its writes are laid over the
-slot's value again until they add nothing, and the lists a push
-lengthens merge as at a loop head (`lower_extensions`).
+branch or loop holding it a join folds the arms. A loop head
+joins as any other place does: `my @q; for (…) { push @q, User->new }` is
+`x = () | push(x, User)`, solved whole, so the head settles on a list of
+`User` and two exact lists of other lengths (`@best = ($r, 1, $i, {})` over
+`my @best = (1, 2)`) stay two arms. A member's slot has no order of writes:
+its methods run in any order, any number of times, so the slot is one
+unknown over its own writes, solved the same way.
+
+A pack's empty list is no proof that a loop over it never runs
+(`IterationProtocol::empty_is_proof`): a callee may have filled it through a
+reference the pack does not see.
 
 A pack states the same deltas in its query document. A subscript write
 is a `@flow.place` (a removal also `@flow.remove`) whose `@expr.drill` names the hop: a literal key or

@@ -2,9 +2,8 @@
 //!
 //! Every law is checked on canonical TYPEs (`Store::finalize`), so two
 //! values are equal exactly when they denote the same regular tree.
-//! A count whose name says it measures precision (a lossy distribution, a
-//! closure that needs more than one round, the meaning order beside the
-//! join's, how many parallel rounds a set of writes takes) is not a law:
+//! A count whose name says it measures precision (a lossy distribution, the
+//! meaning order beside the join's, how many parallel rounds a set of writes takes) is not a law:
 //! its count per seed is pinned (`PRECISION`), so a change that makes the
 //! lattice lossier or slower to settle fails until the pin moves with it.
 
@@ -105,17 +104,6 @@ fn writes() -> Vec<Write> {
         w(&[Index(0), a(), b()], true),
         w(&[a(), Index(0), Pop], false),
         w(&[b(), a(), Unknown], false),
-    ]
-}
-
-/// (closure, the one-step write it closes)
-fn closures() -> Vec<(Write, Write)> {
-    use Hop::*;
-    vec![
-        (w(&[AppendStar], true), w(&[Append], true)),
-        (w(&[PrependStar], true), w(&[Prepend], true)),
-        (w(&[ShiftStar], false), w(&[Shift], false)),
-        (w(&[PopStar], false), w(&[Pop], false)),
     ]
 }
 
@@ -244,7 +232,6 @@ fn one_round(at: (u64, u64), laws: &mut Laws) -> (u64, u64) {
     let mut r = Rng(at.0);
     let mut r2 = Rng(at.1);
     let ws = writes();
-    let cs = closures();
     let rs = reads();
     {
         let mut s = Store::new(&super::graph::NoRules);
@@ -475,109 +462,38 @@ fn one_round(at: (u64, u64), laws: &mut Laws) -> (u64, u64) {
             laws.check(&mut s, "read distributes", &op, rab, j, false, &|s| ctx_ab(s, &format!("R={op}")));
         }
 
-        for (c, one) in &cs {
-            let op = format!("{:?}", c.hops);
-            let ca = apply(&mut s, a, c, v);
-            // idempotent: C(C(a)) = C(a)
-            let cca = apply(&mut s, ca, c, v);
-            laws.check(&mut s, "closure idempotent", &op, cca, ca, false, &|s| ctx_ab(s, &format!("C={op} v={vn}")));
-            // closed: one more step stays inside: W(C(a)) <= C(a)
-            let wca = apply(&mut s, ca, one, v);
-            laws.check(&mut s, "closure closed", &op, wca, ca, true, &|s| ctx_ab(s, &format!("C={op} v={vn}")));
-            // covers the iterates: a | W(a) | W(W(a)) | W^3(a) <= C(a)
-            let mut it = a;
-            let mut all = vec![a];
-            for _ in 0..3 {
-                it = apply(&mut s, it, one, v);
-                all.push(it);
-            }
-            let k = s.join(&all);
-            laws.check(&mut s, "closure covers iterates", &op, k, ca, true, &|s| ctx_ab(s, &format!("C={op} v={vn}")));
-            // monotone + distributes
-            let cab = apply(&mut s, ab, c, v);
-            laws.check(&mut s, "closure monotone", &op, ca, cab, true, &|s| ctx_ab(s, &format!("C={op} v={vn}")));
-            let cb = apply(&mut s, b, c, v);
-            let j = s.join(&[ca, cb]);
-            laws.check(&mut s, "closure distributes", &op, cab, j, false, &|s| ctx_ab(s, &format!("C={op} v={vn}")));
-        }
-        // the solver lays a self-loop's writes once each (Arden, starred):
-        // that is the least solution only when one round closes them
-        let starred = |wr: &Write| -> Write {
-            let mut h = wr.hops.clone();
-            if let Some(last) = h.last_mut() {
-                let nh = match &*last {
-                    Hop::Append => Hop::AppendStar,
-                    Hop::Prepend => Hop::PrependStar,
-                    Hop::Shift => Hop::ShiftStar,
-                    Hop::Pop => Hop::PopStar,
-                    o => o.clone(),
-                };
-                *last = nh;
-            }
-            Write { hops: h, has_value: wr.has_value }
-        };
+        // a loop's writes laid again on what they leave, `C' = C | W1(C) | ..
+        // | Wk(C)`, come to rest: the join's cap on arms is what stops a list
+        // that grows, so nothing else has to
         let all_ws: Vec<Write> = ws.iter().cloned().collect();
-        for wr in &all_ws {
-            let op = format!("{:?}", wr.hops);
-            let sw = starred(wr);
-            let wa = apply(&mut s, a, &sw, v);
-            let c = s.join(&[a, wa]);
-            let wc = apply(&mut s, c, wr, v);
-            laws.check(&mut s, "one round closes a write", &op, wc, c, true, &|s| ctx_ab(s, &format!("W={op} v={vn}")));
-        }
-        for _ in 0..4 {
-            let w1 = &all_ws[(r.next() % all_ws.len() as u64) as usize];
-            let w2 = &all_ws[(r.next() % all_ws.len() as u64) as usize];
-            let op = format!("{:?} then {:?}", w1.hops, w2.hops);
-            let (s1, s2) = (starred(w1), starred(w2));
-            let x1 = apply(&mut s, a, &s1, v);
-            let c1 = s.join(&[a, x1]);
-            let x2 = apply(&mut s, c1, &s2, v);
-            let c2 = s.join(&[c1, x2]);
-            let y1 = apply(&mut s, c2, w1, v);
-            let y2 = apply(&mut s, c2, w2, v);
-            let y = s.join(&[y1, y2]);
-            laws.check(&mut s, "one round closes two writes", &op, y, c2, true, &|s| ctx_ab(s, &format!("{op} v={vn}")));
-        }
-        // parallel rounds C' = C | S1(C) | .. | Sk(C) (order-free): how many until stable
-        for _ in 0..4 {
-            let k = 2 + (r.next() % 7) as usize;
+        for _ in 0..6 {
+            let k = 1 + (r.next() % 8) as usize;
             let picked: Vec<&Write> = (0..k).map(|_| &all_ws[(r.next() % all_ws.len() as u64) as usize]).collect();
             let mut c = a;
             let mut rounds = 0;
-            let mut stable = false;
-            while rounds < 16 {
+            let settled = loop {
                 let mut parts = vec![c];
                 for wr in &picked {
-                    parts.push(apply(&mut s, c, &starred(wr), v));
+                    parts.push(apply(&mut s, c, wr, v));
                 }
                 let c2 = s.join(&parts);
                 rounds += 1;
                 let t = s.finalize(&[c2, c]);
-                if t[0] == t[1] {
-                    stable = true;
-                    break;
+                if t[0] == t[1] || rounds == 64 {
+                    break t[0] == t[1];
                 }
                 c = c2;
+            };
+            if settled {
+                laws.tally.entry(format!("parallel k={k:02} rounds={rounds}")).or_default().0 += 1;
             }
-            let key = if stable { format!("parallel k={k:02} rounds={rounds}") } else { "rounds settle within 16".into() };
-            let e = laws.tally.entry(key).or_default();
+            let e = laws.tally.entry("repeated writes settle".into()).or_default();
             e.0 += 1;
-            if !stable {
+            if !settled {
                 e.1 += 1;
                 let op = picked.iter().map(|w| format!("{:?}", w.hops)).collect::<Vec<_>>().join(" + ");
+                e.2.get_or_insert_with(|| ctx_ab(&mut s, &op));
                 *e.3.entry(op).or_default() += 1;
-            }
-        }
-        // closures of two writes commute
-        for (i, (c1, _)) in cs.iter().enumerate() {
-            for (c2, _) in cs.iter().skip(i + 1) {
-                let op = format!("{:?}/{:?}", c1.hops, c2.hops);
-                let x = apply(&mut s, a, c1, v);
-                let x = apply(&mut s, x, c2, v);
-                let y = apply(&mut s, a, c2, v);
-                let y = apply(&mut s, y, c1, v);
-                laws.check(&mut s, "closures commute", &op, x, y, false, &|s| ctx_ab(s, &format!("{op} v={vn}")));
             }
         }
         g5(&mut s, &mut r, laws, a, b, &ws, &rs, v);
@@ -586,34 +502,22 @@ fn one_round(at: (u64, u64), laws: &mut Laws) -> (u64, u64) {
 }
 
 fn is_information(law: &str) -> bool {
-    law.contains("lossy") || law.contains("one round closes") || law.starts_with("parallel") || law.contains("below by meaning")
+    law.contains("lossy") || law.starts_with("parallel") || law.contains("below by meaning")
 }
 
 /// What the precision counts are, per seed: (seed, count, failures). A
 /// count that moves is a change in how lossy the lattice is or how fast its
 /// rounds settle; update the row in the commit that moves it, saying why.
 const PRECISION: &[(u64, &str, u64)] = &[
-    (0x9e3779b97f4a7c15, "one round closes a write", 30),
-    (0x9e3779b97f4a7c15, "one round closes a write (below by meaning)", 13),
-    (0x9e3779b97f4a7c15, "one round closes two writes", 28),
-    (0x9e3779b97f4a7c15, "one round closes two writes (below by meaning)", 18),
-    (0x9e3779b97f4a7c15, "parallel max rounds", 4),
-    (0x9e3779b97f4a7c15, "read distributes (lossy)", 8),
-    (0x9e3779b97f4a7c15, "write distributes (lossy)", 9),
-    (0x7, "one round closes a write", 22),
-    (0x7, "one round closes a write (below by meaning)", 11),
-    (0x7, "one round closes two writes", 16),
-    (0x7, "one round closes two writes (below by meaning)", 8),
-    (0x7, "parallel max rounds", 4),
-    (0x7, "read distributes (lossy)", 9),
-    (0x7, "write distributes (lossy)", 5),
-    (0x8, "one round closes a write", 38),
-    (0x8, "one round closes a write (below by meaning)", 17),
-    (0x8, "one round closes two writes", 25),
-    (0x8, "one round closes two writes (below by meaning)", 14),
-    (0x8, "parallel max rounds", 4),
-    (0x8, "read distributes (lossy)", 8),
-    (0x8, "write distributes (lossy)", 3),
+    (0x9e3779b97f4a7c15, "parallel max rounds", 7),
+    (0x9e3779b97f4a7c15, "read distributes (lossy)", 9),
+    (0x9e3779b97f4a7c15, "write distributes (lossy)", 4),
+    (0x7, "parallel max rounds", 7),
+    (0x7, "read distributes (lossy)", 8),
+    (0x7, "write distributes (lossy)", 7),
+    (0x8, "parallel max rounds", 7),
+    (0x8, "read distributes (lossy)", 4),
+    (0x8, "write distributes (lossy)", 8),
 ];
 
 /// The pinned measure of a precision count: its failures, how often the
@@ -660,11 +564,11 @@ fn fuzz_lattice_laws_hold() {
 /// round is cheap and the few that turn a list into a map come up often.
 #[test]
 fn a_join_raises_the_rank_under_every_languages_rules() {
-    let all = |b: bool| LangRules { bool_into_numeric: b, list_into_map: b, class_name_is_class: b, merges_lists: b };
+    let all = |b: bool| LangRules { bool_into_numeric: b, list_into_map: b, class_name_is_class: b, string_into_letters: b };
     for (name, rules) in [
         ("Perl's", LangRules::PERL),
         ("a list is a map", LangRules { list_into_map: true, ..all(false) }),
-        ("a list is a map, lists merge", LangRules { list_into_map: true, merges_lists: true, ..all(false) }),
+        ("a list is a map, class names too", LangRules { list_into_map: true, class_name_is_class: true, ..all(false) }),
         ("every rule", all(true)),
     ] {
         let mut r = Rng(11);
@@ -1075,6 +979,36 @@ fn list(s: &mut Store, items: &[N], rest: u32) -> N {
     s.seq(0, items.iter().map(|&n| Slot { n }).collect(), rest, 0)
 }
 
+/// `$h->{$k}{b} = 'x'` over `{}` and over `{ a => undef }` joins to the same
+/// write over their join: the first leaves the hash of anything, which must
+/// join the second's as the hash it is and not stand beside it as an arm.
+#[test]
+fn a_write_below_an_unknown_key_distributes() {
+    let mut s = Store::new(&super::graph::NoRules);
+    let (st, undef) = (s.atom("String"), s.undef);
+    let (a, b) = (hash_of(&mut s, &[], None), hash_of(&mut s, &[("a", undef)], None));
+    let ab = s.join(&[a, b]);
+    let wr = w(&[Hop::AnyKey, Hop::Hash("b".into())], true);
+    let (wa, wb, wab) = (apply(&mut s, a, &wr, st), apply(&mut s, b, &wr, st), apply(&mut s, ab, &wr, st));
+    let j = s.join(&[wa, wb]);
+    let written = r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a",{"Hopefully":"Unknown"}]]},"rest":{"key":"Unknown","value":"Unknown"}}}"#;
+    assert_eq!(shown(&mut s, wab), written);
+    assert_eq!(shown(&mut s, j), written);
+}
+
+/// `HashRef` and the hash with no keys and an untyped rest are one value, so
+/// a hash with a key joins either as the hash that may hold that key.
+#[test]
+fn a_hash_joins_the_hash_of_anything_in_either_spelling() {
+    let mut s = Store::new(&super::graph::NoRules);
+    let (num, unk) = (s.atom("Numeric"), s.unknown);
+    let keyed = hash_of(&mut s, &[("a", num)], None);
+    for bare in [s.atom("HashRef"), s.hash(0, vec![], Some((Slot { n: unk }, Slot { n: unk })))] {
+        let j = s.join(&[bare, keyed]);
+        assert_eq!(shown(&mut s, j), r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a",{"Hopefully":{"Open":"Numeric"}}]]},"rest":{"key":"Unknown","value":"Unknown"}}}"#);
+    }
+}
+
 /// `[S] <= [S, N*]`, so popping each keeps the order, though `[S]` pops
 /// to `[]` and `[S, N*]` to itself.
 #[test]
@@ -1086,36 +1020,6 @@ fn pop_on_a_list_with_a_rest_is_monotone() {
     let pop = w(&[Hop::Pop], false);
     let (pa, pb) = (apply(&mut s, a, &pop, num), apply(&mut s, b, &pop, num));
     assert!(below(&mut s, pa, pb), "Pop(a) = {}\nPop(b) = {}", shown(&mut s, pa), shown(&mut s, pb));
-}
-
-/// Every pop closure is closed: one more pop of `[S, N*]<Pop*>` is in it.
-#[test]
-fn the_pop_closure_of_a_list_with_a_rest_is_closed() {
-    let mut s = Store::new(&super::graph::NoRules);
-    let (st, num) = (s.atom("String"), s.atom("Numeric"));
-    let b = list(&mut s, &[st, num], 1);
-    let (star, pop) = (w(&[Hop::PopStar], false), w(&[Hop::Pop], false));
-    let c = apply(&mut s, b, &star, num);
-    let pc = apply(&mut s, c, &pop, num);
-    assert!(below(&mut s, pc, c), "Pop(C) = {}\nC = {}", shown(&mut s, pc), shown(&mut s, c));
-}
-
-/// Pushes and pops repeated in one loop: `Pop*(Append*(B))` is
-/// `Append*(Pop*(B))` for `[S]`, `[S, N]` and `[S*, N]`.
-#[test]
-fn append_and_pop_closures_commute() {
-    let mut s = Store::new(&super::graph::NoRules);
-    let (st, num) = (s.atom("String"), s.atom("Numeric"));
-    let bases = [list(&mut s, &[st], 0), list(&mut s, &[st, num], 0), s.seq(0, vec![Slot { n: st }, Slot { n: num }], 1, 1)];
-    let (app, pop) = (w(&[Hop::AppendStar], true), w(&[Hop::PopStar], false));
-    for b in bases {
-        let x = apply(&mut s, b, &app, num);
-        let x = apply(&mut s, x, &pop, num);
-        let y = apply(&mut s, b, &pop, num);
-        let y = apply(&mut s, y, &app, num);
-        let t = s.finalize(&[x, y]);
-        assert_eq!(t[0], t[1], "B = {}", shown(&mut s, b));
-    }
 }
 
 /// An escape write (`shift` on a hash) of `{a: N} | {b: S}` is at least

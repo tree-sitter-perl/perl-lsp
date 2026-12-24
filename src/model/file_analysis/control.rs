@@ -308,8 +308,21 @@ struct LoopParts {
 
 /// Just past `span`: where a join past a construct lands, so a read at
 /// the construct's own end (its last arm's) never meets the join it feeds.
-fn past(span: Span) -> Point {
+pub(crate) fn past(span: Span) -> Point {
     Point { row: span.end.row, column: span.end.column + 1 }
+}
+
+/// Where the join past `c` lands. A construct its own closer ends (`do { … }`)
+/// has every arm's end inside it, so its join lands at its end: a store the
+/// construct is the value of lands there too, and runs after it
+/// (`docs/adr/flow-narrowing.md` §Evaluation order). One an arm ends with it
+/// (`$a || $b`) lands past it, clear of that arm's read.
+fn landing(c: &Construct) -> Point {
+    if c.arms.iter().map(|a| a.tail).chain(c.cond_tail).all(|t| t < c.span.end) {
+        c.span.end
+    } else {
+        past(c.span)
+    }
 }
 
 /// One join a branch mints for a place: past the construct (`After`)
@@ -820,6 +833,9 @@ impl<'v> JoinPlan<'v> {
                 head.extend(continues);
             }
         }
+        // What the loop iterates runs once, ahead of the body it is written
+        // after: it reads the value entering, never what a pass left.
+        let late_list = c.iterates.filter(|l| l.start >= span(body).end).map(|l| (JoinRole::ArmStart, vec![l.start], vec![read(before(first))]));
         // A pass that binds the place afresh carries nothing of the last
         // pass or of the value entering into it: no head to join there.
         if localizes {
@@ -827,8 +843,9 @@ impl<'v> JoinPlan<'v> {
         } else {
             out.push((JoinRole::Head, heads, head));
         }
+        out.extend(late_list);
         let exits = if localizes { vec![read(before(first))] } else { self.exit_points(c, writes) };
-        out.push((JoinRole::Exit, vec![past(c.span)], exits));
+        out.push((JoinRole::Exit, vec![landing(c)], exits));
 
         let bound = |p: Point| bound_from.is_none_or(|b| b <= p);
         out.into_iter()
@@ -877,8 +894,10 @@ impl<'v> JoinPlan<'v> {
             None => {}
         }
         heads.extend(other.map(|e| span(e).start));
-        // Nothing tests before what the loop iterates has run.
-        if let Some(list) = c.iterates {
+        // Nothing tests before what the loop iterates has run. A list written
+        // after the body (`map { … } @l`) still runs first, but the head
+        // lands where the body reads it, ahead of the body.
+        if let Some(list) = c.iterates.filter(|l| l.end <= span(body).start) {
             heads.iter_mut().for_each(|h| *h = (*h).max(list.end));
         }
         heads.sort();
@@ -955,7 +974,7 @@ impl<'v> JoinPlan<'v> {
         arms.retain(|a| bound_from.is_none_or(|b| b <= a.at));
         arms.sort_by_key(|a| (a.at, a.arm.map(|s| (s.start, s.end)), a.untaken.map(|u| (u.tested, u.of.start, u.of.end))));
         arms.dedup();
-        (BranchJoin { role: JoinRole::After, of: c.span, lands: vec![past(c.span)], arms }, reached)
+        (BranchJoin { role: JoinRole::After, of: c.span, lands: vec![landing(c)], arms }, reached)
     }
 
     /// The construct at `of` as a test every place it proves something about
@@ -1049,11 +1068,11 @@ impl<'v> JoinPlan<'v> {
             // past it stands the join of `c` itself.
             Some(inner)
                 if inner.kind == ControlKind::Branch
-                    && past(inner.span) < past(c.span)
+                    && landing(inner) < landing(c)
                     && writes.kindless.is_some_and(|e| inner.arms.iter().any(|a| contains(a.span, e))) =>
             {
                 if !self.leaves[ix] && !self.jumps_off[ix] {
-                    out.push(JoinArm { at: past(inner.span), arm: Some(a.span), untaken: None, gates: Vec::new(), mute: false })
+                    out.push(JoinArm { at: landing(inner), arm: Some(a.span), untaken: None, gates: Vec::new(), mute: false })
                 }
             }
             Some(inner) if matches!(inner.kind, ControlKind::Branch | ControlKind::Try { .. } | ControlKind::Block { .. }) => {

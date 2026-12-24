@@ -8,8 +8,8 @@ use std::sync::Arc;
 /// An engine write's hop as the solver lays it, and whether the solver has
 /// a hop of its own for it: one it has none for is laid as a write of
 /// anything (`Hop::Other`).
-// TODO(solver-write-hops): spell `AnyEntry`, `Extend`, `Merge`, `Reorder`
-// and `Default` in `graph.rs` `Hop` (as the registry's `extend_in_place`
+// TODO(solver-write-hops): spell `AnyEntry`, `Extend`, `Reorder` and
+// `Default` in `graph.rs` `Hop` (as the registry's `extend_in_place`
 // lays them) so the solver's systems lay them exactly too. Owner: the
 // solver port thread.
 pub fn write_hop(h: &super::WriteKey) -> (Hop, bool) {
@@ -26,9 +26,10 @@ pub fn write_hop(h: &super::WriteKey) -> (Hop, bool) {
         W::Shift => Hop::Shift,
         W::Pop => Hop::Pop,
         W::Insert => Hop::Insert,
+        W::Merge => Hop::Merge,
         W::Clear => Hop::Clear,
         W::Remove => Hop::Remove,
-        W::AnyEntry | W::Extend | W::Merge | W::Reorder | W::Default(_) => return (Hop::Other(format!("{h:?}")), false),
+        W::AnyEntry | W::Extend | W::Reorder | W::Default(_) => return (Hop::Other(format!("{h:?}")), false),
     };
     (hop, true)
 }
@@ -40,6 +41,7 @@ pub fn projection_step(s: &crate::model::witnesses::ProjectionStep) -> PStep {
         P::HashKey(k) => PStep::HashKey(k.clone()),
         P::ArrayIndex(i) => PStep::ArrayIndex(i64::from(*i)),
         P::Slot(i) => PStep::Slot(*i),
+        P::Tail(i) => PStep::Tail(*i),
         P::Admits(Use::Scalar(u)) => PStep::Scalar(
             match u {
                 ScalarUse::String => "String",
@@ -51,14 +53,17 @@ pub fn projection_step(s: &crate::model::witnesses::ProjectionStep) -> PStep {
         P::Admits(Use::Ref(n)) => PStep::Admits(needs(n)),
         P::Deref { hash } => PStep::Deref(*hash),
         P::List(op) => PStep::List(*op),
+        P::Entries { form, gives } => PStep::Entries(u8::from(*form), gives.as_slice().into()),
         // The step rides whole for the rules to read (`EngineRules::ref_tag`);
         // its spelling is only its identity in a system's key.
         P::RefTag { .. } => PStep::RefTag(Opaque::of(serde_json::to_string(s).expect("a ref tag step has a spelling"), Arc::new(s.clone()))),
         P::Element => PStep::Element,
+        P::ListElement { at, every } => PStep::ListElement { at: *at, every: *every },
         P::Values { .. } => PStep::Values,
         P::Defined => PStep::Defined,
         P::Constructed => PStep::Constructed,
-        P::ValueHop { .. } | P::Key | P::ParamOf { .. } | P::ConstrainedInner | P::Tail(_) | P::ElementOrKey | P::Splice => PStep::Other(format!("{s:?}")),
+        P::Named => PStep::Named,
+        P::ValueHop { .. } | P::Key | P::ParamOf { .. } | P::ConstrainedInner | P::ElementOrKey | P::Splice => PStep::Other(format!("{s:?}")),
     }
 }
 

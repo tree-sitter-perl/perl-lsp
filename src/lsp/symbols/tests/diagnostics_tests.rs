@@ -856,6 +856,26 @@ sub new { bless {}, shift }
     assert!(diags.is_empty(), "a guessed invocant proves nothing: {:?}", diags);
 }
 
+/// A string is a symbolic reference under `no strict 'refs'`: what it names
+/// is a package variable nothing here types, so nothing read through it is
+/// surely missing. From Attribute::Handlers.
+#[test]
+fn a_symbolic_reference_reads_values_nothing_types() {
+    for read in [
+        "for my $x (@{ $n . '::ISA' }) { $x->can('m') }",
+        "for my $x (@$n) { $x->can('m') }",
+        "for my $x (@{ 'Foo::ISA' }) { $x->can('m') }",
+        "$_->can('m') for map { $_ } @{ \"${n}::ISA\" };",
+        "for my $x (keys %{ $n . '::' }) { $x->can('m') }",
+        "my $x = ($n . '::h')->{a}; if ($x) { $x->can('m') }",
+        "my $x = $n->[1]; if ($x) { $x->can('m') }",
+        "$n->[0] = 1; for my $x (@$n) { $x->can('m') }",
+    ] {
+        let src = format!("package main;\nuse strict;\nsub f {{ no strict 'refs'; my $n = 'Foo'; {read} }}\n1;\n");
+        assert_eq!(never_runs_lines(&src), Vec::<u32>::new(), "{read}");
+    }
+}
+
 /// The `never-runs` warnings a file raises, by 0-based line.
 fn never_runs_lines(source: &str) -> Vec<u32> {
     let analysis = parse_analysis(source);
@@ -865,6 +885,17 @@ fn never_runs_lines(source: &str) -> Vec<u32> {
         .filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "never-runs"))
         .map(|d| d.range.start.line)
         .collect()
+}
+
+/// `bless $o, $o->class` reads what `$o` was before it is an object of that
+/// class. Read as the new object, its class hung on itself and nothing was
+/// left. From Bugzilla::BugUrl.
+#[test]
+fn a_bless_reads_its_arguments_before_it_blesses() {
+    for class in ["$o->class", "$o->{class}", "ref($o)", "'A', $o->class"] {
+        let src = format!("package A;\nsub f {{ my ($l) = @_; my $o = $l->[0];\nbless $o, {class};\nreturn $o }}\n1;\n");
+        assert_eq!(never_runs_lines(&src), Vec::<u32>::new(), "{class}");
+    }
 }
 
 #[test]
@@ -1847,8 +1878,9 @@ fn an_untyped_arm_keeps_a_join_open() {
 
 /// An untyped entry whose syntax can give a list — of a list written out or
 /// of a call's arguments — leaves the positions after it unknown, so no
-/// index past it reads a proven `undef`; one whose syntax gives one value
-/// keeps the list's length.
+/// index past it reads a proven `undef`, nor does an `undef` placed by the
+/// guess that a call before it gives one value; one whose syntax gives one
+/// value keeps the list's length.
 #[test]
 fn d1_no_undef_deref_past_an_untyped_list_entry() {
     let src = r#"
@@ -1869,6 +1901,9 @@ sub third { my ($a, $b, $c) = @_; return $c }
 sub t15 { my ($o) = @_; my $r = third($o->list, User->new); $r->name }
 sub t16 { my $r = third(ext_fn(), User->new); $r->name }
 sub t17 { my ($s) = @_; my $r = third($s, User->new); $r->name }
+sub t18 { my @d = (ext_fn(), undef); my $x = $d[1]; $x->name }
+sub t19 { my ($a, $b) = (ext_fn(), undef); $b->name }
+sub t20 { my $r = third(ext_fn(), 1, undef); $r->name }
 "#;
     let lines: Vec<u32> = undef_deref_diags(src).iter().map(|d| d.range.start.line).collect();
     assert_eq!(lines, [13, 17], "only the reads past `($s, User->new)` are undef");

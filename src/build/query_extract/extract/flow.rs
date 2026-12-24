@@ -150,7 +150,6 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                 scope: cur_scope,
                 span: Span { start: e.start, end: e.start },
                 rhs: None,
-                takes: crate::model::file_analysis::Takes::ONE,
                 replaces: false,
                 written_by: None,
             });
@@ -872,11 +871,6 @@ pub(super) fn finish(st: &mut ExtractState) {
         if hops == [WriteKey::Remove] {
             return;
         }
-        // `l.extend(q)` adds the values `q` holds.
-        let takes = match hops.last() {
-            Some(WriteKey::Extend) => crate::model::file_analysis::Takes::Value(crate::model::file_analysis::EntryGives::List),
-            _ => crate::model::file_analysis::Takes::ONE,
-        };
         let Some((key, path)) = hops.split_first() else { return };
         let (key, path) = (key.clone(), path.to_vec());
         match root {
@@ -888,15 +882,14 @@ pub(super) fn finish(st: &mut ExtractState) {
                     path,
                     scope: read.scope,
                     span: Span { start: lands, end: lands },
-                    rhs: value.map(WitnessAttachment::Expr),
-                    takes,
+                    rhs: value.map(|s| crate::model::witnesses::WrittenValue::Of(WitnessAttachment::Expr(s))),
                     replaces,
                     written_by: None,
                 });
             }
             PartRoot::Member(receiver, member) => {
                 let hops = std::iter::once(key).chain(path).collect();
-                let value = value.map(|s| crate::model::witnesses::WrittenValue { expr: WitnessAttachment::Expr(s), takes });
+                let value = value.map(|s| crate::model::witnesses::WrittenValue::Of(WitnessAttachment::Expr(s)));
                 out.witnesses.push(skeleton_witness(
                     WitnessAttachment::SlotWrites { space: values, name: member },
                     "mutation_extension",

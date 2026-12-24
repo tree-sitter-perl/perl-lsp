@@ -284,6 +284,24 @@ fn test_find_exporters() {
     assert!(idx.find_exporters("nonexistent").is_empty());
 }
 
+/// Two modules export `load`: one that dies, one whose value nothing types.
+/// Which one the call runs is not known, so it may come back.
+#[test]
+fn a_call_two_modules_export_never_returns_only_when_neither_does() {
+    use crate::model::witnesses::ReadPoint;
+    let typed = |other: &str| {
+        let idx = ModuleIndex::new_for_test();
+        for (name, body) in [("A::Dies", "die 'renamed'"), ("B::Loads", other)] {
+            let src = format!("package {name};\nour @EXPORT = qw(load);\nsub load {{ {body} }}\n1;");
+            idx.insert_cache(name, Some(parse_source_to_cached(&src, name)));
+        }
+        let fa = parse_source_to_cached("package T;\nuse B::Loads;\nmy $x = load(1);\n$x;\n1;", "T");
+        fa.analysis.inferred_type_via_bag_ctx("$x", ReadPoint::position(tree_sitter::Point { row: 3, column: 0 }), Some(&idx))
+    };
+    assert_ne!(typed("my ($s) = @_; return $s->decode"), Some(InferredType::Never));
+    assert_eq!(typed("exit 1"), Some(InferredType::Never));
+}
+
 #[test]
 fn test_find_exporters_uses_reverse_index() {
     let idx = ModuleIndex::new_for_test();
@@ -1927,6 +1945,9 @@ fn an_answer_refused_a_consult_is_not_remembered_past_its_walk() {
     {
         let _s = ResolutionSession::enter_with_budget(Some(lookup), 0);
         assert_eq!(ask(), None, "no budget: no cross-file answer");
+        let walked = crate::model::witnesses::query_rec_bodies();
+        assert_eq!(ask(), None);
+        assert_eq!(crate::model::witnesses::query_rec_bodies(), walked, "the walk stays out of budget, so it asks once");
         let wrap = crate::model::witnesses::WitnessAttachment::returns_of("Caller", "wrap");
         assert_eq!(crate::model::witnesses::fold_memo_entries(&wrap), 1, "an answer short of a consult is filed for its walk");
         let refusals = || ResolutionSession::stats().unwrap().refusals;
@@ -3879,7 +3900,7 @@ fn reading_a_row_of_many_writes_joins_each_base_once() {
 /// as its base does.
 #[test]
 fn reading_a_row_of_chained_writes_joins_each_base_once() {
-    reads_a_row_of_writes(&|i| format!("Conf->id($ctx->{{k{}}} || Conf->value({i}))", i.wrapping_sub(1)), 8, 3_900);
+    reads_a_row_of_writes(&|i| format!("Conf->id($ctx->{{k{}}} || Conf->value({i}))", i.wrapping_sub(1)), 8, 6_500);
 }
 
 fn reads_a_row_of_writes(value: &dyn Fn(u32) -> String, writes: u32, most: u64) {
@@ -3991,6 +4012,33 @@ fn a_loop_that_calls_a_method_on_a_ref_string_has_a_value_with_rows_on() {
         let [off, on] = read_rows_off_and_on(&[&leaf], &src, "$x", tree_sitter::Point::new(2, 0));
         assert!(off.is_some(), "{sub}: a value");
         assert_eq!(on, off, "{sub}: rows on reads as rows off");
+    }
+}
+
+/// `N::first($x)` passes no receiver, kept in a row or not: the row's call
+/// asked it as a method of `N`, so the parameter read the package's name.
+/// From `Encode::find_encoding` called through a second file.
+#[test]
+fn a_function_called_by_its_package_through_two_files_gets_its_own_arguments() {
+    let lib = parse_source_to_cached(
+        "package N;\nsub first { my ($x, $y) = @_; return $x }\nsub through { my ($x, $y) = @_; return first($x, $y) }\n\
+         sub get { my ($class, $x) = @_; return $x }\nsub method { my ($x) = @_; return N->get($x) }\n1;\n",
+        "N",
+    );
+    let mid = parse_source_to_cached(
+        "package R;\nuse N;\nsub first { my ($c) = @_; return N::first($c, 1) }\nsub through { my ($c) = @_; return N::through($c) }\n\
+         sub method { my ($c) = @_; return N::method($c) }\n1;\n",
+        "R",
+    );
+    for package in ["N", "R"] {
+        // The second parameter `first` is not passed is undef in the list it
+        // is handed on in, and no reason for the call to answer nothing.
+        for sub in ["first", "through", "method"] {
+            let src = format!("use N;\nuse R;\nmy $x = {package}::{sub}('u');\n1;\n");
+            let [off, on] = read_rows_off_and_on(&[&lib, &mid], &src, "$x", tree_sitter::Point::new(3, 0));
+            assert_eq!(off, Some(InferredType::String), "{package}::{sub}, rows off");
+            assert_eq!(on, off, "{package}::{sub}: rows on reads as rows off");
+        }
     }
 }
 

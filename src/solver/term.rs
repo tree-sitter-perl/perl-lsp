@@ -709,6 +709,7 @@ pub(super) fn write_hop(h: &Value, other: &mut BTreeMap<String, u64>) -> Hop {
         Some("Shift") => Hop::Shift,
         Some("Pop") => Hop::Pop,
         Some("Insert") => Hop::Insert,
+        Some("Merge") => Hop::Merge,
         Some("Clear") => Hop::Clear,
         Some("Remove") => Hop::Remove,
         _ => {
@@ -748,6 +749,9 @@ fn proj_step(v: &Value) -> PStep {
     if let Some(i) = v.get("Slot").and_then(|i| i.as_u64()) {
         return PStep::Slot(i as u32);
     }
+    if let Some(i) = v.get("Tail").and_then(|i| i.as_u64()) {
+        return PStep::Tail(i as u32);
+    }
     if let Some(a) = v.get("Admits") {
         if let Some(s) = a.get("Scalar").and_then(|s| s.as_str()) {
             return PStep::Scalar(s.into());
@@ -763,6 +767,13 @@ fn proj_step(v: &Value) -> PStep {
     if let Some(op) = v.get("List").and_then(|o| serde_json::from_value(o.clone()).ok()) {
         return PStep::List(op);
     }
+    if let Some((form, gives)) = v.get("Entries").and_then(|e| Some((e.get("form")?.as_u64()?, serde_json::from_value::<Vec<_>>(e.get("gives")?.clone()).ok()?))) {
+        return PStep::Entries(form as u8, gives.into());
+    }
+    if let Some(l) = v.get("ListElement") {
+        let of = |k: &str| l.get(k).and_then(|n| n.as_u64()).map(|n| n as u32);
+        return PStep::ListElement { at: of("at").unwrap_or(0), every: of("every").unwrap_or(1) };
+    }
     if v.get("RefTag").is_some() {
         return PStep::RefTag(super::ty::Opaque::spelled(v.to_string()));
     }
@@ -774,6 +785,7 @@ fn proj_step(v: &Value) -> PStep {
         Some("Values") => PStep::Values,
         Some("Defined") => PStep::Defined,
         Some("Constructed") => PStep::Constructed,
+        Some("Named") => PStep::Named,
         _ => PStep::Other(v.to_string()),
     }
 }

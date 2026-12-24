@@ -1100,18 +1100,10 @@ fn a_bound_but_untyped_out_parameter_answers_unknown_not_silence() {
     // answer is `Unknown` — silence would read as by-value.
     let mut bag = WitnessBag::new();
     callee_aliasing_position_one(&mut bag, false);
-    let s0 = ScopeId(0);
-    bag.push(Witness {
-        attachment: WitnessAttachment::Variable { name: "$out".into(), scope: s0 },
-        source: WitnessSource::Builder("test".into()),
-        payload: WitnessPayload::Edge(WitnessAttachment::Param {
-            package: "S".into(),
-            name: "execute".into(),
-            index: 1,
-        }),
-        span: span(5, 0, 5, 0),
-    });
-    assert_eq!(ask_var(&bag, "$out"), ReducedValue::Type(InferredType::Unknown));
+    let param = |index| WitnessAttachment::Param { package: "S".into(), name: "execute".into(), index };
+    let ask = |att: WitnessAttachment| ReducerRegistry::with_defaults().query(&bag, &ReducerQuery::new(&att, None));
+    assert_eq!(ask(param(1)), ReducedValue::Type(InferredType::Unknown));
+    assert_eq!(ask(param(0)), ReducedValue::None, "a by-value position binds nothing");
 }
 
 #[test]

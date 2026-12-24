@@ -87,7 +87,7 @@
 (for_statement list: (_) @ctl.loop.list) @ctl.loop
 (postfix_loop_expression (do_expression) @ctl.loop.body condition: (_) @ctl.cond) @ctl.loop.once
 (postfix_loop_expression . (_) @ctl.loop.body condition: (_) @ctl.cond) @ctl.loop
-(postfix_for_expression . (_) @ctl.loop.body list: (_)) @ctl.loop
+(postfix_for_expression . (_) @ctl.loop.body list: (_) @ctl.loop.list) @ctl.loop
 (statement_label label: (_) @ctl.label statement: [(loop_statement) (cstyle_for_statement) (for_statement)] @ctl.loop)
 
 ; A `map`/`grep`/`sort` callback, and an `s///` replacement, runs once per
