@@ -6453,9 +6453,9 @@ fn a_list_a_loop_turns_into_a_map_settles() {
     };
     // One rest holds the values under numbers and under other keys, so `a`,
     // missing where the loop never ran, may hold any of them.
-    assert_eq!(ret("$h[$k] = 1; $h['a'] = 1;"), "array{a: Hopefully<int|float|…>, …}", "a computed key, then a named one");
+    assert_eq!(ret("$h[$k] = 1; $h['a'] = 1;"), "array{a: Hopefully<int|float>, …}", "a computed key, then a named one");
     assert_eq!(ret("unset($h['a']);"), "array", "a key taken out");
-    assert_eq!(ret("$h[$k] = 1; if ($k) { $h['a'] = 1; }"), "array{a: Hopefully<int|float|…>, …}", "a named key on one path");
+    assert_eq!(ret("$h[$k] = 1; if ($k) { $h['a'] = 1; }"), "array{a: Hopefully<int|float>, …}", "a named key on one path");
 }
 
 /// What the file holds beside a sub changes nothing it returns: two lists and

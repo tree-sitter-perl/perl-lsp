@@ -468,6 +468,9 @@ impl Step {
     }
 }
 
+/// A list's slots, how many of them repeat, and how many stand after those.
+type Listed = (Vec<Slot>, usize, usize);
+
 /// How a value holds a cell (`Core::reaches_itself`): as the value itself or
 /// in a slot of a literal, or as the value itself alone, the lists spliced
 /// into it included.
@@ -666,11 +669,20 @@ pub enum Hop {
     Shift,
     Pop,
     Insert,
+    /// The values of the list written added at the end (last on the path).
+    Extend,
     /// The keys of the value written land on the map: a named key over the
     /// one there, an unnamed one on any (last on the path).
     Merge,
     Clear,
-    /// a WriteKey the lab does not lay (counted): the write says nothing new
+    /// The same values in another order (last on the path).
+    Reorder,
+    /// A key a computed subscript names where nothing says which kind of
+    /// container it writes: `AnyKey` on a map, `AnyIndex` on a list.
+    AnyEntry,
+    /// A key given a value only where it has none (last on the path).
+    Default(String),
+    /// A step no engine write has (a test's): it may change anything below.
     Other(String),
     /// `WriteKey::Admits`: the place becomes what a use of it admits (last
     /// on the path)
@@ -2192,7 +2204,7 @@ impl Core {
             Op::Read(b, Step::Single | Step::P(PStep::Entries(..))) => vec![*b],
             // the values a list is given are its own, and a list operator's
             // are those of the list it reads
-            Op::Extend(b, path, x) if matches!(path[..], [Step::W(Hop::Append | Hop::Prepend | Hop::Insert)]) => vec![*b, *x],
+            Op::Extend(b, path, x) if matches!(path[..], [Step::W(Hop::Append | Hop::Prepend | Hop::Insert | Hop::Extend)]) => vec![*b, *x],
             Op::Read(b, Step::P(PStep::Values | PStep::List(_))) => vec![*b],
             Op::Extend(b, _, _) => vec![*b],
             Op::Below(site) => vec![self.sites[&site.e].0],
@@ -2562,7 +2574,7 @@ impl Core {
     pub fn note_step(&mut self, st: &Step) {
         let idx = |i: i64| i.unsigned_abs() as usize + 1;
         match st {
-            Step::Key(k) | Step::EKey(k) | Step::W(Hop::Hash(k)) | Step::P(PStep::HashKey(k)) => self.note_key(k),
+            Step::Key(k) | Step::EKey(k) | Step::W(Hop::Hash(k) | Hop::Default(k)) | Step::P(PStep::HashKey(k)) => self.note_key(k),
             Step::Index(i) | Step::W(Hop::Index(i)) | Step::P(PStep::ArrayIndex(i)) => self.note_len(idx(*i)),
             Step::P(PStep::Slot(k) | PStep::Tail(k)) => self.note_len(*k as usize + 1),
             Step::ESlot(_, SlotAt::Prefix(i)) => self.note_len(*i as usize + 1),
@@ -4883,7 +4895,7 @@ impl Core {
     /// slots below are `vivify` constants. `None`: the hops make nothing.
     fn vivify_val(&mut self, vals: &[Val], e: N, hops: &[Hop], vt: Option<N>, open: bool) -> Option<Val> {
         let one = |a: Arm| Some(Val { arms: Arms::one(a), ..Val::default() });
-        if escapes(hops, vt) || removes(hops) {
+        if escapes(hops, vt) || removes(hops) || edits(hops) {
             return None;
         }
         let Some((first, rest)) = hops.split_first() else {
@@ -4924,6 +4936,8 @@ impl Core {
             }
             // a list op on nothing makes the list it works on (`pop @{$h->{a}}`)
             Hop::Pop | Hop::Shift | Hop::Clear => one(Arm::seq(0, vec![], 0, 0)),
+            // a computed subscript makes a container, and says not which kind
+            Hop::AnyEntry => Some(Val { open: true, ..Val::default() }),
             // nothing there is what the use makes of undef
             Hop::Admits(n) if rest.is_empty() => {
                 let made = self.admitted(&Val { abs: Abs::MaybeUndef, ..Val::default() }, *n);
@@ -4991,6 +5005,9 @@ impl Core {
         }
         if let [Hop::Merge] = hops {
             return self.write_merged(vals, v, vt.unwrap_or(self.unknown));
+        }
+        if let [Hop::Extend] = hops {
+            return self.write_extended(vals, v, vt.unwrap_or(self.unknown));
         }
         self.write_one(vals, v, hops, vt, replaces, site)
     }
@@ -5122,7 +5139,7 @@ impl Core {
             }
             false => v,
         };
-        let mut lists: Vec<(Vec<Slot>, usize, usize)> = xv
+        let mut lists: Vec<Listed> = xv
             .arms
             .iter()
             .filter_map(|a| match a {
@@ -5158,21 +5175,60 @@ impl Core {
             let w = self.write_one(vals, v, &[h.clone()], Some(one), replaces, site);
             self.join_arms(&mut out, &w);
         }
-        for (ls, lr, lf) in lists {
-            let mut w = Val { open: v.open, abs: v.abs, arms: Arms::default(), never: v.never, top: false };
-            for a in &self.read_arms(v) {
-                for a2 in self.splice_arm(a, h, &ls, lr, lf) {
-                    self.insert_arm(&mut w.arms, a2);
-                }
-            }
+        for list in lists {
+            let mut w = self.spliced(v, h, &list);
             // what may not be a list yet becomes the list of these values
             if v.open || v.abs != Abs::Proven {
+                let (ls, lr, lf) = &list;
                 let empty = Arm::seq(0, vec![], 0, 0);
-                for a2 in self.splice_arm(&empty, h, &ls, lr, lf) {
+                for a2 in self.splice_arm(&empty, h, ls, *lr, *lf) {
                     self.insert_arm(&mut w.arms, a2);
                 }
                 w.abs = Abs::Proven;
             }
+            self.join_arms(&mut out, &w);
+        }
+        out
+    }
+
+    /// Each arm of `v` with `list` added by `h`.
+    fn spliced(&mut self, v: &Val, h: &Hop, (ls, lr, lf): &Listed) -> Val {
+        let mut w = Val { open: v.open, abs: v.abs, arms: Arms::default(), never: v.never, top: false };
+        for a in &self.read_arms(v) {
+            for a2 in self.splice_arm(a, h, ls, *lr, *lf) {
+                self.insert_arm(&mut w.arms, a2);
+            }
+        }
+        w
+    }
+
+    /// The values of `x` added at the end of each list `v` may be: a list's
+    /// own, and any number of anything from a value whose values nothing
+    /// names (an iterator, a map's keys). It makes no list where none was
+    /// (python's `None.extend(xs)` dies). A value that is nothing adds
+    /// nothing: the write is nothing.
+    fn write_extended(&mut self, vals: &[Val], v: &Val, x: N) -> Val {
+        let xv = self.cur(vals, x);
+        if xv.is_bottom() {
+            return xv.clone();
+        }
+        let mut lists: Vec<Listed> = Vec::new();
+        let mut untold = xv.top || xv.open || xv.never || xv.abs.undef();
+        for a in if xv.top { vec![] } else { self.read_arms(&xv) } {
+            match a {
+                Arm::Seq { slots, rest, suffix, .. } => lists.push((slots, rest as usize, suffix as usize)),
+                _ => untold = true,
+            }
+        }
+        if untold {
+            lists.push((vec![Slot { n: self.unknown }], 1, 0));
+        }
+        let mut out = Val { open: v.open, abs: v.abs, arms: Arms::default(), never: v.never, top: false };
+        if xv.abs.absent() {
+            self.join_arms(&mut out, v);
+        }
+        for list in &lists {
+            let w = self.spliced(v, &Hop::Append, list);
             self.join_arms(&mut out, &w);
         }
         out
@@ -5251,6 +5307,7 @@ impl Core {
                 for a in nv.arms {
                     self.insert_arm(&mut out.arms, a);
                 }
+                out.open |= nv.open;
                 out.abs = Abs::Proven;
             }
         }
@@ -5367,6 +5424,19 @@ impl Core {
             h2.push(Hop::Unknown);
             return self.write_arm(vals, a, &h2, None, replaces, site);
         }
+        // a computed subscript is the kind of the container it meets, and a
+        // default with hops below writes under the key it names
+        let met = match (first, a) {
+            (Hop::AnyEntry, Arm::Hash { .. }) => Some(Hop::AnyKey),
+            (Hop::AnyEntry, Arm::Seq { .. }) => Some(Hop::AnyIndex),
+            (Hop::Default(k), _) if !rest.is_empty() => Some(Hop::Hash(k.clone())),
+            _ => None,
+        };
+        if let Some(met) = met {
+            let mut h2 = hops.to_vec();
+            h2[0] = met;
+            return self.write_arm(vals, a, &h2, vt, replaces, site);
+        }
         let unk = self.unknown;
         match a {
             Arm::Hash { form, keys, rest: krest } => {
@@ -5376,8 +5446,9 @@ impl Core {
                 match first {
                     Hop::Hash(k) => match keys.iter().position(|(x, _)| x == k) {
                         None if removes(rest) => return vec![a.clone()],
-                        // an escape the rest does not cover makes no key
-                        None if escapes(rest, vt) && krest.is_none() => return vec![a.clone()],
+                        // an escape the rest does not cover makes no key,
+                        // and neither does an edit of what is there
+                        None if (escapes(rest, vt) || edits(rest)) && krest.is_none() => return vec![a.clone()],
                         // and one whose rest already gives anything is told
                         // nothing by it
                         None if escapes(rest, vt) && rest.len() == 1 && krest.is_some_and(|(_, v)| v.n == unk) => return vec![a.clone()],
@@ -5442,6 +5513,33 @@ impl Core {
                         keys.clear();
                         krest = None;
                     }
+                    // what is there stays, and a key that may be missing
+                    // holds that or the default
+                    Hop::Default(k) => {
+                        let v = vt.unwrap_or(unk);
+                        let at = keys.iter().position(|(x, _)| x == k);
+                        let there = match (at, krest) {
+                            (Some(i), _) if !self.cur(vals, keys[i].1.n).abs.absent() => return vec![a.clone()],
+                            (Some(i), _) => Some(keys[i].1.n),
+                            (None, krest) => krest.map(|(_, held)| held.n),
+                        };
+                        let n = match there {
+                            Some(old) => {
+                                let old = self.read(old, &[Step::P(PStep::Present)]);
+                                self.join(&[old, v])
+                            }
+                            None => v,
+                        };
+                        match at {
+                            Some(i) => keys[i].1 = Slot { n },
+                            None => {
+                                keys.push((k.as_str().into(), Slot { n }));
+                                keys.sort_by(|a, b| a.0.cmp(&b.0));
+                            }
+                        }
+                    }
+                    // the order of a map's keys is no part of its shape
+                    Hop::Reorder => return vec![a.clone()],
                     Hop::Unknown => {
                         for (_, s) in keys.iter_mut() {
                             // an unknown operation may take the key away
@@ -5453,7 +5551,7 @@ impl Core {
                     // an escape through a computed key: each key it may be
                     // opens what it holds, and so does the rest, if there is
                     // one
-                    Hop::AnyKey if escapes(rest, vt) => {
+                    Hop::AnyKey if escapes(rest, vt) || edits(rest) => {
                         for (k, s) in keys.iter_mut() {
                             let m = self.written_in(vals, site, a, In::Key(k), s.n, rest, vt);
                             *s = Slot { n: self.join(&[s.n, m]) };
@@ -5487,13 +5585,13 @@ impl Core {
                     // a list write on a hash dies on this arm (`Not an ARRAY
                     // reference`): the arm goes on as it was, as a list arm
                     // does under a key write
-                    Hop::Index(_) | Hop::AnyIndex | Hop::Append | Hop::Prepend | Hop::Shift | Hop::Pop | Hop::Insert => return vec![a.clone()],
+                    Hop::Index(_) | Hop::AnyIndex | Hop::Append | Hop::Prepend | Hop::Shift | Hop::Pop | Hop::Insert | Hop::Extend => return vec![a.clone()],
                     // nothing names a place to take out
                     Hop::Remove => return vec![a.clone()],
                     // anything else (a clear with hops below, a hop the lab does
                     // not lay) may change every key
                     // `write_val` lays an `Admits` before it reaches an arm
-                    Hop::Clear | Hop::Replaces | Hop::Merge | Hop::Other(_) | Hop::Admits(_) => {
+                    Hop::Clear | Hop::Replaces | Hop::Merge | Hop::Other(_) | Hop::Admits(_) | Hop::AnyEntry => {
                         for (_, s) in keys.iter_mut() {
                             let h = self.hope;
                             *s = Slot { n: self.join(&[s.n, unk, h]) };
@@ -5512,6 +5610,10 @@ impl Core {
                 let seq = |slots: Vec<Slot>, r: usize, sf: usize| Arm::seq(form, slots, r as u32, sf as u32);
                 // where a list is a map, a key names one of its positions or
                 // makes it the map holding that key
+                if let (Hop::Default(_), true) = (first, self.cfg.rules.list_into_map) {
+                    let keyed = self.as_keyed(form, &slots, r, sf);
+                    return self.write_arm(vals, &keyed, hops, vt, replaces, site);
+                }
                 if let (Hop::Hash(k), true) = (first, self.cfg.rules.list_into_map) {
                     return match k.parse::<i64>() {
                         Ok(i) if i >= 0 => {
@@ -5557,9 +5659,9 @@ impl Core {
                         }
                         // a key write on a list dies (`Not a HASH reference`): the
                         // arm goes on as it was, as a hash arm under a list write
-                        Hop::Hash(_) | Hop::AnyKey | Hop::Remove | Hop::Merge => return vec![a.clone()],
+                        Hop::Hash(_) | Hop::AnyKey | Hop::Remove | Hop::Merge | Hop::Default(_) => return vec![a.clone()],
                         // anything else with hops below may change any position
-                        Hop::Unknown | Hop::Other(_) | Hop::Admits(_) | Hop::Shift | Hop::Pop | Hop::Insert | Hop::Clear | Hop::Replaces => {
+                        Hop::Unknown | Hop::Other(_) | Hop::Admits(_) | Hop::Shift | Hop::Pop | Hop::Insert | Hop::Clear | Hop::Replaces | Hop::Extend | Hop::Reorder | Hop::AnyEntry => {
                             return vec![self.join_unknown_positions(slots, r, sf, unk, true, form)];
                         }
                     };
@@ -5571,7 +5673,7 @@ impl Core {
                         }
                         // past what the list surely holds, an escape finds
                         // nothing, or what the slots it may be hold
-                        Ok(_) if (escapes(rest, vt) || removes(rest)) && exact => vec![a.clone()],
+                        Ok(_) if (escapes(rest, vt) || removes(rest) || edits(rest)) && exact => vec![a.clone()],
                         Ok(i) if exact && i == p => {
                             let m = self.vivify(vals, site.e, rest, vt, false).unwrap_or(unk);
                             slots.push(Self::lslot(m));
@@ -5645,6 +5747,12 @@ impl Core {
                         vec![seq(vec![Self::lslot(one)], 1, 0)]
                     }
                     Hop::Clear => vec![seq(vec![], 0, 0)],
+                    // as long as it was, any of its values in each slot
+                    Hop::Reorder => {
+                        let all: Vec<N> = slots.iter().map(|s| s.n).collect();
+                        let one = self.join(&all);
+                        vec![seq(vec![Self::lslot(one); n], r, sf)]
+                    }
                     // with no prefix, a shift takes the group's first slot, and
                     // what is left is the group rotated: (b c)* less its head is
                     // [c, (b c)*] (Lean BridgeOps.shift); when the group is empty
@@ -5734,9 +5842,9 @@ impl Core {
                     Hop::AnyIndex => vec![self.join_unknown_positions(slots, r, sf, v, true, form)],
                     // a write nothing names may change any position, or
                     // land past the end (as on a hash: every key may change)
-                    Hop::Unknown | Hop::Other(_) | Hop::Admits(_) | Hop::Replaces => vec![self.join_unknown_positions(slots, r, sf, unk, true, form)],
+                    Hop::Unknown | Hop::Other(_) | Hop::Admits(_) | Hop::Replaces | Hop::Extend | Hop::AnyEntry => vec![self.join_unknown_positions(slots, r, sf, unk, true, form)],
                     // a key write on a list dies: the arm goes on as it was
-                    Hop::Hash(_) | Hop::AnyKey | Hop::Remove | Hop::Merge => vec![a.clone()],
+                    Hop::Hash(_) | Hop::AnyKey | Hop::Remove | Hop::Merge | Hop::Default(_) => vec![a.clone()],
                 }
             }
             _ => vec![a.clone()],
@@ -6722,6 +6830,12 @@ fn is_map(a: &Arm) -> bool {
 /// The write takes its place out of its container, making no level.
 fn removes(hops: &[Hop]) -> bool {
     hops.last() == Some(&Hop::Remove)
+}
+
+/// The write edits the container it finds and makes none where there is
+/// none (python's `None.extend(xs)` dies).
+fn edits(hops: &[Hop]) -> bool {
+    matches!(hops.last(), Some(Hop::Extend | Hop::Reorder | Hop::Default(_)))
 }
 
 /// `x` in decimal, in the tail of `buf`.

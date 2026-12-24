@@ -104,6 +104,13 @@ fn writes() -> Vec<Write> {
         w(&[Index(0), a(), b()], true),
         w(&[a(), Index(0), Pop], false),
         w(&[b(), a(), Unknown], false),
+        w(&[Extend], true),
+        w(&[a(), Extend], true),
+        w(&[Reorder], false),
+        w(&[AnyEntry], true),
+        w(&[AnyEntry, b()], true),
+        w(&[Default("a".into())], true),
+        w(&[b(), Default("a".into())], true),
     ]
 }
 

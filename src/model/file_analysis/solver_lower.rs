@@ -5,16 +5,10 @@ use crate::solver::graph::{Hop, NeedRep, NeedUndef, Needs, PStep};
 use crate::solver::ty::Opaque;
 use std::sync::Arc;
 
-/// An engine write's hop as the solver lays it, and whether the solver has
-/// a hop of its own for it: one it has none for is laid as a write of
-/// anything (`Hop::Other`).
-// TODO(solver-write-hops): spell `AnyEntry`, `Extend`, `Reorder` and
-// `Default` in `graph.rs` `Hop` (as the registry's `extend_in_place`
-// lays them) so the solver's systems lay them exactly too. Owner: the
-// solver port thread.
-pub fn write_hop(h: &super::WriteKey) -> (Hop, bool) {
+/// An engine write's hop as the solver lays it.
+pub fn write_hop(h: &super::WriteKey) -> Hop {
     use super::WriteKey as W;
-    let hop = match h {
+    match h {
         W::Hash(k) => Hop::Hash(k.clone()),
         W::Index(i) => Hop::Index(i64::from(*i)),
         W::Admits(n) => Hop::Admits(needs(n)),
@@ -29,9 +23,11 @@ pub fn write_hop(h: &super::WriteKey) -> (Hop, bool) {
         W::Merge => Hop::Merge,
         W::Clear => Hop::Clear,
         W::Remove => Hop::Remove,
-        W::AnyEntry | W::Extend | W::Reorder | W::Default(_) => return (Hop::Other(format!("{h:?}")), false),
-    };
-    (hop, true)
+        W::AnyEntry => Hop::AnyEntry,
+        W::Extend => Hop::Extend,
+        W::Reorder => Hop::Reorder,
+        W::Default(k) => Hop::Default(k.clone()),
+    }
 }
 
 /// An engine projection step as the solver reads it.
