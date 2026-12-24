@@ -612,12 +612,12 @@ fn an_open_list_ranks_under_every_map() {
     }
 }
 
-/// Solves a small random system under Perl's rules: up to three unknowns,
+/// Solves a small random system under `rules`: up to three unknowns,
 /// each the join of values, reads and writes of the others. The debug build
 /// checks what the solve settled (`check_idempotent`).
-fn solve_a_random_system(seed: u64) {
+fn solve_a_random_system(rules: LangRules, seed: u64) {
     let mut r = Rng(seed.wrapping_mul(0x9e3779b97f4a7c15) | 1);
-    let mut s = Store::new(&super::graph::NoRules);
+    let mut s = Store::with_config(SolveConfig { rules, ..SolveConfig::new(&super::graph::NoRules) });
     let given: Vec<N> = (0..4).map(|_| if coin(&mut r, 50) { one_arm(&mut s, &mut r) } else { value(&mut s, &mut r, 1) }).collect();
     let start = s.next_node();
     let unknowns: Vec<N> = (0..1 + r.next() % 3).map(|_| s.hole()).collect();
@@ -646,12 +646,50 @@ fn solve_a_random_system(seed: u64) {
 /// forgotten when the rounds close, and is no settled value that moved.
 #[test]
 fn a_join_nothing_reads_may_lag_when_its_system_settles() {
-    [7663, 134136, 230015].into_iter().for_each(solve_a_random_system);
+    [7663, 134136, 230015].into_iter().for_each(|seed| solve_a_random_system(LangRules::PERL, seed));
+}
+
+/// How many of `seeds` systems move after they settled, and the first few.
+fn systems_that_move(rules: LangRules, seeds: std::ops::Range<u64>) -> Vec<u64> {
+    seeds.filter(|&seed| std::panic::catch_unwind(|| solve_a_random_system(rules, seed)).is_err()).collect()
+}
+
+/// `$h = [\\%x, 's', $h['a']]` beside a map, and a reference to a list: where
+/// a list is a map a read of `a` opens the reference into the map beside it,
+/// so it hears of every key that map gains.
+#[test]
+fn a_read_of_one_key_beside_a_reference_hears_of_the_others() {
+    let rules = LangRules { bool_into_numeric: false, list_into_map: true, class_name_is_class: false, string_into_letters: true };
+    let mut s = Store::with_config(SolveConfig { rules, ..SolveConfig::new(&super::graph::NoRules) });
+    let (any_hash, string, undef) = (s.atom("HashRef"), s.atom("String"), s.atom("Undef"));
+    let start = s.next_node();
+    let (map, list, at) = (s.hole(), s.hole(), s.hole());
+    let literal = s.lit_seq(0, vec![Slot { n: any_hash }, Slot { n: string }, Slot { n: at }], 0, 0);
+    let reference = s.read(list, &[Step::P(PStep::Reference(false))]);
+    let empty = s.lit_hash(0, vec![], None);
+    let written = s.extend(list, vec![Step::W(Hop::AnyKey)], list);
+    let all = s.join(&[literal, reference, empty, written]);
+    s.fill_hole(map, all);
+    let entry = s.read(list, &[Step::AnyKey]);
+    let all = s.join(&[undef, entry]);
+    s.fill_hole(list, all);
+    let read = s.read(map, &[Step::P(PStep::HashKey("a".into()))]);
+    s.fill_hole(at, read);
+    s.seal(start);
+    s.settle();
+    let got = shown(&mut s, at);
+    assert!(got.contains("HashRef") && got.contains("String"), "{got}");
 }
 
 #[test]
 fn fuzz_a_solved_system_stays_as_it_settled() {
-    let bad: Vec<u64> = (0..150_000).filter(|&seed| std::panic::catch_unwind(|| solve_a_random_system(seed)).is_err()).collect();
+    let bad = systems_that_move(LangRules::PERL, 0..150_000);
+    assert!(bad.is_empty(), "{} systems, first {:?}", bad.len(), &bad[..bad.len().min(20)]);
+}
+
+#[test]
+fn fuzz_a_solved_system_stays_as_it_settled_where_a_list_is_a_map() {
+    let bad = systems_that_move(LangRules { bool_into_numeric: false, list_into_map: true, class_name_is_class: false, string_into_letters: true }, 0..150_000);
     assert!(bad.is_empty(), "{} systems, first {:?}", bad.len(), &bad[..bad.len().min(20)]);
 }
 

@@ -284,10 +284,8 @@ impl<K: Kinds> v::Held<K> {
 /// literal once a join had passed over it. An index sorts as the number it
 /// is, so a list read as a map keeps its positions in order.
 pub fn key_order(a: &str, b: &str) -> std::cmp::Ordering {
-    fn index(k: &str) -> Option<u64> {
-        (k == "0" || !k.starts_with('0')).then(|| k.parse().ok()).flatten()
-    }
-    match (index(a), index(b)) {
+    use crate::solver::graph::place_in_list;
+    match (place_in_list(a), place_in_list(b)) {
         (Some(x), Some(y)) => x.cmp(&y),
         (Some(_), None) => std::cmp::Ordering::Less,
         (None, Some(_)) => std::cmp::Ordering::Greater,
@@ -1618,6 +1616,20 @@ thread_local! {
     static IN_STORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// `f` with every join in it made on the values themselves, as one a store
+/// question asks for is.
+#[cfg(test)]
+pub(crate) fn on_the_values<R>(f: impl FnOnce() -> R) -> R {
+    struct Out(bool);
+    impl Drop for Out {
+        fn drop(&mut self) {
+            IN_STORE.with(|g| g.set(self.0));
+        }
+    }
+    let _out = Out(IN_STORE.with(|g| g.replace(true)));
+    f()
+}
+
 /// `f` on the asker's value stores, unless a store question is under way
 /// on this thread already (its lowering or readback asking): `None` then.
 pub(super) fn in_value_stores<K: Kinds, R>(f: impl FnOnce(&mut super::store::ValueStores<K>) -> Option<R>) -> Option<R> {
@@ -1963,6 +1975,19 @@ enum Absence {
     MaybeUndef,
 }
 
+impl<K: Kinds> Value<K> {
+    /// This value where a map is spelled as a join spells one
+    /// ([`keys_beside_rest`]): what a producer that changes a map's keys in
+    /// place ends with.
+    pub(crate) fn settle_keys(&mut self, order: &dyn TypeOrder) {
+        if let Value::HashWithKeys { keys, rest: rest @ Some(_), .. } = self {
+            if order.holds(Subsumption::ListIntoMap) {
+                (*keys, *rest) = keys_beside_rest(keys.clone(), rest.take(), order, &mut |_| {});
+            }
+        }
+    }
+}
+
 /// `t` folded into `out`, arms no two of which join precisely: it joins
 /// each arm it joins precisely with ([`join_precise`]) until none is left.
 fn insert_arm<K: Kinds>(
@@ -2278,6 +2303,7 @@ fn join_precise<K: Kinds>(
             let pair = (ka.nests() && kb.nests()).then(|| (ka.addr(), kb.addr()));
             let _scope = SharedJoins::<K>::enter();
             if let Some(keys) = pair.and_then(|p| SharedJoins::get(p, ra, rb)) {
+                let (keys, rest) = keys_beside_rest(keys, rest, order, trace);
                 return Some(T::HashWithKeys {
                     keys,
                     rest,
@@ -2291,6 +2317,7 @@ fn join_precise<K: Kinds>(
                     (ka.clone(), kb.clone(), ra.clone(), rb.clone(), keys.clone()),
                 );
             }
+            let (keys, rest) = keys_beside_rest(keys, rest, order, trace);
             Some(T::HashWithKeys {
                 keys,
                 rest,
@@ -2403,8 +2430,10 @@ fn join_keys<K: Kinds>(
                      trace: &mut dyn FnMut(&dyn Fn() -> Widening<K>)| {
         let v = slot_or(v, &unknown);
         match other_rest {
-            Some(r) => super::recursion::join_slots(v, &r.value, order, trace),
-            None => v.clone(),
+            // a rest that takes numbers alone holds no named key, and takes a
+            // numbered one whole (`keys_beside_rest`)
+            Some(r) if !order.holds(Subsumption::ListIntoMap) || rest_takes(r).1 => super::recursion::join_slots(v, &r.value, order, trace),
+            _ => v.clone(),
         }
         .hoped(true)
     };
@@ -2516,6 +2545,51 @@ fn join_key_rests<K: Kinds>(
         }),
         (a, b) => a.or(b).cloned(),
     }
+}
+
+/// Whether a rest takes numbered keys, and any others.
+fn rest_takes<K: Kinds>(rest: &v::KeyRest<K>) -> (bool, bool) {
+    let (mut taken, mut absent, mut open) = (Vec::new(), Absence::Proven, false);
+    rest.key.term().collect_arms(&mut taken, &mut absent, &mut open);
+    (taken.contains(&Value::Numeric), open || absent == Absence::MaybeUndef || taken.iter().any(|t| *t != Value::Numeric))
+}
+
+/// A map where a list is one, its keys that may be missing settled against
+/// a rest that takes numbers, by the solver's rule (`Core::keys_beside_rest`
+/// says why): a position goes into the rest, and any other key the rest
+/// takes may hold what the rest does.
+fn keys_beside_rest<K: Kinds>(
+    keys: v::SharedKeys<K>,
+    rest: Option<v::KeyRest<K>>,
+    order: &dyn TypeOrder,
+    trace: &mut dyn FnMut(&dyn Fn() -> Widening<K>),
+) -> (v::SharedKeys<K>, Option<v::KeyRest<K>>) {
+    use crate::solver::graph::{place_in_list, COMPUTED_SLOTS};
+    let Some(mut rest) = rest.clone().filter(|_| order.holds(Subsumption::ListIntoMap)) else {
+        return (keys, rest);
+    };
+    let (numbers, others) = rest_takes(&rest);
+    if !numbers {
+        return (keys, Some(rest));
+    }
+    let hoped = |v: &Option<v::Held<K>>| v.as_ref().is_some_and(|v| v.is_hoped());
+    let loose = |k: &str, v: &Option<v::Held<K>>| place_in_list(k).is_some_and(|at| at >= COMPUTED_SLOTS as u64 || hoped(v));
+    if !keys.iter().any(|(k, v)| hoped(v) || loose(k, v)) {
+        return (keys, Some(rest));
+    }
+    let unknown = v::Held::raw(Value::Unknown);
+    for (_, v) in keys.iter().filter(|(k, v)| loose(k, v)) {
+        let v = v.as_ref().unwrap_or(&unknown).clone().hoped(false);
+        rest.value = super::recursion::join_slots(&rest.value, &v, order, trace);
+    }
+    let kept = keys.iter().filter(|(k, v)| !loose(k, v)).map(|(k, v)| {
+        let v = match v {
+            Some(v) if others && v.is_hoped() => Some(super::recursion::join_slots(v, &rest.value, order, trace)),
+            v => v.clone(),
+        };
+        (k.clone(), v)
+    });
+    (v::SharedKeys::in_order(kept.collect()), Some(rest))
 }
 
 /// One rewrite over a value: `pre` replaces a node without descending,
