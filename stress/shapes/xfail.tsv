@@ -31,10 +31,7 @@ callback-table	--check	growth	lazy_rhs.forced
 callback-table	--check	growth	work.steps
 callback-table	--check	growth	work.bytes
 # [Make rings and cliques grow linearly].
-ring	--check	growth	hop.
 ring	--check	growth	work.steps
-ring	--check	growth	work.bytes
-ring	--heatmap	growth	work.steps
 clique	--check	growth	work.steps
 clique	--check	growth	work.bytes
 clique	--heatmap	growth	work.steps

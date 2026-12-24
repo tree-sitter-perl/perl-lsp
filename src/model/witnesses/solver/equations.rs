@@ -42,10 +42,18 @@ pub struct Equations {
     kept: HashMap<u32, Said>,
     /// Those of the run being read.
     fresh: HashMap<u32, Said>,
+    written: usize,
 }
 
 impl Equations {
+    /// How much the equations read hold, each type by its nodes: one equation
+    /// can name every arm the ones before it joined.
+    pub fn written(&self) -> usize {
+        self.written
+    }
+
     /// How many equations were read.
+    #[cfg(test)]
     pub fn read(&self) -> usize {
         self.nodes.len()
     }
@@ -73,7 +81,7 @@ impl Equations {
     /// met for the first time joins `todo` and takes the place it will be
     /// said at, so a circle of equations closes on places already taken.
     fn say(&mut self, spell: &Spell, read: impl FnOnce(&ToLocal, &mut Says, &Names) -> Result<(), Unstorable>, root: usize, todo: &mut Vec<u32>) {
-        let (names, mut says) = (Names::default(), Says { h: Default::default(), spell });
+        let (names, mut says) = (Names::default(), Says { h: Default::default(), spell, written: 0 });
         let node = match read(&|x| portable(x, &|n| names.of(n)), &mut says, &names) {
             Ok(()) => {
                 let holds = names.0.into_inner().1.into_iter().map(|name| match name {
@@ -92,6 +100,7 @@ impl Equations {
                 Node { says: None, holds: Vec::new() }
             }
         };
+        self.written += says.written;
         self.nodes.push(node);
     }
 
@@ -229,6 +238,8 @@ impl Names {
 struct Says<'s> {
     h: std::collections::hash_map::DefaultHasher,
     spell: &'s Spell<'s>,
+    /// The nodes of the types hashed (`held_nodes`).
+    written: usize,
 }
 
 impl std::io::Write for Says<'_> {
@@ -245,6 +256,7 @@ impl Says<'_> {
     /// Less what only a position in the file decides (`Spell`). The names of a
     /// recursion's defs are presentation and take no part (`InferredType`'s `Hash`).
     fn ty(&mut self, t: &InferredType) {
+        self.written += t.held_nodes();
         crate::solver::shared::hashed_whole(&self.spell.ty(t), &mut self.h);
     }
 

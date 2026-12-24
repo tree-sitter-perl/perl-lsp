@@ -150,8 +150,10 @@ the key's system (`FileAnalysis::edge_answers`, `Equations`):
 - Keys that share one system each write all of it (a file variable every sub
   writes) where solving closes it, since a closed system names nothing the
   next key could share. That grows with the square of the subs. Past eight times the
-  file's own facts (`MOST_COPIES`) the surface carries the fingerprint in
-  place of the digests, for the same reason: more is redone, never less.
+  file's own facts (`MOST_COPIES`), counted by what the equations hold
+  (`Equations::written`) and not by how many they are, the surface carries the
+  fingerprint in place of the digests, for the same reason: more is redone,
+  never less.
 - A key the file answers nothing for has the system that asks the index
   that same key, and digests like any other.
 - The keys of one file are asked one after another, and each takes what the

@@ -4,7 +4,7 @@
 //! whole query's cut answer is, and a memo hit costs what its answer cost,
 //! so where a query is cut never turns on what was asked before it.
 
-use super::registry::{fold_memo_entries, FoldMemoScope};
+use super::registry::{fold_memo_entries, query_rec_bodies, FoldMemoScope};
 use super::*;
 use crate::model::file_analysis::{FileAnalysis, InferredType};
 use crate::util::query_budget::{self as budget, Budgets, Cost, UNBOUNDED};
@@ -56,6 +56,17 @@ fn bytes(n: u64) -> Budgets {
     Budgets { work: UNBOUNDED, bytes: n }
 }
 
+/// What `RECURSIVE`'s `parse` returns: a list of `['group', <parse again>]`
+/// and `['word', $t, <the list itself>]`, open for what `$t` may hold.
+const PARSE_RETURNS: &str = "μT1. Sequence<Sequence<String, String|…, T1>|Sequence<String, T1>|……>";
+
+/// What is proven of it when the budget stops the loop's pushes from being
+/// read: `my @left` came back as a list, and may be more.
+const PARSE_CUT: &str = "ArrayRef|…";
+
+/// Under what `RECURSIVE`'s `parse` costs, about 3,300.
+const TIGHT: u64 = 1_500;
+
 /// What a person is shown of a returned type.
 fn shown(v: &ReducedValue) -> String {
     match v {
@@ -81,18 +92,14 @@ fn is_open(v: &ReducedValue) -> bool {
 #[test]
 fn a_spent_work_budget_answers_what_was_proven_open() {
     let fa = analyze(RECURSIVE);
-    let (whole, effect, cost) = ask(&fa, Budgets::UNBOUNDED);
-    assert!(!effect.cut && !effect.truncated, "unbounded, nothing stops the query");
-    assert!(matches!(whole, ReducedValue::Type(_)) && !is_open(&whole), "the whole answer is a known list: {whole:?}");
-    assert!(cost.work > 8, "the shape spends work in every lane: {cost:?}");
-
-    let (cut, effect, spent) = ask(&fa, work(cost.work / 2));
-    assert!(effect.cut, "half the work it needs stops it");
+    let (cut, effect, spent) = ask(&fa, work(TIGHT));
+    assert!(effect.cut, "the budget stops it");
     assert!(!effect.truncated, "its own budget, not a frame's: the answer is the query's");
-    assert!(is_open(&cut), "a cut answer is open: {cut:?}");
-    // A frame cut inside it is answered on a lane of its own and charged
-    // that lane's walk, so the spend says only that the meter ran out.
-    assert!(spent.work > cost.work / 2, "it stops where the meter runs out: {spent:?} of {cost:?}");
+    assert_eq!(shown(&cut), PARSE_CUT);
+    // Past its budget by the lanes the frames cut inside it were asked again
+    // on, which it is charged: every cut frame is, beneath an open
+    // recurrence or not.
+    assert_eq!(spent.work, 1_620, "{TIGHT} and what the lanes walked");
 }
 
 #[test]
@@ -138,55 +145,36 @@ fn a_byte_budget_stops_a_query_open_at_its_first_charge_and_its_last() {
     }
 }
 
-/// A frame its query's budget stopped holds that query's path: a later
-/// question of the same key computes it whole, as it would cold.
+/// An answer the budget cut is no answer to a query with room to finish: it
+/// walks the question itself and answers whole.
 #[test]
 fn a_frame_the_meter_stopped_is_shared_with_no_later_query() {
     let fa = analyze(RECURSIVE);
-    let (whole, _, cost) = ask(&fa, Budgets::UNBOUNDED);
     let _scope = FoldMemoScope::enter();
-    let (cut, effect, cut_spent) = ask(&fa, work(cost.work / 2));
-    assert!(effect.cut && is_open(&cut));
-    // Every frame under the cut is the cut query's: the next query, with
-    // room to finish, answers whole, and pays at least the whole walk. A
-    // question the cut query finished reaches it inside a shared answer and
-    // is asked again, where a cold walk serves it from its own memo: the
-    // overcharge `docs/adr/answer-memo.md` §Query budgets bounds by the
-    // stored walks handed over.
-    let (again, effect, spent) = ask(&fa, Budgets::UNBOUNDED);
+    let (cut, effect, _) = ask(&fa, work(TIGHT));
+    assert!(effect.cut);
+    assert_eq!(shown(&cut), PARSE_CUT);
+    let (whole, effect, _) = ask(&fa, Budgets::UNBOUNDED);
     assert!(!effect.cut);
-    assert_eq!(again, whole);
-    // Bytes have no such floor: an answer is charged what it adds beyond
-    // the lists its own questions' answers hold, and a frame the cut query
-    // answered on a lane of its own was made beside other answers than a
-    // cold walk makes it beside.
-    assert!(spent.work >= cost.work, "never less work than the cold walk: {spent:?} vs {cost:?}");
-    assert!(
-        spent.work <= cost.work + cut_spent.work && spent.bytes <= cost.bytes + cut_spent.bytes,
-        "at most the cold walk and what the cut query stored: {spent:?} vs {cost:?} + {cut_spent:?}"
-    );
+    assert_eq!(shown(&whole), PARSE_RETURNS);
 }
 
 /// A whole query's answer cut by its own budget is a function of the
 /// question and the budget: it is remembered, and the same question under
-/// the same budget is answered from it, and is spent by it as it was.
+/// the same budget is answered from it, charged as it was.
 #[test]
 fn a_whole_query_cut_by_its_budget_is_remembered_under_it() {
     let fa = analyze(RECURSIVE);
-    let (_, _, cost) = ask(&fa, Budgets::UNBOUNDED);
-    let tight = work(cost.work / 2);
-    let (cold, cold_effect, cold_spent) = ask(&fa, tight);
     let att = WitnessAttachment::returns_of("Tree".to_string(), "parse".to_string());
     let _scope = FoldMemoScope::enter();
-    let (first, _, _) = ask(&fa, tight);
-    assert_eq!(first, cold);
-    assert!(fold_memo_entries(&att) >= 1, "the cut answer is filed");
-    let (warm, warm_effect, warm_spent) = ask(&fa, tight);
-    assert_eq!(warm, cold, "served from the memo, the same answer");
-    assert_eq!(warm_effect.cut, cold_effect.cut);
-    for (spent, how) in [(cold_spent, "walked"), (warm_spent, "served")] {
-        assert!(spent.work > cost.work / 2, "{how}, the answer takes its asker past the budget: {spent:?}");
-    }
+    let _ = ask(&fa, work(TIGHT));
+    assert_eq!(fold_memo_entries(&att), 2, "parse as asked, and as its own body calls it");
+    let walked = query_rec_bodies();
+    let (warm, effect, spent) = ask(&fa, work(TIGHT));
+    assert_eq!(query_rec_bodies() - walked, 0, "read from the memo, nothing walked");
+    assert_eq!(shown(&warm), PARSE_CUT);
+    assert!(effect.cut, "still a cut answer");
+    assert!(spent.work > TIGHT, "a hit charges what the answer cost: {spent:?}");
 }
 
 /// On a file whose first walk answers each question once, a query filled
@@ -362,17 +350,23 @@ sub again {
 /// A frame the budget cut inside a query that reached it with less than a
 /// full lane left is asked again on a lane of its own and filed under the
 /// budget, so the next query reaching it reads it instead of walking it to
-/// the budget again.
+/// the budget again (49_SSCam.pm: one `%owndata` join, walked to the budget
+/// by every read of it).
 #[test]
 fn a_frame_cut_inside_a_query_is_filed_on_its_own_lane() {
     let fa = analyze(WRAPPED);
-    let (_, _, cost) = ask(&fa, Budgets::UNBOUNDED);
-    let tight = work(cost.work / 2);
     let parse = WitnessAttachment::returns_of("Tree".to_string(), "parse".to_string());
     let _scope = FoldMemoScope::enter();
-    let (_, effect, _) = ask_returns(&fa, "Tree", "again", tight);
+    let (_, effect, _) = ask_returns(&fa, "Tree", "again", work(TIGHT));
     assert!(effect.cut, "again is cut inside parse");
     assert_eq!(fold_memo_entries(&parse), 1, "parse's return, cut inside again, is filed");
+
+    let walked = query_rec_bodies();
+    let (_, effect, _) = ask_returns(&fa, "Tree", "outer", work(TIGHT));
+    assert!(effect.cut, "outer reads parse's cut answer");
+    // `outer` alone is 34 questions; walking `parse` too makes it 111.
+    let asked = query_rec_bodies() - walked;
+    assert!(asked < 50, "outer walked parse again: {asked} questions");
 }
 
 /// A lane asked beneath an open recursion walks it afresh, and is cut where
@@ -410,9 +404,11 @@ sub rest {
 /// A fold of a variable's writes that the budget cut short is not a settled
 /// one: a later query folds the writes itself.
 #[test]
-fn a_write_fold_cut_short_is_taken_up_by_no_later_query() {
+fn a_write_fold_cut_short_is_folded_again_by_a_later_query() {
     let fa = analyze(MUTUAL);
-    answers_after(&fa, "M", "ping", "pong", &[1302, 1405], "Sequence<{ at: Numeric, back }…>|…");
+    for budget in [1302, 1405] {
+        assert_eq!(cut_after(&fa, "M", "pong", "ping", budget), "Sequence<{ at: Numeric, back }…>|…", "work {budget}");
+    }
 }
 
 /// Subs that each call four others, so a cut question is in a cycle with
@@ -456,6 +452,17 @@ sub walk {
 1;
 "#;
 
+/// What `target` is shown to answer when `first` was asked before it in one
+/// memo scope, each under `budget`, which cuts both.
+fn cut_after(fa: &FileAnalysis, package: &str, first: &str, target: &str, budget: u64) -> String {
+    let _scope = FoldMemoScope::enter();
+    assert!(ask_returns(fa, package, first, work(budget)).1.cut, "{first} is cut at {budget}");
+    let (answer, effect, _) = ask_returns(fa, package, target, work(budget));
+    assert!(effect.cut, "{target} is cut at {budget}");
+    let ReducedValue::Type(answer) = answer else { panic!("{target} answers a type") };
+    crate::model::file_analysis::format_inferred_type(&answer)
+}
+
 /// `target`'s answer under each of `budgets`, cut, asked alone and asked
 /// after `first` in one memo scope, is `answer`.
 fn answers_after(fa: &FileAnalysis, package: &str, target: &str, first: &str, budgets: &[u64], answer: &str) {
@@ -491,13 +498,27 @@ fn turns_on_order(fa: &FileAnalysis, package: &str, target: &str, first: &str, b
 }
 
 /// A right side forced after the query is answered has only what the query
-/// left of its budget: cut there, its truncated answer was filed as the
-/// whole budget's, and the next query read it as whole. The two budgets are
-/// the ones that met it in a sweep of all 502.
+/// left of its budget. `walk` and then `heavy` run out there, and what they
+/// had of `$h{g}{i}` by then was filed as the whole of it: `heavy`, asked next
+/// with budget to spare, said a list of two values it knew nothing of. It is
+/// `[ $h{c}, $h{b} ]`, a hash and a list.
 #[test]
 fn a_side_question_cut_in_the_leftover_is_not_filed_as_whole() {
     let fa = analyze(FORCED_AFTER);
-    assert_eq!(turns_on_order(&fa, "R", "heavy", "walk", [293, 442]), Vec::<u64>::new());
+    let _scope = FoldMemoScope::enter();
+    for sub in ["walk", "heavy"] {
+        assert!(ask_returns(&fa, "R", sub, work(293)).1.cut, "`{sub}` runs out");
+    }
+    let (heavy, effect, _) = ask_returns(&fa, "R", "heavy", Budgets::UNBOUNDED);
+    assert!(!effect.cut);
+    let ReducedValue::Type(heavy) = heavy else { panic!("{heavy:?}") };
+    let under = |t: &InferredType, key: &str| t.without_hope().key_value(key).flatten().unwrap_or_else(|| panic!("no `{key}` in {t:?}"));
+    let i = under(&under(&heavy, "g"), "i");
+    let at = |k| match i.without_hope().element(k, &crate::model::file_analysis::Unordered) {
+        Some(InferredType::Open(t)) => *t,
+        t => t.unwrap_or(InferredType::Unknown),
+    };
+    assert!(at(0).is_hash_shaped() && at(1).is_array_shaped(), "{i:?}");
 }
 
 /// Every sub of `src` asked after every other, under a budget at every

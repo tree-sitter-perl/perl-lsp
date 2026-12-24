@@ -979,18 +979,14 @@ pub(crate) const PASS_MIN_CHAIN: usize = 32;
 pub(crate) struct ResolvePass<'a>(std::marker::PhantomData<&'a FileAnalysis>);
 
 impl<'a> ResolvePass<'a> {
-    /// `None` when `module_index` is present, when the file has no chain
-    /// long enough to pay for the bookkeeping (`PASS_MIN_CHAIN`), or when the
-    /// build memos are off (`build_memos_disabled`): every top-level
-    /// resolution then starts from an empty memo.
+    /// `None` when `module_index` is present, and when the file has no
+    /// chain long enough to pay for the bookkeeping (`PASS_MIN_CHAIN`): every
+    /// top-level resolution then starts from an empty memo.
     pub(crate) fn open(
         analysis: &'a FileAnalysis,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Option<Self> {
-        if module_index.is_some()
-            || analysis.refs.longest_call_chain() < PASS_MIN_CHAIN
-            || crate::model::witnesses::build_memos_disabled()
-        {
+        if module_index.is_some() || analysis.refs.longest_call_chain() < PASS_MIN_CHAIN {
             return None;
         }
         RESOLVE_PASSES.with(|p| p.set(p.get() + 1));

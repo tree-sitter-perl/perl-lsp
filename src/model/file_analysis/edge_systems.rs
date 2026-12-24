@@ -16,9 +16,9 @@ const MOST_PLACES: u32 = 64;
 /// How many times over a file's facts may be written out as equations before
 /// its answers say no more than the facts do. Keys that share one system (a
 /// file variable every sub writes) each write all of it, so their digests
-/// move together, and taking them is quadratic. Perl's library (1,151 files,
-/// 2026-12-23) writes at most 2 times over in a file of any size, 4 in the
-/// smallest; the shared shape (`SharedLexicalArms`) 93 times.
+/// move together, and taking them is quadratic. Of 8,621 real Perl files
+/// (2026-12-24: Perl's library, the gold modules, BMO, Znuny) two of Znuny's
+/// largest write more than this, 8 and 14 times over.
 const MOST_COPIES: usize = 8;
 
 /// What a file answers under every key another file can ask
@@ -77,7 +77,7 @@ impl FileAnalysis {
         for s in self.symbols() {
             if matches!(s.kind, SymKind::Sub | SymKind::Method) && s.package.is_none() && !matches!(s.detail, SymbolDetail::Sub { lexical: true, .. }) {
                 let att = WitnessAttachment::Symbol(s.id);
-                take(&att, ConclusionKey::SubByName(s.name.clone()));
+                take(&att, ConclusionKey::SubByName(reads.told_apart(self.symbols(), s).unwrap_or_else(|| s.name.clone())));
                 asked.insert(att);
                 if shapes.spent() {
                     return None;
@@ -106,7 +106,11 @@ impl FileAnalysis {
         let mut next = 0;
         while let Some(att) = { let k = reads.keys.borrow().get(next).cloned(); k } {
             next += 1;
-            if let Some(key) = ConclusionKey::from_attachment(&att).filter(|_| asked.insert(att.clone())) {
+            let key = match &att {
+                WitnessAttachment::Symbol(sid) => reads.told_apart(self.symbols(), &self.symbols()[sid.0 as usize]).map(ConclusionKey::SubByName),
+                att => ConclusionKey::from_attachment(att),
+            };
+            if let Some(key) = key.filter(|_| asked.insert(att.clone())) {
                 take(&att, key);
                 if shapes.spent() {
                     return None;
@@ -153,7 +157,7 @@ struct Shapes {
     /// `None`: a place or a count past `MOST_PLACES` is read.
     places: Option<u32>,
     arities: Vec<u32>,
-    /// How many equations the rows so far wrote, and the most they may.
+    /// How much the rows so far wrote (`Equations::written`), and the most they may.
     written: std::cell::Cell<usize>,
     most: usize,
 }
@@ -218,7 +222,7 @@ impl Shapes {
             let mut take = |arity: Option<u32>, demand: Option<CallDemand>| -> Option<Binders> {
                 let shape = Shape { receiver, places: arity.unwrap_or(places), arity, demand };
                 let (row, read) = ask(fa, att, site, shape, reads, solved, said, spell);
-                self.written.set(said.read());
+                self.written.set(said.written());
                 match row {
                     StoredRow::System(answer) => rows.push(answer),
                     StoredRow::Nothing => {}
