@@ -1195,6 +1195,36 @@ pub fn solve_frame(name: u32, body: &InferredType, order: &dyn TypeOrder, untype
     Ok((frame, it.collect()))
 }
 
+/// Whether `a` is a question no index has answered yet.
+fn is_unanswered(a: &Aux) -> bool {
+    matches!(&a.op, AuxOp::Ask(ask) if ask.answer.is_none())
+}
+
+/// What the question `name` is asked with, its receiver first; `None` where
+/// `name` is no question.
+pub fn asked_with(name: u32) -> Option<Vec<InferredType>> {
+    aux_of(name).filter(|a| matches!(a.op, AuxOp::Ask(_))).map(|a| aux_terms(&a).into_iter().cloned().collect())
+}
+
+/// Whether `t` reaches a question.
+pub fn holds_a_question(t: &InferredType) -> bool {
+    aux_reached(t).iter().any(|k| asked_with(*k).is_some())
+}
+
+/// The most equations a loop is left to its reader with, who solves them
+/// once for each question that comes to them. In a larger one an answer of
+/// another file reads as anything (Math::BigFloat's `new` calls most of its
+/// file, and most of that calls back through three others).
+const MOST_LEFT_OPEN: usize = 64;
+
+/// Whether the system of the frame `name`, whose body is `body`, reads a
+/// question no index has answered, and is small enough to leave to a reader
+/// with one.
+pub fn left_to_its_reader(name: u32, body: &InferredType) -> bool {
+    let inside = system(name, body);
+    inside.len() <= MOST_LEFT_OPEN && AUX.with(|a| inside.iter().any(|k| a.borrow().get(k).is_some_and(is_unanswered)))
+}
+
 /// How much of a value a walk for receivers takes: the value itself, or
 /// every value it holds as well.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1679,7 +1709,10 @@ fn system_indexed(name: u32, body: &InferredType) -> Vec<u32> {
                 let mut from: HashMap<u32, u32> = HashMap::from_iter([(k, k)]);
                 let mut stack = vec![k];
                 while let Some(at) = stack.pop() {
-                    let mut out = false;
+                    // A question nobody has answered yet waits on its reader:
+                    // solved with what it is asked of, it would read as
+                    // anything and never be asked.
+                    let mut out = a.map.get(&at).is_some_and(is_unanswered);
                     for &n in names_of(at).unwrap_or_default().iter().filter(|n| !seed(n)) {
                         match found.get(&n) {
                             Some(true) => out = true,

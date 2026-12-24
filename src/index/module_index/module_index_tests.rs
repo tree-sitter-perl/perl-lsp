@@ -4286,3 +4286,49 @@ fn a_call_passed_to_a_call_counts_the_places_it_gives_with_rows_on() {
     }
 }
 
+/// What `body`, a method of `Shop::Dom`, answers a reader in another file
+/// through `Shop::Dom`'s stored row, where `Shop::Col` lies in a third file.
+fn answered_across_files(body: &str) -> String {
+    let dom = format!(
+        "package Shop::Dom;\nuse Shop::Col;\nsub new {{ my $class = shift; return bless {{}}, $class }}\nsub k {{ 5 }}\n\
+         sub made {{ my $s = shift; {body} }}\n1;\n"
+    );
+    let col = "package Shop::Col;\nsub new { my $class = shift; return bless { a => [@_] }, $class }\n1;\n";
+    let idx = index_keeping_rows_in_memory();
+    for m in [parse_source_to_cached(&dom, "Shop::Dom"), parse_source_to_cached(col, "Shop::Col")] {
+        idx.register_workspace_module(m.path.to_path_buf(), Arc::clone(&m.analysis));
+    }
+    let reader = parse_source_to_cached("use Shop::Dom;\nmy $o = Shop::Dom->new;\nmy $r = $o->made();\n$r;\n1;\n", "Reader");
+    let at = crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(3, 0));
+    let got = reader.analysis.inferred_type_via_bag_ctx("$r", at, Some(&idx));
+    got.map_or("nothing".into(), |t| crate::model::file_analysis::format_inferred_type(&t))
+}
+
+/// A stored row leaves a call into a third file to its reader. Asked with a
+/// value that goes round a loop, the loop is solved first and the call asked
+/// then: solved along with the loop it would read as anything, never asked.
+#[test]
+fn a_call_with_a_loops_value_is_asked_of_the_third_file() {
+    for body in [
+        "return Shop::Col->new(map { $s->k } @_)",
+        "return Shop::Col->new(items => [map { $s->k } @_])",
+        "my %a = @_; $a{$_} = 1 for qw(a b); return Shop::Col->new($a{a})",
+        "my @a = @_; $a[$_] = 1 for 0..$#a; return Shop::Col->new($a[0])",
+        "my $n = shift; $n = $n->{next} while $n->{next}; return Shop::Col->new($n)",
+    ] {
+        assert_eq!(answered_across_files(body), "Shop::Col", "{body}");
+    }
+}
+
+/// A slot written only while it is empty reads itself, so its value is a loop
+/// over what the third file answers, and the reader's to solve.
+#[test]
+fn a_slot_filled_once_holds_what_the_third_file_makes() {
+    for body in [
+        "$s->{n} = Shop::Col->new unless $s->{n}; return $s->{n}",
+        "return $s->{n} if $s->{n}; my $c = Shop::Col->new; $s->{n} = $c; return $c",
+        "our %C; return $C{$_[0]} ||= Shop::Col->new",
+    ] {
+        assert_eq!(answered_across_files(body), "Shop::Col|…", "{body}");
+    }
+}
