@@ -166,6 +166,58 @@ fn a_read_past_guarded_writes_reads_each_write_a_bounded_number_of_times() {
     }
 }
 
+/// Deterministic cost pin: `… if $o->{a}` reads `$o` in a test spelled past
+/// the statement it decides, so the read skips that statement. It stands on
+/// the join past the line before, as any read there does; laying every
+/// earlier line's joins and key reads over it again is cubic in the lines.
+#[test]
+fn a_read_that_skips_its_statement_reads_the_window_too() {
+    let cost = |lines| {
+        let mut src = String::from("package G;\nsub f { my ($o) = @_; my @l;\n");
+        for i in 0..lines {
+            src.push_str(&format!("push @l, {{ k{i} => 1 }} if $o->{{a{i}}};\n"));
+        }
+        src.push_str("return $l[-1];\n}\n1;\n");
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+        let tree = parser.parse(&src, None).unwrap();
+        let fa = crate::build::builder::build(&tree, src.as_bytes());
+        let _scope = FoldMemoScope::enter();
+        let before = materialize_reads();
+        for r in fa.refs().iter().filter(|r| r.target_name == "$o") {
+            fa.inferred_type_via_bag_ctx("$o", r.read_point(), None);
+        }
+        materialize_reads() - before
+    };
+    let (short, long) = (cost(40), cost(80));
+    assert!(short > 0, "nothing was read");
+    assert!(long < short * 3, "40 lines read {short} witnesses, 80 read {long}: superlinear");
+}
+
+/// A read that skips a statement stands on the latest write before that
+/// statement, and on one between the statement and the read: a write the
+/// statement makes has not run.
+#[test]
+fn a_window_stands_on_the_latest_write_the_read_does_not_skip() {
+    let mut bag = WitnessBag::new();
+    for row in 0..20 {
+        bag.push(witness(var(), WitnessPayload::Reset, at(row, 0), at(row, 0)));
+        bag.push(witness(var(), WitnessPayload::InferredType(BagType(InferredType::ClassName(format!("C{row}")))), at(row, 0), at(row, 0)));
+    }
+    let stands = |skips| {
+        let point = ReadPoint { at: at(10, 5), skips };
+        let latest = bag.live_floor(&var(), point).map(|f| f.latest.row);
+        let seen: Vec<usize> = bag.live_at(&var(), point).unwrap().iter().map(|w| w.span.start.row).collect();
+        (latest, seen)
+    };
+    let rows = |from, to| Some(Span { start: at(from, 0), end: at(to, 4) });
+    assert_eq!(stands(None), (Some(10), vec![0, 10, 10]));
+    assert_eq!(stands(rows(10, 10)), (Some(9), vec![0, 9, 9]));
+    assert_eq!(stands(rows(8, 10)), (Some(7), vec![0, 7, 7]));
+    assert_eq!(stands(rows(8, 9)), (Some(10), vec![0, 10, 10]));
+    assert_eq!(stands(rows(0, 9)), (None, vec![10, 10]), "nothing before the latest is left to retire");
+}
+
 fn perl_uses(uses: usize) -> String {
     let mut src = String::from("package G; sub new { bless {}, shift } sub foo {}\nsub init { my $self = shift;\n");
     for i in 0..uses {
@@ -201,7 +253,7 @@ fn the_latest_write_is_the_same_through_the_index() {
     let mut indexed = 0;
     for seed in 0..400 {
         let bag = random_bag(seed);
-        indexed += usize::from(bag.live_at(&att, at(20, 0)).is_some());
+        indexed += usize::from(bag.live_at(&att, ReadPoint::position(at(20, 0))).is_some());
         for row in 0..18usize {
             for skips in [None, Some(Span { start: at(row.saturating_sub(2), 0), end: at(row, 9) })] {
                 let point = ReadPoint { at: at(row, 1), skips };

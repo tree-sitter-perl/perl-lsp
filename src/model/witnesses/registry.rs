@@ -1350,8 +1350,8 @@ pub(crate) fn without_fold_memo<R>(f: impl FnOnce() -> R) -> R {
 /// hop is charged what it reads, so a read past N writes costs the window,
 /// not N.
 fn frame_window<'b>(bag: &'b WitnessBag, q: &ReducerQuery) -> Option<Vec<&'b Witness>> {
-    let point = q.keyed().point.filter(|p| p.skips.is_none())?;
-    q.attachment.is_temporal().then(|| bag.live_at(q.attachment, point.at)).flatten()
+    let point = q.keyed().point?;
+    q.attachment.is_temporal().then(|| bag.live_at(q.attachment, point)).flatten()
 }
 
 impl Drop for FoldMemoScope<'_> {
@@ -5994,7 +5994,7 @@ impl ReducerRegistry {
         // `cone_exact`, formalisms Solver/Residual.lean). A loop head's
         // equation is the program's, not the reads': a retired write that
         // was the only one asking it means the head is built incompletely.
-        let floor = point.filter(|p| p.skips.is_none()).and_then(|p| bag.live_floor(q.attachment, p.at));
+        let floor = point.and_then(|p| bag.live_floor(q.attachment, p));
         if let Some(f) = floor {
             // Both read from the attachments' orders: a scan of every witness
             // on the place per read made a variable read N times past N
@@ -6123,9 +6123,7 @@ impl ReducerRegistry {
         state: &mut QueryState,
         point: Option<ReadPoint>,
     ) -> Vec<Witness> {
-        // The index orders by position alone; a read that skips a statement
-        // takes the full list, so the window sees which facts it skips.
-        if let Some(live) = point.filter(|p| p.skips.is_none()).and_then(|p| bag.live_at(q.attachment, p.at)) {
+        if let Some(live) = point.and_then(|p| bag.live_at(q.attachment, p)) {
             let (out, silenced) = state.noting_silenced(|state| self.materialize_raw(bag, q, state, live, false));
             // A join that answers nothing hands its point back to the write
             // before it, which the window dropped: the whole read decides.
@@ -7257,7 +7255,7 @@ impl ReducerRegistry {
         }
         let mut chain: Vec<Point> = Vec::new();
         loop {
-            let Some(live) = bag.live_at(&whole, at) else { break };
+            let Some(live) = bag.live_at(&whole, ReadPoint::position(at)) else { break };
             let call_join = live.iter().rev().find_map(|w| match &w.payload {
                 WitnessPayload::Edge(j @ WitnessAttachment::Join { place: p, role: super::JoinRole::Writes, .. }) if **p == *place => Some(j),
                 _ => None,

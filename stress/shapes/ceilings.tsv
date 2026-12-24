@@ -11,7 +11,13 @@
 # their cube if each place tested walks them again. The write-chain curve is
 # the same test writing in each term: its places join where the whole test
 # ends, and a join in each prefix holding them would be the cube.
+# The modifiers curve gates the facts a read takes from its place: linear where
+# a test spelled past its statement stands on the last join as any read does,
+# and the cube where it lays every earlier line's facts again.
 # case	verb	max_work	counter
+modifiers-16	--check	3100	materialize.witnesses_read
+modifiers-64	--check	13000	materialize.witnesses_read
+modifiers-256	--check	50000	materialize.witnesses_read
 and-chain-16	--check	270	joins.test_paths
 and-chain-64	--check	3000	joins.test_paths
 and-chain-256	--check	43000	joins.test_paths
