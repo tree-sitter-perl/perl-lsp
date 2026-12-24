@@ -100,3 +100,6 @@ ChainLit	--check	work.steps
 ChainLit	--check	work.bytes
 ManyUses	--check	work.steps
 ManyUses	--check	work.bytes
+ManyClasses	--check	hop.
+ManyClasses	--check	work.steps
+ManyClasses	--check	work.bytes

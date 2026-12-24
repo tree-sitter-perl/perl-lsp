@@ -12,16 +12,8 @@ use super::*;
 struct Classes;
 
 impl TypeOrder for Classes {
-    fn isa(&self, child: &str, ancestor: &str) -> bool {
-        child == ancestor || (ancestor == "A" && matches!(child, "B" | "C"))
-    }
-
-    fn common_class(&self, classes: &[&str]) -> Option<String> {
-        let (first, rest) = classes.split_first()?;
-        if rest.iter().all(|c| c == first) {
-            return Some(first.to_string());
-        }
-        classes.iter().all(|c| self.isa(c, "A")).then(|| "A".to_string())
+    fn ancestry(&self, class: &str) -> Ancestry {
+        Ancestry::of(class, matches!(class, "B" | "C").then(|| "A".to_string()))
     }
 
     fn holds(&self, rule: Subsumption) -> bool {
@@ -38,12 +30,8 @@ impl TypeOrder for Classes {
 struct Maps;
 
 impl TypeOrder for Maps {
-    fn isa(&self, child: &str, ancestor: &str) -> bool {
-        Classes.isa(child, ancestor)
-    }
-
-    fn common_class(&self, classes: &[&str]) -> Option<String> {
-        Classes.common_class(classes)
+    fn ancestry(&self, class: &str) -> Ancestry {
+        Classes.ancestry(class)
     }
 
     fn holds(&self, rule: Subsumption) -> bool {
@@ -995,13 +983,9 @@ impl TypeOrder for Counted {
         false
     }
     fn note_early_cut(&self) {}
-    fn isa(&self, child: &str, ancestor: &str) -> bool {
+    fn ancestry(&self, class: &str) -> Ancestry {
         self.0.set(self.0.get() + 1);
-        child == ancestor || (ancestor == "Base" && child.strip_prefix('K').is_some_and(|i| i.ends_with('0')))
-    }
-
-    fn common_class(&self, classes: &[&str]) -> Option<String> {
-        crate::solver::order::Unordered.common_class(classes)
+        Ancestry::of(class, class.strip_prefix('K').is_some_and(|i| i.ends_with('0')).then(|| "Base".to_string()))
     }
 
     fn holds(&self, rule: Subsumption) -> bool {
@@ -1053,8 +1037,8 @@ fn a_join_over_a_part_does_not_weigh_the_parts_values_again() {
     let order = Counted(Default::default());
     let kinds: Vec<_> = (0..n).map(|i| class(format!("K{i}"))).collect();
     let part = join_part(&kinds, &order).expect("values");
-    assert!(order.0.get() <= 4 * n * n, "{} questions to join {n} classes", order.0.get());
+    assert_eq!(order.0.get(), n, "a question for each class");
     order.0.set(0);
     join_with_part(&[class("Other".into()), part], &order);
-    assert!(order.0.get() <= 8 * n, "{} questions to join one more", order.0.get());
+    assert_eq!(order.0.get(), n + 1, "one for each class held, and one for `Other`");
 }

@@ -58,13 +58,9 @@ pub(super) struct Passing {
     joins: Vec<(Of, Held)>,
 }
 
-/// Says a join of many is under way: two arms join only where one is held,
-/// and only [`Passing::begin`] makes one.
-pub(super) struct Underway(());
-
 impl Passing {
-    pub(super) fn begin(hope: N, number: Option<N>) -> (Passing, Underway) {
-        (Passing { hope, number, joins: Vec::new() }, Underway(()))
+    pub(super) fn begin(hope: N, number: Option<N>) -> Passing {
+        Passing { hope, number, joins: Vec::new() }
     }
 
     /// Whether no two slots have met.

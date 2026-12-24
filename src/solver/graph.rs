@@ -17,8 +17,9 @@
 //! finite set of cells and every change raises a bounded rank (`rank`):
 //! the rounds end without a cap.
 
-use super::arms::{Arms, Laid};
-use super::mix::{is_passing, Passing, Underway};
+use super::arms::{Arms, Laid, Named, Underway};
+use super::order::Ancestry;
+use super::mix::{is_passing, Passing};
 use std::collections::BTreeSet;
 use super::ty::Ty;
 use super::{HashMap, HashSet};
@@ -980,13 +981,16 @@ pub struct Core {
     /// grows, and only before a join meets both classes, so no memo entry
     /// was made under a different answer.
     isa: HashSet<(Name, Name)>,
-    /// The classes below each class, for `rank`: `isa` closed over the
-    /// classes between. A join asks of the classes it meets, so a chain of
-    /// three can be known by its two links alone, and an object of the top
-    /// one must still weigh more than one of the middle one.
+    /// The classes below each class, off `isa`: what an object of it takes
+    /// in, for `rank`.
     below_class: HashMap<Name, HashSet<Name>>,
-    /// Every pair of classes the holder has answered, either way.
-    isa_asked: HashMap<(Name, Name), bool>,
+    /// `below_class` read the other way.
+    above_class: HashMap<Name, HashSet<Name>>,
+    /// Each class the holder has told of.
+    ancestry: HashMap<Name, Ancestry>,
+    /// The classes told of that inherit from each class, itself told of or
+    /// not: how a class told of late finds those below it.
+    heirs: HashMap<Name, Vec<Name>>,
     /// What the join asks of each atom in `opaque`, answered once
     /// (`keep_opaque`).
     opaque_facts: HashMap<Name, OpaqueFacts>,
@@ -1395,7 +1399,6 @@ impl Store {
         // Lean's Solver/Incremental.lean proves, and the I1 check at the
         // end evaluates every cell whole against the settled store.
         let incremental = !check_mono;
-        let mut joins = JoinsTold::default();
         let mut rounds = 0u64;
         self.bring_parts_current(&[], &cells.clone(), &mut rd, &mut cells);
         (pos.len()..cells.len()).for_each(|i| {
@@ -1426,8 +1429,8 @@ impl Store {
                     continue;
                 }
                 let (op, work) = match (&self.core.ops[c as usize], incremental) {
-                    (Op::Join(_), true) if joins.met(c) => {
-                        let moved = joins.take(c);
+                    (Op::Join(_), true) if rd.joins.met(c) => {
+                        let moved = rd.joins.take(c);
                         (self.core.join_members(&self.vals, c, &moved), 1 + moved.len() as u64)
                     }
                     (Op::Join(set), true) => {
@@ -1437,7 +1440,7 @@ impl Store {
                         members.dedup();
                         let work = eval_work(&members, &[]);
                         rd.note(&self.core.frozen, c, members, vec![]);
-                        joins.meet(c);
+                        rd.joins.meet(c);
                         (op, work)
                     }
                     _ => {
@@ -1486,21 +1489,17 @@ impl Store {
             if pending.is_empty() && due.is_empty() && made.is_empty() {
                 break;
             }
-            let mut woken: Vec<(N, Vec<N>)> = Vec::with_capacity(pending.len());
-            for (c, v) in &pending {
-                woken.push((*c, rd.woken(*c, changed_keys(&self.vals[*c as usize], v, self.core.cfg.rules.list_into_map).as_deref())));
-                self.commit(*c, v.clone());
-            }
+            let mut woken: Vec<N> = Vec::new();
             let moved: Vec<N> = pending.iter().map(|(c, _)| *c).collect();
-            let more = cells.len();
-            woken.extend(self.bring_parts_current(&moved, &made, &mut rd, &mut cells));
-            for (c, readers) in &woken {
-                joins.tell(*c, readers);
+            for (c, v) in pending {
+                woken.extend(self.commit(c, v, &mut rd));
             }
+            let more = cells.len();
+            woken.extend(self.bring_parts_current(&moved, &made, &mut rd, &mut cells).readers);
             (more..cells.len()).for_each(|i| {
                 pos.insert(cells[i], i);
             });
-            let mut readers: Vec<N> = woken.into_iter().flat_map(|(_, rs)| rs).filter(|r| pos.contains_key(r)).collect();
+            let mut readers: Vec<N> = woken.into_iter().filter(|r| pos.contains_key(r)).collect();
             readers.sort_unstable();
             readers.dedup();
             // The walk is paid by the evaluations since the last one, so
@@ -1596,8 +1595,8 @@ impl Store {
     /// is its members read together: left to a round it would tell of them a
     /// round late, and a join that heard of others first may have been cut.
     /// A cell the join of two members makes is evaluated here, and is the
-    /// SCC's from now on. What changed, each with who read it before.
-    fn bring_parts_current(&mut self, moved: &[N], made: &[N], rd: &mut Readers, cells: &mut Vec<N>) -> Vec<(N, Vec<N>)> {
+    /// SCC's from now on.
+    fn bring_parts_current(&mut self, moved: &[N], made: &[N], rd: &mut Readers, cells: &mut Vec<N>) -> Moved {
         // the members to take in, `None` for all of them
         let mut due: std::collections::BTreeMap<N, Option<Vec<N>>> = Default::default();
         due.extend(made.iter().filter(|&&p| self.live(p) && self.core.is_part(p)).map(|&p| (p, None)));
@@ -1609,7 +1608,7 @@ impl Store {
             }
         };
         moved.iter().for_each(|&m| tell(self, &mut due, m));
-        let mut out = vec![];
+        let mut out = Moved::default();
         while let Some((p, some)) = due.pop_first() {
             let members = some.unwrap_or_else(|| self.core.ops[p as usize].operands(&self.core.sites));
             self.core.charge(1 + members.len() as u64, 0);
@@ -1634,14 +1633,13 @@ impl Store {
             self.flush();
             for (c, v) in born {
                 if v != self.vals[c as usize] {
-                    self.commit(c, v);
-                    out.push((c, vec![]));
+                    out.readers.extend(self.commit(c, v, rd));
+                    out.cells.push(c);
                 }
             }
             if acc != self.vals[p as usize] {
-                let keys = changed_keys(&self.vals[p as usize], &acc, self.core.cfg.rules.list_into_map);
-                out.push((p, rd.woken(p, keys.as_deref())));
-                self.commit(p, acc);
+                out.readers.extend(self.commit(p, acc, rd));
+                out.cells.push(p);
                 tell(self, &mut due, p);
             }
         }
@@ -1650,7 +1648,11 @@ impl Store {
 
     /// `S[c] := v`, a change: the rank must rise, and with the I1 check on,
     /// every slot the value needs inhabited names a cell with a value.
-    fn commit(&mut self, c: N, v: Val) {
+    /// Tells every join that took `c` in, and answers who had read it: the
+    /// one writer of a value in a settle, as a change no join hears of is
+    /// missing from it for good (Lean: `Told.untold_wrong`).
+    fn commit(&mut self, c: N, v: Val, rd: &mut Readers) -> Vec<N> {
+        let keys = changed_keys(&self.vals[c as usize], &v, self.core.cfg.rules.list_into_map);
         let old = &self.vals[c as usize];
         let (ro, rn) = (self.core.rank(old), self.core.rank(&v));
         assert!(rn > ro, "rank did not rise at n{c} ({:?}): {ro:?} -> {rn:?}\n  old {old:?}\n  new {v:?}", self.core.ops[c as usize]);
@@ -1675,6 +1677,7 @@ impl Store {
                 }
             }
         }
+        rd.moved(c, keys.as_deref())
     }
 
     /// The cells of a settle are final. One nothing reaches may hold a value
@@ -1761,12 +1764,11 @@ impl Store {
                 let before = changed.len();
                 for (c, acc) in accs {
                     if acc != self.vals[c as usize] {
-                        self.commit(c, acc);
+                        self.commit(c, acc, &mut rd);
                         changed.push(c);
                     }
                 }
-                let moved = self.bring_parts_current(&changed[before..], &parts, &mut rd, &mut cells);
-                changed.extend(moved.into_iter().map(|(c, _)| c));
+                changed.extend(self.bring_parts_current(&changed[before..], &parts, &mut rd, &mut cells).cells);
             }
             if changed.is_empty() {
                 break;
@@ -1912,6 +1914,13 @@ impl JoinsTold {
     }
 }
 
+/// The cells a step of the rounds changed, and who had read them.
+#[derive(Default)]
+struct Moved {
+    cells: Vec<N>,
+    readers: Vec<N>,
+}
+
 /// Who read what in a settle's rounds.
 #[derive(Default)]
 struct Readers {
@@ -1927,6 +1936,7 @@ struct Readers {
     /// reader costs an evaluation, a missing one a wrong answer.
     whole: HashMap<N, Vec<N>>,
     by_key: HashMap<N, HashMap<String, Vec<N>>>,
+    joins: JoinsTold,
 }
 
 impl Readers {
@@ -1952,9 +1962,10 @@ impl Readers {
         self.keyed.insert(c, keyed);
     }
 
-    /// The readers a change of `c` can change: every whole reader, and the
+    /// Tells the joins that read `c` that it moved, and answers the readers
+    /// a change of it can change: every whole reader, and the
     /// key readers of the keys whose entries changed (`None`: all of them).
-    fn woken(&self, c: N, keys: Option<&[String]>) -> Vec<N> {
+    fn moved(&mut self, c: N, keys: Option<&[String]>) -> Vec<N> {
         let mut out: Vec<N> = vec![];
         if let Some(rs) = self.whole.get(&c) {
             out.extend(rs);
@@ -1965,6 +1976,7 @@ impl Readers {
                 Some(ks) => ks.iter().filter_map(|k| m.get(k)).for_each(|rs| out.extend(rs)),
             }
         }
+        self.joins.tell(c, &out);
         out
     }
 }
@@ -2031,7 +2043,9 @@ impl Core {
             class_memo: HashMap::default(),
             isa: HashSet::default(),
             below_class: HashMap::default(),
-            isa_asked: HashMap::default(),
+            above_class: HashMap::default(),
+            ancestry: HashMap::default(),
+            heirs: HashMap::default(),
             opaque_facts: HashMap::default(),
             placeholders: HashSet::default(),
             sites: Sites::default(),
@@ -3578,7 +3592,7 @@ impl Core {
 
     /// `arms` as a value holds them: joined with each other, in one step.
     fn joined(&mut self, arms: impl IntoIterator<Item = Arm>) -> Arms {
-        self.joining(Val::default(), |core, under, acc| arms.into_iter().for_each(|a| core.insert_arm(under, &mut acc.arms, a))).arms
+        self.joining(Val::default(), |core, under, _| arms.into_iter().for_each(|a| core.insert_arm(under, a))).arms
     }
 
     /// `acc` after everything `put` joins into it: a cell for each slot of
@@ -3586,11 +3600,13 @@ impl Core {
     /// way holds every member before it, so the cells n values would make
     /// name n^2 members, each evaluated every round. Arms join arms only
     /// here (`Underway`).
-    fn joining(&mut self, mut acc: Val, put: impl FnOnce(&mut Core, &Underway, &mut Val)) -> Val {
+    fn joining(&mut self, mut acc: Val, put: impl FnOnce(&mut Core, &mut Underway, &mut Val)) -> Val {
         let number = self.atom_memo.get("Numeric").map(|n| self.resolve(*n));
-        let (passing, under) = Passing::begin(self.hope, number);
+        let passing = Passing::begin(self.hope, number);
+        let mut under = Underway::over(std::mem::take(&mut acc.arms), &passing);
         assert!(self.passing.replace(passing).is_none(), "a join of many reads nothing");
-        put(self, &under, &mut acc);
+        put(self, &mut under, &mut acc);
+        acc.arms = under.done();
         let passing = self.passing.take().expect("the join under way");
         if passing.is_empty() {
             return acc;
@@ -3632,20 +3648,23 @@ impl Core {
     /// (`norm`): a member yet to come may take in arms that would pass the
     /// cap before it, and members come in no order that means anything
     /// (Lean: `Afresh.end_cap_exact`, `fold_cap_wrong`).
-    fn join_arms(&mut self, under: &Underway, acc: &mut Val, v: &Val) {
+    /// `acc` holds what the values say beside their arms, which are `under`.
+    fn join_arms(&mut self, under: &mut Underway, acc: &mut Val, v: &Val) {
         // Top absorbs every shape, never absence
         if acc.top || v.top {
             let abs = acc.abs.join(v.abs).without_undef();
             *acc = Val { open: true, abs, arms: Arms::default(), never: false, top: true };
+            under.clear();
             return;
         }
         // the join's identity takes the other side whole where its arms are
         // a join's already: one arm, or arms in order (only a join sorts)
-        if acc.is_bottom() && !acc.never && (v.arms.len() < 2 || v.arms.is_sorted_by(|a, b| a.key_cmp(b).is_lt())) {
+        if under.is_empty() && acc.is_bottom() && !acc.never && (v.arms.len() < 2 || v.arms.is_sorted_by(|a, b| a.key_cmp(b).is_lt())) {
             let mut w = v.clone();
             if w.open {
                 w.abs = w.abs.without_undef();
             }
+            under.take(std::mem::take(&mut w.arms));
             *acc = w;
         } else {
             acc.open |= v.open;
@@ -3655,29 +3674,72 @@ impl Core {
                 acc.abs = acc.abs.without_undef();
             }
             for a in &v.arms {
-                self.insert_arm(under, &mut acc.arms, a.clone());
+                self.insert_arm(under, a.clone());
             }
         }
     }
 
-    fn insert_arm(&mut self, under: &Underway, out: &mut Arms, t: Arm) {
+    fn insert_arm(&mut self, under: &mut Underway, t: Arm) {
         // one value, one spelling, one a merge made too
         let t = self.spelled(t);
-        if self.stands_alone(&t) {
-            if cfg!(debug_assertions) {
-                for held in out.iter() {
-                    assert!(*held == t || self.precise(held, &t).is_none(), "{t:?} stands alone, yet joins {held:?}");
-                }
-            }
-            return out.place(t);
+        if under.holds(&t) {
+            return;
         }
-        out.join_in(under, t, |held, new| {
-            if self.stands_alone(held) {
+        if let Some(by) = self.named(&t) {
+            return self.insert_named(under, by, t);
+        }
+        if self.stands_alone(&t) {
+            return under.place(t);
+        }
+        under.join_in(t, |held, new| {
+            if self.stands_alone(held) || self.named(held).is_some() {
                 return None;
             }
             let made = self.precise(held, new)?;
             Some(self.spelled(made))
         });
+    }
+
+    /// What `a` is found by where it is no shape and does not stand alone.
+    fn named(&self, a: &Arm) -> Option<Named> {
+        if let Some(class) = self.class_of(a) {
+            return Some(Named::Object(class));
+        }
+        if self.is_tag(a) {
+            return Some(Named::Tag(self.names_class(a).filter(|_| self.cfg.rules.class_name_is_class).cloned()));
+        }
+        self.is_string_arm(a).then_some(Named::String)
+    }
+
+    /// Joins in an object or a string. The order `name_under` answers a pair
+    /// by, looked up: the arms above `t` take it in, or it takes in
+    /// those below.
+    fn insert_named(&mut self, under: &mut Underway, by: Named, t: Arm) {
+        let named = |a: &Arm| self.named(a);
+        let strictly = |c: &Name, up: &Name| self.isa.contains(&(c.clone(), up.clone()));
+        let below_one_here = |under: &mut Underway, c: &Name| self.above_class.get(c).into_iter().flatten().any(|up| strictly(c, up) && under.has_object(up, named));
+        match &by {
+            Named::Object(c) if under.has_object(c, named) => {}
+            Named::Object(c) => {
+                if below_one_here(under, c) {
+                    return;
+                }
+                for x in self.below_class.get(c).map_or(Vec::new(), |below| under.named_here(below, named)) {
+                    if strictly(&x, c) {
+                        under.absorb(&x);
+                    }
+                }
+                under.absorb(c);
+            }
+            Named::Tag(names) => {
+                let string = Arm::Atom("String".into());
+                if under.holds(&string) || names.as_ref().is_some_and(|c| under.has_object(c, named) || below_one_here(under, c)) {
+                    return;
+                }
+            }
+            Named::String => under.absorb_tags(named),
+        }
+        under.place_named(by, t, named);
     }
 
     /// `t` as a value holds it: in its one spelling, its lists cut and a
@@ -3737,45 +3799,51 @@ impl Core {
         self.is_string_arm(a) && !matches!(a, Arm::Atom(x) if &**x == "String")
     }
 
-    /// Takes the holder's answers for every pair of `classes` it has not
-    /// answered yet (`isa(child, ancestor)`: `TypeOrder::takes_in`), and checks the ones it has.
-    /// `false` when an answer differs from the one this store joined by:
-    /// its memos then hold joins made under another order.
-    pub fn order_classes(&mut self, classes: &[String], isa: &mut dyn FnMut(&str, &str) -> bool) -> bool {
-        for x in classes {
-            for y in classes {
-                if x == y {
-                    continue;
+    /// Orders `classes` as the holder does, each told with the classes above
+    /// it. `false` when one is told otherwise than this store joined by,
+    /// among these: its memos then hold joins made under another order.
+    pub fn order_classes(&mut self, classes: Vec<Ancestry>) -> bool {
+        let named: HashSet<&str> = classes.iter().map(Ancestry::class).collect();
+        if classes.iter().any(|c| self.ancestry.get(c.class()).is_some_and(|was| !was.same_among(c, &named))) {
+            return false;
+        }
+        for told in classes {
+            if self.ancestry.contains_key(told.class()) {
+                continue;
+            }
+            let class = Name::from(told.class());
+            for up in told.above().iter().map(|up| Name::from(up.as_str())) {
+                if self.ancestry.get(&up).is_some_and(|a| told.is_under(a)) {
+                    self.stand_below(&class, &up);
                 }
-                let key = (Name::from(x.as_str()), Name::from(y.as_str()));
-                let answer = isa(x, y);
-                match self.isa_asked.get(&key) {
-                    Some(&was) if was != answer => return false,
-                    Some(_) => {}
-                    None => {
-                        self.isa_asked.insert(key.clone(), answer);
-                        if answer {
-                            self.stand_below(&key.0, &key.1);
-                            self.isa.insert(key);
-                        }
-                    }
+                self.heirs.entry(up).or_default().push(class.clone());
+            }
+            for heir in self.heirs.get(&class).cloned().unwrap_or_default() {
+                if self.ancestry[&heir].is_under(&told) {
+                    self.stand_below(&heir, &class);
                 }
             }
+            self.ancestry.insert(class, told);
         }
         true
     }
 
     /// `child` and every class below it now stand below `ancestor` and every
-    /// class above it (`below_class`).
+    /// class above it. A walk that ran out of budget leaves out the far end
+    /// of a chain, and what one class takes in the next must hold too, or a
+    /// value could rank lower for growing (`names_rank`).
     fn stand_below(&mut self, child: &Name, ancestor: &Name) {
+        self.isa.insert((child.clone(), ancestor.clone()));
         if self.below_class.get(ancestor).is_some_and(|b| b.contains(child)) {
             return;
         }
-        let mut lower: Vec<Name> = self.below_class.get(child).into_iter().flatten().cloned().collect();
-        lower.push(child.clone());
-        self.below_class.entry(ancestor.clone()).or_default().extend(lower.iter().cloned());
-        for b in self.below_class.values_mut().filter(|b| b.contains(ancestor)) {
-            b.extend(lower.iter().cloned());
+        let with = |map: &HashMap<Name, HashSet<Name>>, c: &Name| -> Vec<Name> { map.get(c).into_iter().flatten().chain([c]).cloned().collect() };
+        let (lower, upper) = (with(&self.below_class, child), with(&self.above_class, ancestor));
+        for u in &upper {
+            self.below_class.entry(u.clone()).or_default().extend(lower.iter().cloned());
+        }
+        for l in lower {
+            self.above_class.entry(l).or_default().extend(upper.iter().cloned());
         }
     }
 
@@ -3815,23 +3883,16 @@ impl Core {
     /// strings that name different subjects: a class takes in the one that
     /// names it, so making `String` of the two would leave a string beside
     /// the class or none by which pair met first.
-    fn name_under(&mut self, x: &Arm, y: &Arm) -> bool {
-        let (c, d) = (self.class_of(x), self.class_of(y));
-        self.classed_under((x, c.as_ref()), (y, d.as_ref()))
-    }
-
-    /// `name_under`, the class of each in hand (`class_of`). A union may hold
-    /// hundreds of atoms, each met by every other, and an atom's class is
-    /// found by the whole of its text.
-    fn classed_under(&self, (x, c): (&Arm, Option<&Name>), (y, d): (&Arm, Option<&Name>)) -> bool {
+    fn name_under(&self, x: &Arm, y: &Arm) -> bool {
         if !matches!((x, y), (Arm::Atom(_) | Arm::Class(_), Arm::Atom(_) | Arm::Class(_))) || x == y {
             return false;
         }
+        let (c, d) = (self.class_of(x), self.class_of(y));
         match (c, d) {
-            (Some(c), Some(d)) => c != d && self.isa.contains(&(c.clone(), d.clone())),
+            (Some(c), Some(d)) => c != d && self.isa.contains(&(c, d)),
             // a string stands under the class it names, and so under that
             // class's ancestors
-            (None, Some(d)) => self.cfg.rules.class_name_is_class && self.names_class(x).is_some_and(|c| c == d || self.isa.contains(&(c.clone(), d.clone()))),
+            (None, Some(d)) => self.cfg.rules.class_name_is_class && self.names_class(x).is_some_and(|c| *c == d || self.isa.contains(&(c.clone(), d.clone()))),
             (Some(_), None) => false,
             (None, None) => match y {
                 Arm::Atom(q) if &**q == "String" => self.is_string_arm(x),
@@ -3869,23 +3930,18 @@ impl Core {
         }
     }
 
-    /// `types.rs::join_precise` for the language's rules
-    /// (`LangRules::bool_into_numeric`), with no class graph (a class is
-    /// only itself).
+    /// The one shape two shapes make, by the language's rules
+    /// (`LangRules`). An object and a string are never asked about here:
+    /// `insert_named` finds what they join.
     fn precise(&mut self, a: &Arm, b: &Arm) -> Option<Arm> {
         use Arm::*;
         if a == b {
             return Some(a.clone());
         }
-        let (ca, cb) = (self.class_of(a), self.class_of(b));
-        let (a_of, b_of) = ((a, ca.as_ref()), (b, cb.as_ref()));
-        for (x, y) in [(a_of, b_of), (b_of, a_of)] {
-            if self.classed_under(x, y) {
-                return Some(y.0.clone());
+        for (x, y) in [(a, b), (b, a)] {
+            if self.name_under(x, y) {
+                return Some(y.clone());
             }
-        }
-        if ca.is_some() || cb.is_some() {
-            return None;
         }
         match (a, b) {
             // a location holds any value its cell may be, so two of one sort

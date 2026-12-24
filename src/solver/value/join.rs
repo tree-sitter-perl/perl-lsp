@@ -4,7 +4,7 @@
 //! constructors that keep a slot, a list and a recursion canonical.
 
 use super::*;
-use crate::solver::order::{Subsumption, TypeOrder, Unordered};
+use crate::solver::order::{Ancestry, Subsumption, TypeOrder, Unordered};
 use crate::solver::shared::{HoldsMark, HoldsShared, NodeMark, Shared};
 use crate::solver::value as v;
 use crate::util::stack::with_stack_headroom;
@@ -2006,61 +2006,211 @@ impl<K: Kinds> Value<K> {
 
 /// The arms of a join under way, no two of which join precisely.
 ///
-/// An arm that joins nothing but another copy of itself ([`stands_alone`])
-/// is found by what it is, and only the others are met one by one: a join of
-/// N values still to come would else weigh N^2 pairs that never join.
+/// Each arm is held where what it joins is found by looking it up
+/// ([`Place`]). Only the shapes are met one by one, and those are few: they
+/// join each other, or are exact lists of as many lengths as there are arms.
 struct Arms<K: Kinds> {
-    meeting: Vec<Value<K>>,
+    shapes: Vec<Value<K>>,
     alone: crate::solver::HashMap<Value<K>, Value<K>>,
+    /// The objects, by class: one class spelled several ways is several
+    /// arms. TODO(brand-join): until the join agrees on the base and keeps
+    /// the shared marks (docs/adr/brands.md).
+    objects: crate::solver::HashMap<String, crate::solver::HashSet<Value<K>>>,
+    /// The strings that name a subject, by the class they spell where a
+    /// class's name is that class ([`Subsumption::ClassNameIsClass`]).
+    tags: crate::solver::HashMap<Option<String>, crate::solver::HashSet<Value<K>>>,
+    kin: Kin,
+}
+
+/// Where [`Arms`] holds a value, by what it joins.
+enum Place<K: Kinds> {
+    /// Nothing but the arm this finds: another copy of it, or of the same
+    /// part of the same pass.
+    Alone(Value<K>),
+    /// Another object, where one's class inherits from the other's, and the
+    /// strings that name its class or one below.
+    Object(String),
+    /// `String`, and an object of the class it names or one above.
+    Tag(Option<String>),
+    /// A shape or a scalar, weighed by [`join_precise`].
+    Shape,
+}
+
+impl<K: Kinds> Place<K> {
+    fn of(t: &Value<K>, order: &dyn TypeOrder) -> Place<K> {
+        if let Some(class) = t.class_name() {
+            return Place::Object(class.to_string());
+        }
+        match t {
+            // two nodes of a skeleton join, whichever they are
+            _ if super::recursion::is_placeholder(t) => Place::Shape,
+            Value::Pending { pass, so_far: Some(_), part } if !part.is_empty() => {
+                Place::Alone(Value::Pending { pass: *pass, so_far: Some(Box::new(Value::Unknown)), part: part.clone() })
+            }
+            Value::RefTagOf { names, .. } => Place::Tag(
+                names.as_ref().filter(|_| order.holds(Subsumption::ClassNameIsClass)).and_then(|c| c.class_name()).map(String::from),
+            ),
+            Value::HashRef | Value::ArrayRef | Value::Sequence(_) | Value::HashWithKeys { .. } | Value::Numeric | Value::Bool => Place::Shape,
+            Value::String
+            | Value::CodeRef { .. }
+            | Value::Regexp
+            | Value::ClassName(_)
+            | Value::FirstParam { .. }
+            | Value::Parametric(_)
+            | Value::TypeConstraintOf(_)
+            | Value::Branded { .. }
+            | Value::Pending { .. }
+            | Value::Lazy(_)
+            | Value::Rec(_)
+            | Value::RecVar(_)
+            // no arm of a join (`collect_arms`)
+            | Value::Optional(_)
+            | Value::Hopefully(_)
+            | Value::Undef
+            | Value::Unknown
+            | Value::Union(_)
+            | Value::Never
+            | Value::Open(_) => Place::Alone(t.clone()),
+        }
+    }
+}
+
+/// The classes the arms of one join name, each asked of the order once.
+#[derive(Default)]
+struct Kin {
+    /// `None`: nothing has asked yet. Arms no object is joined into need no
+    /// order, and their classes are never asked about.
+    told: crate::solver::HashMap<String, Option<Ancestry>>,
+    /// The classes told of that inherit from each class.
+    below: crate::solver::HashMap<String, Vec<String>>,
+}
+
+impl Kin {
+    fn name(&mut self, class: &str) {
+        if !self.told.contains_key(class) {
+            self.told.insert(class.to_string(), None);
+        }
+    }
+
+    fn tell(&mut self, order: &dyn TypeOrder) {
+        for (class, told) in self.told.iter_mut().filter(|(_, told)| told.is_none()) {
+            let ancestry = order.ancestry(class);
+            for up in ancestry.above() {
+                self.below.entry(up.clone()).or_default().push(class.clone());
+            }
+            *told = Some(ancestry);
+        }
+    }
+
+    fn under(&self, child: &str, ancestor: &str) -> bool {
+        match (self.told.get(child), self.told.get(ancestor)) {
+            (Some(Some(c)), Some(Some(a))) => c.is_under(a),
+            _ => false,
+        }
+    }
+
+    /// The classes named here that take in an object of `class`.
+    fn over<'a>(&'a self, class: &'a str) -> impl Iterator<Item = &'a String> + 'a {
+        let above = self.told.get(class).and_then(Option::as_ref).map_or(&[][..], Ancestry::above);
+        above.iter().filter(move |up| self.under(class, up))
+    }
+
+    /// The classes named here that `class` takes in, each handed out once:
+    /// an arm that stands for them is in from now on.
+    fn take_under(&mut self, class: &str) -> Vec<String> {
+        let (taken, kept) = self.below.remove(class).unwrap_or_default().into_iter().partition(|c| self.under(c, class));
+        self.below.insert(class.to_string(), kept);
+        taken
+    }
 }
 
 impl<K: Kinds> Arms<K> {
     /// `arms`, no two of which join precisely.
-    fn settled(arms: Vec<Value<K>>) -> Arms<K> {
-        let mut out = Arms { meeting: Vec::new(), alone: Default::default() };
+    fn settled(arms: Vec<Value<K>>, order: &dyn TypeOrder) -> Arms<K> {
+        let mut out = Arms { shapes: Vec::new(), alone: Default::default(), objects: Default::default(), tags: Default::default(), kin: Kin::default() };
         for t in arms {
-            match stands_alone(&t) {
-                Some(by) => drop(out.alone.insert(by, t)),
-                None => out.meeting.push(t),
+            match Place::of(&t, order) {
+                Place::Alone(by) => drop(out.alone.insert(by, t)),
+                Place::Object(class) => out.put_object(class, t),
+                Place::Tag(class) => out.put_tag(class, t),
+                Place::Shape => out.shapes.push(t),
             }
         }
         out
     }
 
-    /// `t` folded in: it joins each arm it joins precisely with
-    /// ([`join_precise`]) until none is left.
-    fn insert(&mut self, mut t: Value<K>, order: &dyn TypeOrder, trace: &mut dyn FnMut(&dyn Fn() -> Widening<K>)) {
-        if let Some(by) = stands_alone(&t) {
-            let joined = self.alone.get(&by).and_then(|u| join_precise(u, &t, order, trace));
-            self.alone.insert(by, joined.unwrap_or(t));
+    fn put_object(&mut self, class: String, t: Value<K>) {
+        self.kin.name(&class);
+        self.objects.entry(class).or_default().insert(t);
+    }
+
+    fn put_tag(&mut self, class: Option<String>, t: Value<K>) {
+        class.iter().for_each(|c| self.kin.name(c));
+        self.tags.entry(class).or_default().insert(t);
+    }
+
+    /// `t` folded in: it joins each arm it joins precisely with until none
+    /// is left.
+    fn insert(&mut self, t: Value<K>, order: &dyn TypeOrder, trace: &mut dyn FnMut(&dyn Fn() -> Widening<K>)) {
+        match Place::of(&t, order) {
+            Place::Alone(by) => {
+                if matches!(t, Value::String) {
+                    self.tags.clear();
+                }
+                let joined = self.alone.get(&by).and_then(|u| join_precise(u, &t, order, trace));
+                self.alone.insert(by, joined.unwrap_or(t));
+            }
+            Place::Object(class) => self.insert_object(class, t, order),
+            Place::Tag(class) => self.insert_tag(class, t, order),
+            Place::Shape => self.insert_shape(t, order, trace),
+        }
+    }
+
+    fn insert_object(&mut self, class: String, t: Value<K>, order: &dyn TypeOrder) {
+        // an object of its class has settled what joins it
+        if !self.objects.contains_key(&class) {
+            self.kin.name(&class);
+            self.kin.tell(order);
+            if self.kin.over(&class).any(|up| self.objects.contains_key(up)) {
+                return;
+            }
+            for under in self.kin.take_under(&class).into_iter() {
+                self.objects.remove(&under);
+                self.tags.remove(&Some(under));
+            }
+            self.tags.remove(&Some(class.clone()));
+        }
+        self.put_object(class, t);
+    }
+
+    fn insert_tag(&mut self, class: Option<String>, t: Value<K>, order: &dyn TypeOrder) {
+        if self.alone.contains_key(&Value::String) {
             return;
         }
+        // without an object here no class it names can matter yet
+        if let Some(class) = class.as_ref().filter(|_| !self.objects.is_empty()) {
+            self.kin.name(class);
+            self.kin.tell(order);
+            if self.objects.contains_key(class) || self.kin.over(class).any(|up| self.objects.contains_key(up)) {
+                return;
+            }
+        }
+        self.put_tag(class, t);
+    }
+
+    fn insert_shape(&mut self, mut t: Value<K>, order: &dyn TypeOrder, trace: &mut dyn FnMut(&dyn Fn() -> Widening<K>)) {
         while let Some((i, joined)) =
-            self.meeting.iter().enumerate().find_map(|(i, u)| join_precise(u, &t, order, trace).map(|j| (i, j)))
+            self.shapes.iter().enumerate().find_map(|(i, u)| join_precise(u, &t, order, trace).map(|j| (i, j)))
         {
-            self.meeting.swap_remove(i);
+            self.shapes.swap_remove(i);
             t = joined;
         }
-        self.meeting.push(t);
+        self.shapes.push(t);
     }
 
     fn into_vec(self) -> Vec<Value<K>> {
-        self.meeting.into_iter().chain(self.alone.into_values()).collect()
-    }
-}
-
-/// What finds the one arm `t` joins precisely with, for a value still to
-/// come: another copy of it, or of the same part of the same pass. `None`:
-/// it is weighed against every arm.
-fn stands_alone<K: Kinds>(t: &Value<K>) -> Option<Value<K>> {
-    match t {
-        // two nodes of a skeleton join, whichever they are
-        _ if super::recursion::is_placeholder(t) => None,
-        Value::Pending { pass, so_far: Some(_), part } if !part.is_empty() => {
-            Some(Value::Pending { pass: *pass, so_far: Some(Box::new(Value::Unknown)), part: part.clone() })
-        }
-        t if t.is_to_come() => Some(t.clone()),
-        _ => None,
+        let named = self.objects.into_values().chain(self.tags.into_values()).flatten();
+        self.shapes.into_iter().chain(self.alone.into_values()).chain(named).collect()
     }
 }
 
@@ -2090,7 +2240,7 @@ fn from_arms<K: Kinds>(
     order: &dyn TypeOrder,
     trace: &mut dyn FnMut(&dyn Fn() -> Widening<K>),
 ) -> Value<K> {
-    let mut out = Arms::settled(held);
+    let mut out = Arms::settled(held, order);
     for t in arms {
         out.insert(t, order, trace);
     }
@@ -2272,9 +2422,9 @@ fn merge_sequence_arms<K: Kinds>(
 }
 
 /// The one type above two union-free arms short of a union, if the lattice
-/// has one:
+/// has one. An object of a class and a string that names what it is are
+/// never asked about here: [`Arms`] finds what they join.
 /// - equal → that type
-/// - a class and one of its ancestors → the ancestor
 /// - two keyed hashes → every key either holds, sorted by key so the join
 ///   is commutative and its bytes don't depend on arm order; each key's
 ///   values [`join`]ed. Other hash shapes → `HashRef`
@@ -2293,30 +2443,6 @@ fn join_precise<K: Kinds>(
     }
     if let Some(node) = super::recursion::join_placeholders(a, b, order) {
         return Some(node);
-    }
-    if order.holds(Subsumption::ClassNameIsClass) {
-        match (a, b) {
-            (T::RefTagOf { names: Some(c), .. }, other) | (other, T::RefTagOf { names: Some(c), .. })
-                if other.class_name().zip(c.class_name()).is_some_and(|(o, n)| order.takes_in(o, n)) =>
-            {
-                return Some(other.clone());
-            }
-            _ => {}
-        }
-    }
-    match (a.class_name(), b.class_name()) {
-        // TODO(brand-join): one class spelled two ways (a mark, a
-        // parametric flavor) stays two arms until the join agrees on the
-        // base and keeps the shared marks (docs/adr/brands.md).
-        (Some(x), Some(y)) if x == y => return None,
-        (Some(x), Some(y)) if order.takes_in(y, x) => return Some(b.clone()),
-        (Some(x), Some(y)) if order.takes_in(x, y) => return Some(a.clone()),
-        (Some(_), Some(_)) => return None,
-        // An object and a hash overlap without either holding the other: an
-        // object may be no hash (`bless [], C`, a core `class`), and a bare
-        // `HashRef` may be blessed into any class. Two arms.
-        (Some(_), None) | (None, Some(_)) => return None,
-        (None, None) => {}
     }
     if order.holds(Subsumption::ListIntoMap) {
         // Every list is a map there, the one nothing is known of as much
@@ -2424,9 +2550,6 @@ fn join_precise<K: Kinds>(
         (T::Bool, T::Numeric) | (T::Numeric, T::Bool) if order.holds(Subsumption::BoolIntoNumeric) => {
             Some(T::Numeric)
         }
-        // `String` takes in every string; two that name different subjects
-        // stay apart (the solver's `precise` says why).
-        (T::String, T::RefTagOf { .. }) | (T::RefTagOf { .. }, T::String) => Some(T::String),
         _ => None,
     }
 }

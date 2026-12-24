@@ -205,41 +205,24 @@ pub fn class_declared(name: &str, symbols: &[Symbol], module_index: Option<&dyn 
         || module_index.is_some_and(|idx| idx.holds_class(name, Acquire::Land))
 }
 
-/// The one least class every class in `classes` is an instance of, through
-/// the same local+cross-file isa seam as [`class_isa`]. `None` when they
-/// share no ancestor, or when the least shared ancestors are several
-/// (multiple inheritance): the answer must not depend on which parent a
-/// walk happened to reach first, or two processes would join differently.
-pub fn least_common_class(
-    classes: &[&str],
-    local: &dyn LocalParents,
-    module_index: Option<&dyn CrossFileLookup>,
-) -> Option<String> {
-    let (first, rest) = classes.split_first()?;
-    let mut common: Vec<String> = Vec::new();
+/// Every class `class` inherits from, through the same local+cross-file isa
+/// seam as [`class_isa`]: what a join asks of the class order.
+pub fn ancestry(class: &str, local: &dyn LocalParents, module_index: Option<&dyn CrossFileLookup>) -> Ancestry {
+    let mut above = Vec::new();
     walk_ancestry(
-        first,
+        class,
         crate::model::graph::WalkBound::ISA,
         |cur| isa_parents(cur, local, module_index),
         |c| {
-            if !common.iter().any(|have| have == c) && rest.iter().all(|other| class_isa(other, c, local, module_index)) {
-                common.push(c.to_string());
-            }
+            above.push(c.to_string());
             WalkVerdict::Miss
         },
     );
-    let least: Vec<&String> = common
-        .iter()
-        .filter(|c| !common.iter().any(|d| d != *c && class_isa(d, c, local, module_index)))
-        .collect();
-    match least.as_slice() {
-        [one] => Some((*one).clone()),
-        _ => None,
-    }
+    Ancestry::of(class, above)
 }
 
 /// The type order a join reads: the isa graph (local declared parents plus
-/// the cross-file graph, through [`class_isa`] / [`least_common_class`]) and
+/// the cross-file graph, through [`ancestry`]) and
 /// the bag's language's subsumption rules.
 #[derive(Clone, Copy)]
 pub struct IsaOrder<'a> {
@@ -249,12 +232,8 @@ pub struct IsaOrder<'a> {
 }
 
 impl TypeOrder for IsaOrder<'_> {
-    fn isa(&self, child: &str, ancestor: &str) -> bool {
-        class_isa(child, ancestor, self.local, self.module_index)
-    }
-
-    fn common_class(&self, classes: &[&str]) -> Option<String> {
-        least_common_class(classes, self.local, self.module_index)
+    fn ancestry(&self, class: &str) -> Ancestry {
+        ancestry(class, self.local, self.module_index)
     }
 
     fn holds(&self, rule: Subsumption) -> bool {
