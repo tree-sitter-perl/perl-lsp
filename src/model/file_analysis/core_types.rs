@@ -2810,7 +2810,7 @@ impl Ref {
             kind,
             span: self.span,
             access: match self.access {
-                AccessKind::Read => 0,
+                AccessKind::Read | AccessKind::Test => 0,
                 AccessKind::Write | AccessKind::WriteIfUnset => 1,
                 AccessKind::Declaration => 2,
             },
@@ -3351,6 +3351,10 @@ pub enum AccessKind {
     /// it initialises the place, never overwrites it. Kept at the END for
     /// bincode variant-index stability.
     WriteIfUnset,
+    /// A class named to ask whether a value is of it (`$x->isa('Foo')`,
+    /// `ref $x eq 'Foo'`): perl never loads the class, and a name nothing
+    /// declares fails the test without a word.
+    Test,
 }
 
 impl AccessKind {

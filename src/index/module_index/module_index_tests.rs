@@ -909,7 +909,7 @@ fn enriched_present_default_is_the_raw_bag() {
             is_scoped,
             visibility_scope,
             flat_scope,
-            for_each_cached_file,
+            for_each_cached_file, for_each_class_name,
             for_each_workspace_file,
             for_each_entity_bridged_to_named,
             for_each_handler_bridged_to,

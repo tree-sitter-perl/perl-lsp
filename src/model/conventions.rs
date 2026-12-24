@@ -468,6 +468,22 @@ pub fn split_qualified<'a>(name: &'a str, names: &NameSpellings) -> (Option<&'a 
     }
 }
 
+/// Whether `other` is `name` but for case, or has its first part, its last
+/// part and its depth (`PPI::Token::Subscript`, `PPI::Structure::Subscript`):
+/// how a name written wrong differs from the one meant.
+pub fn nearly_same_name(name: &str, other: &str, names: &NameSpellings) -> bool {
+    let frame = |name: &str| {
+        let (mut rest, last) = split_qualified(name, names);
+        let (mut first, mut depth) = (last.to_string(), 1);
+        while let Some(qualifier) = rest {
+            let (outer, part) = split_qualified(qualifier, names);
+            (rest, first, depth) = (outer, part.to_string(), depth + 1);
+        }
+        (first, last.to_string(), depth)
+    };
+    name != other && (name.to_lowercase() == other.to_lowercase() || frame(name) == frame(other))
+}
+
 /// A Perl module's path relative to an `@INC` root: `Foo::Bar` → `Foo/Bar.pm`.
 pub fn perl_module_rel_path(module: &str) -> String {
     format!("{}.pm", module.replace(PERL_SEP, "/"))
@@ -936,7 +952,7 @@ impl CompileTimeToken {
 /// The library functions that do the same are plugin-declared
 /// (`ref_tag_functions()`).
 pub fn is_ref_builtin(name: &str) -> bool {
-    name == "ref"
+    core_function(name) == "ref"
 }
 
 /// A name that can be written as a method / sub call — a syntactically valid
@@ -1297,6 +1313,23 @@ mod tests {
             assert!(PERL_CONVENTIONS.runtime_functions(other).is_empty(), "{other:?}");
         }
         assert!(conventions_of("php").runtime_functions("CORE").is_empty());
+    }
+
+    #[test]
+    fn a_nearly_same_name_keeps_its_frame() {
+        let near = |a, b| super::nearly_same_name(a, b, &PERL_SPELLINGS);
+        assert!(near("PPI::Token::Subscript", "PPI::Structure::Subscript"));
+        assert!(near("B::Special", "B::SPECIAL"));
+        assert!(near("App::A::B::Row", "App::C::D::Row"));
+        for other in ["PPI::Token::Subscript", "PPI::Subscript", "XML::Token::Subscript", "PPI::Token::Structure"] {
+            assert!(!near("PPI::Token::Subscript", other), "{other}");
+        }
+    }
+
+    #[test]
+    fn the_ref_builtin_is_read_through_core() {
+        assert!(super::is_ref_builtin("ref") && super::is_ref_builtin("CORE::ref"));
+        assert!(!super::is_ref_builtin("Foo::ref") && !super::is_ref_builtin("CORE::GLOBAL::ref"));
     }
 
     #[test]

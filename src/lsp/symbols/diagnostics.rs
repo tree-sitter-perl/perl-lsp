@@ -185,6 +185,11 @@ pub struct DiagnosticOptions {
     /// already `Foo` or an unrelated class). Off by default — needs confident
     /// prior types and MRO relatedness, so it earns trust before promotion.
     pub redundant_guard: bool,
+    /// Fire `misspelled-class`: a class test (`$x->isa('Foo::Bar')`,
+    /// `ref $x eq 'Foo::Bar'`) naming a class nothing declares where one
+    /// with nearly that name is declared, so the test can only fail. Off by
+    /// default: a class made at run time is not seen as declared.
+    pub misspelled_class: bool,
     /// Fire the deref lane (D6) over what a deref makes of its receiver:
     /// `deref-shape-mismatch` where every arm dies on it (`$x->{k}` on an
     /// array ref or, under `strict refs`, a string), `deref-may-die` where
@@ -222,6 +227,7 @@ impl DiagnosticOptions {
             unresolved_method_cross_file: has("--unresolved-method-cross-file"),
             optional_deref: has("--optional-deref"),
             redundant_guard: has("--redundant-guard"),
+            misspelled_class: has("--misspelled-class"),
             deref_shape: has("--deref-shape"),
             disable_missing_declaration: has("--disable-missing-declaration"),
             unchecked_index: has("--unchecked-index"),
@@ -758,6 +764,19 @@ fn collect_diagnostics_once(
     if options.override_breaks_parent {
         for b in analysis.child_contract_breaches(Some(module_index)) {
             diagnostics.extend(render_contract_breach(analysis, &b));
+        }
+    }
+
+    if options.misspelled_class {
+        for m in analysis.misspelled_class_tests(Some(module_index)) {
+            diagnostics.push(Diagnostic {
+                range: span_to_range(m.span),
+                severity: Some(DiagnosticSeverity::INFORMATION),
+                code: Some(NumberOrString::String("misspelled-class".into())),
+                source: Some("perl-lsp".into()),
+                message: format!("no class is named '{}'; did you mean '{}'?", m.name, m.near.join("' or '")),
+                ..Default::default()
+            });
         }
     }
 
