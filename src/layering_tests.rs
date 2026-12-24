@@ -611,6 +611,7 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("lsp/symbols/diagnostics.rs", 1, "a warning names the arms the model decided on: presentation, inline"),
         ("lsp/symbols/hover.rs", 1, "(a) receivers and dispatch: hover picks the receiver's arm and substitutes a template"),
         ("lsp/symbols/mod.rs", 1, "a re-export"),
+        ("model/file_analysis/child_contracts.rs", 5, "(b) key owners, narrowing and the lints they decide: the arms a child hands its parent's code"),
         ("model/file_analysis/class_queries.rs", 8, "(a) receivers and dispatch; misplaced writes and field domains are (b) key owners, narrowing and the lints they decide"),
         ("model/file_analysis/completion.rs", 5, "(d) completion by expected type: signature param types and what a parameter takes"),
         ("model/file_analysis/cross_file.rs", 5, "(a) receivers and dispatch: a cross-file sub's return; loader shapes are (c) packs and the plugin API's declarations"),

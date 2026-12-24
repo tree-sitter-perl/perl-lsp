@@ -2112,3 +2112,104 @@ sub new {
         .collect();
     assert_eq!(lines, [7], "only `$gadget`, which `new(Gizmo(3))` makes a Page: {lines:?}");
 }
+
+// ---- override-breaks-parent: what a parent's own code does with
+// `$self->m`, held against each class below that answers it.
+
+/// `line: message` of each finding, over a file that opens with `use strict`
+/// and a `Base` whose constructor every class shares.
+fn override_diags(classes: &str) -> Vec<String> {
+    let src = format!("use strict;\npackage Base; sub new {{ my $c = shift; return bless {{}}, $c }}\n{classes}");
+    let analysis = parse_analysis(&src);
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let on = DiagnosticOptions { override_breaks_parent: true, ..Default::default() };
+    let mut found: Vec<String> = collect_diagnostics(&analysis, &idx, on)
+        .into_iter()
+        .filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "override-breaks-parent"))
+        .map(|d| {
+            let line = src.lines().nth(d.range.start.line as usize).unwrap();
+            let at: String = line.chars().skip(d.range.start.character as usize).take((d.range.end.character - d.range.start.character) as usize).collect();
+            format!("{at}: {}", d.message)
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+#[test]
+fn a_child_whose_return_the_parents_code_cannot_use_is_flagged_at_the_return() {
+    let family = |show: &str| {
+        format!(
+            "sub render {{ die 'override me' }}\n{show}\n\
+             package Page; our @ISA = ('Base'); sub render {{ return {{ html => 'p' }} }}\n\
+             package Unread; our @ISA = ('Base'); sub render {{ return Settings->load }}\n\
+             package Raw; our @ISA = ('Base'); sub render {{ my ($s, $n) = @_; return {{ html => 1 }} if $n; return 42 }}\n\
+             package Rawer; our @ISA = ('Raw');\n"
+        )
+    };
+    assert_eq!(
+        override_diags(&family("sub show { my $self = shift; my $out = $self->render; return $out->{html} }")),
+        ["42: Base::show uses what render returns as a hash (`$out`), but this is Numeric"],
+    );
+    assert_eq!(
+        override_diags(&family("sub show { my $self = shift; return $self->render->{html} }")),
+        ["42: Base::show uses what render returns as a hash (`$self->render`), but this is Numeric"],
+    );
+    assert_eq!(
+        override_diags(&family("sub show { my $self = shift; my $out = $self->render; return keys %$out }")),
+        ["42: Base::show uses what render returns as a hash (`$out`), but this is Numeric"],
+    );
+}
+
+#[test]
+fn a_parents_guard_is_read_before_its_child_is_blamed() {
+    let kids = "package Many; our @ISA = ('Base'); sub find { return [7] }\npackage None; our @ISA = ('Base'); sub find { return undef }\n";
+    let with = |ids: &str| override_diags(&format!("sub find {{ return {{ id => 1 }} }}\nsub ids {{ my $self = shift; {ids} }}\n{kids}"));
+    let none: [&str; 0] = [];
+    assert_eq!(with("my $f = $self->find; return ref $f eq 'ARRAY' ? $f->[0] : $f->{id}"), none);
+    assert_eq!(with("my $f = $self->find; return 0 unless ref $f eq 'HASH'; return $f->{id}"), none);
+    assert_eq!(with("my $f = $self->find; $f = {} if ref $f ne 'HASH'; return $f->{id}"), none);
+    assert_eq!(
+        with("my $f = $self->find or return 0; return $f->{id}"),
+        ["[7]: Base::ids uses what find returns as a hash (`$f`), but this is Sequence<Numeric>"],
+    );
+}
+
+#[test]
+fn a_child_that_may_return_undef_where_the_parent_calls_a_method_is_flagged() {
+    let src = "sub login { 'joe' }\nsub find { return Base->new }\nsub greet { my $self = shift; return $self->find->login }\n\
+               package Cached; our @ISA = ('Base'); sub find { my ($s, $id) = @_; return undef unless $id; return Base->new }\n";
+    assert_eq!(override_diags(src), ["undef: Base::greet calls a method on what find returns (`$self->find`), but this may be undef"]);
+}
+
+#[test]
+fn only_the_parents_own_calls_on_its_object_bind_a_child() {
+    let kid = "package Raw; our @ISA = ('Base'); sub render { return 42 }\n";
+    let none: [&str; 0] = [];
+    let other = "sub render { return {} }\nsub show { my ($self, $o) = @_; $o = Base->new; my $out = $o->render; return $out->{html} }\n";
+    assert_eq!(override_diags(&format!("{other}{kid}")), none, "a call on another object");
+    let show = "sub render { return {} }\nsub show { my $self = shift; my $out = $self->render; return $out->{html} }\n";
+    assert_eq!(
+        override_diags(&format!("{show}package Own; our @ISA = ('Base'); sub render {{ return 42 }} sub show {{ return 1 }}\n")),
+        none,
+        "a class that replaced the code that uses it",
+    );
+}
+
+/// A role's code binds the class that takes it as a parent's does, and a
+/// class that only inherits both sides is told which class provides one.
+#[test]
+fn roles_and_diamonds_bind_through_the_class_that_puts_them_together() {
+    let role = "package Renders; use Role::Tiny; requires 'render';\nsub show { my $self = shift; my $out = $self->render; return $out->{html} }\n\
+                package Raw; use Role::Tiny::With; with 'Renders'; sub render { return 42 }\n";
+    assert_eq!(override_diags(role), ["42: Renders::show uses what render returns as a hash (`$out`), but this is Numeric"]);
+    let diamond = "sub kind { return { a => 1 } }\n\
+                   package Left; our @ISA = ('Base'); sub go { my $self = shift; my $k = $self->kind; return $k->{a} }\n\
+                   package Right; our @ISA = ('Base'); sub kind { return 'right' }\n\
+                   package Dfs; our @ISA = ('Left', 'Right');\n\
+                   package Both; our @ISA = ('Right', 'Left');\npackage Below; our @ISA = ('Both');\n";
+    assert_eq!(
+        override_diags(diamond),
+        ["Both: Left::go uses what kind returns as a hash (`$k`), but in Both it comes from Right, where it is String"],
+    );
+}
