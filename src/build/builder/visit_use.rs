@@ -462,8 +462,11 @@ impl<'a> Builder<'a> {
         // Exporter::Tiny / Exporter `-as`) overrides matching entries with the
         // renamed local→remote binding so goto-def on the local name reaches the
         // origin sub and references bridge the rename.
+        // `use parent 'Foo'` names a class, and brings in no sub `Foo`.
+        let names_classes = module_name == "parent" || module_name == "base";
         let mut imported_symbols: Vec<ImportedSymbol> = imports
             .iter()
+            .filter(|_| !names_classes)
             .map(|n| ImportedSymbol::same(n.clone()))
             .collect();
         let mut empty_import = false;
@@ -514,7 +517,7 @@ impl<'a> Builder<'a> {
         self.imports.push(
             Import::new(module_name.clone(), imported_symbols, span, package)
                 .with_qw_close(qw_close_paren)
-                .binding_nothing(empty_import),
+                .binding_nothing(empty_import || names_classes),
         );
         // `use Moose;` binds as if it were written `use Moose qw(has extends …)`.
         if let Some((module, package, keywords)) = installed.filter(|(_, _, k)| !k.is_empty()) {

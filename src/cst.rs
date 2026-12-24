@@ -128,18 +128,6 @@ pub(crate) fn node_to_span(node: Node) -> Span {
     }
 }
 
-/// The called name of a call node: the `method` field of a method call,
-/// the `function` field of either function-call shape.
-pub(crate) fn extract_call_name(node: Node, source: &[u8]) -> Option<String> {
-    match node.kind_of() {
-        Kind::MethodCallExpression => node.field_text(Field::Method, source).map(str::to_string),
-        Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => {
-            node.field_text(Field::Function, source).map(str::to_string)
-        }
-        _ => None,
-    }
-}
-
 /// Narrow `node`'s span to the bare tail after the last `::` in `text` (rule
 /// #7): for a qualified name (`Foo::Bar::baz`) the renamable / highlightable
 /// token is `baz`, not the whole path — so rename rewrites only the tail and
@@ -1301,6 +1289,13 @@ pub(crate) fn canonical_var_name<'a>(node: Node<'a>, src: &'a [u8]) -> Option<St
         return None;
     }
     Some(format!("{}{}", sigil, vn.text(src)?))
+}
+
+/// How the receiver at `node` is spelled: a variable by its canonical name
+/// (`${sner}` is `$sner`, the variable's key in the bag), anything else as
+/// written.
+pub(crate) fn invocant_spelling(node: Node, src: &[u8]) -> Option<String> {
+    canonical_var_name(node, src).or_else(|| node.text(src).map(str::to_string))
 }
 
 /// Canonical variable name for a container access: `$foo[0]` reads `@foo`,

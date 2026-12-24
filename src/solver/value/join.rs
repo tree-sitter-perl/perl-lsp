@@ -1453,6 +1453,21 @@ impl<K: Kinds> Value<K> {
             _ => None,
         }
     }
+
+    /// The keys this value is known to hold, each once in the order its
+    /// arms state them: what a reader of an unnamed hash can offer.
+    pub fn stated_keys(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        for arm in self.receiver_arms() {
+            let Value::HashWithKeys { keys, .. } = arm.without_hope() else { continue };
+            for (key, _) in keys.iter() {
+                if !out.contains(&key.as_str()) {
+                    out.push(key);
+                }
+            }
+        }
+        out
+    }
 }
 
 /// Past this many arms a union widens: its class arms collapse to their

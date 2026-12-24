@@ -38,7 +38,7 @@ fn test_detect_method_context() {
         ctx,
         CursorContext::Method {
             invocant_type: None,
-            invocant_text: "$obj".to_string(),
+            receiver: WrittenReceiver::name("$obj"),
         }
     );
 }
@@ -52,7 +52,7 @@ fn test_detect_method_context_mid_word() {
         ctx,
         CursorContext::Method {
             invocant_type: None,
-            invocant_text: "$p".to_string(),
+            receiver: WrittenReceiver::name("$p"),
         }
     );
 }
@@ -65,7 +65,7 @@ fn test_detect_method_context_class_mid_word() {
         ctx,
         CursorContext::Method {
             invocant_type: Some(InferredType::ClassName("Foo".to_string())),
-            invocant_text: "Foo".to_string(),
+            receiver: WrittenReceiver::name("Foo"),
         }
     );
 }
@@ -145,7 +145,7 @@ fn test_detect_class_method_context() {
         ctx,
         CursorContext::Method {
             invocant_type: Some(InferredType::ClassName("Calculator".to_string())),
-            invocant_text: "Calculator".to_string(),
+            receiver: WrittenReceiver::name("Calculator"),
         }
     );
 }
@@ -329,8 +329,9 @@ $calc->get_self->get_config->{";
     let cursor = Point::new(11, 30); // after "{"
     let ctx = detect_cursor_context_tree(&tree, source.as_bytes(), cursor, &fa);
     assert!(
-        matches!(ctx, Some(CursorContext::HashKey { ref owner_type, ref source_sub, .. })
-                if owner_type.as_ref().is_some_and(|t| t.is_hash_shaped()) && *source_sub == Some("get_config".to_string())),
+        matches!(ctx, Some(CursorContext::HashKey { ref owner_type, held: Some(ref held), .. })
+                if owner_type.as_ref().is_some_and(|t| t.is_hash_shaped())
+                    && held.single() == Some(&crate::model::file_analysis::HashKeyOwner::Sub { package: Some("Calculator".into()), name: "get_config".into() })),
         "expected HashKey with HashRef type and get_config source, got {:?}",
         ctx,
     );
@@ -346,7 +347,10 @@ fn test_tree_context_simple_var_method() {
         ctx,
         Some(CursorContext::Method {
             invocant_type: Some(InferredType::ClassName("Foo".to_string())),
-            invocant_text: "$obj".to_string(),
+            receiver: WrittenReceiver {
+                span: Some(Span { start: Point::new(1, 0), end: Point::new(1, 4) }),
+                ..WrittenReceiver::name("$obj")
+            },
         })
     );
 
@@ -356,7 +360,7 @@ fn test_tree_context_simple_var_method() {
         ctx,
         CursorContext::Method {
             invocant_type: Some(InferredType::ClassName("Foo".to_string())),
-            invocant_text: "$obj".to_string(),
+            receiver: WrittenReceiver::name("$obj"),
         }
     );
 }

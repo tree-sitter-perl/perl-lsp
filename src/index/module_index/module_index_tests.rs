@@ -4084,6 +4084,19 @@ fn a_loop_that_calls_a_method_on_a_ref_string_has_a_value_with_rows_on() {
     }
 }
 
+/// `Foo` may be a sub `Tool` exports or a class. With no such sub it is the
+/// class, for a reader of the row too.
+#[test]
+fn a_class_an_import_list_names_is_still_a_class_with_rows_on() {
+    let tool = parse_source_to_cached("package Tool;\nsub import { 1 }\n1;\n", "Tool");
+    let made = parse_source_to_cached(
+        "package Foo;\nsub new { return bless {}, shift }\npackage Made;\nuse Tool 'Foo';\nsub mk { return Foo->new }\n1;\n",
+        "Made",
+    );
+    let (t, _) = read_through_rows(&[&tool, &made], "use Made;\nmy $x = Made::mk();\n1;\n", "$x", tree_sitter::Point::new(2, 0));
+    assert_eq!(t, Some(InferredType::ClassName("Foo".into())));
+}
+
 /// `N::first($x)` passes no receiver, kept in a row or not: the row's call
 /// asked it as a method of `N`, so the parameter read the package's name.
 /// From `Encode::find_encoding` called through a second file.

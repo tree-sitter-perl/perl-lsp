@@ -496,6 +496,7 @@ impl FileAnalysis {
 
     /// The value of the call at `ref_idx`: what `expr_type_at_span` answers
     /// at the call's own span.
+    #[cfg(test)]
     pub fn call_value_type(
         &self,
         ref_idx: usize,

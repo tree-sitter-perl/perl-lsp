@@ -2540,8 +2540,7 @@ impl Ref {
             | RefBinding::Method(_)
             | RefBinding::Receiver(_)
             | RefBinding::CallArgKey { .. }
-            | RefBinding::CallValueKey { .. }
-            | RefBinding::ElementValueKey { .. }
+            | RefBinding::ValueKey { .. }
             | RefBinding::CurrentPackage => None,
         }
     }
@@ -2568,18 +2567,11 @@ impl Ref {
         }
     }
 
-    /// The call whose returned value a deferred-owner `HashKeyAccess` reads.
-    pub fn value_key_call(&self) -> Option<crate::model::witnesses::RefIdx> {
+    /// The expression a deferred-owner `HashKeyAccess` reads its key off,
+    /// and the key that holds its value, where one does.
+    pub fn value_key_of(&self) -> Option<(Span, Option<crate::model::witnesses::RefIdx>)> {
         match self.binding.as_ref()? {
-            RefBinding::CallValueKey { call } => Some(*call),
-            _ => None,
-        }
-    }
-
-    /// The key whose stored value a deferred-owner `HashKeyAccess` reads.
-    pub fn value_key_element(&self) -> Option<crate::model::witnesses::RefIdx> {
-        match self.binding.as_ref()? {
-            RefBinding::ElementValueKey { element } => Some(*element),
+            RefBinding::ValueKey { of, held_by } => Some((*of, *held_by)),
             _ => None,
         }
     }
@@ -3113,17 +3105,14 @@ pub enum RefBinding {
         #[serde(default)]
         arg: Option<ArgPlace>,
     },
-    /// `HashKeyAccess` on the value the `MethodCall` at `call` returns
-    /// (`$obj->conf->{host}`). The owner is the keys that call returns,
-    /// decided at query time (`FileAnalysis::deferred_hash_key_owner`).
-    /// Kept at the END for bincode variant-index stability.
-    CallValueKey { call: crate::model::witnesses::RefIdx },
-    /// `HashKeyAccess` on the value another key holds (`$n->{next}{job}`:
-    /// `job` is read off what `next` holds). `element` is that key's ref;
-    /// the owner is the keys of the value stored under it, decided at
-    /// query time (`FileAnalysis::deferred_hash_key_owner`). Kept at the
-    /// END for bincode variant-index stability.
-    ElementValueKey { element: crate::model::witnesses::RefIdx },
+    /// `HashKeyAccess` on the value of an expression that is no variable
+    /// (`$obj->conf->{host}`, `($c ? $a : $b)->{host}`,
+    /// `$n->{next}{job}`): `of` is that expression, and the owner is whose
+    /// keys its value carries, decided at query time
+    /// (`FileAnalysis::deferred_hash_key_owner`). `held_by` is the ref of
+    /// the key that holds the value, where one does. Kept at the END for
+    /// bincode variant-index stability.
+    ValueKey { of: Span, held_by: Option<crate::model::witnesses::RefIdx> },
     /// `PackageRef` written as `__PACKAGE__`: it names the package it is
     /// written in without spelling it. Goto-def and references reach the
     /// package; rename leaves the token (`SiteRewrite::Skip`). Kept at the
@@ -3179,7 +3168,7 @@ pub enum RefKind {
     /// edge witnesses; the helper reads those at query time.
     MethodCall {
         invocant: crate::model::conventions::Invocant,
-        /// Span of the invocant node. `resolve_receiver` reads the
+        /// Span of the invocant node: `resolve_receiver` reads the
         /// receiver's value at it.
         invocant_span: Option<Span>,
         /// Span of just the method name (for rename — r.span covers the whole expression).
@@ -3307,6 +3296,41 @@ pub struct MemberSite<'a> {
     /// The member token: the method name or the field name.
     pub name_span: Span,
     pub member_op: Option<&'a (MemberOp, Span)>,
+}
+
+/// A receiver at the cursor, where the member access may have no `Ref` yet
+/// (a half-typed call): how it is written, and where. Asked through
+/// `FileAnalysis::written_receiver_type`, the ladder a `Ref`'s receiver
+/// takes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrittenReceiver {
+    /// `Name` for a variable or a bareword, `Expr` for any other expression:
+    /// the text of an expression names nothing.
+    pub invocant: crate::model::conventions::Invocant,
+    /// `None` where only the text before the cursor was read.
+    pub span: Option<Span>,
+}
+
+impl WrittenReceiver {
+    /// The variable or bareword `text`, read from the text alone.
+    pub fn name(text: impl Into<String>) -> Self {
+        WrittenReceiver { invocant: crate::model::conventions::Invocant::assume_canonical(text), span: None }
+    }
+
+    pub fn text(&self) -> &str {
+        self.invocant.text()
+    }
+}
+
+/// Where a receiver is read from: what its member access states of it.
+pub(super) struct ReceiverSite<'a> {
+    pub invocant: &'a crate::model::conventions::Invocant,
+    pub span: Option<Span>,
+    pub scope: ScopeId,
+    pub read_point: crate::model::witnesses::ReadPoint,
+    /// The member asked for, unqualified: what a plugin's token matches its
+    /// class by.
+    pub member: &'a str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

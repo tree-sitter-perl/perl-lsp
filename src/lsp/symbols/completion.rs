@@ -417,7 +417,7 @@ fn completion_items_native(
     let mut suppress_firehose = false;
     if let Some(call_ctx) = cursor_context::find_call_context(tree, source.as_bytes(), point) {
         if call_ctx.is_method {
-            let dispatch_class = analysis.invocant_text_classes(call_ctx.invocant.as_deref(), point, Some(module_index));
+            let dispatch_class = analysis.written_receiver_classes(call_ctx.receiver.as_ref(), point, Some(module_index));
             let has_any_handlers = dispatch_class.iter().any(|c|
                 class_has_dispatch_handlers(analysis, module_index, c, &call_ctx.name)
             );
@@ -431,7 +431,7 @@ fn completion_items_native(
             // (false = bridges empty or filter mismatch).
             log::debug!(
                 "completion dispatch: method={:?} invocant={:?} class={:?} active_param={} has_handlers={}",
-                call_ctx.name, call_ctx.invocant, dispatch_class,
+                call_ctx.name, call_ctx.receiver, dispatch_class,
                 call_ctx.active_param, has_any_handlers,
             );
 
@@ -442,7 +442,7 @@ fn completion_items_native(
                 let dispatch_cands = dispatch_target_completions(
                     analysis,
                     module_index,
-                    call_ctx.invocant.as_deref(),
+                    call_ctx.receiver.as_ref(),
                     &call_ctx.name,
                     point,
                     tree,
@@ -496,18 +496,10 @@ fn completion_items_native(
             // walks below, so this is their one entry (empty for pack
             // languages, which mint no lexical subs).
             let mut member_cands = analysis.complete_lexical_methods_at(point);
-            member_cands.extend(if let Some(ref ty) = receiver.receiver_type {
-                // An unguarded optional receiver still offers its methods,
-                // a union the ones every arm has. Ref types get deref
-                // snippet completions (handled below).
-                analysis.shared_members(&analysis.dispatch_classes_of(ty, Some(module_index)), |cn| {
-                    analysis.complete_methods_for_class(cn, Some(module_index))
-                })
-            } else {
-                let invocant_text = receiver.receiver_text.as_deref().unwrap_or("");
-                analysis.complete_methods(invocant_text, point, Some(module_index))
-            });
-            if receiver.receiver_text.as_deref().is_some_and(|t| analysis.invocant_names_class(t, point, Some(module_index))) {
+            // Ref types get deref snippet completions (handled below).
+            let classes = receiver.receiver_type.as_ref().map(|t| analysis.dispatch_classes_of(t, Some(module_index)));
+            member_cands.extend(analysis.complete_methods(classes.as_ref(), Some(module_index)));
+            if receiver.written.as_ref().is_some_and(|r| analysis.written_receiver_names_class(r, point, Some(module_index))) {
                 for rank in member_cands.iter_mut().filter_map(|c| c.member_rank.as_mut()) {
                     rank.on_class_receiver();
                 }
@@ -530,7 +522,7 @@ fn completion_items_native(
             } else {
             let used = cursor_context::used_keys_in_enclosing_hash(tree, source.as_bytes(), point);
             let class_name = owner.owner_type.as_ref().and_then(|t| analysis.key_class_of(t, Some(module_index)));
-            let candidates = if let Some(cn) = class_name {
+            let mut candidates = if let Some(cn) = class_name {
                 analysis.complete_hash_keys_for_class(&cn, point, Some(module_index))
             } else if let Some(held) = &owner.held {
                 analysis.complete_hash_keys_for_owners(held, Some(module_index))
@@ -545,6 +537,11 @@ fn completion_items_native(
             } else {
                 analysis.complete_hash_keys(&owner.var_text, point, Some(module_index))
             };
+            // Keys an owner declares come first, with where they are declared;
+            // the value's type names the rest.
+            let stated = owner.owner_type.as_ref().map(|t| FileAnalysis::complete_stated_keys(t.stated_keys())).unwrap_or_default();
+            let named: std::collections::HashSet<String> = candidates.iter().map(|c| c.label.clone()).collect();
+            candidates.extend(stated.into_iter().filter(|c| !named.contains(&c.label)));
             candidates.into_iter().filter(|c| !used.contains(&c.label)).collect()
             }
         }
@@ -620,7 +617,7 @@ fn completion_items_native(
                     items.extend(analysis.complete_keyval_args(
                         &call_ctx.name,
                         call_ctx.is_method,
-                        call_ctx.invocant.as_deref(),
+                        call_ctx.receiver.as_ref(),
                         point,
                         &call_ctx.used_keys,
                         Some(module_index),

@@ -538,6 +538,7 @@ fn build_pass(
         method_call_args: std::collections::HashMap::new(),
         method_call_demand: std::collections::HashMap::new(),
         call_refs: std::collections::HashMap::new(),
+        receiver_words: std::collections::HashSet::new(),
         element_key_refs: std::collections::HashMap::new(),
         held_literals: Vec::new(),
         element_value_keys: Vec::new(),
@@ -783,9 +784,6 @@ fn build_pass(
     // reads each ref's call site.
     bphase!("emit_mc_arg_keys", b.emit_method_call_arg_keys(&call_sites));
 
-    // Post-pass: chained hashref-key accesses (`$obj->get_config->{host}`),
-    // each bound to its call; the owner is read at query time.
-    bphase!("emit_chained_hk_refs", b.emit_chained_hash_key_refs());
     b.bind_element_value_keys();
     // Every holding key's ref exists by now: a call's argument keys are
     // the last minted, just above.

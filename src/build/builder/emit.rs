@@ -449,8 +449,14 @@ impl<'a> Builder<'a> {
                         idx as u32,
                     ))));
                 }
-                // `$obj->$cb(…)`: call whatever `$cb` holds, on `$obj`.
+                // `$obj->$cb(…)`: call whatever `$cb` holds, on `$obj`. One
+                // that names a method is read through the call's ref, which
+                // an outer call asking for its receiver comes before.
                 if let Some(cb) = crate::cst::dynamic_method_scalar(node) {
+                    let named = crate::cst::canonical_var_name(cb, self.source);
+                    if named.is_some_and(|m| self.resolve_constant_strings(&m, node).is_some()) {
+                        return None;
+                    }
                     self.emit_expr_witness(cb);
                     let receiver = node.field(Field::Invocant).map(|inv| {
                         self.emit_invocant_witness(inv);
@@ -629,6 +635,7 @@ impl<'a> Builder<'a> {
         match inv.kind_of() {
             Kind::Bareword | Kind::Package => {
                 self.push_invocant_class(span, text.to_string());
+                self.receiver_words.insert(inv.id());
                 self.emit_expr_witness(inv);
             }
             Kind::Scalar => {
@@ -638,7 +645,13 @@ impl<'a> Builder<'a> {
                     self.push_invocant_class(span, class.clone());
                 }
             }
-            _ => self.emit_expr_witness(inv),
+            _ => {
+                self.emit_expr_witness(inv);
+                // `'Far'->new` calls on the class it spells.
+                if let Some(class) = crate::cst::whole_string_value(inv, self.source) {
+                    self.push_invocant_class(span, class);
+                }
+            }
         }
     }
 
@@ -1479,8 +1492,16 @@ impl<'a> Builder<'a> {
     fn imported_call_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
         let calls = match node.kind_of() {
             Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => true,
-            // `CORE::defined;`, a word no sub of any file can take.
-            Kind::Bareword => node.text(self.source).is_some_and(crate::model::builtins::is_builtin),
+            // A bare word may call an imported sub (`my $v = mk;`): the
+            // `Invoke` answers when one is found. Before an arrow it names a
+            // class unless an import list says it is a sub (`mk->go`).
+            // TODO(qualified-call-invocant): `Foo::bar->x`, and a sub only
+            // the module's own `@EXPORT` names (`use Lib; mk->go->x`).
+            Kind::Bareword => node.text(self.source).is_some_and(|w| {
+                crate::model::builtins::is_builtin(w)
+                    || crate::model::file_analysis::split_qualified(w, &crate::model::conventions::PERL_SPELLINGS).0.is_none()
+                        && (!self.receiver_words.contains(&node.id()) || self.import_bound_callee(node, w).is_some())
+            }),
             _ => false,
         };
         if !calls || self.is_bless_call(node)

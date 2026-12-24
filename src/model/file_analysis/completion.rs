@@ -343,31 +343,19 @@ impl FileAnalysis {
         candidates
     }
 
-    /// Complete methods for an invocant (variable or class name) at a point.
+    /// The methods a receiver that may be any of `classes` has: the ones
+    /// every class has, inherited from other files too. `None` is a receiver
+    /// of no known type.
     pub fn complete_methods(
         &self,
-        invocant: &str,
-        point: Point,
+        classes: Option<&ReceiverClasses>,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Vec<CompletionCandidate> {
-        let classes = self.invocant_classes_in_scope(
-            invocant,
-            self.scope_at(point).unwrap_or(ScopeId(0)),
-            point,
-            module_index,
-        );
-
-        // Pass `module_index` so the ancestor walk reaches CROSS-FILE
-        // parents. Without it, an untyped `$self` (e.g. assigned via
-        // `$class->SUPER::new`, which the bag can't yet type) resolves to
-        // the enclosing class but offers only its OWN methods — inherited
-        // methods from a `use parent`/`-base` ancestor vanish.
-        let candidates = self.shared_members(&classes, |cn| self.complete_methods_for_class(cn, module_index));
-        if !candidates.is_empty() {
-            return candidates;
+        if let Some(classes) = classes {
+            return self.shared_members(classes, |cn| self.complete_methods_for_class(cn, module_index));
         }
 
-        // Fallback: native subs/methods in file, deduped by label.
+        // Untyped: native subs/methods in file, deduped by label.
         //
         // Plugin-synthesized entries are skipped on purpose. A plugin
         // emits Methods on specific classes (Mojo helpers on
@@ -539,6 +527,25 @@ impl FileAnalysis {
             out.extend(self.complete_hash_keys_for_owner(owner, module_index).into_iter().filter(|c| seen.insert(c.label.clone())));
         }
         out
+    }
+
+    /// The keys a value states, for a hash no name owns the keys of
+    /// (`{ host => 1 }->{`, `\%h` held by another variable).
+    pub fn complete_stated_keys(keys: Vec<&str>) -> Vec<CompletionCandidate> {
+        keys.into_iter()
+            .map(|key| CompletionCandidate {
+                label: key.to_string(),
+                kind: SymKind::Variable,
+                is_static: false,
+                detail: None,
+                insert_text: None,
+                sort_priority: PRIORITY_FILE_WIDE,
+                additional_edits: vec![],
+                import_fact: None,
+                display_override: None,
+                member_rank: None,
+            })
+            .collect()
     }
 
     /// Complete hash keys for a known class name (from expression type resolution).
@@ -788,20 +795,15 @@ impl FileAnalysis {
         &self,
         call_name: &str,
         is_method: bool,
-        invocant: Option<&str>,
+        receiver: Option<&WrittenReceiver>,
         point: Point,
         used_keys: &HashSet<String>,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Vec<CompletionCandidate> {
         // For constructor calls on a class, check for :param fields
         if crate::model::conventions::is_constructor_name(call_name) {
-            if let Some(inv) = invocant {
-                let classes = self.invocant_classes_in_scope(
-                    inv,
-                    self.scope_at(point).unwrap_or(ScopeId(0)),
-                    point,
-                    module_index,
-                );
+            if receiver.is_some() {
+                let classes = self.written_receiver_classes(receiver, point, module_index);
                 let param_candidates = self.shared_members(&classes, |cn| self.class_param_completions(cn, used_keys));
                 if !param_candidates.is_empty() {
                     return param_candidates;
@@ -811,7 +813,7 @@ impl FileAnalysis {
 
         // Find the sub definition (local or cross-file)
         // The keys every sub the call may dispatch to accepts.
-        let subs = self.find_subs_for_call(call_name, is_method, invocant, point, module_index);
+        let subs = self.find_subs_for_call(call_name, is_method, receiver, point, module_index);
         super::class_queries::shared_candidates(subs.into_iter().map(|resolved| self.call_key_candidates(call_name, resolved, used_keys)))
     }
 
@@ -900,11 +902,11 @@ impl FileAnalysis {
         &self,
         name: &str,
         is_method: bool,
-        invocant: Option<&str>,
+        receiver: Option<&WrittenReceiver>,
         point: Point,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Vec<SignatureInfo> {
-        self.find_subs_for_call(name, is_method, invocant, point, module_index)
+        self.find_subs_for_call(name, is_method, receiver, point, module_index)
             .into_iter()
             .filter_map(|resolved| self.signature_of(name, resolved))
             .collect()
@@ -984,7 +986,7 @@ impl FileAnalysis {
         &'s self,
         name: &str,
         is_method: bool,
-        invocant: Option<&str>,
+        receiver: Option<&WrittenReceiver>,
         point: Point,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Vec<ResolvedSub<'s>> {
@@ -1004,9 +1006,9 @@ impl FileAnalysis {
             t => t.literal_package().map(str::to_string),
         };
         // Resolve the classes for scoped lookup
-        let classes: ReceiverClasses = match (fq_class, invocant) {
+        let classes: ReceiverClasses = match (fq_class, receiver) {
             (Some(fq), _) => [fq].into_iter().collect(),
-            (None, Some(inv)) if is_method => self.invocant_classes_in_scope(inv, scope, point, module_index),
+            (None, receiver) if is_method => self.written_receiver_classes(receiver, point, module_index),
             _ => ReceiverClasses::default(),
         };
 

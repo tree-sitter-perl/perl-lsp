@@ -784,6 +784,9 @@ struct Builder<'a> {
     /// dynamic `$o->$m`), so an assignment or a `return` binds to its
     /// call's refs. **Build-only**.
     call_refs: std::collections::HashMap<usize, Vec<usize>>,
+    /// The bare words a method is called on (`Foo->new`, a half-typed
+    /// `Foo->`), by node.
+    receiver_words: std::collections::HashSet<usize>,
 
     /// Hash-element node id → the ref its static key minted, and each key
     /// ref read off another element's value with that element's node id:
