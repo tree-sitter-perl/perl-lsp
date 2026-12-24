@@ -713,7 +713,10 @@ impl IndexCore {
         surface: crate::model::surface::Surface,
         write: SurfaceWrite,
     ) -> crate::model::surface::SurfaceVerdict {
-        if let Some(mut open) = self.open_doc_paths.get_mut(canon) {
+        // Held over the record below, so a close waits for this write and its
+        // own record of the disk copy lands last.
+        let mut open = self.open_doc_paths.get_mut(canon);
+        if let Some(open) = open.as_deref_mut() {
             match write {
                 SurfaceWrite::OpenDoc => open.recorded = true,
                 SurfaceWrite::Background => {
@@ -727,6 +730,10 @@ impl IndexCore {
                     }
                 }
             }
+        } else if write == SurfaceWrite::OpenDoc {
+            // The buffer closed while its surface was being worked out: the
+            // record is the disk copy's again.
+            return crate::model::surface::SurfaceVerdict::Unchanged;
         }
         let verdict = self.freshness.record(canon, surface);
         match verdict {

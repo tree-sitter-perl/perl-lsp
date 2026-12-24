@@ -1386,6 +1386,25 @@ fn close_reconciles_the_disk_record() {
     );
 }
 
+/// An edit's surface is worked out off the store lock, so the file can close
+/// before it lands. The record stays the disk copy's.
+#[test]
+fn a_buffer_surface_that_lands_after_the_close_is_dropped() {
+    use crate::index::module_index::SurfaceWrite;
+    use crate::model::surface::SurfaceVerdict;
+    let idx = ModuleIndex::new_for_test();
+    let path = PathBuf::from("/fake/prov/Late.pm");
+    let disk = || build_fa("package Late;\nsub base { 1 }\n1;\n");
+    idx.mark_doc_open(&path);
+    let _ = idx.register_workspace_resident(path.clone(), Arc::new(disk()));
+    idx.mark_doc_closed(&path);
+
+    let buffer = build_fa("package Late;\nsub base { 1 }\nsub unsaved { 2 }\n1;\n");
+    let late = idx.record_and_dirty(&path, &buffer, SurfaceWrite::OpenDoc);
+    assert_eq!((late.verdict, late.dirty.len()), (SurfaceVerdict::Unchanged, 0));
+    assert_eq!(idx.record_and_dirty(&path, &disk(), SurfaceWrite::Background).verdict, SurfaceVerdict::Unchanged);
+}
+
 /// D2 drift pin: a plugin-carrying module resolved VIA THE RESOLVER THREAD
 /// feeds `loader_config_shapes` exactly like a direct `insert_cache` — both
 /// route through `IndexCore::insert_resolved`, whose projections run on the
