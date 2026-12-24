@@ -1105,8 +1105,10 @@ impl<'a> Builder<'a> {
         // A written element and the levels on a write's path are the write,
         // not drills: their keys extend the shape
         // (`emit_mutation_extension_witnesses`) instead of being read out of
-        // it — unless the write reads the element first (`ElementWrite`).
+        // it — unless the write reads the element first (`ElementWrite`), or
+        // a `local` saves it, to give it back (`lay_restored_elements`).
         if matches!(node.kind_of(), Kind::HashElementExpression | Kind::ArrayElementExpression)
+            && !crate::cst::is_localized(self.syntax, node)
             && (self.on_write_path(node)
                 || self.element_write_kind(node).is_some_and(|w| !w.reads_element()))
         {

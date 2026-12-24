@@ -183,8 +183,8 @@ fn captured<'t, 's>(caps: impl IntoIterator<Item = (CtlCap, Node<'t>)>, source: 
             // An arm ends with its last statement; a bare block is its own
             // arm, and as a construct it ends where it does.
             let tail = match n.kind_of() {
-                Kind::Block => n.elements().last().map_or(span.end, crate::cst::value_end),
-                Kind::BlockStatement if c.is_arm() => n.elements().last().map_or(span.end, crate::cst::value_end),
+                Kind::Block => crate::cst::block_tail(n),
+                Kind::BlockStatement if c.is_arm() => crate::cst::block_tail(n),
                 _ => crate::cst::value_end(n),
             };
             let text = match c {
@@ -657,6 +657,7 @@ fn leave_kind(c: CtlCap) -> Option<LeaveKind> {
         CtlCap::LeaveExit => LeaveKind::Exit,
         CtlCap::LeaveBreak => LeaveKind::Break,
         CtlCap::LeaveContinue => LeaveKind::Continue,
+        CtlCap::LeaveRedo => LeaveKind::Redo,
         CtlCap::LeaveJump => LeaveKind::Jump,
         _ => return None,
     })

@@ -524,6 +524,7 @@ fn build_pass(
         reassigning_refs: Vec::new(),
         key_writes: Vec::new(),
         part_writes: Vec::new(),
+        given_back: Vec::new(),
         vivified: Default::default(),
         escape_writes: Default::default(),
         call_writes: Vec::new(),
@@ -695,6 +696,7 @@ fn build_pass(
     // edge-driven replacement for the `cst::rebinds_scalar` walk) and emit.
     // A loop or pass alias written writes what its list hands on; its
     // writes cut narrowings as any write does.
+    b.lay_restored_elements();
     b.lay_conditional_target_writes();
     b.lay_reference_writes();
     b.lay_call_argument_part_writes();
