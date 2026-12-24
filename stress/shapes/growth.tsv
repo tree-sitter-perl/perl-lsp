@@ -128,3 +128,4 @@ ManyPackages	--check	work.bytes
 OnePackage	--check	edges.names_fed
 OnePackage	--check	work.steps
 OnePackage	--check	work.bytes
+LongChainPhp	--check	memory.peak_kb
