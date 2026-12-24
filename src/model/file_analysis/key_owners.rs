@@ -344,7 +344,7 @@ impl FileAnalysis {
         };
 
         // A receiver whose type keys its verbs' arguments by a row's
-        // columns (`ParametricType::column_row`: a ResultSet's `search`
+        // columns (`Value::keys_by_columns`: a ResultSet's `search`
         // takes its row's columns): the type is the gate, the plugin names
         // the verbs, and the row class is the one the index resolves.
         // Both read only the column hash, which is POSITIONALLY the first
@@ -355,7 +355,7 @@ impl FileAnalysis {
             let verb = enclosing.unqualified_target_name(self.names());
             if let Some(owner) = self
                 .method_call_invocant_type(enclosing, module_index)
-                .filter(|t| self.is_column_keyed_verb(verb) && t.as_parametric().and_then(ParametricType::column_row).is_some())
+                .filter(|t| self.is_column_keyed_verb(verb) && t.keys_by_columns())
                 .and_then(|t| self.key_class_of(&t, module_index))
                 .map(|class| HashKeyOwner::Bridged { class })
             {
