@@ -520,7 +520,7 @@ fn force_under(t: InferredType, keys: &[crate::model::file_analysis::WriteKey], 
 /// finishes, leaves a value nothing names. `Never` would take the container
 /// with it (composites are strict), and a read of the container's top
 /// decided what it is before any slot was typed.
-fn slot_value(t: Option<InferredType>) -> InferredType {
+pub(super) fn slot_value(t: Option<InferredType>) -> InferredType {
     t.filter(|t| !t.is_never()).unwrap_or(InferredType::Unknown)
 }
 
