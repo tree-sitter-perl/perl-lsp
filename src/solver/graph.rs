@@ -834,6 +834,8 @@ pub struct Core {
     /// the value of an `extend` whose RHS the engine had no type for (`vtype: None`)
     pub novalue: N,
     pub(crate) cfg: SolveConfig,
+    /// Bytes the store's cells hold, as charged (`Core::charge`).
+    pub held: u64,
     pub unknown: N,
     pub hope: N,
     pub undef: N,
@@ -890,6 +892,11 @@ pub struct SolveConfig {
     pub rules: LangRules,
     /// The engine's rules for the values it hands over whole.
     pub engine: &'static dyn EngineRules,
+    /// Whether the store charges the asker's query for the work it does
+    /// (`Core::charge`). A store that outlives one query (`ValueStore`)
+    /// charges by what it was asked instead: the cells it makes depend on
+    /// what earlier queries left in it.
+    pub metered: bool,
 }
 
 impl std::fmt::Debug for dyn EngineRules {
@@ -939,6 +946,7 @@ impl SolveConfig {
             print_budget: PRINT_BUDGET,
             rules: LangRules::PERL,
             engine,
+            metered: true,
         }
     }
 }
@@ -1632,6 +1640,7 @@ impl Core {
             top: 0,
             novalue: 0,
             cfg,
+            held: 0,
             unknown: 0,
             hope: 0,
             undef: 0,
@@ -1678,7 +1687,8 @@ impl Core {
     /// read, each cell a walk over the cells visits. All are counted, never
     /// timed, so a query is cut at the same place on every box.
     pub fn charge(&mut self, work: u64, bytes: u64) {
-        if self.spent || (work == 0 && bytes == 0) {
+        self.held = self.held.saturating_add(bytes);
+        if self.spent || (work == 0 && bytes == 0) || !self.cfg.metered {
             return;
         }
         crate::util::query_budget::charge(crate::util::query_budget::Cost { work, bytes });
