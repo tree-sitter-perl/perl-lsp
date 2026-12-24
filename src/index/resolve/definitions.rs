@@ -630,12 +630,13 @@ impl<'a> CandidateSet<'a> {
         if self.pack {
             if let Some(r) = analysis.ref_at(point) {
                 if let Some(inv) = r.member_site().and_then(|m| m.invocant_span) {
-                    if let Some(recv_ty) = analysis.expr_type_at_span(inv, self.idx()) {
-                        if recv_ty.is_template_instance() {
+                    if let Some(recv_ty) = analysis.expr_top(inv, self.idx()) {
+                        let classes = recv_ty.template_classes(&analysis.classes_in_reach(self.idx()));
+                        if !classes.is_empty() {
                             let member = r.unqualified_target_name(analysis.names());
                             let mut out: Vec<RefLocation> = Vec::new();
-                            for on in analysis.dispatch_ladder_of(&recv_ty, self.idx()) {
-                                let Some(loc) = self.member_def_location(&on.class, member)
+                            for class in classes {
+                                let Some(loc) = self.member_def_location(&class, member)
                                 else {
                                     continue;
                                 };

@@ -21,6 +21,7 @@
 pub mod arms;
 mod classes;
 pub mod graph;
+mod mix;
 #[cfg(test)]
 pub mod ir;
 pub mod order;

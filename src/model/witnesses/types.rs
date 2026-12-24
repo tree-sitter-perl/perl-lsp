@@ -263,16 +263,41 @@ pub enum JoinRole {
     /// definedness (formalisms `Solver/Partition.lean`). Kept at the END
     /// for bincode variant-index stability.
     HeadDefined,
-    /// A run of writes several `Entry` joins have as arms: part of their
-    /// joins, not a value anything reads. It answers uncapped
-    /// (`join_part`), so what a body reads does not depend on which of its
-    /// arms it shares. Kept at the END for bincode variant-index stability.
+    /// The ways out of a construct that sits in another: part of the joins
+    /// that name it, not a value anything reads. It answers uncapped
+    /// (`join_part`), so what a read past them finds does not depend on how
+    /// the constructs nest, and `Never` where no path comes out of it. Kept
+    /// at the END for bincode variant-index stability.
     Shared,
     /// Where an arm starts whose construct's test writes the place: the
     /// ways out of the test that send control there. Its own role, since an
     /// arm that is wholly a branch has that branch's `ArmStart` on the same
     /// span. Kept at the END for bincode variant-index stability.
     Tested,
+    /// A run of writes several `Entry` joins have as arms: part of their
+    /// joins, uncapped as `Shared` is. Kept at the END for bincode
+    /// variant-index stability.
+    Run,
+    /// The ways out of a construct on which none of its arms run: part of
+    /// the joins that name them, as `Shared` is. `A && B && C` that fails
+    /// names how `A && B` fails, so a chain of tests lists each once. Kept
+    /// at the END for bincode variant-index stability.
+    Unrun,
+}
+
+impl JoinRole {
+    /// Whether it is ways out of a construct that other joins name, never a
+    /// value anything reads.
+    pub fn names_ways(self) -> bool {
+        matches!(self, JoinRole::Shared | JoinRole::Unrun)
+    }
+
+
+    /// Whether its arms say what the place holds after each write some body
+    /// makes, whichever runs last.
+    pub fn joins_writes(self) -> bool {
+        matches!(self, JoinRole::Entry | JoinRole::EntryOpen | JoinRole::Writes | JoinRole::WritesOpen | JoinRole::Run)
+    }
 }
 
 /// The question a `Member` attachment asks of its member.
@@ -563,6 +588,15 @@ pub enum WitnessSource {
 }
 
 impl WitnessPayload {
+    /// Where the arm of a join this is leads, past the gates it stands behind.
+    pub(super) fn arm_target(&self) -> Option<&WitnessAttachment> {
+        match self {
+            WitnessPayload::Edge(to) => Some(to),
+            WitnessPayload::Gated { arm: Some(arm), .. } => arm.arm_target(),
+            _ => None,
+        }
+    }
+
     /// Does this witness BIND the variable's value — a type, a class
     /// assertion, a first-param or bless witness — as opposed to observing
     /// its use (a deref, a numeric context)? The reset rule and the
@@ -1882,6 +1916,11 @@ pub struct UseNeeds {
     /// A blessed value passes: a deref reaches through the blessing, a
     /// `ref` test sees the class instead.
     pub objects: bool,
+}
+
+impl UseNeeds {
+    /// What a write to a key takes the value the key is on as.
+    pub(super) const KEYED: UseNeeds = UseNeeds { rep: RefRep::Hash, strings: false, undef: UndefAtUse::Vivifies, objects: true };
 }
 
 /// The kind of reference a use takes its value as.

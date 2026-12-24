@@ -919,7 +919,7 @@ impl FileAnalysis {
             None => {
                 let param = sig.params.get(i)?;
                 self.param_declared_type(param, module_index).or_else(|| {
-                    self.inferred_type_via_bag_ctx(&param.name, crate::model::witnesses::ReadPoint::position(sig.body_end), module_index)
+                    self.variable_type_whole(&param.name, crate::model::witnesses::ReadPoint::position(sig.body_end), module_index)
                 })
             }
         }

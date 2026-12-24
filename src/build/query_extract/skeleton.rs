@@ -105,7 +105,7 @@ pub struct SkelRef {
     pub scope: crate::model::file_analysis::ScopeId,
     /// For a member access (`recv.field`), its receiver.
     /// `into_file_analysis` puts it on a `RefKind::MethodCall`/`FieldAccess`,
-    /// whose invocant types query-time via `expr_type_at_span(span)`. `None`
+    /// whose invocant types query-time via `expr_type_whole(span)`. `None`
     /// for plain calls / var refs.
     pub receiver: Option<SkelReceiver>,
     /// The written member operator (`.`/`->`) + its span, mapped from the
@@ -1716,7 +1716,7 @@ impl SkeletonAnalysis {
                     }
                     // `recv.field` / `recv->field`: a value read. The
                     // invocant types query-time via
-                    // `expr_type_at_span(invocant_span)`.
+                    // `expr_type_whole(invocant_span)`.
                     RefCap::MemberValue => {
                         let recv = r.receiver.as_ref()?;
                         let place = places
@@ -2337,7 +2337,7 @@ fn declare_slots(
     let owners: Vec<Option<String>> = writes
         .iter()
         .map(|w| {
-            fa.inferred_type_via_bag_ctx(&w.receiver, crate::model::witnesses::ReadPoint::position(w.symbol.start), None)
+            fa.variable_top(&w.receiver, crate::model::witnesses::ReadPoint::position(w.symbol.start), None)
                 .and_then(|t| t.class_name().map(str::to_string))
         })
         .collect();
@@ -2444,7 +2444,7 @@ fn settle_rounds(
         let _answer_memo = crate::model::witnesses::FoldMemoScope::enter();
         for w in writes {
             let Some(class) =
-                fa.expr_type_at_span(w.receiver, None).and_then(|t| t.class_name().map(str::to_string))
+                fa.expr_top(w.receiver, None).and_then(|t| t.class_name().map(str::to_string))
             else {
                 continue;
             };
@@ -2622,8 +2622,9 @@ fn guard_facts(
                     out.untaken.push((g.of, place, payload));
                 }
             }
-            GuardFact::Narrowed(arm) => out.narrowed.push((place, arm)),
+            GuardFact::Narrowed(arm) => out.narrowed.add(&place, arm),
         }
     }
+    out.narrowed.seal();
     out
 }

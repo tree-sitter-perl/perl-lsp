@@ -1279,7 +1279,7 @@ fn remap_spans(
         for (_, sp) in arg_keys.iter_mut() {
             *sp = rspan(*sp);
         }
-        // The invocant span is consumed via `expr_type_at_span` (member
+        // The invocant span is consumed via `expr_type_whole` (member
         // resolution); the member-op span rides the MethodCall ref. Both
         // die on the spliced line if left in transformed coords.
         if let Some(recv) = receiver {
@@ -1338,7 +1338,7 @@ fn remap_spans(
     for (_, span, _) in class_returns.iter_mut() {
         *span = rspan(*span);
     }
-    // Member writes settle through `expr_type_at_span` on the receiver and an
+    // Member writes settle through `expr_type_whole` on the receiver and an
     // edge to the value's `Expr`, both of which speak original coords.
     for w in member_writes.iter_mut() {
         let crate::build::query_extract::MemberWrite { receiver, member: _, spaces: _, value, value_expr: _, place: _ } = w;
@@ -1378,7 +1378,7 @@ fn remap_spans(
     // witness left in transformed coords lands past the original query point
     // and the temporal fold drops it. Remap the witness `.span`, any span-
     // bearing attachment (`Expr`/`BranchArm`), and the same shapes anywhere in
-    // the payload — so `expr_type_at_span` and the temporal ordering all speak
+    // the payload — so `expr_type_whole` and the temporal ordering all speak
     // original coordinates, like refs. Both matches are exhaustive: a new
     // span-bearing shape fails to compile here until it is remapped.
     use crate::model::witnesses::WitnessAttachment;

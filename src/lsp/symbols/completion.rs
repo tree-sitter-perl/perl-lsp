@@ -35,7 +35,7 @@ fn rank_candidates_by_expected_type(
     let is_match = |c: &CompletionCandidate| -> bool {
         matches!(c.kind, FaSymKind::Variable)
             && analysis
-                .inferred_type_via_bag_ctx(&c.label, crate::model::witnesses::ReadPoint::position(point), module_index)
+                .variable_type_whole(&c.label, crate::model::witnesses::ReadPoint::position(point), module_index)
                 .is_some_and(|t| t.suits(expected, &order))
     };
     let mut tagged: Vec<(bool, CompletionCandidate)> =
