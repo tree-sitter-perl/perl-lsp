@@ -1889,7 +1889,7 @@ fn a_sub_holding_its_own_return_is_a_recursion() {
     );
     assert_eq!(
         fa.sub_return_type_at_arity("probe", None),
-        Some(InferredType::Numeric)
+        Some(InferredType::hoped(InferredType::Numeric))
     );
     // The wire carries the binder as it is.
     let back: InferredType = bincode::deserialize(&bincode::serialize(&t).expect("serializes")).expect("deserializes");
@@ -2053,11 +2053,11 @@ fn a_hash_stored_into_itself_is_a_recursion() {
     // hash itself, hoped and open.
     assert_eq!(mk.key_value("tail"), Some(Some(InferredType::Hopefully(Box::new(InferredType::Open(Box::new(mk.clone())))))));
     let t = fa.inferred_type_via_bag("$t", Point::new(2, 0)).expect("typed");
-    assert_eq!(format_type_shape(&t), "Hopefully<μT1. { head: Hopefully<Numeric|…>, tail: Hopefully<T1>, … }|…>");
-    // Every level read is the escaped hash, so `head` is hoped and open.
+    assert_eq!(format_type_shape(&t), "μT1. { head: Hopefully<Numeric|…>, tail: Hopefully<T1>, … }|…");
+    // Every level read is the escaped hash, so `head` is open.
     assert_eq!(
         fa.sub_return_type_at_arity("deep", None),
-        Some(InferredType::Hopefully(Box::new(InferredType::Open(Box::new(InferredType::Numeric)))))
+        Some(InferredType::Open(Box::new(InferredType::Numeric)))
     );
     // Stored a level down, the hold is a level down.
     let nested = fa.sub_return_type_at_arity("nested", None).expect("typed");
@@ -2153,11 +2153,11 @@ fn a_hint_label_names_its_declarations() {
     fa.set_origin(Some(file));
     let labels = hints(&fa);
     let texts: Vec<String> = labels.iter().map(TypeLabel::to_string).collect();
-    assert_eq!(texts, ["→ Sequence<>|Sequence<Numeric, tree()>", "→ Sequence<Hopefully<μT1. { head, tail, … }|…>, Hopefully<T1>>", "→ Self", "→ Shop::Item"]);
+    assert_eq!(texts, ["→ Sequence<>|Sequence<Numeric, tree()>", "→ Sequence<μT1. { head, tail, … }|…, T1>", "→ Self", "→ Shop::Item"]);
     assert_eq!(labels[0].parts(), [text("→ Sequence<>|Sequence<Numeric, "), named("tree()", site(0, 4, 4)), text(">")]);
     // The store escapes `$n`, so the cycle runs through the escaped copy
     // (`$n` opened), which no name holds: the back-reference is `T1`.
-    assert_eq!(labels[1].parts(), [text("→ Sequence<Hopefully<μT1. { head, tail, … }|…>, Hopefully<T1>>")]);
+    assert_eq!(labels[1].parts(), [text("→ Sequence<μT1. { head, tail, … }|…, T1>")]);
     let class = LabelTarget::Class("Shop::Item".into());
     assert_eq!(labels[3].parts(), [text("→ "), named("Shop::Item", class)]);
 
@@ -2188,7 +2188,7 @@ fn a_loop_recursion_names_its_variable() {
     // value, and nothing names it yet. Holding the escape from the end of
     // its read brings back `Hopefully<$n>`, named at the declaration.
     assert_eq!(site.map(|s| s.span.start), None);
-    assert_eq!(texts, ["→ Sequence<Hopefully<{ next, v, … }>, Hopefully<{ next, v, … }>>"]);
+    assert_eq!(texts, ["→ Sequence<Maybe<{ next, v, … }>, Maybe<{ next, v, … }>>"]);
 }
 
 /// A recursion closed in another file names its declaration there.
@@ -2255,7 +2255,7 @@ fn a_list_assignment_reading_its_own_target_after_a_branch() {
     // whatever `$v` holds, so slot 1 is `Undef`; an open or untyped
     // scalar entry counts as a list of unknown length today (owner: the
     // solver port thread).
-    assert_eq!(crate::model::file_analysis::format_type_shape(&t), "Hopefully<unknown>");
+    assert_eq!(crate::model::file_analysis::format_type_shape(&t), "unknown");
 }
 
 
@@ -2293,7 +2293,7 @@ fn a_push_of_a_list_or_a_scalar_splices_the_list() {
 #[test]
 fn a_deref_of_a_maybe_undef_ref_reads_the_empty_container_there() {
     for (src, want) in [
-        ("package C;\nsub p { my @a = (1); my $r = rand() ? ['x'] : undef; push @a, @$r; return $a[1]; }\n1;\n", "Maybe<String>"),
+        ("package C;\nsub p { my @a = (1); my $r = rand() ? ['x'] : undef; push @a, @$r; return $a[1]; }\n1;\n", "Hopefully<String>"),
         ("package C;\nsub p { my %h = (k => 1); my $r = rand() ? { j => 'x' } : undef; my %g = (%h, %$r); return $g{j}; }\n1;\n", "Hopefully<String>"),
         ("package C;\nsub p { my $r = rand() ? [] : undef; push @$r, 'x'; return $r->[0]; }\n1;\n", "String"),
     ] {

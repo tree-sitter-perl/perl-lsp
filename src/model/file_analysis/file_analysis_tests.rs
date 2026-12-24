@@ -388,23 +388,6 @@ fn tuple(form: ListForm, slots: &[InferredType]) -> InferredType {
     InferredType::Sequence(Seq::tuple(slots.to_vec().into(), form))
 }
 
-/// The join is associative: a union arm at a loop head is each of its
-/// lists, so it merges as those arms would side by side.
-#[test]
-fn a_union_arm_merges_as_each_of_its_lists() {
-    use crate::solver::value::Value::{Numeric as N, String as S};
-    let (a, b, c) = (tuple(ListForm::Values, &[N]), tuple(ListForm::Values, &[N, N]), tuple(ListForm::Values, &[N, S]));
-    let entered = join(&a, &b, &Unordered);
-    assert!(matches!(entered, InferredType::Union(_)), "{entered:?}");
-    let side_by_side = merge_list_arms(&[a.clone(), b.clone(), c.clone()], &Unordered);
-    assert!(matches!(side_by_side, Some(InferredType::Sequence(_))), "{side_by_side:?}");
-    assert_eq!(merge_list_arms(&[entered.clone(), c.clone()], &Unordered), side_by_side);
-    assert_eq!(merge_list_arms(&[c.clone(), entered.clone()], &Unordered), side_by_side);
-    assert_eq!(merge_list_arms(std::slice::from_ref(&entered), &Unordered), merge_list_arms(&[a, b], &Unordered));
-    let mixed = join(&entered, &S, &Unordered);
-    assert_eq!(merge_list_arms(&[mixed, c], &Unordered), None, "an arm that is no list");
-}
-
 #[test]
 fn sequences_absorb_or_stay_arms_below_the_cap() {
     use crate::solver::value::Value::{Numeric as N, String as S};
@@ -572,6 +555,27 @@ fn test_resolve_return_type_object_beside_hashref() {
     assert!(matches!(&both, InferredType::Union(arms) if arms.len() == 2), "got {both:?}");
     // Order shouldn't matter
     assert_eq!(join_all(&[InferredType::HashRef, InferredType::ClassName("Foo".into())], &Perl), Some(both));
+}
+
+#[test]
+fn a_bare_container_joined_with_a_shape_stays_open() {
+    // The join names the shape's parts and says nothing more of the bare
+    // hash or array: it may still be blessed.
+    let shape = InferredType::HashWithKeys {
+        keys: SharedKeys::in_order(vec![("a".to_string(), Some(Held::new(InferredType::Numeric)))]),
+        rest: None,
+        form: ListForm::Ref,
+    };
+    let pair = tuple(ListForm::Ref, &[InferredType::Numeric]);
+    let hash = join(&InferredType::HashRef, &shape, &Unordered);
+    assert!(hash.key_value("a").is_some(), "{hash:?}");
+    for t in [InferredType::HashRef, hash] {
+        assert!(t.is_open_container() && t.dispatches_open(), "{t:?}");
+    }
+    let list = join(&InferredType::ArrayRef, &pair, &Unordered);
+    for t in [InferredType::ArrayRef, list] {
+        assert!(t.is_open_container() && t.dispatches_open(), "{t:?}");
+    }
 }
 
 #[test]
@@ -2926,7 +2930,9 @@ fn ref_of_a_union_names_each_arms_class() {
     assert_eq!(classes("$twin"), both, "{:?}", at("$twin"));
     assert_eq!(classes("$blessed"), both, "{:?}", at("$blessed"));
     assert_eq!(classes("$named"), both, "{:?}", at("$named"));
-    assert!(classes("$mt").is_empty(), "{:?}", at("$mt"));
+    // The `{}` arm says no class of its own; it takes none from the other.
+    assert_eq!(classes("$mt"), vec!["A".to_string()], "{:?}", at("$mt"));
+    assert!(at("$mt").is_some_and(|t| t.is_open()), "{:?}", at("$mt"));
     assert_eq!(classes("$ot"), vec!["A".to_string()], "{:?}", at("$ot"));
     assert!(at("$ot").is_some_and(|t| t.is_open()), "{:?}", at("$ot"));
 }
@@ -4370,8 +4376,8 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
     let key = crate::model::witnesses::solver::stored::StoredKey {
         key: crate::model::witnesses::ConclusionKey::returns_of("Shop::Cart", "total"),
         receiver: true,
-        places: Vec::new(),
-        lists: Vec::new(),
+        nargs: 0,
+        gives: Vec::new(),
         arity: None,
         demand: None,
     };

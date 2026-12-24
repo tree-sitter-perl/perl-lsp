@@ -432,6 +432,13 @@ impl WitnessAttachment {
         )
     }
 
+    /// Does this ask what an expression or a place holds, where a value is
+    /// there by the asking, rather than whether anything is there at all (a
+    /// member, a parameter)?
+    pub fn reads_a_value(&self) -> bool {
+        matches!(self, WitnessAttachment::Expr(_) | WitnessAttachment::Expression(_) | WitnessAttachment::Join { .. }) || self.is_temporal()
+    }
+
     /// Does this attachment ask how something ends rather than what it
     /// holds? Its answer is `ReducedValue::Effects`, and an edge to it
     /// carries an effect, never a type.
@@ -590,6 +597,7 @@ impl WitnessPayload {
             | WitnessPayload::FreeValue { .. }
             | WitnessPayload::Effect(_)
             | WitnessPayload::EvaluatedBefore(_)
+            | WitnessPayload::EvaluatedAfter(_)
             | WitnessPayload::Bound { .. }
             | WitnessPayload::Proof
             | WitnessPayload::SlotWrite { .. }
@@ -642,7 +650,7 @@ impl WitnessPayload {
                 for arg in args.iter_mut().flatten() {
                     let (CallArg::One(t)
                     | CallArg::Spread(t)
-                    | CallArg::MayGiveList(t)
+                    | CallArg::MayGiveList(ListEntry { value: t, .. })
                     | CallArg::Named { value: t, .. }
                     | CallArg::Window { value: t, .. }) = arg;
                     f(t);
@@ -685,6 +693,7 @@ impl WitnessPayload {
             | WitnessPayload::FreeValue { .. }
             | WitnessPayload::Effect(_)
             | WitnessPayload::EvaluatedBefore(_)
+            | WitnessPayload::EvaluatedAfter(_)
             | WitnessPayload::Proof => {}
         }
     }
@@ -720,7 +729,7 @@ impl WitnessPayload {
     pub fn for_each_span_mut(&mut self, f: &mut dyn FnMut(&mut crate::model::file_analysis::Span)) {
         match self {
             WitnessPayload::Used { operand, .. } => f(operand),
-            WitnessPayload::EvaluatedBefore(s) => f(s),
+            WitnessPayload::EvaluatedBefore(s) | WitnessPayload::EvaluatedAfter(s) => f(s),
             WitnessPayload::TagGuard(g) => {
                 f(&mut g.site);
                 g.proves.for_each_span_mut(f);
@@ -915,7 +924,7 @@ pub enum WitnessPayload {
     /// bincode variant-index stability (bump `EXTRACT_VERSION`).
     DomainCompare { enum_type: Option<String> },
     /// A list written out (`(e1, e2, …)`): the `Values`-form list its
-    /// entries give, measured where it is read (`Seq::measured`). Entry
+    /// entries give, laid out where it is read (`InferredType::listed`). Entry
     /// types are query-time values (reads, calls, hops), so the list stays
     /// edges, never a baked `Sequence`. Kept at the END for bincode
     /// variant-index stability (bump `EXTRACT_VERSION`).
@@ -1098,6 +1107,12 @@ pub enum WitnessPayload {
     /// a `defined key` guard decides. Kept at the END for bincode
     /// variant-index stability.
     KeyedArm { key: WitnessAttachment, arm: Box<WitnessPayload> },
+    /// The expression at this attachment hands on a reference that the
+    /// assignment or edit at `Span` stores through: the value handed on is the
+    /// place written, so a read here asks past that store. A sibling of the
+    /// read's own payload; no reducer claims it. Kept at the END for bincode
+    /// variant-index stability.
+    EvaluatedAfter(crate::model::file_analysis::Span),
 }
 
 /// What a caller does with a call's value: Perl's context. Closed, and
@@ -1262,7 +1277,7 @@ pub enum Composite {
     /// `grep`, `sort`, `reverse`, `keys`, `values`, `each`); `pass` is what
     /// one pass of a `map` gives. Kept at the END for bincode variant-index
     /// stability (bump `EXTRACT_VERSION`).
-    Transform { source: WitnessAttachment, op: crate::model::file_analysis::ListOp, pass: Option<WitnessAttachment> },
+    Transform { source: ListEntry, op: crate::model::file_analysis::ListOp, pass: Option<ListEntry> },
     /// A comprehension (`[f(x) for x in xs]`, `{k: v for …}`): a list of
     /// any length each of whose values is `value`, or a map each of whose
     /// keys is `key` and values `value`. Kept at the END for bincode
@@ -1316,9 +1331,9 @@ impl Composite {
                 f(value);
             }
             Composite::Transform { source, pass, .. } => {
-                f(source);
+                f(&mut source.value);
                 if let Some(pass) = pass {
-                    f(pass);
+                    f(&mut pass.value);
                 }
             }
             Composite::Bitwise { left, right } => {
@@ -1494,13 +1509,26 @@ pub struct KeyExtension {
     pub written_by: Option<Box<WitnessAttachment>>,
 }
 
-/// The value a write stores: the right-hand side, or one element of it for
-/// a list assignment's slot (`($v->{k}, $x) = f()`).
+/// The value a write stores.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct WrittenValue {
-    pub expr: WitnessAttachment,
-    /// `KeyWrite::takes`.
-    pub takes: crate::model::file_analysis::Takes,
+pub enum WrittenValue {
+    /// The right-hand side.
+    Of(WitnessAttachment),
+    /// Value `slot` of the list the right-hand side gives, for a list
+    /// assignment's target (`($v->{k}, $x) = f()`).
+    Slot { list: WitnessAttachment, slot: u32 },
+    /// The values a list edit adds, where one of them may give a list
+    /// (`push @a, f(), 3`): the list they are written as.
+    List(Vec<ListEntry>),
+}
+
+impl WrittenValue {
+    pub fn for_each_attachment_mut(&mut self, f: &mut dyn FnMut(&mut WitnessAttachment)) {
+        match self {
+            WrittenValue::Of(v) | WrittenValue::Slot { list: v, .. } => f(v),
+            WrittenValue::List(entries) => entries.iter_mut().for_each(|e| f(&mut e.value)),
+        }
+    }
 }
 
 /// What one `SlotWrite` does to the slot it lands in.
@@ -1538,7 +1566,7 @@ impl KeyExtension {
 
     fn for_each_attachment_mut(&mut self, f: &mut dyn FnMut(&mut WitnessAttachment)) {
         if let Some(v) = &mut self.value {
-            f(&mut v.expr);
+            v.for_each_attachment_mut(f);
         }
         if let Some(call) = &mut self.written_by {
             f(&mut **call);
@@ -1547,7 +1575,7 @@ impl KeyExtension {
 }
 
 /// What an `Invoke` calls.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Callee {
     /// A named method, looked up per `Lookup`. `constructs`: the name is a
     /// constructor by convention, so when no lookup answers (a parent this
@@ -1592,7 +1620,7 @@ impl Callee {
 }
 
 /// Where a named method's lookup starts.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Lookup {
     /// The receiver's class (`$o->m`).
     Receiver,
@@ -1619,14 +1647,13 @@ pub enum CallArg {
     Window { value: WitnessAttachment, scope: ScopeId },
     /// An operand whose syntax can give a list and that is no aggregate (a
     /// call, a `map`, a ternary with such an arm; `cst::entry_gives`): one
-    /// place as written, which the arity counts, holding what its type gives,
-    /// and where nothing types it a list of unknown length, so the argument
-    /// window knows no position after it. Kept at the END for bincode
-    /// variant-index stability.
-    MayGiveList(WitnessAttachment),
+    /// place as written, which the arity counts, and in the argument window
+    /// the values it gives there (`InferredType::listed`). Kept at the END
+    /// for bincode variant-index stability.
+    MayGiveList(ListEntry),
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ProjectionStep {
     HashKey(String),
     ArrayIndex(i32),
@@ -1729,6 +1756,22 @@ pub enum ProjectionStep {
     /// by name. Kept at the END for bincode variant-index stability (bump
     /// `EXTRACT_VERSION`).
     List(crate::model::file_analysis::ListOp),
+    /// The list a list written out gives, the base holding its entries one
+    /// per slot ([`InferredType::listed`], the one rule). The term for a
+    /// list with an entry the solver holds by name. Kept at the END for
+    /// bincode variant-index stability (bump `EXTRACT_VERSION`).
+    Entries { form: crate::model::file_analysis::ListForm, gives: Vec<crate::model::file_analysis::EntryGives> },
+    /// Any of the values a list takes the base for (`Values`): what a loop
+    /// over it binds, where `for my $x (f())` over one plain value runs once
+    /// on that value. A loop of `every` names takes that many a pass, and its
+    /// name `at` binds the values at `at`, `at + every`, …. Kept at the END
+    /// for bincode variant-index stability (bump `EXTRACT_VERSION`).
+    ListElement { at: u32, every: u32 },
+    /// What a subscript reaches through the base outside `strict refs`: the
+    /// base, or where it is a string the container it names, out of sight.
+    /// Kept at the END for bincode variant-index stability (bump
+    /// `EXTRACT_VERSION`).
+    Named,
 }
 
 /// A use of a value ([`ProjectionStep::Admits`], `WitnessPayload::Used`).
@@ -1808,6 +1851,9 @@ pub enum UndefAtUse {
 }
 
 impl ProjectionStep {
+    /// Any value a list takes the base for: a loop of one name.
+    pub const EACH_LISTED: ProjectionStep = ProjectionStep::ListElement { at: 0, every: 1 };
+
     /// A step the order-free solver reads the way the registry does
     /// (`solver::term::proj_step`); any other read out of a value held by
     /// name answers the top.
@@ -1817,23 +1863,56 @@ impl ProjectionStep {
             ProjectionStep::HashKey(_)
                 | ProjectionStep::ArrayIndex(_)
                 | ProjectionStep::Slot(_)
+                | ProjectionStep::Tail(_)
                 | ProjectionStep::Deref { .. }
                 | ProjectionStep::Element
+                | ProjectionStep::ListElement { .. }
                 | ProjectionStep::Values { .. }
                 | ProjectionStep::Defined
                 | ProjectionStep::Admits(_)
                 | ProjectionStep::Constructed
+                | ProjectionStep::Named
+                | ProjectionStep::List(_)
+                | ProjectionStep::Entries { .. }
         )
+    }
+
+    /// A step the solver reads that an object answers through its class's
+    /// members (its slots, what iterating it gives), which only the
+    /// registry can look up.
+    pub fn asks_the_class(&self) -> bool {
+        matches!(self, ProjectionStep::HashKey(_) | ProjectionStep::Element)
+    }
+
+    /// What the step reads off an object whose class says nothing of it: a
+    /// key nobody writes is no answer, but what iterating the object gives
+    /// is never the class's alone to say (it may hold a list, or overload
+    /// one), so that may be anything.
+    pub fn class_untold(&self) -> Option<crate::model::file_analysis::InferredType> {
+        matches!(self, ProjectionStep::Element).then_some(crate::model::file_analysis::InferredType::Unknown)
     }
 
     /// Whether the step reads a part of the value rather than the value
     /// itself, as a guard's proof does (`Defined`, `Admits`, a constraint's
     /// inner type). Only a part may have been written out of sight.
-    pub(super) fn reads_a_part(&self) -> bool {
+    pub(in crate::model::witnesses) fn reads_a_part(&self) -> bool {
         !matches!(
             self,
-            ProjectionStep::Defined | ProjectionStep::Admits(_) | ProjectionStep::ConstrainedInner | ProjectionStep::Constructed | ProjectionStep::RefTag { .. } | ProjectionStep::List(_)
+            ProjectionStep::Defined | ProjectionStep::Admits(_) | ProjectionStep::ConstrainedInner | ProjectionStep::Constructed | ProjectionStep::Named | ProjectionStep::RefTag { .. } | ProjectionStep::List(_) | ProjectionStep::Entries { .. }
         )
+    }
+
+    /// Whether the part the step reads is missing from `t`: a key a closed
+    /// hash does not name, an index past an exact list's end.
+    pub(super) fn finds_nothing_in(&self, t: &InferredType) -> bool {
+        match (self, t.without_hope()) {
+            (ProjectionStep::HashKey(k), InferredType::HashWithKeys { keys, rest: None, .. }) => !keys.iter().any(|(name, _)| name == k),
+            (ProjectionStep::ArrayIndex(i), InferredType::Sequence(seq)) if seq.is_exact() => {
+                let n = seq.slots().len() as i64;
+                !(-n..n).contains(&i64::from(*i))
+            }
+            _ => false,
+        }
     }
 
     /// Whether the step reads a part `t` holds and nothing types: a key
@@ -1856,8 +1935,11 @@ impl ProjectionStep {
                 Some(seq) => !seq.element_at(*n as i32, order).is_known(),
                 None => matches!(t.without_hope(), InferredType::Unknown),
             },
-            // The container a bare reference holds is one nothing types.
-            ProjectionStep::Deref { .. } => t.dereferenced(matches!(self, ProjectionStep::Deref { hash: true })).is_none() && bare(t.without_hope()),
+            // The container a bare reference holds is one nothing types, and
+            // a shape joined to one takes nothing from it.
+            ProjectionStep::Deref { .. } => {
+                t.dereferenced(matches!(self, ProjectionStep::Deref { hash: true })).is_none() && (bare(t.without_hope()) || t.is_open_container())
+            }
             _ => false,
         }
     }
@@ -1877,7 +1959,7 @@ impl ProjectionStep {
 ///
 /// See `docs/adr/return-expr.md` and `docs/adr/parametric-types.md` for
 /// the sealed-enum rationale (every consumer matches, no `_ => …`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ReturnExpr {
     /// Concrete type — equivalent to a plain `InferredType` payload on a
     /// Symbol attachment.
@@ -2050,7 +2132,7 @@ impl ReturnExpr {
 /// projections that can't resolve until the receiver is substituted, so
 /// they live on the deferred (`ReturnExpr`) side, not on the concrete
 /// `InferredType`/`ParametricType` value side. No `_ => …` fall-throughs.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ParametricOp {
     /// `RowOf<T>` — projects a `ResultSet { base, row }` to its row class.
     /// `eval_return_expr` evaluates the sub-expression and projects

@@ -51,12 +51,14 @@ pub enum StoredOp {
     /// A frame whose system reads the receiver or an argument: its body
     /// (the equation's `base`), solved once they are bound.
     Frame,
+    /// `AuxOp::When`.
+    When { class: String, value: InferredType },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StoredArgs {
     pub values: Vec<InferredType>,
-    pub lists: Vec<u32>,
+    pub gives: Vec<crate::model::file_analysis::EntryGives>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -107,9 +109,8 @@ pub enum Unstorable {
 pub struct StoredKey {
     pub key: ConclusionKey,
     pub receiver: bool,
-    /// What each place gives. The row holds a binder for each value.
-    pub places: Vec<crate::solver::value::list::PlaceShape>,
-    pub lists: Vec<u32>,
+    pub nargs: u32,
+    pub gives: Vec<crate::model::file_analysis::EntryGives>,
     pub arity: Option<u32>,
     pub demand: Option<CallDemand>,
 }
@@ -157,12 +158,21 @@ fn rename(x: &InferredType, map: &dyn Fn(u32) -> Option<u32>) -> InferredType {
         InferredType::Pending { pass, so_far, part } => {
             map(*pass).map(|p| InferredType::Pending { pass: p, so_far: so_far.clone(), part: part.clone() })
         }
+        _ => None,
+    })
+    .unwrap_or_else(|| x.clone())
+}
+
+/// `x` with no `ref` tag keeping the operand it was read off: a guard in the
+/// file narrows by it, and no reader of a row has the guard.
+fn without_operands(x: &InferredType) -> std::borrow::Cow<'_, InferredType> {
+    let kept = x.rewrite(&crate::model::file_analysis::Unordered, &mut |_| None, &mut |n| match n {
         InferredType::RefTagOf { subject, site, via, of: Some(_), names } => {
             Some(InferredType::RefTagOf { subject: subject.clone(), site: *site, via: *via, of: None, names: names.clone() })
         }
         _ => None,
-    })
-    .unwrap_or_else(|| x.clone())
+    });
+    kept.map_or(std::borrow::Cow::Borrowed(x), std::borrow::Cow::Owned)
 }
 
 /// What in `x` names its file.
@@ -180,7 +190,7 @@ fn local_in(x: &InferredType) -> Option<Unstorable> {
 }
 
 fn args_of(a: &PassedArgs) -> StoredArgs {
-    StoredArgs { values: a.to_vec(), lists: a.lists().to_vec() }
+    StoredArgs { values: a.to_vec(), gives: a.gives().to_vec() }
 }
 
 fn demand_of(h: Handed) -> StoredDemand {
@@ -192,16 +202,31 @@ pub fn store(t: &InferredType) -> Result<StoredSystem, Unstorable> {
     if crate::util::query_budget::spent().is_some() {
         return Err(Unstorable::Spent);
     }
-    let reached = engine::aux_reached(t);
-    let local: HashMap<u32, u32> = reached.iter().enumerate().map(|(i, k)| (*k, engine::AUX_BASE + i as u32)).collect();
+    // An unknown is stored once a stored term names it, so a row holds no
+    // equation its answer does not reach: a reader would load it, and no
+    // system would ever take it.
+    let local: std::cell::RefCell<(HashMap<u32, u32>, Vec<u32>)> = Default::default();
+    let name_locally = |n: u32| {
+        engine::is_unknown(n).then(|| {
+            let (names, reached) = &mut *local.borrow_mut();
+            *names.entry(n).or_insert_with(|| {
+                reached.push(n);
+                engine::AUX_BASE + reached.len() as u32 - 1
+            })
+        })
+    };
     let to_local = |x: &InferredType| -> Result<InferredType, Unstorable> {
-        if let Some(why) = local_in(x) {
+        let x = without_operands(x);
+        if let Some(why) = local_in(&x) {
             return Err(why);
         }
-        Ok(rename(x, &|n| local.get(&n).copied()))
+        Ok(rename(&x, &name_locally))
     };
-    let mut eqs = Vec::with_capacity(reached.len());
-    for k in &reached {
+    let term = to_local(t)?;
+    let mut eqs = Vec::new();
+    loop {
+        let Some(k) = local.borrow().1.get(eqs.len()).copied() else { break };
+        let k = &k;
         let Some(Aux { base, op }) = engine::aux_of(*k) else {
             let Some(body) = engine::deferred_body(*k) else { return Err(Unstorable::Deferred) };
             eqs.push(StoredEq { base: to_local(&body)?, op: StoredOp::Frame });
@@ -222,7 +247,9 @@ pub fn store(t: &InferredType) -> Result<StoredSystem, Unstorable> {
                     .collect::<Result<Vec<_>, Unstorable>>()?,
             },
             AuxOp::Project(step) => StoredOp::Project(step),
+            AuxOp::Member(read) => StoredOp::Project(read.step),
             AuxOp::Reference { hash } => StoredOp::Reference { hash },
+            AuxOp::When { class, value } => StoredOp::When { class, value: to_local(&value)? },
             AuxOp::Send(call) => match call.home {
                 engine::SendHome::Index => StoredOp::Send { callee: call.callee, args: args(&call.args)?, exact: call.exact, demand: demand_of(call.demand) },
                 engine::SendHome::Bag(_) => return Err(Unstorable::Send),
@@ -251,7 +278,6 @@ pub fn store(t: &InferredType) -> Result<StoredSystem, Unstorable> {
         };
         eqs.push(StoredEq { base: to_local(&base)?, op });
     }
-    let term = to_local(t)?;
     if crate::util::query_budget::spent().is_some() {
         return Err(Unstorable::Spent);
     }
@@ -266,7 +292,7 @@ pub fn load(s: &StoredSystem) -> Option<InferredType> {
     let names: Vec<u32> = s.eqs.iter().map(|_| engine::adopt_aux(placeholder())).collect();
     let map = |n: u32| n.checked_sub(engine::AUX_BASE).and_then(|i| names.get(i as usize).copied());
     let read = |x: &InferredType| rename(x, &map);
-    let args = |a: &StoredArgs| PassedArgs::from_places(a.values.iter().map(read).collect(), a.lists.clone());
+    let args = |a: &StoredArgs| PassedArgs::from_places(a.values.iter().map(read).collect(), &a.gives);
     let handed = |d: StoredDemand| Handed { demand: d.demand, forwarded: d.forwarded };
     for (eq, name) in s.eqs.iter().zip(&names) {
         let op = match &eq.op {
@@ -279,8 +305,9 @@ pub fn load(s: &StoredSystem) -> Option<InferredType> {
                 AuxOp::Extend { hops: hops.clone(), value: value.as_ref().map(read), replaces: *replaces }
             }
             StoredOp::Relay { writes } => AuxOp::Relay { writes: writes.iter().map(|(hops, v)| (hops.clone(), v.as_ref().map(read))).collect() },
-            StoredOp::Project(step) => AuxOp::Project(step.clone()),
+            StoredOp::Project(step) => AuxOp::read(step.clone()),
             StoredOp::Reference { hash } => AuxOp::Reference { hash: *hash },
+            StoredOp::When { class, value } => AuxOp::When { class: class.clone(), value: read(value) },
             // A loaded call was met at no site of the reader's.
             StoredOp::Send { callee, args: a, exact, demand } => AuxOp::Send(Box::new(engine::SendCall {
                 site: tree_sitter::Point::new(0, 0),

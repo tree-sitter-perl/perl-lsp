@@ -141,6 +141,23 @@ fn a_memoized_fan_out_replays_its_frames_cut() {
     assert_eq!(replayed, Some(Taint::PATH));
 }
 
+/// Frame `k` holds frame `k - 1`, so closing name 0 closes frame 1, which
+/// closes frame 2, and on: a chain of systems as long as the code that wrote
+/// it, on whatever stack the thread has.
+#[test]
+fn a_chain_of_set_aside_systems_closes_without_growing_the_stack() {
+    use crate::model::witnesses::solver::engine as eng;
+    const LINKS: u32 = 800;
+    let mut state = QueryState::new();
+    for k in 1..=LINKS {
+        eng::defer_frame(k, InferredType::pending(k - 1, None));
+    }
+    let closing = Closing { order: &crate::model::file_analysis::Unordered, index: None };
+    state.close_aux_over(vec![(0, Some(InferredType::Numeric))], &closing);
+    assert!((1..=LINKS).all(|k| !eng::is_deferred(k)), "every frame of the chain is closed");
+    assert_eq!(state.settled.get(&LINKS), Some(&Some(InferredType::Numeric)));
+}
+
 /// A panic is caught per file: the thread that caught it reads the next one
 /// with its declared bounds.
 #[test]

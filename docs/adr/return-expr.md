@@ -125,6 +125,14 @@ rule lives in one place (the parametric ADR's per-flavor
 methods), evaluated whether the value arrives via direct
 emission or through `ReturnExpr` substitution.
 
+### A name the file gives more than once
+
+`*f = sub {…}` and `*f = \&g` install a sub over whatever the name held, and
+which one a call reaches depends on when it runs (`sub mtime { *mtime = sub
+{…}; goto &mtime }` answers through both). So each later install of a name is
+one more return arm of the first (`join_glob_installs`), and may end any way.
+A sub told apart by its argument count still reads only its own arms.
+
 ### Class-scoped union via `publish_class_accessor_union`
 
 When two symbols with the same name carry distinct per-arity
@@ -321,7 +329,8 @@ one: `my ($self, $name) = (shift, shift); return … unless @_` is
 A call's `arity_hint` is the length of the list it passes, measured where
 the call is read: a spread argument (`f(@pair)`, `f(%h)`) gives its values
 when its list is exact, and leaves the arity unknown otherwise — never a
-guess. `@_` is one more such list. The build mints it as
+guess. `@_` is one more such list, passed by `f(@_)` and by a call by sigil
+with no parentheses (`&f;`, `goto &f`). The build mints it as
 `CallArg::Window` (the syntax fact: this entry is the callable's own
 argument array); under the call that entered that callable its length is
 what the call passed less the shifts the window has pulled where `@_` is

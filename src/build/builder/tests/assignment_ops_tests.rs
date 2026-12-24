@@ -317,11 +317,9 @@ fn a_nested_computed_key_write_types_the_slot_as_a_hash() {
     let src = "package Lib;\nsub new { bless {}, shift }\nsub add { my ($self, $n, $t) = @_; $self->{types}{$n} = $t; }\nsub probe { my $self = shift; return $self->{types} ||= {}; }\n1;\n";
     let t = build_fa(src).sub_return_type_at_arity("probe", None);
     assert!(
-        // a shape with a rest, beside any hash where the slot may be one
-        t.as_ref().map(|t| match t { InferredType::Open(inner) => &**inner, t => t }).is_some_and(|t| match t {
-            InferredType::Union(arms) => arms.iter().any(|a| matches!(a, InferredType::HashWithKeys { rest: Some(_), .. })),
-            t => matches!(t, InferredType::HashWithKeys { rest: Some(_), .. }),
-        }),
+        // the computed key may be any key and `$t` any value: the hash of
+        // anything, `HashRef`, or a shape with a rest
+        t.as_ref().map(|t| match t { InferredType::Open(inner) => &**inner, t => t }).is_some_and(|t| t.is_any_hash() || matches!(t, InferredType::HashWithKeys { rest: Some(_), .. })),
         "{t:?}"
     );
 }
@@ -672,7 +670,7 @@ fn a_whole_write_through_a_reference_is_what_it_holds() {
         ("my $c={ n=>undef }; @$c{qw(n m)}=(A->new,A->new); return $c->{n};", "unknown"),
         ("my $l=[1]; (my $x, @$l) = (1, A->new); return $l->[0];", "unknown"),
         // Another holder of the container writes what it was given last.
-        ("my $c={}; my @k=($c); %$c=(n=>1); $k[0]{n}=A->new; return $c->{n};", "Hopefully<Numeric|…>"),
+        ("my $c={}; my @k=($c); %$c=(n=>1); $k[0]{n}=A->new; return $c->{n};", "Numeric|…"),
         // An object assigned whole is still the object.
         ("my $o = A->new; %$o = (n=>2); return $o;", "A"),
     ] {
@@ -691,7 +689,8 @@ fn an_assignment_hands_on_what_it_stores() {
         let fa = build_fa(&src);
         fa.sub_return_type_at_arity("f", None).as_ref().map_or_else(|| "-".into(), crate::model::file_analysis::format_type_shape)
     };
-    const OPEN: &str = "Hopefully<unknown>";
+    // What nothing names may be missing as much as anything.
+    const OPEN: &str = "unknown";
     for (body, want) in [
         // The names a chain gives one value.
         ("$c = $d = {}; fill($c); return $d->{m};", OPEN),
@@ -718,11 +717,170 @@ fn an_assignment_hands_on_what_it_stores() {
         ("my $r = \\(my $e = 5); return $e;", "Numeric|…"),
         // A test keeps no value, a return moves it, and a value with no
         // parts has nothing to open.
-        ("if ($c = { a => 1 }) { return $c->{no} }", "Undef"),
+        ("if ($c = { a => 1 }) { return $c->{no} }", "Hopefully<Undef>"),
         ("return $c = { a => 1 };", "{ a: Numeric }"),
         ("$c = $d = 5; return $c;", "Numeric"),
         ("$c = $d = A->new; return $c;", "A"),
     ] {
         assert_eq!(holds(body), want, "{body}");
+    }
+}
+
+/// `goto &f` runs `f` in the sub's place, so the caller gets what `f`
+/// returns; it is no proof that the sub never comes back.
+#[test]
+fn a_sub_that_hands_over_to_another_returns_what_that_one_does() {
+    let fa = build_fa(
+        "sub g { return 1 }
+sub f { goto &g }
+sub early { if ($_[0]) { goto &g } return 'x' }
+sub by_ref { my $c = \\&g; goto &$c }
+sub picked { goto $_[0] }
+sub again { my $n = 0; AGAIN: $n++; goto AGAIN if $n < 3; return $n }
+sub used { my $x = f(); return $x }
+sub after { f(); return 'x' }
+sub picked_used { my $x = picked(\\&g); return 'x' }
+",
+    );
+    for (sub, want) in [
+        ("f", "Numeric"),
+        ("early", "Numeric|String"),
+        ("by_ref", "Numeric"),
+        ("picked", "unknown"),
+        ("again", "Numeric"),
+        ("used", "Numeric"),
+        ("after", "String"),
+        ("picked_used", "String"),
+    ] {
+        let got = fa.sub_return_type_at_arity(sub, None).as_ref().map_or_else(|| "-".into(), crate::model::file_analysis::format_type_shape);
+        assert_eq!(got, want, "{sub}");
+    }
+}
+
+/// A call by sigil runs its sub as a call by word does. With no parentheses
+/// it runs on the caller's own `@_`, as the shifts before it left it.
+#[test]
+fn a_call_by_its_sigil_has_its_subs_value() {
+    let fa = build_fa(
+        "sub mk { return bless [], 'Mk' }
+sub push { return 'mine' }
+sub pick { return $_[1] ? [] : 'one' if @_ == 1; return { two => $_[1] } }
+sub bare { &mk }
+sub parens { &mk(1) }
+sub empty { &mk() }
+sub qualified { return &main::mk; }
+sub held { my $c = \\&mk; return &$c(1) }
+sub block { my $c = \\&mk; return &{ $c } }
+sub not_builtin { return &push(1) }
+sub rest { shift; &pick }
+sub over { shift; goto &pick }
+sub none { shift; return &pick() }
+sub rest_two { return rest(1, 2) }
+sub rest_three { return rest(1, 2, 3) }
+sub over_three { return over(1, 2, 3) }
+sub by_word { shift; return pick(@_) }
+sub word_three { return by_word(1, 2, 3) }
+",
+    );
+    let of = |sub: &str| fa.sub_return_type_at_arity(sub, None).as_ref().map_or_else(|| "-".into(), crate::model::file_analysis::format_type_shape);
+    for sub in ["bare", "parens", "empty", "qualified", "held", "block"] {
+        assert_eq!(of(sub), "Mk", "{sub}");
+    }
+    assert_eq!(of("not_builtin"), "String");
+    assert_eq!(of("rest_three"), of("word_three"));
+    assert_eq!(of("over_three"), of("word_three"));
+    assert_ne!(of("rest_two"), of("rest_three"));
+}
+
+/// `*f = sub {…}` gives `f` another sub: a call may run either, so what it
+/// returns and how it ends is both. A sub that replaces itself and then calls
+/// its own name comes back.
+#[test]
+fn a_call_joins_every_sub_the_file_gives_its_name() {
+    let src = "sub by_word { *by_word = sub { 1 }; return by_word(@_) }
+sub by_goto { *by_goto = sub { 1 }; goto &by_goto }
+sub calls_word { my $x = by_word(); if ($x) { print 'after' } return $x }
+sub calls_goto { my $x = by_goto(); if ($x) { print 'after' } return $x }
+sub dog { return 'Rex' }
+sub cat { return [] }
+sub pet { return 'Rex' }
+*pet = \\&cat;
+if ($ENV{A}) { *either = \\&dog } else { *either = \\&cat }
+if ($ENV{A}) { *first_open = sub { 1 } } else { *first_open = \\&dog }
+if ($ENV{A}) { *last_open = \\&dog } else { *last_open = sub { 1 } }
+sub alone { return alone(@_) }
+sub calls_alone { my $x = alone(); return $x }
+";
+    let fa = build_fa(src);
+    let of = |sub: &str| fa.sub_return_type_at_arity(sub, None).as_ref().map_or_else(|| "-".into(), crate::model::file_analysis::format_type_shape);
+    let held = |sub: &str| {
+        let line = src.lines().position(|l| l.starts_with(&format!("sub {sub} "))).unwrap();
+        let column = src.lines().nth(line).unwrap().rfind("$x").unwrap();
+        fa.inferred_type_via_bag("$x", Point::new(line, column))
+    };
+    // A sub that only calls itself gives nothing; one that also installs
+    // another in its place gives what that gives.
+    assert!(matches!(held("calls_alone"), None | Some(InferredType::Never)));
+    for sub in ["calls_word", "calls_goto"] {
+        assert!(!matches!(held(sub), None | Some(InferredType::Never)), "{sub}");
+    }
+    assert_eq!(of("pet"), of("either"));
+    assert_eq!(of("pet"), "String|Sequence<>");
+    assert_eq!(of("first_open"), "String|…");
+    assert_eq!(of("last_open"), "String|…");
+}
+
+/// A paren round the stored value moves no store: the construct whose last
+/// statement it is joins it as it joins the bare spelling.
+#[test]
+fn a_grouped_value_is_stored_inside_the_construct_it_ends() {
+    let returns = |stored: &str| {
+        [
+            "for (1, 2) { push @f, STORED } return @f",
+            "for (1, 2) { push @f, STORED; } return @f",
+            "while ($_[0]) { unshift @f, STORED } return @f",
+            "if ($_[0]) { push @f, STORED } return @f",
+            "$_[0] and push @f, STORED; return @f",
+            "for (1, 2) { $f[0] = STORED } return @f",
+            "for (1, 2) { $h{k} = STORED } return \\%h",
+            "for (1, 2) { $s = STORED } return $s",
+            "if ($_[0]) { splice @f, 0, 0, STORED } return @f",
+        ]
+        .map(|body| {
+            let fa = build_fa(&format!("sub f {{ my (@f, %h, $s); {} }}\n", body.replace("STORED", stored)));
+            let t = fa.sub_return_type_at_arity("f", None);
+            format!("{body}: {}", t.as_ref().map_or_else(|| "-".into(), crate::model::file_analysis::format_type_shape))
+        })
+    };
+    let bare = returns("3");
+    assert!(bare.iter().all(|t| t.contains("Numeric")), "{bare:#?}");
+    assert_eq!(returns("(3)"), bare);
+    assert_eq!(returns("((3))"), bare);
+    let choice = returns("$_[1] ? 3 : 4");
+    assert_eq!(returns("($_[1] ? 3 : 4)"), choice);
+}
+
+/// A level a store goes through is made by it, however the store below it is
+/// spelled; reading one is a read of a key the shape must have.
+#[test]
+fn a_level_a_store_goes_through_is_no_missing_key() {
+    let missing = |body: &str| {
+        let fa = build_fa(&format!("sub f {{ my $s = {{ D => 1 }}; {body} 1 }}\n"));
+        fa.closed_shape_key_typos(None).into_iter().map(|t| t.key).collect::<Vec<_>>()
+    };
+    for stores in [
+        "@{$s->{K}}{qw(a b)} = (1, 2);",
+        "@{$s->{K}}[0, 1] = (1, 2);",
+        "$s->{K}->@{qw(a b)} = (1, 2);",
+        "${$s->{K}}[1] = 1;",
+        "${$s->{K}}{a}{b} = 1;",
+        "@{${$s->{K}}{a}}{qw(b)} = 1;",
+        "$s->{K}[1]{b} = 1;",
+        "push @{$s->{K}}, 1;",
+    ] {
+        assert!(missing(stores).is_empty(), "{stores} {:?}", missing(stores));
+    }
+    for reads in ["print @{$s->{K}}{qw(a b)};", "print ${$s->{K}}[1];", "my $x = $s->{K};"] {
+        assert_eq!(missing(reads), ["K"], "{reads}");
     }
 }
