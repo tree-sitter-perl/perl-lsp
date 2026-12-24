@@ -1,2 +1,15 @@
-# Runs known to die at a bound, each under a wall (seconds) of its own.
-# case	verb	wall_seconds
+# Runs known to fail today. A row with a number dies at a bound and runs
+# under that wall (seconds) of its own. A row saying `growth` grows faster
+# than its source (growth.tsv) under that verb; the chain thread is making
+# each linear. Dying or growing too fast is XFAIL; finishing or growing
+# linearly is XPASS and fails the suite until the row is dropped.
+# case	verb	wall_seconds_or_growth
+and-chain	--check	growth
+write-chain	--check	growth
+callback-table	--check	growth
+clique	--check	growth
+ring	--check	growth
+ring	--heatmap	growth
+shared-writes	--check	growth
+fold	--equiv-dump	growth
+ManyUses10000	--check	10

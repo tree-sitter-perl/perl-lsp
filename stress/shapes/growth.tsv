@@ -1,0 +1,39 @@
+# Each family of curves/ (`<family>-<n>.pm`) and of the generated cases
+# (`<Family><n>`) runs at its smallest and its largest size. Its work under
+# the counter (hops unless the third column names others) may grow at most
+# 1.5 times as fast as its source does in bytes, a curve's both read over
+# the floor's: twice the source, about twice the work. A row is a family
+# checked under a verb; a family known to grow faster today is in xfail.tsv
+# under `growth`, and passing there fails the suite until the row is dropped.
+# family	verb	counter
+and-chain	--check	joins.test_paths
+write-chain	--check	joins.test_paths
+modifiers	--check	materialize.witnesses_read
+attrs	--check	hop.
+attrs	--heatmap	hop.
+call-chain	--check	hop.
+call-web	--check	hop.
+callback-table	--check	lazy_rhs.forced
+clique	--check	hop.
+clique	--heatmap	hop.
+fold	--check	hop.
+fold	--equiv-dump	hop.
+guarded-hash	--check	hop.
+guarded-scalar	--check	hop.
+merge	--check	solver.system_equations
+merge	--heatmap	hop.
+mutator	--check	hop.
+ring	--check	hop.
+ring	--heatmap	hop.
+shared-writes	--check	hop.
+slot-relay	--check	solver.system_equations
+stages	--check	hop.
+stages	--equiv-dump	hop.
+tokenizer	--check	hop.
+unguarded-writes	--check	solver.memo.write
+ChainSame	--check	value_store.read_miss
+ChainTurn	--check	value_store.read_miss
+ChainKeys	--check	value_store.read_miss
+StoredCalls	--check	value_store.read_miss
+ChainLit	--check	hop.
+ManyUses	--check	hop.

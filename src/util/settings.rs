@@ -183,6 +183,9 @@ settings! {
         GhostReemitMilliseconds = "PERL_LSP_GHOST_REEMIT_MILLISECONDS",
         Probes = "PERL_LSP_PROBES",
         GhostTrace = "PERL_LSP_GHOST_TRACE",
+        /// `<prefix>=<n>`: stop the run, its counters written, once the
+        /// counters under the prefix pass n.
+        GhostLimit = "PERL_LSP_GHOST_LIMIT",
         GhostJson = "PERL_LSP_GHOST_JSON",
         GhostJsonDir = "PERL_LSP_GHOST_JSON_DIR",
         TimingsJson = "PERL_LSP_TIMINGS_JSON",
