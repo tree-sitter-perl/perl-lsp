@@ -268,6 +268,11 @@ pub enum JoinRole {
     /// (`join_part`), so what a body reads does not depend on which of its
     /// arms it shares. Kept at the END for bincode variant-index stability.
     Shared,
+    /// Where an arm starts whose construct's test writes the place: the
+    /// ways out of the test that send control there. Its own role, since an
+    /// arm that is wholly a branch has that branch's `ArmStart` on the same
+    /// span. Kept at the END for bincode variant-index stability.
+    Tested,
 }
 
 /// The question a `Member` attachment asks of its member.

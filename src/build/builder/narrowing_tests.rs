@@ -486,6 +486,77 @@ fn an_arm_starts_from_the_way_its_test_went() {
     }
 }
 
+/// The type of the first `$x->go` after `body`'s setup, where `nx` gives a
+/// Leaf or nothing and `r` anything.
+fn leaf_or_nothing_at_go(body: &str) -> Option<String> {
+    let src = format!(
+        "package Leaf;\nsub new {{ bless {{}}, shift }}\npackage Block;\nsub new {{ bless {{}}, shift }}\npackage P;\nsub r {{ return $_[0] }}\nsub nx {{ return $_[0] ? Leaf->new : undef }}\nsub f {{\n    my ($h) = @_;\n    {body}\n}}"
+    );
+    let fa = build_fa(&src);
+    let at = src.find("$x->go").expect("a read to type");
+    let before = &src[..at];
+    fa.inferred_type_via_bag("$x", Point::new(before.matches('\n').count(), at - before.rfind('\n').unwrap() - 1))
+        .as_ref()
+        .map(crate::model::file_analysis::format_inferred_type)
+}
+
+/// An arm that is itself a branch starts from the test sending control to it,
+/// and its own last arm from its own test: two joins that begin at one node.
+#[test]
+fn an_arm_that_is_a_branch_starts_from_the_test_around_it() {
+    for (body, want) in [
+        ("my $x = Leaf->new; my $z = r() && ($x = Block->new) ? 1 : r() ? ($x = undef) : $x->go;", "Block|Leaf"),
+        ("my $x = Leaf->new; my $z = r() && ($x = Block->new) ? 1 : r() ? ($x = undef) : 2; $x->go;", "Maybe<Block|Leaf>"),
+    ] {
+        assert_eq!(leaf_or_nothing_at_go(body).as_deref(), Some(want), "{body}");
+    }
+}
+
+/// What runs after a test it is spelled away from starts from that test: the
+/// body and the step of a C-style `for`, and a statement its modifier guards,
+/// whichever part of the test wrote.
+#[test]
+fn an_arm_spelled_away_from_its_test_starts_from_it() {
+    for body in [
+        "my $x; for (my $i = 0; r() && ($x = Leaf->new); $i++) { $x->go }",
+        "my $x; for (my $i = 0; r() && ($x = Leaf->new); $x->go) { 1 }",
+        "my $x = Block->new; for (my $i = 0; ($x = Leaf->new) && r(); $i++) { $x->go }",
+        "my $x; $x->go while r() && ($x = Leaf->new);",
+        "my $x; $x->go if ($x = Leaf->new) && r();",
+        "my $x; $x->go unless !($x = Leaf->new) || r();",
+    ] {
+        assert_eq!(leaf_or_nothing_at_go(body).as_deref(), Some("Leaf"), "{body}");
+    }
+}
+
+/// A join lands on the variable it joins, where an inner one has its name: a
+/// call handed an element of the outer list writes the list.
+#[test]
+fn a_join_never_lands_on_an_inner_variable_of_its_name() {
+    let body = "my $x = [Leaf->new]; for my $x (@$x) { next if !r($x); next if !$x->{n}; $x->go }";
+    assert_eq!(leaf_or_nothing_at_go(body).as_deref(), Some("HashRef|Leaf"));
+}
+
+/// Where a chain tests a place, writes it and tests it again, the later test
+/// is what holds past the chain. One the write did not follow still does.
+#[test]
+fn a_test_after_a_write_holds_where_the_one_before_it_ended() {
+    for body in [
+        "my $x = nx(); if (!$x || !($x = nx())) { return } $x->go;",
+        "my $x = nx(); unless ($x && ($x = nx())) { return } $x->go;",
+        "my $x = nx(); if (!$x) { 1 } elsif (!($x = nx())) { 1 } else { $x->go }",
+        "my $x = nx(); if (!defined $x || !defined($x = nx()) || r()) { return } $x->go;",
+        "my $x = nx(); if (!$x || !$x->ok || !defined $x) { return } $x->go;",
+        "my $x; if (r() && defined($x = nx())) { $x->go }",
+        "my $x = r(); if (($x = r())->isa('Leaf')) { $x->go }",
+    ] {
+        assert_eq!(leaf_or_nothing_at_go(body).as_deref(), Some("Leaf"), "{body}");
+    }
+    for body in ["my $x = nx(); if (!$x || r($x = nx())) { return } $x->go;", "my $x = nx(); if (!($x = nx()) || r($x = nx())) { return } $x->go;", "my $x = nx(); if (!$x || !($x = nx())) { 1 } elsif (r($x = nx())) { 1 } else { $x->go }"] {
+        assert_eq!(leaf_or_nothing_at_go(body).as_deref(), Some("Maybe<Leaf>"), "{body}");
+    }
+}
+
 /// An arm spelled ahead of its test holds what the test left, and only it:
 /// the test's own reads never come from there, whatever it starts from.
 #[test]

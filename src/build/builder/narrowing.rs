@@ -383,11 +383,12 @@ fn is_subject_node_kind(kind: Kind) -> bool {
 }
 
 /// The subject a one-argument call asks about (`defined($x)` /
-/// `defined $self->{x}`) — the first scalar/place operand, groups peeled.
+/// `defined $self->{x}` / `defined($x = f())`) — the first scalar, place or
+/// assignment operand, groups peeled.
 /// Does NOT descend into a call/deref (`ref(f($x))` is `f`'s return, not
 /// `$x`), so the group-peeling child finder is exactly right.
 fn call_subject<'a>(node: Node<'a>) -> Option<Node<'a>> {
-    crate::cst::first_named_child_where(node, is_subject_node_kind)
+    crate::cst::first_named_child_where(node, |k| is_subject_node_kind(k) || k == Kind::AssignmentExpression)
 }
 
 /// A condition's logical connective. Each operator has two spellings, and
@@ -580,16 +581,10 @@ fn recognize_atom<'a>(builder: &Builder<'a>, cond: Node<'a>) -> Option<GuardFact
                 .or_else(|| recognize_ref_guard(builder, cond))
                 .or_else(|| recognize_type_check(builder, cond).map(|(f, _)| f))
         }
-        kind if is_subject_node_kind(kind) => Some(GuardFact {
-            subject: builder.narrow_subject_of(cond)?,
-            op: NarrowOp::ImpliesDefined { read: node_to_span(cond), unstripped: Unstripped::Silent, test: crate::model::witnesses::RefTest::ANY },
-            asserts_when_true: true,
-            read: cond,
-        }),
         // `if (my $x = f())`, `$x = f() or die`: the test is the value the
         // assignment stored, so it is a truth test of the scalar it wrote.
-        Kind::AssignmentExpression => Some(GuardFact {
-            subject: builder.narrow_subject_of(crate::cst::scalar_assign_target(cond)?)?,
+        kind if is_subject_node_kind(kind) || kind == Kind::AssignmentExpression => Some(GuardFact {
+            subject: builder.narrow_subject_of(cond)?,
             op: NarrowOp::ImpliesDefined { read: node_to_span(cond), unstripped: Unstripped::Silent, test: crate::model::witnesses::RefTest::ANY },
             asserts_when_true: true,
             read: cond,
@@ -744,8 +739,10 @@ fn recognize_ref_eq_guard<'a>(builder: &Builder<'a>, eq: Node<'a>, source: &[u8]
 impl<'a> Builder<'a> {
     /// Classify a guard's operand into the subject it narrows: a plain
     /// scalar (`Variable`), else a part of a variable whose every
-    /// subscript names its slot (`Place`).
+    /// subscript names its slot (`Place`). An assignment's value is what it
+    /// stored, so a guard on one is about the scalar it wrote.
     fn narrow_subject_of(&self, node: Node<'a>) -> Option<NarrowSubject> {
+        let node = crate::cst::scalar_assign_target(node).unwrap_or(node);
         if let Some(v) = crate::cst::canonical_var_name(node, self.source) {
             let place = Place::variable(self.binding_key_here(&v, node.start_position()));
             return Some(NarrowSubject::Place { place, spelling: v, key_vars: Vec::new() });
@@ -932,7 +929,11 @@ impl<'a> Builder<'a> {
                 predicate,
                 asserts_when_true: fact.asserts_when_true,
                 span: node_to_span(literal),
-                read_at: fact.read.start_position(),
+                // An assignment is tested on what it stored.
+                read_at: match fact.read.is(Kind::AssignmentExpression) {
+                    true => crate::cst::value_end(fact.read),
+                    false => fact.read.start_position(),
+                },
                 exit,
             });
         }

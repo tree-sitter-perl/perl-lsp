@@ -369,6 +369,9 @@ spelled! {
         Var = "var",
         /// The type an `is` atom names.
         Type = "type",
+        /// What the atom tests, where that is more than the subject's name:
+        /// what an assignment in it just wrote there (`f()` of `if ($x = f())`).
+        Value = "value",
         /// The subject is the class `@narrow.type` names where the atom
         /// holds, or with none, what its declared type holds engaged (the
         /// pack's `narrow_guard`); its failure proves nothing.
