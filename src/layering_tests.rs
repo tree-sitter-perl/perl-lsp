@@ -183,6 +183,21 @@ fn solver_layer_names_only_util() {
     assert!(violations.is_empty(), "solver-layer violations:\n{}", violations.join("\n"));
 }
 
+/// A persisted Surface is stamped with the sources that decide its content
+/// (build.rs): the model and every layer under it. One left out keeps
+/// serving surfaces an older build of that layer computed.
+#[test]
+fn surfaces_are_stamped_by_the_model_and_every_layer_under_it() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let build = fs::read_to_string(root.join("build.rs")).expect("read build.rs");
+    let list = build.lines().find(|l| l.contains("for layer in [")).expect("the surface lane's layers");
+    for (f, layer, _module) in source_files() {
+        let dir = f.strip_prefix(root.join("src")).ok().and_then(|p| p.iter().next()).expect("src/<layer>").to_string_lossy();
+        let named = list.contains(&format!("\"src/{dir}\""));
+        assert_eq!(named, layer <= Layer::Model, "src/{dir} in build.rs's surface lane");
+    }
+}
+
 /// Rule: every `crate::X` reference points at the same layer or lower.
 #[test]
 fn imports_flow_down_only() {
