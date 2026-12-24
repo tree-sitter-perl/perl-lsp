@@ -218,6 +218,11 @@ impl<'a, 't> Adorned<'a, 't> {
         self.tree.node(e.site).end_byte()
     }
 
+    /// The receiver `e` tags, as its reference carries it.
+    fn receiver(&self, e: &Event, invocant: crate::model::conventions::Invocant, expr: ExprId) -> SkelReceiver {
+        SkelReceiver { span: e.span(), invocant, expr, bytes: self.start_byte(e)..self.end_byte(e) }
+    }
+
     /// The width of `e`'s node, in bytes: of two nodes holding a third,
     /// the narrower is the inner.
     fn width(&self, e: &Event) -> usize {
@@ -575,6 +580,7 @@ pub fn extract_in(
 
     let root = tree.root_node();
     let mut out = SkeletonAnalysis::for_pack(pack);
+    out.source = String::from_utf8_lossy(source).into();
     out.unreadable = crate::cst::unreadable_spans(root);
     out.scopes.push(Scope {
         id: ScopeId(0),

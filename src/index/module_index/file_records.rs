@@ -238,6 +238,16 @@ impl FileRecords {
         self.0.get(path).map(|r| f(&r.names))
     }
 
+    /// Every name the file at `path` is a candidate under: a workspace
+    /// file's are the packages it declares, a dependency's the names the map
+    /// placed it by.
+    pub(crate) fn candidate_names(&self, path: &CanonicalPath) -> Vec<String> {
+        self.0.get(path).map_or_else(Vec::new, |r| match r.role {
+            FileRole::Dependency => r.loads_as.iter().map(|p| p.name.clone()).collect(),
+            _ => r.names.iter().map(|(n, _)| n.clone()).collect(),
+        })
+    }
+
     /// Every name a held file loads as: a workspace file's identities and a
     /// dependency's identity placements, never a member either declares.
     /// A name two files load as is given once per file.

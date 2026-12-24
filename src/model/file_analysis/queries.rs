@@ -340,7 +340,7 @@ impl FileAnalysis {
             let (Some(span), Some((typed, op_span))) = (site.invocant_span, site.member_op) else {
                 continue;
             };
-            let recv = site.invocant.text();
+            let Some(recv) = site.invocant.as_name() else { continue };
             let Some(stack) = self.var_deref_stack_at(recv, span.start) else {
                 continue;
             };
