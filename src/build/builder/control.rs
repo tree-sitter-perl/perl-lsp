@@ -393,10 +393,58 @@ pub(crate) struct ControlRoles<'t> {
     /// The parts a visited construct names each node as.
     claims: std::cell::RefCell<HashMap<crate::cst::NodeId, Vec<Claim<'t>>>>,
     visited: std::cell::RefCell<std::collections::HashSet<crate::cst::NodeId>>,
+    pub(super) kept: KeptClimbs<'t>,
+}
+
+/// Every answer the builder keeps for the nodes a climb passed, apart from
+/// those the walk's own scopes and writes give (`Builder::scopes_around`,
+/// `written_around`). A plugin states a construct while the walk runs
+/// (`ControlRoles::runs_now`), which can change any answer inside it.
+#[derive(Default)]
+pub(super) struct KeptClimbs<'t> {
     arms_in_sub: crate::cst::Climbed<Option<Claim<'t>>>,
     arms_in_block: crate::cst::Climbed<Extent<'t>>,
     late: crate::cst::Climbed<Late>,
     returns: crate::cst::Climbed<Option<ReturnsFrom<'t>>>,
+    /// What the conditions in force prove at each node asked about.
+    pub(super) in_force: crate::cst::Climbed<super::demand::InForce<'t>>,
+    /// The demand on each node asked about ([`super::Builder::call_demand`]).
+    pub(super) demands: crate::cst::Climbed<Option<crate::model::witnesses::SiteDemand>>,
+    /// The statement of its callable's body each node asked about is in, with
+    /// the body ([`super::Builder::args_pulled_before`]).
+    pub(super) body_statements: crate::cst::Climbed<Option<(Node<'t>, Node<'t>)>>,
+    /// Whether a node's value goes to the caller ([`super::Builder::is_returned_value`]).
+    pub(super) returned: crate::cst::Climbed<bool>,
+    /// The block a node runs in, and whether it always does
+    /// ([`super::Builder::block_localizing`]).
+    pub(super) run_in: crate::cst::Climbed<Option<(Node<'t>, bool)>>,
+    /// What a jump at each node asked about ends, with a label and without
+    /// ([`super::Builder::jumps_out_of`]).
+    pub(super) turned_by: crate::cst::Climbed<[Option<crate::cst::NodeId>; 2]>,
+    /// Whether a node's value is kept ([`super::Builder::value_is_held`]).
+    pub(super) held: crate::cst::Climbed<bool>,
+    /// Whether a node's value is its callable's ([`super::Builder::is_tail_statement`]).
+    pub(super) tails: crate::cst::Climbed<bool>,
+}
+
+impl KeptClimbs<'_> {
+    /// Forgets what is kept inside `call`. Every field is named: a new one
+    /// does not compile until it is forgotten too.
+    fn forget_inside(&self, call: crate::cst::SyntaxNode<'_, '_>) {
+        let KeptClimbs { arms_in_sub, arms_in_block, late, returns, in_force, demands, body_statements, returned, run_in, turned_by, held, tails } = self;
+        arms_in_sub.forget_inside(call);
+        arms_in_block.forget_inside(call);
+        late.forget_inside(call);
+        returns.forget_inside(call);
+        in_force.forget_inside(call);
+        demands.forget_inside(call);
+        body_statements.forget_inside(call);
+        returned.forget_inside(call);
+        run_in.forget_inside(call);
+        turned_by.forget_inside(call);
+        held.forget_inside(call);
+        tails.forget_inside(call);
+    }
 }
 
 /// A node as a part of a construct around it, or of itself.
@@ -444,7 +492,7 @@ fn is_construct(c: CtlCap) -> bool {
 
 impl<'t> ControlRoles<'t> {
     pub(crate) fn new(source: &'t [u8]) -> Self {
-        ControlRoles { source, parts: Default::default(), stated: Default::default(), in_place: Default::default(), claims: Default::default(), visited: Default::default(), arms_in_sub: Default::default(), arms_in_block: Default::default(), late: Default::default(), returns: Default::default() }
+        ControlRoles { source, parts: Default::default(), stated: Default::default(), in_place: Default::default(), claims: Default::default(), visited: Default::default(), kept: Default::default() }
     }
 
     /// States that `call` runs `sub {…}` before it returns, as its callback
@@ -476,10 +524,7 @@ impl<'t> ControlRoles<'t> {
         for at in [call_id, sub_id, body_id] {
             self.visited.borrow_mut().remove(&at);
         }
-        self.arms_in_sub.forget_inside(call);
-        self.arms_in_block.forget_inside(call);
-        self.late.forget_inside(call);
-        self.returns.forget_inside(call);
+        self.kept.forget_inside(call);
     }
 
     /// The parts constructs around `n`, and `n` itself, name it as. Whoever
@@ -576,7 +621,7 @@ pub(super) enum ReturnsFrom<'t> {
 /// What a `return` at `node` ends: the innermost callable, or block a
 /// `return` leaves, around it. `None` at file level.
 pub(super) fn returns_from<'t>(syn: &crate::cst::SyntaxForest<'t>, roles: &ControlRoles<'t>, node: Node<'t>) -> Option<ReturnsFrom<'t>> {
-    roles.returns.from(
+    roles.kept.returns.from(
         syn.lift(node)?,
         |p| crate::cst::is_callable_boundary(p.kind_of()),
         |n, above| {
@@ -599,7 +644,7 @@ pub(super) fn returns_from<'t>(syn: &crate::cst::SyntaxForest<'t>, roles: &Contr
 /// Scope-crossing conditionality (a write inside a closure relative to an
 /// outer variable's scope) is the caller's check.
 pub(super) fn arm_around<'t>(syn: &crate::cst::SyntaxForest<'t>, roles: &ControlRoles<'t>, node: Node<'t>) -> Option<Node<'t>> {
-    let arm = roles.arms_in_sub.from(
+    let arm = roles.kept.arms_in_sub.from(
         syn.lift(node)?,
         |p| roles.bounds(p) || p.kind_of::<Kind>() == Kind::SourceFile,
         |n, above| inner(roles.arm_claim(syn, n), above.flatten()),
@@ -612,7 +657,7 @@ pub(super) fn arm_around<'t>(syn: &crate::cst::SyntaxForest<'t>, roles: &Control
 /// that block: inside it the block has, by construction, run.
 pub(super) fn extent_of<'t>(syn: &crate::cst::SyntaxForest<'t>, roles: &ControlRoles<'t>, node: Node<'t>) -> Option<Node<'t>> {
     let is_block = |p: crate::cst::SyntaxNode<'_, 't>| matches!(p.kind_of(), Kind::Block | Kind::SourceFile);
-    let found = roles.arms_in_block.from(syn.lift(node)?, is_block, |n, above| {
+    let found = roles.kept.arms_in_block.from(syn.lift(node)?, is_block, |n, above| {
         let above = match n.up() {
             Some(p) if is_block(p) => Extent { arm: None, block: Some(p.ts()) },
             Some(p) if roles.bounds(p) => Extent { arm: None, ..above.unwrap_or_default() },
@@ -658,7 +703,7 @@ pub(super) fn runs_after<'t>(syn: &crate::cst::SyntaxForest<'t>, roles: &Control
     if start.up().is_none_or(is_block) {
         return None;
     }
-    let late = roles.late.from(
+    let late = roles.kept.late.from(
         start,
         |p| p.up().is_none_or(is_block) || roles.bounds(p),
         |n, above| {

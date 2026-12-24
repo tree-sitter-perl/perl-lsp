@@ -629,25 +629,6 @@ struct Builder<'a> {
     /// The control document's roles per construct node, read on first use
     /// (`control::ControlRoles`).
     control_roles: std::cell::OnceCell<control::ControlRoles<'a>>,
-    /// What the conditions in force prove at each node asked about.
-    in_force: crate::cst::Climbed<demand::InForce<'a>>,
-    /// The demand on each node asked about ([`Builder::call_demand`]).
-    demands: crate::cst::Climbed<Option<crate::model::witnesses::SiteDemand>>,
-    /// The statement of its callable's body each node asked about is in, with
-    /// the body ([`Builder::args_pulled_before`]).
-    body_statements: crate::cst::Climbed<Option<(Node<'a>, Node<'a>)>>,
-    /// Whether a node's value goes to the caller ([`Builder::is_returned_value`]).
-    returned: crate::cst::Climbed<bool>,
-    /// The block a node runs in, and whether it always does
-    /// ([`Builder::block_localizing`]).
-    run_in: crate::cst::Climbed<Option<(Node<'a>, bool)>>,
-    /// What a jump at each node asked about ends, with a label and without
-    /// ([`Builder::jumps_out_of`]).
-    turned_by: crate::cst::Climbed<[Option<crate::cst::NodeId>; 2]>,
-    /// Whether a node's value is kept ([`Builder::value_is_held`]).
-    held: crate::cst::Climbed<bool>,
-    /// Whether a node's value is its callable's ([`Builder::is_tail_statement`]).
-    tails: crate::cst::Climbed<bool>,
     /// What each block's early exits leave holding below them, at each of its
     /// statements.
     past_exits: std::cell::RefCell<std::collections::HashMap<crate::cst::NodeId, demand::Exits<'a>>>,

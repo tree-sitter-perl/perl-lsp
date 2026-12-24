@@ -595,7 +595,7 @@ impl<'a> Builder<'a> {
         let ends = |p: crate::cst::SyntaxNode<'_, 'a>| {
             matches!(p.kind_of(), Kind::Block | Kind::BlockStatement | Kind::SourceFile) || crate::cst::is_callable_boundary(p.kind_of())
         };
-        self.run_in.from(self.syntax.lift(local)?, ends, |n, above| {
+        self.control_roles().kept.run_in.from(self.syntax.lift(local)?, ends, |n, above| {
             let p = n.up()?;
             match p.kind_of() {
                 Kind::Block | Kind::BlockStatement => {
@@ -613,7 +613,7 @@ impl<'a> Builder<'a> {
     fn jumps_out_of(&self, jump: Node<'a>, block: Node<'a>) -> bool {
         let labelled = jump.elements().any(|c| c.is(Kind::Label));
         let (Some(at), Some(block)) = (self.syntax.lift(jump), self.syntax.lift(block)) else { return false };
-        let ends = self.turned_by.from(
+        let ends = self.control_roles().kept.turned_by.from(
             at,
             |p| crate::cst::is_callable_boundary(p.kind_of()),
             |n, above| {
@@ -694,7 +694,7 @@ impl<'a> Builder<'a> {
             matches!(k, Kind::RefgenExpression | Kind::ListExpression | Kind::AnonymousArrayExpression | Kind::AnonymousHashExpression)
         };
         let Some(at) = self.syntax.lift(node) else { return false };
-        self.returned.from(at, |p| !hands_on(p.kind_of()), |n, above| {
+        self.control_roles().kept.returned.from(at, |p| !hands_on(p.kind_of()), |n, above| {
             let Some(p) = n.up() else { return false };
             match p.kind_of() {
                 Kind::ReturnExpression => matches!(self.returns_from(p.ts()), Some(ReturnsFrom::Callable(_))),
