@@ -1261,7 +1261,7 @@ fn readonly_open_failure_recovers_through_read_write() {
         let w = Connection::open(&db).unwrap();
         w.execute_batch("PRAGMA journal_mode=WAL;").unwrap();
         init_schema(&w).unwrap();
-        save_to_db(&w, &pm_str, &Some(cached.clone()), "workspace").unwrap();
+        save_to_db(&w, &pm_str, &Some(cached), "workspace").unwrap();
     }
 
     // Read-only "open failed", RW open works → recovered, full bag present.
@@ -1273,7 +1273,7 @@ fn readonly_open_failure_recovers_through_read_write() {
     )
     .expect("RW fallback must recover the row a failed read-only open couldn't reach");
     assert!(!recovered.analysis.bag_is_evicted());
-    assert_eq!(recovered.analysis.witnesses.len(), cached.analysis.witnesses.len());
+    assert_eq!(recovered.analysis.sub_return_type_at_arity("f", None), Some(crate::model::file_analysis::InferredType::String));
 
     // Read-only "open failed" AND no RW recovery conn → honest OpenerFailed,
     // NOT a fabricated presence: the strict tripwire must still fire on a
