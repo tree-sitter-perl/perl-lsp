@@ -42,6 +42,18 @@ plugins). Default behavior is blind to it; provenance-sensitive features
 (completion bucketing, diagnostic attribution, coordinated rename) read it.
 The enum is intentionally small so it can grow without migration.
 
+### A plugin names its language
+
+`fn language()` is required. A process serves one language
+(`LanguageRegistry::served`), and `plugin_registry(language)` holds only the
+plugins written for it, so a name that means one thing in Perl and another in
+C++ never reaches the wrong plugin. A plugin that names no language, or one
+this build does not serve, is refused with the reason shown in the editor:
+running nowhere in silence is what a typo would otherwise do. A plugin for
+another language the build does serve is left out without a word.
+`patterns()` belongs to Perl plugins, the one grammar the dispatcher matches
+against; a plugin for another language that declares some is refused.
+
 ### Triggers are filters, not logic
 
 Three shapes: `UsesModule(M)`, `ClassIsa(P)`, `Always`. Receiver type / arg

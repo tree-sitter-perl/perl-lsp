@@ -1,5 +1,5 @@
 use super::*;
-use crate::build::builder::{build, create_parser, default_plugin_registry};
+use crate::build::builder::{build, create_parser, plugin_registry};
 use crate::model::file_analysis::{FileAnalysis, SymKind};
 
 /// The corrected tree of `src`, or the first tree when nothing is planned.
@@ -9,7 +9,7 @@ fn planned(src: &str) -> (Tree, Insertions) {
     let bytes = src.as_bytes();
     let mut survey = PrototypeSurvey::default();
     crate::build::builder::pipeline::survey(first.root_node(), |n| survey.visit(n, bytes));
-    let ins = survey.plan(bytes, &default_plugin_registry());
+    let ins = survey.plan(bytes, &plugin_registry(crate::model::conventions::PERL_LANGUAGE));
     drop(survey);
     if ins.is_empty() {
         return (first, ins);

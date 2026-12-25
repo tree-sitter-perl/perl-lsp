@@ -47,7 +47,7 @@ fn convergence_chain_resolves_through_four_reassignment_hops() {
         sub c { my $x = b()->step;    return $x }
         sub d { my $x = c()->step;    return $x }
     "#;
-    let fa = build_with(source, super::default_plugin_registry());
+    let fa = build_with(source, super::plugin_registry(crate::model::conventions::PERL_LANGUAGE));
 
     for name in ["make", "a", "b", "c", "d"] {
         assert_eq!(
@@ -182,7 +182,7 @@ fn post_walk_fold_is_observably_idempotent() {
     // Built once and with the fold's passes run a second time: each
     // re-emittable pass clears what it wrote before it writes again, so
     // both hold the same witnesses and give the same answers.
-    let plugins = super::default_plugin_registry();
+    let plugins = super::plugin_registry(crate::model::conventions::PERL_LANGUAGE);
     for (fold, fa) in [("once", build_with(source, plugins.clone())), ("twice", build_with_extra_re_fold(source, plugins))] {
         let returns: Vec<String> = fa
             .symbols()
@@ -319,7 +319,7 @@ fn fold_converges_on_self_recursive_call_binding() {
         }
         1;
     "#;
-    let plugins = super::default_plugin_registry();
+    let plugins = super::plugin_registry(crate::model::conventions::PERL_LANGUAGE);
     for (fold, fa) in [("once", build_with(source, plugins.clone())), ("twice", build_with_extra_re_fold(source, plugins))] {
         let rt = fa.sub_return_type_at_arity("fetch_object", Some(2)).map(crate::model::file_analysis::format_type_shape);
         assert_eq!(rt.as_deref(), Some("Maybe<HashRef>"), "fold {fold}");

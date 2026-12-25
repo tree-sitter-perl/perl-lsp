@@ -205,8 +205,8 @@ fn no_document_pairs_a_repeated_child_with_a_later_sibling() {
         seen.extend(found.into_iter().map(|f| (lang.to_string(), f)));
     }
     let perl = Repeats::read(ts_parser_perl::NODE_TYPES);
-    for plugin in crate::build::plugin::default_plugin_registry().all() {
-        for spec in plugin.patterns().iter().filter(|s| s.language == "perl") {
+    for plugin in crate::build::plugin::plugin_registry(crate::model::conventions::PERL_LANGUAGE).all() {
+        for spec in plugin.patterns() {
             seen.extend(paired_repeats(&spec.query, &perl).into_iter().map(|f| (format!("plugin {}", plugin.id()), f)));
         }
     }

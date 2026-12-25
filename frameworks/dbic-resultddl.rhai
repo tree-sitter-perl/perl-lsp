@@ -31,6 +31,7 @@
 fn id() { "dbic-resultddl" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 fn triggers() {
     // Fire only where the DSL is actually in scope. In a plain DBIC

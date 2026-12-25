@@ -37,6 +37,7 @@
 fn id() { "data-printer" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 // ---- Debug-left-in lint (pluggable diagnostics via patterns)
 //

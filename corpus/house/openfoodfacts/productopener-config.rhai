@@ -11,6 +11,7 @@
 fn id() { "house-productopener-config" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 fn triggers() { [ #{ UsesModule: "ProductOpener::Config" } ] }
 

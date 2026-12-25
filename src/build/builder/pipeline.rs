@@ -5,7 +5,7 @@
 use super::*;
 
 pub fn build(tree: &Tree, source: &[u8]) -> FileAnalysis {
-    build_with_plugins(tree, source, default_plugin_registry())
+    build_with_plugins(tree, source, plugin_registry(crate::model::conventions::PERL_LANGUAGE))
 }
 
 /// Parse `source` as Perl reads it: the first parse, then the reparse phase
@@ -24,7 +24,7 @@ pub fn parse_as_read(
     let corrected = if depth > MAX_CST_DEPTH {
         None
     } else {
-        reparse_for_prototypes(&first, source, &prototypes, &default_plugin_registry())
+        reparse_for_prototypes(&first, source, &prototypes, &plugin_registry(crate::model::conventions::PERL_LANGUAGE))
     };
     drop(prototypes);
     Some(corrected.map_or(first, |(tree, _)| tree))
@@ -32,7 +32,7 @@ pub fn parse_as_read(
 
 /// [`build`] for a tree [`parse_as_read`] made: the reparse phase has run.
 pub fn build_as_read(tree: &Tree, source: &[u8]) -> FileAnalysis {
-    build_with_plugins_inner(tree, source, default_plugin_registry(), Entry { as_read: true, extra_re_fold: false })
+    build_with_plugins_inner(tree, source, plugin_registry(crate::model::conventions::PERL_LANGUAGE), Entry { as_read: true, extra_re_fold: false })
 }
 
 /// How a build was entered.

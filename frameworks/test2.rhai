@@ -9,6 +9,7 @@
 fn id() { "test2" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 // Manifest hooks are global (consulted by name), so triggers are irrelevant.
 fn triggers() { [] }

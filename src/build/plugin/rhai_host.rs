@@ -16,6 +16,7 @@ use rhai::{
     Array, Dynamic, Engine, AST,
 };
 
+use crate::model::conventions::PERL_LANGUAGE;
 use crate::model::file_analysis::{HashKeyOwner, InferredType, ListForm, Span};
 use tree_sitter::Point;
 
@@ -318,8 +319,79 @@ fn read_manifest_list<T: serde::de::DeserializeOwned>(
     out
 }
 
+/// A script compiled as far as saying what it is: its `id()`, `api()` and
+/// `language()`. The manifests are read only from a script written for the
+/// language being served.
+struct Script {
+    id: String,
+    language: String,
+    engine: Arc<Engine>,
+    ast: AST,
+}
+
+impl Script {
+    fn compile(source: &str, engine: Arc<Engine>) -> Result<Self, String> {
+        let ast = engine
+            .compile(source)
+            .map_err(|e| format!("rhai compile: {}", e))?;
+
+        let id: String = engine
+            .call_fn(&mut rhai::Scope::new(), &ast, "id", ())
+            .map_err(|e| format!("rhai `id()`: {}", e))?;
+        let defines = |name: &str| ast.iter_functions().any(|f| f.name == name);
+
+        // Checked before any other hook is read: a plugin written for
+        // another API may read a manifest shape this host no longer means.
+        let api: i64 = if defines("api") {
+            engine
+                .call_fn(&mut rhai::Scope::new(), &ast, "api", ())
+                .map_err(|e| format!("rhai `api()`: {}", e))?
+        } else {
+            log::warn!("plugin `{}` declares no `api()`; reading it as plugin API 1", id);
+            1
+        };
+        if api != crate::build::plugin::PLUGIN_API {
+            return Err(format!(
+                "plugin `{}` is written for plugin API {}; this perl-lsp speaks API {} \
+                 (see docs/PLUGIN_AUTHORING.md, API versions)",
+                id,
+                api,
+                crate::build::plugin::PLUGIN_API
+            ));
+        }
+
+        if !defines("language") {
+            return Err(format!(
+                "plugin `{id}` does not say which language it is for: add `fn language() {{ \"perl\" }}`"
+            ));
+        }
+        let language: String = engine
+            .call_fn(&mut rhai::Scope::new(), &ast, "language", ())
+            .map_err(|e| format!("rhai `language()`: {}", e))?;
+        Ok(Script { id, language, engine, ast })
+    }
+
+    /// Whether the script is for `language`, or why it is for none this
+    /// build serves.
+    fn is_for(&self, language: &str) -> Result<bool, String> {
+        language_is_served(&self.id, &self.language)?;
+        Ok(self.language == language)
+    }
+}
+
+/// A plugin for a language this build has no driver for is an error: a
+/// misspelt one would otherwise never run and never say so.
+fn language_is_served(id: &str, language: &str) -> Result<(), String> {
+    let served = crate::build::language_driver::LanguageRegistry::compiled().languages();
+    if served.contains(&language) {
+        return Ok(());
+    }
+    Err(format!("plugin `{id}` is for language `{language}`; this build serves: {}", served.join(", ")))
+}
+
 pub struct RhaiPlugin {
     id: String,
+    language: String,
     triggers: Vec<Trigger>,
     overrides: Vec<TypeOverride>,
     dispatch_verbs: Vec<DispatchVerb>,
@@ -358,33 +430,11 @@ impl RhaiPlugin {
         source: &str,
         engine: Arc<Engine>,
     ) -> Result<Self, String> {
-        let ast = engine
-            .compile(source)
-            .map_err(|e| format!("rhai compile: {}", e))?;
+        Self::read(Script::compile(source, engine)?)
+    }
 
-        let id: String = engine
-            .call_fn(&mut rhai::Scope::new(), &ast, "id", ())
-            .map_err(|e| format!("rhai `id()`: {}", e))?;
-
-        // Checked before any other hook is read: a plugin written for
-        // another API may read a manifest shape this host no longer means.
-        let api: i64 = if ast.iter_functions().any(|f| f.name == "api") {
-            engine
-                .call_fn(&mut rhai::Scope::new(), &ast, "api", ())
-                .map_err(|e| format!("rhai `api()`: {}", e))?
-        } else {
-            log::warn!("plugin `{}` declares no `api()`; reading it as plugin API 1", id);
-            1
-        };
-        if api != crate::build::plugin::PLUGIN_API {
-            return Err(format!(
-                "plugin `{}` is written for plugin API {}; this perl-lsp speaks API {} \
-                 (see docs/PLUGIN_AUTHORING.md, API versions)",
-                id,
-                api,
-                crate::build::plugin::PLUGIN_API
-            ));
-        }
+    fn read(script: Script) -> Result<Self, String> {
+        let Script { id, language, engine, ast } = script;
 
         let trig_dyn: Array = engine
             .call_fn(&mut rhai::Scope::new(), &ast, "triggers", ())
@@ -443,6 +493,12 @@ impl RhaiPlugin {
             read_manifest_list(&engine, &ast, &signatures, &id, "meta_methods");
         let patterns: Vec<crate::build::plugin::PatternSpec> =
             read_manifest_list(&engine, &ast, &signatures, &id, "patterns");
+        if language != PERL_LANGUAGE && !patterns.is_empty() {
+            return Err(format!(
+                "plugin `{id}` declares patterns(), which only Perl files are matched against, \
+                 and is for language `{language}`"
+            ));
+        }
 
         // `topic_route_dsl()` — optional manifest map; bad shapes log
         // and disable rather than fail the plugin.
@@ -464,6 +520,7 @@ impl RhaiPlugin {
             has_on_signature_help: signatures.iter().any(|n| n == "on_signature_help"),
             has_on_completion: signatures.iter().any(|n| n == "on_completion"),
             id,
+            language,
             triggers,
             overrides,
             dispatch_verbs,
@@ -549,6 +606,18 @@ impl RhaiPlugin {
                     .ok()
             })
             .collect()
+    }
+}
+
+impl RhaiPlugin {
+    /// The language this plugin is written for (its `language()`).
+    pub fn language(&self) -> &str {
+        &self.language
+    }
+
+    /// Refuses a plugin whose language this build does not serve.
+    pub fn language_is_served(&self) -> Result<(), String> {
+        language_is_served(&self.id, &self.language)
     }
 }
 
@@ -772,14 +841,29 @@ pub fn load_bundled_plugin(id: &str, engine: Arc<Engine>) -> Option<Box<dyn Fram
     }
 }
 
-pub fn load_bundled(engine: Arc<Engine>) -> Vec<Box<dyn FrameworkPlugin>> {
+/// The plugin `source` is, or `None` when it is for another language this
+/// build serves.
+fn load_for(source: &str, language: &str, engine: Arc<Engine>) -> Result<Option<RhaiPlugin>, String> {
+    let script = Script::compile(source, engine)?;
+    Ok(match script.is_for(language)? {
+        true => Some(RhaiPlugin::read(script)?),
+        false => None,
+    })
+}
+
+/// The bundled plugins written for `language`.
+pub fn load_bundled(language: &str, engine: Arc<Engine>) -> Vec<Box<dyn FrameworkPlugin>> {
     let mut out: Vec<Box<dyn FrameworkPlugin>> = Vec::new();
     for (id, src) in BUNDLED {
-        match RhaiPlugin::from_source(src, engine.clone()) {
-            Ok(p) => {
+        // A bundled plugin's language may be one this build leaves out.
+        let loaded = Script::compile(src, engine.clone())
+            .and_then(|s| (s.language == language).then(|| RhaiPlugin::read(s)).transpose());
+        match loaded {
+            Ok(Some(p)) => {
                 log::info!("loaded bundled plugin `{}`", id);
                 out.push(Box::new(p));
             }
+            Ok(None) => {}
             Err(e) => {
                 log::error!("bundled plugin `{}` failed to load: {}", id, e);
             }
@@ -905,7 +989,7 @@ pub fn plugin_fingerprint() -> String {
     format!("{:016x}", hasher.finish())
 }
 
-/// The on-disk `.rhai` files the next `default_plugin_registry()` build
+/// The on-disk `.rhai` files the next `plugin_registry()` build
 /// would load, sorted — the registry cache's identity key. Paths only, no
 /// content reads: the registry never hot-reloads an edited plugin within a
 /// process (that has always required a restart), so content is not part of
@@ -927,11 +1011,13 @@ pub fn plugin_source_paths() -> Vec<std::path::PathBuf> {
     out
 }
 
-/// Load all `*.rhai` files from a directory. Used for user-installed plugins.
-/// Load every `.rhai` in `dir`. Returns the plugins that loaded and one
-/// line per file that did not (path and reason), for the registry to keep.
+/// Load every `.rhai` in `dir` written for `language`. Returns the plugins
+/// that loaded and one line per file refused (path and reason), for the
+/// registry to keep; a plugin for another language this build serves is
+/// neither.
 pub fn load_plugin_dir(
     dir: &std::path::Path,
+    language: &str,
     engine: Arc<Engine>,
 ) -> (Vec<Box<dyn FrameworkPlugin>>, Vec<String>) {
     let mut out: Vec<Box<dyn FrameworkPlugin>> = Vec::new();
@@ -953,11 +1039,12 @@ pub fn load_plugin_dir(
                 continue;
             }
         };
-        match RhaiPlugin::from_source(&source, engine.clone()) {
-            Ok(p) => {
+        match load_for(&source, language, engine.clone()) {
+            Ok(Some(p)) => {
                 log::info!("loaded plugin {} from {}", p.id(), path.display());
                 out.push(Box::new(p));
             }
+            Ok(None) => log::info!("plugin {} is for another language", path.display()),
             Err(e) => {
                 log::error!("plugin {}: {}", path.display(), e);
                 refused.push(format!("{}: {}", path.display(), e));
@@ -1011,6 +1098,7 @@ mod tests {
         let src = r#"
             fn id() { "demo" }
             fn api() { 2 }
+            fn language() { "perl" }
             fn triggers() { [ #{ UsesModule: "Demo" } ] }
             fn patterns() {
                 [
@@ -1166,7 +1254,7 @@ mod tests {
         use crate::model::file_analysis::{HandlerOwner, ReceiverOwner};
 
         let engine = Arc::new(make_engine());
-        let bundled = load_bundled(engine);
+        let bundled = load_bundled(PERL_LANGUAGE, engine);
         let plugin = bundled
             .into_iter()
             .find(|p| p.id() == "mojo-events")
@@ -1236,7 +1324,7 @@ mod tests {
         use crate::build::plugin::MatchContext;
 
         let engine = Arc::new(make_engine());
-        let bundled = load_bundled(engine);
+        let bundled = load_bundled(PERL_LANGUAGE, engine);
         let plugin = bundled
             .into_iter()
             .find(|p| p.id() == "dbic-resultddl")
@@ -1284,7 +1372,7 @@ mod tests {
         use crate::build::plugin::MatchContext;
 
         let engine = Arc::new(make_engine());
-        let bundled = load_bundled(engine);
+        let bundled = load_bundled(PERL_LANGUAGE, engine);
         let plugin = bundled.into_iter().find(|p| p.id() == "dbic-resultddl").unwrap();
 
         // Dynamic column name (`col $field => ...`) — no fold, nothing to
@@ -1310,7 +1398,7 @@ mod tests {
         use crate::build::plugin::MatchContext;
 
         let engine = Arc::new(make_engine());
-        let bundled = load_bundled(engine);
+        let bundled = load_bundled(PERL_LANGUAGE, engine);
         let plugin = bundled
             .into_iter()
             .find(|p| p.id() == "mojo-events")
@@ -1344,6 +1432,7 @@ mod tests {
         let src = r#"
             fn id() { "demo-flags" }
             fn api() { 2 }
+            fn language() { "perl" }
             fn triggers() { [] }
             fn on_match(name, m) {
                 [ #{ DispatchCall: #{ name: "x", dispatcher: "enabled",
@@ -1375,6 +1464,7 @@ mod tests {
         let src = r#"
             fn id() { "demo-ends" }
             fn api() { 2 }
+            fn language() { "perl" }
             fn triggers() { [] }
             fn overrides() {
                 [
@@ -1405,6 +1495,7 @@ mod tests {
         let src = r#"
             fn id() { "demo-overrides" }
             fn api() { 2 }
+            fn language() { "perl" }
             fn triggers() { [] }
             fn overrides() {
                 [
@@ -1443,6 +1534,7 @@ mod tests {
         let src = r#"
             fn id() { "demo-attrs" }
             fn api() { 2 }
+            fn language() { "perl" }
             fn triggers() { [] }
             fn attribute_macros() {
                 [
@@ -1471,7 +1563,7 @@ mod tests {
         // The bundled cpp-attributes plugin is the C++ vocabulary: Qt export
         // macros signal "exported", deprecation macros "deprecated".
         let engine = Arc::new(make_engine());
-        let bundled = load_bundled(engine);
+        let bundled = load_bundled("cpp", engine);
         let plugin = bundled
             .iter()
             .find(|p| p.id() == "cpp-attributes")
@@ -1491,6 +1583,7 @@ mod tests {
         let src = r#"
             fn id() { "no-overrides" }
             fn api() { 2 }
+            fn language() { "perl" }
             fn triggers() { [] }
         "#;
         let engine = Arc::new(make_engine());
@@ -1501,7 +1594,7 @@ mod tests {
     #[test]
     fn catalyst_plugin_loads_and_has_overrides() {
         let engine = Arc::new(make_engine());
-        let bundled = load_bundled(engine);
+        let bundled = load_bundled(PERL_LANGUAGE, engine);
         let plugin = bundled
             .into_iter()
             .find(|p| p.id() == "catalyst")
@@ -1572,7 +1665,7 @@ mod tests {
     #[test]
     fn catalyst_model_call_emits_method_call_ref() {
         let engine = Arc::new(make_engine());
-        let bundled = load_bundled(engine);
+        let bundled = load_bundled(PERL_LANGUAGE, engine);
         let plugin = bundled
             .into_iter()
             .find(|p| p.id() == "catalyst")
@@ -1592,7 +1685,7 @@ mod tests {
     #[test]
     fn catalyst_forward_emits_dispatch_call() {
         let engine = Arc::new(make_engine());
-        let bundled = load_bundled(engine);
+        let bundled = load_bundled(PERL_LANGUAGE, engine);
         let plugin = bundled
             .into_iter()
             .find(|p| p.id() == "catalyst")
@@ -1615,6 +1708,7 @@ mod tests {
         let src = r#"
             fn id() { "demo2" }
             fn api() { 2 }
+            fn language() { "perl" }
             fn triggers() { [ #{ Always: () } ] }
             fn patterns() {
                 [ #{ name: "wanted_call", query: "(function_call_expression) @call" } ]
