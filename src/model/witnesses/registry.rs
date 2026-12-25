@@ -6638,6 +6638,14 @@ impl ReducerRegistry {
                 _ => None,
             })
         };
+        let written_q = q.derive(&by_key).at(None).with_arity(ArgCount::NoCall).with_demand(None);
+        let object_written = |state: &mut QueryState, w: &Witness, receiver: &WitnessAttachment| {
+            let edge = Witness { attachment: by_key.clone(), source: w.source.clone(), payload: WitnessPayload::Edge(receiver.clone()), span: w.span };
+            self.materialize_raw(bag, &written_q, state, vec![&edge], true).into_iter().find_map(|h| match h.payload {
+                WitnessPayload::InferredType(BagType(t)) => Some(t),
+                _ => None,
+            })
+        };
         // One that reads nothing of the call is in the slot's own answer.
         let of_the_call = |t: &InferredType| !t.passes_named().is_empty();
         let mut out: Option<InferredType> = None;
@@ -6664,7 +6672,7 @@ impl ReducerRegistry {
                 }
             };
             let Some(written) = written.filter(of_the_call) else { continue };
-            let Some(object) = read(state, w, receiver) else { continue };
+            let Some(object) = object_written(state, w, receiver) else { continue };
             match super::solver::engine::may_be_unsolved(&object) {
                 true => add(written_on(object, owner, written)),
                 false if may_be(&object, owner) => add(written),
@@ -7690,6 +7698,12 @@ impl ReducerRegistry {
         sole_witness: bool,
         state: &mut QueryState,
     ) -> Option<InferredType> {
+        // The object a slot write lands on is what its variable holds there,
+        // whatever the variable is given later.
+        let read = match q.attachment {
+            WitnessAttachment::SlotWrites { .. } => Some(ReadPoint::position(w.span.start)),
+            _ => read,
+        };
         match (target, q.context) {
             (
                 WitnessAttachment::Variable { name, scope },
