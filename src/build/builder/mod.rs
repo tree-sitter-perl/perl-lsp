@@ -100,6 +100,7 @@ mod visit_bless;
 mod extract;
 mod fold;
 mod consts;
+mod name_lists;
 mod prototypes;
 mod docs;
 
@@ -453,6 +454,11 @@ struct Builder<'a> {
     /// expansion in `ExportSurface`; `:DEFAULT` is synthesized there from
     /// `export`, so it is not stored here.
     export_tags: std::collections::HashMap<String, Vec<String>>,
+    /// Tags that take one of the package's own lists, whatever it ends up
+    /// holding (`all => \@EXPORT_OK`).
+    export_tag_lists: Vec<(String, name_lists::ExportList)>,
+    /// Every write to an export variable, with the package it is made in.
+    export_writes: Vec<(Option<String>, name_lists::ExportWrite<'a>)>,
     /// Re-export edges minted during the walk: module names whose export
     /// surface this module folds into its own (static `@Other::EXPORT` splice,
     /// loop-push over a resolvable module list, declarative `also => [...]`).

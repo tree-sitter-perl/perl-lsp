@@ -1594,3 +1594,41 @@ fn a_glob_alias_binds_a_declared_sub_but_not_a_non_code_name() {
     assert!(subs.contains(&"alias"), "got {:?}", subs);
     assert!(!subs.contains(&"VERSION"), "an alias to an unknown name is not a sub; got {:?}", subs);
 }
+
+/// The functions `use M LIST` leaves unknown, of those called.
+fn unknown_after(list: &str, calls: &[&str]) -> Vec<String> {
+    let producer = "package M;\nour @EXPORT = qw(plan ok);\nour @EXPORT_OK = qw(extra);\nour %EXPORT_TAGS = (t => ['extra']);\nsub plan {}\nsub ok {}\nsub extra {}\n1;\n";
+    let body: String = calls.iter().map(|c| format!("{c}();\n")).collect();
+    let analysis = parse_analysis(&format!("use M {list};\n{body}"));
+    let index = crate::index::module_index::ModuleIndex::new_for_test();
+    index.insert_cache("M", Some(cached_from_source("/usr/lib/perl5/M.pm", producer)));
+    let diags = collect_diagnostics(&analysis, &index, Default::default());
+    calls.iter().filter(|c| diags.iter().any(|d| d.message.contains(&format!("'{c}'")))).map(|c| c.to_string()).collect()
+}
+
+#[test]
+fn a_use_list_brings_what_exporter_would() {
+    for (list, unknown) in [
+        ("'&extra'", vec!["ok"]),
+        ("qw(:DEFAULT extra)", vec![]),
+        ("qw(!ok)", vec!["ok", "extra"]),
+        ("qw(:DEFAULT :t !ok)", vec!["ok"]),
+        ("qw(/^e/)", vec![]),
+        ("qw(t)", vec!["ok"]),
+        // Arguments of its `import`, not names. With no string among them the
+        // line reads as a bare `use`, which may bring any exported name.
+        ("tests => 3", vec![]),
+        ("'no_plan'", vec!["extra"]),
+        ("'1.02'", vec!["extra"]),
+    ] {
+        assert_eq!(unknown_after(list, &["ok", "extra"]), unknown, "use M {list};");
+    }
+}
+
+/// `'1.02'` and `'.'` name no sub, so nothing says one is missing.
+#[test]
+fn an_import_argument_is_no_call() {
+    let analysis = parse_analysis("use M '1.02', '.', '&ok';\n");
+    let calls: Vec<_> = analysis.refs().iter().filter(|r| matches!(r.kind, crate::model::file_analysis::RefKind::FunctionCall)).map(|r| (r.target_name.as_str(), r.span.start.column)).collect();
+    assert_eq!(calls, [("ok", 21)]);
+}

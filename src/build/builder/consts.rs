@@ -25,6 +25,8 @@ pub(super) enum Folded<'a> {
     /// The one callable written into it, as written: `sub {...}` or
     /// `\&name`. A reader takes it as if written at the read.
     Callable(Node<'a>),
+    /// A write into a hash, as written.
+    Table(super::name_lists::TableWrite<'a>),
 }
 
 struct Write<'a> {
@@ -163,7 +165,7 @@ impl<'a> Builder<'a> {
         }
         match self.visible_constant(name, read)?.value.as_ref()? {
             Folded::Strings(values) => Some(values.clone()),
-            Folded::Partial(_) | Folded::Callable(_) => None,
+            Folded::Partial(_) | Folded::Callable(_) | Folded::Table(_) => None,
         }
     }
 
@@ -172,7 +174,7 @@ impl<'a> Builder<'a> {
     pub(super) fn resolve_constant_callable(&self, name: &str, read: Node<'a>) -> Option<Node<'a>> {
         match self.visible_constant(name, read)?.value.as_ref()? {
             Folded::Callable(node) => Some(*node),
-            Folded::Strings(_) | Folded::Partial(_) => None,
+            Folded::Strings(_) | Folded::Partial(_) | Folded::Table(_) => None,
         }
     }
 
@@ -290,6 +292,35 @@ impl<'a> Builder<'a> {
     /// can't name, which clears it.
     pub(super) fn write_constant(&mut self, name: &str, write: Node<'_>, values: Option<Vec<String>>) {
         self.push_constant(name, write.end_position(), values.map(Folded::Strings), None, false);
+    }
+
+    /// `write` does `edit` to the hash `name`.
+    pub(super) fn write_table(&mut self, name: &str, write: Node<'_>, edit: super::name_lists::TableWrite<'a>) {
+        self.push_constant(name, write.end_position(), Some(Folded::Table(edit)), None, false);
+    }
+
+    /// What was written into the hash `name` before `read`: the last write
+    /// of all of it and the edits since.
+    pub(super) fn table_writes(&self, name: &str, read: Node<'a>) -> Vec<super::name_lists::TableWrite<'a>> {
+        if !self.consts.written.contains(&name_match_key(name, &PERL_SPELLINGS)) {
+            return vec![];
+        }
+        let at = self.read_point_of(read);
+        let mut writes: Vec<_> = self
+            .consts
+            .writes
+            .get(&self.const_key(name, at.at))
+            .into_iter()
+            .flatten()
+            .filter(|w| at.reaches(w.at))
+            .filter_map(|w| match w.value {
+                Some(Folded::Table(edit)) => Some((w.at, edit)),
+                _ => None,
+            })
+            .collect();
+        writes.sort_by_key(|(at, _)| *at);
+        let whole = writes.iter().rposition(|(_, edit)| matches!(edit, super::name_lists::TableWrite::Whole(_)));
+        writes.into_iter().skip(whole.unwrap_or(0)).map(|(_, edit)| edit).collect()
     }
 
     /// After `write`, `name` holds `callable` (an anonymous sub or `\&name`).

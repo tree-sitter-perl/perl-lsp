@@ -670,6 +670,46 @@ pub fn glob_of_variable(name: &str) -> String {
     format!("*{}", name.get(1..).unwrap_or(""))
 }
 
+/// The name an entry of an export list gives, as `Exporter` reads it: `&foo`
+/// is the sub `foo`, a variable or a glob keeps its sigil. `None` for what
+/// picks other entries (`:tag`, `-tag`, `!name`, `/pattern/`).
+pub fn exported_name(entry: &str) -> Option<&str> {
+    let name = entry.strip_prefix('&').unwrap_or(entry);
+    (!name.is_empty() && !name.starts_with([':', '-', '!', '/'])).then_some(name)
+}
+
+/// One entry of a `use` list, as `Exporter` reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportEntry<'a> {
+    Name(&'a str),
+    /// `:tag`, `-tag`: every name under the tag.
+    Tag(&'a str),
+    /// `/pattern/`: every exported name that matches.
+    Pattern,
+    /// `!entry`: takes out what `entry` brings.
+    Not(&'a str),
+    /// No name can be spelled like this (`"1.02"`, `3`): a version, or an
+    /// argument of the module's own `import`.
+    Argument,
+}
+
+pub fn import_entry(entry: &str) -> ImportEntry<'_> {
+    if let Some(out) = entry.strip_prefix('!') {
+        return ImportEntry::Not(out);
+    }
+    if let Some(tag) = entry.strip_prefix([':', '-']) {
+        return ImportEntry::Tag(tag);
+    }
+    if entry.starts_with('/') {
+        return ImportEntry::Pattern;
+    }
+    let name = exported_name(entry).unwrap_or(entry);
+    match name.chars().next() {
+        Some(c) if c == '_' || c.is_alphabetic() || c == '*' || PERL_SPELLINGS.is_sigil(c) => ImportEntry::Name(name),
+        _ => ImportEntry::Argument,
+    }
+}
+
 /// Conventional constructor method name. Perl has no `new` keyword — this is
 /// pure convention, but it's the convention every framework and the inference
 /// rules ("`Class->new` returns `Class`") build on.

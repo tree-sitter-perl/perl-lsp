@@ -1416,3 +1416,82 @@ fn qw_word_values_type_as_their_quoted_spelling() {
     );
 }
 
+
+/// What the module body `body` exports under `use M LIST` (`:tag`), or by
+/// default and on request for the empty list.
+fn exported(body: &str, tag: Option<&str>) -> Vec<String> {
+    let fa = build_fa(&format!("package M;\n{body}\n1;\n"));
+    let surface = fa.export_surface();
+    let mut names: Vec<String> = match tag {
+        Some(tag) => surface.tag_members(tag).unwrap_or_default().into_iter().map(str::to_string).collect(),
+        None => surface.default_set().iter().chain(surface.optional_set()).cloned().collect(),
+    };
+    names.sort();
+    names.dedup();
+    names
+}
+
+#[test]
+fn an_export_list_is_read_as_exporter_reads_it() {
+    for (body, names) in [
+        ("our @EXPORT = qw(&foo bar);", vec!["bar", "foo"]),
+        ("our @EXPORT_OK = ('a'); push @EXPORT_OK, qw(&b $c);", vec!["$c", "a", "b"]),
+        ("Readonly::Array our @EXPORT_OK => qw(a b);", vec!["a", "b"]),
+    ] {
+        assert_eq!(exported(body, None), names, "{body}");
+    }
+}
+
+#[test]
+fn an_export_list_may_be_built_from_other_lists() {
+    for body in [
+        "our %EXPORT_TAGS; $EXPORT_TAGS{v0} = [qw(a b)]; our @EXPORT = @{ $EXPORT_TAGS{v0} };",
+        "my %t = (x => ['a'], y => ['b']); our @EXPORT_OK = map { @$_ } values %t;",
+        "my %t = (x => ['a'], y => ['b']); our @EXPORT_OK = map { @{$_} } @t{qw(x y)}, values %t;",
+        "my %t = (x => ['a']); push @{ $t{x} }, 'b'; our @EXPORT_OK = @{ $t{x} };",
+        "my %t = (x => ['a', 'b']); my %all; @all{map { @$_ } values %t} = (); our @EXPORT = sort keys %all;",
+        "my @l = qw(a b); our %EXPORT_TAGS = (all => \\@l);",
+        "my %t = (x => ['a']); our %EXPORT_TAGS = (%t, y => ['b']);",
+        "our @EXPORT_OK = grep { !/^_/ } qw(a b);",
+        "our %EXPORT_TAGS = (x => ['a'], y => ['b']); push @{ $EXPORT_TAGS{all} }, @{ $EXPORT_TAGS{$_} } for keys %EXPORT_TAGS; our @EXPORT_OK = @{ $EXPORT_TAGS{all} };",
+    ] {
+        assert_eq!(exported(body, None), ["a", "b"], "{body}");
+    }
+}
+
+#[test]
+fn a_tag_holds_the_lists_it_names_as_they_end_up() {
+    for (body, names) in [
+        ("our @EXPORT_OK = ('a'); our %EXPORT_TAGS = (all => \\@EXPORT_OK); push @EXPORT_OK, 'b';", vec!["a", "b"]),
+        ("our %EXPORT_TAGS = (all => [@EXPORT, @EXPORT_OK, 'c']); our @EXPORT = 'a'; our @EXPORT_OK = 'b';", vec!["a", "b", "c"]),
+        ("our %EXPORT_TAGS = (x => ['a'], y => ['$b']); push @{ $EXPORT_TAGS{all} }, @{ $EXPORT_TAGS{$_} } for keys %EXPORT_TAGS;", vec!["$b", "a"]),
+        ("our %EXPORT_TAGS; $EXPORT_TAGS{all} = ['a'];", vec!["a"]),
+    ] {
+        assert_eq!(exported(body, Some("all")), names, "{body}");
+    }
+}
+
+/// A later write of the whole hash takes the earlier entries away, and a
+/// write after the read adds nothing to it.
+#[test]
+fn a_list_reads_the_hash_as_it_stood() {
+    let body = "my %t = (x => ['gone']); %t = (y => ['a']); our @EXPORT = map { @$_ } values %t; $t{z} = ['late'];";
+    assert_eq!(exported(body, None), ["a"]);
+}
+
+/// Each entry is built from every one before it. `@EXPORT` reads the six
+/// entries of `%t`, and each of `k5` to `k1` the ones before it, once:
+/// 6 + 5 + 4 + 3 + 2 + 1. The list is read twice, as the array's own value and
+/// as what the module exports. Read afresh each time, an entry doubles the next.
+#[test]
+fn a_table_built_from_itself_reads_each_entry_once() {
+    let body = "my %t; $t{k0} = ['a'];
+        $t{k1} = [map { @$_ } values %t];
+        $t{k2} = [map { @$_ } values %t];
+        $t{k3} = [map { @$_ } values %t];
+        $t{k4} = [map { @$_ } values %t];
+        $t{k5} = [map { @$_ } values %t];
+        our @EXPORT = @{ $t{k5} };";
+    let (names, read) = crate::util::ghost_stats::counted("names.table_entries_read", || exported(body, None));
+    assert_eq!((names, read), (vec!["a".to_string()], 2 * 21));
+}

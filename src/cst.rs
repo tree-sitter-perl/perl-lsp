@@ -1813,13 +1813,20 @@ pub(crate) fn string_list_with_residue<'t>(
         }
         Some(_) => {}
         None => match node.kind_of() {
-            Kind::Bareword | Kind::AutoquotedBareword | Kind::Array => {
+            Kind::Bareword
+            | Kind::AutoquotedBareword
+            | Kind::Array
+            | Kind::Func1opCallExpression
+            | Kind::SortExpression => {
                 let v = fold(node);
                 let residue = v.is_empty();
                 return (v, residue);
             }
             Kind::MapGrepExpression => {
-                let v = map_built_strings(node, src, fold);
+                let mut v = map_built_strings(node, src, fold);
+                if v.is_empty() {
+                    v = fold(node);
+                }
                 let residue = v.is_empty();
                 return (v, residue);
             }
@@ -1845,13 +1852,20 @@ pub(crate) fn string_list_with_residue<'t>(
                 residue |= r;
             }
             Some(LiteralShape::HashRef) | None => match child.kind_of() {
-                Kind::Bareword | Kind::AutoquotedBareword | Kind::Array => {
+                Kind::Bareword
+                | Kind::AutoquotedBareword
+                | Kind::Array
+                | Kind::Func1opCallExpression
+                | Kind::SortExpression => {
                     let v = fold(child);
                     residue |= v.is_empty();
                     results.extend(v);
                 }
                 Kind::MapGrepExpression => {
-                    let v = map_built_strings(child, src, fold);
+                    let mut v = map_built_strings(child, src, fold);
+                    if v.is_empty() {
+                        v = fold(child);
+                    }
                     residue |= v.is_empty();
                     results.extend(v);
                 }
