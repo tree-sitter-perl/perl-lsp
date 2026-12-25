@@ -81,6 +81,7 @@ shared-writes	--check	work.steps
 shared-writes	--check	work.bytes
 slot-relay	--check	work.steps
 slot-relay	--check	work.bytes
+slot-keys	--check	work.steps
 stages	--check	work.steps
 stages	--check	work.bytes
 stages	--equiv-dump	work.steps

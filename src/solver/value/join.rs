@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::solver::order::{Ancestry, Subsumption, TypeOrder, Unordered};
-use crate::solver::shared::{HoldsMark, HoldsShared, NodeMark, Shared};
+use crate::solver::shared::{HoldsMark, HoldsShared, Met, NodeMark, Shared};
 use crate::solver::value as v;
 use crate::util::stack::with_stack_headroom;
 
@@ -339,6 +339,30 @@ impl<K: Kinds> v::SharedKeys<K> {
             let held = v.clone().unwrap_or_else(|| v::Held::raw(Value::Unknown));
             (k.clone(), Some(held.hoped(true)))
         })
+    }
+
+    /// Every key met by `rest`, a hash that names none and holds others.
+    /// `None` where some key's meeting has no such answer.
+    pub(super) fn met_by_rest(&self, rest: &Value<K>, order: &dyn TypeOrder) -> Option<v::SharedKeys<K>> {
+        let meet = |keys: &[(String, Option<v::Held<K>>)], all: &Value<K>, order: &dyn TypeOrder| {
+            let mut met: crate::solver::HashMap<&Option<v::Held<K>>, Option<v::Held<K>>> = Default::default();
+            let mut out = Met { list: None, stays: true };
+            for (i, (_, slot)) in keys.iter().enumerate() {
+                let now = match met.entry(slot) {
+                    std::collections::hash_map::Entry::Occupied(now) => now.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(new) => {
+                        let now = super::focus::met_by_rest(slot, rest, order)?;
+                        out.stays = out.stays && super::focus::met_by_rest(&now, all, order).as_ref() == Some(&now);
+                        new.insert(now)
+                    }
+                };
+                if now != slot {
+                    out.list.get_or_insert_with(|| keys.to_vec())[i].1 = now.clone();
+                }
+            }
+            Some(out)
+        };
+        Some(self.met_once(rest, order, &|a, b, order| join(a, b, order), &meet)?.unwrap_or_else(|| self.clone()))
     }
 
     /// `key` holding `value`, in place of what it held.
@@ -1795,7 +1819,7 @@ fn in_store<K: Kinds>(values: &[&Value<K>], order: &dyn TypeOrder) -> Option<Val
         step
     });
     let width_cap = if step { usize::MAX } else { UNION_WIDTH_CAP };
-    let v = super::focus::joined(values, lists_are_maps(order), &mut |values| {
+    let v = super::focus::joined(values, order, lists_are_maps(order), &mut |values| {
         let budget = values.iter().map(|v| super::lower::printed_size(*v)).fold(crate::solver::graph::PRINT_BUDGET, usize::saturating_add);
         let v = K::with_value_stores(|stores| stores.join_within(values, order, budget, width_cap));
         // charged as the question it is, whatever the store held already
