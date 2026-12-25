@@ -513,6 +513,20 @@ impl<'a> CandidateSet<'a> {
         out
     }
 
+    /// Where the files sharing its package declare the global `r` uses.
+    fn global_declarations(&self, r: &crate::model::file_analysis::Ref) -> Vec<RefLocation> {
+        let (Some(idx), Some(var)) = (self.idx(), r.resolved_symbol().map(|id| self.origin.symbol(id))) else { return Vec::new() };
+        let package = var.package.as_deref().unwrap_or(crate::model::conventions::PERL_ROOT_PACKAGE);
+        self.origin
+            .global_declared_in(r, Some(idx))
+            .iter()
+            .filter_map(|file| {
+                let span = idx.symbols_present(file).package_wide_declaration(package, &var.name)?.selection_span;
+                Some(RefLocation::at(FileKey::Path(file.path.clone()), span, AccessKind::Declaration))
+            })
+            .collect()
+    }
+
     /// Forward projection: goto-definition. Returns the winning path's
     /// location(s) — multi-location only for stacked handler registrations;
     /// the never-pruned ranked multi-def is the documented residual the
@@ -717,6 +731,15 @@ impl<'a> CandidateSet<'a> {
                 if !defs.is_empty() {
                     return defs;
                 }
+            }
+        }
+
+        // A global another file declares for the package: this file's first
+        // use of it is no declaration.
+        if let Some(r) = analysis.ref_at(point) {
+            let declared = self.global_declarations(r);
+            if !declared.is_empty() {
+                return declared;
             }
         }
 

@@ -1361,7 +1361,7 @@ fn declared_variables_mint_no_implicit_global() {
     let fa = build_fa(src);
     assert!(implicit_globals(&fa).is_empty(), "{:?}", implicit_globals(&fa));
     let v = fa.symbols().iter().find(|s| s.name == "$v").expect("use vars declares $v");
-    assert!(matches!(v.detail, SymbolDetail::Variable { decl_kind: DeclKind::Our, .. }));
+    assert!(matches!(v.detail, SymbolDetail::Variable { decl_kind: DeclKind::PackageWide, .. }));
     assert_eq!(v.selection_span.start, tree_sitter::Point::new(2, 12));
 }
 

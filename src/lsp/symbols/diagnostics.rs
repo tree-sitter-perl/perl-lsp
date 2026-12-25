@@ -505,7 +505,7 @@ fn collect_diagnostics_once(
     // import whose producer isn't cached yet may bind any variable, so its
     // package stays silent until it resolves (resolution re-publishes).
     if !options.disable_missing_declaration {
-        for r in analysis.undeclared_variable_uses() {
+        for r in analysis.undeclared_variable_uses(Some(&scoped)) {
             let surface_unknown = bindings_at(r.span.start)
                 .iter()
                 .any(|b| b.exported.is_none() && b.import.needs_surface());

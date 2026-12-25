@@ -68,18 +68,38 @@ impl FileAnalysis {
     /// Every use of a variable no declaration reaches that `use strict
     /// 'vars'` rejects: the refs bound to an implicit global where
     /// declarations are required, minus the names strict exempts
-    /// (`$a`/`$b`). Declarations a `use` brings in (Exporter's `qw($x)`)
-    /// are the caller's to rule out — they need the producer's surface.
-    pub fn undeclared_variable_uses(&self) -> impl Iterator<Item = &Ref> + '_ {
+    /// (`$a`/`$b`) and those another file declares for the package.
+    /// Declarations a `use` brings in (Exporter's `qw($x)`) are the caller's
+    /// to rule out — they need the producer's surface.
+    pub fn undeclared_variable_uses<'a>(&'a self, index: Option<&'a dyn CrossFileLookup>) -> impl Iterator<Item = &'a Ref> + 'a {
         // A qualified `$main::x` names its package, so strict accepts it.
         self.refs().iter().filter(move |r| {
             self.declaration_required_at(r.scope, r.span.start)
                 && r.qualified_var_target(self.names()).is_none()
-                && r.resolved_symbol().is_some_and(|id| {
-                let s = self.symbol(id);
-                matches!(s.detail, SymbolDetail::Variable { decl_kind: DeclKind::Implicit, .. })
-                    && !crate::model::conventions::is_strict_vars_exempt(&s.name)
-                })
+                && self.implicit_global(r).is_some_and(|s| !crate::model::conventions::is_strict_vars_exempt(&s.name))
+                && self.global_declared_in(r, index).is_empty()
+        })
+    }
+
+    /// The global `r` names that this file only uses, never declares.
+    fn implicit_global(&self, r: &Ref) -> Option<&Symbol> {
+        let s = self.symbol(r.resolved_symbol()?);
+        matches!(s.detail, SymbolDetail::Variable { decl_kind: DeclKind::Implicit, .. }).then_some(s)
+    }
+
+    /// The other files that declare the global `r` names for its whole
+    /// package (`use vars`), when this file does not.
+    pub fn global_declared_in(&self, r: &Ref, index: Option<&dyn CrossFileLookup>) -> Vec<std::sync::Arc<super::CachedModule>> {
+        let (Some(index), Some(s)) = (index, self.implicit_global(r)) else { return Vec::new() };
+        index.declaring_files(s.package.as_deref().unwrap_or(crate::model::conventions::PERL_ROOT_PACKAGE), &s.name)
+    }
+
+    /// Where this file declares `name` for all of `package`.
+    pub fn package_wide_declaration(&self, package: &str, name: &str) -> Option<&Symbol> {
+        self.symbols.iter().find(|s| {
+            matches!(s.detail, SymbolDetail::Variable { decl_kind: DeclKind::PackageWide, .. })
+                && s.name == name
+                && s.package.as_deref() == Some(package)
         })
     }
 
@@ -978,7 +998,7 @@ impl FileAnalysis {
                         s.name == name
                             && s.package.as_deref().unwrap_or("main") == package
                             && match s.detail {
-                                SymbolDetail::Variable { decl_kind: DeclKind::Our, .. } => !minted,
+                                SymbolDetail::Variable { decl_kind: DeclKind::Our | DeclKind::PackageWide, .. } => !minted,
                                 SymbolDetail::Variable { decl_kind: DeclKind::Implicit | DeclKind::Mention, .. } => minted,
                                 _ => false,
                             }
