@@ -141,3 +141,17 @@ fn a_state_hash_written_through_a_reference_reads_open() {
 fn a_state_scalar_holds_what_the_last_return_assigned() {
     assert_eq!(given("state $s; return defined($s = B->new) if $_[0]; return $s").as_deref(), Some("Maybe<Bool|B>"));
 }
+
+#[test]
+fn a_state_scalar_holds_what_a_pass_that_went_on_early_left() {
+    let body = "my $x; for (1..3) { state $s; $x = $s; if ($_[0]) { $s = B->new; next } } return $x";
+    assert_eq!(given(body).as_deref(), MAYBE_B);
+}
+
+/// The jump runs into the loop past its test, and the next pass reads what
+/// it carried.
+#[test]
+fn a_goto_into_a_loop_goes_round_it() {
+    let body = "my $h; my $n = 0; for my $i (1..3) { return $h if $_[0]; L: 1; } $h = B->new; goto L if $n++ < 2; return 1";
+    assert_eq!(given(body).as_deref(), Some("Maybe<Numeric|B>"));
+}

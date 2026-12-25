@@ -6687,12 +6687,13 @@ fn code_past_a_finally_reads_nothing_a_return_carried_off() {
     assert_eq!(returned(body).as_deref(), Some("int|float|null"));
 }
 
-/// The closure returns from itself, so its write is no path into `finally`.
+/// The closure returns from itself, so what it may read is no path into the
+/// `finally`.
 #[cfg(feature = "php")]
 #[test]
 fn a_return_in_a_closure_runs_no_finally_around_it() {
-    let body = "$h = null; try { $f = function () use (&$h) { return 1; }; $h = new B; $h = null; } finally { return $h; }";
-    assert_eq!(returned(body).as_deref(), Some("null"));
+    let body = "$h = null; $x = 1; try { $h = 5; $f = function () use (&$h) { return $h; }; $h = 6; } finally { $x = $h; } $h = new B; return $x;";
+    assert_eq!(returned(body).as_deref(), Some("int|float|null"));
 }
 
 /// `global $g` in the first function that names it declares the file's `$g`,
@@ -6702,4 +6703,11 @@ fn a_return_in_a_closure_runs_no_finally_around_it() {
 fn a_global_the_function_itself_first_names_reads_open_on_entry() {
     let body = "global $g; $x = $g; $g = new B; return $x;";
     assert_eq!(returned(body).as_deref(), Some("unknown"));
+}
+
+/// The callee may take the variable by reference and write it.
+#[cfg(feature = "php")]
+#[test]
+fn a_php_static_local_handed_to_a_call_reads_open() {
+    assert_eq!(returned("static $s = null; $x = $s; g($s); return $x;").as_deref(), Some("unknown"));
 }
