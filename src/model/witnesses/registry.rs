@@ -6001,6 +6001,10 @@ impl ReducerRegistry {
         let verdict_key = super::ConsultVerdictKey::of(&memo_q);
         let keyed = memo_q.passed().intersect(KEYED_BINDERS);
         for cached in candidates.iter() {
+            // The reducers above have asked this file already.
+            if cached.is_file_of(q.context.and_then(|c| c.file), bag.id()) {
+                continue;
+            }
             state.set_open_reads_aside(q, held);
             // What this candidate's answer costs, from here to where it is
             // remembered: what a hit on it charges again.
@@ -6107,14 +6111,9 @@ impl ReducerRegistry {
             // double-counts the same microseconds.
             // A stored system for this key answers it with the asker's own
             // receiver, arguments and index: no decode, no chase of the file.
-            // A file asking itself is answered by the reducers above, never
-            // by a row: only another file's ask reads one.
-            let asks_itself = q.context.and_then(|c| c.file).is_some_and(|f| f == &*cached.path);
             // A row is stamped with the bag it was solved from, so only a
             // sealed analysis keeps one.
-            let stored_key = (!asks_itself)
-                .then(|| stored::key_of(q, ladder).zip(cached.analysis.equations_stamp()))
-                .flatten();
+            let stored_key = stored::key_of(q, ladder).zip(cached.analysis.equations_stamp());
             let mut full = None;
             // A key asked for the first time is solved once to the file's
             // edge and kept; this ask and every later one read that row, with
@@ -6151,12 +6150,6 @@ impl ReducerRegistry {
                 Some(f) => f,
                 None => crate::util::ghost_stats::timed("consult.bag_present", || idx.bag_present(cached)),
             };
-            if bag.id() == full.witnesses.id() {
-                // Self: the reducers above already tried this bag.
-                // Not an answer about the candidate, so nothing to
-                // remember either.
-                continue;
-            }
             // The walk in a frame of its own, so what it records can be
             // remembered with its answer (`session::CandidateAnswer`).
             state.push_effect(Some(q));
@@ -6184,9 +6177,7 @@ impl ReducerRegistry {
                 if idx.serves_enriched() {
                     let enriched = crate::util::ghost_stats::timed(
                         "consult.enriched", || idx.enriched_present(cached));
-                    if enriched.witnesses.id() != full.witnesses.id()
-                        && bag.id() != enriched.witnesses.id()
-                    {
+                    if enriched.witnesses.id() != full.witnesses.id() {
                         attempt(&enriched, state)
                     } else {
                         ReducedValue::None

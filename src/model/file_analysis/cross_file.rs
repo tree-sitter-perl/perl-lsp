@@ -25,6 +25,18 @@ pub struct CachedModule {
 }
 
 impl CachedModule {
+    /// Whether this is the file `fa` was made from, whichever copy of it `fa`
+    /// is. One file has several analyses at once (as built, with its imports
+    /// typed, as last saved and as edited), each with a bag of its own, so
+    /// what tells files apart is the path. An analysis nobody named a file
+    /// for is told by its bag.
+    pub fn is_file_of(&self, origin: Option<&std::path::Path>, bag: crate::model::witnesses::BagId) -> bool {
+        match origin {
+            Some(file) => file == &*self.path,
+            None => self.analysis.witnesses.id() == bag,
+        }
+    }
+
     pub fn new(path: crate::util::canonical_path::CanonicalPath, analysis: std::sync::Arc<FileAnalysis>) -> Self {
         CachedModule { path, analysis }
     }
