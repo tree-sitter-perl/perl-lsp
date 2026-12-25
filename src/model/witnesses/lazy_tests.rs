@@ -3,7 +3,7 @@
 //! the query that numbered a term, so a number must never name two terms.
 
 use super::lazy::{spelling_closes, spelling_opens};
-use super::{CallArgs, LazyRhs, WitnessAttachment};
+use super::{CallArgs, LazyRhs, Parts, RightSides, WitnessAttachment};
 use crate::model::file_analysis::{opaque_text, EngineKinds, Held, InferredType, SharedKeys, Span, Unordered};
 use crate::solver::value::Kinds;
 use crate::solver::graph::LangRules;
@@ -12,7 +12,7 @@ use crate::solver::value::store::{Joined, ValueStore};
 
 fn lazy(row: usize) -> InferredType {
     let p = tree_sitter::Point::new(row, 0);
-    InferredType::Lazy(Box::new(LazyRhs {
+    InferredType::Lazy(RightSides::from(LazyRhs {
         bag: crate::model::witnesses::BagId::Written(1),
         file: None,
         expr: WitnessAttachment::Expr(Span { start: p, end: p }),
@@ -149,8 +149,47 @@ fn an_escape_leaves_the_right_side_it_opens_untyped() {
     let k = || WriteKey::Hash("k".into());
     let mut opened = lazy(1);
     if let InferredType::Lazy(l) = &mut opened {
-        l.opened = true;
+        *l = l.opened();
     }
     assert_eq!(asked(&[k(), WriteKey::Unknown]), (holding(opened), 0));
     assert_eq!(asked(&[k(), k(), WriteKey::Unknown]).1, 1);
+}
+
+/// The right sides a slot may hold are one arm of its value, and one value
+/// whatever order the writes were met in.
+#[test]
+fn the_right_sides_of_a_slot_are_one_value() {
+    use crate::model::file_analysis::join;
+    let met = |rows: &[usize]| rows.iter().fold(InferredType::Numeric, |t, row| join(&t, &lazy(*row), &Unordered));
+    let slot = met(&[1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(slot, met(&[6, 2, 7, 1, 5, 3, 4, 2]));
+    let InferredType::Union(arms) = &slot else { panic!("{slot:?}") };
+    assert_eq!(arms.len(), 2);
+}
+
+/// A right side a slot holds both as written and handed to someone who may
+/// write into it is one that may have been written into.
+#[test]
+fn a_right_side_opened_once_is_opened() {
+    let InferredType::Lazy(l) = lazy(1) else { unreachable!() };
+    let InferredType::Lazy(other) = lazy(2) else { unreachable!() };
+    assert_eq!(l.or(&other).or(&l.opened()), other.or(&l.opened()));
+    assert_ne!(l.or(&other), other.or(&l.opened()));
+    assert_eq!(l.or(&other).opened(), l.opened().or(&other.opened()));
+}
+
+/// The places a set's right sides stand are the same whichever call of the
+/// sub they are read in and whatever order they were met in.
+#[test]
+fn a_set_stands_where_its_right_sides_do() {
+    let called = |row: usize, call: usize| {
+        let InferredType::Lazy(l) = lazy(row) else { unreachable!() };
+        let Parts::One(term) = l.parts() else { unreachable!() };
+        let receiver = Some(InferredType::ClassName(format!("C{call}").into()));
+        RightSides::from(LazyRhs { receiver, ..term.clone() })
+    };
+    let (one, other) = (called(1, 1).or(&called(2, 1)), called(2, 2).or(&called(1, 2)));
+    assert_ne!(one, other);
+    assert_eq!(one.sites(), other.sites());
+    assert_ne!(one.sites(), called(1, 1).or(&called(3, 1)).sites());
 }

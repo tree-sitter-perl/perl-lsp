@@ -1175,8 +1175,8 @@ fn rewrite_in(x: &mut InferredType, order: &dyn TypeOrder, at: At) -> bool {
 }
 
 /// The lazy right sides in the set-aside equations the names of `t` reach.
-pub fn lazies_reached(t: &InferredType) -> Vec<crate::model::witnesses::LazyRhs> {
-    let mut out: Vec<crate::model::witnesses::LazyRhs> = Vec::new();
+pub fn lazies_reached(t: &InferredType) -> Vec<crate::model::witnesses::RightSides> {
+    let mut out: Vec<crate::model::witnesses::RightSides> = Vec::new();
     if !t.names_a_pass() {
         return out;
     }
@@ -1189,7 +1189,7 @@ pub fn lazies_reached(t: &InferredType) -> Vec<crate::model::witnesses::LazyRhs>
                     &mut |n| {
                         if let InferredType::Lazy(l) = n {
                             if !out.contains(l) {
-                                out.push((**l).clone());
+                                out.push(l.clone());
                             }
                         }
                         None
@@ -1208,21 +1208,63 @@ pub fn read_reached(t: &InferredType, order: &dyn TypeOrder, at: At) {
     rewrite_equations(aux_reached(t), order, at);
 }
 
+/// The right sides a system's solve looked into (`type_lazies`), from its
+/// first solve to its last.
+#[derive(Default)]
+pub struct TypedLazies {
+    /// How many right sides more than the ones looked into are typed next.
+    more: usize,
+    /// What each reads as where it is met.
+    read: HashMap<crate::model::witnesses::RightSides, Read>,
+}
+
+enum Read {
+    /// Met once: the value it typed as.
+    As(InferredType),
+    /// Met again, so the value it typed as may lead back to it: the unknown
+    /// it is.
+    Named(InferredType),
+}
+
+impl TypedLazies {
+    /// What `l`, met anew, reads as. A right side can type as a value that
+    /// holds it again (`$h->{k} = [f()]` in `f`, which answers `$h->{k}`), and
+    /// read as that value each time it would be written out without end: met
+    /// again, it is an unknown whose equation is the value.
+    fn met(&mut self, l: &crate::model::witnesses::RightSides, order: &dyn TypeOrder, force: &mut dyn FnMut(&crate::model::witnesses::RightSides) -> InferredType) -> InferredType {
+        let v = match self.read.get(l) {
+            None => {
+                let v = force(l);
+                self.read.insert(l.clone(), Read::As(v.clone()));
+                return v;
+            }
+            Some(Read::Named(x)) => return x.clone(),
+            Some(Read::As(v)) => v.clone(),
+        };
+        let itself = InferredType::pending(next_aux(), None);
+        let mut v = v;
+        rewrite_in(&mut v, order, &|n| matches!(n, InferredType::Lazy(m) if m == l).then(|| itself.clone()));
+        let x = mint_aux(v, AuxOp::Relay { writes: Vec::new() });
+        self.read.insert(l.clone(), Read::Named(x.clone()));
+        x
+    }
+}
+
 /// The body `t` and the equations of the system of frame `name`, with each
-/// right side spelled in `names`, and up to `more` others, read as what
-/// `force` types it as. `None` where the system holds none of `names`.
+/// right side spelled in `names`, and some others, read as what `force`
+/// types it as. `None` where the system holds none of `names`.
 ///
 /// What a right side types as can hold equations with right sides of their
-/// own, so a solve that looks into one may next look into those. The asker
-/// doubles `more` each time the solve comes back (`solve_frame_untyped`):
-/// after `r` solves at least `2^r - 1` are typed or none is left, so a system
-/// that ever holds `n` of them is solved at most `log2(n + 1) + 1` times.
-/// The ones a typed value brought in go first, being the ones the solve was
-/// on its way to.
-pub fn type_lazies(name: u32, t: &InferredType, names: &[String], more: usize, order: &dyn TypeOrder, force: &mut dyn FnMut(&crate::model::witnesses::LazyRhs) -> InferredType) -> Option<InferredType> {
+/// own, so a solve that looks into one may next look into those. Each time
+/// the solve comes back twice as many are typed: after `r` solves at least
+/// `2^r - 1` are typed or none is left, so a system that ever holds `n` of
+/// them is solved at most `log2(n + 1) + 1` times. The ones a typed value
+/// brought in go first, being the ones the solve was on its way to.
+pub fn type_lazies(name: u32, t: &InferredType, names: &[String], typed: &mut TypedLazies, order: &dyn TypeOrder, force: &mut dyn FnMut(&crate::model::witnesses::RightSides) -> InferredType) -> Option<InferredType> {
     let mut seen: std::collections::HashSet<u32> = Default::default();
     let mut t = t.clone();
-    let mut left = more;
+    let mut left = typed.more;
+    typed.more = 2 * typed.more + 1;
     // Right sides met and not typed yet, the last met first.
     let mut waiting: Vec<InferredType> = Vec::new();
     let mut first = true;
@@ -1258,14 +1300,14 @@ pub fn type_lazies(name: u32, t: &InferredType, names: &[String], more: usize, o
             return (!first).then_some(t);
         }
         first = false;
-        let typed: Vec<(InferredType, InferredType)> = now
+        let now: Vec<(InferredType, InferredType)> = now
             .into_iter()
             .filter_map(|n| match &n {
-                InferredType::Lazy(l) => Some((n.clone(), force(l))),
+                InferredType::Lazy(l) => Some((n.clone(), typed.met(l, order, force))),
                 _ => None,
             })
             .collect();
-        let read = |n: &InferredType| typed.iter().find(|(l, _)| l == n).map(|(_, v)| v.clone());
+        let read = |n: &InferredType| now.iter().find(|(l, _)| l == n).map(|(_, v)| v.clone());
         rewrite_equations(equations, order, &read);
         rewrite_in(&mut t, order, &read);
         if left == 0 {
@@ -2311,10 +2353,10 @@ pub enum Closed {
 
 /// Types a right side put off (`LazyRhs`) for a write that looks into it
 /// (`Closed::Lazy`): the asker's chase forcing it.
-pub type TypeLazy<'a> = &'a mut dyn FnMut(&crate::model::witnesses::LazyRhs) -> InferredType;
+pub type TypeLazy<'a> = &'a mut dyn FnMut(&crate::model::witnesses::RightSides) -> InferredType;
 
 /// The right side `x` is, where it is one of `names` (`Closed::Lazy`).
-pub fn lazy_named<'t>(x: &'t InferredType, names: &[String]) -> Option<&'t crate::model::witnesses::LazyRhs> {
+pub fn lazy_named<'t>(x: &'t InferredType, names: &[String]) -> Option<&'t crate::model::witnesses::RightSides> {
     match x {
         InferredType::Lazy(l) if crate::model::file_analysis::opaque_text(x).is_some_and(|t| names.contains(&t)) => Some(l),
         _ => None,

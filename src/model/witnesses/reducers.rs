@@ -585,10 +585,10 @@ impl CallArgsKey {
 /// callable after that — an alias, a default's closure, a bridge into a
 /// sub nobody called — binds nothing, so a window reads only the arguments
 /// of the call that reached it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CallArgs(Frame);
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Frame {
     /// No call: the question is about what the body states.
     #[default]

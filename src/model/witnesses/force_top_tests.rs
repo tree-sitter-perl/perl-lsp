@@ -4,7 +4,7 @@
 //! alone (and dropping the rest) reads what forcing everything reads.
 
 use super::registry::{drop_slot_lazies, force_each_with, force_top_with, slot_value};
-use super::{CallArgs, LazyRhs, RefRep, UndefAtUse, UseNeeds, WitnessAttachment};
+use super::{CallArgs, LazyRhs, Parts, RefRep, RightSides, UndefAtUse, UseNeeds, WitnessAttachment};
 use crate::model::file_analysis::{join, join_all, Held, InferredType, KeyRest, ListForm, Seq, SharedKeys, Span, Unordered};
 
 struct Rng(u64);
@@ -39,7 +39,7 @@ fn atom(rng: &mut Rng) -> InferredType {
 /// A term the test forces by its number: one per write site.
 fn lazy(id: usize) -> InferredType {
     let p = tree_sitter::Point::new(id, 0);
-    InferredType::Lazy(Box::new(LazyRhs {
+    InferredType::Lazy(RightSides::from(LazyRhs {
         bag: crate::model::witnesses::BagId::Written(1),
         file: None,
         expr: WitnessAttachment::Expr(Span { start: p, end: p }),
@@ -132,10 +132,14 @@ fn fuzz_force_top_keeps_the_top() {
         let forced: Vec<InferredType> = (0..LAZIES).map(|_| value(&mut rng, 2, 1)).collect();
         let forced: Vec<InferredType> = forced.into_iter().map(|t| force_each_with(t, &Unordered, &mut |_| InferredType::Unknown)).collect();
         let x = value(&mut rng, 3, LAZIES);
-        let mut force = |l: &LazyRhs| match &l.expr {
-            WitnessAttachment::Expr(s) => slot_value(Some(forced[s.start.row].clone())),
-            _ => unreachable!(),
-        };
+        fn typed(sides: &RightSides, forced: &[InferredType]) -> InferredType {
+            match sides.parts() {
+                Parts::One(LazyRhs { expr: WitnessAttachment::Expr(s), .. }) => slot_value(Some(forced[s.start.row].clone())),
+                Parts::One(_) => unreachable!(),
+                Parts::Both(low, high) => join(&typed(low, forced), &typed(high, forced), &Unordered),
+            }
+        }
+        let mut force = |s: &RightSides| typed(s, &forced);
         let whole = force_each_with(x.clone(), &Unordered, &mut force);
         let top = drop_slot_lazies(force_top_with(x.clone(), &Unordered, &mut force), &Unordered);
         assert!(!top.holds_lazy(), "round {round}: {top:?}");

@@ -1,7 +1,7 @@
 //! Lazy right sides (`docs/adr/lazy-right-sides.md`): a slot write's value
 //! as a term, typed only when a read opens the slot.
 
-use super::{ArgCount, CallArgs, CallDemand, ReadPoint, WitnessAttachment};
+use super::{ArgCount, CallArgs, CallDemand, ReadPoint, RightSides, WitnessAttachment};
 use crate::model::file_analysis::InferredType;
 
 /// A slot write's right side under the binders of the query that laid it:
@@ -50,9 +50,9 @@ impl Eq for LazyRhs {}
 
 impl std::hash::Hash for LazyRhs {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        // Equal terms have equal keys; the arguments and the bag only refine
-        // equality.
-        self.key().hash(state);
+        // Equal terms have equal keys, the opened mark aside: a term and the
+        // same one opened stand at one place of a set (`RightSides`).
+        (&self.expr, self.slot, self.point, self.arity, self.demand.map(|d| d as u8), &self.receiver, &self.args, &self.file).hash(state);
     }
 }
 
@@ -93,8 +93,8 @@ struct Spelled {
     /// The number of the first term in `terms`: every number below it
     /// named a term of a query that has closed.
     base: u64,
-    terms: Vec<LazyRhs>,
-    ids: std::collections::HashMap<LazyRhs, u64>,
+    terms: Vec<RightSides>,
+    ids: std::collections::HashMap<RightSides, u64>,
 }
 
 /// A query opens: its terms may be spelled for the solver.
@@ -115,7 +115,7 @@ pub(crate) fn spelling_closes() {
     });
 }
 
-impl serde::Serialize for LazyRhs {
+impl serde::Serialize for RightSides {
     fn serialize<S: serde::Serializer>(&self, ser: S) -> Result<S::Ok, S::Error> {
         let id = SPELLED.with(|s| {
             let mut s = s.borrow_mut();
@@ -137,7 +137,7 @@ impl serde::Serialize for LazyRhs {
     }
 }
 
-impl<'de> serde::Deserialize<'de> for LazyRhs {
+impl<'de> serde::Deserialize<'de> for RightSides {
     fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
         let id = <u64 as serde::Deserialize>::deserialize(de)?;
         SPELLED
