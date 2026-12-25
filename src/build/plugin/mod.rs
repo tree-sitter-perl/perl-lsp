@@ -1435,16 +1435,52 @@ pub struct CallbackContract {
     pub catches: bool,
 }
 
-/// What a contract's callee passes at one position. The type is untagged, so
-/// a manifest spells it bare; no type is named `Receiver`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+impl CallbackContract {
+    /// A call of a `Sub` target is on no object, so it has none to pass.
+    pub(crate) fn check(&self) -> Result<(), String> {
+        match self.slot.target {
+            OverrideTarget::Sub { .. } if self.passes.contains(&Some(ContractPasses::Receiver)) => {
+                Err(format!("passes: \"Receiver\" needs a `Method` target, not {:?}", self.slot.target))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// What a contract's callee passes at one position. A manifest spells a type
+/// bare; no type is named `Receiver`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub enum ContractPasses {
     /// The object the call is on, as it is typed there: an emitter hands
-    /// itself to its handlers. A `Sub` target's call has none, so nothing is
-    /// known at the position.
+    /// itself to its handlers.
     Receiver,
     #[serde(untagged)]
     Type(InferredType),
+}
+
+/// By hand: a derived untagged variant reads its input into a buffer first,
+/// which hides an unknown key inside the type from whoever watches the read.
+impl<'de> Deserialize<'de> for ContractPasses {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::value::{MapAccessDeserializer, StrDeserializer};
+        struct Passes;
+        impl<'de> serde::de::Visitor<'de> for Passes {
+            type Value = ContractPasses;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a type or \"Receiver\"")
+            }
+            fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<ContractPasses, E> {
+                match name {
+                    "Receiver" => Ok(ContractPasses::Receiver),
+                    _ => Deserialize::deserialize(StrDeserializer::new(name)).map(ContractPasses::Type),
+                }
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<ContractPasses, A::Error> {
+                Deserialize::deserialize(MapAccessDeserializer::new(map)).map(ContractPasses::Type)
+            }
+        }
+        d.deserialize_any(Passes)
+    }
 }
 
 /// How many times a callee runs the callable it is handed, and when.

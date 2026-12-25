@@ -439,6 +439,9 @@ impl RhaiPlugin {
             read_manifest_list(&engine, &ast, &signatures, &id, "input_keys");
         let callback_contracts: Vec<crate::build::plugin::CallbackContract> =
             read_manifest_list(&engine, &ast, &signatures, &id, "callback_contracts");
+        for contract in &callback_contracts {
+            contract.check().map_err(|e| format!("plugin `{id}` callback_contracts(): {e}"))?;
+        }
         let meta_methods: Vec<String> =
             read_manifest_list(&engine, &ast, &signatures, &id, "meta_methods");
         let patterns: Vec<crate::build::plugin::PatternSpec> =
@@ -1638,5 +1641,33 @@ mod tests {
             captures,
         };
         assert!(plugin.on_match("other_call", &m).is_empty());
+    }
+
+    /// A plugin with one callback contract, on `target`, passing `passes`.
+    fn with_contract(target: &str, passes: &str) -> Result<RhaiPlugin, String> {
+        let src = format!(
+            r#"fn id() {{ "kit" }} fn api() {{ 2 }} fn triggers() {{ [] }}
+               fn callback_contracts() {{ [ #{{ slot: #{{ target: {target}, place: #{{ from_start: 0 }} }}, passes: {passes} }} ] }}"#
+        );
+        RhaiPlugin::from_source(&src, Arc::new(make_engine()))
+    }
+
+    #[test]
+    fn a_contract_passes_a_type_the_receiver_or_nothing_known() {
+        use crate::build::plugin::ContractPasses;
+        let plugin = with_contract(r#"#{ Method: #{ class: "Kit", name: "on" } }"#, r#"["Receiver", "String", #{ ClassName: "App" }, ()]"#).unwrap();
+        let expected = vec![
+            Some(ContractPasses::Receiver),
+            Some(ContractPasses::Type(InferredType::String)),
+            Some(ContractPasses::Type(InferredType::ClassName("App".into()))),
+            None,
+        ];
+        assert_eq!(plugin.callback_contracts().iter().map(|c| c.passes.clone()).collect::<Vec<_>>(), [expected]);
+    }
+
+    #[test]
+    fn a_function_has_no_receiver_to_pass() {
+        let refused = with_contract(r#"#{ Sub: #{ "package": "Kit", name: "on" } }"#, r#"["Receiver"]"#).err();
+        assert!(refused.is_some_and(|e| e.starts_with("plugin `kit` callback_contracts(): passes: \"Receiver\" needs a `Method` target")));
     }
 }
