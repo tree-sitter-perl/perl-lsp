@@ -2,6 +2,7 @@
 //! surfaces, field/enum domains, package context.
 
 use super::*;
+use crate::model::witnesses::ArgCount;
 
 impl FileAnalysis {
     /// What this file states `Symbol(sym_id)` returns at this arity, no
@@ -15,34 +16,6 @@ impl FileAnalysis {
         arg_count: Option<usize>,
     ) -> Option<InferredType> {
         self.symbol_return_type_via_bag_ctx(sym_id, arg_count, None)
-    }
-
-    /// The edit that imports `fq` for a use at `row`: the pack's
-    /// `import_template` inserted after the last import row above the site,
-    /// else after the package/namespace line, else after the preamble —
-    /// `(insertion point, text)`. `None` when the pack has no import form.
-    pub fn import_edit_for(&self, fq: &str, row: usize) -> Option<(Point, String)> {
-        let template = self.pack.import_template.as_str();
-        if template.is_empty() {
-            return None;
-        }
-        let (line, lead) = match self.pack.import_insertion_line(row) {
-            Some(l) => (l, ""),
-            None => {
-                let after_package = self
-                    .symbols()
-                    .iter()
-                    .filter(|s| matches!(s.kind, SymKind::Package) && s.selection_span.start.row < row)
-                    .map(|s| s.selection_span.end.row + 1)
-                    .max();
-                match after_package {
-                    Some(l) => (l, "\n"),
-                    None => (self.pack.preamble_end.map_or(1, |r| r + 1), "\n"),
-                }
-            }
-        };
-        let stmt = template.replace("{}", fq);
-        Some((Point { row: line, column: 0 }, format!("{lead}{stmt}")))
     }
 
     /// As `symbol_return_type_stated`, but with a `ModuleIndex` so the
@@ -84,27 +57,12 @@ impl FileAnalysis {
         let att = WitnessAttachment::Symbol(sym_id);
         let reg = ReducerRegistry::with_defaults();
         let ctx = self.bag_context(module_index);
-        // Default the arity hint from the sym's own param count when
-        // the caller didn't supply one — the sym's params count IS its
-        // native arity. Mojo writer (params=1) answers its
-        // `(AtLeast(1), Receiver)` arm, getter (params=0) its
-        // `(Empty, Concrete(_))` arm. Without this a writer's
-        // UnionOnArgs would be unmatched at a None hint (AtLeast(1)
-        // doesn't match None) and the query would silently return None.
-        let resolved_arity = arg_count.map(|n| n as u32).or_else(|| {
-            self.symbols
-                .get(sym_id.0 as usize)
-                .and_then(|s| match &s.detail {
-                    SymbolDetail::Sub { params, .. } => Some(params.len() as u32),
-                    _ => None,
-                })
-        });
         let q = ReducerQuery::new(&att, Some(&ctx))
-            .with_arity(resolved_arity)
+            .with_arity(ArgCount::stated(arg_count))
             .with_receiver(receiver);
         match reg.query(&self.witnesses, &q) {
             ReducedValue::Type(t) => Some(t),
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+            ReducedValue::Effects(_) | ReducedValue::None => None,
         }
     }
 
@@ -132,7 +90,7 @@ impl FileAnalysis {
         // RowOf(Receiver) wraps the Parametric (when one is
         // supplied via the `arg_count` Some path elsewhere). Same
         // policy as `query_sub_return_type`'s class-fallback rule.
-        self.method_return_type_on(&DispatchTarget::named(class_name), method_name, module_index, arg_count)
+        self.method_return_type_on(&DispatchTarget::named(class_name), method_name, module_index, ArgCount::stated(arg_count))
     }
 
     /// `find_method_return_type` with the receiver's FULL value threaded
@@ -146,7 +104,7 @@ impl FileAnalysis {
         on: &DispatchTarget,
         method_name: &str,
         module_index: Option<&dyn CrossFileLookup>,
-        arg_count: Option<usize>,
+        arg_count: ArgCount,
     ) -> Option<InferredType> {
         use crate::model::witnesses::{
             ReducedValue, ReducerQuery, ReducerRegistry,
@@ -155,55 +113,61 @@ impl FileAnalysis {
         let att = WitnessAttachment::returns_of(on.class.clone(), method_name.to_string());
         let ctx = self.bag_context(module_index);
         let q = ReducerQuery::new(&att, Some(&ctx))
-            .with_arity(arg_count.map(|n| n as u32))
+            .with_arity(arg_count)
             .with_receiver(Some(on.receiver.clone()))
-            .with_args(crate::model::witnesses::CallArgs::passed(Vec::new(), arg_count.map(|n| n as u32)));
+            .with_args(crate::model::witnesses::CallArgs::passed(Vec::new(), arg_count));
         let reg = ReducerRegistry::with_defaults();
         match reg.query(&self.witnesses, &q) {
             ReducedValue::Type(t) => Some(t),
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+            ReducedValue::Effects(_) | ReducedValue::None => None,
         }
     }
 
-    /// Format a method completion detail string, appending return type if known.
-    pub(super) fn method_detail(
+    /// How a member list names the method `method_name` of `class_name`,
+    /// declared by `defining_class` when that is another class.
+    ///
+    /// `opaque_return` lets the declaring plugin say "this chain link is
+    /// internal plumbing", so neither the class nor the return type shows.
+    /// The plugin declares it where the method LIVES, which during an
+    /// ancestor walk is the defining class (Users inheriting the helper from
+    /// Mojolicious::Controller), so both classes are asked.
+    pub(super) fn method_row(
         &self,
         class_name: &str,
         method_name: &str,
         defining_class: Option<&str>,
         module_index: Option<&dyn CrossFileLookup>,
-    ) -> String {
-        let base = if let Some(dc) = defining_class {
-            if dc != class_name {
-                format!("{} (from {})", class_name, dc)
-            } else {
-                class_name.to_string()
-            }
-        } else {
-            class_name.to_string()
-        };
-        if let Some(ref rt) = self.find_method_return_type(class_name, method_name, module_index, None).filter(|t| t.is_known()) {
-            // `opaque_return` lets the declaring plugin say "this chain
-            // link is internal plumbing — don't render the class name OR
-            // the return type". The chain still resolves; the user just
-            // doesn't see the proxy-class path at every completion detail.
-            //
-            // Check both the context class AND the defining class: the
-            // plugin declares opacity on the symbol where the method
-            // LIVES, which is the defining class during a cross-class
-            // walk (e.g. Users inheriting the helper from
-            // Mojolicious::Controller).
-            let opaque = self.method_opaque_return_cross_file(class_name, method_name, module_index)
-                || defining_class.is_some_and(|dc| {
-                    self.method_opaque_return_cross_file(dc, method_name, module_index)
-                });
-            if opaque {
-                return String::new();
-            }
-            format!("{} → {}", base, self.render_type(rt))
-        } else {
-            base
+    ) -> CandidateDetail {
+        let from = defining_class.filter(|dc| *dc != class_name);
+        let opaque = std::iter::once(class_name)
+            .chain(from)
+            .any(|c| self.method_opaque_return_cross_file(c, method_name, module_index));
+        if opaque {
+            return CandidateDetail::Text(String::new());
         }
+        CandidateDetail::Method(MethodRow {
+            class: class_name.to_string(),
+            method: method_name.to_string(),
+            from: from.map(str::to_string),
+        })
+    }
+
+    /// The rows' texts, each with its method's return type where one is
+    /// known. One pass types them all: the methods of a class call each
+    /// other, so an answer one needed serves the rest.
+    pub fn typed_rows(&self, rows: &[MethodRow], module_index: Option<&dyn CrossFileLookup>) -> Vec<String> {
+        let _pass = self.sweep_pass(module_index);
+        rows.iter()
+            .map(|row| {
+                let returns = self
+                    .find_method_return_type(&row.class, &row.method, module_index, None)
+                    .filter(|t| t.is_known());
+                match returns {
+                    Some(t) => format!("{} → {}", row.place(), self.render_type(&t)),
+                    None => row.place(),
+                }
+            })
+            .collect()
     }
 
     /// Does the Method/Sub `method_name` on `class_name` opt out of
@@ -213,19 +177,12 @@ impl FileAnalysis {
     /// class (plugin helpers land in the file where the registration
     /// runs, not in the target class's own module).
     fn method_opaque_return(&self, class_name: &str, method_name: &str) -> bool {
-        let check = |sym: &Symbol| -> bool {
-            if sym.name != method_name { return false; }
-            if !matches!(sym.kind, SymKind::Sub | SymKind::Method) { return false; }
-            if sym.package.as_deref() != Some(class_name) { return false; }
-            matches!(&sym.detail, SymbolDetail::Sub { opaque_return: true, .. })
-        };
-        for sym in &self.symbols {
-            if check(sym) { return true; }
-        }
-        false
+        self.symbols
+            .callables_in(method_name, Some(class_name))
+            .any(|sym| matches!(sym.detail, SymbolDetail::Sub { opaque_return: true, .. }))
     }
 
-    /// Cross-file-aware variant: used by `method_detail` during
+    /// Cross-file-aware variant: used by `method_row` during
     /// completion to decide whether to suppress the proxy chain in
     /// the detail string, even when the declaring plugin emitted the
     /// method from another file. Same contract as
@@ -279,13 +236,13 @@ impl FileAnalysis {
         let mut seen_names: HashSet<String> = HashSet::new();
 
         // Check for class definition → implicit new
-        for sym in &self.symbols {
-            if matches!(sym.kind, SymKind::Class) && sym.name == class_name {
+        for sym in self.symbols.types_named(class_name) {
+            if matches!(sym.kind, SymKind::Class) {
                 candidates.push(CompletionCandidate {
                     label: "new".to_string(),
                     kind: SymKind::Method,
                     is_static: false,
-                    detail: Some(self.method_detail(class_name, "new", None, module_index)),
+                    detail: Some(self.method_row(class_name, "new", None, module_index)),
                     insert_text: None,
                     sort_priority: PRIORITY_LOCAL,
                     additional_edits: vec![],
@@ -331,7 +288,7 @@ impl FileAnalysis {
     ) {
         let class_body = self
             .symbols
-            .iter()
+            .every()
             .find(|s| {
                 matches!(s.kind, SymKind::Sub | SymKind::Method) && self.symbol_in_class(s.id, cls)
             })
@@ -349,7 +306,7 @@ impl FileAnalysis {
                 && (inner.end.row, inner.end.column) <= (outer.end.row, outer.end.column)
         };
         // An instance's slots first, as member access reads them.
-        for sym in &self.symbols {
+        for sym in self.symbols.every() {
             if self.slot_class_of(sym) == Some(cls) && self.lives_in(sym, space) && seen.insert(sym.name.clone()) {
                 candidates.push(CompletionCandidate {
                     label: sym.offered_as(spelled),
@@ -365,7 +322,7 @@ impl FileAnalysis {
                 });
             }
         }
-        for sym in &self.symbols {
+        for sym in self.symbols.every() {
             if matches!(sym.kind, SymKind::Variable | SymKind::Field)
                 && self.symbol_in_class(sym.id, cls)
                 // A Field is class content BY KIND — extraction only mints it
@@ -414,7 +371,7 @@ impl FileAnalysis {
         // extraction's "const"/"enumerator" flattened): `self::LIMIT`,
         // `Level::Debug` — members a scoped access completes, under the
         // same access gate.
-        for sym in &self.symbols {
+        for sym in self.symbols.every() {
             if matches!(sym.kind, SymKind::Enumerator)
                 && self.symbol_in_class(sym.id, cls)
                 && site.may_name(sym.flags, cls)
@@ -493,7 +450,7 @@ impl FileAnalysis {
                     // live across the set (`seen` dedups).
                     for cached in mi.visible_def_candidates(cls, Acquire::Land) {
                         let there = MemberPlace::in_file(module_index, &cached.path, depth);
-                        mi.whole_present(&cached).collect_class_fields(
+                        mi.symbols_present(&cached).collect_class_fields(
                             cls, &mut candidates, &mut seen, &site, space, spelled, there,
                         );
                     }
@@ -520,11 +477,8 @@ impl FileAnalysis {
             (o.start.row, o.start.column) <= (i.start.row, i.start.column)
                 && (i.end.row, i.end.column) <= (o.end.row, o.end.column)
         };
-        self.symbols.iter().find(|c| {
-            c.id != sym.id
-                && c.flags.contains(SymbolFlags::UNION)
-                && Some(c.scope) == sc.parent
-                && contains(&c.span, &sc.span)
+        self.symbols.declared_directly_in(sc.parent?).find(|c| {
+            c.id != sym.id && c.flags.contains(SymbolFlags::UNION) && contains(&c.span, &sc.span)
         })
     }
 
@@ -535,14 +489,10 @@ impl FileAnalysis {
         self.union_container_of(sym)?;
         Some(
             self.symbols
-                .iter()
-                .filter(|s| {
-                    s.id != sym.id
-                        && s.scope == sym.scope
-                        && matches!(s.kind, SymKind::Variable | SymKind::Field)
-                })
+                .declared_directly_in(sym.scope)
+                .filter(|s| s.id != sym.id && matches!(s.kind, SymKind::Variable | SymKind::Field))
                 .map(|s| {
-                    match self.inferred_type_via_bag_ctx(&s.name, crate::model::witnesses::ReadPoint::position(s.span.end), idx) {
+                    match self.variable_type_whole(&s.name, crate::model::witnesses::ReadPoint::position(s.span.end), idx) {
                         Some(ty) => format!("{}: {}", s.name, s.display_type(&ty)),
                         None => s.name.clone(),
                     }
@@ -571,7 +521,7 @@ impl FileAnalysis {
                 if MemberKind::of_symbol(sym).mode != MemberMode::Value {
                     return None;
                 }
-                self.subject_type_at(&self.declared_place(sym_id), crate::model::witnesses::ReadPoint::position(sym.span.end), module_index)
+                self.place_type_whole(&self.declared_place(sym_id), crate::model::witnesses::ReadPoint::position(sym.span.end), module_index)
             }
             MethodResolution::CrossFile { class, .. } => {
                 let idx = module_index?;
@@ -584,14 +534,12 @@ impl FileAnalysis {
                 std::iter::once(want.legal()).chain(want.illegal_only()).find_map(|ask| {
                     candidates.iter().find_map(|cached| {
                         let full = idx.whole_present(cached);
-                        let sym = full.symbols.iter().find(|s| {
+                        let sym = full.symbols.named_in(field, Some(class.as_str())).find(|s| {
                             matches!(s.kind, SymKind::Variable | SymKind::Field)
                                 && ask.admits_decl(s.kind, s.member_space, full.member_spaces())
-                                && s.name == field
-                                && s.package.as_deref() == Some(class.as_str())
                                 && full.symbol_is_class_content(s)
                         })?;
-                        full.subject_type_at(&full.declared_place(sym.id), crate::model::witnesses::ReadPoint::position(sym.span.end), None)
+                        full.place_type_whole(&full.declared_place(sym.id), crate::model::witnesses::ReadPoint::position(sym.span.end), None)
                     })
                 })
             }
@@ -618,7 +566,7 @@ impl FileAnalysis {
         // One naming site per writing class: its lineage is walked once.
         let mut sites: HashMap<Option<&str>, NamingSite> = HashMap::new();
         // TODO(unseen-member-writes): element, by-reference and destructuring writes mint no write ref (docs/prompt-php-member-access-residuals.md).
-        for r in self.refs().iter() {
+        for r in self.refs().every() {
             if !r.access.is_write() || MemberKind::of_ref(&r.kind).map(|k| k.mode) != Some(MemberMode::Value) {
                 continue;
             }
@@ -639,9 +587,14 @@ impl FileAnalysis {
             // nothing (`??=` fills only that, or a guard proves it unset)
             // is initialised; one that surely holds a value is set again,
             // which fails at runtime. A value nothing typed says neither.
-            let held = r.access_place().and_then(|place| self.place_type_at(place, r.read_point_at(site.name_span.start), module_index));
-            let lazy = r.access == AccessKind::WriteIfUnset || held.as_ref().is_some_and(|t| t.is_undef());
-            let set = !lazy && held.is_some_and(|t| t.is_known() && !t.may_be_undef());
+            // Only a write-once member turns on it, and few files have one.
+            let state = std::cell::LazyCell::new(|| {
+                let held = r.access_place().and_then(|place| self.place_top(place, r.read_point_at(site.name_span.start), module_index));
+                let lazy = r.access == AccessKind::WriteIfUnset || held.as_ref().is_some_and(|t| t.is_undef());
+                let set = !lazy && held.is_some_and(|t| t.is_known() && !t.may_be_undef());
+                (lazy, set)
+            });
+            let (lazy, set) = (|| state.0, || state.1);
             let in_constructor = self.scope_chain(r.scope).iter().any(|&sc| {
                 self.scope(sc)
                     .owner
@@ -663,7 +616,7 @@ impl FileAnalysis {
                 };
                 let scope = flags.set_scope();
                 let write_once = flags.contains(SymbolFlags::READONLY);
-                if scope == AccessScope::Anywhere && (!write_once || ((in_constructor || lazy) && !set)) {
+                if scope == AccessScope::Anywhere && (!write_once || ((in_constructor || lazy()) && !set())) {
                     return false;
                 }
                 let declaring = res.class();
@@ -681,8 +634,8 @@ impl FileAnalysis {
                     // Only a write-once member has a place it is set in good
                     // form; a write from outside the family to one any code
                     // may set is what its set scope declares.
-                    _ if write_once && in_family && set => MisplacedWriteKind::AlreadySet,
-                    _ if write_once && in_family && !in_constructor && !lazy => {
+                    _ if write_once && in_family && set() => MisplacedWriteKind::AlreadySet,
+                    _ if write_once && in_family && !in_constructor && !lazy() => {
                         MisplacedWriteKind::OutsideConstructor
                     }
                     _ => return false,
@@ -725,10 +678,8 @@ impl FileAnalysis {
                 // whichever candidate file holds the field.
                 idx.visible_def_candidates(&class, Acquire::Land).iter().find_map(|cached| {
                     let full = idx.whole_present(cached);
-                    let sym = full.symbols.iter().find(|s| {
+                    let sym = full.symbols.named_in(field, Some(class.as_str())).find(|s| {
                         matches!(s.kind, SymKind::Variable | SymKind::Field)
-                            && s.name == field
-                            && s.package.as_deref() == Some(class.as_str())
                     })?;
                     full.type_name_edge_of(sym.id)
                 })
@@ -755,10 +706,9 @@ impl FileAnalysis {
         }
         let packaged = |a: &FileAnalysis| {
             a.symbols
-                .iter()
+                .named(value)
                 .find(|s| {
-                    s.name == value
-                        && matches!(s.kind, SymKind::Variable | SymKind::Field | SymKind::Enumerator)
+                    matches!(s.kind, SymKind::Variable | SymKind::Field | SymKind::Enumerator)
                         && s.package.is_some()
                 })
                 .and_then(|s| s.package.clone())
@@ -813,6 +763,7 @@ impl FileAnalysis {
     /// onto the one subject (the Perl analog of the C domain-site routing).
     /// Parked: Perl domain typing isn't surfaced yet (go-live map "Deferred");
     /// the tests keep the routing proven until it is.
+    #[cfg(test)]
     pub fn field_subject_of_ref(
         &self,
         r: &Ref,
@@ -917,7 +868,7 @@ impl FileAnalysis {
         let q = ReducerQuery::new(&att, None);
         let domain = match reg.query(&bag, &q) {
             ReducedValue::Type(t) => t.class_name()?.to_string(),
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => return None,
+            ReducedValue::Effects(_) | ReducedValue::None => return None,
         };
         // Confidence = dominant share, recomputed from the same witnesses the
         // reducer folded (the coherence helper reports it deterministically).
@@ -942,7 +893,7 @@ impl FileAnalysis {
     ) -> Option<String> {
         let r = self
             .refs
-            .iter()
+            .starting_at(site.slot_span.start)
             .find(|r| r.span == site.slot_span && r.member_site().is_some())?;
         // A site votes for one subject; a union receiver names several.
         let classes = self.receiver_classes(r, module_index, ReceiverPolicy::Navigate);
@@ -986,7 +937,7 @@ impl FileAnalysis {
     ) -> Vec<String> {
         let collect = |a: &FileAnalysis| -> Vec<String> {
             a.symbols
-                .iter()
+                .every()
                 .filter(|s| {
                     matches!(s.kind, SymKind::Enumerator) && s.package.as_deref() == Some(enum_name)
                 })
@@ -1042,7 +993,7 @@ impl FileAnalysis {
         let reg = ReducerRegistry::with_defaults();
         match reg.query(&self.witnesses, &q) {
             ReducedValue::Type(t) => Some(t),
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+            ReducedValue::Effects(_) | ReducedValue::None => None,
         }
     }
 
@@ -1071,7 +1022,7 @@ impl FileAnalysis {
     /// outside every section: the global namespace, or Perl before its
     /// first `package`).
     pub fn namespace_at(&self, point: Point) -> Option<&str> {
-        namespace_range_at(&self.namespace_ranges, point).map(|r| r.namespace.as_str())
+        self.namespace_ranges.at(point).map(|r| r.namespace.as_str())
     }
 
     /// Whether `point` lies in text the parser could not read.
@@ -1089,6 +1040,24 @@ impl FileAnalysis {
             .or(self.names().root_package.as_deref())
             .unwrap_or_default();
         ImportScope::in_package(package)
+    }
+
+    /// The subs of this file a bare call of `name` at `at` may run: those of
+    /// the package in force. A language with no root package links names flat,
+    /// so there every sub of that name is one.
+    pub(crate) fn bare_callables(&self, name: &str, at: Point) -> super::FoundSymbols<'_> {
+        match self.names().root_package {
+            Some(_) => self.symbols.qualified_callables(name, self.import_scope_at(at).package()),
+            None => self.symbols.callables_named(name),
+        }
+    }
+
+    /// The module, and the name there, an import binds a bare `name` at `at`
+    /// to, where a same-named sub of another package here would be read for
+    /// it by name.
+    pub(crate) fn imported_past_namesake(&self, name: &str, at: Point, index: Option<&dyn CrossFileLookup>) -> Option<(String, String)> {
+        let namesake = self.bare_callables(name, at).next().is_none() && self.symbols.callables_named(name).next().is_some();
+        self.imported_callable(name, at, index.filter(|_| namesake)?)
     }
 
     /// Trigger-matching view for plugin query hooks at `point`: the
@@ -1205,11 +1174,7 @@ impl FileAnalysis {
     /// free-name half of `find_type_decl` (`NameTable::holds`,
     /// `linkage_identity`).
     pub fn declared_free_name(&self, table: NameTable, identity: &str) -> Option<&Symbol> {
-        let leaf = name_match_key(identity, self.names());
-        self.symbols()
-            .iter()
-            .filter(|s| s.name == leaf)
-            .find(|s| table.holds(s) && self.linkage_identity(s) == identity)
+        self.filed_as(identity).find(|s| table.holds(s))
     }
 
     /// This file's own declaration the free-name reference `r` names: the
@@ -1263,19 +1228,13 @@ impl FileAnalysis {
     /// an exact lookup, never a leaf match: for a namespaced pack the
     /// symbol carries the FQN, for Perl the package name IS the identity.
     pub fn find_type_decl(&self, identity: &str) -> Option<Span> {
-        self.symbols_named(identity)
-            .iter()
-            .map(|&sid| self.symbol(sid))
-            .find(|s| matches!(s.kind, SymKind::Package | SymKind::Class) && s.name == identity)
-            .map(|s| s.selection_span)
+        self.symbols.types_named(identity).next().map(|s| s.selection_span)
     }
 
     /// This file's own class declaration whose leaf is `leaf`, under any
     /// namespace: what a widened candidate stands in with.
     pub fn declared_class_with_leaf(&self, leaf: &str) -> Option<&Symbol> {
-        self.symbols()
-            .iter()
-            .find(|s| matches!(s.kind, SymKind::Class) && name_match_key(&s.name, self.names()) == leaf)
+        self.symbols().types_with_leaf(leaf, self.names()).find(|s| s.kind == SymKind::Class)
     }
 
     /// The class, function and constant references in this file whose
@@ -1292,7 +1251,7 @@ impl FileAnalysis {
         let mut verdicts: std::collections::HashMap<(NameTable, Vec<String>), Option<(String, String)>> =
             std::collections::HashMap::new();
         let mut out = Vec::new();
-        for r in self.refs().iter() {
+        for r in self.refs().every() {
             let key = match (r.kind == RefKind::PackageRef, r.free_name_table()) {
                 (true, _) => (NameTable::Class, vec![self.spelled_identity(r)]),
                 (false, Some(table)) => (table, self.free_name_identities(r)),
@@ -1323,10 +1282,7 @@ impl FileAnalysis {
     /// (`None` package = the global namespace, spelled `""`). `None` when
     /// the file declares no such class.
     pub fn declared_class_namespace(&self, leaf: &str) -> Option<String> {
-        self.symbols()
-            .iter()
-            .find(|s| matches!(s.kind, SymKind::Class) && (s.name == leaf || name_match_key(&s.name, self.names()) == leaf))
-            .map(|s| s.package.clone().unwrap_or_default())
+        self.declared_class_with_leaf(leaf).map(|s| s.package.clone().unwrap_or_default())
     }
 
     /// The namespace `leaf` means AS SEEN FROM this file — the use-map
@@ -1334,6 +1290,7 @@ impl FileAnalysis {
     /// its `use` rows with aliases honored, its qualified spellings, and its
     /// own namespace for a leaf it spells bare). `None` = the file makes no
     /// claim, and every consumer of the pin stands down.
+    #[cfg(test)]
     pub fn leaf_namespace(&self, leaf: &str) -> Option<String> {
         self.use_map_pins().namespace_of(leaf).map(str::to_string)
     }
@@ -1364,7 +1321,7 @@ impl FileAnalysis {
     /// are identities as written (`ClassSpelling::Identity`): there is no
     /// map to resolve through.
     pub fn use_map_at(&self, site: Point) -> Option<UseMap<'_>> {
-        UseMap::at(&self.pack.use_rows, &self.namespace_ranges, &self.scopes, &self.pack.names, site, self)
+        UseMap::at(&self.pack.use_rows, &self.namespace_ranges, &self.scopes, &self.pack.names, site, &self.symbols)
     }
 
     /// The names this file's module gives what it imports, each with the
@@ -1384,7 +1341,7 @@ impl FileAnalysis {
     /// extraction minted (a header's code, a base class's, is the header
     /// scope's, outside the def's own).
     fn use_map_in(&self, site: Point, scope: ScopeId) -> Option<UseMap<'_>> {
-        UseMap::in_scope(&self.pack.use_rows, &self.namespace_ranges, &self.scopes, &self.pack.names, site, scope, self)
+        UseMap::in_scope(&self.pack.use_rows, &self.namespace_ranges, &self.scopes, &self.pack.names, site, scope, &self.symbols)
     }
 
     fn leaf_namespace_pins(&self) -> UseMapPins {
@@ -1423,7 +1380,7 @@ impl FileAnalysis {
                 None => pin(&mut pins, leaf, ns),
             }
         }
-        for s in self.symbols().iter() {
+        for s in self.symbols().every() {
             if s.kind == SymKind::Class {
                 // the symbol is filed under its identity (the FQN for a
                 // namespaced pack); the pin is keyed by the leaf it binds
@@ -1449,7 +1406,7 @@ impl FileAnalysis {
             }
         }
         let mut spelled: std::collections::HashSet<String> = std::collections::HashSet::new();
-        for r in self.refs() {
+        for r in self.refs().every() {
             // an import row's own leaf is not the file spelling the name
             if self.pack.in_import_row(&r.span) {
                 continue;
@@ -1459,7 +1416,7 @@ impl FileAnalysis {
                     spelled.insert(r.unqualified_target_name(self.names()).to_string());
                 }
                 RefKind::MethodCall { invocant, .. } | RefKind::FieldAccess { invocant, .. } => {
-                    let t = invocant.text();
+                    let Some(t) = invocant.as_name() else { continue };
                     if crate::model::conventions::is_bareword_class_name(t, self.names()) {
                         spelled.insert(name_match_key(t, self.names()));
                     }
@@ -1476,15 +1433,6 @@ impl FileAnalysis {
             }
         }
         UseMapPins { pins, own_namespace: own_ns, spelled, visible, names: self.pack.names.clone() }
-    }
-}
-
-impl ScopeClasses for FileAnalysis {
-    fn declares_in(&self, scope: ScopeId, identity: &str) -> bool {
-        self.symbols.declared_directly_in(scope).iter().any(|sid| {
-            let s = &self.symbols[sid.0 as usize];
-            matches!(s.kind, SymKind::Package | SymKind::Class) && s.name == identity
-        })
     }
 }
 

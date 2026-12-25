@@ -5,41 +5,12 @@
 # fast is XFAIL; finishing or growing linearly is XPASS and fails the suite
 # until the row is dropped.
 # case	verb	wall_seconds_or_growth	counter
-# Chains, and shapes that pass along one: [Stop chain blowups as a class].
-and-chain	--check	growth	joins.test_paths
-write-chain	--check	growth	joins.test_paths
-ChainLit	--check	growth	work.steps
-ChainKeys	--check	growth	work.steps
-ChainTurn	--check	growth	work.steps
-ChainSame	--check	growth	work.steps
-StoredCalls	--check	growth	work.steps
-StoredCalls	--check	growth	work.bytes
-modifiers	--check	growth	work.steps
-modifiers	--check	growth	work.bytes
-unguarded-writes	--check	growth	work.steps
-unguarded-writes	--check	growth	work.bytes
-slot-relay	--check	growth	work.steps
-guarded-hash	--check	growth	work.steps
-guarded-hash	--check	growth	work.bytes
-mutator	--check	growth	work.steps
-mutator	--check	growth	work.bytes
-# [Make shared writes grow linearly].
-shared-writes	--check	growth	work.steps
-shared-writes	--check	growth	work.bytes
-# [Make callback tables grow linearly].
-callback-table	--check	growth	lazy_rhs.forced
-callback-table	--check	growth	work.steps
-callback-table	--check	growth	work.bytes
 # [Make rings and cliques grow linearly].
-ring	--check	growth	work.steps
 clique	--check	growth	work.steps
 clique	--check	growth	work.bytes
 clique	--heatmap	growth	work.steps
 clique	--heatmap	growth	work.bytes
-# [Make folds grow linearly].
-fold	--check	growth	work.steps
-fold	--equiv-dump	growth	hop.
-fold	--equiv-dump	growth	work.steps
-fold	--equiv-dump	growth	work.bytes
-# [Make big files build in linear time].
-ManyUses10000	--check	10
+# One name declared or used N times, and "find references" asked at each of
+# the N: every ask reads all the uses of the name.
+ManyConstants	--heatmap	growth	rows.
+ManyPyClasses	--heatmap	growth	rows.

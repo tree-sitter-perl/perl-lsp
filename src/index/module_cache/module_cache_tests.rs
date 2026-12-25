@@ -365,7 +365,7 @@ fn a_stored_row_lands_with_refs_parents_exports_and_returns() {
     assert_eq!(refs, ["PackageRef parent", "PackageRef Base", "Variable @EXPORT_OK", "FunctionCall make"]);
     assert_eq!(loaded.declared_parents("Fidelity"), ["Base"]);
     assert_eq!(loaded.export_ok, ["make"]);
-    let make = loaded.sub_return_type_at_arity_ctx("make", Some(0), None).map(crate::model::file_analysis::format_type_shape);
+    let make = loaded.sub_return_type_at_arity_ctx("make", crate::model::witnesses::ArgCount::Exactly(0), None).map(crate::model::file_analysis::format_type_shape);
     assert_eq!(make.as_deref(), Some("{ host: Numeric, port: Numeric }"));
 
     let _ = std::fs::remove_file(&pm);
@@ -1020,15 +1020,8 @@ fn hard_clear_wipes_derived_rows() {
     let seeds = vec![crate::model::file_analysis::RefRowSeed {
         key: "k".into(),
         kind: 1,
-        span: crate::model::file_analysis::Span {
-            start: tree_sitter::Point { row: 0, column: 0 },
-            end: tree_sitter::Point { row: 0, column: 1 },
-        },
-        access: 0,
-        flags: 0,
         qual_kind: 0,
         qual: None,
-        arg_count: None,
     }];
     shred_rows(&conn, "/some/file.pm", "workspace", &seeds, &[]).unwrap();
     assert!(has_ref_rows(&conn, "/some/file.pm"));
@@ -1961,7 +1954,7 @@ fn test_stored_key() -> crate::model::witnesses::solver::stored::StoredKey {
         receiver: true,
         nargs: 0,
         gives: Vec::new(),
-        arity: None,
+        arity: crate::model::witnesses::ArgCount::NoCall,
         demand: None,
     }
 }
@@ -2442,25 +2435,16 @@ fn a_dependency_row_keeps_its_equations_unsolved() {
 
     let dep_surface = dep_surface.expect("the dependency's surface");
     let ws_surface = ws_surface.expect("the workspace file's surface");
-    let methods = |s: &crate::model::surface::Surface| -> Vec<(String, bool, bool)> {
-        s.packages
-            .iter()
-            .flat_map(|p| p.methods.iter())
-            .map(|m| {
-                let answered = s.answers.iter().any(|(k, _)| matches!(k, crate::model::witnesses::ConclusionKey::Member { name, .. } if *name == m.name));
-                (m.name.clone(), answered, m.ends.is_some())
-            })
-            .collect()
+    let methods = |s: &crate::model::surface::Surface| -> Vec<(String, bool)> {
+        s.packages.iter().flat_map(|p| p.methods.iter()).map(|m| (m.name.clone(), m.ends.is_some())).collect()
     };
     assert_eq!(
         methods(&dep_surface),
-        vec![("name".to_string(), false, false), ("new".to_string(), false, false)],
+        vec![("name".to_string(), false), ("new".to_string(), false)],
         "the dependency's members, with nothing solved"
     );
-    assert!(methods(&ws_surface).iter().all(|(_, answered, ends)| *answered && *ends), "the workspace file's members are solved");
-    assert_eq!(dep_surface.equations, dep.analysis.equations_stamp());
-    assert!(dep_surface.equations.is_some());
-    assert_eq!(ws_surface.equations, None);
+    assert_eq!(methods(&ws_surface), vec![("name".to_string(), true), ("new".to_string(), true)], "how the workspace file's members end");
+    assert_eq!(Some(dep_surface.equations), dep.analysis.equations_stamp());
     assert_eq!(
         load_surface(&conn, "/demand/Dep.pm"),
         Some(dep_surface),

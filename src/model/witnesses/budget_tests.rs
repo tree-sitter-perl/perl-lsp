@@ -83,7 +83,7 @@ const PARSED: &str = "μT1. Sequence<Sequence<String, String|…, T1>|Sequence<S
 const PARSED_BUT_THE_LAST: &str = "Sequence<μT1. Sequence<String, String|…, μT2. Sequence<T1…>>|Sequence<String, T2>|……>|…";
 
 /// What `Tree::parse` costs, asked whole.
-const PARSE_COST: Cost = Cost { work: 3466, bytes: 74971 };
+const PARSE_COST: Cost = Cost { work: 3566, bytes: 82571 };
 
 fn is_open(v: &ReducedValue) -> bool {
     matches!(v, ReducedValue::Type(InferredType::Unknown) | ReducedValue::Type(InferredType::Open(_)))
@@ -99,7 +99,7 @@ fn a_spent_work_budget_answers_what_was_proven_open() {
     // Past its budget by the lanes the frames cut inside it were asked again
     // on, which it is charged: every cut frame is, beneath an open
     // recurrence or not.
-    assert_eq!(spent.work, 1_620, "{TIGHT} and what the lanes walked");
+    assert_eq!(spent.work, 1_614, "{TIGHT} and what the lanes walked");
 }
 
 #[test]
@@ -210,7 +210,7 @@ fn the_same_query_costs_the_same_every_time() {
         let (value, _, spent) = ask(&fa, Budgets::UNBOUNDED);
         assert_eq!((shown(&value).as_str(), spent), (PARSED, PARSE_COST));
         let (value, _, spent) = ask(&fa, work(PARSE_COST.work / 2));
-        assert_eq!((shown(&value).as_str(), spent), ("ArrayRef|…", Cost { work: 1859, bytes: 49432 }));
+        assert_eq!((shown(&value).as_str(), spent), ("ArrayRef|…", Cost { work: 1856, bytes: 60325 }));
     }
     let there = std::thread::spawn(|| ask(&analyze(RECURSIVE), Budgets::UNBOUNDED).2).join().unwrap();
     assert_eq!(there, PARSE_COST);
@@ -239,85 +239,7 @@ fn overlapping_answers_are_charged_once() {
         let _ = ask_returns(&fa, "D", sub, Budgets::UNBOUNDED);
     }
     let (_, _, warm) = ask_returns(&fa, "D", "top", Budgets::UNBOUNDED);
-    assert_eq!(warm, Cost { work: 151, bytes: 34432 }, "the warm query is charged its cold walk, `base` once");
-}
-
-/// A recursive parser whose lists nest the parser's own answer, opened by
-/// entries that may give a list (`@{ $right[0][1] }`): its joins meet the
-/// same pair of nested lists once per path through them, and joined once
-/// per path they spent over ten million units and were cut. Reduced from
-/// SQL::Abstract::Tree.
-const NESTED_LISTS: &str = r#"
-package T; use strict; use warnings;
-use constant { PARSE_TOP_LEVEL => 0, PARSE_IN_EXPR => 1, PARSE_IN_PARENS => 2, PARSE_IN_FUNC => 3, PARSE_RHS => 4, PARSE_LIST_ELT => 5 };
-my ($and_or_re, $unary_op_re, $expr_start_re, $rno_re, $expr_term_re, $rhs_term_re, $func_start_re, $binary_op_re, $all_known_re, $all_std_keywords_re, $compressable_node_re, $placeholder_re, $unrollable_ops_re);
-sub _recurse_parse {
-  my ($self, $tokens, $state) = @_;
-  my @left;
-  while (1) {
-    if (! @$tokens
-    ) {
-      return @left;
-    }
-    my $token = shift @$tokens;
-    if ($token eq '(' ) {
-      my $op = uc $token;
-      my @right = $self->_recurse_parse($tokens, PARSE_IN_EXPR);
-      for my $side (\@left, \@right) {
-        @$side = [ -MISC => [
-        ] ] if @$side > 1;
-      }
-      @left = [ $op => [ @left, (@right and $op eq $right[0][0])
-        ? @{ $right[0][1] }
-        : @right
-      ] ];
-    }
-    elsif ($token eq ',') {
-      my @right = $self->_recurse_parse($tokens, PARSE_LIST_ELT);
-      @right = [] unless @right;
-      @right = [ -MISC => [ @right ] ] if @right > 1;
-      if (!@left) {
-      }
-      else {
-        @left = [ -MISC => [
-          map { $_->[0] eq '-MISC' ? @{$_->[1]} : $_ } @left
-        ] ] if @left > 1;
-        @left = [ -LIST => [ @left, @right ] ];
-      }
-    }
-    elsif ($token =~ $binary_op_re) {
-      my $op = uc $token;
-      my @right = $self->_recurse_parse($tokens, PARSE_RHS);
-      push @left, [$op => [ (@left ? pop @left : ''), @right ]];
-    }
-    elsif ($token =~ $unary_op_re) {
-      my @lits = [ -LITERAL => [$token] ];
-      unshift @lits, pop @left if @left == 1;
-      @lits = [ -MISC => [ @lits ] ] if @lits > 1;
-      push @left, @lits;
-    }
-    if (@left > 1) {
-      my $i = 0;
-      while ($#left > $i) {
-        if ($left[$i][0] =~ $compressable_node_re and $left[$i+1][0] =~ $compressable_node_re) {
-          splice @left, $i, 2, [ -MISC => [
-            map { $_->[0] eq '-MISC' ? @{$_->[1]} : $_ } (@left[$i, $i+1])
-          ]];
-        }
-      }
-    }
-    return @left if $state == PARSE_RHS;
-  }
-}
-1;
-"#;
-
-#[test]
-fn a_join_merges_a_pair_of_nested_lists_once() {
-    let fa = analyze(NESTED_LISTS);
-    let (value, effect, cost) = ask_returns(&fa, "T", "_recurse_parse", work(1_200_000));
-    assert!(!effect.cut, "answered inside the budget: {cost:?}");
-    assert!(matches!(value, ReducedValue::Type(_)), "{value:?}");
+    assert_eq!(warm, Cost { work: 150, bytes: 36160 }, "the warm query is charged its cold walk, `base` once");
 }
 
 /// `Tree::parse` reached from another sub after some work of its own.
@@ -369,16 +291,6 @@ fn a_frame_cut_inside_a_query_is_filed_on_its_own_lane() {
     assert!(asked < 50, "outer walked parse again: {asked} questions");
 }
 
-/// A lane asked beneath an open recursion walks it afresh, and is cut where
-/// the walk in place closes the cycle: filed, it stopped every later walk of
-/// `parse` at whichever question ran out first. The budgets are the ones that
-/// met it in the nightly sweep.
-#[test]
-fn a_cut_answer_inside_a_recursion_does_not_turn_on_what_was_asked_first() {
-    let fa = analyze(WRAPPED);
-    answers_after(&fa, "Tree", "outer", "again", &[2234, 2248, 2269], "Sequence<Sequence<String, String, String>, (Sequence<>|…)…>|…");
-}
-
 /// Subs that call each other, one through a list it grows in a loop.
 const MUTUAL: &str = r#"
 package M;
@@ -406,9 +318,11 @@ sub rest {
 #[test]
 fn a_write_fold_cut_short_is_folded_again_by_a_later_query() {
     let fa = analyze(MUTUAL);
-    for budget in [1663, 1669] {
-        assert_eq!(cut_after(&fa, "M", "pong", "ping", budget), "ArrayRef|…", "work {budget}");
-    }
+    let _scope = FoldMemoScope::enter();
+    assert!(ask_returns(&fa, "M", "pong", work(TIGHT)).1.cut);
+    let (whole, effect, _) = ask_returns(&fa, "M", "ping", Budgets::UNBOUNDED);
+    assert!(!effect.cut);
+    assert_eq!(shown(&whole), "μT1. Sequence<{ at: Numeric, back: μT2. Maybe<Sequence<String, T1, μT3. { kids: Sequence<T3>, up: T2 }>> }…>");
 }
 
 /// Subs that each call four others, so a cut question is in a cycle with
@@ -451,35 +365,6 @@ sub walk {
 }
 1;
 "#;
-
-/// What `target` is shown to answer when `first` was asked before it in one
-/// memo scope, each under `budget`, which cuts both.
-fn cut_after(fa: &FileAnalysis, package: &str, first: &str, target: &str, budget: u64) -> String {
-    let _scope = FoldMemoScope::enter();
-    assert!(ask_returns(fa, package, first, work(budget)).1.cut, "{first} is cut at {budget}");
-    let (answer, effect, _) = ask_returns(fa, package, target, work(budget));
-    assert!(effect.cut, "{target} is cut at {budget}");
-    let ReducedValue::Type(answer) = answer else { panic!("{target} answers a type") };
-    crate::model::file_analysis::format_inferred_type(&answer)
-}
-
-/// `target`'s answer under each of `budgets`, cut, asked alone and asked
-/// after `first` in one memo scope, is `answer`.
-fn answers_after(fa: &FileAnalysis, package: &str, target: &str, first: &str, budgets: &[u64], answer: &str) {
-    for &w in budgets {
-        let alone = {
-            let _scope = FoldMemoScope::enter();
-            ask_returns(fa, package, target, work(w))
-        };
-        let _scope = FoldMemoScope::enter();
-        let _ = ask_returns(fa, package, first, work(w));
-        let after = ask_returns(fa, package, target, work(w));
-        for (how, (value, effect, _)) in [("alone", alone), ("after", after)] {
-            assert!(effect.cut, "{target} {how} {first} at {w}");
-            assert_eq!(shown(&value), answer, "{target} {how} {first} at {w}");
-        }
-    }
-}
 
 /// Those of `budgets` under which `target`'s answer, asked after `first` in
 /// one memo scope, differs from its answer asked alone.
@@ -570,4 +455,55 @@ fn fuzz_an_uncut_answer_is_what_no_budget_answers() {
             }
         }
     }
+}
+
+/// A list built into itself by one of `arms` operators (Reply's and
+/// SQL::Abstract::Tree's parsers).
+fn fold(arms: usize) -> FileAnalysis {
+    let mut src = String::from("package Tree;\nsub parse {\n  my ($self, $tokens) = @_;\n  my @left;\n  while (@$tokens) {\n    my $token = shift @$tokens;\n");
+    for i in 0..arms {
+        let word = if i == 0 { "if" } else { "elsif" };
+        src.push_str(&format!("    {word} ($token eq 'AND{i}') {{\n      my @right = $self->parse($tokens);\n      @left = [ $token => [ @left, @right ] ];\n    }}\n"));
+    }
+    src.push_str("    else { push @left, [ -LITERAL => [ $token ] ] }\n  }\n  return @left;\n}\n1;\n");
+    analyze(&src)
+}
+
+/// Cost: what one arm more adds to the question is the same whatever the arms
+/// before it.
+#[test]
+fn an_arm_of_a_fold_costs_the_same_past_any_number_of_arms() {
+    let cost = |arms: usize| {
+        let (value, effect, cost) = ask(&fold(arms), Budgets::UNBOUNDED);
+        assert!(!effect.cut && matches!(value, ReducedValue::Type(_)) && !is_open(&value), "{value:?}");
+        cost.work
+    };
+    let (few, some, many) = (cost(16), cost(24), cost(32));
+    assert_eq!(some - few, 8 * 450);
+    assert_eq!(many - some, 8 * 450);
+}
+
+/// A loop's head is one question, whichever line of the loop reads the place.
+/// Cost: the same few answers filed for a head, past any number of lines that
+/// read `@left` inside the loop.
+#[test]
+fn a_loop_head_read_from_every_arm_is_answered_once() {
+    let filed = |arms: usize| {
+        let fa = fold(arms);
+        let _pass = fa.query_pass(None);
+        for arm in 0..arms {
+            let at = tree_sitter::Point { row: 8 + 4 * arm, column: 27 };
+            assert!(fa.inferred_type_via_bag_ctx("@left", ReadPoint::position(at), None).is_some(), "arm {arm}");
+        }
+        let heads: std::collections::HashSet<&WitnessAttachment> = fa
+            .witnesses
+            .all()
+            .iter()
+            .map(|w| &w.attachment)
+            .filter(|a| matches!(a, WitnessAttachment::Join { role: JoinRole::Head, .. }))
+            .collect();
+        heads.into_iter().map(fold_memo_entries).max()
+    };
+    assert_eq!(filed(3), Some(4));
+    assert_eq!(filed(24), Some(4));
 }

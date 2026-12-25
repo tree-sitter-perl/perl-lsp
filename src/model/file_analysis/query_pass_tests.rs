@@ -66,6 +66,87 @@ fn reading_every_receiver_under_an_index_reduces_each_link_once() {
     assert!(long < short * 3, "60 links reduced {short} attachments, 120 reduced {long}: superlinear");
 }
 
+/// Each method returns the one before it, and a list of members shows every
+/// return type: a list twice as long costs about twice as much, where typing
+/// each member alone walks every method below it again.
+#[test]
+fn a_member_list_types_each_method_once() {
+    let idx = ModuleIndex::new_for_test();
+    let list = |methods: usize| {
+        let mut src = String::from("package Chain;\nsub m0 { return 'x' }\n");
+        for i in 1..=methods {
+            src.push_str(&format!("sub m{i} {{ my $self = shift; return $self->m{} }}\n", i - 1));
+        }
+        let fa = analyze(&src);
+        let rows: Vec<MethodRow> = fa
+            .complete_methods_for_class("Chain", Some(&idx))
+            .into_iter()
+            .filter_map(|m| match m.detail {
+                Some(CandidateDetail::Method(row)) => Some(row),
+                _ => None,
+            })
+            .collect();
+        let before = crate::model::witnesses::query_rec_bodies();
+        let typed = fa.typed_rows(&rows, Some(&idx));
+        (typed, crate::model::witnesses::query_rec_bodies() - before)
+    };
+    let ((typed, short), (_, long)) = (list(20), list(40));
+    assert_eq!(typed, vec!["Chain → String"; 21]);
+    assert!(long < short * 3, "20 methods reduced {short} attachments, 40 reduced {long}: superlinear");
+}
+
+/// Listing a class's methods reads names and places only, however much typing
+/// one of them would cost.
+#[test]
+fn listing_methods_types_none_of_them() {
+    let idx = ModuleIndex::new_for_test();
+    let fa = analyze("package Base; sub kind { return 'x' }\npackage Leaf; our @ISA = ('Base'); sub own { $_[0]->kind }\n1;\n");
+    let before = crate::model::witnesses::query_rec_bodies();
+    let mut members = fa.complete_methods_for_class("Leaf", Some(&idx));
+    assert_eq!(crate::model::witnesses::query_rec_bodies() - before, 0, "a list asked for a type");
+    members.sort_by(|a, b| a.label.cmp(&b.label));
+    let row = |method: &str, from: Option<&str>| {
+        Some(CandidateDetail::Method(MethodRow { class: "Leaf".into(), method: method.into(), from: from.map(str::to_string) }))
+    };
+    assert_eq!(members.iter().map(|m| m.detail.clone()).collect::<Vec<_>>(), [row("kind", Some("Base")), row("own", None)]);
+}
+
+/// A class's keys are the ones its files write, and a write's class is the
+/// type of the hash written: a file with twice the writes costs about twice as
+/// much, where typing each hash alone walks every step below it again.
+#[test]
+fn listing_written_keys_types_each_hash_once() {
+    let list = |writes: usize| {
+        let mut src = String::from("package Node; sub new { bless {}, shift } sub next { my $s = shift; return $s }\nsub fill { my $n = Node->new;\n");
+        for i in 1..=writes {
+            src.push_str(&format!("$n = $n->next; $n->{{k{i}}} = 1;\n"));
+        }
+        src.push_str("}\n1;\n");
+        let fa = analyze(&src);
+        let before = crate::model::witnesses::query_rec_bodies();
+        let keys = fa.complete_hash_keys_for_class("Node", Point::new(0, 0), Some(&ModuleIndex::new_for_test()));
+        (keys.len(), crate::model::witnesses::query_rec_bodies() - before)
+    };
+    let ((few, short), (many, long)) = (list(20), list(40));
+    assert_eq!((few, many), (20, 40));
+    assert!(long < short * 3, "20 writes reduced {short} attachments, 40 reduced {long}: superlinear");
+}
+
+/// A key already listed is listed whoever else writes it, so writing it again
+/// asks nothing.
+#[test]
+fn a_key_written_again_asks_no_question() {
+    let cost = |again: usize| {
+        let src = format!("package Node; sub new {{ bless {{}}, shift }}\nsub fill {{ my $n = Node->new;\n{}}}\n1;\n", "$n->{k} = 1;\n".repeat(1 + again));
+        let fa = analyze(&src);
+        let before = crate::model::witnesses::query_rec_bodies();
+        let keys = fa.complete_hash_keys_for_class("Node", Point::new(0, 0), Some(&ModuleIndex::new_for_test()));
+        assert_eq!(keys.iter().map(|k| k.label.as_str()).collect::<Vec<_>>(), ["k"]);
+        crate::model::witnesses::query_rec_bodies() - before
+    };
+    assert_eq!(cost(10), cost(0));
+}
+
 /// `x = x.add()` with the write landing at its target: each read of `x`
 /// reaches its own statement's write, so every chase cuts a cycle at the
 /// read it started from. That cut is part of the read's own answer, and
@@ -170,7 +251,7 @@ fn a_foreach_list_runs_before_the_loop_whichever_question_comes_first() {
     let tree = parser.parse(src, None).unwrap();
     let fa = crate::build::builder::build(&tree, src.as_bytes());
     let data = || fa.inferred_type_via_bag_ctx("$data", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(4, 0)), None).map(format_type_shape);
-    let take = || fa.sub_return_type_at_arity_ctx("take", None, None).map(format_type_shape);
+    let take = || fa.sub_return_type_at_arity_ctx("take", crate::model::witnesses::ArgCount::NoCall, None).map(format_type_shape);
     for data_first in [true, false] {
         let _scope = crate::model::witnesses::FoldMemoScope::enter();
         let (d, t) = if data_first { let d = data(); (d, take()) } else { let t = take(); (data(), t) };
@@ -263,4 +344,61 @@ fn a_read_left_of_the_last_one_lays_no_write_again() {
     };
     let (few, many) = (laid(10), laid(40));
     assert!(many <= few * 6, "10 lines laid {few} writes, 40 laid {many}");
+}
+
+/// A chain is asked from its last call back, so each read of the arguments
+/// is shorter than the one before it. It goes on from a fold close under it,
+/// kept as a longer read passed.
+#[test]
+fn reads_from_the_last_back_go_on_from_a_shorter_one() {
+    let n = 64;
+    let lines: String = (0..n).map(|i| format!("$h->{{w{i}}} = {i};\n")).collect();
+    let fa = analyze(&format!("package Back;\nsub back {{ my ($s, $h) = @_;\n{lines}return $h }}\n1;\n"));
+    let reads: Vec<_> = fa.refs().iter().filter(|r| r.target_name == "$h").map(|r| r.span.start).collect();
+    let _scope = crate::model::witnesses::FoldMemoScope::enter();
+    let before = crate::model::witnesses::writes_laid();
+    for at in reads.iter().rev() {
+        fa.inferred_type_via_bag_ctx("$h", crate::model::witnesses::ReadPoint::position(*at), None);
+    }
+    // Each from the start would lay 64 + 63 + … = 2,080.
+    let laid = crate::model::witnesses::writes_laid() - before;
+    assert!(laid <= 64 * 6, "{laid} writes laid for {} reads", reads.len());
+}
+
+/// What `$s->{m}{v}` says of `$s` holds up to where a branch ends: the read
+/// in the first branch may use it, and the one in the second, past a reset,
+/// may not. Each keeps the fold it laid apart from the other's.
+#[test]
+fn a_read_takes_up_no_fold_laid_without_its_uses() {
+    let src = "package B; use strict;
+sub new {
+  my ($class, $s, $options) = @_;
+  my $self;
+  if ( $options->{lazy} ) {
+    my $o = Other->new( $s );
+    unless ($o->ok) { die 'no' }
+  }
+  my $v = $s->{m}{v} || '1.0';
+  if ( $v == 2 ) {
+    $self = $s;
+  }
+  else {
+    my $c = Conv->new( $s );
+    $self = $c->convert( v => 2 );
+  }
+  return bless $self, $class;
+}
+1;
+";
+    let fa = analyze(src);
+    let read = |row| fa.refs().iter().find(|r| r.target_name == "$s" && r.span.start.row == row).expect("a read of $s").span;
+    let _scope = crate::model::witnesses::FoldMemoScope::enter();
+    fa.expr_type_at_span(read(10), None);
+    let laid = || crate::model::witnesses::writes_laid();
+    let before = laid();
+    fa.expr_type_at_span(read(13), None);
+    assert!(laid() > before, "the second branch's read took the first's fold");
+    let before = laid();
+    fa.expr_type_at_span(read(10), None);
+    assert_eq!(laid(), before, "the first branch's read lays nothing again");
 }

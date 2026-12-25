@@ -92,7 +92,6 @@ pub enum ResolvedSub<'a> {
         params: Vec<ParamInfo>,
         /// Inferred type per param (parallel to `params`); `None` if unknown.
         param_types: Vec<Option<InferredType>>,
-        is_method: bool,
         /// The names the callable takes as named arguments.
         input_keys: Vec<String>,
     },
@@ -212,6 +211,48 @@ impl MemberRank {
     }
 }
 
+/// The text beside a candidate's label.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CandidateDetail {
+    Text(String),
+    /// A method, whose text ends in its return type. Naming the method is a
+    /// table lookup and typing it is a solve, so a list names every row and
+    /// `FileAnalysis::typed_rows` types the ones a reader asks for.
+    Method(MethodRow),
+}
+
+impl From<String> for CandidateDetail {
+    fn from(text: String) -> Self {
+        CandidateDetail::Text(text)
+    }
+}
+
+impl From<&str> for CandidateDetail {
+    fn from(text: &str) -> Self {
+        CandidateDetail::Text(text.to_string())
+    }
+}
+
+/// A method as a member list names it: found on `class`, declared by `from`
+/// when an ancestor declares it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct MethodRow {
+    pub class: String,
+    pub method: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+}
+
+impl MethodRow {
+    /// The row's text with no return type.
+    pub fn place(&self) -> String {
+        match &self.from {
+            Some(from) => format!("{} (from {})", self.class, from),
+            None => self.class.clone(),
+        }
+    }
+}
+
 /// A completion candidate from FileAnalysis resolution (pure table lookup).
 #[derive(Debug, Clone)]
 pub struct CompletionCandidate {
@@ -220,7 +261,7 @@ pub struct CompletionCandidate {
     /// The member is declared `static` (the extraction's "static"
     /// attribute): what a scoped access (`Foo::`) offers.
     pub is_static: bool,
-    pub detail: Option<String>,
+    pub detail: Option<CandidateDetail>,
     pub insert_text: Option<String>,
     pub sort_priority: u8,
     /// Additional text edits applied when this candidate is accepted.
@@ -246,7 +287,6 @@ pub struct CompletionCandidate {
 pub struct SignatureInfo {
     pub name: String,
     pub params: Vec<ParamInfo>,
-    pub is_method: bool,
     /// End of the sub body — used to query inferred types for params.
     pub body_end: Point,
     /// Pre-resolved param types (for cross-file subs where body_end is meaningless).
@@ -380,7 +420,7 @@ impl FileAnalysis {
         // always valid candidates regardless of receiver.
         let mut seen = HashSet::<String>::new();
         self.symbols
-            .iter()
+            .every()
             .filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method))
             // An anonymous sub (name `(anon)`) has no callable name — never a
             // method candidate. Gate on callability, not the `(anon)` spelling.
@@ -400,7 +440,7 @@ impl FileAnalysis {
                     } else {
                         "sub"
                     }
-                    .to_string(),
+                    .into(),
                 ),
                 insert_text: None,
                 sort_priority: PRIORITY_FILE_WIDE,
@@ -450,7 +490,7 @@ impl FileAnalysis {
                 label: def.name.clone(),
                 kind: SymKind::Variable,
                 is_static: false,
-                detail: Some(detail),
+                detail: Some(detail.into()),
                 insert_text: None,
                 sort_priority: if is_dynamic { PRIORITY_DYNAMIC } else { PRIORITY_FILE_WIDE },
                 additional_edits: vec![],
@@ -462,20 +502,20 @@ impl FileAnalysis {
 
         // A written key is a known key even with no def: a keyed access is an
         // open container, so a literal's keys and later writes join the set.
-        let written = self.refs.iter().filter(|r| {
-            r.access.is_write()
-                && matches!(r.kind, RefKind::HashKeyAccess { .. })
-                && self.key_owner(r, module_index).any(|o| o.found_by(owner))
-        });
+        let _pass = self.sweep_pass(module_index);
+        let written = self.refs.every().filter(|r| r.access.is_write() && matches!(r.kind, RefKind::HashKeyAccess { .. }));
         for r in written {
-            if !seen.insert(r.target_name.clone()) {
+            // A listed key is listed whoever else writes it: only a new one
+            // asks whose it is.
+            if seen.contains(&r.target_name) || !self.key_owner(r, module_index).any(|o| o.found_by(owner)) {
                 continue;
             }
+            seen.insert(r.target_name.clone());
             candidates.push(CompletionCandidate {
                 label: r.target_name.clone(),
                 kind: SymKind::Variable,
                 is_static: false,
-                detail: Some(detail_of(&r.target_name)),
+                detail: Some(detail_of(&r.target_name).into()),
                 insert_text: None,
                 sort_priority: PRIORITY_FILE_WIDE,
                 additional_edits: vec![],
@@ -497,7 +537,7 @@ impl FileAnalysis {
                             label: key.clone(),
                             kind: SymKind::Variable,
                             is_static: false,
-                            detail: Some(format!("{}()->{{{}}}", name, key)),
+                            detail: Some(format!("{}()->{{{}}}", name, key).into()),
                             insert_text: None,
                             sort_priority: PRIORITY_FILE_WIDE,
                             additional_edits: vec![],
@@ -574,11 +614,9 @@ impl FileAnalysis {
                 }
             }
         };
-        for sym in &self.symbols {
-            if (sym.kind == SymKind::Sub || sym.kind == SymKind::Method) && sym.name == sub_name {
-                let owners = self.sub_returned_keys_owner(sym.id, module_index);
-                push_unique(self.complete_hash_keys_for_owners(&owners, module_index), &mut out, &mut seen);
-            }
+        for sym in self.symbols.callables_named(sub_name) {
+            let owners = self.sub_returned_keys_owner(sym.id, module_index);
+            push_unique(self.complete_hash_keys_for_owners(&owners, module_index), &mut out, &mut seen);
         }
         let imported_owner = HashKeyOwner::Sub { package: None, name: sub_name.to_string() };
         push_unique(self.complete_hash_keys_for_owner(&imported_owner, module_index), &mut out, &mut seen);
@@ -588,9 +626,7 @@ impl FileAnalysis {
         // key accesses in the body reveal the expected option names.
         // Mirror of `complete_keyval_args` but for the nested-hash-literal
         // call shape (`foo($x, { | })`) routed through HashKey context.
-        for sym in &self.symbols {
-            if sym.name != sub_name { continue; }
-            if !matches!(sym.kind, SymKind::Sub | SymKind::Method) { continue; }
+        for sym in self.symbols.callables_named(sub_name) {
             if !matches!(sym.detail, SymbolDetail::Sub { .. }) {
                 continue;
             }
@@ -612,7 +648,7 @@ impl FileAnalysis {
                         label: k,
                         kind: SymKind::Variable,
                         is_static: false,
-                        detail: Some(format!("{}() option", sub_name)),
+                        detail: Some(format!("{}() option", sub_name).into()),
                         insert_text: None,
                         sort_priority: PRIORITY_FILE_WIDE,
                         additional_edits: vec![],
@@ -636,7 +672,7 @@ impl FileAnalysis {
     /// name and are invisible cross-file); this lane is their one source.
     pub fn complete_lexical_methods_at(&self, point: Point) -> Vec<CompletionCandidate> {
         let mut out = Vec::new();
-        for sym in &self.symbols {
+        for sym in self.symbols.every() {
             if !matches!(sym.kind, SymKind::Method) {
                 continue;
             }
@@ -657,7 +693,7 @@ impl FileAnalysis {
                 label: format!("&{}", sym.name),
                 kind: SymKind::Method,
                 is_static: false,
-                detail: Some("my method".to_string()),
+                detail: Some("my method".into()),
                 insert_text: Some(format!("&{}", sym.name)),
                 sort_priority: PRIORITY_LOCAL,
                 additional_edits: vec![],
@@ -691,7 +727,7 @@ impl FileAnalysis {
         }
 
         // Subs
-        for sym in &self.symbols {
+        for sym in self.symbols.every() {
             if matches!(sym.kind, SymKind::Sub | SymKind::Method)
                 && crate::model::conventions::is_callable_sub_name(&sym.name, self.names())
             {
@@ -723,7 +759,7 @@ impl FileAnalysis {
                         } else {
                             "sub"
                         }
-                        .to_string(),
+                        .into(),
                     ),
                     insert_text: None,
                     sort_priority: PRIORITY_FILE_WIDE,
@@ -736,7 +772,7 @@ impl FileAnalysis {
         }
 
         // Packages/classes
-        for sym in &self.symbols {
+        for sym in self.symbols.every() {
             if matches!(sym.kind, SymKind::Package | SymKind::Class) {
                 candidates.push(CompletionCandidate {
                     label: sym.name.clone(),
@@ -748,7 +784,7 @@ impl FileAnalysis {
                         } else {
                             "package"
                         }
-                        .to_string(),
+                        .into(),
                     ),
                     insert_text: None,
                     sort_priority: PRIORITY_LESS_RELEVANT,
@@ -777,7 +813,7 @@ impl FileAnalysis {
                 label: format!("{}{}", k, sep.trim_end()),
                 kind: SymKind::Variable,
                 is_static: false,
-                detail: Some(format!("{}({}{}…)", name, k, sep)),
+                detail: Some(format!("{}({}{}…)", name, k, sep).into()),
                 insert_text: Some(format!("{}{}", k, sep)),
                 sort_priority: PRIORITY_LOCAL,
                 additional_edits: vec![],
@@ -870,7 +906,7 @@ impl FileAnalysis {
                         label: format!("{} =>", k),
                         kind: SymKind::Variable,
                         is_static: false,
-                        detail: Some(format!("{}(%{})", call_name, slurpy_name)),
+                        detail: Some(format!("{}(%{})", call_name, slurpy_name).into()),
                         insert_text: Some(format!("{} => ", k)),
                         sort_priority: PRIORITY_LOCAL,
                         additional_edits: vec![],
@@ -887,7 +923,7 @@ impl FileAnalysis {
                         label: format!("{} =>", k),
                         kind: SymKind::Variable,
                         is_static: false,
-                        detail: Some(format!("{}()", call_name)),
+                        detail: Some(format!("{}()", call_name).into()),
                         insert_text: Some(format!("{} => ", k)),
                         sort_priority: PRIORITY_LOCAL,
                         additional_edits: vec![],
@@ -912,7 +948,7 @@ impl FileAnalysis {
     ) -> Vec<SignatureInfo> {
         self.find_subs_for_call(name, is_method, invocant, point, module_index)
             .into_iter()
-            .filter_map(|resolved| self.signature_of(name, is_method, resolved))
+            .filter_map(|resolved| self.signature_of(name, resolved))
             .collect()
     }
 
@@ -925,25 +961,20 @@ impl FileAnalysis {
             None => {
                 let param = sig.params.get(i)?;
                 self.param_declared_type(param, module_index).or_else(|| {
-                    self.inferred_type_via_bag_ctx(&param.name, crate::model::witnesses::ReadPoint::position(sig.body_end), module_index)
+                    self.variable_type_whole(&param.name, crate::model::witnesses::ReadPoint::position(sig.body_end), module_index)
                 })
             }
         }
     }
 
-    fn signature_of(&self, name: &str, is_method: bool, resolved: ResolvedSub<'_>) -> Option<SignatureInfo> {
+    fn signature_of(&self, name: &str, resolved: ResolvedSub<'_>) -> Option<SignatureInfo> {
         match resolved {
             ResolvedSub::Local(sub_sym) => {
-                let sym_is_method = match &sub_sym.detail {
-                    SymbolDetail::Sub { is_method, .. } => *is_method,
-                    _ => return None,
-                };
+                if !matches!(sub_sym.detail, SymbolDetail::Sub { .. }) {
+                    return None;
+                }
 
                 let mut params = self.params_of(sub_sym).into_owned();
-                let is_method = is_method
-                    || sym_is_method
-                    || params.first().is_some_and(ParamInfo::is_invocant);
-
                 // Strip the implicit invocant from the display list: a
                 // `method`'s, a plugin-marked framework invocant (`$c` for
                 // helpers), or a guessed head.
@@ -954,7 +985,6 @@ impl FileAnalysis {
                 Some(SignatureInfo {
                     name: name.to_string(),
                     params,
-                    is_method,
                     body_end: sub_sym.span.end,
                     param_types: None, // local — use inferred_type() with body_end
                 })
@@ -962,15 +992,10 @@ impl FileAnalysis {
             ResolvedSub::CrossFile {
                 params: cross_params,
                 param_types: cross_param_types,
-                is_method: cf_is_method,
                 ..
             } => {
                 let mut params: Vec<ParamInfo> = cross_params;
                 let mut param_types: Vec<Option<InferredType>> = cross_param_types;
-
-                let is_method = is_method
-                    || cf_is_method
-                    || params.first().is_some_and(ParamInfo::is_invocant);
 
                 // Same invocant-strip as the local branch, settled by the
                 // callee's own file (`SubInfo::params`).
@@ -984,7 +1009,6 @@ impl FileAnalysis {
                 Some(SignatureInfo {
                     name: name.to_string(),
                     params,
-                    is_method,
                     body_end: Point::new(0, 0),
                     param_types: Some(param_types),
                 })
@@ -1047,12 +1071,11 @@ impl FileAnalysis {
             return per_class;
         }
 
-        // Fallback: any local sub/method with that name
-        for &sid in self.symbols_named(name) {
-            let sym = self.symbol(sid);
-            if matches!(sym.kind, SymKind::Sub | SymKind::Method) {
-                return vec![ResolvedSub::Local(sym)];
-            }
+        // A method whose receiver says no class is any of that name; a call
+        // is the sub in the package it is written in.
+        let here = if is_method { self.symbols.callables_named(name) } else { self.bare_callables(name, point) };
+        if let Some(sym) = here.into_iter().next() {
+            return vec![ResolvedSub::Local(sym)];
         }
 
         // Fallback: imported function via ModuleIndex. Resolution routes
@@ -1088,7 +1111,7 @@ impl FileAnalysis {
     /// variable no declaration in view resolves.
     fn key_group_spelled(&self, var_text: &str) -> Option<HashKeyOwner> {
         let bare_name = self.names().strip_sigils(var_text);
-        self.symbols.iter().find_map(|sym| match &sym.detail {
+        self.symbols.every().find_map(|sym| match &sym.detail {
             SymbolDetail::HashKeyDef { owner: owner @ HashKeyOwner::Variable { name, .. }, .. }
                 if self.names().strip_sigils(name) == bare_name =>
             {
@@ -1105,7 +1128,7 @@ impl FileAnalysis {
         used_keys: &HashSet<String>,
     ) -> Vec<CompletionCandidate> {
         let mut candidates = Vec::new();
-        for sym in &self.symbols {
+        for sym in self.symbols.every() {
             if matches!(sym.kind, SymKind::Field) {
                 if let SymbolDetail::Field { .. } = sym.detail {
                     if sym.flags.contains(SymbolFlags::PARAM) {
@@ -1117,7 +1140,7 @@ impl FileAnalysis {
                                     label: format!("{} =>", key),
                                     kind: SymKind::Variable,
                                     is_static: false,
-                                    detail: Some(format!("{}->new(:param)", class_name)),
+                                    detail: Some(format!("{}->new(:param)", class_name).into()),
                                     insert_text: Some(format!("{} => ", key)),
                                     sort_priority: PRIORITY_LOCAL,
                     additional_edits: vec![],
@@ -1140,7 +1163,7 @@ impl FileAnalysis {
         let mut keys = Vec::new();
         let mut seen = HashSet::new();
 
-        for r in self.refs() {
+        for r in self.refs().every() {
             if let RefKind::HashKeyAccess { ref var_text, .. } = r.kind {
                 // Check the var_text's bare name matches
                 let ref_bare = if var_text.starts_with('$')
@@ -1173,6 +1196,7 @@ fn generate_cross_sigil_candidates(
     priority: u8,
     out: &mut Vec<CompletionCandidate>,
 ) {
+    let detail = detail.map(CandidateDetail::from);
     match requested_sigil {
         '$' => {
             if decl_sigil == '$' {
@@ -1194,7 +1218,7 @@ fn generate_cross_sigil_candidates(
                     label: format!("${}[]", bare_name),
                     kind: SymKind::Variable,
                     is_static: false,
-                    detail: detail.clone().or(Some(format!("@{}", bare_name))),
+                    detail: detail.clone().or(Some(format!("@{}", bare_name).into())),
                     insert_text: Some(format!("{}[", bare_name)),
                     sort_priority: priority,
                     additional_edits: vec![],
@@ -1208,7 +1232,7 @@ fn generate_cross_sigil_candidates(
                     is_static: false,
                     detail: detail
                         .clone()
-                        .or(Some(format!("last index of @{}", bare_name))),
+                        .or(Some(format!("last index of @{}", bare_name).into())),
                     insert_text: Some(format!("#{}", bare_name)),
                     sort_priority: priority.saturating_add(1),
                     additional_edits: vec![],
@@ -1222,7 +1246,7 @@ fn generate_cross_sigil_candidates(
                     label: format!("${}{{}}", bare_name),
                     kind: SymKind::Variable,
                     is_static: false,
-                    detail: detail.clone().or(Some(format!("%{}", bare_name))),
+                    detail: detail.clone().or(Some(format!("%{}", bare_name).into())),
                     insert_text: Some(format!("{}{{", bare_name)),
                     sort_priority: priority,
                     additional_edits: vec![],
@@ -1250,7 +1274,7 @@ fn generate_cross_sigil_candidates(
                     label: format!("@{}[]", bare_name),
                     kind: SymKind::Variable,
                     is_static: false,
-                    detail: Some("array slice".to_string()),
+                    detail: Some("array slice".into()),
                     insert_text: Some(format!("{}[", bare_name)),
                     sort_priority: priority.saturating_add(1),
                     additional_edits: vec![],
@@ -1264,7 +1288,7 @@ fn generate_cross_sigil_candidates(
                     label: format!("@{}{{}}", bare_name),
                     kind: SymKind::Variable,
                     is_static: false,
-                    detail: detail.clone().or(Some("hash slice".to_string())),
+                    detail: detail.clone().or(Some("hash slice".into())),
                     insert_text: Some(format!("{}{{", bare_name)),
                     sort_priority: priority,
                     additional_edits: vec![],
@@ -1292,7 +1316,7 @@ fn generate_cross_sigil_candidates(
                     label: format!("%{}{{}}", bare_name),
                     kind: SymKind::Variable,
                     is_static: false,
-                    detail: Some("hash kv slice".to_string()),
+                    detail: Some("hash kv slice".into()),
                     insert_text: Some(format!("{}{{", bare_name)),
                     sort_priority: priority.saturating_add(1),
                     additional_edits: vec![],
@@ -1306,7 +1330,7 @@ fn generate_cross_sigil_candidates(
                     label: format!("%{}[]", bare_name),
                     kind: SymKind::Variable,
                     is_static: false,
-                    detail: Some("array kv slice".to_string()),
+                    detail: Some("array kv slice".into()),
                     insert_text: Some(format!("{}[", bare_name)),
                     sort_priority: priority,
                     additional_edits: vec![],
@@ -1362,7 +1386,6 @@ fn cross_file_resolved(sub_info: &SubInfo<'_>, idx: Option<&dyn CrossFileLookup>
     ResolvedSub::CrossFile {
         params,
         param_types,
-        is_method: sub_info.is_method(),
         input_keys: sub_info.input_keys().to_vec(),
     }
 }

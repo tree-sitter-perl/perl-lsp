@@ -430,7 +430,7 @@ fn arity_zero_returns_string_default_returns_self() {
         sub_id,
         WitnessPayload::ReturnExpr(ReturnExpr::UnionOnArgs {
             branches: vec![
-                (ArgGuard::Empty, ReturnExpr::Concrete(BagType(InferredType::String))),
+                (ArgGuard::READER, ReturnExpr::Concrete(BagType(InferredType::String))),
                 (ArgGuard::Any, ReturnExpr::Receiver),
             ],
         }),
@@ -442,7 +442,7 @@ fn arity_zero_returns_string_default_returns_self() {
 
     // Caller passes no args: `$r->name` — arity 0.
     let q0 = ReducerQuery::new(&att, None)
-        .with_arity(Some(0))
+        .with_arity(crate::model::witnesses::ArgCount::Exactly(0))
         .with_receiver(Some(receiver.clone()));
     assert_eq!(
         reg.query(&bag, &q0),
@@ -452,15 +452,14 @@ fn arity_zero_returns_string_default_returns_self() {
     // Caller passes one arg: `$r->name('x')` — arity 1 falls through
     // to Any → Receiver, returning the invocant class.
     let q1 = ReducerQuery::new(&att, None)
-        .with_arity(Some(1))
+        .with_arity(crate::model::witnesses::ArgCount::Exactly(1))
         .with_receiver(Some(receiver.clone()));
     assert_eq!(
         reg.query(&bag, &q1),
         ReducedValue::Type(receiver.clone())
     );
 
-    // Arity unknown — Empty doesn't match None (strict Some(0)
-    // only), Any does. Returns Receiver substitution.
+    // Arity unknown — only `Any` answers it. Returns Receiver substitution.
     let qn = ReducerQuery::new(&att, None)
         .with_receiver(Some(receiver.clone()));
     assert_eq!(reg.query(&bag, &qn), ReducedValue::Type(receiver));
@@ -627,7 +626,7 @@ fn return_expr_arg_substitutes_nth_from_query() {
         .with_args(CallArgs::passed(vec![
             InferredType::ClassName("Gadget".into()),
             InferredType::ClassName("Widget".into()),
-        ], Some(2)));
+        ], crate::model::witnesses::ArgCount::Exactly(2)));
     assert_eq!(
         reg.query(&bag, &q_with),
         ReducedValue::Type(InferredType::ClassName("Widget".into())),
@@ -641,8 +640,8 @@ fn return_expr_arg_substitutes_nth_from_query() {
     );
 }
 
-/// `UnionOnArgs` dispatches on `q.arity_hint`. `Empty` matches `Some(0)`,
-/// `Any` is the catch-all. Unmatched returns None.
+/// `UnionOnArgs` dispatches on what the call passes, its object counted:
+/// `READER` is the object alone, `Any` is the catch-all. Unmatched returns None.
 #[test]
 fn return_expr_union_on_args_dispatches_by_arity() {
     let sym_id = SymbolId(13);
@@ -652,7 +651,7 @@ fn return_expr_union_on_args_dispatches_by_arity() {
         source: WitnessSource::Builder("test".into()),
         payload: WitnessPayload::ReturnExpr(ReturnExpr::UnionOnArgs {
             branches: vec![
-                (ArgGuard::Empty, ReturnExpr::Concrete(BagType(InferredType::String))),
+                (ArgGuard::READER, ReturnExpr::Concrete(BagType(InferredType::String))),
                 (ArgGuard::Any, ReturnExpr::Receiver),
             ],
         }),
@@ -662,16 +661,16 @@ fn return_expr_union_on_args_dispatches_by_arity() {
     let att = WitnessAttachment::Symbol(sym_id);
 
     let q_empty = ReducerQuery::new(&att, None)
-        .with_arity(Some(0))
+        .with_arity(crate::model::witnesses::ArgCount::Exactly(0))
         .with_receiver(Some(InferredType::ClassName("Foo".into())));
     assert_eq!(
         reg.query(&bag, &q_empty),
         ReducedValue::Type(InferredType::String),
-        "arity 0 must hit the Empty arm before Any"
+        "arity 0 must hit the reader's arm before Any"
     );
 
     let q_any = ReducerQuery::new(&att, None)
-        .with_arity(Some(1))
+        .with_arity(crate::model::witnesses::ArgCount::Exactly(1))
         .with_receiver(Some(InferredType::ClassName("Foo".into())));
     assert_eq!(
         reg.query(&bag, &q_any),
@@ -684,7 +683,7 @@ fn return_expr_union_on_args_dispatches_by_arity() {
     assert_eq!(
         reg.query(&bag, &q_no_hint),
         ReducedValue::Type(InferredType::ClassName("Foo".into())),
-        "no hint falls through Empty (strict Some(0) only) and \
+        "no hint passes the reader's arm by and \
          hits Any => Receiver — the catch-all"
     );
 }
@@ -752,14 +751,13 @@ fn query_memo_keeps_inherited_receiver_per_child_in_one_query() {
     let mut package_parents: HashMap<String, Vec<String>> = HashMap::new();
     package_parents.insert("Foo".into(), vec!["Parent".into()]);
     package_parents.insert("Bar".into(), vec!["Parent".into()]);
-    let package_framework: HashMap<String, FrameworkFact> = HashMap::new();
-    let scopes: Vec<Scope> = Vec::new();
+    let scopes = Default::default();
     let consumers: Vec<String> = Vec::new();
     let ctx = BagContext {
         file: None,
         scopes: &scopes,
-        symbols: &[],
-        package_framework: &package_framework,
+        symbols: crate::model::file_analysis::SymbolTable::empty(),
+        pack: &Default::default(),
         index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &package_parents,
         app_surface_consumers: &consumers,
@@ -1121,7 +1119,7 @@ fn a_parent_class_aliased_position_answers_the_child_dispatch() {
         std::collections::HashMap::new();
     packages.entry("Child".into()).or_default().parents = vec!["S".into()];
     // The context's scope chain is what the callee's `Variable` edge walks.
-    let scopes: Vec<Scope> = vec![
+    let scopes = crate::model::file_analysis::Nested::from(vec![
         Scope { id: ScopeId(0), parent: None, kind: crate::model::file_analysis::ScopeKind::File, span: span(0, 0, 9, 0), package: None, owner: None, implicit_receiver: false, runs_on: None, closed: false, in_place: false, captures: Vec::new(), direct: false, hints: Vec::new() },
         Scope {
             id: ScopeId(1),
@@ -1138,12 +1136,12 @@ fn a_parent_class_aliased_position_answers_the_child_dispatch() {
             direct: false,
             hints: Vec::new(),
         },
-    ];
+    ]);
     let ctx = BagContext {
         file: None,
         scopes: &scopes,
-        symbols: &[],
-        package_framework: &packages,
+        symbols: crate::model::file_analysis::SymbolTable::empty(),
+        pack: &Default::default(),
         index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &packages,
         app_surface_consumers: &[],
@@ -1255,7 +1253,7 @@ fn call_args_bind_to_the_callee_the_call_reaches_and_no_other() {
     use crate::model::file_analysis::SymbolId;
     let bag = WitnessBag::new();
     let cart = InferredType::ClassName("Cart".into());
-    let passed = CallArgs::passed(vec![cart.clone()], Some(1));
+    let passed = CallArgs::passed(vec![cart.clone()], crate::model::witnesses::ArgCount::Exactly(1));
     assert!(!passed.binds(&bag, SymbolId(1)), "a call's arguments bind nothing until it reaches its callee");
 
     let at_callee = passed.entering(&bag, SymbolId(1), false).expect("the callee binds them");
@@ -1272,19 +1270,19 @@ fn call_args_bind_to_the_callee_the_call_reaches_and_no_other() {
     // A question that is no call binds nothing anywhere.
     assert!(CallArgs::default().entering(&bag, SymbolId(1), true).is_none());
     // A call passing nothing, with no receiver, leaves no frame to key.
-    assert_eq!(CallArgs::passed(Vec::new(), None).entering(&bag, SymbolId(1), false), Some(CallArgs::default()));
+    assert_eq!(CallArgs::passed(Vec::new(), crate::model::witnesses::ArgCount::NoCall).entering(&bag, SymbolId(1), false), Some(CallArgs::default()));
 }
 
 #[test]
 fn call_args_key_by_value() {
-    let a = CallArgs::passed(vec![InferredType::ClassName("Cart".into())], Some(1));
-    let b = CallArgs::passed(vec![InferredType::ClassName("Cart".into())], Some(1));
-    let c = CallArgs::passed(vec![InferredType::ClassName("Box".into())], Some(1));
+    let a = CallArgs::passed(vec![InferredType::ClassName("Cart".into())], crate::model::witnesses::ArgCount::Exactly(1));
+    let b = CallArgs::passed(vec![InferredType::ClassName("Cart".into())], crate::model::witnesses::ArgCount::Exactly(1));
+    let c = CallArgs::passed(vec![InferredType::ClassName("Box".into())], crate::model::witnesses::ArgCount::Exactly(1));
     assert_eq!(a.key(false), b.key(false));
     assert_ne!(a.key(false), c.key(false));
     assert_eq!(a.types_key(false), b.types_key(false));
     assert_eq!(CallArgs::default().key(true), None);
-    let bare = CallArgs::passed(Vec::new(), None);
+    let bare = CallArgs::passed(Vec::new(), crate::model::witnesses::ArgCount::NoCall);
     assert_eq!(bare.types_key(false), None);
     // Beside a receiver the bare call binds a window: another question
     // than what the body states.
@@ -1317,4 +1315,23 @@ fn a_redispatch_edge_asks_the_receivers_class_as_self() {
     assert_eq!(before, 1, "the edge's dispatch is filed once");
     assert_eq!(reg.query(&bag, &as_self), ReducedValue::Type(InferredType::FirstParam { package: "Foo".into() }));
     assert_eq!(fold_memo_entries(&member), before, "the edge asked the method under a key of its own");
+}
+
+/// Whether a write is already said where it lands is asked of that point,
+/// in a short list of facts and in one long enough to be kept in order, in
+/// whichever order they were pushed.
+#[test]
+fn a_fact_is_found_where_it_starts() {
+    let att = WitnessAttachment::Variable { name: "$x".into(), scope: ScopeId(0) };
+    let at = |row: usize| Span { start: Point::new(row, 0), end: Point::new(row, 0) };
+    for rows in [3usize, 40] {
+        let mut bag = WitnessBag::new();
+        for row in (0..rows).rev() {
+            let source = WitnessSource::Builder("reset".into());
+            bag.push(Witness { attachment: att.clone(), source, payload: WitnessPayload::Reset, span: at(row * 2) });
+        }
+        assert_eq!(bag.starting_at(&att, Point::new(2, 0)).count(), 1);
+        assert_eq!(bag.starting_at(&att, Point::new(3, 0)).count(), 0);
+        assert_eq!(bag.starting_at(&att, Point::new(rows * 2, 0)).count(), 0);
+    }
 }

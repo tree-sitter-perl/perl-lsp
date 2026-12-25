@@ -45,7 +45,7 @@ fn shown(src: &str, var: &str, needle: &str) -> String {
 /// What sub `f` returns, spelled the same way.
 fn returned(src: &str, f: &str) -> String {
     let fa = analyze(src);
-    fa.sub_return_type_at_arity_ctx(f, None, None).map_or("nothing".into(), |t| fa.render_type(&t))
+    fa.sub_return_type_at_arity_ctx(f, crate::model::witnesses::ArgCount::NoCall, None).map_or("nothing".into(), |t| fa.render_type(&t))
 }
 
 /// A right side nothing has typed yet counts toward no width. What it turns
@@ -526,7 +526,7 @@ fn read_past_all_writes(classes: &str, n: usize, kinds: &[&str], closures: bool)
     let src = format!("{classes}{}", subs_sharing_a_variable(n, kinds, closures));
     let fa = analyze(&src);
     let read = fa.inferred_type_via_bag_ctx("$x", ReadPoint::position(at(&src, "$x;")), None).expect("a value");
-    let entries = |w: &&crate::model::witnesses::Witness| matches!(&w.attachment, WitnessAttachment::Join { role: JoinRole::Entry | JoinRole::Shared, .. });
+    let entries = |w: &&crate::model::witnesses::Witness| matches!(&w.attachment, WitnessAttachment::Join { role: JoinRole::Entry | JoinRole::Run, .. });
     (fa.render_type(&read), fa.witnesses.all().iter().filter(entries).count())
 }
 
@@ -625,7 +625,7 @@ fn a_store_in_a_block_runs_after_the_construct_it_stores() {
         (format!("if ($_[0]) {{ {written}; 1 }} return $x->{{v}}"), "Numeric|String"),
     ] {
         let fa = analyze(&format!("sub f {{ my $x = {{ v => 0 }}; {body} }}\n1;\n"));
-        let got = fa.sub_return_type_at_arity_ctx("f", None, None).map(|t| crate::model::file_analysis::format_inferred_type(&t));
+        let got = fa.sub_return_type_at_arity_ctx("f", crate::model::witnesses::ArgCount::NoCall, None).map(|t| crate::model::file_analysis::format_inferred_type(&t));
         assert_eq!(got.as_deref(), Some(want), "{body}");
     }
 }
@@ -637,8 +637,74 @@ fn an_object_keeps_its_slots_outside_strict_refs() {
     let fa = analyze(
         "package Num;\nno strict 'refs';\nsub new { my $c = shift; return bless { n => 1 }, $c }\nsub n { my $self = shift; return $self->{n} }\nsub m { my $c = shift; return ref($c) ? Num->new->{n} : ${\"${c}::n\"} }\nsub k { my $h = 'Num'; return $h->{n} }\n1;\n",
     );
-    let shown = |f: &str| fa.sub_return_type_at_arity_ctx(f, None, None).map(|t| crate::model::file_analysis::format_inferred_type(&t));
+    let shown = |f: &str| fa.sub_return_type_at_arity_ctx(f, crate::model::witnesses::ArgCount::NoCall, None).map(|t| crate::model::file_analysis::format_inferred_type(&t));
     assert_eq!(shown("n").as_deref(), Some("Numeric|…"));
     assert_eq!(shown("m").as_deref(), Some("Numeric|…"));
     assert_eq!(shown("k").as_deref(), Some("unknown"));
+}
+
+/// A write whose right side never finishes (a key read off a number) leaves
+/// the container standing with a value nothing names in the slot, also where
+/// the container is still being solved and the right side is typed as laid.
+#[test]
+fn a_right_side_that_never_finishes_leaves_the_container_it_writes() {
+    let src = "sub f {
+    my ($c) = @_;
+    my $x = $c ? { a => 1 } : f(0);
+    my $n = 1;
+    $x->{k} = $n->{k};
+    return $x;
+}
+1;
+";
+    assert_eq!(returned(src, "f"), "{ a: Numeric, k }");
+}
+
+/// More writes to one slot than a union holds kinds, one of them reading the
+/// container it writes: the container has the keys written, and none that is
+/// only read (`c`).
+#[test]
+fn a_slot_with_many_writes_leaves_out_a_key_only_read() {
+    let src = "sub new {
+  my $self = {@_};
+  $self->{c}{a} = $e if $e;
+  $self->{c}{b} = $e if $e;
+  unless (exists $self->{c}{b}) {
+    foreach my $x (@l) {
+      if (h($x1)) {
+        $self->{c}{b} = $x1;
+        $self->{c}{b} = $x2;
+      }
+    }
+    unless (exists $self->{c}{b}) {
+      $self->{c}{b} = $self->{c}{c};
+    }
+  }
+}
+1;
+";
+    let fa = analyze(src);
+    let start = at(src, "$self->{c}{b}) {");
+    let end = Point::new(start.row, start.column + "$self->{c}".len());
+    let read = fa.expr_type_at_span(Span { start, end }, None).map(|t| fa.render_type(&t));
+    assert_eq!(read.as_deref(), Some("{ a: Hopefully<unknown>, b: Hopefully<unknown>, … }|…"));
+}
+
+/// A hash stored in one slot of itself, whose other keys nobody names: the
+/// slot is typed inside the recursion the hash is, which joins no arm that
+/// refers back to it.
+#[test]
+fn a_slot_typed_inside_the_hash_it_holds_is_that_hash() {
+    let src = "sub f {
+    my ($c, $k) = @_;
+    my $x = {};
+    $x->{k} = $x;
+    if ($c > 1) { $x->{k} = f()->{k}; }
+    if ($c > 3) { $x->{k} = f(); }
+    $x->{$k} = $x for 1..$c;
+    return $x->{k};
+}
+1;
+";
+    assert_eq!(returned(src, "f"), "{ k: Hopefully<f()>, … }|…");
 }

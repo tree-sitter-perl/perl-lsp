@@ -71,12 +71,12 @@ pub struct Backend {
     /// macro-heavy C file) after typing settles, not one per keystroke.
     /// Pack languages only; Perl rebuilds synchronously (cheap).
     change_debounce: Arc<dashmap::DashMap<Url, Arc<ChangeGate>>>,
-    /// Per-document DIAGNOSTICS debounce (`schedule_diag_refresh`): the
-    /// enrich+collect+republish sequence runs off the message pipeline,
-    /// debounced and serialized per URI. Separate from `change_debounce` —
-    /// sharing one `DebouncedLatest` would let a diagnostics fire supersede
-    /// a pending pack rebuild (and vice versa).
-    diag_debounce: Arc<dashmap::DashMap<Url, Arc<ChangeGate>>>,
+    /// Diagnostics: the enrich+collect+publish sequence, off the message
+    /// pipeline, debounced and serialized per URI by gates of its own.
+    /// Separate from `change_debounce` — sharing one `DebouncedLatest` would
+    /// let a diagnostics fire supersede a pending pack rebuild (and vice
+    /// versa).
+    diag: DiagCtx,
     /// Workspace indexing is LAZY: it runs on the first `did_open`, not
     /// eagerly at `initialized`. The KICKOFF latch — one-shot, swap-guarded.
     indexed: Arc<std::sync::atomic::AtomicBool>,
@@ -120,6 +120,10 @@ pub struct Backend {
     /// Bounded-wait cap (ms) for the cold-open pull-verb heal; 0 disables it.
     /// Set from `initializationOptions.coldWaitMs`, default `DEFAULT_COLD_WAIT_MS`.
     cold_wait_ms: Arc<std::sync::atomic::AtomicU64>,
+    /// The client fills a completion row's `detail` in when it shows the row,
+    /// so a list leaves return types to `completion_resolve`. Set in
+    /// `initialize` from `completionItem.resolveSupport`.
+    method_types_per_row: Arc<std::sync::atomic::AtomicBool>,
     /// Slice-2 rehydration LRU cap in MiB, from `initializationOptions.
     /// maxCacheMb` (default `DEFAULT_MAX_CACHE_MB`).
     max_cache_mb: Arc<std::sync::atomic::AtomicUsize>,
@@ -233,6 +237,7 @@ impl GatherRegistry {
 pub(super) struct PullRefresh {
     semantic_tokens: std::sync::atomic::AtomicBool,
     inlay_hints: std::sync::atomic::AtomicBool,
+    settle: Arc<DebouncedLatest>,
 }
 
 impl PullRefresh {
@@ -248,15 +253,22 @@ impl PullRefresh {
     /// The store moved under the open documents (a slow open landed,
     /// dependencies landed, the workspace index finished): ask the client
     /// to pull again every verb it holds an answer to. Diagnostics are
-    /// pushed, so they need none.
-    pub(super) async fn nudge(&self, client: &Client) {
+    /// pushed, so they need none. One request covers every document, so
+    /// documents that move together share it.
+    pub(super) fn nudge(&self, client: &Client) {
         use std::sync::atomic::Ordering;
-        if self.semantic_tokens.load(Ordering::Relaxed) {
-            let _ = client.semantic_tokens_refresh().await;
-        }
-        if self.inlay_hints.load(Ordering::Relaxed) {
-            let _ = client.inlay_hint_refresh().await;
-        }
+        let tokens = self.semantic_tokens.load(Ordering::Relaxed);
+        let hints = self.inlay_hints.load(Ordering::Relaxed);
+        let client = client.clone();
+        let handle = tokio::runtime::Handle::current();
+        self.settle.fire(&handle, std::time::Duration::from_millis(50), move |_| async move {
+            if tokens {
+                let _ = client.semantic_tokens_refresh().await;
+            }
+            if hints {
+                let _ = client.inlay_hint_refresh().await;
+            }
+        });
     }
 }
 

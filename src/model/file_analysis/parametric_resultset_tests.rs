@@ -109,7 +109,7 @@ $schema->resultset('Schema::Result::Users');
         .expect("resultset MethodCall ref");
 
     let ty = fa
-        .method_call_return_type_via_bag(rs_idx, None)
+        .call_value_type(rs_idx, None)
         .expect("resultset's return type is bag-resolvable");
 
     match ty {
@@ -466,7 +466,7 @@ my $name = $schema->resultset('Schema::Result::Users')->find(1)->name;
         .refs
         .iter()
         .find(|r| matches!(&r.kind, RefKind::MethodCall { invocant, .. }
-            if invocant.text().ends_with("->find(1)"))
+            if *invocant == crate::model::conventions::Invocant::Expr)
             && r.target_name == "name")
         .expect("trailing ->name MethodCall ref");
     assert!(

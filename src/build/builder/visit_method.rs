@@ -128,9 +128,7 @@ impl<'a> Builder<'a> {
             return None;
         }
         let class_named = self.imports.iter().any(|i| i.span.start < at && i.module_name == class)
-            || self.symbols.iter().any(|s| {
-                s.span.start < at && s.name == class && matches!(s.kind, SymKind::Package | SymKind::Class)
-            });
+            || self.symbols.types_named(class).any(|s| s.span.start < at);
         let verb_is_sub = self.sub_declared_before(method, at);
         let exporters: Vec<crate::model::file_analysis::Import> = self
             .imports
@@ -233,28 +231,23 @@ impl<'a> Builder<'a> {
             _ => node.span(),
         };
         let invocant_node = call.invocant();
-        // Canonical sigiled name for variable invocants (`${sner}` records
-        // as `$sner`) so downstream bag lookups hit the variable's key; raw
-        // text for everything else.
-        let invocant_text = invocant_node.and_then(|n| {
-            crate::cst::canonical_var_name(n, self.source)
-                .or_else(|| n.text(self.source).map(|s| s.to_string()))
-        });
-        let receiver_place = invocant_node.and_then(|n| self.place_subject(n));
-        let token_class = invocant_node.and_then(|n| self.token_class(n));
-        let invocant = invocant_text.as_ref().map(|s| {
-            // THE canonical producer for ref invocants: varname spelling
-            // normalized above, a token naming a class resolved to it here.
-            if let Some(class) = token_class.clone() {
-                crate::model::conventions::Invocant::assume_canonical(class)
-            } else if let Some(place) = receiver_place.clone() {
-                crate::model::conventions::Invocant::Place {
-                    name: crate::model::conventions::InvocantName::assume_canonical(s),
-                    place: Box::new(place),
-                }
-            } else {
-                crate::model::conventions::Invocant::assume_canonical(s)
+        // THE canonical producer for ref invocants: a token naming a class is
+        // that class, and a variable's sigiled name is canonical (`${sner}`
+        // records as `$sner`) so downstream bag lookups hit its key.
+        let invocant = invocant_node.and_then(|n| {
+            use crate::model::conventions::{Invocant, InvocantName, PERL_SPELLINGS};
+            if let Some(class) = self.token_class(n) {
+                return Some(Invocant::assume_canonical(class));
             }
+            let text = n.text(self.source)?;
+            if let Some(place) = self.place_subject(n) {
+                let name = InvocantName::assume_canonical(text);
+                return Some(Invocant::Place { name, place: Box::new(place) });
+            }
+            Some(match crate::cst::canonical_var_name(n, self.source) {
+                Some(var) => Invocant::assume_canonical(var),
+                None => Invocant::written(text, &PERL_SPELLINGS),
+            })
         });
         // The receiver's span: the call's value reads the receiver's
         // `Expr` witness through it at query time.
@@ -390,11 +383,8 @@ impl<'a> Builder<'a> {
                     // the FunctionCall ref's `resolved_package` points
                     // at the real definer — otherwise find_definition
                     // and hover_info's package-scoped match miss it.
-                    let matched_pkg = self.symbols.iter().find_map(|s| {
-                        if s.name != bw_text { return None; }
-                        if !matches!(s.kind, SymKind::Sub | SymKind::Method) { return None; }
-                        Some(s.package.clone())
-                    });
+                    let matched_pkg = self.find_callee_symbol(bw_text, inv_node.start_position())
+                        .map(|sid| self.symbols[sid.0 as usize].package.clone());
                     if let Some(pkg) = matched_pkg {
                         self.add_bound_ref(
                             RefKind::FunctionCall,
@@ -629,6 +619,11 @@ impl<'a> Builder<'a> {
             if let Some(key_node) = node.field(Field::Key) {
                 if let Some((key_text, is_dynamic)) = self.extract_key_text(key_node) {
                     if !is_dynamic {
+                        // `$h->{a}{b}` starts where `$h->{a}` does, which
+                        // is the read of `$h`.
+                        if arrow_receiver.is_some() || node.field(Field::Hash).is_some() {
+                            self.keyed_reads.push((node.start_position(), key_text.clone()));
+                        }
                         // Grouped in post-pass (`group_lexical_hash_keys`); owned at query (`key_owner`).
                         self.add_ref(
                             RefKind::HashKeyAccess {
@@ -805,9 +800,7 @@ impl<'a> Builder<'a> {
             )
             .0
             .is_some()
-                || self.symbols.iter().any(|s| {
-                    s.name == row_name && matches!(s.kind, SymKind::Package | SymKind::Class)
-                });
+                || self.symbols.types_named(&row_name).next().is_some();
             if names_class {
                 return Some(StatedType::result_set(base, row_name).into());
             }
@@ -873,10 +866,7 @@ impl<'a> Builder<'a> {
             return None;
         }
         let candidate = row_class.replacen("::Result::", "::ResultSet::", 1);
-        let exists = self.symbols.iter().any(|s| {
-            s.name == candidate
-                && matches!(s.kind, SymKind::Package | SymKind::Class)
-        });
+        let exists = self.symbols.types_named(&candidate).next().is_some();
         if exists { Some(candidate) } else { None }
     }
 

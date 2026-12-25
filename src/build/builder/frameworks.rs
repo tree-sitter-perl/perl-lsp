@@ -35,7 +35,7 @@ impl<'a> Builder<'a> {
                     returns_own_keys: false,
                 },
             );
-            self.symbols[sid.0 as usize].flags |= crate::model::file_analysis::SymbolFlags::CONTRACT;
+            self.symbols.edit(sid, |s| *s.flags |= crate::model::file_analysis::SymbolFlags::CONTRACT);
         }
         self.role_requires
             .entry(pkg.to_string())
@@ -125,8 +125,8 @@ impl<'a> Builder<'a> {
     /// dispatch routes through one class-keyed declaration instead of
     /// whichever sym the "primary" rule picked first. A name with
     /// multiple syms (Mojo/Moo getter `name()` + writer `name($v)`)
-    /// shares `(class, name)`; the writer's `Some(1)` and getter's
-    /// `Some(0)` both attach here and the reducer picks by `arity_hint`
+    /// shares `(class, name)`; the writer's arm (`ArgGuard::WRITER`) and the
+    /// getter's (`READER`) both attach here and the reducer picks by the count
     /// (without this, `level(1)` returns the getter's `String` instead
     /// of the writer's invocant type). Class-keyed so `Sweet::flavor` /
     /// `Sour::flavor` stay independent. A call's `Invoke` (direct,
@@ -168,9 +168,9 @@ impl<'a> Builder<'a> {
     /// Record a framework-synthesized accessor's per-Symbol answer
     /// in the bag and stamp its provenance. `return_expr` is the
     /// arity-gated return for THIS specific symbol (a getter sym
-    /// answers `(Empty, Concrete(getter_type))`; a fluent writer
-    /// sym answers `(AtLeast(1), Receiver)`; a Moo rw writer
-    /// answers `(AtLeast(1), Concrete(isa_type))`). When the
+    /// answers `(READER, Concrete(getter_type))`; a fluent writer
+    /// sym answers `(WRITER, Receiver)`; a Moo rw writer
+    /// answers `(WRITER, Concrete(isa_type))`). When the
     /// caller has no meaningful return to declare (Mojo `has 'name'`
     /// getter with no default), pass `None` — the function still
     /// records `TypeProvenance::FrameworkSynthesis` so dump-package
@@ -257,7 +257,7 @@ impl<'a> Builder<'a> {
             });
         }
         Some((
-            crate::model::witnesses::ArgGuard::Empty,
+            crate::model::witnesses::ArgGuard::READER,
             ReturnExpr::StoredDefault(Box::new(ReturnExpr::Of(holds))),
         ))
     }
@@ -433,15 +433,15 @@ impl<'a> Builder<'a> {
                     );
                     accessor_ids.push((name.clone(), getter_id));
                     if return_type.is_some() {
-                        self.symbols[getter_id.0 as usize].flags |= crate::model::file_analysis::SymbolFlags::DECLARED_RETURN;
+                        self.symbols.edit(getter_id, |s| *s.flags |= crate::model::file_analysis::SymbolFlags::DECLARED_RETURN);
                     }
-                    // Moo/Moose getter: arity 0 → isa-derived type
+                    // Moo/Moose getter: the object alone → isa-derived type
                     // (when known). When `isa` doesn't pin a type
                     // we still record provenance via `None` so
                     // dump-package shows the synth origin.
                     // A getter with no `isa` returns what the slot holds.
                     let getter_arm = match return_type.clone() {
-                        Some(t) => Some((crate::model::witnesses::ArgGuard::Empty, t)),
+                        Some(t) => Some((crate::model::witnesses::ArgGuard::READER, t)),
                         None => self.slot_getter_return(name, *sel_span, None),
                     };
                     self.record_framework_accessor_witness(
@@ -479,11 +479,11 @@ impl<'a> Builder<'a> {
                         // Same name+span as the getter — hide so the outline
                         // shows one entry per `has` attribute, not a
                         // reader+writer pair.
-                        self.presentation_mut(writer_id).hide_in_outline = true;
+                        self.symbols.edit(writer_id, |s| s.presentation.hide_in_outline = true);
                         if return_type.is_some() {
-                            self.symbols[writer_id.0 as usize].flags |= crate::model::file_analysis::SymbolFlags::DECLARED_RETURN;
+                            self.symbols.edit(writer_id, |s| *s.flags |= crate::model::file_analysis::SymbolFlags::DECLARED_RETURN);
                         }
-                        let writer_arm = return_type.clone().map(|t| (crate::model::witnesses::ArgGuard::AtLeast(1), t));
+                        let writer_arm = return_type.clone().map(|t| (crate::model::witnesses::ArgGuard::WRITER, t));
                         self.record_framework_accessor_witness(
                             writer_id,
                             name,
@@ -517,7 +517,7 @@ impl<'a> Builder<'a> {
                     returns_own_keys: false,
                             },
                         );
-                        let writer_arm = return_type.clone().map(|t| (crate::model::witnesses::ArgGuard::AtLeast(1), t));
+                        let writer_arm = return_type.clone().map(|t| (crate::model::witnesses::ArgGuard::WRITER, t));
                         self.record_framework_accessor_witness(
                             writer_id,
                             &writer_name,
@@ -626,7 +626,7 @@ impl<'a> Builder<'a> {
                     // Same name+span as the getter — hide so the outline
                     // shows one entry per `has` attribute, not a
                     // reader+writer pair.
-                    self.presentation_mut(writer_id).hide_in_outline = true;
+                    self.symbols.edit(writer_id, |s| s.presentation.hide_in_outline = true);
                     // Mojo writer: arity ≥ 1 → fluent return
                     // (the invocant). Encode as `Receiver` so the
                     // value-side substitution evaluates to the
@@ -636,7 +636,7 @@ impl<'a> Builder<'a> {
                     // dynamic-method `$obj->$cb(1)` uniformly.
                     let _ = fluent_type; // retained as documentation
                     let writer_arm = Some((
-                        crate::model::witnesses::ArgGuard::AtLeast(1),
+                        crate::model::witnesses::ArgGuard::WRITER,
                         crate::model::witnesses::ReturnExpr::Receiver,
                     ));
                     self.record_framework_accessor_witness(
@@ -652,7 +652,7 @@ impl<'a> Builder<'a> {
                     // substitutes `q.receiver` for `Receiver`, evaluating
                     // to the call's invocant class for fluent return.
                     let writer_arm = (
-                        crate::model::witnesses::ArgGuard::AtLeast(1),
+                        crate::model::witnesses::ArgGuard::WRITER,
                         crate::model::witnesses::ReturnExpr::Receiver,
                     );
                     self.publish_class_accessor_union(
@@ -1226,17 +1226,25 @@ fn autoquoted_text(node: Node, src: &[u8]) -> Option<String> {
     node.is(Kind::AutoquotedBareword).then(|| node.utf8_text(src).ok().map(str::to_string)).flatten()
 }
 
-/// First constructor call in a re-parsed constraint tree.
-fn find_constraint_call<'a>(node: Node<'a>) -> Option<Node<'a>> {
-    if matches!(node.kind_of(), Kind::AmbiguousFunctionCallExpression | Kind::FunctionCallExpression) {
-        return Some(node);
-    }
-    for i in 0..node.named_child_count() {
-        if let Some(found) = node.named_child(i).and_then(find_constraint_call) {
-            return Some(found);
+/// The constructor a re-parsed constraint string is: `Name[…]` and nothing
+/// beside it. A union (`HashRef[X]|ArrayRef[X]`) parses as one call whose
+/// argument is the rest of the string, and is no one constructor's.
+fn constraint_call(root: Node<'_>) -> Option<Node<'_>> {
+    let mut n = root;
+    loop {
+        match n.kind_of() {
+            Kind::AmbiguousFunctionCallExpression | Kind::FunctionCallExpression => {
+                return n.field(Field::Arguments).is_some_and(|a| a.is(Kind::AnonymousArrayExpression)).then_some(n);
+            }
+            _ => {
+                let mut inner = n.elements();
+                n = inner.next()?;
+                if inner.next().is_some() {
+                    return None;
+                }
+            }
         }
     }
-    None
 }
 
 /// Where a constraint spelling came from.
@@ -1340,7 +1348,7 @@ impl<'a> Builder<'a> {
             return self.plugins.type_constraint_inner(&name, &[]).map(StatedType::from_plugin);
         }
         let call = match from {
-            Spelled::InString => find_constraint_call(node)?,
+            Spelled::InString => constraint_call(node)?,
             Spelled::Written => Some(node)
                 .filter(|n| matches!(n.kind_of(), Kind::AmbiguousFunctionCallExpression | Kind::FunctionCallExpression))?,
         };

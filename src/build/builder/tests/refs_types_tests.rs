@@ -133,7 +133,7 @@ fn test_method_call_ref() {
         .collect();
     assert_eq!(method_refs.len(), 1);
     if let RefKind::MethodCall { ref invocant, .. } = method_refs[0].kind {
-        assert_eq!(invocant.text(), "$obj");
+        assert_eq!(invocant.as_name().unwrap(), "$obj");
     }
 }
 
@@ -959,7 +959,7 @@ fn inner_head_alone_and_after_outer(src: &str, var: &str) -> (Option<InferredTyp
         }
         let answer = match reg.query(&fa.witnesses, &ReducerQuery::new(inner, Some(&ctx))) {
             ReducedValue::Type(t) => Some(t),
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+            ReducedValue::Effects(_) | ReducedValue::None => None,
         };
         answer
     };
@@ -1006,7 +1006,7 @@ fn a_loop_head_with_an_untyped_entry_solves() {
         .expect("a head");
     let t = match reg.query(&fa.witnesses, &ReducerQuery::new(&head, Some(&ctx))) {
         ReducedValue::Type(t) => Some(t),
-        ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+        ReducedValue::Effects(_) | ReducedValue::None => None,
     };
     assert!(matches!(&t, Some(InferredType::Open(_))), "a list beside the top: {t:?}");
 }
@@ -2032,7 +2032,7 @@ $h{it}->kid();
     // Spot-check the concrete answers so a mutual `None` regression
     // can't pass the agreement assert vacuously.
     let kid_on_scalar = fa.refs().iter().find(|r| {
-        matches!(&r.kind, RefKind::MethodCall { invocant, .. } if invocant.text() == "$f")
+        matches!(&r.kind, RefKind::MethodCall { invocant, .. } if invocant.as_name().is_some_and(|n| n == "$f"))
             && r.target_name == "kid"
     });
     assert_eq!(
@@ -2041,7 +2041,7 @@ $h{it}->kid();
         "scalar invocant `$f->kid` should type as Foo, tree-free",
     );
     let kid_on_array = fa.refs().iter().find(|r| {
-        matches!(&r.kind, RefKind::MethodCall { invocant, .. } if invocant.text().starts_with("$arr"))
+        matches!(&r.kind, RefKind::MethodCall { invocant, .. } if *invocant == crate::model::conventions::Invocant::Expr)
             && r.target_name == "kid"
     });
     assert_eq!(
@@ -2172,14 +2172,15 @@ fn perl_file_without_a_package_is_main() {
 
 #[test]
 fn namespace_lookup_prefers_the_narrower_section_on_a_tied_start() {
-    use crate::model::file_analysis::{namespace_range_at, NamespaceRange, SectionKind};
+    use crate::model::file_analysis::{NamespaceRange, Nested, SectionKind};
     let range = |ns: &str, end: usize| NamespaceRange {
         namespace: ns.to_string(),
         span: Span { start: Point::new(0, 0), end: Point::new(end, 0) },
         kind: SectionKind::Block,
     };
     for ranges in [vec![range("Wide", 9), range("Narrow", 3)], vec![range("Narrow", 3), range("Wide", 9)]] {
-        assert_eq!(namespace_range_at(&ranges, Point::new(1, 0)).map(|r| r.namespace.as_str()), Some("Narrow"));
+        let ranges = Nested::from(ranges);
+        assert_eq!(ranges.at(Point::new(1, 0)).map(|r| r.namespace.as_str()), Some("Narrow"));
     }
 }
 

@@ -209,15 +209,42 @@
 ; A docblock (`/** … */`) written directly before a declaration documents
 ; it: a class, a callable, a property, a class constant. Any other comment
 ; documents nothing.
-(((comment) @doc
-  .
-  [(class_declaration name: (name) @doc.of)
-   (interface_declaration name: (name) @doc.of)
-   (trait_declaration name: (name) @doc.of)
-   (function_definition name: (name) @doc.of)
-   (method_declaration name: (name) @doc.of)
-   (property_declaration (property_element name: (variable_name (name) @doc.of)))
-   (const_declaration (const_element (name) @doc.of))])
+([(program (comment) @doc . [(class_declaration name: (name) @doc.of)
+     (interface_declaration name: (name) @doc.of)
+     (trait_declaration name: (name) @doc.of)
+     (function_definition name: (name) @doc.of)
+     (const_declaration (const_element (name) @doc.of))])
+  (compound_statement (comment) @doc . [(class_declaration name: (name) @doc.of)
+     (interface_declaration name: (name) @doc.of)
+     (trait_declaration name: (name) @doc.of)
+     (function_definition name: (name) @doc.of)
+     (const_declaration (const_element (name) @doc.of))])
+  (colon_block (comment) @doc . [(class_declaration name: (name) @doc.of)
+     (interface_declaration name: (name) @doc.of)
+     (trait_declaration name: (name) @doc.of)
+     (function_definition name: (name) @doc.of)
+     (const_declaration (const_element (name) @doc.of))])
+  (declare_statement (comment) @doc . [(class_declaration name: (name) @doc.of)
+     (interface_declaration name: (name) @doc.of)
+     (trait_declaration name: (name) @doc.of)
+     (function_definition name: (name) @doc.of)
+     (const_declaration (const_element (name) @doc.of))])
+  (case_statement (comment) @doc . [(class_declaration name: (name) @doc.of)
+     (interface_declaration name: (name) @doc.of)
+     (trait_declaration name: (name) @doc.of)
+     (function_definition name: (name) @doc.of)
+     (const_declaration (const_element (name) @doc.of))])
+  (default_statement (comment) @doc . [(class_declaration name: (name) @doc.of)
+     (interface_declaration name: (name) @doc.of)
+     (trait_declaration name: (name) @doc.of)
+     (function_definition name: (name) @doc.of)
+     (const_declaration (const_element (name) @doc.of))])
+  (declaration_list (comment) @doc . [(method_declaration name: (name) @doc.of)
+     (property_declaration (property_element name: (variable_name (name) @doc.of)))
+     (const_declaration (const_element (name) @doc.of))])
+  (enum_declaration_list (comment) @doc . [(method_declaration name: (name) @doc.of)
+     (property_declaration (property_element name: (variable_name (name) @doc.of)))
+     (const_declaration (const_element (name) @doc.of))])]
  (#match? @doc "^/\\*\\*"))
 
 ; ---- what a declaration is, stated on its name ----
@@ -488,15 +515,15 @@
  (#eq? @_f "array_unshift"))
 ((function_call_expression
    function: (name) @_f
-   arguments: (arguments . (argument (_) @edit.list) . (argument) . (argument) . (argument (_) @edit.value))) @edit.insert
+   arguments: (arguments . (argument (_) @edit.list) . (argument (_) @edit.at) . (argument) . (argument (_) @edit.value))) @edit.insert
  (#eq? @_f "array_splice"))
 ((function_call_expression
    function: (name) @_f
-   arguments: (arguments . (argument (_) @edit.list) . (argument) .)) @edit.insert
+   arguments: (arguments . (argument (_) @edit.list) . (argument (_) @edit.at) .)) @edit.insert
  (#eq? @_f "array_splice"))
 ((function_call_expression
    function: (name) @_f
-   arguments: (arguments . (argument (_) @edit.list) . (argument) . (argument) .)) @edit.insert
+   arguments: (arguments . (argument (_) @edit.list) . (argument (_) @edit.at) . (argument) .)) @edit.insert
  (#eq? @_f "array_splice"))
 ((function_call_expression
    function: (name) @_f
@@ -705,20 +732,15 @@
 (binary_expression operator: ["||" "or"]) @narrow.or
 (parenthesized_expression) @narrow.group
 ; Where a condition decides what runs: an `if` or `elseif` body and a
-; loop body run where it holds, every later clause of the chain where it
-; fails; a ternary yields its body or its alternative; the right of `&&`
+; loop body run where it holds, the rest of its chain where it fails (each
+; later clause is captured alone, as `@ctl.branch.later`); a ternary yields its body or its alternative; the right of `&&`
 ; runs where the left holds, of `||` where it fails. An `else` arm is its
 ; body. A short-circuit written as a statement (`G || throw …`,
 ; `G or die`) is a chain of its own, so the rest of the block runs where
 ; its right side does not leave.
 (if_statement condition: (_) @ctl.cond body: (_) @ctl.then) @ctl.branch
-(if_statement
-  condition: (_) @ctl.cond
-  alternative: [(else_if_clause) @ctl.else (else_clause body: (_) @ctl.else)]) @ctl.branch
-(else_if_clause condition: (_) @ctl.cond body: (_) @ctl.then) @ctl.branch
-(if_statement
-  alternative: (else_if_clause condition: (_) @ctl.cond) @ctl.branch
-  alternative: [(else_if_clause) @ctl.else (else_clause body: (_) @ctl.else)])
+(else_if_clause condition: (_) @ctl.cond body: (_) @ctl.then) @ctl.branch.later
+(if_statement (else_clause body: (_) @ctl.else) @ctl.branch.later)
 (conditional_expression condition: (_) @ctl.cond body: (_) @ctl.then) @ctl.branch
 (conditional_expression condition: (_) @ctl.cond alternative: (_) @ctl.else) @ctl.branch
 (binary_expression left: (_) @ctl.cond operator: ["&&" "and"] right: (_) @ctl.then) @ctl.branch

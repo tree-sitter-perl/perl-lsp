@@ -95,7 +95,8 @@ fn writes() -> Vec<Write> {
         w(&[Prepend], true),
         w(&[Shift], false),
         w(&[Pop], false),
-        w(&[Insert], true),
+        w(&[Insert(0)], true),
+        w(&[Insert(1)], true),
         w(&[Clear], false),
         w(&[a(), Append], true),
         w(&[a(), Pop], false),
@@ -189,7 +190,7 @@ fn show(t: &Option<Ty>) -> String {
     }
 }
 
-fn shown(s: &mut Store, n: N) -> String {
+pub(super) fn shown(s: &mut Store, n: N) -> String {
     let t = s.finalize(&[n]);
     show(&t[0])
 }
@@ -592,6 +593,31 @@ fn a_list_that_becomes_a_map_ranks_higher() {
     }
 }
 
+/// Where a list is a map, a list of any length beside `{ a?: String, ... }`
+/// has every key the map's rest takes, numbers now among them, so `a` may
+/// hold what the list does. A write on the way (`pop`) is what meets the
+/// list first, with no number spelled in the store before it.
+#[test]
+fn a_maybe_key_beside_a_list_takes_what_the_list_holds() {
+    let mut s = Store::with_config(SolveConfig { rules: LangRules { list_into_map: true, ..LangRules::PERL }, ..SolveConfig::new(&super::graph::NoRules) });
+    let (string, foo, bar, hope, unknown) = (s.atom("String"), s.class("Foo"), s.class("Bar"), s.hope, s.unknown);
+    let maybe = s.join(&[string, hope]);
+    let list = s.seq(0, vec![Slot { n: foo }], 1, 0);
+    let map = s.hash(0, vec![("a".into(), Slot { n: maybe })], Some((Slot { n: string }, Slot { n: bar })));
+    let start = s.next_node();
+    let either = s.hole();
+    let popped = s.extend(map, vec![Step::W(Hop::Pop)], unknown);
+    let all = s.join(&[list, popped]);
+    s.fill_hole(either, all);
+    s.seal(start);
+    s.settle();
+    let (foo, bar) = (r#"{"ClassName":"Foo"}"#, r#"{"ClassName":"Bar"}"#);
+    assert_eq!(
+        shown(&mut s, either),
+        format!(r#"{{"HashWithKeys":{{"form":0,"keys":{{"Def":[["a",{{"Hopefully":{{"Union":["String",{bar},{foo}]}}}}]]}},"rest":{{"key":{{"Union":["Numeric","String"]}},"value":{{"Union":[{bar},{foo}]}}}}}}}}"#)
+    );
+}
+
 /// Solves a small random system under `rules`: up to three unknowns,
 /// each the join of values, reads and writes of the others. The debug build
 /// checks what the solve settled (`check_idempotent`).
@@ -641,7 +667,7 @@ fn a_join_nothing_reads_may_lag_when_its_system_settles() {
     let pushed = s.extend(part, vec![Step::W(Hop::Append)], chain);
     let all = s.join(&[pushed]);
     s.fill_hole(chain, all);
-    let put_in = s.extend(pair, vec![Step::W(Hop::Insert)], any_hash);
+    let put_in = s.extend(pair, vec![Step::W(Hop::Insert(0))], any_hash);
     let all = s.join(&[put_in, given]);
     s.fill_hole(pair, all);
     let second = s.read(pair, &[Step::Index(1)]);
@@ -1161,6 +1187,29 @@ fn an_escape_of_a_slot_opens_what_the_slot_holds_once() {
         let twice = apply(&mut s, once, &escape, none);
         assert_eq!(shown(&mut s, twice), want, "{at:?} twice of {}", shown(&mut s, held));
     }
+}
+
+/// One write under two keys below a third: made where nothing was, laid on
+/// the key that is there, and on both where both are.
+#[test]
+fn a_write_under_many_keys_lands_under_each_below_another() {
+    let mut s = Store::new(&super::graph::NoRules);
+    let (st, num) = (s.atom("String"), s.atom("Numeric"));
+    let both = w(&[Hop::Hash("a".into()), Hop::Keys(vec!["x".to_string(), "y".to_string()].into())], true);
+    let made = hash_of(&mut s, &[("x", num), ("y", num)], None);
+    let wanted = hash_of(&mut s, &[("a", made)], None);
+    let mut lands = |keys: &[&str]| {
+        let held: Vec<(&str, N)> = keys.iter().map(|k| (*k, st)).collect();
+        let inner = hash_of(&mut s, &held, None);
+        let of: &[(&str, N)] = if keys.is_empty() { &[] } else { &[("a", inner)] };
+        let h = hash_of(&mut s, of, None);
+        let written = apply(&mut s, h, &both, num);
+        let t = s.finalize(&[written, wanted]);
+        assert_eq!(t[0], t[1], "on {keys:?}");
+    };
+    lands(&[]);
+    lands(&["x"]);
+    lands(&["x", "y"]);
 }
 
 /// `$h{$k} =~ s/…//` over and over, on a hash of many keys: each value is

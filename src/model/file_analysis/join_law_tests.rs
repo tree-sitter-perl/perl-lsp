@@ -12,16 +12,8 @@ use super::*;
 struct Classes;
 
 impl TypeOrder for Classes {
-    fn isa(&self, child: &str, ancestor: &str) -> bool {
-        child == ancestor || (ancestor == "A" && matches!(child, "B" | "C"))
-    }
-
-    fn common_class(&self, classes: &[&str]) -> Option<String> {
-        let (first, rest) = classes.split_first()?;
-        if rest.iter().all(|c| c == first) {
-            return Some(first.to_string());
-        }
-        classes.iter().all(|c| self.isa(c, "A")).then(|| "A".to_string())
+    fn ancestry(&self, class: &str) -> Ancestry {
+        Ancestry::of(class, matches!(class, "B" | "C").then(|| "A".to_string()))
     }
 
     fn holds(&self, rule: Subsumption) -> bool {
@@ -38,12 +30,8 @@ impl TypeOrder for Classes {
 struct Maps;
 
 impl TypeOrder for Maps {
-    fn isa(&self, child: &str, ancestor: &str) -> bool {
-        Classes.isa(child, ancestor)
-    }
-
-    fn common_class(&self, classes: &[&str]) -> Option<String> {
-        Classes.common_class(classes)
+    fn ancestry(&self, class: &str) -> Ancestry {
+        Classes.ancestry(class)
     }
 
     fn holds(&self, rule: Subsumption) -> bool {
@@ -157,7 +145,7 @@ fn recursions() -> Vec<InferredType> {
         let tree = parser.parse(source, None).unwrap();
         let fa = crate::build::builder::build(&tree, source.as_bytes());
         for sub in subs {
-            let Some(t) = fa.sub_return_type_at_arity_ctx(sub, None, None) else { continue };
+            let Some(t) = fa.sub_return_type_at_arity_ctx(sub, crate::model::witnesses::ArgCount::NoCall, None) else { continue };
             for key in ["k", "lhs", "params", "rhs", "list"] {
                 out.extend(t.key_value(key).flatten());
             }
@@ -452,54 +440,50 @@ fn a_union_is_one_value_in_whatever_order_its_arms_were_given() {
     assert_eq!(shown(&join_all(&arms, &Unordered).unwrap()), written);
 }
 
-/// A run of escapes asked as one question answers what each in turn does.
+/// Whoever holds a container may write it any number of times, through any of
+/// the ways it was handed out: a value past its escapes is one value however
+/// often, and in which order, each was met.
 #[test]
-fn a_run_of_escapes_leaves_what_each_in_turn_leaves() {
-    use crate::model::witnesses::{extend_in_place, solver::engine::opened_closed};
+fn escapes_open_a_value_the_same_in_any_order_and_number() {
+    use crate::model::witnesses::solver::engine::{opened_closed, Escapes};
     use InferredType as T;
     use WriteKey as K;
     let k = |k: &str| K::Hash(k.into());
-    let runs: Vec<Vec<Vec<K>>> = vec![
-        vec![vec![k("a"), K::Unknown]],
-        vec![vec![k("a"), K::Unknown], vec![k("b"), K::Unknown], vec![k("z"), K::Unknown]],
-        vec![vec![k("a"), K::Unknown], vec![k("a"), K::Unknown], vec![k("a"), k("in"), K::Unknown], vec![k("a"), K::Unknown]],
-        vec![vec![k("a"), k("in"), K::Unknown], vec![k("b"), k("in"), K::Unknown], vec![k("a"), K::Unknown], vec![k("b"), K::Index(0), K::Unknown]],
-        vec![vec![K::Unknown], vec![k("a"), K::Unknown]],
-        vec![vec![k("a"), K::Unknown], vec![K::AnyKey, K::Unknown], vec![k("b"), K::Unknown]],
-        vec![vec![K::Index(0), K::Unknown], vec![K::AnyIndex, k("a"), K::Unknown], vec![K::Index(1), K::Unknown]],
-    ];
     let c = |n: &str| T::ClassName(n.into());
-    let inner = || hash(vec![("in", c("A")), ("b", T::String)]);
-    let list = |slots: Vec<T>| T::Sequence(Seq::new(slots.into_iter().map(Held::new).collect(), vec![], vec![], ListForm::Ref));
-    let mut values = vec![
-        T::Unknown,
-        T::HashRef,
-        T::String,
-        c("A"),
-        T::Undef,
-        inner(),
-        hash(vec![("a", inner()), ("b", list(vec![inner(), T::String])), ("c", c("A"))]),
-        hash(vec![("a", list(vec![c("A")])), ("z", T::Undef)]),
-        list(vec![inner(), c("A")]),
+    let (a, b) = (vec![k("a"), K::Unknown], vec![k("b"), K::Unknown]);
+    let (whole, in_a, last_of_b) = (vec![K::Unknown], vec![k("a"), k("in"), K::Unknown], vec![k("b"), K::Index(-1), K::Unknown]);
+    let two = || hash(vec![("a", hash(vec![("in", c("A"))])), ("b", hash(vec![("in", c("B"))]))]);
+    let a_open = "{ a: { in: Hopefully<A|…>, … }, b: { in: B } }";
+    let both_open = "{ a: { in: Hopefully<A|…>, … }, b: { in: Hopefully<B|…>, … } }";
+    let b_there = "{ b: Hopefully<unknown>, … }";
+    // The value, the ways it was handed out as they were met, and what it is
+    // past them.
+    let cases: Vec<(T, Vec<&Vec<K>>, &str)> = vec![
+        (two(), vec![&a], a_open),
+        (two(), vec![&a, &a, &a], a_open),
+        (two(), vec![&a, &b, &a], both_open),
+        (two(), vec![&b, &a], both_open),
+        (hash(vec![("a", hash(vec![("in", c("A"))]))]), vec![&in_a, &a, &in_a], "{ a: { in: Hopefully<A|…>, … } }"),
+        // The whole gives way to a key only the other one opens.
+        (hash(Vec::<(&str, T)>::new()), vec![&last_of_b, &whole], b_there),
+        (hash(Vec::<(&str, T)>::new()), vec![&last_of_b, &whole, &last_of_b], b_there),
+        (hash(Vec::<(&str, T)>::new()), vec![&whole, &last_of_b], b_there),
     ];
-    for i in 1..values.len() {
-        values.push(join(&values[i - 1], &values[i], &Unordered));
-        values.push(join(&T::Unknown, &values[i], &Unordered));
+    for (value, met, answer) in cases {
+        let by: Escapes = met.iter().map(|hops| (hops.to_vec(), false)).collect();
+        let past = opened_closed(&value, &by, &Unordered).expect("a closed value has a spelling");
+        assert_eq!(format_type_shape(&past), answer, "{met:?} on {}", show(&value));
     }
-    for t in &values {
-        for run in &runs {
-            let turn = run.iter().fold(t.clone(), |t, hops| {
-                let mut open = t.clone();
-                match extend_in_place(&mut open, hops, None, false, &Unordered) {
-                    true => join(&t, &open, &Unordered),
-                    false => t,
-                }
-            });
-            let by: Vec<_> = run.iter().map(|hops| (hops.clone(), false)).collect();
-            let one = opened_closed(t, &by, &Unordered).expect("a closed value has a spelling");
-            assert_eq!(one, turn, "{run:?} on {}:\n{}\n{}", show(t), show(&one), show(&turn));
-        }
-    }
+}
+
+/// Cost: one write a way, however many times each was met.
+#[test]
+fn an_escape_met_again_is_no_way_more() {
+    use crate::model::witnesses::solver::engine::Escapes;
+    use WriteKey as K;
+    let (each, first) = ((vec![K::AnyIndex, K::Unknown], false), (vec![K::Index(0), K::Unknown], true));
+    let by: Escapes = (0..64).flat_map(|_| [each.clone(), first.clone()]).collect();
+    assert_eq!(by.ways(), [each, first]);
 }
 
 /// A place's value with its part writes laid over it is monotone in the
@@ -534,7 +518,8 @@ fn writes_laid_are_monotone(name: &str, order: &dyn TypeOrder) {
         K::Append,
         K::Prepend,
         K::Extend,
-        K::Insert,
+        K::Insert(0),
+        K::Insert(1),
         K::Shift,
         K::Pop,
         K::Clear,
@@ -783,6 +768,18 @@ fn a_reversed_list_of_pairs_is_pairs() {
     assert_eq!(list(vec![], held([T::Regexp, T::Bool]), held([T::Numeric, T::String])), back, "spelled with the suffix");
 }
 
+/// A loop over a hash binds what each key holds, however many there are.
+#[test]
+fn any_element_of_a_wide_hash_is_any_of_its_values() {
+    use crate::model::witnesses::solver::engine::read_closed;
+    use crate::model::witnesses::ProjectionStep;
+    use InferredType as T;
+    let holds = |i: usize| if i == 17 { T::Regexp } else { T::Numeric };
+    let keys = (0..20).map(|i| (format!("k{i:02}"), Some(Held::new(holds(i))))).collect();
+    let wide = T::HashWithKeys { keys, rest: None, form: ListForm::Ref };
+    assert_eq!(read_closed(&wide, &ProjectionStep::Element, &Unordered), Some(join(&T::Numeric, &T::Regexp, &Unordered)));
+}
+
 /// A list assignment takes every value as the list it gives: anything that is
 /// not a list, undef and a reference included, is the list of itself. So the
 /// rest past the first target is what those values hold from there on.
@@ -999,13 +996,9 @@ impl TypeOrder for Counted {
         false
     }
     fn note_early_cut(&self) {}
-    fn isa(&self, child: &str, ancestor: &str) -> bool {
+    fn ancestry(&self, class: &str) -> Ancestry {
         self.0.set(self.0.get() + 1);
-        child == ancestor || (ancestor == "Base" && child.strip_prefix('K').is_some_and(|i| i.ends_with('0')))
-    }
-
-    fn common_class(&self, classes: &[&str]) -> Option<String> {
-        crate::solver::order::Unordered.common_class(classes)
+        Ancestry::of(class, class.strip_prefix('K').is_some_and(|i| i.ends_with('0')).then(|| "Base".to_string()))
     }
 
     fn holds(&self, rule: Subsumption) -> bool {
@@ -1057,8 +1050,8 @@ fn a_join_over_a_part_does_not_weigh_the_parts_values_again() {
     let order = Counted(Default::default());
     let kinds: Vec<_> = (0..n).map(|i| class(format!("K{i}"))).collect();
     let part = join_part(&kinds, &order).expect("values");
-    assert!(order.0.get() <= 4 * n * n, "{} questions to join {n} classes", order.0.get());
+    assert_eq!(order.0.get(), n, "a question for each class");
     order.0.set(0);
     join_with_part(&[class("Other".into()), part], &order);
-    assert!(order.0.get() <= 8 * n, "{} questions to join one more", order.0.get());
+    assert_eq!(order.0.get(), n + 1, "one for each class held, and one for `Other`");
 }

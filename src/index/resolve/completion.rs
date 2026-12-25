@@ -14,8 +14,8 @@ impl<'a> CandidateSet<'a> {
         if let Some(sym) = self
             .origin
             .symbols()
-            .iter()
-            .find(|s| s.name == type_name && wanted(&s.kind))
+            .named(type_name)
+            .find(|s| wanted(&s.kind))
         {
             return Some(self.origin_decl(sym.selection_span));
         }
@@ -25,8 +25,8 @@ impl<'a> CandidateSet<'a> {
             let whole = idx.whole_present(cached);
             let sym = whole
                 .symbols()
-                .iter()
-                .find(|s| s.name == type_name && wanted(&s.kind))?;
+                .named(type_name)
+                .find(|s| wanted(&s.kind))?;
             Some(RefLocation::at(FileKey::Path(cached.path.clone()), sym.selection_span, AccessKind::Declaration))
         })
     }
@@ -108,8 +108,6 @@ impl<'a> CandidateSet<'a> {
                             .clone();
                         let Some(sym) = whole
                             .symbols_named(&name)
-                            .iter()
-                            .map(|id| whole.symbol(*id))
                             .find(|s| whole.is_linkage_visible(s))
                         else {
                             continue;
@@ -130,7 +128,7 @@ impl<'a> CandidateSet<'a> {
                             label: name.clone(),
                             is_static: false,
                             kind: sym.kind.clone(),
-                            detail: Some(detail),
+                            detail: Some(detail.into()),
                             insert_text: None,
                             sort_priority: crate::model::file_analysis::PRIORITY_CLOSURE,
                             additional_edits: vec![],
@@ -158,7 +156,7 @@ impl<'a> CandidateSet<'a> {
                     label: name.to_string(),
                     is_static: false,
                     kind: SymKind::Sub,
-                    detail: Some("perl builtin".to_string()),
+                    detail: Some("perl builtin".into()),
                     insert_text: None,
                     sort_priority: crate::model::file_analysis::PRIORITY_BUILTIN,
                     additional_edits: vec![],
@@ -215,7 +213,7 @@ impl<'a> CandidateSet<'a> {
                     label: name,
                     is_static: false,
                     kind: SymKind::Module,
-                    detail,
+                    detail: detail.map(Into::into),
                     insert_text: None,
                     sort_priority,
                     additional_edits: vec![],
@@ -256,7 +254,7 @@ impl<'a> CandidateSet<'a> {
                 label: c.label.clone(),
                 is_static: false,
                 kind: SymKind::Sub,
-                detail: c.detail.or_else(|| Some(format!("from {}", package))),
+                detail: c.detail.or_else(|| Some(format!("from {}", package).into())),
                 insert_text: Some(c.label),
                 sort_priority: 10,
                 additional_edits: vec![],
@@ -277,7 +275,7 @@ impl<'a> CandidateSet<'a> {
                 label: name.to_string(),
                 is_static: false,
                 kind: SymKind::Sub,
-                detail: Some("perl builtin".to_string()),
+                detail: Some("perl builtin".into()),
                 insert_text: Some(name.to_string()),
                 sort_priority: 10,
                 additional_edits: vec![],
@@ -310,7 +308,7 @@ impl<'a> CandidateSet<'a> {
                 label: suffix.clone(),
                 is_static: false,
                 kind: SymKind::Module,
-                detail: Some(hint.to_string()),
+                detail: Some(hint.into()),
                 insert_text: Some(suffix),
                 sort_priority: 20,
                 additional_edits: vec![],
@@ -346,7 +344,7 @@ impl<'a> CandidateSet<'a> {
                       seen: &mut std::collections::HashSet<String>,
                       out: &mut Vec<CompletionCandidate>| {
             let owners = pack_inline_owner_set(fa, owner);
-            for s in fa.symbols() {
+            for s in fa.symbols().every() {
                 let nested_container = matches!(s.kind, SymKind::Package | SymKind::Class)
                     && s.package.as_deref().is_some_and(|p| owners.iter().any(|o| o == p));
                 if !nested_container && !pack_member_of(fa, s, &owners) {
@@ -369,7 +367,7 @@ impl<'a> CandidateSet<'a> {
                     label: s.name.clone(),
                     is_static: false,
                     kind: s.kind.clone(),
-                    detail,
+                    detail: detail.map(Into::into),
                     insert_text: None,
                     sort_priority: if nested_container { 20 } else { 10 },
                     additional_edits: vec![],
@@ -383,7 +381,7 @@ impl<'a> CandidateSet<'a> {
             gather(self.origin, None, &mut seen, &mut out);
         }
         if mask.intersects(RoleMask::WORKSPACE | RoleMask::DEPENDENCY) {
-            if let Some((self_path, visible)) = module_index.visibility_scope() {
+            if let Some((self_path, visible)) = module_index.include_scope() {
                 let self_str = self_path.to_string_lossy().into_owned();
                 module_index.for_each_cached_file(&mut |cached| {
                     if !mask.contains(super::refs::index_role(module_index, &cached.path)) {

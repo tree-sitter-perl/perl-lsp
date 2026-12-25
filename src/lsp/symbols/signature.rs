@@ -143,12 +143,11 @@ fn cursor_in_string_or_autoquote(tree: &Tree, point: Point) -> bool {
 pub(super) fn dispatch_target_completions(
     analysis: &FileAnalysis,
     module_index: &ModuleIndex,
-    invocant: Option<&str>,
+    classes: &crate::model::file_analysis::ReceiverClasses,
     method_name: &str,
     point: Point,
     tree: &Tree,
 ) -> Vec<CompletionCandidate> {
-    let classes = analysis.invocant_text_classes(invocant, point, Some(module_index));
 
     // Quote-aware insert_text. Three cases:
     //   * cursor inside a string_literal (`->emit('|')`) — the quotes
@@ -197,7 +196,7 @@ pub(super) fn dispatch_target_completions(
             // Handler kind flows to CompletionItemKind::EVENT via
             // `fa_completion_kind` — consistent with outline and hover.
             kind: FaSymKind::Handler,
-            detail: Some(detail),
+            detail: Some(detail.into()),
             // Bare inside quotes / autoquote, quoted otherwise — see
             // `needs_quotes` above. Accepting the suggestion lands
             // correct source text regardless of where the cursor was.
@@ -226,7 +225,7 @@ pub(super) fn refs_at_point_matching<'a>(
     point: Point,
     pred: impl Fn(&crate::model::file_analysis::Ref) -> bool,
 ) -> Option<Vec<&'a crate::model::file_analysis::Ref>> {
-    let out: Vec<&crate::model::file_analysis::Ref> = analysis.refs().iter()
+    let out: Vec<&crate::model::file_analysis::Ref> = analysis.refs().every()
         .filter(|r| span_contains_point(&r.span, point) && pred(r))
         .collect();
     if out.is_empty() { None } else { Some(out) }
@@ -427,7 +426,7 @@ fn dispatch_info_for_enclosing_call(
     };
 
     // First DispatchCall ref whose span is contained by this call.
-    for r in analysis.refs() {
+    for r in analysis.refs().every() {
         let RefKind::DispatchCall { dispatcher, .. } = &r.kind else { continue };
         if !span_contains_span(&call_start, &r.span) { continue; }
         let Some(key) = r.handler_key() else { continue };
@@ -673,7 +672,7 @@ pub fn signature_help(
                 &call_ctx.name,
                 name,
                 call_ctx.active_param,
-                point,
+                call_ctx.invocant_point(point),
             ) {
                 return Some(sig);
             }
@@ -701,7 +700,7 @@ fn native_signature_help(
             &call_ctx.name,
             call_ctx.is_method,
             call_ctx.invocant.as_deref(),
-            point,
+            call_ctx.invocant_point(point),
             Some(module_index),
         )
         .into_iter()

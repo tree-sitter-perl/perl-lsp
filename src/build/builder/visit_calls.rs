@@ -662,7 +662,7 @@ impl<'a> Builder<'a> {
         let edit = match edit {
             WriteKey::Append => super::visit_use::IsaEdit::Append,
             WriteKey::Prepend => super::visit_use::IsaEdit::Prepend,
-            WriteKey::Insert => {
+            WriteKey::Insert(_) => {
                 let operand = |i: usize| {
                     rest.get(i).map(|n| n.utf8_text(self.source).ok().and_then(|t| t.trim().parse::<i64>().ok()))
                 };
@@ -1013,11 +1013,7 @@ impl<'a> Builder<'a> {
     pub(super) fn emit_export_member_refs(&mut self) {
         let sites = std::mem::take(&mut self.export_member_sites);
         for (name, span, pkg) in sites {
-            let is_local_sub = self.symbols.iter().any(|s| {
-                s.name == name
-                    && matches!(s.kind, SymKind::Sub | SymKind::Method)
-                    && s.package == pkg
-            });
+            let is_local_sub = self.symbols.callables_in(&name, pkg.as_deref()).next().is_some();
             if !is_local_sub {
                 continue;
             }
@@ -1042,35 +1038,21 @@ impl<'a> Builder<'a> {
     /// Pin FunctionCall refs the walk left unresolved (`resolved_package:
     /// None`) to a local sub of the same name in the call's enclosing package.
     /// The walk-time `resolve_call_package` only sees subs declared *before*
-    /// the call (it scans `self.symbols` as-collected), so a forward reference
+    /// the call (it reads the symbols as collected), so a forward reference
     /// — a call above its `sub` — never pinned. That made goto-def /
     /// references / rename silently miss every forward call, while diagnostics
     /// (post-walk name lookup) did not — a resolution asymmetry. This
     /// post-walk pass closes it so forward and backward calls resolve
     /// identically; order-independent by construction (every sub + ref exists).
     pub(super) fn pin_unresolved_call_packages(&mut self) {
-        use std::collections::HashMap;
-        // Local sub/method name → the package(s) that define it.
-        let mut sub_pkgs: HashMap<&str, Vec<&str>> = HashMap::new();
-        for s in &self.symbols {
-            if matches!(s.kind, SymKind::Sub | SymKind::Method) {
-                if let Some(pkg) = s.package.as_deref() {
-                    sub_pkgs.entry(s.name.as_str()).or_default().push(pkg);
-                }
-            }
-        }
-        if sub_pkgs.is_empty() {
-            return;
-        }
         let mut pins: Vec<(usize, String)> = Vec::new();
-        for (i, r) in self.refs.iter().enumerate() {
+        for (i, r) in self.refs.every().enumerate() {
             if !matches!(r.kind, RefKind::FunctionCall | RefKind::Bareword) || r.binding.is_some() {
                 continue;
             }
             if crate::model::file_analysis::split_qualified(&r.target_name, &crate::model::conventions::PERL_SPELLINGS).0.is_some() {
                 continue; // qualified calls already pin at walk time (step 1)
             }
-            let Some(pkgs) = sub_pkgs.get(r.target_name.as_str()) else { continue };
             // Pin ONLY to a local sub in the call's OWN enclosing package
             // (`package_at_pos` is the canonical span-containment query — block-
             // scoped `{ package X; }` aware). A same-named sub in a DIFFERENT
@@ -1078,7 +1060,7 @@ impl<'a> Builder<'a> {
             // of that name, which cross-file resolution owns. (An earlier
             // unique-local fallback pinned to it and hijacked the import.)
             let Some(encl) = self.package_at_pos(r.span.start) else { continue };
-            if pkgs.iter().any(|p| *p == encl) {
+            if self.symbols.callables_in(&r.target_name, Some(encl)).next().is_some() {
                 pins.push((i, encl.to_string()));
             }
         }
@@ -1247,37 +1229,87 @@ impl<'a> Builder<'a> {
     /// a write to a part of it: one delta per pushed value, in order, each
     /// value read where the list is read, or where one of them may give a
     /// list (`push @q, f(), 3`), one delta of the list they are written as.
-    /// The array is a named one, the
+    /// A `splice` at the front is the shifts and the `unshift` it stands for
+    /// (its offset 0, its length a literal). The array is a named one, the
     /// array a scalar refers to (`@$r`, `@{$r}`), or the one an element holds
     /// (`@{ $h->{k} }`, `$h->{k}->@*`), which the edit writes below.
     pub(super) fn record_list_edit(&mut self, call: Node<'a>, array: Node<'a>, key: crate::model::file_analysis::WriteKey, values: &[Node<'a>]) {
         use crate::model::file_analysis::{EntryGives, WriteKey};
         use crate::model::witnesses::WrittenValue;
-        // One delta per value, in the order the values stand once added:
-        // `unshift @a, 1, 2` puts 2 in front first. `splice`'s values follow
-        // its offset and length.
         for v in values {
             self.emit_expr_witness(*v);
         }
-        let added = match key {
-            WriteKey::Append | WriteKey::Prepend => values,
-            WriteKey::Insert => values.get(2..).unwrap_or_default(),
-            _ => &[],
+        let (mut edits, key, added) = match key {
+            // Its values follow its offset and length.
+            WriteKey::Insert(_) => {
+                let added = values.get(2..).unwrap_or_default();
+                match self.splice_written(values) {
+                    (Some(0), Taken::Count(n)) if n <= super::visit_decl::MAX_UNPACKED_PLACES => (vec![(WriteKey::Shift, None); n], WriteKey::Prepend, added),
+                    (Some(0), Taken::Rest) => (vec![(WriteKey::Clear, None)], WriteKey::Prepend, added),
+                    (offset, _) => {
+                        let key = WriteKey::Insert(offset.and_then(|n| u32::try_from(n).ok()).unwrap_or(0));
+                        (if added.is_empty() { vec![(key.clone(), None)] } else { Vec::new() }, key, added)
+                    }
+                }
+            }
+            WriteKey::Append | WriteKey::Prepend if !values.is_empty() => (Vec::new(), key, values),
+            key => (vec![(key.clone(), None)], key, &[][..]),
         };
         let entries: Vec<_> = added.iter().map(|v| self.list_entry(*v)).collect();
-        let writes: Vec<Option<WrittenValue>> = if added.is_empty() {
-            vec![None]
-        } else if entries.iter().all(|e| e.gives == EntryGives::One) {
-            let mut ones: Vec<_> = entries.into_iter().map(|e| Some(WrittenValue::Of(e.value))).collect();
+        // One delta per value, in the order the values stand once added:
+        // `unshift @a, 1, 2` puts 2 in front first.
+        if entries.iter().all(|e| e.gives == EntryGives::One) {
+            let mut ones: Vec<_> = entries.into_iter().map(|e| (key.clone(), Some(WrittenValue::Of(e.value)))).collect();
             if key == WriteKey::Prepend {
                 ones.reverse();
             }
-            ones
+            edits.extend(ones);
         } else {
-            vec![Some(WrittenValue::List(entries))]
-        };
-        let edits = writes.into_iter().map(|v| (key.clone(), v)).collect();
+            edits.push((key, Some(WrittenValue::List(entries))));
+        }
         self.record_container_edits(call, array, self.current_scope(), edits);
+    }
+
+    /// Where a `splice` whose operands after the array are `operands` starts
+    /// and what it takes, `None` and `Computed` where that is computed: an
+    /// offset left out is 0, a length left out takes the rest.
+    fn splice_written(&self, operands: &[Node<'a>]) -> (Option<usize>, Taken) {
+        let literal = |n: &Node<'a>| n.utf8_text(self.source).ok().and_then(|t| t.trim().parse::<usize>().ok());
+        let offset = operands.first().map_or(Some(0), literal);
+        let taken = operands.get(1).map_or(Taken::Rest, |n| literal(n).map_or(Taken::Computed, Taken::Count));
+        (offset, taken)
+    }
+
+    /// How many values the call `node` leaves `@_` short by, where it edits
+    /// it: `Some(None)` where the count is not written.
+    pub(super) fn args_taken(&self, node: Node<'a>) -> Option<Option<ArgsTaken>> {
+        let front = |n: i64| ArgsTaken { front: n, back: 0 };
+        let back = |n: i64| ArgsTaken { front: 0, back: n };
+        if let Some(end) = crate::cst::bare_list_end_taken(node, self.source) {
+            return Some(Some(if end == 0 { front(1) } else { back(1) }));
+        }
+        let edit = crate::cst::callee_word(node, self.source).and_then(crate::model::builtins::list_end_edit)?;
+        let args = crate::cst::call_args(node);
+        let (array, operands) = args.split_first()?;
+        if !crate::cst::names_arg_array(*array, self.source) {
+            return None;
+        }
+        let count = |values: &[Node<'a>]| {
+            values.iter().all(|v| self.entry_gives(*v) == crate::model::file_analysis::EntryGives::One).then_some(values.len() as i64)
+        };
+        Some(match edit {
+            WriteKey::Shift => Some(front(1)),
+            WriteKey::Pop => Some(back(1)),
+            WriteKey::Prepend => count(operands).map(|n| front(-n)),
+            WriteKey::Append => count(operands).map(|n| back(-n)),
+            WriteKey::Insert(_) => match self.splice_written(operands) {
+                (Some(offset), Taken::Count(n)) => {
+                    count(&operands[2..]).map(|added| n as i64 - added).map(|n| if offset == 0 { front(n) } else { back(n) })
+                }
+                _ => None,
+            },
+            _ => None,
+        })
     }
 
     /// Record edits of a whole array or hash as writes to a part of what
@@ -1292,7 +1324,7 @@ impl<'a> Builder<'a> {
         scope: crate::model::file_analysis::ScopeId,
         edits: Vec<(crate::model::file_analysis::WriteKey, Option<crate::model::witnesses::WrittenValue>)>,
     ) {
-        let lands = super::extract::past_node(write);
+        let lands = super::extract::past_node(self.syntax, write);
         let name = match crate::cst::container_reference(container) {
             Some(elem) if matches!(elem.kind_of(), Kind::HashElementExpression | Kind::ArrayElementExpression) => {
                 for (key, value) in edits {
@@ -1333,8 +1365,9 @@ impl<'a> Builder<'a> {
         edits: Vec<(crate::model::file_analysis::WriteKey, Option<crate::model::witnesses::WrittenValue>)>,
     ) {
         use crate::model::file_analysis::KeyWrite;
-        let lands = super::extract::past_node(write);
+        let lands = super::extract::past_node(self.syntax, write);
         let in_place = edits.iter().any(|(key, _)| *key == crate::model::file_analysis::WriteKey::Clear);
+        let since = self.key_writes.len();
         for (key, rhs) in edits {
             self.key_writes.push(KeyWrite {
                 var_text: var_text.clone(),
@@ -1348,7 +1381,7 @@ impl<'a> Builder<'a> {
             });
         }
         self.place_rewritten(&var_text, &[], in_place, write, lands.start);
-        self.part_writes.push((write, var_text));
+        self.note_part_write(write, var_text, since);
     }
 
     /// What a whole array or hash behind a reference holds once `write`
@@ -1498,9 +1531,7 @@ impl<'a> Builder<'a> {
             .binding(ImportScope::in_package(&src_pkg).parsed_before(at), &src_local)
             .map(|(imp, sym)| (imp.module_name.clone(), sym.remote().to_string()));
         let declared = imported.is_none()
-            && self.symbols.iter().any(|s| {
-                s.kind == SymKind::Sub && s.name == src_local && s.package.as_deref() == Some(&*src_pkg)
-            });
+            && self.symbols.callables_in(&src_local, Some(&src_pkg)).any(|s| s.kind == SymKind::Sub);
         if imported.is_none() && !declared {
             return;
         }
@@ -1822,4 +1853,20 @@ impl<'a> Builder<'a> {
             Err(_) => vec![],
         }
     }
+}
+
+/// How many values edits of `@_` leave it short by at each end: `shift` one
+/// at the front, `pop` one at the back, `unshift @_, $x` one fewer.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) struct ArgsTaken {
+    pub(super) front: i64,
+    pub(super) back: i64,
+}
+
+/// How many values a `splice` is written to take out.
+enum Taken {
+    Count(usize),
+    /// Everything from its offset on: no length is written.
+    Rest,
+    Computed,
 }

@@ -248,6 +248,7 @@ impl GuardFact<'_> {
 }
 
 /// What a condition proves of `subject` in a region it decides.
+#[derive(Clone)]
 pub(super) struct Proven<'a> {
     subject: NarrowSubject,
     op: NarrowOp,
@@ -325,6 +326,54 @@ pub(super) struct PendingNarrow {
     order: u32,
 }
 
+
+/// What a run of tests has let through, each fact stated once: from the test
+/// that proves it on through everything the run still tries, up to the next
+/// test that speaks for the same subject. An arm holds what stands where it
+/// starts, so no arm is handed the facts of the tests before it.
+struct LetThrough<'a> {
+    /// Where the run ends.
+    end: Point,
+    /// By subject, what stands and since where.
+    standing: std::collections::HashMap<Place, (Proven<'a>, Point)>,
+    /// Facts another test has since spoken for, and tag guards, which each
+    /// speak for whatever their tag names.
+    said: Vec<(Proven<'a>, Span)>,
+}
+
+impl<'a> LetThrough<'a> {
+    fn until(end: Point) -> Self {
+        LetThrough { end, standing: Default::default(), said: Vec::new() }
+    }
+
+    /// A test let `facts` through to what starts at `from`. What it read is
+    /// what stood, so it speaks for that too, even where it adds nothing of
+    /// its own ([`Unstripped::Typed`]).
+    fn then(&mut self, facts: Vec<Proven<'a>>, from: Point) {
+        for mut f in facts {
+            let NarrowSubject::Place { place, .. } = &f.subject else {
+                self.said.push((f, Span { start: from, end: self.end }));
+                continue;
+            };
+            let place = place.clone();
+            if let Some((before, since)) = self.standing.remove(&place) {
+                f.op = f.op.over(Unstripped::Typed);
+                self.said.push((before, Span { start: since, end: from }));
+            }
+            self.standing.insert(place, (f, from));
+        }
+    }
+
+    /// Every fact with the region it is stated over, and those that stand
+    /// where the run ends.
+    fn finish(self) -> (Vec<(Proven<'a>, Span)>, Vec<Proven<'a>>) {
+        let LetThrough { end, standing, mut said } = self;
+        let mut left: Vec<(Proven<'a>, Point)> = standing.into_values().collect();
+        left.sort_by_key(|(f, since)| (*since, f.read.start_byte()));
+        said.extend(left.iter().map(|(f, since)| (f.clone(), Span { start: *since, end })));
+        (said, left.into_iter().map(|(f, _)| f).collect())
+    }
+}
 
 /// What the builtin reftype token `s` proves: the tokens are a fixed Perl
 /// language constant (reading a grammar constant, not a rule-#10 shape-table
@@ -417,6 +466,25 @@ fn logical_shape<'a>(cond: Node<'a>, source: &[u8]) -> Option<Logical<'a>> {
     }
 }
 
+/// `L && R` / `L || R`: whether R runs where L holds, and the two sides.
+fn connective<'a>(expr: Node<'a>, source: &[u8]) -> Option<(bool, Node<'a>, Node<'a>)> {
+    match logical_shape(expr, source)? {
+        Logical::And(l, r) => Some((true, l, r)),
+        Logical::Or(l, r) => Some((false, l, r)),
+        Logical::Not(_) => None,
+    }
+}
+
+/// The facts `refused` states where `cond`, which refuses them, is past.
+fn refused_in<'a>(refused: Vec<Refusal<'a>>, cond: Node<'a>) -> Vec<Proven<'a>> {
+    let end = cond.end_position();
+    let fact = |(subject, test, read): Refusal<'a>| {
+        let since = vec![Span { start: read.end_position(), end }];
+        Proven { subject, op: NarrowOp::Refuses { read: node_to_span(read), test }, read, since }
+    };
+    last_speaks(refused.into_iter().map(fact).collect())
+}
+
 /// The narrowing facts `cond` proves over a region where it evaluates to
 /// `holds`. A connective proves its sides only where every side is known:
 /// `A && B` true proves A and B, `A || B` false proves not-A and not-B,
@@ -467,21 +535,22 @@ fn collect_facts<'a>(builder: &Builder<'a>, cond: Node<'a>, holds: bool, out: &m
 /// neither read the other, and the subject answers to both.
 fn last_speaks(facts: Vec<Proven<'_>>) -> Vec<Proven<'_>> {
     let mut kept: Vec<Proven<'_>> = Vec::new();
+    // By subject, which kept facts are of it: one, unless each states a type.
+    let mut of: std::collections::HashMap<Place, Vec<usize>> = Default::default();
     for f in facts.into_iter().rev() {
         let NarrowSubject::Place { place, .. } = &f.subject else {
             kept.push(f);
             continue;
         };
-        let mut spoken_for = false;
-        for later in &mut kept {
-            let same = matches!(&later.subject, NarrowSubject::Place { place: p, .. } if p == place);
-            if same && !(f.op.states_a_type() && later.op.states_a_type()) {
-                spoken_for = true;
-                later.op = later.op.clone().over(Unstripped::Typed);
-            }
-        }
-        if !spoken_for {
+        let later = of.entry(place.clone()).or_default();
+        let types = f.op.states_a_type() && later.iter().all(|&i| kept[i].op.states_a_type());
+        if later.is_empty() || types {
+            later.push(kept.len());
             kept.push(f);
+        } else {
+            for &i in later.iter() {
+                kept[i].op = kept[i].op.clone().over(Unstripped::Typed);
+            }
         }
     }
     kept.reverse();
@@ -523,13 +592,22 @@ fn refusals<'a>(builder: &Builder<'a>, cond: Node<'a>, holds: bool) -> Vec<Refus
 /// no hash).
 fn refused_either_way<'a>(left: Vec<Refusal<'a>>, right: Vec<Refusal<'a>>) -> Vec<Refusal<'a>> {
     use crate::model::witnesses::RefTest;
-    let of = |side: &[Refusal<'a>], subject: &NarrowSubject| {
-        side.iter().filter(|(s, ..)| s.subject() == subject.subject()).fold(RefTest::NONE, |t, (_, more, _)| t.or(*more))
-    };
+    use std::collections::HashMap;
+    fn of<'s>(side: &'s [Refusal<'_>]) -> HashMap<&'s Place, RefTest> {
+        let mut tests: HashMap<&Place, RefTest> = HashMap::new();
+        for (s, test, _) in side {
+            let t = tests.entry(s.subject()).or_insert(RefTest::NONE);
+            *t = t.or(*test);
+        }
+        tests
+    }
+    let (mut each, other) = (of(&left), of(&right));
     let mut out: Vec<Refusal<'a>> = Vec::new();
     for (subject, _, read) in &left {
-        let test = of(&left, subject).and(of(&right, subject));
-        if test != RefTest::NONE && !out.iter().any(|(s, ..)| s.subject() == subject.subject()) {
+        // A subject's first refusal speaks for all of them.
+        let Some(test) = each.remove(subject.subject()) else { continue };
+        let test = test.and(other.get(subject.subject()).copied().unwrap_or(RefTest::NONE));
+        if test != RefTest::NONE {
             out.push((subject.clone(), test, *read));
         }
     }
@@ -761,12 +839,12 @@ impl<'a> Builder<'a> {
         match test.kind_of() {
             Kind::MethodCallExpression => {
                 let method = crate::cst::MethodCall::cast(test)?.method()?.utf8_text(self.source).ok()?;
-                is_instance_test_name(method).then(|| crate::cst::call_args(test).first().copied())?
+                is_instance_test_name(method).then(|| crate::cst::call_arg(test, 0))?
             }
             Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => {
                 let (package, name) = split_qualified(crate::cst::callee_word(test, self.source)?, &PERL_SPELLINGS);
                 (package.is_some_and(is_universal_class) && is_instance_test_name(name))
-                    .then(|| crate::cst::call_args(test).get(1).copied())?
+                    .then(|| crate::cst::call_arg(test, 1))?
             }
             Kind::EqualityExpression if matches!(raw_mid_op(test, self.source).as_str(), "eq" | "ne") => {
                 let (left, right) = (test.field(Field::Left)?, test.field(Field::Right)?);
@@ -839,75 +917,55 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Narrow an `if` / `elsif`* / `else` chain. Each arm runs only when its
-    /// own condition holds (positive narrowing) AND every preceding
-    /// condition fell through (cumulative negation). `defined` complements
-    /// to `Undef` and a `ref` test to a refusal of what it passes; an `isa`
-    /// has no complement (stays wide). The `else`
-    /// arm is pure cumulative negation; an `elsif` arm combines its own
-    /// guard with the priors' negation. A chain with no `else` has an
-    /// implicit one, which runs no arm: what it proves goes to the chain's
-    /// join (`assemble_joins`), which is also what carries a narrowing past
-    /// an arm that leaves.
+    /// Narrow an `if` / `elsif`* / `else` chain: nested branches, each arm
+    /// under its own condition, and the rest of the chain, later conditions
+    /// included, where that condition failed. What a failed condition proves
+    /// is said once, over the rest of the chain; an arm reads all of them,
+    /// the nearest first, as one inside nested `else` blocks does. `defined`
+    /// complements to `Undef` and a `ref` test to a refusal of what it
+    /// passes; an `isa` has no complement (stays wide). A chain with no
+    /// `else` has an implicit one, which runs no arm: what it proves goes to
+    /// the chain's join (`assemble_joins`), which is also what carries a
+    /// narrowing past an arm that leaves.
     pub(super) fn narrow_block_guard(&mut self, cond_stmt: Node<'a>) {
         let arms: Vec<(Option<Node<'a>>, Node<'a>, bool)> = super::control::branch_chain(self.syntax, self.control_roles(), cond_stmt)
             .into_iter()
             .map(|arm| (arm.cond, arm.block, arm.enter))
             .collect();
 
+        let Some(end) = arms.last().map(|(_, block, _)| block.end_position()) else { return };
+        let conds: Vec<Option<Node<'a>>> = arms.iter().map(|(cond, ..)| *cond).collect();
+        let tried = |k: usize| conds.get(k + 1).map(|c| c.unwrap_or(arms[k + 1].1).start_position());
         let mut subjects = Vec::new();
-        for k in 0..arms.len() {
-            let (own_cond, blk, enter) = arms[k];
-            // Record the arm's own guard once (not the priors re-walked
-            // for cumulative negation) — D3/D4 want each condition once.
-            if let Some(c) = own_cond {
-                self.record_guard_sites(c, None);
-                // An `elsif` tests what every arm before it let through.
-                for proven in self.chain_arm_facts(None, &arms[..k]) {
-                    self.emit_narrowing_fact(proven, node_to_span(c));
-                }
-            }
-            let region = node_to_span(blk);
-            for proven in self.chain_arm_facts(own_cond.map(|c| (c, enter)), &arms[..k]) {
-                self.note_narrowed_arm(&proven.subject, &proven.op, region);
-                subjects.push(proven.subject.clone());
-                self.emit_narrowing_fact(proven, region);
-            }
+        // An `elsif` tests what every arm before it let through, and its arm
+        // and the `else` run where it did.
+        let mut fell_through = LetThrough::until(end);
+        for (k, &(cond, block, enter)) in arms.iter().enumerate() {
+            let Some(cond) = cond else { continue };
+            self.record_guard_sites(cond, None);
+            subjects.extend(self.narrow_arm(cond, block, enter));
+            fell_through.then(facts_for_region(self, cond, !enter), tried(k).unwrap_or(end));
         }
+        let (said, left) = fell_through.finish();
+        subjects.extend(said.iter().map(|(f, _)| f.subject.clone()));
+        self.narrow_run(said);
         // The implicit `else` belongs to the last arm's own construct (the
         // final `elsif`, or the statement).
-        if let Some(&(Some(_), blk, _)) = arms.last() {
-            let of = self.syntax.parent(blk).map_or(node_to_span(cond_stmt), node_to_span);
-            for proven in self.chain_arm_facts(None, &arms[..]) {
-                subjects.push(proven.subject.clone());
+        if let Some(&(Some(_), block, _)) = arms.last() {
+            let of = self.syntax.parent(block).map_or(node_to_span(cond_stmt), node_to_span);
+            for proven in left {
                 self.prove_untaken(proven, of);
             }
         }
         self.seed_guard_joins(cond_stmt, subjects);
     }
 
-    /// What holds where the arm's own condition is as given and every
-    /// prior arm was not taken.
-    fn chain_arm_facts(
-        &self,
-        own: Option<(Node<'a>, bool)>,
-        priors: &[(Option<Node<'a>>, Node<'a>, bool)],
-    ) -> Vec<Proven<'a>> {
-        let mut facts = Vec::new();
-        for (k, &(prior_cond, _, prior_enter)) in priors.iter().enumerate() {
-            let Some(prior_cond) = prior_cond else { continue };
-            // A prior arm not taken means its condition held at the
-            // opposite of its enter polarity.
-            let tried_after = || priors[k + 1..].iter().filter_map(|p| p.0).chain(own.map(|(c, _)| c)).map(node_to_span);
-            for mut fact in facts_for_region(self, prior_cond, !prior_enter) {
-                fact.since.extend(tried_after());
-                facts.push(fact);
-            }
+    /// State each fact of a run of tests over its region.
+    fn narrow_run(&mut self, said: Vec<(Proven<'a>, Span)>) {
+        for (proven, region) in said.into_iter().filter(|(_, r)| r.start < r.end) {
+            self.note_narrowed_arm(&proven.subject, &proven.op, region);
+            self.emit_narrowing_fact(proven, region);
         }
-        if let Some((c, enter)) = own {
-            facts.extend(facts_for_region(self, c, enter));
-        }
-        last_speaks(facts)
     }
 
     /// What a test proves on the path through the construct at `of` on which
@@ -931,9 +989,10 @@ impl<'a> Builder<'a> {
 
     fn seed_joins(&mut self, construct: Node<'a>, asserts: bool, subjects: Vec<NarrowSubject>) {
         let mut places: Vec<(Place, Vec<String>)> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         for s in subjects {
             if let NarrowSubject::Place { place, key_vars, .. } = s {
-                if !places.iter().any(|(p, _)| *p == place) {
+                if seen.insert(place.clone()) {
                     places.push((place, key_vars));
                 }
             }
@@ -984,7 +1043,7 @@ impl<'a> Builder<'a> {
                 span: node_to_span(literal),
                 // An assignment is tested on what it stored.
                 read_at: match fact.read.is(Kind::AssignmentExpression) {
-                    true => crate::cst::value_end(fact.read),
+                    true => self.syntax.value_end(fact.read),
                     false => fact.read.start_position(),
                 },
                 exit,
@@ -1070,20 +1129,52 @@ impl<'a> Builder<'a> {
     }
 
     /// `L && R` / `L and R` — R runs where L holds; `||` / `or` where it
-    /// fails.
+    /// fails. `A && B && C` is one run of tests, read from its outermost
+    /// connective: each operand runs on what the ones before it let through.
     pub(super) fn narrow_logical_rhs(&mut self, expr: Node<'a>) {
-        let (left, right, holds) = match logical_shape(expr, self.source) {
-            Some(Logical::And(l, r)) => (l, r, true),
-            Some(Logical::Or(l, r)) => (l, r, false),
-            _ => return,
-        };
-        let mut subjects = self.narrow_arm(left, right, holds);
-        let of = node_to_span(expr);
-        for proven in facts_for_region(self, left, !holds) {
-            subjects.push(proven.subject.clone());
-            self.prove_untaken(proven, of);
+        let Some((holds, _, _)) = connective(expr, self.source) else { return };
+        let continued = self.syntax.parent(expr).and_then(|p| connective(p, self.source));
+        if continued.is_some_and(|(h, l, _)| h == holds && crate::cst::peel_groups(l) == expr) {
+            return;
         }
-        self.seed_guard_joins(expr, subjects);
+        // Down the left sides, then read in source order.
+        let mut steps: Vec<(Node<'a>, Node<'a>, Node<'a>)> = Vec::new();
+        let mut at = expr;
+        while let Some((_, left, right)) = connective(at, self.source).filter(|(h, ..)| *h == holds) {
+            steps.push((at, left, right));
+            at = crate::cst::peel_groups(left);
+        }
+        steps.reverse();
+        let mut let_through = LetThrough::until(expr.end_position());
+        let mut operand = steps[0].1;
+        // What the operands so far refuse where one of them, whichever it
+        // was, went the other way.
+        let mut either: Option<Vec<Refusal<'a>>> = None;
+        for (node, left, right) in steps {
+            let_through.then(facts_for_region(self, operand, holds), right.start_position());
+            let failed = refusals(self, operand, !holds);
+            let one = either.is_none();
+            let refused = match either.take() {
+                Some(before) => refused_either_way(before, failed),
+                None => failed,
+            };
+            let proved = match one {
+                true => facts_for_region(self, operand, !holds),
+                false => refused_in(refused.clone(), left),
+            };
+            let mut subjects = Vec::new();
+            for proven in proved {
+                subjects.push(proven.subject.clone());
+                self.prove_untaken(proven, node_to_span(node));
+            }
+            // A path no operand after `left` runs on leaves here, so only
+            // what holds on it can hold past the connective.
+            self.seed_guard_joins(node, subjects);
+            either = Some(refused);
+            operand = right;
+        }
+        let (said, _) = let_through.finish();
+        self.narrow_run(said);
     }
 
     /// `X &&= R` — R runs where X holds; `X ||= R` where it fails. Past the
@@ -1104,7 +1195,10 @@ impl<'a> Builder<'a> {
     /// Narrow `arm`, which runs only where `condition` is `holds`; the
     /// subjects it narrows.
     fn narrow_arm(&mut self, condition: Node<'a>, arm: Node<'a>, holds: bool) -> Vec<NarrowSubject> {
-        let region = node_to_span(arm);
+        self.narrow_region(condition, node_to_span(arm), holds)
+    }
+
+    fn narrow_region(&mut self, condition: Node<'a>, region: Span, holds: bool) -> Vec<NarrowSubject> {
         let mut subjects = Vec::new();
         for proven in facts_for_region(self, condition, holds) {
             self.note_narrowed_arm(&proven.subject, &proven.op, region);
@@ -1118,7 +1212,7 @@ impl<'a> Builder<'a> {
     /// the join past its construct.
     fn note_narrowed_arm(&mut self, subject: &NarrowSubject, op: &NarrowOp, region: Span) {
         if let (NarrowSubject::Place { place, .. }, false) = (subject, matches!(op, NarrowOp::TagEq(_))) {
-            self.narrowed_arms.insert((place.clone(), region));
+            self.narrowed_arms.hold(place.clone(), region);
         }
     }
 
@@ -1191,9 +1285,7 @@ impl<'a> Builder<'a> {
             return;
         }
         let Some(subject) = self.narrow_subject_of(operand) else { return };
-        let extent = super::control::arm_around(self.syntax, self.control_roles(), context, super::control::ArmBound::Block)
-            .or_else(|| crate::cst::enclosing_block(self.syntax, context));
-        let Some(extent) = extent else { return };
+        let Some(extent) = super::control::extent_of(self.syntax, self.control_roles(), context) else { return };
         let at = context.start_position();
         let scope = self.current_scope();
         let undef = match rep {
@@ -1244,9 +1336,7 @@ impl<'a> Builder<'a> {
             return;
         }
         let Some(subject) = self.narrow_subject_of(operand) else { return };
-        let extent = super::control::arm_around(self.syntax, self.control_roles(), context, super::control::ArmBound::Block)
-            .or_else(|| crate::cst::enclosing_block(self.syntax, context));
-        let Some(extent) = extent else { return };
+        let Some(extent) = super::control::extent_of(self.syntax, self.control_roles(), context) else { return };
         let region = Span { start: context.start_position(), end: extent.end_position() };
         let from = region.start;
         self.emit_region_fact(&subject, RegionFact::Use { needs: crate::model::witnesses::Use::Scalar(obs), from }, region);
@@ -1343,12 +1433,28 @@ impl<'a> Builder<'a> {
     /// variable's tag means anything in.
     fn enclosing_sub_scope_at(&self, at: Point) -> Option<ScopeId> {
         use crate::model::file_analysis::ScopeKind;
-        self.scopes
-            .iter()
-            .filter(|s| matches!(s.kind, ScopeKind::Sub { .. } | ScopeKind::Method { .. }))
-            .filter(|s| crate::model::file_analysis::contains_point(&s.span, at))
-            .max_by_key(|s| (s.span.start.row, s.span.start.column))
-            .map(|s| s.id)
+        self.scopes.around(at).find(|s| matches!(s.kind, ScopeKind::Sub { .. } | ScopeKind::Method { .. })).map(|s| s.id)
+    }
+
+    /// The file's branches and what may run again, for what a write reaches.
+    fn paths(&self) -> crate::model::file_analysis::Paths {
+        use crate::model::file_analysis::Paths;
+        let branches = self.syntax.file_nodes_of_kind(&[Kind::ConditionalStatement, Kind::Elsif, Kind::ConditionalExpression]);
+        let branches = branches.into_iter().filter_map(|n| super::control::branch_at(self.syntax, self.control_roles(), n.ts()));
+        let loops = self.syntax.file_nodes_of_kind(&[
+            Kind::ForStatement,
+            Kind::CstyleForStatement,
+            Kind::LoopStatement,
+            Kind::PostfixForExpression,
+            Kind::PostfixLoopExpression,
+            Kind::MapGrepExpression,
+            Kind::SortExpression,
+        ]);
+        let bodies = self.scopes.iter().filter(|s| s.kind.is_callable()).map(|s| s.span);
+        Paths::new(
+            branches.map(|(_, arms)| arms.into_iter().map(|(_, arm)| node_to_span(arm)).collect()),
+            loops.into_iter().map(|n| node_to_span(n.ts())).chain(bodies),
+        )
     }
 
     /// Post-walk: resolve every recognized narrowing's region cutoff against
@@ -1380,15 +1486,16 @@ impl<'a> Builder<'a> {
             Some(idx)
         };
         self.rebinds = self.rebind_index();
+        let paths = self.paths();
         let mut facts = Vec::new();
         // A use's meet is idempotent: one inside a region a like use of the
         // same subject already holds adds nothing, and a run of uses would
         // otherwise chain each read through every use before it.
-        let mut uses: Vec<(Place, crate::model::witnesses::Use, Span)> = Vec::new();
+        let mut uses: crate::model::file_analysis::HeldRegions<(Place, crate::model::witnesses::Use)> = Default::default();
         for pn in pending {
             if let (NarrowSubject::TagOf(var), RegionFact::Guard { op: NarrowOp::TagEq(lit), since }) = (&pn.subject, &pn.fact) {
                 // A tag written again before the region is not the one tested.
-                if crate::model::file_analysis::proved_region(pn.region, since, |over| self.rebinds.earliest_in(var, over)).is_none() {
+                if crate::model::file_analysis::proved_region(pn.region, since, &paths, |over| self.rebinds.earliest_in(var, over)).is_empty() {
                     continue;
                 }
                 // The guard reads the tag once, at the region's start; what
@@ -1403,8 +1510,8 @@ impl<'a> Builder<'a> {
                 continue;
             }
             let NarrowSubject::Place { place, key_vars, .. } = &pn.subject else { continue };
-            let region = match &pn.fact {
-                RegionFact::Guard { since, .. } => crate::model::file_analysis::proved_region(pn.region, since, |over| {
+            let held = match &pn.fact {
+                RegionFact::Guard { since, .. } => crate::model::file_analysis::proved_region(pn.region, since, &paths, |over| {
                     self.place_disturbed(places.as_ref(), place, key_vars, pn.scope, pn.region.start, over)
                 }),
                 // A use's subject must not be rebound from where the use read it.
@@ -1415,47 +1522,42 @@ impl<'a> Builder<'a> {
                         self.place_disturbed(places.as_ref(), place, &[], pn.scope, pn.region.start, over),
                         self.key_rebound(key_vars, pn.scope, pn.region.start, since_use),
                     ];
-                    crate::model::file_analysis::cut_region(pn.region, cuts)
+                    Vec::from_iter(crate::model::file_analysis::cut_region(pn.region, cuts))
                 }
             };
-            let Some(region) = region else {
-                continue; // truncated to nothing
-            };
-            let subject = pn.subject.subject().clone();
-            if subject.is_variable() && matches!(pn.fact, RegionFact::Guard { op: NarrowOp::Defined { .. } | NarrowOp::ImpliesDefined { .. }, .. }) {
-                self.partition_guards.push((subject.clone(), region));
-            }
-            if let RegionFact::Use { needs, .. } = &pn.fact {
-                let held = |(p, n, r): &(Place, crate::model::witnesses::Use, Span)| {
-                    *p == subject && n == needs && r.start <= region.start && region.end <= r.end
-                };
-                if uses.iter().any(held) {
-                    continue;
+            for region in held {
+                let subject = pn.subject.subject().clone();
+                if subject.is_variable() && matches!(pn.fact, RegionFact::Guard { op: NarrowOp::Defined { .. } | NarrowOp::ImpliesDefined { .. }, .. }) {
+                    self.partition_guards.push((subject.clone(), region));
                 }
-                uses.push((subject.clone(), *needs, region));
-            }
-            match pn.fact {
-                RegionFact::Guard { op, .. } => {
-                    if let Some(refined) = op.payload() {
-                        // The proof marks the region as a guard's, which a
-                        // bound on the subject reads (declared-bounds.md).
-                        for payload in [refined, WitnessPayload::Proof] {
-                            facts.push(Witness {
-                                attachment: crate::model::witnesses::WitnessAttachment::Place(Box::new(subject.clone())),
-                                source: WitnessSource::Builder("narrowing".into()),
-                                payload,
-                                span: region,
-                            });
-                        }
+                if let RegionFact::Use { needs, .. } = &pn.fact {
+                    if !uses.hold((subject.clone(), *needs), region) {
+                        continue;
                     }
                 }
-                RegionFact::Use { needs, from } => {
-                    facts.push(Witness {
-                        attachment: crate::model::witnesses::WitnessAttachment::Uses(Box::new(crate::model::witnesses::WitnessAttachment::Place(Box::new(subject.clone())))),
-                        source: WitnessSource::Builder("use".into()),
-                        payload: WitnessPayload::Used { needs, operand: Span { start: from, end: pn.region.start } },
-                        span: region,
-                    });
+                match &pn.fact {
+                    RegionFact::Guard { op, .. } => {
+                        if let Some(refined) = op.clone().payload() {
+                            // The proof marks the region as a guard's, which a
+                            // bound on the subject reads (declared-bounds.md).
+                            for payload in [refined, WitnessPayload::Proof] {
+                                facts.push(Witness {
+                                    attachment: crate::model::witnesses::WitnessAttachment::Place(Box::new(subject.clone())),
+                                    source: WitnessSource::Builder("narrowing".into()),
+                                    payload,
+                                    span: region,
+                                });
+                            }
+                        }
+                    }
+                    RegionFact::Use { needs, from } => {
+                        facts.push(Witness {
+                            attachment: crate::model::witnesses::WitnessAttachment::Uses(Box::new(crate::model::witnesses::WitnessAttachment::Place(Box::new(subject.clone())))),
+                            source: WitnessSource::Builder("use".into()),
+                            payload: WitnessPayload::Used { needs: *needs, operand: Span { start: *from, end: pn.region.start } },
+                            span: region,
+                        });
+                    }
                 }
             }
         }
@@ -1704,10 +1806,10 @@ impl<'a> Builder<'a> {
             // in-place edit (`$x++`) stores its own value.
             let mut write_at = None;
             if let Some(assign) = self.syntax.parent(src).filter(|p| p.is(Kind::AssignmentExpression)) {
-                write_at = Some(crate::cst::assignment_write_point(assign));
+                write_at = Some(crate::cst::assignment_write_point(self.syntax, assign));
                 source_span = node_to_span(self.stored_value(assign, src));
             } else if crate::cst::scalar_edit_target(src).is_some() {
-                write_at = Some(crate::cst::assignment_write_point(src));
+                write_at = Some(crate::cst::assignment_write_point(self.syntax, src));
                 // A statement `$x++;` is no value the walk typed.
                 self.emit_expr_witness(src);
             }
@@ -1842,7 +1944,7 @@ impl<'a> Builder<'a> {
             // The walk mints a single-target write's edge as it passes;
             // the `@flow` pass reaches the same write again.
             let w = self.bound_witness(w);
-            if self.bag.iter_attachment(&w.attachment).any(|o| o.span == w.span && o.payload == w.payload) {
+            if self.bag.starting_at(&w.attachment, w.span.start).any(|o| o.span == w.span && o.payload == w.payload) {
                 return;
             }
             self.bag.push(w);

@@ -2,6 +2,7 @@
 //! `run_one` — shared verbatim by the single-mode wrappers and `--batch`.
 
 use crate::model::file_analysis::Acquire;
+use crate::model::witnesses::ArgCount;
 use super::*;
 use crate::util::canonical_path::CanonicalPath;
 
@@ -577,12 +578,12 @@ fn run_one(
             let (_s, _t, analysis) = parse_file(file)?;
             resolve_imports_blocking(idx, &analysis);
             if let Some(r) = analysis.ref_at(point) {
-                if let Some(ty) = analysis.inferred_type_via_bag_ctx(&r.target_name, r.read_point(), Some(idx)) {
+                if let Some(ty) = analysis.variable_type_whole(&r.target_name, r.read_point(), Some(idx)) {
                     return Ok(file_analysis::format_inferred_type(&ty));
                 }
             }
             if let Some(sym) = analysis.symbol_at(point) {
-                if let Some(ty) = analysis.inferred_type_via_bag_ctx(&sym.name, crate::model::witnesses::ReadPoint::position(point), Some(idx)) {
+                if let Some(ty) = analysis.variable_type_whole(&sym.name, crate::model::witnesses::ReadPoint::position(point), Some(idx)) {
                     return Ok(file_analysis::format_inferred_type(&ty));
                 }
             }
@@ -597,12 +598,14 @@ fn run_one(
                 let canon = doc.path.as_ref().map(CanonicalPath::resolve);
                 tphase!("completion_items", backend::pack_completion(
                     ws, &doc.analysis, &doc.text, &doc.tree, point, doc.language,
-                    canon.as_ref(), idx, Some(&doc.held_callee)))
+                    canon.as_ref(), idx, Some(&doc.held_callee),
+                    symbols::MethodTypes::InList))
             } else {
                 tphase!("completion_items", symbols::completion_items(
                     ws, &open_docs::FileKey::Path(CanonicalPath::resolve(file)),
                     &doc.analysis, &doc.tree, &doc.text, pos, idx,
-                    Some(doc.stable_outline.package_lines())))
+                    Some(doc.stable_outline.package_lines()),
+                    symbols::MethodTypes::InList))
             };
             let mut out = String::new();
             for it in &items {
@@ -777,7 +780,7 @@ fn run_one(
                 if !analysis.symbols_are_evicted() {
                     covered.insert(path.to_path_buf());
                 }
-                for sym in analysis.symbols().iter().chain(&idx.shown_gated_symbols(cached, &q)) {
+                for sym in analysis.symbols().every().chain(&idx.shown_gated_symbols(cached, &q)) {
                     if sym.hidden_in_outline() {
                         continue;
                     }
@@ -832,7 +835,7 @@ fn outline_json(analysis: &file_analysis::FileAnalysis, idx: &module_index::Modu
     let mut results = Vec::new();
     let mut seen: std::collections::HashSet<(String, String, usize, usize)> =
         std::collections::HashSet::new();
-    for sym in analysis.symbols() {
+    for sym in analysis.symbols().every() {
         match sym.kind {
             file_analysis::SymKind::Sub | file_analysis::SymKind::Method
             | file_analysis::SymKind::Package | file_analysis::SymKind::Class
@@ -1386,10 +1389,7 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
     let mut matches: Vec<(String, Arc<file_analysis::CachedModule>)> = Vec::new();
     module_index.for_each_registered_file(&mut |cm| {
         let analysis = file_analysis::CrossFileLookup::whole_present(&module_index, cm);
-        let has_package = analysis.symbols().iter().any(|s| {
-            matches!(s.kind, SymKind::Package | SymKind::Class)
-                && s.name == package_name
-        });
+        let has_package = analysis.symbols().types_named(package_name).next().is_some();
         if has_package {
             matches.push((cm.path.display().to_string(), Arc::clone(cm)));
         }
@@ -1440,7 +1440,7 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
     // Collect subs/methods declared inside this package.
     let mut subs: Vec<&file_analysis::Symbol> = analysis
         .symbols()
-        .iter()
+        .every()
         .filter(|s| {
             matches!(s.kind, SymKind::Sub | SymKind::Method)
                 && s.package.as_deref() == Some(package_name)
@@ -1470,20 +1470,20 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
         let params = analysis.params_of(sym);
 
         let bag_default = analysis
-            .sub_return_type_at_arity_ctx(&sym.name, None, Some(&module_index))
+            .sub_return_type_at_arity_ctx(&sym.name, ArgCount::NoCall, Some(&module_index))
             .as_ref()
             .map(file_analysis::format_inferred_type);
         // The label reads every keyed shape as `HashRef`; the shape is the
         // keys, the binder of a value that holds itself, and each list the
         // value holds twice by a name.
         let bag_shape = analysis
-            .sub_return_type_at_arity_ctx(&sym.name, None, Some(&module_index))
+            .sub_return_type_at_arity_ctx(&sym.name, ArgCount::NoCall, Some(&module_index))
             .filter(|t| t.any_node(&mut |t| t.is_shape()))
             .as_ref()
             .map(file_analysis::format_type_shape);
         let mut by_arity = serde_json::Map::new();
         for arity in 0u32..=2 {
-            if let Some(t) = analysis.sub_return_type_at_arity_ctx(&sym.name, Some(arity), Some(&module_index)) {
+            if let Some(t) = analysis.sub_return_type_at_arity_ctx(&sym.name, ArgCount::Exactly(arity), Some(&module_index)) {
                 by_arity.insert(arity.to_string(), serde_json::json!(file_analysis::format_inferred_type(&t)));
             }
         }
@@ -1492,7 +1492,7 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
             .iter()
             .map(|p| {
                 let inferred = analysis
-                    .inferred_type_via_bag_ctx(&p.name, crate::model::witnesses::ReadPoint::position(probe), Some(&module_index))
+                    .variable_type_whole(&p.name, crate::model::witnesses::ReadPoint::position(probe), Some(&module_index))
                     .as_ref()
                     .map(file_analysis::format_inferred_type);
                 serde_json::json!({
@@ -1587,7 +1587,7 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
                 ) {
                     continue;
                 }
-                let Some(t) = analysis.inferred_type_via_bag_ctx(name, crate::model::witnesses::ReadPoint::position(w.span.start), Some(&module_index)) else { continue };
+                let Some(t) = analysis.variable_type_whole(name, crate::model::witnesses::ReadPoint::position(w.span.start), Some(&module_index)) else { continue };
                 vars_in_scope.push(serde_json::json!({
                     "var": name,
                     "type": file_analysis::format_inferred_type(&t),

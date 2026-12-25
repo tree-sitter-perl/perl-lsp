@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use super::WitnessAttachment;
 use crate::model::file_analysis::{
-    CachedModule, CandidateVerdict, CrossFileLookup, FileAnalysis, FileRole, InferredType, MemberEnds, SymKind, Symbol, SymbolId,
+    CachedModule, CandidateVerdict, CrossFileLookup, FileAnalysis, FileRole, InferredType, MemberEnds, SymKind, SymbolTable, Symbol, SymbolId,
 };
 use crate::util::canonical_path::CanonicalPath;
 
@@ -45,6 +45,9 @@ pub struct EdgeReads {
     /// Something stood or fell with a call and no term says which: only the
     /// file's equations say what it answers.
     pub unsaid: std::cell::Cell<bool>,
+    /// What each part of the ways out waits on: one list, however many
+    /// values are held under it.
+    pub(super) parts: std::cell::RefCell<HashMap<crate::model::file_analysis::WayPart, super::solver::listed::Calls>>,
     /// The subs an earlier one of their package and name hides, each with
     /// how many do.
     hidden: std::cell::OnceCell<HashMap<SymbolId, u32>>,
@@ -64,11 +67,11 @@ impl EdgeReads {
     /// What tells `sub` apart where its package and name ask for another: the
     /// first sub of a name takes it (`write_back_sub_return_types`), so all
     /// but one of a package's unnamed subs are told by their place among them.
-    pub(crate) fn told_apart(&self, symbols: &[Symbol], sub: &Symbol) -> Option<String> {
+    pub(crate) fn told_apart(&self, symbols: &SymbolTable, sub: &Symbol) -> Option<String> {
         let hidden = self.hidden.get_or_init(|| {
             let mut met: HashMap<(Option<&str>, &str), u32> = HashMap::new();
             let mut hidden = HashMap::new();
-            for s in symbols.iter().filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method)) {
+            for s in symbols.every().filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method)) {
                 let before = met.entry((s.package.as_deref(), &s.name)).or_default();
                 if *before > 0 {
                     hidden.insert(s.id, *before);
@@ -218,16 +221,11 @@ impl CrossFileLookup for IndexReads<'_> {
     fn is_scoped(&self) -> bool {
         self.inner().is_some_and(|i| i.is_scoped())
     }
-    fn visibility_scope(&self) -> Option<(&std::path::Path, &std::collections::HashSet<String>)> {
-        self.inner().and_then(|i| i.visibility_scope())
+    fn include_scope(&self) -> Option<(&std::path::Path, &std::collections::HashSet<String>)> {
+        self.inner().and_then(|i| i.include_scope())
     }
     fn flat_scope(&self) -> bool {
         self.inner().is_some_and(|i| i.flat_scope())
-    }
-    fn prefetch_refs(&self, paths: &[CanonicalPath]) {
-        if let Some(i) = self.inner() {
-            i.prefetch_refs(paths)
-        }
     }
     fn remember_sweep_consult(
         &self,
@@ -481,9 +479,5 @@ impl CrossFileLookup for IndexReads<'_> {
     ) -> Vec<(String, Arc<CachedModule>)> {
         self.asked("visible_defs_with_prefix", &[prefix]);
         self.inner().map_or_else(Vec::new, |i| i.visible_defs_with_prefix(prefix, visible))
-    }
-    fn defs_with_prefix(&self, prefix: &str) -> Vec<(String, Vec<Arc<CachedModule>>)> {
-        self.asked("defs_with_prefix", &[prefix]);
-        self.inner().map_or_else(Vec::new, |i| i.defs_with_prefix(prefix))
     }
 }

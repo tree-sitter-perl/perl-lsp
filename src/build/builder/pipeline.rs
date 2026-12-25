@@ -149,7 +149,8 @@ fn too_deep_analysis(tree: &Tree, depth: usize) -> FileAnalysis {
             captures: Vec::new(),
             direct: false,
             hints: Vec::new(),
-        }],
+        }]
+        .into(),
         plugin: crate::model::file_analysis::PluginFacts {
             diagnostics: vec![PluginDiagnostic {
                 message: format!(
@@ -315,7 +316,7 @@ fn build_once(tree: &Tree, source: &[u8], plugins: Arc<PluginRegistry>, entry: E
     let fa = build_pass(tree, source, plugins.clone(), entry, &[]);
     let walked: Vec<String> = fa
         .symbols()
-        .iter()
+        .every()
         .filter(|s| s.kind == SymKind::Module && matches!(s.namespace, Namespace::Framework { .. }))
         .map(|s| s.name.clone())
         .filter(|m| plugins.prototypes().any(|p| &p.module == m))
@@ -411,10 +412,10 @@ fn build_pass(
     let mut b = Builder {
         source,
         syntax: &syntax,
-        scopes: Vec::new(),
-        symbols: Vec::new(),
+        scopes: Default::default(),
+        symbols: Default::default(),
         owner_scope: std::collections::HashMap::new(),
-        refs: Vec::new(),
+        refs: Default::default(),
         deferred_var_holds: Vec::new(),
         callback_contracts: std::collections::HashMap::new(),
         runs_now: Vec::new(),
@@ -445,7 +446,6 @@ fn build_pass(
         consts: Default::default(),
         glob_aliases: Vec::new(),
         glob_installs: Vec::new(),
-        var_decls: std::collections::HashMap::new(),
         declared_constants: std::collections::HashMap::new(),
         export_member_sites: Vec::new(),
         exported_subs: Default::default(),
@@ -464,6 +464,8 @@ fn build_pass(
         blessing_packages: std::collections::HashSet::new(),
         scope_stack: Vec::new(),
         scope_opened: vec![u32::MAX; syntax.len()],
+        written_around: Default::default(),
+        scopes_around: Default::default(),
         // Perl's implicit top-level package. Without this seed,
         // top-level scripts (`Mojolicious::Lite` apps, one-off
         // `.pl` files) have `current_package = None` until they
@@ -474,7 +476,7 @@ fn build_pass(
         current_package: Some("main".to_string()),
         next_scope_id: 0,
         next_symbol_id: 0,
-        namespace_ranges: Vec::new(),
+        namespace_ranges: Default::default(),
         open_sections: Default::default(),
         package_regions: Vec::new(),
         plugins,
@@ -494,13 +496,17 @@ fn build_pass(
         provisional_dispatches: Vec::new(),
         gated_emissions: Vec::new(),
         method_call_invocant: std::collections::HashMap::new(),
-        attr_projections: Vec::new(),
+        attr_projections: Default::default(),
         escape_recorded: std::collections::HashMap::new(),
+        run_before: Default::default(),
         control_roles: std::cell::OnceCell::new(),
+        past_exits: Default::default(),
+        taken_before: Default::default(),
         flow_edge_sites: Vec::new(),
         whole_escapes: std::collections::HashSet::new(),
         lexical_copies: Vec::new(),
         place_copies: Vec::new(),
+        copy_escapes: std::collections::HashMap::new(),
         other_copy_outs: std::collections::HashSet::new(),
         alias_groups: std::collections::HashMap::new(),
         alias_writes: Vec::new(),
@@ -538,6 +544,7 @@ fn build_pass(
         method_call_demand: std::collections::HashMap::new(),
         call_refs: std::collections::HashMap::new(),
         element_key_refs: std::collections::HashMap::new(),
+        keyed_reads: Vec::new(),
         held_literals: Vec::new(),
         element_value_keys: Vec::new(),
         call_sites: Vec::new(),
@@ -658,13 +665,7 @@ fn build_pass(
     // innermost one holding the anchor is the callback's body.
     for d in std::mem::take(&mut b.deferred_var_holds) {
         use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-        let scope = b
-            .scopes
-            .iter()
-            .rev()
-            .find(|s| crate::model::file_analysis::contains_point(&s.span, d.at.start))
-            .map(|s| s.id)
-            .unwrap_or(ScopeId(0));
+        let scope = b.scopes.at(d.at.start).map_or(ScopeId(0), |s| s.id);
         // Anchored at the variable's binding site: a write marker at the
         // declaration must not retire the plugin's claim about it.
         let at = b.binding_site_of(&d.variable, scope).unwrap_or(d.at.start);
@@ -825,11 +826,11 @@ fn build_pass(
         // part of one needs a value fact of its own to be worth keeping.
         b.arrow_deref_sites.retain(|s| s.place.path.is_empty() || valued.contains(&*s.place));
         b.arrow_deref_sites.shrink_to_fit();
-        for r in &mut b.refs {
+        for r in b.refs.every_mut() {
             if let RefKind::MethodCall { invocant, .. } | RefKind::FieldAccess { invocant, .. } = &mut r.kind {
                 if let crate::model::conventions::Invocant::Place { name, place } = invocant {
                     if !valued.contains(&**place) {
-                        *invocant = crate::model::conventions::Invocant::Name(name.clone());
+                        *invocant = crate::model::conventions::Invocant::written(name, &crate::model::conventions::PERL_SPELLINGS);
                     }
                 }
             }
@@ -838,14 +839,14 @@ fn build_pass(
 
     let packages = b.package_facts();
     let receiver_owners = crate::model::file_analysis::receiver_owner_sites(
-        b.symbols.iter().map(|s| &s.detail),
-        b.refs.iter().map(|r| &r.binding),
+        b.symbols.every().map(|s| &s.detail),
+        b.refs.every().map(|r| &r.binding),
         &b.gated_emissions,
     );
     let mut fa = FileAnalysis::new(crate::model::file_analysis::FileAnalysisParts {
         scopes: b.scopes,
         symbols: b.symbols,
-        refs: b.refs,
+        refs: b.refs.into_vec(),
         ref_delegates: Default::default(),
         fold_ranges: b.fold_ranges,
         unreadable: b.unreadable,
@@ -913,10 +914,7 @@ impl<'a> Builder<'a> {
             payload: WitnessPayload::Reset,
             span: Span { start: at, end: at },
         });
-        let already = self.bag.iter_attachment(&w.attachment).any(|have| {
-            have.span == w.span && matches!(have.payload, WitnessPayload::Reset)
-        });
-        if !already {
+        if !self.bag.starting_at(&w.attachment, at).any(|have| have.span == w.span && matches!(have.payload, WitnessPayload::Reset)) {
             self.bag.push(w);
         }
     }
@@ -1074,12 +1072,7 @@ impl<'a> Builder<'a> {
         let aliases = std::mem::take(&mut self.glob_aliases);
         let installed: std::collections::HashSet<SymbolId> = aliases.iter().map(|(a, _, _)| *a).collect();
         for (alias, pkg, name) in &aliases {
-            let Some(source) = self.symbols.iter().find(|s| {
-                matches!(s.kind, SymKind::Sub | SymKind::Method)
-                    && !installed.contains(&s.id)
-                    && s.name == *name
-                    && s.package.as_deref() == Some(pkg.as_str())
-            }) else {
+            let Some(source) = self.symbols.callables_in(name, Some(pkg)).find(|s| !installed.contains(&s.id)) else {
                 continue;
             };
             let (source, span) = (source.id, self.symbols[alias.0 as usize].span);
@@ -1101,7 +1094,7 @@ impl<'a> Builder<'a> {
     fn join_glob_installs(&mut self) {
         use crate::model::witnesses::{Effect, Ends, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let mut first: std::collections::HashMap<(Option<String>, String), SymbolId> = std::collections::HashMap::new();
-        for s in self.symbols.iter().filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method)) {
+        for s in self.symbols.every().filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method)) {
             first.entry((s.package.clone(), s.name.clone())).or_insert(s.id);
         }
         let every = super::ArmDemand::runs(crate::model::witnesses::DemandSet::ALL);
@@ -1213,7 +1206,7 @@ impl<'a> Builder<'a> {
         // the index.
         let mut slot_writes: Vec<(String, String, Span, Span)> = Vec::new();
         let mut unowned_writes: Vec<(String, Span, Span, WitnessAttachment)> = Vec::new();
-        for r in &self.refs {
+        for r in self.refs.every() {
             if !matches!((&r.kind, r.access), (RefKind::HashKeyAccess { .. }, AccessKind::Write)) {
                 continue;
             }
@@ -1389,10 +1382,10 @@ impl<'a> Builder<'a> {
         // just synthesized — to `pkg`, so goto-def lands on the data-section
         // definition. Scoped to autoload-backed packages: we only touch refs
         // whose target is one of the freshly minted names.
-        for r in self.refs.iter_mut() {
+        for r in self.refs.every_mut() {
             if matches!(r.kind, RefKind::FunctionCall | RefKind::Bareword) {
                 if r.binding.is_none() && synth_names.contains(&r.target_name) {
-                    let in_pkg = crate::model::file_analysis::namespace_range_at(&self.namespace_ranges, r.span.start)
+                    let in_pkg = self.namespace_ranges.at(r.span.start)
                         .is_some_and(|pr| pr.namespace == pkg);
                     if in_pkg {
                         r.bind_function_package(pkg.clone());

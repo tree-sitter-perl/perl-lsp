@@ -327,6 +327,11 @@ impl<K: Kinds> Value<K> {
         matches!(self, Value::Pending { .. } | Value::Lazy(_))
     }
 
+    /// `NodeMark::Crowded`, of this node.
+    pub(crate) fn is_crowded(&self) -> bool {
+        super::focus::is_crowded(self)
+    }
+
     /// Does any part of this value name a pass (`Pending`)? No answer that
     /// leaves a query does.
     pub fn names_a_pass(&self) -> bool {
@@ -336,14 +341,7 @@ impl<K: Kinds> Value<K> {
     /// The passes this value names, each once.
     pub fn passes_named(&self) -> Vec<u32> {
         let mut passes = Vec::new();
-        self.any_node_marked(crate::solver::shared::NodeMark::Pass, &mut |t| {
-            if let Value::Pending { pass, .. } = t {
-                if !passes.contains(pass) {
-                    passes.push(*pass);
-                }
-            }
-            false
-        });
+        crate::solver::shared::HoldsMark::name_passes(self, &mut passes);
         passes
     }
 
@@ -601,6 +599,11 @@ fn placeholder_value<K: Kinds>(pass: u32) -> Value<K> {
 
 fn placeholder_of<K: Kinds>(s: &v::Held<K>) -> Option<u32> {
     placeholder_in(s.term())
+}
+
+/// Whether `t` stands for a node of a skeleton join.
+pub(super) fn is_placeholder<K: Kinds>(t: &Value<K>) -> bool {
+    placeholder_in(t).is_some()
 }
 
 fn placeholder_in<K: Kinds>(t: &Value<K>) -> Option<u32> {

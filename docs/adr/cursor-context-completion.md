@@ -188,7 +188,7 @@ has the receiver span it hands off to the language-agnostic half:
 
 ```
 sentinel receiver span
-  → expr_type_at_span(span)            // the bag, via the @expr.read.var witness
+  → expr_type_whole(span)            // the bag, via the @expr.read.var witness
   → InferredType::class_name()
   → complete_members_for_class(class)  // ancestor-walk methods + data fields
 ```
@@ -199,6 +199,28 @@ sentinel receiver span
 symbols, and no `new` is synthesized — member access lists real members.
 Members resolve to a class because the cpp pack's `@context.class` tags
 class-body symbols with the class name (`symbol_in_class` reads `package`).
+
+## Method rows
+
+Listing a class's methods is a walk of names; saying what each one returns is
+a solve per method, and on a large class that is all of the time the list
+takes. So the model never types a list: a method's candidate carries its
+`MethodRow` (the class asked, the method, the class declaring it) as
+`CandidateDetail::Method`, for Perl and the packs alike. The last step of
+every list, `finish_method_rows`, does one of two things with the rows it
+kept (`MethodTypes`):
+
+- `PerRow`: the row goes out as `Shop::Cart (from Shop::Base)` with the
+  `MethodRow` in `data`, and `completionItem/resolve` types that one row. For
+  a client whose `completionItem.resolveSupport` names `detail`.
+- `InList`: every row is typed in one pass. For every other client, which
+  shows a row only as it was listed, and for the CLI.
+
+Both read `FileAnalysis::typed_rows`, so a row says the same either way. The
+order of a list never reads a type: `sortText` is the tier, the member's rank
+and its label. A row is typed from the document as it is when the client
+asks, which may be some edits past the list; a closed document leaves the
+row as it was listed.
 
 ## The protocol gate
 

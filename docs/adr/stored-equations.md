@@ -81,11 +81,23 @@ blobs are kept.
 
 ### The surface keeps the same form
 
-A file's surface carries, for every key another file can ask, a digest of
-the key's system (`FileAnalysis::edge_answers`, `StoredRow::digest`):
+Two builds of a file are compared by what they answer: for every key another
+file can ask, a digest of the key's system (`surface::edge_digest`,
+`FileAnalysis::edge_answers`, `Equations`):
 
+- **Only a compare works it out.** Asking every key solves the whole file, a
+  quarter of a first index of Moodle (2026-12-24), and a first index has
+  nothing to compare. The surface holds the stamp of the file's equations;
+  while that stands, nothing was edited. Where it moved and the rest of the
+  surface did not, `ModuleIndex::record_surface_write` digests both builds,
+  the earlier one off its registered copy or stored row, so the record comes
+  before the row is replaced. The record keeps a digest once it has one, and an
+  open document's is worked out as it is recorded, since no copy of a buffer
+  is stored. An earlier build that is gone (another process wrote the row; a
+  landing, whose row is written first) cannot be compared: it reads as a
+  change, so more is redone, never less.
 - One form serves both readers. A store row says what a key answers; the
-  digest says whether that moved. An open document compares surfaces, so an
+  digest says whether that moved. An open document compares digests, so an
   edit to what a sub does with an argument, or to what a slot holds, dirties
   the files that read it.
 - Each system stops at the file's other keys too
@@ -113,12 +125,21 @@ the key's system (`FileAnalysis::edge_answers`, `StoredRow::digest`):
   call as well: an edit that swaps two calls moves no type and no fact, only
   the pairing (formalisms `Solver/Gates.lean`, `held_exact`, `apart_wrong`).
   The calls a system waits on wait on each other, so they are digested
-  together, by what each looks like from the others (`digest_waits`).
-  That tells calls of one file apart and no more, so every waited call is compared,
-  not only those an answer names (`EdgeAnswers::waits`; formalisms
+  with everything else the file says (below), and every waited call is
+  compared, not only those an answer names (`EdgeAnswers::waits`; formalisms
   `Solver/WaitRounds.lean`, `all_compared`).
-- What a system goes on without is part of the surface too
-  (`Surface::assumed`): a fact asked of another file, a receiver a call waits
+- **Each equation is read once a file** (`solver/equations.rs`). The
+  answers name each other: with `$x = $x->m if $y->ok;` on forty lines, the
+  fortieth names the thirty-nine before it. A row written out per question
+  would write them all again, which is the lines squared. So the digest is
+  taken of one table of equations. Each is hashed with its names numbered in
+  the order they stand in it, beside the list of what it holds, and is told
+  by that and the digests of what it holds. Equations that name each other
+  round about are told as one, once, from where the sorted keys first enter
+  them, each by its place there: an edit that moves the way in moves the
+  digest, so more is redone than needed, never less. An equation only the
+  file can say has no digest, nor has anything that reaches it.
+- What a system goes on without is part of the digest too: a fact asked of another file, a receiver a call waits
   on, and how each callable of the file ends (`EdgeReads`).
 - A package's parents are compared in the order they stand, which is the
   order Perl looks a method up in.
@@ -134,21 +155,24 @@ the key's system (`FileAnalysis::edge_answers`, `StoredRow::digest`):
   (`Spell`): an anonymous class goes by its place among the file's. The
   names of a recursion take no part.
 - A key whose row is `Decode`, or whose system gave up (`EdgeReads::unsaid`),
-  has no system to digest. The surface then
-  carries the bag's fingerprint too, so any edit to the file's equations is
+  has no system to digest. The digest then
+  takes in the equations' stamp too, so any edit to the file's equations is
   a change: more is redone than needed, never less.
 - Keys that share one system each write all of it (a file variable every sub
-  writes), which grows with the square of the subs. Past eight times the
+  writes) where solving closes it, since a closed system names nothing the
+  next key could share. That grows with the square of the subs. Past eight times the
   file's own facts (`MOST_COPIES`), counted by what the equations hold
-  (`StoredRow::written`) and not by how many they are, the surface carries the
-  fingerprint in place of the digests, for the same reason: more is redone,
+  (`Equations::written`) and not by how many they are, the stamp stands in
+  place of the digests, for the same reason: more is redone,
   never less.
 - A key the file answers nothing for has the system that asks the index
   that same key, and digests like any other.
 - The keys of one file are asked one after another, and each takes what the
   ones before it answered (`EdgeMemo`). What another file answers keeps one
-  name for the whole file (`Exits`), so an answer that waits on it is taken
-  too. An answer is also found by what it read of how it was asked, as the
+  name for the whole file (`Exits`), and so does all that is said of it: a
+  call on it, a part read of it, a write into it. An answer that waits on it
+  is taken too. No operation is left out by its kind (`Scope::keep_exits`):
+  each one left out makes the next key walk again what led up to it. An answer is also found by what it read of how it was asked, as the
   fold memo finds one (`answer-memo.md` §Shared by recorded reads): the
   subs that read one variable each ask under their own arguments, and what
   was written to it reads none of them. Freed when the file is done.

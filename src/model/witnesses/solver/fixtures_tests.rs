@@ -278,7 +278,7 @@ fn a_lazy_term_is_carried_and_reads_anything() {
         expr: crate::model::witnesses::WitnessAttachment::Expression(crate::model::witnesses::RefIdx(0)),
         slot: None,
         point: None,
-        arity: None,
+        arity: crate::model::witnesses::ArgCount::NoCall,
         demand: None,
         receiver: None,
         args: Default::default(),
@@ -569,17 +569,17 @@ fn a_name_is_spelled_as_its_serde_form() {
     assert_eq!(spelled(1 << 30).as_deref(), Some(r#"{"Pending":{"part":[],"pass":1073741824,"so_far":null}}"#));
 }
 
-/// `Twig` is a `Leaf` and a `Leaf` is a `Node`, each learned from its own
-/// join, and `Twig` never met `Node`: an object of `Leaf` that grows to one of
+/// `Twig` is a `Leaf` and a `Leaf` is a `Node`, but the walk up from `Twig`
+/// ran out before `Node`: an object of `Leaf` that grows to one of
 /// `Node` still rises.
 #[test]
-fn a_class_outranks_the_one_below_it_whichever_pairs_were_asked() {
-    use crate::model::file_analysis::{opaque_text, InferredType as T};
-    let under = |x: &str, y: &str| matches!((x, y), ("Twig", "Leaf" | "Node") | ("Leaf", "Node"));
+fn a_class_outranks_the_one_below_it_whichever_was_told_of_first() {
+    use crate::model::file_analysis::{opaque_text, Ancestry, InferredType as T};
+    let told = |c: &str| Ancestry::of(c, match c { "Twig" => vec!["Leaf".into()], "Leaf" => vec!["Node".into()], _ => vec![] });
     for pairs in [[["Twig", "Leaf"], ["Leaf", "Node"]], [["Leaf", "Node"], ["Twig", "Leaf"]]] {
         let mut s = graph::Store::with_config(graph::SolveConfig { rules: graph::LangRules::PERL, ..graph::SolveConfig::new(&SOLVER_RULES) });
         for pair in pairs {
-            assert!(s.order_classes(&pair.map(String::from), &mut |x, y| under(x, y)));
+            assert!(s.order_classes(pair.map(told).to_vec()));
         }
         let [leaf, node] = ["Leaf", "Node"].map(|c| {
             let t = T::FirstParam { package: c.to_string() };
@@ -587,7 +587,7 @@ fn a_class_outranks_the_one_below_it_whichever_pairs_were_asked() {
             s.force(n)
         });
         assert_eq!(s.join_vals(&leaf, &node), node);
-        assert!(s.rank(&node) > s.rank(&leaf), "asked {pairs:?}: {:?} -> {:?}", s.rank(&leaf), s.rank(&node));
+        assert!(s.rank(&node) > s.rank(&leaf), "told {pairs:?}: {:?} -> {:?}", s.rank(&leaf), s.rank(&node));
     }
 }
 
@@ -596,7 +596,7 @@ fn a_class_outranks_the_one_below_it_whichever_pairs_were_asked() {
 /// takes in.
 #[test]
 fn the_rank_rises_over_every_name_a_join_drops() {
-    use crate::model::file_analysis::{opaque_text, InferredType as T, Mark, ParametricType, RefTagFn, Span};
+    use crate::model::file_analysis::{opaque_text, Ancestry, InferredType as T, Mark, ParametricType, RefTagFn, Span};
     let tag = |row: usize, names: Option<&str>| {
         let p = tree_sitter::Point { row, column: 0 };
         T::RefTagOf { subject: None, site: Span { start: p, end: p }, via: RefTagFn::Ref, of: None, names: names.map(|c| Box::new(T::ClassName(c.into()))) }
@@ -616,6 +616,7 @@ fn the_rank_rises_over_every_name_a_join_drops() {
             s.opaque(&ty::Opaque::of(text, std::sync::Arc::new(t)))
         }
     };
+    let told = |c: &str| Ancestry::of(c, match c { "Twig" => vec!["Leaf".into(), "Node".into()], "Leaf" | "Sib" => vec!["Node".into()], _ => vec![] });
     // `Twig` is a `Leaf`, `Leaf` and `Sib` are each a `Node`. Each value
     // changes the join of those before it, and the last takes in some of
     // them, leaving `arms`.
@@ -625,7 +626,7 @@ fn the_rank_rises_over_every_name_a_join_drops() {
         (1, vec![tag(1, Some("Twig")), tag(2, Some("Sib")), class("Twig"), invocant("Leaf"), instance("Sib"), class("Node")]),
     ] {
         let mut s = graph::Store::with_config(graph::SolveConfig { rules: graph::LangRules { class_name_is_class: true, ..graph::LangRules::PERL }, ..graph::SolveConfig::new(&SOLVER_RULES) });
-        assert!(s.order_classes(&["Twig", "Leaf", "Sib", "Node"].map(String::from), &mut |x, y| matches!((x, y), ("Twig", "Leaf" | "Node") | ("Leaf" | "Sib", "Node"))));
+        assert!(s.order_classes(["Twig", "Leaf", "Sib", "Node"].map(told).to_vec()));
         let mut acc = graph::Val::default();
         for step in steps {
             let shown = format!("{step:?}");
@@ -636,6 +637,47 @@ fn the_rank_rises_over_every_name_a_join_drops() {
             acc = more;
         }
         assert_eq!(acc.arms.len(), arms, "{acc:?}");
+    }
+}
+
+/// A class takes in every one below it, whichever is met first. Two that
+/// inherit from each other stay two, and unrelated ones stay apart.
+#[test]
+fn a_class_takes_in_those_below_it_before_or_after() {
+    use crate::model::file_analysis::Ancestry;
+    let above = |c: &str| -> Vec<String> {
+        let above: &[&str] = match c {
+            "Twig" => &["Leaf", "Node"],
+            "Leaf" | "Sib" => &["Node"],
+            "Ring1" => &["Ring2", "Node"],
+            "Ring2" => &["Ring1", "Node"],
+            _ => &[],
+        };
+        above.iter().map(|c| c.to_string()).collect()
+    };
+    for (met, left) in [
+        (&["Twig", "Leaf", "Sib", "Node"][..], &["Node"][..]),
+        (&["Node", "Other", "Twig", "Leaf"], &["Node", "Other"]),
+        (&["Twig", "Sib", "Leaf"], &["Leaf", "Sib"]),
+        (&["Ring1", "Ring2"], &["Ring1", "Ring2"]),
+        (&["Ring1", "Node", "Ring2"], &["Node"]),
+    ] {
+        for turned in [false, true] {
+            let mut s = graph::Store::new(&SOLVER_RULES);
+            assert!(s.order_classes(met.iter().map(|c| Ancestry::of(c, above(c))).collect()));
+            let mut met = met.to_vec();
+            if turned {
+                met.reverse();
+            }
+            let mut acc = graph::Val::default();
+            for c in &met {
+                let n = s.class(c);
+                let v = s.force(n);
+                acc = s.join_vals(&acc, &v);
+            }
+            let held: Vec<graph::Arm> = left.iter().map(|c| graph::Arm::Class((*c).into())).collect();
+            assert_eq!(acc.arms.to_vec(), held, "{met:?}");
+        }
     }
 }
 

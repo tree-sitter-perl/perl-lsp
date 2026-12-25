@@ -1467,6 +1467,19 @@ fn moose_isa_string_union_is_not_a_class() {
 }
 
 #[test]
+fn moose_isa_string_union_of_containers_is_neither() {
+    // Perl reads the `|` inside the first name's argument, so the first
+    // name alone answered: a hash, where the value may be an array.
+    for isa in [
+        "HashRef[Zed]|ArrayRef[Zed]",
+        "HashRef[Zed]|Undef",
+    ] {
+        let fa = build_fa(&format!("package M;\nuse Moose;\nhas u => (is=>'ro', isa=>'{isa}');\n1;\n"));
+        assert_eq!(fa.sub_return_type_at_arity("u", Some(0)), Some(InferredType::Unknown), "{isa}");
+    }
+}
+
+#[test]
 fn moose_isa_string_shares_the_bareword_vocabulary() {
     // The quoted spelling is re-parsed and folded through the SAME
     // vocabulary and the same parameter walk as the bareword constructor,
@@ -1615,8 +1628,8 @@ fn gated_content_is_declared_to_rows_and_surface() {
     assert!(seeds.held.iter().any(|n| n == "name"), "a held row");
     assert!(!seeds.syms.iter().any(|s| s.name == "name"), "no base row");
     assert_ne!(
-        crate::model::surface::Surface::project(&a),
-        crate::model::surface::Surface::project(&b),
+        crate::model::surface::Shown::of(&a),
+        crate::model::surface::Shown::of(&b),
         "a gated-only edit is a cross-file change"
     );
 }

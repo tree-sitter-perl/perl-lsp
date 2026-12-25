@@ -16,22 +16,16 @@ use super::*;
 /// module's bag). Callers don't branch on "is this local".
 pub fn query_sub_return_type(
     bag: &WitnessBag,
-    symbols: &[crate::model::file_analysis::Symbol],
+    symbols: &crate::model::file_analysis::SymbolTable,
     sub_name: &str,
-    arity_hint: Option<u32>,
+    arity_hint: ArgCount,
     receiver: Option<InferredType>,
     context: Option<&BagContext>,
 ) -> Option<InferredType> {
     let reg = ReducerRegistry::with_defaults();
     // Local-symbol query first — `ReturnExprReducer` picks up any
     // arity-discriminated `UnionOnArgs` on the matching sym.
-    let local_sym = symbols.iter().find(|s| {
-        s.name == sub_name
-            && matches!(
-                s.kind,
-                crate::model::file_analysis::SymKind::Sub | crate::model::file_analysis::SymKind::Method
-            )
-    });
+    let local_sym = symbols.callables_named(sub_name).next();
     if let Some(sym) = local_sym {
         let att = WitnessAttachment::Symbol(sym.id);
         let q = ReducerQuery::new(&att, context)
@@ -40,7 +34,7 @@ pub fn query_sub_return_type(
             .with_args(crate::model::witnesses::CallArgs::passed(Vec::new(), arity_hint));
         match reg.query(bag, &q) {
             ReducedValue::Type(t) => return Some(t),
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => {}
+            ReducedValue::Effects(_) | ReducedValue::None => {}
         }
         // Cross-symbol dispatch within the sym's class (Mojo::Base
         // getter+writer share a name; at arity=1 the writer's answer is
@@ -56,10 +50,11 @@ pub fn query_sub_return_type(
             //
             // The default stands in for a receiver; no call passed it, so it
             // binds no argument window (`$obj` of a plain `sub` is no
-            // `ClassName(class)` for being asked about by name).
-            let args = match receiver {
-                Some(_) => crate::model::witnesses::CallArgs::passed(Vec::new(), arity_hint),
-                None => crate::model::witnesses::CallArgs::default(),
+            // `ClassName(class)` for being asked about by name), and what it
+            // stands for is the first value the call counted.
+            let (args, arity_hint) = match receiver {
+                Some(_) => (crate::model::witnesses::CallArgs::passed(Vec::new(), arity_hint), arity_hint),
+                None => (crate::model::witnesses::CallArgs::default(), arity_hint.after_first()),
             };
             let effective_receiver = receiver
                 .clone()
@@ -70,7 +65,7 @@ pub fn query_sub_return_type(
                 .with_args(args);
             match reg.query(bag, &q) {
                 ReducedValue::Type(t) => return Some(t),
-                ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => {}
+                ReducedValue::Effects(_) | ReducedValue::None => {}
             }
         }
     }
@@ -91,7 +86,7 @@ pub fn query_ends(bag: &WitnessBag, attachment: &WitnessAttachment, context: Opt
     let q = ReducerQuery::new(attachment, context);
     match ReducerRegistry::with_defaults().query(bag, &q) {
         ReducedValue::Effects(e) => e,
-        ReducedValue::Type(_) | ReducedValue::FactMap(_) | ReducedValue::None => Ends::all(),
+        ReducedValue::Type(_) | ReducedValue::None => Ends::all(),
     }
 }
 
@@ -126,7 +121,7 @@ pub fn query_declared_bound(bag: &WitnessBag, ctx: &BagContext, att: &WitnessAtt
     let q = ReducerQuery::new(edge, Some(ctx));
     match ReducerRegistry::with_defaults().query(bag, &q) {
         ReducedValue::Type(t) => Some(t),
-        ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+        ReducedValue::Effects(_) | ReducedValue::None => None,
     }
 }
 
@@ -144,6 +139,31 @@ pub fn query_place_type(
         // No value where emptiness is no proof is no answer, unless the
         // name is bound to nothing there: reading that dies.
         .filter(|t| !t.is_never() || ctx.iteration.empty_is_proof || bag.unbound_at(&WitnessAttachment::Place(Box::new(place.clone())), point))
+}
+
+/// What the argument array `args` holds first at `point` when its sub is
+/// called on `object`: the object while nothing has moved the front, and
+/// whatever each `shift`, `splice`, `unshift` or write before `point` leaves
+/// there.
+pub fn query_front_argument(
+    bag: &WitnessBag,
+    ctx: &BagContext,
+    args: &crate::model::file_analysis::Binding,
+    object: InferredType,
+    point: ReadPoint,
+) -> Option<InferredType> {
+    let crate::model::file_analysis::Binding::Arguments(callable) = args else { return None };
+    let owner = ctx.scopes.get(callable.0 as usize)?.owner?;
+    let att = WitnessAttachment::Place(Box::new(crate::model::file_analysis::Place::variable(args.clone())));
+    let q = ReducerQuery::new(&att, Some(ctx))
+        .at(Some(point))
+        .with_receiver(Some(object))
+        .with_args(super::reducers::CallArgs::passed(Vec::new(), ArgCount::AtLeast(0)));
+    let q = q.entering(bag, owner)?;
+    match ReducerRegistry::with_defaults().query(bag, &q) {
+        ReducedValue::Type(t) => t.element(0, ctx),
+        ReducedValue::Effects(_) | ReducedValue::None => None,
+    }
 }
 
 /// `query_place_type` with each method invocant it holds left as the
@@ -165,7 +185,7 @@ pub fn query_place_value(
         .at(Some(point));
     match ReducerRegistry::with_defaults().query_value(bag, &q, reads) {
         ReducedValue::Type(t) => Some(t),
-        ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+        ReducedValue::Effects(_) | ReducedValue::None => None,
     }
 }
 
@@ -178,7 +198,7 @@ fn query_variable_place_value(
 ) -> Option<InferredType> {
     let reg = ReducerRegistry::with_defaults();
     let mut state = QueryState::new();
-    let t = reg.query_variable_place(bag, ctx, place, Some(point), None, &mut state);
+    let t = reg.query_variable_part(bag, ctx, place, Some(point), None, reads, &mut state);
     state
         .answer_type(t, &crate::model::file_analysis::Unordered, "Variable")
         .map(|t| reg.force_leaving(bag, Some(ctx), &mut state, t, reads))

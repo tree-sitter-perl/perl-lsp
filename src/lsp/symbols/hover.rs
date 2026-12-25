@@ -38,7 +38,7 @@ pub fn pack_hover_markdown(
             let recv_ty = r
                 .member_site()
                 .and_then(|m| m.invocant_span)
-                .and_then(|sp| analysis.expr_type_at_span(sp, Some(midx)));
+                .and_then(|sp| analysis.expr_type_whole(sp, Some(midx)));
             let receiver_in =
                 |cn: &str| recv_ty.as_ref().and_then(|t| analysis.receiver_in_class(t, cn, Some(midx)));
             // A cross-file method's declaration is the projection's
@@ -138,9 +138,7 @@ fn cross_file_member_hover(
 ) -> Option<String> {
     let cached = midx.candidate_defining_sub_in_package(defining, defining, member)?;
     let whole = midx.whole_present(&cached);
-    let sym = whole.symbols().iter().find(|s| {
-        s.name == member && matches!(s.kind, FaSymKind::Sub | FaSymKind::Method) && s.package.as_deref() == Some(defining)
-    })?;
+    let sym = whole.symbols().callables_in(member, Some(defining)).next()?;
     let text = crate::util::text::read_source(&cached.path).ok()?;
     let fname = cached.path.file_name().and_then(|f| f.to_str()).unwrap_or("");
     let mut out = render_symbol_hover(sym, &text, &sym.span.start, language, &whole, sym.span.start, Some(midx), Some(via));
@@ -173,12 +171,12 @@ fn render_candidate_hover(
     let sym_at = |a: &FileAnalysis| -> Option<usize> {
         let at = |s: &crate::model::file_analysis::Symbol| s.selection_span.start == loc.span.start;
         a.symbols()
-            .iter()
+            .every()
             .position(|s| at(s) && Some(s.name.as_str()) == named)
-            .or_else(|| a.symbols().iter().position(at))
+            .or_else(|| a.symbols().every().position(at))
             .or_else(|| {
                 a.symbols()
-                    .iter()
+                    .every()
                     .position(|s| s.selection_span.start.row == loc.span.start.row
                         && crate::model::file_analysis::contains_point(&s.selection_span, loc.span.start))
             })
@@ -188,8 +186,12 @@ fn render_candidate_hover(
         let source = cs.origin_source()?;
         if let Some(i) = sym_at(analysis) {
             let sym = &analysis.symbols()[i];
+            // A call's label names what the call passes, which the
+            // declaration takes: no write after it moves that.
+            let label = analysis.ref_at(cs.cursor()).is_some_and(|r| matches!(r.kind, RefKind::HashKeyAccess { .. }));
+            let read = if label { sym.selection_span.start } else { cs.cursor() };
             return Some(render_symbol_hover(
-                sym, source, &sym.span.start, language, analysis, value_point(analysis, cs.cursor()), module_index,
+                sym, source, &sym.span.start, language, analysis, value_point(analysis, read), module_index,
                 call(sym)?,
             ));
         }
@@ -270,6 +272,7 @@ fn render_symbol_hover(
     module_index: Option<&dyn crate::model::file_analysis::CrossFileLookup>,
     via: Option<&CallView<'_>>,
 ) -> String {
+    let sym = analysis.value_declared_with(sym);
     let doc = |out: &mut String| {
         if let Some(d) = sym.doc() {
             out.push_str("\n\n");
@@ -520,7 +523,7 @@ fn member_hover_on(
     // template arguments refine a param-shaped return), else asked of `cn`,
     // so a receiver-relative return (php's `static`) names it.
     let call_returns = || {
-        recv.and_then(|t| analysis.member_value_type(t, field, Some(midx), None))
+        recv.and_then(|t| analysis.member_value_type(t, field, Some(midx), crate::model::witnesses::ArgCount::NoCall))
             .or_else(|| analysis.find_method_return_type(cn, field, Some(midx), None))
             .and_then(Shown::known)
     };

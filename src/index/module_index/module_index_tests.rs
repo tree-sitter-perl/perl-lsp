@@ -147,6 +147,42 @@ fn symbols_present_rehydrates_evicted_symbols_never_absence_by_eviction() {
     );
 }
 
+/// A member list reads a class's fields out of every file declaring it, and a
+/// field is a symbol: a whole copy would fill the cache with type facts nobody
+/// reads and push out the copies the next file needs.
+#[test]
+fn listing_a_classs_fields_loads_no_type_facts() {
+    use crate::index::pack_bag_cache::PackBagCache;
+    use crate::model::file_analysis::{Acquire, CrossFileLookup, Residency};
+    use std::sync::Mutex;
+    let full = parse_source_to_cached("use v5.38; use feature 'class';\nclass Widget {\n    field $size;\n    method grow { return 1 }\n}\n1;\n", "Widget");
+    let asked: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let (log, stored) = (asked.clone(), full.analysis.clone());
+    let cache = Arc::new(PackBagCache::new(8 * 1024 * 1024, move |_p: &std::path::Path, want_bag: bool| {
+        log.lock().unwrap().push(want_bag);
+        let mut copy = (*stored).clone();
+        if !want_bag {
+            copy.evict_to(Residency::RowsOnly);
+        }
+        Ok(copy)
+    }));
+    let idx = ModuleIndex::new_for_cli().with_bag_cache(cache);
+    let mut stripped = (*full.analysis).clone();
+    stripped.evict_to(Residency::Skeleton);
+    idx.insert_cache("Widget", Some(Arc::new(CachedModule::new(full.path.clone(), Arc::new(stripped)))));
+    assert!(!idx.visible_def_candidates("Widget", Acquire::Held).is_empty(), "the class's file is a candidate");
+
+    let asker = parse_source_to_cached("1;\n", "Asker").analysis.clone();
+    let fields: Vec<String> = asker
+        .complete_members_for_class("Widget", Some(&idx), None, true, None)
+        .into_iter()
+        .map(|c| c.label)
+        .filter(|l| l.contains("size"))
+        .collect();
+    assert_eq!(fields, ["$size"]);
+    assert!(!asked.lock().unwrap().contains(&true), "loads that wanted type facts: {:?}", asked.lock().unwrap());
+}
+
 /// The refs-axis reader's resident fast path: a bag-only-evicted copy (the
 /// @INC strip leaves refs AND symbols resident) answers with the resident
 /// arc — no decode. The panicking loader is the proof.
@@ -165,7 +201,7 @@ fn refs_present_answers_resident_when_only_bag_evicted() {
     let cached = Arc::new(CachedModule::new(full.path.clone(), Arc::new(bag_only)));
     let got = idx.refs_present(&cached);
     assert!(Arc::ptr_eq(&got, &cached.analysis), "rows-resident copy answers resident");
-    assert!(!got.refs().is_empty(), "refs axis is populated on the fast path");
+    assert!(got.refs().len() > 0, "refs axis is populated on the fast path");
 }
 
 /// The absence-as-answer tripwire for the refs axis: a WORKSPACE-strip copy
@@ -816,7 +852,7 @@ fn closed_dep_return_type_resolves_through_enriched_overlay() {
     // retries through the enrichment overlay, and resolves Widget.
     let t = a
         .analysis
-        .sub_return_type_at_arity_ctx("make", None, Some(&idx))
+        .sub_return_type_at_arity_ctx("make", crate::model::witnesses::ArgCount::NoCall, Some(&idx))
         .expect("enriched overlay must fill the closed-dep chain");
     assert_eq!(
         t.class_name().as_deref(),
@@ -862,7 +898,7 @@ fn enrichment_cycle_terminates_and_declines_deterministically() {
     );
     let t = consumer
         .analysis
-        .sub_return_type_at_arity_ctx("bfn", None, Some(&idx))
+        .sub_return_type_at_arity_ctx("bfn", crate::model::witnesses::ArgCount::NoCall, Some(&idx))
         .expect("cycle must not block the resolvable leg");
     assert_eq!(t.class_name().as_deref(), Some("AObj"));
 }
@@ -900,7 +936,6 @@ fn enriched_present_default_is_the_raw_bag() {
             refs_present,
             ref_candidate_paths,
             ref_indexed_paths,
-            prefetch_refs,
             cached_by_path,
             module_has_symbol,
             search_roots,
@@ -908,7 +943,7 @@ fn enriched_present_default_is_the_raw_bag() {
             workspace_root_path,
             module_path_cached,
             is_scoped,
-            visibility_scope,
+            include_scope,
             flat_scope,
             for_each_cached_file, for_each_class_name,
             for_each_workspace_file,
@@ -918,7 +953,6 @@ fn enriched_present_default_is_the_raw_bag() {
             includers_of,
             complete_module_names,
             visible_defs_with_prefix,
-            defs_with_prefix,
         );
         fn get_cached(&self, _m: &str, _acquire: Acquire) -> Option<Arc<CachedModule>> {
             Some(Arc::clone(&self.0))
@@ -1346,6 +1380,59 @@ fn a_save_dirties_the_files_that_read_the_registered_copy() {
     assert_eq!(idx.register_workspace_resident(widget.clone(), Arc::new(new())).verdict, SurfaceVerdict::Unchanged);
 }
 
+/// A first index solves nothing of what a file answers. The first edit
+/// works that out from the row the index stored: one that keeps every
+/// answer dirties nobody, one that moves a return its readers. A row that
+/// is no longer that build's (another process wrote it) says nothing, so
+/// the same harmless edit dirties them too.
+#[test]
+fn the_first_edit_after_an_index_is_compared_with_the_stored_build() {
+    use crate::index::pack_bag_cache::PackBagCache;
+    use crate::model::surface::SurfaceVerdict;
+    let (widget, reader) = (PathBuf::from("/fake/first/Widget.pm"), PathBuf::from("/fake/first/x.pl"));
+    let widget_with = |body: &str| build_fa(&format!("package Widget;\nsub new {{ bless {{}}, shift }}\nsub base {{ {body} }}\n1;\n"));
+    let edited = |stored: &str, body: &str| {
+        let row = Arc::new(widget_with(stored));
+        let idx = ModuleIndex::new_for_cli().with_bag_cache(Arc::new(PackBagCache::new(8 * 1024 * 1024, move |_: &std::path::Path, _: bool| Ok((*row).clone()))));
+        register_stripped(&idx, widget.clone(), widget_with("return 1"));
+        register_stripped(&idx, reader.clone(), build_fa("use Widget;\nmy $r = Widget->new->base;\n"));
+        let recorded = idx.core.freshness.mark_of(&widget).expect("recorded");
+        assert_eq!(recorded.answers, None, "a first index solves nothing");
+        let sd = idx.register_workspace_resident(widget.clone(), Arc::new(widget_with(body)));
+        (sd.verdict, sd.dirty.contains(&reader))
+    };
+    let noted = "my $n = 1; return $n";
+    assert_eq!(edited("return 1", noted), (SurfaceVerdict::Unchanged, false));
+    assert_eq!(edited("return 1", "return 'a'"), (SurfaceVerdict::Changed, true));
+    assert_eq!(edited("return []", noted), (SurfaceVerdict::Changed, true));
+}
+
+/// Cost: an edit is compared with the build before it by working out both, so
+/// each sub more of the file costs the same however many it has, though each
+/// calls the one before it and writes a slot the next one reads. 78 questions
+/// a sub, 39 for each build.
+#[test]
+fn comparing_an_edit_costs_each_sub_the_same() {
+    let work = |subs: usize| {
+        let file = |first: &str| {
+            let chain: String = (1..subs)
+                .map(|i| format!("sub s{i} {{ my $s = shift; $s->{{k{i}}} = $s->{{k{p}}}; return $s->s{p}($_[0]) }}\n", p = i - 1))
+                .collect();
+            Arc::new(build_fa(&format!("package P;\nsub new {{ bless {{}}, shift }}\nsub s0 {{ my $s = shift; $s->{{k0}} = {first}; return 1 }}\n{chain}1;\n")))
+        };
+        let path = PathBuf::from("/fake/cost/P.pm");
+        let idx = ModuleIndex::new_for_test();
+        let _ = idx.register_workspace_resident(path.clone(), file("1"));
+        let edited = file("'a'");
+        let before = crate::model::witnesses::query_rec_bodies();
+        let verdict = idx.register_workspace_resident(path, edited).verdict;
+        assert_eq!(verdict, crate::model::surface::SurfaceVerdict::Changed);
+        crate::model::witnesses::query_rec_bodies() - before
+    };
+    let (few, some, many) = (work(4), work(8), work(16));
+    assert_eq!((some - few, many - some), (4 * 78, 8 * 78));
+}
+
 /// didClose reconcile: consumers flip back to the indexed disk copy, so
 /// `mark_doc_closed` re-records it (Changed when the buffer died with an
 /// unsaved contract change) and background writes own the record again.
@@ -1386,6 +1473,25 @@ fn close_reconciles_the_disk_record() {
             .verdict,
         SurfaceVerdict::Unchanged
     );
+}
+
+/// An edit's surface is worked out off the store lock, so the file can close
+/// before it lands. The record stays the disk copy's.
+#[test]
+fn a_buffer_surface_that_lands_after_the_close_is_dropped() {
+    use crate::index::module_index::SurfaceWrite;
+    use crate::model::surface::SurfaceVerdict;
+    let idx = ModuleIndex::new_for_test();
+    let path = PathBuf::from("/fake/prov/Late.pm");
+    let disk = || build_fa("package Late;\nsub base { 1 }\n1;\n");
+    idx.mark_doc_open(&path);
+    let _ = idx.register_workspace_resident(path.clone(), Arc::new(disk()));
+    idx.mark_doc_closed(&path);
+
+    let buffer = build_fa("package Late;\nsub base { 1 }\nsub unsaved { 2 }\n1;\n");
+    let late = idx.record_and_dirty(&path, &buffer, SurfaceWrite::OpenDoc);
+    assert_eq!((late.verdict, late.dirty.len()), (SurfaceVerdict::Unchanged, 0));
+    assert_eq!(idx.record_and_dirty(&path, &disk(), SurfaceWrite::Background).verdict, SurfaceVerdict::Unchanged);
 }
 
 /// D2 drift pin: a plugin-carrying module resolved VIA THE RESOLVER THREAD
@@ -1647,7 +1753,7 @@ fn register_stripped(idx: &ModuleIndex, path: PathBuf, fa: crate::model::file_an
 }
 
 /// Re-registering one file must not wipe a same-named sibling's edges
-/// (`purge_module` used to drop the loser's contributions with no replay).
+/// (a purge by name alone would drop the loser's contributions).
 /// The sibling here is SYMBOL-EVICTED, so the re-feed exercises the
 /// path-keyed name-record replay, not a live symbol scan.
 #[test]
@@ -1722,85 +1828,109 @@ fn reregister_sheds_dropped_package_names() {
 
 // ---- Reverse-index bucket contracts ----
 //
-// `ModuleBucket` replaced a `Vec<String>` whose per-insert linear scan made
-// bulk feeds quadratic in bucket size, and `purge_module` gained a
-// never-fed guard because its sweep is O(every bucket of every map). Both
-// are performance changes whose FAILURE MODE is silent wrong answers — a
-// dropped edge, or a stale one that survives a purge — so the contracts
-// they rest on are pinned here.
+// The failure mode of all of these is a silent wrong answer: a dropped edge,
+// or a stale one that outlives its file.
 
 #[test]
-fn a_bucket_dedups_and_keeps_first_fed_order() {
+fn a_bucket_lists_a_module_once_until_its_last_file_leaves() {
     use crate::index::module_index::ModuleBucket;
-    let mut b = ModuleBucket::default();
-    b.insert("B");
-    b.insert("A");
-    b.insert("B"); // re-feed must not grow the bucket
-    assert_eq!(b.as_slice(), &["B".to_string(), "A".to_string()]);
-    b.remove("B");
-    assert_eq!(b.as_slice(), &["A".to_string()]);
-    assert!(!b.is_empty());
-    b.remove("A");
-    assert!(b.is_empty());
+    // 3 stays a list, 200 becomes a tree: `new`, declared by every module of
+    // a workspace, lives far past the switch.
+    for n in [3, 200] {
+        let mut b = ModuleBucket::default();
+        for i in (0..n).rev() {
+            b.add(&format!("M{i:03}"));
+        }
+        b.add("M001");
+        let all: Vec<String> = (0..n).map(|i| format!("M{i:03}")).collect();
+        assert_eq!(b.to_vec(), all, "each once, in name order");
+        assert_eq!((b.files("M001"), b.files("M002")), (2, 1));
+        b.remove("M001");
+        assert!(b.contains("M001"), "its other file still says so");
+        b.remove("M001");
+        assert!(!b.contains("M001"));
+        b.remove("M001");
+        b.add("M001");
+        assert_eq!(b.files("M001"), 1, "a removal of nothing owes nothing");
+        for m in &all {
+            b.remove(m);
+        }
+        assert!(b.is_empty());
+    }
 }
 
 #[test]
-fn a_bucket_still_dedups_past_the_set_threshold() {
-    // The membership set materializes only once a bucket is big enough for
-    // the scan to cost more than the hash. Crossing that boundary must not
-    // change behavior — the worst real bucket (`new`, declared by every
-    // module in the workspace) lives far past it.
-    use crate::index::module_index::ModuleBucket;
-    let mut b = ModuleBucket::default();
-    for i in 0..200 {
-        b.insert(&format!("M{i}"));
-    }
-    assert_eq!(b.as_slice().len(), 200);
-    for i in 0..200 {
-        b.insert(&format!("M{i}")); // every one a duplicate
-    }
-    assert_eq!(b.as_slice().len(), 200, "re-feed grew a set-backed bucket");
-    b.remove("M150");
-    assert_eq!(b.as_slice().len(), 199);
-    b.insert("M150"); // removed from the set too, so it can come back
-    assert_eq!(b.as_slice().len(), 200);
-}
-
-#[test]
-fn purge_reaches_every_edge_a_publication_created() {
-    // The never-fed guard makes `purge_module` a no-op for a module with no
-    // edges. If ANY write path published edges without marking, the guard
-    // would skip a module that does have them and the stale edge would
-    // outlive its file — which is why the spec/children writes go through
-    // `publish_*` rather than touching the maps directly.
+fn a_pack_class_s_edges_are_the_last_ones_its_file_said() {
     use crate::index::module_index::ModuleEdgeIndexes;
     let edges = ModuleEdgeIndexes::new();
-    edges.publish_spec("Primary", "Spec::Impl");
-    edges.publish_child("Base", "Derived");
-    assert!(!edges.specs_for("Primary").is_empty());
-    assert!(!edges.children_of("Base").is_empty());
+    let path = PathBuf::from("/fake/a.cpp");
+    edges.file_pack_class("Impl", &path, &["Base".to_string()], &["Primary"]);
+    assert_eq!(edges.children_of("Base"), ["Impl"]);
+    assert_eq!(edges.specs_for("Primary"), ["Impl"]);
+    edges.file_pack_class("Impl", &path, &["Other".to_string()], &[]);
+    assert!(edges.children_of("Base").is_empty() && edges.specs_for("Primary").is_empty());
+    assert_eq!(edges.children_of("Other"), ["Impl"]);
+    edges.retract("Never::Filed", &path);
+    edges.retract("Impl", &PathBuf::from("/fake/b.cpp"));
+    assert_eq!(edges.children_of("Other"), ["Impl"], "another name's or file's departure is not this one's");
+    edges.retract("Impl", &path);
+    assert!(edges.snapshot().is_empty(), "{:?}", edges.snapshot());
+}
 
-    edges.purge_module("Spec::Impl");
-    edges.purge_module("Derived");
-    assert!(
-        edges.specs_for("Primary").is_empty(),
-        "a directly-published spec edge survived its module's purge",
-    );
-    assert!(
-        edges.children_of("Base").is_empty(),
-        "a directly-published child edge survived its module's purge",
-    );
+/// A file of many packages (an XS-declarations file lists a thousand) holds
+/// each name once, under the package that says it. What no package of the
+/// file owns goes under the first: one name is enough to reach the file.
+#[test]
+fn a_project_file_s_edges_are_filed_under_the_package_that_says_them() {
+    let src = "package A;\nour @ISA = ('Base::A');\nour @EXPORT_OK = ('shown');\nsub a1 {}\nsub shared {}\n\
+               package B;\nour @ISA = ('Base::B');\nsub shared {}\nsub b1 {}\n*{'Else::put'} = sub { 1 };\n1;\n";
+    let idx = ModuleIndex::new_for_test();
+    idx.register_workspace_module(PathBuf::from("/tmp/perl_lsp_filed_AB.pm"), Arc::new(build_fa(src)));
+    assert_eq!(idx.modules_with_symbol("a1"), ["A"]);
+    assert_eq!(idx.modules_with_symbol("b1"), ["B"]);
+    assert_eq!(idx.modules_with_symbol("shared"), ["A", "B"]);
+    assert_eq!(idx.modules_with_parent("Base::A"), ["A"]);
+    assert_eq!(idx.modules_with_parent("Base::B"), ["B"]);
+    assert_eq!(idx.modules_providing_package("B"), ["B"]);
+    assert_eq!(idx.modules_providing_package("Else"), ["A"]);
+    assert_eq!(idx.modules_with_symbol("shown"), ["A"]);
+    // The export list is the file's, whichever package a caller `use`s.
+    assert_eq!(idx.find_exporters("shown"), ["A", "B"]);
+
+    // A dependency is reached by the one name the map placed it under.
+    let dep = ModuleIndex::new_for_test();
+    dep.insert_cache("A", Some(parse_source_to_cached(src, "A")));
+    assert_eq!(dep.modules_with_symbol("b1"), ["A"]);
+    assert_eq!(dep.modules_with_parent("Base::B"), ["A"]);
+    assert_eq!(dep.find_exporters("shown"), ["A"]);
 }
 
 #[test]
-fn purging_a_never_fed_module_is_a_no_op_not_a_wipe() {
-    use crate::index::module_index::ModuleEdgeIndexes;
-    let edges = ModuleEdgeIndexes::new();
-    edges.publish_child("Base", "Derived");
-    // A name nothing ever fed: the guard skips the sweep, and the sweep
-    // skipping must not be observable as lost edges for OTHER modules.
-    edges.purge_module("Never::Fed");
-    assert_eq!(edges.children_of("Base"), vec!["Derived".to_string()]);
+fn a_file_that_leaves_a_package_takes_only_its_own_edges() {
+    let idx = ModuleIndex::new_for_test();
+    let (a, b) = (PathBuf::from("/tmp/perl_lsp_leave_a.pm"), PathBuf::from("/tmp/perl_lsp_leave_b.pm"));
+    idx.register_workspace_module(a.clone(), Arc::new(build_fa("package Shop;\nsub both {}\nsub only_a {}\n1;\n")));
+    idx.register_workspace_module(b.clone(), Arc::new(build_fa("package Shop;\nsub both {}\nsub only_b {}\n1;\n")));
+    let shop = |idx: &ModuleIndex| ["both", "only_a", "only_b"].map(|n| idx.modules_with_symbol(n) == ["Shop"]);
+    let slot = |idx: &ModuleIndex| idx.module_path_cached("Shop").map(|p| p.as_path().to_path_buf());
+    assert_eq!(shop(&idx), [true, true, true]);
+    assert_eq!(slot(&idx), Some(a.clone()), "the smaller path wins the name");
+
+    // Edited out of the package, then back in without its own sub.
+    idx.register_workspace_module(a.clone(), Arc::new(build_fa("package Elsewhere;\nsub both {}\n1;\n")));
+    assert_eq!(shop(&idx), [false, false, true], "`both` is Elsewhere's too now");
+    assert_eq!(idx.modules_with_symbol("both"), ["Elsewhere", "Shop"]);
+    assert_eq!(slot(&idx), Some(b.clone()));
+    idx.register_workspace_module(a.clone(), Arc::new(build_fa("package Shop;\nsub both {}\n1;\n")));
+    assert_eq!(shop(&idx), [true, false, true]);
+    assert_eq!(slot(&idx), Some(a.clone()));
+
+    idx.unregister_workspace_path(&a);
+    assert_eq!(shop(&idx), [true, false, true]);
+    assert_eq!(slot(&idx), Some(b.clone()));
+    idx.unregister_workspace_path(&b);
+    assert_eq!(shop(&idx), [false, false, false]);
+    assert_eq!(slot(&idx), None);
 }
 
 // ---- the resolution session (docs/adr/resolution-session.md) ----
@@ -1882,7 +2012,7 @@ fn a_remembered_candidate_answer_reads_what_its_consult_read() {
         let att = WitnessAttachment::returns_of("Prov".to_string(), "me".to_string());
         let q = ReducerQuery::new(&att, Some(&ctx))
             .with_receiver(Some(InferredType::ClassName("Kid".to_string())))
-            .with_args(CallArgs::passed(Vec::new(), None));
+            .with_args(CallArgs::passed(Vec::new(), crate::model::witnesses::ArgCount::NoCall));
         let (value, effect) = ReducerRegistry::with_defaults().query_traced(&fa.witnesses, &q);
         (format!("{value:?}"), effect.reads)
     };
@@ -2199,32 +2329,6 @@ fn unregistering_a_workspace_file_retracts_its_loader_shapes() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// A purge must retract a sibling's contribution too, not just the last
-/// feed's. Both files under `Dup::Mod` publish `new`; if the record replaced
-/// instead of unioning, the first file's keys would go unrecorded and its
-/// edge would outlive the purge.
-#[test]
-fn a_purge_retracts_every_sibling_feed_under_one_name() {
-    use crate::index::module_index::ModuleEdgeIndexes;
-    let edges = ModuleEdgeIndexes::new();
-    for (i, src) in [
-        "package Dup::Mod; sub only_in_first {}",
-        "package Dup::Mod; sub only_in_second {}",
-    ]
-    .iter()
-    .enumerate()
-    {
-        let fa = build_fa(src);
-        edges.feed("Dup::Mod", &PathBuf::from(format!("/fake/s{i}.pm")), &fa);
-    }
-    edges.purge_module("Dup::Mod");
-    assert!(
-        edges.snapshot().is_empty(),
-        "a sibling feed's edges survived the purge: {:?}",
-        edges.snapshot()
-    );
-}
-
 /// A cross-package typeglob install (`*{'DateTime::_ymd2rd'} = sub {…}`
 /// inside `package DateTime::PP`) attributes the synthesized sub to the
 /// TARGET package at build time. Nothing in the file DECLARES `DateTime`,
@@ -2317,11 +2421,11 @@ fn typeglob_fallback_still_answers_from_a_candidate_the_ancestor_walk_rejected()
     // `Widget` declares `paint` itself, but only as a RE-EXPORT — the
     // ancestor walk sees through it (`is_reexport`) and finds no member.
     let mut widget = build_fa("package Widget;\nsub paint { 1 }\n1;\n");
-    for sym in widget.symbols_mut() {
+    widget.edit_symbols(|sym| {
         if sym.name == "paint" && matches!(sym.kind, SymKind::Sub | SymKind::Method) {
             sym.flags.insert(crate::model::file_analysis::SymbolFlags::REEXPORT);
         }
-    }
+    });
     reg("Widget", widget);
     // A second provider of `Widget`, sorting FIRST, that installs a
     // different method — so the fallback's scan must run past it and reach
@@ -2374,11 +2478,11 @@ fn typeglob_fallback_keeps_its_provider_ordering_across_the_overlap() {
     };
 
     let mut widget = build_fa("package Widget;\nsub paint { 1 }\n1;\n");
-    for sym in widget.symbols_mut() {
+    widget.edit_symbols(|sym| {
         if sym.name == "paint" && matches!(sym.kind, SymKind::Sub | SymKind::Method) {
             sym.flags.insert(crate::model::file_analysis::SymbolFlags::REEXPORT);
         }
-    }
+    });
     reg("Widget", widget);
     // Sorts first AND matches — so both providers are answers and only the
     // order decides.
@@ -2520,6 +2624,7 @@ fn a_background_write_lands_until_the_open_doc_lane_has_recorded() {
     idx.record_and_dirty_value(
         &consumer,
         Surface::project(&con.analysis),
+        || None,
         SurfaceWrite::OpenDoc,
     );
     let moved = parse_source_to_cached(
@@ -2532,7 +2637,7 @@ fn a_background_write_lands_until_the_open_doc_lane_has_recorded() {
         "the registered copy moved, and other files read their types off it"
     );
     assert_eq!(
-        idx.record_and_dirty_value(&consumer, Surface::project(&con.analysis), SurfaceWrite::OpenDoc).verdict,
+        idx.record_and_dirty_value(&consumer, Surface::project(&con.analysis), || None, SurfaceWrite::OpenDoc).verdict,
         SurfaceVerdict::Unchanged,
         "a Background write must leave the open-doc lane's record alone: the \
          buffer said this before and says it still"
@@ -2608,13 +2713,13 @@ fn a_stripped_copy_keeps_its_handler_owner_bridges() {
     };
     let path = PathBuf::from("/fake/emitter.pm");
     let edges = ModuleEdgeIndexes::new();
-    edges.feed("My::Emitter", &path, &fa);
+    edges.feed("My::Emitter", &path, &fa, FiledUnder::EachPackage);
     let whole = bridges(&edges);
     assert!(!whole.is_empty(), "the owned handler bridges its owner");
 
     fa.evict_to(crate::model::file_analysis::Residency::Skeleton);
-    edges.purge_module("My::Emitter");
-    edges.feed("My::Emitter", &path, &fa);
+    edges.retract("My::Emitter", &path);
+    edges.feed("My::Emitter", &path, &fa, FiledUnder::EachPackage);
     assert_eq!(bridges(&edges), whole, "the stripped replay lost a bridge");
 }
 
@@ -2666,8 +2771,8 @@ fn a_module_name_s_ends_row_speaks_for_every_file_under_it() {
     let returns = build_fa("package Pkg;\nsub bail { return 1 }\n1;\n");
     for (first, second) in [(&dies, &returns), (&returns, &dies)] {
         let edges = ModuleEdgeIndexes::new();
-        edges.feed("Pkg", &PathBuf::from("/fake/a.pm"), first);
-        edges.feed("Pkg", &PathBuf::from("/fake/b.pm"), second);
+        edges.feed("Pkg", &PathBuf::from("/fake/a.pm"), first, FiledUnder::EachPackage);
+        edges.feed("Pkg", &PathBuf::from("/fake/b.pm"), second, FiledUnder::EachPackage);
         let ends = edges.callable_ends("bail").expect("a never-returning declarer is recorded");
         assert!(ends.contains(Ends::COMPLETES), "the returning declaration was dropped: {ends:?}");
     }
@@ -2683,10 +2788,10 @@ fn a_callable_that_writes_its_arguments_is_not_one_that_never_comes_back() {
     let bump = build_fa("package Pkg;\nsub bump { $_[0] = 5 }\n1;\n");
     let dies = build_fa("package Die;\nsub bump { die 'x' }\n1;\n");
     let edges = ModuleEdgeIndexes::new();
-    edges.feed("Pkg", &PathBuf::from("/fake/pkg.pm"), &bump);
+    edges.feed("Pkg", &PathBuf::from("/fake/pkg.pm"), &bump, FiledUnder::EachPackage);
     assert!(edges.callable_ends("bump").is_some(), "the writer has a row");
     assert!(!edges.callable_never_completes("bump"));
-    edges.feed("Die", &PathBuf::from("/fake/die.pm"), &dies);
+    edges.feed("Die", &PathBuf::from("/fake/die.pm"), &dies, FiledUnder::EachPackage);
     assert!(edges.callable_never_completes("bump"));
 }
 
@@ -2701,7 +2806,7 @@ fn a_module_s_row_says_which_of_its_subs_write_their_arguments() {
     let mut fa = build_fa("package Pkg;\nsub bump { $_[0] = 5 }\nsub pure { my ($v) = @_; 1 }\n1;\n");
     let path = PathBuf::from("/fake/pkg.pm");
     let edges = ModuleEdgeIndexes::new();
-    edges.feed("Pkg", &path, &fa);
+    edges.feed("Pkg", &path, &fa, FiledUnder::EachPackage);
     let writes = |edges: &ModuleEdgeIndexes, name: &str| match edges.member_ends("Pkg", name) {
         MemberEnds::Declared(e) => e.contains(Ends::WRITES_ARGS),
         other => panic!("{name} is declared: {other:?}"),
@@ -2709,8 +2814,8 @@ fn a_module_s_row_says_which_of_its_subs_write_their_arguments() {
     assert!(writes(&edges, "bump"));
     assert!(!writes(&edges, "pure"));
     fa.evict_to(crate::model::file_analysis::Residency::Skeleton);
-    edges.purge_module("Pkg");
-    edges.feed("Pkg", &path, &fa);
+    edges.retract("Pkg", &path);
+    edges.feed("Pkg", &path, &fa, FiledUnder::EachPackage);
     assert!(writes(&edges, "bump"), "the stripped replay lost the write");
     assert!(!writes(&edges, "pure"));
     // A copy whose bag is gone (a warm start's) spells it from its surface.
@@ -2720,7 +2825,7 @@ fn a_module_s_row_says_which_of_its_subs_write_their_arguments() {
     let edges = ModuleEdgeIndexes::new();
     edges.record_names(&path, &fa, &surface);
     fa.evict_to(crate::model::file_analysis::Residency::Skeleton);
-    edges.feed("Pkg", &path, &fa);
+    edges.feed("Pkg", &path, &fa, FiledUnder::EachPackage);
     assert!(writes(&edges, "bump"), "a bag-less copy lost the write");
     assert!(!writes(&edges, "pure"));
 }
@@ -3041,7 +3146,7 @@ fn a_landed_dependency_records_the_surface_its_row_describes() {
     assert_eq!(recorded(&land(None)), Some(fp), "a landing with no store projects the same surface");
 
     cold.mark_doc_open(path.as_path());
-    cold.record_and_dirty_value(path.as_path(), Surface::default(), SurfaceWrite::OpenDoc);
+    cold.record_and_dirty_value(path.as_path(), Surface::default(), || None, SurfaceWrite::OpenDoc);
     assert_ne!(recorded(&cold), Some(fp), "the open buffer owns the record");
     assert!(cold.mark_doc_closed(path.as_path()).is_some(), "closing reconciles a dependency too");
     assert_eq!(recorded(&cold), Some(fp), "and hands the record back to the disk state");
@@ -3671,6 +3776,32 @@ fn read_through_rows(deps: &[&Arc<CachedModule>], src: &str, var: &str, point: t
     (t, rows)
 }
 
+/// `$q->{id} = one($c, $q)` reads one argument out of a list that also holds
+/// `$q`, whose `id` is that same read. The argument it reads is all it needs:
+/// waiting for the whole list, `id` and then all of `$q` would have no value,
+/// and every use of what `mk` returns would be code that never runs.
+#[test]
+fn a_call_storing_into_the_hash_it_is_passed_reads_its_other_argument() {
+    let u = parse_source_to_cached(
+        "package U;\nsub mk { my ($c) = @_; my $q = { a => 1 }; $q->{id} = one($c, $q); return (1, $q) }\nsub one { my ($t) = @_; return $t }\n1;\n",
+        "U",
+    );
+    let (id, _) = read_through_rows(&[&u], "use U;\nmy ($p, $q) = U::mk('x'); my $id = $q->{id};\n1;\n", "$id", tree_sitter::Point::new(2, 0));
+    assert_eq!(id, Some(InferredType::String));
+}
+
+/// The same, where the call reads another key of the hash: a part of the part
+/// it reads is all it needs of either.
+#[test]
+fn a_call_storing_into_the_hash_it_is_passed_reads_another_key_of_it() {
+    let u = parse_source_to_cached(
+        "package U;\nsub mk { my ($c) = @_; my $q = { a => 1 }; $q->{b} = $c; $q->{id} = nm($c, $q); return (1, $q) }\nsub nm { my ($c, $s) = @_; return $s->{b} }\n1;\n",
+        "U",
+    );
+    let (id, _) = read_through_rows(&[&u], "use U;\nmy ($p, $q) = U::mk('x'); my $id = $q->{id};\n1;\n", "$id", tree_sitter::Point::new(2, 0));
+    assert_eq!(id, Some(InferredType::Open(Box::new(InferredType::String))));
+}
+
 /// A call on the receiver inside a dependency's sub (`$c->box($v)`) is kept
 /// in the row as the call, and each reader dispatches it on the receiver it
 /// passes: a subclass in another file that overrides `box` answers through
@@ -3872,7 +4003,7 @@ fn a_contract_less_override_answers_from_its_body_with_rows_on() {
 /// A row's question reaches the reader's index as the file asked it: a plain
 /// sub is called with no receiver, so its first argument is what the caller
 /// passed and never the sub's own class; a call passing a list of unknown
-/// length says no count, so it picks no arm by one; and one call asked for a
+/// length may take any arm; and one call asked for a
 /// scalar and for a list is two questions. Each value is read by a file that
 /// never saw the call.
 #[test]
@@ -3905,8 +4036,8 @@ sub both { my $one = Utils::ways(7); my ($first) = Utils::ways(7); return { one 
         let at = |v| fa.inferred_type_via_bag_ctx(v, crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(3, 0)), Some(&idx)).map(format_type_shape);
         // `$record->new` on what the caller passed, not `Utils->new`.
         assert_eq!(at("$made").as_deref(), Some("unknown"));
-        // `@$global` has no count: neither `'none'` nor `[1]` is picked.
-        assert_eq!(at("$picked").as_deref(), Some("Sequence<Numeric|…, unknown…>|…"));
+        // `@$global` may be empty or not: `'none'` or `[1]`.
+        assert_eq!(at("$picked").as_deref(), Some("String|Sequence<Numeric|…, unknown…>|…"));
         assert_eq!(at("$one").as_deref(), Some("String"));
         assert_eq!(at("$first").as_deref(), Some("Numeric"));
     }
@@ -4367,4 +4498,134 @@ fn a_constructor_that_says_nothing_returns_its_class() {
             assert_eq!(got.as_deref(), Some("Kid|…"), "{call}, new is {new}");
         }
     }
+}
+
+/// A sweep builds a scope for one file on every worker that reads it, and
+/// the memos are keyed by the scope's identity: a scope that named itself by
+/// its address had each worker resolve the file's receivers again.
+#[test]
+fn a_scope_is_named_by_the_file_it_serves() {
+    use crate::model::file_analysis::CrossFileLookup;
+    let idx = index_keeping_rows_in_memory();
+    let one = parse_source_to_cached("package One;\n1;\n", "One");
+    let two = parse_source_to_cached("package Two;\n1;\n", "Two");
+    let scope = |m: &Arc<CachedModule>| crate::index::resolve::origin_scope(&idx, &m.analysis, Some(&m.path));
+    let (first, again, other) = (scope(&one), scope(&one), scope(&two));
+    assert_eq!(first.identity(), again.identity());
+    assert_ne!(first.identity(), other.identity());
+}
+
+/// `Base`'s methods as `Kid` inherits them, and `Kid`'s file as an editor
+/// holds it, under an index that keeps stored rows: `Kid`'s for `str` says no
+/// more than "the method of `Kid`", which is the question being asked.
+fn kid_of_base() -> (&'static str, Arc<FileAnalysis>, ModuleIndex) {
+    let base = "package Base;\nsub str { return 'x' }\nsub me { my $self = shift; return $self }\n1;\n";
+    let kid = "package Kid;\nuse parent 'Base';\nsub own { my $self = shift; $self->str; $self->me }\n1;\n";
+    let idx = index_keeping_rows_in_memory();
+    for (name, src) in [("Base", base), ("Kid", kid)] {
+        idx.register_workspace_module(format!("/w/{name}.pm").into(), parse_source_to_cached(src, name).analysis.clone());
+    }
+    (kid, parse_source_to_cached(kid, "Kid").analysis.clone(), idx)
+}
+
+#[test]
+fn a_member_list_shows_what_an_inherited_method_returns() {
+    let (_, open, idx) = kid_of_base();
+    let row = |method: &str| crate::model::file_analysis::MethodRow { class: "Kid".into(), method: method.into(), from: Some("Base".into()) };
+    assert_eq!(open.typed_rows(&[row("str"), row("me")], Some(&idx)), ["Kid (from Base) → String", "Kid (from Base) → Kid"]);
+}
+
+/// `me` gives back the object it is called on, a `Kid`. The declaration alone
+/// says `Base`, which is what a hover falls back to.
+#[test]
+fn hover_shows_what_an_inherited_method_returns() {
+    let (src, open, idx) = kid_of_base();
+    let line = src.lines().nth(2).unwrap();
+    for (call, returns) in [("->str", "*returns: String*"), ("->me", "*returns: Kid, its receiver")] {
+        let at = tree_sitter::Point::new(2, line.find(call).unwrap() + 2);
+        let hover = open.hover_info(at, src, Some(&idx)).unwrap();
+        assert!(hover.contains(returns), "{call}: {hover}");
+    }
+}
+
+/// Another file may add methods to a class (`package Kid;` reopened). The
+/// class's own file knows nothing of them, and is asked first.
+#[test]
+fn a_member_list_shows_what_a_method_added_by_another_file_returns() {
+    let (_, open, idx) = kid_of_base();
+    let added = "package Kid;\nsub lit { return 'x' }\nsub also { my $self = shift; return $self }\n1;\n";
+    idx.register_workspace_module("/w/kid/Added.pm".into(), parse_source_to_cached(added, "Added").analysis.clone());
+    let row = |method: &str| crate::model::file_analysis::MethodRow { class: "Kid".into(), method: method.into(), from: None };
+    assert_eq!(open.typed_rows(&[row("lit"), row("also")], Some(&idx)), ["Kid → String", "Kid → Kid"]);
+}
+
+/// `$app->helper(schema => sub { schema(…) })` declares a method on the
+/// controller class; the bare `schema` inside it is still the sub the `use`
+/// binds, not the helper, which would make the helper its own answer.
+#[test]
+fn a_helper_named_as_the_imported_sub_it_calls_returns_what_that_sub_does() {
+    let db = parse_source_to_cached(
+        "package My::DB;\nuse Exporter 'import';\nour @EXPORT_OK = qw(schema);\nsub schema { return My::Schema->new }\n1;\n",
+        "My::DB",
+    );
+    let app = parse_source_to_cached(
+        "package My::App;\nuse Mojo::Base 'Mojolicious', -signatures;\nuse My::DB qw/schema/;\nsub startup ($self) {\n  my $app = $self;\n  $app->helper(schema => sub ($c, $t = '') { return schema($t || 'x') });\n}\n1;\n",
+        "My::App",
+    );
+    let (got, _) = read_through_rows(
+        &[&db, &app],
+        "package My::C;\nuse Mojo::Base 'Mojolicious::Controller', -signatures;\nsub show ($c) {\n  my $s = $c->schema;\n  $s\n}\n1;\n",
+        "$s",
+        tree_sitter::Point::new(4, 2),
+    );
+    assert_eq!(got.and_then(|t| t.class_name().map(|c| c.to_string())).as_deref(), Some("My::Schema"));
+}
+
+/// A bare call runs the sub its own package has, so a same-named one of
+/// another package in the file answers none of its readers: its value, a call
+/// on it, the keys it takes, or the parameters shown while typing it.
+#[test]
+fn a_bare_call_reads_the_imported_sub_past_another_packages_namesake() {
+    let db = parse_source_to_cached(
+        "package My::DB;\nuse Exporter 'import';\nour @EXPORT_OK = qw(schema);\nsub schema { my ($real) = @_; return My::Schema->new }\n1;\n",
+        "My::DB",
+    );
+    let idx = ModuleIndex::new_for_test();
+    idx.register_workspace_module(db.path.to_path_buf(), Arc::clone(&db.analysis));
+    let src = "package Other;\nsub schema { my ($wrong) = @_; return Other->new }\npackage main;\nuse My::DB qw/schema/;\nmy $s = schema(1);\n$s;\n";
+    let fa = parse_source_to_cached(src, "main").analysis.clone();
+    let class = |t: Option<InferredType>| t.and_then(|t| t.class_name().map(|c| c.to_string()));
+    let (at, end) = (tree_sitter::Point::new(4, 8), tree_sitter::Point::new(5, 2));
+
+    assert_eq!(class(fa.inferred_type_via_bag_ctx("$s", crate::model::witnesses::ReadPoint::position(end), Some(&idx))).as_deref(), Some("My::Schema"));
+    assert_eq!(class(fa.invocant_text_type("schema", end, Some(&idx))).as_deref(), Some("My::Schema"));
+    let callee = fa.callee_at(at, Some(&idx)).expect("the call names a sub");
+    assert_eq!(callee.input, crate::model::file_analysis::HashKeyOwner::named_input(Some("My::DB".into()), "schema"));
+    let shown = fa.signatures_for_call("schema", false, None, at, Some(&idx));
+    assert_eq!(shown[0].params[0].name, "$real");
+}
+
+/// `return () unless $d; return other($d)`, where nothing types `other`: read
+/// from another file the list may still hold anything, not only be empty.
+#[test]
+fn a_return_nothing_types_opens_the_list_another_file_reads() {
+    let l = parse_source_to_cached("package L;\nsub items { my ($d) = @_; return () unless $d; return other($d) }\n1;\n", "L");
+    let (item, _) = read_through_rows(&[&l], "use L;\nmy @m = L::items(1);\nmy $x = $m[0];\n1;\n", "$x", tree_sitter::Point::new(3, 0));
+    assert_eq!(item, Some(InferredType::Unknown));
+    let (list, _) = read_through_rows(&[&l], "use L;\nmy @m = L::items(1);\n1;\n", "@m", tree_sitter::Point::new(2, 0));
+    assert_eq!(list.map(|t| crate::model::file_analysis::format_inferred_type(&t)).as_deref(), Some("Sequence<unknown…>"));
+}
+
+/// Two classes that inherit from each other, neither defining the method
+/// called: nothing answers the call, so its result may be anything. A walk
+/// that took its own round for a value would say it never comes back.
+#[test]
+fn a_method_no_class_of_an_inheritance_loop_defines_has_an_unknown_result() {
+    let a = parse_source_to_cached("package A;\nuse parent -norequire, 'B';\nsub new { return bless {}, shift }\n1;\n", "A");
+    let b = parse_source_to_cached("package B;\nuse parent -norequire, 'A';\n1;\n", "B");
+    let src = "use A;\nmy $q = A->new;\nmy $r = $q->nosuch(1);\n$r;\n";
+    let (object, _) = read_through_rows(&[&a, &b], src, "$q", tree_sitter::Point::new(3, 0));
+    assert_eq!(object.and_then(|t| t.class_name().map(|c| c.to_string())).as_deref(), Some("A"));
+    let (result, _) = read_through_rows(&[&a, &b], src, "$r", tree_sitter::Point::new(3, 0));
+    assert_eq!(result, None);
 }

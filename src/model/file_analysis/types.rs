@@ -66,7 +66,7 @@ impl ParametricType {
     /// when a specialization class by this exact spelling exists
     /// (`template<> struct formatter<int>` minted `formatter<int>`),
     /// member resolution keys there instead of the base primary
-    /// (`FileAnalysis::dispatch_class_of`). Canonical by construction:
+    /// (`Value::dispatch_ladder`). Canonical by construction:
     /// args were canonicalized at peel time and joined `", "`, matching
     /// `canonical_template_spelling`'s output for the source text.
     pub fn exact_spelling(&self) -> Option<String> {
@@ -181,12 +181,8 @@ impl LatticeRules {
 /// A language's rules with no class graph in hand: a class is an instance
 /// only of itself, and a family absorbs another as the language declares.
 impl TypeOrder for LatticeRules {
-    fn isa(&self, child: &str, ancestor: &str) -> bool {
-        child == ancestor
-    }
-
-    fn common_class(&self, classes: &[&str]) -> Option<String> {
-        Unordered.common_class(classes)
+    fn ancestry(&self, class: &str) -> Ancestry {
+        Unordered.ancestry(class)
     }
 
     fn holds(&self, rule: Subsumption) -> bool {

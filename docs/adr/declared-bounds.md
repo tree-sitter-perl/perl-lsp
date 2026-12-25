@@ -54,15 +54,19 @@ the reducer loop. The reducers fold the value as if no bound were there
 2. The value it caps:
    - a guard's proof holding the point → the fold's value, read by
      `read_proven`;
-   - a slot → the join of its writes and initializer, opened: a member's
-     writes are arms of one class-wide value no single write decides, and a
-     write in another file, a subclass or an out-of-line method is not seen
-     from here. Where that join fits the declaration and says more than it,
-     the slot reads it as at least those (`X|…`, never proof to a
-     diagnostic); a join that says no more, misfits, or cannot be placed
-     reads the declaration (`private ?Logger $l = null` reads `?Logger`).
-     The same in every language, with no visibility table; whole-program
-     analysis closes the type once every write is known;
+   - a slot → the declaration, sharpened by its writes and initializer
+     (`written_under`): a member's writes are arms of one class-wide value no
+     single write decides, and a write in another file, a subclass or an
+     out-of-line method is not seen from here. Where their join fits the
+     declaration, each arm of the declaration they land on reads as at least
+     what they put there (`X|…`, never proof to a diagnostic), and every other
+     arm stays as declared: `private ?Logger $l = null` reads `?Logger`,
+     `int|Logger $l = 3` reads `int|Logger`, and a write of a `FileLogger`
+     makes either's class arm `FileLogger|…`. An arm that types its contents
+     keeps typing them (`list[User] = []` reads `list[User]`). A join that
+     misfits, or cannot be placed, reads the declaration. The same in every
+     language, with no visibility table; whole-program analysis closes the
+     type once every write is known;
    - a local → what the facts from its declaration on fold to (its
      initializer and the writes after it), read by `read_written`. A fact
      made before the declaration is another binding's, and a proof and its
