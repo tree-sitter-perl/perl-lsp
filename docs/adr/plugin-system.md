@@ -311,9 +311,11 @@ gets the edge mirrored to `Member{owner, name}` by
 `write_back_sub_return_types` so cross-file `find_method_return_type`
 queries reach it via the class-keyed attachment.
 
-Every value an emission names gets its `Expr` witness at the match
-(`EmitAction::named_values`, exhaustive over the actions), so a reader finds
-it whether or not anything else in the file reads it.
+Every expression an emission points at gets its `Expr` witness at the match
+(`EmitAction::named_exprs`, an arm per action), so a reader finds it whether or
+not anything else in the file reads it. One in receiver position (`At`, a
+handler owner's `Receiver`) is typed as a method call's receiver is: `Worker`
+there is the class.
 
 Anonymous subs push a Sub scope so `Expr(body_last)` gets its return-
 arm witness; the scope exists for return-arm semantics only — anon

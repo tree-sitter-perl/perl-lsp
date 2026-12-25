@@ -865,9 +865,18 @@ impl<'a> Builder<'a> {
                     // that sets a route base), deferred or not. Emitted in
                     // the match site's scope, as the emissions themselves are.
                     self.scope_stack.push(self.scope_at_point(mspan.start));
-                    for at in actions.iter().flat_map(|a| a.named_values()) {
-                        if let Some(node) = self.value_at(at) {
-                            self.emit_expr_witness(node);
+                    for named in actions.iter().flat_map(|a| a.named_exprs()) {
+                        match named {
+                            plugin::NamedExpr::Value(at) => {
+                                if let Some(node) = self.value_at(at) {
+                                    self.emit_expr_witness(node);
+                                }
+                            }
+                            plugin::NamedExpr::Receiver(at) => {
+                                if let Some(node) = self.value_at(at) {
+                                    self.emit_invocant_witness(node);
+                                }
+                            }
                         }
                     }
                     self.scope_stack.pop();
