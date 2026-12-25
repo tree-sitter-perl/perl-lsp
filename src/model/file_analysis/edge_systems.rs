@@ -271,7 +271,7 @@ fn ask(fa: &FileAnalysis, att: &WitnessAttachment, site: Option<Point>, shape: S
         .with_arity(shape.arity)
         .with_demand(shape.demand)
         .with_args(CallArgs::passed_args(args, shape.arity));
-    let row = ReducerRegistry::with_defaults().edge_row(fa, IndexReads::residual_of(att.clone(), reads), &q, |q| q.at(at), solved, |t| said.answer(t, spell));
+    let row = ReducerRegistry::with_defaults().edge_row(&fa.witnesses, &fa.bag_context_reading(IndexReads::residual_of(att.clone(), reads)), &q, |q| q.at(at), solved, |t| said.answer(t, spell));
     said.keep(|n| solved.exits.hold(n));
     row
 }

@@ -120,9 +120,10 @@ pub enum BagId {
     /// shared over one.
     #[default]
     Unnamed,
-    /// The empty bag a stored row is answered over (`WitnessBag::of_row`),
-    /// by its row: what a row asks speaks in the ids of its own file, so two
-    /// rows' questions are never one question though neither holds a witness.
+    /// The empty bag a file's stored rows are answered over
+    /// (`WitnessBag::of_rows`), by the file: what a row asks speaks in the ids
+    /// of its own file, so two files' rows never ask one question though
+    /// neither bag holds a witness.
     Row(u64),
     /// A settled bag, by its file, what it holds and what the file declares
     /// beside it (`WitnessBag::settle`), since an answer reads both:
@@ -659,12 +660,13 @@ impl WitnessBag {
         self.id = BagId::Settled(h.finish());
     }
 
-    /// The empty bag the stored row `key` of `file` is answered over.
-    pub(crate) fn of_row(file: &std::path::Path, stamp: u64, key: &impl std::hash::Hash) -> Self {
+    /// The empty bag every stored row of `file` is answered over: one, so a
+    /// row whose answer asks a row of the same file again is met by the cycle
+    /// guard, which is keyed by bag.
+    pub(crate) fn of_rows(file: &std::path::Path, stamp: u64) -> Self {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (file, stamp).hash(&mut h);
-        key.hash(&mut h);
         WitnessBag { id: BagId::Row(h.finish()), ..Default::default() }
     }
 

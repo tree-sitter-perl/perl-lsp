@@ -17,10 +17,11 @@ enum Reach<'a> {
     Live(&'a dyn CrossFileLookup),
     /// Withheld, and each exit is held as an unknown of the answer's
     /// system: a question the reader's own index answers (`holds_exits`).
+    /// The file's own other keys are exits too: the system of the one key
+    /// named stops at every question something else already answers.
     /// Its flag: [`IndexReads::note_early_cut`].
-    Residual(std::cell::Cell<bool>),
-    /// `Residual`, and the file's own other keys are exits too: a system
-    /// that stops at every question something else already answers.
+    Residual(WitnessAttachment, std::cell::Cell<bool>),
+    /// `Residual`, for a reader that takes every key of the file together.
     OneKey(WitnessAttachment, &'a EdgeReads),
     Absent,
 }
@@ -110,15 +111,15 @@ impl<'a> IndexReads<'a> {
 
     /// An index that holds nothing, under which each exit of the chase is
     /// held as a question (`AuxOp::Ask`) the reader answers with its own
-    /// index: what a dependency's stored answer leaves open.
-    pub fn residual() -> Self {
-        Self { reach: Reach::Residual(Default::default()) }
+    /// index: what a stored answer leaves open. What the file itself answers
+    /// under a key other than `of` is held as a question too, so each system
+    /// says its own part once, however the file's subs call each other.
+    pub fn residual(of: WitnessAttachment) -> Self {
+        Self { reach: Reach::Residual(of, Default::default()) }
     }
 
-    /// [`IndexReads::residual`] for the key `of` alone: what the file itself
-    /// answers under another key is held as a question too. For a reader
-    /// that takes every key of the file together, so each system says its
-    /// own part once, however the file's subs call each other.
+    /// [`IndexReads::residual`] for a reader that takes every key of the file
+    /// together.
     /// `reads` takes what the run left to them and to other files.
     pub fn residual_of(of: WitnessAttachment, reads: &'a EdgeReads) -> Self {
         Self { reach: Reach::OneKey(of, reads) }
@@ -127,14 +128,22 @@ impl<'a> IndexReads<'a> {
     /// The one key this chase answers, when every other is held.
     pub(super) fn one_key(&self) -> Option<&WitnessAttachment> {
         match &self.reach {
-            Reach::OneKey(of, _) => Some(of),
+            Reach::OneKey(of, _) | Reach::Residual(of, _) => Some(of),
+            _ => None,
+        }
+    }
+
+    /// The key whose stored row this chase makes.
+    pub(super) fn row_of(&self) -> Option<&WitnessAttachment> {
+        match &self.reach {
+            Reach::Residual(of, _) => Some(of),
             _ => None,
         }
     }
 
     /// Is each exit held as a question rather than left unanswered?
     pub fn holds_exits(&self) -> bool {
-        matches!(self.reach, Reach::Residual(_) | Reach::OneKey(..))
+        matches!(self.reach, Reach::Residual(..) | Reach::OneKey(..))
     }
 
     /// The index, read through this handle; `None` only when no index is in
@@ -167,7 +176,7 @@ impl<'a> IndexReads<'a> {
     /// is no row, and a one-key run's file says it by its equations.
     pub(super) fn note_early_cut(&self) {
         match &self.reach {
-            Reach::Residual(cut) => cut.set(true),
+            Reach::Residual(_, cut) => cut.set(true),
             Reach::OneKey(_, reads) => reads.unsaid.set(true),
             Reach::Live(_) | Reach::Absent => {}
         }
@@ -176,7 +185,7 @@ impl<'a> IndexReads<'a> {
     /// Whether the run's answer hangs on a cut made early.
     pub(super) fn cut_early(&self) -> bool {
         match &self.reach {
-            Reach::Residual(cut) => cut.get(),
+            Reach::Residual(_, cut) => cut.get(),
             Reach::OneKey(_, reads) => reads.unsaid.get(),
             Reach::Live(_) | Reach::Absent => false,
         }

@@ -2009,11 +2009,17 @@ impl ProjectionStep {
         )
     }
 
-    /// A step the solver reads that an object answers through its class's
-    /// members (its slots, what iterating it gives), which only the
-    /// registry can look up.
+    /// Whether a value held by name can be read this way: the solver keeps
+    /// the read until it has the value. A member read (`ValueHop`) reads
+    /// nothing the solver knows, only what each class answers.
+    pub fn waits_for_its_base(&self) -> bool {
+        self.solver_reads() || matches!(self, ProjectionStep::ValueHop { .. })
+    }
+
+    /// A step an object answers through its class's members (its slots, what
+    /// iterating it gives), which only the registry can look up.
     pub fn asks_the_class(&self) -> bool {
-        matches!(self, ProjectionStep::HashKey(_) | ProjectionStep::Element)
+        matches!(self, ProjectionStep::HashKey(_) | ProjectionStep::Element | ProjectionStep::ValueHop { .. })
     }
 
     /// What the step reads off an object whose class says nothing of it: a

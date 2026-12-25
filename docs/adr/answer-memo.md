@@ -49,8 +49,10 @@ file and content) is one for every copy, so the bake (which takes the bag
 out of a clone) and the projections (which read it in place) share answers.
 The memo holds one bag, one generation of the parent graph and, for a
 pass, of the index's resolution epoch; when any moves on, every entry is
-dead and the memo empties. An empty bag is never shared
-(a stored row is answered over one, named by its row).
+dead and the memo empties. An empty bag with no name is never shared. A
+stored row is answered over an empty one named by the row's file and content
+(`BagId::Row`): its answers read no bag and no parent graph, only the index,
+so they stand beside the held bag's until the epoch moves.
 
 The name matters beyond the memo, because a chase also carries it: in its
 visited keys, in the frame a held call's arguments answer from, in a delayed

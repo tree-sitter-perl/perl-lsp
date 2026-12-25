@@ -1,0 +1,254 @@
+//! A file's call to its own sub reads that sub's stored row (`own_row`):
+//! what it answers.
+
+use crate::index::module_index::ModuleIndex;
+use crate::model::file_analysis::{format_type_shape, FileAnalysis};
+
+fn build(path: &str, src: &str) -> FileAnalysis {
+    let tree = crate::build::builder::create_parser().parse(src, None).unwrap();
+    let mut fa = crate::build::builder::build(&tree, src.as_bytes());
+    fa.set_origin(Some(std::path::Path::new(path)));
+    fa
+}
+
+/// An index of `files`, keeping its stored rows in memory.
+fn index(files: &[(&str, &str)]) -> ModuleIndex {
+    let idx = ModuleIndex::keeping_rows_for_test(Default::default());
+    for (path, src) in files {
+        idx.insert_workspace_for_test((*path).into(), build(path, src));
+    }
+    idx
+}
+
+/// What `name` returns, called with no argument.
+fn returns(fa: &FileAnalysis, idx: &ModuleIndex, name: &str) -> String {
+    match fa.sub_return_type_at_arity_ctx(name, crate::model::witnesses::ArgCount::Exactly(0), Some(idx)) {
+        Some(t) => format_type_shape(&t),
+        None => "-".into(),
+    }
+}
+
+fn returned(src: &str, name: &str) -> String {
+    returns(&build("/w/T.pm", src), &index(&[("/w/T.pm", src)]), name)
+}
+
+/// The row is recorded with its arguments free, and each call is answered
+/// with the arguments it passes.
+#[test]
+fn each_call_is_answered_with_its_own_arguments() {
+    let src = "package T;\n\
+        sub pair { my ($x, $y) = @_; return { a => $x, b => $y }; }\n\
+        sub words { return pair('a', [1]) }\n\
+        sub counts { return pair(1, {}) }\n1;\n";
+    assert_eq!(returned(src, "words"), "{ a: String, b: Sequence<Numeric> }");
+    assert_eq!(returned(src, "counts"), "{ a: Numeric, b: {  } }");
+}
+
+#[test]
+fn a_sub_that_calls_itself_with_its_arguments_moved_round() {
+    let src = "package T;\n\
+        sub rot { my ($x, $y, $z, $n) = @_; return $x if !$n; return rot($y, $z, $x, $n - 1); }\n\
+        sub start { return rot('a', [1], { b => 1 }, 2) }\n1;\n";
+    assert_eq!(returned(src, "start"), "String|{ b: Hopefully<Numeric|…>, … }|Sequence<Numeric|…, unknown…>");
+}
+
+/// The row's own question is not the one its body asks when the method calls
+/// itself: that one is held for the reader. Taken for the same, the call went
+/// unanswered and only the other arm was left.
+#[test]
+fn a_method_that_calls_itself_on_its_receiver() {
+    let src = "package T;\n\
+        sub wrapped { my ($self, $x) = @_; return $x if ref $x; return $self->wrapped([$x]); }\n\
+        sub unwrapped { my ($self, $x) = @_; return $x unless ref $x; return $self->unwrapped($x->[0]); }\n\
+        sub wraps { return T->wrapped('a') }\n\
+        sub unwraps { return T->unwrapped([1]) }\n1;\n";
+    assert_eq!(returned(src, "wraps"), "Sequence<String|…, unknown…>");
+    assert_eq!(returned(src, "unwraps"), "Numeric|…");
+    // From another file the inner call's argument, which is still being
+    // solved, crosses as unknown (`arg_leaving`), and so does the answer.
+    let other = "package U;\nsub wraps { return T->wrapped('a') }\n1;\n";
+    let idx = index(&[("/w/T.pm", src), ("/w/U.pm", other)]);
+    assert_eq!(returns(&build("/w/U.pm", other), &idx, "wraps"), "unknown");
+}
+
+#[test]
+fn two_subs_that_call_each_other() {
+    let src = "package T;\n\
+        sub ev { my ($x, $y, $n) = @_; return $x unless $n; return od($y, $x, $n - 1); }\n\
+        sub od { my ($x, $y, $n) = @_; return $x unless $n; return ev($y, $x, $n - 1); }\n\
+        sub start { return ev('s', 1, 2) }\n1;\n";
+    assert_eq!(returned(src, "start"), "Numeric|String");
+}
+
+/// Each call passes one argument more, so no two of them are the same
+/// question.
+const GROW: &str = "package T;\nsub grow { my @a = @_; return \\@a if @a > 3; return grow(@a, 'z'); }\nsub start { return grow([1]) }\n1;\n";
+
+#[test]
+fn a_sub_that_passes_itself_one_more_argument_each_time() {
+    use crate::util::query_budget::{self as budget, Budgets};
+    let other = "package U;\nsub start { return T::grow([1]) }\n1;\n";
+    let idx = index(&[("/w/T.pm", GROW), ("/w/U.pm", other)]);
+    let here = "Sequence<Sequence<Numeric>>|Sequence<Sequence<Numeric|…, unknown…>, String>|…";
+    let elsewhere = format!("Sequence<unknown, unknown, unknown>|{here}");
+    for (fa, answer) in [(build("/w/T.pm", GROW), here), (build("/w/U.pm", other), &elsewhere)] {
+        budget::with_budgets(Budgets::UNBOUNDED, || {
+            let _query = budget::enter();
+            assert_eq!(returns(&fa, &idx, "start"), answer);
+            let work = budget::used().work;
+            assert!((1..2_000).contains(&work), "{work}");
+        });
+    }
+}
+
+/// A row says only what its own file knows of its key: a method no file
+/// states, and a slot nothing here writes, are the reader's to answer. Said
+/// in the row, they read as a sub that never returns.
+#[test]
+fn a_slot_nothing_writes_is_not_a_sub_that_never_returns() {
+    let src = "package T;\nuse constant VOL => 0;\n\
+        sub volume { my $self = shift; return $self->[VOL]; }\n\
+        sub start { my $v = T->volume; return [$v]; }\n1;\n";
+    assert_eq!(returned(src, "start"), "Sequence<unknown>");
+}
+
+/// The rows of the index are of the copy it holds. An open file that was
+/// edited since answers from its own text.
+#[test]
+fn an_edited_file_answers_from_its_own_text() {
+    let src = |body: &str| format!("package T;\nsub made {{ return {body} }}\nsub start {{ return made() }}\n1;\n");
+    let idx = index(&[("/w/T.pm", &src("'a'"))]);
+    assert_eq!(returns(&build("/w/T.pm", &src("'a'")), &idx, "start"), "String");
+    assert_eq!(returns(&build("/w/T.pm", &src("[1]")), &idx, "start"), "Sequence<Numeric>");
+}
+
+/// A body reads the file's own variables as well as its arguments.
+#[test]
+fn a_sub_reads_the_variables_around_it() {
+    let src = "package T;\nmy $limit = { max => 1 };\n\
+        sub limit { return $limit }\nsub start { return limit() }\n1;\n";
+    assert_eq!(returned(src, "start"), "{ max: Hopefully<Numeric|…>, … }");
+}
+
+/// A callback is the caller's: the row of the sub that calls it holds the
+/// call, and each caller's own callback answers it.
+#[test]
+fn a_sub_answers_what_the_callback_it_is_passed_returns() {
+    let src = r#"
+package T;
+sub hi { my ($x) = @_; return [$x] }
+sub ap { my ($f) = @_; return $f->() }
+sub with { my ($n, @a) = @_; return $n->(@a) }
+sub named { my ($n) = @_; no strict 'refs'; return &$n(1) }
+sub each_of { my ($l, $cb) = @_; my @o; for my $x (@$l) { push @o, $cb->($x) } return \@o }
+sub or_default { my ($x, $d) = @_; return $x || $d->() }
+sub on { my ($o, $cb) = @_; return $o->$cb(1) }
+sub twice { my ($f) = @_; return ap($f) }
+sub t_ap { return ap(sub { return {} }) }
+sub t_other { return ap(sub { return 'x' }) }
+sub t_with { return with(\&hi, 'a') }
+sub t_named { return named(\&hi) }
+sub t_each { return each_of(['a', 'b'], sub { return { v => $_[0] } }) }
+sub t_or { return or_default(undef, sub { return {} }) }
+sub t_on { return on('s', sub { my ($s, $n) = @_; return [$s, $n] }) }
+sub t_twice { return twice(sub { return {} }) }
+1;
+"#;
+    let names = ["t_ap", "t_other", "t_with", "t_named", "t_each", "t_or", "t_on", "t_twice"];
+    let answers: Vec<String> = names.iter().map(|n| returned(src, n)).collect();
+    let expected = ["{  }", "String", "Sequence<String>", "Sequence<Numeric>", "Sequence<{ v: String|… }…>", "{  }", "Sequence<String, Numeric>", "{  }"];
+    assert_eq!(answers, expected);
+}
+
+/// What a slot holds is what its writers put there, whatever the sub that
+/// reads it was called with.
+#[test]
+fn a_field_is_asked_without_its_askers_arguments() {
+    let src = "package T;\nsub new { my $s = bless {}, shift; $s->{n} = 1; return $s }\n\
+        sub n { my ($s, $x) = @_; return $s->{n} }\n\
+        sub start { my $e = shift; my $t = T->new; return $t->n($e) }\n1;\n";
+    let other = "package U;\nuse T;\nsub start { my $e = shift; my $t = T->new; return $t->n($e) }\n1;\n";
+    let idx = index(&[("/w/T.pm", src), ("/w/U.pm", other)]);
+    assert_eq!(returns(&build("/w/T.pm", src), &idx, "start"), "Numeric|…");
+    assert_eq!(returns(&build("/w/U.pm", other), &idx, "start"), "Numeric|…");
+}
+
+/// `_new` on a subclass builds through the parent, which comes back round to
+/// `_new`: that arm gives the parent's object, and the parent stands above
+/// the subclass its other arm blesses into. Class::MOP::Class builds so.
+#[test]
+fn an_arm_that_comes_back_round_on_another_class_is_kept() {
+    let parent = "package P;\n\
+        sub _new { my $class = shift; return P->init->obj if $class ne __PACKAGE__; return bless {}, $class }\n\
+        sub init { my $class = shift; return $class->cons }\n\
+        sub cons { my $class = shift; return $class->_new }\n\
+        sub obj { my $self = shift; return $self }\n1;\n";
+    let child = "package K;\nuse parent -norequire, 'P';\n1;\n";
+    let user = "package U;\nuse P;\nuse K;\nsub made { return K->_new }\nsub direct { return P->init->obj }\n1;\n";
+    let idx = index(&[("/w/P.pm", parent), ("/w/K.pm", child), ("/w/U.pm", user)]);
+    let user = build("/w/U.pm", user);
+    assert_eq!(returns(&user, &idx, "direct"), "P");
+    assert_eq!(returns(&user, &idx, "made"), "P");
+}
+
+/// A sub that writes a slot with its argument and reads it back.
+#[test]
+fn a_slot_a_sub_writes_with_its_own_argument() {
+    let src = "package T2;\nsub new { my $c = shift; return bless {}, $c }\n\
+        sub put { my ($s, $x) = @_; $s->{n} = $x; return $s->{n} }\n\
+        sub later { my ($s, $x) = @_; $s->{m} = $x; my $y = $s->{m}; return $y }\n\
+        sub inside { my ($s, $x) = @_; $s->{z} = [$x]; return $s->{z} }\n\
+        sub p1 { return T2->new->put(3) }\n\
+        sub p2 { return T2->new->later(3) }\n\
+        sub p3 { return T2->new->inside(3) }\n1;\n";
+    assert_eq!(returned(src, "p1"), "Numeric|…");
+    assert_eq!(returned(src, "p2"), "Numeric|…");
+    assert_eq!(returned(src, "p3"), "Sequence<Numeric|…, unknown…>|…");
+}
+
+/// One pass asks the sub under two argument counts: the second is not
+/// answered with what the first one kept.
+#[test]
+fn a_sub_asked_with_two_argument_counts_in_one_pass() {
+    use crate::model::witnesses::ArgCount;
+    let src = "package S;\nsub counted { return unless @_; return [1] }\n1;\n";
+    let (fa, idx) = (build("/w/S.pm", src), index(&[("/w/S.pm", src)]));
+    let _pass = fa.query_pass(Some(&idx));
+    let asked = |n| fa.sub_return_type_at_arity_ctx("counted", ArgCount::Exactly(n), Some(&idx)).map(|t| format_type_shape(&t));
+    assert_eq!(asked(0).as_deref(), Some("Undef"));
+    assert_eq!(asked(1).as_deref(), Some("Sequence<Numeric>"));
+    assert_eq!(asked(0).as_deref(), Some("Undef"));
+}
+
+#[cfg(any(feature = "python", feature = "php"))]
+fn returned_in(lang: &str, path: &str, src: &str, name: &str) -> String {
+    let build = || crate::build::language_driver::LanguageRegistry::compiled().for_id(lang).unwrap().analyze_with_path(src, Some(std::path::Path::new(path)));
+    let idx = ModuleIndex::keeping_rows_for_test(Default::default());
+    idx.insert_workspace_for_test(path.into(), build());
+    returns(&build(), &idx, name)
+}
+
+/// The object a method's row reads a member of is the caller's to name, so
+/// the row holds the read until it has one.
+#[cfg(feature = "python")]
+#[test]
+fn a_python_method_reads_a_member_of_its_object() {
+    let src = "class T:\n    def __init__(self):\n        self.k = 3\n    \
+        def getk(self):\n        return self.k\n    \
+        def keep(self):\n        self.me = self\n        return self.me\n    \
+        def wrap(self, x):\n        self.w = [x]\n        return self.w\n\n\
+        def a():\n    return T().getk()\n\
+        def b():\n    return T().keep()\n\
+        def c():\n    return T().wrap(3)\n";
+    assert_eq!(returned_in("python", "/w/t.py", src, "a"), "Numeric|…");
+    assert_eq!(returned_in("python", "/w/t.py", src, "b"), "t.T|…");
+    assert_eq!(returned_in("python", "/w/t.py", src, "c"), "Sequence<unknown, unknown…>|…");
+}
+
+#[cfg(feature = "php")]
+#[test]
+fn a_php_method_reads_a_member_it_wrote_with_its_object() {
+    let src = "<?php\nclass T {\n  public function keep() { $this->me = $this; return $this->me; }\n}\n\
+        function a() { return (new T)->keep(); }\n";
+    assert_eq!(returned_in("php", "/w/t.php", src, "a"), "T|…");
+}

@@ -433,6 +433,25 @@ impl<'a> ReducerQuery<'a> {
         Some(entered)
     }
 
+    /// This query, of a place no call enters (a slot, a parameter's or an
+    /// alias's type), without the call its asker stands in; `None` where it
+    /// carries none. A callable of `bag` keeps its own: a window there reads
+    /// what its writes were passed (`CallArgs::binds`).
+    pub(super) fn out_of_call(&self, bag: Option<&WitnessBag>) -> Option<Self> {
+        let stands = match (&self.args.0, bag) {
+            (Frame::None, _) => false,
+            (Frame::Bound(_, (_, of)), Some(bag)) => *of != bag.id(),
+            (Frame::Passed(_) | Frame::Bound(..), _) => true,
+        };
+        stands.then(|| {
+            let mut out = self.derive(self.attachment).at(self.point);
+            out.args = CallArgs::default();
+            out.passed = Binders::ALL;
+            out.part = self.part.clone();
+            out
+        })
+    }
+
     /// This query with each unknown call it was passed as the one value a
     /// call is counted as; `None` where it was passed none. Its reads are
     /// this one's, as `entering`'s are.
@@ -538,6 +557,37 @@ impl PassedArgs {
         Some(self.values.remove(0))
     }
 
+    /// These places with each list `measure` tells the values of giving them
+    /// in its places, and whether every place is counted then. `None` where
+    /// it tells none.
+    pub(super) fn measured(&self, measure: &dyn Fn(&InferredType) -> Option<Vec<InferredType>>) -> Option<(Self, bool)> {
+        let gives = self.gives.iter().copied().chain(std::iter::repeat(EntryGives::One));
+        let mut places = PassedArgs::default();
+        let (mut any, mut all) = (false, true);
+        for (t, gives) in self.values.iter().zip(gives) {
+            match (gives == EntryGives::List).then(|| measure(t)).flatten() {
+                Some(values) => {
+                    any = true;
+                    places.extend(values);
+                }
+                None => {
+                    places.push_entry(t.clone(), gives);
+                    all &= places.gives.len() < places.values.len() || gives != EntryGives::List;
+                }
+            }
+        }
+        any.then_some((places, all))
+    }
+
+    /// These places after one that holds `first` (`take_first` takes it off).
+    pub fn after(mut self, first: InferredType) -> Self {
+        if !self.gives.is_empty() {
+            self.gives.insert(0, EntryGives::One);
+        }
+        self.values.insert(0, first);
+        PassedArgs { round: None, ..self }
+    }
+
     /// What each place gives, up to the last that is not one value.
     pub fn gives(&self) -> &[EntryGives] {
         &self.gives
@@ -558,6 +608,11 @@ impl std::ops::DerefMut for PassedArgs {
 }
 
 impl ArgTypes {
+    /// `PassedArgs::round`.
+    pub(super) fn round(&self) -> Option<u32> {
+        self.3
+    }
+
     /// No value, and no round call that asks with none.
     fn states_nothing(&self) -> bool {
         self.0.is_empty() && self.3.is_none()
@@ -660,7 +715,7 @@ impl CallArgs {
 
     /// `PassedArgs::round`.
     pub(super) fn round(&self) -> Option<u32> {
-        self.types().and_then(|t| t.3)
+        self.types().and_then(ArgTypes::round)
     }
 
     /// Are these every value the call passed (`ArgTypes`)?
@@ -691,6 +746,14 @@ impl CallArgs {
     /// Were these passed to the callable `sid` of `bag`?
     pub(super) fn binds(&self, bag: &WitnessBag, sid: crate::model::file_analysis::SymbolId) -> bool {
         matches!(&self.0, Frame::Bound(_, at) if *at == (sid, bag.id()))
+    }
+
+    /// The callable of `bag` these were passed to.
+    pub(super) fn bound_in(&self, bag: &WitnessBag) -> Option<crate::model::file_analysis::SymbolId> {
+        match &self.0 {
+            Frame::Bound(_, (sid, of)) if *of == bag.id() => Some(*sid),
+            _ => None,
+        }
     }
 
     fn types(&self) -> Option<&ArgTypes> {
@@ -807,6 +870,9 @@ pub struct BagContext<'a> {
     /// parent via `parents_of`, matching the FA-side ancestor walks.
     /// Empty for in-file callers that don't carry consumer state.
     pub app_surface_consumers: &'a [String],
+    /// Which equations the bag holds: what a stored row of the file is held
+    /// against. `None` for a bag that was never sealed.
+    pub equations: Option<Equations>,
     /// The bag's language's subsumption rules (`conventions::lattice_for`): which
     /// cross-family types its joins fold into one another.
     pub lattice: &'a crate::model::file_analysis::LatticeRules,
@@ -820,6 +886,26 @@ pub struct BagContext<'a> {
 
 /// A deferred question is decided by the same isa graph and index a join
 /// reads, so a read through the index records what decided it.
+/// The equations of a sealed bag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Equations {
+    /// `FileAnalysis::equations_stamp` as the bag was sealed.
+    pub stamp: u64,
+    /// Whether enrichment has added to the bag since.
+    pub added_to: bool,
+}
+
+impl<'a> BagContext<'a> {
+    /// The same context, reaching the index through `index`.
+    pub fn reading<'b>(&self, index: super::IndexReads<'b>) -> BagContext<'b>
+    where
+        'a: 'b,
+    {
+        let BagContext { file, scopes, symbols, index: _, package_parents, app_surface_consumers, equations, lattice, member_spaces, iteration, pack } = *self;
+        BagContext { file, scopes, symbols, index, package_parents, app_surface_consumers, equations, lattice, member_spaces, iteration, pack }
+    }
+}
+
 impl crate::model::file_analysis::DecideFacts for BagContext<'_> {
     fn parents(&self) -> &dyn crate::model::file_analysis::LocalParents {
         self.package_parents

@@ -73,6 +73,8 @@ pub struct StoredDemand {
 pub enum StoredQuestion {
     Call(Callee),
     Read(WitnessAttachment),
+    /// `Question::Value`.
+    Value { on: bool },
     /// The file's stated contract (`Question::Stated`). The row is valid
     /// as long as the bag stamp is, which covers the plugin witnesses that
     /// state it, and a change of plugin set clears every row.
@@ -299,6 +301,7 @@ pub(super) fn equation(k: u32, to_local: &dyn Fn(&InferredType) -> Result<Inferr
                 Question::Call(_) => return Err(Unstorable::LocalCallee),
                 Question::Read(att) if ConclusionKey::from_attachment(&att).is_some() => StoredQuestion::Read(att),
                 Question::Read(_) => return Err(Unstorable::LocalRead),
+                Question::Value { on } => StoredQuestion::Value { on },
                 Question::Stated(re) if re.stands_alone() => StoredQuestion::Stated(re),
                 Question::Stated(_) => return Err(Unstorable::Stated),
                 Question::HoldsIf(waits) => StoredQuestion::HoldsIf(waits),
@@ -387,6 +390,7 @@ pub fn load(s: &StoredSystem) -> Option<InferredType> {
                 question: match question {
                     StoredQuestion::Call(c) => Question::Call(c.clone()),
                     StoredQuestion::Read(att) => Question::Read(att.clone()),
+                    StoredQuestion::Value { on } => Question::Value { on: *on },
                     StoredQuestion::Stated(re) => Question::Stated(re.clone()),
                     StoredQuestion::HoldsIf(waits) => Question::HoldsIf(waits.clone()),
                     StoredQuestion::HoldsIfAny(waits) => Question::HoldsIfAny(waits.clone()),

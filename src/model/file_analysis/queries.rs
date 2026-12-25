@@ -418,6 +418,7 @@ impl FileAnalysis {
             index,
             package_parents: &self.packages,
             app_surface_consumers: &self.plugin.app_surface_consumers,
+            equations: self.equations(),
             lattice: crate::model::conventions::lattice_for(&self.language),
 
             member_spaces: crate::model::conventions::member_spaces_for(&self.language),
