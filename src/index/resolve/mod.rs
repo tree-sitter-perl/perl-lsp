@@ -10,7 +10,7 @@
 //! references, and how visibility axes used to reach one feature and miss
 //! its siblings). See `docs/adr/resolution-candidate-set.md`.
 //!
-//! `refs_to` / `group_refs` / `references_mask_for` are the set's internals
+//! `refs_to` / `SharedWalks` / `references_mask_for` are the set's internals
 //! (still exercised directly by tests); new axes go into CandidateSet
 //! construction, never into a handler.
 
@@ -50,6 +50,7 @@ mod completion;
 mod hierarchy;
 mod imports;
 mod refs;
+mod sites;
 mod collect;
 pub use target::*;
 pub use identity::*;
@@ -76,7 +77,7 @@ pub struct CandidateSet<'a> {
     origin_key: FileKey,
     point: tree_sitter::Point,
     /// The process's base index. Backward walks (`refs_to`, group walks) take THIS —
-    /// `collect_from_analysis` re-scopes per scanned file.
+    /// the walk re-scopes per scanned file (`sites`).
     module_index: Option<&'a dyn CrossFileLookup>,
     /// The origin's include-closure scope over `module_index`, built once at
     /// construction — the per-origin visibility rule every forward

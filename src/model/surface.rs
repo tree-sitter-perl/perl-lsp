@@ -172,23 +172,10 @@ pub struct Surface {
     /// resolve through it, so an edit is cross-file-visible with no other
     /// projected change.
     pub dbic_source_name: Option<String>,
-    /// Every type question another file can ask of this one (a member's
-    /// return, what a slot holds, a name), each with a digest of its
-    /// answer's system (`FileAnalysis::edge_answers`), sorted. The system is
-    /// open in what the caller passes and in what other files answer, so an
-    /// edit to what a sub does with an argument moves it, which a finished
-    /// type (`…` before and after) would not show. Empty at
-    /// `SurfaceDepth::Equations`, and where the keys all write one system
-    /// (`edge_systems::MOST_COPIES`).
-    pub answers: Vec<(crate::model::witnesses::ConclusionKey, u64)>,
-    /// A digest of what `answers` went on without (`EdgeAnswers::asked`,
-    /// `EdgeAnswers::waits`), and of the answers under a class no other
-    /// file can name. `None` at `SurfaceDepth::Equations`.
-    pub assumed: Option<u64>,
-    /// The stamp of the file's equations (`FileAnalysis::equations_stamp`),
-    /// where `answers` does not say all: at `SurfaceDepth::Equations`, and
-    /// where some answer is no system of its own.
-    pub equations: Option<u64>,
+    /// The stamp of the file's equations (`FileAnalysis::equations_stamp`):
+    /// while it stands, so does every answer the file gives. An edit that
+    /// moves it may still have moved no answer, which `edge_digest` says.
+    pub equations: u64,
 }
 
 /// How a call to one of a file's callables ends, as far as the file alone
@@ -215,14 +202,102 @@ pub fn callable_ends(fa: &FileAnalysis) -> Vec<CallableEnds<'_>> {
 /// How much of a file a projection solves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SurfaceDepth {
-    /// Every answer's system and every member's ends solved: what a
-    /// consumer's verdict compares, so an edit that moves no answer moves
-    /// nothing.
+    /// Every member's ends solved, for the readers that ask them of a copy
+    /// with no bag.
     Solved,
-    /// Structure only (names, kinds, arity, keys, imports); a member's
-    /// return and ends are left to the reader that asks, and the
-    /// surface carries its equations' fingerprint instead.
+    /// Structure only (names, kinds, arity, keys, imports); a member's ends
+    /// are left to the reader that asks.
     Equations,
+}
+
+/// The stamp a surface of `fa` carries for its equations.
+pub fn equations_of(fa: &FileAnalysis) -> u64 {
+    fa.equations_stamp().unwrap_or_else(|| fa.witnesses.content_fingerprint())
+}
+
+/// A digest of everything `fa` answers other files: every type question they
+/// can ask of it (a member's return, what a slot holds, a name), with its
+/// answer's system (`FileAnalysis::edge_answers`), and what those went on
+/// without. A system is open in what the caller passes and in what other
+/// files answer, so an edit to what a sub does with an argument moves it,
+/// which a finished type (`…` before and after) would not show. Where that
+/// does not say all, the file's equations are in it, and any edit moves it.
+///
+/// Solves the whole file: only a compare with another build of it pays that
+/// (`ModuleIndex::record_surface_write`).
+pub fn edge_digest(fa: &FileAnalysis) -> u64 {
+    debug_assert!(!fa.bag_is_evicted(), "a bag-evicted analysis answers less than the file");
+    crate::util::ghost_stats::count("surface.edge_digest");
+    let _answer_memo = crate::model::witnesses::FoldMemoScope::enter_unless_open();
+    let anonymous = anonymous_classes(fa);
+    // An anonymous class's name is where it is written: its place among the
+    // file's says which it is, and an edit that moves it leaves that alone.
+    let mut nameless: Vec<&str> = anonymous.iter().copied().collect();
+    nameless.sort_by_cached_key(|n| fa.symbols().named(n).next().map(|s| s.id));
+    let spell = crate::model::witnesses::solver::stored::Spell { nameless: &nameless };
+    let edge = fa.edge_answers(&spell);
+    let equations = (!edge.as_ref().is_some_and(|e| e.whole)).then(|| equations_of(fa));
+    let said = edge.map(|e| {
+        let mut named = Vec::new();
+        let mut unnamed: Vec<(String, String, u64)> = Vec::new();
+        for (k, d) in e.keys {
+            let Some(d) = d else { continue };
+            match &k {
+                crate::model::witnesses::ConclusionKey::Member { owner, name, aspect, .. } if anonymous.contains(owner.as_str()) => {
+                    unnamed.extend(spell.name(owner).map(|o| (o, format!("{name} {aspect:?}"), d)));
+                }
+                _ => named.push((k, d)),
+            }
+        }
+        unnamed.sort_unstable();
+        (named, e.asked, e.ends, e.waits, unnamed)
+    });
+    crate::model::witnesses::wire_hash(&(said, equations))
+}
+
+/// The classes the pack named for the file (`ANONYMOUS`), which have no
+/// spelling another file could write (`is_linkage_visible`).
+fn anonymous_classes(fa: &FileAnalysis) -> std::collections::HashSet<&str> {
+    fa.symbols()
+        .every()
+        .filter(|s| matches!(s.kind, SymKind::Package | SymKind::Class) && s.flags.contains(crate::model::file_analysis::SymbolFlags::ANONYMOUS))
+        .map(|s| s.name.as_str())
+        .collect()
+}
+
+/// What two builds of one file are compared by.
+#[derive(Debug, Clone, Copy)]
+pub struct SurfaceMark {
+    /// Everything the surface states but its equations.
+    pub structure: u64,
+    pub equations: u64,
+    /// `edge_digest`, once a compare needed it.
+    pub answers: Option<u64>,
+}
+
+impl SurfaceMark {
+    pub fn of(s: &Surface, answers: Option<u64>) -> Self {
+        SurfaceMark { structure: structure_fingerprint(s), equations: s.equations, answers }
+    }
+
+    /// Whether only the answers can say if the two show other files the same.
+    pub fn turns_on_answers(&self, other: &SurfaceMark) -> bool {
+        self.structure == other.structure && self.equations != other.equations
+    }
+
+    /// Whether both show other files the same. Answers one of them never
+    /// worked out may have moved.
+    pub fn shows_the_same(&self, other: &SurfaceMark) -> bool {
+        self.structure == other.structure
+            && (self.equations == other.equations || (self.answers.is_some() && self.answers == other.answers))
+    }
+
+    /// This mark, with the answers `before` had worked out for the same
+    /// equations.
+    pub(crate) fn keeping(self, before: &SurfaceMark) -> SurfaceMark {
+        let same = self.structure == before.structure && self.equations == before.equations;
+        SurfaceMark { answers: self.answers.or(before.answers.filter(|_| same)), ..self }
+    }
 }
 
 impl Surface {
@@ -276,7 +351,7 @@ impl Surface {
         // destructure is the per-package half of R1's classification gate
         // (`surface_feed.rs`) — a new `PackageFacts` field fails to
         // compile here until its cross-file visibility is decided.
-        for (pkg, facts) in feed.packages {
+        for (pkg, facts) in feed.packages.every() {
             let crate::model::file_analysis::PackageFacts {
                 // ---- Cross-file-visible: projected below.
                 parents,
@@ -304,19 +379,10 @@ impl Surface {
             entry.is_role = *is_role;
             entry.flavor = flavor.bits();
         }
-        // A class the pack named for it (`ANONYMOUS`) has no spelling another
-        // file could write (`is_linkage_visible`), and its minted name
-        // stands for where it is written: neither it, nor what it declares,
-        // nor a value that may be one of it is cross-file visible.
-        let anonymous: std::collections::HashSet<&str> = feed
-            .symbols
-            .every()
-            .filter(|s| {
-                matches!(s.kind, SymKind::Package | SymKind::Class)
-                    && s.flags.contains(crate::model::file_analysis::SymbolFlags::ANONYMOUS)
-            })
-            .map(|s| s.name.as_str())
-            .collect();
+        // An anonymous class's minted name stands for where it is written:
+        // neither it, nor what it declares, nor a value that may be one of
+        // it is cross-file visible.
+        let anonymous = anonymous_classes(fa);
         for sym in feed.symbols.every() {
             match sym.kind {
                 // A `Module` symbol is a `use` line's: the file reads that
@@ -500,29 +566,6 @@ impl Surface {
             (&a.package, &a.member.name, a.member.kind).cmp(&(&b.package, &b.member.name, b.member.kind))
         });
         gated.dedup();
-        // An anonymous class's name is where it is written: its place among
-        // the file's says which it is, and an edit that moves it leaves
-        // that alone.
-        let mut nameless: Vec<&str> = anonymous.iter().copied().collect();
-        nameless.sort_by_cached_key(|n| feed.symbols.named(n).next().map(|s| s.id));
-        let spell = crate::model::witnesses::solver::stored::Spell { nameless: &nameless };
-        let edge = solved.then(|| fa.edge_answers(&spell)).flatten();
-        let says_all = edge.as_ref().is_some_and(|e| e.whole);
-        let mut answers = Vec::new();
-        let assumed = edge.map(|e| {
-            let mut unnamed: Vec<(String, String, u64)> = Vec::new();
-            for (k, d) in e.keys {
-                let Some(d) = d else { continue };
-                match &k {
-                    crate::model::witnesses::ConclusionKey::Member { owner, name, aspect, .. } if anonymous.contains(owner.as_str()) => {
-                        unnamed.extend(spell.name(owner).map(|o| (o, format!("{name} {aspect:?}"), d)));
-                    }
-                    _ => answers.push((k, d)),
-                }
-            }
-            unnamed.sort_unstable();
-            crate::model::witnesses::wire_hash(&(e.asked, e.ends, e.waits, unnamed))
-        });
         let mut macros: Vec<MacroSurface> = feed
             .macro_defs
             .iter()
@@ -562,9 +605,7 @@ impl Surface {
             gated,
             app_surface_consumers: sorted(feed.app_surface_consumers),
             dbic_source_name: feed.dbic_source_name.clone(),
-            answers,
-            assumed,
-            equations: (!says_all).then(|| fa.equations_stamp().unwrap_or_else(|| fa.witnesses.content_fingerprint())),
+            equations: equations_of(fa),
         }
     }
 }
@@ -627,7 +668,11 @@ impl Read {
 /// stripped (cpp macro BODIES ride the surface); persistence of full
 /// surfaces belongs to the warm-start blob, not this index.
 struct SurfaceRecord {
+    /// Names what the file shows: its surface's fingerprint when that last
+    /// changed, kept by every later build that shows the same.
     fingerprint: u64,
+    /// The build the next one is compared with.
+    mark: SurfaceMark,
     /// What the file is read as (`FreshnessIndex::reached_by`).
     reached_by: Vec<Read>,
     /// Names the LAST re-record dropped (renamed/deleted packages).
@@ -637,7 +682,12 @@ struct SurfaceRecord {
     stale_reached_by: Vec<Read>,
 }
 
-/// The value `FreshnessIndex` records for a surface.
+/// The value `FreshnessIndex` names a surface by.
+pub fn surface_fingerprint(s: &Surface) -> u64 {
+    crate::model::witnesses::wire_hash(&(structure_fingerprint(s), s.equations))
+}
+
+/// Everything `s` states but its equations.
 ///
 /// `DefaultHasher::new()` is fixed-key and therefore stable across
 /// processes — it is `RandomState` that is seeded per process — so a warm
@@ -645,7 +695,7 @@ struct SurfaceRecord {
 ///
 /// Streams the serialization straight into the hasher: record() runs per
 /// keystroke on open docs, so no intermediate buffer.
-pub fn surface_fingerprint(s: &Surface) -> u64 {
+fn structure_fingerprint(s: &Surface) -> u64 {
     use std::hash::Hasher;
     struct HashWriter(std::collections::hash_map::DefaultHasher);
     impl std::io::Write for HashWriter {
@@ -658,16 +708,16 @@ pub fn surface_fingerprint(s: &Surface) -> u64 {
         }
     }
     let mut w = HashWriter(std::collections::hash_map::DefaultHasher::new());
-    // Every field but `uses`; a new one is named here or does not compile.
+    // Every field but `uses` and `equations`; a new one is named here or does not compile.
     let Surface {
         packages, free_values, free_methods, macros, includes, imports, uses: _, exports, exports_ok, loader_shapes,
-        export_tags, reexports, plugin_bridges, gated, app_surface_consumers, dbic_source_name, answers, assumed, equations,
+        export_tags, reexports, plugin_bridges, gated, app_surface_consumers, dbic_source_name, equations: _,
     } = s;
     let _ = bincode::serialize_into(
         &mut w,
         &(
             (packages, free_values, free_methods, macros, includes, imports, exports, exports_ok, loader_shapes),
-            (export_tags, reexports, plugin_bridges, gated, app_surface_consumers, dbic_source_name, (answers, assumed, equations)),
+            (export_tags, reexports, plugin_bridges, gated, app_surface_consumers, dbic_source_name),
         ),
     );
     w.0.finish()
@@ -748,20 +798,22 @@ impl FreshnessIndex {
         self.deps_of.insert(path.to_path_buf(), new);
     }
 
-    /// Record `path`'s freshly-built surface; maintain its outgoing edges;
-    /// return what changed. Call with the WHOLE analysis's projection at
-    /// registration/rebuild time.
-    pub fn record(&self, path: &std::path::Path, surface: Surface) -> SurfaceVerdict {
-        let fingerprint = surface_fingerprint(&surface);
-        let verdict = match self.surfaces.get(path) {
+    /// Record `path`'s freshly-built surface, compared by `mark`; maintain
+    /// its outgoing edges; return what changed. Call with the WHOLE
+    /// analysis's projection at registration/rebuild time.
+    pub fn record(&self, path: &std::path::Path, surface: &Surface, mark: SurfaceMark) -> SurfaceVerdict {
+        self.record_deps(path, Self::deps(surface));
+        let verdict = match self.surfaces.get_mut(path) {
             None => SurfaceVerdict::FirstSeen,
-            Some(old) if old.fingerprint == fingerprint => SurfaceVerdict::Unchanged,
+            Some(mut old) if old.mark.shows_the_same(&mark) => {
+                old.mark = mark.keeping(&old.mark);
+                SurfaceVerdict::Unchanged
+            }
             Some(_) => SurfaceVerdict::Changed,
         };
-        self.record_deps(path, Self::deps(&surface));
         if verdict != SurfaceVerdict::Unchanged {
             self.writes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let reached_by = Self::reached_by(&surface);
+            let reached_by = Self::reached_by(surface);
             let stale_reached_by: Vec<Read> = match self.surfaces.get(path) {
                 Some(old) => old
                     .reached_by
@@ -773,10 +825,23 @@ impl FreshnessIndex {
             };
             self.surfaces.insert(
                 path.to_path_buf(),
-                SurfaceRecord { fingerprint, reached_by, stale_reached_by },
+                SurfaceRecord { fingerprint: surface_fingerprint(surface), mark, reached_by, stale_reached_by },
             );
         }
         verdict
+    }
+
+    /// What the next build of `path` is compared with.
+    pub fn mark_of(&self, path: &std::path::Path) -> Option<SurfaceMark> {
+        self.surfaces.get(path).map(|r| r.mark)
+    }
+
+    /// The build recorded for `path` answers `mark.answers`: worked out late,
+    /// so dropped if another build took its place meanwhile.
+    pub fn learn_answers(&self, path: &std::path::Path, mark: &SurfaceMark) {
+        if let Some(mut r) = self.surfaces.get_mut(path) {
+            r.mark = r.mark.keeping(mark);
+        }
     }
 
     /// The last-recorded fingerprint for `path` — the enrichment overlay's
@@ -873,6 +938,39 @@ impl FreshnessIndex {
             }
         }
         dirty
+    }
+}
+
+/// What a build shows other files, its answers worked out: two are equal
+/// where a record of one after the other reads Unchanged.
+#[cfg(test)]
+#[derive(Debug, Clone)]
+pub(crate) struct Shown {
+    pub surface: Surface,
+    pub mark: SurfaceMark,
+}
+
+#[cfg(test)]
+impl Shown {
+    pub fn of(fa: &FileAnalysis) -> Shown {
+        let surface = Surface::project(fa);
+        let mark = SurfaceMark::of(&surface, Some(edge_digest(fa)));
+        Shown { surface, mark }
+    }
+}
+
+#[cfg(test)]
+impl std::ops::Deref for Shown {
+    type Target = Surface;
+    fn deref(&self) -> &Surface {
+        &self.surface
+    }
+}
+
+#[cfg(test)]
+impl PartialEq for Shown {
+    fn eq(&self, other: &Self) -> bool {
+        self.mark.shows_the_same(&other.mark)
     }
 }
 

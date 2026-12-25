@@ -2435,25 +2435,16 @@ fn a_dependency_row_keeps_its_equations_unsolved() {
 
     let dep_surface = dep_surface.expect("the dependency's surface");
     let ws_surface = ws_surface.expect("the workspace file's surface");
-    let methods = |s: &crate::model::surface::Surface| -> Vec<(String, bool, bool)> {
-        s.packages
-            .iter()
-            .flat_map(|p| p.methods.iter())
-            .map(|m| {
-                let answered = s.answers.iter().any(|(k, _)| matches!(k, crate::model::witnesses::ConclusionKey::Member { name, .. } if *name == m.name));
-                (m.name.clone(), answered, m.ends.is_some())
-            })
-            .collect()
+    let methods = |s: &crate::model::surface::Surface| -> Vec<(String, bool)> {
+        s.packages.iter().flat_map(|p| p.methods.iter()).map(|m| (m.name.clone(), m.ends.is_some())).collect()
     };
     assert_eq!(
         methods(&dep_surface),
-        vec![("name".to_string(), false, false), ("new".to_string(), false, false)],
+        vec![("name".to_string(), false), ("new".to_string(), false)],
         "the dependency's members, with nothing solved"
     );
-    assert!(methods(&ws_surface).iter().all(|(_, answered, ends)| *answered && *ends), "the workspace file's members are solved");
-    assert_eq!(dep_surface.equations, dep.analysis.equations_stamp());
-    assert!(dep_surface.equations.is_some());
-    assert_eq!(ws_surface.equations, None);
+    assert_eq!(methods(&ws_surface), vec![("name".to_string(), true), ("new".to_string(), true)], "how the workspace file's members end");
+    assert_eq!(Some(dep_surface.equations), dep.analysis.equations_stamp());
     assert_eq!(
         load_surface(&conn, "/demand/Dep.pm"),
         Some(dep_surface),

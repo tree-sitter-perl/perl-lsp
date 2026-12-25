@@ -130,15 +130,9 @@ my $val = $p->x;
     assert!(!local_spans.is_empty(), "field var spellings present");
     assert_eq!(members.len(), 2, "reader + ctor-key members: {:?}", members);
 
-    let locs = group_refs(
-        &store,
-        Some(&idx),
-        &FileKey::Path(crate::util::canonical_path::CanonicalPath::resolve(point_path.clone())),
-        &local_spans,
-        &pinned_spans,
-        &members,
-        None,
-    );
+    let origin = FileKey::Path(crate::util::canonical_path::CanonicalPath::resolve(point_path.clone()));
+    let set = resolve(&store, &origin_fa, origin, tree_sitter::Point { row: 2, column: 11 }, Some(&idx), OverrideScope::default());
+    let locs = set.references();
     let in_user: Vec<_> = locs
         .iter()
         .filter(|l| matches!(&l.key, FileKey::Path(p) if *p == crate::util::canonical_path::CanonicalPath::resolve(&user_path)))
@@ -605,7 +599,7 @@ fn test_renaming_import_remote_joins_source_alias_stays_local() {
         names: crate::model::conventions::PERL_SPELLINGS,
         name: "beta".to_string(),
         kind: TargetKind::Sub { package: Some("Exp".to_string()) },
-        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+        method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), bare_constant: false, member_kind: None,
     };
     let src_refs = refs_to(&store, Some(&idx), &src, RoleMask::EDITABLE);
     assert!(hit(&src_refs, &exp), "source def missing: {:?}", src_refs);
@@ -616,7 +610,7 @@ fn test_renaming_import_remote_joins_source_alias_stays_local() {
         names: crate::model::conventions::PERL_SPELLINGS,
         name: "rb".to_string(),
         kind: TargetKind::Sub { package: Some("Consumer".to_string()) },
-        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+        method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), bare_constant: false, member_kind: None,
     };
     let alias_refs = refs_to(&store, Some(&idx), &alias, RoleMask::EDITABLE);
     assert!(hit(&alias_refs, &cons), "alias `-as` value + call missing: {:?}", alias_refs);
@@ -1282,7 +1276,7 @@ fn test_event_handler_refs_mark_folded_site_non_rewritable() {
             name: "connect".to_string(),
             qualifier: None,
         },
-        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+        method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), bare_constant: false, member_kind: None,
     };
     assert!(target.supports_cross_file_rename(), "Handler renames cross-file now");
 
@@ -1517,7 +1511,7 @@ fn test_implementations_of_role_requires_fans_out_to_composers() {
         names: crate::model::conventions::PERL_SPELLINGS,
         name: "fetch".to_string(),
         kind: TargetKind::Method { class: "My::Role".to_string() },
-        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+        method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), bare_constant: false, member_kind: None,
     };
     let origin = parse("package Probe;\n1;\n");
     let results = implementations_of(&origin, Some(&idx), &target);
@@ -1571,7 +1565,7 @@ fn test_implementations_finds_mixin_sibling_override() {
         names: crate::model::conventions::PERL_SPELLINGS,
         name: "save".to_string(),
         kind: TargetKind::Method { class: "Base".to_string() },
-        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+        method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), bare_constant: false, member_kind: None,
     };
     let origin = parse("package Probe;\n1;\n");
     let files: Vec<String> = implementations_of(&origin, Some(&idx), &target)
@@ -1681,7 +1675,7 @@ fn test_implementations_on_sub_decl_target_finds_overrides() {
         names: crate::model::conventions::PERL_SPELLINGS,
         name: "save".to_string(),
         kind: TargetKind::Sub { package: Some("Base".to_string()) },
-        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+        method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), bare_constant: false, member_kind: None,
     };
     let origin = parse("package Probe;\n1;\n");
     let files: Vec<String> = implementations_of(&origin, Some(&idx), &target)

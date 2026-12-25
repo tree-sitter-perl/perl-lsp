@@ -426,6 +426,11 @@ pub trait CrossFileLookup {
     /// answers its index's identity, so reading through it keeps those keys.
     fn identity(&self) -> usize;
 
+    /// Which index answers for `class`'s parents and children: two lookups
+    /// that agree here answer alike for it, so what a sweep worked out for
+    /// one is the other's (`SweepFamilies`). An index is its own.
+    fn ancestry_identity(&self, class: &str) -> usize;
+
     /// Monotone validity counter for everything a cross-file walk reads —
     /// registrations, freshness records, cache-slot/loader-shape swaps.
     /// The resolution session memoizes consult ANSWERS against it: any
@@ -828,10 +833,9 @@ pub trait CrossFileLookup {
             &Symbol,
         ) -> std::ops::ControlFlow<()>,
     );
-    /// Direct children/composers of `class` as (package, module) pairs
-    /// — the `children_index` inverse, depth 1 (the graph walker
-    /// supplies transitivity).
-    fn direct_children_of(&self, class: &str) -> Vec<(String, String)>;
+    /// Direct children/composers of `class`: the `children_index`
+    /// inverse, depth 1 (the graph walker supplies transitivity).
+    fn direct_children_of(&self, class: &str) -> Vec<String>;
     /// Template specializations of `primary` as (spec, module) pairs — the
     /// cross-file half of the graph's `Specializes` family edge (the local
     /// half reads `FileAnalysis.pack.specializes`). Default: none (the Perl hub
@@ -879,6 +883,11 @@ macro_rules! lookup_defaults {
     (@one identity) => {
         fn identity(&self) -> usize {
             self as *const Self as *const () as usize
+        }
+    };
+    (@one ancestry_identity) => {
+        fn ancestry_identity(&self, _class: &str) -> usize {
+            $crate::model::file_analysis::CrossFileLookup::identity(self)
         }
     };
     (@one resolution_epoch) => {
@@ -1652,6 +1661,27 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     fn identity(&self) -> usize {
         self.identity
     }
+    fn ancestry_identity(&self, class: &str) -> usize {
+        use std::hash::{Hash, Hasher};
+        // An asker its own rule leaves out of sight reads parents no other
+        // asker can.
+        let sees_itself = self.self_path.as_deref().is_none_or(|p| self.axis.rank(p).is_some());
+        let mut h = std::hash::DefaultHasher::new();
+        self.inner.identity().hash(&mut h);
+        match &self.axis {
+            _ if !sees_itself => return self.identity,
+            VisibilityAxis::Transparent | VisibilityAxis::Flat => {}
+            VisibilityAxis::SearchPath(roots) => roots.hash(&mut h),
+            // An identity is looked up the same way through any use-map; a
+            // bare leaf means what the asking file says it does.
+            VisibilityAxis::UseMap(pins) => match split_qualified(class, &pins.names) {
+                (Some(_), _) => pins.names.sep().hash(&mut h),
+                (None, _) => return self.identity,
+            },
+            VisibilityAxis::IncludeClosure => return self.identity,
+        }
+        h.finish() as usize
+    }
     crate::model::file_analysis::lookup_defaults!(
         sweep_consult_answer,
         remember_sweep_consult,
@@ -1984,7 +2014,7 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
         // the row store the name pre-filter reads.
         self.inner.for_each_entity_bridged_to_named(class_name, name, f)
     }
-    fn direct_children_of(&self, class: &str) -> Vec<(String, String)> {
+    fn direct_children_of(&self, class: &str) -> Vec<String> {
         self.inner.direct_children_of(class)
     }
     fn direct_specializations_of(&self, primary: &str) -> Vec<(String, String)> {

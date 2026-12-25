@@ -643,12 +643,12 @@ impl SymbolTable {
         self.found(run_of(&self.constructors, class, |id| self[id.0 as usize].package.as_deref()))
     }
 
-    /// The packages and classes whose name ends in the segment `leaf`.
+    /// The packages, classes and modules whose name ends in the segment `leaf`.
     /// `names` is the file's own.
     pub fn types_with_leaf(&self, leaf: &str, names: &NameSpellings) -> Found<'_, Symbol, SymbolId> {
         let leaves = self.leaves.get_or_init(|| {
             let mut leaves: HashMap<String, Vec<SymbolId>> = HashMap::new();
-            for s in self.every().filter(|s| matches!(s.kind, SymKind::Package | SymKind::Class)) {
+            for s in self.every().filter(|s| matches!(s.kind, SymKind::Package | SymKind::Class | SymKind::Module)) {
                 leaves.entry(name_match_key(&s.name, names)).or_default().push(s.id);
             }
             leaves
@@ -668,6 +668,13 @@ impl SymbolTable {
             inline
         });
         self.found(inline.get(parent).map_or(&[], |v| v.as_slice()))
+    }
+
+    /// The namespaces an inline namespace named `name` is written in.
+    pub fn inline_parents_of(&self, name: &str) -> impl Iterator<Item = &str> {
+        self.types_named(name)
+            .filter(|s| s.kind == SymKind::Package && s.flags.contains(SymbolFlags::INLINE))
+            .filter_map(|s| s.package.as_deref())
     }
 
     /// The bodies of the symbols `is` holds of, nested; of two over the

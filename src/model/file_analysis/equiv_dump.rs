@@ -9,13 +9,16 @@
 //!
 //! It is the serde projection, not bincode bytes: `serde_json` renders every
 //! map through a `BTreeMap`, so `HashMap` iteration order cannot manufacture a
-//! difference, while sequence order (emission order) is kept exactly.
+//! difference, while sequence order (emission order) is kept exactly. Lists
+//! that hold the same are written alike (`by_value`), so neither can which of
+//! them share one allocation.
 
 use std::sync::OnceLock;
 
 use serde_json::Value;
 
 use super::FileAnalysis;
+use crate::solver::shared::shared_walk::by_value;
 use crate::model::witnesses::{ReducedValue, ReducerQuery, ReducerRegistry};
 
 /// `HashSet` fields reachable from `FileAnalysis`. They serialize as arrays in
@@ -59,7 +62,7 @@ fn canonicalize_sets(v: &mut Value) {
 impl FileAnalysis {
     /// Every serialized fact of the analysis, hash order removed.
     pub fn canonical_value(&self) -> Value {
-        let mut v = serde_json::to_value(self).expect("FileAnalysis serializes");
+        let mut v = by_value(|| serde_json::to_value(self)).expect("FileAnalysis serializes");
         canonicalize_sets(&mut v);
         v
     }
@@ -99,7 +102,7 @@ impl FileAnalysis {
             .map(|att| {
                 let q = ReducerQuery::new(att, Some(&ctx));
                 let answer = match reg.query(&self.witnesses, &q) {
-                    ReducedValue::Type(t) => serde_json::json!({ "type": t }),
+                    ReducedValue::Type(t) => by_value(|| serde_json::json!({ "type": t })),
                     ReducedValue::Effects(e) => serde_json::json!({ "ends": e.bits() }),
                     ReducedValue::None => Value::Null,
                 };

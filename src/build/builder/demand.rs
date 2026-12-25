@@ -393,12 +393,11 @@ impl<'a> Builder<'a> {
     /// The arity guard a `return` runs under: the innermost condition in
     /// force that tests the argument count, else none (`Default`).
     ///
-    /// A guard tests what is left of `@_`; a branch counts the arguments
-    /// past the invocant. So each value taken off `@_` ahead of the guard,
-    /// but for the first off its front (the invocant), moves the branch up
-    /// by one, and each value added moves it down:
-    /// `my ($self, $name) = (shift, shift); return … unless @_` is the
-    /// one-argument arm.
+    /// A guard tests what is left of `@_`; a branch counts what the call put
+    /// there, a method's object included. So each value taken off `@_` ahead
+    /// of the guard moves the branch up by one, and each value added moves it
+    /// down: `my $self = shift; return … unless @_` is the arm of a call that
+    /// passes its object alone, or nothing at all.
     ///
     /// Also whether a call in the guard's band may pass the `return` and
     /// return past the guarded arm: an arm of another test sits between them
@@ -412,23 +411,19 @@ impl<'a> Builder<'a> {
             return (ArityBranch::Default, false);
         };
         // Counted where the guard tests `@_`, not at the arm it leaves.
-        // TODO(function-arity-offset, array-types stack): the first shift is
-        // taken for the invocant, which a call's arity does not count; a sub
-        // called as a plain function (`_stash(name => @_)`) counts it. Rule:
-        // offset by every shift, less one only where the window is headed
-        // by the invocant (`seed_arg_windows`' method judgement), which needs
-        // the band read after the walk.
         let Some(taken) = self.args_taken_before(guard) else {
             return (ArityBranch::Default, false);
         };
-        let ahead = taken.back + if taken.front > 0 { taken.front - 1 } else { taken.front };
+        let ahead = taken.front + taken.back;
         let passed = |n: u32| u32::try_from(i64::from(n) + ahead).ok();
         let shifted = match branch {
             b if ahead == 0 => Some(b),
-            ArityBranch::Zero => passed(0).map(ArityBranch::Exact),
+            // Taking from an empty `@_` leaves it empty.
+            ArityBranch::Zero | ArityBranch::Exact(0) => passed(0).map(ArityBranch::AtMost),
             ArityBranch::Exact(n) => passed(n).map(ArityBranch::Exact),
             ArityBranch::AtMost(n) => passed(n).map(ArityBranch::AtMost),
-            // Below zero, every call passes the test.
+            // At or below zero, every call passes the test.
+            ArityBranch::AtLeast(0) => Some(ArityBranch::AtLeast(0)),
             ArityBranch::AtLeast(n) => Some(ArityBranch::AtLeast(passed(n).unwrap_or(0))),
             ArityBranch::Default => None,
         };
@@ -441,9 +436,9 @@ impl<'a> Builder<'a> {
 
     /// How many arguments the edits of `@_` that run on every path before
     /// the statement of its callable's body holding `node` leave it short by,
-    /// `None` past one whose count is not written. One under a branch, a
-    /// loop, a statement modifier, an arm of a choice or short-circuit or a
-    /// nested callable may not run, and is not counted.
+    /// `None` past one whose count is not written. One under a branch
+    /// statement, a loop, a statement modifier, one arm alone of a choice or
+    /// short-circuit or a nested callable may not run, and is not counted.
     fn args_taken_before(&self, node: Node<'a>) -> Option<ArgsTaken> {
         let none = Some(ArgsTaken::default());
         let Some(at) = self.syntax.lift(node) else { return none };
@@ -470,13 +465,20 @@ impl<'a> Builder<'a> {
         self.taken_before.borrow()[&id].get(&stmt.id()).copied().unwrap_or(none)
     }
 
-    /// `taken` with what the edits of `@_` that run on every path through
-    /// `stmt` take, `None` past one whose count is not written.
-    fn args_taken_by(&self, stmt: Node<'a>, mut taken: ArgsTaken) -> Option<ArgsTaken> {
+    /// `taken` with what the edits of `@_` in `stmt` take, `None` past one
+    /// whose count is not written.
+    fn args_taken_by(&self, stmt: Node<'a>, taken: ArgsTaken) -> Option<ArgsTaken> {
         if !stmt.is(Kind::ExpressionStatement) {
             return Some(taken);
         }
-        let mut stack = vec![stmt];
+        self.args_taken_in(stmt, taken)
+    }
+
+    /// `args_taken_by` for one expression. A choice takes what both its
+    /// outcomes do: `ref $_[0] ? ref shift : shift` takes one, whichever
+    /// runs, and `$f ? shift : 1` is one that may not run.
+    fn args_taken_in(&self, expr: Node<'a>, mut taken: ArgsTaken) -> Option<ArgsTaken> {
+        let mut stack = vec![expr];
         while let Some(n) = stack.pop() {
             if let Some(count) = self.args_taken(n) {
                 let count = count?;
@@ -488,9 +490,18 @@ impl<'a> Builder<'a> {
             if crate::cst::is_callable_boundary(kind) || crate::cst::MODIFIER_KINDS.contains(&kind) {
                 continue;
             }
-            // Of a branch only the test runs on every path.
-            if let Some((cond, _)) = super::control::branch_at(self.syntax, self.control_roles(), n) {
-                stack.extend(cond);
+            if let Some((cond, arms)) = super::control::branch_at(self.syntax, self.control_roles(), n) {
+                if let Some(cond) = cond {
+                    taken = crate::util::stack::with_stack_headroom(|| self.args_taken_in(cond, taken))?;
+                }
+                let after = |holds: bool| match arms.iter().find(|(h, _)| *h == holds) {
+                    Some((_, arm)) => crate::util::stack::with_stack_headroom(|| self.args_taken_in(*arm, taken)),
+                    None => Some(taken),
+                };
+                let (then, other) = (after(true)?, after(false)?);
+                if then == other {
+                    taken = then;
+                }
                 continue;
             }
             stack.extend(crate::cst::NodeExt::elements(&n));

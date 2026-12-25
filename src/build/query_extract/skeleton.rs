@@ -2176,7 +2176,7 @@ impl SkeletonAnalysis {
             refs,
             ref_delegates,
             witnesses: bag,
-            packages,
+            packages: packages.into(),
             pack,
             flow_edges: std::mem::take(&mut self.flow_edges),
             namespace_ranges: std::mem::take(&mut self.namespace_ranges),

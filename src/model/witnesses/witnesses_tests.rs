@@ -430,7 +430,7 @@ fn arity_zero_returns_string_default_returns_self() {
         sub_id,
         WitnessPayload::ReturnExpr(ReturnExpr::UnionOnArgs {
             branches: vec![
-                (ArgGuard::Empty, ReturnExpr::Concrete(BagType(InferredType::String))),
+                (ArgGuard::READER, ReturnExpr::Concrete(BagType(InferredType::String))),
                 (ArgGuard::Any, ReturnExpr::Receiver),
             ],
         }),
@@ -459,8 +459,7 @@ fn arity_zero_returns_string_default_returns_self() {
         ReducedValue::Type(receiver.clone())
     );
 
-    // Arity unknown — Empty doesn't match None (strict Some(0)
-    // only), Any does. Returns Receiver substitution.
+    // Arity unknown — only `Any` answers it. Returns Receiver substitution.
     let qn = ReducerQuery::new(&att, None)
         .with_receiver(Some(receiver.clone()));
     assert_eq!(reg.query(&bag, &qn), ReducedValue::Type(receiver));
@@ -641,8 +640,8 @@ fn return_expr_arg_substitutes_nth_from_query() {
     );
 }
 
-/// `UnionOnArgs` dispatches on `q.arity_hint`. `Empty` matches `Some(0)`,
-/// `Any` is the catch-all. Unmatched returns None.
+/// `UnionOnArgs` dispatches on what the call passes, its object counted:
+/// `READER` is the object alone, `Any` is the catch-all. Unmatched returns None.
 #[test]
 fn return_expr_union_on_args_dispatches_by_arity() {
     let sym_id = SymbolId(13);
@@ -652,7 +651,7 @@ fn return_expr_union_on_args_dispatches_by_arity() {
         source: WitnessSource::Builder("test".into()),
         payload: WitnessPayload::ReturnExpr(ReturnExpr::UnionOnArgs {
             branches: vec![
-                (ArgGuard::Empty, ReturnExpr::Concrete(BagType(InferredType::String))),
+                (ArgGuard::READER, ReturnExpr::Concrete(BagType(InferredType::String))),
                 (ArgGuard::Any, ReturnExpr::Receiver),
             ],
         }),
@@ -667,7 +666,7 @@ fn return_expr_union_on_args_dispatches_by_arity() {
     assert_eq!(
         reg.query(&bag, &q_empty),
         ReducedValue::Type(InferredType::String),
-        "arity 0 must hit the Empty arm before Any"
+        "arity 0 must hit the reader's arm before Any"
     );
 
     let q_any = ReducerQuery::new(&att, None)
@@ -684,7 +683,7 @@ fn return_expr_union_on_args_dispatches_by_arity() {
     assert_eq!(
         reg.query(&bag, &q_no_hint),
         ReducedValue::Type(InferredType::ClassName("Foo".into())),
-        "no hint falls through Empty (strict Some(0) only) and \
+        "no hint passes the reader's arm by and \
          hits Any => Receiver — the catch-all"
     );
 }
@@ -752,6 +751,7 @@ fn query_memo_keeps_inherited_receiver_per_child_in_one_query() {
     let mut package_parents: HashMap<String, Vec<String>> = HashMap::new();
     package_parents.insert("Foo".into(), vec!["Parent".into()]);
     package_parents.insert("Bar".into(), vec!["Parent".into()]);
+    let package_parents = crate::model::file_analysis::PackageTable::from(package_parents);
     let scopes = Default::default();
     let consumers: Vec<String> = Vec::new();
     let ctx = BagContext {
@@ -1119,6 +1119,7 @@ fn a_parent_class_aliased_position_answers_the_child_dispatch() {
     let mut packages: std::collections::HashMap<String, crate::model::file_analysis::PackageFacts> =
         std::collections::HashMap::new();
     packages.entry("Child".into()).or_default().parents = vec!["S".into()];
+    let packages = crate::model::file_analysis::PackageTable::from(packages);
     // The context's scope chain is what the callee's `Variable` edge walks.
     let scopes = crate::model::file_analysis::Nested::from(vec![
         Scope { id: ScopeId(0), parent: None, kind: crate::model::file_analysis::ScopeKind::File, span: span(0, 0, 9, 0), package: None, owner: None, implicit_receiver: false, runs_on: None, closed: false, in_place: false, captures: Vec::new(), direct: false, hints: Vec::new() },

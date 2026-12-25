@@ -22,13 +22,26 @@ fn heatmap_symbol_eligible(sym: &file_analysis::Symbol) -> bool {
         )
 }
 
-/// One heatmap row for one symbol — the shared body every gather loop
-/// calls, so fan-in counts come from the SAME `references()` projection by
-/// construction (no second ref walk). Tier-specific behavior arrives as
-/// data, never a family flag: `visibility` is the mask override to apply,
-/// and the entry-point guard reads the analysis language's declared
-/// `entrypoint_symbols`.
-/// Returns `(row, is_callable, dead, dead_export)`.
+/// What one declaration's row says, before it is rendered. Rendering reads
+/// the file's text for its columns, so it runs in file order, apart from the
+/// counting, which runs by name.
+struct RowFacts {
+    fan_in: usize,
+    fan_out: Option<usize>,
+    exported: bool,
+    guard: Option<&'static str>,
+    is_callable: bool,
+    dead: bool,
+    dead_export: bool,
+}
+
+/// One declaration's facts — the shared body every gather loop calls, so
+/// fan-in counts come from the SAME `references()` projection by
+/// construction (no second ref walk), read through `shared`: the sites of
+/// one name are worked out once for all its declarations. Tier-specific
+/// behavior arrives as data, never a family flag: `visibility` is the mask
+/// override to apply, and the entry-point guard reads the analysis
+/// language's declared `entrypoint_symbols`.
 ///
 /// `forced_fan_in` is the relational pre-prune verdict: `Some(0)` means the
 /// row store proved this declaration's references projection empty (no ref
@@ -42,8 +55,9 @@ fn heatmap_symbol_eligible(sym: &file_analysis::Symbol) -> bool {
 /// references) — strictly more accurate than candidate rows, which
 /// over-approximate real references.
 #[allow(clippy::too_many_arguments)]
-fn heatmap_symbol_row(
+fn heatmap_symbol_facts(
     ws: &open_docs::OpenDocs,
+    shared: &resolve::SharedWalks<'_>,
     routing_idx: &dyn file_analysis::CrossFileLookup,
     path: &CanonicalPath,
     analysis: &file_analysis::FileAnalysis,
@@ -53,12 +67,9 @@ fn heatmap_symbol_row(
     has_dynamic_dispatch: bool,
     forced_fan_in: Option<usize>,
     dead_export_override: Option<bool>,
-    sources: &mut SourceCache,
-) -> (serde_json::Value, bool, bool, bool) {
-    use file_analysis::{AccessKind, Namespace, RefKind, SymKind};
+) -> RowFacts {
+    use file_analysis::{Namespace, RefKind, SymKind};
     use std::collections::HashSet;
-
-    let path_str = path.display().to_string();
 
     // fan_in = the references image minus the symbol's declaration site(s);
     // cross_file_fan_in additionally drops every same-file reference (the
@@ -82,20 +93,9 @@ fn heatmap_symbol_row(
                 scope,
             ));
             cs = cs.with_visibility(visibility);
-            let locs = crate::util::ghost_stats::timed("heatmap.references", || cs.references());
-            let fan_in = locs
-                .iter()
-                .filter(|l| l.access != AccessKind::Declaration)
-                .filter(|l| {
-                    !(l.span == sym.selection_span
-                        && matches!(&l.key, open_docs::FileKey::Path(p) if p == path))
-                })
-                .count();
-            let cross_file = locs
-                .iter()
-                .filter(|l| l.access != AccessKind::Declaration)
-                .filter(|l| !matches!(&l.key, open_docs::FileKey::Path(p) if p == path))
-                .count();
+            let image = crate::util::ghost_stats::timed("heatmap.references", || cs.reference_image(shared));
+            let fan_in = image.uses() - usize::from(image.is_use(path, sym.selection_span));
+            let cross_file = image.uses() - image.uses_in(path);
             (fan_in, cross_file)
         }
     };
@@ -164,28 +164,30 @@ fn heatmap_symbol_row(
         Some(v) => v,
         None => is_callable && exported && cross_file_fan_in == 0,
     };
+    RowFacts { fan_in, fan_out, exported, guard, is_callable, dead, dead_export }
+}
+
+fn heatmap_row(path: &CanonicalPath, sym: &file_analysis::Symbol, facts: &RowFacts, sources: &mut SourceCache) -> serde_json::Value {
+    let path_str = path.display().to_string();
     let (line, col) = sources.display(
         &path_str,
         sym.selection_span.start.row,
         sym.selection_span.start.column,
     );
-    let kind = format!("{:?}", sym.kind);
-
-    let row = serde_json::json!({
+    serde_json::json!({
         "name": sym.name,
-        "kind": kind,
+        "kind": format!("{:?}", sym.kind),
         "package": sym.package,
         "file": path_str,
         "line": line,
         "col": col,
-        "fan_in": fan_in,
-        "fan_out": fan_out,
-        "exported": exported,
-        "dead_code_candidate": dead,
-        "dead_export": dead_export,
-        "reachable_guard": guard,
-    });
-    (row, is_callable, dead, dead_export)
+        "fan_in": facts.fan_in,
+        "fan_out": facts.fan_out,
+        "exported": facts.exported,
+        "dead_code_candidate": facts.dead,
+        "dead_export": facts.dead_export,
+        "reachable_guard": facts.guard,
+    })
 }
 
 /// One declaration's heatmap row as the default sweep computes it
@@ -193,16 +195,17 @@ fn heatmap_symbol_row(
 #[cfg(all(test, feature = "php", feature = "python"))]
 pub(crate) fn heatmap_row_for_test(
     ws: &open_docs::OpenDocs,
-    idx: &dyn file_analysis::CrossFileLookup,
+    idx: &(dyn file_analysis::CrossFileLookup + Sync),
     path: &std::path::Path,
     analysis: &file_analysis::FileAnalysis,
     sym: &file_analysis::Symbol,
 ) -> serde_json::Value {
-    let mut sources = SourceCache::new(CoordFmt::EditorOneBasedChar);
-    heatmap_symbol_row(
+    let path = crate::util::canonical_path::CanonicalPath::fixture(path);
+    let facts = heatmap_symbol_facts(
         ws,
+        &resolve::SharedWalks::new(ws, Some(idx)),
         idx,
-        &crate::util::canonical_path::CanonicalPath::fixture(path),
+        &path,
         analysis,
         sym,
         resolve::RoleMask::EDITABLE,
@@ -210,9 +213,8 @@ pub(crate) fn heatmap_row_for_test(
         false,
         None,
         None,
-        &mut sources,
-    )
-    .0
+    );
+    heatmap_row(&path, sym, &facts, &mut SourceCache::new(CoordFmt::EditorOneBasedChar))
 }
 
 /// The relational pre-prune a tier hands its items: the DISTINCT ref-name
@@ -353,7 +355,7 @@ pub(crate) fn cli_heatmap(root: &str, opts: &[String]) {
     let scope = resolve::OverrideScope::default();
 
     // Heatmap output keeps its established 1-based/char coordinates
-    // (`SourceCache::new(CoordFmt::EditorOneBasedChar)` per gather worker).
+    // (`CoordFmt::EditorOneBasedChar`).
     let mut symbol_rows: Vec<serde_json::Value> = Vec::new();
     let mut dead_rows: Vec<serde_json::Value> = Vec::new();
     let mut dead_export_rows: Vec<serde_json::Value> = Vec::new();
@@ -396,7 +398,7 @@ pub(crate) fn cli_heatmap(root: &str, opts: &[String]) {
         None
     };
 
-    // One work item per eligible declaration, through `heatmap_symbol_row`
+    // One work item per eligible declaration, through `heatmap_symbol_facts`
     // — the one place fan-in/fan-out/dead are computed, so Perl and pack
     // share the exact `references()` projection. `hidden_in_outline` folds
     // arity-variant accessor twins / DSL-import infrastructure into their
@@ -412,28 +414,36 @@ pub(crate) fn cli_heatmap(root: &str, opts: &[String]) {
         }
     }
 
-    // Each item is one independent `references()` walk, fanned out over the
-    // Rayon pool PER DECLARATION (`RAYON_NUM_THREADS` bounds it — the knob
-    // that trades wall for peak RSS, since each worker holds its own
-    // in-flight rehydrated candidates). Per-file granularity left the wall
-    // at the longest file's gather (a 300-sub module) whatever the worker
-    // count. Results are collected IN ITEM ORDER and folded below: the
-    // report's sorts are stable and `dead_code_candidates` is emitted
-    // unsorted, so gather order reaches the output and must equal the
-    // serial order (two runs byte-identical is the acceptance). No channel
-    // — unlike `--check` nothing streams; the report is sorted whole.
-    // `SourceCache` is per-worker (line/column rendering only).
+    // The declarations of one name read the same sites, so they are gathered
+    // together: a name's sites are worked out by the first of them and
+    // dropped with the last, and at most one name per Rayon worker is held
+    // (`RAYON_NUM_THREADS` bounds it — the knob that trades wall for peak
+    // RSS, since each worker also holds its own in-flight rehydrated
+    // candidates). The most declared names start first, so none is left to
+    // run alone at the end. Results land IN ITEM ORDER and are folded below:
+    // the report's sorts are stable and `dead_code_candidates` is emitted
+    // unsorted, so gather order reaches the output and must equal the serial
+    // order (two runs byte-identical is the acceptance). No channel — unlike
+    // `--check` nothing streams; the report is sorted whole.
     let _g_gather = crate::util::timings::PhaseGuard::start("cli::heatmap_gather");
-    let results: Vec<(serde_json::Value, bool, bool, bool)> = {
+    let mut by_name: std::collections::BTreeMap<String, Vec<usize>> = Default::default();
+    for (i, item) in items.iter().enumerate() {
+        by_name.entry(file_analysis::name_match_key(&item.sym.name, item.analysis.names())).or_default().push(i);
+    }
+    let mut names: Vec<Vec<usize>> = by_name.into_values().collect();
+    names.sort_by_key(|declared| std::cmp::Reverse(declared.len()));
+    let mut results: Vec<(usize, RowFacts)> = {
         use rayon::prelude::*;
-        items
-            .par_iter()
-            .map_init(
-                || SourceCache::new(CoordFmt::EditorOneBasedChar),
-                |sources, item: &HeatmapItem<'_>| {
+        names
+            .into_par_iter()
+            .flat_map(|declared| {
+                let shared = resolve::SharedWalks::new(&ws, Some(&idx));
+                let facts = |i: usize| {
+                    let item = &items[i];
                     let (forced_fan_in, dead_export_override) = item.prune_verdict();
-                    heatmap_symbol_row(
+                    let facts = heatmap_symbol_facts(
                         &ws,
+                        &shared,
                         item.routing,
                         item.path,
                         item.analysis,
@@ -443,21 +453,25 @@ pub(crate) fn cli_heatmap(root: &str, opts: &[String]) {
                         has_dynamic_dispatch,
                         forced_fan_in,
                         dead_export_override,
-                        sources,
-                    )
-                },
-            )
+                    );
+                    (i, facts)
+                };
+                declared.into_par_iter().map(facts).collect::<Vec<_>>()
+            })
             .collect()
     };
+    results.sort_by_key(|(i, _)| *i);
     drop(_g_gather);
-    for (row, is_callable, dead, dead_export) in results {
-        if dead {
+    let mut sources = SourceCache::new(CoordFmt::EditorOneBasedChar);
+    for (i, facts) in &results {
+        let row = heatmap_row(items[*i].path, items[*i].sym, facts, &mut sources);
+        if facts.dead {
             dead_rows.push(row.clone());
         }
-        if dead_export {
+        if facts.dead_export {
             dead_export_rows.push(row.clone());
         }
-        if emit_all || is_callable || dead {
+        if emit_all || facts.is_callable || facts.dead {
             symbol_rows.push(row);
         }
     }

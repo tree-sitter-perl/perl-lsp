@@ -1,6 +1,6 @@
 use super::*;
 use crate::index::module_index::ModuleIndex;
-use crate::model::surface::{surface_fingerprint, Surface};
+use crate::model::surface::Shown;
 use crate::model::witnesses::{FoldMemoScope, ReducedValue};
 
 fn analyze(src: &str) -> FileAnalysis {
@@ -121,7 +121,7 @@ fn fuzz_an_edit_that_keeps_the_surface_keeps_every_answer() {
     let bases = BASES.map(|src| {
         let fa = analyze(src);
         let said = worlds.map(|w| answers(&fa, w));
-        (src, surface_fingerprint(&Surface::project(&fa)), said)
+        (src, Shown::of(&fa), said)
     });
     let (mut kept, mut broken) = (0, Vec::new());
     for _ in 0..6000 {
@@ -143,7 +143,7 @@ fn fuzz_an_edit_that_keeps_the_surface_keeps_every_answer() {
             continue;
         }
         let edited = analyze(&v.concat());
-        if surface_fingerprint(&Surface::project(&edited)) != *surface {
+        if Shown::of(&edited) != *surface {
             continue;
         }
         kept += 1;
@@ -165,7 +165,7 @@ fn fuzz_an_edit_that_keeps_the_surface_keeps_every_answer() {
 /// calls trade places. Each pair names the same calls and values.
 #[test]
 fn calls_that_trade_places_show_in_the_surface() {
-    let surface = |body: &str| surface_fingerprint(&Surface::project(&analyze(&format!("package P;\n{body}\n1;\n"))));
+    let surface = |body: &str| Shown::of(&analyze(&format!("package P;\n{body}\n1;\n")));
     // `BODY` runs, then `$x` is written.
     let two = |h: &str, f: &str| {
         let sub = |name: &str, body: &str, value: &str| format!("sub {name} {{ my $x = 'a'; if ($_[1]) {{ {body}; $x = {value} }} return $x }}\n");
@@ -243,7 +243,7 @@ fn a_union_cut_before_its_classes_are_ordered_has_no_digest() {
 /// Perl looks a method up in a class's parents in the order they stand.
 #[test]
 fn parents_in_another_order_show_in_the_surface() {
-    let file = |isa: &str| surface_fingerprint(&Surface::project(&analyze(&format!("package K;\nour @ISA = ({isa});\n1;\n"))));
+    let file = |isa: &str| Shown::of(&analyze(&format!("package K;\nour @ISA = ({isa});\n1;\n")));
     assert_ne!(file("'Mid1', 'Mid2'"), file("'Mid2', 'Mid1'"));
     assert_eq!(file("'Mid1', 'Mid2'"), file("'Mid1', 'Mid2', 'Mid1'"));
 }
@@ -295,7 +295,7 @@ fn a_run_of_calls_another_file_decides_is_read_once_a_line() {
     // The most answers worked out and equations read for each line past the fourth.
     let most = [
         ("$x = $x->leaf if $y->ok;\n", (22, 13)),
-        ("$x = $x->leaf($y) if $y->ok;\n", (58, 23)),
+        ("$x = $x->leaf($y) if $y->ok;\n", (59, 23)),
         ("$x = $x->{leaf} if $y->ok;\n", (29, 5)),
         ("$x = R->new if $y->ok; $x = $x->leaf;\n", (17, 8)),
     ];
@@ -326,7 +326,7 @@ fn an_answer_is_counted_by_every_type_it_holds() {
 /// each holds is in the surface.
 #[test]
 fn what_an_edit_puts_in_a_slot_no_read_here_names_shows_in_the_surface() {
-    let surface = |src: String| surface_fingerprint(&Surface::project(&analyze(&src)));
+    let surface = |src: String| Shown::of(&analyze(&src));
     let shapes = [
         "sub new { bless {}, shift }\nsub set { my $s = shift; $s->{a} = VALUE; 1 }\nsub a { $_[0]{a} }",
         "sub new { bless { a => VALUE }, 'P' }\nsub a { $_[0]{a} }",
@@ -343,7 +343,7 @@ fn what_an_edit_puts_in_a_slot_no_read_here_names_shows_in_the_surface() {
     }
 }
 
-/// Cost: 58 questions a call, past any number of calls. Whether each call in
+/// Cost: 59 questions a call, past any number of calls. Whether each call in
 /// a loop comes back is another file's to say, so the loop never has a value
 /// here; it is worked out once all the same, and every question after reads
 /// it by name.
@@ -363,7 +363,7 @@ fn a_loop_other_files_decide_is_worked_out_once() {
         crate::model::witnesses::query_rec_bodies() - before
     };
     let (few, some, many) = (cost(8), cost(16), cost(32));
-    assert_eq!((some - few, many - some), (8 * 58, 16 * 58));
+    assert_eq!((some - few, many - some), (8 * 59, 16 * 59));
 }
 
 /// Subs that share a name (every unnamed one of a package does) are told
@@ -373,7 +373,7 @@ fn an_edit_of_a_later_sub_of_a_shared_name_shows_in_the_surface() {
     let calling = |sub: &str, package: &str, second: &str| {
         format!("{package}my $first = sub {{ return 1 }};\nmy $second = sub {{ return {second} }};\nsub f {{ return {sub}->() }}\n1;\n")
     };
-    let surface = |src: String| surface_fingerprint(&Surface::project(&analyze(&src)));
+    let surface = |src: String| Shown::of(&analyze(&src));
     for (what, one, other) in [
         ("second unnamed sub edited", calling("$second", "package P;\n", "2"), calling("$second", "package P;\n", "'a'")),
         ("the other unnamed sub called", calling("$first", "package P;\n", "'a'"), calling("$second", "package P;\n", "'a'")),

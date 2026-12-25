@@ -246,7 +246,7 @@ pub fn resolve_symbol_scoped(
         // them apart; only the USE shape differs (a member is a member-access
         // `MethodCall`, an enum constant a bare `Variable` value read). Both
         // resolve to the SAME `Method{class}` target their uses resolve to;
-        // `collect_from_analysis` matches both shapes. The structural
+        // `sites` matches both shapes. The structural
         // class-content gate keeps a lexical local out — a pack local inside
         // an inline method carries the class as sticky `package` too, so the
         // package tag alone would over-claim.
@@ -485,37 +485,20 @@ pub(super) fn class_member_bare_constant(
     class: &str,
     origin: &FileAnalysis,
     idx: Option<&dyn CrossFileLookup>,
-    memo: Option<&WalkMemo>,
 ) -> Option<bool> {
-    let check = |a: &FileAnalysis| {
-        a.symbols()
-            .named_in(name, Some(class))
-            .find(|s| {
-                a.symbol_is_class_content(s)
-            })
-            .map(|s| a.class_content_is_bare_constant(s))
-    };
-    check(origin).or_else(|| {
-        idx.and_then(|i| {
-            // Whichever candidate file declaring `class` holds the member.
-            // A candidate's verdict is a whole-copy fetch plus a scan of
-            // THAT file; under a walk memo each candidate pays it once
-            // however many askers (scoped or not) reach it.
-            i.visible_def_candidates(class, Acquire::Land).iter().find_map(|c| {
-                let Some(memo) = memo else {
-                    return check(&i.whole_present(c));
-                };
-                if let Some(v) = memo.bare_constant_by_candidate.borrow().get(c.path.as_path()) {
-                    return *v;
-                }
-                let v = check(&i.whole_present(c));
-                memo.bare_constant_by_candidate
-                    .borrow_mut()
-                    .insert(c.path.to_path_buf(), v);
-                v
-            })
-        })
+    declares_bare_constant(name, class, origin).or_else(|| {
+        let idx = idx?;
+        // Whichever candidate file declaring `class` holds the member.
+        idx.visible_def_candidates(class, Acquire::Land)
+            .iter()
+            .find_map(|c| declares_bare_constant(name, class, &idx.whole_present(c)))
     })
+}
+
+/// `class_member_bare_constant`'s verdict from one file declaring `class`.
+pub(super) fn declares_bare_constant(name: &str, class: &str, a: &FileAnalysis) -> Option<bool> {
+    let member = a.symbols().named_in(name, Some(class)).find(|s| a.symbol_is_class_content(s))?;
+    Some(a.class_content_is_bare_constant(member))
 }
 
 /// A Method target on pack class content is the same one its DEF site
@@ -524,7 +507,7 @@ pub(super) fn class_member_bare_constant(
 /// (no gate).
 fn stamp_class_content(t: &mut TargetRef, analysis: &FileAnalysis, module_index: Option<&dyn CrossFileLookup>) {
     if let TargetKind::Method { class } = &t.kind {
-        if let Some(bare) = class_member_bare_constant(&t.name, class, analysis, module_index, None) {
+        if let Some(bare) = class_member_bare_constant(&t.name, class, analysis, module_index) {
             t.def_paths = pack_class_def_paths(t, analysis, module_index);
             t.bare_constant = bare;
         }

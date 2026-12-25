@@ -18,7 +18,7 @@ use super::*;
 /// bypass the classification gate.
 pub struct SurfaceFeed<'a> {
     pub symbols: &'a SymbolTable,
-    pub packages: &'a HashMap<String, PackageFacts>,
+    pub packages: &'a PackageTable,
     pub imports: &'a ImportTable,
     pub plugin_loads: &'a [PluginLoadFact],
     pub export: &'a [String],

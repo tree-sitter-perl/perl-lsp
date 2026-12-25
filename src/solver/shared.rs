@@ -1,7 +1,7 @@
 //! The shared list a value's parts are held in, and what is learned of
 //! one once per allocation.
 
-use super::order::{Subsumption, TypeOrder};
+use super::order::{Ancestry, Subsumption, TypeOrder};
 use crate::util::stack::with_stack_headroom;
 use serde::{Deserialize, Serialize};
 
@@ -85,12 +85,14 @@ struct ListMemo<T: HoldsShared> {
     opened: std::sync::OnceLock<Kept<Opened<T>>>,
     /// Any one of its items, joined ([`Shared::joined_once`]).
     joined: std::sync::OnceLock<Kept<Option<T::Joined>>>,
+    /// The passes named below it ([`Shared::name_passes`]).
+    passes: std::sync::OnceLock<Box<[u32]>>,
 }
 
 /// A value made once, with the order's answers it was made from.
 struct Kept<V> {
     value: V,
-    answers: Vec<Asked>,
+    answers: Answers,
 }
 
 /// What [`Shared::opened_once`] made of a list: the layout it was opened
@@ -106,15 +108,13 @@ impl<T: HoldsShared> SharedList<T> {
     }
 
     fn memo(&self) -> &ListMemo<T> {
-        self.memo.get_or_init(|| Box::new(ListMemo { opened: std::sync::OnceLock::new(), joined: std::sync::OnceLock::new() }))
+        self.memo.get_or_init(|| Box::new(ListMemo { opened: std::sync::OnceLock::new(), joined: std::sync::OnceLock::new(), passes: std::sync::OnceLock::new() }))
     }
 }
 
 /// One question a [`TypeOrder`] was asked, with its answer.
 #[derive(Clone, PartialEq)]
 enum Asked {
-    Isa(String, String, bool),
-    Common(Vec<String>, Option<String>),
     Holds(Subsumption, bool),
     Closed(String, bool),
 }
@@ -122,11 +122,25 @@ enum Asked {
 impl Asked {
     fn holds_under(&self, order: &dyn TypeOrder) -> bool {
         match self {
-            Asked::Isa(c, a, yes) => order.isa(c, a) == *yes,
-            Asked::Common(cs, out) => order.common_class(&cs.iter().map(String::as_str).collect::<Vec<_>>()) == *out,
             Asked::Holds(rule, yes) => order.holds(*rule) == *yes,
             Asked::Closed(c, yes) => order.ancestry_closed(c) == *yes,
         }
+    }
+}
+
+/// Everything a value was made from.
+struct Answers {
+    /// Each class asked about. A join reads which of these stand above
+    /// which, and nothing of an ancestor no value names.
+    classes: Vec<Ancestry>,
+    asked: Vec<Asked>,
+}
+
+impl Answers {
+    fn hold_under(&self, order: &dyn TypeOrder) -> bool {
+        let named = self.classes.iter().map(Ancestry::class).collect();
+        self.asked.iter().all(|a| a.holds_under(order))
+            && self.classes.iter().all(|told| order.ancestry(told.class()).same_among(told, &named))
     }
 }
 
@@ -139,12 +153,13 @@ const KEPT_ANSWERS: usize = 16;
 pub struct OrderLog<'a> {
     order: &'a dyn TypeOrder,
     asked: std::cell::RefCell<Vec<Asked>>,
+    classes: std::cell::RefCell<Vec<Ancestry>>,
     cut: std::cell::Cell<bool>,
 }
 
 impl<'a> OrderLog<'a> {
     pub fn new(order: &'a dyn TypeOrder) -> Self {
-        OrderLog { order, asked: Default::default(), cut: Default::default() }
+        OrderLog { order, asked: Default::default(), classes: Default::default(), cut: Default::default() }
     }
 
     fn note(&self, a: Asked) {
@@ -156,23 +171,20 @@ impl<'a> OrderLog<'a> {
 
     /// The answers given, or `None` when too many were asked to keep, or a
     /// union was cut early.
-    fn answers(self) -> Option<Vec<Asked>> {
-        let asked = self.asked.into_inner();
-        (asked.len() <= KEPT_ANSWERS && !self.cut.get()).then_some(asked)
+    fn answers(self) -> Option<Answers> {
+        let (asked, classes) = (self.asked.into_inner(), self.classes.into_inner());
+        (asked.len() + classes.len() <= KEPT_ANSWERS && !self.cut.get()).then_some(Answers { classes, asked })
     }
 }
 
 impl TypeOrder for OrderLog<'_> {
-    fn isa(&self, child: &str, ancestor: &str) -> bool {
-        let yes = self.order.isa(child, ancestor);
-        self.note(Asked::Isa(child.to_string(), ancestor.to_string(), yes));
-        yes
-    }
-
-    fn common_class(&self, classes: &[&str]) -> Option<String> {
-        let out = self.order.common_class(classes);
-        self.note(Asked::Common(classes.iter().map(|c| c.to_string()).collect(), out.clone()));
-        out
+    fn ancestry(&self, class: &str) -> Ancestry {
+        let told = self.order.ancestry(class);
+        let mut classes = self.classes.borrow_mut();
+        if classes.len() <= KEPT_ANSWERS && !classes.iter().any(|a| a.class() == class) {
+            classes.push(told.clone());
+        }
+        told
     }
 
     fn holds(&self, rule: Subsumption) -> bool {
@@ -234,11 +246,18 @@ pub enum NodeMark {
     /// A union of more kinds than a join leaves (`focus::is_wide`), which
     /// the next join cuts though both its sides hold it.
     Wide,
+    /// A union of more values still to be typed than a join leaves kinds
+    /// (`focus::is_crowded`): no width counts them, so nothing else ends it.
+    Crowded,
+    /// A pass's hold that says more than its name: a part of its value, or
+    /// what it is so far.
+    PassPart,
     /// A key of the hash itself, none of one it holds, that is proven there:
     /// a join with a hash that lacks it leaves it maybe missing.
     Sure,
-    /// A key of the hash itself whose value holds itself (`Rec`): the hash
-    /// may be one turn of that value, which a write to it can close or open.
+    /// A key or slot of the container itself whose value holds itself (`Rec`):
+    /// the container may be one turn of that value, which a write to it can
+    /// close or open.
     Loops,
 }
 
@@ -254,6 +273,8 @@ impl NodeMark {
             NodeMark::Wide => (4096, 8192),
             NodeMark::Sure => (16384, 32768),
             NodeMark::Loops => (65536, 131072),
+            NodeMark::Crowded => (262144, 524288),
+            NodeMark::PassPart => (1048576, 2097152),
         }
     }
 }
@@ -306,7 +327,7 @@ impl<T: Clone + HoldsShared> Shared<T> {
     /// opens to one allocation too.
     pub fn opened_once(&self, layout: u64, order: &dyn TypeOrder, open: impl FnOnce(&[T], &dyn TypeOrder) -> Option<Vec<T>>) -> Option<Shared<T>> {
         let kept = self.0.memo.get().and_then(|m| m.opened.get());
-        if let Some(done) = kept.filter(|k| k.value.layout == layout && k.answers.iter().all(|a| a.holds_under(order))) {
+        if let Some(done) = kept.filter(|k| k.value.layout == layout && k.answers.hold_under(order)) {
             crate::util::ghost_stats::count("list_memo.opened.hit");
             return done.value.list.clone();
         }
@@ -322,7 +343,7 @@ impl<T: Clone + HoldsShared> Shared<T> {
     /// kept on the list ([`ListMemo`]).
     pub fn joined_once(&self, order: &dyn TypeOrder, join: impl FnOnce(&[T], &dyn TypeOrder) -> Option<T::Joined>) -> Option<T::Joined> {
         let kept = self.0.memo.get().and_then(|m| m.joined.get());
-        if let Some(done) = kept.filter(|k| k.answers.iter().all(|a| a.holds_under(order))) {
+        if let Some(done) = kept.filter(|k| k.answers.hold_under(order)) {
             crate::util::ghost_stats::count("list_memo.joined.hit");
             return done.value.clone();
         }
@@ -379,7 +400,7 @@ impl<'a, T: HoldsShared> IntoIterator for &'a Shared<T> {
 /// of allocations once per path to it, and a write of one meets the same
 /// allocation likewise. Each table lives from the outermost entry to its
 /// exit (`Walk`), so an address in it is of an allocation the walk holds.
-pub(super) mod shared_walk {
+pub(crate) mod shared_walk {
     use std::cell::{Cell, RefCell};
     use crate::solver::{HashMap, HashSet};
 
@@ -390,6 +411,14 @@ pub(super) mod shared_walk {
         pub equal: RefCell<HashSet<(usize, usize)>>,
         /// Allocations written, by the number the wire form names them.
         pub written: RefCell<HashMap<usize, u32>>,
+        /// Whether lists are written by what they hold ([`by_value`]).
+        by_value: Cell<bool>,
+        /// Whether a list is being named, its items' lists by their names.
+        naming: Cell<bool>,
+        /// Allocations named by what they hold, and those names by the text
+        /// they stand for.
+        named: RefCell<HashMap<usize, usize>>,
+        names: RefCell<HashMap<String, usize>>,
         /// Allocations read back, by that number.
         pub read: RefCell<Vec<std::sync::Arc<dyn std::any::Any + Send + Sync>>>,
         /// Allocations printed.
@@ -434,6 +463,8 @@ pub(super) mod shared_walk {
                     if d == 0 {
                         self.0.equal.borrow_mut().clear();
                         self.0.written.borrow_mut().clear();
+                        self.0.named.borrow_mut().clear();
+                        self.0.names.borrow_mut().clear();
                         self.0.read.borrow_mut().clear();
                         self.0.printed.borrow_mut().clear();
                     }
@@ -449,6 +480,13 @@ pub(super) mod shared_walk {
     /// it, its number after.
     pub(in crate::solver) fn written_once<S: serde::Serializer>(addr: usize, items: &impl serde::Serialize, s: S) -> Result<S::Ok, S::Error> {
         within(Kind::Ser, |t| {
+            let addr = match t.by_value.get() {
+                true => name_of(t, addr, items),
+                false => addr,
+            };
+            if t.naming.get() {
+                return s.serialize_newtype_variant("SharedWire", 2, "Name", &addr);
+            }
             if let Some(n) = t.written.borrow().get(&addr) {
                 return s.serialize_newtype_variant("SharedWire", 1, "Ref", n);
             }
@@ -458,6 +496,32 @@ pub(super) mod shared_walk {
             written.insert(addr, n);
             Ok(out)
         })
+    }
+
+    /// A name every list holding `items` has and no other: their text, each
+    /// list among them by its own name, so a shared list is read once.
+    fn name_of(t: &Tables, addr: usize, items: &impl serde::Serialize) -> usize {
+        if let Some(&name) = t.named.borrow().get(&addr) {
+            return name;
+        }
+        let outer = t.naming.replace(true);
+        let text = super::with_stack_headroom(|| serde_json::to_value(items)).expect("a list's items serialize").to_string();
+        t.naming.set(outer);
+        let mut names = t.names.borrow_mut();
+        let next = names.len();
+        let name = *names.entry(text).or_insert(next);
+        t.named.borrow_mut().insert(addr, name);
+        name
+    }
+
+    /// Run `f` with equal lists written alike: which of them are one
+    /// allocation follows how a value was built, and a dump two runs are
+    /// compared by must not say it. What `f` writes is never read back.
+    pub fn by_value<R>(f: impl FnOnce() -> R) -> R {
+        let outer = table(Kind::Ser, |t| t.by_value.replace(true));
+        let out = f();
+        table(Kind::Ser, |t| t.by_value.set(outer));
+        out
     }
 
     /// The list `written_once` wrote, `made` of its items where they stand.
@@ -490,8 +554,32 @@ pub trait HoldsShared {
 /// What a list's element says of mark `m` below it.
 pub trait HoldsMark {
     fn holds_mark_below(&self, m: NodeMark) -> bool;
+    /// Every pass named below it into `out`, each once, in the order met.
+    fn name_passes(&self, out: &mut Vec<u32>);
 }
 impl<T: HoldsShared> Shared<T> {
+    /// [`HoldsMark::name_passes`] of the whole list, found once per
+    /// allocation: a hash grown a key at a time is asked at every key, and
+    /// a walk each time would be its size squared.
+    pub fn name_passes(&self, out: &mut Vec<u32>)
+    where
+        T: HoldsMark,
+    {
+        if !self.holds_mark(NodeMark::Pass) {
+            return;
+        }
+        let below = self.0.memo().passes.get_or_init(|| {
+            let mut below = Vec::new();
+            with_stack_headroom(|| self.0.items.iter().for_each(|t| t.name_passes(&mut below)));
+            below.into()
+        });
+        for p in below {
+            if !out.contains(p) {
+                out.push(*p);
+            }
+        }
+    }
+
     /// Whether any node below this list is of mark `m`, found once per
     /// allocation.
     pub fn holds_mark(&self, m: NodeMark) -> bool

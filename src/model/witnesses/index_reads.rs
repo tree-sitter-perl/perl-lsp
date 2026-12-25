@@ -45,6 +45,9 @@ pub struct EdgeReads {
     /// Something stood or fell with a call and no term says which: only the
     /// file's equations say what it answers.
     pub unsaid: std::cell::Cell<bool>,
+    /// What each part of the ways out waits on: one list, however many
+    /// values are held under it.
+    pub(super) parts: std::cell::RefCell<HashMap<crate::model::file_analysis::WayPart, super::solver::listed::Calls>>,
     /// The subs an earlier one of their package and name hides, each with
     /// how many do.
     hidden: std::cell::OnceCell<HashMap<SymbolId, u32>>,
@@ -201,6 +204,12 @@ impl CrossFileLookup for IndexReads<'_> {
         match self.reach {
             Reach::Live(idx) => idx.identity(),
             _ => self as *const Self as *const () as usize,
+        }
+    }
+    fn ancestry_identity(&self, class: &str) -> usize {
+        match self.reach {
+            Reach::Live(idx) => idx.ancestry_identity(class),
+            _ => self.identity(),
         }
     }
     fn resolution_epoch(&self) -> u64 {
@@ -391,7 +400,7 @@ impl CrossFileLookup for IndexReads<'_> {
             i.for_each_handler_bridged_to(class_name, f)
         }
     }
-    fn direct_children_of(&self, class: &str) -> Vec<(String, String)> {
+    fn direct_children_of(&self, class: &str) -> Vec<String> {
         self.asked("direct_children_of", &[class]);
         self.inner().map_or_else(Vec::new, |i| i.direct_children_of(class))
     }

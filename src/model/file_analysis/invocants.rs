@@ -504,7 +504,7 @@ impl FileAnalysis {
         let mut candidates: Vec<String> = self
             .symbols
             .types_with_leaf(&leaf, self.names())
-            .filter(|s| matches(&s.name))
+            .filter(|s| s.kind != SymKind::Module && matches(&s.name))
             .map(|s| s.name.clone())
             .collect();
         if let Some(idx) = module_index {
@@ -850,13 +850,17 @@ impl FileAnalysis {
     /// TODO(qualified-call-invocant): a qualified word naming another file's
     /// sub (`Foo::bar->x`) reads as the class it spells. Asking the index
     /// would land a module for the qualifier of every class name written.
-    fn bareword_call(&self, word: &str, idx: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
+    fn bareword_call(&self, word: &str, point: Point, idx: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
         let returned = match split_qualified(word, self.names()) {
-            (None, name) => self.sub_return_type_at_arity_ctx(name, ArgCount::Exactly(0), idx),
+            (None, name) => match self.imported_past_namesake(name, point, idx) {
+                Some((module, remote)) => self.find_method_return_type(&module, &remote, idx, Some(0)),
+                None => self.sub_return_type_at_arity_ctx(name, ArgCount::Exactly(0), idx),
+            },
             (Some(package), name) => self
-                .has_sub_in_package(name, package)
-                .then(|| self.find_method_return_type(package, name, idx, Some(0)))
-                .flatten(),
+                .symbols
+                .callables_in(name, Some(package))
+                .next()
+                .and_then(|s| self.symbol_return_type_with_receiver(s.id, Some(0), idx, None)),
         };
         returned.filter(|t| !self.dispatch_classes_of(t, idx).is_empty())
     }
@@ -864,7 +868,7 @@ impl FileAnalysis {
     /// The value of a bareword invocant: what it calls, else the class it
     /// spells.
     fn bareword_invocant(&self, word: &str, point: Point, idx: Option<&dyn CrossFileLookup>) -> InferredType {
-        self.bareword_call(word, idx).unwrap_or_else(|| object_of(self.class_spelling_identity(word, point)))
+        self.bareword_call(word, point, idx).unwrap_or_else(|| object_of(self.class_spelling_identity(word, point)))
     }
 
     /// Whether the invocant written as `text` at `point` is a class itself,
@@ -880,7 +884,7 @@ impl FileAnalysis {
             InvocantText::PositionalReceiver => in_class_method() && self.invocant_text_type(text, point, idx).is_some(),
             InvocantText::Scalar(_) => self.is_receiver_at(text, point) && in_class_method(),
             InvocantText::NonScalar(_) => false,
-            InvocantText::Bareword(b) => self.bareword_call(b, idx).is_none(),
+            InvocantText::Bareword(b) => self.bareword_call(b, point, idx).is_none(),
         }
     }
 
@@ -1026,7 +1030,7 @@ impl FileAnalysis {
         };
 
         let mut out: Vec<UnfulfilledRequire> = Vec::new();
-        let mut composers: Vec<&String> = self.packages.keys().collect();
+        let mut composers: Vec<&String> = self.packages.every().map(|(p, _)| p).collect();
         composers.sort();
         for pkg in composers {
             if self.is_role_package(pkg) {
@@ -1616,7 +1620,7 @@ impl ClassTable for crate::model::witnesses::BagContext<'_> {
                 }
             }
         };
-        for (spec, _) in self.pack.specializes.iter().filter(|(_, primary)| *primary == base) {
+        for spec in self.pack.specializes.of(base) {
             add(spec.clone(), self.pack.template_params.get(spec).cloned());
         }
         if let Some(idx) = self.index.lookup() {

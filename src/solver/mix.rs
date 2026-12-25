@@ -54,17 +54,13 @@ enum Of {
 
 pub(super) struct Passing {
     hope: N,
-    number: Option<N>,
+    number: N,
     joins: Vec<(Of, Held)>,
 }
 
-/// Says a join of many is under way: two arms join only where one is held,
-/// and only [`Passing::begin`] makes one.
-pub(super) struct Underway(());
-
 impl Passing {
-    pub(super) fn begin(hope: N, number: Option<N>) -> (Passing, Underway) {
-        (Passing { hope, number, joins: Vec::new() }, Underway(()))
+    pub(super) fn begin(hope: N, number: N) -> Passing {
+        Passing { hope, number, joins: Vec::new() }
     }
 
     /// Whether no two slots have met.
@@ -92,7 +88,7 @@ impl Passing {
                 let none = Held { hoped: false, number: false, other: false, sole: Sole::None };
                 of.iter().fold(none, |h, &m| h.with(match m == self.hope {
                     true => Held { hoped: true, ..none },
-                    false => Held { number: Some(m) == self.number, other: Some(m) != self.number, hoped: false, sole: Sole::One(m) },
+                    false => Held { number: m == self.number, other: m != self.number, hoped: false, sole: Sole::One(m) },
                 }))
             }
         };

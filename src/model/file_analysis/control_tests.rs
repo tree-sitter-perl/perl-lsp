@@ -1,5 +1,6 @@
+use super::super::{Touches, WayPart};
 use super::*;
-use crate::model::witnesses::JoinRole;
+use crate::model::witnesses::{JoinRole, WitnessAttachment, WitnessPayload};
 
 fn sp(a: (usize, usize), b: (usize, usize)) -> Span {
     Span { start: Point::new(a.0, a.1), end: Point::new(b.0, b.1) }
@@ -20,7 +21,7 @@ fn branch(span: Span, cond: Span, arms: &[(Span, bool)]) -> Construct {
 }
 
 fn after(plan: &JoinPlan<'_>, c: &Construct) -> Vec<JoinArm> {
-    let joins = plan.branch_joins(c, None, sp((0, 0), (99, 0)), c.span, Writes::NONE, false);
+    let joins = plan.branch_joins(c, None, sp((0, 0), (99, 0)), c.span, Writes::NONE, false, &|_| false);
     joins.into_iter().find(|j| j.role == JoinRole::After).expect("a join past it").arms
 }
 
@@ -41,7 +42,7 @@ fn an_arm_holding_a_leave_is_no_arm_of_the_join() {
     };
     let plan = JoinPlan::new(&view);
     assert!(plan.drops_a_path(&view.constructs[0]));
-    assert_eq!(after(&plan, &view.constructs[0]), vec![JoinArm { at: els.end, arm: Some(els), untaken: None, from: None, gates: Vec::new(), mute: false }]);
+    assert_eq!(after(&plan, &view.constructs[0]), vec![JoinArm { at: els.end, arm: Some(els), untaken: None, from: None, gates: Vec::new(), mute: false, jumps: None }]);
 }
 
 /// A leave under a nested branch's arm leaves that arm, not the outer one,
@@ -83,7 +84,7 @@ fn looped(span: Span, cond: Option<Span>, body: Span, label: Option<u32>) -> Con
 
 fn joined(plan: &JoinPlan<'_>, c: &Construct, role: JoinRole) -> Vec<Point> {
     let joins = plan.loop_joins(c, None, Writes::NONE, false);
-    joins.into_iter().find(|j| j.role == role).map_or_else(Vec::new, |j| j.arms.into_iter().map(|a| a.at).collect())
+    joins.into_iter().find(|j| j.role == role).map_or_else(Vec::new, |j| plan.told_apart(&j.arms, &Some).into_iter().map(|a| a.at).collect())
 }
 
 /// `while (c) { switch { break; continue; } break; }`: a `break` inside a
@@ -153,9 +154,9 @@ fn a_write_past_the_branch_that_ends_a_body_ends_the_pass() {
     };
     let head = |v: &ControlView, tokens: Span| {
         let plan = JoinPlan::new(v);
-        let joins = plan.loop_joins(&v.constructs[0], None, Writes::of(&WrittenAt::from(vec![Written { at: end, tokens, opens: false }])), false);
+        let joins = plan.loop_joins(&v.constructs[0], None, Writes::of(&WrittenAt::from(vec![Written { at: end, tokens, opens: false, escapes: false }])), false);
         let arms = joins.into_iter().find(|j| j.role == JoinRole::Head).expect("a head").arms;
-        let arms = plan.spelled_out(arms, Writes::of(&WrittenAt::from(vec![Written { at: end, tokens, opens: false }])));
+        let arms = plan.spelled_out(arms, Writes::of(&WrittenAt::from(vec![Written { at: end, tokens, opens: false, escapes: false }])));
         let mut at: Vec<Point> = arms.into_iter().map(|a| a.at).collect();
         at.sort();
         at
@@ -199,11 +200,126 @@ fn a_join_names_the_ways_of_the_test_before_it() {
     assert_eq!(paths(4), vec![(term(2).end, true), (term(3).end, false)]);
 }
 
+/// `if (…) { $x0 = … } elsif (…) { $x1 = … } …`, five rungs: past the whole,
+/// a variable set in the third rung alone has two paths: the rungs before it
+/// as one, and the ways out from the third on, which are laid by their name.
+#[test]
+fn the_rungs_that_never_touch_a_place_are_one_path() {
+    let rungs = 5usize;
+    let cond = |i: usize| sp((2 * i, 0), (2 * i, 5));
+    let arm = |i: usize| sp((2 * i + 1, 0), (2 * i + 1, 9));
+    let end = (2 * rungs, 0);
+    // Each rung sits in the one before it, as its untaken arm.
+    let constructs = (0..rungs)
+        .map(|i| {
+            let whole = sp((2 * i, 0), end);
+            match i + 1 < rungs {
+                true => branch(whole, cond(i), &[(arm(i), true), (sp((2 * (i + 1), 0), end), false)]),
+                false => branch(whole, cond(i), &[(arm(i), true)]),
+            }
+        })
+        .collect();
+    let view = ControlView { constructs, labels: Vec::new(), leaves: Vec::new(), gates: Vec::new(), bodies: Vec::new(), returns: Vec::new(), raises: Vec::new() };
+    let plan = JoinPlan::new(&view);
+    let tokens = sp((5, 2), (5, 4));
+    let at = WrittenAt::from(vec![Written { at: tokens.end, tokens, opens: false, escapes: false }]);
+    let touches = Touches::over([], [tokens.start, tokens.end]);
+    let writes = Writes { at: &at, kindless: None, touches: Some(&touches) };
+    let whole = &view.constructs[0];
+    let joins = plan.branch_joins(whole, None, sp((0, 0), (99, 0)), tokens, writes, false, &|_| false);
+    let paths = &joins.iter().find(|j| j.role == JoinRole::After).expect("a join past it").arms;
+    let named: Vec<_> = paths.iter().filter_map(|p| p.from).collect();
+    assert_eq!((paths.len(), named), (2, vec![Ways::Past(2)]));
+}
+
+/// `if (…) { f(); g(); $x = 1 }`: what an arm runs past is one gate, however
+/// many calls it makes, laid once for all the variables set there.
+#[test]
+fn the_calls_of_an_arm_are_one_gate() {
+    let (f, g) = (sp((1, 0), (1, 3)), sp((2, 0), (2, 3)));
+    let body = sp((0, 9), (4, 0));
+    let view = ControlView {
+        constructs: vec![branch(sp((0, 0), (4, 1)), sp((0, 3), (0, 5)), &[(body, true)])],
+        labels: Vec::new(),
+        leaves: Vec::new(),
+        gates: vec![f, g],
+        bodies: Vec::new(),
+        returns: Vec::new(),
+        raises: Vec::new(),
+    };
+    let plan = JoinPlan::new(&view);
+    let gates: Vec<_> = after(&plan, &view.constructs[0]).into_iter().filter(|p| p.arm == Some(body)).map(|p| p.gates).collect();
+    assert_eq!(gates, vec![vec![Gate::Way(WayPart::Past { arm: 0 })]]);
+    let laid: Vec<_> = plan.comes_out_witnesses().into_iter().map(|w| (w.attachment, w.payload)).collect();
+    let [(WitnessAttachment::ComesOut(WayPart::Past { arm: 0 }), WitnessPayload::Gated { gates, .. })] = &laid[..] else { panic!("one fact: {laid:?}") };
+    assert_eq!(gates, &[WitnessAttachment::Expr(f), WitnessAttachment::Expr(g)]);
+}
+
+/// `for (…) { next if a; next if b; $x = 1; next if c; next if d }`: the head
+/// reads `$x` at the first `next` before the write and at the first after it.
+#[test]
+fn a_loops_jumps_are_told_apart_only_where_the_place_changes() {
+    let next = |row: usize| Leave { span: sp((row, 0), (row, 4)), kind: LeaveKind::Continue, target: LeaveTarget::Nearest };
+    let view = ControlView {
+        constructs: vec![looped(sp((0, 0), (9, 1)), Some(sp((0, 5), (0, 9))), sp((0, 11), (9, 0)), None)],
+        labels: Vec::new(),
+        leaves: [1, 2, 4, 5].map(next).to_vec(),
+        gates: Vec::new(),
+        bodies: Vec::new(),
+        returns: Vec::new(),
+        raises: Vec::new(),
+    };
+    let plan = JoinPlan::new(&view);
+    let joins = plan.loop_joins(&view.constructs[0], None, Writes::NONE, false);
+    let head = joins.iter().find(|j| j.role == JoinRole::Head).expect("a head");
+    let named = head.arms.iter().filter(|a| a.jumps.is_some()).count();
+    let written = Touches::over([], [Point { row: 3, column: 0 }]);
+    let end = Point { row: 99, column: 0 };
+    let read: Vec<usize> = plan.told_apart(&head.arms, &|from| written.first_in(from, end)).iter().map(|a| a.at.row).filter(|r| (1..9).contains(r)).collect();
+    assert_eq!((named, read), (1, vec![1, 4]));
+}
+
+/// `if (a) { c ? push(@l, $x) : 0 }`: an escape gives `$x` no kind, so the
+/// path past the `if` reads it past the ternary, not as each side's test
+/// left it. An `if` around them, which skips to the ternary's ways out where
+/// nothing else touches `$x`, reads it past the inner `if` likewise.
+#[test]
+fn an_escape_is_read_past_the_branch_it_is_in_from_any_depth() {
+    let ternary = Construct { tail: Point::new(2, 30), ..branch(sp((2, 2), (2, 30)), sp((2, 2), (2, 5)), &[(sp((2, 8), (2, 20)), true), (sp((2, 23), (2, 30)), false)]) };
+    let around = |open: usize, close: usize| Construct {
+        arms: vec![Arm { span: sp((open, 9), (close, 0)), role: ArmRole::When(true), tail: Point::new(2, 30) }],
+        tail: Point::new(2, 30),
+        ..branch(sp((open, 0), (close, 1)), sp((open, 3), (open, 5)), &[])
+    };
+    let view = ControlView {
+        constructs: vec![around(0, 4), around(1, 3), ternary],
+        labels: Vec::new(),
+        leaves: Vec::new(),
+        gates: Vec::new(),
+        bodies: Vec::new(),
+        returns: Vec::new(),
+        raises: Vec::new(),
+    };
+    let plan = JoinPlan::new(&view);
+    let escape = sp((2, 15), (2, 17));
+    let at = WrittenAt::from(vec![Written { at: escape.end, tokens: escape, opens: true, escapes: true }]);
+    let touches = Touches::over([], [escape.start, escape.end]);
+    let writes = Writes { at: &at, kindless: Some(escape), touches: Some(&touches) };
+    // The path that runs the arm; the one that skips it is listed first.
+    let through = |c: usize| {
+        let joins = plan.branch_joins(&view.constructs[c], None, sp((0, 0), (99, 0)), escape, writes, false, &|_| false);
+        let paths = &joins.iter().find(|j| j.role == JoinRole::After).expect("a join past it").arms;
+        paths.iter().skip(1).map(|p| (p.at, p.from)).collect::<Vec<_>>()
+    };
+    let read_past = |c: usize| vec![(landing(&view.constructs[c]), None)];
+    assert_eq!((through(1), through(0)), (read_past(2), read_past(1)));
+}
+
 /// A write is found by where it lands and by the code its tokens are in,
 /// whichever order the writes were met in.
 #[test]
 fn a_places_writes_are_found_by_where_they_are() {
-    let write = |at: usize, from: usize, to: usize| Written { at: Point::new(0, at), tokens: sp((0, from), (0, to)), opens: false };
+    let write = |at: usize, from: usize, to: usize| Written { at: Point::new(0, at), tokens: sp((0, from), (0, to)), opens: false, escapes: false };
     let writes = WrittenAt::from(vec![write(90, 5, 80), write(20, 10, 12), write(50, 40, 42)]);
     let landing = |from: usize, to: usize| writes.landing_in(sp((0, from), (0, to))).iter().map(|w| w.at.column).collect::<Vec<_>>();
     assert_eq!(landing(20, 50), [20, 50], "both ends count");
