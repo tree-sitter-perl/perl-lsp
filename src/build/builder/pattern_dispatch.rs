@@ -861,13 +861,14 @@ impl<'a> Builder<'a> {
                     // any value, so it carries its value witness even where
                     // nothing else reads it: a loader's config (the `$conf`
                     // join in `FileAnalysis::settled_loads`), a value a plugin
-                    // marks or makes a route base (a statement-level
+                    // calls a method on, marks or makes a route base (a statement-level
                     // `->to(...)`), deferred or not. Emitted in the match
                     // site's scope, as the emissions themselves are.
                     self.scope_stack.push(self.scope_at_point(mspan.start));
                     for a in &actions {
                         let at = match a {
                             plugin::EmitAction::PluginLoad { config_span: Some(cfg), .. } => *cfg,
+                            plugin::EmitAction::MethodCallRef { receiver: plugin::CallReceiver::At(at), .. } => *at,
                             plugin::EmitAction::Brand { at, .. } | plugin::EmitAction::SetRouteBase { at, .. } => *at,
                             _ => continue,
                         };
@@ -1073,12 +1074,12 @@ impl<'a> Builder<'a> {
                         declared_class: None,
                     });
                 }
-                EmitAction::MethodCallRef { method_name, invocant, span, invocant_span, bridged, invocant_mark } => {
-                    let (invocant, declared_class) = Self::plugin_invocant(plugin_id, invocant, bridged, invocant_mark);
+                EmitAction::MethodCallRef { method_name, receiver, span } => {
+                    let receiver = self.plugin_receiver(plugin_id, receiver);
                     refs.push(GatedRef {
                         kind: RefKind::MethodCall {
-                            invocant,
-                            invocant_span,
+                            invocant: receiver.invocant,
+                            invocant_span: receiver.span,
                             method_name_span: span,
                             member_op: None,
                             named_by_string: false,
@@ -1088,7 +1089,7 @@ impl<'a> Builder<'a> {
                         target_name: method_name,
                         access: crate::model::file_analysis::AccessKind::Read,
                         binding: None,
-                        declared_class,
+                        declared_class: receiver.class,
                     });
                 }
                 EmitAction::HashKeyAccess { name, owner, span, access } => {

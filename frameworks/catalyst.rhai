@@ -281,16 +281,15 @@ fn on_match(pattern, m) {
 
     // ── Component accessors ──────────────────────────────────────────
     // Emit a MethodCallRef whose method_name is `new` and whose
-    // invocant IS the component class string. This is the same
+    // receiver IS the component class string. This is the same
     // pattern as mojo-routes `->to('Controller#action')` — we
     // treat the string as a direct class reference, not a method.
     if verb == "model" || verb == "view" || verb == "controller" {
         out += #{
             MethodCallRef: #{
                 method_name: "new",
-                invocant: name,
+                receiver: #{ Class: name },
                 span: span,
-                invocant_span: span,
             }
         };
         return out;

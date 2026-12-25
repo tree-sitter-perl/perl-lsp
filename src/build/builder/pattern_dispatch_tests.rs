@@ -516,3 +516,53 @@ fn bare_call_of_a_pattern_declared_sub_is_a_function_call() {
     assert_eq!(fa.find_definition(tree_sitter::Point::new(5, 2), None), None, "Other's bare word names nothing");
     assert!(fa.rename_kind_at(tree_sitter::Point::new(5, 2), None).is_none(), "Other's bare word has no identity");
 }
+
+/// A `MethodCallRef` whose receiver is the value at a span reaches the class
+/// that value has, whichever expression it is.
+#[test]
+fn a_method_call_ref_receiver_can_be_a_value() {
+    let plugin = r#"
+        fn id() { "later" }
+        fn api() { 2 }
+        fn language() { "perl" }
+        fn triggers() { ["Always"] }
+        fn patterns() {
+            [ #{ name: "later", query: `
+(function_call_expression
+  function: (_) @f (#eq? @f "call_later")
+  arguments: (_) @args) @call`,
+                 bind_args: #{ of: "args", names: ["obj", "method"] },
+                 projections: #{ method: ["str", "content_span"] } } ]
+        }
+        fn on_match(name, m) {
+            [ #{ MethodCallRef: #{
+                method_name: m.captures.method.str,
+                receiver: #{ At: m.captures.obj.span },
+                span: m.captures.method.content_span,
+            } } ]
+        }
+    "#;
+    let engine = std::sync::Arc::new(crate::build::plugin::rhai_host::make_engine());
+    let plugin = crate::build::plugin::rhai_host::RhaiPlugin::from_source(plugin, engine).expect("plugin loads");
+    let mut reg = PluginRegistry::new();
+    reg.register(Box::new(plugin));
+    let reg = Arc::new(reg);
+    for receiver in ["$obj", "Worker->new", "Worker->new->itself", "make()"] {
+        let src = format!(
+            "package Worker;\nsub new {{ bless {{}}, shift }}\nsub itself {{ my $self = shift; $self }}\nsub go {{ 1 }}\n\
+             package main;\nsub make {{ Worker->new }}\nmy $obj = Worker->new;\ncall_later({receiver}, 'go');\n"
+        );
+        let tree = create_parser().parse(&src, None).unwrap();
+        let fa = build_with_plugins(&tree, src.as_bytes(), reg.clone());
+        let call = fa
+            .refs()
+            .iter()
+            .find(|r| r.target_name == "go" && matches!(r.kind, RefKind::MethodCall { .. }))
+            .expect("the plugin's ref");
+        assert_eq!(
+            fa.method_call_invocant_type(call, None).and_then(|t| t.class_name().map(str::to_string)).as_deref(),
+            Some("Worker"),
+            "{receiver}"
+        );
+    }
+}

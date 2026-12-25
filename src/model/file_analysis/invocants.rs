@@ -870,8 +870,8 @@ impl FileAnalysis {
         // bag can't pre-record, so it lives here, not in the builder.
         // The receiver is the call spanning exactly the invocant — never
         // a call that merely opens it, which under `$x->a->b->c` is an
-        // earlier hop, and never this call itself (a plugin's ref on a
-        // class string names the string as its own invocant).
+        // earlier hop, and never this call itself (a plugin's ref may
+        // sit on its own receiver).
         if let Some(span) = invocant_span {
             if let Some(recv_idx) = self.refs.call_spanning(*span).filter(|&i| !std::ptr::eq(&self.refs[i], r)) {
                 if let RefKind::MethodCall { .. } = &self.refs[recv_idx].kind {
