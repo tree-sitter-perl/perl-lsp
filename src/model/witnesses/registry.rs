@@ -5655,9 +5655,19 @@ impl ReducerRegistry {
     /// A guard's operand `base_t`, as the guard tests it: where the bound on
     /// the guarded attachment only stands in for a value nothing supplied
     /// (`Evidence::stands_in_only`) and the operand holds just that, the
-    /// guard tests no value, never the assumption.
-    fn bound_stood_in(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, base_t: Option<InferredType>) -> Option<InferredType> {
+    /// guard tests no value, never the assumption. A join's arm (`ref $c eq
+    /// 'CODE' or die`) guards the place the join is of, at `site`.
+    fn bound_stood_in(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, site: Point, base_t: Option<InferredType>) -> Option<InferredType> {
         let t = base_t?;
+        let (place, of_place);
+        let q = match q.attachment {
+            WitnessAttachment::Join { place: of, .. } => {
+                place = WitnessAttachment::Place(of.clone());
+                of_place = q.derive(&place).at(Some(ReadPoint::position(site)));
+                &of_place
+            }
+            _ => q,
+        };
         let stood = match bound_in_force(bag, q) {
             Some((_, ty, evidence, _)) => evidence.stands_in_only().then(|| self.bound_type(bag, q, state, ty)).flatten(),
             None => self.part_stood_in(bag, q, state),
@@ -7998,7 +8008,7 @@ impl ReducerRegistry {
                     };
                     // A use stands past itself whatever its read answers:
                     // a value nothing types is still one the use took.
-                    let base_t = match self.bound_stood_in(bag, q, state, base_t.clone()) {
+                    let base_t = match self.bound_stood_in(bag, q, state, w.span.start, base_t.clone()) {
                         // A kind test the assumption passes leaves it as it
                         // was (`reftype $o eq 'HASH'` takes a blessed hash);
                         // one that refuses it tested a value nothing typed.

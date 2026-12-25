@@ -1055,6 +1055,22 @@ fn a_store_that_ends_the_call_it_is_handed_to_leaves_its_value() {
     }
 }
 
+/// The first argument is guessed to be an object of the class. A test of its
+/// kind that leaves or goes on tests what was passed, as an `if` does: read
+/// against the guess, nothing passed it. From Mason::Request.
+#[test]
+fn a_kind_test_that_leaves_tests_what_was_passed() {
+    for body in [
+        "ref($c) eq 'CODE' or die; $c->();",
+        "die unless ref($c) eq 'HASH'; $c->{a};",
+        "die if ref($c) ne 'ARRAY'; $c->[0];",
+        "return unless defined $c && ref $c eq 'CODE'; $c->();",
+    ] {
+        let src = format!("package A;\nsub new {{ return bless {{}}, shift }}\nsub f {{ my ($c) = @_; {body} }}\n1;\n");
+        assert_eq!(never_runs_lines(&src), Vec::<u32>::new(), "{body}");
+    }
+}
+
 #[test]
 fn a_guard_on_a_guessed_invocant_tests_what_was_passed() {
     // CPAN::Meta::Converter: a sub of a class package, used only as a code
