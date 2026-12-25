@@ -23,6 +23,7 @@ fold	--equiv-dump	hop.
 guarded-hash	--check	hop.
 guarded-scalar	--check	hop.
 key-ring	--check	work.steps
+loop-keys	--check	materialize.witnesses_read
 merge	--check	solver.system_equations
 merge	--heatmap	hop.
 mutator	--check	hop.
