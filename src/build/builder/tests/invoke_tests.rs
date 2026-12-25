@@ -371,3 +371,44 @@ fn an_edit_of_the_argument_array_is_a_write_like_any_other() {
         assert_eq!(said, want, "{edit}");
     }
 }
+
+/// A method's own object is the object it was called on, wherever it ends
+/// up: handed to another object's method and back, held in a hash another
+/// class's method fills, or read out of a slot a call that comes back round
+/// to itself, or a method of another object, fills. A plain call's object is
+/// the first argument it passes. Handed back to the method that passed it, it
+/// may still be of a child class.
+#[test]
+fn an_object_keeps_its_class_through_a_method_of_another() {
+    use crate::model::file_analysis::format_type_shape;
+    let classes = "package A;
+sub new { my $c = shift; return bless {}, $c }
+sub back { my ($s, $x) = @_; return $x }
+sub info { my ($s) = @_; my $h = {}; $h->{me} = $s; return $h }
+sub first { return $_[0] }
+sub own { my ($s) = @_; return $s }
+";
+    let link = "sub link { my ($s) = @_; my $b = B->new; $b->{up} = $s; return 1 }\n";
+    let lend = "sub lend { my ($s) = @_; my $b = B->new; $b->{to} = $s; return $b->{to} }\n";
+    let hook = "sub hook { return 1 }\n";
+    let cycle = "sub mk { my ($s) = @_; for my $i (1..3) { $s->{n} = $s->{t} } return $s }
+sub turn { my ($s) = @_; return $s->{k} }
+sub deep { my ($s) = @_; return $s->{t} = B->new->turn }
+sub fill { my $s = A->new; $s->{k} = $s->mk }
+";
+    for (more, method, on, asked, want) in [
+        ("", "my ($s) = @_; return B->new->back($s)", "C", "top", "C"),
+        ("", "my ($s) = @_; my $b = B->new; return $b->info->{me}", "C", "top", "B"),
+        ("", "my ($s) = @_; return $s->first", "C", "top", "C"),
+        (cycle, "my ($s) = @_; return $s->deep", "A", "top", "A|…"),
+        (link, "my ($s) = @_; return $s->{up}", "B", "top", "A|…"),
+        (lend, "my ($s) = @_; return $s->lend(B->new)", "C", "top", "A|…"),
+        ("", "return own(bless {}, 'X')", "A", "top", "X"),
+        (hook, "my ($s) = @_; return A->new->back($s)->hook", "A", "m", "Numeric|Sequence<>"),
+    ] {
+        let src = format!("{classes}{more}sub m {{ {method} }}\npackage B; use parent -norequire, 'A';\npackage C; use parent -norequire, 'A';\nsub hook {{ return [] }}\npackage main;\nsub top {{ return {on}->new->m }}\n");
+        let fa = build_fa(&src);
+        let said = fa.sub_return_type_at_arity(asked, None).as_ref().map_or_else(|| "-".into(), format_type_shape);
+        assert_eq!(said, want, "{method}");
+    }
+}

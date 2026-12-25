@@ -86,7 +86,7 @@ impl<'a> Builder<'a> {
         let stated = window_of(&window);
         // Where the guess does not hold the window states no head.
         let otherwise = (!window.is_empty()).then(|| window_of(&[]).into());
-        self.push_value_witness("@_".into(), scope, span.start, guessed(stated.clone().into(), otherwise, guess));
+        self.push_value_witness("@_".into(), scope, span.start, guessed(WitnessPayload::over_invocant(stated.clone()), otherwise, guess));
         // No caller passed what the sub states, so it is also an assumed
         // bound: a guard on `$_[0]` tests what a caller passed, never the
         // guess (docs/adr/declared-bounds.md §Assumed bounds).

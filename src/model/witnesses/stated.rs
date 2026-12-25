@@ -128,9 +128,14 @@ fn alias_edge(t: StatedType) -> Result<WitnessAttachment, StatedType> {
 }
 
 impl WitnessPayload {
+    /// `t`, the invocant it names the object the sub is called on.
+    pub fn over_invocant(t: StatedType) -> WitnessPayload {
+        WitnessPayload::OverInvocant(t.into())
+    }
+
     /// The payload is a type a site stated, not a way to one.
     pub fn is_stated(&self) -> bool {
-        matches!(self, WitnessPayload::InferredType(_))
+        matches!(self, WitnessPayload::InferredType(_) | WitnessPayload::OverInvocant(_))
     }
 
     /// A declared type, read through the alias graph.
