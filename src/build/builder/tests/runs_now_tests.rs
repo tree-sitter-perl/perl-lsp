@@ -15,6 +15,7 @@ fn with_kit(runs: &str, catches: bool, src: &str) -> FileAnalysis {
         r#"
         fn id() {{ "kit" }}
         fn api() {{ 2 }}
+        fn language() {{ "perl" }}
         fn triggers() {{ [] }}
         fn callback_contracts() {{
             [ #{{ slot: #{{ target: #{{ Sub: #{{ "package": "Kit", name: "run" }} }}, place: #{{ from_start: 0 }} }},

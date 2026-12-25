@@ -38,7 +38,8 @@ impl LanguageServer for Backend {
         // the rebuild with the right set — off the handler, and a racing
         // build blocks on the cell rather than duplicating the work. AFTER
         // set_workspace_root, so the repo-local plugin set is the one warmed.
-        tokio::task::spawn_blocking(crate::build::plugin::default_plugin_registry);
+        let served = crate::build::language_driver::LanguageRegistry::served().id();
+        tokio::task::spawn_blocking(move || crate::build::plugin::plugin_registry(served));
 
         // LSP spec: `initialize` carries the client `processId`; "if the parent
         // process is not alive then the server should exit." Poll it on an
@@ -269,7 +270,8 @@ impl LanguageServer for Backend {
         let client = self.client.clone();
         tokio::spawn(async move {
             let refused = tokio::task::spawn_blocking(|| {
-                crate::build::plugin::default_plugin_registry().refused().to_vec()
+                let served = crate::build::language_driver::LanguageRegistry::served().id();
+                crate::build::plugin::plugin_registry(served).refused().to_vec()
             })
             .await
             .unwrap_or_default();

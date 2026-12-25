@@ -11,6 +11,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::model::conventions::PERL_LANGUAGE;
 use crate::model::file_analysis::{
     AccessKind, Bridge, HandlerDisplay, HandlerOwner, HashKeyOwner, InferredType, ParamInfo, ParamPass, Span,
     SymKind, SymbolDetail,
@@ -30,33 +31,39 @@ mod api_surface_tests;
 /// `docs/PLUGIN_AUTHORING.md` § API versions.
 pub const PLUGIN_API: i64 = 2;
 
-/// Process-wide plugin registry, built with the bundled Rhai plugins plus
-/// anything in `plugin_search_dirs()` (`$PERL_LSP_PLUGIN_DIR` and the
-/// nearest repo-local `.perl-lsp/`). All `build()` calls share it; tests
-/// that need isolation use `build_with_plugins()`.
+/// Process-wide registry of the plugins written for `language`: the bundled
+/// ones plus anything in `plugin_search_dirs()` (`$PERL_LSP_PLUGIN_DIR` and
+/// the nearest repo-local `.perl-lsp/`). Every reader names the language it
+/// reads for, so no plugin is ever asked about another language's code.
+/// Tests that need isolation use `build_with_plugins()`.
 ///
-/// Keyed by `plugin_source_paths()` rather than built once: the ~600 ms
+/// Keyed by the language and `plugin_source_paths()` rather than built once: the ~600 ms
 /// compile (rhai plugins + pattern/flow queries) can then start at PROCESS
 /// start, before the workspace root is known. If `initialize`'s root leaves
 /// the on-disk plugin set unchanged — every workspace without a repo-local
 /// `.perl-lsp/`, i.e. almost all of them — the early warm IS the registry
 /// and the first `didOpen` build pays nothing. A root that does change the
 /// set rebuilds here, exactly as expensive as the old lazy path.
-pub fn default_plugin_registry() -> std::sync::Arc<PluginRegistry> {
-    static REG: KeyedCell<Vec<std::path::PathBuf>, PluginRegistry> = KeyedCell::new();
-    REG.get_or_build(rhai_host::plugin_source_paths(), build_default_registry, warm_registry_queries)
+pub fn plugin_registry(language: &'static str) -> std::sync::Arc<PluginRegistry> {
+    static REG: KeyedCell<(&'static str, Vec<std::path::PathBuf>), PluginRegistry> = KeyedCell::new();
+    REG.get_or_build((language, rhai_host::plugin_source_paths()), || build_registry(language), |reg| {
+        // The pattern, flow and control queries are all over the Perl grammar.
+        if language == PERL_LANGUAGE {
+            warm_registry_queries(reg)
+        }
+    })
 }
 
-fn build_default_registry() -> PluginRegistry {
+fn build_registry(language: &str) -> PluginRegistry {
     let engine =
         crate::util::timings::phase("registry::engine", || std::sync::Arc::new(rhai_host::make_engine()));
     let mut reg = PluginRegistry::new();
     crate::util::timings::phase("registry::rhai_compile", || {
-        for p in rhai_host::load_bundled(engine.clone()) {
+        for p in rhai_host::load_bundled(language, engine.clone()) {
             reg.register(p);
         }
         for dir in rhai_host::plugin_search_dirs() {
-            let (loaded, refused) = rhai_host::load_plugin_dir(&dir, engine.clone());
+            let (loaded, refused) = rhai_host::load_plugin_dir(&dir, language, engine.clone());
             for p in loaded {
                 reg.register(p);
             }
@@ -864,9 +871,6 @@ pub struct PatternExpect {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PatternSpec {
     pub name: String,
-    /// Which grammar this query targets. Default "perl".
-    #[serde(default = "default_pattern_language")]
-    pub language: String,
     /// Tree-sitter query source. Standard text predicates (`#eq?`,
     /// `#match?`, `#any-of?`, …) are evaluated by the query engine at
     /// match time, structural ones (`#has-parent?`, `#has-ancestor?` and
@@ -903,10 +907,6 @@ pub struct ArgBinding {
     /// The capture on the call's `arguments:` field.
     pub of: String,
     pub names: Vec<String>,
-}
-
-fn default_pattern_language() -> String {
-    "perl".to_string()
 }
 
 fn default_diag_severity() -> String {

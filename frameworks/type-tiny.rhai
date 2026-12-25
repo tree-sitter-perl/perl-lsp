@@ -24,6 +24,7 @@
 fn id() { "type-tiny" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 // Manifest hooks are global (consulted by name); the triggers gate only the
 // patterns, which read a type library's own declarations.

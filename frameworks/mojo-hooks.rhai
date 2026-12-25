@@ -12,6 +12,7 @@
 fn id() { "mojo-hooks" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 // A manifest alone: core binds the callbacks, so nothing is matched here.
 fn triggers() { [] }

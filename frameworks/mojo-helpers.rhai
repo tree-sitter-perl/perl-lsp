@@ -20,6 +20,7 @@
 fn id() { "mojo-helpers" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 fn triggers() {
     [

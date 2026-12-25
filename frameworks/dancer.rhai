@@ -38,6 +38,7 @@
 fn id() { "dancer" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 fn triggers() {
     [

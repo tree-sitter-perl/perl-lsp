@@ -192,7 +192,9 @@ async fn main() {
     // (any workspace without a repo-local `.perl-lsp/`), this warm is the
     // registry the first build uses; when it does, `initialize`'s own warm
     // rebuilds with the right set and this one cost only background CPU.
-    std::thread::spawn(build::plugin::default_plugin_registry);
+    std::thread::spawn(|| {
+        build::plugin::plugin_registry(build::language_driver::LanguageRegistry::served().id())
+    });
 
     let (service, socket) = LspService::new(Backend::new);
 

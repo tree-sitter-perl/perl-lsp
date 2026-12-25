@@ -1663,7 +1663,7 @@ fn declared_resultset_verbs_never_solve_their_bodies() {
     src.push_str(&body);
     src.push_str("    return $v29;\n}\n1;\n");
     let tree = crate::build::builder::create_parser().parse(&src, None).unwrap();
-    let fa = crate::build::builder::build_with_plugins(&tree, src.as_bytes(), crate::build::plugin::default_plugin_registry());
+    let fa = crate::build::builder::build_with_plugins(&tree, src.as_bytes(), crate::build::plugin::plugin_registry(crate::model::conventions::PERL_LANGUAGE));
     let subs = fa.symbols().iter().filter(|s| matches!(s.kind, crate::model::file_analysis::SymKind::Sub | crate::model::file_analysis::SymKind::Method));
     for s in subs {
         let before = crate::model::witnesses::query_rec_bodies();

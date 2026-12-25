@@ -18,6 +18,7 @@
 fn id() { "mojo-routes" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 // Mojo's `Mojo::Util::camelize`, the convention that turns a route
 // controller TOKEN into a class-name tail: `-` segments become `::`,

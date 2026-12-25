@@ -63,6 +63,7 @@
 fn id() { "catalyst" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 fn triggers() {
     [
