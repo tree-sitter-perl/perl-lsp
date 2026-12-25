@@ -112,7 +112,10 @@ impl<'a> Builder<'a> {
                 // lexicals; `eval STRING` sees them all.
                 match crate::cst::do_file_path(node) {
                     Some(path) => self.record_file_load(path),
-                    None => self.record_string_eval_writes(node),
+                    None => {
+                        self.record_string_eval_writes(node);
+                        self.record_string_eval_imports(node);
+                    }
                 }
                 self.queue_children(node);
             }

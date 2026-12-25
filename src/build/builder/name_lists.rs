@@ -29,15 +29,21 @@ struct Reads {
     /// An export list says which names it may hold, so a filtered list
     /// counts whole and its length is no concern.
     exporting: bool,
+    /// What an `import` is handed: `use base Foo;` names `Foo`.
+    importing: bool,
 }
 
 impl Reads {
     fn any_list() -> Self {
-        Self { held: Default::default(), entries_left: std::cell::Cell::new(ENTRY_READS), exporting: false }
+        Self { held: Default::default(), entries_left: std::cell::Cell::new(ENTRY_READS), exporting: false, importing: false }
     }
 
     fn export_list() -> Self {
         Self { entries_left: std::cell::Cell::new(EXPORT_ENTRY_READS), exporting: true, ..Self::any_list() }
+    }
+
+    fn import_list() -> Self {
+        Self { importing: true, ..Self::any_list() }
     }
 
     /// Whether one more entry may be read.
@@ -120,8 +126,25 @@ impl<'a> Builder<'a> {
         self.extract_string_list(node).into_iter().map(|(s, _)| s).collect()
     }
 
+    /// The strings a `use` line hands its module's `import`.
+    pub(super) fn import_words(&self, node: Node<'a>) -> Vec<(String, Span)> {
+        self.names_read(node, &Reads::import_list())
+    }
+
+    /// The names an `import` call is handed, or `None` when some of what it is
+    /// handed can't be read.
+    pub(super) fn import_arguments(&self, node: Node<'a>) -> Option<Vec<(String, Span)>> {
+        let (names, unread) = self.names_and_residue(node, &Reads::import_list());
+        (!unread).then_some(names)
+    }
+
     fn names_read(&self, node: Node<'a>, reads: &Reads) -> Vec<(String, Span)> {
-        crate::cst::string_list(node, self.source, &mut |n| {
+        self.names_and_residue(node, reads).0
+    }
+
+    /// `names_read`, and whether some element could not be read.
+    fn names_and_residue(&self, node: Node<'a>, reads: &Reads) -> (Vec<(String, Span)>, bool) {
+        crate::cst::string_list_with_residue(node, self.source, &mut |n| {
             let span = node_to_span(n);
             let whole = |names: Vec<String>| names.into_iter().map(|name| (name, span)).collect();
             let from_table = |names: Vec<String>| whole(if reads.exporting || names.len() <= TABLE_NAMES { names } else { vec![] });
@@ -144,7 +167,12 @@ impl<'a> Builder<'a> {
                 }
                 _ => {
                     let Ok(text) = n.utf8_text(self.source) else { return vec![] };
-                    whole(self.resolve_constant_strings(text, n).unwrap_or_default())
+                    let values = self.resolve_constant_strings(text, n).unwrap_or_default();
+                    // A word no constant stands behind is the string it spells.
+                    if values.is_empty() && reads.importing && n.is(Kind::Bareword) {
+                        return vec![(text.to_string(), span)];
+                    }
+                    whole(values)
                 }
             }
         })
