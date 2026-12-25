@@ -430,7 +430,7 @@ fn arity_zero_returns_string_default_returns_self() {
         sub_id,
         WitnessPayload::ReturnExpr(ReturnExpr::UnionOnArgs {
             branches: vec![
-                (ArgGuard::Empty, ReturnExpr::Concrete(BagType(InferredType::String))),
+                (ArgGuard::READER, ReturnExpr::Concrete(BagType(InferredType::String))),
                 (ArgGuard::Any, ReturnExpr::Receiver),
             ],
         }),
@@ -459,8 +459,7 @@ fn arity_zero_returns_string_default_returns_self() {
         ReducedValue::Type(receiver.clone())
     );
 
-    // Arity unknown — Empty doesn't match None (strict Some(0)
-    // only), Any does. Returns Receiver substitution.
+    // Arity unknown — only `Any` answers it. Returns Receiver substitution.
     let qn = ReducerQuery::new(&att, None)
         .with_receiver(Some(receiver.clone()));
     assert_eq!(reg.query(&bag, &qn), ReducedValue::Type(receiver));
@@ -641,8 +640,8 @@ fn return_expr_arg_substitutes_nth_from_query() {
     );
 }
 
-/// `UnionOnArgs` dispatches on `q.arity_hint`. `Empty` matches `Some(0)`,
-/// `Any` is the catch-all. Unmatched returns None.
+/// `UnionOnArgs` dispatches on what the call passes, its object counted:
+/// `READER` is the object alone, `Any` is the catch-all. Unmatched returns None.
 #[test]
 fn return_expr_union_on_args_dispatches_by_arity() {
     let sym_id = SymbolId(13);
@@ -652,7 +651,7 @@ fn return_expr_union_on_args_dispatches_by_arity() {
         source: WitnessSource::Builder("test".into()),
         payload: WitnessPayload::ReturnExpr(ReturnExpr::UnionOnArgs {
             branches: vec![
-                (ArgGuard::Empty, ReturnExpr::Concrete(BagType(InferredType::String))),
+                (ArgGuard::READER, ReturnExpr::Concrete(BagType(InferredType::String))),
                 (ArgGuard::Any, ReturnExpr::Receiver),
             ],
         }),
@@ -667,7 +666,7 @@ fn return_expr_union_on_args_dispatches_by_arity() {
     assert_eq!(
         reg.query(&bag, &q_empty),
         ReducedValue::Type(InferredType::String),
-        "arity 0 must hit the Empty arm before Any"
+        "arity 0 must hit the reader's arm before Any"
     );
 
     let q_any = ReducerQuery::new(&att, None)
@@ -684,7 +683,7 @@ fn return_expr_union_on_args_dispatches_by_arity() {
     assert_eq!(
         reg.query(&bag, &q_no_hint),
         ReducedValue::Type(InferredType::ClassName("Foo".into())),
-        "no hint falls through Empty (strict Some(0) only) and \
+        "no hint passes the reader's arm by and \
          hits Any => Receiver — the catch-all"
     );
 }
@@ -1314,7 +1313,7 @@ fn a_redispatch_edge_asks_the_receivers_class_as_self() {
     let as_self = ReducerQuery::new(&member, None).with_receiver(Some(InferredType::FirstParam { package: "Foo".into() }));
     let before = fold_memo_entries(&member);
     assert_eq!(before, 1, "the edge's dispatch is filed once");
-    assert_eq!(reg.query(&bag, &as_self), ReducedValue::Type(InferredType::FirstParam { package: "Foo".into() }));
+    assert_eq!(reg.query_value(&bag, &as_self, crate::model::witnesses::Reads::Whole), ReducedValue::Type(InferredType::FirstParam { package: "Foo".into() }));
     assert_eq!(fold_memo_entries(&member), before, "the edge asked the method under a key of its own");
 }
 

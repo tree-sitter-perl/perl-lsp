@@ -50,10 +50,11 @@ pub fn query_sub_return_type(
             //
             // The default stands in for a receiver; no call passed it, so it
             // binds no argument window (`$obj` of a plain `sub` is no
-            // `ClassName(class)` for being asked about by name).
-            let args = match receiver {
-                Some(_) => crate::model::witnesses::CallArgs::passed(Vec::new(), arity_hint),
-                None => crate::model::witnesses::CallArgs::default(),
+            // `ClassName(class)` for being asked about by name), and what it
+            // stands for is the first value the call counted.
+            let (args, arity_hint) = match receiver {
+                Some(_) => (crate::model::witnesses::CallArgs::passed(Vec::new(), arity_hint), arity_hint),
+                None => (crate::model::witnesses::CallArgs::default(), arity_hint.after_first()),
             };
             let effective_receiver = receiver
                 .clone()
@@ -134,7 +135,7 @@ pub fn query_place_type(
     reads: Reads,
 ) -> Option<InferredType> {
     query_place_value(bag, ctx, place, point, reads)
-        .map(|t| super::registry::settle_invocant(t, &None, ctx))
+        .map(|t| t.name_invocants(ctx))
         // No value where emptiness is no proof is no answer, unless the
         // name is bound to nothing there: reading that dies.
         .filter(|t| !t.is_never() || ctx.iteration.empty_is_proof || bag.unbound_at(&WitnessAttachment::Place(Box::new(place.clone())), point))

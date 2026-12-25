@@ -1406,7 +1406,7 @@ impl<'a> Builder<'a> {
         if let Some(c) = self.fold_constraint(node, self.source, super::frameworks::Spelled::Written) {
             return Some(c.into());
         }
-        let sid = self.find_callee_symbol(&called)?;
+        let sid = self.find_callee_symbol(&called, node.start_position())?;
         Some(self.call_invoke(node, called, Some(sid)))
     }
 

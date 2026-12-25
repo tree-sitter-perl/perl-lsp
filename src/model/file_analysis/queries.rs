@@ -378,7 +378,7 @@ impl FileAnalysis {
         let mut best: Option<(&InferredType, Point)> = None;
         for w in self.witnesses.iter_attachment(&WitnessAttachment::Place(Box::new(place))) {
             if w.span.start > point { continue; }
-            let WitnessPayload::InferredType(BagType(t)) = &w.payload else { continue };
+            let (WitnessPayload::InferredType(BagType(t)) | WitnessPayload::OverInvocant(BagType(t))) = &w.payload else { continue };
             if best.is_none() || w.span.start > best.unwrap().1 {
                 best = Some((t, w.span.start));
             }
@@ -603,8 +603,7 @@ impl FileAnalysis {
     /// exists, falls back to `sub_return_type` (declared /
     /// inferred-from-returns).
     ///
-    /// `arity` is the number of *additional* args passed after the
-    /// invocant on methods (or simply the arg count for plain subs).
+    /// `arity` is what the sub finds in `@_`: a method's object counts.
     #[cfg(test)]
     pub fn sub_return_type_at_arity(
         &self,

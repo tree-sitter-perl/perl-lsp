@@ -611,7 +611,7 @@ impl WitnessPayload {
         match self {
             // A declared binding holds a value from its declaration on,
             // though the bound is not that value.
-            WitnessPayload::InferredType(_) | WitnessPayload::Bound { .. } | WitnessPayload::Composite(_) => true,
+            WitnessPayload::InferredType(_) | WitnessPayload::OverInvocant(_) | WitnessPayload::Bound { .. } | WitnessPayload::Composite(_) => true,
             _ => false,
         }
     }
@@ -631,6 +631,7 @@ impl WitnessPayload {
             | WitnessPayload::Reset
             | WitnessPayload::Unbind
             | WitnessPayload::InferredType(_)
+            | WitnessPayload::OverInvocant(_)
             | WitnessPayload::Composite(_)
             | WitnessPayload::Projected { .. } => true,
             WitnessPayload::ReturnExpr(_)
@@ -707,7 +708,7 @@ impl WitnessPayload {
                     f(t);
                 }
             }
-            WitnessPayload::InferredType(BagType(t)) => t.for_each_attachment_mut(f),
+            WitnessPayload::InferredType(BagType(t)) | WitnessPayload::OverInvocant(BagType(t)) => t.for_each_attachment_mut(f),
             WitnessPayload::ReturnExpr(r) => r.for_each_attachment_mut(f),
             WitnessPayload::Gated { gates, arm } => {
                 gates.iter_mut().for_each(|g| f(g));
@@ -756,7 +757,7 @@ impl WitnessPayload {
     /// routes to does.
     pub fn for_each_class_name(&self, f: &mut dyn FnMut(&str)) {
         match self {
-            WitnessPayload::InferredType(BagType(t)) => t.for_each_class_name(f),
+            WitnessPayload::InferredType(BagType(t)) | WitnessPayload::OverInvocant(BagType(t)) => t.for_each_class_name(f),
             WitnessPayload::ReturnExpr(re) => re.for_each_class_name(f),
             _ => {}
         }
@@ -809,6 +810,7 @@ impl WitnessPayload {
             WitnessPayload::PassedIn(p) => p.place.as_one.iter_mut().for_each(|c| f(&mut c.span)),
             WitnessPayload::Receives { .. }
             | WitnessPayload::InferredType(_)
+            | WitnessPayload::OverInvocant(_)
             | WitnessPayload::Edge(_)
             | WitnessPayload::ReturnExpr(_)
             | WitnessPayload::Fact { .. }
@@ -926,6 +928,12 @@ impl WitnessSource {
 pub enum WitnessPayload {
     /// Final-form type belief — what legacy `TypeConstraint` carries.
     InferredType(BagType),
+    /// A type the sub at the site states over the object it is called on:
+    /// the invocant it names (`FirstParam`) is the object the call reading
+    /// it passes (`registry::bind_invocant`), itself where no call does. The
+    /// only invocant a read may rebind; one inside any other value is some
+    /// other call's object, handed on as it is.
+    OverInvocant(BagType),
     /// Edge fact: "the value at my attachment is whatever resolves at
     /// `target`." The registry materializes these at query time — chase
     /// the target via recursive query, replace the edge with a synthetic
@@ -1573,6 +1581,11 @@ pub enum WrittenValue {
     /// The values a list edit adds, where one of them may give a list
     /// (`push @a, f(), 3`): the list they are written as.
     List(Vec<ListEntry>),
+    /// The value a method writes on an object that is not its own
+    /// (`$kid->{list}{up} = $self`), as the writes of a slot are sorted by
+    /// object: the object the slot is read on is not the one that method was
+    /// called on, so it is read with none.
+    ByAnother(Box<WrittenValue>),
 }
 
 impl WrittenValue {
@@ -1581,6 +1594,7 @@ impl WrittenValue {
         match self {
             WrittenValue::Of(v) | WrittenValue::Slot { list: v, .. } => f(v),
             WrittenValue::List(entries) => entries.iter_mut().for_each(|e| f(&mut e.value)),
+            WrittenValue::ByAnother(v) => v.for_each_attachment_mut(f),
         }
     }
 }
@@ -2345,6 +2359,17 @@ impl ArgCount {
         }
     }
 
+    /// How many values the callee finds in its arguments: a method's object is
+    /// one of them, ahead of what the call passes.
+    pub(crate) fn with_object(self, on_object: bool) -> ArgCount {
+        let object = u32::from(on_object);
+        match self {
+            ArgCount::NoCall => ArgCount::NoCall,
+            ArgCount::Exactly(n) => ArgCount::Exactly(n.saturating_add(object)),
+            ArgCount::AtLeast(n) => ArgCount::AtLeast(n.saturating_add(object)),
+        }
+    }
+
     /// The first of `guards` to admit each count the call may have, in the
     /// order of the counts; `None` for a count none of them admits.
     pub(crate) fn picked(self, guards: impl Iterator<Item = ArgGuard> + Clone) -> Vec<Option<ArgGuard>> {
@@ -2371,8 +2396,9 @@ impl ArgCount {
     }
 }
 
-/// Guard for `ReturnExpr::UnionOnArgs` branches, matched against the count
-/// of the call that asks (`ArgCount::picked`).
+/// Guard for `ReturnExpr::UnionOnArgs` branches, matched against what the
+/// callee finds in its arguments, a method's object included
+/// (`ArgCount::with_object`, `ArgCount::picked`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ArgGuard {
     Empty,
@@ -2391,6 +2417,17 @@ pub enum ArgGuard {
 }
 
 impl ArgGuard {
+    /// An accessor asked for its value: its object alone.
+    pub const READER: ArgGuard = ArgGuard::Exact(1);
+    /// An accessor handed a value to store.
+    pub const WRITER: ArgGuard = ArgGuard::AtLeast(2);
+
+    /// Whether this is the arm of the call that passes nothing, or its
+    /// object alone, and of no call that passes more.
+    pub(crate) fn takes_a_bare_call(self) -> bool {
+        matches!(self, ArgGuard::Empty | ArgGuard::Exact(0 | 1) | ArgGuard::AtMost(0 | 1))
+    }
+
     /// Whether a call that passes `count` values takes this branch.
     pub fn admits(self, count: u32) -> bool {
         match self {

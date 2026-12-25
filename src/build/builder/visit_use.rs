@@ -1705,18 +1705,20 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Find a local Sub or Method symbol by bare name. Used by
-    /// `expr_payload`'s function/bareword arms — both at walk
-    /// time and post-walk via `resolve_forward_expr_witnesses`'s
-    /// retry. One lookup, two emission paths, byte-identical
-    /// witnesses.
-    pub(super) fn find_callee_symbol(&self, name: &str) -> Option<SymbolId> {
+    /// The sub of this file a call of `name` (as written) at `at` runs: the
+    /// one its qualifier's package declares, or, for a bare name, the package
+    /// in force. A same-named sub of another package is not it, whoever
+    /// declared it: a helper a plugin declares on the controller class is no
+    /// more in reach of `schema()` than a written `sub schema` elsewhere.
+    pub(super) fn find_callee_symbol(&self, name: &str, at: Point) -> Option<SymbolId> {
+        self.declared_callables(name, at).next().map(|s| s.id)
+    }
+
+    /// The subs of this file `name`, as written at `at`, may be.
+    fn declared_callables(&self, name: &str, at: Point) -> crate::model::file_analysis::FoundSymbols<'_> {
         let (qualifier, bare) = crate::model::file_analysis::split_qualified(name, &crate::model::conventions::PERL_SPELLINGS);
-        match qualifier {
-            None => self.symbols.callables_named(bare).next(),
-            Some(package) => self.symbols.qualified_callables(bare, qualifier_package(package)).next(),
-        }
-        .map(|s| s.id)
+        let package = qualifier.map_or_else(|| self.import_scope_at(at).package(), qualifier_package);
+        self.symbols.qualified_callables(bare, package)
     }
 
     /// Whether Perl has seen a sub named `name` (as written) by `at`. A parse
@@ -1727,14 +1729,11 @@ impl<'a> Builder<'a> {
     /// Perl does: `sub Foo` in another package of the file does not count,
     /// and a sub imported by name into this package does.
     pub(super) fn sub_declared_before(&self, name: &str, at: Point) -> bool {
-        let (qualifier, bare) = crate::model::file_analysis::split_qualified(name, &crate::model::conventions::PERL_SPELLINGS);
-        let package = qualifier.map_or_else(|| self.import_scope_at(at).package(), qualifier_package);
-        let declared = self
-            .symbols
-            .qualified_callables(bare, package)
-            .any(|s| s.span.start < at);
-        declared
-            || (name == bare && self.imports.binding(self.import_scope_at(at).parsed_before(at), bare).is_some())
+        let imported = || {
+            let (qualifier, bare) = crate::model::file_analysis::split_qualified(name, &crate::model::conventions::PERL_SPELLINGS);
+            qualifier.is_none() && self.imports.binding(self.import_scope_at(at).parsed_before(at), bare).is_some()
+        };
+        self.declared_callables(name, at).any(|s| s.span.start < at) || imported()
     }
 
     /// Locate the SymbolId for a Sub/Method named `name` whose body's

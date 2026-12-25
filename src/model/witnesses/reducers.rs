@@ -916,8 +916,7 @@ pub trait WitnessReducer: Send + Sync {
 /// Folds a value's writes and class assertions into a type:
 ///
 /// 1. `ClassName(Foo)` dominates.
-/// 2. `FirstParam { package }` (the invocant) answers the call's receiver,
-///    or stays the invocant when the question supplies none.
+/// 2. `FirstParam { package }` (an invocant) is the object it names.
 /// 3. Otherwise the latest write live at the read.
 ///
 /// What a use says of the value (a deref, a scalar context) is no witness
@@ -1188,18 +1187,13 @@ impl WitnessReducer for FrameworkAwareTypeFold {
                 _ => class,
             });
         }
-        // A method's invocant IS the call's receiver: with one in hand (a
-        // chase through `$o->m`) it answers that receiver, so `return $self`
-        // on a subclass instance types the subclass.
+        // The sub's own invocant came in bound to its call's receiver
+        // (`WitnessPayload::OverInvocant`), or stays the object some caller
+        // will supply: naming the class here would state the method's class
+        // as if every caller passed exactly it. Any other invocant is a value
+        // of some other call's, so neither is bound here.
         if let Some(package) = first_param_class {
-            // Asked with no call in hand, the invocant stays what it is: the
-            // object some caller will supply. Naming the class here would
-            // state the method's class as if every caller passed exactly it.
-            let invocant = match q.supplied_receiver() {
-                None => InferredType::FirstParam { package },
-                Some(r) => super::registry::fresh_dispatch_receiver(&Some(r.clone()), &package)
-                    .unwrap_or(InferredType::ClassName(package)),
-            };
+            let invocant = InferredType::FirstParam { package };
             // As on the class axis: an undef beside it is absence, not a rep.
             return ReducedValue::Type(match plain_type {
                 Some(t) if t.is_undef() || t.optional_inner().is_some_and(InferredType::names_invocant) => {
@@ -2116,7 +2110,7 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
             // A call past an unmeasured list may take the branch of any count
             // it may have, so what each returns joins. One nothing types
             // leaves the answer open beside the rest, never out of it.
-            match q.arity_hint().picked(branches.iter().map(|(g, _)| *g))[..] {
+            match q.arity_hint().with_object(q.receiver().is_some()).picked(branches.iter().map(|(g, _)| *g))[..] {
                 [] => {}
                 [picked] => return band(picked),
                 ref several => {
@@ -2129,7 +2123,7 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
             }
             // No call asks (introspection / class-keyed lookup with no
             // call site): prefer the `Any` arm (the union's catch-all),
-            // else fall back to `Empty` (the typical primary for Mojo
+            // else fall back to the bare call's (the typical primary for Mojo
             // `has` getter+writer pairs and DBIC accessors). Keeps
             // per-call-site dispatch strict while answering introspection.
             // TODO(no-arity-case-terms): a hint-less read is a dependent
@@ -2142,8 +2136,12 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
                     return eval_return_expr(sub, q);
                 }
             }
+            // A sub with one arm is asked for that arm (a Mojo writer).
+            if let [(_, only)] = &branches[..] {
+                return eval_return_expr(only, q);
+            }
             for (guard, sub) in branches {
-                if matches!(guard, ArgGuard::Empty) {
+                if guard.takes_a_bare_call() {
                     return eval_return_expr(sub, q);
                 }
             }

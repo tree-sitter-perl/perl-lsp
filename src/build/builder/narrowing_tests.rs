@@ -2132,6 +2132,18 @@ fn a_loop_list_reads_the_name_the_loop_variable_shadows() {
 }
 
 #[test]
+fn a_topic_loop_over_the_topics_list_binds_its_elements() {
+    // `for (@$_)`: the list is the outer element's. In the body `$_` is one
+    // of its elements, and no name for the list.
+    let src = "package P;\nsub f {\n    for ([1, 2]) {\n        for (@$_) { my $y = $_; }\n        my $z = $_;\n    }\n}";
+    let fa = build_fa(src);
+    let element = InferredType::Open(Box::new(InferredType::Numeric));
+    assert_eq!(fa.inferred_type_via_bag("$y", Point::new(3, 31)), Some(element));
+    let z = fa.inferred_type_via_bag("$z", Point::new(4, 19));
+    assert!(z.as_ref().is_some_and(|t| t.is_array_shaped()), "past the inner loop, the list again: {z:?}");
+}
+
+#[test]
 fn an_escape_in_one_arm_opens_no_shape_in_another() {
     // The escape of `$o->{$k}` (handed to `f`) stands past the loop, but the
     // hash the first arm narrowed `$o` to is no base the `elsif` reads.

@@ -689,3 +689,22 @@ fn a_slot_with_many_writes_leaves_out_a_key_only_read() {
     let read = fa.expr_type_at_span(Span { start, end }, None).map(|t| fa.render_type(&t));
     assert_eq!(read.as_deref(), Some("{ a: Hopefully<unknown>, b: Hopefully<unknown>, … }|…"));
 }
+
+/// A hash stored in one slot of itself, whose other keys nobody names: the
+/// slot is typed inside the recursion the hash is, which joins no arm that
+/// refers back to it.
+#[test]
+fn a_slot_typed_inside_the_hash_it_holds_is_that_hash() {
+    let src = "sub f {
+    my ($c, $k) = @_;
+    my $x = {};
+    $x->{k} = $x;
+    if ($c > 1) { $x->{k} = f()->{k}; }
+    if ($c > 3) { $x->{k} = f(); }
+    $x->{$k} = $x for 1..$c;
+    return $x->{k};
+}
+1;
+";
+    assert_eq!(returned(src, "f"), "{ k: Hopefully<f()>, … }|…");
+}
