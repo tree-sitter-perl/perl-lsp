@@ -1857,7 +1857,7 @@ impl<'a> Builder<'a> {
 
 /// How many values edits of `@_` leave it short by at each end: `shift` one
 /// at the front, `pop` one at the back, `unshift @_, $x` one fewer.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct ArgsTaken {
     pub(super) front: i64,
     pub(super) back: i64,

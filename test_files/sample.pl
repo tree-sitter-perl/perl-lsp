@@ -64,7 +64,7 @@ my $calc = Calculator->new(verbose => 1);
 my $sum = $calc->add(2, 3);
 my $diff = $calc->subtract(10, 4);
 my @history = $calc->get_history();
-my $db_config = get_config();
+my $db_config = Calculator::get_config();
 $db_config->{host};
 $calc->get_self()->add(1, 2);
 $calc->get_self->get_config->{host};
