@@ -921,9 +921,11 @@ impl<'a> Builder<'a> {
             return;
         };
         let mut arms = Vec::new();
+        let mut infos = Vec::new();
         // A worklist, not recursion: `if` chains nest as deep as the source.
         let mut pending = vec![last];
         while let Some(stmt) = pending.pop() {
+            let met = arms.len();
             match stmt.kind_of() {
                 Kind::ExpressionStatement => {
                     let Some(expr) = crate::cst::nth_element(stmt, 0) else { continue };
@@ -970,8 +972,19 @@ impl<'a> Builder<'a> {
                 }
                 _ => arms.push(TailArm::Value(node_to_span(stmt), ArmDemand::runs(self.demands_at(stmt)))),
             }
+            // A sub that tests its argument count leaves here for the counts
+            // that get this far, as it leaves at a `return`.
+            let (branch, may_pass) = self.arity_branch_at(stmt);
+            infos.extend(arms[met..].iter().map(|arm| {
+                let (body_span, undef) = match *arm {
+                    TailArm::Value(span, _) => (span, false),
+                    TailArm::Undef(span, ..) => (span, true),
+                };
+                ReturnInfo { scope, arity_branch: Some(branch), body_span: Some(body_span), undef, may_pass }
+            }));
         }
         self.sub_tail.insert(scope, arms);
+        self.return_infos.extend(infos);
     }
 
     /// A block's tail joins the worklist; an empty block yields the empty list.

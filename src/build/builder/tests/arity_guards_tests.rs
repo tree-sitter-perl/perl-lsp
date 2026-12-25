@@ -237,3 +237,35 @@ fn an_argument_that_makes_a_list_is_counted_as_one() {
         assert_eq!((is_p(&t), is_string(&t)), (two, !two), "{args}: {t:?}");
     }
 }
+
+/// A sub that tests its argument count hands back its last statement's value
+/// where no `return` ends it, as any sub does: `code` called on an object with
+/// the argument `1`.
+fn last_statement(code: &str) -> Option<String> {
+    let src = format!("package L;\nsub new {{ return bless {{}}, shift }}\nsub f {{ my ($self, $u) = @_; {code} }}\npackage main;\nmy $r = L->new->f(1);\n$r;\n");
+    let fa = build_fa(&src);
+    fa.inferred_type_via_bag_ctx("$r", crate::model::witnesses::ReadPoint::position(Point::new(5, 0)), None)
+        .map(|t| crate::model::file_analysis::format_inferred_type(&t))
+}
+
+#[test]
+fn a_last_statement_after_an_argument_count_test_is_returned() {
+    assert_eq!(last_statement("return 4 if @_ > 2; return if $u; 'y';").as_deref(), Some("Maybe<String>"));
+}
+
+#[test]
+fn a_last_statement_nothing_types_leaves_the_answer_open() {
+    // Read without it, the sub returned `undef` alone, and a test of what it
+    // returns read as one that never holds.
+    assert_eq!(last_statement("return 'x' if @_ > 2; return if $u; $self->{v}->g(1);").as_deref(), Some("unknown"));
+}
+
+#[test]
+fn a_last_if_on_the_argument_count_returns_the_branch_the_call_takes() {
+    assert_eq!(last_statement("if (@_ > 1) { 4 } else { 'none' }").as_deref(), Some("Numeric"));
+}
+
+#[test]
+fn a_setter_whose_last_statement_is_the_object_returns_it() {
+    assert_eq!(last_statement("return $self->{x} unless @_ > 1; $self->{x} = 4; $self").as_deref(), Some("L"));
+}
