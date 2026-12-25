@@ -114,3 +114,10 @@ fn a_synthesized_writer_asked_about_with_no_call_answers_its_one_arm() {
     let writer = fa.symbols().iter().filter(|s| s.name == "level" && matches!(&s.detail, SymbolDetail::Sub { params, .. } if params.len() == 1)).next().expect("the writer").id;
     assert_eq!(fa.symbol_return_type_stated(writer, None).map(|t| fa.render_type(&t)).as_deref(), Some("R"));
 }
+
+#[test]
+fn a_shift_in_each_arm_of_a_choice_counts_once() {
+    let body = "my $class = ref $_[0] ? ref shift : shift; return 's' unless @_; return {}";
+    assert_eq!(given(body, "R->f").as_deref(), STRING);
+    assert_eq!(given(body, "R->f(1)").as_deref(), HASH);
+}
