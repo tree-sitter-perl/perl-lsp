@@ -1276,12 +1276,15 @@ fn path_memo_entry_bytes(key: &PathMemoKey, (_, effect, _, node): &MemoEntry) ->
 /// name, so a chase that comes back to its file through another copy shares
 /// what the pass has settled. The index is one per process, by address: the
 /// scope borrows it for its whole life.
-/// A request's scope pins no bag (`FoldMemoScope::for_request`): it admits
-/// no registry query, only the key-owner questions asked under its lookup.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct PassOwner {
+    /// `None`: a request nothing has asked of a bag yet. Its readers ask one
+    /// file's bag, the first one asked, over and over (`FoldMemo::admits`).
     bag: Option<super::BagId>,
     index: Option<usize>,
+    /// Opened for a request (`FoldMemoScope::for_request`), which names no
+    /// bag and may yet read files with the index withheld.
+    request: bool,
 }
 
 fn lookup_addr(idx: &dyn crate::model::file_analysis::CrossFileLookup) -> usize {
@@ -1289,10 +1292,10 @@ fn lookup_addr(idx: &dyn crate::model::file_analysis::CrossFileLookup) -> usize 
 }
 
 impl FoldMemo {
-    fn admits(&self, bag: &WitnessBag, index: Option<&dyn crate::model::file_analysis::CrossFileLookup>) -> bool {
-        match self.owner {
+    fn admits(&mut self, bag: &WitnessBag, index: Option<&dyn crate::model::file_analysis::CrossFileLookup>) -> bool {
+        match &mut self.owner {
             None => index.is_none(),
-            Some(o) => o.bag == Some(bag.id()) && o.index == index.map(lookup_addr),
+            Some(o) => o.index == index.map(lookup_addr) && *o.bag.get_or_insert(bag.id()) == bag.id(),
         }
     }
 
@@ -1301,9 +1304,10 @@ impl FoldMemo {
         self.owner.is_some_and(|o| o.index == Some(lookup_addr(idx)))
     }
 
-    /// A request's memo, which no registry query reads.
-    fn pins_no_bag(&self) -> bool {
-        self.owner.is_some_and(|o| o.bag.is_none())
+    /// Whether an answer read with the index withheld may be kept here: a
+    /// request's memo keeps only answers under its lookup.
+    fn is_a_request_s(&self) -> bool {
+        self.owner.is_some_and(|o| o.request)
     }
 }
 
@@ -1345,7 +1349,7 @@ impl FoldMemoScope<'static> {
     /// may itself be asked from within a scope: that scope serves where it
     /// can keep such answers.
     pub(crate) fn enter_unless_open() -> Option<Self> {
-        let open = FOLD_MEMO.with(|m| m.borrow().as_ref().is_some_and(|memo| !memo.pins_no_bag()));
+        let open = FOLD_MEMO.with(|m| m.borrow().as_ref().is_some_and(|memo| !memo.is_a_request_s()));
         (!open).then(Self::enter)
     }
 }
@@ -1363,15 +1367,18 @@ impl<'a> FoldMemoScope<'a> {
         Self::open(Some(PassOwner {
             bag: Some(bag.id()),
             index: module_index.map(lookup_addr),
+            request: false,
         }))
     }
 
     /// A scope for one request (a verb's answer, a `--batch` query) under
-    /// `module_index`, held unchanged for the scope's life: the key-owner
-    /// questions its readers ask of other files are answered once for all of
-    /// them. A moved `resolution_epoch` empties it.
+    /// `module_index`, held unchanged for the scope's life. A verb runs many
+    /// readers over the file it was asked in, each asking the bag what the
+    /// last one asked, so the first bag asked is the one it keeps answers of.
+    /// The key-owner questions its readers ask of other files are answered
+    /// once for all of them too. A moved `resolution_epoch` empties it.
     pub(crate) fn for_request(module_index: &'a dyn crate::model::file_analysis::CrossFileLookup) -> Self {
-        Self::open(Some(PassOwner { bag: None, index: Some(lookup_addr(module_index)) }))
+        Self::open(Some(PassOwner { bag: None, index: Some(lookup_addr(module_index)), request: true }))
     }
 
     fn open(owner: Option<PassOwner>) -> Self {
@@ -1567,7 +1574,7 @@ fn fold_memo_stamp(bag: &WitnessBag, q: &ReducerQuery) -> Option<FoldMemoStamp> 
         // answers nothing, so it shares with none (its own memo is `EdgeMemo`).
         || q.context.is_some_and(|ctx| ctx.index.holds_exits())
         || bag.is_empty()
-        || !FOLD_MEMO.with(|m| m.borrow().as_ref().is_some_and(|memo| memo.admits(bag, index)))
+        || !FOLD_MEMO.with(|m| m.borrow_mut().as_mut().is_some_and(|memo| memo.admits(bag, index)))
     {
         return None;
     }
