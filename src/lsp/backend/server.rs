@@ -430,7 +430,7 @@ impl LanguageServer for Backend {
                     // set. Dropping it strands the open-after-external-change
                     // case it looks like it defers.
                     if let Some(sd) = self.diag.record_surface(&uri) {
-                        self.diag.republish_dirty(&sd.dirty);
+                        self.diag.republish_dirty(sd.dirty);
                     }
                 }
             }
@@ -556,7 +556,7 @@ impl LanguageServer for Backend {
         // stale and gets republished here.
         if let Ok(path) = uri.to_file_path() {
             if let Some(sd) = self.module_index.mark_doc_closed(&path) {
-                self.diag.republish_dirty(&sd.dirty);
+                self.diag.republish_dirty(sd.dirty);
             }
         }
     }

@@ -61,6 +61,15 @@ one only itself.
 An open file's unsaved text is what it loads now (`LoadGraph::as_edited`), so
 typing the `require` line is enough for its functions to be known.
 
+## Who is checked again
+
+A saved file changes what other files see through its package, not only through
+its name. So when a save changes a file's surface, the open files checked again
+are the ones that name a package it fills, and for `main` the ones that run in
+a program with it, before the save or after: a new `require` line joins two
+programs, and a deleted one parts them. Typing alone moves nobody else, because
+other files read the copy on disk.
+
 ## Who declares it
 
 `ModuleEdgeIndexes::declaring(package, name)` answers which files declare a

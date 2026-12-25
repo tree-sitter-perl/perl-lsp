@@ -801,7 +801,7 @@ my $r = MyApp::Route->new;
 $r->get('/users')->
 "#;
     let analysis = parse_analysis(src);
-    let tree = crate::index::document::Document::new(src.to_string())
+    let tree = crate::index::document::Document::new(src.to_string(), None)
         .unwrap()
         .tree;
     let idx = ModuleIndex::new_for_test();

@@ -220,6 +220,8 @@ mod package_fill;
 mod shared_imports;
 pub(crate) mod joined_packages;
 mod load_graph;
+#[cfg(test)]
+mod stale_tests;
 pub(crate) use file_records::{FileRecords, PlacedAs};
 mod gated_views;
 mod lookup;

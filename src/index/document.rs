@@ -45,7 +45,8 @@ pub struct Document {
     /// invalidator's disk-side gate.
     pub baseline_surface: Option<crate::model::surface::Surface>,
     /// The file's path, for cross-file analysis (C++ resolves #include'd
-    /// macros relative to it). `None` for Perl / unrouted docs.
+    /// macros relative to it, Perl the files that share its `main`). `None`
+    /// for a buffer that is no file.
     pub path: Option<std::path::PathBuf>,
     /// The file's canonical spelling, stamped by `OpenDocs` as the document
     /// enters the store, so a query reads it instead of resolving the URL.
@@ -82,7 +83,9 @@ impl Document {
         })
     }
 
-    pub fn new(text: String) -> Option<Self> {
+    /// A Perl document. `path` is the file it is: whose `main` it shares and
+    /// what its `do` lines load are asked by it.
+    pub fn new(text: String, path: Option<std::path::PathBuf>) -> Option<Self> {
         let mut parser = create_parser();
         let t0 = std::time::Instant::now();
         let tree = builder::parse_as_read(&mut parser, text.as_bytes(), None)?;
@@ -98,7 +101,8 @@ impl Document {
                 text.len()
             );
         }
-        let analysis = crate::util::timings::phase("build()", || builder::build_as_read(&tree, text.as_bytes()));
+        let mut analysis = crate::util::timings::phase("build()", || builder::build_as_read(&tree, text.as_bytes()));
+        analysis.set_origin(path.as_deref());
         let stable_outline =
             crate::util::timings::phase("stable_outline", || StableOutline::from_analysis(&analysis));
         let baseline_surface = Some(crate::model::surface::Surface::project(&analysis));
@@ -109,7 +113,7 @@ impl Document {
             stable_outline,
             language: "perl",
             baseline_surface,
-            path: None,
+            path,
             canonical_path: Default::default(),
             held_callee: Default::default(),
         })
@@ -219,7 +223,8 @@ impl Document {
             log::warn!("Slow parse (update): {:?} for {} bytes", elapsed, new_text.len());
         }
         self.text = new_text;
-        let analysis = builder::build_as_read(&self.tree, self.text.as_bytes());
+        let mut analysis = builder::build_as_read(&self.tree, self.text.as_bytes());
+        analysis.set_origin(self.path.as_deref());
         self.baseline_surface = Some(crate::model::surface::Surface::project(&analysis));
         self.analysis = Arc::new(analysis);
         self.stable_outline.update(&self.analysis, &self.text);
