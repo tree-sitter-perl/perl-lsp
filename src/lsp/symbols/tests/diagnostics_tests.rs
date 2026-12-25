@@ -1071,6 +1071,21 @@ fn a_kind_test_that_leaves_tests_what_was_passed() {
     }
 }
 
+/// The same guess through a join: where one arm hands the argument on, the
+/// other starts from a join, and what it holds is still the guess. From
+/// AI::MXNet::NDArray::Sparse.
+#[test]
+fn a_kind_test_holds_in_the_arm_beside_one_that_hands_the_value_on() {
+    for body in [
+        "if (ref $c eq 'ARRAY') { if ($n) { foo($c); } else { $c->[0] } }",
+        "if (ref $c eq 'ARRAY') { if ($n) { return K->empty($c); } else { if (not ref $c->[0]) { return 1 } } }",
+        "if (ref $c eq 'ARRAY') { my $x = $n ? foo($c) : $c->[0]; }",
+    ] {
+        let src = format!("package K;\nsub new {{ return bless {{}}, shift }}\nsub f {{ my ($c) = @_; {body} }}\n1;\n");
+        assert_eq!(never_runs_lines(&src), Vec::<u32>::new(), "{body}");
+    }
+}
+
 #[test]
 fn a_guard_on_a_guessed_invocant_tests_what_was_passed() {
     // CPAN::Meta::Converter: a sub of a class package, used only as a code

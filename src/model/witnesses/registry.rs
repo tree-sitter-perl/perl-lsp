@@ -5668,7 +5668,7 @@ impl ReducerRegistry {
             }
             _ => q,
         };
-        let stood = match bound_in_force(bag, q) {
+        let stood = match bound_entered(bag, q) {
             Some((_, ty, evidence, _)) => evidence.stands_in_only().then(|| self.bound_type(bag, q, state, ty)).flatten(),
             None => self.part_stood_in(bag, q, state),
         };
@@ -5689,7 +5689,7 @@ impl ReducerRegistry {
         }
         let root = WitnessAttachment::Place(Box::new(Place::variable(place.root.clone())));
         let root_q = q.derive(&root);
-        let (_, ty, evidence, _) = bound_in_force(bag, &root_q)?;
+        let (_, ty, evidence, _) = bound_entered(bag, &root_q)?;
         if !evidence.stands_in_only() {
             return None;
         }
@@ -9872,6 +9872,39 @@ fn bound_in_force<'b>(
     bag: &'b WitnessBag,
     q: &ReducerQuery,
 ) -> Option<(Point, &'b BoundType, Evidence, Extent)> {
+    bound_since(bag, q, || bag.latest_reset(q.attachment, q.point()))
+}
+
+/// The bound whose value may still be there at `q`'s point: `bound_in_force`,
+/// but a join retires none, since what entered a construct is among what it
+/// hands on. For a test of the value against the bound, never for a cap.
+fn bound_entered<'b>(
+    bag: &'b WitnessBag,
+    q: &ReducerQuery,
+) -> Option<(Point, &'b BoundType, Evidence, Extent)> {
+    bound_in_force(bag, q).or_else(|| {
+        bound_since(bag, q, || {
+            let joined: std::collections::HashSet<Point> = bag
+                .iter_attachment(q.attachment)
+                .filter(|w| matches!(w.payload, WitnessPayload::Edge(WitnessAttachment::Join { .. })))
+                .map(|w| w.span.start)
+                .collect();
+            bag.iter_attachment(q.attachment)
+                .filter(|w| matches!(w.payload, WitnessPayload::Reset))
+                .map(|w| w.span.start)
+                .filter(|at| q.point().is_none_or(|p| p.reaches(*at)) && !joined.contains(at))
+                .max()
+        })
+    })
+}
+
+/// The latest bound stated before `q`'s point, an `Entry` one only where
+/// `last_write` stands no later.
+fn bound_since<'b>(
+    bag: &'b WitnessBag,
+    q: &ReducerQuery,
+    last_write: impl Fn() -> Option<Point>,
+) -> Option<(Point, &'b BoundType, Evidence, Extent)> {
     let mut bounds = bag.bounds_of(q.attachment).peekable();
     bounds.peek()?;
     let point = q.point();
@@ -9903,7 +9936,7 @@ fn bound_in_force<'b>(
             Extent::Entry => {
                 point.is_none_or(|p| p.reaches(w.span.start))
                     && retired
-                        .get_or_insert_with(|| bag.latest_reset(q.attachment, point))
+                        .get_or_insert_with(&last_write)
                         .is_none_or(|r| w.span.start >= r)
             }
         };
