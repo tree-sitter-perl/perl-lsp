@@ -11273,7 +11273,7 @@ impl ReducerRegistry {
             // What a question is asked with is a loop's that comes back
             // round through the question: it is asked for the unknown itself,
             // as the call read in place asks it.
-            if closed.is_empty() && none_now.is_empty() && in_place {
+            if closed.is_empty() && none_now.is_empty() {
                 let next = waiting.iter().find_map(|&k| match eng::aux_of(k)?.op {
                     eng::AuxOp::Ask(ask) if !matches!(ask.question, eng::Question::HoldsIf(_) | eng::Question::HoldsIfAny(_) | eng::Question::Value { .. }) => Some((k, eng::aux_of(k)?.base, ask)),
                     _ => None,
