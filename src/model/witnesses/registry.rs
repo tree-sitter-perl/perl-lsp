@@ -10993,6 +10993,7 @@ impl ReducerRegistry {
             StoredRow::Decode(_) => return None,
             StoredRow::System(sys) => sys,
         };
+        let askers = super::solver::engine::AnothersOwn::so_far(PASS_NAMES.get());
         let t = super::solver::stored::load(sys)?;
         let loaded = super::solver::engine::aux_reached(&t);
         // A file that knows nothing of the key stores the key's own question
@@ -11000,7 +11001,7 @@ impl ReducerRegistry {
         // answer, and the reader's next file or parent is tried.
         let r = match asks_itself(&t, reader) {
             Some(own) => Ok(own),
-            None => self.answer_residual(bag, reader, state, &t),
+            None => self.answer_residual(bag, reader, state, &t, askers),
         };
         // The row's own unknowns are gone with its answer, those it no
         // longer reaches too (a question answered nothing, a bound name).
@@ -11057,7 +11058,7 @@ impl ReducerRegistry {
         }
     }
 
-    pub(super) fn answer_residual(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, t: &InferredType) -> Result<Option<InferredType>, &'static str> {
+    fn answer_residual(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, t: &InferredType, mut askers: super::solver::engine::AnothersOwn) -> Result<Option<InferredType>, &'static str> {
         use super::solver::engine as eng;
         let receiver = q.keyed().receiver.clone();
         let args = q.args().passed_values();
@@ -11116,7 +11117,7 @@ impl ReducerRegistry {
             // Where none is ready (a loop through what a write is given, a
             // name another system closes), one whose base alone is goes
             // ahead.
-            let mut waiting: Vec<u32> = eng::aux_reached(&t);
+            let mut waiting: Vec<u32> = askers.left_out(&t);
             waiting.reverse();
             waiting.retain(|k| !nothing.contains(k));
             let mut at = 0;
@@ -11304,7 +11305,7 @@ impl ReducerRegistry {
                 }
                 closed = std::mem::take(&mut nothing).into_iter().map(|k| (k, InferredType::Unknown)).collect();
             }
-            t = eng::bind_names(&t, class_order(q), &|n| closed.get(&n).cloned());
+            t = eng::bind_names_in(&t, askers.left_out(&t), class_order(q), &|n| closed.get(&n).cloned());
             reading.holds(t.passes_named());
             // Closed as a solved system's unknowns are: an answer the
             // dispatch above remembered while one was live reads its value.

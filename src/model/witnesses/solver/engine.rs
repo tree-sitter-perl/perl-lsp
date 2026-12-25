@@ -769,6 +769,54 @@ impl OpenAbove {
     }
 }
 
+/// Which unknowns were there before the one asking began and wait for a frame
+/// open above it. They are that frame's to step and to solve, and it stays
+/// open all the while, so no step taken meanwhile frees one: each is walked
+/// for once, however often the asker looks at what is left to it.
+pub struct AnothersOwn {
+    aux: u32,
+    pass: u32,
+    waits: HashMap<u32, bool>,
+}
+
+impl AnothersOwn {
+    /// What stands now: `pass` is the name the next pass is given.
+    pub fn so_far(pass: u32) -> AnothersOwn {
+        AnothersOwn { aux: next_aux(), pass, waits: HashMap::default() }
+    }
+
+    fn holds(&mut self, k: u32) -> bool {
+        let there = if is_aux(k) { k < self.aux } else { k < self.pass };
+        if !there {
+            return false;
+        }
+        if let Some(waits) = self.waits.get(&k) {
+            return *waits;
+        }
+        let mut walked = OpenAbove(std::mem::take(&mut self.waits));
+        let waits = walked.reached_from(k);
+        // One that waits for none may come to: a later step may write it.
+        self.waits = walked.0;
+        if !waits {
+            self.waits.retain(|_, waits| *waits);
+        }
+        waits
+    }
+
+    /// The unknowns `t` reaches, but for these and what only they reach.
+    pub fn left_out(&mut self, t: &InferredType) -> Vec<u32> {
+        let mut out: Vec<u32> = Vec::new();
+        walk_names(t, &mut |n| match is_unknown(n) && !self.holds(n) {
+            true => {
+                out.push(n);
+                Walk::Into
+            }
+            false => Walk::Past,
+        });
+        out
+    }
+}
+
 /// What reaches a question, asked of many values between writes: each unknown
 /// is walked once.
 #[derive(Default)]
@@ -1349,7 +1397,11 @@ pub fn instantiate(t: &InferredType, order: &dyn TypeOrder, bind: Bind) -> Infer
 /// Read each name `bind` gives a value for as that value, in `t` and in
 /// every equation of its system.
 pub fn bind_names(t: &InferredType, order: &dyn TypeOrder, bind: Bind) -> InferredType {
-    let mut equations = aux_reached(t);
+    bind_names_in(t, aux_reached(t), order, bind)
+}
+
+/// [`bind_names`] in `t` and in the `equations` alone.
+pub fn bind_names_in(t: &InferredType, mut equations: Vec<u32>, order: &dyn TypeOrder, bind: Bind) -> InferredType {
     // Only one naming what is bound is read, and written, again.
     equations.retain(|k| with_names(*k, |ns| ns.iter().any(|n| bind(*n).is_some())));
     let at = |n: &InferredType| bound(n, bind);
