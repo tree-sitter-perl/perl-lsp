@@ -598,7 +598,7 @@ struct Builder<'a> {
     /// enrichment once the receiver's cross-file class is known. See
     /// `file_analysis::ProvisionalDispatch`.
     provisional_dispatches: Vec<crate::model::file_analysis::ProvisionalDispatch>,
-    /// Plugin pattern emissions deferred because a `ClassIsa` trigger
+    /// Plugin pattern emissions deferred because a class trigger
     /// couldn't be confirmed against LOCAL ancestry at build (rule #1). Each
     /// is re-fired at enrichment when the package's ancestry resolves the
     /// gate prefix cross-file. See `file_analysis::GatedEmission`.

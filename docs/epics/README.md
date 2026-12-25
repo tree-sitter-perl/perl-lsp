@@ -110,7 +110,7 @@ residuals, or (d) explicitly out of scope. Nothing is unaccounted for.
 | `prompt-entrypoint-analysis.md` | **Epic 11** (brands-half stays parked) |
 | `open-problems.md` §"`main::` aggregation across `require`" | **Epic 11** (phase C) |
 | Type::Tiny check-guards | **Landed** (Epic 12, retired 2026-11-19): `type_check_functions` / `type_check_methods` in `frameworks/type-tiny.rhai`, the import-scoped name gate and `Maybe[T]` → `Optional<T>` (`adr/type-constraints.md`); `completion-typetiny-imported-blessed` is `gold`. Residuals (coercions, `Enum`/`Dict`/`Tuple`, `ArrayRef[T]` elements) are in `PARKED.md` |
-| `open-problems.md` §"Cross-file `ClassIsa`-trigger emissions" | **LANDED** — `plugin.gated_emissions` + `class_isa_prefix` + `enrichment::apply_gated_emissions`; the doc section is stale and Epic 3 Phase A retires it |
+| `open-problems.md` §"Cross-file `ClassIsa`-trigger emissions" | **LANDED** — `plugin.gated_emissions` + `class_descends_from` + `enrichment::apply_gated_emissions`; the doc section is stale and Epic 3 Phase A retires it |
 | `prompt-enrichment-inheritance-residual.md` | Landed with the above; only the `ClassIsa`/`param_types` applicability matrix rows remain, verified in **Epic 3** |
 | `prompt-helper-consumption.md` | Phases 1–2 landed (`helper-not-loaded`); phase 3 (per-app surfaces) **parked** with instance brands |
 | `prompt-long-distance.md` | Landed; open-world caller gather **parked** on Epic 3's enumerability witness |

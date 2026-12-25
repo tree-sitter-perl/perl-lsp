@@ -49,8 +49,8 @@ fn triggers() {
     [
         #{ UsesModule: "Mojolicious::Lite" },
         #{ UsesModule: "Mojolicious" },
-        #{ ClassIsa: "Mojolicious" },
-        #{ ClassIsa: "Mojolicious::Controller" },
+        // Apps, controllers, plugins and commands all reach routes.
+        #{ ClassUnder: "Mojolicious" },
     ]
 }
 

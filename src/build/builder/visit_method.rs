@@ -454,7 +454,7 @@ impl<'a> Builder<'a> {
                     }
                 }
                 // DBIC column/relationship synthesis lives in the `dbic`
-                // plugin (`ClassIsa("DBIx::Class")`), fed `ctx.arg_names`.
+                // plugin (`ClassUnder("DBIx::Class")`), fed `ctx.arg_names`.
                 // Class::Accessor::Grouped accessor synthesis. Not DBIC-gated:
                 // any package can `use parent 'Class::Accessor::Grouped'`. The
                 // call shape is the signal — `mk_*_accessors('group', @names)`

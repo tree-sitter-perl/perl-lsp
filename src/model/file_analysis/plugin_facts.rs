@@ -31,7 +31,7 @@ pub struct PluginFacts {
     #[serde(default)]
     pub diagnostics: Vec<PluginDiagnostic>,
 
-    /// Plugin pattern emissions deferred because a `ClassIsa` trigger
+    /// Plugin pattern emissions deferred because a class trigger
     /// couldn't be confirmed against LOCAL-only ancestry at build (rule #1).
     /// Re-fired by `enrich_imported_types_with_keys` when the package's
     /// cross-file ancestry resolves a gate prefix — the emission analog of

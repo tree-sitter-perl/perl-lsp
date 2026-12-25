@@ -251,36 +251,41 @@ impl TypeOrder for IsaOrder<'_> {
     }
 }
 
-/// Does `class`, or any of its transitive ancestors (cross-file), satisfy
-/// a plugin `ClassIsa(prefix)` trigger? The trigger's PREFIX semantics —
-/// exact match OR a `prefix::`-namespaced descendant — mirror
-/// `plugin::trigger_fires`, so this is the cross-file-aware analog of the
-/// build-time local-only `transitive_parents` gate. Shares [`walk_ancestry`]
-/// (the same local+cross-file seam as `class_isa`), so the graph is walked
-/// in one place; the only difference is the per-node predicate is a prefix
-/// test, not exact equality. Deliberately NOT `parents_of`: the synthetic
-/// `APP_SURFACE_CLASS` edge is a method-dispatch bridge (Mojo helpers), not
-/// an `isa` relation, so a plugin `ClassIsa` gate must not treat an
-/// app-surface consumer as a descendant of the surface. Both isa-walk seams
-/// exclude it by construction.
-pub fn class_isa_prefix(
+/// What a question asks of a class and each class it descends from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClassTest {
+    /// It is this class.
+    Is(String),
+    /// Its name is this one or in its namespace, so a base that ships under
+    /// it is recognised by name where its own file is not indexed.
+    Under(String),
+}
+
+impl ClassTest {
+    pub fn holds(&self, class: &str) -> bool {
+        match self {
+            ClassTest::Is(name) => class == name,
+            ClassTest::Under(namespace) => crate::model::conventions::in_namespace(class, namespace),
+        }
+    }
+}
+
+/// Does `class` or a class it descends from pass one of `tests`, through
+/// the same local+cross-file isa seam as [`class_isa`]? Deliberately NOT
+/// `parents_of`: the synthetic `APP_SURFACE_CLASS` edge is a method-dispatch
+/// bridge (Mojo helpers), not an `isa` relation, so no gate may treat an
+/// app-surface consumer as a descendant of the surface.
+pub fn class_descends_from(
     class: &str,
-    prefix: &str,
+    tests: &[ClassTest],
     local: &dyn LocalParents,
     module_index: Option<&dyn CrossFileLookup>,
 ) -> bool {
-    let ns = format!("{prefix}::");
     walk_ancestry(
         class,
         crate::model::graph::WalkBound::ISA,
         |cur| isa_parents(cur, local, module_index),
-        |c| {
-            if c == prefix || c.starts_with(&ns) {
-                WalkVerdict::Hit
-            } else {
-                WalkVerdict::Miss
-            }
-        },
+        |c| if tests.iter().any(|t| t.holds(c)) { WalkVerdict::Hit } else { WalkVerdict::Miss },
     )
 }
 

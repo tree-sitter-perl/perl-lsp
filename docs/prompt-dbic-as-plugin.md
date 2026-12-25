@@ -1,7 +1,7 @@
 # DBIC support as a plugin
 
 Accessor/relationship synthesis already moved to `frameworks/dbic.rhai`
-(trigger `ClassIsa("DBIx::Class")`; the `visit_dbic_*` builder family is
+(trigger `ClassUnder("DBIx::Class")`; the `visit_dbic_*` builder family is
 gone). This brief is the remaining ladder:
 
 1. **Meta-method suppression → manifest.** The DBIC entries in
@@ -34,7 +34,7 @@ The plugin system already supports:
   reachability story for plugin-synthesized entities.
 - `EmitAction::Symbol` with explicit return type — for the
   `resultset` return baking.
-- `Trigger::ClassIsa("DBIx::Class")` — fires for any class with
+- `Trigger::ClassUnder("DBIx::Class")` — fires for any class with
   DBIx::Class in its parent chain.
 
 What it *doesn't* support yet:

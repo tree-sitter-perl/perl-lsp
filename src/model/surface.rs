@@ -163,7 +163,7 @@ pub struct Surface {
     pub reexports: Vec<String>,
     /// Classes plugin namespaces in THIS file bridge content onto.
     pub plugin_bridges: Vec<String>,
-    /// What plugin emissions deferred on a cross-file `ClassIsa` gate would
+    /// What plugin emissions deferred on a cross-file class gate would
     /// add. Whether a gate fires is the reader's question; what the emission
     /// adds is this file's to state.
     pub gated: Vec<GatedSurface>,

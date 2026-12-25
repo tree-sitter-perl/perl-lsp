@@ -7,14 +7,12 @@ use super::*;
 /// producer minted, so a decider never searches the analysis for the site.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Question {
-    /// `package` descends from a class under any of `prefixes` — a
-    /// plugin's `ClassIsa` trigger the file alone did not fire.
-    ClassIsaPrefix { package: String, prefixes: Vec<String> },
-    /// `class` is `ancestor` or descends from it: a plugin's role-contract
+    /// `class` or a class it descends from passes any of `tests`, whose
+    /// ancestry may run through files the builder cannot see: a plugin's
+    /// class trigger the file alone did not fire, or its role-contract
     /// param type (`register($self, $app)` types `$app` only in a
-    /// Mojolicious::Plugin), whose ancestry may run through files the
-    /// builder cannot see.
-    Isa { class: String, ancestor: String },
+    /// Mojolicious::Plugin).
+    Descends { class: String, tests: Vec<ClassTest> },
     /// `meth Class(ARGS)` reads as `Class->meth(ARGS)`.
     IndirectCall(Box<IndirectSite>),
 }
@@ -97,14 +95,8 @@ impl Question {
     /// The one decider.
     pub fn decide(&self, facts: &dyn DecideFacts) -> Verdict {
         match self {
-            Question::ClassIsaPrefix { package, prefixes } => {
-                let holds = prefixes
-                    .iter()
-                    .any(|prefix| class_isa_prefix(package, prefix, facts.parents(), facts.index()));
-                if holds { Verdict::Yes } else { Verdict::No }
-            }
-            Question::Isa { class, ancestor } => {
-                if class_isa(class, ancestor, facts.parents(), facts.index()) { Verdict::Yes } else { Verdict::No }
+            Question::Descends { class, tests } => {
+                if class_descends_from(class, tests, facts.parents(), facts.index()) { Verdict::Yes } else { Verdict::No }
             }
             Question::IndirectCall(site) => site.decide(facts.index()),
         }
@@ -115,7 +107,7 @@ impl Question {
     /// reads it.
     pub fn undecided(&self) -> Verdict {
         match self {
-            Question::ClassIsaPrefix { .. } | Question::Isa { .. } => Verdict::No,
+            Question::Descends { .. } => Verdict::No,
             Question::IndirectCall(site) => site.undecided(),
         }
     }

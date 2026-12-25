@@ -70,7 +70,12 @@ argument, a place that names several is refused at load.
 
 ### Triggers are filters, not logic
 
-Three shapes: `UsesModule(M)`, `ClassIsa(P)`, `Always`. Receiver type / arg
+Four shapes: `UsesModule(M)`, `ClassIsa(C)`, `ClassUnder(N)`, `Always`.
+`ClassIsa` is inheritance and nothing else; `ClassUnder` asks a class the
+package inherits for its name, so a framework that ships a family of bases
+(`DBIx::Class::Core`, `Catalyst::View::TT`) is recognised where its own files
+are not indexed. Both are asked of every ancestor, in the file and across the
+project (`ClassTest`). Receiver type / arg
 shape / fold-success decisions live **inside** the plugin's own callbacks
 (`on_match`, the query-hooks). The tradeoff is simplicity: triggers are one
 index lookup per call-site.

@@ -85,12 +85,12 @@ marked otherwise; the drain re-derived each rationale against current code.
   `CompletionCandidate`) and semantics (enum members verbatim, front-loaded
   vs. type-matching locals kept at `PRIORITY_LOCAL`). No shared gatherer to
   factor. [re-ratified 2026-07-17]
-- **`class_isa_prefix` walks `parents_cached`, not `parents_of`**
+- **`class_descends_from` walks `parents_cached`, not `parents_of`**
   (`model/file_analysis/ancestry.rs`): deliberate, verdict recorded. The synthetic
   `APP_SURFACE_CLASS` edge that `parents_of` injects is a method-dispatch
   bridge (Mojo helpers), not an `isa` relation — a plugin `ClassIsa` gate
   must not treat an app-surface consumer as a descendant of the surface.
-  Both isa-walk seams (`class_isa`, `class_isa_prefix`) exclude it by
+  Both isa-walk seams (`class_isa`, `class_descends_from`) exclude it by
   construction; they share the local-∪-cross-file seam, just not the
   surface edge. Not a `parents_of` drift to fix. [re-ratified 2026-07-17;
   T2-A consolidated all three isa walks onto one `walk_ancestry` — the
@@ -135,7 +135,7 @@ marked otherwise; the drain re-derived each rationale against current code.
   (`class_is_dbic_result`'s Core/Row-vs-Schema/ResultSet polarity) still
   lives in the Model layer; its plugin-manifest move rides the
   `role_makers` precedent (follow-on, est M).
-- **`class_is_dbic_result` vs `class_isa_prefix("DBIx::Class")`**: NOT a
+- **`class_is_dbic_result` vs `class_descends_from(Under("DBIx::Class"))`**: NOT a
   merge — the result gate encodes row-vs-schema POLARITY (accepts Core/Row
   roots, rejects `::Schema`/`::ResultSet`) that a prefix test cannot; a
   schema class is a DBIx::Class descendant but not a result class.
