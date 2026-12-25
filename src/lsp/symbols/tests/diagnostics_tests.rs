@@ -1429,6 +1429,38 @@ fn missing_declaration_silent_while_a_bare_import_is_unresolved() {
     assert!(found.is_empty(), "{found:?}");
 }
 
+/// `use CGI;` with CGI nowhere: `header()` may be CGI's, so it is quiet, and
+/// the `use` line says what is missing, once. A line that lists its names, or
+/// takes none, explains nothing and still reports the call. While the ask is
+/// open, no hint.
+#[test]
+fn a_module_nobody_installed_is_said_at_its_use_line() {
+    use crate::build::dependency_map::Ask;
+    use crate::lsp::symbols::diagnostics::codes;
+    let read = |source: &str, idx: &ModuleIndex| {
+        let found = collect_diagnostics(&parse_analysis(source), idx, Default::default());
+        let of = |code: &str| {
+            let is = |d: &&Diagnostic| matches!(&d.code, Some(NumberOrString::String(c)) if c == code);
+            found.iter().filter(is).map(|d| (d.range.start.line, d.range.start.character)).collect::<Vec<_>>()
+        };
+        (of(codes::MODULE_NOT_INSTALLED), of(codes::UNRESOLVED_FUNCTION))
+    };
+    let bare = "use NotHere;\nuse NotHere qw(:all);\nprint header();\n";
+
+    let idx = ModuleIndex::new_for_test();
+    idx.set_search_roots_for_test(&[std::env::temp_dir()]);
+    idx.set_workspace_root(None);
+    assert_eq!(read(bare, &idx), (vec![], vec![]), "nobody looked yet");
+    idx.request(Ask::Name("NotHere".into()));
+    idx.wait_idle();
+    assert_eq!(read(bare, &idx), (vec![(0, 4)], vec![]));
+    assert_eq!(read("use strict;\nuse NotHere;\n$header = 1;\n", &idx).0, [(1, 4)], "a variable too");
+    assert_eq!(read("use NotHere;\nNotHere->new;\n", &idx), (vec![], vec![]), "it explains nothing here");
+    assert_eq!(read("use NotHere qw(param);\nprint header();\n", &idx), (vec![], vec![(1, 6)]));
+    assert_eq!(read("use NotHere ();\nprint header();\n", &idx), (vec![], vec![(1, 6)]));
+    assert_eq!(read("package A;\nuse NotHere;\npackage B;\nprint header();\n", &idx).1, [(3, 6)], "another package's line");
+}
+
 /// `disableMissingDeclaration` turns the default-on lint off.
 #[test]
 fn missing_declaration_opt_out() {

@@ -97,6 +97,9 @@ pub struct DependencyMap {
     /// with those stamps is this map for as long as they hold
     /// (`with_complete_inputs`).
     inputs_complete: bool,
+    /// The reader could not find out where installed modules are
+    /// (`without_installed`).
+    installed_unseen: bool,
 }
 
 /// An input's stamp: its size and modification time, `None` while it does
@@ -163,7 +166,18 @@ impl DependencyMap {
             }
         }
         let tier_roots = spelled;
-        DependencyMap { lanes, search_roots: Arc::new(search), tier_roots, inputs, inputs_complete: false }
+        DependencyMap { lanes, search_roots: Arc::new(search), tier_roots, inputs, inputs_complete: false, installed_unseen: false }
+    }
+
+    /// Nobody could say where the installed modules are (no `perl` to ask for
+    /// its `@INC`): a name this map places nowhere may still be installed.
+    pub fn without_installed(mut self) -> Self {
+        self.installed_unseen = true;
+        self
+    }
+
+    pub fn sees_installed(&self) -> bool {
+        !self.installed_unseen
     }
 
     /// The reader's word that its inputs cover everything it read: no
@@ -248,6 +262,7 @@ impl DependencyMap {
             tier_roots: kept.tier_roots,
             inputs: kept.inputs,
             inputs_complete: true,
+            installed_unseen: false,
         })
     }
 

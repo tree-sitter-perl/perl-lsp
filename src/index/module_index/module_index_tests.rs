@@ -857,6 +857,7 @@ fn enriched_present_default_is_the_raw_bag() {
         crate::model::file_analysis::lookup_defaults!(
         declaring_files,
         files_computing_subs,
+        project_file_at,
         exports_of,
         program_of,
         imported_elsewhere,
@@ -3007,6 +3008,22 @@ fn a_project_file_that_answers_is_descended_from() {
     let parent = CanonicalPath::resolve(base.join("inc/Installed/Base.pm"));
     assert_eq!(idx.file_role(&parent), Some(FileRole::Dependency), "the project class's parent lands");
     let _ = std::fs::remove_dir_all(&base);
+}
+
+/// "Isn't installed" needs an answer and someone who could give it: with no
+/// `perl` to name its `@INC`, a name nothing places may well be installed.
+#[test]
+fn not_installed_needs_a_map_that_sees_what_is() {
+    use crate::build::dependency_map::{Ask, DependencyMap};
+    for (map, says) in [(DependencyMap::empty(), true), (DependencyMap::empty().without_installed(), false)] {
+        let idx = ModuleIndex::new_for_test();
+        idx.core.publish_dependency_map(Arc::new(map));
+        idx.set_workspace_root(None);
+        assert!(!idx.is_not_installed("NotHere"), "nobody looked yet");
+        idx.request(Ask::Name("NotHere".into()));
+        idx.wait_idle();
+        assert_eq!(idx.is_not_installed("NotHere"), says);
+    }
 }
 
 /// A name a project file holds is the project's answer: the tier neither

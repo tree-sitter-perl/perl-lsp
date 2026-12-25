@@ -152,11 +152,18 @@ fn an_import_that_installs_computed_names_quiets_its_callers() {
     assert_eq!(unknown_beside("use M 'thing';", any), ["get_x", "put_x"]);
 }
 
+/// What a module nobody has would bring by default is anyone's guess. A line
+/// that lists its names guesses nothing.
 #[test]
-fn a_module_nobody_has_does_not_quiet_a_function() {
+fn a_module_nobody_has_quiets_what_it_may_bring() {
     let both = ["get_x", "put_x"];
-    assert_eq!(unknown_beside("use Gone;", ""), both);
+    assert_eq!(unknown_beside("use Gone;", ""), Vec::<String>::new());
+    assert_eq!(unknown_beside("use Gone ':all';", ""), Vec::<String>::new());
+    assert_eq!(unknown_beside("use Gone ();", ""), both);
     assert_eq!(unknown_beside("use Gone 'thing';", ""), both);
+    // The file is there and says it is something else: `use` brings nothing.
+    let files = [("/p/x.pl", "use Gone;\nget_x();\n"), ("/p/lib/Gone.pm", "package Other;\nsub put_x { 1 }\n1;\n")];
+    assert_eq!(unknown_in(&files), ["get_x"]);
 }
 
 /// A `.pm` file in `main` that nothing loads runs in a program nobody can

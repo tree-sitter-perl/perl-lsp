@@ -684,6 +684,10 @@ pub trait CrossFileLookup {
     /// The files that install a sub in `package` under a name the source
     /// computes (`FileAnalysis::computed_subs`).
     fn files_computing_subs(&self, package: &str) -> Vec<std::sync::Arc<CachedModule>>;
+    /// Whether a project file sits at `module`'s path. It provides the module
+    /// even where it declares other packages only: `use` loads it, and it
+    /// brings nothing.
+    fn project_file_at(&self, module: &str) -> bool;
     /// What `module` exports, over every file declaring it. `None` when no
     /// file of it is held.
     fn exports_of(&self, module: &str) -> Option<std::sync::Arc<super::ModuleExports>>;
@@ -1132,6 +1136,11 @@ macro_rules! lookup_defaults {
             let mut files = self.def_candidates(package, $crate::model::file_analysis::Acquire::Held);
             files.retain(|c| c.analysis.computed_subs.iter().any(|s| s.fills() == package));
             files
+        }
+    };
+    (@one project_file_at) => {
+        fn project_file_at(&self, _module: &str) -> bool {
+            false
         }
     };
     (@one exports_of) => {
@@ -2011,6 +2020,9 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
         // The asker reads itself.
         files.retain(|f| Some(f.path.as_path()) != self.self_path.as_deref());
         files
+    }
+    fn project_file_at(&self, module: &str) -> bool {
+        self.inner.project_file_at(module)
     }
     fn exports_of(&self, module: &str) -> Option<std::sync::Arc<super::ModuleExports>> {
         let mine = self.visible_def_candidates(module, Acquire::Land);
