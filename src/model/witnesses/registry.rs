@@ -514,17 +514,21 @@ fn force_under(t: InferredType, keys: &[crate::model::file_analysis::WriteKey], 
     }
 }
 
+/// What a slot holds of a right side that answered `t`, typed as it is laid
+/// or when a read opens the slot: the two lays give one value, or an answer
+/// turns on which ran. A right side that answers nothing, or never
+/// finishes, leaves a value nothing names. `Never` would take the container
+/// with it (composites are strict), and a read of the container's top
+/// decided what it is before any slot was typed.
+pub(super) fn slot_value(t: Option<InferredType>) -> InferredType {
+    t.filter(|t| !t.is_never()).unwrap_or(InferredType::Unknown)
+}
+
 /// A wrapper around a forced right side, joined again: a term that forced
 /// to the top leaves `Open(Unknown)` or `Optional(Unknown)` where the eager
-/// join made the top, and `Open(Open(x))` where it made `Open(x)`. A slot
-/// that forced to `Never` is maybe missing (`hope_never_slots`), so forcing
-/// a slot never changes what its container is: a `Reads::Top` reader
-/// decided that before any slot was forced.
+/// join made the top, and `Open(Open(x))` where it made `Open(x)`.
 fn rejoin_forced(n: &InferredType) -> Option<InferredType> {
-    let top = |t: &InferredType| matches!(t, InferredType::Unknown | InferredType::Open(_) | InferredType::Never);
-    if let Some(hoped) = n.hope_never_slots() {
-        return Some(rejoin_forced(&hoped).unwrap_or(hoped));
-    }
+    let top = |t: &InferredType| matches!(t, InferredType::Unknown | InferredType::Open(_));
     match n {
         InferredType::Open(inner) if top(inner) => {
             Some(crate::model::file_analysis::join(inner, &InferredType::Unknown, &crate::model::file_analysis::Unordered))
@@ -7041,8 +7045,6 @@ impl ReducerRegistry {
             let hops: Vec<_> = hops.iter().map(crate::model::file_analysis::solver_write_hop).collect();
             base.is_some_and(|b| !b.has_slot_of_its_own(&hops))
         };
-        // A right side that answers nothing is a value nothing names: the
-        // slot holds the top, as a forced term that answers nothing does.
         // A right side the bag states outright (a literal) has no chase to
         // put off.
         let stated = || {
@@ -7050,7 +7052,7 @@ impl ReducerRegistry {
             !ws.is_empty() && ws.iter().all(|w| matches!(w.payload, WitnessPayload::InferredType(_)))
         };
         if joins() || solved() || stated() {
-            return Some(self.written_value(bag, q, state, v).unwrap_or(InferredType::Unknown));
+            return Some(slot_value(self.written_value(bag, q, state, v)));
         }
         // The term carries the binders it reads under, so the answer laying
         // it depends on all of them.
@@ -7121,12 +7123,10 @@ impl ReducerRegistry {
             (Some(t), Some(n)) => self.read_step(bag, &fq, state, t, &ProjectionStep::Slot(n)),
             (t, _) => t,
         };
-        // A right side that answers nothing lays a key that holds a value
-        // nothing names, as the eager write lays it.
         if t.is_none() {
             crate::util::ghost_stats::count("lazy_rhs.forced_nothing");
         }
-        let mut t = t.unwrap_or(InferredType::Unknown).stored();
+        let mut t = slot_value(t).stored();
         if l.opened {
             super::mutation_extension::extend_in_place(&mut t, &[crate::model::file_analysis::WriteKey::Unknown], None, false, class_order(&fq));
         }
@@ -7207,26 +7207,37 @@ impl ReducerRegistry {
     /// slot): those at its top, through the wrappers a slot read adds, and
     /// none held inside a container.
     fn force_top(&self, bag: &WitnessBag, ctx: Option<&BagContext>, state: &mut QueryState, t: InferredType) -> InferredType {
-        let t = force_top_with(t, order_in(ctx), &mut |l| self.force_lazy(bag, ctx, state, l));
-        self.force_crowds(bag, ctx, state, t)
+        force_top_with(t, order_in(ctx), &mut |l| self.force_lazy(bag, ctx, state, l))
     }
 
     /// `t` with the right sides of a slot that holds more of them than a join
     /// leaves kinds typed: each write that may land in one slot adds its own,
-    /// and every read after it would carry them all.
+    /// and every read after it would carry them all. Asked in the middle of
+    /// another question, a right side may read a frame still open and answer
+    /// short of what it answers alone, so what it gave is kept only where it
+    /// was cut at none (docs/adr/lazy-right-sides.md).
     fn force_crowds(&self, bag: &WitnessBag, ctx: Option<&BagContext>, state: &mut QueryState, t: InferredType) -> InferredType {
         if !t.holds_mark(NodeMark::Crowded) {
             return t;
         }
         crate::util::ghost_stats::count("lazy_rhs.crowd");
         let order = order_in(ctx);
-        t.rewrite_marked(
+        let outer_low = std::mem::replace(&mut state.low_cut, Taint::CLEAN);
+        let outer_cuts = std::mem::take(&mut state.open_effect().effect.cuts);
+        let truncations = query_rec_truncations();
+        let typed = t.rewrite_marked(
             NodeMark::Crowded,
             order,
             &mut |n| n.is_crowded().then(|| force_top_with(n.clone(), order, &mut |l| self.force_lazy(bag, ctx, state, l))),
             &mut rejoin_forced,
-        )
-        .unwrap_or(t)
+        );
+        let cuts = std::mem::replace(&mut state.open_effect().effect.cuts, outer_cuts);
+        let low = std::mem::replace(&mut state.low_cut, outer_low);
+        let alone = cuts.is_empty() && low == Taint::CLEAN && query_rec_truncations() == truncations;
+        if !alone {
+            crate::util::ghost_stats::count("lazy_rhs.crowd_left");
+        }
+        typed.filter(|_| alone).unwrap_or(t)
     }
 
     /// Each grown shape as the witness standing at its delta, on the place

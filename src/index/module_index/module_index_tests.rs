@@ -1380,6 +1380,59 @@ fn a_save_dirties_the_files_that_read_the_registered_copy() {
     assert_eq!(idx.register_workspace_resident(widget.clone(), Arc::new(new())).verdict, SurfaceVerdict::Unchanged);
 }
 
+/// A first index solves nothing of what a file answers. The first edit
+/// works that out from the row the index stored: one that keeps every
+/// answer dirties nobody, one that moves a return its readers. A row that
+/// is no longer that build's (another process wrote it) says nothing, so
+/// the same harmless edit dirties them too.
+#[test]
+fn the_first_edit_after_an_index_is_compared_with_the_stored_build() {
+    use crate::index::pack_bag_cache::PackBagCache;
+    use crate::model::surface::SurfaceVerdict;
+    let (widget, reader) = (PathBuf::from("/fake/first/Widget.pm"), PathBuf::from("/fake/first/x.pl"));
+    let widget_with = |body: &str| build_fa(&format!("package Widget;\nsub new {{ bless {{}}, shift }}\nsub base {{ {body} }}\n1;\n"));
+    let edited = |stored: &str, body: &str| {
+        let row = Arc::new(widget_with(stored));
+        let idx = ModuleIndex::new_for_cli().with_bag_cache(Arc::new(PackBagCache::new(8 * 1024 * 1024, move |_: &std::path::Path, _: bool| Ok((*row).clone()))));
+        register_stripped(&idx, widget.clone(), widget_with("return 1"));
+        register_stripped(&idx, reader.clone(), build_fa("use Widget;\nmy $r = Widget->new->base;\n"));
+        let recorded = idx.core.freshness.mark_of(&widget).expect("recorded");
+        assert_eq!(recorded.answers, None, "a first index solves nothing");
+        let sd = idx.register_workspace_resident(widget.clone(), Arc::new(widget_with(body)));
+        (sd.verdict, sd.dirty.contains(&reader))
+    };
+    let noted = "my $n = 1; return $n";
+    assert_eq!(edited("return 1", noted), (SurfaceVerdict::Unchanged, false));
+    assert_eq!(edited("return 1", "return 'a'"), (SurfaceVerdict::Changed, true));
+    assert_eq!(edited("return []", noted), (SurfaceVerdict::Changed, true));
+}
+
+/// Cost: an edit is compared with the build before it by working out both, so
+/// each sub more of the file costs the same however many it has, though each
+/// calls the one before it and writes a slot the next one reads. 78 questions
+/// a sub, 39 for each build.
+#[test]
+fn comparing_an_edit_costs_each_sub_the_same() {
+    let work = |subs: usize| {
+        let file = |first: &str| {
+            let chain: String = (1..subs)
+                .map(|i| format!("sub s{i} {{ my $s = shift; $s->{{k{i}}} = $s->{{k{p}}}; return $s->s{p}($_[0]) }}\n", p = i - 1))
+                .collect();
+            Arc::new(build_fa(&format!("package P;\nsub new {{ bless {{}}, shift }}\nsub s0 {{ my $s = shift; $s->{{k0}} = {first}; return 1 }}\n{chain}1;\n")))
+        };
+        let path = PathBuf::from("/fake/cost/P.pm");
+        let idx = ModuleIndex::new_for_test();
+        let _ = idx.register_workspace_resident(path.clone(), file("1"));
+        let edited = file("'a'");
+        let before = crate::model::witnesses::query_rec_bodies();
+        let verdict = idx.register_workspace_resident(path, edited).verdict;
+        assert_eq!(verdict, crate::model::surface::SurfaceVerdict::Changed);
+        crate::model::witnesses::query_rec_bodies() - before
+    };
+    let (few, some, many) = (work(4), work(8), work(16));
+    assert_eq!((some - few, many - some), (4 * 78, 8 * 78));
+}
+
 /// didClose reconcile: consumers flip back to the indexed disk copy, so
 /// `mark_doc_closed` re-records it (Changed when the buffer died with an
 /// unsaved contract change) and background writes own the record again.
@@ -2571,6 +2624,7 @@ fn a_background_write_lands_until_the_open_doc_lane_has_recorded() {
     idx.record_and_dirty_value(
         &consumer,
         Surface::project(&con.analysis),
+        || None,
         SurfaceWrite::OpenDoc,
     );
     let moved = parse_source_to_cached(
@@ -2583,7 +2637,7 @@ fn a_background_write_lands_until_the_open_doc_lane_has_recorded() {
         "the registered copy moved, and other files read their types off it"
     );
     assert_eq!(
-        idx.record_and_dirty_value(&consumer, Surface::project(&con.analysis), SurfaceWrite::OpenDoc).verdict,
+        idx.record_and_dirty_value(&consumer, Surface::project(&con.analysis), || None, SurfaceWrite::OpenDoc).verdict,
         SurfaceVerdict::Unchanged,
         "a Background write must leave the open-doc lane's record alone: the \
          buffer said this before and says it still"
@@ -3092,7 +3146,7 @@ fn a_landed_dependency_records_the_surface_its_row_describes() {
     assert_eq!(recorded(&land(None)), Some(fp), "a landing with no store projects the same surface");
 
     cold.mark_doc_open(path.as_path());
-    cold.record_and_dirty_value(path.as_path(), Surface::default(), SurfaceWrite::OpenDoc);
+    cold.record_and_dirty_value(path.as_path(), Surface::default(), || None, SurfaceWrite::OpenDoc);
     assert_ne!(recorded(&cold), Some(fp), "the open buffer owns the record");
     assert!(cold.mark_doc_closed(path.as_path()).is_some(), "closing reconciles a dependency too");
     assert_eq!(recorded(&cold), Some(fp), "and hands the record back to the disk state");
