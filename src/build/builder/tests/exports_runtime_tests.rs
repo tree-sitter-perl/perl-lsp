@@ -397,7 +397,7 @@ fn sub_exporter_member_refs_local_subs() {
             .filter(|r| {
                 r.target_name == name
                     && matches!(&r.kind, RefKind::FunctionCall)
-                    && r.resolved_package() == Some("My::Exp")
+                    && fa.call_package(r, None).as_deref() == Some("My::Exp")
             })
             .count()
     };
@@ -1087,7 +1087,7 @@ sub go {
             fa.refs().iter().any(|r| {
                 r.target_name == n
                     && fa.is_function_call(r, None)
-                    && r.resolved_package() == Some("Foo")
+                    && fa.call_package(r, None).as_deref() == Some("Foo")
             }),
             "usage of plain/fat-comma constant `{n}` must get a FunctionCall ref; refs: {:?}",
             fa.refs().iter().filter(|r| r.target_name == n).collect::<Vec<_>>(),
@@ -1226,7 +1226,7 @@ sub go {
             fa.refs().iter().any(|r| {
                 r.target_name == n
                     && fa.is_function_call(r, None)
-                    && r.resolved_package() == Some("Foo")
+                    && fa.call_package(r, None).as_deref() == Some("Foo")
             }),
             "usage of `{n}` must get a FunctionCall ref to its def; refs for {n}: {:?}",
             fa.refs().iter().filter(|r| r.target_name == n).collect::<Vec<_>>(),

@@ -771,11 +771,6 @@ fn build_pass(
     // post-walk because subs are usually declared after the export list.
     b.emit_export_member_refs();
 
-    // Pin forward-reference calls (call above its `sub`) to the local def's
-    // package — order-independent, so goto-def/references/rename match them
-    // like backward calls (the walk-time pin only saw subs declared earlier).
-    b.pin_unresolved_call_packages();
-
     // Post-pass 2: each key on a lexical's hash joins that lexical's group.
     b.group_lexical_hash_keys();
     b.bind_collected_keys();
@@ -1395,7 +1390,6 @@ impl<'a> Builder<'a> {
 
         let mut found: Vec<Node> = Vec::new();
         collect_data_section_subs(sub_tree.root_node(), &mut found);
-        let mut synth_names: std::collections::HashSet<String> = std::collections::HashSet::new();
         for sub_node in found {
             let Some(name_node) = sub_node.field(Field::Name) else { continue };
             let Ok(name) = name_node.utf8_text(sub_src) else { continue };
@@ -1415,29 +1409,9 @@ impl<'a> Builder<'a> {
                     returns_own_keys: false,
                 },
             );
-            synth_names.insert(name.to_string());
         }
 
         self.current_package = prev_pkg;
-
-        // Bareword calls to these subs were visited during the walk before the
-        // synthesized symbols existed, so `resolve_call_package` left their
-        // `FunctionCall` ref unpinned (no `Function` binding). Pin any such
-        // ref — within the owning package's source region and naming a sub we
-        // just synthesized — to `pkg`, so goto-def lands on the data-section
-        // definition. Scoped to autoload-backed packages: we only touch refs
-        // whose target is one of the freshly minted names.
-        for r in self.refs.iter_mut() {
-            if matches!(r.kind, RefKind::FunctionCall | RefKind::Bareword) {
-                if r.binding.is_none() && synth_names.contains(&r.target_name) {
-                    let in_pkg = crate::model::file_analysis::namespace_range_at(&self.namespace_ranges, r.span.start)
-                        .is_some_and(|pr| pr.namespace == pkg);
-                    if in_pkg {
-                        r.bind_function_package(pkg.clone());
-                    }
-                }
-            }
-        }
     }
 
     /// True when `pkg` pulls in AutoLoader or SelfLoader — either via a `use`

@@ -1143,7 +1143,7 @@ pub(super) fn collect_from_analysis(
                         // `vformat_to(...)` inside `namespace fmt` looks up
                         // fmt's, not detail's — before falling to the
                         // no-package comparison.
-                        let derived = analysis.deferred_call_package(r, module_index).or_else(
+                        let derived = analysis.call_package(r, module_index).map(std::borrow::Cow::into_owned).or_else(
                             || {
                                 relative_ns
                                     .then(|| analysis.enclosing_package_of(&r.span))

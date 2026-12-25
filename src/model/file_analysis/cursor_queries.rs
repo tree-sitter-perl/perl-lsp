@@ -2,6 +2,7 @@
 //! rename and field-group projection machinery.
 
 use super::*;
+use std::borrow::Cow;
 
 impl FileAnalysis {
     // ---- Cursor lookup methods ----
@@ -124,7 +125,7 @@ impl FileAnalysis {
                     // keyed by bare name — match on the unqualified tail and
                     // pin via `resolved_package` (the qualifier).
                     if let Some(sid) = self
-                        .package_scoped_callable(r.unqualified_target_name(self.names()), r.resolved_package())
+                        .package_scoped_callable(r.unqualified_target_name(self.names()), self.call_package(r, module_index).as_deref())
                     {
                         return Some(self.symbol(sid).selection_span);
                     }
@@ -370,7 +371,7 @@ impl FileAnalysis {
                             // qualifier) still isolates same-named subs
                             // across packages.
                             if r.unqualified_target_name(self.names()) == sym.name
-                                && r.resolved_package() == sym_package.as_deref() {
+                                && self.call_package(r, module_index).as_deref() == sym_package.as_deref() {
                                 results.push((r.span, r.access));
                             }
                         }
@@ -1021,35 +1022,33 @@ impl FileAnalysis {
         spans
     }
 
-    /// Resolve the package a walk-time-unresolved bare call
-    /// (no `Function` binding) actually targets: the `use`d module that
-    /// binds the name (a bare `use Bank;` auto-imports `Bank`'s `@EXPORT`),
-    /// else the namespace the call is written in, when another file declares
-    /// the name there, else the module another file of that namespace
-    /// imports it from. All are facts only the index knows, so the
-    /// single-file walk left the call unpinned. The lazy re-resolution seam
-    /// method dispatch (an unstamped `Method` binding) and deferred hash-key
-    /// owners already use. `None` when neither holds (builtin / unresolved).
-    pub fn deferred_call_package(
-        &self,
-        call_ref: &Ref,
-        module_index: Option<&dyn CrossFileLookup>,
-    ) -> Option<String> {
-        if !matches!(call_ref.kind, RefKind::FunctionCall | RefKind::Bareword) || call_ref.binding.is_some() {
+    /// The package whose sub `call` calls. A name that spells its package
+    /// says so, and so does a call the extractor placed. A bare one is, in
+    /// Perl's order: what the package it is written in declares, what that
+    /// package's `use` lines bring (a renamed import is the package's own
+    /// name for it), what another file of the package declares or imports.
+    /// `None` when nothing does: a builtin, or a name nobody knows. The
+    /// last two, and a `use` without a list, take the index.
+    pub fn call_package<'s>(&'s self, call: &'s Ref, module_index: Option<&dyn CrossFileLookup>) -> Option<Cow<'s, str>> {
+        if let Some(package) = call.resolved_package() {
+            return Some(Cow::Borrowed(package));
+        }
+        if !matches!(call.kind, RefKind::FunctionCall | RefKind::Bareword) || split_qualified(&call.target_name, self.names()).0.is_some() {
             return None;
         }
-        // Qualified calls (`Foo::bar`) pin at build time; only truly-bare
-        // unresolved calls reach the index.
-        if split_qualified(&call_ref.target_name, self.names()).0.is_some() {
-            return None;
+        let name = call.unqualified_target_name(self.names());
+        let scope = self.import_scope_at(call.span.start);
+        let package = scope.package();
+        if !package.is_empty() && self.package_scoped_callable(name, Some(package)).is_some() {
+            return Some(Cow::Borrowed(package));
         }
-        let name = call_ref.unqualified_target_name(self.names());
-        if let Some((module, _)) =
-            module_index.and_then(|idx| self.imported_callable(name, call_ref.span.start, idx))
-        {
-            return Some(module);
+        if let Some((import, symbol)) = self.imports.binding(scope, name) {
+            return Some(if symbol.remote_name.is_some() { Cow::Borrowed(package) } else { Cow::Owned(import.module_name.clone()) });
         }
-        self.package_callable(name, call_ref.span.start, module_index).map(|(package, _)| package)
+        if let Some((module, _)) = module_index.and_then(|idx| self.imported_callable(name, call.span.start, idx)) {
+            return Some(Cow::Owned(module));
+        }
+        self.package_callable(name, call.span.start, module_index).map(|(package, _)| Cow::Owned(package))
     }
 
     /// The cross-file-facing view of the field group at `point`: the
@@ -1214,10 +1213,7 @@ impl FileAnalysis {
                     // — `use Bank;` auto-imports `@EXPORT`, invisible single-
                     // file), recover the exporting module via the index so the
                     // target scopes to the source package, not `None`.
-                    let package = r
-                        .resolved_package()
-                        .map(str::to_string)
-                        .or_else(|| self.deferred_call_package(r, module_index));
+                    let package = self.call_package(r, module_index).map(Cow::into_owned);
                     return Some(RenameKind::Function {
                         name: r.unqualified_target_name(self.names()).to_string(),
                         package,
@@ -1401,7 +1397,7 @@ impl FileAnalysis {
             if r.target_name != old_name { continue; }
             match self.resolved_kind(r, module_index) {
                 RefKind::FunctionCall | RefKind::ImportedName => {
-                    if r.resolved_package() == scope.as_deref() {
+                    if self.call_package(r, module_index).as_deref() == scope.as_deref() {
                         edits.push((r.span, new_name.to_string()));
                     }
                 }

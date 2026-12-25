@@ -2410,7 +2410,7 @@ fn refs_to_fans_runtime_exported_sub_to_consumer() {
 /// can't see, so the consumer's `make_account()` call is left
 /// `resolved_package: None`. Both rename directions must still link source
 /// and consumer: `refs_to` defers the call's package resolution to the
-/// index at query time (`deferred_call_package`), the same lazy seam method
+/// index at query time (`call_package`), the same lazy seam method
 /// dispatch + deferred hash-key owners use. (The explicit-`qw/.../` case
 /// already pins at build time — this is the implicit-export gap.)
 #[test]
