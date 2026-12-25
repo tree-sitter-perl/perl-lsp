@@ -265,7 +265,8 @@ impl ModuleIndex {
 
     /// Run `read` waiting in place for what it misses, on this thread only:
     /// a server's diagnostics, which publish once and would otherwise show
-    /// hints a landing then takes back. Hover and completion answer now.
+    /// hints a landing then takes back, and the verbs whose answer must be
+    /// whole (`Backend::run_query`). Hover and completion answer now.
     pub fn waiting<R>(&self, read: impl FnOnce() -> R) -> R {
         let _waiting = crate::util::hold::hold(&WAIT_HERE, true);
         read()
@@ -302,7 +303,9 @@ impl ModuleIndex {
         crate::util::ghost_stats::count("demand.wait");
         crate::util::ghost_stats::timed("demand.waited", || {
             self.core.ask([ask.clone()]);
-            self.wait_on_resolver(|| self.read_may_resume(&ask, one_shot));
+            crate::model::witnesses::ResolutionSession::off_the_clock(|| {
+                self.wait_on_resolver(|| self.read_may_resume(&ask, one_shot))
+            });
         });
         true
     }

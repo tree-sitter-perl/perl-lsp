@@ -64,6 +64,11 @@ Format per entry:
   (`Backend::bounded_wait_with_progress` — silent under 500 ms, so
   Interactive waits never mint a token), so the block is visible in the
   editor rather than reading as a hung request.
+- **Dependencies are part of the policy:** `Backend::run_query` takes the
+  verb's policy, and a `Complete` verb's reads wait for each dependency
+  they miss (`ModuleIndex::waiting`), landing it. A call whose receiver is
+  typed by a class nobody loaded was otherwise dropped, at any time after
+  startup and not only during it (Laravel: a rename wrote 20 of 44 edits).
 - **The curl server-context case — RESOLVED 2026-07-16:** server
   references answered 4 sites where the CLI answers 155. Root cause was
   the DEGRADED-OPEN window, not target minting: `did_open` builds pack

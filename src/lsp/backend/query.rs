@@ -28,11 +28,20 @@ impl Backend {
     /// onto the blocking pool and runs `f` there. Handlers snapshot their
     /// open-doc state (`Arc<FileAnalysis>`, text, language) BEFORE calling —
     /// the guard discipline on `Document::analysis` is unchanged.
-    pub(super) async fn run_query<T, F>(&self, f: F) -> Result<T>
+    ///
+    /// `policy` is what the verb owes its reader. A `Complete` verb waits for
+    /// the workspace index, and its reads wait for each dependency they miss:
+    /// a call whose type comes through a class still loading would otherwise
+    /// drop out of the answer without a word.
+    pub(super) async fn run_query<T, F>(&self, policy: WaitPolicy, f: F) -> Result<T>
     where
         F: FnOnce(&QueryCx) -> T + Send + 'static,
         T: Send + 'static,
     {
+        let complete = policy == WaitPolicy::Complete;
+        if complete {
+            self.await_index_ready(policy).await;
+        }
         let cx = QueryCx {
             open_docs: Arc::clone(&self.open_docs),
             module_index: Arc::clone(&self.module_index),
@@ -41,7 +50,11 @@ impl Backend {
             // One answer memo per request: every reader the verb runs asks
             // the same cross-file key owners (`docs/adr/answer-memo.md`).
             let _answers = crate::model::witnesses::FoldMemoScope::for_request(cx.lookup());
-            f(&cx)
+            if complete {
+                cx.index().waiting(|| f(&cx))
+            } else {
+                f(&cx)
+            }
         })
             .await
             .map_err(|_| tower_lsp::jsonrpc::Error::internal_error())
