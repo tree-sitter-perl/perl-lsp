@@ -4615,3 +4615,17 @@ fn a_return_nothing_types_opens_the_list_another_file_reads() {
     let (list, _) = read_through_rows(&[&l], "use L;\nmy @m = L::items(1);\n1;\n", "@m", tree_sitter::Point::new(2, 0));
     assert_eq!(list.map(|t| crate::model::file_analysis::format_inferred_type(&t)).as_deref(), Some("Sequence<unknown…>"));
 }
+
+/// Two classes that inherit from each other, neither defining the method
+/// called: nothing answers the call, so its result may be anything. A walk
+/// that took its own round for a value would say it never comes back.
+#[test]
+fn a_method_no_class_of_an_inheritance_loop_defines_has_an_unknown_result() {
+    let a = parse_source_to_cached("package A;\nuse parent -norequire, 'B';\nsub new { return bless {}, shift }\n1;\n", "A");
+    let b = parse_source_to_cached("package B;\nuse parent -norequire, 'A';\n1;\n", "B");
+    let src = "use A;\nmy $q = A->new;\nmy $r = $q->nosuch(1);\n$r;\n";
+    let (object, _) = read_through_rows(&[&a, &b], src, "$q", tree_sitter::Point::new(3, 0));
+    assert_eq!(object.and_then(|t| t.class_name().map(|c| c.to_string())).as_deref(), Some("A"));
+    let (result, _) = read_through_rows(&[&a, &b], src, "$r", tree_sitter::Point::new(3, 0));
+    assert_eq!(result, None);
+}

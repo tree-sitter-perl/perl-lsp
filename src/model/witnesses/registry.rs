@@ -5837,6 +5837,13 @@ impl ReducerRegistry {
             let parent_att = rekey(q.attachment, p);
             let sub_q = ladder.keep_arity(q.derive(&parent_att));
             let v = self.query_rec(bag, &sub_q, state);
+            // Classes that inherit from each other bring the walk back to a
+            // class it is already on. Where none of them defines the member
+            // that is no answer, not a value waiting on itself: solved as
+            // one it would have no value, and its reader never run.
+            if matches!(&*v, ReducedValue::Type(t) if t.is_unsolved_name()) && undefined_round(bag, ctx, rekey, ladder.owner, &parent_att) {
+                continue;
+            }
             if let std::ops::ControlFlow::Break(v) = rungs.offer(ladder, state, (*v).clone()) {
                 return v;
             }
@@ -9811,11 +9818,28 @@ fn class_defines(bag: &WitnessBag, ctx: &BagContext, att: &WitnessAttachment) ->
 /// Whether the class whose return `att` asks for, or any class above it,
 /// defines the callable.
 fn defined_up_from(bag: &WitnessBag, ctx: &BagContext, rekey: fn(&WitnessAttachment, String) -> WitnessAttachment, att: &WitnessAttachment) -> bool {
+    undefined_up_from(bag, ctx, rekey, att).is_none()
+}
+
+/// Whether the classes from the one `att` asks up come back round to `class`
+/// with none of them defining the callable.
+fn undefined_round(bag: &WitnessBag, ctx: &BagContext, rekey: fn(&WitnessAttachment, String) -> WitnessAttachment, class: &str, att: &WitnessAttachment) -> bool {
+    undefined_up_from(bag, ctx, rekey, att).is_some_and(|walked| walked.contains(class))
+}
+
+/// The class `att` asks and every class above it, where none of them defines
+/// the callable.
+fn undefined_up_from(
+    bag: &WitnessBag,
+    ctx: &BagContext,
+    rekey: fn(&WitnessAttachment, String) -> WitnessAttachment,
+    att: &WitnessAttachment,
+) -> Option<std::collections::HashSet<String>> {
     let mut seen = std::collections::HashSet::new();
     let mut ask = vec![att.clone()];
     while let Some(att) = ask.pop() {
         if class_defines(bag, ctx, &att) {
-            return true;
+            return None;
         }
         let WitnessAttachment::Member { owner, .. } = &att else { continue };
         if !seen.insert(owner.clone()) {
@@ -9824,7 +9848,7 @@ fn defined_up_from(bag: &WitnessBag, ctx: &BagContext, rekey: fn(&WitnessAttachm
         let parents = crate::model::file_analysis::parents_of(owner, ctx.package_parents, ctx.index.lookup(), ctx.app_surface_consumers);
         ask.extend(parents.into_iter().map(|p| rekey(&att, p)));
     }
-    false
+    Some(seen)
 }
 
 /// Where an edge with no read position asks a binding from: the end of the
