@@ -34,7 +34,12 @@ looks fine.
    package that run with the asker when the package is `main`; a named package
    stays one package. Go to definition, the unknown-function warning, and
    everything else that reads the asker's scope inherit it.
-5. **References and rename take the tied files.** From a file, the sites of a
+5. **A file with no `package` line is in its loader's package.** Perl compiles
+   it there: `package WebminCore; do "web-lib.pl";` puts every sub of
+   `web-lib.pl` in `WebminCore`, and what `web-lib.pl` loads in turn too. The
+   file is stored under `main`, all that its own text says, and the graph
+   (`joined_packages.rs`) keeps which named packages it joins.
+6. **References and rename take the tied files.** From a file, the sites of a
    `main` name are the ones a chain of shared programs reaches, each link a
    file that itself holds the name (`Program::tied`). Two scripts calling
    `header()` from one library are tied through the library, because renaming
@@ -77,6 +82,20 @@ file filling it can call `floor`. The load graph keeps each package's distinct
 for `main` a file that runs with the asker, for a named package any project
 file. A name is looked up in the file's own `use` lines, then in what the
 package declares, then here (`FileAnalysis::package_callable`).
+
+## One declarer per name
+
+A package can hold a name it does not declare: it imported it, or a file
+loaded into it declares it. `declaring_package` follows the name from package
+to package until one declares it, and `FileAnalysis::call_package` answers
+with that one. So `Core::read_file()`, where `Core` hands on what it imported
+from `Files`, is a call of `Files::read_file`: go to definition lands on the
+sub, and renaming it rewrites the call, the `use` line and the word in
+`Core`'s `@EXPORT`. A name an import renames has two spellings, and the walk
+stops there.
+
+A scanned file asks through its own scope (`callee_scope` in
+`resolve/collect.rs`), because its `main` and its joined packages are its own.
 
 ## The C++ sibling
 

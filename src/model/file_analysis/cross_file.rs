@@ -1398,6 +1398,24 @@ macro_rules! lookup_defaults {
 }
 pub(crate) use lookup_defaults;
 
+/// The package that declares `package::name`: `package` itself, or the one it
+/// has the name from, by a `use` or from a file loaded into it with no package
+/// of its own. A module that exports what it imported hands on a name it
+/// declares nowhere. A name changed on the way has no one spelling to answer
+/// under, so the walk stops there.
+pub(crate) fn declaring_package(index: &dyn CrossFileLookup, package: &str, name: &str) -> Option<String> {
+    let mut seen: Vec<String> = Vec::new();
+    let mut at = package.to_string();
+    while index.declaring_files(&at, name).is_empty() {
+        let from = index.imported_elsewhere(&at, name).filter(|s| !s.keyword && s.remote == name)?;
+        seen.push(std::mem::replace(&mut at, from.module));
+        if seen.contains(&at) {
+            return None;
+        }
+    }
+    Some(at)
+}
+
 /// The files one file runs with (`CrossFileLookup::program_of`). Every
 /// package-less script fills `main`, so `main` in one program is not `main`
 /// in another; a package with a name of its own is one package everywhere.
@@ -1962,7 +1980,18 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
         self.inner.program_of(origin, path)
     }
     fn imported_elsewhere(&self, package: &str, name: &str) -> Option<super::SharedImport> {
-        self.program.as_ref()?.imported_elsewhere(package, name, self)
+        if let Some(found) = self.program.as_ref().and_then(|p| p.imported_elsewhere(package, name, self)) {
+            return Some(found);
+        }
+        // The program knows the project's files. An installed module imports
+        // too, and `main` is no installed module.
+        if package == crate::model::conventions::PERL_ROOT_PACKAGE || !matches!(self.axis, VisibilityAxis::SearchPath(_)) {
+            return None;
+        }
+        self.visible_def_candidates(package, Acquire::Held)
+            .iter()
+            .filter(|file| self.file_role(&file.path) == Some(FileRole::Dependency))
+            .find_map(|file| file.analysis.imports.in_scope(super::ImportScope::in_package(package)).rev().find_map(|import| import.shared(name, self)))
     }
     fn leaf_def_candidates(&self, leaf: &str) -> Vec<std::sync::Arc<CachedModule>> {
         self.inner.leaf_def_candidates(leaf)
@@ -2122,7 +2151,10 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
         self.inner.find_exporters(func_name)
     }
     fn defining_module_cached(&self, entry: &str, name: &str) -> Option<std::sync::Arc<CachedModule>> {
-        self.inner.defining_module_cached(entry, name)
+        self.inner.defining_module_cached(entry, name).or_else(|| {
+            let owner = declaring_package(self, entry, name)?;
+            self.declaring_files(&owner, name).into_iter().next()
+        })
     }
     fn module_declaring_method_in_package(&self, name: &str, class: &str) -> Option<String> {
         self.inner.module_declaring_method_in_package(name, class)

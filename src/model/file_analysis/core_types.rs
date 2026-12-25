@@ -3327,7 +3327,8 @@ pub enum RefKind {
         spaces: Option<SpaceAsk>,
     },
     /// A name an import binds from another module (python's `from m import
-    /// Foo`): a reference to the def the name resolves to, pinned through
+    /// Foo`), or an export list hands on from one: a reference to the def the
+    /// name resolves to, pinned through
     /// `Ref::binding` as a call to it is, so goto-def, references and
     /// rename reach the import line. It calls nothing: no call hierarchy,
     /// fan-out, arity or unresolved-call lane reads it, and it never runs a

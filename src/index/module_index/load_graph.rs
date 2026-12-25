@@ -20,6 +20,8 @@ use crate::model::conventions::perl_module_rel_path;
 use crate::model::file_analysis::{CachedModule, CrossFileLookup, FileAnalysis, FileRole, Piece, SharedImport, StringPattern};
 use crate::util::canonical_path::CanonicalPath;
 
+use super::joined_packages::Joins;
+
 /// Every held file by canonical path, and the load graph over the project's
 /// share of them. The graph lives with the files it is read from, so no
 /// writer of one can forget the other.
@@ -88,12 +90,32 @@ impl HeldFiles {
         *slot = Some(Arc::clone(&graph));
         graph
     }
+
+    /// The graph `analysis`, read from `path`, is asked in: the project's,
+    /// with the file as it is now. A sweep asks it for every file it reads,
+    /// so the text that is already held costs a comparison.
+    pub(crate) fn graph_with(
+        &self,
+        path: &CanonicalPath,
+        analysis: &FileAnalysis,
+        is_project: impl Fn(&CanonicalPath) -> bool,
+        roots: &LoadRoots,
+    ) -> Arc<LoadGraph> {
+        let graph = self.graph(is_project, roots);
+        let held = self.files.get(path).map(|f| Arc::clone(&f));
+        if graph.index.contains_key(path) && held.is_some_and(|f| same_loads(&f.analysis, analysis)) {
+            return graph;
+        }
+        graph.as_edited(path, analysis)
+    }
 }
 
-/// Whether two analyses of one file load the same things and import the same
-/// names.
+/// Whether two analyses of one file load the same things, import the same
+/// names and name `main` alike.
 fn same_loads(a: &FileAnalysis, b: &FileAnalysis) -> bool {
-    a.lib_roots == b.lib_roots
+    std::ptr::eq(a, b)
+        || a.lib_roots == b.lib_roots
+        && is_packageless(a) == is_packageless(b)
         && a.file_loads.iter().map(|l| (&l.path, &l.package)).eq(b.file_loads.iter().map(|l| (&l.path, &l.package)))
         && modules_loaded(a) == modules_loaded(b)
         && a.imports.iter().map(|i| (&i.package, i.empty_import, i.brings())).eq(b.imports.iter().map(|i| (&i.package, i.empty_import, i.brings())))
@@ -215,9 +237,21 @@ pub(crate) struct LoadGraph {
     /// The files by their own name (`web-lib.pl`), which is what finds a
     /// load whose last component is spelled out.
     by_name: HashMap<String, Vec<u32>>,
-    loads: Vec<Vec<u32>>,
+    loads: Vec<Loads>,
+    /// Whether each file leaves its package to whoever loads it.
+    packageless: Vec<bool>,
     programs: Programs,
+    joins: Joins,
     imports: Arc<super::shared_imports::SharedImports>,
+}
+
+/// What one file loads.
+#[derive(Clone, Default, PartialEq)]
+pub(super) struct Loads {
+    /// The files, sorted, each once.
+    pub(super) files: Vec<u32>,
+    /// Those loaded from a package with a name of its own, with it.
+    pub(super) named: Vec<(u32, Arc<str>)>,
 }
 
 /// The graph's loops collapsed: files that load each other in a circle start
@@ -244,28 +278,37 @@ impl LoadGraph {
             index: HashMap::with_capacity(files.len()),
             by_name: HashMap::new(),
             loads: Vec::new(),
+            packageless: Vec::new(),
             programs: Programs::default(),
+            joins: Joins::default(),
             imports: Arc::new(super::shared_imports::SharedImports::of(&files)),
         };
         for file in &files {
-            graph.add(&file.path);
+            graph.add(&file.path, &file.analysis);
         }
         let mut found = HashMap::new();
         for (i, file) in files.iter().enumerate() {
             graph.loads[i] = graph.loads_of(&file.path, &file.analysis, &mut found);
         }
-        graph.programs = Programs::of(&graph.loads);
+        graph.relate();
         graph
     }
 
-    fn add(&mut self, path: &CanonicalPath) -> u32 {
+    /// What the loads say of the files as a whole.
+    fn relate(&mut self) {
+        self.programs = Programs::of(&self.loads);
+        self.joins = Joins::of(&self.loads, |file| self.packageless[file as usize]);
+    }
+
+    fn add(&mut self, path: &CanonicalPath, analysis: &FileAnalysis) -> u32 {
         let id = self.files.len() as u32;
         self.files.push(path.clone());
         self.index.insert(path.clone(), id);
         if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
             self.by_name.entry(name.to_string()).or_default().push(id);
         }
-        self.loads.push(Vec::new());
+        self.loads.push(Loads::default());
+        self.packageless.push(is_packageless(analysis));
         id
     }
 
@@ -275,18 +318,19 @@ impl LoadGraph {
     pub(crate) fn as_edited(self: &Arc<Self>, path: &CanonicalPath, analysis: &FileAnalysis) -> Arc<LoadGraph> {
         let loads = self.loads_of(path, analysis, &mut HashMap::new());
         match self.index.get(path) {
-            Some(&id) if self.loads[id as usize] == loads => Arc::clone(self),
+            Some(&id) if self.loads[id as usize] == loads && self.packageless[id as usize] == is_packageless(analysis) => Arc::clone(self),
             known => {
                 let mut graph = LoadGraph::clone(self);
-                let id = known.copied().unwrap_or_else(|| graph.add(path));
+                let id = known.copied().unwrap_or_else(|| graph.add(path, analysis));
                 graph.loads[id as usize] = loads;
-                graph.programs = Programs::of(&graph.loads);
+                graph.packageless[id as usize] = is_packageless(analysis);
+                graph.relate();
                 Arc::new(graph)
             }
         }
     }
 
-    /// The files `analysis`, read from `path`, loads: sorted, each once.
+    /// The files `analysis`, read from `path`, loads.
     /// `found` keeps which files a path may spell, since hundreds of files
     /// load one library by one spelling.
     fn loads_of(
@@ -294,10 +338,10 @@ impl LoadGraph {
         path: &CanonicalPath,
         analysis: &FileAnalysis,
         found: &mut HashMap<StringPattern, Arc<(PathShape, Vec<u32>)>>,
-    ) -> Vec<u32> {
+    ) -> Loads {
         let modules = modules_loaded(analysis);
         if analysis.file_loads.is_empty() && modules.is_empty() {
-            return Vec::new();
+            return Loads::default();
         }
         let roots = &self.roots;
         let dir = path.parent().map(Path::to_path_buf);
@@ -312,24 +356,31 @@ impl LoadGraph {
         let for_paths: Vec<&PathBuf> = dir.iter().chain(libs.clone()).collect();
         let for_modules: Vec<&PathBuf> = libs.chain(&dir).collect();
 
-        let mut out = Vec::new();
-        let mut load = |spelled: &StringPattern, bases: &[&PathBuf]| {
+        let mut out = Loads::default();
+        let mut load = |spelled: &StringPattern, bases: &[&PathBuf], package: Option<&str>| {
             let hit = found.entry(spelled.clone()).or_insert_with(|| {
                 let shape = PathShape::of(spelled);
                 let files = self.ending_in(&shape);
                 Arc::new((shape, files))
             });
             let (shape, files) = &**hit;
-            out.extend(self.from_bases(shape, files, bases).into_iter().filter(|&f| self.files[f as usize] != *path));
+            let hits = self.from_bases(shape, files, bases).into_iter().filter(|&f| self.files[f as usize] != *path);
+            match package.filter(|p| *p != crate::model::conventions::PERL_ROOT_PACKAGE).map(Arc::from) {
+                Some(package) => out.named.extend(hits.map(|f| (f, Arc::clone(&package)))),
+                None => out.files.extend(hits),
+            }
         };
         for l in &analysis.file_loads {
-            load(&l.path, &for_paths);
+            load(&l.path, &for_paths, Some(&l.package));
         }
         for module in modules {
-            load(&StringPattern::text(perl_module_rel_path(module)), &for_modules);
+            load(&StringPattern::text(perl_module_rel_path(module)), &for_modules, None);
         }
-        out.sort_unstable();
-        out.dedup();
+        out.files.extend(out.named.iter().map(|(f, _)| *f));
+        out.files.sort_unstable();
+        out.files.dedup();
+        out.named.sort_unstable();
+        out.named.dedup();
         out
     }
 
@@ -406,7 +457,7 @@ impl LoadGraph {
 
     #[cfg(test)]
     pub(crate) fn loaded_by(&self, path: &CanonicalPath) -> Vec<&CanonicalPath> {
-        self.index.get(path).map(|&i| self.loads[i as usize].iter().map(|&f| &self.files[f as usize]).collect()).unwrap_or_default()
+        self.index.get(path).map(|&i| self.loads[i as usize].files.iter().map(|&f| &self.files[f as usize]).collect()).unwrap_or_default()
     }
 }
 
@@ -427,19 +478,56 @@ impl crate::model::file_analysis::Program for ProgramOf {
 
     fn imported_elsewhere(&self, package: &str, name: &str, index: &dyn CrossFileLookup) -> Option<SharedImport> {
         let main = package == crate::model::conventions::PERL_ROOT_PACKAGE;
-        self.graph.imports.bring(package, name, index, |id| {
-            let path = &self.graph.files[id as usize];
-            *path != self.file && (!main || self.runs(path))
-        })
+        self.graph
+            .imports
+            .bring(package, name, index, |id| {
+                let path = &self.graph.files[id as usize];
+                *path != self.file && (!main || self.runs(path))
+            })
+            .or_else(|| if main { self.from_joined(name, index) } else { self.from_packageless(package, name, index) })
     }
 }
 
+impl ProgramOf {
+    /// What `name`, written in this file's package-less code, is in a package
+    /// the file joins.
+    fn from_joined(&self, name: &str, index: &dyn CrossFileLookup) -> Option<SharedImport> {
+        let file = *self.graph.index.get(&self.file)?;
+        self.graph.joins.packages_of(file).iter().find_map(|package| {
+            if index.declaring_files(package, name).is_empty() {
+                return self.graph.imports.bring(package, name, index, |_| true);
+            }
+            Some(SharedImport { module: package.to_string(), remote: name.to_string(), keyword: false })
+        })
+    }
+
+    /// What the package-less files that join `package` make `name` there.
+    fn from_packageless(&self, package: &str, name: &str, index: &dyn CrossFileLookup) -> Option<SharedImport> {
+        let files = self.graph.joins.files_in(package);
+        if files.is_empty() {
+            return None;
+        }
+        let root = crate::model::conventions::PERL_ROOT_PACKAGE;
+        let joins = |path: &CanonicalPath| self.graph.index.get(path).is_some_and(|id| files.binary_search(id).is_ok());
+        if index.declaring_files(root, name).iter().any(|f| joins(&f.path)) {
+            return Some(SharedImport { module: root.to_string(), remote: name.to_string(), keyword: false });
+        }
+        self.graph.imports.bring(root, name, index, |id| files.binary_search(&id).is_ok())
+    }
+}
+
+/// Whether `analysis` leaves its package to whoever loads it: nothing in it
+/// says `package main`.
+fn is_packageless(analysis: &FileAnalysis) -> bool {
+    !analysis.namespace_ranges.iter().any(|r| r.namespace == crate::model::conventions::PERL_ROOT_PACKAGE)
+}
+
 impl Programs {
-    fn of(loads: &[Vec<u32>]) -> Programs {
+    fn of(loads: &[Loads]) -> Programs {
         let n = loads.len();
         let mut loaders: Vec<Vec<u32>> = vec![Vec::new(); n];
         for (from, to) in loads.iter().enumerate() {
-            for &t in to {
+            for &t in &to.files {
                 loaders[t as usize].push(from as u32);
             }
         }
@@ -453,7 +541,7 @@ impl Programs {
                 continue;
             }
             while let Some((file, next)) = stack.pop() {
-                match loads[file as usize].get(next) {
+                match loads[file as usize].files.get(next) {
                     Some(&to) => {
                         stack.push((file, next + 1));
                         if !std::mem::replace(&mut seen[to as usize], true) {
