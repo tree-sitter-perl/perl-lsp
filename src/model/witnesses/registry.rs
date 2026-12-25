@@ -815,8 +815,9 @@ impl Taint {
 /// asker is in it: a package's framework is the package's fact, read from
 /// the context by owner, so one question has one entry whoever asks. A
 /// bag moved or cloned keeps its name (`BagId`), so the passes over one
-/// analysis share answers wherever its bag lives.
-type FoldMemoKey = (VisitedKey, Option<super::reducers::CallArgsKey>, bool);
+/// analysis share answers wherever its bag lives. The index it is asked
+/// under is in it: a request asks through more than one file's scope.
+type FoldMemoKey = (VisitedKey, Option<super::reducers::CallArgsKey>, bool, Option<usize>);
 
 /// A per-query memo entry filed under the frame that shaped it.
 #[derive(Clone)]
@@ -1278,13 +1279,11 @@ fn path_memo_entry_bytes(key: &PathMemoKey, (_, effect, _, node): &MemoEntry) ->
 /// scope borrows it for its whole life.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct PassOwner {
-    /// `None`: a request nothing has asked of a bag yet. Its readers ask one
-    /// file's bag, the first one asked, over and over (`FoldMemo::admits`).
+    /// `None`: a request's scope (`FoldMemoScope::for_request`), whose
+    /// readers ask several files, each through its own scope of the index.
+    /// An entry's key names both, so it admits them all.
     bag: Option<super::BagId>,
     index: Option<usize>,
-    /// Opened for a request (`FoldMemoScope::for_request`), which names no
-    /// bag and may yet read files with the index withheld.
-    request: bool,
 }
 
 fn lookup_addr(idx: &dyn crate::model::file_analysis::CrossFileLookup) -> usize {
@@ -1292,10 +1291,11 @@ fn lookup_addr(idx: &dyn crate::model::file_analysis::CrossFileLookup) -> usize 
 }
 
 impl FoldMemo {
-    fn admits(&mut self, bag: &WitnessBag, index: Option<&dyn crate::model::file_analysis::CrossFileLookup>) -> bool {
-        match &mut self.owner {
+    fn admits(&self, bag: &WitnessBag, index: Option<&dyn crate::model::file_analysis::CrossFileLookup>) -> bool {
+        match self.owner {
             None => index.is_none(),
-            Some(o) => o.index == index.map(lookup_addr) && *o.bag.get_or_insert(bag.id()) == bag.id(),
+            Some(PassOwner { bag: None, .. }) => index.is_some(),
+            Some(o) => o.bag == Some(bag.id()) && o.index == index.map(lookup_addr),
         }
     }
 
@@ -1304,10 +1304,9 @@ impl FoldMemo {
         self.owner.is_some_and(|o| o.index == Some(lookup_addr(idx)))
     }
 
-    /// Whether an answer read with the index withheld may be kept here: a
-    /// request's memo keeps only answers under its lookup.
+    /// A request's memo, which keeps no answer read with the index withheld.
     fn is_a_request_s(&self) -> bool {
-        self.owner.is_some_and(|o| o.request)
+        self.owner.is_some_and(|o| o.bag.is_none())
     }
 }
 
@@ -1367,18 +1366,16 @@ impl<'a> FoldMemoScope<'a> {
         Self::open(Some(PassOwner {
             bag: Some(bag.id()),
             index: module_index.map(lookup_addr),
-            request: false,
         }))
     }
 
     /// A scope for one request (a verb's answer, a `--batch` query) under
     /// `module_index`, held unchanged for the scope's life. A verb runs many
-    /// readers over the file it was asked in, each asking the bag what the
-    /// last one asked, so the first bag asked is the one it keeps answers of.
-    /// The key-owner questions its readers ask of other files are answered
-    /// once for all of them too. A moved `resolution_epoch` empties it.
+    /// readers over the file it was asked in, each asking what the last one
+    /// asked: a question of any file, and a key-owner question, is answered
+    /// once for all of them. A moved `resolution_epoch` empties it.
     pub(crate) fn for_request(module_index: &'a dyn crate::model::file_analysis::CrossFileLookup) -> Self {
-        Self::open(Some(PassOwner { bag: None, index: Some(lookup_addr(module_index)), request: true }))
+        Self::open(Some(PassOwner { bag: None, index: Some(lookup_addr(module_index)) }))
     }
 
     fn open(owner: Option<PassOwner>) -> Self {
@@ -1574,12 +1571,13 @@ fn fold_memo_stamp(bag: &WitnessBag, q: &ReducerQuery) -> Option<FoldMemoStamp> 
         // answers nothing, so it shares with none (its own memo is `EdgeMemo`).
         || q.context.is_some_and(|ctx| ctx.index.holds_exits())
         || bag.is_empty()
-        || !FOLD_MEMO.with(|m| m.borrow_mut().as_mut().is_some_and(|memo| memo.admits(bag, index)))
     {
         return None;
     }
+    // A request's memo holds answers of many bags, each under its key.
+    let holds_one_bag = FOLD_MEMO.with(|m| m.borrow().as_ref().filter(|memo| memo.admits(bag, index)).map(|memo| !memo.is_a_request_s()))?;
     Some(FoldMemoStamp {
-        bag: Some(bag.id()),
+        bag: holds_one_bag.then(|| bag.id()),
         parents_generation: q.context.map(|ctx| ctx.package_parents.generation()),
         epoch: index.map(|idx| idx.resolution_epoch()),
     })
@@ -1587,7 +1585,14 @@ fn fold_memo_stamp(bag: &WitnessBag, q: &ReducerQuery) -> Option<FoldMemoStamp> 
 
 fn fold_memo_key(key: VisitedKey, q: &ReducerQuery) -> FoldMemoKey {
     let scoped = q.context.is_some_and(|ctx| !ctx.scopes.is_empty());
-    (key, q.keyed().args_key(), scoped)
+    (key, q.keyed().args_key(), scoped, asked_under(q))
+}
+
+/// Which index, or which file's scope of it, `q` is asked under. A run that
+/// holds its exits hands what it kept to the next run, asked through a
+/// handle of its own, and reads one index all the same.
+fn asked_under(q: &ReducerQuery) -> Option<usize> {
+    q.context.filter(|ctx| !ctx.index.holds_exits()).and_then(|ctx| ctx.index.answering()).map(lookup_addr)
 }
 
 /// Run `f` on the open memo, first emptying it if `stamp` names generations
@@ -2422,7 +2427,7 @@ impl QueryState {
 
     /// The memo, kept to the answers any fresh run given `exits` computes the
     /// same: clean, naming no unknown but the free ones and those.
-    fn take_edge_memo(&mut self, scoped: bool, exits: super::solver::engine::Exits) -> EdgeMemo {
+    fn take_edge_memo(&mut self, scoped: bool, under: Option<usize>, exits: super::solver::engine::Exits) -> EdgeMemo {
         let (mut answers, mut by_reads) = (std::mem::take(&mut self.earlier), std::mem::take(&mut self.earlier_by_reads));
         for (key, entry) in std::mem::take(&mut self.memo) {
             let holds = entry.2 == Taint::CLEAN && match &*entry.0 {
@@ -2433,7 +2438,7 @@ impl QueryState {
                 continue;
             }
             if let Some((effect, paid)) = Paid::of(entry.3.clone()).filed(&self.settled(&entry.1)) {
-                by_reads.insert(&(key.0.clone(), key.1.clone(), scoped), &entry.0, &effect, paid);
+                by_reads.insert(&(key.0.clone(), key.1.clone(), scoped, under), &entry.0, &effect, paid);
             }
             answers.insert(key, entry);
         }
@@ -6657,7 +6662,7 @@ impl ReducerRegistry {
         let mut prev: Option<Point> = None;
         // The segment grows the whole value a loop head holds so far.
         let mut on_head = false;
-        let mut slot_writes: Vec<(&super::KeyExtension, Option<InferredType>)> = Vec::new();
+        let mut slot_writes = super::SlotWrites::default();
         // A use that holds at the read holds of the container each write lays
         // on too, when no write of the whole place stands between: part
         // writes leave the same container. Met after the write alone, "used
@@ -6872,25 +6877,10 @@ impl ReducerRegistry {
             run = None;
             let value = held_if(waits, Default::default(), value);
             if !temporal {
-                // The slot's writes are a set (each may run any number of
-                // times), so a write already in it adds nothing: every copy
-                // out of a slot escapes it, which is one write per reader.
-                if slot_writes.iter().any(|(y, v)| y.hops == x.hops && *v == value) {
-                    crate::util::ghost_stats::count("slot_writes.same");
-                    continue;
-                }
-                slot_writes.push((x, value.clone()));
-            }
-            // A write below a slot makes the container it writes into, as Perl
-            // does where nothing is there: some object of the class may hold
-            // nothing yet, whatever other writes leave. Made only where no
-            // other write is known, the slot would shrink as another write's
-            // object settles (Lean: `Gate.alone_not_mono`).
-            if let (false, Some(base)) = (temporal, current.as_mut()) {
-                if let Some(made) = super::vivify(&x.hops, value.as_ref(), true) {
-                    *base = crate::model::file_analysis::join(&made, base, order);
+                if slot_writes.add(&x.hops, value, current.is_some()) {
                     last_effective = Some(i);
                 }
+                continue;
             }
             let Some(base) = current.as_mut() else {
                 // Nothing stands under the write, so it creates the container
@@ -6902,54 +6892,37 @@ impl ReducerRegistry {
                 }
                 continue;
             };
-            let changed = if temporal {
-                // An append onto the head's own value is written down in its
-                // closed form at once, not one length per round.
-                // Only while the segment holds the head's value as it was
-                // read: past another edit it holds another list.
-                match x.weak {
-                    // What the write leaves, joined with what stood: a
-                    // write that replaces with a value nothing names leaves
-                    // the top beside the old value.
-                    true => {
-                        let mut next = base.clone();
-                        super::mutation_extension::extend_in_place_typing(&mut next, &x.hops, value.as_ref(), x.replaces, class_order(q), Some(&mut |l| self.force_lazy(bag, q.context, state, l))) && {
-                            *base = crate::model::file_analysis::join(base, &next, class_order(q));
-                            true
-                        }
-                    }
-                    false => {
-                        (std::mem::take(&mut on_head) && super::append_on_head(base, &x.hops, value.as_ref(), class_order(q)))
-                            || super::mutation_extension::extend_in_place_typing(base, &x.hops, value.as_ref(), x.replaces, class_order(q), Some(&mut |l| self.force_lazy(bag, q.context, state, l)))
+            // An append onto the head's own value is written down in its
+            // closed form at once, not one length per round.
+            // Only while the segment holds the head's value as it was
+            // read: past another edit it holds another list.
+            let changed = match x.weak {
+                // What the write leaves, joined with what stood: a
+                // write that replaces with a value nothing names leaves
+                // the top beside the old value.
+                true => {
+                    let mut next = base.clone();
+                    super::mutation_extension::extend_in_place_typing(&mut next, &x.hops, value.as_ref(), x.replaces, class_order(q), Some(&mut |l| self.force_lazy(bag, q.context, state, l))) && {
+                        *base = crate::model::file_analysis::join(base, &next, class_order(q));
+                        true
                     }
                 }
-            } else {
-                let mut next = base.clone();
-                // A slot's writes are arms of one value: an arm no type names says
-                // nothing about the others.
-                super::mutation_extension::extend_in_place_typing(&mut next, &x.hops, value.as_ref(), false, class_order(q), Some(&mut |l| self.force_lazy(bag, q.context, state, l))) && {
-                    *base = crate::model::file_analysis::join(base, &next, class_order(q));
-                    true
+                false => {
+                    (std::mem::take(&mut on_head) && super::append_on_head(base, &x.hops, value.as_ref(), class_order(q)))
+                        || super::mutation_extension::extend_in_place_typing(base, &x.hops, value.as_ref(), x.replaces, class_order(q), Some(&mut |l| self.force_lazy(bag, q.context, state, l)))
                 }
             };
             if changed {
                 last_effective = Some(i);
             }
         }
-        // A slot's writes run in any order and any number of times, as a
-        // loop's body does: the slot is one unknown over its own name, and
-        // one that grows what another left (a push onto the slot's list)
-        // settles where the unknown does.
-        if let (false, Some(base)) = (temporal, current.as_mut()) {
-            if !slot_writes.is_empty() {
-                let writes = slot_writes.iter().map(|(x, v)| (x.hops.clone(), v.clone())).collect();
-                *base = super::solver::engine::mint_aux(base.clone(), super::solver::engine::AuxOp::Relay { writes });
-                // Over values with no unknown in them the slot is a system
-                // of its own.
-                if !super::solver::engine::holds_frame_open_above(u32::MAX, base) {
-                    *base = state.solve_own(self, bag, base.clone(), q);
-                }
-            }
+        if !temporal {
+            current = slot_writes.laid_on(current, order).map(|(slot, again)| match again && !super::solver::engine::holds_frame_open_above(u32::MAX, &slot) {
+                // Over values with no unknown in them the slot is a system of
+                // its own.
+                true => state.solve_own(self, bag, slot, q),
+                false => slot,
+            });
         }
         let _ = keep!(laid.len());
         if let (Some(t), Some(j)) = (current, last_effective) {
@@ -10631,7 +10604,7 @@ impl ReducerRegistry {
         let exits = Some(own.solver_scope.keep_exits(before)).filter(|_| ctx.index.left_open().is_some()).unwrap_or_default();
         // A file read key by key is told of a cut once, for all its keys.
         if !cut_early || ctx.index.left_open().is_some() {
-            *solved = own.take_edge_memo(free_q.context.is_some_and(|ctx| !ctx.scopes.is_empty()), exits);
+            *solved = own.take_edge_memo(free_q.context.is_some_and(|ctx| !ctx.scopes.is_empty()), asked_under(&free_q), exits);
         }
         (row, own.into_effect(&free_q).reads)
     }

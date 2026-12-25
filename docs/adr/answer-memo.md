@@ -18,11 +18,12 @@ A memo exists only while a `FoldMemoScope` is open, one per thread:
   lookup, pinned for the scope's life.
 
 - `FoldMemoScope::for_request(index)` — one request: a verb's blocking hop
-  (`Backend::run_query`) and a CLI query (`run_one`). Pins the lookup, and
-  the first bag a query asks under it: a verb's readers ask the file under the
-  cursor the same questions one after another (go-to-definition in Evergreen
-  asked one method's receiver 4 to 8 times, each walked whole). It also keeps
-  key-owner questions (Key owners).
+  (`Backend::run_query`) and a CLI query (`run_one`). A verb's readers ask
+  the file under the cursor the same questions one after another
+  (go-to-definition in Evergreen asked for one receiver four times, each time
+  walked whole), and other files theirs, each through its own scope of the
+  index. So it admits every bag and every scope, and an entry's key names
+  both. It also keeps key-owner questions (Key owners).
 
 There is no switch that runs the binary with the scopes closed: the memo is
 the path production runs, and a run without it measures nothing anyone

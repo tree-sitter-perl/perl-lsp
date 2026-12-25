@@ -658,6 +658,75 @@ fn a_write_is_laid_wherever_the_place_may_take_it() {
     }
 }
 
+/// What a write to a named key leaves of a value says no more than the value
+/// joined with the container the write makes where nothing stood. A slot's
+/// named writes are not laid over what its other writes leave for that
+/// reason (`SlotWrites`).
+#[test]
+fn a_named_write_adds_no_more_than_what_it_makes() {
+    use crate::model::witnesses::{extend_in_place, vivify};
+    use InferredType as T;
+    let deep = hash(vec![("k", hash(vec![("j", T::String), ("i", T::Numeric)])), ("a", T::String)]);
+    let list = T::Sequence(Seq::tuple(vec![T::String, T::Numeric].into(), ListForm::Ref));
+    let stood = [T::Undef, T::Unknown, T::Numeric, T::HashRef, T::ArrayRef, T::ClassName("A".into()), T::Open(Box::new(T::String)), hash(vec![("k", T::String)]), hash(vec![("a", T::String)]), union(vec![T::Numeric, hash(vec![("k", T::Numeric)])]), deep, list];
+    let key = |k: &str| WriteKey::Hash(k.into());
+    let orders: [&dyn TypeOrder; 3] = [&Unordered, &Classes, &Maps];
+    for order in orders {
+        for t in &stood {
+            for hops in [vec![key("k")], vec![key("k"), key("j")]] {
+                let made = vivify(&hops, Some(&T::Bool), true).expect("a write that makes a hash");
+                let slot = join(t, &made, order);
+                let mut written = slot.clone();
+                extend_in_place(&mut written, &hops, Some(&T::Bool), false, order);
+                assert_eq!(join(&slot, &written, order), slot, "{} written at {hops:?} reads {}", show(&slot), show(&written));
+            }
+        }
+    }
+}
+
+/// Each key of a hash met by one that may hold any key may be missing and may
+/// hold more; so may the key the other names once what it meets holds any key
+/// itself.
+#[test]
+fn a_hash_that_may_hold_any_key_meets_every_key_of_a_larger_one() {
+    use InferredType as T;
+    let any = |k: &str, t: T| T::HashWithKeys { keys: SharedKeys::in_order(vec![(k.into(), Some(Held::new(t)))]), rest: Some(KeyRest::unknown()), form: ListForm::Ref };
+    let names: Vec<String> = (10..60).map(|n| format!("n{n}")).collect();
+    let sure = |t: T| Held::new(t);
+    let maybe = |t: T| Held::new(T::Open(Box::new(t))).hoped(true);
+    let keys = |held: &dyn Fn(T) -> Held| names.iter().map(|k| (k.clone(), Some(held(T::Numeric)))).collect::<Vec<_>>();
+    let large = T::HashWithKeys { keys: SharedKeys::in_order(keys(&sure)), rest: None, form: ListForm::Ref };
+
+    let grown = |more: Vec<(&str, Held)>| {
+        let more = more.into_iter().map(|(k, h)| (k.to_string(), Some(h)));
+        T::HashWithKeys { keys: SharedKeys::in_order(keys(&maybe).into_iter().chain(more).collect()), rest: Some(KeyRest::unknown()), form: ListForm::Ref }
+    };
+    let once = join(&large, &any("a", T::String), &Unordered);
+    assert_eq!(once, grown(vec![("a", Held::new(T::String).hoped(true))]), "{}", show(&once));
+    let twice = join(&once, &any("b", T::String), &Unordered);
+    assert_eq!(twice, grown(vec![("a", maybe(T::String)), ("b", maybe(T::String))]), "{}", show(&twice));
+}
+
+/// A key with as many kinds as a type names, met by a rest that holds one more,
+/// may hold anything, and met by that rest again it names the rest's kind: the
+/// second meeting is no repeat of the first.
+#[test]
+fn a_key_past_the_cap_is_met_again_by_the_same_rest() {
+    use InferredType as T;
+    let class = |c: &str| T::ClassName(c.into());
+    let names: Vec<String> = (10..60).map(|n| format!("n{n}")).collect();
+    let every = |held: Held, rest: Option<KeyRest>| T::HashWithKeys { keys: SharedKeys::in_order(names.iter().map(|k| (k.clone(), Some(held.clone()))).collect()), rest, form: ListForm::Ref };
+    let rest = || Some(KeyRest { key: Held::new(T::String), value: Held::new(class("E")) });
+    let any = T::HashWithKeys { keys: SharedKeys::in_order(vec![]), rest: rest(), form: ListForm::Ref };
+    let four = every(Held::new(union(vec![class("A"), class("B"), class("C"), class("D")])), None);
+
+    let once = join(&four, &any, &Unordered);
+    assert_eq!(once, every(Held::new(T::Unknown).hoped(true), rest()), "{}", show(&once));
+    let named = every(Held::new(T::Open(Box::new(class("E")))).hoped(true), rest());
+    let twice = join(&once, &any, &Unordered);
+    assert_eq!(twice, named, "{}", show(&twice));
+}
+
 /// A key a hash does not list, read off a rest nothing types, is a key
 /// nothing types (`Some(None)`): a part read there is the top, never no
 /// answer (`my $r = $h; $r->{k} = 1; $h->{k}` read nothing).
