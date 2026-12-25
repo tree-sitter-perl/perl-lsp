@@ -2013,19 +2013,21 @@ impl<'a> Builder<'a> {
         };
         let text = var.and_then(|v| v.utf8_text(self.source).ok()).filter(|t| !crate::model::conventions::is_argument_array(t));
         let placed = |i: usize| ProjectionStep::ListElement { at: i as u32, every: names.len() as u32 };
-        let Some(text) = text else {
-            let list = self.emit_outside(iterable);
+        let list = self.emit_outside(iterable);
+        // The array is named outside the scope the loop binds in.
+        let bound = self.scope_stack.pop();
+        let scope = self.current_scope();
+        let array = text.map(|t| self.binding_key_in(t, iterable.start_position(), scope));
+        self.scope_stack.extend(bound);
+        // Where the loop binds that very name (`for (@$_)`), the body has no
+        // name for the array: `$_` there is an element of it.
+        let inner = self.current_scope();
+        let Some(binding) = array.filter(|a| names.iter().all(|n| self.binding_key_in(n, at, inner) != *a)) else {
             for (i, name) in names.iter().enumerate() {
                 self.push_element(name, list.clone(), placed(i), at);
             }
             return;
         };
-        self.emit_outside(iterable);
-        // The array is named outside the scope the loop binds in.
-        let bound = self.scope_stack.pop();
-        let scope = self.current_scope();
-        let binding = self.binding_key_in(text, iterable.start_position(), scope);
-        self.scope_stack.extend(bound);
         // Each pass takes its elements where the body starts, whoever reads
         // the names later.
         let taken = WitnessAttachment::Expr(Span { start: at, end: at });

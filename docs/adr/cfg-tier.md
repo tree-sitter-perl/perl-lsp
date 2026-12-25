@@ -171,7 +171,8 @@ where each test runs (the condition, or the body when there is none or it
 follows the body), fed by the value entering the loop and by each pass's
 end: past the step when there is one, else the body's end and each
 `continue`. A step's entry (`ArmStart`) is fed by the body's end and each
-`continue`. Its `Exit` lands just past the loop, fed by where the test fails
+`continue`, and holds over the step alone: a C-style `for` spells the step
+ahead of the body, which runs from the test. Its `Exit` lands just past the loop, fed by where the test fails
 (read just past the test, so a test that writes the place feeds what it
 wrote; past the loop's `else`, which runs there) and by each `break`. An arm
 whose end a branch or loop closes takes that construct's paths out.

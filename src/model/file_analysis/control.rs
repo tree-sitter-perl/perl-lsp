@@ -399,7 +399,8 @@ pub struct BranchJoin {
     pub lands: Vec<Point>,
     /// Where it stops holding, for one that holds over an arm alone: an arm
     /// spelled ahead of its test (`STMT if A && B`) holds what the test
-    /// left, which the test, written after it, never reads. `None`: until
+    /// left, which the test, written after it, never reads, and a C-style
+    /// `for`'s step holds what a pass left, not its body. `None`: until
     /// something later says otherwise.
     pub until: Option<Point>,
     pub arms: Vec<JoinArm>,
@@ -1479,7 +1480,9 @@ impl<'v> JoinPlan<'v> {
     /// the step when there is one, else at the body's end and at each
     /// `continue`). Its `Exit`, just past it: the value where the test
     /// fails (past a loop's `else`, which runs there) and at each `break`.
-    /// A step's entry (`ArmStart`): the body's end and each `continue`.
+    /// A step's entry (`ArmStart`): the body's end and each `continue`. It
+    /// holds over the step alone: the body written after the step runs from
+    /// the test, never from the step.
     ///
     /// A test written before the body lands the head there, so a write in
     /// the test stands for the body. Where a step stands between the two (a
@@ -1508,7 +1511,7 @@ impl<'v> JoinPlan<'v> {
                 let mut entering = continues;
                 self.pass_end(c, body, true, &mut entering, writes);
                 self.arm_end(c, s, &mut head, writes);
-                out.push((JoinRole::ArmStart, vec![span(s).start], entering));
+                out.push((JoinRole::ArmStart, vec![span(s).start], Some(past(span(s))), entering));
             }
             None => {
                 self.pass_end(c, body, true, &mut head, writes);
@@ -1518,26 +1521,26 @@ impl<'v> JoinPlan<'v> {
         head.extend(self.aimed(ix, LeaveKind::Redo, writes));
         // What the loop iterates runs once, ahead of the body it is written
         // after: it reads the value entering, never what a pass left.
-        let late_list = c.iterates.filter(|l| l.start >= span(body).end).map(|l| (JoinRole::ArmStart, vec![l.start], vec![read(before(first))]));
+        let late_list = c.iterates.filter(|l| l.start >= span(body).end).map(|l| (JoinRole::ArmStart, vec![l.start], Some(past(l)), vec![read(before(first))]));
         // A pass that binds the place afresh carries nothing of the last
         // pass or of the value entering into it: no head to join there.
         if localizes {
             out.clear();
         } else {
             let heads = heads.into_iter().filter(|&h| !tested || h != span(body).start).collect();
-            out.push((JoinRole::Head, heads, head));
+            out.push((JoinRole::Head, heads, None, head));
         }
         out.extend(late_list);
         let exits = if localizes { vec![read(before(first))] } else { self.exit_points(c, writes) };
-        out.push((JoinRole::Exit, vec![landing(c)], exits));
+        out.push((JoinRole::Exit, vec![landing(c)], None, exits));
 
         out.into_iter()
-            .map(|(role, mut lands, mut arms)| {
+            .map(|(role, mut lands, until, mut arms)| {
                 self.keep_bound(&mut arms, bound_from);
                 in_order(&mut arms);
                 lands.sort();
                 lands.dedup();
-                BranchJoin { role, of: c.span, lands, until: None, arms }
+                BranchJoin { role, of: c.span, lands, until, arms }
             })
             .filter(|j| !j.arms.is_empty())
             .collect()

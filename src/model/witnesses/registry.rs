@@ -508,32 +508,20 @@ fn force_under(t: InferredType, keys: &[crate::model::file_analysis::WriteKey], 
                 InferredType::Lazy(l) => asked.iter().position(|a| *a == **l).map(|i| typed[i].clone()),
                 _ => None,
             },
-            &mut rejoin_forced,
+            &mut |_| None,
         );
         t = next.unwrap_or(InferredType::Unknown);
     }
 }
 
-/// A wrapper around a forced right side, joined again: a term that forced
-/// to the top leaves `Open(Unknown)` or `Optional(Unknown)` where the eager
-/// join made the top, and `Open(Open(x))` where it made `Open(x)`. A slot
-/// that forced to `Never` is maybe missing (`hope_never_slots`), so forcing
-/// a slot never changes what its container is: a `Reads::Top` reader
-/// decided that before any slot was forced.
-fn rejoin_forced(n: &InferredType) -> Option<InferredType> {
-    let top = |t: &InferredType| matches!(t, InferredType::Unknown | InferredType::Open(_) | InferredType::Never);
-    if let Some(hoped) = n.hope_never_slots() {
-        return Some(rejoin_forced(&hoped).unwrap_or(hoped));
-    }
-    match n {
-        InferredType::Open(inner) if top(inner) => {
-            Some(crate::model::file_analysis::join(inner, &InferredType::Unknown, &crate::model::file_analysis::Unordered))
-        }
-        InferredType::Optional(inner) if top(inner) || matches!(**inner, InferredType::Undef | InferredType::Optional(_)) => {
-            Some(crate::model::file_analysis::join(inner, &InferredType::Undef, &crate::model::file_analysis::Unordered))
-        }
-        _ => None,
-    }
+/// What a slot holds of a right side that answered `t`, typed as it is laid
+/// or when a read opens the slot: the two lays give one value, or an answer
+/// turns on which ran. A right side that answers nothing, or never
+/// finishes, leaves a value nothing names. `Never` would take the container
+/// with it (composites are strict), and a read of the container's top
+/// decided what it is before any slot was typed.
+pub(super) fn slot_value(t: Option<InferredType>) -> InferredType {
+    t.filter(|t| !t.is_never()).unwrap_or(InferredType::Unknown)
 }
 
 /// The class order of `ctx` (`class_order`), for a reader handed no query.
@@ -557,7 +545,7 @@ pub(super) fn force_each_with(t: InferredType, order: &dyn crate::model::file_an
             InferredType::Lazy(l) => Some(force(l)),
             _ => None,
         },
-        &mut rejoin_forced,
+        &mut |_| None,
     );
     match forced {
         Some(f) if !f.holds_lazy() => f,
@@ -589,7 +577,7 @@ pub(super) fn force_top_with(t: InferredType, order: &dyn crate::model::file_ana
             // A container's slots stay lazy.
             other => Some(other.clone()),
         },
-        &mut rejoin_forced,
+        &mut |_| None,
     );
     forced.unwrap_or(InferredType::Unknown)
 }
@@ -607,7 +595,7 @@ pub(super) fn drop_slot_lazies(t: InferredType, order: &dyn crate::model::file_a
             InferredType::Lazy(_) => Some(InferredType::Unknown),
             _ => None,
         },
-        &mut rejoin_forced,
+        &mut |_| None,
     )
     .unwrap_or(InferredType::Unknown)
 }
@@ -5651,10 +5639,20 @@ impl ReducerRegistry {
     /// A guard's operand `base_t`, as the guard tests it: where the bound on
     /// the guarded attachment only stands in for a value nothing supplied
     /// (`Evidence::stands_in_only`) and the operand holds just that, the
-    /// guard tests no value, never the assumption.
-    fn bound_stood_in(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, base_t: Option<InferredType>) -> Option<InferredType> {
+    /// guard tests no value, never the assumption. A join's arm (`ref $c eq
+    /// 'CODE' or die`) guards the place the join is of, at `site`.
+    fn bound_stood_in(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, site: Point, base_t: Option<InferredType>) -> Option<InferredType> {
         let t = base_t?;
-        let stood = match bound_in_force(bag, q) {
+        let (place, of_place);
+        let q = match q.attachment {
+            WitnessAttachment::Join { place: of, .. } => {
+                place = WitnessAttachment::Place(of.clone());
+                of_place = q.derive(&place).at(Some(ReadPoint::position(site)));
+                &of_place
+            }
+            _ => q,
+        };
+        let stood = match bound_entered(bag, q) {
             Some((_, ty, evidence, _)) => evidence.stands_in_only().then(|| self.bound_type(bag, q, state, ty)).flatten(),
             None => self.part_stood_in(bag, q, state),
         };
@@ -5675,7 +5673,7 @@ impl ReducerRegistry {
         }
         let root = WitnessAttachment::Place(Box::new(Place::variable(place.root.clone())));
         let root_q = q.derive(&root);
-        let (_, ty, evidence, _) = bound_in_force(bag, &root_q)?;
+        let (_, ty, evidence, _) = bound_entered(bag, &root_q)?;
         if !evidence.stands_in_only() {
             return None;
         }
@@ -5823,6 +5821,13 @@ impl ReducerRegistry {
             let parent_att = rekey(q.attachment, p);
             let sub_q = ladder.keep_arity(q.derive(&parent_att));
             let v = self.query_rec(bag, &sub_q, state);
+            // Classes that inherit from each other bring the walk back to a
+            // class it is already on. Where none of them defines the member
+            // that is no answer, not a value waiting on itself: solved as
+            // one it would have no value, and its reader never run.
+            if matches!(&*v, ReducedValue::Type(t) if t.is_unsolved_name()) && undefined_round(bag, ctx, rekey, ladder.owner, &parent_att) {
+                continue;
+            }
             if let std::ops::ControlFlow::Break(v) = rungs.offer(ladder, state, (*v).clone()) {
                 return v;
             }
@@ -7019,8 +7024,6 @@ impl ReducerRegistry {
             super::WrittenValue::Slot { list, slot } if slot_leaf => (list, Some(*slot)),
             _ => return self.written_value(bag, q, state, v),
         };
-        // A right side that answers nothing is a value nothing names: the
-        // slot holds the top, as a forced term that answers nothing does.
         // A right side the bag states outright (a literal) has no chase to
         // put off.
         let stated = || {
@@ -7028,7 +7031,7 @@ impl ReducerRegistry {
             !ws.is_empty() && ws.iter().all(|w| matches!(w.payload, WitnessPayload::InferredType(_)))
         };
         if solved() || stated() {
-            return Some(self.written_value(bag, q, state, v).unwrap_or(InferredType::Unknown));
+            return Some(slot_value(self.written_value(bag, q, state, v)));
         }
         // The term carries the binders it reads under, so the answer laying
         // it depends on all of them.
@@ -7099,12 +7102,10 @@ impl ReducerRegistry {
             (Some(t), Some(n)) => self.read_step(bag, &fq, state, t, &ProjectionStep::Slot(n)),
             (t, _) => t,
         };
-        // A right side that answers nothing lays a key that holds a value
-        // nothing names, as the eager write lays it.
         if t.is_none() {
             crate::util::ghost_stats::count("lazy_rhs.forced_nothing");
         }
-        let mut t = t.unwrap_or(InferredType::Unknown).stored();
+        let mut t = slot_value(t).stored();
         if l.opened {
             super::mutation_extension::extend_in_place(&mut t, &[crate::model::file_analysis::WriteKey::Unknown], None, false, class_order(&fq));
         }
@@ -7185,26 +7186,37 @@ impl ReducerRegistry {
     /// slot): those at its top, through the wrappers a slot read adds, and
     /// none held inside a container.
     fn force_top(&self, bag: &WitnessBag, ctx: Option<&BagContext>, state: &mut QueryState, t: InferredType) -> InferredType {
-        let t = force_top_with(t, order_in(ctx), &mut |l| self.force_lazy(bag, ctx, state, l));
-        self.force_crowds(bag, ctx, state, t)
+        force_top_with(t, order_in(ctx), &mut |l| self.force_lazy(bag, ctx, state, l))
     }
 
     /// `t` with the right sides of a slot that holds more of them than a join
     /// leaves kinds typed: each write that may land in one slot adds its own,
-    /// and every read after it would carry them all.
+    /// and every read after it would carry them all. Asked in the middle of
+    /// another question, a right side may read a frame still open and answer
+    /// short of what it answers alone, so what it gave is kept only where it
+    /// was cut at none (docs/adr/lazy-right-sides.md).
     fn force_crowds(&self, bag: &WitnessBag, ctx: Option<&BagContext>, state: &mut QueryState, t: InferredType) -> InferredType {
         if !t.holds_mark(NodeMark::Crowded) {
             return t;
         }
         crate::util::ghost_stats::count("lazy_rhs.crowd");
         let order = order_in(ctx);
-        t.rewrite_marked(
+        let outer_low = std::mem::replace(&mut state.low_cut, Taint::CLEAN);
+        let outer_cuts = std::mem::take(&mut state.open_effect().effect.cuts);
+        let truncations = query_rec_truncations();
+        let typed = t.rewrite_marked(
             NodeMark::Crowded,
             order,
             &mut |n| n.is_crowded().then(|| force_top_with(n.clone(), order, &mut |l| self.force_lazy(bag, ctx, state, l))),
-            &mut rejoin_forced,
-        )
-        .unwrap_or(t)
+            &mut |_| None,
+        );
+        let cuts = std::mem::replace(&mut state.open_effect().effect.cuts, outer_cuts);
+        let low = std::mem::replace(&mut state.low_cut, outer_low);
+        let alone = cuts.is_empty() && low == Taint::CLEAN && query_rec_truncations() == truncations;
+        if !alone {
+            crate::util::ghost_stats::count("lazy_rhs.crowd_left");
+        }
+        typed.filter(|_| alone).unwrap_or(t)
     }
 
     /// Each grown shape as the witness standing at its delta, on the place
@@ -7987,7 +7999,7 @@ impl ReducerRegistry {
                     };
                     // A use stands past itself whatever its read answers:
                     // a value nothing types is still one the use took.
-                    let base_t = match self.bound_stood_in(bag, q, state, base_t.clone()) {
+                    let base_t = match self.bound_stood_in(bag, q, state, w.span.start, base_t.clone()) {
                         // A kind test the assumption passes leaves it as it
                         // was (`reftype $o eq 'HASH'` takes a blessed hash);
                         // one that refuses it tested a value nothing typed.
@@ -9790,11 +9802,28 @@ fn class_defines(bag: &WitnessBag, ctx: &BagContext, att: &WitnessAttachment) ->
 /// Whether the class whose return `att` asks for, or any class above it,
 /// defines the callable.
 fn defined_up_from(bag: &WitnessBag, ctx: &BagContext, rekey: fn(&WitnessAttachment, String) -> WitnessAttachment, att: &WitnessAttachment) -> bool {
+    undefined_up_from(bag, ctx, rekey, att).is_none()
+}
+
+/// Whether the classes from the one `att` asks up come back round to `class`
+/// with none of them defining the callable.
+fn undefined_round(bag: &WitnessBag, ctx: &BagContext, rekey: fn(&WitnessAttachment, String) -> WitnessAttachment, class: &str, att: &WitnessAttachment) -> bool {
+    undefined_up_from(bag, ctx, rekey, att).is_some_and(|walked| walked.contains(class))
+}
+
+/// The class `att` asks and every class above it, where none of them defines
+/// the callable.
+fn undefined_up_from(
+    bag: &WitnessBag,
+    ctx: &BagContext,
+    rekey: fn(&WitnessAttachment, String) -> WitnessAttachment,
+    att: &WitnessAttachment,
+) -> Option<std::collections::HashSet<String>> {
     let mut seen = std::collections::HashSet::new();
     let mut ask = vec![att.clone()];
     while let Some(att) = ask.pop() {
         if class_defines(bag, ctx, &att) {
-            return true;
+            return None;
         }
         let WitnessAttachment::Member { owner, .. } = &att else { continue };
         if !seen.insert(owner.clone()) {
@@ -9803,7 +9832,7 @@ fn defined_up_from(bag: &WitnessBag, ctx: &BagContext, rekey: fn(&WitnessAttachm
         let parents = crate::model::file_analysis::parents_of(owner, ctx.package_parents, ctx.index.lookup(), ctx.app_surface_consumers);
         ask.extend(parents.into_iter().map(|p| rekey(&att, p)));
     }
-    false
+    Some(seen)
 }
 
 /// Where an edge with no read position asks a binding from: the end of the
@@ -9851,6 +9880,39 @@ fn bound_in_force<'b>(
     bag: &'b WitnessBag,
     q: &ReducerQuery,
 ) -> Option<(Point, &'b BoundType, Evidence, Extent)> {
+    bound_since(bag, q, || bag.latest_reset(q.attachment, q.point()))
+}
+
+/// The bound whose value may still be there at `q`'s point: `bound_in_force`,
+/// but a join retires none, since what entered a construct is among what it
+/// hands on. For a test of the value against the bound, never for a cap.
+fn bound_entered<'b>(
+    bag: &'b WitnessBag,
+    q: &ReducerQuery,
+) -> Option<(Point, &'b BoundType, Evidence, Extent)> {
+    bound_in_force(bag, q).or_else(|| {
+        bound_since(bag, q, || {
+            let joined: std::collections::HashSet<Point> = bag
+                .iter_attachment(q.attachment)
+                .filter(|w| matches!(w.payload, WitnessPayload::Edge(WitnessAttachment::Join { .. })))
+                .map(|w| w.span.start)
+                .collect();
+            bag.iter_attachment(q.attachment)
+                .filter(|w| matches!(w.payload, WitnessPayload::Reset))
+                .map(|w| w.span.start)
+                .filter(|at| q.point().is_none_or(|p| p.reaches(*at)) && !joined.contains(at))
+                .max()
+        })
+    })
+}
+
+/// The latest bound stated before `q`'s point, an `Entry` one only where
+/// `last_write` stands no later.
+fn bound_since<'b>(
+    bag: &'b WitnessBag,
+    q: &ReducerQuery,
+    last_write: impl Fn() -> Option<Point>,
+) -> Option<(Point, &'b BoundType, Evidence, Extent)> {
     let mut bounds = bag.bounds_of(q.attachment).peekable();
     bounds.peek()?;
     let point = q.point();
@@ -9882,7 +9944,7 @@ fn bound_in_force<'b>(
             Extent::Entry => {
                 point.is_none_or(|p| p.reaches(w.span.start))
                     && retired
-                        .get_or_insert_with(|| bag.latest_reset(q.attachment, point))
+                        .get_or_insert_with(&last_write)
                         .is_none_or(|r| w.span.start >= r)
             }
         };
@@ -10803,23 +10865,18 @@ impl ReducerRegistry {
                 continue;
             }
             if closed.is_empty() && !nothing.is_empty() {
-                // No answer is the join's identity, as the registry's folds
-                // drop an arm of the answer that answers nothing: an arm of
-                // it goes. An optional or a hope of it is none: the undef
-                // beside it is no proof the value is undef. Inside another
-                // unknown's equation it is the top, as every value holding
-                // it reads it (closed below): dropped there, a loop whose
-                // base is an exit that answered nothing would read as no
-                // value at all.
+                // An arm that answers nothing may be any value, so it joins
+                // as the top (closed below), as the fold of a sub's returns
+                // joins one: `return () unless $d; return other($d)` may
+                // hand back more than the empty list. Beside undef alone it
+                // leaves no answer, there as here: the undef is no proof the
+                // value is undef. Inside another unknown's equation it is
+                // the top too, or a loop whose base is an exit that answered
+                // nothing would read as no value at all.
                 let is_nothing = |x: &InferredType| matches!(x, InferredType::Pending { pass, so_far: None, part } if part.is_empty() && nothing.contains(pass));
-                let order = class_order(q);
                 let without_nothing = match &t {
-                    InferredType::Union(arms) if arms.iter().any(is_nothing) => {
-                        let rest: Vec<InferredType> = arms.iter().filter(|a| !is_nothing(a)).cloned().collect();
-                        Some(match crate::model::file_analysis::join_all(&rest, order) {
-                            Some(j) => j,
-                            None => arms.iter().find(|a| is_nothing(a)).cloned().unwrap_or(InferredType::Never),
-                        })
+                    InferredType::Union(arms) if arms.iter().any(is_nothing) && arms.iter().all(|a| is_nothing(a) || a.is_undef()) => {
+                        arms.iter().find(|a| is_nothing(a)).cloned()
                     }
                     InferredType::Optional(inner) if is_nothing(inner) => Some((**inner).clone()),
                     InferredType::Hopefully(inner) if is_nothing(inner) => Some((**inner).clone()),
