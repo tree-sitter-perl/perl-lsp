@@ -563,7 +563,7 @@ impl FileAnalysis {
                         Some(c) => self.returned_key_owners(c, module_index, chase),
                         None => KeyOwners::none(),
                     },
-                    WitnessPayload::Invoke { callee: callee @ (Callee::Function { name, .. } | Callee::Package { name, .. }), .. } => {
+                    WitnessPayload::Invoke { callee: callee @ (Callee::Function { name, .. } | Callee::Bare { name, .. } | Callee::Package { name, .. }), .. } => {
                         // The call's ref spans its name's tail, inside the
                         // expression and ahead of its arguments.
                         let package = match callee {

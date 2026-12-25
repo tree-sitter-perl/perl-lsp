@@ -943,8 +943,7 @@ impl FileAnalysis {
         if !spelled_class_possible || !crate::model::conventions::is_bareword_class_name(invocant, self.names()) {
             return None;
         }
-        let bare = split_qualified(invocant, self.names()).1;
-        if let Some(InferredType::ClassName(c)) = self.sub_return_type_at_arity_ctx(bare, Some(0), module_index) {
+        if let Some(InferredType::ClassName(c)) = self.call_return_type_at(invocant, point, 0, module_index) {
             return Some(InferredType::ClassName(c));
         }
         Some(InferredType::ClassName(self.class_spelling_identity(invocant, point)))
@@ -1036,8 +1035,7 @@ impl FileAnalysis {
                 self.is_receiver_at(text, point).then(enclosing).flatten().or(bag)
             }
             InvocantText::Bareword(b) => {
-                let bare = split_qualified(b, self.names()).1;
-                match self.sub_return_type_at_arity_ctx(bare, Some(0), idx) {
+                match self.call_return_type_at(b, point, 0, idx) {
                     Some(t @ InferredType::ClassName(_)) => Some(t),
                     _ => Some(InferredType::ClassName(self.class_spelling_identity(b, point))),
                 }
@@ -1059,7 +1057,7 @@ impl FileAnalysis {
             InvocantText::Scalar(_) => self.is_receiver_at(text, point) && in_class_method(),
             InvocantText::NonScalar(_) => false,
             InvocantText::Bareword(b) => !matches!(
-                self.sub_return_type_at_arity_ctx(split_qualified(b, self.names()).1, Some(0), idx),
+                self.call_return_type_at(b, point, 0, idx),
                 Some(InferredType::ClassName(_)),
             ),
         }

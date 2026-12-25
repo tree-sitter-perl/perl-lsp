@@ -352,7 +352,7 @@ fn test_workspace_cache_dir_uniqueness() {
 #[test]
 fn test_full_file_analysis_survives_roundtrip() {
     // Verify that FileAnalysis fields lost in the old ModuleExports representation
-    // (refs, type_constraints, call_bindings, full package_parents) now survive.
+    // (refs, type_constraints, full package_parents) now survive.
     let conn = test_db();
     let dir = std::env::temp_dir();
     let pm = dir.join("Fidelity_v9.pm");

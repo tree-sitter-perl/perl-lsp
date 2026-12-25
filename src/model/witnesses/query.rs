@@ -13,11 +13,14 @@ use super::*;
 /// (resolved via the `symbols` table to a `Symbol` attachment) and
 /// imported / cross-file subs (resolved through
 /// `BagContext.module_index`'s exporter index → recurse into the cached
-/// module's bag). Callers don't branch on "is this local".
+/// module's bag). Callers don't branch on "is this local". `written_in`:
+/// the package the call is written in, which says whose `sub_name` it is;
+/// `None` where only the name is known.
 pub fn query_sub_return_type(
     bag: &WitnessBag,
     symbols: &[crate::model::file_analysis::Symbol],
     sub_name: &str,
+    written_in: Option<&str>,
     arity_hint: Option<u32>,
     receiver: Option<InferredType>,
     context: Option<&BagContext>,
@@ -25,13 +28,17 @@ pub fn query_sub_return_type(
     let reg = ReducerRegistry::with_defaults();
     // Local-symbol query first — `ReturnExprReducer` picks up any
     // arity-discriminated `UnionOnArgs` on the matching sym.
-    let local_sym = symbols.iter().find(|s| {
+    let mut named = symbols.iter().filter(|s| {
         s.name == sub_name
             && matches!(
                 s.kind,
                 crate::model::file_analysis::SymKind::Sub | crate::model::file_analysis::SymKind::Method
             )
     });
+    let local_sym = match written_in {
+        Some(package) => named.clone().find(|s| s.package.as_deref() == Some(package)).or_else(|| named.next()),
+        None => named.next(),
+    };
     if let Some(sym) = local_sym {
         let att = WitnessAttachment::Symbol(sym.id);
         let q = ReducerQuery::new(&att, context)
@@ -74,9 +81,20 @@ pub fn query_sub_return_type(
             }
         }
     }
-    // Cross-file: the exporters, then a pack's include closure — the same
-    // ladder an unresolved `Callee::Function` walks.
+    // Cross-file: the package that declares it, else the exporters, then a
+    // pack's include closure — the same ladder an unresolved call walks.
     let ctx = context?;
+    if let Some((owner, remote)) = written_in.and_then(|package| ctx.index.answering().and_then(|_| ctx.declarer_of(package, sub_name))) {
+        let att = WitnessAttachment::returns_of(owner, remote);
+        let q = ReducerQuery::new(&att, context)
+            .with_arity(arity_hint)
+            .with_receiver(receiver)
+            .with_args(crate::model::witnesses::CallArgs::passed(Vec::new(), arity_hint));
+        return match reg.query(bag, &q) {
+            ReducedValue::Type(t) => Some(t),
+            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+        };
+    }
     let ask = super::registry::FreeAsk::Returns { constructs: None };
     let mut state = QueryState::new();
     let t = reg.free_name_cross_file(ctx, &[sub_name], &ask, arity_hint, super::reducers::Handed { demand: None, forwarded: false }, receiver, &super::reducers::PassedArgs::default(), &mut state);

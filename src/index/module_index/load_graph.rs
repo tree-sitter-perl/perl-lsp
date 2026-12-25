@@ -495,14 +495,14 @@ impl crate::model::file_analysis::Program for ProgramOf {
     }
 
     fn imported_elsewhere(&self, package: &str, name: &str, index: &dyn CrossFileLookup) -> Option<SharedImport> {
-        let main = package == crate::model::conventions::PERL_ROOT_PACKAGE;
-        self.graph
-            .imports
-            .bring(package, name, index, |id| {
-                let path = &self.graph.files[id as usize];
-                *path != self.file && (!main || self.runs(path))
-            })
-            .or_else(|| if main { self.from_joined(name, index) } else { self.from_packageless(package, name, index) })
+        if package != crate::model::conventions::PERL_ROOT_PACKAGE {
+            return self.graph.brought_to(package, name, index, |path| *path != self.file);
+        }
+        let runs = |id: u32| {
+            let path = &self.graph.files[id as usize];
+            *path != self.file && self.runs(path)
+        };
+        self.graph.imports.bring(package, name, index, runs).or_else(|| self.from_joined(name, index))
     }
 }
 
@@ -518,19 +518,30 @@ impl ProgramOf {
             Some(SharedImport { module: package.to_string(), remote: name.to_string(), keyword: false })
         })
     }
+}
+
+impl LoadGraph {
+    /// What `name` is in the named `package` by a `use` in a file of it that
+    /// `counts` takes, or by a package-less file loaded into it. A package
+    /// with a name of its own is one package in every program.
+    pub(super) fn brought_to(&self, package: &str, name: &str, index: &dyn CrossFileLookup, counts: impl Fn(&CanonicalPath) -> bool) -> Option<SharedImport> {
+        self.imports
+            .bring(package, name, index, |id| counts(&self.files[id as usize]))
+            .or_else(|| self.from_packageless(package, name, index))
+    }
 
     /// What the package-less files that join `package` make `name` there.
     fn from_packageless(&self, package: &str, name: &str, index: &dyn CrossFileLookup) -> Option<SharedImport> {
-        let files = self.graph.joins.files_in(package);
+        let files = self.joins.files_in(package);
         if files.is_empty() {
             return None;
         }
         let root = crate::model::conventions::PERL_ROOT_PACKAGE;
-        let joins = |path: &CanonicalPath| self.graph.index.get(path).is_some_and(|id| files.binary_search(id).is_ok());
+        let joins = |path: &CanonicalPath| self.index.get(path).is_some_and(|id| files.binary_search(id).is_ok());
         if index.declaring_files(root, name).iter().any(|f| joins(&f.path)) {
             return Some(SharedImport { module: root.to_string(), remote: name.to_string(), keyword: false });
         }
-        self.graph.imports.bring(root, name, index, |id| files.binary_search(&id).is_ok())
+        self.imports.bring(root, name, index, |id| files.binary_search(&id).is_ok())
     }
 }
 

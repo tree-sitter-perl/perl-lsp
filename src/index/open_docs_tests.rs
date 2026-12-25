@@ -89,10 +89,7 @@ my $b = make_b();
         Arc::ptr_eq(&store.get_open(&url).unwrap().analysis, &enriched),
         "the derived copy is swapped in for query handlers"
     );
-    let b_type = enriched.inferred_type_via_bag(
-        "$b",
-        tree_sitter::Point { row: 2, column: 0 },
-    );
+    let b_type = enriched.inferred_type_via_bag_ctx("$b", crate::model::witnesses::ReadPoint::position(tree_sitter::Point { row: 2, column: 0 }), Some(&idx));
     assert_eq!(
         b_type.as_ref().and_then(|t| t.class_name()),
         Some("B"),

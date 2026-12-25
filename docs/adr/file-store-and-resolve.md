@@ -17,7 +17,7 @@ files have been parsed; there is no such summary here.
 There is no `ModuleExports` summary type. Workspace files, dep modules, and open files all
 store an `Arc<FileAnalysis>`. The SQLite cache (`module_cache.rs`,
 schema v10) stores `zstd(bincode(FileAnalysis))` — full fidelity round-
-trips through the cache. Cross-file refs, type constraints, call bindings,
+trips through the cache. Cross-file refs, type constraints,
 imports all survive the module boundary.
 
 When you need data from another file: get the file's `FileAnalysis` and

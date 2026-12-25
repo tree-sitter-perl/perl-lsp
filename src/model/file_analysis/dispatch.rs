@@ -1,5 +1,5 @@
-//! Plugin namespaces, bridges, receiver-gated dispatch, call bindings
-//! and deref/guard site records.
+//! Plugin namespaces, bridges, receiver-gated dispatch, and
+//! deref/guard site records.
 
 use super::*;
 
@@ -990,32 +990,6 @@ impl HashKeyOwner {
     }
 }
 
-
-// ---- Call binding ----
-
-/// A variable that holds what one call returns: `my $cfg = get_config()`,
-/// `my $t = $cart->totals`. The holder's VALUE is its flow edge; this is
-/// the relation the imported-return propagation reads
-/// (`FileAnalysis::variable_function_calls`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CallBinding {
-    pub holder: CallHolder,
-    /// The call: a `FunctionCall` or `MethodCall` ref. A method call's
-    /// invocant read precedes the write, so `$n = $n->parent` keys on the
-    /// `$n` being replaced.
-    pub call: crate::model::witnesses::RefIdx,
-    pub scope: ScopeId,
-    /// Where the write lands to the end of the statement; the binding
-    /// holds from its end on.
-    pub span: Span,
-}
-
-/// What takes a call's value.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum CallHolder {
-    /// A variable, by its canonical spelling (`$cfg`, `%h`).
-    Variable(String),
-}
 
 /// One `$var->{key} = …` write observed at walk time. The mutation-
 /// extension pass (`witnesses::emit_mutation_extension_witnesses`)

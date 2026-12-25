@@ -665,7 +665,8 @@ pub trait CrossFileLookup {
     /// graph, or the file is not the project's.
     fn program_of(&self, _origin: &FileAnalysis, _path: &crate::util::canonical_path::CanonicalPath) -> Option<std::sync::Arc<dyn Program>>;
     /// What `name` is in `package` by a `use` another file of the package
-    /// writes. Only a lookup scoped to a file knows which files those are.
+    /// writes. For `main`, only a lookup scoped to a file knows which files
+    /// those are.
     fn imported_elsewhere(&self, package: &str, name: &str) -> Option<super::SharedImport>;
     /// The two-key form of `candidate_defining_sub`: candidates come from
     /// `module_key`'s registration (a bridging/typeglob-installing module
@@ -693,8 +694,8 @@ pub trait CrossFileLookup {
     ) -> std::sync::Arc<FileAnalysis>;
     /// A cached WORKSPACE module's analysis with cross-file ENRICHMENT
     /// applied (`docs/adr/storage-engine.md`, the always-enriched
-    /// tier): imported return types propagated, synthetic hash-key defs
-    /// injected — derived through the overlay, never in-place. Consumers
+    /// tier): gated emissions, inherited members, hash-key owners —
+    /// derived through the overlay, never in-place. Consumers
     /// are FALLBACK-ON-MISS: call this only after the raw bag answered
     /// None (a miss pays one deep-copy+enrich, then the overlay caches by
     /// dep-surface fingerprint). Default: the bag-present view — impls
@@ -1416,6 +1417,19 @@ pub(crate) fn declaring_package(index: &dyn CrossFileLookup, package: &str, name
     Some(at)
 }
 
+/// What `name` is in `package` by a `use` in an installed module's file.
+/// `main` is no installed module.
+pub(crate) fn imported_by_installed(index: &dyn CrossFileLookup, package: &str, name: &str) -> Option<super::SharedImport> {
+    if package == crate::model::conventions::PERL_ROOT_PACKAGE {
+        return None;
+    }
+    let files = index.visible_def_candidates(package, Acquire::Held);
+    files.iter().filter(|file| index.file_role(&file.path) == Some(FileRole::Dependency)).find_map(|file| {
+        let scope = super::ImportScope::in_package(package);
+        file.analysis.imports.in_scope(scope).rev().find_map(|import| import.shared(name, index))
+    })
+}
+
 /// The files one file runs with (`CrossFileLookup::program_of`). Every
 /// package-less script fills `main`, so `main` in one program is not `main`
 /// in another; a package with a name of its own is one package everywhere.
@@ -1980,18 +1994,12 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
         self.inner.program_of(origin, path)
     }
     fn imported_elsewhere(&self, package: &str, name: &str) -> Option<super::SharedImport> {
-        if let Some(found) = self.program.as_ref().and_then(|p| p.imported_elsewhere(package, name, self)) {
-            return Some(found);
+        // The program leaves the asker's own file out: what the index holds
+        // of it may be older than what the asker reads.
+        match &self.program {
+            Some(program) => program.imported_elsewhere(package, name, self).or_else(|| imported_by_installed(self, package, name)),
+            None => self.inner.imported_elsewhere(package, name),
         }
-        // The program knows the project's files. An installed module imports
-        // too, and `main` is no installed module.
-        if package == crate::model::conventions::PERL_ROOT_PACKAGE || !matches!(self.axis, VisibilityAxis::SearchPath(_)) {
-            return None;
-        }
-        self.visible_def_candidates(package, Acquire::Held)
-            .iter()
-            .filter(|file| self.file_role(&file.path) == Some(FileRole::Dependency))
-            .find_map(|file| file.analysis.imports.in_scope(super::ImportScope::in_package(package)).rev().find_map(|import| import.shared(name, self)))
     }
     fn leaf_def_candidates(&self, leaf: &str) -> Vec<std::sync::Arc<CachedModule>> {
         self.inner.leaf_def_candidates(leaf)

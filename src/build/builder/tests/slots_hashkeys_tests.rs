@@ -132,6 +132,7 @@ fn slot_type(fa: &FileAnalysis, class: &str, key: &str) -> Option<InferredType> 
         scopes: &fa.scopes,
         symbols: fa.symbols(),
         package_framework: &fa.packages,
+        imports: &fa.imports,
         index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &fa.packages,
         app_surface_consumers: &fa.plugin.app_surface_consumers,

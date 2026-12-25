@@ -421,6 +421,7 @@ impl FileAnalysis {
             scopes: &self.scopes,
             symbols: self.symbols(),
             package_framework: &self.packages,
+            imports: &self.imports,
             index,
             package_parents: &self.packages,
             app_surface_consumers: &self.plugin.app_surface_consumers,
@@ -790,9 +791,10 @@ impl FileAnalysis {
                     }
                 }
                 RefKind::FunctionCall { .. } => {
-                    if let Some(t) = self.sub_return_type_at_arity_ctx(
+                    if let Some(t) = self.call_return_type_at(
                         &self.refs[recv_idx].target_name,
-                        Some(self.refs[recv_idx].arg_count.unwrap_or(0) as u32),
+                        self.refs[recv_idx].span.start,
+                        self.refs[recv_idx].arg_count.unwrap_or(0) as u32,
                         module_index,
                     ) {
                         return Some(t);
@@ -877,9 +879,10 @@ impl FileAnalysis {
                     // Call-root chain arm: feed the call's real written arg
                     // count so an arity-discriminated overload types by the
                     // args actually passed, not a hardcoded 0.
-                    if let Some(t) = self.sub_return_type_at_arity_ctx(
+                    if let Some(t) = self.call_return_type_at(
                         &self.refs[recv_idx].target_name,
-                        Some(self.refs[recv_idx].arg_count.unwrap_or(0) as u32),
+                        self.refs[recv_idx].span.start,
+                        self.refs[recv_idx].arg_count.unwrap_or(0) as u32,
                         module_index,
                     ) {
                         return Some(t);
@@ -924,7 +927,33 @@ impl FileAnalysis {
             &self.witnesses,
             self.symbols.as_slice(),
             sub_name,
+            None,
             arity,
+            None,
+            Some(&ctx),
+        )
+    }
+
+    /// What a call written `name` at `at` returns: the sub its package has
+    /// the name from (`Callee::Bare`), as `sub_return_type_at_arity_ctx`
+    /// answers it for a name alone.
+    pub(crate) fn call_return_type_at(
+        &self,
+        name: &str,
+        at: Point,
+        arity: u32,
+        module_index: Option<&dyn CrossFileLookup>,
+    ) -> Option<InferredType> {
+        let ctx = self.bag_context(module_index);
+        let (qualifier, bare) = split_qualified(name, self.names());
+        // Only a language with a root package binds imports to a package.
+        let written_in = qualifier.or_else(|| self.names().root_package.is_some().then(|| self.import_scope_at(at).package()));
+        crate::model::witnesses::query_sub_return_type(
+            &self.witnesses,
+            self.symbols.as_slice(),
+            bare,
+            written_in,
+            Some(arity),
             None,
             Some(&ctx),
         )

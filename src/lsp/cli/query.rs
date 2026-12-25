@@ -1409,8 +1409,8 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
     };
 
     // The enrichment overlay (R4): the same derived, fingerprint-keyed
-    // enriched copy the diagnostics sweep reads — imported return types
-    // visible, shared Arc untouched. Degrade to the whole view when the
+    // enriched copy the diagnostics sweep reads,
+    // shared Arc untouched. Degrade to the whole view when the
     // overlay declines (cycle guard).
     let analysis = module_index.enriched_snapshot(&cached).unwrap_or_else(|| {
         // Overlay declined (serde break / byte-cap giant / cycle taint):

@@ -130,14 +130,15 @@ fn free_calls(src: &str) -> Vec<(String, bool, Vec<bool>)> {
         .witnesses
         .all()
         .iter()
-        .filter_map(|w| match &w.payload {
-            WitnessPayload::Invoke { callee: Callee::Function { name, local, .. }, args, .. } => Some((
-                w.span.start,
-                name.clone(),
-                local.is_some(),
-                args.iter().flatten().map(|a| matches!(a, CallArg::Spread(_))).collect(),
-            )),
-            _ => None,
+        .filter_map(|w| {
+            let WitnessPayload::Invoke { callee, args, .. } = &w.payload else { return None };
+            let (name, local) = match callee {
+                Callee::Function { name, local, .. } => (name, local.is_some()),
+                Callee::Bare { name, .. } => (name, false),
+                _ => return None,
+            };
+            let spreads = args.iter().flatten().map(|a| matches!(a, CallArg::Spread(_))).collect();
+            Some((w.span.start, name.clone(), local, spreads))
         })
         .collect();
     out.sort_by_key(|c| (c.0.row, c.0.column));
@@ -160,7 +161,7 @@ fn a_callee_this_file_never_defines_is_looked_up_across_files() {
     assert_eq!(
         free_calls(src),
         vec![("imported".into(), false, vec![false])],
-        "a qualified call names its package and a builtin is no sub, so neither asks the exporters"
+        "a qualified call names its package and a builtin is no sub, so neither asks who the package has the name from"
     );
 }
 
@@ -169,7 +170,7 @@ fn a_use_that_names_the_callee_binds_it_to_its_module() {
     use crate::model::witnesses::{Callee, WitnessPayload};
     // A named import binds the module's sub under the name it declares it
     // by; a bare `use` binds what the module exports, which only the index
-    // knows, so that call still asks the exporters.
+    // knows, so that call asks with the package it is written in.
     let src = "use Carp qw(confess);\nuse String::Formatter stringf => { -as => 'fmt' };\nuse List::Util;\nmy $a = confess('x');\nmy $b = fmt('%s', 1);\nmy $c = first(1);\n1;\n";
     let mut calls: Vec<String> = build_fa(src)
         .witnesses
@@ -177,13 +178,13 @@ fn a_use_that_names_the_callee_binds_it_to_its_module() {
         .iter()
         .filter_map(|w| match &w.payload {
             WitnessPayload::Invoke { callee: Callee::Package { package, name }, .. } => Some(format!("{package}::{name}")),
-            WitnessPayload::Invoke { callee: Callee::Function { name, local: None, .. }, .. } => Some(format!("?{name}")),
+            WitnessPayload::Invoke { callee: Callee::Bare { package, name }, .. } => Some(format!("{package}?{name}")),
             _ => None,
         })
         .collect();
     calls.sort();
     calls.dedup();
-    assert_eq!(calls, vec!["?first", "Carp::confess", "String::Formatter::stringf"]);
+    assert_eq!(calls, vec!["Carp::confess", "String::Formatter::stringf", "main?first"]);
 }
 
 // ---- A parameter read answers the call's argument ----
