@@ -4893,6 +4893,13 @@ impl ReducerRegistry {
                 return v;
             }
         }
+        if let Some(left) = q.leaving_call(bag) {
+            state.push_effect(Some(q));
+            let v = crate::util::stack::with_stack_headroom(|| self.query_rec_on_stack(bag, &left, state));
+            state.pop_effect(Some(q));
+            state.answered_beneath(&v);
+            return v;
+        }
         let v = crate::util::stack::with_stack_headroom(|| self.query_rec_on_stack(bag, q, state));
         state.answered_beneath(&v);
         v

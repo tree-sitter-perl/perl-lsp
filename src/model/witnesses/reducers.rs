@@ -424,6 +424,27 @@ impl<'a> ReducerQuery<'a> {
         Some(entered)
     }
 
+    /// This query without the arguments of the call it is asked from, where
+    /// they say nothing of its answer: what a class's member holds is what
+    /// every body that writes it left there, and one call's arguments bear on
+    /// what its own body wrote alone. With them on the question, each reader
+    /// would have the member answered again. `None` where there are none to
+    /// leave, or the call's body writes the member (`$o->name('x')` returns
+    /// what it was given). Arguments still on their way (`$self->{cb}->(@x)`)
+    /// are the callee's the member holds.
+    pub(super) fn leaving_call(&self, bag: &WitnessBag) -> Option<Self> {
+        let (WitnessAttachment::Member { name, aspect: super::MemberAspect::Holds, .. }, Frame::Bound(_, (sid, of))) = (self.attachment, &self.args.0) else { return None };
+        if *of == bag.id() && self.context.is_none_or(|c| bag.writes_member(c.scopes, *sid, name)) {
+            return None;
+        }
+        let mut left = self.derive(self.attachment).at(self.point);
+        left.args = CallArgs::default();
+        left.passed = Binders::ALL.without(Binders::ARGS);
+        left.part = self.part.clone();
+        left.forcing = self.forcing;
+        Some(left)
+    }
+
     /// This query with each unknown call it was passed as the one value a
     /// call is counted as; `None` where it was passed none. Its reads are
     /// this one's, as `entering`'s are.
