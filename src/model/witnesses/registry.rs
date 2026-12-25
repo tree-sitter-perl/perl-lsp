@@ -508,7 +508,7 @@ fn force_under(t: InferredType, keys: &[crate::model::file_analysis::WriteKey], 
                 InferredType::Lazy(l) => asked.iter().position(|a| *a == **l).map(|i| typed[i].clone()),
                 _ => None,
             },
-            &mut rejoin_forced,
+            &mut |_| None,
         );
         t = next.unwrap_or(InferredType::Unknown);
     }
@@ -522,22 +522,6 @@ fn force_under(t: InferredType, keys: &[crate::model::file_analysis::WriteKey], 
 /// decided what it is before any slot was typed.
 pub(super) fn slot_value(t: Option<InferredType>) -> InferredType {
     t.filter(|t| !t.is_never()).unwrap_or(InferredType::Unknown)
-}
-
-/// A wrapper around a forced right side, joined again: a term that forced
-/// to the top leaves `Open(Unknown)` or `Optional(Unknown)` where the eager
-/// join made the top, and `Open(Open(x))` where it made `Open(x)`.
-fn rejoin_forced(n: &InferredType) -> Option<InferredType> {
-    let top = |t: &InferredType| matches!(t, InferredType::Unknown | InferredType::Open(_));
-    match n {
-        InferredType::Open(inner) if top(inner) => {
-            Some(crate::model::file_analysis::join(inner, &InferredType::Unknown, &crate::model::file_analysis::Unordered))
-        }
-        InferredType::Optional(inner) if top(inner) || matches!(**inner, InferredType::Undef | InferredType::Optional(_)) => {
-            Some(crate::model::file_analysis::join(inner, &InferredType::Undef, &crate::model::file_analysis::Unordered))
-        }
-        _ => None,
-    }
 }
 
 /// The class order of `ctx` (`class_order`), for a reader handed no query.
@@ -561,7 +545,7 @@ pub(super) fn force_each_with(t: InferredType, order: &dyn crate::model::file_an
             InferredType::Lazy(l) => Some(force(l)),
             _ => None,
         },
-        &mut rejoin_forced,
+        &mut |_| None,
     );
     match forced {
         Some(f) if !f.holds_lazy() => f,
@@ -593,7 +577,7 @@ pub(super) fn force_top_with(t: InferredType, order: &dyn crate::model::file_ana
             // A container's slots stay lazy.
             other => Some(other.clone()),
         },
-        &mut rejoin_forced,
+        &mut |_| None,
     );
     forced.unwrap_or(InferredType::Unknown)
 }
@@ -611,7 +595,7 @@ pub(super) fn drop_slot_lazies(t: InferredType, order: &dyn crate::model::file_a
             InferredType::Lazy(_) => Some(InferredType::Unknown),
             _ => None,
         },
-        &mut rejoin_forced,
+        &mut |_| None,
     )
     .unwrap_or(InferredType::Unknown)
 }
@@ -5837,6 +5821,13 @@ impl ReducerRegistry {
             let parent_att = rekey(q.attachment, p);
             let sub_q = ladder.keep_arity(q.derive(&parent_att));
             let v = self.query_rec(bag, &sub_q, state);
+            // Classes that inherit from each other bring the walk back to a
+            // class it is already on. Where none of them defines the member
+            // that is no answer, not a value waiting on itself: solved as
+            // one it would have no value, and its reader never run.
+            if matches!(&*v, ReducedValue::Type(t) if t.is_unsolved_name()) && undefined_round(bag, ctx, rekey, ladder.owner, &parent_att) {
+                continue;
+            }
             if let std::ops::ControlFlow::Break(v) = rungs.offer(ladder, state, (*v).clone()) {
                 return v;
             }
@@ -7217,7 +7208,7 @@ impl ReducerRegistry {
             NodeMark::Crowded,
             order,
             &mut |n| n.is_crowded().then(|| force_top_with(n.clone(), order, &mut |l| self.force_lazy(bag, ctx, state, l))),
-            &mut rejoin_forced,
+            &mut |_| None,
         );
         let cuts = std::mem::replace(&mut state.open_effect().effect.cuts, outer_cuts);
         let low = std::mem::replace(&mut state.low_cut, outer_low);
@@ -9811,11 +9802,28 @@ fn class_defines(bag: &WitnessBag, ctx: &BagContext, att: &WitnessAttachment) ->
 /// Whether the class whose return `att` asks for, or any class above it,
 /// defines the callable.
 fn defined_up_from(bag: &WitnessBag, ctx: &BagContext, rekey: fn(&WitnessAttachment, String) -> WitnessAttachment, att: &WitnessAttachment) -> bool {
+    undefined_up_from(bag, ctx, rekey, att).is_none()
+}
+
+/// Whether the classes from the one `att` asks up come back round to `class`
+/// with none of them defining the callable.
+fn undefined_round(bag: &WitnessBag, ctx: &BagContext, rekey: fn(&WitnessAttachment, String) -> WitnessAttachment, class: &str, att: &WitnessAttachment) -> bool {
+    undefined_up_from(bag, ctx, rekey, att).is_some_and(|walked| walked.contains(class))
+}
+
+/// The class `att` asks and every class above it, where none of them defines
+/// the callable.
+fn undefined_up_from(
+    bag: &WitnessBag,
+    ctx: &BagContext,
+    rekey: fn(&WitnessAttachment, String) -> WitnessAttachment,
+    att: &WitnessAttachment,
+) -> Option<std::collections::HashSet<String>> {
     let mut seen = std::collections::HashSet::new();
     let mut ask = vec![att.clone()];
     while let Some(att) = ask.pop() {
         if class_defines(bag, ctx, &att) {
-            return true;
+            return None;
         }
         let WitnessAttachment::Member { owner, .. } = &att else { continue };
         if !seen.insert(owner.clone()) {
@@ -9824,7 +9832,7 @@ fn defined_up_from(bag: &WitnessBag, ctx: &BagContext, rekey: fn(&WitnessAttachm
         let parents = crate::model::file_analysis::parents_of(owner, ctx.package_parents, ctx.index.lookup(), ctx.app_surface_consumers);
         ask.extend(parents.into_iter().map(|p| rekey(&att, p)));
     }
-    false
+    Some(seen)
 }
 
 /// Where an edge with no read position asks a binding from: the end of the
@@ -10857,23 +10865,18 @@ impl ReducerRegistry {
                 continue;
             }
             if closed.is_empty() && !nothing.is_empty() {
-                // No answer is the join's identity, as the registry's folds
-                // drop an arm of the answer that answers nothing: an arm of
-                // it goes. An optional or a hope of it is none: the undef
-                // beside it is no proof the value is undef. Inside another
-                // unknown's equation it is the top, as every value holding
-                // it reads it (closed below): dropped there, a loop whose
-                // base is an exit that answered nothing would read as no
-                // value at all.
+                // An arm that answers nothing may be any value, so it joins
+                // as the top (closed below), as the fold of a sub's returns
+                // joins one: `return () unless $d; return other($d)` may
+                // hand back more than the empty list. Beside undef alone it
+                // leaves no answer, there as here: the undef is no proof the
+                // value is undef. Inside another unknown's equation it is
+                // the top too, or a loop whose base is an exit that answered
+                // nothing would read as no value at all.
                 let is_nothing = |x: &InferredType| matches!(x, InferredType::Pending { pass, so_far: None, part } if part.is_empty() && nothing.contains(pass));
-                let order = class_order(q);
                 let without_nothing = match &t {
-                    InferredType::Union(arms) if arms.iter().any(is_nothing) => {
-                        let rest: Vec<InferredType> = arms.iter().filter(|a| !is_nothing(a)).cloned().collect();
-                        Some(match crate::model::file_analysis::join_all(&rest, order) {
-                            Some(j) => j,
-                            None => arms.iter().find(|a| is_nothing(a)).cloned().unwrap_or(InferredType::Never),
-                        })
+                    InferredType::Union(arms) if arms.iter().any(is_nothing) && arms.iter().all(|a| is_nothing(a) || a.is_undef()) => {
+                        arms.iter().find(|a| is_nothing(a)).cloned()
                     }
                     InferredType::Optional(inner) if is_nothing(inner) => Some((**inner).clone()),
                     InferredType::Hopefully(inner) if is_nothing(inner) => Some((**inner).clone()),

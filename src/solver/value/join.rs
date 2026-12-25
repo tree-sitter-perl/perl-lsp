@@ -2867,16 +2867,9 @@ struct Rewrite<'f, K: Kinds> {
     /// By the shared list a node holds: each node met holding it (a node is
     /// more than its list, so the node is the key's second half) and what it
     /// rewrote to.
-    /// Keyed by whether the node stood inside a recursion's defs, where
-    /// its unions are gathered, not joined (`in_defs`).
-    done: crate::solver::HashMap<(usize, bool), Vec<(Value<K>, Option<Value<K>>)>>,
+    done: crate::solver::HashMap<usize, Vec<(Value<K>, Option<Value<K>>)>>,
     /// Each recursion rewritten, by its defs: what each def is now.
     recursions: crate::solver::HashMap<usize, Option<Vec<Value<K>>>>,
-    /// How many recursions' defs the rewrite stands inside: a def's arms
-    /// may hold its back-references, free there, which no join outside the
-    /// recursion's graph can read, so they are gathered as they are and
-    /// the defs settled again whole (`recanon`).
-    in_defs: u32,
 }
 
 impl<K: Kinds> v::Held<K> {
@@ -2890,9 +2883,7 @@ impl<K: Kinds> v::Held<K> {
                 if !rw.recursions.contains_key(&defs.addr()) {
                     // Shapes the rewrite made alike are one shape, so the
                     // recursion is settled again.
-                    rw.in_defs += 1;
                     let now = rewrite_all(defs, rw);
-                    rw.in_defs -= 1;
                     let now = now.map(|defs| super::recursion::recanon(&Shared::new(defs), r, rw.order));
                     rw.recursions.insert(defs.addr(), now);
                 }
@@ -2944,7 +2935,7 @@ impl<K: Kinds> Value<K> {
         pre: &mut dyn FnMut(&Value<K>) -> Option<Value<K>>,
         post: &mut dyn FnMut(&Value<K>) -> Option<Value<K>>,
     ) -> Option<Value<K>> {
-        self.rewrite_in(&mut Rewrite { order, only: None, pre, post, done: Default::default(), recursions: Default::default(), in_defs: 0 })
+        self.rewrite_in(&mut Rewrite { order, only: None, pre, post, done: Default::default(), recursions: Default::default() })
     }
 
     /// `rewrite` where only a node of mark `m` starts a change: a value grown
@@ -2957,7 +2948,7 @@ impl<K: Kinds> Value<K> {
         pre: &mut dyn FnMut(&Value<K>) -> Option<Value<K>>,
         post: &mut dyn FnMut(&Value<K>) -> Option<Value<K>>,
     ) -> Option<Value<K>> {
-        self.rewrite_in(&mut Rewrite { order, only: Some(m), pre, post, done: Default::default(), recursions: Default::default(), in_defs: 0 })
+        self.rewrite_in(&mut Rewrite { order, only: Some(m), pre, post, done: Default::default(), recursions: Default::default() })
     }
 
     fn rewrite_in(&self, rw: &mut Rewrite<K>) -> Option<Value<K>> {
@@ -2989,8 +2980,7 @@ impl<K: Kinds> Value<K> {
             T::HashWithKeys { keys, .. } if keys.nests() => Some(keys.addr()),
             T::Sequence(seq) if seq.slots().nests() => Some(seq.slots().addr()),
             _ => None,
-        }
-        .map(|k| (k, rw.in_defs > 0));
+        };
         if let Some(done) = shared.and_then(|k| rw.done.get(&k)).and_then(|met| met.iter().find(|(node, _)| node == self)) {
             return done.1.clone();
         }
@@ -3024,20 +3014,20 @@ impl<K: Kinds> Value<K> {
                 rewrite_all(args, rw).map(|args| T::Parametric(v::ParametricType::Instance { base: base.clone(), args }))
             }
             // Two arms the rewrite made alike are one arm.
-            T::Union(arms) => rewrite_all(arms, rw).map(|arms| match rw.in_defs {
-                n if n > 0 && arms.iter().any(refers_back) => gathered_arms(arms),
-                _ => join_all(&arms, rw.order).unwrap_or(Value::Unknown),
+            T::Union(arms) => rewrite_all(arms, rw).map(|arms| match arms.iter().any(refers_back) {
+                true => gathered_arms(arms),
+                false => join_all(&arms, rw.order).unwrap_or(Value::Unknown),
             }),
             // A wrapper over what the rewrite made a wrapped value is one
             // wrapper, spelled as the join spells it (`Open(Open(T))` is
             // `Open(T)`), as a union's alike arms are one arm.
-            T::Optional(t) => t.rewrite_in(rw).map(|t| match rw.in_defs {
-                n if n > 0 && refers_back(&t) => T::Optional(Box::new(t)),
-                _ => join(&t, &T::Undef, rw.order),
+            T::Optional(t) => t.rewrite_in(rw).map(|t| match refers_back(&t) {
+                true => T::Optional(Box::new(t)),
+                false => join(&t, &T::Undef, rw.order),
             }),
-            T::Open(t) => t.rewrite_in(rw).map(|t| match rw.in_defs {
-                n if n > 0 && refers_back(&t) => T::Open(Box::new(t)),
-                _ => join(&t, &T::Unknown, rw.order),
+            T::Open(t) => t.rewrite_in(rw).map(|t| match refers_back(&t) {
+                true => T::Open(Box::new(t)),
+                false => join(&t, &T::Unknown, rw.order),
             }),
             // Absence is a fact beside the value (`hoped`): a held value the
             // rewrite found untyped is still a part that may be missing.
@@ -3208,11 +3198,14 @@ const fn rewrite_memo_entry_bytes<K: Kinds>() -> u64 {
     (std::mem::size_of::<(Value<K>, Option<Value<K>>)>() + std::mem::size_of::<(usize, Vec<(Value<K>, Option<Value<K>>)>)>()) as u64
 }
 
-/// Whether `t`, a part of a recursion's def, may hold a reference back to
-/// the recursion: only its graph can join such a value. One closed inside a
-/// recursion of its own reads so too, and is left to the graph with them.
+/// Whether `t`, a part of a recursion's def, holds a reference back to the
+/// recursion, free there: only the recursion's graph can join such a value,
+/// so a rewrite gathers its arms as they are and the defs are settled again
+/// whole (`recanon`). Read off the value, never told by who rewrites it: a
+/// rewrite's own `pre` may rewrite a part again, and stands in no recursion
+/// it knows of.
 fn refers_back<K: Kinds>(t: &Value<K>) -> bool {
-    t.any_node(&mut |n| matches!(n, Value::RecVar(_)))
+    t.holds_mark(NodeMark::Back)
 }
 
 /// Arms gathered into one union without joining them: nested unions
