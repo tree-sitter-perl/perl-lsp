@@ -1332,12 +1332,17 @@ impl WitnessReducer for BranchArmFold {
 }
 
 /// The arms one arity band returns, joined: an `undef` arm makes the
-/// others `Optional`, and every arm `undef` is `undef`.
-fn join_band(arms: Vec<InferredType>, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<InferredType> {
-    let (undef, typed): (Vec<_>, Vec<_>) = arms.into_iter().partition(|t| matches!(t, InferredType::Undef));
+/// others `Optional`, and every arm `undef` is `undef`. One with no answer
+/// may return any value, so it leaves the band open beside the others.
+/// Beside `undef` alone it leaves no answer, as `SymbolReturnArmFold` does:
+/// the undef is no proof the value is undef.
+fn join_band(arms: Vec<Option<InferredType>>, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<InferredType> {
+    let open = arms.iter().any(Option::is_none);
+    let (undef, mut typed): (Vec<_>, Vec<_>) = arms.into_iter().flatten().partition(|t| t.is_undef());
     if typed.is_empty() {
-        return (!undef.is_empty()).then_some(InferredType::Undef);
+        return undef.into_iter().next().filter(|_| !open);
     }
+    typed.extend(open.then_some(InferredType::Unknown));
     crate::model::file_analysis::join_return_arms(&typed, !undef.is_empty(), order)
 }
 
@@ -2100,9 +2105,8 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
             // fall-through the picked one already left by.
             let band = |picked: Option<ArgGuard>| {
                 let Some(picked) = picked else { return otherwise() };
-                let arms: Option<Vec<InferredType>> =
-                    branches.iter().filter(|(g, _)| *g == picked).map(|(_, sub)| eval_return_expr(sub, q)).collect();
-                join_band(arms?, class_order(q))
+                let arms = branches.iter().filter(|(g, _)| *g == picked).map(|(_, sub)| eval_return_expr(sub, q)).collect();
+                join_band(arms, class_order(q))
             };
             // A call past an unmeasured list may take the branch of any count
             // it may have, so what each returns joins. One nothing types
@@ -2111,11 +2115,7 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
                 [] => {}
                 [picked] => return band(picked),
                 ref several => {
-                    let bands: Vec<_> = several.iter().map(|g| band(*g)).collect();
-                    if bands.iter().all(Option::is_none) {
-                        return None;
-                    }
-                    return join_band(bands.into_iter().map(|t| t.unwrap_or(InferredType::Unknown)).collect(), class_order(q));
+                    return join_band(several.iter().map(|g| band(*g)).collect(), class_order(q));
                 }
             }
             // No call asks (introspection / class-keyed lookup with no
@@ -2128,10 +2128,8 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
             // 2026-12-10): answer a case term over arity, one arm per band
             // (`0 args: String; 1+: Mojo::Parameters`), once the receiver
             // algebra's case terms exist. Owner: array-types stack.
-            for (guard, sub) in branches {
-                if matches!(guard, ArgGuard::Any) {
-                    return eval_return_expr(sub, q);
-                }
+            if branches.iter().any(|(guard, _)| matches!(guard, ArgGuard::Any)) {
+                return band(Some(ArgGuard::Any));
             }
             // A sub with one arm is asked for that arm (a Mojo writer).
             if let [(_, only)] = &branches[..] {

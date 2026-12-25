@@ -99,7 +99,9 @@ order, and the first guard that admits it is the band. Every arm under
 that same guard can return at that arity (`return undef unless $h; return
 join …` after one arity exit), so they join: an `undef` arm (`return;`,
 `return undef`, `return ()`, minted as `Concrete(Undef)`) makes the rest
-`Optional`, and an arm that does not type leaves the band with no answer.
+`Optional`. An arm that does not type may return any value, so it leaves
+the band open beside the others, and with no answer beside `undef` alone.
+The returns no count selects are all `Any` arms, and join the same way.
 A broader guard further down is a fall-through the band's arms already
 left by, so it does not join.
 

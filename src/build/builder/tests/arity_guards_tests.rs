@@ -269,3 +269,15 @@ fn a_last_if_on_the_argument_count_returns_the_branch_the_call_takes() {
 fn a_setter_whose_last_statement_is_the_object_returns_it() {
     assert_eq!(last_statement("return $self->{x} unless @_ > 1; $self->{x} = 4; $self").as_deref(), Some("L"));
 }
+
+#[test]
+fn every_return_past_an_argument_count_test_is_an_answer() {
+    assert_eq!(last_statement("return 4 if @_ > 2; return 'x' if $u; return $self;").as_deref(), Some("String|L"));
+}
+
+#[test]
+fn a_return_nothing_types_beside_undef_past_a_count_test_is_unknown() {
+    // `undef` alone made a test of what the sub returns read as one that
+    // never holds.
+    assert_eq!(last_statement("return 4 if @_ > 2; return $self->{v}->g(1) if $u; return undef;").as_deref(), Some("unknown"));
+}
