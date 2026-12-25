@@ -64,9 +64,26 @@ impl<'a> CandidateSet<'a> {
                         }
                     }
                 }
+                match &mut r {
+                    Some(ResolvedTarget::Target(t)) => self.in_program(t),
+                    Some(ResolvedTarget::Group { members, .. }) => {
+                        members.iter_mut().for_each(|m| self.in_program(&mut m.target))
+                    }
+                    Some(ResolvedTarget::Local) | None => {}
+                }
                 r
             })
             .as_ref()
+    }
+
+    /// Say whose `main` a target of `main` is in: the origin's.
+    fn in_program(&self, target: &mut TargetRef) {
+        if target.kind.package().is_some_and(|p| target.names.root_package.as_deref() == Some(p)) {
+            target.main_of = Some(MainOf {
+                file: self.origin_key.clone(),
+                program: self.scoped.as_ref().and_then(|s| s.program()),
+            });
+        }
     }
 
     /// The set-level visibility for a `Target` resolution: the override when
@@ -294,7 +311,8 @@ impl<'a> CandidateSet<'a> {
         };
         for owner in owners.iter() {
             match super::identity::key_target(new, owner, analysis) {
-                Some(t) => {
+                Some(mut t) => {
+                    self.in_program(&mut t);
                     if let Some(loc) = refs_to(self.files, self.module_index, &t, RoleMask::EDITABLE).into_iter().next() {
                         return Some(at(&loc.key, loc.span, owner));
                     }

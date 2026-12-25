@@ -375,6 +375,11 @@ fn collect_diagnostics_once(
         best
     };
 
+    // The file's own view of the index: which other files share its `main`
+    // is a question only the asker's scope answers.
+    let path = analysis.origin().map(crate::util::canonical_path::CanonicalPath::resolve);
+    let scoped = crate::index::resolve::origin_scope(module_index, analysis, path.as_ref());
+
     let _g_fn = crate::util::ghost_stats::ScopedNs::start("diag.2_unresolved_fn_loop");
     for r in analysis.refs() {
         if !matches!(r.kind, RefKind::FunctionCall { .. }) {
@@ -442,6 +447,8 @@ fn collect_diagnostics_once(
                     ..Default::default()
                 });
             }
+            // Another file declares it in this call's package.
+            None if analysis.deferred_call_package(r, Some(&scoped)).is_some() => continue,
             None => {
                 // Search ALL cached modules for this function.
                 let exporters = module_index.find_exporters(name);

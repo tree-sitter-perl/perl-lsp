@@ -216,6 +216,8 @@ pub(crate) use index_core::{load_kept_map, read_and_keep};
 pub(crate) use index_core::strip_import_copy_one;
 
 mod file_records;
+mod package_fill;
+pub(crate) mod load_graph;
 pub(crate) use file_records::{FileRecords, PlacedAs};
 mod gated_views;
 mod lookup;

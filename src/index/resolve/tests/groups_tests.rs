@@ -447,58 +447,6 @@ fn package_var_rename_writes_the_name_past_a_typed_sigil() {
     assert!(edits.iter().all(|(_, text)| text == "verbose"), "{edits:?}");
 }
 
-/// A `main` package global unifies its spellings *within its file* — decl, bare
-/// reads, `$main::x`, `$::x` all rename together — but stays FILE-LOCAL: `main`
-/// is the shared namespace of unrelated package-less scripts, so it resolves to
-/// a flat origin-file `Group`, not a cross-file `PackageVar` (which would sweep
-/// a different script's `main::x`). See the entrypoint-analysis note in resolve.
-#[test]
-fn package_var_main_global_is_file_local_group() {
-    let src = "our $gv = 1;\nprint $gv;\nsub f { return $gv + 1 }\nprint $main::gv;\nprint $::gv;\n";
-    let fa = parse(src);
-    let ResolvedTarget::Group { local_spans, members, .. } =
-        resolve_symbol(&fa, tree_sitter::Point { row: 0, column: 5 }, None).unwrap()
-    else {
-        panic!("a `main` global should resolve to a file-local Group, not a cross-file target")
-    };
-    assert!(members.is_empty(), "a flat package-var group has no projection members");
-    let mut rows: Vec<usize> = local_spans.iter().map(|s| s.start.row).collect();
-    rows.sort_unstable();
-    // decl(0) + bare $gv(1) + bare $gv in sub(2) + $main::gv(3) + $::gv(4).
-    assert_eq!(rows, vec![0, 1, 2, 3, 4], "every in-file spelling renames: {local_spans:?}");
-}
-
-/// Two unrelated package-less scripts both declare `our $config` (both in
-/// `main`). Renaming one must NOT rewrite the other — `main` globals are
-/// file-local until entrypoint analysis can prove two files are one program.
-#[test]
-fn package_var_main_global_does_not_cross_scripts() {
-    let store = OpenDocs::new();
-    let idx = crate::index::module_index::ModuleIndex::new_for_test();
-    let a = PathBuf::from("/tmp/pvm_a.pl");
-    let b = PathBuf::from("/tmp/pvm_b.pl");
-    let a_src = "our $config = 1;\nprint $config;\n";
-    idx.insert_workspace_for_test(a.clone(), parse(a_src));
-    idx.insert_workspace_for_test(b.clone(), parse("our $config = 2;\nprint $config;\n"));
-
-    let a_fa = idx.workspace_file_for_test(&a).unwrap();
-    let ResolvedTarget::Group { local_spans, pinned_spans, members, .. } =
-        resolve_symbol(&a_fa, tree_sitter::Point { row: 0, column: 5 }, None).unwrap()
-    else {
-        panic!("main global should be a file-local Group")
-    };
-    let edits = group_rename_edits(
-        &store, Some(&idx), &FileKey::Path(crate::util::canonical_path::CanonicalPath::resolve(a.clone())), &local_spans, &pinned_spans, &members, "settings",
-        RoleMask::EDITABLE,
-    )
-    .expect("no union sites");
-    assert!(
-        edits.iter().all(|(l, _)| matches!(&l.key, FileKey::Path(p) if *p == crate::util::canonical_path::CanonicalPath::resolve(&a))),
-        "rename must stay in a.pl, never touch b.pl: {edits:?}",
-    );
-    assert_eq!(edits.len(), 2, "a.pl decl + bare read only: {edits:?}");
-}
-
 /// `OverrideScope` toggle: a method overridden in a child resolves to the
 /// whole override family under `Hierarchy` (the default IDE refactor) but only
 /// its own dispatch chain under `Dispatch`. Membership is edge-gated (`@ISA`),
@@ -582,7 +530,7 @@ fn test_renaming_import_remote_joins_source_alias_stays_local() {
         names: crate::model::conventions::PERL_SPELLINGS,
         name: "beta".to_string(),
         kind: TargetKind::Sub { package: Some("Exp".to_string()) },
-        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), main_of: None, bare_constant: false, member_kind: None,
     };
     let src_refs = refs_to(&store, Some(&idx), &src, RoleMask::EDITABLE);
     assert!(hit(&src_refs, &exp), "source def missing: {:?}", src_refs);
@@ -593,7 +541,7 @@ fn test_renaming_import_remote_joins_source_alias_stays_local() {
         names: crate::model::conventions::PERL_SPELLINGS,
         name: "rb".to_string(),
         kind: TargetKind::Sub { package: Some("Consumer".to_string()) },
-        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), main_of: None, bare_constant: false, member_kind: None,
     };
     let alias_refs = refs_to(&store, Some(&idx), &alias, RoleMask::EDITABLE);
     assert!(hit(&alias_refs, &cons), "alias `-as` value + call missing: {:?}", alias_refs);
@@ -1259,7 +1207,7 @@ fn test_event_handler_refs_mark_folded_site_non_rewritable() {
             name: "connect".to_string(),
             qualifier: None,
         },
-        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), main_of: None, bare_constant: false, member_kind: None,
     };
     assert!(target.supports_cross_file_rename(), "Handler renames cross-file now");
 
@@ -1494,7 +1442,7 @@ fn test_implementations_of_role_requires_fans_out_to_composers() {
         names: crate::model::conventions::PERL_SPELLINGS,
         name: "fetch".to_string(),
         kind: TargetKind::Method { class: "My::Role".to_string() },
-        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), main_of: None, bare_constant: false, member_kind: None,
     };
     let origin = parse("package Probe;\n1;\n");
     let results = implementations_of(&origin, Some(&idx), &target);
@@ -1548,7 +1496,7 @@ fn test_implementations_finds_mixin_sibling_override() {
         names: crate::model::conventions::PERL_SPELLINGS,
         name: "save".to_string(),
         kind: TargetKind::Method { class: "Base".to_string() },
-        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), main_of: None, bare_constant: false, member_kind: None,
     };
     let origin = parse("package Probe;\n1;\n");
     let files: Vec<String> = implementations_of(&origin, Some(&idx), &target)
@@ -1658,7 +1606,7 @@ fn test_implementations_on_sub_decl_target_finds_overrides() {
         names: crate::model::conventions::PERL_SPELLINGS,
         name: "save".to_string(),
         kind: TargetKind::Sub { package: Some("Base".to_string()) },
-        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), main_of: None, bare_constant: false, member_kind: None,
     };
     let origin = parse("package Probe;\n1;\n");
     let files: Vec<String> = implementations_of(&origin, Some(&idx), &target)

@@ -1,0 +1,146 @@
+//! `main` is one package per program: what a script and the files it loads
+//! share, and what two scripts that never load each other do not.
+
+use super::*;
+use crate::index::module_index::ModuleIndex;
+use crate::lsp::symbols::collect_diagnostics;
+use crate::util::canonical_path::CanonicalPath;
+use tower_lsp::lsp_types::NumberOrString;
+
+struct Project {
+    index: ModuleIndex,
+    files: Vec<(CanonicalPath, &'static str)>,
+}
+
+impl Project {
+    fn of(files: &[(&str, &'static str)]) -> Project {
+        let index = ModuleIndex::new_for_test();
+        for (path, source) in files {
+            index.insert_workspace_for_test(PathBuf::from(path), Self::parsed(path, source));
+        }
+        Project { index, files: files.iter().map(|(p, s)| (CanonicalPath::resolve(p), *s)).collect() }
+    }
+
+    fn parsed(path: &str, source: &str) -> FileAnalysis {
+        let mut analysis = parse(source);
+        analysis.set_origin(Some(std::path::Path::new(path)));
+        analysis
+    }
+
+    fn source(&self, path: &str) -> &'static str {
+        let path = CanonicalPath::resolve(path);
+        self.files.iter().find(|(p, _)| *p == path).unwrap().1
+    }
+
+    /// The projections at the first `token` in `path`.
+    fn at<T>(&self, path: &str, token: &str, read: impl Fn(&CandidateSet<'_>) -> T) -> T {
+        let source = self.source(path);
+        let byte = source.find(token).unwrap();
+        let row = source[..byte].matches('\n').count();
+        let column = byte - source[..byte].rfind('\n').map_or(0, |n| n + 1);
+        let analysis = Self::parsed(path, source);
+        let store = OpenDocs::new();
+        let key = FileKey::Path(CanonicalPath::resolve(path));
+        read(&resolve(&store, &analysis, key, tree_sitter::Point { row, column }, Some(&self.index), OverrideScope::Hierarchy))
+    }
+
+    fn files_of(sites: Vec<RefLocation>) -> Vec<String> {
+        let mut files: Vec<String> =
+            sites.iter().map(|s| s.key.canonical_path().unwrap().file_name().unwrap().to_str().unwrap().to_string()).collect();
+        files.dedup();
+        files
+    }
+
+    fn references(&self, path: &str, token: &str) -> Vec<String> {
+        Self::files_of(self.at(path, token, |set| set.references()))
+    }
+
+    fn renamed(&self, path: &str, token: &str) -> Vec<String> {
+        Self::files_of(self.at(path, token, |set| {
+            set.rename_edits("fresh").unwrap().into_iter().map(|(site, _)| site).collect()
+        }))
+    }
+
+    /// The functions `path` calls that nothing it can see declares.
+    fn unknown(&self, path: &str) -> Vec<String> {
+        let analysis = Self::parsed(path, self.source(path));
+        collect_diagnostics(&analysis, &self.index, Default::default())
+            .into_iter()
+            .filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "unresolved-function"))
+            .map(|d| d.message.split('\'').nth(1).unwrap().to_string())
+            .collect()
+    }
+}
+
+/// Two programs with a `helper` each; the second is run in two files.
+fn two_scripts() -> Project {
+    Project::of(&[
+        ("/two/bin/report.pl", "our $verbose = 1;\nsub helper { $main::verbose }\nhelper();\n"),
+        ("/two/cron/clean.pl", "require './steps.pl';\nour $verbose = 0;\nhelper();\nsweep();\n"),
+        ("/two/cron/steps.pl", "sub helper { $main::verbose }\nsub sweep { helper() }\n1;\n"),
+    ])
+}
+
+#[test]
+fn a_name_in_main_is_never_renamed_in_another_program() {
+    let p = two_scripts();
+    assert_eq!(p.renamed("/two/bin/report.pl", "helper"), ["report.pl"]);
+    assert_eq!(p.renamed("/two/bin/report.pl", "$verbose"), ["report.pl"]);
+    assert_eq!(p.renamed("/two/cron/clean.pl", "helper"), ["clean.pl", "steps.pl"]);
+    assert_eq!(p.renamed("/two/cron/clean.pl", "$verbose"), ["clean.pl", "steps.pl"]);
+    assert_eq!(p.references("/two/cron/steps.pl", "helper"), ["clean.pl", "steps.pl"]);
+}
+
+#[test]
+fn a_function_of_main_is_known_across_the_files_of_its_program_only() {
+    let p = Project::of(&[
+        ("/fn/run.pl", "do \"$dir/parts/$part.pm\";\nstart();\nabsent();\n"),
+        ("/fn/parts/a.pm", "package main;\nsub start { finish() }\n1;\n"),
+        ("/fn/parts/b.pm", "sub finish { 1 }\n1;\n"),
+        ("/fn/other.pl", "start();\n"),
+    ]);
+    assert_eq!(p.unknown("/fn/run.pl"), ["absent"]);
+    // Two parts of one program, neither of which loads the other.
+    assert_eq!(p.unknown("/fn/parts/a.pm"), [""; 0]);
+    assert_eq!(p.unknown("/fn/other.pl"), ["start"]);
+
+    let landed = p.at("/fn/parts/a.pm", "finish", |set| set.definitions());
+    assert_eq!(Project::files_of(landed), ["b.pm"]);
+    assert!(p.at("/fn/other.pl", "start", |set| set.definitions()).is_empty());
+}
+
+#[test]
+fn a_library_two_programs_load_is_renamed_in_both() {
+    let p = Project::of(&[
+        ("/lib2/a.pl", "require './web.pl';\nheader();\nlocal_a();\nsub local_a { 1 }\n"),
+        ("/lib2/b.pl", "require './web.pl';\nheader();\nlocal_a();\n"),
+        ("/lib2/web.pl", "sub header { 1 }\n1;\n"),
+        ("/lib2/c.pl", "sub header { 2 }\nheader();\n"),
+    ]);
+    // From one caller: leaving the other out would break it.
+    assert_eq!(p.renamed("/lib2/a.pl", "header"), ["a.pl", "b.pl", "web.pl"]);
+    // What a script declares for itself stays its own.
+    assert_eq!(p.renamed("/lib2/a.pl", "local_a"), ["a.pl"]);
+    assert_eq!(p.unknown("/lib2/b.pl"), ["local_a"]);
+}
+
+/// With nothing to say what runs together, a file is alone.
+#[test]
+fn every_spelling_of_a_main_variable_renames_in_its_file() {
+    let src = "our $gv = 1;\nprint $gv;\nsub f { return $gv + 1 }\nprint $main::gv;\nprint $::gv;\n";
+    let analysis = parse(src);
+    let store = OpenDocs::new();
+    let set = resolve(&store, &analysis, FileKey::Path(CanonicalPath::fixture("/gv/a.pl")), tree_sitter::Point { row: 0, column: 5 }, None, OverrideScope::Hierarchy);
+    let mut rows: Vec<usize> = set.highlights().iter().map(|h| h.span.start.row).collect();
+    rows.sort_unstable();
+    assert_eq!(rows, [0, 1, 2, 3, 4]);
+}
+
+#[test]
+fn a_named_package_is_one_package_in_every_program() {
+    let p = Project::of(&[
+        ("/named/a.pl", "package Shop;\nsub price { 1 }\npackage main;\nShop::price();\n"),
+        ("/named/b.pl", "Shop::price();\n"),
+    ]);
+    assert_eq!(p.renamed("/named/a.pl", "price"), ["a.pl", "b.pl"]);
+}

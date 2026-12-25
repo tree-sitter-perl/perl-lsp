@@ -504,12 +504,18 @@ impl ModuleIndex {
         name: &str,
     ) -> Option<Arc<CachedModule>> {
         use std::ops::ControlFlow;
+        // `main` is no module: nothing imports from it or re-exports it, and
+        // which files' `main` the asker shares is the asker's scope to say
+        // (`CrossFileLookup::declaring_files`).
+        if entry == crate::model::conventions::PERL_ROOT_PACKAGE {
+            return None;
+        }
         let mut found = None;
         self.for_each_reexport_module(std::iter::once(entry.to_string()), |cached| {
             use crate::model::file_analysis::CrossFileLookup;
-            // A name every package shares (`main`) has hundreds of
-            // candidates, and rehydrating each to ask evicts the LRU's
-            // working set: the rows rule a file out without a decode.
+            // A name many files register under has many candidates, and
+            // rehydrating each to ask evicts the LRU's working set: the
+            // rows rule a file out without a decode.
             if !self.candidate_may_name(cached, name) {
                 crate::util::ghost_stats::count("defining.candidate_prefiltered");
                 return ControlFlow::Continue(());
