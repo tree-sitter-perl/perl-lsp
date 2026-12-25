@@ -4,18 +4,28 @@
 //! Rows live on disk only. A read is one point lookup; a recorded row is
 //! written at once, so no run has to remember to flush, and a reader in the
 //! same run finds it the next time the key is asked. What stays in memory is
-//! the set of keys being solved now, so two asks never solve one key at once.
+//! which thread is solving which key, so an ask beneath a key's own solve
+//! follows it live. Another thread's ask solves the key too: what it would
+//! follow live is many times what the row costs.
 
 use crate::model::witnesses::solver::stored::{StoredKey, StoredRow};
 use dashmap::DashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::thread::ThreadId;
 
 type Load = Box<dyn Fn(&Path, &StoredKey) -> Option<(u64, StoredRow)> + Send + Sync>;
 type Save = Box<dyn Fn(&Path, &StoredKey, u64, &StoredRow) -> bool + Send + Sync>;
 
+/// One thread's solve of one key.
+type Solve = (ThreadId, PathBuf, StoredKey);
+
+fn solve_here(path: &Path, key: &StoredKey) -> Solve {
+    (std::thread::current().id(), path.to_path_buf(), key.clone())
+}
+
 pub struct StoredRows {
-    recording: DashMap<(PathBuf, StoredKey), ()>,
+    recording: DashMap<Solve, ()>,
     load: Load,
     save: Save,
 }
@@ -43,13 +53,15 @@ impl StoredRows {
         Some(Arc::new(row))
     }
 
-    /// Whether this ask solves `key`: no valid row, and no other ask is
-    /// solving it.
+    /// Whether this ask solves `key`: no valid row, and it is not asked
+    /// beneath its own solve. A solve elsewhere is not waited for, as each
+    /// of two threads could hold the row the other waits for.
     pub fn reserve(&self, path: &Path, key: &StoredKey, fingerprint: u64) -> bool {
-        if self.recording.contains_key(&(path.to_path_buf(), key.clone())) || self.get(path, key, fingerprint).is_some() {
+        let solve = solve_here(path, key);
+        if self.recording.contains_key(&solve) || self.get(path, key, fingerprint).is_some() {
             return false;
         }
-        self.recording.insert((path.to_path_buf(), key.clone()), ()).is_none()
+        self.recording.insert(solve, ()).is_none()
     }
 
     /// Keep what a reserved ask solved, and release the key.
@@ -57,6 +69,26 @@ impl StoredRows {
         if row.about_the_file() && !(self.save)(path, key, fingerprint, &row) {
             crate::util::ghost_stats::count("storedrow.save_refused");
         }
-        self.recording.remove(&(path.to_path_buf(), key.clone()));
+        self.recording.remove(&solve_here(path, key));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::witnesses::{ArgCount, ConclusionKey};
+
+    /// Beneath its own solve a key is followed live, or it never ends.
+    /// Another thread's ask, made while the first still solves, solves it too.
+    #[test]
+    fn only_the_thread_solving_a_key_is_refused_it() {
+        let rows = StoredRows::new(|_, _| None, |_, _, _, _| true);
+        let path = Path::new("/t/Big.pm");
+        let key = StoredKey { key: ConclusionKey::returns_of("Big", "new"), receiver: true, nargs: 0, gives: Vec::new(), arity: ArgCount::NoCall, demand: None };
+        assert!(rows.reserve(path, &key, 1));
+        assert!(!rows.reserve(path, &key, 1), "asked beneath its own solve");
+        assert!(std::thread::scope(|s| s.spawn(|| rows.reserve(path, &key, 1)).join().unwrap()), "asked by another thread");
+        rows.record(path, &key, 1, StoredRow::Nothing);
+        assert!(rows.reserve(path, &key, 1), "solved and refused by the store: solved again");
     }
 }
