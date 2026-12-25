@@ -10841,23 +10841,18 @@ impl ReducerRegistry {
                 continue;
             }
             if closed.is_empty() && !nothing.is_empty() {
-                // No answer is the join's identity, as the registry's folds
-                // drop an arm of the answer that answers nothing: an arm of
-                // it goes. An optional or a hope of it is none: the undef
-                // beside it is no proof the value is undef. Inside another
-                // unknown's equation it is the top, as every value holding
-                // it reads it (closed below): dropped there, a loop whose
-                // base is an exit that answered nothing would read as no
-                // value at all.
+                // An arm that answers nothing may be any value, so it joins
+                // as the top (closed below), as the fold of a sub's returns
+                // joins one: `return () unless $d; return other($d)` may
+                // hand back more than the empty list. Beside undef alone it
+                // leaves no answer, there as here: the undef is no proof the
+                // value is undef. Inside another unknown's equation it is
+                // the top too, or a loop whose base is an exit that answered
+                // nothing would read as no value at all.
                 let is_nothing = |x: &InferredType| matches!(x, InferredType::Pending { pass, so_far: None, part } if part.is_empty() && nothing.contains(pass));
-                let order = class_order(q);
                 let without_nothing = match &t {
-                    InferredType::Union(arms) if arms.iter().any(is_nothing) => {
-                        let rest: Vec<InferredType> = arms.iter().filter(|a| !is_nothing(a)).cloned().collect();
-                        Some(match crate::model::file_analysis::join_all(&rest, order) {
-                            Some(j) => j,
-                            None => arms.iter().find(|a| is_nothing(a)).cloned().unwrap_or(InferredType::Never),
-                        })
+                    InferredType::Union(arms) if arms.iter().any(is_nothing) && arms.iter().all(|a| is_nothing(a) || a.is_undef()) => {
+                        arms.iter().find(|a| is_nothing(a)).cloned()
                     }
                     InferredType::Optional(inner) if is_nothing(inner) => Some((**inner).clone()),
                     InferredType::Hopefully(inner) if is_nothing(inner) => Some((**inner).clone()),

@@ -4604,3 +4604,14 @@ fn a_bare_call_reads_the_imported_sub_past_another_packages_namesake() {
     let shown = fa.signatures_for_call("schema", false, None, at, Some(&idx));
     assert_eq!(shown[0].params[0].name, "$real");
 }
+
+/// `return () unless $d; return other($d)`, where nothing types `other`: read
+/// from another file the list may still hold anything, not only be empty.
+#[test]
+fn a_return_nothing_types_opens_the_list_another_file_reads() {
+    let l = parse_source_to_cached("package L;\nsub items { my ($d) = @_; return () unless $d; return other($d) }\n1;\n", "L");
+    let (item, _) = read_through_rows(&[&l], "use L;\nmy @m = L::items(1);\nmy $x = $m[0];\n1;\n", "$x", tree_sitter::Point::new(3, 0));
+    assert_eq!(item, Some(InferredType::Unknown));
+    let (list, _) = read_through_rows(&[&l], "use L;\nmy @m = L::items(1);\n1;\n", "@m", tree_sitter::Point::new(2, 0));
+    assert_eq!(list.map(|t| crate::model::file_analysis::format_inferred_type(&t)).as_deref(), Some("Sequence<unknown…>"));
+}
