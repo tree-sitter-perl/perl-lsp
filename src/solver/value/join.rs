@@ -1395,6 +1395,12 @@ impl<K: Kinds> Value<K> {
         self.holds_mark(NodeMark::Invocant)
     }
 
+    /// Whether the value is a method's own invocant, of its class or any
+    /// below.
+    pub fn is_invocant(&self) -> bool {
+        matches!(self.defined_part(), Some(Value::FirstParam { .. }))
+    }
+
     /// Whether the value is, or holds, an invocant of `class`.
     pub fn names_invocant_of(&self, class: &str) -> bool {
         let mut named = false;
