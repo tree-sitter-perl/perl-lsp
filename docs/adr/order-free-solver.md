@@ -221,11 +221,18 @@ lays on it only what depends on it:
   (`Step::UnderKey`): nothing where the key is missing, and nothing of the
   slot's other arms, which the write does not go into.
 - **Writes to one place that is no named key are one write** of either value.
+- **Writes at the places of a list are writes at one place** (`one_place_each`).
+  One past the first place finds nothing there and makes a list of unknown
+  length, so `S` holds one, and a write lands on every place of that list,
+  whichever it names.
+- **Writes under named keys of one list place are one hash there**, joined in
+  as one value.
 - **A write that makes nothing** (a `delete`, an escape) is laid on `S`,
   those alike but for the key as one.
 
 The first three are proved the same least `S` (Lean: Relay.lean, on the laws
-of a hash's join it lists, which our code is tested for and not proved).
+of a hash's join it lists, which our code is tested for and not proved). The
+two for lists are tested alone.
 
 ## Costs
 
