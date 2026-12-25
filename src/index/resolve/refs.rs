@@ -595,18 +595,19 @@ pub(super) fn retrieval_keys(target: &TargetRef) -> Vec<String> {
 /// the rows-axes view (`refs_present` — refs + symbols, bag not promised),
 /// upgraded to `whole_present` only when some name-matching ref's verdict
 /// isn't baked (`Ref::match_verdict_baked`) — those are exactly the matcher
-/// arms that re-derive through the file's witness bag at query time
-/// (unstamped method-call invocants, unowned hash keys), and a bag-stripped
-/// view would silently drop their sites. Handler targets additionally
+/// arms that re-derive through the file's witness bag at query time (a
+/// receiver that is a value, an unowned hash key), and a bag-stripped view
+/// would silently drop their sites. A receiver the source spells as a class
+/// (`receiver_is_spelled`) reads no bag. Handler targets additionally
 /// resolve receiver-gated dispatch candidates through the bag, so any file
 /// carrying provisional dispatches takes the whole view for them, as does
 /// a qualified Handler target in a file declaring a qualified handler of
 /// the name: its qualifier is read off the marked value through the bag.
 ///
 /// The pre-scan runs on the rows view's OWN refs, so the upgrade decision
-/// can never miss a row the matcher would see. Cost model: verdict-baked
-/// files (the vast majority) cache bag-stripped at ~half the bytes, so the
-/// walk's working set fits the LRU instead of cycling it.
+/// can never miss a row the matcher would see. A file that needs no upgrade
+/// caches bag-stripped at ~half the bytes, and whole copies past the LRU's
+/// cap are decoded again by every walk.
 pub(super) fn matcher_view(
     idx: &dyn CrossFileLookup,
     cached: &std::sync::Arc<crate::model::file_analysis::CachedModule>,
@@ -630,6 +631,7 @@ pub(super) fn matcher_view(
                     && (r.unqualified_target_name(view.names()) == target.name
                         || (r.constructs() && !target.constructed_classes.is_empty()))
                     && !r.match_verdict_baked()
+                    && !view.receiver_is_spelled(r)
             }),
         TargetKind::HashKeyOfSub { .. }
         | TargetKind::HashKeyOfInput { .. }
@@ -660,6 +662,8 @@ pub(super) fn matcher_view(
             | TargetKind::InternalHashKey { .. } => "refs.upgrade_by.hashkey",
             _ => "refs.upgrade_by.other",
         });
+        // The whole copy is completed from this one when nobody else holds it.
+        drop(view);
         return idx.whole_present(cached);
     }
     crate::util::ghost_stats::count("refs.matcher_rows_view");

@@ -168,5 +168,21 @@ pub fn origin_scope<'a>(
     )
 }
 
+/// The scope the matcher types `scanned`'s sites under. Where class names
+/// are identities by the time they are looked up, what one means is the same
+/// in every file, so a walk's files share one scope and the answers under
+/// it; a file scoped by its include closure or its search path keeps its own.
+pub(super) fn matching_scope<'a>(
+    idx: &'a dyn CrossFileLookup,
+    scanned: &FileAnalysis,
+    path: &crate::util::canonical_path::CanonicalPath,
+) -> crate::model::file_analysis::ScopedLookup<'a> {
+    use crate::model::file_analysis::PackVisibility;
+    match crate::build::language_driver::LanguageRegistry::pack_visibility(&scanned.language) {
+        PackVisibility::NameKeyed => crate::model::file_analysis::ScopedLookup::for_identities(idx, scanned.names()),
+        PackVisibility::Host | PackVisibility::IncludePaths => origin_scope(idx, scanned, Some(path)),
+    }
+}
+
 #[cfg(test)]
 mod tests;

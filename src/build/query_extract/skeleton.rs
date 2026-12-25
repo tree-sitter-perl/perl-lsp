@@ -1044,6 +1044,8 @@ impl SkeletonAnalysis {
         // The class each `@receiver.*` token names, by its node: its value's
         // class where no call says otherwise.
         let mut receiver_class: Vec<Option<String>> = vec![None; self.exprs as usize];
+        // Of those, the receivers whose token can be nothing but that class.
+        let mut names_class = vec![false; self.exprs as usize];
         // Writeback-lite: route method returns through Member so
         // `box.getInner().` chains, inherited returns, and cross-file all
         // resolve via the SAME chase Perl uses — no bypass. Declared
@@ -1272,6 +1274,7 @@ impl SkeletonAnalysis {
                 };
                 let Some(class) = class else { continue };
                 receiver_class[r.expr.index()] = Some(class.clone());
+                names_class[r.expr.index()] = !r.object && r.names.is_one_class();
                 bag.push(Witness {
                     attachment: WA::Expr(r.span),
                     source: WitnessSource::Builder("receiver_class".into()),
@@ -1655,6 +1658,12 @@ impl SkeletonAnalysis {
         // declares carries the names it may be, for the registry to ask
         // across files (`WitnessPayload::FreeValue`).
         let mut constant_reads: Vec<crate::model::witnesses::Witness> = Vec::new();
+        let receiver_of = |recv: &SkelReceiver| {
+            match receiver_class[recv.expr.index()].as_ref().filter(|_| names_class[recv.expr.index()]) {
+                Some(class) => crate::model::conventions::Invocant::naming_class(&source[recv.bytes.clone()], class.clone()),
+                None => places.receiver(recv, &source, &valued),
+            }
+        };
         let minted: Vec<(crate::model::file_analysis::Ref, &SkelRef)> = self
             .refs
             .iter()
@@ -1723,7 +1732,7 @@ impl SkeletonAnalysis {
                             .access(recv.expr, &valued)
                             .or_else(|| places.access(recv.expr, &tracked))
                             .map(Box::new);
-                        let invocant = places.receiver(recv, &source, &valued);
+                        let invocant = receiver_of(recv);
                         RefKind::FieldAccess {
                             invocant,
                             invocant_span: Some(recv.span),
@@ -1738,7 +1747,7 @@ impl SkeletonAnalysis {
                     // flow from it.
                     RefCap::MemberCall => {
                         let recv = r.receiver.as_ref()?;
-                        let invocant = places.receiver(recv, &source, &valued);
+                        let invocant = receiver_of(recv);
                         RefKind::MethodCall {
                             invocant,
                             invocant_span: Some(recv.span),

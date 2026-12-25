@@ -10,15 +10,15 @@ use crate::index::resolve::{resolve, CandidateSet, OverrideScope, RefLocation};
 
 /// One language's workspace, on disk so a path-named language files its
 /// modules as it would in a project.
-struct Ws {
+pub(super) struct Ws {
     root: PathBuf,
-    idx: crate::index::module_index::ModuleIndex,
+    pub(super) idx: crate::index::module_index::ModuleIndex,
     store: OpenDocs,
     files: Vec<(PathBuf, &'static str)>,
 }
 
 impl Ws {
-    fn new(tag: &str, files: &[(&str, &'static str)]) -> Self {
+    pub(super) fn new(tag: &str, files: &[(&str, &'static str)]) -> Self {
         // One tree per workspace: the tests run in parallel in one process.
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -42,7 +42,7 @@ impl Ws {
         Ws { root, idx, store: OpenDocs::new(), files: out }
     }
 
-    fn ask<T>(&self, file: &str, needle: &str, offset: usize, scope: OverrideScope, f: impl FnOnce(&CandidateSet) -> T) -> T {
+    pub(super) fn ask<T>(&self, file: &str, needle: &str, offset: usize, scope: OverrideScope, f: impl FnOnce(&CandidateSet) -> T) -> T {
         let (path, src) = self.files.iter().find(|(p, _)| p.ends_with(file)).expect("a workspace file");
         let fa = self.idx.workspace_file_for_test(path).unwrap();
         let i = src.find(needle).unwrap_or_else(|| panic!("`{needle}` in {file}")) + offset;
@@ -57,7 +57,7 @@ impl Ws {
     }
 
     /// (file, row) of each location, sorted.
-    fn sites(&self, locs: impl IntoIterator<Item = RefLocation>) -> Vec<(String, usize)> {
+    pub(super) fn sites(&self, locs: impl IntoIterator<Item = RefLocation>) -> Vec<(String, usize)> {
         let mut out: Vec<_> = locs.into_iter().map(|l| (self.rel(&l.key), l.span.start.row)).collect();
         out.sort();
         out.dedup();

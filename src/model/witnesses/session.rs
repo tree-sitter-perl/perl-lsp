@@ -16,11 +16,13 @@
 //! is the safe direction.
 //!
 //! Soundness gates, all load-bearing:
-//! - **One visibility scope.** Entries are used only for queries running
-//!   under the SAME `&dyn CrossFileLookup` the session was opened with. A
-//!   pack file's `ScopedLookup` is a different object, so its
-//!   closure-narrowed candidate view never reads a memo minted under the
-//!   unscoped index (nor writes one).
+//! - **One lookup, one set of answers.** Entries are used only for queries
+//!   running under the lookup they were made under (`Answers`): a pack
+//!   file's `ScopedLookup` is a different one from the index it wraps, so
+//!   its closure-narrowed candidate view never reads an answer made under
+//!   the unscoped index (nor makes one).
+//! - **No torn answers.** What was computed across an index mutation is
+//!   not kept (`AsOf`).
 //! - **Complete values only.** A value computed while the cycle guard cut
 //!   a key that lies ABOVE the candidate's own subtree depends on the path
 //!   that produced it; reusing it elsewhere would serve a truncated
@@ -94,23 +96,20 @@ impl ConsultVerdictKey {
 }
 
 struct SessionState {
+    walk: Walk,
+    /// What the lookup the session was opened on answered.
+    opened: Answers,
+    /// What the scope last asked under answered. A walk over pack files
+    /// asks through a scope of the index it opened on, never through that
+    /// index itself. One slot, because a walk asks under one scope at a
+    /// time: a file scoped by its own closure is done with when the next
+    /// one starts.
+    scope: Option<Answers>,
+}
+
+/// The walk's own state, whatever lookup it asks under.
+struct Walk {
     id: SessionId,
-    /// Data address of the lookup this session was opened on. Entries are
-    /// only valid under it (see the visibility-scope gate above).
-    index_id: usize,
-    /// `resolution_epoch()` when the memo was last known good.
-    epoch: u64,
-    paths: HashMap<PathBuf, u32>,
-    memo: HashMap<CandidateKey, CandidateAnswer>,
-    /// `visible_def_candidates` is a clone + sort of the whole candidate
-    /// vec per call; one walk asks for the same class millions of times.
-    candidates: HashMap<String, Arc<Vec<Arc<CachedModule>>>>,
-    /// Receiver answers by (analysis copy, ref index), switched on by
-    /// `enter_with_receivers`: a publish stamps a file and then lints it,
-    /// and both read the receiver of every member access. `None` keeps a
-    /// long walk (references, a sweep) from collecting one entry per member
-    /// access of every file it enriches.
-    receivers: Option<HashMap<(u64, usize), (ReceiverClasses, ReceiverSource)>>,
     /// Consult budget for the whole walk. Even memoized, some query at
     /// some scale exceeds any bound; a capped, marked-incomplete answer
     /// beats one that never returns.
@@ -131,6 +130,59 @@ struct SessionState {
     /// under-approximation from that point on.
     exhausted: bool,
     stats: SessionStats,
+}
+
+/// The answers of one lookup: valid under it alone (see the
+/// visibility-scope gate above).
+struct Answers {
+    index_id: usize,
+    /// `resolution_epoch()` when these were last known good.
+    epoch: u64,
+    paths: HashMap<PathBuf, u32>,
+    memo: HashMap<CandidateKey, CandidateAnswer>,
+    /// `visible_def_candidates` is a clone + sort of the whole candidate
+    /// vec per call; one walk asks for the same class millions of times.
+    candidates: HashMap<String, Arc<Vec<Arc<CachedModule>>>>,
+    /// Receiver answers by (analysis copy, ref index), switched on by
+    /// `enter_with_receivers`: a publish stamps a file and then lints it,
+    /// and both read the receiver of every member access. `None` keeps a
+    /// long walk (references, a sweep) from collecting one entry per member
+    /// access of every file it enriches.
+    receivers: Option<HashMap<(u64, usize), (ReceiverClasses, ReceiverSource)>>,
+}
+
+/// The index state a computation began under. An answer read across a
+/// mutation is no epoch's: part of it saw the index before, part after. So
+/// everything kept in the session says when it began, and is kept only if
+/// nothing moved since.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AsOf(u64);
+
+impl AsOf {
+    pub(crate) fn now(idx: &dyn CrossFileLookup) -> AsOf {
+        AsOf(idx.resolution_epoch())
+    }
+}
+
+/// `with_session`, for keeping an answer whose computation began at `began`.
+fn keep(idx: &dyn CrossFileLookup, began: AsOf, f: impl FnOnce(&mut Answers)) {
+    with_session(idx, |_, st| match st.epoch == began.0 {
+        true => f(st),
+        false => crate::util::ghost_stats::count("session.kept_nothing_torn"),
+    });
+}
+
+impl Answers {
+    fn of(idx: &dyn CrossFileLookup) -> Answers {
+        Answers {
+            index_id: idx.identity(),
+            epoch: idx.resolution_epoch(),
+            paths: HashMap::new(),
+            memo: HashMap::new(),
+            candidates: HashMap::new(),
+            receivers: None,
+        }
+    }
 }
 
 /// What the session did — the memo's whole point, in two numbers.
@@ -197,28 +249,24 @@ impl ResolutionSession {
         let Some(idx) = idx else {
             return ResolutionSession { owns: false };
         };
-        let id = idx.identity();
-        let epoch = idx.resolution_epoch();
         SESSION.with(|s| {
             let mut slot = s.borrow_mut();
             if slot.is_some() {
                 return ResolutionSession { owns: false };
             }
             *slot = Some(SessionState {
-                id: NEXT_SESSION.with(|n| n.replace(n.get().saturating_add(1))),
-                index_id: id,
-                epoch,
-                paths: HashMap::new(),
-                memo: HashMap::new(),
-                candidates: HashMap::new(),
-                receivers: None,
-                fuel,
-                deadline: match default_budget_ms() {
-                    0 => None,
-                    ms => Some(std::time::Instant::now() + std::time::Duration::from_millis(ms)),
+                walk: Walk {
+                    id: NEXT_SESSION.with(|n| n.replace(n.get().saturating_add(1))),
+                    fuel,
+                    deadline: match default_budget_ms() {
+                        0 => None,
+                        ms => Some(std::time::Instant::now() + std::time::Duration::from_millis(ms)),
+                    },
+                    exhausted: false,
+                    stats: SessionStats::default(),
                 },
-                exhausted: false,
-                stats: SessionStats::default(),
+                opened: Answers::of(idx),
+                scope: None,
             });
             ResolutionSession { owns: true }
         })
@@ -229,7 +277,7 @@ impl ResolutionSession {
     /// reads its receivers again (enrich, then lint).
     pub fn enter_with_receivers(idx: &dyn CrossFileLookup) -> ResolutionSession {
         let session = Self::enter(Some(idx));
-        with_session(idx, |st| {
+        with_session(idx, |_, st| {
             st.receivers.get_or_insert_with(HashMap::new);
         });
         session
@@ -243,7 +291,7 @@ impl ResolutionSession {
         instance: u64,
         ref_idx: usize,
     ) -> Option<(ReceiverClasses, ReceiverSource)> {
-        with_session(idx, |st| st.receivers.as_ref()?.get(&(instance, ref_idx)).cloned())
+        with_session(idx, |_, st| st.receivers.as_ref()?.get(&(instance, ref_idx)).cloned())
             .flatten()
             .or_else(|| SweepReceivers::answer(idx, instance, ref_idx))
     }
@@ -253,21 +301,24 @@ impl ResolutionSession {
         idx: &dyn CrossFileLookup,
         instance: u64,
         ref_idx: usize,
+        began: AsOf,
         answer: &(ReceiverClasses, ReceiverSource),
     ) {
-        with_session(idx, |st| {
+        keep(idx, began, |st| {
             if let Some(receivers) = st.receivers.as_mut() {
                 receivers.insert((instance, ref_idx), answer.clone());
             }
         });
-        SweepReceivers::remember(idx, instance, ref_idx, answer);
+        if AsOf::now(idx) == began {
+            SweepReceivers::remember(idx, instance, ref_idx, answer);
+        }
     }
 
     /// Did this walk run out of consult budget? Test-only: the budget pins
     /// read it before the guard drops (production reads the taken twin below).
     #[cfg(test)]
     pub fn degraded() -> bool {
-        SESSION.with(|s| s.borrow().as_ref().is_some_and(|st| st.exhausted))
+        SESSION.with(|s| s.borrow().as_ref().is_some_and(|st| st.walk.exhausted))
     }
 
     /// Did the walk that just closed on this thread under-answer? Read it
@@ -284,7 +335,7 @@ impl ResolutionSession {
     /// `None` when no session is open. Test-only: the memo pins read it.
     #[cfg(test)]
     pub fn stats() -> Option<SessionStats> {
-        SESSION.with(|s| s.borrow().as_ref().map(|st| st.stats))
+        SESSION.with(|s| s.borrow().as_ref().map(|st| st.walk.stats))
     }
 
 
@@ -296,7 +347,7 @@ impl ResolutionSession {
     /// crash, a quietly smaller answer.
     pub fn mark_degraded(reason: &str) {
         SESSION.with(|s| {
-            if let Some(st) = s.borrow_mut().as_mut() {
+            if let Some(st) = s.borrow_mut().as_mut().map(|st| &mut st.walk) {
                 if !st.exhausted {
                     st.exhausted = true;
                     eprintln!(
@@ -314,19 +365,19 @@ impl Drop for ResolutionSession {
         if self.owns {
             let degraded = SESSION.with(|s| {
                 let st = s.borrow_mut().take();
-                st.is_some_and(|st| st.exhausted)
+                st.is_some_and(|st| st.walk.exhausted)
             });
             LAST_WALK_DEGRADED.with(|c| c.set(degraded));
         }
     }
 }
 
-/// Run `f` on the session iff one is open, is bound to `idx`, and its
-/// epoch still holds. A moved epoch clears the memo first (the index
-/// changed under us; every remembered answer is suspect).
+/// Run `f` on the open walk and what it remembers under `idx`. A moved
+/// epoch clears those answers first (the index changed under us; every
+/// remembered answer is suspect).
 fn with_session<R>(
     idx: &dyn CrossFileLookup,
-    f: impl FnOnce(&mut SessionState) -> R,
+    f: impl FnOnce(&mut Walk, &mut Answers) -> R,
 ) -> Option<R> {
     let id = idx.identity();
     SESSION.with(|s| {
@@ -339,26 +390,23 @@ fn with_session<R>(
             crate::util::ghost_stats::count("session.absent");
             return None;
         };
-        if st.index_id != id {
-            crate::util::ghost_stats::count("session.foreign_index");
-            return None;
-        }
-        let now = idx.resolution_epoch();
-        if now != st.epoch {
-            crate::util::ghost_stats::count("session.epoch_clear");
-            st.epoch = now;
-            st.memo.clear();
-            st.candidates.clear();
-            st.paths.clear();
-            if let Some(receivers) = st.receivers.as_mut() {
-                receivers.clear();
+        let answers = match st.opened.index_id == id {
+            true => &mut st.opened,
+            false => {
+                st.scope.take_if(|a| a.index_id != id);
+                st.scope.get_or_insert_with(|| Answers::of(idx))
             }
+        };
+        if answers.epoch != idx.resolution_epoch() {
+            crate::util::ghost_stats::count("session.epoch_clear");
+            let receivers = answers.receivers.take().map(|_| HashMap::new());
+            *answers = Answers { receivers, ..Answers::of(idx) };
         }
-        Some(f(st))
+        Some(f(&mut st.walk, answers))
     })
 }
 
-impl SessionState {
+impl Answers {
     fn intern(&mut self, path: &Path) -> u32 {
         if let Some(id) = self.paths.get(path) {
             return *id;
@@ -378,7 +426,7 @@ pub(super) fn visible_def_candidates(
     idx: &dyn CrossFileLookup,
     class: &str,
 ) -> Arc<Vec<Arc<CachedModule>>> {
-    if let Some(hit) = with_session(idx, |st| {
+    if let Some(hit) = with_session(idx, |_, st| {
         st.candidates.get(class).map(Arc::clone).inspect(|_| {
             crate::util::ghost_stats::count("session.candidates_hit");
         })
@@ -387,8 +435,9 @@ pub(super) fn visible_def_candidates(
     {
         return hit;
     }
+    let began = AsOf::now(idx);
     let v = Arc::new(idx.visible_def_candidates(class, Acquire::Land));
-    with_session(idx, |st| {
+    keep(idx, began, |st| {
         st.candidates.insert(class.to_string(), Arc::clone(&v));
     });
     v
@@ -419,12 +468,12 @@ pub(super) fn candidate_answer(
     path: &Path,
     q: &ReducerQuery,
 ) -> Option<CandidateAnswer> {
-    with_session(idx, |st| {
+    with_session(idx, |walk, st| {
         let id = *st.paths.get(path)?;
         let key = candidate_key(id, q);
         let hit = st.memo.get(&key).cloned();
         if hit.is_some() {
-            st.stats.hits += 1;
+            walk.stats.hits += 1;
             crate::util::ghost_stats::count("session.memo_hit");
         }
         hit
@@ -446,6 +495,7 @@ pub(super) fn candidate_answer(
 /// remembered nothing and the walk still did not return.
 pub(super) fn remember_candidate_answer(
     idx: &dyn CrossFileLookup,
+    began: AsOf,
     path: &Path,
     q: &ReducerQuery,
     value: &ReducedValue,
@@ -457,7 +507,7 @@ pub(super) fn remember_candidate_answer(
     if crate::util::query_budget::spent().is_some() {
         return;
     }
-    with_session(idx, |st| {
+    keep(idx, began, |st| {
         let id = st.intern(path);
         let key = candidate_key(id, q);
         st.memo.insert(key, CandidateAnswer { value: Arc::new(value.clone()), read, effect, paid });
@@ -469,6 +519,7 @@ pub(super) fn remember_candidate_answer(
 /// under the point-free key its sweep verdict has.
 pub(super) fn remember_candidate_verdict(
     idx: &dyn CrossFileLookup,
+    began: AsOf,
     path: &Path,
     key: &ConsultVerdictKey,
     value: &Arc<ReducedValue>,
@@ -479,7 +530,7 @@ pub(super) fn remember_candidate_verdict(
     if crate::util::query_budget::spent().is_some() {
         return;
     }
-    with_session(idx, |st| {
+    keep(idx, began, |st| {
         let key = CandidateKey {
             path: st.intern(path),
             attachment: key.attachment.clone(),
@@ -510,7 +561,7 @@ fn candidate_key(path: u32, q: &ReducerQuery) -> CandidateKey {
 /// per-candidate spend still happens in the loop. Marks the walk degraded
 /// the first time it answers `false`.
 pub(super) fn budget_available(idx: &dyn CrossFileLookup) -> bool {
-    with_session(idx, |st| {
+    with_session(idx, |st, _| {
         let out_of_time = st.deadline.is_some_and(|d| std::time::Instant::now() >= d);
         if st.fuel > 0 && !out_of_time {
             return true;
@@ -530,12 +581,13 @@ pub(super) fn refusing() -> Option<SessionId> {
     SESSION.with(|s| {
         s.borrow()
             .as_ref()
+            .map(|st| &st.walk)
             .filter(|st| st.fuel == 0 || st.deadline.is_some_and(|d| std::time::Instant::now() >= d))
             .map(|st| st.id)
     })
 }
 
-fn note_exhausted(st: &mut SessionState, out_of_time: bool) {
+fn note_exhausted(st: &mut Walk, out_of_time: bool) {
     if !st.exhausted {
         st.exhausted = true;
         eprintln!(
@@ -560,7 +612,7 @@ fn note_exhausted(st: &mut SessionState, out_of_time: bool) {
 /// is gone — the caller answers from what it already has and the walk is
 /// marked degraded. No session (a plain hover, a test) ⇒ no budget.
 pub(super) fn spend_consult(idx: &dyn CrossFileLookup) -> bool {
-    with_session(idx, |st| {
+    with_session(idx, |st, _| {
         let out_of_time = st.deadline.is_some_and(|d| std::time::Instant::now() >= d);
         if st.fuel == 0 || out_of_time {
             note_exhausted(st, out_of_time);
