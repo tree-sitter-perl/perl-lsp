@@ -2189,7 +2189,7 @@ pub(super) struct QueryState {
     bodies_open: super::QueryMap<VisitedKey, Vec<u32>>,
     /// The round calls each question on the path has had, by the names of
     /// their answers.
-    rounds_met: super::QueryMap<VisitedKey, Vec<(u32, usize)>>,
+    rounds_met: super::QueryMap<VisitedKey, Vec<(usize, InferredType, std::sync::Arc<ChaseTrace>)>>,
     /// The round calls each callee and receiver has among the calls the
     /// solver dispatches: the call that asked it, whose value is its answer.
     rounds_sent: super::QueryMap<RoundSent, Vec<(u32, usize)>>,
@@ -5388,20 +5388,29 @@ impl ReducerRegistry {
         state.close_cut_at(at);
         state.owe_cut_at(at, Some(q));
         let met = state.rounds_met.get(&round_key).map_or(&[][..], |met| met);
-        if let Some((_, name)) = state.rounds.read(met, &passed, args.whole(), order) {
-            return Some(std::sync::Arc::new(state.read_settled(ReducedValue::Type(name), q)));
+        let asked_before: Vec<(u32, usize)> = met.iter().enumerate().map(|(i, (round, ..))| (i as u32, *round)).collect();
+        if let Some((_, v)) = state.rounds.read(&asked_before, &passed, args.whole(), order) {
+            let v = match v {
+                InferredType::Pending { pass, .. } => {
+                    let (_, v, effect) = met[pass as usize].clone();
+                    state.replay(Some(q), &effect);
+                    v
+                }
+                v => v,
+            };
+            return Some(std::sync::Arc::new(state.read_settled(ReducedValue::Type(v), q)));
         }
         crate::util::ghost_stats::count("args.round_call.path");
-        let passed = state.rounds.widened(met, passed, args.whole(), order);
+        let passed = state.rounds.widened(&asked_before, passed, args.whole(), order);
         let held = state.round_call(&passed, args.whole(), with);
         let asked = q.whole().whole_as(q).with_args(CallArgs::passed_args(held, ArgCount::of_call(passed.len(), args.whole())));
         state.push_effect(Some(q));
         let round = state.rounds.0.len() - 1;
         let v = self.query_rec(bag, &asked, state);
-        state.pop_effect(Some(q));
+        let effect = state.pop_effect(Some(q));
         match &*v {
-            ReducedValue::Type(InferredType::Pending { pass, .. }) => state.rounds_met.entry(round_key).or_default().push((*pass, round)),
-            ReducedValue::Type(_) | ReducedValue::Effects(_) | ReducedValue::None => {}
+            ReducedValue::Type(t) => state.rounds_met.entry(round_key).or_default().push((round, t.clone(), effect)),
+            ReducedValue::Effects(_) | ReducedValue::None => {}
         }
         Some(v)
     }
