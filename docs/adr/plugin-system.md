@@ -61,7 +61,11 @@ bound arguments, a manifest's slot, a verb's name, a sub's parameter. It
 counts the values a call passes (`ArgPlace`), not the nodes it is written
 with, so a grouped list, a hash's pairs and an array of unknown length mean
 the same thing to every reader, and an argument whose place the call does not
-say is left alone rather than guessed. Where a declaration must name one
+say is left alone rather than guessed. A manifest that speaks of an argument
+names it with a `Slot`, the callable and the place together, whatever the
+manifest says about it (a callback, keys, a handler's name, a module to
+load, a hash of columns); a verb's slot is a `Method`'s, and holds on a
+receiver of that class or a subclass. Where a declaration must name one
 argument, a place that names several is refused at load.
 
 ### Triggers are filters, not logic
@@ -200,8 +204,9 @@ nodes). The registry unions each manifest across all plugins.
 Members today:
 
 - **`overrides()` → `[TypeOverride]`** — priority return-type assertions (above).
-- **`dispatch_verbs()` → `[DispatchVerb]`** — "method `verb` on a receiver that
-  `isa target_class` dispatches a named handler into `owner_class`'s registry"
+- **`dispatch_verbs()` → `[DispatchVerb]`** — "the method in `slot`, on a
+  receiver that isa the slot's class, dispatches the handler its argument
+  names into `owner`'s registry"
   (`enqueue`→Minion tasks). The builder records a per-call candidate as a
   `ReceiverGated<DispatchCandidate>` (ungated, per-file, rides the cache); the
   receiver isa-check runs at **query time** in
@@ -358,9 +363,6 @@ trust boundary between bundled and user scripts.
 - Migrating native `has` synthesis (`visit_has_call`) fully onto the moo
   plugin's patterns — the prerequisite for ever moving `on_use` off its
   native post-walk path.
-- Unifying the `dispatch_verbs()` / `load_verbs()` manifests into
-  core-generated patterns, so a manifest member stops being a second
-  capture mechanism alongside patterns.
 - A `#in-package-using?` predicate, if per-pattern gating (above) ends up
   wanting pattern-local expression power.
 

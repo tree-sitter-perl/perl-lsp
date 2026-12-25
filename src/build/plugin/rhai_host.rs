@@ -413,7 +413,7 @@ pub struct RhaiPlugin {
     type_check_functions: Vec<TypeCheckFunction>,
     type_check_methods: Vec<TypeCheckMethod>,
     constraint_libraries: Vec<String>,
-    column_keyed_verbs: Vec<String>,
+    column_keyed_verbs: Vec<crate::build::plugin::Slot>,
     input_keys: Vec<crate::build::plugin::InputKeys>,
     callback_contracts: Vec<crate::build::plugin::CallbackContract>,
     meta_methods: Vec<String>,
@@ -490,8 +490,21 @@ impl RhaiPlugin {
             read_manifest_list(&engine, &ast, &signatures, &id, "type_check_methods")?;
         let constraint_libraries: Vec<String> =
             read_manifest_list(&engine, &ast, &signatures, &id, "constraint_libraries")?;
-        let column_keyed_verbs: Vec<String> =
+        let column_keyed_verbs: Vec<crate::build::plugin::Slot> =
             read_manifest_list(&engine, &ast, &signatures, &id, "column_keyed_verbs")?;
+        // A verb is a method: its rule holds on a receiver of the slot's class.
+        for (family, slots) in [
+            ("dispatch_verbs", dispatch_verbs.iter().map(|v| &v.slot).collect::<Vec<_>>()),
+            ("load_verbs", load_verbs.iter().map(|v| &v.slot).collect()),
+            ("column_keyed_verbs", column_keyed_verbs.iter().collect()),
+        ] {
+            if let Some(slot) = slots.into_iter().find(|s| s.method().is_none()) {
+                return Err(format!("plugin `{id}` {family}(): the target is a `Method`, not {:?}", slot.target));
+            }
+        }
+        if let Some(slot) = column_keyed_verbs.iter().find(|s| !matches!(s.place, crate::model::file_analysis::SlotPlace::FromStart(_))) {
+            return Err(format!("plugin `{id}` column_keyed_verbs(): the place of {:?} counts `from_start`", slot.target));
+        }
         let input_keys: Vec<crate::build::plugin::InputKeys> =
             read_manifest_list(&engine, &ast, &signatures, &id, "input_keys")?;
         let callback_contracts: Vec<crate::build::plugin::CallbackContract> =
@@ -696,7 +709,7 @@ impl FrameworkPlugin for RhaiPlugin {
         &self.constraint_libraries
     }
 
-    fn column_keyed_verbs(&self) -> &[String] {
+    fn column_keyed_verbs(&self) -> &[crate::build::plugin::Slot] {
         &self.column_keyed_verbs
     }
 

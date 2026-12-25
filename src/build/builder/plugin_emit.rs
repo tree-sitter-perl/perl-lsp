@@ -69,9 +69,16 @@ impl<'a> Builder<'a> {
         node: Node<'a>,
         invocant_node: Option<Node<'a>>,
     ) {
-        let Some(spec) = self.dispatch_manifest.get(method).cloned() else { return };
+        let Some(verbs) = self.dispatch_manifest.get(method).cloned() else { return };
+        for verb in verbs {
+            self.record_dispatch_of(&verb, node, invocant_node);
+        }
+    }
+
+    fn record_dispatch_of(&mut self, verb: &plugin::DispatchVerb, node: Node<'a>, invocant_node: Option<Node<'a>>) {
+        let Some((class, method)) = verb.slot.method() else { return };
         let args_flat = self.flat_call_args(self.extract_call_args(node));
-        let named: Vec<(String, Span)> = super::extract::args_at(&args_flat, spec.place)
+        let named: Vec<(String, Span)> = super::extract::args_at(&args_flat, verb.slot.place)
             .map(|(_, arg)| self.arg_info_for(arg))
             .filter_map(|info| Some((info.string_value.filter(|name| !name.is_empty())?, info.span)))
             .collect();
@@ -83,16 +90,16 @@ impl<'a> Builder<'a> {
             node_to_span(n)
         });
         let call_span = node_to_span(node);
-        // Gate the candidate on the verb's `target_class`: the inner
+        // Gate the candidate on the verb's class: the inner
         // payload is unreadable until a receiver isa-resolves at query time.
         for (name, span) in named {
             self.provisional_dispatches.push(crate::model::file_analysis::ReceiverGated::new(
-                spec.target_class.clone(),
+                class.to_string(),
                 crate::model::file_analysis::DispatchCandidate {
                     name,
                     span,
                     dispatcher: method.to_string(),
-                    owner_class: spec.owner_class.clone(),
+                    owner_class: verb.owner.clone(),
                     receiver,
                     call_span,
                     qualifier: None,
@@ -165,9 +172,16 @@ impl<'a> Builder<'a> {
         node: Node<'a>,
         invocant_node: Option<Node<'a>>,
     ) {
-        let Some(spec) = self.load_manifest.get(method).cloned() else { return };
+        let Some(verbs) = self.load_manifest.get(method).cloned() else { return };
+        for verb in verbs {
+            self.record_loads_of(&verb, node, invocant_node);
+        }
+    }
+
+    fn record_loads_of(&mut self, verb: &plugin::LoadVerb, node: Node<'a>, invocant_node: Option<Node<'a>>) {
+        let Some((class, _)) = verb.slot.method() else { return };
         let args_flat = self.flat_call_args(self.extract_call_args(node));
-        let named: Vec<(usize, Vec<String>)> = super::extract::args_at(&args_flat, spec.place)
+        let named: Vec<(usize, Vec<String>)> = super::extract::args_at(&args_flat, verb.slot.place)
             .map(|(at, arg)| (at, self.arg_info_for(arg).string_values))
             .filter(|(_, names)| !names.is_empty())
             .collect();
@@ -178,7 +192,7 @@ impl<'a> Builder<'a> {
         // reader's index (`FileAnalysis::settled_loads`).
         let receiver = invocant_node.map(|n| {
             self.emit_expr_witness(n);
-            crate::model::file_analysis::ReceiverIsa { at: node_to_span(n), class: spec.receiver_class.clone() }
+            crate::model::file_analysis::ReceiverIsa { at: node_to_span(n), class: class.to_string() }
         });
         for (at, names) in named {
             // Emit the config value's Expr witness so a cross-file
@@ -192,7 +206,7 @@ impl<'a> Builder<'a> {
                 self.plugin_loads.push(crate::model::file_analysis::PluginLoadFact::new(
                     n,
                     config_span,
-                    spec.namespace.as_deref(),
+                    verb.namespace.as_deref(),
                     receiver.clone(),
                 ));
             }

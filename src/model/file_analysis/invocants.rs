@@ -1145,11 +1145,17 @@ impl FileAnalysis {
         self.packages.get(pkg).is_some_and(|f| f.is_role)
     }
 
-    /// Does `verb` take a column-keyed first hashref arg (DBIC `search`/`create`
-    /// /…)? Plugin-declared (`column_keyed_verbs()`), baked at build time — the
-    /// gate that links call-arg keys to the receiver class's columns.
-    pub fn is_column_keyed_verb(&self, verb: &str) -> bool {
-        self.column_keyed_verbs.contains(verb)
+    /// The classes on which `verb` takes a hash keyed by the receiver's
+    /// columns as the argument the key at `place` sits in (`None`: a key
+    /// passed by name). Plugin-declared, baked at build time.
+    pub fn column_keyed_on<'s>(&'s self, verb: &'s str, place: Option<u32>) -> impl Iterator<Item = &'s str> + 's {
+        self.column_keyed_verbs
+            .iter()
+            .filter(move |v| {
+                let at = ArgPlace { from_start: Some(place.unwrap_or(0)), from_end: None, as_one: Box::default() };
+                v.place.admits(&at) && v.verbs.iter().any(|name| name == verb)
+            })
+            .map(|v| v.class.as_str())
     }
 
     /// The composer-mismatch check (docs/adr/role-contracts.md): for

@@ -208,3 +208,31 @@ fn every_bundled_plugin_loads() {
         }
     }
 }
+
+/// A verb's rule holds on a receiver of a class, so its slot is a method's.
+#[test]
+fn a_verb_slot_names_a_method() {
+    let load = |family: &str, target: &str, place: &str| {
+        let slot = format!("#{{ target: {target}, place: {place} }}");
+        let entry = match family {
+            "dispatch_verbs" => format!("#{{ slot: {slot}, owner: \"C\" }}"),
+            "load_verbs" => format!("#{{ slot: {slot} }}"),
+            _ => slot,
+        };
+        let engine = std::sync::Arc::new(super::rhai_host::make_engine());
+        super::rhai_host::RhaiPlugin::from_source(
+            &format!(
+                "fn id() {{ \"p\" }}\nfn api() {{ {PLUGIN_API} }}\nfn language() {{ \"perl\" }}\n\
+                 fn triggers() {{ [] }}\nfn {family}() {{ [ {entry} ] }}\n"
+            ),
+            engine,
+        )
+    };
+    let first = "#{ from_start: 0 }";
+    for family in ["dispatch_verbs", "load_verbs", "column_keyed_verbs"] {
+        assert!(load(family, "#{ Method: #{ class: \"C\", name: \"m\" } }", first).is_ok(), "{family}");
+        let err = load(family, "#{ Sub: #{ name: \"m\" } }", first).err().expect("refused");
+        assert!(err.contains(family), "{err}");
+    }
+    assert!(load("column_keyed_verbs", "#{ Method: #{ class: \"C\", name: \"m\" } }", "#{ any: true }").is_err());
+}

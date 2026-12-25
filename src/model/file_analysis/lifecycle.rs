@@ -986,7 +986,7 @@ impl FileAnalysis {
             + map_str_vec(&self.export_tags)
             + mcap(&self.type_provenance)
             + scap(&self.reassigned_vars)
-            + scap(&self.column_keyed_verbs)
+            + vcap(&self.column_keyed_verbs)
             + vcap(&self.export)
             + vcap(&self.export_ok)
             + vcap(&self.reexport_modules)
