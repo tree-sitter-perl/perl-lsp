@@ -61,7 +61,7 @@ fn written_at(ad: &Adorned, e: &Event) -> (Point, bool) {
 
 /// The unpacking target a name sits in and the name's position in it: that
 /// of the target's element it stands in.
-fn tuple_slot<'e>(ad: &'e Adorned, e: &Event) -> Option<(&'e Event, i32)> {
+fn tuple_slot<'e>(ad: &'e Adorned, e: &Event) -> Option<(&'e Event<'e>, i32)> {
     let target = ad.in_match(e.match_id, Capture::Flow(FlowCap::Unpack))?;
     let holder = ad.tree.node(target.site);
     let mut node = ad.tree.node(e.site);
@@ -103,7 +103,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             out.witnesses.push(skeleton_witness(
                 WitnessAttachment::Expr(span),
                 "skeleton",
-                WitnessPayload::InferredType(lit.value_type()),
+                lit.value_type().into(),
                 span,
             ));
         }
@@ -150,7 +150,6 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                 scope: cur_scope,
                 span: Span { start: e.start, end: e.start },
                 rhs: None,
-                rhs_slot: None,
                 replaces: false,
                 written_by: None,
             });
@@ -169,7 +168,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
         }
         Capture::Expr(ExprCap::ReturnClass) => {
             if !e.text.is_empty() {
-                out.class_returns.push((cur_scope, e.span(), e.text.clone()));
+                out.class_returns.push((cur_scope, e.span(), e.text.to_string()));
             }
         }
         Capture::Flow(FlowCap::Target) => {
@@ -181,7 +180,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             let mut relative = None;
             if let Some((annot, ..)) = ad.annot_in_match(e.match_id) {
                 for &scope in &target_scopes {
-                    st.narrowing.annot_text_by_var.insert(((pack.shape_name)(&e.text), scope), annot.text.clone());
+                    st.narrowing.annot_text_by_var.insert(((pack.shape_name)(&e.text), scope), annot.text.to_string());
                 }
                 relative = super::defs::names_relative(ad, annot).map(|rel| (rel, enclosing));
             }
@@ -294,7 +293,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             if let Some(value) = ad.in_match(e.match_id, Capture::Domain(DomainCap::Value)) {
                 out.domain_sites.push(crate::model::file_analysis::DomainSite {
                     slot: (pack.shape_name)(&e.text),
-                    value: if is_identifier_text(&value.text) { value.text.clone() } else { String::new() },
+                    value: if is_identifier_text(&value.text) { value.text.to_string() } else { String::new() },
                     slot_span: e.span(),
                 });
             }
@@ -315,7 +314,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             let end = ad
                 .around(e)
                 .map(|a| &ad.events()[a])
-                .filter(|a| matches!(a.cap, Capture::Ctl(c) if c.is_arm()))
+                .filter(|a| matches!(a.cap, Capture::Ctl(c) if c.is_arm() || c == CtlCap::BranchLater))
                 .min_by_key(|a| ad.width(a))
                 .filter(|a| !before(a.start, scope.start))
                 .map_or(scope.end, |a| a.end);
@@ -381,7 +380,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                 let recv_expr = expr_on(ad, &mut st.minted, out, recv);
                 out.call_sites.push(crate::build::query_extract::CallSite {
                     span,
-                    callee: recv.text.clone(),
+                    callee: recv.text.to_string(),
                     callee_at: recv.start,
                     receiver: Some(recv.span()),
                     receiver_expr: Some(recv_expr),
@@ -390,17 +389,17 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                     constructs: true,
                     forwards: false,
                 });
-                let invocant = match recv.payload.as_deref() {
-                    Some(Payload::Recv(i)) => Some((recv.span(), i.clone(), recv_expr)),
+                let receiver = match recv.payload.as_deref() {
+                    Some(Payload::Recv(i)) => Some(ad.receiver(recv, i.clone(), recv_expr)),
                     _ => None,
                 };
                 out.refs.push(SkelRef {
                     kind: RefCap::MemberCall,
-                    name: recv.text.clone(),
+                    name: recv.text.to_string(),
                     start: recv.start,
                     end: recv.end,
                     scope: cur_scope,
-                    invocant,
+                    receiver,
                     member_op: None,
                     arg_count,
                     constructs: true,
@@ -431,7 +430,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             use crate::model::witnesses::ProjectionStep;
             let part = |cap: DrillCap| ad.in_match(e.match_id, Capture::Drill(cap));
             let step = if let Some(k) = part(DrillCap::Key) {
-                Some(ProjectionStep::HashKey(k.text.clone()))
+                Some(ProjectionStep::HashKey(k.text.to_string()))
             } else if let Some(i) = part(DrillCap::Index) {
                 i.text.trim().parse::<i32>().ok().map(ProjectionStep::ArrayIndex)
             } else {
@@ -514,7 +513,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                 expr,
                 scope: cur_scope,
                 names,
-                text: e.text.clone(),
+                text: e.text.to_string(),
                 object: ad.in_match(e.match_id, Capture::Ref(RefCap::Receiver)).is_some(),
             });
         }
@@ -557,7 +556,7 @@ pub(super) fn emit_shapes(st: &mut ExtractState) {
                 Entry::Merge(m.span(), v.span())
             } else if let Some(v) = value {
                 if let Some(k) = part(ShapeCap::Key) {
-                    keyed.insert(v.site, k.text.clone());
+                    keyed.insert(v.site, k.text.to_string());
                 }
                 Entry::Value(v.site, v.span())
             } else {
@@ -592,12 +591,10 @@ pub(super) fn emit_shapes(st: &mut ExtractState) {
             // An empty literal is the empty container: writes grow it, an
             // escape opens it. Where a list is a map, the empty map is the
             // empty list a key write makes a map.
-            use crate::model::file_analysis::{ListForm, Seq, SharedKeys, Subsumption};
-            let list = || InferredType::Sequence(Seq::new(Vec::new(), Vec::new(), Vec::new(), ListForm::Ref));
-            WitnessPayload::InferredType(match kind {
-                ShapeKind::List => list(),
-                ShapeKind::Map if st.pack.lattice.holds(Subsumption::ListIntoMap) => list(),
-                ShapeKind::Map => InferredType::HashWithKeys { keys: SharedKeys::new(Vec::new()), rest: None, form: ListForm::Ref },
+            use crate::model::file_analysis::ListForm;
+            WitnessPayload::from(match kind {
+                ShapeKind::List => StatedType::tuple_of(Vec::new(), ListForm::Ref),
+                ShapeKind::Map => StatedType::empty_map(ListForm::Ref, &st.pack.lattice),
             })
         } else if entries.iter().all(|(_, en)| matches!(en, Entry::Concat(_))) {
             let parts = entries
@@ -762,15 +759,15 @@ pub(super) fn finish(st: &mut ExtractState) {
             // `auto`/`void` name nothing and state no bound
             // (`BoundType::declared`).
             let annot_type = match relative {
-                Some((rel, class)) => class.as_ref().and_then(|c| out.relative_class(*rel, c)).map(InferredType::ClassName),
+                Some((rel, class)) => class.as_ref().and_then(|c| out.relative_class(*rel, c)).map(StatedType::class),
                 None => (st.pack.annot_type)(annot).map(|t| written_type_at(out, &st.pack.names, t, annot_span.start)),
             };
             // A variadic holds what it collects: a list of the places, a map
             // of the names.
             let annot_type = annot_type.map(|t| match collects {
                 Collects::One => t,
-                Collects::Places => InferredType::list_of(t, crate::model::file_analysis::ListForm::Ref),
-                Collects::Names => InferredType::map_of(InferredType::String, t, crate::model::file_analysis::ListForm::Ref),
+                Collects::Places => StatedType::list_of(t, crate::model::file_analysis::ListForm::Ref),
+                Collects::Names => StatedType::map_of(StatedType::string(), t, crate::model::file_analysis::ListForm::Ref),
             });
             if let (Some(t), true) = (&annot_type, field_scope_span.contains_key(&(name.clone(), *scope))) {
                 out.field_types.push((name.clone(), *scope, t.clone()));
@@ -885,15 +882,14 @@ pub(super) fn finish(st: &mut ExtractState) {
                     path,
                     scope: read.scope,
                     span: Span { start: lands, end: lands },
-                    rhs: value.map(WitnessAttachment::Expr),
-                    rhs_slot: None,
+                    rhs: value.map(|s| crate::model::witnesses::WrittenValue::Of(WitnessAttachment::Expr(s))),
                     replaces,
                     written_by: None,
                 });
             }
             PartRoot::Member(receiver, member) => {
                 let hops = std::iter::once(key).chain(path).collect();
-                let value = value.map(|s| crate::model::witnesses::WrittenValue { expr: WitnessAttachment::Expr(s), slot: None });
+                let value = value.map(|s| crate::model::witnesses::WrittenValue::Of(WitnessAttachment::Expr(s)));
                 out.witnesses.push(skeleton_witness(
                     WitnessAttachment::SlotWrites { space: values, name: member },
                     "mutation_extension",
@@ -943,21 +939,23 @@ pub(super) fn finish(st: &mut ExtractState) {
     // the slot taken off.
     for list in ad.by_match().filter(|e| e.cap == Capture::Edit(EditCap::List)) {
         let mid = list.match_id;
+        // A computed or negative position may be the front.
+        let at = ad.in_match(mid, Capture::Edit(EditCap::At)).and_then(|c| c.text.trim().parse().ok()).unwrap_or(0);
         let edits = [
             (EditCap::Append, WriteKey::Append),
             (EditCap::Prepend, WriteKey::Prepend),
             (EditCap::Shift, WriteKey::Shift),
             (EditCap::Pop, WriteKey::Pop),
             (EditCap::Extend, WriteKey::Extend),
-            (EditCap::Insert, WriteKey::Insert),
+            (EditCap::Insert, WriteKey::Insert(at)),
             (EditCap::Clear, WriteKey::Clear),
             (EditCap::Merge, WriteKey::Merge),
             (EditCap::Reorder, WriteKey::Reorder),
         ];
         let key = ad.in_match(mid, Capture::Edit(EditCap::Key));
         let keyed = |cap: EditCap| ad.in_match(mid, Capture::Edit(cap)).zip(key);
-        let defaulted = keyed(EditCap::Default).map(|(c, k)| (vec![WriteKey::Default(k.text.clone())], c.end));
-        let removed = keyed(EditCap::Remove).map(|(c, k)| (vec![WriteKey::Hash(k.text.clone()), WriteKey::Remove], c.end));
+        let defaulted = keyed(EditCap::Default).map(|(c, k)| (vec![WriteKey::Default(k.text.to_string())], c.end));
+        let removed = keyed(EditCap::Remove).map(|(c, k)| (vec![WriteKey::Hash(k.text.to_string()), WriteKey::Remove], c.end));
         let found = defaulted.or(removed).or_else(|| edits
             .into_iter()
             .find_map(|(k, key)| ad.in_match(mid, Capture::Edit(k)).map(|c| (vec![key], c.end))));
@@ -1041,7 +1039,7 @@ fn part_path(ad: &Adorned, minted: &[Minted], at: &Event) -> Option<(PartRoot, V
     while let Some((hop, base)) = ad.on(at).filter(|d| d.cap == Capture::Expr(ExprCap::Drill)).find_map(|d| {
         let part = |cap: DrillCap| ad.in_match(d.match_id, Capture::Drill(cap));
         let hop = if let Some(k) = part(DrillCap::Key) {
-            WriteKey::Hash(k.text.clone())
+            WriteKey::Hash(k.text.to_string())
         } else if let Some(i) = part(DrillCap::Index) {
             WriteKey::Index(i.text.trim().parse::<i32>().ok()?)
         } else if let Some(i) = part(DrillCap::Ordinal) {

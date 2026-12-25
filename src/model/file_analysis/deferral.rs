@@ -17,6 +17,39 @@ pub enum Question {
     Isa { class: String, ancestor: String },
     /// `meth Class(ARGS)` reads as `Class->meth(ARGS)`.
     IndirectCall(Box<IndirectSite>),
+    /// A sub nothing declares a method reads as one: its first argument is
+    /// the invocant. Only where no caller is in hand (a call fills `@_`
+    /// itself).
+    ReadsAsMethod(InvocantSaid),
+}
+
+/// What the file says of how a sub is called.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InvocantSaid {
+    /// The parameter's name says invocant (`$self`, `$class`).
+    Name,
+    /// The file calls the sub as a function and never by its name as a
+    /// method, or its package exports it.
+    Function,
+    /// Nothing: the sub is a method only in a class, as this file shows
+    /// the package (`PackageFacts::is_class`). Another file declaring it
+    /// does not count: one blessing `package main` would make every
+    /// script's helpers methods.
+    Unsaid { local_class: bool },
+}
+
+impl InvocantSaid {
+    /// Whether the sub's first argument is its invocant: a name that says
+    /// so is one; a sub called or exported as a function, or one in a
+    /// package the file never makes a class, has none. A guard in the body
+    /// does not say: `ref $e eq 'ARRAY'` types its own side, and past it
+    /// the argument is still what the sub is called on.
+    pub fn verdict(self) -> Verdict {
+        match self {
+            InvocantSaid::Name | InvocantSaid::Unsaid { local_class: true } => Verdict::Yes,
+            InvocantSaid::Function | InvocantSaid::Unsaid { local_class: false } => Verdict::No,
+        }
+    }
 }
 
 /// An indirect-object site (`new Foo(1)`) the file alone cannot decide.
@@ -107,6 +140,7 @@ impl Question {
                 if class_isa(class, ancestor, facts.parents(), facts.index()) { Verdict::Yes } else { Verdict::No }
             }
             Question::IndirectCall(site) => site.decide(facts.index()),
+            Question::ReadsAsMethod(said) => said.verdict(),
         }
     }
 
@@ -117,6 +151,7 @@ impl Question {
         match self {
             Question::ClassIsaPrefix { .. } | Question::Isa { .. } => Verdict::No,
             Question::IndirectCall(site) => site.undecided(),
+            Question::ReadsAsMethod(said) => said.verdict(),
         }
     }
 }

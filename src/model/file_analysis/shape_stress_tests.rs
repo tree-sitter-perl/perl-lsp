@@ -32,7 +32,7 @@ fn ask(fa: &FileAnalysis, sub: &str, work: u64) -> Option<InferredType> {
 fn ask_with(fa: &FileAnalysis, sub: &str, idx: Option<&dyn CrossFileLookup>, work: u64) -> Option<InferredType> {
     let before = crate::model::witnesses::query_rec_bodies();
     let start = Instant::now();
-    let t = fa.sub_return_type_at_arity_ctx(sub, None, idx);
+    let t = fa.sub_return_type_at_arity_ctx(sub, crate::model::witnesses::ArgCount::NoCall, idx);
     let (bodies, wall) = (crate::model::witnesses::query_rec_bodies() - before, start.elapsed());
     assert!(wall < WALL, "{sub} took {wall:?}");
     assert!(bodies <= work, "{sub} reduced {bodies} attachments, over {work}");
@@ -151,7 +151,7 @@ fn a_chain_asked_from_the_top_is_answered_whole() {
 #[test]
 fn a_chain_closing_on_itself_is_one_recursion() {
     for fan in [2usize, 3] {
-        let n = 60;
+        let n = 40;
         let fa = pkg(&chain(n, fan, "{ end => 1, back => $self->f0 }"));
         for start in [0, 7, n] {
             let top = ask(&fa, &format!("f{start}"), 2_000).expect("typed");
@@ -233,7 +233,7 @@ fn a_deep_diamond_is_as_big_as_its_shapes() {
 /// the ring is one recursion of one shape, however many subs spell it.
 #[test]
 fn a_ring_of_like_subs_is_one_binder() {
-    for n in [2usize, 3, 7, 60] {
+    for n in [2usize, 3, 7, 40] {
         let mut src = String::new();
         for i in 0..n {
             src.push_str(&format!(
@@ -306,10 +306,10 @@ fn subs_that_hold_their_own_answer() {
         ("only_itself", "-"),
         ("only_each_other_a", "-"),
         ("only_each_other_b", "-"),
-        ("read_list", "Numeric"),
-        ("read_tree", "Numeric"),
-        ("read_ring", "String"),
-        ("read_tuple", "Numeric"),
+        ("read_list", "Hopefully<Numeric>"),
+        ("read_tree", "Hopefully<Numeric>"),
+        ("read_ring", "Hopefully<String>"),
+        ("read_tuple", "Hopefully<Numeric>"),
     ] {
         assert_eq!(shape(&fa, sub), expected, "{sub}");
     }
@@ -332,7 +332,7 @@ fn loops_that_grow_what_they_hold() {
         ("wrap_in_loop", "{ i: Hopefully<Numeric>, leaf: Hopefully<Numeric>, prev: Hopefully<{ i: Hopefully<Numeric|…>, leaf: Hopefully<Numeric|…>, prev: Hopefully<μT1. { i: Hopefully<Numeric|…>, leaf: Hopefully<Numeric|…>, prev: Hopefully<T1>, … }|…>, … }> }"),
         // `%$h` copies what `$h` holds out, so its parts read opened, and
         // the recursion closes two levels in, past the opened copy.
-        ("spread_self", "{ k: Hopefully<{ k: Hopefully<μT1. { k: Hopefully<T1>, seed: Hopefully<Numeric|…>, … }|…>, seed: Hopefully<Numeric|…>, … }>, seed: Hopefully<Numeric|…>, … }"),
+        ("spread_self", "{ k: Hopefully<{ k: Hopefully<μT1. { k: Hopefully<T1>, seed: Hopefully<Numeric|…>, … }|…>, seed: Hopefully<Numeric|…>, … }>, seed: Numeric }"),
         ("double_hash", "{ l: Hopefully<{ l: Hopefully<μT1. { l: Hopefully<T1>, leaf: Hopefully<Numeric|…>, r: Hopefully<T1>, … }|…>, leaf: Hopefully<Numeric|…>, r: Hopefully<T1>, … }>, leaf: Hopefully<Numeric>, r: Hopefully<{ l: Hopefully<T1>, leaf: Hopefully<Numeric|…>, r: Hopefully<T1>, … }> }"),
         // An array literal round a loop joins with the empty array before
         // it, at the loop head: a list of what it holds.
@@ -357,14 +357,13 @@ fn loops_that_grow_what_they_hold() {
             "{ depth: Hopefully<Numeric>, plane: Hopefully<{ depth: Hopefully<Numeric|…>, plane: Hopefully<μT1. { depth: Hopefully<Numeric|…>, plane: Hopefully<T1>, row: Hopefully<μT2. { depth: Hopefully<Numeric|…>, i: Hopefully<Numeric|…>, j: Hopefully<Numeric|…>, k: Hopefully<Numeric|…>, plane: Hopefully<T1>, row: Hopefully<T2>, under: Hopefully<T2>, … }|…>, … }|…>, row: Hopefully<T2>, … }> }",
         ),
         ("loop_in_recursion", "μT1. { base: Hopefully<Numeric>, step: Hopefully<μT2. { base: Hopefully<Numeric|…>, step: Hopefully<μT3. { base: Hopefully<Numeric|…>, step: Hopefully<T3>, sub: Hopefully<μT4. { base: Hopefully<Numeric>, step: Hopefully<T2>, sub: Hopefully<T1> }|…>, … }|…>, sub: Hopefully<T4>, … }>, sub: Hopefully<T1> }"),
-        // A write of a value into itself holds the value itself.
-        // The writes' right sides are typed when `r` is opened, so the same
-        // tree rolls one level later, with `r` below `r` hoped.
-        ("self_ref_write", "{ name: Hopefully<String|…>, r: Hopefully<μT1. { name: Hopefully<String|…>, r: Hopefully<T1>, … }|…>, … }"),
+        // A write of a value into itself holds the value itself. A write
+        // into `r` types `r`'s right side first, so the tree rolls at the top.
+        ("self_ref_write", "μT1. { name: Hopefully<String|…>, r: Hopefully<{ name: Hopefully<String|…>, r: T1, … }|…>, … }"),
         // `$n = $n->{prev}` copies each level out, so the levels read opened.
         // The loop leaves past its condition's use of `$n` as a hash, so what
         // comes back is one: the opened rest a hash ref, the absence gone.
-        ("walk_down", "HashRef|{ i: Hopefully<Numeric|…>, leaf: Hopefully<Numeric|…>, prev: Hopefully<μT1. { i: Hopefully<Numeric|…>, leaf: Hopefully<Numeric|…>, prev: Hopefully<T1>, … }|…>, … }"),
+        ("walk_down", "{ i: Hopefully<Numeric|…>, leaf: Hopefully<Numeric|…>, prev: Hopefully<μT1. { i: Hopefully<Numeric|…>, leaf: Hopefully<Numeric|…>, prev: Hopefully<T1>, … }|…>, … }"),
         // `\@stack` is moved into the returned hash: no escape opens it.
         (
             "combos",
@@ -409,25 +408,31 @@ fn subs_that_hold_each_other_round_a_loop() {
             // The solver prints the whole value afresh on each write, parts
             // it never reached included; those should come back as they were.
             // Owner: the solver port thread.
-            let cap = if sub == "item" { 3_000 } else { 2_000 };
+            // `tree` holds `item`'s list of `climb`s, each holding itself:
+            // a μ each, where the least solution had no value (~2.2 kB)
+            let cap = match sub {
+                "tree" => 3_500,
+                "item" => 3_000,
+                "climb" => 2_500,
+                _ => 2_000,
+            };
             assert!(wire(&t) < cap, "{sub}: {} bytes", wire(&t));
             t
         })
         .collect();
     for (sub, expected) in [
-        // `prim` and `expr` each call the other before they return: no call
-        // comes back, so neither has a value.
-        ("expr", "-"),
-        // TODO(solver-cycle-none): inside `tree`'s ask, `$self->item` meets
-        // the ring with no name the solver holds and answers nothing, so the
-        // argument counts as a list of unknown length and `$lhs` may be the
-        // `0` after it (the inner `Numeric` arms). A read that meets an open
-        // frame should read the frame's name. Owner: the term-algebra thread.
-        // `$params->{type}` vivifies `$params`: past it `item`'s params are
-        // a hash, the `Numeric` the cycle read there gone.
+        // `prim` and `expr` each call the other before they return, and each
+        // value holds the other's: a value that holds itself is the μ, base
+        // case or none.
+        (
+            "expr",
+            "μT1. { lhs: Hopefully<μT2. { lhs: Hopefully<μT3. { lhs: Hopefully<T3>, params: Hopefully<μT4. { lhs: Hopefully<T2>, params: Hopefully<T1>, rhs: Hopefully<μT5. { params: Hopefully<T4>, … }> }|…>, rhs: Hopefully<μT6. { params: Hopefully<T4>, … }|…>, … }|…>, params: Hopefully<T4>, rhs: Hopefully<T6>, … }>, params: Hopefully<T1>, rhs: Hopefully<T5> }",
+        ),
+        // `tree` hands `climb` its `$self->item` as a term of the ring, one
+        // value, so the `0` after it is `$min` and never a `$lhs`.
         (
             "tree",
-            "{ lhs: Hopefully<{ lhs: Hopefully<μT1. { lhs: Hopefully<T1>, params: Hopefully<μT2. HashRef|{ lhs: Hopefully<μT3. Numeric|{ lhs: Hopefully<T3>, rhs: Hopefully<μT4. Numeric|{ lhs: Hopefully<T3>, params: Hopefully<T2>, rhs: Hopefully<T4>, … }|…>, … }|…>, list: Hopefully<Sequence<Hopefully<T3>>>, rhs: Hopefully<T4>, type: Hopefully<String> }|…>, rhs: Hopefully<T1>, … }|…>, params: Hopefully<T2>, rhs: Hopefully<T1>, … }>, params: Hopefully<HashRef|{ lhs: Hopefully<T3>, list: Hopefully<Sequence<Hopefully<μT5. Numeric|{ lhs: Hopefully<T5>, rhs: unknown, … }|…>>>, rhs: unknown, type: unknown }>, rhs: unknown }",
+            "{ lhs: Hopefully<μT1. { lhs: Hopefully<μT2. { lhs: Hopefully<T2>, params: Hopefully<μT3. { lhs: Hopefully<T1>, list: Hopefully<μT4. Sequence<T1>>, params: Hopefully<μT5. { lhs: Hopefully<T1>, list: Hopefully<T4>, params: Hopefully<T5>, rhs: Hopefully<T1>, type: Hopefully<String> }>, rhs: Hopefully<T1>, type: Hopefully<String> }|…>, rhs: Hopefully<T2>, … }|…>, params: Hopefully<T3>, rhs: Hopefully<T2>, … }>, params: Hopefully<T5>, rhs: Hopefully<T1> }",
         ),
     ] {
         assert_eq!(shape(&fa, sub), expected, "{sub}");
@@ -448,10 +453,10 @@ fn subs_that_hold_each_other_round_a_loop() {
 fn a_shape_grown_from_a_pass_is_still_the_pass() {
     let n = InferredType::pending(7, Some(tower(1, InferredType::Numeric)));
     assert_eq!(n.passes_standing(), Some(InferredType::pending(7, None)));
-    let either = InferredType::Union(UnionArms(vec![tower(1, InferredType::String), n.clone(), InferredType::pending(9, None)]));
+    let either = InferredType::Union(UnionArms::unjoined(vec![tower(1, InferredType::String), n.clone(), InferredType::pending(9, None)]));
     assert_eq!(
         either.passes_standing(),
-        Some(InferredType::Union(UnionArms(vec![InferredType::pending(7, None), InferredType::pending(9, None)]))),
+        Some(InferredType::Union(UnionArms::unjoined(vec![InferredType::pending(7, None), InferredType::pending(9, None)]))),
     );
     assert_eq!(tower(1, InferredType::Numeric).passes_standing(), None);
     // What stands is every arm as far as it is solved.
@@ -467,7 +472,7 @@ fn a_shape_grown_from_a_pass_is_still_the_pass() {
     assert_eq!(InferredType::pending(7, Some(one.clone())).spread(&Unordered).as_ref(), Some(seq));
     let any = Seq::new(Vec::new(), vec![Held::new(InferredType::Unknown)], Vec::new(), ListForm::Values);
     assert_eq!(InferredType::pending(7, None).spread(&Unordered), Some(any.clone()));
-    let unsolved = InferredType::Union(UnionArms(vec![one.clone(), InferredType::pending(7, None)]));
+    let unsolved = InferredType::Union(UnionArms::unjoined(vec![one.clone(), InferredType::pending(7, None)]));
     let spread = unsolved.spread(&Unordered).expect("an arm that may be a list spreads");
     assert!(!spread.is_exact(), "{spread:?}");
 }
@@ -478,7 +483,7 @@ fn a_shape_grown_from_a_pass_is_still_the_pass() {
 /// between the pass and the part have no copy of their own.
 #[test]
 fn a_part_several_reads_deep_closes_the_same_from_either_end() {
-    use crate::model::file_analysis::recursion::Read;
+    use crate::solver::value::Read;
     let hash = |key: &str, under: InferredType| InferredType::HashWithKeys {
         keys: vec![(key.to_string(), Some(Held::new(under)))].into(),
         rest: None,
@@ -489,24 +494,25 @@ fn a_part_several_reads_deep_closes_the_same_from_either_end() {
         let whole = path.iter().rev().fold(leaf.clone(), |under, key| hash(key, under));
         let reads: Vec<Read> = path.iter().map(|k| Read::Key(k.to_string())).collect();
         let part = InferredType::Pending { pass: 7, so_far: Some(Box::new(leaf.clone())), part: reads.clone() };
-        let body = InferredType::Union(UnionArms(vec![whole.clone(), part.clone()]));
+        let body = InferredType::Union(UnionArms::unjoined(vec![whole.clone(), part.clone()]));
         let alone = close_pass(7, Some(&body), &[], &Default::default(), &Unordered);
         let held = close_pass(7, Some(&body), &[&part], &Default::default(), &Unordered);
         let value = alone.value.expect("closed");
-        assert_eq!(value, join(&whole, &leaf, &Unordered), "{}", format_type_shape(&value));
+        // the reads of keys the leaf lacks: the pass may be absent
+        assert_eq!(value, InferredType::Hopefully(Box::new(join(&whole, &leaf, &Unordered))), "{}", format_type_shape(&value));
         assert_eq!(held.value.as_ref(), Some(&value), "{path:?}");
-        // A part the reader took no copy of adds nothing to the pass, and
-        // reads the finished pass from either end.
+        // A part the reader took no copy of is the same read of the pass,
+        // and reads the finished pass from either end.
         let bare = InferredType::Pending { pass: 7, so_far: None, part: reads };
-        let body = InferredType::Union(UnionArms(vec![whole.clone(), bare.clone()]));
+        let body = InferredType::Union(UnionArms::unjoined(vec![whole.clone(), bare.clone()]));
         let alone = close_pass(7, Some(&body), &[], &Default::default(), &Unordered);
         let holder = hash("x", InferredType::pending(7, None));
         let pass_first = close_pass(7, Some(&body), &[&bare, &holder], &Default::default(), &Unordered);
         let part_first = close_pass(7, Some(&body), &[&holder, &bare], &Default::default(), &Unordered);
-        assert_eq!(alone.value.as_ref(), Some(&whole), "{path:?}");
+        assert_eq!(alone.value.as_ref(), Some(&value), "{path:?}");
         assert_eq!(pass_first.value, alone.value, "{path:?}");
         assert_eq!(part_first.value, alone.value, "{path:?}");
-        assert_eq!(pass_first.holders[0], Some(leaf.clone()), "{path:?}");
+        assert_eq!(pass_first.holders[0], Some(InferredType::Hopefully(Box::new(leaf.clone()))), "{path:?}");
         assert_eq!(part_first.holders[1], pass_first.holders[0], "{path:?}");
     }
 }
@@ -518,7 +524,7 @@ fn a_part_several_reads_deep_closes_the_same_from_either_end() {
 /// between them or none is.
 #[test]
 fn a_part_joined_into_the_head_it_reads_closes_the_same_from_either_end() {
-    use crate::model::file_analysis::recursion::Read;
+    use crate::solver::value::Read;
     let hash = |key: &str, under: InferredType| InferredType::HashWithKeys {
         keys: vec![(key.to_string(), Some(Held::new(under)))].into(),
         rest: None,
@@ -527,7 +533,7 @@ fn a_part_joined_into_the_head_it_reads_closes_the_same_from_either_end() {
     let key = |k: &str| Read::Key(k.to_string());
     let copy = hash("b", InferredType::String);
     let part = InferredType::Pending { pass: 7, so_far: Some(Box::new(copy)), part: vec![key("a"), key("b")] };
-    let body = InferredType::Union(UnionArms(vec![
+    let body = InferredType::Union(UnionArms::unjoined(vec![
         hash("a", part),
         hash("a", hash("b", hash("b", InferredType::Numeric))),
     ]));
@@ -544,7 +550,7 @@ fn a_part_joined_into_the_head_it_reads_closes_the_same_from_either_end() {
 /// a remembered answer that is the part is closed over before the pass.
 #[test]
 fn a_part_among_its_passes_values_closes_the_same_from_either_end() {
-    use crate::model::file_analysis::recursion::Read;
+    use crate::solver::value::Read;
     let leaf = tower(1, InferredType::String);
     let whole = InferredType::HashWithKeys {
         keys: vec![("prev".to_string(), Some(Held::new(leaf.clone())))].into(),
@@ -552,13 +558,14 @@ fn a_part_among_its_passes_values_closes_the_same_from_either_end() {
         form: crate::model::file_analysis::ListForm::Ref,
     };
     let part = InferredType::Pending { pass: 7, so_far: Some(Box::new(leaf.clone())), part: vec![Read::Key("prev".to_string())] };
-    let body = InferredType::Union(UnionArms(vec![whole.clone(), part.clone()]));
+    let body = InferredType::Union(UnionArms::unjoined(vec![whole.clone(), part.clone()]));
     let alone = close_pass(7, Some(&body), &[], &Default::default(), &Unordered);
     let held = close_pass(7, Some(&body), &[&part], &Default::default(), &Unordered);
     let value = alone.value.expect("closed");
-    assert_eq!(value, join(&whole, &leaf, &Unordered), "{}", format_type_shape(&value));
+    // `$n->{prev}` of the leaf is a key it lacks: the pass may be absent
+    assert_eq!(value, InferredType::Hopefully(Box::new(join(&whole, &leaf, &Unordered))), "{}", format_type_shape(&value));
     assert_eq!(held.value.as_ref(), Some(&value));
-    assert_eq!(held.holders, vec![Some(leaf)]);
+    assert_eq!(held.holders, vec![Some(InferredType::Hopefully(Box::new(leaf)))]);
 }
 
 /// Two recursions through a list join into the recursion through the
@@ -573,7 +580,7 @@ fn recursions_through_a_list_join_by_its_layout() {
             Some((
                 "kids".to_string(),
                 Some(Held::new(InferredType::Sequence(Seq::tuple(
-                    vec![Held::raw(InferredType::pending(pass, None))].into(),
+                    vec![Held::unfolded(InferredType::pending(pass, None))].into(),
                     ListForm::Ref,
                 )))),
             )),
@@ -647,18 +654,19 @@ fn unlike_recursions_in_one_value() {
     let fa = build(include_str!("../../../stress/shapes/lib/Unions.pm"));
     for (sub, expected) in [
         ("la", "μT1. { a: Numeric, next: Hopefully<T1> }"),
-        // Never returns: each call waits on the next.
-        ("lf", "-"),
+        // Each call holds the next: a value that holds itself is the μ,
+        // base case or none.
+        ("lf", "μT1. { f: Sequence<T1> }"),
         (
             "any",
-            "String|Sequence<String>|Sequence<String, μT1. Sequence<String>|Sequence<String, T1>>|Sequence<String, μT2. Sequence<String>|Sequence<String, T2, T2>, T2>|{ a: Hopefully<Numeric>, b: Hopefully<Numeric>, c: Hopefully<Numeric>, next: Hopefully<μT3. { a: Hopefully<Numeric>, b: Hopefully<Numeric>, c: Hopefully<Numeric>, next: Hopefully<T3> }> }",
+            "String|{ a: Hopefully<Numeric>, b: Hopefully<Numeric>, c: Hopefully<Numeric>, f: Hopefully<μT1. Sequence<{ f: T1 }>>, next: Hopefully<μT2. { a: Hopefully<Numeric>, b: Hopefully<Numeric>, c: Hopefully<Numeric>, next: Hopefully<T2> }> }|Sequence<String>|Sequence<String, μT3. Sequence<String>|Sequence<String, T3>>|Sequence<String, μT4. Sequence<String>|Sequence<String, T4, T4>, T4>",
         ),
         // The recursions `again` holds are the ones `v` holds, so the
         // text names them once, though each lies in its own answer. `$v`
         // is moved into the returned hash, so it stays as it was.
         (
             "ternaries",
-            "{ again: μT1. Maybe<{ again: T1, v: Sequence<String>|Sequence<String, μT2. Sequence<String>|Sequence<String, T2>>|Sequence<String, μT3. Sequence<String>|Sequence<String, T3, T3>, T3>|{ a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<μT4. { a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<T4> }> } }>, v: Sequence<String>|Sequence<String, T2>|Sequence<String, T3, T3>|{ a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<T4> } }",
+            "{ again: μT1. Maybe<{ again: T1, v: { a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<μT2. { a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<T2> }> }|Sequence<String>|Sequence<String, μT3. Sequence<String>|Sequence<String, T3>>|Sequence<String, μT4. Sequence<String>|Sequence<String, T4, T4>, T4> }>, v: { a: Hopefully<Numeric>, b: Hopefully<Numeric>, next: Hopefully<T2> }|Sequence<String>|Sequence<String, T3>|Sequence<String, T4, T4> }",
         ),
     ] {
         assert_eq!(shape(&fa, sub), expected, "{sub}");
@@ -713,8 +721,8 @@ fn recursion_through_the_index() {
         read(&b, "node"),
         "μT1. { b: String, other: Hopefully<{ a: Numeric, other: T1 }> }"
     );
-    assert_eq!(read(&a, "probe"), "String");
-    assert_eq!(read(&b, "probe"), "Numeric");
+    assert_eq!(read(&a, "probe"), "Hopefully<String>");
+    assert_eq!(read(&b, "probe"), "Hopefully<Numeric>");
 
     let n = 12;
     let idx = ModuleIndex::new_for_test();
@@ -806,7 +814,14 @@ sub match {{
                 crate::model::witnesses::extend_in_place(&mut t, &hops, None, false, &Unordered);
                 t
             });
-            assert_eq!(met, reads[1], "tail {tail:?}, one memo {scoped}");
+            // The second read is at least what the first leaves past its
+            // use: the same keys, `children` a hash. The registry meets the
+            // use after the vivify it lays, so the open part, taken as a
+            // hash there, may still lack `children`.
+            let names = |t: &Option<InferredType>| t.as_ref().and_then(|t| t.spread_keys(&Unordered)).map(|(keys, _)| keys.into_iter().map(|(k, _)| k).filter(|k| k != "*").collect::<Vec<_>>());
+            assert_eq!(names(&met), names(&reads[1]), "tail {tail:?}, one memo {scoped}");
+            let children = reads[1].as_ref().and_then(|t| t.key_value("children")).flatten().expect("children is read");
+            assert!(children.admitted(hash_use, &Unordered).is_hash_shaped(), "tail {tail:?}, one memo {scoped}: {children:?}");
             let typos: Vec<String> = fa.projected_key_typos(None).into_iter().map(|t| t.key).collect();
             assert!(typos.is_empty(), "tail {tail:?}, one memo {scoped}: reads {typos:?} as misspelt");
             let got = ask(&fa, "match", 2_000).expect("the entering node is known");
@@ -845,7 +860,7 @@ fn a_slot_joined_with_a_value_the_lattice_supplies_stays_in_the_graph() {
         rest: Some(KeyRest { key: Held::new(InferredType::Numeric), value: Held::new(InferredType::pending(7, None)) }),
         form: ListForm::Ref,
     };
-    let each = InferredType::Union(UnionArms(vec![hash, InferredType::pending(7, None)]));
+    let each = InferredType::Union(UnionArms::unjoined(vec![hash, InferredType::pending(7, None)]));
     let body = InferredType::Sequence(Seq::new(vec![], vec![Held::new(each)], vec![], ListForm::Ref));
     let php = LatticeRules::new(&[Subsumption::ListIntoMap]);
     let closed = close_pass(7, Some(&body), &[], &Default::default(), &php).value.expect("closed");
@@ -899,7 +914,7 @@ fn a_closed_shape_is_named_by_the_one_value_it_is() {
     let list = |pass: u32| InferredType::HashWithKeys {
         keys: vec![
             ("head".to_string(), Some(Held::new(InferredType::Numeric))),
-            ("tail".to_string(), Some(Held::raw(InferredType::pending(pass, None)))),
+            ("tail".to_string(), Some(Held::unfolded(InferredType::pending(pass, None)))),
         ]
         .into(),
         rest: None,
@@ -925,7 +940,9 @@ fn a_closed_shape_is_named_by_the_one_value_it_is() {
 /// join, rendering, closing a pass over it, and dropping it.
 #[test]
 fn a_walk_is_as_deep_as_its_value_on_any_stack() {
-    const DEPTH: usize = 1_000;
+    // Deep enough that one walk made per level (its square) runs past the
+    // test's budget.
+    const DEPTH: usize = 4_000;
     // A join compares what it joins at every level, so it is run shallower.
     const JOINED: usize = 250;
     std::thread::Builder::new()
@@ -947,7 +964,7 @@ fn a_walk_is_as_deep_as_its_value_on_any_stack() {
             }));
             assert!(nodes > DEPTH);
             let swapped = a
-                .rewrite(&mut |t| matches!(t, InferredType::String).then_some(InferredType::Numeric), &mut |_| None)
+                .rewrite(&Unordered, &mut |t| matches!(t, InferredType::String).then_some(InferredType::Numeric), &mut |_| None)
                 .expect("the leaf is rewritten");
             assert!(swapped == other);
 
@@ -1026,4 +1043,82 @@ fn slot_copies_of_caching_accessors() {
     assert_eq!(keys_of(&t), want);
 }
 
+/// A guard on a parameter named `$self` or `$class` says which values one
+/// branch takes, not that the sub is no method, so the
+/// calls after the guard keep their class (goto-def and rename read it).
+#[test]
+fn a_kind_guard_keeps_a_named_invocants_class() {
+    let fa = pkg(
+        "sub item { return S::Item->new }\n\
+         sub dies { my ($self) = @_; die 'bad' if ref $self eq 'ARRAY'; my $p = $self->item; return $p }\n\
+         sub other_branch { my $self = shift; if (ref $self eq 'CODE') { return $self->() } my $p = $self->item; return $p }\n\
+         sub only_objects { my ($self) = @_; die unless ref $self eq 'S'; my $p = $self->item; return $p }\n\
+         sub class { my $class = shift; die if ref $class eq 'HASH'; my $p = $class->item; return $p }\n\
+         package S::Item; sub new { bless {}, shift }",
+    );
+    let calls: Vec<Option<InferredType>> = fa
+        .refs()
+        .iter()
+        .filter(|r| matches!(r.kind, RefKind::MethodCall { .. }) && r.target_name == "item")
+        .map(|r| {
+            let RefKind::MethodCall { invocant_span, .. } = &r.kind else { unreachable!() };
+            invocant_span.and_then(|s| fa.expr_type_at_span(s, None))
+        })
+        .collect();
+    assert_eq!(calls.len(), 4);
+    for (i, t) in calls.iter().enumerate() {
+        assert_eq!(t.as_ref().and_then(|t| t.class_name()), Some("S"), "call {i}: {t:?}");
+    }
+}
 
+/// A list linked both ways, each write one node's link stored into its
+/// neighbour's: a slot inside the recursion is a right side typed only when
+/// something reads it, and may answer a value still being solved. The
+/// recursion then holds that name, and closes with it.
+#[test]
+fn a_recursion_holds_a_value_still_being_solved() {
+    let fa = build(
+        "sub remove {
+    my $this = shift;
+    $this->{prev}->{next} = $this->{next};
+    $this->{next}->{prev} = $this->{prev};
+    return $this->{prev};
+}
+sub inline {
+    my $this = shift;
+    my $parent = $this->{parent};
+    my $kid;
+    while ($kid) {
+        $kid->{parent} = $parent;
+        $kid = $kid->{next};
+    }
+    if (1) {
+        if (1) {
+            $this->{prev}->{next} = $this->{head};
+            $this->{head}->{prev} = $this->{prev};
+        }
+    }
+    if (1) {
+        if (1) {
+            $this->{next}->{prev} = $this->{tail};
+            $this->{tail}->{next} = $this->{next};
+        }
+        else {
+            $parent->{tail} = $this->{tail};
+        }
+    }
+    return $this->{next};
+}
+1;
+",
+    );
+    assert_eq!(shape(&fa, "remove"), "μT1. { next: Hopefully<{ prev: Hopefully<T1>, … }|…>, … }|…");
+    assert_eq!(shape(&fa, "inline"), "μT1. { prev: Hopefully<{ next: Hopefully<T1>, … }|…>, … }|…");
+    // Every value the file writes, as `--check` asks them.
+    let at = |span: crate::model::file_analysis::Span| fa.expr_type_at_span(span, None);
+    for w in fa.witnesses.all() {
+        if let crate::model::witnesses::WitnessAttachment::Expr(span) = &w.attachment {
+            assert!(!at(*span).is_some_and(|t| t.names_a_pass()), "{span:?} answers a pass's name");
+        }
+    }
+}

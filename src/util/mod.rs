@@ -6,10 +6,13 @@
 pub mod ghost_stats;
 pub mod cache_epochs;
 pub mod canonical_path;
+pub mod hold;
 pub mod json_sink;
 #[cfg(test)]
 mod nextest_only;
 pub mod qual_dump;
+pub mod settings;
+pub mod stack;
 pub mod query_budget;
 #[cfg(all(target_os = "wasi", target_feature = "atomics"))]
 mod shared_memory_refresh;

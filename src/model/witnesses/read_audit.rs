@@ -1,9 +1,9 @@
-//! `PERL_LSP_READ_AUDIT=1`: the check that every binder an answer turned on
-//! is in its recorded reads (`ChaseTrace::reads`), which the memo takes on
-//! trust. A debug tool: off, nothing here runs.
+//! The check that every binder an answer turned on is in its recorded reads
+//! (`ChaseTrace::reads`), which the memo takes on trust. Test-only
+//! (`with_audit`): outside `cargo test` nothing here runs.
 //! The index it probes is not its own: every fold-memo answer is filed by
-//! the binders it recorded reading (`registry::ReadKeyed`), and with
-//! `PERL_LSP_READ_ARGS` on (the default) a miss is served from it.
+//! the binders it recorded reading (`registry::ReadKeyed`), and a miss is
+//! served from it.
 //!
 //! Two probes. A query dropped holding a mark on a binder it was handed is
 //! a read no effect frame collected ([`lost_read`]). And a question that
@@ -13,13 +13,12 @@
 
 use super::{Binders, WitnessAttachment};
 
-/// Whether the audit runs: the environment's switch, or a test's.
+/// Whether the audit runs: only inside a test's `with_audit`.
 pub(crate) fn enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let on = *ON.get_or_init(|| std::env::var("PERL_LSP_READ_AUDIT").as_deref() == Ok("1"));
     #[cfg(test)]
-    let on = on || FORCED.with(|c| c.get());
-    on
+    return FORCED.with(|c| c.get());
+    #[cfg(not(test))]
+    false
 }
 
 #[cfg(test)]
@@ -43,11 +42,10 @@ pub(crate) struct Tally {
 /// Run `f` audited, and return what the audit saw beside its result.
 #[cfg(test)]
 pub(crate) fn with_audit<T>(f: impl FnOnce() -> T) -> (T, Tally) {
-    let outer = FORCED.with(|c| c.replace(true));
+    let _audited = crate::util::hold::hold(&FORCED, true);
     let before = TALLY.with(|t| std::mem::take(&mut *t.borrow_mut()));
     let out = f();
     let tally = TALLY.with(|t| std::mem::replace(&mut *t.borrow_mut(), before));
-    FORCED.with(|c| c.set(outer));
     (out, tally)
 }
 

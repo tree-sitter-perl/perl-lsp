@@ -2,15 +2,19 @@
 
 use crate::build::query_extract::*;
 use crate::model::file_analysis::{
-    join_all, ClassCall, ClassSpelling, ConstructionKey, ImportBinding, ImportPrefix, InstanceSlots, ImportReach, ImportRule, InferredType, ListForm, ParametricType,
+    ClassCall, ClassSpelling, ConstructionKey, ImportBinding, ImportPrefix, InstanceSlots, ImportReach, ImportRule, ListForm,
     MemberSpaces, NameSpellings,
 };
 use crate::build::walk_markers::MarkedDirs;
+use crate::model::witnesses::StatedType;
 use std::path::Path;
 
 /// Python's subsumption rules: `bool <: int`.
 const PYTHON_LATTICE: crate::model::file_analysis::LatticeRules =
-    crate::model::file_analysis::LatticeRules::new(&[crate::model::file_analysis::Subsumption::BoolIntoNumeric]);
+    crate::model::file_analysis::LatticeRules::new(&[
+        crate::model::file_analysis::Subsumption::BoolIntoNumeric,
+        crate::model::file_analysis::Subsumption::StringIntoLetters,
+    ]);
 
 pub fn python_pack() -> LangPack {
     LangPack {
@@ -79,7 +83,7 @@ pub fn python_pack() -> LangPack {
 /// An annotation's type. `A | B` and `Union[A, B]` are the join of their
 /// arms, `Optional[A]` is `A | None`; a spelling with an arm this can't
 /// read types nothing, rather than claiming the arms it can.
-fn annotation_type(text: &str) -> Option<InferredType> {
+fn annotation_type(text: &str) -> Option<StatedType> {
     let t = text.trim();
     let arms: Vec<&str> = if let Some(inner) = subscript(t, "Optional") {
         vec![inner, "None"]
@@ -89,28 +93,25 @@ fn annotation_type(text: &str) -> Option<InferredType> {
         split_top_level(t, '|')
     };
     if arms.len() > 1 {
-        let types = arms
-            .into_iter()
-            .map(|arm| if arm == "None" { Some(InferredType::Undef) } else { annotation_type(arm) })
-            .collect::<Option<Vec<_>>>()?;
+        let arms = arms.into_iter().map(|arm| if arm == "None" { Some(StatedType::null()) } else { annotation_type(arm) });
         // An annotation names no classes' relations, only the language's.
-        return join_all(&types, &PYTHON_LATTICE);
+        return StatedType::any_of(arms, &PYTHON_LATTICE);
     }
     if let Some(t) = container_annotation(t) {
         return Some(t);
     }
     match t {
-        "str" => Some(InferredType::String),
-        "int" | "float" => Some(InferredType::Numeric),
+        "str" => Some(StatedType::string()),
+        "int" | "float" => Some(StatedType::number()),
         // `None` is the null value's type: an arm of a union, no type alone.
         "None" => None,
-        "list" => Some(InferredType::ArrayRef),
-        "dict" => Some(InferredType::HashRef),
+        "list" => Some(StatedType::any_list()),
+        "dict" => Some(StatedType::any_map()),
         // A subscript or string annotation is no class spelling.
         t if t.chars().next().is_some_and(|c| c.is_uppercase())
             && t.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.') =>
         {
-            Some(InferredType::ClassName(t.to_string()))
+            Some(StatedType::class(t))
         }
         _ => None,
     }
@@ -120,24 +121,24 @@ fn annotation_type(text: &str) -> Option<InferredType> {
 /// `tuple[int, str]`, `tuple[int, ...]` (and their `typing.List` / `Dict`
 /// / `Tuple` spellings). An element no annotation reads is a list or map
 /// of anything.
-fn container_annotation(t: &str) -> Option<InferredType> {
-    let elem = |a: &str| annotation_type(a).unwrap_or(InferredType::Unknown);
+fn container_annotation(t: &str) -> Option<StatedType> {
+    let elem = |a: &str| annotation_type(a).unwrap_or_else(StatedType::unknown);
     let form = ListForm::Ref;
     if let Some(inner) = subscript(t, "list").or_else(|| subscript(t, "List")) {
-        return Some(InferredType::list_of(elem(inner), form));
+        return Some(StatedType::list_of(elem(inner), form));
     }
     if let Some(inner) = subscript(t, "dict").or_else(|| subscript(t, "Dict")) {
         return match split_top_level(inner, ',').as_slice() {
-            [k, v] => Some(InferredType::map_of(elem(k), elem(v), form)),
-            _ => Some(InferredType::HashRef),
+            [k, v] => Some(StatedType::map_of(elem(k), elem(v), form)),
+            _ => Some(StatedType::any_map()),
         };
     }
     if let Some(inner) = subscript(t, "tuple").or_else(|| subscript(t, "Tuple")) {
         return Some(match split_top_level(inner, ',').as_slice() {
             // `tuple[()]` is the empty tuple.
-            ["()"] => InferredType::tuple_of(vec![], None, form),
-            [one, "..."] => InferredType::list_of(elem(one), form),
-            slots => InferredType::tuple_of(slots.iter().map(|a| elem(a)).collect(), None, form),
+            ["()"] => StatedType::tuple_of(vec![], form),
+            [one, "..."] => StatedType::list_of(elem(one), form),
+            slots => StatedType::tuple_of(slots.iter().map(|a| elem(a)).collect(), form),
         });
     }
     // A qualifier on a binding's type is the type (`Final[int]`,
@@ -158,7 +159,7 @@ fn container_annotation(t: &str) -> Option<InferredType> {
     let named = !base.is_empty() && base.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.');
     named.then(|| {
         let args = split_top_level(inner, ',').into_iter().map(elem).collect();
-        InferredType::Parametric(ParametricType::Instance { base: base.to_string(), args })
+        StatedType::generic(base, args)
     })
 }
 

@@ -16,14 +16,15 @@ reap_servers() {
   local pid pgid
   for pid in $(pgrep -x perl-lsp 2>/dev/null || true); do
     [[ -n "${_preexisting_lsp[$pid]:-}" ]] && continue
-    pgid=$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')
+    # Gone since pgrep listed it: nothing to reap, and no failure of the run.
+    pgid=$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ') || continue
     [[ "$pgid" == "$our_pgid" ]] && kill -TERM "$pid" 2>/dev/null || true
   done
 }
 trap reap_servers EXIT
 
 echo "building --features cpp,python release..."
-cargo build --release --features cpp,python >/dev/null 2>&1
+cargo build --release --features cpp,python -q
 
 # A throwaway cache for the suites, removed on exit — see e2e/run.sh. Set after
 # the build so cargo's own tooling keeps the user's cache. The pack suites build

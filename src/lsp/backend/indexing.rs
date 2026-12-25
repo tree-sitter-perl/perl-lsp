@@ -64,12 +64,6 @@ impl Backend {
             // — collect the dirty closure while the records are in hand and
             // hand it back for the open-doc republish below.
             let mut dirty_all: std::collections::HashSet<PathBuf> = Default::default();
-            // The persisted generation (blob + ref rows) is now stale for
-            // these paths; drop it so warm starts re-parse and the
-            // relational retrieval can't serve outdated spans. The fresh
-            // in-RAM copy registered below is FULL (never stripped), so the
-            // resident sweep covers it until the next bulk index persists a
-            // new generation.
             let ws_root = module_index.workspace_root();
             let conn = crate::index::module_cache::open_cache_db(ws_root.as_ref().map(|r| r.cache_key()), "perl");
             for (path, typ) in perl_changes {
@@ -79,16 +73,6 @@ impl Backend {
                 if module_index.dependency_map().is_some_and(|m| m.owns(&canon)) {
                     continue;
                 }
-                if let Some(ref conn) = conn {
-                    crate::index::module_cache::invalidate_generation(conn, &canon.to_string_lossy());
-                    if canon != path {
-                        crate::index::module_cache::invalidate_generation(
-                            conn,
-                            &path.to_string_lossy(),
-                        );
-                    }
-                }
-                module_index.invalidate_derived_copies(&canon);
                 match typ {
                     FileChangeType::DELETED => {
                         // Consumers of the departed file's packages, BEFORE
@@ -125,10 +109,33 @@ impl Backend {
                                 let sd = module_index
                                     .register_workspace_resident(canon.clone(), arc.clone());
                                 dirty_all.extend(sd.dirty);
+                                // A file the index first hears of here was
+                                // created: whoever names it, or the classes
+                                // it extends, read their answers without it.
+                                if sd.verdict == crate::model::surface::SurfaceVerdict::FirstSeen {
+                                    dirty_all.extend(module_index.dirty_consumers(&canon));
+                                }
                             }
                         }
                     }
                 }
+                // The persisted generation (blob + ref rows) is stale: drop
+                // it so warm starts re-parse and the relational retrieval
+                // can't serve outdated spans. After the registration, which
+                // reads what the file answered before off that row, and
+                // whose fresh in-RAM copy is FULL (never stripped), so the
+                // resident sweep covers it until the next bulk index
+                // persists a new generation.
+                if let Some(ref conn) = conn {
+                    crate::index::module_cache::invalidate_generation(conn, &canon.to_string_lossy());
+                    if canon != path {
+                        crate::index::module_cache::invalidate_generation(
+                            conn,
+                            &path.to_string_lossy(),
+                        );
+                    }
+                }
+                module_index.invalidate_derived_copies(&canon);
             }
             dirty_all
         })
@@ -167,7 +174,7 @@ impl Backend {
         let heal_ctx = self.pack_heal_ctx();
         let diag = self.diag.clone();
         let bag_cache_bytes =
-            self.max_cache_mb.load(std::sync::atomic::Ordering::Relaxed) as usize * 1024 * 1024;
+            self.max_cache_mb.load(std::sync::atomic::Ordering::Relaxed).saturating_mul(1024 * 1024);
         // H9-2: mark the pack index in flight BEFORE it is scheduled, so a save
         // racing the scheduling defers into the invalidator's reconcile set
         // instead of hitting an unattached (no-op) invalidation. Perl uses the

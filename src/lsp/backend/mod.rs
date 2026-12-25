@@ -29,19 +29,14 @@ mod server;
 const DEFAULT_COLD_WAIT_MS: u64 = 400;
 
 /// Slice-2 bag-rehydration LRU cap in MiB, from `initializationOptions.
-/// maxCacheMb`. ~180 abseil bags at ~700 KB each; `0` disables retention
-/// (rehydrate-and-drop). See `docs/adr/memory-slice-2-lru.md`.
-pub const DEFAULT_MAX_CACHE_MB: u64 = 128;
+/// maxCacheMb`. ~180 abseil bags at ~700 KB each. See `docs/adr/memory-slice-2-lru.md`.
+pub const DEFAULT_MAX_CACHE_MB: usize = 128;
 
 /// Startup default for the rehydration cap: `PERL_LSP_MAX_CACHE_MB` overrides
-/// `DEFAULT_MAX_CACHE_MB` when set (a QA/measurement knob — `0` forces every
-/// cross-file type query to re-decode, the completeness-under-forced-rehydration
-/// mode). `initializationOptions.maxCacheMb` still wins over this at `initialize`.
-pub fn max_cache_mb_default() -> u64 {
-    std::env::var("PERL_LSP_MAX_CACHE_MB")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(DEFAULT_MAX_CACHE_MB)
+/// `DEFAULT_MAX_CACHE_MB` when set. `initializationOptions.maxCacheMb` still
+/// wins over this at `initialize`.
+pub fn max_cache_mb_default() -> usize {
+    crate::util::settings::Cap::MaxCache.or_stock(DEFAULT_MAX_CACHE_MB)
 }
 
 /// The workspace root an `initialize` URI names, resolved the way a CLI root
@@ -125,9 +120,13 @@ pub struct Backend {
     /// Bounded-wait cap (ms) for the cold-open pull-verb heal; 0 disables it.
     /// Set from `initializationOptions.coldWaitMs`, default `DEFAULT_COLD_WAIT_MS`.
     cold_wait_ms: Arc<std::sync::atomic::AtomicU64>,
+    /// The client fills a completion row's `detail` in when it shows the row,
+    /// so a list leaves return types to `completion_resolve`. Set in
+    /// `initialize` from `completionItem.resolveSupport`.
+    method_types_per_row: Arc<std::sync::atomic::AtomicBool>,
     /// Slice-2 rehydration LRU cap in MiB, from `initializationOptions.
-    /// maxCacheMb` (default `DEFAULT_MAX_CACHE_MB`, `0` disables retention).
-    max_cache_mb: Arc<std::sync::atomic::AtomicU64>,
+    /// maxCacheMb` (default `DEFAULT_MAX_CACHE_MB`).
+    max_cache_mb: Arc<std::sync::atomic::AtomicUsize>,
     /// URIs whose initial `did_open` build is in flight (running off the message
     /// loop). A read verb that finds the doc still absent bounded-waits on the
     /// per-URI `ReadyGate` instead of racing an empty store — the same heal

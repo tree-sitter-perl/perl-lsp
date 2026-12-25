@@ -56,7 +56,8 @@ fn a_list_assignment_read_as_one_value_is_the_count_of_its_right_side() {
 #[test]
 fn a_do_or_eval_block_read_as_one_value_reads_its_last_statement_as_one() {
     assert_eq!(one("my $n = do { 1; grep { $_ } @s };", "$n"), N);
-    assert_eq!(one("my $r = eval { reverse @s };", "$r"), S);
+    // A die leaves undef, as in any other `eval`.
+    assert_eq!(one("my $r = eval { reverse @s };", "$r"), Some(InferredType::Optional(Box::new(InferredType::String))));
     assert_eq!(one("my $x = do { 'x' };", "$x"), S);
     let list = one("my @l = do { grep { $_ } @s };", "@l");
     assert!(matches!(list, Some(InferredType::Sequence(_))), "{list:?}");

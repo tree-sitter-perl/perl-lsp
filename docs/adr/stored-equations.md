@@ -25,8 +25,19 @@ The row is a `StoredRow`: `System { term, eqs }` (aux names renamed to
 `AUX_BASE + i`), `Nothing` (the file answers nothing whatever is passed), or
 `Decode(Unstorable)` (the system names something only the file's bag can
 read: a lazy write's site, a handed-out frame, a deferred frame, a callee
-of its own, a local read, a filled call). A refusal is counted under
+of its own, a local read, a filled call; or a union cut too early, below).
+A refusal is counted under
 `stored.refused.*`; `Spent` (a budget cut) is never kept.
+
+A union of more than four kinds is cut to unknown, and a subclass beside its
+parent is no kind of its own. A run without the index cannot tell: `A1`,
+`A2`, `A3`, `A4` and `KidA` are five kinds to it and four to a reader who
+knows `KidA` is an `A1`. The reader's cut is the right one (formalisms
+`Solver/LateOrder.lean`, `cut_late`, `cut_early_wrong`), so a run that cut
+such a union (`TypeOrder::note_early_cut`) leaves no system: its row is
+`Decode(CutEarly)`. No memo may hide the cut: a value store whose order
+withholds classes is kept apart and dropped once it cut, the solve memo keeps
+the fact beside the answer, and a shared list's join is not kept.
 
 A reader loads the system under fresh names, binds the frees to its own
 receiver and arguments, and answers it with its own index
@@ -38,9 +49,16 @@ step on it. The fill loop runs solve → fill until nothing new
 
 ### The key
 
-`StoredKey` = `(ConclusionKey, receiver passed?, nargs, lists_from, arity
+`StoredKey` = `(ConclusionKey, receiver passed?, nargs, gives, arity
 band, demand)`: the shape of what the reader passes, never its values, so
 one row answers every caller with that shape.
+
+`gives` says what each argument place's syntax gives where its value does
+not say (`InferredType::gives`): one value, a list, or a call's. A row holds
+one free binder for each place, and `@_` is a term over them: the list the
+places give (`InferredType::listed`), read once the reader's values are in.
+So `f(two())` with `sub two { (3, 'x') }` fills `$_[1]` and `$_[2]` whether
+the reader learned what `two` gives from its file or from its row.
 
 ### Where rows live
 
@@ -51,8 +69,9 @@ asks never solve one key at once; others read the bag meanwhile), records
 the residual, writes the row at once and answers from it. A hit reads the
 row and no bag.
 
-A row is stamped with `FileAnalysis::equations_stamp`: the content
-fingerprint of the file's bag as sealed at build. An enriched copy has no
+A row is stamped with `FileAnalysis::equations_stamp`: a hash of the
+file's bag as sealed at build and of what the query context hands out
+beside it (scopes, symbols, packages), since an answer reads those too. An enriched copy has no
 stamp (its bag is not the one a row was solved from), so it neither reads
 nor writes rows. A row whose stamp differs is not read. Rows of a file the
 store forgets go with it (`forget_stored_rows`). The derivation fingerprint
@@ -60,7 +79,103 @@ store forgets go with it (`forget_stored_rows`). The derivation fingerprint
 answer-steering flags, the query budgets) clears the table when it moves;
 blobs are kept.
 
-`PERL_LSP_NO_STORED_EQUATIONS=1` reads every key from its file.
+### The surface keeps the same form
+
+Two builds of a file are compared by what they answer: for every key another
+file can ask, a digest of the key's system (`surface::edge_digest`,
+`FileAnalysis::edge_answers`, `Equations`):
+
+- **Only a compare works it out.** Asking every key solves the whole file, a
+  quarter of a first index of Moodle (2026-12-24), and a first index has
+  nothing to compare. The surface holds the stamp of the file's equations;
+  while that stands, nothing was edited. Where it moved and the rest of the
+  surface did not, `ModuleIndex::record_surface_write` digests both builds,
+  the earlier one off its registered copy or stored row, so the record comes
+  before the row is replaced. The record keeps a digest once it has one, and an
+  open document's is worked out as it is recorded, since no copy of a buffer
+  is stored. An earlier build that is gone (another process wrote the row; a
+  landing, whose row is written first) cannot be compared: it reads as a
+  change, so more is redone, never less.
+- One form serves both readers. A store row says what a key answers; the
+  digest says whether that moved. An open document compares digests, so an
+  edit to what a sub does with an argument, or to what a slot holds, dirties
+  the files that read it.
+- Each system stops at the file's other keys too
+  (`IndexReads::residual_of`): a call to another sub of the file is an `Ask`
+  of its key, which has a digest of its own beside this one. Inlined, subs
+  that call each other with untyped arguments each carry a copy of all the
+  rest (FHEM's `98_DOIF.pm`: up to 10,000 equations a sub).
+- Rows are asked lazily, per shape. The digest cannot wait to be asked, so
+  it asks each key with a place for every argument the file reads by
+  position, a callable with and without a receiver. A key whose answer read
+  its arity or its demand is asked again on each side of every count the
+  file tests, and in each context. Each row is hashed with the shape it was
+  asked at: `@_ > 3` and `@_ > 4` give the same rows at other counts. A shape
+  may be left out only when it looks like an asked one to everything the
+  file reads (formalisms `Solver/Edge.lean`, `shapes_cover`).
+- The keys digested are every key a system holds as a question, not only
+  those with an equation: a slot one method reads and another only writes to
+  has none (`EdgeReads::keys`). Asking is repeated until no new key turns up,
+  so an answer that keeps every digest keeps every answer (formalisms
+  `Solver/KeyByKey.lean`, `alike_every_key`).
+- A value that stands behind a call that may not come back is held with that
+  call: `Ask { HoldsIf(waits), args: the value if it returns, otherwise: the
+  value }`. In `if ($_[1]) { Ext->stop; $x = 1 }` which call the write stands
+  behind is as much the answer as `$x`, and which write stands behind which
+  call as well: an edit that swaps two calls moves no type and no fact, only
+  the pairing (formalisms `Solver/Gates.lean`, `held_exact`, `apart_wrong`).
+  The calls a system waits on wait on each other, so they are digested
+  with everything else the file says (below), and every waited call is
+  compared, not only those an answer names (`EdgeAnswers::waits`; formalisms
+  `Solver/WaitRounds.lean`, `all_compared`).
+- **Each equation is read once a file** (`solver/equations.rs`). The
+  answers name each other: with `$x = $x->m if $y->ok;` on forty lines, the
+  fortieth names the thirty-nine before it. A row written out per question
+  would write them all again, which is the lines squared. So the digest is
+  taken of one table of equations. Each is hashed with its names numbered in
+  the order they stand in it, beside the list of what it holds, and is told
+  by that and the digests of what it holds. Equations that name each other
+  round about are told as one, once, from where the sorted keys first enter
+  them, each by its place there: an edit that moves the way in moves the
+  digest, so more is redone than needed, never less. An equation only the
+  file can say has no digest, nor has anything that reaches it.
+- What a system goes on without is part of the digest too: a fact asked of another file, a receiver a call waits
+  on, and how each callable of the file ends (`EdgeReads`).
+- A package's parents are compared in the order they stand, which is the
+  order Perl looks a method up in.
+- An exit answers with a free unknown in these runs (`engine::outside`), so a
+  loop over one stays open. Answered by nothing, the loop closes as if
+  nothing were left to ask, and an edit inside it does not show.
+- The digest says what a file offers. Whom it reads is `Surface::uses`
+  (every class it names or its values are of), which draws the edges a
+  change travels and takes no part in the digest. A class is read through its
+  subclasses as well, because `$self->f` runs an override, so a file also
+  reads whatever extends its packages (`surface::Read::Below`).
+- Types are spelled without what only a position in the file decides
+  (`Spell`): an anonymous class goes by its place among the file's. The
+  names of a recursion take no part.
+- A key whose row is `Decode`, or whose system gave up (`EdgeReads::unsaid`),
+  has no system to digest. The digest then
+  takes in the equations' stamp too, so any edit to the file's equations is
+  a change: more is redone than needed, never less.
+- Keys that share one system each write all of it (a file variable every sub
+  writes) where solving closes it, since a closed system names nothing the
+  next key could share. That grows with the square of the subs. Past eight times the
+  file's own facts (`MOST_COPIES`), counted by what the equations hold
+  (`Equations::written`) and not by how many they are, the stamp stands in
+  place of the digests, for the same reason: more is redone,
+  never less.
+- A key the file answers nothing for has the system that asks the index
+  that same key, and digests like any other.
+- The keys of one file are asked one after another, and each takes what the
+  ones before it answered (`EdgeMemo`). What another file answers keeps one
+  name for the whole file (`Exits`), and so does all that is said of it: a
+  call on it, a part read of it, a write into it. An answer that waits on it
+  is taken too. No operation is left out by its kind (`Scope::keep_exits`):
+  each one left out makes the next key walk again what led up to it. An answer is also found by what it read of how it was asked, as the
+  fold memo finds one (`answer-memo.md` §Shared by recorded reads): the
+  subs that read one variable each ask under their own arguments, and what
+  was written to it reads none of them. Freed when the file is done.
 
 ## Constraints
 
@@ -74,6 +189,10 @@ blobs are kept.
 
 ## Open
 
+- The system a key gets can differ with which keys of the file were solved
+  before it (131 of 10,182 keys over 729 core files, 2026-12-22), and
+  why is not traced. One file always asks in one order, so its digest is
+  stable; an edit that adds a sub can move another's.
 - A reader's solve over a large system costs more than a decode on some
   dependencies (Math::BigFloat); rows that fail to answer at read time
   should be decided when recorded.

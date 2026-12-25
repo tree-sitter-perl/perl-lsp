@@ -385,7 +385,7 @@ sequence is expressible. The pending-blob overlay has to supply the guarantee
 instead, which means the overlay must be populated **before** the stripped copy
 is registered, and torn down **after** the LRU is invalidated at commit.
 That ordering should be minted by one function that owns both, the way
-`prepare_workspace_parts` owns reads-whole-before-evict — not spelled at the
+`workspace_parts` owns reads-whole-before-evict — not spelled at the
 call sites.
 
 ## The two failure lanes, adjudicated
@@ -409,7 +409,7 @@ the decode ratio and rebuild the wall this whole arc exists to avoid.
 `ModuleIndex::unregister_workspace_path` (`registration.rs:692-733`) is a real
 inverse for the Perl workspace tier — `remove_surface`, `all_files`,
 `edges.remove_path_record`, `registered_names` → `all_defs` →
-`rebuild_name_registration` per affected name, with a cache-scan fallback for
+`drop_workspace_candidate` per affected name, with a cache-scan fallback for
 legacy doors. `unregister_file` (`:1248`) is the pack twin. The
 `registered_names` design exists precisely so the inverse is exact under symbol
 eviction (`docs/adr/storage-engine.md`, "Registration inverse under symbol

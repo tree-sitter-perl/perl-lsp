@@ -5,11 +5,6 @@
 //! (which builder pass / plugin emitted it). A bag of witnesses is
 //! folded into concrete answers by **reducers** — pure projections that
 //! claim the witnesses they care about.
-//!
-//! A few API surfaces carry `#[allow(dead_code)]` (`WitnessBag::all`,
-//! `filter`, `is_empty`; `ReducedValue::FactMap`; `WitnessReducer::name`):
-//! they're the bag's stable contract for plugins and future reducers,
-//! held in the public surface deliberately rather than chased dead.
 
 use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
@@ -24,14 +19,17 @@ pub mod tags;
 
 mod types;
 pub use types::*;
+mod stated;
+pub use stated::*;
+mod later_bodies;
+mod part_window;
 mod reducers;
 pub use reducers::*;
 pub(crate) mod registry;
 pub use registry::*;
 mod mutation_extension;
-mod lazy;
+pub(crate) mod lazy;
 pub use lazy::LazyRhs;
-pub mod safe_cuts;
 pub mod solver;
 pub(crate) use mutation_extension::*;
 mod query;
@@ -41,7 +39,13 @@ pub use session::*;
 mod keys;
 pub use keys::*;
 mod index_reads;
-pub use index_reads::IndexReads;
+
+mod comes_back;
+#[cfg(test)]
+mod comes_back_tests;
+#[cfg(test)]
+mod other_args_tests;
+pub use index_reads::{EdgeReads, IndexReads, Wait};
 pub(crate) mod read_audit;
 
 // ---- Witness bag ----
@@ -79,15 +83,56 @@ pub struct WitnessBag {
     /// the kinds whose region holds it without walking every use.
     #[serde(skip)]
     uses: BagMap<WitnessAttachment, Vec<UseKind>>,
-    /// Names this bag's content: every mutation draws a fresh value from
-    /// [`next_generation`], so a memo that outlives one query can tell
-    /// whether the bag it answered from is still the bag being asked.
+    /// The arms of the joins over writes, by the parts the writes touch,
+    /// made when a read of one part first crosses such a join.
     #[serde(skip)]
-    generation: u64,
+    write_arms: std::sync::OnceLock<BagMap<WitnessAttachment, part_window::WriteArms>>,
+    /// The named ways out (`JoinRole::names_ways`) that hold a path which
+    /// speaks for nothing, or name one that does (`silencing_gates`).
+    #[serde(skip)]
+    silencing: std::sync::OnceLock<std::collections::HashSet<WitnessAttachment>>,
+    /// Names this bag's content (`BagId`): every mutation draws a fresh one.
+    #[serde(skip)]
+    id: BagId,
     /// While the fold tracks it, the sum of every witness's hash: kept as
     /// witnesses come and go, so the fixed-point check reads it in O(1).
     #[serde(skip)]
     content: Option<u64>,
+}
+
+/// Which bag: the only way a key or a value a chase builds names one. A
+/// copy is the same bag wherever it lives, and a changed bag is another.
+///
+/// An address names a bag worse twice over: two copies of one are two
+/// addresses, and a freed copy's address goes to the next one, so what a
+/// run shares, and the order it takes values in, would turn on where the
+/// allocator put them. A name drawn per copy has the first fault too: a
+/// dependency is dropped once it is on disk and read back when asked, on
+/// another thread's clock, and a chase that met both copies would walk the
+/// file twice and close its loops a level later.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum BagId {
+    /// A bag nobody has named: no two can be told apart, so nothing is
+    /// shared over one.
+    #[default]
+    Unnamed,
+    /// The empty bag a stored row is answered over (`WitnessBag::of_row`),
+    /// by its row: what a row asks speaks in the ids of its own file, so two
+    /// rows' questions are never one question though neither holds a witness.
+    Row(u64),
+    /// A settled bag, by its file, what it holds and what the file declares
+    /// beside it (`WitnessBag::settle`), since an answer reads both:
+    /// the same in every copy, every run and every process.
+    Settled(u64),
+    /// A bag written since, by a number no other has. Files are read in
+    /// parallel, so which is lower is a race.
+    Written(u64),
+}
+
+impl BagId {
+    fn written() -> Self {
+        BagId::Written(next_generation())
+    }
 }
 
 /// The map the bag's indexes are keyed in. A read hashes a whole attachment
@@ -119,6 +164,8 @@ impl Lane {
         match payload {
             WitnessPayload::MayBe(_) => Some(Lane::MayBe),
             WitnessPayload::Bound { .. } => Some(Lane::Bound),
+            // A witness under a question rides its arm's lane.
+            WitnessPayload::Where { then, .. } => Lane::of(then),
             WitnessPayload::BrandOverlay { .. } | WitnessPayload::MarksFrom { .. } => Some(Lane::Brand),
             WitnessPayload::Extend(x) if !x.escapes() => Some(Lane::Grows),
             _ => None,
@@ -126,15 +173,18 @@ impl Lane {
     }
 }
 
-/// The solver's hasher, for a query's own tables: seeded the same in every
-/// process, so a table whose order reaches the work a query does walks it
-/// the same way every run and a budget cuts the same query in the same
-/// place (`util::query_budget`). The fold memo keys attachments by it too:
-/// it lives for one memo scope under its byte cap, so a collision a source
-/// file aims at slows that scope's lookups, not the bag's.
-pub(crate) type FixedState = std::hash::BuildHasherDefault<ahash::AHasher>;
+/// No window holds a `MayBe`: a closure a place is handed to leaves one, and
+/// a read asks the lane for those that count where it stands
+/// (`WitnessBag::may_be_at`), so a window that listed them would be as long
+/// as the place has closures.
+fn read_by_its_lane(w: &Witness) -> bool {
+    matches!(w.payload, WitnessPayload::MayBe(_))
+}
+
+pub(crate) use crate::solver::FixedState;
 
 pub(crate) type QueryMap<K, V> = HashMap<K, V, FixedState>;
+pub(crate) type QuerySet<K> = std::collections::HashSet<K, FixedState>;
 
 /// One process-wide counter for every generation stamp, so two stamped
 /// stores never share a value unless their content is the same.
@@ -146,6 +196,11 @@ pub(crate) fn next_generation() -> u64 {
 /// One witness's hash, over its serialized form (the payload types carry
 /// no `Hash`).
 fn witness_hash(w: &Witness) -> u64 {
+    wire_hash(w)
+}
+
+/// A stable hash of a value's wire form.
+pub(crate) fn wire_hash(w: &(impl Serialize + ?Sized)) -> u64 {
     use std::hash::Hasher;
     struct HashWriter(std::collections::hash_map::DefaultHasher);
     impl std::io::Write for HashWriter {
@@ -167,6 +222,11 @@ fn witness_hash(w: &Witness) -> u64 {
 /// in a nested block) holds only inside its span.
 pub(crate) fn reaches(w: &Witness, point: Point) -> bool {
     w.span.start == w.span.end || (w.span.start <= point && point <= w.span.end)
+}
+
+/// Is `w` an arm spelled before the test that runs it (`$x = 1 if $c`)?
+fn runs_after_its_test(w: &Witness) -> bool {
+    matches!(&w.payload, WitnessPayload::Edge(WitnessAttachment::Join { role: types::JoinRole::Tested, .. })) && w.span.start != w.span.end
 }
 
 const SPAN_ORDER_MIN: usize = 16;
@@ -235,6 +295,15 @@ struct SpanOrder {
     /// in the variable's own is a region to the block's end, so which marker
     /// a read meets is the latest that still holds there.
     resets: Reaching,
+    /// The arms spelled before the test that runs them, by the same order
+    /// (`WitnessBag::part_writes`).
+    tested: Reaching,
+    /// The part writes of a part-write bucket, by what they touch.
+    parts: part_window::PartOrder,
+    /// The joins landing on a place, made when a read of one part asks.
+    landed: std::sync::OnceLock<part_window::Landed>,
+    /// The bodies that may write a place later, made when a read asks.
+    later_bodies: std::sync::OnceLock<later_bodies::LaterBodies>,
     /// Witnesses whose payload is not windowed: always read.
     kept: Vec<usize>,
     /// Point facts, which every read holds wherever it is asked.
@@ -256,7 +325,7 @@ pub(crate) struct LiveFloor {
     /// An earlier marker holding at the read (bag index).
     pub before: usize,
     /// Where the read stands.
-    pub at: Point,
+    pub read: ReadPoint,
 }
 
 impl LiveFloor {
@@ -266,12 +335,13 @@ impl LiveFloor {
     /// marker or a region still open there: past the write, every value
     /// read is read from the write on, and a region closing there is where
     /// the value moved (`SpanIndex::boundary`). A windowed fact made past
-    /// the read is not there yet.
+    /// the read, or by a statement the read runs before, is not there yet.
     pub(crate) fn retires(&self, idx: usize, w: &Witness) -> bool {
-        idx != self.before
-            && w.payload.is_windowed()
-            && (w.span.start > self.at
-                || (w.span.start < self.latest && (w.span.start == w.span.end || w.span.end < self.latest)))
+        read_by_its_lane(w)
+            || (idx != self.before
+                && w.payload.is_windowed()
+                && (!self.read.reaches(w.span.start)
+                    || (w.span.start < self.latest && (w.span.start == w.span.end || w.span.end < self.latest))))
     }
 }
 
@@ -279,12 +349,16 @@ impl SpanOrder {
     /// Count the witness at `idx` in, at the end of its lists.
     fn note(&mut self, w: &Witness, idx: usize) {
         self.by_start.push(idx);
+        if w.span.start == w.span.end {
+            self.zero_width += 1;
+        }
+        if read_by_its_lane(w) {
+            return;
+        }
         if matches!(w.payload, WitnessPayload::Reset | WitnessPayload::Unbind) {
             self.markers.push(idx);
         }
-        if w.span.start == w.span.end {
-            self.zero_width += 1;
-        } else if w.payload.is_windowed() {
+        if w.span.start < w.span.end && w.payload.is_windowed() {
             self.regions.push(idx);
         }
         if matches!(w.payload, WitnessPayload::Extend(_)) {
@@ -293,6 +367,10 @@ impl SpanOrder {
         if matches!(w.payload, WitnessPayload::Reset) {
             self.resets.members.push(idx);
         }
+        if runs_after_its_test(w) {
+            self.tested.members.push(idx);
+        }
+        self.parts.file(w, |list| list.push(idx));
         if w.payload.is_windowed() {
             self.windowed.push(idx);
         } else {
@@ -304,21 +382,29 @@ impl SpanOrder {
     /// witnesses mostly land in source order, so the move is short.
     fn file(&mut self, ws: &[Witness], idx: usize) {
         self.note(&ws[idx], idx);
+        self.landed = Default::default();
+        self.later_bodies = Default::default();
         let at = ws[idx].span.start;
-        let plain = [&mut self.by_start, &mut self.markers, &mut self.regions, &mut self.windowed];
-        for v in plain.into_iter().chain([&mut self.resets.members]) {
+        let settle = |v: &mut Vec<usize>| {
             if v.last() != Some(&idx) {
-                continue;
+                return;
             }
             let mut i = v.len() - 1;
             while i > 0 && ws[v[i - 1]].span.start > at {
                 v.swap(i - 1, i);
                 i -= 1;
             }
+        };
+        for v in [&mut self.by_start, &mut self.markers, &mut self.regions, &mut self.windowed] {
+            settle(v);
         }
-        if matches!(ws[idx].payload, WitnessPayload::Reset) {
-            let k = self.resets.members.iter().rposition(|&i| i == idx).expect("`note` filed it");
-            self.resets.relink_from(ws, k);
+        self.parts.file(&ws[idx], settle);
+        for held in [&mut self.resets, &mut self.tested] {
+            if held.members.last() == Some(&idx) {
+                settle(&mut held.members);
+                let k = held.members.iter().rposition(|&i| i == idx).expect("`note` filed it");
+                held.relink_from(ws, k);
+            }
         }
     }
 
@@ -331,57 +417,72 @@ impl SpanOrder {
         for v in [&mut order.by_start, &mut order.markers, &mut order.regions, &mut order.windowed] {
             v.sort_by_key(|&i| (ws[i].span.start, i));
         }
-        order.resets.members.sort_by_key(|&i| (ws[i].span.start, i));
-        order.resets.relink_from(ws, 0);
+        for v in order.parts.lists_mut() {
+            v.sort_by_key(|&i| (ws[i].span.start, i));
+        }
+        for held in [&mut order.resets, &mut order.tested] {
+            held.members.sort_by_key(|&i| (ws[i].span.start, i));
+            held.relink_from(ws, 0);
+        }
         order
     }
 
-    /// The latest write marker holding at `point`, and an earlier one that
+    /// The latest write marker holding at `read`, and an earlier one that
     /// holds there too. `None` when no earlier one does: then nothing before
-    /// the latest is retired.
-    fn floor(&self, ws: &[Witness], point: Point) -> Option<LiveFloor> {
-        let latest = ws[self.resets.latest_reaching(ws, point)?].span.start;
+    /// the latest is retired. A marker in the statement `read` skips was
+    /// never run, so it holds nothing there.
+    fn floor(&self, ws: &[Witness], read: ReadPoint) -> Option<LiveFloor> {
+        let latest = ws[self.resets.latest_reaching(ws, read)?].span.start;
         // The earliest marker, as a point fact, holds wherever it is read;
         // past a region that ended, the latest earlier one still holding.
         let before = match self.resets.members.first() {
-            Some(&i) if ws[i].span.start < latest && reaches(&ws[i], point) => i,
-            _ => self.resets.latest_reaching_before(ws, latest, point)?,
+            Some(&i) if ws[i].span.start < latest && reaches(&ws[i], read.at) && !read.skips_site(ws[i].span.start) => i,
+            _ => self.resets.latest_reaching_before(ws, latest, read)?,
         };
-        Some(LiveFloor { latest, before, at: point })
+        Some(LiveFloor { latest, before, read })
     }
 
-    /// The witnesses placed from `lo` to `hi` (inclusive), by start.
-    fn placed(&self, ws: &[Witness], lo: Point, hi: Point) -> &[usize] {
+    /// The members of `list` (one of the order's, by start) made at `lo` or
+    /// after it that reach `read`: what a skipped statement made is passed
+    /// over whole, however much it is.
+    fn made(ws: &[Witness], list: &[usize], lo: Option<Point>, read: ReadPoint) -> impl Iterator<Item = usize> {
         let start = |i: usize| ws[i].span.start;
-        let from = self.by_start.partition_point(|&i| start(i) < lo);
-        let to = self.by_start.partition_point(|&i| start(i) <= hi);
-        &self.by_start[from..to.max(from)]
+        let from = lo.map_or(0, |lo| list.partition_point(|&i| start(i) < lo));
+        let to = list.partition_point(|&i| start(i) <= read.at).max(from);
+        let (skipped, resumed) = match read.skips {
+            Some(s) => (
+                list.partition_point(|&i| start(i) < s.start).clamp(from, to),
+                list.partition_point(|&i| start(i) < s.start || read.skips_site(start(i))).clamp(from, to),
+            ),
+            None => (to, to),
+        };
+        list[from..skipped].iter().chain(&list[resumed..to]).copied().collect::<Vec<_>>().into_iter()
     }
 
-    fn live_at<'b>(&self, ws: &'b [Witness], point: Point) -> Option<Vec<&'b Witness>> {
+    fn live_at<'b>(&self, ws: &'b [Witness], read: ReadPoint) -> Option<Vec<&'b Witness>> {
         // With fewer than two point facts the full read can hold a sole
         // witness, and only the caller can count it.
         if self.opaque || self.zero_width < 2 {
             return None;
         }
-        let start = |i: usize| ws[i].span.start;
-        let floor = self.floor(ws, point);
-        let lo = match floor {
-            Some(f) => self.windowed.partition_point(|&i| start(i) < f.latest),
-            None => 0,
-        };
-        let hi = self.windowed.partition_point(|&i| start(i) <= point);
-        let mut picked: Vec<usize> = self.windowed[lo..hi].to_vec();
+        let floor = self.floor(ws, read);
+        let mut picked: Vec<usize> = Self::made(ws, &self.windowed, floor.map(|f| f.latest), read).collect();
         picked.extend(floor.map(|f| f.before));
-        picked.extend(self.kept.iter().copied());
-        picked.retain(|&i| reaches(&ws[i], point));
+        picked.extend(self.kept.iter().copied().filter(|&i| !read.skips_site(ws[i].span.start)));
+        picked.retain(|&i| reaches(&ws[i], read.at));
+        // A skipped point fact is one of those `zero_width` counts, so what
+        // is left may be a sole witness after all.
+        if read.skips.is_some() && picked.len() < 2 {
+            return None;
+        }
         picked.sort_unstable();
         Some(picked.into_iter().map(|i| &ws[i]).collect())
     }
 
     fn heap_bytes(&self) -> usize {
-        let chained = self.resets.members.capacity() + self.resets.up.capacity();
-        (self.by_start.capacity() + self.markers.capacity() + self.regions.capacity() + self.windowed.capacity() + self.kept.capacity() + chained) * std::mem::size_of::<usize>()
+        let made = self.landed.get().map_or(0, part_window::Landed::heap_bytes) + self.later_bodies.get().map_or(0, later_bodies::LaterBodies::heap_bytes);
+        let chained: usize = [&self.resets, &self.tested].iter().map(|r| r.members.capacity() + r.up.capacity()).sum();
+        (self.by_start.capacity() + self.markers.capacity() + self.regions.capacity() + self.windowed.capacity() + self.kept.capacity() + chained) * std::mem::size_of::<usize>() + self.parts.heap_bytes() + made
     }
 }
 
@@ -422,14 +523,33 @@ impl Reaching {
     }
 
     /// The latest member at or before `point` that still holds there
-    /// (`reaches`).
-    fn latest_reaching(&self, ws: &[Witness], point: Point) -> Option<usize> {
-        self.scan_back(ws, self.members.partition_point(|&i| ws[i].span.start <= point), point)
+    /// (`reaches`), outside the statement `point` skips.
+    fn latest_reaching(&self, ws: &[Witness], point: ReadPoint) -> Option<usize> {
+        self.latest_unskipped(ws, self.members.partition_point(|&i| ws[i].span.start <= point.at), point)
     }
 
-    /// The latest member before `site` that holds at `point`.
-    fn latest_reaching_before(&self, ws: &[Witness], site: Point, point: Point) -> Option<usize> {
-        self.scan_back(ws, self.members.partition_point(|&i| ws[i].span.start < site), point)
+    /// The latest member before `site` that holds at `point`, outside the
+    /// statement `point` skips.
+    fn latest_reaching_before(&self, ws: &[Witness], site: Point, point: ReadPoint) -> Option<usize> {
+        self.latest_unskipped(ws, self.members.partition_point(|&i| ws[i].span.start < site), point)
+    }
+
+    /// The latest of the members before `upto` holding at `point`. The ones
+    /// a skipped statement made stand together, so where one of them is the
+    /// latest the scan goes on from the statement's start.
+    fn latest_unskipped(&self, ws: &[Witness], upto: usize, point: ReadPoint) -> Option<usize> {
+        let found = self.scan_back(ws, upto, point.at)?;
+        match point.skips.filter(|_| point.skips_site(ws[found].span.start)) {
+            Some(s) => self.scan_back(ws, self.members.partition_point(|&i| ws[i].span.start < s.start), point.at),
+            None => Some(found),
+        }
+    }
+
+    /// The members a nest of regions around `site` is among, innermost
+    /// first: as many as the nest is deep, past the ones that ended there.
+    fn around<'b>(&'b self, ws: &'b [Witness], site: Point) -> impl Iterator<Item = &'b Witness> + 'b {
+        let last = self.members.partition_point(|&i| ws[i].span.start <= site).checked_sub(1);
+        std::iter::successors(last, |&k| Some(self.up[k]).filter(|&u| u != usize::MAX)).map(|k| &ws[self.members[k]])
     }
 
     /// Scanning back from the member before `upto`, each member it passes
@@ -467,9 +587,11 @@ impl<'de> Deserialize<'de> for WitnessBag {
             index: Default::default(),
             var_scopes: Default::default(),
             spans: Default::default(),
+            write_arms: Default::default(),
+            silencing: Default::default(),
             lanes: Default::default(),
             uses: Default::default(),
-            generation: 0,
+            id: BagId::default(),
             content: None,
         };
         bag.rebuild_index();
@@ -500,6 +622,10 @@ impl WitnessBag {
         for o in self.spans.values() {
             idx_bytes += o.heap_bytes();
         }
+        for arms in self.write_arms.get().into_iter().flat_map(|m| m.values()) {
+            idx_bytes += std::mem::size_of::<(WitnessAttachment, part_window::WriteArms)>() + arms.heap_bytes();
+        }
+        idx_bytes += self.silencing.get().map_or(0, |s| s.capacity() * (std::mem::size_of::<WitnessAttachment>() + 1));
         idx_bytes += self.uses.capacity() * std::mem::size_of::<(WitnessAttachment, Vec<UseKind>)>();
         for kinds in self.uses.values() {
             idx_bytes += kinds.iter().map(UseKind::heap_bytes).sum::<usize>();
@@ -513,16 +639,37 @@ impl WitnessBag {
         (vec_bytes, idx_bytes)
     }
 
+    /// Name the bag by its file and content, now that whoever was writing it
+    /// is done. `sealed` is the stamp of the file as built
+    /// (`FileAnalysis::equations_stamp`), and
+    /// `enriched_from` how many witnesses that covers when enrichment has
+    /// run over the copy: an enriched copy reads other files too, so it is
+    /// never the bag it was made from, added to or not. An evicted bag is
+    /// not the one it once was either, or it would pass for the whole copy
+    /// beside it.
+    pub(crate) fn settle(&mut self, file: Option<&std::path::Path>, sealed: u64, enriched_from: Option<usize>) {
+        use std::hash::{Hash, Hasher};
+        let added = enriched_from.map(|n| self.witnesses.iter().skip(n).map(witness_hash).collect::<Vec<_>>());
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (file, sealed, added, self.witnesses.is_empty()).hash(&mut h);
+        self.id = BagId::Settled(h.finish());
+    }
+
+    /// The empty bag the stored row `key` of `file` is answered over.
+    pub(crate) fn of_row(file: &std::path::Path, stamp: u64, key: &impl std::hash::Hash) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (file, stamp).hash(&mut h);
+        key.hash(&mut h);
+        WitnessBag { id: BagId::Row(h.finish()), ..Default::default() }
+    }
+
     /// Start keeping a fingerprint of the bag's content: equal fingerprints
     /// mean the same witnesses (as a multiset). The fold's fixed-point check
     /// reads it, since a clear-and-emit pass can replace a witness with a
     /// different one and leave the length where it was.
     pub fn track_content(&mut self) {
         self.content = Some(self.witnesses.iter().fold(0u64, |acc, w| acc.wrapping_add(witness_hash(w))));
-    }
-
-    pub fn untrack_content(&mut self) {
-        self.content = None;
     }
 
     /// The fingerprint `track_content` keeps; computed on the spot when the
@@ -549,16 +696,27 @@ impl WitnessBag {
         }
     }
 
-    pub fn generation(&self) -> u64 {
-        self.generation
+    /// The bag's witnesses in order, as one number: two witnesses that
+    /// answer by which came last make another bag the other way round.
+    pub(crate) fn sealed_fingerprint(&self) -> u64 {
+        use std::hash::Hasher;
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.witnesses.iter().for_each(|w| h.write_u64(witness_hash(w)));
+        h.finish()
+    }
+
+    pub fn id(&self) -> BagId {
+        self.id
     }
 
     pub fn push(&mut self, w: Witness) -> usize {
         debug_assert!(
-            !matches!(&w.payload, WitnessPayload::InferredType(t) if t.is_never()),
+            !matches!(&w.payload, WitnessPayload::InferredType(BagType(t)) if t.is_never()),
             "`Never` is a projection of the effect lane and is never stored: {w:?}"
         );
-        self.generation = next_generation();
+        self.id = BagId::written();
+        self.write_arms = Default::default();
+        self.silencing = Default::default();
         let idx = self.witnesses.len();
         let slot = self.index.entry(w.attachment.clone()).or_default();
         if slot.is_empty() {
@@ -567,7 +725,7 @@ impl WitnessBag {
             }
         }
         slot.push(idx);
-        let ordered = (w.attachment.is_ordered() && slot.len() >= SPAN_ORDER_MIN).then(|| w.attachment.clone());
+        let ordered = (w.attachment.is_ordered() && (slot.len() >= SPAN_ORDER_MIN || self.spans.contains_key(&w.attachment))).then(|| w.attachment.clone());
         if let Some(lane) = Lane::of(&w.payload) {
             self.lanes[lane as usize].entry(w.attachment.clone()).or_default().push(idx);
         }
@@ -581,14 +739,46 @@ impl WitnessBag {
                 Some(order) => order.file(&self.witnesses, idx),
                 None => {
                     let order = SpanOrder::of(&self.witnesses, &self.index[&att]);
-                    self.spans.insert(att, order);
+                    self.spans.insert(att.clone(), order);
                 }
             }
+            self.order_the_place(&att);
         }
         idx
     }
 
-    #[allow(dead_code)]
+    /// Where `writes_at` holds a place's part writes, in order now: the
+    /// place's own facts are ordered beside them, however few, since a read
+    /// of one part finds its facts by both.
+    fn order_the_place(&mut self, writes_at: &WitnessAttachment) {
+        let WitnessAttachment::PlaceWrites(p) = writes_at else { return };
+        let place = WitnessAttachment::Place(p.clone());
+        match self.spans.get_mut(&place) {
+            Some(order) => order.landed = Default::default(),
+            None => {
+                let Some(members) = self.index.get(&place) else { return };
+                let order = SpanOrder::of(&self.witnesses, members);
+                self.spans.insert(place, order);
+            }
+        }
+    }
+
+    /// A name for each of `raw` that every copy of the bag gives it: where it
+    /// stands, or, for one of `made`, the write and level it stands for.
+    /// `None` for one no other read has.
+    pub(crate) fn places_of(&self, raw: &[&Witness], made: &[part_window::Made]) -> Vec<Option<usize>> {
+        let held = self.witnesses.as_ptr_range();
+        raw.iter()
+            .map(|w| {
+                let p: *const Witness = *w;
+                match held.contains(&p) {
+                    true => Some((p as usize - held.start as usize) / std::mem::size_of::<Witness>()),
+                    false => made.iter().find(|m| std::ptr::from_ref(&m.witness) == p).and_then(|m| m.stands_for).map(|(i, depth)| self.witnesses.len() * (depth + 1) + i),
+                }
+            })
+            .collect()
+    }
+
     pub fn all(&self) -> &[Witness] {
         &self.witnesses
     }
@@ -649,6 +839,59 @@ impl WitnessBag {
         self.index.get(att).into_iter().flatten().map(|&i| &self.witnesses[i])
     }
 
+    /// The witnesses on `att` whose region starts at `at`: whether a fact is
+    /// already said there, without reading what is said everywhere else.
+    pub fn starting_at<'b>(&'b self, att: &WitnessAttachment, at: Point) -> impl Iterator<Item = &'b Witness> + 'b {
+        let ixs: &[usize] = match self.spans.get(att) {
+            Some(order) => {
+                let from = order.by_start.partition_point(|&i| self.witnesses[i].span.start < at);
+                &order.by_start[from..]
+            }
+            None => self.index.get(att).map_or(&[], Vec::as_slice),
+        };
+        let ordered = self.spans.contains_key(att);
+        let here = move |w: &&Witness| w.span.start == at;
+        ixs.iter().map(|&i| &self.witnesses[i]).take_while(move |w| !ordered || here(w)).filter(here)
+    }
+
+    /// The gates of each path of `join`, its own or one of the ways out it
+    /// names, that speaks for nothing once control comes back from them.
+    pub(super) fn silencing_gates<'b>(&'b self, join: &'b WitnessAttachment) -> Vec<&'b [WitnessAttachment]> {
+        let named = |w: &'b Witness| match w.payload.arm_target() {
+            Some(to @ WitnessAttachment::Join { role, .. }) if role.names_ways() => Some(to),
+            _ => None,
+        };
+        let holding = self.silencing.get_or_init(|| {
+            let mut named_by: BagMap<&WitnessAttachment, Vec<&WitnessAttachment>> = Default::default();
+            let mut left: Vec<&WitnessAttachment> = Vec::new();
+            for w in self.witnesses.iter().filter(|w| matches!(&w.attachment, WitnessAttachment::Join { role, .. } if role.names_ways())) {
+                if matches!(w.payload, WitnessPayload::Gated { arm: None, .. }) {
+                    left.push(&w.attachment);
+                }
+                if let Some(to) = named(w) {
+                    named_by.entry(to).or_default().push(&w.attachment);
+                }
+            }
+            let mut holding = std::collections::HashSet::new();
+            while let Some(att) = left.pop() {
+                if holding.insert(att.clone()) {
+                    left.extend(named_by.get(att).into_iter().flatten());
+                }
+            }
+            holding
+        });
+        let (mut gates, mut left) = (Vec::new(), vec![join]);
+        while let Some(at) = left.pop() {
+            for w in self.iter_attachment(at) {
+                if let WitnessPayload::Gated { gates: on, arm: None } = &w.payload {
+                    gates.push(&on[..]);
+                }
+                left.extend(named(w).filter(|to| holding.contains(*to)));
+            }
+        }
+        gates
+    }
+
     /// How many witnesses `att` carries: a hop's work (`util::query_budget`).
     pub fn witness_count(&self, att: &WitnessAttachment) -> usize {
         self.index.get(att).map_or(0, |v| v.len())
@@ -680,20 +923,16 @@ impl WitnessBag {
         out
     }
 
-    /// Iterate witnesses matching a predicate. O(n).
-    #[allow(dead_code)]
-    pub fn filter<P: Fn(&Witness) -> bool>(&self, pred: P) -> Vec<&Witness> {
-        self.witnesses.iter().filter(|w| pred(w)).collect()
-    }
-
     pub fn rebuild_index(&mut self) {
         // Every removal path rebuilds, so this is where they all mutate.
-        self.generation = next_generation();
+        self.id = BagId::written();
         let _t = crate::util::ghost_stats::ScopedNs::start("bag::rebuild_index");
         crate::util::ghost_stats::count_by("bag.rebuild_index_witnesses", self.witnesses.len() as u64);
         self.index.clear();
         self.var_scopes.clear();
         self.spans.clear();
+        self.write_arms = Default::default();
+        self.silencing = Default::default();
         self.lanes.iter_mut().for_each(BagMap::clear);
         self.uses.clear();
         for (i, w) in self.witnesses.iter().enumerate() {
@@ -714,11 +953,13 @@ impl WitnessBag {
                 self.spans.insert(att.clone(), SpanOrder::of(&self.witnesses, members));
             }
         }
+        let written: Vec<WitnessAttachment> = self.spans.keys().filter(|att| matches!(att, WitnessAttachment::PlaceWrites(_))).cloned().collect();
+        written.iter().for_each(|att| self.order_the_place(att));
     }
 
     /// The witnesses of temporal `att` that can bear on a read at `point`,
     /// in bag order, already narrowed to those reaching `point`
-    /// (`reaches`) — or `None` when the order can't prove the rest inert
+    /// (`reaches`, and not made by the statement it skips) — or `None` when the order can't prove the rest inert
     /// and the caller must read them all.
     ///
     /// A read at `point` sees the latest write at or before it that still
@@ -728,16 +969,16 @@ impl WitnessBag {
     /// and one after `point` is not there yet. Every other payload is kept
     /// wherever it sits. It answers only for an attachment with two point
     /// facts, so the full read it stands for never holds a sole witness.
-    pub(crate) fn live_at(&self, att: &WitnessAttachment, point: Point) -> Option<Vec<&Witness>> {
-        self.temporal_order(att)?.live_at(&self.witnesses, point)
+    pub(crate) fn live_at(&self, att: &WitnessAttachment, read: ReadPoint) -> Option<Vec<&Witness>> {
+        self.temporal_order(att)?.live_at(&self.witnesses, read)
     }
 
-    /// Where a read of `att` at `point` stands in its writes (`LiveFloor`),
+    /// Where a read of `att` at `read` stands in its writes (`LiveFloor`),
     /// for a reader that lays other facts over the window `live_at` takes.
     /// `None` when the attachment has no order or nothing before its latest
     /// write is retired.
-    pub(crate) fn live_floor(&self, att: &WitnessAttachment, point: Point) -> Option<LiveFloor> {
-        self.temporal_order(att)?.floor(&self.witnesses, point)
+    pub(crate) fn live_floor(&self, att: &WitnessAttachment, read: ReadPoint) -> Option<LiveFloor> {
+        self.temporal_order(att)?.floor(&self.witnesses, read)
     }
 
     /// The witnesses a read of temporal `att` keeps past its floor `f` (those
@@ -751,11 +992,10 @@ impl WitnessBag {
             return self.iter_attachment_indexed(att).filter(|&(i, w)| !f.retires(i, w)).map(|(_, w)| w).collect();
         };
         let start = |i: usize| ws[i].span.start;
-        let placed = order.placed(ws, f.latest, f.at);
-        let mut kept: Vec<usize> = placed.to_vec();
-        kept.extend(order.kept.iter().copied().filter(|&i| !(f.latest..=f.at).contains(&start(i))));
+        let mut kept: Vec<usize> = SpanOrder::made(ws, &order.windowed, Some(f.latest), f.read).collect();
+        kept.extend(order.kept.iter().copied());
         let before = order.regions.partition_point(|&i| start(i) < f.latest);
-        kept.extend(order.regions[..before].iter().copied().filter(|&i| ws[i].span.end >= f.latest));
+        kept.extend(order.regions[..before].iter().copied().filter(|&i| ws[i].span.end >= f.latest && !f.read.skips_site(start(i))));
         kept.push(f.before);
         kept.sort_unstable();
         kept.dedup();
@@ -768,17 +1008,65 @@ impl WitnessBag {
         kept.into_iter().map(|i| &ws[i]).collect()
     }
 
-    /// `att`'s witnesses placed from `lo` to `hi` (inclusive), in bag order:
-    /// a binary search over its order when it has one, else a scan of its
-    /// few witnesses.
-    pub(crate) fn starting_in(&self, att: &WitnessAttachment, lo: Point, hi: Point) -> Vec<&Witness> {
+    /// `att`'s witnesses made at `lo` or after it that reach `read`, in bag
+    /// order: a binary search over its order when it has one, else a scan of
+    /// its few witnesses.
+    fn made_from(&self, att: &WitnessAttachment, lo: Option<Point>, read: Option<ReadPoint>) -> Vec<&Witness> {
         let ws = &self.witnesses;
+        let Some(read) = read else { return self.iter_attachment(att).collect() };
         let Some(order) = self.spans.get(att) else {
-            return self.iter_attachment(att).filter(|w| (lo..=hi).contains(&w.span.start)).collect();
+            return self.iter_attachment(att).filter(|w| lo.is_none_or(|lo| lo <= w.span.start) && read.reaches(w.span.start)).collect();
         };
-        let mut placed = order.placed(ws, lo, hi).to_vec();
+        let mut placed: Vec<usize> = SpanOrder::made(ws, &order.by_start, lo, read).collect();
         placed.sort_unstable();
         placed.into_iter().map(|i| &ws[i]).collect()
+    }
+
+    /// The writes to parts of `place`, filed under `writes_at`, that a read
+    /// at `point` meets, in bag order: from `from` on where the read stands
+    /// on a whole write.
+    pub(crate) fn part_writes(&self, place: &WitnessAttachment, writes_at: &WitnessAttachment, from: Option<Point>, point: Option<ReadPoint>) -> Vec<&Witness> {
+        self.met_in(place, self.made_from(writes_at, from, point), point)
+    }
+
+    /// The writes that hand `place`'s value on (`registry::is_escape`), as
+    /// `part_writes` takes them.
+    pub(crate) fn escapes_of(&self, place: &WitnessAttachment, writes_at: &WitnessAttachment, part: &reducers::Part, from: Option<Point>, point: Option<ReadPoint>) -> Vec<&Witness> {
+        let ws = &self.witnesses;
+        let mut handed: Vec<&Witness> = match (self.spans.get(writes_at), point) {
+            (Some(order), Some(p)) => {
+                let lists = match part {
+                    // Those that touch the part. A key no write names is
+                    // touched by none that goes down another.
+                    reducers::Part::Under(keys) => order.parts.touching(keys),
+                    reducers::Part::Whole | reducers::Part::Identity => vec![&order.parts.escapes],
+                };
+                let mut on: Vec<usize> = lists.into_iter().flat_map(|list| SpanOrder::made(ws, list, from, p)).collect();
+                on.sort_unstable();
+                on.into_iter().map(|i| &ws[i]).collect()
+            }
+            _ => self.made_from(writes_at, from, point).into_iter().filter(|w| !matches!(&w.payload, WitnessPayload::Extend(x) if part.untouched_by(&x.hops))).collect(),
+        };
+        handed.retain(|w| registry::is_escape(w));
+        self.met_in(place, handed, point)
+    }
+
+    /// `writes`, less those a read at `point` meets elsewhere: an arm
+    /// spelled before its test (`JoinRole::Tested`) runs after it, so a
+    /// write in the arm is met inside the arm alone; what comes after the
+    /// construct reads it through the arm's end. Position would hand it to
+    /// the test, whose read the arm starts from.
+    fn met_in<'b>(&'b self, place: &WitnessAttachment, mut writes: Vec<&'b Witness>, point: Option<ReadPoint>) -> Vec<&'b Witness> {
+        let Some(p) = point.filter(|_| !writes.is_empty()) else { return writes };
+        let holds = |arm: &Witness, site: Point| arm.span.start <= site && site <= arm.span.end && !reaches(arm, p.at);
+        match self.temporal_order(place) {
+            Some(order) => writes.retain(|w| !order.tested.around(&self.witnesses, w.span.start).any(|arm| holds(arm, w.span.start))),
+            None => {
+                let arms: Vec<&Witness> = self.iter_attachment(place).filter(|w| runs_after_its_test(w)).collect();
+                writes.retain(|w| !arms.iter().any(|arm| holds(arm, w.span.start)));
+            }
+        }
+        writes
     }
 
     /// Did the latest write before `point` leave `att` bound to nothing: is
@@ -836,7 +1124,7 @@ impl WitnessBag {
     }
 
     /// `att`'s order, when it is a temporal attachment that has one: the
-    /// windowed readers' (a part-write bucket is ordered for `starting_in`
+    /// windowed readers' (a part-write bucket is ordered for `part_writes`
     /// only).
     fn temporal_order(&self, att: &WitnessAttachment) -> Option<&SpanOrder> {
         att.is_temporal().then(|| self.spans.get(att)).flatten()
@@ -976,41 +1264,10 @@ impl WitnessBag {
         removed
     }
 
-    /// Drop `Builder(tag)`-sourced witnesses at a SET of binding sites —
-    /// each (attachment, span.start) pair identifies one binding, so a
-    /// binding can refine its published type without touching a sibling
-    /// binding of the same variable at another site. One retain + at most
-    /// one index rebuild for the whole set: a per-site form costs a full bag
-    /// scan AND an index rebuild per call, O(N * bag) for N bindings — 20+
-    /// seconds of a 46k-line-file fold.
-    pub fn remove_attachment_sources_at(
-        &mut self,
-        items: &[(WitnessAttachment, Point)],
-        tag: &str,
-    ) -> usize {
-        if items.is_empty() {
-            return 0;
-        }
-        let _t = crate::util::ghost_stats::ScopedNs::start("bag::remove_at_batch");
-        let keys: std::collections::HashSet<(&WitnessAttachment, Point)> =
-            items.iter().map(|(a, p)| (a, *p)).collect();
-        let before = self.witnesses.len();
-        self.retain_witnesses(|w| {
-            !(matches!(&w.source, WitnessSource::Builder(s) if s == tag)
-                && keys.contains(&(&w.attachment, w.span.start)))
-        });
-        let removed = before - self.witnesses.len();
-        if removed > 0 {
-            self.rebuild_index();
-        }
-        removed
-    }
-
     pub fn len(&self) -> usize {
         self.witnesses.len()
     }
 
-    #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.witnesses.is_empty()
     }
@@ -1029,6 +1286,9 @@ mod live_window_tests;
 
 #[cfg(test)]
 mod join_tests;
+
+#[cfg(test)]
+mod part_window_tests;
 #[cfg(test)]
 mod effect_tests;
 #[cfg(test)]
@@ -1037,3 +1297,5 @@ mod read_marks_tests;
 mod budget_tests;
 #[cfg(test)]
 mod force_top_tests;
+#[cfg(test)]
+mod lazy_tests;
