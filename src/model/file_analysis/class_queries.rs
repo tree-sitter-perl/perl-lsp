@@ -57,23 +57,8 @@ impl FileAnalysis {
         let att = WitnessAttachment::Symbol(sym_id);
         let reg = ReducerRegistry::with_defaults();
         let ctx = self.bag_context(module_index);
-        // Default the arity hint from the sym's own param count when
-        // the caller didn't supply one — the sym's params count IS its
-        // native arity. Mojo writer (params=1) answers its
-        // `(AtLeast(1), Receiver)` arm, getter (params=0) its
-        // `(Empty, Concrete(_))` arm. Without this a writer's
-        // UnionOnArgs would be unmatched at a None hint (AtLeast(1)
-        // doesn't match None) and the query would silently return None.
-        let resolved_arity = arg_count.or_else(|| {
-            self.symbols
-                .get(sym_id.0 as usize)
-                .and_then(|s| match &s.detail {
-                    SymbolDetail::Sub { params, .. } => Some(params.len()),
-                    _ => None,
-                })
-        });
         let q = ReducerQuery::new(&att, Some(&ctx))
-            .with_arity(ArgCount::stated(resolved_arity))
+            .with_arity(ArgCount::stated(arg_count))
             .with_receiver(receiver);
         match reg.query(&self.witnesses, &q) {
             ReducedValue::Type(t) => Some(t),
@@ -1055,6 +1040,24 @@ impl FileAnalysis {
             .or(self.names().root_package.as_deref())
             .unwrap_or_default();
         ImportScope::in_package(package)
+    }
+
+    /// The subs of this file a bare call of `name` at `at` may run: those of
+    /// the package in force. A language with no root package links names flat,
+    /// so there every sub of that name is one.
+    pub(crate) fn bare_callables(&self, name: &str, at: Point) -> super::FoundSymbols<'_> {
+        match self.names().root_package {
+            Some(_) => self.symbols.qualified_callables(name, self.import_scope_at(at).package()),
+            None => self.symbols.callables_named(name),
+        }
+    }
+
+    /// The module, and the name there, an import binds a bare `name` at `at`
+    /// to, where a same-named sub of another package here would be read for
+    /// it by name.
+    pub(crate) fn imported_past_namesake(&self, name: &str, at: Point, index: Option<&dyn CrossFileLookup>) -> Option<(String, String)> {
+        let namesake = self.bare_callables(name, at).next().is_none() && self.symbols.callables_named(name).next().is_some();
+        self.imported_callable(name, at, index.filter(|_| namesake)?)
     }
 
     /// Trigger-matching view for plugin query hooks at `point`: the

@@ -41,17 +41,27 @@ pub(super) struct Handed<'a> {
     pub span: Span,
 }
 
+/// What a place holds before a write that may not happen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum HeldBefore {
+    /// What a read of it here finds.
+    Read(Point),
+    /// The value of the assignment here, which stores into it. No read says
+    /// this: the store may land where the write does (`ok my $x = f()`), and
+    /// a read there finds the write.
+    Stored(Span),
+}
+
 impl<'a> Handed<'a> {
     pub(super) fn read(place: Node<'a>) -> Self {
         Handed { place, value: place, span: node_to_span(place) }
     }
 
-    /// Where the place holds the value handed on: a read's own site, or the
-    /// end of the store.
-    fn at(&self, syntax: &crate::cst::SyntaxForest<'a>) -> Point {
+    /// What the place holds as it is handed on.
+    fn held(&self) -> HeldBefore {
         match self.reads() {
-            true => self.place.start_position(),
-            false => syntax.value_end(self.value),
+            true => HeldBefore::Read(self.place.start_position()),
+            false => HeldBefore::Stored(node_to_span(self.value)),
         }
     }
 
@@ -794,7 +804,7 @@ impl<'a> Builder<'a> {
         // Untouched, it holds what it held as the call read it: an escape
         // the read made (at its start) stands. Read at the start, so a call
         // the argument ends (`chomp $x`) never reads its own write.
-        self.lay_weak_write(binding.clone(), call, h.at(self.syntax), span.end, &written);
+        self.lay_weak_write(binding.clone(), call, h.held(), span.end, &written);
         self.call_writes.push((call, var_text.to_string(), binding));
         // TODO(kept-arguments): a sub that keeps a reference to what it
         // was handed (`push @kept, \$_[0]`) lets every later untraced write
@@ -856,7 +866,7 @@ impl<'a> Builder<'a> {
             }
             if name.starts_with('$') {
                 self.whole_escapes.insert(binding.clone());
-                self.lay_weak_write(binding.clone(), eval, at, span.end, &written);
+                self.lay_weak_write(binding.clone(), eval, HeldBefore::Read(at), span.end, &written);
                 self.call_writes.push((eval, name, binding));
             } else if self.first_escape_of(binding, eval) {
                 self.record_escape_write(name, eval);
@@ -865,8 +875,8 @@ impl<'a> Builder<'a> {
     }
 
     /// A write that may not happen: from `lands` on, `binding` holds what
-    /// it held at `read` joined with `written`. The join is the call's own
-    /// (`of`), so a `written` that answers nothing leaves it the value read
+    /// it `held` joined with `written`. The join is the call's own
+    /// (`of`), so a `written` that answers nothing leaves it that value
     /// alone.
     /// A write that lands where an assignment around it stores the same
     /// place is none: the store runs last there (`$t = clean($t)`), and
@@ -878,7 +888,7 @@ impl<'a> Builder<'a> {
         &mut self,
         binding: crate::model::file_analysis::Binding,
         of: Node<'a>,
-        read: Point,
+        held: HeldBefore,
         lands: Point,
         written: &crate::model::witnesses::WitnessPayload,
     ) {
@@ -897,7 +907,11 @@ impl<'a> Builder<'a> {
         let whole = WitnessAttachment::Place(Box::new(place.clone()));
         let join = WitnessAttachment::Join { place: Box::new(place), of, role: JoinRole::Writes };
         let w = |attachment: &WitnessAttachment, payload, s: Span| Witness { attachment: attachment.clone(), source: WitnessSource::Builder("call_out_write".into()), payload, span: s };
-        self.push_witness(w(&join, WitnessPayload::Edge(whole.clone()), at(read)));
+        let (before, from) = match held {
+            HeldBefore::Read(point) => (whole.clone(), point),
+            HeldBefore::Stored(by) => (WitnessAttachment::Expr(by), by.end),
+        };
+        self.push_witness(w(&join, WitnessPayload::Edge(before), at(from)));
         self.push_witness(w(&join, written.clone(), at(lands)));
         // It replaces what came before as any write does, with that and the
         // write joined: an untyped arm alone would leave the old value

@@ -397,9 +397,9 @@ impl<'a> Builder<'a> {
         let mut authoritative_syms: Vec<SymbolId> = Vec::new();
         for scope in &discriminated {
             let Some(arms) = by_scope.get(scope) else { continue };
-            // A band every lower arity of which a point arm takes first
+            // A band every lower arity of which another arm takes first
             // (`return X unless @_; return Y` leaves `AtLeast(1)` below the
-            // exit) is what the point arms leave: the fall-through.
+            // exit) is what those arms leave: the fall-through.
             let points: std::collections::HashSet<u32> = arms
                 .iter()
                 .filter_map(|(b, ..)| match b {
@@ -408,10 +408,11 @@ impl<'a> Builder<'a> {
                     _ => None,
                 })
                 .collect();
+            let below = arms.iter().filter_map(|(b, ..)| if let ArityBranch::AtMost(n) = b { Some(*n) } else { None }).max();
             let arms: Vec<(ArityBranch, Span, bool, bool)> = arms
                 .iter()
                 .map(|&(b, s, u, p)| match b {
-                    ArityBranch::AtLeast(k) if (0..k).all(|i| points.contains(&i)) => (ArityBranch::Default, s, u, p),
+                    ArityBranch::AtLeast(k) if (below.map_or(0, |n| n.saturating_add(1))..k).all(|i| points.contains(&i)) => (ArityBranch::Default, s, u, p),
                     b => (b, s, u, p),
                 })
                 .collect();
@@ -426,7 +427,7 @@ impl<'a> Builder<'a> {
             // rather than ceding it to the fluent fall-through.
             // Pass 1a: exact-match guards (Empty / Exact) — most specific,
             // must precede the magnitude bands so a point arity claims its own
-            // arm first (`unless @_` before `unless @_ > 1` at arity 0).
+            // arm first (`unless @_` before `unless @_ > 1` for an empty `@_`).
             for &(branch, body_span, undef, _) in arms {
                 match branch {
                     ArityBranch::Zero => {
@@ -455,33 +456,13 @@ impl<'a> Builder<'a> {
             // — multiple Default arms with disagreeing types lose
             // their disagreement signal here; the per-arm fold
             // (`SymbolReturnArmFold`) is what surfaces ambiguity.
-            //
-            // The fall-through fires only when NO earlier `unless`-guarded
-            // arm returned. When an `AtMost(N)` early-return arm precedes it
-            // (the Mojo `attr` getter guard), the fall-through can't fire at
-            // arity ≤ N — so its guard is `AtLeast(N+1)`, not `Any`. This is
-            // what keeps the fluent `return $self` from wrongly claiming the
-            // low-arity getter slot: if the `AtMost` arm's own type didn't
-            // resolve (dynamic key), that arity honestly answers None rather
-            // than the fluent class. Without an AtMost peel, `Any` stands.
-            let atmost_ceiling = arms
-                .iter()
-                .filter_map(|(b, ..)| match b {
-                    ArityBranch::AtMost(n) => Some(*n),
-                    _ => None,
-                })
-                .max();
             let default_arm: Option<(Span, bool)> = arms
                 .iter()
                 .filter(|(branch, ..)| matches!(branch, ArityBranch::Default))
                 .map(|&(_, body_span, undef, _)| (body_span, undef))
                 .last();
             if let Some((body_span, undef)) = default_arm {
-                let guard = match atmost_ceiling {
-                    Some(n) => ArgGuard::AtLeast(n.saturating_add(1)),
-                    None => ArgGuard::Any,
-                };
-                sorted.push((guard, arm(body_span, undef)));
+                sorted.push((ArgGuard::Any, arm(body_span, undef)));
             }
             if sorted.is_empty() {
                 continue;

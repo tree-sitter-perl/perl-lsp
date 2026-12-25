@@ -3076,6 +3076,79 @@ impl Core {
         v
     }
 
+    /// The literals the value of `n` is one of, each whole though a part of
+    /// it may have no value yet: what a read of one part may look into. A
+    /// literal needs every part, but a read needs only its own. In
+    /// `$q->{id} = one($c, $q)` a call reads `$c` out of `[$c, $q]`, where
+    /// `$q` holds the `id` that same read gives it: waiting for the whole
+    /// list, neither would ever have a value. Each part is one the whole
+    /// value gives too, so a read answers no less once `n` has its value.
+    ///
+    /// Each literal is handed to each cell that is it once, whichever of the
+    /// two is met first: the same answer in any order, and a read that comes
+    /// back round to itself ends.
+    fn literals_at(&mut self, n: N) -> Vec<Val> {
+        /// The read a literal goes through on its way: of which cell, and
+        /// which part.
+        type Pick = Option<(N, Step)>;
+        enum Job {
+            Ask(N),
+            /// What `from` is, `of` is as well, or picks a part of.
+            Feed { from: N, pick: Pick, of: N },
+            Found { at: N, literal: N },
+        }
+        let whole = |s: &Self, literal: N| match &s.ops[literal as usize] {
+            Op::Ctor(arm) => Self::built(arm.clone(), |_| Part::Value),
+            _ => Val::default(),
+        };
+        let at = self.resolve(n);
+        let mut asked: HashSet<N> = HashSet::default();
+        let mut feeds: HashMap<N, Vec<(Pick, N)>> = HashMap::default();
+        let mut found: HashMap<N, Vec<N>> = HashMap::default();
+        let mut jobs = vec![Job::Ask(at)];
+        while let Some(job) = jobs.pop() {
+            let handed = match job {
+                Job::Ask(n) => {
+                    if asked.insert(n) {
+                        match &self.ops[n as usize] {
+                            Op::Ctor(_) => jobs.push(Job::Found { at: n, literal: n }),
+                            Op::Join(of) | Op::Part(of) => jobs.extend(of.iter().map(|&from| Job::Feed { from, pick: None, of: n })),
+                            // the literal, whatever these leave out of another value
+                            Op::Read(b, Step::P(PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Defined)) => jobs.push(Job::Feed { from: *b, pick: None, of: n }),
+                            Op::Read(b, st) if st.reads_part() => jobs.push(Job::Feed { from: *b, pick: Some((*b, st.clone())), of: n }),
+                            _ => {}
+                        }
+                    }
+                    continue;
+                }
+                Job::Feed { from, pick, of } => {
+                    let from = self.resolve(from);
+                    jobs.push(Job::Ask(from));
+                    feeds.entry(from).or_default().push((pick.clone(), of));
+                    found.get(&from).into_iter().flatten().map(|&literal| (literal, pick.clone(), of)).collect::<Vec<_>>()
+                }
+                Job::Found { at, literal } => {
+                    let here = found.entry(at).or_default();
+                    if here.contains(&literal) {
+                        continue;
+                    }
+                    here.push(literal);
+                    feeds.get(&at).into_iter().flatten().map(|(pick, of)| (literal, pick.clone(), *of)).collect()
+                }
+            };
+            for (literal, pick, of) in handed {
+                match pick {
+                    None => jobs.push(Job::Found { at: of, literal }),
+                    Some((base, st)) => {
+                        let (_, parts) = self.read_val(&whole(self, literal), &st, base);
+                        jobs.extend(parts.into_iter().map(|from| Job::Feed { from, pick: None, of }));
+                    }
+                }
+            }
+        }
+        found.remove(&at).unwrap_or_default().into_iter().map(|literal| whole(self, literal)).collect()
+    }
+
     /// The one constructor of a container over what each of its parts holds.
     fn built(arm: Arm, mut part: impl FnMut(N) -> Part) -> Val {
         let arm = match arm {
@@ -3186,6 +3259,15 @@ impl Core {
                 }
                 // what the read knows inline, joined with the slots it names
                 let (acc, mut ids) = self.read_val(&v, &st, b);
+                // a base with no value yet, for want of a part this read does
+                // not look at, still gives the slots it does: not what else
+                // is known of it (a key it lacks), a fact of a value it may
+                // never have
+                if v.is_bottom() && st.reads_part() {
+                    for literal in self.literals_at(b) {
+                        ids.extend(self.read_val(&literal, &st, b).1);
+                    }
+                }
                 ids.sort_unstable();
                 ids.dedup();
                 let held: Vec<Val> = ids.into_iter().map(|p| self.cur(vals, p)).collect();

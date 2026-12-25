@@ -383,7 +383,8 @@ impl<'a> Builder<'a> {
                     // the FunctionCall ref's `resolved_package` points
                     // at the real definer — otherwise find_definition
                     // and hover_info's package-scoped match miss it.
-                    let matched_pkg = self.symbols.callables_named(bw_text).next().map(|s| s.package.clone());
+                    let matched_pkg = self.find_callee_symbol(bw_text, inv_node.start_position())
+                        .map(|sid| self.symbols[sid.0 as usize].package.clone());
                     if let Some(pkg) = matched_pkg {
                         self.add_bound_ref(
                             RefKind::FunctionCall,

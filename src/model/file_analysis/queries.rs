@@ -603,8 +603,7 @@ impl FileAnalysis {
     /// exists, falls back to `sub_return_type` (declared /
     /// inferred-from-returns).
     ///
-    /// `arity` is the number of *additional* args passed after the
-    /// invocant on methods (or simply the arg count for plain subs).
+    /// `arity` is what the sub finds in `@_`: a method's object counts.
     #[cfg(test)]
     pub fn sub_return_type_at_arity(
         &self,
