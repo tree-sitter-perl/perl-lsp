@@ -452,17 +452,12 @@ impl<'a> Builder<'a> {
                     _ => {}
                 }
             }
-            // Pass 2: Default arm(s). Fold to a single fall-through branch
-            // — multiple Default arms with disagreeing types lose
-            // their disagreement signal here; the per-arm fold
-            // (`SymbolReturnArmFold`) is what surfaces ambiguity.
-            let default_arm: Option<(Span, bool)> = arms
-                .iter()
-                .filter(|(branch, ..)| matches!(branch, ArityBranch::Default))
-                .map(|&(_, body_span, undef, _)| (body_span, undef))
-                .last();
-            if let Some((body_span, undef)) = default_arm {
-                sorted.push((ArgGuard::Any, arm(body_span, undef)));
+            // Pass 2: what no count selects, the fall-through: a call past
+            // every guard may leave by any of these returns, so they join.
+            for &(branch, body_span, undef, _) in arms {
+                if branch == ArityBranch::Default {
+                    sorted.push((ArgGuard::Any, arm(body_span, undef)));
+                }
             }
             if sorted.is_empty() {
                 continue;
