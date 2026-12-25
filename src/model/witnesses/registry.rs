@@ -1977,7 +1977,6 @@ struct Framed<T> {
 /// An answer cut at a frame above it, as computed: shared once that frame
 /// has solved its recursion (`QueryState::promote_solved`).
 struct SolvedInside {
-    cut: u32,
     paid: Paid,
     fold_key: Box<FoldPending>,
     value: std::sync::Arc<ReducedValue>,
@@ -1986,6 +1985,56 @@ struct SolvedInside {
     /// the path memo's entry under this key once the solve settles it
     /// (`settle_holders`), which `promote_solved` reads.
     held: Option<PathMemoKey>,
+}
+
+/// What waits for the frame it was cut at, filed by that cut, so a frame that
+/// closes takes its own and passes over none that waits for one further out:
+/// beneath a loop every frame closes with all of the loop's answers so far
+/// still waiting.
+struct FiledByCut<T> {
+    /// By cut, each with when it was filed, in that order.
+    by_cut: std::collections::BTreeMap<u32, Vec<(usize, T)>>,
+    filed: usize,
+}
+
+impl<T> Default for FiledByCut<T> {
+    fn default() -> Self {
+        FiledByCut { by_cut: Default::default(), filed: 0 }
+    }
+}
+
+impl<T> FiledByCut<T> {
+    /// What is filed from here on is filed since this mark.
+    fn mark(&self) -> usize {
+        self.filed
+    }
+
+    fn file(&mut self, cut: u32, of: T) {
+        self.by_cut.entry(cut).or_default().push((self.filed, of));
+        self.filed += 1;
+    }
+
+    /// Take out those filed since `mark` and cut at `pos` or deeper, in the
+    /// order they were filed.
+    fn take_closed(&mut self, pos: u32, mark: usize) -> Vec<T> {
+        let mut taken: Vec<(usize, T)> = Vec::new();
+        for at_cut in self.by_cut.range_mut(pos..).map(|(_, v)| v) {
+            let from = at_cut.partition_point(|(filed, _)| *filed < mark);
+            taken.extend(at_cut.drain(from..));
+        }
+        while self.by_cut.last_entry().is_some_and(|e| *e.key() >= pos && e.get().is_empty()) {
+            self.by_cut.pop_last();
+        }
+        taken.sort_unstable_by_key(|(filed, _)| *filed);
+        taken.into_iter().map(|(_, of)| of).collect()
+    }
+
+    fn forget_since(&mut self, mark: usize) {
+        self.by_cut.retain(|_, at_cut| {
+            at_cut.truncate(at_cut.partition_point(|(filed, _)| *filed < mark));
+            !at_cut.is_empty()
+        });
+    }
 }
 
 /// Remembered answers a recurring arm's pass sets aside
@@ -2195,7 +2244,7 @@ pub(super) struct QueryState {
     /// frame they were cut at and their fold-memo key: once that frame has
     /// solved its recursion, each is what a fresh query of its key computes,
     /// and the fold memo may share it (`promote_solved`).
-    solved_inside: Vec<SolvedInside>,
+    solved_inside: FiledByCut<SolvedInside>,
     /// The names a system the solver solved has closed to a value (a
     /// frame's own, its aux unknowns, a set-aside system's): an answer that
     /// held only these settled to their least fixed point. A name closed
@@ -3781,17 +3830,8 @@ impl QueryState {
     /// question entering a recursion at another member solves it again.
     /// An answer computed beneath a pass that ended short is left out.
     fn promote_solved(&mut self, taint: u32, mark: usize, closed: &Paid) {
-        if self.solved_inside.len() <= mark {
-            return;
-        }
         // The frame's position is the cut a whole answer reports at it.
-        let pos = self.path_len;
-        let mut kept = Vec::new();
-        for mut solved in self.solved_inside.split_off(mark) {
-            if solved.cut < pos {
-                kept.push(solved);
-                continue;
-            }
+        for mut solved in self.solved_inside.take_closed(self.path_len, mark) {
             // A held answer is a member of a system some read entered
             // elsewhere: once the solver has settled every name it held, its
             // value is that member's least fixed point, the same from any
@@ -3816,14 +3856,13 @@ impl QueryState {
             let effect = self.settled(&solved.effect);
             fold_memo_store(solved.fold_key, &solved.value, &effect, solved.paid);
         }
-        self.solved_inside.extend(kept);
     }
 
     /// A pass round the recurrence at `pos` begins: what the passes before
     /// it computed beneath the frame read a value short of its fixed point.
     fn forget_solved_since(&mut self, pos: u32) {
         if let Some(&mark) = self.solved_marks.get(&pos) {
-            self.solved_inside.truncate(mark);
+            self.solved_inside.forget_since(mark);
         }
     }
 
@@ -3908,7 +3947,7 @@ impl QueryState {
             unsettled_candidates: Vec::new(),
             assumed: Vec::new(),
             ends_so_far: EndsSoFar::default(),
-            solved_inside: Vec::new(),
+            solved_inside: FiledByCut::default(),
             solver_closed: Default::default(),
             solved_marks: Default::default(),
             short: false,
@@ -4965,7 +5004,7 @@ impl ReducerRegistry {
         // A cut closing at an open join is a loop's recurrence on itself
         // (`docs/adr/cfg-tier.md` §Loops).
         let joined = matches!(q.attachment, WitnessAttachment::Join { .. });
-        let solved_mark = state.solved_inside.len();
+        let solved_mark = state.solved_inside.mark();
         let framed = state.frame(Some(q), |s| &mut s.visited, &key.clone(), |state, pos| {
             let beneath_mark = state.beneath.len();
             state.beneath.push(Vec::new());
@@ -5174,7 +5213,7 @@ impl ReducerRegistry {
             // An answer that names a pass is the pass's until it closes:
             // nothing outlives the query holding a name.
             (Some(fold_key), Taint::PATH) if cut != Taint::TRUNCATED && !short && matches!(&*result, ReducedValue::Type(t) if t.names_a_pass()) => {
-                state.solved_inside.push(SolvedInside { cut, paid, fold_key, value: std::sync::Arc::clone(&result), effect: std::sync::Arc::clone(&effect), held: Some(memo_key.clone()) })
+                state.solved_inside.file(cut, SolvedInside { paid, fold_key, value: std::sync::Arc::clone(&result), effect: std::sync::Arc::clone(&effect), held: Some(memo_key.clone()) })
             }
             (Some(_), _) if matches!(&*result, ReducedValue::Type(t) if t.names_a_pass()) => {}
             (Some(fk), _) if own_cut && !crate::util::query_budget::lane_ended() => fold_memo_store(fk, &result, &state.settled(&effect), Paid { cut_under: Some(crate::util::query_budget::limits()), ..paid }),
@@ -5183,7 +5222,7 @@ impl ReducerRegistry {
             (Some(_), _) if cut_here => {}
             (Some(fk), Taint::CLEAN) => fold_memo_store(fk, &result, &state.settled(&effect), paid),
             (Some(fold_key), Taint::PATH) if cut != Taint::TRUNCATED && !short => {
-                state.solved_inside.push(SolvedInside { cut, paid, fold_key, value: std::sync::Arc::clone(&result), effect: std::sync::Arc::clone(&effect), held: None })
+                state.solved_inside.file(cut, SolvedInside { paid, fold_key, value: std::sync::Arc::clone(&result), effect: std::sync::Arc::clone(&effect), held: None })
             }
             _ => {}
         }
@@ -10001,6 +10040,10 @@ mod consult_prefilter_tests;
 #[cfg(test)]
 #[path = "kept_answers_tests.rs"]
 mod kept_answers_tests;
+
+#[cfg(test)]
+#[path = "filed_by_cut_tests.rs"]
+mod filed_by_cut_tests;
 
 #[cfg(test)]
 #[path = "cut_closure_tests.rs"]
