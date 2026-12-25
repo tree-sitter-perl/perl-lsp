@@ -1244,12 +1244,6 @@ impl FileAnalysis {
                 );
             }
 
-            // Ancestry completeness is a cross-file walk; most packages
-            // compose no requiring role, so it is only paid for those that do.
-            if required.is_empty() || self.class_has_unresolved_ancestor(pkg, module_index) {
-                continue;
-            }
-
             let mut checked: HashSet<String> = HashSet::new();
             for (name, role, via_parent) in required {
                 if !checked.insert(name.clone()) {
@@ -1308,6 +1302,7 @@ impl FileAnalysis {
                         std::ops::ControlFlow::Continue(())
                     }
                 });
+                provided |= self.can_may_find(pkg, &name, module_index).is_some();
                 if !provided {
                     out.push(UnfulfilledRequire {
                         package: pkg.clone(),

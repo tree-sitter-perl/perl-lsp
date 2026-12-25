@@ -1434,6 +1434,7 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
         .collect();
     subs.sort_by_key(|s| (s.span.start.row, s.span.start.column));
 
+    let open: Vec<String> = analysis.open_causes(package_name, Some(&module_index)).iter().map(|c| c.to_string()).collect();
     let framework = analysis.package_framework(package_name).map(|f| format!("{:?}", f));
 
     let mut sub_entries = Vec::with_capacity(subs.len());
@@ -1683,6 +1684,8 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
         "package": package_name,
         "file": path,
         "framework": framework,
+        // Why a name of this package that nothing declares is not reported.
+        "open": open,
         "parents": parents,
         "total_witnesses_in_file": analysis.witnesses.len(),
         "subs": sub_entries,

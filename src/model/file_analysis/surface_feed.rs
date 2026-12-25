@@ -21,6 +21,7 @@ pub struct SurfaceFeed<'a> {
     pub packages: &'a HashMap<String, PackageFacts>,
     pub imports: &'a ImportTable,
     pub file_loads: &'a [FileLoad],
+    pub computed_subs: &'a [ComputedSub],
     pub plugin_loads: &'a [PluginLoadFact],
     pub export: &'a [String],
     pub export_ok: &'a [String],
@@ -56,6 +57,7 @@ impl FileAnalysis {
             export_ok,
             export_tags,
             file_loads,
+            computed_subs,
             reexport_modules,
             dbic_source_name,
 
@@ -155,6 +157,7 @@ impl FileAnalysis {
             export_ok,
             export_tags,
             file_loads,
+            computed_subs,
             reexport_modules,
             plugin_namespaces,
             app_surface_consumers,

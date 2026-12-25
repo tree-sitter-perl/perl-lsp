@@ -470,6 +470,8 @@ struct Builder<'a> {
     lib_roots: Vec<String>,
     /// Flushed into `FileAnalysis.file_loads`.
     file_loads: Vec<crate::model::file_analysis::FileLoad>,
+    /// Flushed into `FileAnalysis.computed_subs`.
+    computed_subs: Vec<crate::model::file_analysis::ComputedSub>,
     /// Plugin-declared namespaces collected during the walk via
     /// `EmitAction::PluginNamespace`. Flushed into the final
     /// `FileAnalysis.plugin.namespaces`.

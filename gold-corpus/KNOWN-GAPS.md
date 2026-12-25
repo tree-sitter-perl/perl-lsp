@@ -37,31 +37,6 @@ the row and written up in the last section here.
 
 ---
 
-## 2. Dynamic-install recognition (diagnostics false-positives)
-
-These two are unresolved-X diagnostics fired on subs/methods that *do* exist
-but are installed by a mechanism we don't yet treat as a definition. The
-assertion is "no diagnostic at this site."
-
-### `diag-09` / `diag-10` — Log4perl typeglob-codegen accessors flagged unresolved-method
-- **Cursors:** `Log/Log4perl/Logger.pm:879` (`is_warn`), `:883` (`warn`).
-- **Construct:** Log4perl generates its level accessors (`warn`, `is_warn`,
-  `error`, …) by installing closures into the symbol table in a `for` loop
-  (`*{"$class\::$level"} = sub {...}`), then calls `$self->warn(...)` /
-  `$self->is_warn` elsewhere.
-- **Root cause:** the typeglob install is a *dynamic* `*{"...interp..."} = sub`
-  inside a loop over a runtime list, so we don't synthesize symbols for the
-  generated method names → the call sites flag unresolved-method.
-- **Fix sketch:** extend the existing typeglob-codegen recognizer (it already
-  handles `*name = sub` / `*{'literal'} = ...` / `*$m = sub`) to the
-  loop-over-known-list case where the level names are a statically-derivable list
-  (`qw(debug info warn error fatal)` constant-folded). Mints a Method symbol per
-  generated name. Same provenance machinery as the current synthesis.
-- **Difficulty:** medium. The names must be statically recoverable (constant-fold
-  the loop list); truly-runtime lists stay out of scope (rule: no guessing).
-
----
-
 ### Open-world dispatch — a base class's own `undef` method types its guard
 
 - **Site:** `Software/License.pm:171` (substrate) — `contradictory-guard`,
@@ -91,7 +66,7 @@ assertion is "no diagnostic at this site."
   `docs/epics/03-openness.md` Phase D, which owns the precise-vs-coarse
   provenance decision; do not hand-roll a narrower version here.
 
-## 3. Completion harvest
+## 2. Completion harvest
 
 ### `completion-typetiny-imported-blessed` — imported subs absent from bareword completion
 - **Cursor:** `Type/Tiny.pm:165:15` (a partial bareword in statement position)
@@ -107,7 +82,7 @@ assertion is "no diagnostic at this site."
 
 ---
 
-## 4. Signature-help invocant elision
+## 3. Signature-help invocant elision
 
 ### `sig-uri-check-path-function-noinvocant` — first arg dropped on a plain call
 - **Cursor:** `URI/_generic.pm:58:13` (inside `_check_path( ... )`)
@@ -126,7 +101,7 @@ assertion is "no diagnostic at this site."
 
 ---
 
-## 5. `--type-at` single-file CLI boundary
+## 4. `--type-at` single-file CLI boundary
 
 ### `ti-12` — `$self = shift->SUPER::new` types only via the cross-file path
 - **Cursor:** `Minion.pm:108:6` (the `$self` in `my $self = shift->SUPER::new;`)
@@ -158,7 +133,6 @@ assertion is "no diagnostic at this site."
 |---|---|---|
 | sig-uri-check-path-function-noinvocant | signature-help invocant | **low** |
 | completion-typetiny-imported-blessed | completion candidates | **low** |
-| diag-09 / diag-10 | typeglob-codegen synthesis | medium |
 | def-16-codegen-type-function | Type::Library synthesis | medium |
 
 Quickest wins: the signature-help invocant gate, imported-names in completion,

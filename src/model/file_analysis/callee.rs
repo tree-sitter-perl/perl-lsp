@@ -589,10 +589,7 @@ impl FileAnalysis {
     pub(super) fn declares_callable(&self, package: &str, name: &str, index: Option<&dyn CrossFileLookup>) -> bool {
         self.symbols_named(name).iter().map(|&sid| self.symbol(sid)).any(|s| {
             matches!(s.kind, SymKind::Sub | SymKind::Method) && s.package.as_deref() == Some(package)
-        }) || index.is_some_and(|idx| {
-            // The records first: they say who declares it without a decode.
-            idx.candidate_defining_sub(package, name).is_some() || idx.defining_module_cached(package, name).is_some()
-        })
+        }) || index.is_some_and(|idx| !idx.declaring_files(package, name).is_empty())
     }
 }
 

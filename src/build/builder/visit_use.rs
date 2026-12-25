@@ -1248,6 +1248,7 @@ impl<'a> Builder<'a> {
                 // when the RHS produces a sub/coderef AND the LHS name is statically
                 // derivable. Truly-dynamic names (`*{$runtime}`) stay out of scope.
                 self.synthesize_glob_assigned_sub(left, node);
+                self.record_computed_glob(left, node);
             }
 
             // Fold the write into the constant table. A plain write's fold is

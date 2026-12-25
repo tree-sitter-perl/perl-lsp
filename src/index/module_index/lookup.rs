@@ -801,6 +801,15 @@ impl CrossFileLookup for ModuleIndex {
         out
     }
 
+    fn files_computing_subs(&self, package: &str) -> Vec<Arc<CachedModule>> {
+        let graph = self.core.all_files.graph(|p| self.is_project_file(p), &self.load_roots());
+        let project = graph.computing_subs(package).filter_map(|path| self.core.all_files.get(path).map(|f| Arc::clone(&f)));
+        let installed = self.def_candidates(package, Acquire::Held).into_iter().filter(|f| {
+            !self.is_project_file(&f.path) && f.analysis.computed_subs.iter().any(|s| s.fills() == package)
+        });
+        project.chain(installed).collect()
+    }
+
     fn imported_elsewhere(&self, package: &str, name: &str) -> Option<crate::model::file_analysis::SharedImport> {
         // Which files share a `main` is a program's to say.
         if package == crate::model::conventions::PERL_ROOT_PACKAGE {

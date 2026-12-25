@@ -370,6 +370,11 @@ fn collect_diagnostics_once(
             // Another file's `use` brings it, a keyword included.
             None if imported_elsewhere(r, name) => continue,
             None => {
+                let package = analysis.import_scope_at(r.span.start).package();
+                if let Some(cause) = analysis.function_may_exist(package, name, &scoped) {
+                    crate::util::ghost_stats::count_by(&format!("diag.open_function.{}", cause.key()), 1);
+                    continue;
+                }
                 // Search ALL cached modules for this function.
                 let exporters = module_index.find_exporters(name);
                 if !exporters.is_empty() {
@@ -504,19 +509,13 @@ fn collect_diagnostics_once(
             return false;
         }
 
-        // A class with `AUTOLOAD` anywhere in its MRO answers ANY method name at
-        // runtime, so the static `sub` set isn't its real surface — stay silent
-        // (the role-contracts diagnostic uses the same skip, file_analysis.rs).
-        if analysis.resolve_method_in_ancestors(class_name, "AUTOLOAD", Some(module_index)).is_some() {
-            return false;
-        }
-
-        // Honest-silent on an incomplete ISA chain: if `class_name` (or any
-        // resolvable ancestor) names a parent we can't resolve in the
-        // workspace or @INC, the method might be inherited from there. One
-        // predicate gates EVERY invocant-typing path (`$self`/FirstParam and
-        // direct `Pkg->m` alike), so they can't drift (rule #10).
-        !analysis.class_has_unresolved_ancestor(class_name, Some(module_index))
+        // The class may hold a method nothing lists: an `AUTOLOAD`, a name
+        // the source computes, a parent nobody can see. One verdict gates
+        // every way an invocant is typed.
+        analysis.method_may_exist(class_name, method_name, Some(&scoped)).is_none_or(|cause| {
+            crate::util::ghost_stats::count_by(&format!("diag.open_method.{}", cause.key()), 1);
+            false
+        })
     };
     let _g_meth = crate::util::ghost_stats::ScopedNs::start("diag.3_unresolved_method_loop");
     for r in analysis.refs() {
