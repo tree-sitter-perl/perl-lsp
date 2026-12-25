@@ -20,7 +20,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use dashmap::DashMap;
 
@@ -36,6 +36,12 @@ pub struct PackBagCache {
     /// re-measured `heap_estimate` (or a lost race) would otherwise leave the
     /// counter drifting upward, and this counter gates eviction.
     entries: DashMap<PathBuf, (Arc<FileAnalysis>, usize)>,
+    /// The last copy decoded for a path, whether or not the LRU kept it, and
+    /// its size. Evicting a copy somebody still holds frees nothing, so a
+    /// miss asks here before it decodes: a file has one live copy, and what
+    /// is keyed by a copy (`FileAnalysis::instance`) is worked out once. Holds
+    /// no analysis alive.
+    live: DashMap<PathBuf, (Weak<FileAnalysis>, usize)>,
     /// Last-touch stamp per retained path — the LRU recency source.
     recency: DashMap<PathBuf, u64>,
     /// Monotone recency clock; every touch bumps it.
@@ -87,6 +93,7 @@ impl PackBagCache {
     ) -> Self {
         PackBagCache {
             entries: DashMap::new(),
+            live: DashMap::new(),
             recency: DashMap::new(),
             clock: AtomicU64::new(0),
             bytes: AtomicUsize::new(0),
@@ -186,6 +193,13 @@ impl PackBagCache {
             crate::util::ghost_stats::count("bagcache.miss_absent");
             crate::util::ghost_stats::count_attributed("bagcache_miss");
         }
+        if let Some((arc, sz)) = self.live_copy(path, want_bag) {
+            crate::util::ghost_stats::count("bagcache.still_held");
+            if retain {
+                self.retain(path, &arc, sz);
+            }
+            return Ok(arc);
+        }
         if let Some(g) = &self.ghost {
             g.on_miss(&path.to_string_lossy());
         }
@@ -218,9 +232,6 @@ impl PackBagCache {
             loaded.evict_to(crate::model::file_analysis::Residency::RowsOnly);
         }
         let fa = Arc::new(loaded);
-        if !retain {
-            return Ok(fa);
-        }
         // Retain only if no invalidation landed during the decode — the
         // decoded copy may be the generation the invalidate was erasing.
         // The caller still gets it (best answer available right now); it
@@ -230,6 +241,22 @@ impl PackBagCache {
             return Ok(fa);
         }
         let sz = fa.heap_estimate().total();
+        self.live.insert(path.to_path_buf(), (Arc::downgrade(&fa), sz));
+        if retain {
+            self.retain(path, &fa, sz);
+        }
+        Ok(fa)
+    }
+
+    /// The last copy decoded for `path`, while someone holds it and it
+    /// carries what is asked.
+    fn live_copy(&self, path: &Path, want_bag: bool) -> Option<(Arc<FileAnalysis>, usize)> {
+        let (copy, sz) = self.live.get(path).map(|e| e.value().clone())?;
+        copy.upgrade().filter(|fa| !want_bag || !fa.bag_is_evicted()).map(|fa| (fa, sz))
+    }
+
+    /// Put `fa` in the LRU, charged `sz`.
+    fn retain(&self, path: &Path, fa: &Arc<FileAnalysis>, sz: usize) {
         // Debit BEFORE the map write, credit the displaced entry after. Two
         // threads racing to rehydrate one path both insert but only one entry
         // survives, so the loser's charge must be refunded — and refunding it
@@ -247,7 +274,6 @@ impl PackBagCache {
                 self.entries.len() as u64,
             );
         }
-        Ok(fa)
     }
 
     /// Refund a charge for an entry that has left the map. Saturating only as
@@ -314,6 +340,7 @@ impl PackBagCache {
             g.on_invalidate(&path.to_string_lossy());
         }
         *self.generation.entry(path.to_path_buf()).or_insert(0) += 1;
+        self.live.remove(path);
         self.recency.remove(path);
         if let Some((_, (_, sz))) = self.entries.remove(path) {
             self.credit(sz);
@@ -363,6 +390,50 @@ mod tests {
         assert!(cache.entries.contains_key(&b));
         assert!(!cache.entries.contains_key(&a));
         assert!(cache.bytes.load(Ordering::Relaxed) <= one);
+    }
+
+    /// Two files under a cap that keeps one. The first is evicted while a
+    /// reader holds it: asking again gives that copy back, and decodes only
+    /// once nobody holds it, or once the file changed.
+    #[test]
+    fn a_copy_still_held_is_not_decoded_again() {
+        let one = empty_fa().heap_estimate().total();
+        let decodes = Arc::new(AtomicUsize::new(0));
+        let d = decodes.clone();
+        let cache = PackBagCache::new(one, move |_p, _want_bag: bool| {
+            d.fetch_add(1, Ordering::Relaxed);
+            Ok(empty_fa())
+        });
+        let (a, b) = (PathBuf::from("/x/a.h"), PathBuf::from("/x/b.h"));
+        let held = cache.bag_for(&a).unwrap();
+        cache.bag_for(&b);
+        assert!(!cache.entries.contains_key(&a), "the cap evicted it");
+        assert!(Arc::ptr_eq(&held, &cache.bag_for(&a).unwrap()));
+        assert_eq!(decodes.load(Ordering::Relaxed), 2, "a and b, once each");
+
+        cache.invalidate(&a);
+        assert!(!Arc::ptr_eq(&held, &cache.bag_for(&a).unwrap()), "the file changed under the held copy");
+        assert_eq!(decodes.load(Ordering::Relaxed), 3);
+
+        cache.bag_for(&b);
+        cache.bag_for(&a);
+        assert_eq!(decodes.load(Ordering::Relaxed), 5, "evicted with nobody holding it: decoded again, each time");
+    }
+
+    /// A copy held without its witness bag cannot answer a reader that wants
+    /// one.
+    #[test]
+    fn a_held_copy_without_its_bag_answers_only_rows() {
+        let cache = PackBagCache::new(1, move |_p, _want_bag: bool| Ok(empty_fa()));
+        let (a, b) = (PathBuf::from("/x/a.h"), PathBuf::from("/x/b.h"));
+        let rows = cache.rows_for(&a).unwrap();
+        cache.bag_for(&b);
+        assert!(Arc::ptr_eq(&rows, &cache.rows_for(&a).unwrap()));
+        cache.bag_for(&b);
+        let whole = cache.bag_for(&a).unwrap();
+        assert!(!whole.bag_is_evicted());
+        cache.bag_for(&b);
+        assert!(Arc::ptr_eq(&whole, &cache.rows_for(&a).unwrap()), "the whole copy answers rows too");
     }
 
     #[test]

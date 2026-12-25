@@ -170,6 +170,14 @@ Every cache cap has a floor, a sixteenth of its default (`Cap::floored` in
 `util/settings.rs`), so `0` asks for the smallest cache and never for none:
 a cap changes how much is kept, never which path answers.
 
+**A file has one live copy.** The cache also keeps a weak link to the last
+copy it decoded of each file. Evicting a copy somebody still holds frees
+nothing, so a miss takes that copy back while it is held and decodes only
+when nobody does. Everything keyed by a copy (a sweep's receivers) is then
+worked out once. A heatmap holds every file whole for its run: on 296
+Python stdlib files whose copies outgrow the cap it decoded 38,779 times
+and now decodes 296 (2026-12-24: 122 s and 2.9 GB, now 5.6 s and 0.9 GB).
+
 ### Why not a lightweight name index + whole-body LRU?
 
 The alternative evicts the *whole* `FileAnalysis` and keeps a separate compact
