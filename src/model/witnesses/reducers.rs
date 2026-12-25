@@ -286,6 +286,12 @@ impl<'a> ReducerQuery<'a> {
         self
     }
 
+    /// This question with no call behind it: neither the object nor the
+    /// arguments, which count from the object.
+    pub(super) fn uncalled(&self) -> Self {
+        self.derive(self.attachment).with_receiver(None).with_args(CallArgs::default())
+    }
+
     /// This question asks only what the value is as a whole
     /// (`ReducerQuery::identity`).
     pub(super) fn for_identity(mut self) -> Self {

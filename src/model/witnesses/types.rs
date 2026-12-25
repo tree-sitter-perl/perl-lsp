@@ -1584,7 +1584,7 @@ pub enum WrittenValue {
     /// The value a method writes on an object that is not its own
     /// (`$kid->{list}{up} = $self`), as the writes of a slot are sorted by
     /// object: the object the slot is read on is not the one that method was
-    /// called on, so it is read with none.
+    /// called on, so it is read with no call (`ReducerQuery::uncalled`).
     ByAnother(Box<WrittenValue>),
 }
 

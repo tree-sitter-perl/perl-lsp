@@ -4569,6 +4569,35 @@ fn hover_shows_what_an_inherited_method_returns() {
     }
 }
 
+/// A plain call of another file's sub hands it its object, though what is
+/// passed after it (a call) is not solved yet.
+#[test]
+fn a_plain_call_into_another_file_passes_its_object_first() {
+    let lib = "package Lib;\nsub new { return bless {}, shift }\nsub own { my $self = shift; return $self }\n1;\n";
+    let kid = "package Kid;\nuse Lib;\nsub new { return bless {}, shift }\nsub via { my $self = shift; return Lib::own($self, Lib->new) }\n1;\n";
+    let idx = index_keeping_rows_in_memory();
+    idx.register_workspace_module("/w/own/Lib.pm".into(), parse_source_to_cached(lib, "Lib").analysis.clone());
+    idx.register_workspace_module("/w/own/Kid.pm".into(), parse_source_to_cached(kid, "Kid").analysis.clone());
+    let open = build_fa("package main;\nuse Kid;\nsub top { return Kid->new->via }\n");
+    let said = open.sub_return_type_at_arity_ctx("top", crate::model::witnesses::ArgCount::NoCall, Some(&idx));
+    assert_eq!(said, Some(InferredType::ClassName("Kid".into())));
+}
+
+/// A closure's `$self` may be of a child class only another file holds, so
+/// a method it calls may be the child's.
+#[test]
+fn a_closure_calls_the_override_of_a_child_in_another_file() {
+    let lib = "package Lib;\nsub new { return bless {}, shift }\nsub hook { return 1 }\nsub run { my ($self) = @_; my $f = sub { return $self->hook }; return $f->() }\n1;\n";
+    let kid = "package Kid;\nuse parent 'Lib';\nsub hook { return 'x' }\n1;\n";
+    let idx = index_keeping_rows_in_memory();
+    for (name, src) in [("Lib", lib), ("Kid", kid)] {
+        idx.register_workspace_module(format!("/w/run/{name}.pm").into(), parse_source_to_cached(src, name).analysis.clone());
+    }
+    let open = build_fa("package main;\nuse Kid;\nsub top { return Kid->new->run }\n");
+    let said = open.sub_return_type_at_arity_ctx("top", crate::model::witnesses::ArgCount::NoCall, Some(&idx));
+    assert_eq!(said.as_ref().map(crate::model::file_analysis::format_type_shape).as_deref(), Some("Numeric|String"));
+}
+
 /// Another file may add methods to a class (`package Kid;` reopened). The
 /// class's own file knows nothing of them, and is asked first.
 #[test]

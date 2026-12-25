@@ -4403,7 +4403,13 @@ fn passes_first(bag: &WitnessBag, q: &ReducerQuery) -> bool {
         Binding::Package(..) => return false,
     };
     let owner = ctx.scopes.get(scope.0 as usize).and_then(|s| s.owner);
-    owner.is_some_and(|owner| q.args().binds(bag, owner)) && passed_list(q).slot(0, class_order(q)).is_some_and(|t| t.is_known())
+    if !owner.is_some_and(|owner| q.args().binds(bag, owner)) {
+        return false;
+    }
+    // A list still being solved, as one with a call among its values is, has
+    // no first value yet, and will.
+    let list = passed_list(q);
+    list.names_a_pass() || list.slot(0, class_order(q)).is_some_and(|t| t.is_known())
 }
 
 /// The list of values the call `q` entered its callable through passes, its
@@ -6599,7 +6605,7 @@ impl ReducerRegistry {
                     x.value = x.value.take().map(|v| super::WrittenValue::ByAnother(Box::new(v)));
                     out.push(w);
                 }
-                _ => out.extend(self.materialize_raw(bag, &q.derive(q.attachment).with_receiver(None), state, vec![&w], sole)),
+                _ => out.extend(self.materialize_raw(bag, &q.uncalled(), state, vec![&w], sole)),
             }
         }
         for (object, w) in index.unsettled.iter().filter(|(object, _)| !may_be(object, owner)) {
@@ -7262,7 +7268,7 @@ impl ReducerRegistry {
         use super::WrittenValue;
         let value = |att: &WitnessAttachment, state: &mut QueryState| self.operand_type(bag, q, state, Point::default(), att);
         match v {
-            WrittenValue::ByAnother(v) => return self.written_value(bag, &q.derive(q.attachment).with_receiver(None), state, v),
+            WrittenValue::ByAnother(v) => return self.written_value(bag, &q.uncalled(), state, v),
             WrittenValue::Of(v) => value(v, state),
             WrittenValue::Slot { list, slot } => {
                 let t = value(list, state)?;
@@ -7294,7 +7300,7 @@ impl ReducerRegistry {
     ) -> Option<InferredType> {
         use crate::model::file_analysis::WriteKey;
         if let super::WrittenValue::ByAnother(v) = v {
-            return self.laid_value(bag, &q.derive(q.attachment).with_receiver(None), state, hops, base, v);
+            return self.laid_value(bag, &q.uncalled(), state, hops, base, v);
         }
         let slot_leaf = matches!(hops.last(), Some(WriteKey::Hash(_) | WriteKey::Index(_) | WriteKey::AnyKey));
         let solved = || {
@@ -9191,6 +9197,13 @@ impl ReducerRegistry {
             }
         }
         let found = match callee {
+            // The classes below are the index's to say, so under one that
+            // holds its exits the call is asked of it again, and what this
+            // file answers stands where it says nothing.
+            Callee::Method { lookup: Lookup::Receiver, .. } if recv.as_ref().is_some_and(|r| r.is_invocant()) && q.context.is_some_and(|c| c.index.holds_exits()) => {
+                let question = super::solver::engine::Question::Call(callee.clone());
+                return Some(hold_exit(q, question, recv, arg_types, arity, demand, found));
+            }
             Callee::Method { name, lookup: Lookup::Receiver, .. } => self.with_overrides(bag, q, state, found, name, &recv, arity, demand, &arg_types),
             _ => found,
         };
