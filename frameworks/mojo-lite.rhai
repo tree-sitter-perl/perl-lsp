@@ -225,7 +225,7 @@ fn patterns() {
 ]
 (#eq? @verb "plugin"))
 `,
-            bind_args: #{ of: "args", names: ["name", "config"] },
+            bind_args: #{ of: "args", names: #{ name: #{ from_start: 0 }, config: #{ from_start: 1 } } },
             projections: #{
                 name: ["str", "strs", "content_span"],
             },
@@ -252,7 +252,7 @@ fn patterns() {
 ]
 (#any-of? @verb "get" "post" "put" "del" "patch" "any" "under" "websocket"))
 `,
-            bind_args: #{ of: "args", names: ["path"] },
+            bind_args: #{ of: "args", names: #{ path: #{ from_start: 0 } } },
             projections: #{
                 path: ["str"],
                 args: ["args"],
@@ -280,7 +280,7 @@ fn patterns() {
   arguments: (_) @args
 ) @call
 `,
-            bind_args: #{ of: "args", names: ["path"] },
+            bind_args: #{ of: "args", names: #{ path: #{ from_start: 0 } } },
             projections: #{
                 path: ["str", "content_span"],
             },

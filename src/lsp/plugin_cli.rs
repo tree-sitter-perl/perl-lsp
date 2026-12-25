@@ -966,7 +966,7 @@ mod tests {
     arguments: (_) @args) @call
 (#eq? @fname "widget"))
 `,
-                            bind_args: #{ of: "args", names: ["arg"] },
+                            bind_args: #{ of: "args", names: #{ arg: #{ from_start: 0 } } },
                             projections: #{ arg: ["str"] },
                             expect: [
                                 #{ src: "widget('x');", matches: 1, captures: #{ arg: "x" } },

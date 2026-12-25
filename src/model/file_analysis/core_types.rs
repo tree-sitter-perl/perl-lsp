@@ -2222,6 +2222,12 @@ pub enum SlotPlace {
 }
 
 impl SlotPlace {
+    /// Whether the place is one argument, rather than any or every one of
+    /// several.
+    pub fn names_one(&self) -> bool {
+        matches!(self, SlotPlace::FromStart(_) | SlotPlace::FromEnd(_))
+    }
+
     /// Whether the argument at `arg` is the one this place names.
     pub fn admits(&self, arg: &ArgPlace) -> bool {
         match *self {

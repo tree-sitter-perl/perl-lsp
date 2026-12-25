@@ -469,6 +469,9 @@ impl RhaiPlugin {
             read_manifest_list(&engine, &ast, &signatures, &id, "load_verbs")?;
         let param_types: Vec<ParamType> =
             read_manifest_list(&engine, &ast, &signatures, &id, "param_types")?;
+        if let Some(p) = param_types.iter().find(|p| !matches!(p.param, crate::model::file_analysis::SlotPlace::FromStart(_))) {
+            return Err(format!("plugin `{id}` param_types(): `param` of `{}` counts `from_start`", p.type_class));
+        }
         let type_constraint_names: Vec<String> =
             read_manifest_list(&engine, &ast, &signatures, &id, "type_constraint_names")?;
         let app_surface_consumers: Vec<String> =
@@ -497,6 +500,11 @@ impl RhaiPlugin {
             read_manifest_list(&engine, &ast, &signatures, &id, "meta_methods")?;
         let patterns: Vec<crate::build::plugin::PatternSpec> =
             read_manifest_list(&engine, &ast, &signatures, &id, "patterns")?;
+        for spec in &patterns {
+            if let Some(bind) = &spec.bind_args {
+                bind.check().map_err(|e| format!("plugin `{id}` pattern `{}` {e}", spec.name))?;
+            }
+        }
         if language != PERL_LANGUAGE && !patterns.is_empty() {
             return Err(format!(
                 "plugin `{id}` declares patterns(), which only Perl files are matched against, \
